@@ -64,13 +64,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "12080000".into())
         .parse::<u64>()?;
     if let Some(flag) = env::args().nth(2) {
-        if flag != "--rental-range" {
+        if flag != "--rental-range" && flag != "--reroll-pairs" {
             return Err(format!("unexpected argument {flag}").into());
         }
         let observed: RecordedSetup = serde_json::from_reader(std::io::stdin())?;
-        // Replay confirmed inputs. The two corners vary only an unresolved
-        // rental's level and corresponding limit break, never the RNG seed.
-        for (level, lb) in [(40, 0), (60, 4)] {
+        // The historical rental stress retains its original Lv40 control.
+        // The redraw pilot replays only the level verified by the W18 receipt.
+        let pilot = flag == "--reroll-pairs";
+        let levels = if pilot {
+            &[(60, 4)][..]
+        } else {
+            &[(40, 0), (60, 4)][..]
+        };
+        for &(level, lb) in levels {
             let mut selected = formation.clone();
             let rental = InvSupport {
                 level: Some(level),
@@ -92,6 +98,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             loadout.initial_stats.da = da - info.base_stats.da;
             loadout.initial_stats.vi = vi - info.base_stats.vi;
             loadout.memory_cards = observed.confirmed_memory_cards.clone();
+            if pilot {
+                if observed.rental.level != Some(level) || observed.rental.limit_break != Some(lb) {
+                    return Err("expected the verified level-60 rental".into());
+                }
+                // The recorded HUD already includes non-support growth.
+                loadout.para_bonus_pct.vo = 18.0 - info.growth_rate_permil.vo as f64 / 10.0;
+                loadout.para_bonus_pct.da = 28.9 - info.growth_rate_permil.da as f64 / 10.0;
+                loadout.para_bonus_pct.vi = 18.0 - info.growth_rate_permil.vi as f64 / 10.0;
+            }
             let cfg = ProduceSimConfig {
                 support: Some(loadout),
                 challenge: Some(challenge.clone()),
@@ -102,6 +117,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 record_trace: true,
                 ..config.clone()
             };
+            if pilot {
+                let pairs = env::args()
+                    .nth(3)
+                    .ok_or("missing pair count")?
+                    .parse::<u64>()?;
+                let jobs = env::args()
+                    .nth(4)
+                    .unwrap_or_else(|| "4".into())
+                    .parse::<u64>()?;
+                if jobs == 0 || pairs == 0 {
+                    return Err("pair count and worker count must be positive".into());
+                }
+                std::thread::scope(|scope| {
+                    for worker in 0..jobs.min(pairs) {
+                        let (game, cfg, model) = (&game, &cfg, &model);
+                        scope.spawn(move || {
+                            for i in (worker..pairs).step_by(jobs as usize) {
+                                let start = Instant::now();
+                                let runs = [0, 5].map(|offer_rerolls| {
+                                    let scenario = ProduceSimConfig {
+                                        offer_rerolls,
+                                        ..cfg.clone()
+                                    };
+                                    simulate_produce_run(game, &scenario, Some(model), seed + i)
+                                        .unwrap()
+                                });
+                                let seconds = start.elapsed().as_secs_f64();
+                                eprintln!(
+                                    "seed={} eval={}/{} time={seconds:.2}",
+                                    seed + i,
+                                    runs[0].eval_score,
+                                    runs[1].eval_score
+                                );
+                                println!("{}", serde_json::to_string(&runs).unwrap());
+                            }
+                        });
+                    }
+                });
+                return Ok(());
+            }
             let start = Instant::now();
             let run = simulate_produce_run(&game, &cfg, Some(&model), seed)?;
             eprintln!(

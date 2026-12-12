@@ -57,6 +57,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Search & ML](search-and-ml.md) | Common-random-numbers (CRN) racing search, known-deal multi-turn beam search, the `q_v2` distilled rollout MLP, and `gakumas-bench` results vs `hiro-gakumas-hero`. |
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
+| [Agitato redraw study](agitato-rerolls.md) | Matched full runs with zero or five redraws and a fresh replication. |
 | [Agitato support receipts](agitato-supports.md) | The six equipped supports, fixed bonuses, observed triggers and lesson sensitivity. |
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
 | [Agitato weekly stats](agitato-week-ledger.md) | Recorded progression, simulation controls and comparable per-lesson gains for 手毬 and 麻央. |

@@ -246,6 +246,23 @@ done
 
 **Recovered setup and offer choices.** Also restore the 20261212-082053 segment under `$GK_DATA/produce/runs/`. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_pair.py --setup` to verify the equipment with master supports and the dated guard records. The command alone only prints JSON. To apply the verified rental identity, five own supports, 140/186/323 stats, 45 max stamina, 110 P and 存在感+, build the paired example above and pipe the JSON into it.
 
+**Matched reroll study.** The [pilot and replication](../about/agitato-rerolls.md) used committed simulator source `3854507` (exclusive W17, fixed textbook effects) before subsequent shop work. With the pinned rules, supports and setup segments above, build the separate example from the repository root and generate both paired JSONL files. Choose a fresh output directory if you need to keep existing files.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+CARGO_TARGET_DIR=target/produce-review cargo build --release --locked -j 2 -p gk-produce --example agitato_pair
+server/.venv/bin/python tools/exam/agitato_pair.py --setup > "$out/setup.json"
+nice -n 12 target/produce-review/release/examples/agitato_pair 12200000 --reroll-pairs 32 4 < "$out/setup.json" > "$out/pilot.jsonl"
+nice -n 12 target/produce-review/release/examples/agitato_pair 12210000 --reroll-pairs 64 4 < "$out/setup.json" > "$out/replication.jsonl"
+server/.venv/bin/python tools/exam/agitato_rerolls.py "$out/pilot.jsonl"
+server/.venv/bin/python tools/exam/agitato_rerolls.py "$out/replication.jsonl"
+cat "$out/pilot.jsonl" "$out/replication.jsonl" > "$out/combined.jsonl"
+server/.venv/bin/python tools/exam/agitato_rerolls.py "$out/combined.jsonl"
+```
+
+The arguments after `--reroll-pairs` are the number of independent seeds and outer threads. Every line is a JSON array of the zero-budget and five-budget run for one seed. Completion order varies. The summarizer sorts the pairs, rejects duplicate seeds, verifies the shared offers through each first redraw and checks rival draws before Challenge scaling and week 17 exclusivity. It reports the grade counts across all starts, Wilson intervals, paired 10,000-resample bootstrap intervals and exploratory comparisons. The original measurements used the same simulator source compiled without optimization against already optimized battle and rules libraries. The archived JSONL, inputs, timings and summaries live outside Git under `$GK_DATA/produce/reviews/20261212-agitato-redraws/`.
+
 **Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
 
 For the [owned growth comparison](../about/agitato-supports.md#could-the-owned-cards-deliver-more-growth), also restore the Agitato 20261212-101342 setup segment and master `items.json`. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_growth.py`. The offline enumeration combines equal growth and SP vectors after each owned slot, retaining the largest opening stat sum for each vector. This is exact for the stated fixed-subject objectives only. The report compares both SP tiers, the reference video growth rates and the recorded trigger opportunities. It does not change the game, the loadout search or the preset.
