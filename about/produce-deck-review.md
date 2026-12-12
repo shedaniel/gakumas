@@ -96,3 +96,9 @@ The W10 control uses the ten-turn capture, its observed 7 Focus and 12% score bo
 | Drinks | +11,799 | +8,582 to +15,017 |
 
 Changing all five inputs gave 21,499. Restoring just the deck gave 57,638. Against that 21,499 baseline, adding 魅惑のパフォーマンス+ gave +17,393 (14,465 to 20,321). Replacing 思考の基本 with it gave +22,366 (19,536 to 25,196). Two 静かな意志 copies replacing two basics lost 4,065. These exploratory changes test composition, with no assumption that the game offered a free replacement. The live W2 offer included 魅惑のパフォーマンス and the player upgraded it before the midterm. The failed seed never received that offer. The December 12 inventory's matching memory #46 grants the card only after the midterm. Measuring access to early offers is the next step.
+
+## What a complete scan now means
+
+The final's first three hand cards already appear among the 17 recognized names. Later hands revealed eight additional names under the assumptions above. Some could have been created during play. The old recording lacks enough evidence to assign the missing slots to any particular pile.
+
+The reader now follows page changes beyond the old eight-scroll limit. It records the hand, draw, discard and excluded piles separately and checks each against its visible count. A simulated 14-page test recovered all 26 names, including six excluded cards, in one pass. This tests the scanning logic. Real-world accuracy and elapsed time on another large final remain to be measured.

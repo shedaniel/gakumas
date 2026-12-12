@@ -3602,7 +3602,9 @@ def test_read_piles_adb_waits_for_scroll_and_retries_incomplete_deck(monkeypatch
     #   page0 frame(40), scroll->frame(50) settle(50), scroll->frame(60) settle(60), scroll->frame(60) unchanged*4
     # - Pアイテム tab:
     #   page0 frame(70), scroll->frame(70) unchanged*4
+    monkeypatch.setattr(road.pile_scan, "inventory_button", lambda f: (301, 840))
     frames_iter = iter([
+        mk_frame(0),  # detect the bag
         mk_frame(10), mk_frame(10), mk_frame(10),
         mk_frame(20),
         mk_frame(30), mk_frame(30),
@@ -3662,10 +3664,12 @@ def test_read_piles_adb_waits_for_scroll_and_retries_incomplete_deck(monkeypatch
     def fake_reader(frame):
         return ocr_by_val[int(frame[0, 0, 0])]
 
+    panel = [El("text", (0.2, 0.05, 0.5, 0.04), "所持スキルカード"),
+             El("button", (0.6, 0.85, 0.25, 0.05), "Pアイテム")]
     views = iter([
-        View([El("text", (0.2, 0.05, 0.5, 0.04), "所持スキルカード")], 1.0),
-        View([El("text", (0.2, 0.05, 0.5, 0.04), "所持スキルカード")], 2.0),
-        View([El("button", (0.6, 0.85, 0.25, 0.05), "Pアイテム")], 3.0),
+        View(panel, 1.0),
+        View(panel + [El("button", (0.12, 0.85, 0.4, 0.05), "スキルカード(4)")], 2.0),
+        View(panel, 3.0),
         View([El("button", (0.4, 0.90, 0.2, 0.05), "閉じる")], 4.0),
         View([], 5.0),
     ])
@@ -3702,7 +3706,9 @@ def test_read_piles_adb_waits_for_scroll_and_retries_incomplete_deck(monkeypatch
     assert "天性の才能+" in piles["items"]
     assert any("retrying one clean scroll pass" in msg for _, msg in steps)
     # Top-scroll `-60` ran twice (initial + retry) and waited >= 1.4s each time; page scrolls waited >= 0.65s.
-    assert wheels.count((270, 450, -60)) == 2
+    assert wheels.count((324, 451, -60)) == 2
+    assert piles["deck_read"]["complete"]
+    assert len(piles["deck_read"]["passes"]) == 2
     assert sum(1 for t in naps if t >= 1.4) >= 2
     assert any(0.65 <= t < 1.0 for t in naps)
 
@@ -4133,6 +4139,8 @@ def test_read_piles_picks_bottom_tab_and_toggles_selected_grid(monkeypatch):
     from gk.agent.scene import El, View
 
     monkeypatch.setattr(road, "nap", lambda r, s: asyncio.sleep(0))
+    monkeypatch.setattr(road.pile_scan, "inventory_button", lambda f: (311, 839))
+    monkeypatch.setattr(road.pile_scan, "grid_toggle", lambda f, v: (462, 703))
     tapped_labels: list[str] = []
     pokes: list[tuple[float, float]] = []
 
@@ -4140,7 +4148,7 @@ def test_read_piles_picks_bottom_tab_and_toggles_selected_grid(monkeypatch):
     # Bottom popup: grid screen initially with tiles, NO "スキルカードが選択されていません", plus toggle icon & tabs.
     v_open = View([
         El("button", (0.04, 0.03, 0.35, 0.05), "所持スキルカード"),  # top header — must NOT be picked!
-        El("button", (0.14, 0.79, 0.35, 0.05), "スキルカード(2)"),
+        El("button", (0.14, 0.79, 0.35, 0.05), "スキルカード(1)"),
         El("button", (0.51, 0.79, 0.35, 0.05), "Pアイテム"),
         El("button", (0.40, 0.89, 0.20, 0.05), "閉じる"),
     ], 1.0)
@@ -4157,7 +4165,7 @@ def test_read_piles_picks_bottom_tab_and_toggles_selected_grid(monkeypatch):
         El("button", (0.51, 0.79, 0.35, 0.05), "Pアイテム"),
         El("button", (0.40, 0.89, 0.20, 0.05), "閉じる"),
     ], 3.0)
-    views = iter([v_open, v_open, v_grid, v_pitem, v_pitem, View([], 4.0)])
+    views = iter([v_open, v_open, v_grid, v_open, v_open, v_pitem, View([], 4.0)])
 
     async def fake_frame():
         return frame
@@ -4196,9 +4204,9 @@ def test_read_piles_picks_bottom_tab_and_toggles_selected_grid(monkeypatch):
         wheel=fake_wheel,
     )
     piles = asyncio.run(road.read_piles(r, ["意地+"], ["天性の才能"]))
-    assert "スキルカード(2)" in tapped_labels
+    assert "スキルカード(1)" in tapped_labels
     assert "所持スキルカード" not in tapped_labels
-    assert "品" in tapped_labels  # selected grid switched to list without placeholder text!
+    assert pokes == [(311, 839), (462, 703)]
     assert piles["手札"] == ["意地+"]
     assert "天性の才能" in piles["items"]
 

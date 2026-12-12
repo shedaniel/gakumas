@@ -1,0 +1,90 @@
+"""Battle inventory anchors and evidence for a single immutable popup scan."""
+from __future__ import annotations
+
+import re
+
+import cv2
+import numpy as np
+
+from gk.agent.scene import View, norm
+
+ZONES = ("手札", "山札", "捨札", "除外")
+
+
+def inventory_button(frame: np.ndarray) -> tuple[int, int] | None:
+    """The bag outline and handle immediately left of the hamburger menu. Require all three bars."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    _, _, boxes, _ = cv2.connectedComponentsWithStats((gray > 202).astype(np.uint8))
+    parts = [(x + w / 2, y + h / 2, float(w), float(h), area / (w * h))
+             for x, y, w, h, area in boxes[1:] if w > .015 * frame.shape[1]]
+    bars = [(x, y, w) for x, y, w, h, fill in parts
+            if 4 < w / h < 12 and .032 < w / frame.shape[1] < .065 and fill > .75]
+    hits = set()
+    for x, y, w in bars:
+        neighbours = [(cy - y) / w for cx, cy, cw in bars if abs(cx - x) < .1 * w and abs(cw - w) < .2 * w]
+        if not (any(-.5 < dy < -.25 for dy in neighbours) and any(.25 < dy < .5 for dy in neighbours)):
+            continue
+        for cx, cy, cw, ch, fill in parts:
+            if not (2.4*w < x-cx < 3.1*w and 0 < cy-y < .4*w and .9*w < cw < 1.4*w
+                    and .65*w < ch < 1.1*w and .15 < fill < .55):
+                continue
+            if any(abs(ax-cx) < .1*w and .48*w < cy-ay < .85*w and .35*w < aw < .8*w
+                   and .15*w < ah < .5*w for ax, ay, aw, ah, _ in parts):
+                hits.add((round(cx), round(y)))
+    return hits.pop() if len(hits) == 1 else None
+
+
+def tab_count(view: View) -> int | None:
+    values = {int(m[1]) for e in view.elements
+              if (m := re.fullmatch(r"スキルカード\((\d+)\)", norm(e.text)))}
+    return values.pop() if len(values) == 1 else None
+
+
+def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
+    """Inside the list, vertically between the title and the tabs and horizontally at the tab seam."""
+    from gk.agent.actions import Failed
+
+    title = next((e for e in view.elements if norm(e.text).startswith(("所持スキルカード", "所持Pアイテム"))), None)
+    right = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
+    left = next((e for e in view.all("button") if norm(e.text).startswith("スキルカード(")), None)
+    tab = right or left
+    if not title or not tab or title.centre[1] >= tab.box[1]:
+        raise Failed("could not locate the inventory title and tab row")
+    x = right.box[0] if right else left.box[0] + left.box[2]
+    top = title.box[1] + title.box[3]
+    return round(size[0] * x), round(size[1] * (top + tab.box[1]) / 2)
+
+
+def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
+    """Small white rounded toggle just above the right tab. OCR can miss its four empty squares."""
+    tab = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
+    if not tab:
+        return None
+    h, w = frame.shape[:2]
+    tx, ty, tw, th = tab.box
+    _, _, boxes, _ = cv2.connectedComponentsWithStats((frame.min(axis=2) > 234).astype(np.uint8))
+    hits = [(round(x + a/2), round(y + b/2)) for x, y, a, b, area in boxes[1:]
+            if .16*tw < a/w < .34*tw and .36*th < b/h < .78*th and area > .54*a*b
+            and abs((x+a)/w - tx - tw) < .12*tw and 0 < ty - (y+b)/h < .64*th]
+    return hits[0] if len(hits) == 1 else None
+
+
+def evidence(piles: dict, tab: int | None, pages: int, repeated: bool) -> dict:
+    counts = dict(piles.get("counts") or {})
+    seen = {z: len(piles.get(z) or ()) for z in ZONES}
+    total = sum(seen.values())
+    exact = (total > 0 and total == sum(counts.values())
+             and (tab is None or tab == total)
+             and (tab is not None or all(z in counts for z in ZONES))
+             and all(counts.get(z, 0) == n for z, n in seen.items()))
+    return dict(pages=pages, stop="repeat" if repeated else "limit", counts=counts, observed=seen,
+                observed_count=total, tab_count=tab, complete=exact and repeated)
+
+
+def quality(report: dict) -> tuple:
+    """Prefer verified completion, then avoid overcounts, then use the fullest single pass."""
+    seen, counts = report["observed"], report["counts"]
+    over = any(n > counts[z] for z, n in seen.items() if z in counts)
+    if report["tab_count"] is not None:
+        over |= report["observed_count"] > report["tab_count"]
+    return report["complete"], not over, report["observed_count"], len(counts)

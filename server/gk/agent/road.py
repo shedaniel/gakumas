@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
-from gk.agent import doom
+from gk.agent import doom, pile_scan
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.lesson_hud import lesson_boxes, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -94,7 +94,6 @@ _TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
 )
 STATUS_AT = (33, 200)  # the first status icon under the event icon
 EVENT_AT = (40, 135)
-PILES_AT = (412, 900)
 TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 NUM = re.compile(r"\d+")
 
@@ -1380,14 +1379,10 @@ async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: b
     return out
 
 
-def _piles_deck_len(piles: dict) -> int:
-    return sum(len(piles.get(p) or ()) for p in ("手札", "山札", "捨札", "除外"))
-
-
-async def _scroll_piles_top(r: Run) -> None:
+async def _scroll_piles_top(r: Run, at: tuple[int, int]) -> None:
     """Scroll the 所持スキルカード list back to the top and wait for completion (ADB-safe)."""
     f_before = await r.frame() if (_is_adb(r) and hasattr(r, "frame")) else None
-    await r.wheel(270, 450, -60)
+    await r.wheel(*at, -60)
     if _is_adb(r) and hasattr(r, "frame"):
         await _wait_scroll_frame(r, f_before, notches=-60, scroll_wait=1.45, expect_change=False)
     else:
@@ -1395,21 +1390,18 @@ async def _scroll_piles_top(r: Run) -> None:
 
 
 def _find_popup_tab(v: View, label: str):
-    """Find a bottom popup tab (`y >= 0.65`) so top headers like `所持スキルカード` are never mistaken."""
-    cands = [e for e in v.all("button") if label in norm(e.text) and e.centre[1] >= 0.65]
-    if cands:
-        return max(cands, key=lambda e: e.centre[1])
-    fallback = v.find(label, ("button",))
-    if fallback is not None and not norm(fallback.text).startswith("所持"):
-        return fallback
-    return None
+    """Prefer the lowest matching button. A 所持 header can also be detected as a button."""
+    return max((e for e in v.all("button") if norm(e.text).startswith(label)),
+               key=lambda e: e.centre[1], default=None)
 
 
 def _in_piles_grid_mode(v: View) -> bool:
     if v.find("スキルカードが選択されていません"):
         return True
-    tiles = [e for e in v.elements if e.kind == "tile" and 0.15 <= e.centre[1] <= 0.72]
-    return len(tiles) >= 3 and any(e.centre[0] > 0.25 for e in tiles)
+    # The grid has multiple card tiles across a row. A list has one thumbnail per row.
+    tiles = v.all("tile")
+    return any(sum(abs(other.centre[1] - tile.centre[1]) < tile.box[3] / 2 for other in tiles) >= 3
+               for tile in tiles)
 
 
 async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None) -> dict:
@@ -1418,63 +1410,77 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     The P items are snapped to masterdata (gk.exam.resolve.snap_items): canonical names carrying the master
     text, description / wrapped-tail rows and second copies dropped. When a row still reads with low
     confidence the tab is read once more and the better read kept; a still-bad read is snapped anyway."""
-    await r.poke(*PILES_AT)
+    from gk.agent.actions import Failed
+
+    frame = await r.frame()
+    button = pile_scan.inventory_button(frame)
+    if button is None:
+        raise Failed("inventory bag and menu not found together")
+    await r.poke(*button)
     await nap(r, 0.35)
     v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
+    tab_count = pile_scan.tab_count(v)
     if tab := _find_popup_tab(v, "スキルカード("):
         await r.tap(tab, "the スキルカード tab")
         await nap(r, 0.35)
         v = await r.scene(timeout=10)
-    await _scroll_piles_top(r)
+    at = pile_scan.scroll_anchor(v, (W, H))
+    await _scroll_piles_top(r, at)
     v = await r.scene(timeout=10)
-    if _in_piles_grid_mode(v):  # the grid mode: switch to the list (whether a card is selected or not)
-        toggle = next(
-            (e for e in v.elements
-             if e.kind in ("button", "icon") and 0.80 <= e.centre[0] <= 0.98 and 0.68 <= e.centre[1] <= 0.78),
-            None,
-        )
-        if toggle is not None:
-            await r.tap(toggle, "toggle piles list mode")
-        else:
-            await r.poke(486, 724)
+    tab_count = pile_scan.tab_count(v) or tab_count
+    if _in_piles_grid_mode(v):
+        toggle = pile_scan.grid_toggle(await r.frame(), v)
+        if toggle is None:
+            raise Failed("inventory grid visible but no list toggle above the P-item tab")
+        await r.poke(*toggle)
         await nap(r, 0.45)
-        await _scroll_piles_top(r)
+        v = await r.scene(timeout=10)
+        if _in_piles_grid_mode(v):
+            raise Failed("inventory grid did not switch to list mode")
+        at = pile_scan.scroll_anchor(v, (W, H))
+        await _scroll_piles_top(r, at)
     is_adb = _is_adb(r)
-    pages = await read_popup_texts(r, 10 if is_adb else 8, (270, 450), notches=6 if is_adb else 8, to_end=True)
-    piles = parse_piles(pages, names)
-    want = sum(piles["counts"].values()) if piles["counts"] else None
-    got_len = _piles_deck_len(piles)
-    if (want is not None and got_len < want) or (want is None and got_len == 0):
-        if hasattr(r, "step"):
-            await r.step(f"read_piles: read {got_len}/{want} cards; retrying one clean scroll pass", "warn")
-        await _scroll_piles_top(r)
-        retry_pages = await read_popup_texts(
-            r,
-            10,
-            (270, 450),
-            notches=6,
-            to_end=True,
-            scroll_wait=0.85 if is_adb else 0.45,
+    # A large deck can outgrow the former 8/10-scroll budgets. One page per card and one
+    # per header is a generous bound. A repeated page normally ends the pass much earlier.
+    limit = min(48, max(10, (tab_count or 24) + len(pile_scan.ZONES)))
+    attempts = []
+    for retry in (False, True):
+        if retry:
+            if hasattr(r, "step"):
+                await r.step(f"read_piles: read {got_len}/{want} cards; retrying one clean scroll pass", "warn")
+            await _scroll_piles_top(r, at)
+        pages = await read_popup_texts(
+            r, limit, at, notches=6 if is_adb or retry else 8, to_end=True,
+            scroll_wait=(0.85 if is_adb else 0.45) if retry else None,
         )
-        retry_piles = parse_piles(retry_pages, names)
-        retry_len = _piles_deck_len(retry_piles)
-        retry_want = sum(retry_piles["counts"].values()) if retry_piles["counts"] else None
-        if retry_len > got_len or (retry_len == got_len and (retry_want or 0) > (want or 0)):
-            piles = retry_piles
+        piles = parse_piles(pages, names)
+        repeated = bool(len(pages) > 1 and pages[-1] and
+                        _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]))
+        report = pile_scan.evidence(piles, tab_count, len(pages), repeated)
+        attempts.append((piles, report))
+        log.info("read_piles: %s", json.dumps(report, ensure_ascii=False))
+        got_len = report["observed_count"]
+        want = tab_count or sum(piles["counts"].values()) or None
+        if report["complete"]:
+            break
+    piles, best = max(attempts, key=lambda pair: pile_scan.quality(pair[1]))
+    piles["deck_read"] = dict(best, passes=[entry for _, entry in attempts],
+                              zones={z: list(piles[z]) for z in pile_scan.ZONES})
     v = await r.scene(timeout=10)
     if tab := _find_popup_tab(v, "Pアイテム"):
+        at = pile_scan.scroll_anchor(v, (W, H))
         await r.tap(tab, "the Pアイテム tab")
         await nap(r, 0.65 if is_adb else 0.45)
         raw_items = parse_items(
-            await read_popup_texts(r, 4, (270, 400), notches=6 if is_adb else 8, to_end=True), item_names)
+            await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names)
         snapped = resolve.snap_items(raw_items, plan=plan)
         if snapped.low:
             if hasattr(r, "step"):
                 await r.step(f"read_piles: P items read with low confidence ({', '.join(snapped.low)}); "
                              "reading the tab again", "warn")
-            await _scroll_piles_top(r)
+            await _scroll_piles_top(r, at)
             again = resolve.snap_items(parse_items(
-                await read_popup_texts(r, 4, (270, 400), notches=6 if is_adb else 8, to_end=True), item_names),
+                await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names),
                 plan=plan)
             if len(again.low) < len(snapped.low) or (
                     len(again.low) == len(snapped.low) and len(again.items) > len(snapped.items)):
@@ -3489,11 +3495,20 @@ async def play_battle(
     plan = battle_plan(battle_spec)
     piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
-    want = sum(piles["counts"].values()) if piles["counts"] else None
+    deck_read = piles.get("deck_read") or {}
+    want = deck_read.get("tab_count") or sum(piles["counts"].values()) or None
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
-    deck, deck_note = deck_with_spec_fallback(deck, battle_spec)
-    if deck_note:
-        await r.step(deck_note, "warn")
+    deck_read["source"] = "piles"
+    if not deck_read.get("complete"):
+        tracked = (battle_spec or {}).get("deck") or []
+        if want is None or len(tracked) <= want:
+            deck, deck_note = deck_with_spec_fallback(deck, battle_spec)
+            if deck_note:
+                deck_read["source"] = "tracked"
+                await r.step(deck_note, "warn")
+        if deck_read.get("passes"):
+            await r.step(f"partial pile read: {deck_read['observed']}, headers {piles['counts']}, "
+                         f"using {deck_read['source']}", "warn")
     custom_lines = await read_customs(r, piles, deck, zukan)
     for note in record_customs(r, custom_lines, deck):
         await r.step(f"memory catalogue: {note}")
@@ -3647,7 +3662,10 @@ async def play_battle(
     hp = hud["hp"]
     if hp is None and is_lesson and battle_spec:
         hp = battle_spec.get("stamina")
+    deck_read["turn_at_scan"] = now
+    deck_read["opening"] = now == 1 and not is_resumed
     config = {  # the text as read; its compiled rules (below) are what the mirror runs from
+        "deck_read": deck_read,
         "idol": r.args.get("idol"), "stage": getattr(r, "road_stage", None), "saved": time.time(),
         **({"stage_key": stage_key} if stage_key.startswith("produce-") else {}),
         "stamina": hp, "pass_rank": sched["pass_rank"], "from_turn": now,
@@ -4301,6 +4319,8 @@ async def play_battle(
         "score": float(m.s.score),
         "drinks": m.remaining_drinks(),
         "deck": list(deck),
+        "deck_read": deck_read,
+        "read_deck_complete": bool(deck_read.get("complete") and deck_read["opening"]),
         "items": list(items) + [k for k in map_items if k not in items],
         "turns": int(total),
         "is_lesson": bool(is_lesson),
