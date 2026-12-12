@@ -328,3 +328,86 @@ def authorize(root, state, guard, view, el, point):
     state.retry_entry = {"drinks": list(ctx["config"]["drinks"]), "stamina": ctx["config"]["stamina"]}
     guard.audit_log.append(audit)
     return audit
+
+
+def _verified_final_schedule(opening, current, plays):
+    """A resumed schedule hides earlier turns. Require actual matching observations for every gap."""
+    original, now = opening["turns"], current["turns"]
+    first = current["from_turn"]
+    if (not isinstance(original, list) or not isinstance(now, list)
+            or len(original) != 12 or len(now) != len(original)
+            or type(first) is not int or not 1 <= first <= len(original)
+            or any(t not in ("vo", "da", "vi") for t in original)):
+        return False
+    missing = set()
+    for turn, (before, observed) in enumerate(zip(original, now), 1):
+        if observed == "?" and turn < first:
+            missing.add(turn)
+        elif observed != before:
+            return False
+    last = 0
+    for play in plays:
+        turn = play["turn"]
+        if (type(turn) is not int or not 1 <= turn <= len(original) or turn < last
+                or play.get("turn_agent", turn) != turn):
+            return False
+        last = turn
+        kind = original[turn - 1]
+        if (not play.get("play") or play.get("type") != kind
+                or play.get("turns_left") != len(original) + 1 - turn
+                or play.get("mult") != round(100 * opening["mults"][kind])):
+            return False
+        missing.discard(turn)
+    return not missing
+
+
+def linked_opening(data, state, trace, current, scope):
+    """Recover a genuine opening only from the resumed final's own trace and linked checkpoint."""
+    from gk.exam import traces
+
+    if (not state.campaign_origin or not scope or len(scope) != 2 or scope[0] != state.campaign_origin
+            or not state.campaign_sources or tuple(state.campaign_sources) != scope[1]
+            or state.campaign_parent != state.campaign_sources[-1]
+            or not trace or not current or current.get("idol") != state.idol
+            or current.get("stage_key") != "produce-final" or Path(trace).name != trace):
+        return None
+    directory = Path(data)
+    path = directory/"road"/"traces"/trace
+    try:
+        opening = json.loads(traces.snapshot_path(path).read_text())
+        saved = opening["saved"]
+        report = opening["deck_read"]
+        if (opening["stage_key"] != "produce-final" or opening["idol"] != state.idol
+                or opening["from_turn"]!=1 or not report["opening"] or not report["complete"]
+                or report["observed_count"]!=report["tab_count"] or report["tab_count"]!=len(opening["deck"])
+                or opening["mults"]!=current["mults"]
+                or opening.get("challenge")!=current.get("challenge")):
+            return None
+        records={rec["name"]: (rec["record"],rec["slot"]) for rec in opening.get("custom_instances",{}).values()}
+        if records!={k:(r["variant"],r["slot"]) for k,r in state.custom_receipts.items()}:
+            return None
+        rows,_=traces.read_file(path)
+        if (not rows or rows[0]["turn"]!=1 or not saved<=rows[0]["t"]
+                or not _verified_final_schedule(opening, current, rows)):
+            return None
+        for index in reversed(range(len(scope[1]))):
+            source = scope[1][index]
+            if Path(source).name!=source or source not in state.campaign_sources:
+                return None
+            row=json.loads((directory/"produce"/"runs"/(source+".json")).read_text())
+            if (row["campaign_origin"]!=state.campaign_origin or row["idol"]!=state.idol
+                    or row["run_id"]!=source or row["dry_run"] or row["status"] not in ("failed","stopped")
+                    or tuple(row["campaign_sources"]) != scope[1][:index]
+                    or row["campaign_parent"] != (scope[1][index-1] if index else None)
+                    or row["last_battle_spec"]["kind"]!="final" or row["history"][-1]["screen"]!="lesson_or_exam"):
+                return None
+            if row["started_at"] <= saved <= rows[0]["t"] <= row["updated_at"]:
+                if (row["stamina"] != opening["stamina"] or row["drinks"]!=opening["drinks"]
+                        or len(row["deck"])!=len(opening["deck"])):
+                    return None
+                return opening, row["started_at"]
+            if row["started_at"]<=saved:
+                return None
+    except (KeyError,ValueError,TypeError,OSError,IndexError):
+        return None
+    return None

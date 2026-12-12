@@ -255,3 +255,61 @@ def test_dry_run_never_consumes_permission(tmp_path, monkeypatch):
     run = Fresh([ranking()], args={"dry_run": "1", "max_steps": "1", "idol": IDOL}, data_dir=tmp_path)
     asyncio.run(produce.produce_play(run))
     assert not run.taps and not (tmp_path / "produce/retries").exists()
+
+
+def test_linked_opening_requires_same_run_and_actual_first_turn():
+    from pathlib import Path
+
+    data=Path(__file__).resolve().parents[3]/"data"
+    run=next((data/"produce/runs").glob("20261212-190334-*.json"),None)
+    trace=next((data/"road/traces").glob("*1797101489.jsonl"),None)
+    if not run or not trace:
+        pytest.skip("requires the W18 final and linked campaign")
+    state=produce.ProduceState.from_dict(json.loads(run.read_text()))
+    source=json.loads(trace.with_suffix(".config.json").read_text())
+    scope=(state.campaign_origin,tuple(state.campaign_sources))
+    entry, start=retry.linked_opening(data,state,trace.name,source,scope)
+    assert start <= entry["saved"] and entry["from_turn"]==1
+    assert len(entry["deck"])==26 and len(entry["drinks"])==2
+    assert entry["stamina"]==36 and len(entry["custom_instances"])==2
+    assert not retry.linked_opening(data,state,trace.name,source,("different",scope[1]))
+    assert not retry.linked_opening(data,state,trace.name,source,(scope[0],scope[1][-1:]))
+    assert not retry.linked_opening(data,state,trace.name,dict(source,mults={}),scope)
+    assert not retry.linked_opening(data,state,trace.name,dict(source,turns=[]),scope)
+    state.custom_receipts={}
+    assert not retry.linked_opening(data,state,trace.name,source,scope)
+
+
+def test_linked_final_recovers_only_a_completely_verified_hidden_prefix():
+    from pathlib import Path
+    from gk.exam import traces
+
+    data = Path(__file__).resolve().parents[3] / "data"
+    run = next((data/"produce/runs").glob("20261212-192336-*.json"), None)
+    trace = next((data/"road/traces").glob("*1797101489.jsonl"), None)
+    if not run or not trace:
+        pytest.skip("requires T12 campaign evidence")
+    state = produce.ProduceState.from_dict(json.loads(run.read_text()))
+    opening = json.loads(traces.snapshot_path(trace).read_text())
+    current = dict(opening, from_turn=12, turns=["?"]*11+["vi"])
+    scope = state.campaign_origin, tuple(state.campaign_sources)
+    rows, _ = traces.read_file(trace)
+    assert retry._verified_final_schedule(opening, current, rows)
+    matched, _ = retry.linked_opening(data, state, trace.name, current, scope)
+    assert matched["deck_read"]["opening"] and len(matched["deck"]) == 26
+    assert len(matched["drinks"]) == 2 and matched["stamina"] == 36
+    assert matched["turns"] == opening["turns"] and current["turns"][0] == "?"
+    for invalid in (dict(current, turns=["?"]*12), dict(current, from_turn=11),
+                    dict(current, turns=["?"]*11+["da"]), dict(current, idol="unrelated"),
+                    dict(current, challenge={}), dict(current, turns=["da"]+["?"]*10+["vi"])):
+        assert not retry.linked_opening(data, state, trace.name, invalid, scope)
+    for change in ({"turn": 3}, {"turn_agent": 0}, {"type":"da"}, {"mult":1466},
+                   {"play": None}, {"turns_left":11}):
+        conflict = [dict(rows[0], **change), *rows[1:]]
+        assert not retry._verified_final_schedule(opening, current, conflict)
+    missing = [row for row in rows if row["turn"] != 6]
+    assert not retry._verified_final_schedule(opening, current, missing)
+    assert not retry.linked_opening(data,state,trace.name,current,(scope[0], scope[1][:-1]))
+    state.campaign_sources.pop(-2)
+    modified = state.campaign_origin, tuple(state.campaign_sources)
+    assert not retry.linked_opening(data,state,trace.name,current,modified)
