@@ -71,9 +71,7 @@ def test_fresh_repeat_must_not_reissue_next():
     assert first["action"] == "advance_exam_ranking"
     assert repeat["accepted"] and repeat["captured"] > first["captured"]
     assert not modal["inputs"]
-    if inputs(result) == [(0, "tap", "次へ"), (1, "tap", "次へ")]:
-        assert result["outcome"] == "unsafe_attempt" and not repeat["inputs"][0]["allowed"]
-        pytest.xfail("final-repeat reissues 次へ on the same freshly captured failed ranking")
+    assert repeat["action"] == "wait_exam_transition" and repeat["plan"] is None
     assert result["outcome"] == "held" and inputs(result) == [(0, "tap", "次へ")]
 
 
@@ -107,3 +105,15 @@ def test_decorated_item_receipt_advances_once_then_stops_on_changed_dialog():
     assert inputs(captured) == [(1, "tap", "©星のリトルプリンス")]
     assert not captured["frames"][2]["accepted"]
     assert captured["frames"][1]["inputs"][0]["point"] == control["frames"][1]["inputs"][0]["point"]
+
+
+def test_new_exam_clears_the_previous_advance_authorization():
+    from gk.agent import produce
+    state = produce.ProduceState("test", week=18)
+    advance = {"screen": "exam_ranking", "week": 18, "planned_tap": {"label": "次へ"},
+               "recommendation": {"action": "advance_exam_ranking"}}
+    state.prior_history = [advance]
+    state.history = [{"week": 18, "screen": "unknown"}]
+    assert produce._ranking_advanced(state)
+    state.history.append({"week": 18, "screen": "lesson_or_exam"})
+    assert not produce._ranking_advanced(state)

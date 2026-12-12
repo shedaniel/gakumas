@@ -3552,16 +3552,29 @@ async def _schedule_sp_view(r: Run, v: View) -> View:
 
 def _verified_delete_receipt(view: View, target: str, state: ProduceState, label: str) -> int | None:
     """Read only the confirmation body. A faded background tile never identifies the card."""
-    if (not view.dialog or _clean(view.dialog.text) != "スキルカード削除確認"
+    if ((view.dialog and _clean(view.dialog.text) != "スキルカード削除確認")
             or target not in rulelang.card_db() or state._deck_index(target) is None
             or label not in ("削除", "決定", "はい", "OK")):
         return None
     controls = [e for e in view.all("button") if _clean(e.text) == label and e.state != "dim"]
     if len(controls) != 1:
         return None
-    x, y, width, height = view.dialog.box
-    body = [e for e in view.all("text") if x <= e.centre[0] <= x + width
-            and y <= e.centre[1] <= min(y + height, controls[0].centre[1])]
+    if view.dialog:
+        x, y, width, height = view.dialog.box
+        body = [e for e in view.all("text") if x <= e.centre[0] <= x + width
+                and y <= e.centre[1] <= min(y + height, controls[0].centre[1])]
+    else:
+        # On the live sheet the two layered panels often suppress dialog detection.
+        # The title, prompt, exact debit, cancel and active button must all agree.
+        titles = [e for e in view.elements if _clean(e.text) == "スキルカード削除"]
+        prompts = [e for e in view.all("text") if _clean(e.text) == "Pポイントを使用してスキルカードを削除しますか?"]
+        cancels = [e for e in view.all("button") if e.state == "secondary"
+                   and _clean(e.text) in ("キャンセル", "Xキャンセル", "×キャンセル")]
+        if (label != "削除" or controls[0].state != "primary" or not state.consult_delete_request
+                or len(titles) != 1 or len(prompts) != 1 or len(cancels) != 1
+                or not titles[0].centre[1] < prompts[0].centre[1] < min(cancels[0].centre[1], controls[0].centre[1])):
+            return None
+        body = [e for e in view.all("text") if titles[0].centre[1] < e.centre[1] < controls[0].centre[1]]
     prompts = [e for e in body if "スキルカードを削除しますか" in _clean(e.text)]
     if len(prompts) > 1:
         return None
@@ -3585,6 +3598,16 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
     before, after = (int(_clean(e.text)) for e in row)
     cost = produce_master.consult_cost("delete", count=state.consult_delete_count)
     return cost if before == state.p_points and cost and before - after == cost else None
+
+
+def _ranking_advanced(state: ProduceState) -> bool:
+    """A lingering ranking screen is not a second authorization for Next."""
+    for event in reversed(state.prior_history + state.history):
+        if event.get("screen") == "lesson_or_exam" or event.get("week") != state.week:
+            return False
+        if event.get("screen") == "exam_ranking" and event.get("planned_tap"):
+            return (event.get("recommendation") or {}).get("action") == "advance_exam_ranking"
+    return False
 
 
 async def _ranking_next(r: Run, v: View) -> El | None:
@@ -3629,6 +3652,10 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
     report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard, training_frame=frame)
+    if report["screen"] == "exam_ranking" and _ranking_advanced(state):
+        report.update(planned_tap=None, recommendation={"action": "wait_exam_transition",
+                                                        "reason": "already advanced this exam ranking"})
+        return report
     if report["screen"] == "exam_ranking" and not report.get("planned_tap") and hasattr(r, "frame"):
         if button := await _ranking_next(r, v):
             v.elements.append(button)
@@ -3660,6 +3687,17 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     preview = report["screen"] == "delete_pick" and rec.get("action") == "confirm_delete"
     modal = report["screen"] == "setup_modal" and rec.get("modal") == "スキルカード削除確認"
     payment = any("スキルカードを削除しますか" in _clean(e.text) for e in v.elements)
+    if (previous and previous[1] == "preview" and rec.get("action") == "cancel_delete"
+            and (report.get("planned_tap") or {}).get("missing_delete_target")):
+        return report
+    if payment and not modal and previous and previous[1] == "modal" and state.consult_delete_request:
+        buttons = [e for e in v.all("button") if _clean(e.text) == "削除" and e.state == "primary"]
+        if len(buttons) == 1 and not v.dialog:
+            modal, preview = True, False
+            rec = {"action": "confirm_delete_payment", "modal": "スキルカード削除確認"}
+            report.update(screen="setup_modal", recommendation=rec,
+                          planned_tap={"label": buttons[0].text, "point": list(buttons[0].centre),
+                                       "reason": f"confirm matched shop deletion {previous[0]}"})
     if (payment and not modal) or (previous and not (preview or modal)):
         report["planned_tap"] = None
         report["recommendation"] = {"action": "stop_unverified_delete", "reason": "Unexpected deletion confirmation"}
@@ -4406,7 +4444,14 @@ def scout_scene(
         budget = st.p_points
         bought_set = {tuple(s) for s in st.consult_bought_slots}
         avail_drinks = [d for d in cs.drinks if tuple(_slot_key(d.point)) not in bought_set]
-        avail_cards = [c for c in cs.cards if tuple(_slot_key(c.point)) not in bought_set]
+        from gk.agent import shop_target
+        avail_cards = shop_target.with_badges(v, [c for c in cs.cards if tuple(_slot_key(c.point)) not in bought_set])
+        reviewed = None
+        if confirm_primary and st.consult_selected_target and (st.campaign_origin or st.campaign_parent):
+            reviewed = shop_target.review_upgrade(v, st, cs.selected_name, avail_cards, _slot_key)
+            if reviewed:
+                avail_cards = reviewed
+        dlr = []
         actions_ranked: list[dict[str, Any]] = []
 
         affordable_drinks = [d for d in avail_drinks if d.price is None or d.price <= budget]
@@ -4491,6 +4536,20 @@ def scout_scene(
         # 3. If an item is ALREADY selected (`交換する` is `primary`), tap `交換する` instead of
         #    re-tapping the same card (which would open `スキルカード詳細`!).
         if confirm_primary and cs.confirm_el is not None:
+            if reviewed:
+                reranked, audit = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
+                best = reranked[0] if reranked else {}
+                if (best.get("kind") == "buy_card" and best.get("target") == cs.selected_name
+                        and best.get("slot") == st.consult_selected_target.get("slot")
+                        and best.get("price") == st.consult_selected_target.get("price")
+                        and best.get("delta_vs_base", 0) > 0):
+                    st.consult_selected_target = dict(best)
+                    result["parsed"]["reviewed_upgrade"] = best
+                    if audit:
+                        result["parsed"]["shop_forecast"] = audit
+                else:
+                    result["recommendation"] = {"action": "wait_shop", "reason": "upgraded preview did not win review"}
+                    return result
             if (st.restored_shop or st.campaign_origin or st.campaign_parent) and (
                     not st.consult_selected_target or not cs.selected_name
                     or resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")
@@ -4524,9 +4583,11 @@ def scout_scene(
                 }
                 return result
 
+        original_options = actions_ranked
+        actions_ranked, forecast = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
         if actions_ranked:
             best_a = actions_ranked[0]
-            result["recommendation"] = {"best": best_a, "options": actions_ranked}
+            result["recommendation"] = {"best": best_a, "options": original_options}
             result["planned_tap"] = {
                 "label": best_a["label"],
                 "point": best_a["point"],
@@ -4539,6 +4600,10 @@ def scout_scene(
                 "point": list(cs.exit_el.centre),
                 "reason": "exit 相談",
             }
+        if forecast and result.get("recommendation"):
+            result["recommendation"]["shop_forecast"] = forecast
+            if forecast.get("plans") and not actions_ranked:
+                result["recommendation"]["best"]["reason"] = "holding points minimizes worst forecast shortfall"
         return result
 
     if info.kind == "upgrade_pick":
@@ -7277,7 +7342,7 @@ async def produce_play(r: Run) -> str:
             screen = report["screen"]
             if screen == "exam_ranking" and not dry_run:
                 final_retry.remember_midterm(state, v)
-            if state.retry_context:
+            if state.retry_context and (report.get("recommendation") or {}).get("action") != "wait_exam_transition":
                 v = await final_retry.review(r, data_dir, state, guard, v, report)
             if screen == "setup_wizard" and (report.get("parsed") or {}).get("detected_card_id"):
                 resolved = exact_idol(state.idol)

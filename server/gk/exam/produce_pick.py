@@ -702,3 +702,18 @@ def rank_event_choices(
         state_json=json.dumps(dict(state), ensure_ascii=False),
         master=rm,
     )
+
+
+def shop_forecast(state_cfg: Mapping[str, Any], budget: int, actions: Sequence[Mapping[str, Any]], *,
+                  deals: int = DEFAULT_DEALS, seed0: int = DEFAULT_SEED0, workers: int | None = None):
+    """Conditional final values for the observed shelf. None means ordinary pricing still applies."""
+    if budget <= 0 or not actions:
+        return None
+    mod, lib, spec_json, master = _stage_payload(state_cfg)
+    if master is None or not hasattr(mod, "produce_shop_forecast"):
+        return None
+    model = _rust.resolve_policy_model(None, all_plans=True)
+    raw = [{key: row[key] for key in ("kind", "target", "price")} for row in actions]
+    return mod.produce_shop_forecast(lib, spec_json, int(budget), json.dumps(raw, ensure_ascii=False),
+                                     master, deals=max(1, int(deals)), seed0=int(seed0),
+                                     workers=_rust.rust_workers(workers), model=model)
