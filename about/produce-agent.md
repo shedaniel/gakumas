@@ -45,7 +45,7 @@ Live **定期公演『初』 レジェンド** progress: **Run #1 completed end-
 
 ## Replaying interruptions
 
-The [offline checks](../docs/setup.md#replay-produce-scene-sequences-offline) replay saved screens and record which controls the agent would actually use. The Week 13 reward check still opens the box once and closes the detail panel once when the screen fades and the close label arrives late. A full drink inventory can still stall after four unreadable choices. At the final ranking, a fresh copy of the same result can trigger a second **次へ** before the retry prompt arrives. The replay flags that extra action. A changed prompt asking for jewels stops the controller. These checks cover selected moments from saved runs and send no game input.
+The [offline checks](../docs/setup.md#replay-produce-scene-sequences-offline) replay saved screens and record which controls the agent would actually use. The Week 13 reward check still opens the box once and closes the detail panel once when the screen fades and the close label arrives late. A full drink inventory can still stall after four unreadable choices. A separate Week 13 replay checks that a stray © before the item name still leads to the same reward and that a new purchase prompt blocks further action. At the final ranking, a fresh copy of the same result can trigger a second **次へ** before the retry prompt arrives. The replay flags that extra action. A changed prompt asking for jewels stops the controller. These checks cover selected moments from saved runs and send no game input.
 
 ## What 未対応 means in a battle
 

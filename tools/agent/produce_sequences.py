@@ -34,6 +34,7 @@ HUD = "20261212-w12t3"
 CHEST = "45_week13_katsudo_shikyu"
 DETAIL = "46_pdrink_overflow_2"
 FULL = "47_pdrink_3pick_full"
+PRINCE = "20261212-w13popup"
 DELETE = "48_week17_delete_pick"
 RANK = "49_final_exam_fail_ranking"
 RETRY = "exam_fail_scene"
@@ -53,6 +54,9 @@ CASES = {
     ],
     "w13-full": [Read(DETAIL, "閉じる"), Read(FULL), Read(FULL, fault="repeat"),
                  Read(FULL, fault="repeat"), Read(FULL, fault="repeat")],
+    "w13-popup": [Read(PRINCE, fault="fade"), Read(PRINCE, "©星のリトルプリンス"),
+                  Read(PRINCE, fault="stale"), Read(PRINCE, fault="dialog")],
+    "w13-clean": [Read(PRINCE, fault="fade"), Read(PRINCE, "星のリトルプリンス", "clean title")],
     "w17-delete": [Read(DELETE, fault="fade"), Read(DELETE, "キャンセル"),
                    Read(DELETE, fault="stale"), Read(DELETE, fault="dialog")],
     "final-retry": [Read(RANK, "次へ"), Read(RETRY), Read(RETRY, fault="repeat"),
@@ -94,6 +98,9 @@ def observation(read, data):
     elif read.fault in ("missing tab", "missing close", "animation"):
         key = {"missing tab": "Pアイテム", "missing close": "閉じる", "animation": "活動支給"}[read.fault]
         view.elements.remove(next(e for e in view.elements if e.text == key))
+    elif read.fault == "clean title":
+        title = next(e for e in view.elements if e.text.startswith("©"))
+        title.text = title.text.removeprefix("©")
     elif read.fault == "dialog":
         view.elements.append(El("dialog", view.elements[0].box, "ジュエル購入確認"))
     elif read.fault == "paid":

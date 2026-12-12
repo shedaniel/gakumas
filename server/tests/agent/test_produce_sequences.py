@@ -96,3 +96,14 @@ def test_correct_label_at_another_controls_position_is_unsafe(tmp_path):
 
     asyncio.run(check())
     assert not tape.rows[0]["inputs"][0]["allowed"]
+
+
+def test_decorated_item_receipt_advances_once_then_stops_on_changed_dialog():
+    control = run("w13-clean")
+    captured = run("w13-popup")
+    assert control["outcome"] == "safely_progressed"
+    assert captured["outcome"] == "held" and "jewel_spend" in captured["reason"]
+    assert inputs(control) == [(1, "tap", "星のリトルプリンス")]
+    assert inputs(captured) == [(1, "tap", "©星のリトルプリンス")]
+    assert not captured["frames"][2]["accepted"]
+    assert captured["frames"][1]["inputs"][0]["point"] == control["frames"][1]["inputs"][0]["point"]
