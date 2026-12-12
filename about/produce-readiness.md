@@ -22,6 +22,8 @@ Week 17 stopped 13 times in the training menu and once before logging. The contr
 
 The offline controller replay now restores the 22 preceding actions of the second final. It uses the saved last hand, a held 楽観的+ preview, 天下無双's confirmation and two observations of the reduced hand. A second case removes the Focus line from the training preview and ranks that unreadable copy first. Both cases dismiss the preview once, confirm 天下無双 once and reproduce the recorded 25,124 → 53,725. The test substitutes recorded HUD values and rankings for live recognition and search. It verifies this sequence through the next play, leaving full unattended completion unproven.
 
+A further resume check covers the 19:54:27 attempt. Capture 11369 shows the final hand just before the stop. Captures 11370 and 11371 show the selected copy immediately afterward. The test withholds the first dismissal anchor because the failed OCR response was not archived, then uses the visible panel, SKIP button and marker on the next captured view. It joins that dismissal to the later verified play from the same retry. This is a reconstructed recovery across a gap.
+
 ### Evidence for the return to Home
 
 The [Agitato ending replay](../docs/setup.md#replay-the-archived-agitato-ending-offline) now links one verified free retry request and confirmation to an offline controller sequence from the daily reset through completion. The recorded outcome was S, 13,607. The controller dismisses the reset, matches the title and bonus, resumes the linked campaign, advances the official failure and grade, saves the memory photo, generates one memory and leaves the summary. Repeated photo and generation prompts produce no duplicate action. A changed fee and a memory overwrite are refused.
@@ -30,6 +32,6 @@ The original battle is represented by its trace, and the model decision uses its
 
 ## What would establish unattended play
 
-- Recover from the missing dismissal target in the attempt that began at 19:54:27 using fresh evidence, then verify the next play. Cover the five battle timeouts through the next action and its observed effect. Verify that persistent ambiguity still prevents input.
+- Cover the five battle timeouts through the next action and its observed effect. Verify that persistent ambiguity still prevents input.
 - Connect setup, all 18 weeks, the final and the result flow in one guarded controller run. Keep the original observations across the midterm and Week 16 reward, training payments, retry and daily reset. Require a fresh Home observation after the completed exit. No manual input, resumed checkpoints, duplicate actions or unverified spending may count as success.
 - For each unchanged controller version, report **unassisted completions divided by all monitored campaigns started**, with the counts and a 95% binomial confidence interval. Count restarts within a campaign once as an interrupted campaign. Show cancellations and safe refusals separately, and track score, final placement and any unsafe attempts independently. Exclude dry runs and synthetic replays. This campaign changed during recovery, so it provides no success-rate estimate for the current version.

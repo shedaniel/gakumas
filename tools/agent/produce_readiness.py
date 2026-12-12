@@ -253,7 +253,7 @@ CHECKS = {
     "status-overlay": ("component", "exam_resume.status_close_is_not_a_diagonal_text_glyph",
                        "exam_resume.status_overlay_requires_circle_and_status_lines"),
     "generated-copies": ("component", "training_instances.generated_sleepy_metadata_is_not_a_training_effect"),
-    "deselection-stage": ("unsupported",),
+    "deselection-stage": ("resume", "exam_recovery_journey.195427_deselection_resumes_to_verified_play"),
     "daily-reset": ("resume", *ROLLOVER, "day_reset.exact_controls", "day_reset.ignore_only_proven_completed_trace"),
     "reset-title": ("resume", *ROLLOVER, "day_reset.exact_controls"),
     "reset-login": ("resume", *ROLLOVER, "day_reset.exact_controls"),

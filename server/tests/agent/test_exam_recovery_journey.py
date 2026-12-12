@@ -45,8 +45,29 @@ def test_carry_needs_complete_evidence():
 @pytest.mark.parametrize("missing", [True, False], ids=["unreadable-copy","ordinary-copy"])
 def test_retry_last_turn_reaches_next_verified_play(tmp_path,monkeypatch,missing):
     """Images and trace from the same retry. Inject a missing effect into one replay of the lift."""
+    journey(tmp_path,monkeypatch,missing=missing)
+
+
+def test_195427_deselection_resumes_to_verified_play(tmp_path,monkeypatch):
+    """11369 precedes the stop; the same lifted card survives in 11370 and 11371.
+    The old failing HUD output is missing. Withhold its anchor once on the actual
+    held preview and join the recorded later continuation after one dismissal.
+    """
+    path, = (CONFIG.data/"produce/runs").glob("20261212-195427-*Agitato*.json")
+    segment = json.loads(path.read_text())
+    assert segment["status"] == "failed"
+    before, held, settled = [recorded(n)[0]["ts"] for n in (11369,11370,11371)]
+    assert segment["started_at"] < before < segment["updated_at"] < held < settled
+    journey(tmp_path,monkeypatch,lost_stage=True)
+
+
+def journey(tmp_path,monkeypatch,*,missing=False,lost_stage=False):
     plain, winner = "楽観的+", "天下無双"
-    frames = {i:recorded(i) for i in (11383,11407,11409,11410,11411,11412)}
+    preview = 11370 if lost_stage else 11383
+    opening = 11369 if lost_stage else 11409
+    frames = {i:recorded(i) for i in (opening,preview,11407,11409,11410,11411,11412)}
+    if lost_stage:
+        frames[11371] = recorded(11371)
     if missing:
         raw = frames[11383][0]
         raw["elements"] = [e for e in raw["elements"] if e.get("text") != "集中+1"]
@@ -70,12 +91,12 @@ def test_retry_last_turn_reaches_next_verified_play(tmp_path,monkeypatch,missing
     monkeypatch.setattr(road,"current_battle",lambda _:dict(idol=cfg["idol"],stage_key="produce-final",trace=path.name))
     measured = []
     actions = []
-    current = 11409
+    current = opening
     def labels(i, row):
         els = View.parse(frames[i][0]).elements
         return [(n,next(e.centre[0] for e in els if e.text==n and e.kind!="tile")*frames[i][1].shape[1])
                 for n in row["hand"]]
-    initial = labels(11407, first)
+    initial = labels(11369 if lost_stage else 11407, first)
     result = labels(11411, after)
 
     def hud():
@@ -84,7 +105,7 @@ def test_retry_last_turn_reaches_next_verified_play(tmp_path,monkeypatch,missing
         img = frames[current][1]
         skip = road.battle_skip_button(View.parse(frames[current][0]))
         return dict(data["hud"],turns_left=1,type="vi",mult=1982,hand=list(result if played else initial),
-                    hand_partial=False,skip=bool(skip),select=current in (11383,11410),frame=img,
+                    hand_partial=False,skip=bool(skip),select=current in (preview,11371,11410),frame=img,
                     deselect=(img.shape[1]/2,skip.box[1]*img.shape[0]*.45))
 
     async def frame():
@@ -92,12 +113,19 @@ def test_retry_last_turn_reaches_next_verified_play(tmp_path,monkeypatch,missing
 
     async def poke(x,y):
         nonlocal current
-        if current == 11409:
+        if current in (opening,11409):
             name = min(initial,key=lambda a:abs(x-a[1]))[0]
             actions.append(("select",name))
-            current = {plain:11383,winner:11410}[name]
-        elif current == 11383:
-            assert (x,y) == hud()["deselect"]
+            current = {plain:preview,winner:11410}[name]
+        elif current in (preview,11371):
+            if lost_stage:
+                assert current == 11371
+                img = frames[current][1]
+                panel = battle_targets.tooltip(img)
+                assert battle_targets.selected_card(img,initial[1][1])
+                assert panel[0] < x < panel[0]+panel[2] and 0 < y < panel[1]
+            else:
+                assert (x,y) == hud()["deselect"]
             actions.append(("dismiss",plain))
             current = 11409
         else:
@@ -108,13 +136,16 @@ def test_retry_last_turn_reaches_next_verified_play(tmp_path,monkeypatch,missing
     async def read(*a,**kw):
         nonlocal current
         out = hud()
-        if current == 11411:
+        if lost_stage and current == preview:
+            out.update(skip=False,deselect=None)
+            current = 11371
+        elif current == 11411:
             current = 11412
         return out
 
     async def title(r,f,regions):
         # Simulate crop OCR from the archived full-frame boxes.
-        assert current in (11383,11410)
+        assert current in (preview,11410)
         top = battle_targets.tooltip(f)[1]
         return {"title":[dict(text=e.text,box=[e.box[0]*f.shape[1],e.box[1]*f.shape[0],
                                            e.box[2]*f.shape[1],e.box[3]*f.shape[0]])
