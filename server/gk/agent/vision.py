@@ -506,6 +506,14 @@ def _segments(el: Element, texts: list[Element]) -> list[Element]:
     control such as スキルカード ✦ Pアイテム ✦ Pドリンク); labels close together join in reading order, e.g.
     "× 閉じる". Separator glyphs between segments are dropped."""
     texts = sorted(texts, key=lambda t: t.box[0])
+    # Nested button candidates can overlap completely yet enclose different labels.
+    # Keep the measured text, never clip or extrapolate a control from those bounds.
+    def raw_texts() -> list[Element]:
+        return [Element("timer" if TIMER.match(t.text) else "text", t.box, t.text, t.score)
+                for t in texts if t.box[2] > 0 and t.box[3] > 0]
+
+    if not texts or any(t.box[2] <= 0 or t.box[3] <= 0 or not _inside(t.box, el.box) for t in texts):
+        return raw_texts()
     height = max(t.box[3] for t in texts)
     words = [t for t in texts if not set(t.text.replace(" ", "")) <= SEPARATORS] or texts
     groups = [[words[0]]]
@@ -520,6 +528,9 @@ def _segments(el: Element, texts: list[Element]) -> list[Element]:
     x, y, w, h = el.box
     ends = [(g[0].box[0], g[-1].box[0] + g[-1].box[2]) for g in groups]
     edges = [x] + [round((e1 + s2) / 2) for (_, e1), (s2, _) in zip(ends, ends[1:])] + [x + w]
+    if any(x1 <= x0 or any(not _inside(t.box, (x0, y, x1-x0, h)) for t in group)
+           for group, x0, x1 in zip(groups, edges, edges[1:])):
+        return raw_texts()
     return [Element(el.kind, (x0, y, x1 - x0, h), " ".join(t.text for t in g), g[0].score, el.fill, el.state,
                     el.badge) for g, x0, x1 in zip(groups, edges, edges[1:])]
 

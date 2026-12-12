@@ -312,6 +312,8 @@ In W7 Dance, the third menu bar on a held 演出計画 frame had 76 bright pixel
 
 The orange floor and SELECT marker joined into a single shape on Dance turns 4 and 6. On turn 6 the merged 102 × 49 region failed the shape check. A second HSV range of (9,140,230) to (24,255,255) separated a 62 × 37 marker, six pixels from its OCR centre. A broader first pass remains useful for darker scenes. Applying the same shape checks to both masks rejects the short orange strip seen near a neighbouring card on turn 3.
 
+A W7 hand crop grouped two labels and a cost inside a narrower control. Its first computed segment ran backwards by 113 pixels. This reversed the hand order and put the right card beyond its visible edge. Returning the measured raw labels recovered centres at 190 and 352, close to the measured strip centres at 188.5 and 351.5. The same repair corrected another capture with a negative width of 52 pixels.
+
 W7 map OCR read the small SP badge above Vocal as 金. Looking for that text by itself would confuse unrelated labels. The badge’s white border, blue-purple upper half and pink lower half distinguish it from ordinary tile art. The same map placed 21.4% in a tall icon box and the other percentages in short text boxes. Their bounding boxes overlap within each row even though their centres differ.
 
 On December 12 at 18:43:40 JST the final setup logged turn 11 as Da. The 18:49:33 action read Da 924%, then 18:49:41 read Vi 924%. Rejecting the number for Vi still allowed its colour label to overwrite Da. The only multiplier matching 924% was Da, also the scheduled type. Keeping it restores the original Vo/Da/Vi counts of 3/4/5.
