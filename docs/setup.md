@@ -487,6 +487,21 @@ server/.venv/bin/python tools/exam/agitato_offer_check.py --read "$out/offers.js
 
 Use a new output path. The second command summarizes saved scores without the model or a build. Use `--pairs 2` for a smoke test. Each of five decks gets that many matched fast and 128-rollout searched finals, then 2,048 additional fast deals. The [report](../about/agitato-offer-check.md) explains the paired differences, short screens and limits of the replay.
 
+### Compare adaptive and fixed offer budgets
+
+Use the [W15 and W16 replay](#check-the-w15-and-w16-card-rankings) inputs, release libraries and server Python environment with NumPy. Run from the repository root. Each stage uses one worker. Allow roughly 15 minutes total on the December host.
+
+```sh
+export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1
+out=$(mktemp -d)
+nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --test
+nice -n 15 server/.venv/bin/python tools/exam/agitato_offer_check.py --seed 13080000 --pairs 96 --save "$out/search.json"
+nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --seed 13200000 --blocks 512 --save "$out/quick.json"
+nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --read "$out/quick.json" --search "$out/search.json" --timing 16
+```
+
+The [analysis](../tools/exam/agitato_adaptive.py) compiles its [standalone Rust driver](../tools/exam/agitato_adaptive.rs) in a temporary directory for each command. Use new output paths. Each quick block is 256 keyed deals for each of five decks. Another 8,192 per deck are reserved for independent quick comparisons. The analysis rejects overlapping quick and search seeds. It uses only the searched scores from the search file. With `--timing N` it also reruns the first N long blocks incrementally for both pages, checking picks, costs and stopping depths against the cached replay. Omit timing to analyze saved files without the model or captures. For a smoke test use `--pairs 2`, `--blocks 2` and `--timing 1`. See the [results](../about/agitato-adaptive.md) for the stopping rules, matched budgets and limits.
+
 ### Recheck the parked Agitato W5 shop offline
 
 From the repository root, with the release `gk-py` extension built and the saved data available, run `GK_DATA="$PWD/data" server/.venv/bin/python tools/agent/w5_checkpoint.py --deals 256`. The script reads six `$GK_DATA/produce/runs/20261212-<stamp>-初-legend-葛城リーリヤ_Agitato_.json` snapshots, using stamps 101537, 102424, 104807, 105104, 105918 and 110428. It also needs `$GK_DATA/produce/reviews/20261212-101537-offers/1797073504183.json` and the `20261212-110428-held.json` and `20261212-110428-prestop.json` gateway scenes in the reviews directory. Pass `--out <new-review.json>` to create an offline report. The command refuses to overwrite any file. The original 256-deal review is `data/produce/reviews/20261212-110428-offline-256.json`. From `server/`, run `GK_DATA="$PWD/../data" uv run --no-project --with pytest -- python -m pytest tests/agent/test_w5_checkpoint.py` to check the local evidence.
