@@ -14,6 +14,7 @@
 //! - Skill-card offer reroll decision ([`reroll`])
 //! - Fast deterministic 18-week `定期公演『初』 レジェンド` produce emulator ([`sim`])
 
+pub mod event;
 pub mod guard;
 pub mod master;
 pub mod pick;

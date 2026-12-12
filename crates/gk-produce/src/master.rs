@@ -534,6 +534,8 @@ pub struct EventSuggestionRecord {
     #[serde(default)]
     pub stat: Option<String>,
     #[serde(default)]
+    pub granted_card_id: Option<String>,
+    #[serde(default)]
     pub action: Option<String>,
     #[serde(default)]
     pub p_point_cost: i32,

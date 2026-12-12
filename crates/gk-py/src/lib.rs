@@ -3181,6 +3181,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_marginal_hp_eval, m)?)?;
     m.add_function(wrap_pyfunction!(produce_battle_utility_for_week, m)?)?;
     m.add_function(wrap_pyfunction!(produce_challenge_triggers, m)?)?;
+    m.add_function(wrap_pyfunction!(produce::produce_event_decision, m)?)?;
     m.add_function(wrap_pyfunction!(produce_score_event_choice, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_event_choices, m)?)?;
     m.add_function(wrap_pyfunction!(guard_classify_danger, m)?)?;

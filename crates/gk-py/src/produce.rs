@@ -1340,16 +1340,32 @@ pub fn produce_score_event_choice<'py>(
     tooltip: Option<&str>,
     state_json: &str,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Py<PyDict>> {
+) -> PyResult<Py<PyAny>> {
     let state: EventEvalState = serde_json::from_str(state_json)
         .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
     let sc = score_event_choice(text, tooltip, &state, master.map(|m| m.inner.as_ref()));
-    let d = PyDict::new(py);
-    d.set_item("choice_index", sc.choice_index)?;
-    d.set_item("score", sc.score)?;
-    d.set_item("matched_effect_id", sc.matched_effect_id.as_deref())?;
-    d.set_item("trouble_penalty", sc.trouble_penalty)?;
-    Ok(d.unbind())
+    to_py_json(py, &sc)
+}
+
+#[pyfunction]
+#[pyo3(signature = (items, state_json, supported_scenario, prior_json=None, master=None))]
+pub fn produce_event_decision<'py>(
+    py: Python<'py>,
+    items: &Bound<'py, PyAny>,
+    state_json: &str,
+    supported_scenario: bool,
+    prior_json: Option<&str>,
+    master: Option<&PyProduceMaster>,
+) -> PyResult<Py<PyAny>> {
+    let scene = py_any_to_scene(items)?;
+    let state = serde_json::from_str(state_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
+    let prior = prior_json.map(serde_json::from_str).transpose()
+        .map_err(|e| PyValueError::new_err(format!("invalid prior_json: {e}")))?;
+    let decision = gk_produce::event::decide(
+        &scene, &state, master.map(|m| m.inner.as_ref()), prior, supported_scenario,
+    );
+    to_py_json(py, &decision)
 }
 
 #[pyfunction]
@@ -1359,22 +1375,13 @@ pub fn produce_rank_event_choices<'py>(
     choices_json: &str,
     state_json: &str,
     master: Option<&PyProduceMaster>,
-) -> PyResult<Vec<Py<PyDict>>> {
+) -> PyResult<Py<PyAny>> {
     let choices: Vec<EventChoiceInput> = serde_json::from_str(choices_json)
         .map_err(|e| PyValueError::new_err(format!("invalid choices_json: {e}")))?;
     let state: EventEvalState = serde_json::from_str(state_json)
         .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
     let ranked = rank_event_choices(&choices, &state, master.map(|m| m.inner.as_ref()));
-    let mut out = Vec::with_capacity(ranked.len());
-    for sc in ranked {
-        let d = PyDict::new(py);
-        d.set_item("choice_index", sc.choice_index)?;
-        d.set_item("score", sc.score)?;
-        d.set_item("matched_effect_id", sc.matched_effect_id.as_deref())?;
-        d.set_item("trouble_penalty", sc.trouble_penalty)?;
-        out.push(d.unbind());
-    }
-    Ok(out)
+    to_py_json(py, &ranked)
 }
 
 // ───────────────────────────── Produce safety guardrails ─────────────────────────────

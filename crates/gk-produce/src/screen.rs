@@ -1277,6 +1277,7 @@ pub struct EventChoices {
     pub choices: Vec<UiTarget>,
     pub selected_choice: Option<UiTarget>,
     pub selected_index: Option<usize>,
+    pub ambiguous_selection: bool,
     pub choice_tooltips: BTreeMap<usize, String>,
     pub tooltip_text: Option<String>,
     pub skip_el: Option<UiTarget>,
@@ -8381,6 +8382,7 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
     }
     choice_indices.sort_by(|&a, &b| items[a].centre()[1].total_cmp(&items[b].centre()[1]));
 
+    let mut ambiguous_selection = false;
     let mut selected_choice: Option<UiTarget> = None;
     let mut selected_index: Option<usize> = None;
     for (pos, &ci) in choice_indices.iter().enumerate() {
@@ -8388,9 +8390,12 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         let cy = e.centre()[1];
         let has_arrow = arrow_ys.iter().any(|&ay| (ay - cy).abs() < 0.04);
         if e.state == "primary" || has_arrow {
+            if selected_index.is_some() {
+                ambiguous_selection = true;
+                break;
+            }
             selected_choice = Some(UiTarget::from_item(ci, e));
             selected_index = Some(pos);
-            break;
         }
     }
 
@@ -8478,6 +8483,7 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         choices,
         selected_choice,
         selected_index,
+        ambiguous_selection,
         choice_tooltips,
         tooltip_text,
         has_skip: skip_el.is_some(),

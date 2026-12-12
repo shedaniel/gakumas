@@ -719,3 +719,16 @@ For post-midterm and delayed lesson recovery checks, run `cd server && uv run --
 **Shop forecast build.** Build the shared Rust module `crates/gk-produce/src/shop_forecast.rs` with `cargo build --release -p gk-py` from the repository root and use the ordinary extension installation procedure. Run `cargo test -p gk-produce --test shop_forecast` against the staged master data. See the decision policy for the conditional comparison.
 
 **Shop execution and final transitions.** With the combined extension in place, run `cd server && GK_DATA="$PWD/../data" GK_RUST_WORKERS=1 uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_shop_target.py tests/agent/test_shop_journey.py tests/agent/test_controller_recovery_chain.py tests/agent/test_produce_sequences.py tests/agent/test_final_retry.py`. The optional released-extension check uses the saved 162741 run and controlled test offers. `server/.venv/bin/python tools/agent/produce_sequences.py --case final-repeat` from the repo root must report a hold after one Next. This harness never contacts the game.
+
+## Event preview checks
+
+Update the controller and Rust extension together. An older binding without `produce_event_decision` withholds event choices. The normal master extraction now preserves the separately granted card ID. The current pin's older extracts are supported. From the root run the following offline checks with the installed master and Python environment.
+
+```sh
+PYO3_PYTHON="$PWD/server/.venv/bin/python" nice -n 19 cargo build --locked -j 1 -p gk-py
+nice -n 19 cargo test --locked -j 1 -p gk-produce --test produce_tests --test screen_tests event -- --test-threads=1
+cd server
+GK_PY_SO="$PWD/../target/debug/libgk_py.so" GK_DATA="$PWD/../data" nice -n 19 uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_event_review.py tests/agent/test_produce.py tests/exam/test_produce_master.py -k event
+```
+
+To reproduce the [W15 inference](display.md#week-15-class-dialogue) from the repo root run `nice -n 19 server/.venv/bin/python tools/exam/agitato_class.py`. It uses `data/master/cards.json` and the archived `data/produce/runs/20261212-{164107,092213}-*Agitato*.json` snapshots. It fetches four pinned YAML tables into memory. For offline use, pass `--raw-dir DIR` with ProduceStory, ProduceStoryGroup, ProduceStepEventDetail and ProduceStepEventSuggestion as individual .yaml files from that pin. Keep these files outside Git. The test replay uses reconstructed previews. The original history check skips if the archive is absent.

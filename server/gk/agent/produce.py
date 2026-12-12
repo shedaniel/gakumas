@@ -2790,34 +2790,60 @@ def _drink_eval_dict(ev: produce_pick.DrinkPickEval) -> dict[str, Any]:
     }
 
 
+def _event_state(state: ProduceState) -> dict[str, Any]:
+    return {
+        "stamina": state.stamina, "max_stamina": state.max_stamina, "p_points": state.p_points,
+        "drinks_count": len(state.drinks), "max_drinks": produce_pick.DEFAULT_MAX_DRINK_SLOTS,
+        "stats": state.stats, "stat_weights": state.stat_weights, "stat_cap": LEGEND_STAT_CAPS["vo"],
+        "week": state.week, "plan": state.known_plan or None, "family": state.family,
+    }
+
+
+def _event_rows(choices: Sequence[El], ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for row in ranked:
+        choice = choices[row["choice_index"]]
+        row.update(
+            kind="event", target=choice.text, available=choice.state != "dim",
+            reason=row.get("effect_summary") or "Unknown effect",
+        )
+    return ranked
+
+
 def _event_options(
     choices: Sequence[El],
     state: ProduceState,
     tooltips: Mapping[int, str] | None,
 ) -> list[dict[str, Any]]:
-    """Keep Rust's ranking and original indices together for both tapping and telemetry."""
-    tips = tooltips or {}
+    supported = state.scenario == DEFAULT_SCENARIO and state.difficulty == DEFAULT_DIFFICULTY
     ranked = produce_pick.rank_event_choices(
-        # OCR can split a marker across words (e.g. トラブル 追加). Keep original text for display.
-        [{"text": _clean(el.text), "tooltip": _clean(tips.get(i, ""))} for i, el in enumerate(choices)],
-        {
-            "stamina": state.stamina, "max_stamina": state.max_stamina, "p_points": state.p_points,
-            "drinks_count": len(state.drinks), "max_drinks": produce_pick.DEFAULT_MAX_DRINK_SLOTS,
-            "stats": state.stats, "stat_weights": state.stat_weights, "stat_cap": LEGEND_STAT_CAPS["vo"],
-            "week": state.week, "plan": state.plan, "family": state.family,
-        },
+        [{"text": _clean(el.text), "tooltip": (tooltips or {}).get(i)} for i, el in enumerate(choices)],
+        _event_state(state), data=None if supported else {},
     )
-    for row in ranked:
-        idx = row["choice_index"]
-        choice = choices[idx]
-        row.update(
-            kind="event", target=choice.text, available=choice.state != "dim",
-            reason=" · ".join(filter(None, (
-                tips.get(idx), "Master data" if row["matched_effect_id"] else "Screen text",
-                "Trouble card penalty" if row["trouble_penalty"] else None,
-            ))),
-        )
-    return ranked
+    return _event_rows(choices, ranked)
+
+
+def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, Any]) -> None:
+    """Only the immediately preceding event step can supply preview evidence."""
+    previous = st.history[-1] if st.history else {}
+    prior = (previous.get("recommendation") or {}).get("review") if previous.get("screen") == "event_choice" else None
+    decide = getattr(_rust.load(), "produce_event_decision", None)
+    if decide is None:
+        result["recommendation"] = {"action": "wait_event_effects", "reason": "Event evaluator unavailable"}
+        return
+    rec = decide(
+        v, json.dumps(_event_state(st)), st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY,
+        json.dumps(prior) if prior else None, produce_master._rust_master(),
+    )
+    result["recommendation"] = rec
+    _event_rows(ev.choices, rec["ranked"])
+    if rec["action"] in ("preview_choice", "confirm_choice"):
+        pick = ev.choices[rec["choice_index"]]
+        rec["choice"] = pick.text
+        result["planned_tap"] = {
+            "label": pick.text, "point": list(pick.centre),
+            "reason": "confirm event choice (2nd tap)" if rec["action"] == "confirm_choice"
+            else "preview event choice (1st tap)",
+        }
 
 
 def choose_event_option(
@@ -2826,8 +2852,11 @@ def choose_event_option(
     *,
     tooltips: Mapping[int, str] | None = None,
 ) -> El | None:
-    """Return the highest-rated enabled choice, or no target when all are dimmed."""
-    return next((choices[r["choice_index"]] for r in _event_options(choices, state, tooltips) if r["available"]), None)
+    """A winner requires a score for every enabled answer."""
+    rows = [r for r in _event_options(choices, state, tooltips) if r["available"]]
+    if not rows or any(row["score"] is None for row in rows):
+        return None
+    return choices[rows[0]["choice_index"]]
 
 
 _choose_event_option = choose_event_option
@@ -4679,31 +4708,8 @@ def scout_scene(
     if info.kind == "event_choice":
         ev = parse_event_screen(v)
         result["parsed"] = ev.to_dict()
-        if ev.selected_choice is not None and ev.selected_choice.state != "dim":
-            # Two-tap confirmation: choice is already previewed (orange `primary` / `>>`), tap again to confirm.
-            pick = ev.selected_choice
-            result["recommendation"] = {"action": "confirm_choice", "choice": pick.text}
-            result["planned_tap"] = {
-                "label": pick.text,
-                "point": list(pick.centre),
-                "reason": "confirm event choice (2nd tap)",
-            }
-        elif ev.choices:
-            ranked = _event_options(ev.choices, st, ev.choice_tooltips)
-            best = next((row for row in ranked if row["available"]), None)
-            if best is None:
-                result["recommendation"] = {"action": "no_available_choice", "ranked": ranked}
-                return result
-            pick = ev.choices[best["choice_index"]]
-            result["recommendation"] = {
-                "action": "choose", "choice": pick.text, "choice_index": best["choice_index"],
-                "score": best["score"], "ranked": ranked,
-            }
-            result["planned_tap"] = {
-                "label": pick.text,
-                "point": list(pick.centre),
-                "reason": "preview event choice (1st tap)",
-            }
+        if ev.choices:
+            _review_event(v, ev, st, result)
         elif ev.skip_el is not None:
             result["recommendation"] = {"action": "skip"}
             result["planned_tap"] = {"label": ev.skip_el.text, "point": list(ev.skip_el.centre), "reason": "skip dialogue"}

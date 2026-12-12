@@ -20,7 +20,7 @@ use thiserror::Error;
 
 use crate::sim::{ChallengeLoadout, ChallengeTriggers};
 use crate::master::{
-    EventChoiceEffect, IdolPlanInfo, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
+    EventSuggestionRecord, IdolPlanInfo, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, LEGEND_TOTAL_WEEKS,
     ProduceMaster, StatMap,
 };
 
@@ -3375,28 +3375,52 @@ pub struct EventChoiceInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventChoiceScore {
     pub choice_index: usize,
-    pub score: f64,
+    pub score: Option<f64>,
     pub matched_effect_id: Option<String>,
     pub trouble_penalty: bool,
+    pub effect_source: String,
+    pub effect_summary: Option<String>,
 }
 
-fn match_event_effect(
+fn event_text(text: &str) -> String {
+    crate::master::norm_text(text)
+        .replace('＋', "+")
+        .replace('％', "%")
+        .replace('（', "(")
+        .replace('）', ")")
+        .replace("体カ", "体力")
+}
+
+// Search is deliberately stricter than the public fuzzy lookup. A single
+// changed stat, family or digit can identify an entirely different reward.
+fn match_event_effect<'a>(
     text: &str,
-    phase: Option<&str>,
-    plan: Option<&str>,
-    master: &ProduceMaster,
-) -> Option<EventChoiceEffect> {
-    let tries = [(phase, plan), (None, plan), (None, None)];
-    for (ph, pl) in tries {
-        let hits = master.event_choice_effects(text, None, ph, pl, 0.55, 1);
-        if let Some(first) = hits.into_iter().next() {
-            return Some(first);
-        }
+    state: &EventEvalState,
+    master: &'a ProduceMaster,
+) -> Option<&'a EventSuggestionRecord> {
+    if master.scenario.id != "produce-006" {
+        return None;
     }
-    None
+    let week = master.week_schedule(state.week)?;
+    let phase = week.event_phase.as_deref()?;
+    if state.event_phase.as_deref().is_some_and(|p| p != phase) {
+        return None;
+    }
+    let plan = state.plan.as_deref().filter(|p| !p.is_empty())?;
+    let query = event_text(text);
+    let mut hits = master.events.suggestions.iter().filter(|s| {
+        s.phase.as_deref() == Some(phase)
+            && s.plan.as_deref() == Some(plan)
+            && s.kind.as_ref().is_some_and(|k| week.steps.contains(k))
+            && !s.effects.is_empty()
+            && !query.is_empty()
+            && event_text(&s.text) == query
+    });
+    let hit = hits.next()?;
+    hits.next().is_none().then_some(hit)
 }
 
-fn score_structured_event_effect(eff: &EventChoiceEffect, state: &EventEvalState) -> f64 {
+fn score_structured_event_effect(eff: &EventSuggestionRecord, state: &EventEvalState) -> f64 {
     let max_hp = state.max_stamina.max(1);
     let hp_ratio = state.stamina as f64 / max_hp as f64;
     let low_hp = state.stamina < ((max_hp as f64 * 0.40) as i32).max(10);
@@ -3516,21 +3540,19 @@ pub fn score_event_choice(
         format!("{raw_text} / {tip_text}")
     };
 
-    let resolved_phase: Option<String> = state.event_phase.clone().or_else(|| {
-        master
-            .and_then(|m| m.week_schedule(state.week))
-            .and_then(|s| s.event_phase.clone())
-    });
-    let plan = state.plan.as_deref().filter(|p| !p.is_empty());
-
+    let combined = event_text(&combined);
+    let has_trouble = TROUBLE_ADD_MARKERS.iter().any(|m| combined.contains(m));
     let eff = master.and_then(|m| {
-        match_event_effect(&combined, resolved_phase.as_deref(), plan, m).or_else(|| {
-            if !tip_text.is_empty() {
-                match_event_effect(tip_text, resolved_phase.as_deref(), plan, m)
-            } else {
-                None
-            }
-        })
+        // A preview overrides the dialogue. Simulator inputs can instead
+        // carry the complete effect on the row and only its cost in the tip.
+        let text = if tip_text.is_empty() || tip_text.starts_with("体力-") || tip_text.starts_with("Pポイント-") {
+            raw_text
+        } else {
+            tip_text
+        };
+        let query = event_text(text);
+        let query = query.strip_suffix("トラブル追加").unwrap_or(&query);
+        match_event_effect(query, state, m)
     });
 
     let max_hp = state.max_stamina.max(1);
@@ -3542,51 +3564,93 @@ pub fn score_event_choice(
         LEGEND_STAT_CAP as f64
     };
 
-    let (mut score, matched_id) = if let Some(ref e) = eff {
-        (score_structured_event_effect(e, state), Some(e.id.clone()))
+    let mut result = EventChoiceScore {
+        choice_index: 0,
+        score: None,
+        matched_effect_id: None,
+        trouble_penalty: has_trouble,
+        effect_source: "unknown".into(),
+        effect_summary: None,
+    };
+    let score = if let Some(e) = eff {
+        // Earlier produce-006 extracts omitted the separate produceCardId.
+        // Every school/outing change in the pin adds 眠気. A new extract
+        // carries the grant explicitly, including an empty ID for no grant.
+        let trouble = match e.granted_card_id.as_deref() {
+            Some("p_card-00-acc-0_002") => true,
+            Some("") => false,
+            Some(_) => return result,
+            None => e.action.as_deref().is_some_and(|a| a.starts_with("change_")),
+        };
+        if has_trouble && !trouble {
+            return result;
+        }
+        result.trouble_penalty = trouble;
+        let mut summary = e.text.clone();
+        if e.stamina_cost > 0 {
+            summary.push_str(&format!(" / 体力-{}", e.stamina_cost));
+        }
+        if e.p_point_cost > 0 {
+            summary.push_str(&format!(" / Pポイント-{}", e.p_point_cost));
+        }
+        if trouble {
+            summary.push_str(" / 眠気追加");
+        }
+        result.effect_source = "master".into();
+        result.effect_summary = Some(summary);
+        result.matched_effect_id = Some(e.id.clone());
+        score_structured_event_effect(e, state)
     } else {
+        // A truncated structured effect or out-of-scope master row must
+        // never become a generic card reward or a free stat increase.
+        if combined.contains("関係の") || combined.contains("チェンジ") || combined.contains("上昇") {
+            return result;
+        }
         let mut s = 0.0;
-        if combined.contains("体力+") || combined.contains("体力＋") || combined.contains("体力回復") || combined.contains("回復") {
+        let mut known = has_trouble;
+        if combined.contains("体力+") || combined.contains("体力回復") || combined.contains("分回復") {
+            known = true;
             s += if low_hp { 55.0 } else { 12.0 };
         }
         if combined.contains("体力-") || combined.contains("体力－") || combined.contains("体力消費") {
+            known = true;
             s -= if low_hp { 50.0 } else { 6.0 };
         }
-        if combined.contains("Pポイント+") || combined.contains("Pポイント＋") {
+        if combined.contains("Pポイント+") {
+            known = true;
             s += 18.0;
         }
-        if combined.contains("Pドリンク") {
-            s += if drink_slots_open { 28.0 } else { 8.0 };
-        }
-        if combined.contains("スキルカード") {
-            s += 18.0;
+        if combined.contains("獲得") {
+            if combined.contains("Pドリンク") {
+                known = true;
+                s += if drink_slots_open { 28.0 } else { 8.0 };
+            }
+            if combined.contains("スキルカード") {
+                known = true;
+                s += 18.0;
+            }
         }
         for (st_key, markers) in [
-            ("vo", &["Vo+", "Vo＋", "ボーカル+", "ボーカル＋", "ボーカル上昇"][..]),
-            ("da", &["Da+", "Da＋", "ダンス+", "ダンス＋", "ダンス上昇"][..]),
-            ("vi", &["Vi+", "Vi＋", "ビジュアル+", "ビジュアル＋", "ビジュアル上昇"][..]),
+            ("vo", ["Vo+", "ボーカル+"]),
+            ("da", ["Da+", "ダンス+"]),
+            ("vi", ["Vi+", "ビジュアル+"]),
         ] {
             if markers.iter().any(|m| combined.contains(m)) {
-                let head = (stat_cap - state.stats.get(st_key)).max(0.0);
-                if head > 0.0 {
+                known = true;
+                if state.stats.get(st_key) < stat_cap {
                     s += 24.0 * state.stat_weights.get(st_key);
                 }
             }
         }
-        (s, None)
+        if !known {
+            return result;
+        }
+        result.effect_source = "screen".into();
+        result.effect_summary = Some(if tip_text.is_empty() { raw_text } else { tip_text }.into());
+        s
     };
-
-    let trouble_penalty = TROUBLE_ADD_MARKERS.iter().any(|m| combined.contains(m));
-    if trouble_penalty {
-        score -= 50.0;
-    }
-
-    EventChoiceScore {
-        choice_index: 0,
-        score: round2(score),
-        matched_effect_id: matched_id,
-        trouble_penalty,
-    }
+    result.score = Some(round2(score - if result.trouble_penalty { 50.0 } else { 0.0 }));
+    result
 }
 
 /// Rank a list of event choices descending by score (preserving original order on ties).
@@ -3604,6 +3668,6 @@ pub fn rank_event_choices(
             sc
         })
         .collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    ranked.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     ranked
 }

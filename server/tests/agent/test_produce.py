@@ -1430,7 +1430,7 @@ def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmat
     assert ev1.selected_choice is None
     rep1 = produce.scout_scene(opening)
     assert rep1["screen"] == "event_choice"
-    assert rep1["recommendation"]["action"] == "choose"
+    assert rep1["recommendation"]["action"] == "preview_choice"
     assert rep1["planned_tap"]["label"] == "水分補給もお忘れなく"
     assert "1st tap" in rep1["planned_tap"]["reason"]
 
@@ -1449,9 +1449,10 @@ def test_event_choices_ignore_rank_circle_and_tooltips_and_use_two_tap_confirmat
     assert ev2.selected_choice is not None and ev2.selected_choice.text == "水分補給もお忘れなく"
     rep2 = produce.scout_scene(preview)
     assert rep2["screen"] == "event_choice"
-    assert rep2["recommendation"]["action"] == "confirm_choice"
-    assert rep2["planned_tap"]["label"] == "水分補給もお忘れなく"
-    assert "2nd tap" in rep2["planned_tap"]["reason"]
+    # The first preview only identifies the first effect.
+    assert rep2["recommendation"]["action"] == "preview_choice"
+    assert rep2["planned_tap"]["label"] == "わくわくしてますね"
+    assert "1st tap" in rep2["planned_tap"]["reason"]
 
 
 def test_popup_reward_and_real_two_step_drink_and_card_pickers():
@@ -1627,8 +1628,9 @@ def test_event_choice_ranking_uses_produce_master_and_tooltips():
         max_stamina=40,
         drinks=[],
     )
-    pick_low = produce.choose_event_option([vo_hp_cost, heal_drink], low_hp_state)
-    assert pick_low is heal_drink
+    # A class reward is out of scope on an outing week. Compare actual outings instead.
+    assert produce.choose_event_option([vo_hp_cost, heal_drink], low_hp_state) is None
+    assert produce.choose_event_option([heal_drink], low_hp_state) is heal_drink
 
     # High HP + full drinks + Vo-biased idol (月村手毬) -> prefers free Vo gain over Da gain.
     high_hp_state = produce.ProduceState(

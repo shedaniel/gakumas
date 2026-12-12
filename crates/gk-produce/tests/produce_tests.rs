@@ -705,9 +705,29 @@ fn recommend_week_action_and_event_choices() {
             tooltip: None,
         },
     ];
-    let ranked_ev = rank_event_choices(&choices, &low_ev_state, Some(&m));
+    // A class and an outing never appear together. Cross-kind evidence
+    // must not receive a score just because the effect text is identical.
+    let school = rank_event_choices(&choices, &low_ev_state, Some(&m));
+    assert_eq!(school[0].choice_index, 0);
+    assert!(school[0].trouble_penalty);
+    assert_eq!(school[1].score, None);
+    let mut outing = m.clone();
+    outing.schedule[0].steps = vec!["activity".into()];
+    let ranked_ev = rank_event_choices(&choices, &low_ev_state, Some(&outing));
     assert_eq!(ranked_ev[0].choice_index, 1);
+    assert!(ranked_ev[0].score.unwrap() > 100.0);
     assert!(ranked_ev[0].matched_effect_id.is_some());
+    assert_eq!(ranked_ev[1].score, None);
+    let mut wrong_plan = low_ev_state.clone();
+    wrong_plan.plan = Some("ロジック".into());
+    assert!(rank_event_choices(&choices, &wrong_plan, Some(&m)).iter().all(|r| r.score.is_none()));
+    let mut duplicate = m.clone();
+    duplicate.events.suggestions.push(m.events.suggestions[1].clone());
+    assert_eq!(rank_event_choices(&choices, &low_ev_state, Some(&duplicate))[0].score, None);
+    let mut capped = low_ev_state.clone();
+    capped.stats.vo = capped.stat_cap;
+    assert_eq!(score_event_choice("Vo+40", None, &capped, None).score, Some(0.0));
+    assert_eq!(score_event_choice("知らない", None, &capped, None).score, None);
 
     let tip_bad = score_event_choice("強引に練習する", Some("トラブル追加"), &low_ev_state, Some(&m));
     let tip_ok = score_event_choice("落ち着いて整える", Some("Vo+40"), &low_ev_state, Some(&m));

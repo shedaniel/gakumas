@@ -801,6 +801,7 @@ def produce_hajime_legend(tables: dict[str, list]) -> dict:
             "plan": PLAN_CODE_TO_JP.get(m["plan"], "") if m else "",
             "stat": STAT_KEY_MAP.get(m["stat"]) if (m and m["stat"]) else None,
             "action": m["action"] if m else None,
+            "granted_card_id": s.get("produceCardId") or "",
             "p_point_cost": s.get("producePoint", 0),
             "stamina_cost": s.get("stamina", 0),
             "always_successful": always_ok,

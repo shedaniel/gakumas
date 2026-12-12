@@ -191,6 +191,7 @@ def _fake_master_tables() -> dict[str, list]:
                 "alwaysSuccessful": True,
                 "successProbabilityPermyriad": 0,
                 "produceEffectIds": ["eff-vo100", "eff-change-lb"],
+                "produceCardId": "p_card-00-acc-0_002",
                 "produceDescriptions": [{
                     "produceDescriptionType": "ProduceDescriptionType_PlainText",
                     "text": "ボーカル上昇+100\nスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
@@ -318,6 +319,8 @@ def test_consult_cost_and_rank_thresholds():
 
 def test_event_choice_effects():
     data = _fake_extract()
+    grants = {s["kind"]: s["granted_card_id"] for s in data["events"]["suggestions"]}
+    assert grants == {"school": "p_card-00-acc-0_002", "activity": ""}
     hits = produce_master.event_choice_effects(
         "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得",
         kind="activity",

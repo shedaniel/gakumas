@@ -1,0 +1,160 @@
+"""Archived W15 labels and outcomes. Preview bubbles are reconstructed from the pin."""
+import json
+from pathlib import Path
+
+import pytest
+
+from gk.agent import produce
+from gk.agent.scene import El, View
+
+ROOT = Path(__file__).resolve().parents[3]
+LABELS = ["日 お金を『取る』から", "立つ鳥跡を濁さずから", "Lastly （最後に）から"]
+EFFECTS = [
+    "ボーカル上昇+200 / 好調関係のスキルカードを選択して獲得",
+    "ダンス上昇+200 / 集中関係のスキルカードを選択して獲得",
+    "ビジュアル上昇+200 トラブルカード以外のスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+]
+
+
+def frame(selected=None, tip=None, labels=LABELS, dim=()):
+    def button(text, y, state="secondary"):
+        return El(kind="button", box=(.08, y, .84, .055), text=text, state=state)
+
+    elements = [button("授業", .08), button("早送", .92, "primary")]
+    for i, name in enumerate(labels):
+        state = "dim" if i in dim else "primary" if i == selected else "secondary"
+        if name == LABELS[0] and i == selected:
+            name = "县お金を『取る』から"
+        elements.append(button(name, .52 + i * .08, state))
+    if tip:
+        elements.append(button(tip, .405))
+    return View(elements, ts=1)
+
+
+@pytest.fixture
+def state(monkeypatch):
+    data = ROOT / "data"
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+    st = produce.ProduceState(run_id="event24", week=15, plan="センス", family="parameter_buff",
+                              stamina=36, max_stamina=36, p_points=190)
+    st.stats = dict(vo=1161, da=775, vi=1720)
+    st.stat_weights = dict(vo=.7497, da=.9603, vi=1.29)
+    return st
+
+
+def step(st, view):
+    report = produce.scout_scene(view, st)
+    assert report["screen"] == "event_choice", report
+    st.history.append(report)
+    return report["recommendation"], report["planned_tap"]
+
+
+def test_archive_identifies_chosen_effect():
+    files = list((ROOT / "data/produce/runs").glob("20261212-164107-*Agitato*.json"))
+    if not files:
+        pytest.skip("requires W15 run archive")
+    run = json.loads(files[0].read_text())
+    history = {e["step"]: e for e in run["history"] if "step" in e}
+    rows = history[24]["recommendation"]["ranked"]
+    assert [r["target"] for r in rows] == LABELS
+    assert all(r["matched_effect_id"] is None and r["score"] == 0 for r in rows)
+    audit, = (g for g in run["guard_audit"] if abs(g["ts"] - history[25]["ts"]) < .1)
+    assert "-8" in audit["screen_summary"]
+    assert history[31]["recommendation"]["acquired_card"] == "始まりの合図+"
+    assert history[39]["stats"]["vo"] - history[24]["stats"]["vo"] == 200
+
+
+def test_compare_current_previews_then_recheck_winner(state):
+    rec, _ = step(state, frame())
+    assert rec["action"] == "preview_choice" and rec["score"] is None
+    assert all(r["score"] is None and r["effect_source"] == "unknown" for r in rec["ranked"])
+    for i in range(3):
+        assert rec["choice_index"] == i
+        rec, tap = step(state, frame(i, EFFECTS[i]))
+        assert rec["action"] == "preview_choice"
+        assert rec["choice_index"] != i
+    assert tap["label"] == LABELS[1]
+    rec, tap = step(state, frame(1, EFFECTS[1]))
+    assert rec["action"] == "confirm_choice" and tap["label"] == LABELS[1]
+    rows = rec["ranked"]
+    assert [r["choice_index"] for r in rows] == [1, 0, 2]
+    assert [r["score"] for r in rows] == [75.22, 68.48, 54.3]
+    assert all(r["effect_source"] == "master" and "school-final-plan1" in r["matched_effect_id"] for r in rows)
+    assert "眠気" in rows[2]["effect_summary"] and rows[2]["trouble_penalty"]
+
+
+def test_different_variant_reversed_labels_and_dim_row(state):
+    # Reorder the answers and change the offered families. Skip the dim answer.
+    labels = LABELS[::-1]
+    rec, tap = step(state, frame(labels=labels, dim=(2,)))
+    assert tap["label"] == labels[0]
+    rec, tap = step(state, frame(0, EFFECTS[0].replace("好調", "集中"), labels, (2,)))
+    assert rec["action"] == "preview_choice" and tap["label"] == labels[1]
+    rec, tap = step(state, frame(1, EFFECTS[1].replace("集中", "好調"), labels, (2,)))
+    assert rec["action"] == "confirm_choice" and tap["label"] == labels[1]
+    assert rec["ranked"][-1]["available"] is False
+
+
+def test_same_dialogue_variant_08_changes_winner(state):
+    hints = [EFFECTS[0].replace("好調", "集中"), EFFECTS[2].replace("ビジュアル", "ダンス"),
+             EFFECTS[0].replace("ボーカル", "ビジュアル")]
+    step(state, frame())
+    for i, hint in enumerate(hints):
+        rec, tap = step(state, frame(i, hint))
+    assert rec["action"] == "confirm_choice" and tap["label"] == LABELS[2]
+    assert rec["score"] == 106.3
+
+
+def test_duplicate_and_conflicting_evidence(state):
+    step(state, frame())
+    step(state, frame(0, EFFECTS[0]))
+    rec, tap = step(state, frame(1, EFFECTS[0]))
+    assert rec["action"] == "wait_event_effects" and tap is None
+
+
+@pytest.mark.parametrize("bad", [
+    frame(), frame(1, EFFECTS[1]), frame(0), frame(0, "何かを選択して獲得"),
+    frame(0, EFFECTS[0].replace("200", "150")), frame(0, EFFECTS[0].replace("好調", "好印象")),
+    frame(0, EFFECTS[0], LABELS[::-1]), frame(0, EFFECTS[0], dim=(1,)),
+])
+def test_incomplete_or_mismatched_preview_holds(state, bad):
+    step(state, frame())
+    rec, tap = step(state, bad)
+    assert rec["action"] == "wait_event_effects" and tap is None
+
+
+def test_changed_winner_does_not_confirm(state):
+    step(state, frame())
+    for i in range(3):
+        step(state, frame(i, EFFECTS[i]))
+    rec, tap = step(state, frame(1, EFFECTS[1].replace("集中", "好調")))
+    assert rec["action"] == "wait_event_effects" and tap is None
+
+
+def test_scope_and_zero(state):
+    choices = produce.parse_event_screen(frame()).choices
+    state.difficulty = "pro"
+    assert step(state, frame())[1] is None
+    assert produce.choose_event_option(choices, state, tooltips=dict(enumerate(EFFECTS))) is None
+    state.stats["vo"] = 3000
+    zero, *unknown = produce._event_options(choices, state, {1: "Vo+20"})
+    assert zero["score"] == 0 and zero["effect_source"] == "screen"
+    assert all(r["score"] is None for r in unknown)
+
+
+def test_all_pinned_class_and_outing_effects(state):
+    master = json.loads((ROOT / "data/master/produce_hajime_legend.json").read_text())
+    for row in master["events"]["suggestions"]:
+        state.week = next(w["week"] for w in master["schedule"]
+                          if row["kind"] in w["steps"] and w["event_phase"] == row["phase"])
+        state.known_plan = row["plan"]
+        evaluation = produce.produce_pick.score_event_choice(
+            "質問への回答", produce._event_state(state), tooltip=row["text"].replace(" / ", " "),
+        )
+        assert evaluation["matched_effect_id"] == row["id"]
+        assert evaluation["trouble_penalty"] == row["action"].startswith("change_")
+        assert evaluation["score"] is not None
+        if row["p_point_cost"]:
+            assert f'Pポイント-{row["p_point_cost"]}' in evaluation["effect_summary"]
