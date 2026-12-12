@@ -180,6 +180,7 @@ def summarize(decision, rank):
 def capture(state, stage, result, started):
     """Retain the original complete exam setup only for this active controller and exact card."""
     state.retry_context = None
+    state._retry_roster = None
     spec = state.last_battle_spec or {}
     if (not state.campaign_origin or state.dry_run or state.scenario != "初" or state.difficulty != "legend"
             or state.week not in (state.total_weeks - 1, state.total_weeks) or state.post_produce
@@ -221,6 +222,8 @@ def capture(state, stage, result, started):
     earlier = dict(state.midterm_result or {})
     if state.challenge_items() and state.challenge_triggers:
         earlier["rival_mult"] = state.rival_mult()
+    if not restriction and cfg.get("deck_read"):
+        state._retry_roster = (state.campaign_origin, state.idol, cfg)
     state.retry_context = {"config": cfg, "restriction": restriction, "outcome": result["outcome"], "character": norm(info.character_name),
                            "stats": [state.stats[k] for k in ("vo", "da", "vi")], "origin": state.campaign_origin,
                            "finished": time.time(), "idol": state.idol, "earlier": earlier}

@@ -938,3 +938,7 @@ From the repository root run `cd server && GK_DATA="$PWD/../data" uv run --with 
 
 
 To verify the free confirmation and transition branch, include `tests/agent/test_review_resume.py` with `tests/agent/test_final_retry.py`. The local captured confirmation is `data/produce/reviews/20261212-afterretry.json`. Before resuming an interrupted final review through `resume_campaign`, verify the latest stopped ID and the same live review or confirmation. Never remove a claim or submit a new retry to clear an incomplete confirmation. The controller rechecks the campaign, reservation, original battle, observed balance and current screen.
+
+### Check retry inventory reconciliation
+
+Keep the original `*Agitato*1797101489.config.json` and retry `*Agitato*1797104494.config.json` in `$GK_DATA/road/traces`. Run `cd server && uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_retry_variants.py tests/agent/test_final_retry.py tests/agent/test_pile_scan.py`. The retry fixture observed 25 cards on a 26-card tab. The tests check two upgrades, unchanged duplicates, rejection of generated cards and that a missing + never comes from the previous battle alone.

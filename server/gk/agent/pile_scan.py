@@ -198,3 +198,41 @@ def at_hand_header(view: View) -> bool:
     tab = next((e for e in view.all("button") if norm(e.text) == "Pアイテム"), None)
     headers = [e for e in view.elements if re.fullmatch(r"[+＋]?手札\(\d+\)", norm(e.text))]
     return bool(tab and len(headers) == 1 and headers[0].centre[1] < tab.box[1])
+
+
+def retry_upgrades(opening: dict, tracked: list[str], report: dict, hud: dict) -> dict[int, str]:
+    """Use only upgrades independently seen in both openings to refine a short tracked fallback.
+
+    Never infer an unseen + from the previous attempt. Never resolve the
+    physical identity of a duplicate here or certify an incomplete inventory.
+    """
+    from gk.exam import resolve
+
+    try:
+        if (opening["stage_key"] != "produce-final" or opening["from_turn"] != 1
+                or hud.get("turns_left") != len(opening["turns"]) or hud.get("score") != 0
+                or hud.get("hp") != opening["stamina"] or not hud.get("skip") or hud.get("select")
+                or report["source"] != "tracked" or report["complete"]
+                or report["stop"] != "repeat" or report["tab_count"] != len(tracked)):
+            return {}
+        prior, _ = permanent_inventory(opening["deck"], opening["deck_read"], tracked)
+        if not prior or len(prior) != len(tracked) or len(prior) != opening["deck_read"]["tab_count"]:
+            return {}
+        zones, counts = report["zones"], report["counts"]
+        if (sum(counts.values()) != len(tracked) or counts["除外"] or counts["捨札"]
+                or any(len(zones[z]) != report["observed"][z] or len(zones[z]) > counts[z] for z in ZONES)
+                or not 0 < report["observed_count"] == sum(map(len,zones.values())) < len(tracked)):
+            return {}
+        seen = [resolve.rules_canonical("card", n) for z in ZONES for n in zones[z]]
+        reference = [resolve.rules_canonical("card", n) for n in prior]
+        names = [resolve.rules_canonical("card", n) for n in tracked]
+        if (not all(seen + reference + names) or Counter(seen) - Counter(reference)
+                or any(n.endswith("+") and n not in reference for n in names)):
+            return {}
+        bases = Counter(n.removesuffix("+") for n in names)
+        if bases != Counter(n.removesuffix("+") for n in reference):
+            return {}
+        return {i: name+"+" for i, name in enumerate(names)
+                if not name.endswith("+") and bases[name] == 1 and name+"+" in seen}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {}

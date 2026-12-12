@@ -7924,6 +7924,10 @@ async def produce_play(r: Run) -> str:
                             return "stopped safely: expected the repeated final"
                         state.post_produce = False
                         state.retry_context = None
+                        reference = getattr(state, "_retry_roster", None)
+                        if reference and reference[:2] == (state.campaign_origin, state.idol):
+                            r.retry_roster = reference[2]
+                        state._retry_roster = None
                         state.stamina = state.retry_entry["stamina"]
                         state.drinks = state.retry_entry["drinks"]
                         state.retry_entry = None

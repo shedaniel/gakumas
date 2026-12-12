@@ -4584,6 +4584,8 @@ async def play_battle(
     deck_read = piles.get("deck_read") or {}
     want = deck_read.get("tab_count") or sum(piles["counts"].values()) or None
     await r.step(f"deck {len(deck)}/{want}: {', '.join(deck)}")
+    reference = getattr(r, "retry_roster", None)
+    r.retry_roster = None
     deck_read["source"] = "opening_trace" if cached else "piles"
     if not cached and not deck_read.get("complete"):
         tracked = (battle_spec or {}).get("deck") or []
@@ -4592,6 +4594,14 @@ async def play_battle(
             if deck_note:
                 deck_read["source"] = "tracked"
                 await r.step(deck_note, "warn")
+                if (reference and not is_lesson and battle_spec.get("kind") == "final"
+                        and reference.get("idol") == r.args.get("idol") and not getattr(r, "verified_exam", None)):
+                    edits = pile_scan.retry_upgrades(reference, deck, deck_read, opening_hud)
+                    if edits:
+                        for index, title in edits.items():
+                            deck[index] = title
+                        deck_read["verified_retry_upgrades"] = list(edits.values())
+                        await r.step("retry variants verified on both scans: " + ", ".join(edits.values()))
         if deck_read.get("passes"):
             await r.step(f"partial pile read: {deck_read['observed']}, headers {piles['counts']}, "
                          f"using {deck_read['source']}", "warn")

@@ -2903,3 +2903,7 @@ A free retry request can open a second dialog with the ordinary ticket explanati
 
 
 The live slot comparison normalizes only missing catalogue metadata for the exact generated 眠気 definition after comparing every gameplay field. A genuinely distinct unverified copy is excluded from the current hand's alternatives. The controller does not substitute a copy or change the game state to verify a choice.
+
+### Retry opening card variants
+
+When a verified final leads to a retry, the action process carries an in-memory reference to the complete opening roster for one handoff, scoped by campaign and idol. A short retry scan can refine the battle-local tracked fallback if it shows a fresh opening at full scheduled turns, restored opening stamina and zero score. The inventory tab and zone counts must agree with the previous complete opening and tracked deck size. The current partial scan must be a subset of the prior spelling-normalized card multiset with no discarded or excluded cards. Only a single-copy base with an explicit + in both openings can change. The trace records the confirmed titles in `deck_read.verified_retry_upgrades`. Its source remains tracked, completeness remains false and no permanent inventory or retry grant is created. Missing evidence preserves the existing fallback.
