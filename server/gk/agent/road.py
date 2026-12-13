@@ -663,7 +663,18 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                     if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
                             == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
                         aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
-                labels = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
+                aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
+                if not aligned and len(hand) < len(labels):
+                    enlarged = await ocr_regions(r, f, {str(k): (*regions["hand"][:4], k) for k in (2,3)})
+                    for readings in enlarged.values():
+                        printed = [(resolve.rules_canonical("card", word), e["box"][0]+e["box"][2]/2)
+                                   for e in readings for word in e["text"].split() if not word.isdigit()]
+                        if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
+                                == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
+                            aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
+                            if aligned:
+                                break
+                labels = aligned
         else:
             # A dark 眠気 label can be invisible to the band detector.
             for band in bands:

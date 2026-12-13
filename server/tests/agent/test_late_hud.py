@@ -292,3 +292,18 @@ def test_w16_card_art_cannot_be_a_goal_dial():
     regions = road.lesson_boxes(image)
     assert regions and road.lesson_turn(image, regions, None) == 4
     assert regions["meter"][1] < regions["hand"][1]
+
+
+def test_w16_split_merged_lesson_labels():
+    import json
+    from gk.agent.reader import Reader
+    path = CONFIG.data / "produce/reviews/20261213-162330-w16.jpg"
+    if not path.is_file():
+        pytest.skip("private W16 T7 hand absent")
+    cfg = next(CONFIG.data.glob("road/traces/*1797178753.config.json"))
+    names = sorted(set(json.loads(cfg.read_text())["deck"]) | {"眠気"})
+    frame = cv2.imread(str(path))
+    run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
+    hud = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score":455, "perfect_score":800}))
+    assert [name for name, _ in hud["hand"]] == ["眠気", "エキサイト+", "無自覚チャーム", "ひと呼吸+"]
+    assert hud["turns_left"] == 2 and hud["score"] == 734
