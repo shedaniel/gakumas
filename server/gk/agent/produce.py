@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import campaign_state, final_retry, growth, road, slot20, weekly
+from gk.agent import activity_schedule, campaign_state, final_retry, growth, road, slot20, weekly
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -60,6 +60,7 @@ DEFAULT_DIFFICULTY = "legend"
 LEGEND_TOTAL_WEEKS = 18
 LEGEND_MIDTERM_WEEK = 10
 LEGEND_STAT_CAPS: dict[str, int] = {"vo": 3000, "da": 3000, "vi": 3000}
+# POLICY[DESKTOP-01] Fixed weekly spending and stamina thresholds.
 LEGEND_CONSULT_THRESHOLD = 180
 LEGEND_STAMINA_FLOOR_RATIO = 0.32
 TOKUBETSU_MAX_PER_VISIT = 2
@@ -670,6 +671,7 @@ def _norm_challenge_item_name(text: str) -> str:
     return re.sub(r"\s+", "", cleaned)
 
 
+# POLICY[DESKTOP-02] Challenge selection uses plan and stat priorities.
 def _recommended_challenge_p_items(st: ProduceState) -> list[str]:
     if st.idol:
         recs = produce_master.recommend_challenge_p_items(st.idol)
@@ -860,6 +862,7 @@ def _find_picker_skip(v: View, *, extra: Sequence[str] = ()) -> El | None:
     return _el_from_target(view, raw.get("skip_el"))
 
 
+# POLICY[DESKTOP-03] Unidentified drinks use text priority and held-slot tie breaks.
 def _score_overflow_row_text(text: str) -> float:
     """Heuristic priority score for a `Pドリンク所持上限` row's effect description (Rust `gk-produce`)."""
     return float(_rust.load().score_overflow_row_text(str(text or "")))
@@ -2060,6 +2063,7 @@ class ProduceState:
     # One-use evidence for the very next frame. Never restored across sessions.
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
+    activity_selection: dict[str, Any] | None = None
     final_visit_pick: str | None = None
     final_visit_confirmed: bool = False
     restored_shop: dict[str, Any] | None = None
@@ -2969,6 +2973,7 @@ def _picker_eval_state_cfg(
     return cfg
 
 
+# POLICY[DESKTOP-04] Protect rare or unique changes and require a margin to switch.
 def _is_protected_change_card(name: str | None) -> bool:
     """Return True for high-value unique/SSR/Legend cards that `change_pick` must not blindly swap."""
     if not name:
@@ -3508,6 +3513,7 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     best = actions[0]
     name = best["target"]
     details = {k: val for k, val in best.items() if k != "kind"}
+    # POLICY[DESKTOP-05] Greedy comparison retains one continuation per card.
     # Training keeps just one preferred variant per card on the hub.
     forecasts = {(r.get("target"), r["candidate"]): r["produce_forecast"]
                  for r in audit["ranked"] if "produce_forecast" in r}
@@ -3567,6 +3573,7 @@ def _card_offer_decision(
     left = offer_rerolls_left(st, cp) if offer_reroll_enabled() else 0
     if left > 0 and view is not None and not card_reroll_allowed(view)[0]:
         left = 0
+    # POLICY[DESKTOP-06] Limit search to one redraw per page.
     if left <= 0 or st.offer_rerolls_page >= 1:
         return produce_pick.rank_card_picks(st.to_state_cfg(), cand_names, allow_skip=allow_skip, deals=deals), None
     d = produce_pick.decide_card_offer(
@@ -3895,7 +3902,7 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 report["planned_tap"]={"label":button.text,"point":list(button.centre),
                                        "reason":"leave confirmed completed Produce"}
                 return report
-    if (report["screen"] == "result" and report["parsed"].get("needs_next")
+    if (report["screen"] == "result" and report.get("parsed", {}).get("needs_next")
             and not v.dialog and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None)):
         anchors = [e for e in v.elements if e.kind in ("text", "button") and any(
             t in _clean(e.text) for t in ("メモリーにするフォト", "獲得可能スキルカード", "獲得アイテム", "プロデュース完了"))]
@@ -4041,6 +4048,8 @@ def scout_scene(
             st.last_change_pick_point = None
         if info.kind != "week_schedule":
             st.last_week_pick = None
+            if info.kind != "setup_modal":
+                st.activity_selection = None
         sync_bottom_bar_drinks(st, v)
         joined_hud = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_hud:
@@ -4072,7 +4081,19 @@ def scout_scene(
     if info.kind == "week_schedule":
         prev_week = st.week
         ws = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
+        activity = activity_schedule.recognize(st, ws)
+        if st.activity_selection and not activity:
+            st.activity_selection = None
+            if ws.week is None or ws.week <= prev_week:
+                result["recommendation"] = {"kind": "wait_activity", "reason": "schedule changed, reread"}
+                return result
         st.update_from_week(ws)
+        if activity:
+            result["parsed"] = ws.to_dict()
+            activity_schedule.plan(st, ws, v, result, consult_threshold=LEGEND_CONSULT_THRESHOLD,
+                                   stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
+                                   oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO)
+            return result
         joined_ws = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_ws:
             st.week = max(prev_week, st.week, st.total_weeks - 1)
@@ -4803,6 +4824,7 @@ def scout_scene(
                     "point": list(cs.delete_el.centre),
                 })
 
+        # POLICY[DESKTOP-07] Immediate shop gains and insertion order decide ties.
         actions_ranked.sort(key=lambda a: a["delta_vs_base"], reverse=True)
 
         # The shop exposes one best target per action kind. Only decorate copies
@@ -5145,6 +5167,12 @@ def scout_scene(
 
     if info.kind == "setup_modal":
         modal_title = info.cues[0] if info.cues else ""
+        if st.activity_selection:
+            if modal_title == "休み確認" and (st.activity_selection["kind"] != "rest"
+                                              or v.ts <= st.activity_selection["ts"]):
+                result["recommendation"] = {"kind": "wait_activity", "reason": "unexpected rest confirmation"}
+                return result
+            st.activity_selection = None
         if modal_title == legend_reward.MODAL and st.midterm_result:
             return legend_reward.confirm(v, st, result)
         if (st.final_visit_pick or st.week == 17) and modal_title in ("相談開始確認", "特別指導開始確認"):
@@ -5524,6 +5552,7 @@ def scout_scene(
             return result
 
         if step_tag == "rental_picker":
+            # POLICY[DESKTOP-08] First eligible visible rental wins.
             # Friend rental support / memory picker: select the top eligible rental card,
             # then confirm `決定` once active/selected (never tap `リセット`, `おまかせ`,
             # `フォロー`, `編成詳細`, or skill-card / P-item detail preview icons).
@@ -8358,6 +8387,8 @@ async def produce_play(r: Run) -> str:
                 if not dry_run:
                     _apply_post_tap_settle(r, _post_tap_settle_s(screen, report["recommendation"], planned))
                     rec = report["recommendation"] or {}
+                    if screen == "week_schedule" and rec.get("activity"):
+                        activity_schedule.sent(state, rec, v.ts)
                     if (screen == "setup_wizard" and rec.get("action") == "start_produce"
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id
@@ -8600,11 +8631,13 @@ async def produce_play(r: Run) -> str:
                     await r.step(f"step {step_idx}: screen={screen} has no planned tap ({rec_action})")
                 else:
                     no_tap_streak += 1
+                    activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
+                    limit = UNKNOWN_HUD_MAX_RETRIES if activity_wait else NO_PLANNED_TAP_MAX_STREAK
                     await r.step(
                         f"step {step_idx}: screen={screen} has no planned tap "
-                        f"({no_tap_streak}/{NO_PLANNED_TAP_MAX_STREAK})"
+                        f"({no_tap_streak}/{limit})"
                     )
-                    if no_tap_streak >= NO_PLANNED_TAP_MAX_STREAK:
+                    if no_tap_streak >= limit:
                         state.status = "stopped"
                         state.history.append(event)
                         state.guard_audit = list(guard.audit_log)

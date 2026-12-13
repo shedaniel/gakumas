@@ -164,7 +164,7 @@ def restore_inventory(target, restored, latest):
     for key in ("pending_change", "pending_reroll", "pending_delete", "training_authorization",
                 "training_execution", "retry_entry", "retry_context", "last_battle_spec",
                 "last_change_pick_base", "last_change_pick_point", "resume_lesson",
-                "last_week_pick", "final_visit_pick"):
+                "last_week_pick", "final_visit_pick", "activity_selection"):
         setattr(target, key, None)
     target.drink_cap_skip_pending = False
     target.stats_suspect = {}

@@ -91,6 +91,17 @@ def journey(faults, reader):
             frames += [scenes[k] for k in training.ORDER]
             break
         frames.append(schedule(week, route.get(week), template))
+        if week == 11:
+            # The journal retained the three offers but only two action boxes.
+            # Borrow a lesson tile for the missing allowance control.
+            menu = frames[-1][0]
+            menu.elements += [El("button", tuple(route[8]["recommendation"]["action"]["box"]), "休む"),
+                              El("button", template.find("Vi.レッスン").box, "活動支給")]
+            if faults:
+                partial = deepcopy(menu)
+                partial.elements.remove(partial.find("おでかけ"))
+                frames.extend((deepcopy(partial), None) for _ in range(5))
+            frames.append((deepcopy(menu), None))
         if week == 6:
             frames += [saved(CLASS + suffix) for suffix in ("17166", "18767", "21280", "23582", "33323")]
             frames.append(saved("reopen-w6stop"))
@@ -229,7 +240,7 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
     if case == "changed_price":
         assert reason.startswith("stopped safely") and not battles
         assert doc["p_points"] == 270 and not doc.get("custom_receipts")
-        assert [tap[0] for tap in run.taps][26:] == ["楽観的", "カスタマイズ", "パラメータ追加", "実行する"]
+        assert [tap[0] for tap in run.taps][27:] == ["楽観的", "カスタマイズ", "パラメータ追加", "実行する"]
         return
     if case == "overwrite":
         assert "existing memory needs review" in reason and not doc["memory_generated"]
@@ -253,15 +264,15 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
     labels = [e["planned_tap"]["label"] for e in history if e["planned_tap"]]
     assert [t[0] for t in run.taps] == labels
     assert [e["label"] for e in doc["guard_audit"] if e["decision"] == "allow"] == labels
-    assert labels[:26] == [
+    assert labels[:27] == [
         "プロデュース", "プロデュース開始", "授業", "授業", "活動支給", "Viレッスン", "相談", "授業",
         "受け取る", "楽観的+", "Da.レッスン", "休む", "特别指導", "中間試験", "次へ", "メモリー効果",
-        "おでかけ", "Vi.レッスン", "相談", "Vi.レッスン", "授業", "Da.レッスン", "獲得Pポイント",
+        "おでかけ", "おでかけ", "Vi.レッスン", "相談", "Vi.レッスン", "授業", "Da.レッスン", "獲得Pポイント",
         "アイスコーヒー", "特别指導", "特別指導"]
-    assert labels[48:] == ["次へ", "プロデュース 終了", "TAPで次へ", "TAPで次へ", "次へ", "決定",
+    assert labels[49:] == ["次へ", "プロデュース 終了", "TAPで次へ", "TAPで次へ", "次へ", "決定",
                            "生成", "TAP", "次へ", "次"]
     # The training oracle additionally checks effect levels, duplicate slots,
     # receipt amounts, the remaining 80 P and the sole handoff to the final.
     training_state = deepcopy(ledger[-1])
     training_state.history = [e for e in history if e["screen"] == "consult"]
-    training.check_route(training_state, run.taps[26:48], battles, (reason, []))
+    training.check_route(training_state, run.taps[27:49], battles, (reason, []))

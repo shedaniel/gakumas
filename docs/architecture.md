@@ -2798,6 +2798,10 @@ Generic retry taps remain forbidden. The separate final controller uses the orig
 
 Before input, create `$GK_DATA/produce/retries/<SHA-256 of campaign_origin>.json` exclusively and flush the file and parent directory. The one matching ticket confirmation, if needed, creates a separate `.confirmation.json` only on the same pending request. No pending authorization survives a process restart. Missing campaign provenance cannot create a retry. A reservation prevents later attempts even if the interaction or process fails.
 
+### After-midterm activity selection
+
+`activity_schedule.py` reconciles an early Legend activity menu with a recorded passing midterm, the current week and the next master schedule before constructing Rust weekly status. The scorer uses the confirmed stats, HP, P, held drinks, deck and remaining rests. A complete initial menu requires both master activities and, when available, a rest control. A recorded input binds the chosen kind, canonical label and rankings until the activity confirmation, week change or intervening screen. The follow-up targets only a matching newly observed active control. A partial read emits `wait_activity` and retains the ranked alternatives. The normal HUD transition retry budget applies. The controller never restores that session-local permission. The rest counter advances only on the accepted rest modal.
+
 ### Guarded Produce observation archive
 
 A non-dry `produce-play` started through Actions opens a private, exclusive directory at `$GK_DATA/produce/evidence/<run_id>/` before resume checks. Its `events.jsonl` carries increasing `seq`, recording time `ts`, an opening version-1 `start`, and a closing `end` with status, SHA-256 of the original run JSON bytes, drop count and separate intentional omission counts. The latter digest is null for a pre-log interruption. A missing end, gap, changed hash or dropped metadata means incomplete evidence. This is a consistency check, not a signature. Neither the writer nor archived positions can authorize an action.
