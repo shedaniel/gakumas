@@ -278,3 +278,13 @@ The monitored setup follows the visible title prompt and login bonus. It waits i
 The memory search rechecks that the picker is still visible after every inspected tile. It stops applying old tile positions if the game has already gone back to the formation.
 
 Memory setup checks likely matches first using the small card picture. Different memories can share the same picture, so the controller still verifies the selected memory using its details. It avoids tapping the orange selection twice because that can accept an unwanted memory.
+
+### Comparing decisions through the end of Produce
+
+The simulator can compare choices from the same observed position through the final evaluation, including runs that fail an exam. For example, buying a card can help a later medal activate, while keeping points can fund training. It gives every choice the same set of possible futures and uses the regular simulation policy for later decisions. The results depend on the recorded position and how accurately the simulator predicts future offers. The [Week 8 check](../docs/setup.md#check-produce-settlement-comparisons) uses a synthetic shop.
+
+The new controller can compare spending with saving by playing out the remaining weeks from the recorded deck and balance. It also compares card and drink offers, upgrades and training choices. Earlier runs keep their original controller until a verified switch. The forecast still has gaps in same-week follow-up rewards and earlier support effects. Lesson scheduling, events and some specialized pickers retain separate decision rules.
+
+In a replay of the week 8 consultation, saving the 125 points averaged 20,772 final evaluation versus 19,554 for removing 視線の基本. Both choices passed all 32 matched simulations. This compared just those two options and took about five minutes on the busy host. After a long calculation the controller reads the screen again before acting.
+
+A live battle still uses battle search to pick each card or drink. Only an [offline replay](agitato-simulator.md#reusing-card-definitions) follows alternative moves from a single deal through the end of Produce. School event previews, the final visit schedule and the separate drink overflow screen also have their own rules.

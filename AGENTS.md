@@ -8,6 +8,10 @@ Use one table with the columns `Workstream | Since the last report | Now and why
 
 In plain business language, state the concrete results since the last report, what is happening now, why it matters and the expected benefit. Leave out engineering and build details. In **Next**, give the next real action or use an em dash (—) when the work is complete or there is no genuine next step. Never invent follow-ups.
 
+## Publishing changes
+
+Push every few coherent commits.
+
 ## Document everything
 
 The docs must let a new agent rebuild and run this whole setup from them alone, without reading code. Treat docs as part of every change:

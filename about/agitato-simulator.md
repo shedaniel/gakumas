@@ -21,3 +21,9 @@ The shop used 380 P. Training used 190 P on two cards, leaving 80 P. Three edits
 Without guesses about the dates of support events, the replay reaches **1,418 / 1,360 / 1,806** at final entry, short by 70 / 30 / 90. Applying the six second support events once each in a separate calculation gives **1,488 / 1,390 / 1,896**, exactly the recorded total. The earlier calculation on the same receipts lands four points high. The match is evidence for the total contribution. It cannot identify which events fired, their order, or how often they should occur in other campaigns.
 
 W3 Visual runs 32 high. Two early +16 bonuses count cards that grant 絶好調 toward a 好調 requirement. Excluding those two effects in an isolated check reproduces the W3 reading, leaves 30 Visual unexplained at W4, and gives the same total by W7. The simulator still uses its broader classification pending confirmation. Missing event dates, uncertain opening upgrades and grouped checkpoints make a unique reconstruction impossible. No scores or simulated decisions were adjusted to fit these gaps.
+
+### Reusing card definitions
+
+The simulator now prepares the card library once and shares it across battles until a change such as training requires new definitions. Each battle still plays out independently with the same search budget. The [offline comparison](../docs/setup.md#compare-campaign-card-pool-reuse) checks the complete campaign record, including exam results and weekly decisions.
+
+A separate offline replay can now try each legal move at one simulated battle decision and show how each campaign ends. It reuses the same hidden deal. That answers what would have happened in that particular simulation. It cannot tell us which move is best across unknown deals in a live game.
