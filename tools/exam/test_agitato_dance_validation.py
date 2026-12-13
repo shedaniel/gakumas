@@ -2,9 +2,11 @@
 import copy
 import hashlib
 import json
+from pathlib import Path
 import unittest
 
 import agitato_dance_validation as dv
+from agitato_dance_chart import chart
 from test_agitato_validation import fixture
 
 
@@ -63,6 +65,29 @@ class DanceStudyTest(unittest.TestCase):
         drift["configs"][1]["exam_rollouts"] = 16
         with self.assertRaises(ValueError):
             dv.analyze(drift, rows)
+
+    def test_deck_follow_up(self):
+        report = dv.replay(Path(__file__).with_name("agitato_dance_deck_confirmation.jsonl"))
+        self.assertEqual(report["Deck"]["all_starts"]["SS+"]["k"], 35)
+        self.assertEqual(report["Deck"]["medal_given_final"]["n"], 127)
+        self.assertEqual(report["Deck minus Control"]["SSS"]["losses"], 14)
+        self.assertEqual(report["Deck minus Control"]["medal_given_final"]["delta"], 4.062)
+        self.assertEqual(report["Deck"]["deck"]["decisions"], 739)
+        self.assertIn("128 matched starts", chart(report))
+
+    def test_weekly_confirmation(self):
+        here = Path(__file__).parent
+        weekly = dv.replay(here / "agitato_dance_weekly_confirmation.jsonl")
+        deck = dv.replay(here / "agitato_dance_deck_confirmation.jsonl")
+        self.assertEqual(weekly["Control"]["all_starts"]["SS+"]["k"], 132)
+        self.assertEqual(weekly["Weekly"]["all_starts"]["SS+"]["k"], 125)
+        self.assertEqual(weekly["Weekly"]["medal_given_final"]["n"], 507)
+        self.assertEqual(weekly["Weekly"]["weekly"], dict(decisions=1014, overrides=310, starts=507))
+        self.assertEqual(weekly["Weekly minus Control"]["pass"]["losses"], 40)
+        html = chart(weekly, deck)
+        self.assertEqual(html.count("<section>"), 2)
+        self.assertIn("458/507", html)
+        self.assertIn("112/127", html)
 
     def test_conditional_denominators(self):
         a = [dict(rare=x) for x in (21, 20, None)]

@@ -63,11 +63,45 @@ The [Dance opening](agitato-support-levels.md#larger-check-on-512-matched-starts
 
 **The [Deck pilot](../tools/exam/agitato_dance_deck.jsonl) earned a larger test.** Reconsidering card choices before accepting them raised passes from 21 to 25 and SS+ or higher from eight to 11 in 32 pairs. Both arms reached five SSS, with no SSS+. Medal qualification rose from 27 to 31 of 32. Average evaluation rose 637 points, with an approximate paired 95% interval from −301 to +1,575. The planner changed 92 of 186 choices. It took 19.03 seconds per simulated start against 4.30 for the control. The four-worker comparison took 196 seconds. This small sample leaves room for a loss or a gain.
 
-The [late activity planner](agitato-activities.md) compares eligible activities in Weeks 11 and 13. The primary test reserves 512 separate matched starts, with the first ten weeks and midterm held identical. The Deck follow-up reserves another 128 independent pairs. Both retain the ordinary shop policy, five redraws and one attempt per exam. All results are offline. [Reproduction instructions](../docs/setup.md#validate-the-dance-lineup-planners-offline) cover the scripts and assumptions.
+The two confirmations used separate fresh starts on the same frozen simulator with corrected menus, before the later item changes. Both kept ordinary shopping, five available redraws, the recorded medal after a passed midterm, fixed exam order and one attempt per exam. Each change below compares a planner with its own control. The ranges are approximate paired 95% intervals. Rate differences are in percentage points. An absence of SSS+ in both arms leaves no variation to estimate a paired interval. [Reproduction instructions](../docs/setup.md#validate-the-dance-lineup-planners-offline) cover the offline setup.
+
+### Late activity choices on 512 new pairs
+
+**Keep the current activity choices.** The [late activity planner](agitato-activities.md) gained 39 passes and lost 40. It gained 35 SS+ finishes and lost 42. Among the [512 matched starts](../tools/exam/agitato_dance_weekly_confirmation.jsonl), medal qualification reached 90.34% of finalists. Its 95% interval spans 87.45% to 92.61%. The observed difference from current play is small and uncertain. Even with a qualifying medal, 133 planner runs failed the final.
+
+| Measure | Current | Late activity planner | Change (95% interval) |
+|---|---:|---:|---:|
+| Pass | 342/512 | 341/512 | −0.20 (−3.60 to +3.21) |
+| SS+ or higher | 132/512 | 125/512 | −1.37 (−4.73 to +1.99) |
+| SSS or higher | 40/512 | 34/512 | −1.17 (−3.34 to +0.99) |
+| SSS+ | 0/512 | 0/512 | — |
+| Medal across all starts | 452/512 | 458/512 | +1.17 (−0.93 to +3.27) |
+| Medal when equipped | 452/507 | 458/507 | +1.18 (−0.93 to +3.30) |
+| Mean evaluation | 15,997.28 | 15,910.21 | −87.07 (−256 to +82) |
+| Seconds per simulated start | 2.793 | 6.335 | +3.54 (+3.37 to +3.71) |
+
+Every pair matched through Week 10, including its midterm exam. The same five starts in each arm failed there. In Weeks 11 and 13 the planner changed 310 of 1,014 decisions across the 507 remaining starts. Both arms peaked at 22,943 evaluation, 57 points short of SSS+. Four workers ran the comparison in 1,204 seconds.
+
+### Card choices on 128 new pairs
+
+**The small pilot's scoring gain shrank.** In the [128-pair follow-up](../tools/exam/agitato_dance_deck_confirmation.jsonl), reconsidering cards gained 24 passes and lost 17. It gained 19 SS+ and lost 15, but gained only seven SSS and lost 14. The uncertainty covers both gains and losses. The planner took longer on every start. Keep current card choices.
+
+| Measure | Current | Card planner | Change (95% interval) |
+|---|---:|---:|---:|
+| Pass | 82/128 | 89/128 | +5.47 (−4.33 to +15.27) |
+| SS+ or higher | 31/128 | 35/128 | +3.125 (−5.82 to +12.07) |
+| SSS or higher | 15/128 | 8/128 | −5.47 (−12.45 to +1.51) |
+| SSS+ | 0/128 | 0/128 | — |
+| Medal across all starts | 106/128 | 112/128 | +4.69 (−1.01 to +10.38) |
+| Medal when equipped | 106/126 | 112/127 | +4.06 (−1.51 to +9.64) |
+| Mean evaluation | 15,994.90 | 16,060.65 | +65.75 (−489 to +620) |
+| Seconds per simulated start | 3.005 | 12.237 | +9.23 (+8.68 to +9.78) |
+
+The planner changed 371 of 739 decisions across all 128 starts. All comparisons completed. Each pair matched through Week 6. Two workers ran both arms in 994 seconds alongside the activity test. These are shared-host simulation costs. Live play also depends on screen reading and input delays.
 
 ## What was held fixed
 
-The second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.
+The original second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.
 
 Every successful midterm grants the recorded orange medal. At final entry, 21 or more R-or-higher cards qualify for basic removal and five turns of Good Condition. We count qualification for all starts and separately for every final entrant, including failures. We cannot tell from qualification alone how often that effect helps. The offer rate and value of alternatives in the game remain unknown.
 
