@@ -540,3 +540,7 @@ The user confirmed that white checkmarks inside neutral gray boxes beside 使う
 For monitored setup, `server/gk/agent/boost_evidence.py` anchors the search to both OCR boxes, finds distinct aligned light square components, and verifies both inner color and white checkmark shape against `server/gk/agent/refs/setup/boost-gray.png` from `data/shots/screens/pr-reg-4b.png`. The subdirectory avoids global icon discovery. The original two setup frames passed and four intervening modal captures were rejected. Colored negatives are synthetic. No live selected-state capture was available. This check neither taps nor changes either control.
 
 The slot 20 memory picker can close after a tile preview instead of waiting for a separate 決定. In the December 13 setup a later stale tile press landed on the Challenge explanation. The controller must require the picker page and list anchors again after each preview, before continuing its search. This is independent of matching and validating a memory's title.
+
+### Selected memory tiles
+
+A memory tile with orange corner brackets can close the picker when tapped again. In the December 13 monitored setup, a preselected tile was accepted before the requested memory was verified. The picker now reads the orange ring against the current whole tile and skips it. Archived 20261213-sup-after.jpg detects one selected tile out of six. The 110514 scene-026 image ranks 存在感+ first and also detects it as selected.

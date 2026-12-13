@@ -274,3 +274,5 @@ The earliest remaining difference is week 12, turn one after 天下無双. The s
 The monitored setup follows the visible title prompt and login bonus. It waits if the prompt is hidden and never substitutes an empty area of the screen.
 
 The memory search rechecks that the picker is still visible after every inspected tile. It stops applying old tile positions if the game has already gone back to the formation.
+
+Memory setup checks likely matches first using the small card picture. Different memories can share the same picture, so the controller still verifies the selected memory using its details. It avoids tapping the orange selection twice because that can accept an unwanted memory.

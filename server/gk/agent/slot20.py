@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import cv2
 import numpy as np
 
-from gk.agent import inventory as inv
+from gk.agent import inventory as inv, memory_thumbnail
 from gk.agent.scene import El, View, fix_ocr
 
 if TYPE_CHECKING:
@@ -749,7 +749,7 @@ class Writer:
         after = await self.r.frame()
         return list_shift(before, after, band) if down else list_shift(after, before, band)
 
-    async def _search_grid(self, scene: dict, matches, what: str) -> dict | None:
+    async def _search_grid(self, scene: dict, matches, what: str, *, thumbnail=None) -> dict | None:
         """Tap the picker's tiles from the top of the list until `await matches(scene)` is true for the header;
         that scene, or None when the list ended without a match. Skips tiles badged 編成中 / プラン不一致 /
         レンタル中. Tiles are keyed by (column, content y): the content offset grows by each scroll's measured
@@ -766,6 +766,8 @@ class Writer:
         offset, still = 0.0, 0
         for _ in range(40):
             band, tiles = await self._picker_grid(s)
+            if thumbnail is not None:
+                tiles = memory_thumbnail.shortlist(await self.r.frame(), tiles, thumbnail)
             for t in tiles:
                 key = (t[0], t[1] + offset)
                 if any(abs(key[0] - a) < 0.03 and abs(key[1] - b) < 0.03 for a, b in seen):
@@ -773,6 +775,13 @@ class Writer:
                 seen.append(key)
                 if tile_badges(s, t):
                     continue
+                if what == "memory":
+                    # Tapping the orange selection again can immediately write it.
+                    frame = await self.r.frame()
+                    near = [box for box in grid_tiles(frame, band)
+                            if max(abs(a-b) for a,b in zip(box, t)) < (t[3]-t[1])*.09]
+                    if len(near) != 1 or memory_thumbnail.selected(frame, near[0]):
+                        continue
                 await self.tap(s, (t[0] + t[2]) / 2, (t[1] + t[3]) / 2, f"{what}タイル",
                                f"select a {what} tile to read it")
                 await asyncio.sleep(0.3)
@@ -892,7 +901,12 @@ class Writer:
             async def check(scene: dict, target=m) -> bool:
                 return (await self._identify_memory(scene, inventory, resolve_card)) == target["idx"]
 
-            hit = await self._search_grid(p, check, "memory")
+            art = memory_thumbnail.reference(self.r, memory_card(m).get("name"))
+            hit = await self._search_grid(p, check, "memory", thumbnail=art)
+            if hit is None and art is not None:
+                # Art is a shortcut only. Always retain exact header verification.
+                p = await self.read(ready, "memory picker before full scan")
+                hit = await self._search_grid(p, check, "memory")
             if hit is None:
                 await self._cancel_picker(await self.read(what="the memory picker"), "memory picker")
                 raise Stop(f"memory #{m['idx']} ({memory_card(m).get('name')}) not found in the picker")
