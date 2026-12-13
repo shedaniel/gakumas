@@ -6630,6 +6630,17 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
         end -= 1
     while end and history[end - 1].get("screen") in ("unknown", "event_choice"):
         end -= 1
+    # Low stamina can insert a start confirmation before the fading schedule.
+    if end >= 4 and history[end-2].get("screen") == "setup_modal":
+        confirm, modal, repeat = history[end-3:end]
+        if (modal.get("week") != state.week or modal.get("dry_run")
+                or modal.get("recommendation") != {"action": "dismiss_setup_modal", "modal": "confirm_dialog"}
+                or (modal.get("planned_tap") or {}).get("label") != "開始する"
+                or not confirm.get("ts", 0) < modal.get("ts", 0) < repeat.get("ts", 0)
+                or repeat.get("screen") != "week_schedule"):
+            return None
+        history = history[:end-2] + [repeat]
+        end -= 1
     # During the fade into a confirmed lesson the same subject can
     # briefly be seen again, minus its SP icon. Never use that final
     # clipped tile as a new choice or a source for the lesson difficulty.

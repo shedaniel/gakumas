@@ -234,3 +234,14 @@ def test_supply_card_repeated_title_and_support_bonus(monkeypatch):
     assert not bonus["planned_tap"]
     assert bonus["recommendation"]["action"] == "wait_reward_transition"
     assert produce.inspect_produce_screen(produce._as_view(scenes[-1]["scene"])).kind == "week_schedule"
+
+
+def test_lesson_confirmation_between_select_and_fade():
+    source = next(CONFIG.data.glob("produce/runs/20261213-150522-*.json"), None)
+    if not source:
+        pytest.skip("private W12 lesson absent")
+    state = produce.ProduceState.from_dict(json.loads(source.read_text()))
+    _, action = produce._confirmed_lesson(state)
+    assert action["stat"] == "vi" and action["sp"]
+    state.history[2]["planned_tap"]["label"] = "決定"
+    assert produce._confirmed_lesson(state) is None
