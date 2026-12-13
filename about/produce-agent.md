@@ -296,3 +296,5 @@ The Legend reward comparison checks that the same choices are still on screen af
 The controller now recognizes the Legend card reveal after collection and avoids counting the same card twice.
 
 If the map reader misses a stat, the controller can now check the number directly above its growth percentage before comparing activities.
+
+During activity supplies the controller distinguishes an accepted drink and the following support bonus from another drink offer.

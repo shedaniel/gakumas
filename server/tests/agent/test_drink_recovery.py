@@ -195,3 +195,23 @@ def test_midterm_inventory_count_recovery_only_from_linked_scan():
     assert not exam_resume.same_exam_inventory(DATA, saved, 17)
     saved["campaign_origin"] = "other"
     assert not exam_resume.same_exam_inventory(DATA, saved, 18)
+
+
+def test_supply_drink_transition_not_a_new_offer():
+    folder = next(DATA.glob("produce/evidence/20261213-141712-*"), None)
+    if not folder:
+        pytest.skip("private supply review absent")
+    state = produce.ProduceState.from_dict(json.loads((DATA/"produce/runs"/(folder.name+".json")).read_text()))
+    state.history.pop()
+    with (folder / "events.jsonl").open() as log:
+        scenes = [r for r in map(json.loads, log) if r["event"] == "scene"]
+    from unittest.mock import patch
+    with patch("gk.agent.terminal.rewards", side_effect=AssertionError("duplicate offer")):
+        receipt = produce.scout_scene(scenes[-3]["scene"], state)
+        assert receipt["recommendation"]["receipt_only"]
+        assert state.drinks == ["烏龍茶"]
+        state.history.append(dict(receipt, week=state.week, ts=scenes[-3]["scene"]["ts"]))
+        bonus = produce.scout_scene(scenes[-2]["scene"], state)
+        assert not bonus["planned_tap"]
+        assert bonus["recommendation"]["action"] == "wait_reward_transition"
+        assert produce.inspect_produce_screen(produce._as_view(scenes[-1]["scene"])).kind == "popup_reward"

@@ -4455,6 +4455,9 @@ def scout_scene(
         return result
 
     if info.kind == "drink_pick":
+        from gk.agent import supply
+        if supply.drink_transition(v, st, result):
+            return result
         dp = parse_drink_offers(v)
         result["parsed"] = dp.to_dict()
         if dp.is_overflow:

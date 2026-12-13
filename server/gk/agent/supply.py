@@ -46,3 +46,34 @@ def chest(frame: np.ndarray, v: View, cue: str) -> El | None:
             if score >= .60 and y/h > header.box[1]+header.box[3] and (not best or score > best[0]):
                 best = score, El("icon", (x/w, y/h, tw/w, th/h), "支給ボックス")
     return best[1] if best else None
+
+
+def drink_transition(view, state, report):
+    """Separate an already accepted drink and its support bonus from the next offer."""
+    from gk.exam import rulelang
+
+    labels = [norm(e.text) for e in view.elements]
+    if (view.dialog or not state.campaign_origin or "活動支給" not in labels
+            or any(e.state == "primary" for e in view.all("button"))
+            or not any(e.state == "dim" and norm(e.text) == "受け取る" for e in view.all("button"))):
+        return None
+    last = next((row for row in reversed(state.prior_history + state.history) if row.get("planned_tap")), {})
+    rec = last.get("recommendation") or {}
+    if last.get("week") != state.week or last.get("dry_run") or not last.get("ts") or view.ts <= last["ts"]:
+        return None
+    if any("Pドリンク獲得時" in text for text in labels):
+        report.update(screen="popup_reward", recommendation={"action": "wait_reward_transition"})
+        return report
+    name = rec.get("pick")
+    if (rec.get("action") != "confirm_drink" or not name or name not in state.drinks
+            or state.drinks != rec.get("resulting_drinks") or any(e.tile_class == "drink" for e in view.all("tile"))):
+        return None
+    titles = [e for e in view.all("button") if e.state == "secondary" and norm(e.text) in (name, "近"+name)]
+    lines = (rulelang.drink_db().get(name) or {}).get("source_text", [])
+    if (len(titles) != 1 or not lines or not all(any(norm(e.text) == norm(line)
+            and e.centre[1] > titles[0].centre[1] for e in view.all("text")) for line in lines)):
+        return None
+    report.update(screen="popup_reward", recommendation={"action":"dismiss_popup","drink":name,"receipt_only":True},
+                  planned_tap={"label":titles[0].text,"point":list(titles[0].centre),
+                               "reason":"acknowledge verified supply drink receipt"})
+    return report

@@ -571,3 +571,5 @@ The title on the card in 134618 was itself classified as a secondary button. Its
 On the first map after midterm in 134757, whole-frame reads alternated between missing Dance and 450. Both missed Vocal. Re-reading each missing column above the detected caps using growth-row spacing recovered 440, 450 and 1404 on both frames.
 
 In 135807 the full map read Dance as 150 instead of 450. A value below the previously observed stat now triggers the same anchored OCR check as a missing number. The saved pre- and post-comparison frames both yielded 440, 450 and 1404.
+
+Supply segment 141712 kept a dim 受け取る behind the 烏龍茶 receipt. The following dance bonus briefly exposed the previous drink choices. The controller checks the confirmed inventory and effect text before acknowledging the receipt and waits through the bonus.
