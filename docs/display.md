@@ -565,3 +565,5 @@ Segment 125819 rejected stale SKIP reads for five seconds after playing a card. 
 W10 Legend comparison in 130306 failed after a fresh observation. Detector tile order can vary on an unchanged screen. The controller compares the sorted set of unique canonical card names, then uses fresh tile positions. A missing or different offer still invalidates the comparison.
 
 W10 segment 133205 showed 最高傑作 twice on a single card reveal despite an unnamed tile. Both visible names and the restriction line below them identify the reveal.
+
+The title on the card in 134618 was itself classified as a secondary button. Its width relative to the detected tile distinguishes it from the wider repeated title beneath the card.

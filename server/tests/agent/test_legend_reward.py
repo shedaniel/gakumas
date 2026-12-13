@@ -172,12 +172,13 @@ def test_terminal_rechecks_legend_names_independently_of_detector_order(monkeypa
     assert len(requests) == 2 and len(requests[0]) == 5 and requests[0] == requests[1]
 
 
-def test_legend_banner_without_tile_title_is_receipt_only():
+@pytest.mark.parametrize("segment", ["133205", "134618"])
+def test_legend_banner_without_tile_title_is_receipt_only(segment):
     source = next(CONFIG.data.glob("produce/runs/20261213-133205-*.json"), None)
     if not source:
         pytest.skip("private post-Legend receipt absent")
     state = produce.ProduceState.from_dict(json.loads(source.read_text()))
-    with (CONFIG.data/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+    with (next(CONFIG.data.glob(f"produce/evidence/20261213-{segment}-*"))/"events.jsonl").open() as log:
         for row in map(json.loads, log):
             if row["event"] == "scene":
                 view = produce._as_view(row["scene"])

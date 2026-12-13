@@ -159,9 +159,14 @@ def reveal(view, state, report):
             or any(e.state == "primary" for e in view.all("button"))):
         return None
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
-    titles = [e for e in view.all("text") if _legend(e.text) == name]
-    bars = [e for e in view.all("button") if e.state == "secondary" and _legend(e.text) == name]
-    if (len(tiles) != 1 or len(titles) != 1 or len(bars) != 1
+    if len(tiles) != 1:
+        return None
+    tile = tiles[0]
+    titles = [e for e in view.elements if _legend(e.text) == name and (e.kind == "text" or (
+        e.kind == "button" and e.state == "secondary" and e.box[2] <= tile.box[2] * 1.2))]
+    bars = [e for e in view.all("button") if e.state == "secondary" and _legend(e.text) == name
+            and e.box[2] > tile.box[2] * 1.2]
+    if (len(titles) != 1 or len(bars) != 1
             or (tiles[0].text and _legend(tiles[0].text) != name)
             or not tiles[0].centre[1] < titles[0].centre[1] < bars[0].centre[1]
             or not any(norm(e.text) == "重複不可" and e.centre[1] > bars[0].centre[1]
