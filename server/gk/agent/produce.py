@@ -4309,6 +4309,11 @@ def scout_scene(
         return result
 
     if info.kind == "card_pick":
+        if (not v.dialog and any("スキルカード獲得" in norm(e.text) and "上昇" in norm(e.text)
+                                 for e in v.elements)
+                and any(norm(e.text) == "受け取る" and e.state == "dim" for e in v.all("button"))):
+            result.update(screen="popup_reward", recommendation={"action": "wait_reward_transition"})
+            return result
         if "reroll_confirm" in info.cues:
             # An intervening scene, duplicate/stale frame or resumed session cannot authorize a tap.
             if not pending_reroll or not 0 < v.ts - pending_reroll[0] <= 15:
@@ -4346,6 +4351,8 @@ def scout_scene(
                         and (n := resolve.rules_canonical("card", e.text))
                         and n.removesuffix("+") == resolve.card_key(tiles[0].text).removesuffix("+")
                         and legend_reward.is_receipt(st, n)]
+                if len(seen) == 2 and resolve.card_key(seen[0].text) == resolve.card_key(seen[1].text):
+                    seen = [min(seen, key=lambda e: e.centre[1])]
                 if len(seen) == 1:
                     result.update(screen="popup_reward",
                                   recommendation={"action": "dismiss_popup", "receipt_only": True,

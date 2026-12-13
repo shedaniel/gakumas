@@ -213,3 +213,24 @@ def test_post_midterm_comparison_recovers_missing_stat_columns(segment):
         stats = produce.parse_week_status(view).stats
         stats.update(asyncio.run(growth.missing_map_stats(run, view, state)))
         assert stats == {"vo": 440, "da": 450, "vi": 1404}
+
+
+def test_supply_card_repeated_title_and_support_bonus(monkeypatch):
+    from gk.agent import terminal
+    source = next(CONFIG.data.glob("produce/runs/20261213-144110-*.json"), None)
+    if not source:
+        pytest.skip("private supply card receipt absent")
+    state = produce.ProduceState.from_dict(json.loads(source.read_text()))
+    state.history.pop()
+    with (CONFIG.data/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+        scenes = [r for r in map(json.loads, log) if r["event"] == "scene"]
+    monkeypatch.setattr(terminal, "evaluate", lambda *args: pytest.fail("ranked a receipt"))
+    for row in scenes[-4:-2]:
+        receipt = produce.scout_scene(row["scene"], state)
+        assert receipt["recommendation"]["receipt_only"]
+        assert receipt["planned_tap"]["label"] == "大声援+"
+        assert state.deck.count("大声援+") == 1
+    bonus = produce.scout_scene(scenes[-2]["scene"], state)
+    assert not bonus["planned_tap"]
+    assert bonus["recommendation"]["action"] == "wait_reward_transition"
+    assert produce.inspect_produce_screen(produce._as_view(scenes[-1]["scene"])).kind == "week_schedule"
