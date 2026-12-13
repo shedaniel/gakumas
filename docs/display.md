@@ -535,4 +535,6 @@ The T2 image `data/produce/reviews/20261212-reopen-w10t2.jpg` shows the player i
 
 ### Setup boost ambiguity
 
-Both historical captures `data/shots/produce/06_step4_confirm.jpg` and `06b_step4_unchecked.jpg` show gray marks beside 使う. Their filenames and the presence of the glyph alone do not identify the active state. The captured setup OCR likewise contains two 使う elements with no explicit state. The monitored profile therefore refuses this presentation. It has no guessed control or automatic unticking action.
+The user confirmed that white checkmarks inside neutral gray boxes beside 使う mean OFF. Both historical captures `data/shots/produce/06_step4_confirm.jpg` and `06b_step4_unchecked.jpg` show that state. Neither their filenames nor the unchanged pre-start inventory of 54 each proves this on its own. The two OCR labels alone omit the state.
+
+For monitored setup, `server/gk/agent/boost_evidence.py` anchors the search to both OCR boxes, finds distinct aligned light square components, and verifies both inner color and white checkmark shape against `server/gk/agent/refs/setup/boost-gray.png` from `data/shots/screens/pr-reg-4b.png`. The subdirectory avoids global icon discovery. The original two setup frames passed and four intervening modal captures were rejected. Colored negatives are synthetic. No live selected-state capture was available. This check neither taps nor changes either control.

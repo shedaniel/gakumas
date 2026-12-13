@@ -149,8 +149,9 @@ Steps 1–3 also show the **チャレンジPアイテム** panel under the stats
 3. **メモリー選択**: 4 memories from a saved set (named, e.g. 好印象), flagged プラン不一致 when they
    do not fit the idol's plan. 次へ asks 「レンタル可能」 when memory rentals remain today (3/3):
    キャンセル or 次へ (continue without).
-4. **開始確認**: the whole formation, event bonus, costumes, and 獲得量上昇アイテム ticked **使う** by
-   default (starting spends them), then **プロデュース開始** with the stamina cost (100 → 85). Not
-   pressed yet: a produce is long and spends stamina and items, so it waits for the produce agent.
+4. **開始確認** shows the formation, event bonus, costumes and 獲得量上昇アイテム.
+   The user confirmed that the gray checks beside **使う** indicate OFF. The earlier
+   assumption that these ticks indicated active items was incorrect. See the
+   [visual checks](display.md#setup-boost-ambiguity) before **プロデュース開始**.
 
 - Loading screens (NOW LOADING…) can show a comic panel in a white frame that reads as a dialog; `home()` checks for LOADING before trying to close a dialog.
