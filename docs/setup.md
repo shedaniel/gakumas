@@ -733,6 +733,26 @@ From the project root with the dated inventory, master, server environment and d
 
 The optional explicit report path is `/home/shedaniel/.t3/projects/gakumas/tools/exam/agitato_dance_early.json` in the reference checkout. It is outside `$GK_DATA/produce/loadout.json`. Do not interpret a successful read as evidence that the separate rental picker found the level-60 0122 or that the game applied any changes.
 
+### Screen joint Agitato loadouts
+
+From the repository root, `python3 tools/exam/agitato_joint.py replay` checks the [compact archive](../tools/exam/agitato_joint.jsonl) and prints all screening arms followed by the paired result. Run `python3 -m unittest discover -s tools/exam -p test_agitato_joint.py` for the rejection tests. Both need only the Python standard library and repository files.
+
+To simulate again, supply the [formation study inputs](#compare-owned-agitato-formations), including the exact private December scans, plus `$GK_DATA/inventory/challenge_items.json` from the December 12 slot-one picker. Its SHA-256 is `785de82ff32557f2d85b087a6dd7214c19858fdbb3c805c78fd115ae3de10a47`. The scanner list applies only to that slot. The other two equipped names come from the [second run](../about/agitato-second-review.md). The following isolates the measured simulator and release build from concurrent experiments. Use a checkout containing commit `0c48311`, locally cached Cargo dependencies and enough temporary storage for a release build and trial JSON.
+
+```bash
+export GK_DATA="${GK_DATA:-$PWD/data}"
+out=$(mktemp -d)
+mkdir "$out/src"
+git archive 0c48311 Cargo.toml Cargo.lock crates server/gk/exam/rules tools/exam/agitato_dance_early.json tools/exam/agitato_validation.py tools/exam/agitato_rerolls.py tools/exam/agitato_formation_confirmation.{py,jsonl} | tar -x -C "$out/src"
+cp crates/gk-produce/examples/agitato_joint.rs "$out/src/crates/gk-produce/examples/"
+cp tools/exam/agitato_joint.py "$out/src/tools/exam/"
+nice -n 10 cargo build --manifest-path "$out/src/Cargo.toml" --offline --locked --release -j2 --target-dir "$out/build" -p gk-produce --example agitato_joint
+nice -n 10 python3 "$out/src/tools/exam/agitato_joint.py" run "$out/build/release/examples/agitato_joint" "$out/trials"
+python3 tools/exam/agitato_joint.py replay "$out/trials/agitato_joint.jsonl"
+```
+
+The two-worker driver runs the default formation benchmark with one inner worker per campaign. Reissue the same run command to resume interrupted trials with identical inputs. The final archive is created exclusively. Use a new output directory for a new study. The example accepts a JSON array of support ID, memory index and first-slot Challenge item, then `config` or a decimal seed. Use the driver for inventory, design and result checks. Nothing is written to the game or to the active recommendation.
+
 ### Compare Agitato memories offline
 
 From the repo root use the existing release `gk-py`, exam rules, `data/models/q_v2.npz`, master extract at `1d29cc81` and the December 12 archive. Restore the 12:39 JST `data/inventory/memories.json` and `data/inventory/raw/memories/{004,081}.json`, `data/produce/runs/20261212-<stamp>-*Agitato*.json` for 082537, 085909, 101342 and 101537, `data/produce/reviews/20261212-175135.stage.json`, and Agitato files in `data/road/traces/` ending 1797064890, 1797066028, 1797067443, 1797071374 and 1797072730 (JSONL and companion config JSON). The optional `data/produce/loadout.json` is printed for comparison only. The [report](../about/agitato-memory-review.md) uses the four IDs from the December 12 18:03 file even if the local recommendation changes.

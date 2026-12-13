@@ -70,6 +70,22 @@ Evaluation rose by **839 points** with an approximate paired 95% interval of +54
 
 The separate [candidate report](../tools/exam/agitato_dance_early.json) passed both setup reader checks without game input. It leaves the active recommendation unchanged. The reader handles five owned cards and four memories. It cannot ensure the same friend rental will be offered or selected. Check [the report assumptions](../docs/setup.md#check-the-separate-slot-20-report) before relying on this comparison.
 
+### Can a different support, memory and Challenge item improve Dance early?
+
+The [joint search](../docs/setup.md#screen-joint-agitato-loadouts) tested all 18 combinations of three supports, two memories and three first-slot items. On the six screening starts the top challenger averaged 17,472, just 15.5 points ahead of the next alternative. It replaced 新たな挑戦の成功ですわ！ with 次の桜の季節には。 (3-0005, owned level 55), #81 with #46 魅惑のパフォーマンス+ after passing the midterm, and メイクアップミラー with ビジュアルの教科書. The textbook reduces the lesson cap bonus from 90 to 80, adds Visual growth and lesson scoring, and changes how rivals gain points.
+
+**The challenger improved average evaluation and pass rate. Its SS+ advantage remains uncertain.** These are fresh simulations on 64 shared starts under the corrected activity menus. The active preset is unchanged.
+
+| Result including failures | Dance early | Challenger | Paired change and approximate 95% interval |
+|---|---:|---:|---:|
+| Mean evaluation | 15,151 | 16,094 | +943 (+175 to +1,710) |
+| Passed | 40/64 | 49/64 | +14.1 percentage points (+1.1 to +27.1) |
+| SS+ or higher | 10/64 | 12/64 | +3.1 percentage points (−10.7 to +16.9) |
+
+The challenger gained 11 SS+ finishes and lost nine. The [trial archive](../tools/exam/agitato_joint.jsonl) counts every start. The same campaigns produced higher evaluations on 38 starts and lower on 26. Memory #46 supplied a new card 43 times, upgraded a base copy 14 times and added nothing seven times. The game model never gave it a second unique copy. The other late grant, #4, was already upgraded once in the challenger. Dance early had one redundant #81 and two failed midterms.
+
+Both sides used PLv60, the level-60 0122 rental, early #174 and #172, late #4, the purple hand mirror and orange case. The identities in the earlier run and the [ability corrections for #4 and #81](agitato-memory-review.md) are inferred. The December inventory distinguishes each tested grant by plan, timing and upgraded card name. Rental availability and actual setup remain unverified. These intervals cover simulated starts only. The comparison cannot attribute the gain to any one swap or establish a live improvement.
+
 ## The cost of freeing a slot
 
 - **Visual.** 体当たりのラブコール retains the +21 points of Vi SP chance from 新たな挑戦の成功ですわ！. At 41 it still gives +5.4 growth points. Going to 45 raises growth to +5.9 and costs **15,720 EXP from 40**. On the [earlier observed route](agitato-supports.md), the Lv41 swap projects **−22 to +8 Vi before the final** and **−5 to +25 after**. Lv45 gives **−17 to +13 before**, **0 to +30 after**. These include the lost 52 opening Vi, five assumed active-card rewards, the difference between second events and one to three lost class triggers. They exclude the lost 2–6 HP, the missed random upgrade and any effect of adding お姉ちゃんだもの！. Upgrading a card and deciding to equip it are separate decisions.
