@@ -745,6 +745,25 @@ nice -n 15 server/.venv/bin/python tools/exam/agitato_memory_review.py --invento
 
 The screen uses 64 paired deals starting at 12340000. The second command prints the full eligible list and tests selected swaps on 384 deals from 12350000. Each comparison prints mean, paired change, approximate 95% interval and count at the target (250 lesson, 74,393 midterm, 387,597 final). Expect 58 eligible carriers and a W10 gain of about 9,558 for #172. Omit `--grade` to skip the optional passing-score check if `target/debug/examples/grade_observation` is absent, or build it with `cargo build --locked -j 1 -p gk-produce --example grade_observation`. Override either sample size with `--deals N`. The audit writes no game or inventory data.
 
+### Distill the Agitato final search
+
+Use the [W15 and W16 replay inputs](#check-the-w15-and-w16-card-rankings), server Python with NumPy (pilot 2.5.5), rustc and exactly one existing release rlib per dependency as above. Run from the repository root. The [trainer](../tools/exam/agitato_student.py) compiles only its [standalone Rust executable](../tools/exam/agitato_student.rs) in an empty local directory. Keep the same rules, libraries, master and q_v2 for every phase.
+
+```sh
+export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1
+out=$(mktemp -d)
+tool=tools/exam/agitato_student.py
+nice -n 19 server/.venv/bin/python -m unittest discover -s tools/exam -p test_agitato_student.py
+nice -n 19 server/.venv/bin/python "$tool" build "$out"
+nice -n 19 server/.venv/bin/python "$tool" generate "$out" --seed 56100000 --train 192 --test 64
+nice -n 19 server/.venv/bin/python "$tool" fit "$out"
+nice -n 19 server/.venv/bin/python "$tool" evaluate "$out"
+nice -n 19 server/.venv/bin/python "$tool" report "$out"
+nice -n 19 server/.venv/bin/python "$tool" confirm "$out"
+```
+
+Generation takes several minutes on one core. For a smoke test use a new directory and `--seed 56300000 --train 3 --test 2`. The directory contains `spec` (stage and pages), `student`, `train` and `test` (JSONL), `model.json`, `played` and `confirm` (paired scores and timing JSONL). For the saved model, replace the fit step with `cp tools/exam/agitato_student_model.json "$out/model.json"`. For a quick replay of the 256 confirmation deals alone, run build, copy the saved weights and run confirm. It uses the seed plus 300,000. Each data file is created exclusively. After interruption use a fresh directory. Report rechecks logits without simulating. See the [pilot](../about/agitato-student.md) and [format](architecture.md#offline-agitato-move-student). No game or service access is involved.
+
 ### Compare final search policies
 
 Use the same archive and model as the Agitato criteria check. From the repository root run `GK_DATA="$PWD/data" nice -n 12 server/.venv/bin/python tools/exam/agitato_search.py --pairs 96 --seed 12281000 --rollouts 128 --raw --seconds 150 --output /tmp/agitato-128.jsonl`. Repeat with `--strong 512 --seconds 360 --output /tmp/agitato-512.jsonl` in place of the last four options starting at `--raw`. Add `--timing` and use `--pairs 8` and a fresh output path for the timing check. The soft deadline ends after a complete opening and all its arms. Pairing uses the same opening deck and game RNG, with a separate search RNG. Single worker only. `--reports /tmp/agitato-128.jsonl /tmp/agitato-512.jsonl` checks exact repeated arms before summarizing. Multiple adjacent seed ranges can also be supplied. No game access or release build is performed. See the [pilot scope](../about/agitato-search.md).

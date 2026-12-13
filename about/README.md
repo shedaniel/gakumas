@@ -72,6 +72,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Adaptive card screening](agitato-adaptive.md) | Whether extra deals on close offers improve consistency or the chance of SS+ at a comparable cost. |
 | [Agitato criteria and turn order](agitato-criteria.md) | Idol-specific exam weights, the Dance shortfall and paired week 16 choices. |
 | [Support level priorities](agitato-support-levels.md) | Current star limits, EXP gaps and tradeoffs for the owned Agitato support cards. |
+| [Agitato search student](agitato-student.md) | How well a small model predicts searched moves and scores on two held-out final decks. |
 | [Agitato search comparison](agitato-search.md) | What changes when the same deals use the fast policy or search. |
 | [Agitato medal comparison](agitato-medal.md) | The 21-card threshold, paired finals and the early-shop test across whole campaigns. |
 | [手毬 video ledger](hajime-video-ledger.md) | All 18 weeks of 愛幸P’s 23,565 run, with timestamps, lesson rewards and growth sources. |
