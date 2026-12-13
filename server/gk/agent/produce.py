@@ -3899,7 +3899,7 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
         # unambiguous rule name after at most one observed icon character.
         label = _clean(e.text)
         matches={name for name in rulelang.drink_db() if label==_clean(name)
-                 or (label[:1] in {"ザ","硚","サ","©","图","囗","田","口"} and label[1:]==_clean(name))}
+                 or (label[:1] in {"ザ","硚","サ","©","图","囗","田","口","近"} and label[1:]==_clean(name))}
         if len(matches)==1:
             items.append((e,matches.pop()))
     if not items:

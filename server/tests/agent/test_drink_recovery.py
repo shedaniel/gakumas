@@ -249,3 +249,16 @@ def test_lesson_drink_effect_wrap_and_stray_offer_tile():
             assert produce.scout_scene(view, state)["screen"] == "popup_reward"
         view.find("札に").text = "札に追加"
         assert not produce._lesson_drink_receipt(view, state)
+
+
+def test_lesson_recovery_drink_prefix():
+    path = next(DATA.glob("produce/runs/20261213-163347-*.json"), None)
+    if not path:
+        pytest.skip("private W16 recovery drink absent")
+    state = produce.ProduceState.from_dict(json.loads(path.read_text()))
+    with (DATA/"produce/evidence"/path.stem/"events.jsonl").open() as log:
+        scenes = [r for r in map(json.loads, log) if r["event"] == "scene"]
+    for row in scenes[-3:]:
+        view = produce._as_view(row["scene"])
+        _, name = produce._lesson_drink_receipt(view, state)
+        assert name == "リカバリドリンク"

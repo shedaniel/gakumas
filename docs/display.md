@@ -599,3 +599,5 @@ The W16 hand in 161225 produced a second ring-and-heart pair inside the cards. C
 Segment 162330 merged two adjacent card titles into one box. Enlarging the detected rack at two scales separated the words. The reader checks the same base identities and requires an independent matching full-frame read before using any title positions.
 
 The raw 162953 HUD included an extra rainbow badge that made the number of OCR boxes equal the number of hand cards despite the merged title. A multiword box can now trigger the independent enlarged row check even with matching counts.
+
+The W16 post-lesson receipt in 163347 rendered the drink icon as 近. Verify the remaining exact drink title and matching 体力回復6 after the recorded points acknowledgment.
