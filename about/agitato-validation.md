@@ -51,6 +51,12 @@ Midterm losses rose from four to 14. Among final entrants with the medal equippe
 
 Five workers ran the control in 383 seconds and the early purchase in 287 seconds. Other jobs shared the host, so elapsed times cannot establish a policy speedup.
 
+## Exploratory follow-up on later choices
+
+On [128 new pairs](../tools/exam/agitato_validation_exploratory.jsonl), ranking later choices by projected evaluation gained five passes (77 to 82) and five SS+ results (20 to 25). **The SSS gain reversed**, from seven SSS or higher under current play to four under the alternative. Neither reached SSS+. Qualification rose from 100 to 102 of 126 final entrants. Both approaches lost the same two midterms.
+
+The paired changes were +3.91 percentage points for passes, +3.91 for SS+ and −2.34 for SSS, with standard errors of 4.76, 3.91 and 2.34 points respectively. Mean evaluation rose from 15,427 to 15,544, a gain of 117 with a standard error of 190. Sixty starts improved, 65 worsened and three tied. The size and direction of the scoring benefit remain uncertain. This comparison ran on one worker alongside confirmation and took 476 seconds for current play and 230 for the alternative.
+
 ## What was held fixed
 
 The second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.
