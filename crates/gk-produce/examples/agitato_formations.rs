@@ -89,12 +89,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("visual", &visual, slots.memories),
         ("visual_early", &visual, early),
     ];
-    // Single-run interface for the separate 512-start archived comparison.
-    if let Some(arm) = env::args()
-        .nth(1)
-        .filter(|s| s == "current" || s == "dance_early")
-    {
-        let (_, ids, memories) = arms.iter().find(|(n, _, _)| *n == arm).unwrap();
+    // Keep the original lineup commands. All policy arms use the verified
+    // Dance + early memory lineup and exactly the same ordinary shop policy.
+    if let Some(arm) = env::args().nth(1).filter(|s| {
+        matches!(
+            s.as_str(),
+            "current" | "dance_early" | "Control" | "Weekly" | "Deck" | "Combined"
+        )
+    }) {
+        let formation = if arm == "current" {
+            "current"
+        } else {
+            "dance_early"
+        };
+        let (_, ids, memories) = arms.iter().find(|(n, _, _)| *n == formation).unwrap();
+        cfg.plan_activities = matches!(arm.as_str(), "Weekly" | "Combined");
+        cfg.plan_deck = matches!(arm.as_str(), "Deck" | "Combined");
         let s = with_account(pool.comparison_loadout(cats, plan, *ids, memories, Some(&rental))?);
         cfg.support = Some(s);
         let request = env::args().nth(2).ok_or("expected config or seed")?;

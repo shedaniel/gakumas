@@ -46,9 +46,9 @@ def inputs(binary):
     return {"executable": digest(binary), **{f"{p.parent.name}/{p.name}": digest(p) for p in files}}
 
 
-def invoke(binary, arm, request):
+def invoke(binary, arm, request, *, timeout=30):
     env = dict(os.environ, GK_DATA=str(DATA), RAYON_NUM_THREADS="1", GK_RUST_WORKERS="1")
-    return json.loads(subprocess.check_output([binary, arm, str(request)], cwd=ROOT, env=env, timeout=30))
+    return json.loads(subprocess.check_output([binary, arm, str(request)], cwd=ROOT, env=env, timeout=timeout))
 
 
 def publish(path, obj):
