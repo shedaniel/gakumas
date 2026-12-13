@@ -2,7 +2,7 @@
 use super::*;
 use crate::pick::{paired_stats, WeekActionScore};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Venue {
     Outing,
@@ -283,6 +283,146 @@ pub fn audit(
         .transpose()
 }
 
+/// Matched samples are aligned by index, including failed campaigns.
+/// Grade totals avoid rounding ties, and all actions within a stage have
+/// the same number of worlds. SS+ is a diagnostic, not a bonus.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rollouts {
+    pub venue: Venue,
+    pub grades: Vec<i32>,
+    pub ss_plus: usize,
+}
+
+impl Rollouts {
+    fn total(&self) -> i64 {
+        self.grades.iter().map(|&g| i64::from(g)).sum()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Decision {
+    pub heuristic: Venue,
+    pub chosen: Venue,
+    pub screen: Vec<Rollouts>,
+    pub validation: Vec<Rollouts>,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Screen,
+    Validate,
+}
+
+// POLICY[WEEK-14] Bound the independent screening and validation workloads.
+// The real campaign retains its configured budget, redraws and search.
+const SCREEN_WORLDS: usize = 2;
+const VALIDATION_WORLDS: usize = 4;
+
+fn trial_world<'a>(s: &SimState<'a>, stage: Stage, sample: usize) -> SimState<'a> {
+    // Use only publicly visible inputs. Two otherwise identical game states
+    // receive the same comparison even if hidden drops or real RNG differ.
+    let domain = match stage {
+        Stage::Screen => 0x574b_5343_524e,
+        Stage::Validate => 0x574b_5641_4c49,
+    };
+    let mut key = mix_seed(domain, fnv1a(&s.info.id), s.week.into());
+    for v in [s.stats[0], s.stats[1], s.stats[2], s.stamina, s.p_points] {
+        key = mix_seed(key, v as u64, 17);
+    }
+    let mut world = early_shop::future(s, mix_seed(key, sample as u64, 19));
+    world.projecting = true;
+    world.activity_sp = None;
+    world.activity_decision = None;
+    world.rerolls_left = 0;
+    world.activity_validation = matches!(stage, Stage::Validate);
+    world.exam_rollouts = Some(8);
+    world.lesson_rollouts = Some(2);
+    world
+}
+
+fn price(
+    observed: &SimState,
+    options: &[Venue],
+    sp: f64,
+    stage: Stage,
+) -> Result<Vec<Rollouts>, ProduceError> {
+    let mut samples = options
+        .iter()
+        .map(|&venue| Rollouts {
+            venue,
+            grades: vec![],
+            ss_plus: 0,
+        })
+        .collect::<Vec<_>>();
+    let budget = match stage {
+        Stage::Screen => SCREEN_WORLDS,
+        Stage::Validate => VALIDATION_WORLDS,
+    };
+    for sample in 0..budget {
+        let world = trial_world(observed, stage, sample);
+        for option in &mut samples {
+            let mut branch = world.clone();
+            let (_, receipt) = branch.execute_activity(observed.week, option.venue, None)?;
+            if receipt.contains("unresolved menu") {
+                return Err(invalid("missing activity receipt during projection"));
+            }
+            let outcome = finish_run(branch, sp, false, None, None)?;
+            option.grades.push(outcome.eval_score);
+            option.ss_plus += usize::from(outcome.eval_score >= 18_000);
+        }
+    }
+    Ok(samples)
+}
+
+fn leader(options: &[Rollouts], incumbent: Venue) -> Venue {
+    let mut best = options
+        .iter()
+        .find(|row| row.venue == incumbent)
+        .expect("incumbent is legal");
+    for row in options {
+        if row.total() > best.total() {
+            best = row;
+        }
+    }
+    best.venue
+}
+
+/// POLICY[WEEK-14] Race one challenger against the current recommendation.
+/// Only a screening winner different from the incumbent pays for the second
+/// stage. Validation uses independent worlds and low-budget battle search.
+pub(super) fn plan(
+    observed: &SimState,
+    options: &[Venue],
+    heuristic: Venue,
+    sp: f64,
+) -> Result<Decision, ProduceError> {
+    if observed.projecting
+        || observed.legacy_mechanics
+        || !options.contains(&heuristic)
+        || observed.week <= observed.env.master.midterm_week()
+        || !observed
+            .exam_log
+            .iter()
+            .any(|e| e.kind == "midterm" && e.score > 0 && (1..=3).contains(&e.rank))
+    {
+        return Err(invalid("invalid weekly planner context"));
+    }
+    let screen = price(observed, options, sp, Stage::Screen)?;
+    let challenger = leader(&screen, heuristic);
+    let (chosen, validation) = if challenger == heuristic {
+        (heuristic, Vec::new())
+    } else {
+        let validation = price(observed, &[heuristic, challenger], sp, Stage::Validate)?;
+        (leader(&validation, heuristic), validation)
+    };
+    Ok(Decision {
+        heuristic,
+        chosen,
+        screen,
+        validation,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +497,58 @@ mod tests {
             scores.iter().find(|s| s.kind == "allowance").unwrap().score,
             135.
         );
+    }
+
+    #[test]
+    fn activity_worlds_are_blind_nonrecursive_and_independent() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let mut cfg = ProduceSimConfig::default();
+        assert!(serde_json::to_value(&cfg)
+            .unwrap()
+            .get("plan_activities")
+            .is_none());
+        cfg.plan_activities = true;
+        let mut s = initial_state(&env, &cfg, None, 1).unwrap();
+        s.begin_week(11);
+        assert!(s.activity_sp.is_some());
+        assert!(plan(&s, &[Rest, Outing], Rest, cfg.base_sp_rate).is_err());
+        let mut altered = s.clone();
+        altered.seed = 1234;
+        altered.event_weeks.insert(13, vec![usize::MAX]);
+        altered.world_rng.next_u64();
+        altered.proc_rng.next_u64();
+        let mut a = trial_world(&s, Stage::Screen, 0);
+        let mut b = trial_world(&altered, Stage::Screen, 0);
+        let c = trial_world(&s, Stage::Validate, 0);
+        assert_eq!(a.event_weeks, b.event_weeks);
+        assert_eq!(a.world_rng.next_u64(), b.world_rng.next_u64());
+        assert_eq!(a.proc_rng.next_u64(), b.proc_rng.next_u64());
+        assert_eq!(a.rollout_opts().seed0, b.rollout_opts().seed0);
+        assert!(a.projecting && c.projecting && a.activity_sp.is_none() && c.activity_sp.is_none());
+        assert!(!a.activity_validation && c.activity_validation);
+        assert_ne!(a.seed, c.seed);
+        assert_ne!(a.seed, trial_world(&s, Stage::Screen, 1).seed);
+    }
+
+    #[test]
+    fn activity_leader_uses_expected_grade_with_incumbent_ties() {
+        let mut rows = [
+            Rollouts {
+                venue: Allowance,
+                grades: vec![19000, 11000],
+                ss_plus: 1,
+            },
+            Rollouts {
+                venue: Rest,
+                grades: vec![15000, 15000],
+                ss_plus: 0,
+            },
+        ];
+        assert_eq!(leader(&rows, Rest), Rest);
+        rows[0].grades[1] += 1;
+        assert_eq!(leader(&rows, Rest), Allowance);
     }
 
     #[test]

@@ -1417,6 +1417,9 @@ pub struct ProduceSimConfig {
     /// Opt in to conditional evaluation after a completed midterm.
     #[serde(default)]
     pub rank_by_evaluation: bool,
+    /// Offline only. Compare post-midterm activity venues through the final grade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_activities: bool,
     /// Explicit pre-memory roster, including the idol skill, for a recorded start.
     #[serde(default)]
     pub opening_deck: Option<Vec<String>>,
@@ -1478,6 +1481,7 @@ impl Default for ProduceSimConfig {
         Self {
             legacy_mechanics: false,
             rank_by_evaluation: false,
+            plan_activities: false,
             opening_deck: None,
             idol: "葛城リーリヤ【Agitato】".to_string(),
             support: None,
@@ -1502,6 +1506,9 @@ impl Default for ProduceSimConfig {
 /// One week's snapshot in `ProduceRunResult.trace`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeekTrace {
+    /// Only present for the experimental weekly planner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<activity::Decision>,
     pub week: u32,
     pub action: String,
     pub detail: String,
@@ -2093,6 +2100,9 @@ struct SimState<'a> {
     use_battle_utility: bool,
     // Only independent, short continuations use the inexpensive policy.
     projecting: bool,
+    activity_sp: Option<f64>,
+    activity_validation: bool,
+    activity_decision: Option<activity::Decision>,
     exam_rollouts: Option<usize>,
     lesson_rollouts: Option<usize>,
 
@@ -2170,6 +2180,7 @@ impl<'a> SimState<'a> {
     /// Start `week`: reseed the decision and world streams, then run its support events.
     fn begin_week(&mut self, week: u32) {
         self.week = week;
+        self.activity_decision = None;
         self.decision_counter = 0;
         self.rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 0));
         self.world_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 1));
@@ -3010,7 +3021,7 @@ impl<'a> SimState<'a> {
             Some(n) if !is_lesson => n.max(1),
             _ => self.lesson_rollouts.unwrap_or((self.deals * 2).clamp(16, 48)).max(1),
         };
-        let s = if self.projecting {
+        let s = if self.projecting && !self.activity_validation {
             early_shop::future_deck::play(s, brng, self.model)
         } else {
             play_searched_battle(s, brng, battle_seed, obj, rollouts_per_decision, self.model)
@@ -3845,6 +3856,14 @@ impl<'a> SimState<'a> {
         }
         let options = activity::menu(self, steps, self.legacy_mechanics)?;
         let (best, _) = activity::recommend(self, &options, self.week_params)?;
+        if let Some(sp) = self.activity_sp.filter(|_| {
+            !self.projecting && options.len() > 1 && week > self.env.master.midterm_week()
+        }) {
+            let decision = activity::plan(self, &options, best, sp)?;
+            let selected = decision.chosen;
+            self.activity_decision = Some(decision);
+            return self.execute_activity(week, selected, experiment);
+        }
         self.execute_activity(week, best, experiment)
     }
 
@@ -4127,6 +4146,9 @@ fn initial_state<'a>(
         week_params,
         use_battle_utility: config.use_battle_utility,
         projecting: false,
+        activity_sp: (config.plan_activities && !config.legacy_mechanics).then_some(config.base_sp_rate),
+        activity_validation: false,
+        activity_decision: None,
         exam_rollouts: config.exam_rollouts,
         lesson_rollouts: config.lesson_rollouts,
         stats: initial_stats,
@@ -4359,6 +4381,7 @@ fn finish_observed<'a>(
 
         if record_trace {
             trace.push(WeekTrace {
+                activity: sim.activity_decision.take(),
                 week,
                 action,
                 detail,

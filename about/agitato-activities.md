@@ -27,3 +27,7 @@ Rest led in the first 12 matched futures. Supplies led in the second 12. The com
 All failures count. Each pair uses the same independently sampled world for every activity. The intervals measure sampling noise in one simulated position. They omit uncertainty about menus, support effects, card selection and real play. The controller still uses the [existing priority rules](../docs/decision-policy.md#weekly-activity-and-picker-replacements). A general change needs evidence across different HP, budgets and decks.
 
 [Inputs and reproduction](../docs/setup.md#compare-weekly-activities-offline) · [Recorded trials](../tools/exam/agitato_activity_trials.jsonl)
+
+## Faster offline comparison
+
+A separate experiment screens the available choices in weeks 11 and 13. If a different choice leads, the simulator compares it with the current recommendation in four new futures with a stronger battle search. It uses final evaluation including failures and reports SS+ separately. A two-sample screen can discard the better action. The experiment leaves live recommendations and all pre-midterm decisions unchanged. The 24-pair study above used the original, more expensive comparison.

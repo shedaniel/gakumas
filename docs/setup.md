@@ -1266,3 +1266,7 @@ uv run --offline --project server --no-sync --with pytest --with httpx2 -- pytho
 ```
 
 Only `--journal` is required. The separate second journal counts inventory passes, including retries. The `--route` option uses local OCR and inert delivery for the sparse campaign, then five separate timeout replays. The `--parser` option compares each saved inventory page with the frozen matcher in `server/tests/agent/latency_reference.py` and rejects differing entries. An archived timing ledger can be built without the private images by omitting both replay options. [Read the measurements and bounds](../about/produce-timing-review.md#offline-controller-latency-check).
+
+### Check the bounded weekly simulation
+
+Run `cargo test --locked --offline -j 1 -p gk-produce --lib sim::activity -- --test-threads=1` from the repository root with the normal master data. Set `ProduceSimConfig.plan_activities = true` in an offline nonlegacy simulation with `record_trace = true` and the same seed and formation as its control. Use `formation::second`, two deals per picker, eight lesson rollouts, 128 exam rollouts and one inner worker for the second Agitato campaign comparison. Check identical W1–W10 traces, retained midterm score and placement, and the presence of `trace[].activity` only on reached eligible menus. The independent full-budget `activity_compare` example above still accepts earlier activity weeks. No live setting changes.
