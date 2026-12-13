@@ -13,6 +13,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 
 import cv2
 
@@ -31,7 +32,10 @@ GAME = re.compile(
 
 
 def _allowed(elements):
-    text = " ".join(str(e.get("text", "")) for e in elements)
+    text = unicodedata.normalize("NFKC", " ".join(str(e.get("text", "")) for e in elements))
+    # An authentication label can be split across OCR boxes. Keep numeric
+    # separators so ordinary adjacent stat totals do not look like a user ID.
+    text = re.sub(r"(?<![0-9])\s+|\s+(?![0-9])", "", text)
     return (bool(GAME.search(text)) and not SENSITIVE.search(text)
             and not any(e.get("kind") in ("input", "password", "textbox") for e in elements))
 

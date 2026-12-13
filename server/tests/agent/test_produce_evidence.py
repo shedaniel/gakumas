@@ -131,3 +131,46 @@ def test_offline_controller_exit_records_the_accepted_observations_and_input(tmp
     assert items[3]["scene"]["ts"] == signal["home_ts"] and View.parse(items[3]["scene"]).is_home
     assert [r["step"] for r in items[1:4]] == [1, 1, 2]
     assert not (folder / ".active").exists()
+
+
+def test_perception_watch_attaches_pixels_from_the_reader_without_an_extra_grab(tmp_path):
+    from gk.agent import perception
+
+    st = produce.ProduceState("perception", dry_run=False)
+    rec = evidence.Recorder.start(tmp_path, st)
+    original = np.full((60, 45, 3), 31, np.uint8)
+    later = np.full_like(original, 65)
+    frames = iter([original, original, later])
+    seen = []
+    class Finished(Exception):
+        pass
+
+    async def publish(text):
+        seen.append(json.loads(text)["payload"])
+        raise Finished
+
+    async def exercise():
+        watcher = object.__new__(perception.Perception)
+        watcher.grabber = SimpleNamespace(grab=lambda: next(frames))
+        watcher.cfg = SimpleNamespace(data=tmp_path)
+        watcher.ws = SimpleNamespace(send=publish)
+        watcher.detector = lambda f: []
+        watcher.reader = lambda f: produce._view_to_scene(synthetic_home())
+        watcher.name_tiles = lambda *a: None
+        watcher._on({"topic":"perceive", "payload":{"produce_evidence":rec.request()}})
+        try:
+            await asyncio.wait_for(watcher._watch(), 3.)
+        except Finished:
+            pass
+    try:
+        asyncio.run(exercise())
+        scene, = seen
+        rec.scene(View.parse(scene), scene)
+        image = rec.folder / scene["produce_frame"]["file"]
+        assert np.array_equal(cv2.imread(str(image)), original)
+        assert next(frames) is later
+        assert scene["produce_frame"]["ts"] == scene["ts"]
+        assert not evidence._allowed([{"text":"プロデュース"}, {"text":"パス"}, {"text":"ワード"}])
+        assert not evidence._allowed([{"text":"プロデュース"}, {"text":"Ｐａｓｓ ｗｏｒｄ"}])
+    finally:
+        rec.close()
