@@ -384,8 +384,8 @@ class ProduceGuard:
         token, state.training_execution = state.training_execution, None
         name = state.tokubetsu_target_card
         if (not token or len(token) not in (3, 4) or token[:3] != (view.ts, point, reason)
-                or not state.campaign_origin or not state.final_visit_confirmed
-                or state.week != state.total_weeks - 1 or not state.tokubetsu_selected_slot
+                or not state.campaign_origin or not training_debit.confirmed_visit(state)
+                or not state.tokubetsu_selected_slot
                 or not name or name not in state.deck or not training_debit.present(view) or view.dialog):
             block("unverified training execution")
         controls = [e for e in view.all("button") if e.text == label and e.state == "primary"]
@@ -411,7 +411,7 @@ class ProduceGuard:
                     block("training cost glyph unavailable")
                 quote["zero_tile"] = list(token[3])
             path = data_dir / "master" / "customs.json"
-            raw = _rust.load().guard_check_training(_scene_to_items(view), label, reason, str(path),
+            raw = _rust.load().guard_check_training(_scene_to_items(training_debit.receipt_lines(view)), label, reason, str(path),
                                                      json.dumps(quote, ensure_ascii=False))
         except (AttributeError, KeyError, IndexError, OSError, TypeError, ValueError) as exc:
             block(f"cannot verify training transition: {exc}")

@@ -361,3 +361,42 @@ def test_w13_card_selection_cannot_silently_change_upgrade_level(monkeypatch):
     assert p.parse_consult_screen(shop).selected_name == "静かな意志+"
     assert p.scout_scene(shop, state)["planned_tap"] is None
     assert _ledger(state) == (deck, 220, 0, 1)
+
+
+def test_merged_deletion_panel_requires_its_own_icon_and_exact_balance():
+    from gk.agent import shop_cancel
+    import os
+
+    data = Path(os.environ.get("GK_DATA", "../data"))
+    source = next(data.glob("produce/runs/20261213-114945-*.json"), None)
+    if not source:
+        pytest.skip("private W8 archive absent")
+    with (data / "produce/evidence" / source.stem / "events.jsonl").open() as events:
+        for row in map(json.loads, events):
+            if row["event"] == "scene":
+                scene = row["scene"]
+    view = p._as_view(scene)
+    saved = json.loads(source.read_text())
+    state = p.ProduceState("test", idol=saved["idol"], plan=saved["plan"], dry_run=False)
+    state.week = saved["week"]
+    state.prior_history = saved["history"]
+    state.campaign_origin = saved["campaign_origin"]
+    state.deck = saved["deck"]
+    state.p_points = saved["p_points"]
+    state.consult_delete_count = saved["consult_delete_count"]
+    state.consult_delete_request = state.prior_history[-4]["recommendation"]["best"]
+    assert shop_cancel.payment(view, state)
+    def cost():
+        return p._verified_delete_receipt(view, "視線の基本", state, "削除")
+    assert cost() == 125
+    view.find("225").text = "220"
+    assert cost() is None
+    view.find("220").text = "225"
+    panel = next(e for e in view.all("button") if "元気+" in e.text)
+    printed = panel.text
+    panel.text = printed.replace("視線の基本", "視線の基本+")
+    assert cost() is None
+    panel.text = printed
+    icon = next(e for e in view.all("tile") if e.text == "視線の基本" and e.centre[1] > view.find("Pポイント").centre[1])
+    icon.text = "思考の基本"
+    assert cost() is None

@@ -112,6 +112,12 @@ def _return_to_grid(v, st, result, name, reason):
     return result
 
 
+def card_title(text):
+    from gk.exam import resolve
+    # OCR sometimes reads the first horizontal stroke as a minus sign.
+    return resolve.rules_canonical("card", "一発勝負+" if norm(text) == "-発勝負+" else text)
+
+
 def plan_menu(v, cs, st, result, frame, deals):
     """Verify the chosen card and its horizontal price menu before opening the actual picker."""
     from gk.agent import produce, vision
@@ -148,16 +154,16 @@ def plan_menu(v, cs, st, result, frame, deals):
                  if (m := re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚", norm(e.text)))]
     if remaining != [produce.TOKUBETSU_MAX_PER_VISIT - st.tokubetsu_customize_count]:
         return wait("training menu count disagrees")
-    titles = [e for e in v.all("text") if e.centre[1] < header.box[1] and resolve.rules_canonical("card", e.text)]
+    titles = [e for e in v.all("text") if e.centre[1] < header.box[1] and card_title(e.text)]
     tiles = [e for e in v.all("tile") if e.tile_class == "card"]
     preview = [e for e in tiles if e.centre[1] < header.box[1]]
-    if (len(titles) != 1 or resolve.card_key(titles[0].text) != name or len(preview) != 1
+    if (len(titles) != 1 or card_title(titles[0].text) != name or len(preview) != 1
             or resolve.card_key(preview[0].text).removesuffix("+") != name[:-1]
             or tile_evidence(frame, preview[0]) != (True, False)):
         return wait("training menu preview lacks a unique upgraded title")
     entry = produce._custom_entry_for_card(name, customs.master_customs())
     lines = sorted((e for e in v.all("text") if titles[0].centre[1] < e.centre[1] < header.box[1]
-                    and e.centre[0]>preview[0].box[0]+preview[0].box[2] and norm(e.text) not in ("重複不可","↓")),
+                    and e.centre[0]>preview[0].box[0]+preview[0].box[2] and norm(e.text) not in ("重複不可","↓","レッスン中1回", "重複不可レッスン中1回")),
                    key=lambda e: (e.box[1], e.box[0]))
     # An unchanged 40P price can also describe the second level. Check the
     # displayed card text against the original effects before assuming level zero.
@@ -213,14 +219,14 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     from gk.exam import resolve
 
     lines = [e for e in v.elements if e.kind in ("text", "button") and e.centre[0] > tile.box[0]+tile.box[2]
-             and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`", "重複不可")]
+             and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`", "重複不可", "レッスン中1回", "重複不可レッスン中1回")]
     if cost_icon:
         # A blue stat pictogram alongside its effect can be read as M.
         lines = [e for e in lines if not (norm(e.text)=="M" and any(
             norm(peer.text).startswith("集中+") and abs(peer.centre[1]-e.centre[1])<peer.box[3]/2
             and 0 < peer.box[0]-e.centre[0] < e.box[2] for peer in lines))]
-    titles = [e for e in lines if resolve.rules_canonical("card", e.text)]
-    if len(titles) != 1 or resolve.card_key(titles[0].text) != name:
+    titles = [e for e in lines if card_title(e.text)]
+    if len(titles) != 1 or card_title(titles[0].text) != name:
         return False
     groups = []
     for e in sorted((e for e in lines if e not in titles), key=lambda e: e.centre[1]):
@@ -228,7 +234,7 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
             groups.append([])
         groups[-1].append(e)
     observed = ["".join(norm(e.text) for e in sorted(row, key=lambda e: e.centre[0])) for row in groups]
-    return [line.removeprefix("←") for line in observed] == [norm(t) for t in expected]
+    return [line.removeprefix("←").replace("位置にû生成", "位置に生成") for line in observed] == [norm(t) for t in expected]
 
 
 def _changed_preview(v, tile, name, old_lines, new_lines, bottom):
@@ -273,7 +279,14 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         return wait("missing customization table")
     counts = produce._current_custom_pick_counts(entry, st.custom_cards.get(name))
     current = next((c for c in entry["variants"] if c["picks"] == counts), None) if repeated else entry
-    if not current or not _verified_current(v,frame,tile,name,current["lines"],tile.box[1]+tile.box[3]):
+    # Long cards print their last effect below the artwork but above the restriction line.
+    bottom = tile.box[1] + tile.box[3]
+    limit = previews[1].box[1] if len(previews) > 1 else header.box[1]
+    restrictions = [e for e in v.all("text") if norm(e.text) == "重複不可レッスン中1回"
+                    and bottom < e.centre[1] < min(limit, bottom + tile.box[3])]
+    if len(restrictions) == 1:
+        bottom = restrictions[0].centre[1]
+    if not current or not _verified_current(v,frame,tile,name,current["lines"],bottom):
         return wait("training original level changed")
     rows = [e for e in v.elements if e.kind in ("text", "button") and header.centre[1] < e.centre[1] < execute[0].box[1]]
     levels = sorted((e for e in rows if re.fullmatch(r"あと\d+回", norm(e.text))), key=lambda e: e.centre[0])
@@ -297,6 +310,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
         options = [e for e in column if norm(e.text) in (norm(step["option_label"]), norm(step["option_label"])+"P") and e.state not in ("dim", "disabled")]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
+        if not options and not values:
+            # OCR can interleave the price with the two fragments of a wrapped label.
+            merged = [e for e in column if e.kind == "button" and e.state == "primary"
+                      and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
+                      and re.sub(r"\d+", "", norm(e.text)) == norm(step["option_label"])]
+            if len(merged) == 1:
+                options, values = merged, [str(step["cost"])]
         if len(options) != 1 or values != [str(step["cost"])]:
             return wait("training price or label not corroborated")
         hits[step["option_label"]] = options[0]

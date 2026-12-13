@@ -232,3 +232,19 @@ def test_second_t12_decision_rechecks_delayed_score_without_playing(monkeypatch,
         with pytest.raises(Failed):
             asyncio.run(decision)
         assert s.score == played["hud"]["score"]
+
+
+def test_midterm_reinforcement_does_not_shift_slot_centres():
+    import json
+    folder = next(CONFIG.data.glob("produce/evidence/20261213-125245-*"), None)
+    if not folder:
+        pytest.skip("private midterm archive absent")
+    with (folder / "events.jsonl").open() as log:
+        row = next(r for r in map(json.loads, log) if (r.get("image") or {}).get("file") == "scene-032.png")
+    frame = cv2.imread(str(folder / row["image"]["file"]))
+    view = View.parse(row["scene"])
+    hand = [("静かな意志", 107.5), ("大胆不敵+", 250.33), ("エキサイト+", 451.67)]
+    slots = road.visible_exam_slots(view, frame, hand)
+    assert [n for n, _ in slots] == [n for n, _ in hand]
+    assert slots[1][1] == view.find("大胆不敵++").centre[0] * frame.shape[1]
+    assert not road.visible_exam_slots(view, frame, [hand[0], ("大胆不敵", 250.33), hand[2]])

@@ -8,7 +8,7 @@ import asyncio
 from pathlib import Path
 
 from gk.agent import battle_targets, pile_scan, road
-from gk.agent.scene import norm
+from gk.agent.scene import View, norm
 from gk.exam import produce_master, resolve
 
 
@@ -198,6 +198,71 @@ def preview(frame, view, deck):
     return None
 
 
+def drink_cancel(view, name):
+    if not road._drink_modal_matches(view, name):
+        return None
+    labels = [norm(e.text) for e in view.elements]
+    close = road._drink_modal_close_btn(view)
+    if not close or close.state != "secondary" or norm(close.text) != "キャンセル":
+        return None
+    if "Pドリンク使用確認" in labels:
+        if (not road._drink_button(view, "決定") or "体力が最大のため効果が発動しません。" not in labels
+                or "実行しますか?" not in labels):
+            return None
+    elif not road._drink_button(view, "使う") or "決定" in labels:
+        return None
+    return close
+
+
+def interrupted_drink(data, source, saved):
+    from gk.agent import produce as p
+
+    path = data / "produce/evidence" / source / "events.jsonl"
+    last = scene = detail = None
+    with path.open() as log:
+        for row in map(json.loads, log):
+            if row["event"] == "scene":
+                scene = row["scene"]
+            elif row["event"] == "input":
+                last, detail = row, scene
+                scene = None
+    if (not last or not detail or not scene or last.get("scene_ts") != detail["ts"]
+            or (last.get("target") or {}).get("text") != "使う"):
+        raise ValueError("missing interrupted drink input")
+    matches = [name for name in set(saved["drinks"]) if road._drink_modal_matches(p._as_view(detail), name)
+               and drink_cancel(p._as_view(scene), name)]
+    if len(matches) != 1:
+        raise ValueError("ambiguous interrupted drink")
+    return matches[0]
+
+
+def same_exam_inventory(data, saved, count):
+    """Permit closure only, never restore cards from a count or trust a cached deck."""
+    import hashlib
+
+    parent = saved.get("campaign_parent")
+    if (not parent or Path(parent).name != parent or saved["history"][0].get("resume_exam") != parent):
+        return False
+    prior = json.loads((data / "produce/runs" / (parent + ".json")).read_text())
+    kind = saved["last_battle_spec"]["kind"]
+    if (prior["campaign_origin"] != saved["campaign_origin"] or prior["idol"] != saved["idol"]
+            or prior["last_battle_spec"]["kind"] != kind or prior["status"] != "failed"):
+        return False
+    with (data / "produce/evidence" / parent / "events.jsonl").open() as stream:
+        refs = [row for row in map(json.loads, stream) if row["event"] == "trace_digest"
+                and row["file"].endswith(".config.json") and f"-produce-{kind}-" in row["file"]]
+    if len(refs) != 1 or Path(refs[0]["file"]).name != refs[0]["file"]:
+        return False
+    raw = (data / "road/traces" / refs[0]["file"]).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != refs[0]["sha256"]:
+        return False
+    cfg = json.loads(raw)
+    read = cfg["deck_read"]
+    return (cfg["idol"] == saved["idol"] and read["complete"] and read["opening"]
+            and read["observed"] == read["counts"] and read["source"] == "piles"
+            and count == read["tab_count"] == read["observed_count"] == len(cfg["deck"]))
+
+
 async def verify(r, data_dir, state, guard, source):
     from gk.agent import campaign_state, produce as p
 
@@ -206,12 +271,32 @@ async def verify(r, data_dir, state, guard, source):
     saved = entry(data_dir, state, source)
     first = await r.scene(lambda v: v.ts >= state.started_at, what="verify interrupted exam")
     close = p._interrupted_inventory_close(first)
-    if close:
+    if any(norm(e.text) == "Pドリンク使用確認" for e in first.elements) or road._drink_button(first, "使う"):
+        name = interrupted_drink(data_dir, source, saved)
+        for _ in range(2):
+            second = await r.scene(lambda v: v.ts > first.ts, what="verify interrupted drink")
+            close = drink_cancel(second, name)
+            if (not close or not drink_cancel(first, name) or guard.classify(second).dangerous
+                    or bool(road._drink_button(first, "決定")) != bool(road._drink_button(second, "決定"))):
+                raise ValueError("unverified drink review")
+            if state.dry_run:
+                return None
+            await p.guarded_tap(r, guard, second, close, "cancel interrupted P-drink review",
+                                state=state, data_dir=data_dir, allow_cancel=True)
+            if not road._drink_button(second, "決定"):
+                break
+            first = await r.scene(lambda v: v.ts > second.ts and not road._drink_button(v, "決定")
+                                  and (drink_cancel(v, name) or p.parse_battle_hud(v).get("is_exam_cue")),
+                                  what="drink detail or exam HUD")
+            if not drink_cancel(first, name):
+                break
+    elif close:
         second = await r.scene(lambda v: v.ts > first.ts, what="verify exam inventory")
         close = p._interrupted_inventory_close(second)
         count = pile_scan.tab_count(first)
         if (not close or not count or count != pile_scan.tab_count(second) or second.ts <= first.ts
-                or count < len(state.deck) or guard.classify(second).dangerous):
+                or (count < len(state.deck) and not same_exam_inventory(data_dir, saved, count))
+                or guard.classify(second).dangerous):
             raise ValueError("unverified or changed inventory")
         if state.dry_run:
             return None

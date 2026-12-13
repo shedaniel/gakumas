@@ -23,6 +23,20 @@ sys.path[:0] = [str(ROOT / "server"), str(ROOT / "tools/exam")]
 ROLES = ("actions", "perception")
 from gk.agent.supervised import ARGUMENTS,DANCE,storage as reserve
 SO = ROOT / "target/release/libgk_py.so"
+TERMINAL_SO = ROOT / "tmp/terminal-live/release/libgk_py.so"
+
+
+def terminal_settings():
+    if os.environ.get("GK_PY_SO") != str(TERMINAL_SO):
+        return {}
+    opts = {"GK_PY_SO": str(TERMINAL_SO)}
+    origin = os.environ.get("GK_TERMINAL_ORIGIN")
+    if origin:
+        if (Path(origin).name != origin or any(c.isspace() or c in '%"\\' for c in origin)
+                or not (ROOT / "data/produce/runs" / (origin + ".json")).is_file()):
+            raise ValueError("unknown migration origin")
+        opts["GK_TERMINAL_ORIGIN"] = origin
+    return opts
 
 
 
@@ -38,7 +52,7 @@ def digest(path):
 
 def fingerprint():
     h = hashlib.sha256()
-    for path in [SO, DANCE, *sorted((ROOT/"server/gk").rglob("*.py")),
+    for path in [TERMINAL_SO if terminal_settings() else SO, DANCE, *sorted((ROOT/"server/gk").rglob("*.py")),
                  *sorted((ROOT/"server/gk/exam/rules").glob("*.json"))]:
         h.update(str(path.relative_to(ROOT)).encode() + b"\0" + digest(path).encode())
     return h.hexdigest()
@@ -47,6 +61,7 @@ def fingerprint():
 def settings(role, revision):
     env = {"GK_PRODUCE_EVIDENCE": "full", "GK_PRODUCE_SNAPSHOT": revision}
     if role == "actions":
+        env.update(terminal_settings())
         env.update(GK_W17_FORECAST="1", GK_SUPERVISED_AGITATO="1", GK_DANCE_SHA256=digest(DANCE))
     return env
 
@@ -56,6 +71,8 @@ def staged_files(revision):
     for role in ROLES:
         conf = ["[Service]", "UnsetEnvironment=PYTHONPATH GK_PY_SO GK_DISTILL_POLICY"]
         conf += [f"Environment={k}={v}" for k,v in settings(role,revision).items()]
+        if role == "actions" and terminal_settings():
+            conf[1] = "UnsetEnvironment=PYTHONPATH GK_DISTILL_POLICY"
         names[f"gk-{role}.conf"] = "\n".join(conf) + "\n"
     names["plan.json"] = json.dumps({
         "snapshot": revision, "arguments": dict(ARGUMENTS,dry_run="1"), "candidate_sha256": digest(DANCE),
@@ -126,7 +143,7 @@ def safety():
     from gk.agent import produce_guard as guard
     from gk.exam import _rust
     lib=_rust.load()
-    require(Path(lib.__file__).resolve()==SO,"unexpected native library")
+    require(Path(lib.__file__).resolve()==(TERMINAL_SO if terminal_settings() else SO),"unexpected native library")
     for words, label in [(["ジュエル消費確認","ジュエルを100使用しますか？"],"はい"),
                           (["AP回復","APが不足しています"],"回復する"),
                           (["ショップ","プレミアムパス","¥3,000"],"購入する"),
@@ -136,7 +153,7 @@ def safety():
         except guard.GuardBlocked:
             continue
         raise ValueError(f"guard did not refuse {label}")
-    return {"release_sha256":digest(SO),"blocked_probes":5}
+    return {"release_sha256":digest(TERMINAL_SO if terminal_settings() else SO),"blocked_probes":5}
 
 
 def command(*args):
@@ -155,7 +172,7 @@ def service(role,data,revision):
     env={key:value for row in (proc/"environ").read_text(errors="replace").split("\0")
          for key,_,value in [row.partition("=")] if key in keys}
     mismatches=[k for k,v in settings(role,revision).items() if env.get(k)!=v]
-    mismatches += [k for k in ("GK_PY_SO","PYTHONPATH","GK_DISTILL_POLICY") if env.get(k)]
+    mismatches += [k for k in ("GK_PY_SO","PYTHONPATH","GK_DISTILL_POLICY") if env.get(k) and k not in settings(role, revision)]
     if Path(env.get("GK_DATA",str(ROOT/"data"))).resolve()!=data.resolve():
         mismatches.append("GK_DATA")
     if env.get("GK_BACKEND","x11")!="x11":

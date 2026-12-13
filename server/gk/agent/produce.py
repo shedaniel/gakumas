@@ -3777,9 +3777,24 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
     if prompts:
         body = [e for e in body if e.centre[1] > prompts[0].centre[1]]
     names = [resolve.rules_canonical("card", e.text) for e in body]
+    arrows = [e for e in body if _clean(e.text) == "→"]
+    if not any(names) and not view.dialog and len(prompts) == len(arrows) == 1:
+        # The detector can merge the entire card description into a secondary panel.
+        # Require both its leading printed name and the icon inside that same panel.
+        def in_receipt(e):
+            return prompts[0].centre[1] < e.centre[1] < arrows[0].centre[1]
+
+        panels = [e for e in view.all("button") if in_receipt(e) and e.state != "dim"]
+        icons = [e for e in view.all("tile") if in_receipt(e)]
+        if len(panels) == len(icons) == 1 and panels[0].state == "secondary":
+            x, y, w, h = panels[0].box
+            cx, cy = icons[0].centre
+            parts = panels[0].text.split()
+            if (len(parts) > 1 and parts[0] == icons[0].text == target
+                    and x < cx < x + w and y < cy < y + h):
+                names = [resolve.card_key(target)]
     if [n for n in names if n] != [resolve.card_key(target)]:
         return None
-    arrows = [e for e in body if _clean(e.text) == "→"]
     if not arrows and not prompts:
         if any("使用" in e.text or "消費" in e.text or _clean(e.text).isdigit() for e in body):
             return None
@@ -7610,7 +7625,8 @@ async def _slot20_hook(
 def _restore_training_menu(data_dir, state, source, views):
     """Restore only the selected training card. Payment authority never survives a restart."""
     campaign_state.restore(data_dir, state, expected_id=source)
-    if (not state.final_visit_confirmed or state.week != state.total_weeks - 1
+    from gk.agent import training_debit
+    if (not training_debit.confirmed_visit(state)
             or not state.campaign_origin or views[1].ts <= views[0].ts):
         raise ValueError("expected independent training menu reads")
     actions = [e for e in state.prior_history if e.get("planned_tap")]
@@ -7673,11 +7689,12 @@ def _restore_training_menu(data_dir, state, source, views):
         return
     chosen = next((i for i, ev in enumerate(recent)
                    if (ev.get("recommendation") or {}).get("best", {}).get("kind") == "select_custom_card"), None)
-    if chosen is None or chosen > 3:
+    if chosen is None or chosen > 6:
         raise ValueError("unmatched training selection")
     chain = list(reversed(recent[:chosen+1]))
     steps = [(ev.get("recommendation") or {}).get("best") or {} for ev in chain]
-    if [step.get("kind") for step in steps] != ["select_custom_card", "tap_customize", "select_custom_option", "tap_customize_confirm"][:len(chain)]:
+    sequence = ["select_custom_card", "tap_customize", "select_custom_option", "tap_customize_confirm"]
+    if [step.get("kind") for step in steps] != (sequence + sequence[1:])[:len(chain)]:
         raise ValueError("interrupted training sequence")
     choice = steps[0]
     name, slot = choice.get("target"), choice.get("slot")
@@ -7689,8 +7706,20 @@ def _restore_training_menu(data_dir, state, source, views):
             or any(step.get("target") != name or step.get("cost") != choice["cost"]
                    or step.get("option") != choice["option"] for step in steps)):
         raise ValueError("missing proven training selection")
-    if chosen and steps[1].get("slot") != slot:
+    if any(step.get("slot") != slot for step in steps if step["kind"] == "tap_customize"):
         raise ValueError("changed training slot")
+    if chosen > 3:
+        # A closed, unpaid review can be followed by a fresh picker for the same slot.
+        steps = [steps[0], *steps[4:]]
+        chosen -= 3
+    elif chosen == 3 and all(not training_debit.present(v) and v.find("カスタマイズメニュー")
+                             and not v.find("実行する") for v in views):
+        # Discard the interrupted preview. Recheck the unmodified menu below and
+        # require the regular selected-slot and effect checks before a new review.
+        if not all(e.get("screen") == "consult" and e.get("week") == state.week
+                   and not e.get("planned_tap") for e in state.prior_history[state.prior_history.index(chain[-1])+1:]):
+            raise ValueError("intervening training action")
+        chosen = 0
     for view in views:
         if chosen == 3:
             from gk.agent.training_debit import present

@@ -160,3 +160,38 @@ def test_empty_slots_overrule_older_inventory_but_obstruction_cannot():
     assert road.battle_drink_read(hud, dict(hud, frame=old), DATA/"zukan") == ([], True)
     hidden = dict(hud, frame=np.zeros_like(empty))
     assert road.battle_drink_read(hidden, dict(hud, frame=old), DATA/"zukan") == ([], False)
+
+
+def test_midterm_full_hp_warning_requires_the_linked_drink():
+    from gk.agent import exam_resume
+
+    source = next(DATA.glob("produce/runs/20261213-124035-*.json"), None)
+    if not source:
+        pytest.skip("private midterm segment absent")
+    saved = json.loads(source.read_text())
+    name = exam_resume.interrupted_drink(DATA, source.stem, saved)
+    assert name == "フレッシュビネガー"
+    with (DATA / "produce/evidence" / source.stem / "events.jsonl").open() as log:
+        for event in map(json.loads, log):
+            if event["event"] == "scene":
+                view = produce._as_view(event["scene"])
+    guard = produce.ProduceGuard()
+    assert not guard.classify(view).dangerous
+    button = exam_resume.drink_cancel(view, name)
+    assert button.text == "キャンセル"
+    guard.check_tap(view, button.text, "cancel interrupted P-drink review", allow_cancel=True)
+    guard.check_tap(view, "決定", f"confirm P-drink modal ({name})")
+    assert not exam_resume.drink_cancel(view, WATER)
+
+
+def test_midterm_inventory_count_recovery_only_from_linked_scan():
+    from gk.agent import exam_resume
+
+    source = next(DATA.glob("produce/runs/20261213-124853-*.json"), None)
+    if not source:
+        pytest.skip("private midterm inventory absent")
+    saved = json.loads(source.read_text())
+    assert exam_resume.same_exam_inventory(DATA, saved, 18)
+    assert not exam_resume.same_exam_inventory(DATA, saved, 17)
+    saved["campaign_origin"] = "other"
+    assert not exam_resume.same_exam_inventory(DATA, saved, 18)

@@ -148,3 +148,25 @@ def test_archived_upgrade_badges_before_ranking_and_after_receipt(monkeypatch):
     s.history.append(dict(selected, week=4, offer_deck=before))
     earned = produce.scout_scene(capture(files[2]), s)
     assert earned["recommendation"]["receipt_only"] and s.deck.count("大声援+") == 1
+
+
+def test_terminal_rechecks_legend_names_independently_of_detector_order(monkeypatch):
+    from gk.agent import terminal
+    path = CONFIG.data/"produce/reviews/20261213-130306-legend.json"
+    run = next((CONFIG.data/"produce/runs").glob("20261213-130306-*Agitato*.json"), None)
+    if not run or not path.is_file():
+        pytest.skip("requires the private midterm offer")
+    state = produce.ProduceState.from_dict(json.loads(run.read_text()))
+    view = produce._as_view(json.loads(path.read_text())["payload"])
+    requests = []
+
+    def rewards(state, names, deals, kind, skip):
+        requests.append(names)
+        return [produce.produce_pick.PickEval(n, 400-i, 100-i, .8, 3) for i, n in enumerate(names)], {}
+
+    monkeypatch.setattr(terminal, "rewards", rewards)
+    first = produce.scout_scene(view, deepcopy(state))
+    view.elements.reverse()
+    second = produce.scout_scene(view, deepcopy(state))
+    assert first["planned_tap"] == second["planned_tap"] and first["planned_tap"]
+    assert len(requests) == 2 and len(requests[0]) == 5 and requests[0] == requests[1]

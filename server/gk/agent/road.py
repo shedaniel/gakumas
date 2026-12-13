@@ -540,10 +540,18 @@ def visible_exam_slots(view, frame, labels):
         return []
     _, top, _, height = row
     keys = {resolve.card_key(n): n for n, _ in labels}
-    visible = sorted((e.centre[0]*frame.shape[1], keys[resolve.card_key(e.text)])
+    def variant(text):
+        label = norm(text)
+        if (label.endswith("++") and not label.endswith("+++")
+                and not resolve.rules_canonical("card", label)
+                and resolve.rules_canonical("card", label[:-1])):
+            label = label[:-1]
+        return resolve.card_key(label)
+
+    visible = sorted((e.centre[0]*frame.shape[1], keys[variant(e.text)])
                      for e in view.elements if e.kind in ("text", "button", "icon")
                      and e.box[2] > 0 and top <= e.centre[1]*frame.shape[0] <= top+height
-                     and resolve.card_key(e.text) in keys)
+                     and variant(e.text) in keys)
     if (Counter(n for _, n in visible) != Counter(n for n, _ in labels)
             or any(b[0] - a[0] <= height for a, b in zip(visible, visible[1:]))):
         return []
@@ -1782,7 +1790,7 @@ async def _produce_inventory_list(r: Run, initial: View | None = None) -> tuple[
             stage = "after_toggle"
             await r.poke(*toggle)
             await nap(r, .45)
-            v = await r.scene(ready, "confirmed inventory list after grid toggle", timeout=10)
+            v = await r.scene(ready, "confirmed inventory list after grid toggle", timeout=30)
             break
         else:
             raise Failed("inventory grid visible but no list toggle above the P-item tab")
@@ -2834,7 +2842,7 @@ def battle_skip_button(v: View) -> El | None:
 async def tap_battle_skip(r: Run) -> None:
     from gk.agent.actions import Failed
 
-    v = await r._scene(lambda scene: battle_skip_button(scene) is not None, "a visible battle SKIP", 5.0)
+    v = await r._scene(lambda scene: battle_skip_button(scene) is not None, "a visible battle SKIP", 20.0)
     button = battle_skip_button(v)
     if button is None:
         raise Failed("battle SKIP is unavailable or ambiguous")
@@ -4417,7 +4425,7 @@ def _drink_modal_matches(v: View, name: str) -> bool:
     recognized = [e for e in v.elements if e.kind in ("button", "text") and name_key(e.text) in keys]
     # Android sometimes gives the icon its own secondary button bearing the
     # same name as the title. Two distinct title readings remain ambiguous.
-    return (not v.dialog and labels.count("Pドリンク詳細") == 1
+    return (not v.dialog and labels.count("Pドリンク詳細") + labels.count("・Pドリンク詳細") == 1
             and {name_key(e.text) for e in recognized} == {name_key(name)}
             and len({e.kind for e in recognized}) == len(recognized)
             and not any("選択" in t for t in labels))

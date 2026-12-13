@@ -23,6 +23,25 @@ def typed_guard():
     return hasattr(_rust.load(), "guard_check_training")
 
 
+def confirmed_visit(state):
+    """W9 requires the controller's explicit matching 特別指導 schedule selection."""
+    if state.final_visit_confirmed:
+        return state.week == state.total_weeks - 1
+    if state.week != state.midterm_week - 1 or not state.campaign_origin or not typed_guard():
+        return False
+    for event in reversed(state.prior_history + state.history):
+        if event.get("week") != state.week or event.get("dry_run"):
+            return False
+        if not event.get("planned_tap"):
+            continue
+        if event.get("screen") == "consult":
+            continue
+        return (event.get("screen") == "week_schedule"
+                and (event.get("recommendation") or {}).get("kind") == "special_guidance"
+                and norm(event["planned_tap"].get("label", "")) in ("特別指導", "特别指導"))
+    return False
+
+
 def automatic_preview(state):
     """Retained selection with linked receipt and matching level on the original slot."""
     name = state.tokubetsu_target_card
@@ -76,11 +95,40 @@ def _measured_cost(view, state, step, frame):
     return training.zero_cost_glyph(frame,tiles[0])
 
 
+def receipt_lines(view):
+    """Reassemble a wrapped effect and split the two restriction words for the typed verifier."""
+    from dataclasses import replace
+
+    title = _only(view, "一発勝負+")
+    tiles = view.all("tile")
+    flags = _only(view, "重複不可レッスン中1回")
+    first = _only(view, "眠気を山札のランダムな位置に")
+    last = _only(view, "生成")
+    if (not title or title.kind != "text" or len(tiles) != 1 or tiles[0].text not in ("発勝負", "一発勝負")
+            or not all(e and e.kind == "text" and not e.state for e in (first, last, flags))
+            or not title.centre[1] < first.centre[1] < last.centre[1] < flags.centre[1]
+            or last.centre[1] - first.centre[1] > 1.5 * max(first.box[3], last.box[3])
+            or last.box[0] < tiles[0].box[0] + tiles[0].box[2]):
+        return view
+    elements = []
+    for e in view.elements:
+        if e is tiles[0]:
+            elements.append(replace(e, text="一発勝負"))
+        elif e is first:
+            elements.append(replace(e, text=first.text + last.text))
+        elif e is flags:
+            elements.extend(replace(e, text=word) for word in ("重複不可", "レッスン中1回"))
+        elif e is not last:
+            elements.append(e)
+    return replace(view, elements=elements)
+
+
 def verify(view, state, option, frame):
     from gk.agent import produce as p
 
+    view = receipt_lines(view)
     name, cost = state.tokubetsu_target_card, option["cost"]
-    if (not state.campaign_origin or not state.final_visit_confirmed or state.week != state.total_weeks-1
+    if (not state.campaign_origin or not confirmed_visit(state)
             or not name or name not in state.deck or not state.tokubetsu_selected_slot
             or state.tokubetsu_target_option != option["option_label"]
             or state.tokubetsu_pending_variant != option["record"] or state.tokubetsu_pending_cost != cost
@@ -134,7 +182,7 @@ def quoted_step(state):
 
 
 def authorize(state, first, later, frame, deals, *, first_frame=None):
-    """Bind a newly ranked W17 choice to two independent views of this debit."""
+    """Bind a newly ranked training choice to two independent views of this debit."""
     from gk.agent import produce as p
 
     state.training_authorization = None
@@ -183,8 +231,7 @@ def transition_wait(state, view):
         # A picker cannot establish which copy the grid actually selected.
         # Require the earlier bracket-checked Customize action for that slot.
         return "await verified training slot before opening picker"
-    if (previous.get("kind") == "confirm_customize" and state.final_visit_confirmed
-            and state.week == state.total_weeks - 1):
+    if (previous.get("kind") == "confirm_customize" and confirmed_visit(state)):
         return "await matching training completion after payment"
     if previous.get("kind") == "tap_customize_confirm" and state.tokubetsu_pending_confirm:
         # A delayed menu or blank transition is not a confirmation. Keep only
@@ -270,7 +317,7 @@ def collect(view, state):
               "parsed":{}, "planned_tap":None}
     wait = lambda: p._training_wait(report, "await exact training completion")
     actions = [e for e in (*state.prior_history, *state.history) if e.get("planned_tap")]
-    if (not actions or not state.final_visit_confirmed or view.dialog or not state.campaign_origin
+    if (not actions or not confirmed_visit(state) or view.dialog or not state.campaign_origin
             or present(view) or p.inspect_produce_screen(view).danger.dangerous):
         return wait()
     event = actions[-1]

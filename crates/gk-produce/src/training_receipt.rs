@@ -206,6 +206,9 @@ pub(crate) fn verified(
         match (item.kind.as_str(), text.as_str()) {
             ("button", label) if label == debit && projection.is_none() => projection = Some(item),
             ("text", "P") if currency.is_none() => currency = Some(item),
+            ("button", "P") if currency.is_none() && item.state == "secondary" => {
+                currency = Some(item)
+            }
             ("text", "重複不可") if unique.is_none() => unique = Some(item),
             ("text", "レッスン中1回") if once.is_none() => once = Some(item),
             ("text", "M") if focus_icon.is_none() => focus_icon = Some(item),
@@ -216,6 +219,7 @@ pub(crate) fn verified(
                 "↓"
                 | "次回以降表示しない"
                 | "「メニュー>設定」からいつでも変更できます。"
+                | "「メニュ>設定」からいつでも変更できます。"
                 | "「メ二ュ>設定」からいつでも変更できます。",
             ) => (),
             ("text", s)
@@ -264,7 +268,21 @@ pub(crate) fn verified(
         && cancel.state == "secondary"
         && ((option.kind == "button" && option.state == "primary")
             || (option.kind == "text" && option.state.is_empty()))
-        && currency.is_none_or(|p| aligned(hud, p) && p.centre()[0] < hud.centre()[0])
+        && currency.is_none_or(|p| {
+            if p.kind == "text" {
+                return aligned(hud, p) && p.centre()[0] < hud.centre()[0];
+            }
+            // A segmented HUD background can group the P glyph with the HP row.
+            // It must sit between the signed projection and the actual balance.
+            let [x, y, w, h] = p.box_or_default();
+            projection.is_some_and(|fee| {
+                let [fx, _, fw, _] = fee.box_or_default();
+                (fx + fw - x).abs() < w * 0.1 && aligned(fee, p)
+            }) && x + w < hud.box_or_default()[0]
+                && w < hud.box_or_default()[2]
+                && (f64::from(y)..=f64::from(y + h)).contains(&hud.centre()[1])
+                && y + h < header.box_or_default()[1]
+        })
         && cancel.centre()[0] < confirm.centre()[0]
         && aligned(confirm, cancel)
         && aligned(arrow, before)
