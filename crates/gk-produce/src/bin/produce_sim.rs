@@ -445,7 +445,7 @@ fn main() {
         producer_level: args.plv,
         week_params: WeekHeuristicParams {
             use_stat_plan: !args.no_stat_plan,
-            ..WeekHeuristicParams::default()
+            ..WeekHeuristicParams::legend()
         },
         ..ProduceSimConfig::default()
     };

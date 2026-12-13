@@ -6,6 +6,8 @@
 //! `rank_event_choices`) so produce policies can be benchmarked and tuned across
 //! 100+ simulated runs in seconds.
 
+#[path = "activity.rs"]
+pub mod activity;
 #[path = "early_shop.rs"]
 pub mod early_shop;
 #[path = "shop_replay.rs"]
@@ -1487,7 +1489,7 @@ impl Default for ProduceSimConfig {
             base_sp_rate: 0.25,
             deals: 8,
             inner_workers: 1,
-            week_params: WeekHeuristicParams::default(),
+            week_params: WeekHeuristicParams::legend(),
             use_battle_utility: true,
             record_trace: false,
             exam_rollouts: Some(128),
@@ -3288,6 +3290,7 @@ impl<'a> SimState<'a> {
         let mut actions_taken: Vec<String> = Vec::new();
 
         // One sale per recorded slot plus at most one of each service. No second shelf.
+        // POLICY[WEEK-11] See docs/decision-policy.md.
         let max_actions = shelf.map_or(4, |s| s.cards.len() + s.drinks.len() + 2);
         for _ in 0..max_actions {
             let spec = self.eval_stage_spec(week);
@@ -3495,6 +3498,7 @@ impl<'a> SimState<'a> {
         ))
     }
 
+    // POLICY[WEEK-12] See docs/decision-policy.md.
     fn execute_special_guidance(&mut self, week: u32) -> (String, String) {
         if self.projecting {
             return early_shop::future_deck::train(self, week);
@@ -3505,6 +3509,7 @@ impl<'a> SimState<'a> {
         self.legacy_guidance(week)
     }
 
+    // POLICY[WEEK-12] See docs/decision-policy.md.
     fn legacy_guidance(&mut self, week: u32) -> (String, String) {
         self.fire(MapEvent::CustomizeStart);
         let Some(ref customs) = self.env.customs else {
@@ -3632,6 +3637,7 @@ impl<'a> SimState<'a> {
 
     /// Both buttons consume the same weekly slot. Forecast guaranteed
     /// services only, then enter exactly one venue on the real state.
+    // POLICY[WEEK-13] See docs/decision-policy.md.
     fn execute_final_visit(&mut self, week: u32) -> Result<(String, String), ProduceError> {
         if self.projecting {
             // Choose a venue before the simulated shelf is drawn.
@@ -3823,69 +3829,39 @@ impl<'a> SimState<'a> {
         }
     }
 
+    // POLICY[WEEK-10] See docs/decision-policy.md.
     fn execute_choice_week(
         &mut self,
         week: u32,
         steps: &[String],
         experiment: Option<&mut early_shop::Trial>,
     ) -> Result<(String, String), ProduceError> {
-        let mut options: Vec<WeekOptionInput> = Vec::new();
-        let mut kinds: Vec<&'static str> = Vec::new();
-        for s in steps {
-            match s.as_str() {
-                "activity" => {
-                    options.push(WeekOptionInput {
-                        kind: Some("outing".to_string()),
-                        ..Default::default()
-                    });
-                    kinds.push("outing");
-                }
-                "allowance" => {
-                    options.push(WeekOptionInput {
-                        kind: Some("allowance".to_string()),
-                        ..Default::default()
-                    });
-                    kinds.push("allowance");
-                }
-                "consult" => {
-                    options.push(WeekOptionInput {
-                        kind: Some("consult".to_string()),
-                        ..Default::default()
-                    });
-                    kinds.push("consult");
-                }
-                _ => {}
-            }
+        if self.week != week || !self.env.master.week_schedule(week).is_some_and(|s| s.steps == steps) {
+            return Err(ProduceError::InvalidConfig("stale or mismatched activity menu".into()));
         }
-        let max_rests = self.env.master.scenario.max_refresh_count.max(0) as u32;
-        if self.rests_used < max_rests && self.stamina < self.max_stamina {
-            options.push(WeekOptionInput {
-                kind: Some("rest".to_string()),
-                ..Default::default()
-            });
-            kinds.push("rest");
-        }
+        let options = activity::menu(self, steps, self.legacy_mechanics)?;
+        let (best, _) = activity::recommend(self, &options, self.week_params)?;
+        self.execute_activity(week, best, experiment)
+    }
 
-        let wstatus = self.week_status(week);
-        let best_idx = recommend_week_action(
-            &wstatus,
-            &options,
-            Some(&self.env.master),
-            self.week_params,
-        )
-        .map(|r| r.best_index)
-        .unwrap_or(0);
-
-        Ok(match kinds.get(best_idx).copied().unwrap_or("allowance") {
-            "outing" => self.execute_outing(week),
-            "consult" => return early_shop::visit(self, experiment),
-            "rest" => {
+    fn execute_activity(
+        &mut self,
+        week: u32,
+        action: activity::Venue,
+        experiment: Option<&mut early_shop::Trial>,
+    ) -> Result<(String, String), ProduceError> {
+        use activity::Venue;
+        Ok(match action {
+            Venue::Outing => self.execute_outing(week),
+            Venue::Consult => return early_shop::visit(self, experiment),
+            Venue::Rest => {
                 let rec_permil = self
                     .env
                     .master
                     .scenario
                     .settings
                     .refresh_stamina_recovery_permil;
+                // POLICY[WEEK-05] See docs/decision-policy.md.
                 let pct = if rec_permil > 0 {
                     rec_permil as f64 / 10.0
                 } else {
@@ -3896,7 +3872,7 @@ impl<'a> SimState<'a> {
                 self.fire(MapEvent::Rest);
                 ("休む".to_string(), format!("+{pct:.0}% HP -> {}/{}", self.stamina, self.max_stamina))
             }
-            _ => self.execute_allowance(week),
+            Venue::Allowance => self.execute_allowance(week),
         })
     }
 }
@@ -4124,7 +4100,7 @@ fn initial_state<'a>(
     );
     let drink_pools = DrinkPools::build(&info.plan, &env.drinks);
 
-    let mut week_params = config.week_params;
+    let mut week_params = config.week_params.for_replay(config.legacy_mechanics);
     week_params.use_hp_opt = config.use_battle_utility;
 
     let mut sim = SimState {
@@ -4269,18 +4245,31 @@ pub fn simulate_produce_run(
     finish_run(sim, config.base_sp_rate, config.record_trace, reward, None)
 }
 
-// Both ordinary runs and independent continuations start before the midterm.
 fn finish_run(
-    mut sim: SimState<'_>,
+    sim: SimState<'_>,
+    base_sp_rate: f64,
+    record_trace: bool,
+    reward: Option<&str>,
+    experiment: Option<&mut early_shop::Trial>,
+) -> Result<ProduceRunResult, ProduceError> {
+    finish_observed(sim, base_sp_rate, record_trace, reward, experiment, None)
+}
+
+// Only the offline comparator records a pre-decision state. Continuations
+// enter finish_run without a recorder, so they cannot spawn more forecasts.
+fn finish_observed<'a>(
+    mut sim: SimState<'a>,
     base_sp_rate: f64,
     record_trace: bool,
     reward: Option<&str>,
     mut experiment: Option<&mut early_shop::Trial>,
+    mut recorder: Option<&mut activity::Recorder<'a>>,
 ) -> Result<ProduceRunResult, ProduceError> {
     let env = sim.env;
     let seed = sim.seed;
-    let mut midterm_score = 0i64;
-    let mut midterm_rank = 6u8;
+    // On resumed post-midterm branches the stat award is already reflected.
+    let (mut midterm_score, mut midterm_rank) = sim.exam_log.iter()
+        .find(|e| e.kind == "midterm").map_or((0, 6), |e| (e.score, e.rank));
     let mut final_score = 0i64;
     let mut final_rank = 6u8;
     let mut failed_week: Option<u32> = None;
@@ -4357,9 +4346,10 @@ fn finish_run(
             sim.execute_special_guidance(week)
         } else if steps.iter().any(|s| s == "consult") && steps.iter().any(|s| s == "special_guidance") {
             sim.execute_final_visit(week)?
-        } else if steps.len() == 1 && steps[0] == "consult" {
-            early_shop::visit(&mut sim, experiment.as_deref_mut())?
         } else {
+            if let Some(recorder) = recorder.as_mut() {
+                recorder.capture(&sim);
+            }
             sim.execute_choice_week(week, &steps, experiment.as_deref_mut())?
         };
 

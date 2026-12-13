@@ -68,7 +68,7 @@ fn count(env: &ProduceSimEnv, deck: &[String]) -> usize {
         .count()
 }
 
-fn rewards<'a>(sim: &SimState<'a>) -> Vec<Option<&'a str>> {
+pub(super) fn rewards<'a>(sim: &SimState<'a>) -> Vec<Option<&'a str>> {
     let mut scenarios = vec![None];
     if !sim
         .support
@@ -192,7 +192,7 @@ fn apply(
     Ok(("相談".into(), detail))
 }
 
-fn future<'a>(observed: &SimState<'a>, seed: u64) -> SimState<'a> {
+pub(super) fn future<'a>(observed: &SimState<'a>, seed: u64) -> SimState<'a> {
     let mut sim = observed.clone();
     sim.seed = seed;
     let week = sim.week as u64;

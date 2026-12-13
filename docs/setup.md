@@ -1205,3 +1205,19 @@ cargo test --offline --locked -j 2 -p gk-produce --lib event_menu -- --test-thre
 ```
 
 The checker reads `ProduceStepEventDetail.yaml` and `ProduceStepEventSuggestion.yaml` from the retained master YAML directory. An explicit `--yaml DIR` may point to those two files from the same pin. After a reviewed pin update, omit `--check` to regenerate, review new IDs and effect types, rerun the checks and rebuild. Keep the raw YAML local. The current pin yields 15 groups, 120 distinct menus and 132 referenced effects. The Rust cases require the Legend and card master extracts. They also check the original W11 evidence if the private 091931 archive is present.
+
+### Compare weekly activities offline
+
+From the project root, use the [second Agitato formation inputs](../about/agitato-validation.md), `data/master/`, `server/gk/exam/rules/`, `data/models/q_v2.npz` and the pinned event menu fixture. Use `GK_DATA` to override the data root. To check the saved [W11 comparison](../about/agitato-activities.md) without a new simulation run `python tools/exam/agitato_activity_report.py`. The commands below build the Python extension, simulator and optional comparator together and regenerate the two independent sample blocks.
+
+```sh
+PYO3_PYTHON="$PWD/server/.venv/bin/python" cargo build --release --offline --locked -j 4 -p gk-py -p gk-produce --lib --bin produce_sim --example activity_compare
+out=$(mktemp -d)
+target/release/examples/activity_compare 11 13110000 17031200 12 > "$out/w11-a.json"
+target/release/examples/activity_compare 11 13110000 17031300 12 > "$out/w11-b.json"
+python tools/exam/agitato_activity_report.py "$out/w11-a.json" "$out/w11-b.json"
+cargo test --offline --locked -j 1 -p gk-produce --lib sim::activity -- --test-threads=1
+(cd server && GK_PY_SO="$PWD/../target/release/libgk_py.so" GK_RUST_WORKERS=1 uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_activity_schedule.py tests/agent/test_campaign_replay.py tests/agent/test_selected_schedule.py)
+```
+
+Arguments are activity week, simulated campaign seed, independent future seed and number of futures per scenario (at least two). The example uses one worker, two deals per pick, eight lesson rollouts and 128 exam rollouts per decision. Scenarios before the midterm can cost several times more because they cover every compatible removal reward separately. For a small W8 menu smoke test run `target/release/examples/activity_compare 8 13110000 17031400 2`. The Python summary is for reached, three-option W11 checkpoints with the outing as the aligned baseline. It checks matching worlds, unique seeds, unchanged midterm and paired statistics. Intervals are paired mean ±1.96 standard errors. The raw outputs include host-dependent timing.

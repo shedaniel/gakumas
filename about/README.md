@@ -64,6 +64,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Produce readiness](produce-readiness.md) | Interruptions in the second Agitato campaign, what the offline replays prove and where unattended play remains unverified. |
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
 | [Agitato campaign validation](agitato-validation.md) | Passes, grades and medal qualification across independent slot 20 campaigns and matched policy tests. |
+| [Weekly activity comparison](agitato-activities.md) | Which activities compete and how supplies, rest and an outing fared in 24 matched low-budget futures. |
 | [Agitato redraw study](agitato-rerolls.md) | Matched full runs with zero or five redraws and a fresh replication. |
 | [Agitato final timing](agitato-activation.md) | What early 最高傑作 contributes and whether reserving 好調 or a drink improves the grade. |
 | [Agitato support receipts](agitato-supports.md) | The six equipped supports, fixed bonuses, observed triggers and lesson sensitivity. |

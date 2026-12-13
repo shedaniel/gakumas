@@ -268,6 +268,7 @@ pub fn idol_stat_weights(idol: &str, master: &ProduceMaster) -> Option<StatMap> 
 }
 
 /// Fallback Vo/Da/Vi exam multipliers derived from raw produce stats when no score curve is available.
+// POLICY[PICK-01] See docs/decision-policy.md.
 pub fn fallback_stat_mults(stats: StatMap) -> StatMap {
     let scale = |raw: f64| round4((1.0 + raw.max(0.0) / 300.0).max(1.0));
     StatMap::new(scale(stats.vo), scale(stats.da), scale(stats.vi))
@@ -351,6 +352,7 @@ pub fn exam_turns(weights: StatMap, turn_count: usize) -> Vec<TurnType> {
 }
 
 /// Normalise a `ProduceStageSpec` into a `NormalizedStage` ready for `gk_exam`.
+// POLICY[PICK-01] See docs/decision-policy.md.
 pub fn normalize_stage_spec(
     spec: &ProduceStageSpec,
     master: Option<&ProduceMaster>,
@@ -832,6 +834,7 @@ fn discount_drinks(held: &[f64], capacity: usize, worlds: &[Vec<f64>]) -> (Vec<f
 /// Forecast a lesson drink's marginal value at the next exam. Each carried drink
 /// is priced by leaving it out of the actual loadout in coupled deals. Price each
 /// possible future drink once in isolation and reuse across all reward worlds.
+// POLICY[PICK-02] See docs/decision-policy.md.
 pub fn drink_reserve(
     spec: &ProduceStageSpec,
     cards: &BTreeMap<String, Card>,
@@ -1137,6 +1140,7 @@ fn is_plan_engine_card(card: &Card, plan: &str) -> bool {
     has_engine
 }
 
+// POLICY[PICK-03] See docs/decision-policy.md.
 fn mature_blend_weight(
     norm: &NormalizedStage,
     plan: Option<&str>,
@@ -1233,6 +1237,7 @@ fn direct_final_value(spec: &ProduceStageSpec, norm: &NormalizedStage, projected
         }
 }
 
+// POLICY[PICK-04] See docs/decision-policy.md.
 fn apply_mental_diminishing_returns(
     cand: &str,
     norm: &NormalizedStage,
@@ -1603,6 +1608,7 @@ pub fn rank_customs(
     Ok(ranked)
 }
 
+// POLICY[PICK-05] See docs/decision-policy.md.
 fn apply_delete_protection(
     cand: &str,
     norm: &NormalizedStage,
@@ -1959,6 +1965,32 @@ impl Default for WeekHeuristicParams {
     }
 }
 
+impl WeekHeuristicParams {
+    /// POLICY[WEEK-01] Match the desktop Legend adapter. The generic API
+    /// retains its original parameters for other scenarios.
+    pub fn legend() -> Self {
+        Self {
+            consult_threshold: 180,
+            stamina_floor_ratio: 0.32,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn for_replay(mut self, legacy: bool) -> Self {
+        if legacy {
+            let old = Self::default();
+            let current = Self::legend();
+            if self.consult_threshold == current.consult_threshold {
+                self.consult_threshold = old.consult_threshold;
+            }
+            if self.stamina_floor_ratio == current.stamina_floor_ratio {
+                self.stamina_floor_ratio = old.stamina_floor_ratio;
+            }
+        }
+        self
+    }
+}
+
 /// Current produce status passed to `recommend_week_action`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WeekStatus {
@@ -2175,6 +2207,7 @@ fn parse_week_option(opt: &WeekOptionInput) -> (String, Option<String>, bool, Op
 /// - **Post-Midterm (W11..17):** remaining W12–W16 HP budget with zero recovery weeks after W13,
 ///   plus the W18 pre-exam `+floor(0.70 * max_stamina)` heal cap after W16.
 /// - **W18 Final:** `0.0` (spend 100% of HP).
+// POLICY[WEEK-02] See docs/decision-policy.md.
 pub fn marginal_hp_eval(
     week: i32,
     total_weeks: i32,
@@ -2350,6 +2383,7 @@ fn hp_recovery_eval(
 
 /// Build a week-aware [`BattleUtility`] for produce lessons, W10 Midterm, or W18 Final exams.
 #[allow(clippy::too_many_arguments)]
+// POLICY[PICK-07] See docs/decision-policy.md.
 pub fn battle_utility_for_week(
     week: i32,
     total_weeks: i32,
@@ -2408,6 +2442,7 @@ pub fn battle_utility_for_week(
 /// Fitted on `produce_sim --runs 50 --deals 8 --seed 42` on `293f5f9` (masterdata offer model; `q_v2.npz`,
 /// 128 exam rollouts, both stat rules): default preset 246–263, agitato-live 308–320; this is the pooled
 /// median. Weighting later turns more (the score ramps up) fits no better than every turn alike.
+// POLICY[WEEK-03] See docs/decision-policy.md.
 pub const STAT_PLAN_MIDTERM_K: f64 = 280.0;
 /// Median final score per unit of Σ_turns multiplier; same fit as [`STAT_PLAN_MIDTERM_K`] (default 679–742,
 /// agitato-live 867–898).
@@ -2771,6 +2806,7 @@ fn lesson_gain_vector(ls: &crate::master::LessonSpec, stat: usize, score: f64) -
     v
 }
 
+// POLICY[WEEK-03] See docs/decision-policy.md.
 fn stat_marginal_value(
     stat: &str,
     stats: StatMap,
@@ -3007,6 +3043,7 @@ pub fn recommend_week_action(
         let score: f64;
 
         match kind.as_str() {
+            // POLICY[WEEK-04] See docs/decision-policy.md.
             "oikomi" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let exp_gain = gain.unwrap_or(180.0);
@@ -3023,6 +3060,7 @@ pub fn recommend_week_action(
                     head
                 ));
             }
+            // POLICY[WEEK-05] See docs/decision-policy.md.
             "rest" => {
                 if low_stamina && !next_is_exam {
                     let deficit = (stamina_floor - stamina) as f64;
@@ -3089,6 +3127,7 @@ pub fn recommend_week_action(
                     reasons.push(format!("moderate recovery ({stamina}/{max_stamina})"));
                 }
             }
+            // POLICY[WEEK-04] See docs/decision-policy.md.
             "lesson" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let lspec = if is_legend {
@@ -3170,6 +3209,7 @@ pub fn recommend_week_action(
             }
             // Preserve the earlier single-venue weeks. The generic status
             // lacks card identities and cannot compare competing venues.
+            // POLICY[WEEK-06] See docs/decision-policy.md.
             "consult" | "special_guidance" => {
                 if kind == "special_guidance" && options.iter().any(|o| parse_week_option(o).0 == "consult") {
                     return Err(ProduceError::InvalidConfig("competing venues require a final visit forecast".into()));
@@ -3208,6 +3248,7 @@ pub fn recommend_week_action(
                 }
                 score = sc;
             }
+            // POLICY[WEEK-07] See docs/decision-policy.md.
             "allowance" => {
                 let mut sc = if hp_opt { 115.0 } else { 85.0 };
                 if p_points < params.consult_threshold {
@@ -3230,6 +3271,7 @@ pub fn recommend_week_action(
                 }
                 score = sc;
             }
+            // POLICY[WEEK-08] See docs/decision-policy.md.
             "class" => {
                 let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
                 let exp_gain = gain.unwrap_or(55.0);
@@ -3264,6 +3306,7 @@ pub fn recommend_week_action(
                 }
                 score = sc;
             }
+            // POLICY[WEEK-09] See docs/decision-policy.md.
             "outing" => {
                 let mut sc = 70.0;
                 if hp_opt {
@@ -3440,6 +3483,7 @@ fn match_event_effect<'a>(
     hits.next().is_none().then_some(hit)
 }
 
+// POLICY[PICK-06] See docs/decision-policy.md.
 fn score_structured_event_effect(eff: &EventSuggestionRecord, state: &EventEvalState) -> f64 {
     let max_hp = state.max_stamina.max(1);
     let hp_ratio = state.stamina as f64 / max_hp as f64;
@@ -3546,6 +3590,7 @@ fn score_structured_event_effect(eff: &EventSuggestionRecord, state: &EventEvalS
 }
 
 /// Score a single produce event choice using `ProduceMaster::event_choice_effects` + inline tooltip heuristics.
+// POLICY[PICK-06] See docs/decision-policy.md.
 pub fn score_event_choice(
     text: &str,
     tooltip: Option<&str>,
