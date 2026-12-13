@@ -1,0 +1,89 @@
+{
+  "scraped_at": "2026-12-12T12:39:30+0900",
+  "memories": [
+    {
+      "idx": 172,
+      "idol_card_id": "i_card-hski-1-000",
+      "idol_name": "花海咲季【学園生活】",
+      "plan": "センス",
+      "rank": "SSS",
+      "stats": {
+        "vo": 200,
+        "da": 300,
+        "vi": 400
+      },
+      "abilities": [
+        {
+          "id": "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+          "text": "初期ダンス上昇+15",
+          "level": 2,
+          "confidence": 0.778
+        },
+        {
+          "id": "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+          "text": "初期ボーカル上昇+15",
+          "level": 2,
+          "confidence": 1.0
+        },
+        {
+          "id": "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
+          "text": "初期ビジュアル上昇+15",
+          "level": 2,
+          "confidence": 1.0
+        }
+      ],
+      "cards": [
+        {
+          "id": "p_card-01-act-2_001",
+          "name": "シュプレヒコール+",
+          "upgraded": true,
+          "custom": null,
+          "confidence": 0.857,
+          "produce": true
+        },
+        {
+          "id": "p_card-01-ido-1_010",
+          "name": "新進気鋭",
+          "upgraded": false,
+          "custom": 0,
+          "confidence": 1.0
+        },
+        {
+          "id": "p_card-01-act-1_022",
+          "name": "準備運動",
+          "upgraded": false,
+          "custom": 0,
+          "confidence": 1.0
+        },
+        {
+          "id": "p_card-01-men-1_024",
+          "name": "バランス感覚",
+          "upgraded": false,
+          "custom": 0,
+          "confidence": 1.0
+        },
+        {
+          "id": "p_card-01-act-2_031",
+          "name": "情熱ターン",
+          "upgraded": false,
+          "custom": 0,
+          "confidence": 1.0
+        },
+        {
+          "id": "p_card-01-men-2_039",
+          "name": "眼力",
+          "upgraded": false,
+          "custom": 6,
+          "confidence": 1.0
+        }
+      ],
+      "items": [],
+      "locked": true,
+      "confidence": 0.778,
+      "stamina": 25,
+      "power": 3663,
+      "phase": "ProduceStart",
+      "stage_available": true
+    }
+  ]
+}

@@ -95,3 +95,31 @@ def test_changed_challenge_effect_does_not_inherit_support():
     changed = compiler.compile_item({"name": "メイクアップミラー", "effects": text})
     assert changed["status"] == "partial"
     assert "challenge_path" not in changed["item_spec"]
+
+
+@pytest.mark.parametrize("name,event,stat,floor,limit,hp,points", [
+    ("美鈴からの贈り物", "lesson_end", 0, 400, 0, 0, 0),
+    ("誓いの花びら", "lesson_end", 2, 400, 0, 0, 0),
+    ("ほっこりはんぶんこ", "shop_start", 1, 700, 1, 0, 50),
+    ("おとものミミズク", "present", 2, 700, 2, 4, 0),
+])
+def test_permanent_random_upgrade(name, event, stat, floor, limit, hp, points):
+    item = rulelang.item_db()[name]
+    text = "".join(item["source_text"])
+    trigger = json.loads(_rust.load().parse_p_item(text))["map"]
+    assert trigger["on"] == event and trigger["stat_min"] == [stat, floor]
+    if event == "lesson_end":
+        assert trigger["stat"] == stat and trigger["sp"] is True
+    assert trigger["random_upgrade"] and trigger["max_count"] == limit
+    assert (trigger["stamina"], trigger["p_points"]) == (hp, points)
+    assert item["status"] == "ok" and item["item_spec"]["map_trigger"]
+    rules = compiler.compile_stage({"items": [text]})["rules"]
+    assert rules["items"] == [[]] and not rules["partial"]
+
+
+@pytest.mark.parametrize("name", ["ギャルめいきんぐ！", "嚙み締めたタオル", "おもてなしの気持ち",
+                                   "過激め？チョイス", "N.I.Aスマホリング", "お掃除の成果", "初星ハット（紫）"])
+def test_unsupported_upgrade_conditions_or_other_rewards_stay_partial(name):
+    item = rulelang.item_db()[name]
+    assert item["status"] == "partial" and not item["item_spec"]["map_trigger"]
+    assert compiler.compile_stage({"items": [item["source_text"]]})["rules"]["partial"]

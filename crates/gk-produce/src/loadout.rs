@@ -547,6 +547,9 @@ pub struct MapTrigger {
     /// Gives a random P drink (SR or better).
     #[serde(default)]
     pub drink_sr_plus: bool,
+    /// Permanently upgrade one random eligible deck card before other rewards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub random_upgrade: bool,
     /// Chance to fire (1.0 = always).
     #[serde(default = "one")]
     pub rate: f64,
@@ -579,6 +582,7 @@ impl MapTrigger {
             p_points: 0,
             p_point_pct: 0.0,
             drink_sr_plus: false,
+            random_upgrade: false,
             rate: 1.0,
             max_count: 0,
             stat_min: None,
@@ -708,6 +712,20 @@ pub fn project_map_item(source: &str, text: &str, desc: &crate::pitem::Descripti
             trig.stat_min = Some((stat_idx_jp(&c.field)?, c.value));
         }
     }
+    if desc.effects.iter().any(|e| e.op == "random_upgrade") {
+        // Only project the observed ordered forms. Upgrade-on-upgrade items
+        // need independent evidence on whether they can trigger themselves.
+        let [first, rest @ ..] = desc.effects.as_slice() else { return None };
+        if (first.op, first.target.as_str(), first.amount) != ("random_upgrade", "all", 1) {
+            return None;
+        }
+        match (&trig.on, rest) {
+            (TriggerKind::LessonEnd { stat: Some(_), sp: Some(true) }, []) => {}
+            (TriggerKind::ShopStart, [e]) if (e.op, e.target.as_str()) == ("gain", "points") => {}
+            (TriggerKind::Present, [e]) if (e.op, e.target.as_str()) == ("heal", "hp") => {}
+            _ => return None,
+        }
+    }
     for e in &desc.effects {
         if e.timing.is_some() || e.turns.is_some() { return None; }
         match (e.op, e.target.as_str()) {
@@ -715,6 +733,7 @@ pub fn project_map_item(source: &str, text: &str, desc: &crate::pitem::Descripti
                 let i = stat_idx_jp(stat)?;
                 trig.gains[i] = trig.gains[i].checked_add(e.amount)?;
             }
+            ("random_upgrade", "all") => trig.random_upgrade = true,
             ("heal", "hp") => trig.stamina = trig.stamina.checked_add(e.amount)?,
             ("gain", "points") => trig.p_points = trig.p_points.checked_add(e.amount)?,
             ("random_drink", "sr_plus") if e.amount == 1 && !trig.drink_sr_plus => trig.drink_sr_plus = true,

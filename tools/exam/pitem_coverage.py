@@ -73,9 +73,115 @@ def audit():
     return rows
 
 
+def agitato(rows):
+    """Annotate exact item IDs. An archive hit alone cannot prove acquisition or availability."""
+    data = master.master_dir().parent
+
+    def read(file):
+        return json.loads((data / file).read_text())
+
+    def pinned(file):
+        obj = read("master/" + file + ".json")
+        if obj["commit"] != master.pin()["commit"]:
+            raise SystemExit(f"Stale {file} extract")
+        return obj
+
+    idols = pinned("produce_hajime_legend")["idols"]
+    idol = idols["i_card-kllj-3-022"]
+    plans = {idol["plan"], "フリー"}
+    by_id = {x["id"]: x for x in rows}
+    by_name = {}
+    for item in read("master/items.json"):
+        row = by_id[item["id"]]
+        row["agitato"] = {"plan_match": item["plan"] in plans}
+        by_name.setdefault(item["name"], []).append(row)
+    for key in ("signature_item_id", "signature_item_upgraded_id"):
+        by_id[idol[key]]["agitato"]["signature"] = True
+
+    def mark(name, source, stamp):
+        # Do not resolve a repeated display name to an arbitrary master variant.
+        matches = by_name.get(name, [])
+        if len(matches) == 1:
+            matches[0]["agitato"].setdefault(source, []).append(stamp)
+
+    for name in read("inventory/challenge_items.json")["items"]:
+        mark(name, "challenge_inventory", "slot1")
+    segments = sorted((data / "produce/runs").glob("*-初-legend-*Agitato*.json"))
+    if not segments:
+        raise SystemExit("No archived Agitato segments")
+    for path in segments:
+        stamp = path.name[:15]
+        run = json.loads(path.read_text())
+        for name in set(run.get("items") or []):
+            mark(name, "held", stamp)
+        for receipt in run.get("guard_audit", []):
+            for token in receipt.get("screen_summary", "").split(" | "):
+                mark(token.strip(), "screen", stamp)
+        for line in path.with_suffix(".jsonl").read_text().splitlines():
+            rec = json.loads(line).get("recommendation") or {}
+            if "pitem_popup" in rec.get("cues", []) and rec.get("item"):
+                mark(rec["item"], "popup", stamp)
+    print("Agitato archive", len(segments), "segments", segments[0].name[:15], segments[-1].name[:15])
+
+    supports = {s["id"]: s for s in pinned("supports")["supports"]}
+    owned = read("inventory/supports.json")["supports"]
+    levels = {s["id"]: s["level"] for s in owned if supports[s["id"]]["plan"] in plans}
+    dance = json.loads(Path(__file__).with_name("agitato_dance_early.json").read_text())
+    dance_levels = {s["id"]: s["level"] for s in dance["supports"]}
+    # Dated setup receipts documented in about/agitato-supports.md.
+    rentals = {"s_card-3-0099": "20261212-082053", "s_card-3-0122": "20261212-101342"}
+    print("owned eligible", len(levels), "of", len(owned))
+    for sid, s in supports.items():
+        if s["plan"] not in plans:
+            continue
+        for event in s["events"]:
+            for effect in event["effects"]:
+                for reward in effect.get("rewards", []):
+                    if reward["kind"] != "produceitem":
+                        continue
+                    evidence = by_id[reward["id"]]["agitato"]
+                    for source, pool in (("owned", levels), ("dance", dance_levels)):
+                        if pool.get(sid, 0) >= event["card_level"]:
+                            evidence.setdefault(source, []).append(f"{sid}@{pool[sid]}")
+                    if s["rarity"] == "SSR" and event["card_level"] <= s["max_level"]:
+                        evidence.setdefault("ssr_catalog", []).append(sid)
+                        if sid in rentals and rentals[sid] in evidence.get("screen", []):
+                            evidence.setdefault("rental", []).append(sid)
+
+    # Stage items in the memory inventory do not transfer into Produce.
+    cards = {c["name"]: c for c in read("master/cards.json")}
+    abilities = {a["id"]: a for a in pinned("memories")["abilities"]}
+    memories = read("inventory/memories.json")
+    if not memories["complete"] or len(memories["memories"]) != memories["total_shown"]:
+        raise SystemExit("Incomplete memory inventory")
+    phases = Counter()
+    effects = Counter()
+    for m in memories["memories"]:
+        if idols.get(m["idol_card_id"], {}).get("plan", m["plan"]) not in plans:
+            continue
+        card, = [c for c in m["cards"] if c.get("produce")]
+        if cards[card["name"]]["plan"] not in plans:
+            continue
+        phases[m["phase"]] += 1
+        for a in m["abilities"]:
+            effect = abilities[a["id"]]["effect"]
+            if "Item" in effect["type"] or effect.get("rewards"):
+                raise SystemExit(f"Inspect possible item grant from memory {m['idx']}")
+            effects[effect["type"]] += 1
+    print("eligible transfers", sum(phases.values()), "of", memories["total_shown"], dict(phases),
+          "ability rows", sum(effects.values()), "item grants 0")
+    for source in ("plan_match", "signature", "owned", "dance", "rental", "ssr_catalog",
+                   "challenge_inventory", "held", "popup", "screen"):
+        found = [x for x in rows if x["agitato"].get(source)]
+        gaps = [x for x in found if x["simulation"] == "partial"]
+        print(source, len(found), "IDs,", len(gaps), "partial",
+              "" if source == "plan_match" else " ".join(x["name"] for x in gaps))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--agitato", action="store_true", help="join local inventory, rentals and archived Agitato receipts")
     args = parser.parse_args()
     rows = audit()
     print(master.pin()["commit"][:8], counts(rows))
@@ -96,6 +202,8 @@ def main():
     print("failures", counts(failed))
     for x in failed[:12]:
         print(x["id"], x["name"], ", ".join(x["errors"]), x["text"])
+    if args.agitato:
+        agitato(rows)
     if args.out:
         args.out.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n")
     return int(bool(failed or stale))

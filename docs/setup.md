@@ -524,13 +524,15 @@ After master extraction and the P図鑑 scrape, use a current Rust extension. Fr
 ```bash
 export GK_DATA="$PWD/data" GK_PY_SO="$PWD/target/debug/libgk_py.so" GK_RUST_WORKERS=1
 cargo build -j1 -p gk-py
-cargo test -j1 -p gk-produce --lib -- pitem:: album_uses map_item_text --test-threads=1
+cargo test -j1 -p gk-produce --lib -- pitem:: album_uses map_item_text item_tests --test-threads=1
 server/.venv/bin/python -I tools/exam/pitem_coverage.py --out /tmp/pitem-coverage.json
 (cd server && uv run --no-project --with pytest --with httpx -- python -m pytest -q tests/exam/test_pitems.py tests/agent/test_challenge_battle.py tests/exam/test_rules.py tests/exam/test_resolve.py tests/exam/test_gbench.py tests/agent/test_resolve_real.py)
 (cd web && GOMAXPROCS=1 pnpm typecheck && node --test tests/inventory.test.mjs)
 ```
 
 The installed pin has 1,129 IDs and 953 distinct descriptions. Expect zero parse failures. The name DB also includes aliases and four old OCR-only pouch entries. To regenerate just the item DB, keep the exports above, run `out=$(mktemp -d)`, then `server/.venv/bin/python -I tools/exam/compile_rules.py --out "$out"`, inspect `"$out/items.json"`, copy it to `server/gk/exam/rules/items.json` and rerun the audit. Use the standard web build and coordinated host update to deploy. Unset `GK_PY_SO` after the offline checks.
+
+For the Agitato breakdown, keep those exports and restore the December 12 inventory (`data/inventory/{supports,memories,challenge_items}.json`), matching support, memory, card and Legend master extracts, and the 188 paired Agitato segment files under `data/produce/runs/` from 20261210-165448 through 20261212-201257. The repository includes the Dance formation in `tools/exam/agitato_dance_early.json` and the reduced owned test records in `crates/gk-produce/tests/fixtures/agitato_items/`. Run `server/.venv/bin/python -I tools/exam/pitem_coverage.py --agitato --out /tmp/pitem-agitato.json`. The dated rental matches use 20261212-082053 and 20261212-101342. A different archive changes the receipt counts. On pin 1d29cc81 expect 315 partial IDs globally, 173 of 518 matching the item plan, 10 of 38 from owned support events, zero of 16 exact held names and one of 15 exact screen names. For the matched upgrade test, the 20261211-043633 opening is embedded in `crates/gk-produce/src/sim/item_tests.rs`. Run with the master extract present because the simulator tests skip without it.
 
 ### Check a stopped lesson offline
 

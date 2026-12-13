@@ -17,9 +17,11 @@ At the heart of the agent is a fast, deterministic battle simulator for *Gakuen 
 
 ## P-items
 
+Four items now grant permanent random upgrades during Produce. [Agitato’s support review](agitato-supports.md#which-missing-items-could-affect-agitato) explains which two the account can bring and how a free upgrade can also earn stats.
+
 The collection and inventory show when a P-item activates, what it requires and what it awards. 仲良しアルバム grants 20 Vocal and restores up to 3 HP when you choose 活動支給 or 差し入れ with at least 400 Vocal, twice per run. The produce simulator checks that condition before spending a use.
 
-All 1,129 master entries have readable rules, including 167 upgrades. Fifteen Challenge items use their own simulator rules. An exam joined partway through can lack the history needed to calculate a bonus. The simulator still has gaps for 319 entries. Their warnings remain visible, including items that offer a card choice or change a later audition. [Coverage details](../docs/architecture.md#p-item-descriptions-across-produce-and-battle) explain how the count is checked.
+All 1,129 master entries have readable rules, including 167 upgrades. Fifteen Challenge items use their own simulator rules. An exam joined partway through can lack the history needed to calculate a bonus. The simulator still has gaps for 315 entries. Their warnings remain visible, including items that offer a card choice or change a later audition. [Coverage details](../docs/architecture.md#p-item-descriptions-across-produce-and-battle) explain how the count is checked.
 
 ## Compile once, never parse at runtime
 

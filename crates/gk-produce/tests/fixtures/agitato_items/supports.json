@@ -1,0 +1,35 @@
+{
+  "scraped_at": "2026-12-12T12:27:27+0900",
+  "supports": [
+    {
+      "id": "s_card-3-0003",
+      "name": "お姉ちゃんに任せなさい！",
+      "rarity": "SSR",
+      "type": "vi",
+      "plan": "フリー",
+      "level": 40,
+      "limit_break": 0,
+      "confidence": 1.0
+    },
+    {
+      "id": "s_card-2-0001",
+      "name": "今はあえて、背を向けて",
+      "rarity": "SR",
+      "type": "vo",
+      "plan": "フリー",
+      "level": 40,
+      "limit_break": 2,
+      "confidence": 1.0
+    },
+    {
+      "id": "s_card-2-0013",
+      "name": "いつか、きっと花開く",
+      "rarity": "SR",
+      "type": "vi",
+      "plan": "フリー",
+      "level": 1,
+      "limit_break": 0,
+      "confidence": 1.0
+    }
+  ]
+}

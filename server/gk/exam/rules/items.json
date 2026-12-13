@@ -354,8 +354,8 @@
   "rules": [],
   "rule_text": "",
   "source_text": ["ボーカルSPレッスン終了時、ボーカルが400以上の場合、", "ランダムなスキルカードを強化"],
-  "status": "partial",
-  "item_spec": {"condition": {"cmp": "ge", "field": "ボーカル", "text": "ボーカルが400以上", "value": 400}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}], "event": "ボーカルSPレッスン終了時", "every": null, "hard": false, "limit": null, "limit_scope": null, "map_trigger": false},
+  "status": "ok",
+  "item_spec": {"condition": {"cmp": "ge", "field": "ボーカル", "text": "ボーカルが400以上", "value": 400}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}], "event": "ボーカルSPレッスン終了時", "every": null, "hard": false, "limit": null, "limit_scope": null, "map_trigger": true},
   "icon": "icons/item/0080.png"
  },
  "打倒！墾田永年私財法": {
@@ -692,8 +692,8 @@
   "rules": [],
   "rule_text": "",
   "source_text": ["ビジュアルSPレッスン終了時、ビジュアルが400以上の場合、", "ランダムなスキルカードを強化"],
-  "status": "partial",
-  "item_spec": {"condition": {"cmp": "ge", "field": "ビジュアル", "text": "ビジュアルが400以上", "value": 400}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}], "event": "ビジュアルSPレッスン終了時", "every": null, "hard": false, "limit": null, "limit_scope": null, "map_trigger": false},
+  "status": "ok",
+  "item_spec": {"condition": {"cmp": "ge", "field": "ビジュアル", "text": "ビジュアルが400以上", "value": 400}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}], "event": "ビジュアルSPレッスン終了時", "every": null, "hard": false, "limit": null, "limit_scope": null, "map_trigger": true},
   "icon": "icons/item/0089.png"
  },
  "強化バー": {
@@ -5542,8 +5542,8 @@
   "rules": [],
   "rule_text": "",
   "source_text": ["活動支給・差し入れ選択時、ビジュアルが700以上の場合、", "ランダムなスキルカードを強化", "体力回復4", "（プロデュース中2回）"],
-  "status": "partial",
-  "item_spec": {"condition": {"cmp": "ge", "field": "ビジュアル", "text": "ビジュアルが700以上", "value": 700}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}, {"amount": 4, "op": "heal", "target": "hp", "text": "体力回復4"}], "event": "活動支給・差し入れ選択時", "every": null, "hard": false, "limit": 2, "limit_scope": "produce", "map_trigger": false},
+  "status": "ok",
+  "item_spec": {"condition": {"cmp": "ge", "field": "ビジュアル", "text": "ビジュアルが700以上", "value": 700}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}, {"amount": 4, "op": "heal", "target": "hp", "text": "体力回復4"}], "event": "活動支給・差し入れ選択時", "every": null, "hard": false, "limit": 2, "limit_scope": "produce", "map_trigger": true},
   "icon": "icons/item/0487.png"
  },
  "手作りサブスク弁当": {
@@ -6841,8 +6841,8 @@
   "rules": [],
   "rule_text": "",
   "source_text": ["相談選択時、ダンスが700以上の場合、", "ランダムなスキルカードを強化", "Pポイント+50", "（プロデュース中1回）"],
-  "status": "partial",
-  "item_spec": {"condition": {"cmp": "ge", "field": "ダンス", "text": "ダンスが700以上", "value": 700}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}, {"amount": 50, "op": "gain", "target": "points", "text": "Pポイント+50"}], "event": "相談選択時", "every": null, "hard": false, "limit": 1, "limit_scope": "produce", "map_trigger": false},
+  "status": "ok",
+  "item_spec": {"condition": {"cmp": "ge", "field": "ダンス", "text": "ダンスが700以上", "value": 700}, "domain": "map", "effects": [{"amount": 1, "op": "random_upgrade", "target": "all", "text": "ランダムなスキルカードを強化"}, {"amount": 50, "op": "gain", "target": "points", "text": "Pポイント+50"}], "event": "相談選択時", "every": null, "hard": false, "limit": 1, "limit_scope": "produce", "map_trigger": true},
   "icon": "icons/item/0091.png"
  },
  "強化ヒール（桃）": {

@@ -2497,6 +2497,10 @@ impl<'a> SimState<'a> {
     }
 
     fn apply_trigger(&mut self, t: &MapTrigger) {
+        if t.random_upgrade {
+            // The item lists the permanent upgrade before any HP or P reward.
+            self.upgrade_one(false);
+        }
         for (i, k) in ["vo", "da", "vi"].iter().enumerate() {
             if t.gains[i] > 0 {
                 self.add_stat(k, t.gains[i]);
@@ -4598,6 +4602,9 @@ pub fn summarize_batch(results: &[ProduceRunResult], elapsed_secs: f64) -> Batch
         elapsed_secs,
     }
 }
+
+#[cfg(test)]
+mod item_tests;
 
 #[cfg(test)]
 mod offer_tests {
