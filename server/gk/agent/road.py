@@ -533,7 +533,7 @@ async def _verified_lesson_x(r: Run, s: sim.State, index: int, hud: dict,
     return x
 
 
-def visible_exam_slots(view, frame, labels, *, lesson_row=None):
+def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
     """A full OCR row may read dark labels more accurately than the grouped strips."""
     row = lesson_row or battle_targets.hand_and_skip(frame).get("hand")
     if not row or not battle_skip_button(view) or view.find("SELEC"):
@@ -544,6 +544,9 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None):
         label = norm(text)
         # An overlapped long label can end with the exposed stroke of a +.
         # Only recover the slot when the rack already resolved the same title.
+        if (label == "至高のエンタメ" and deck and label not in deck and label+"+" in deck
+                and label+"+" in keys and label not in keys):
+            return label+"+"
         if label == "至高のエンタメー":
             possible = [k for k in ("至高のエンタメ", "至高のエンタメ+") if k in keys]
             if len(possible) == 1:
@@ -565,8 +568,13 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None):
         # A detected icon can cover the lower card artwork as well as its label.
         return (not lesson_row and e.kind == "icon"
                 and top < (e.box[1]+e.box[3])*frame.shape[0] <= top+height
-                and any(t.tile_class == "card" and t.text and variant(t.text) == variant(e.text)
-                        and abs(t.centre[0]-e.centre[0]) < t.box[2]/4 for t in view.all("tile")))
+                and (any(t.tile_class == "card" and t.text and variant(t.text) == variant(e.text)
+                         and abs(t.centre[0]-e.centre[0]) < t.box[2]/4 for t in view.all("tile"))
+                     or any(t.kind == "button" and variant(t.text) in keys
+                            and top <= t.centre[1]*frame.shape[0] <= top+height
+                            and abs((t.box[1]+t.box[3])-(e.box[1]+e.box[3])) < t.box[3]/4
+                            and .8 < e.box[2]/t.box[2] < 1.2 and .8 < abs(t.centre[0]-e.centre[0])/t.box[2] < 1.3
+                            for t in view.elements if t.box[2] > 0)))
 
     visible = sorted((e.centre[0]*frame.shape[1], keys[variant(e.text)])
                      for e in view.elements if e.kind in ("text", "button", "icon")
@@ -840,7 +848,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
             raw = await asyncio.to_thread(r.service.reader, f)
         scene_ms = round(1000 * (time.monotonic() - started))
         full_view = View.parse({**raw, "ts": captured})
-        slots = visible_exam_slots(full_view, f, labels)
+        slots = visible_exam_slots(full_view, f, labels, deck=names)
         if slots:
             labels = slots
             slot_source = "scene"

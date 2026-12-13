@@ -241,3 +241,39 @@ def test_occluded_final_card_label_needs_unambiguous_rack_variant():
     view.find("至高のエンタメ").text = "至高のエンタメー"
     assert road.visible_exam_slots(view,frame,hand) == hand
     assert not road.visible_exam_slots(view,frame,hand + [("至高のエンタメ+", hand[1][1])])
+
+
+def test_t4_clipped_neighbor_keeps_trained_copy_on_its_own_slot():
+    import json
+    from gk.agent import road
+    root = Path(__file__).resolve().parents[3] / "data"
+    path = root/"produce/reviews/20261213-175615-T4.json"
+    if not path.is_file():
+        pytest.skip("private T4 hand absent")
+    deck = json.loads(next(root.glob("road/traces/*1797184681.config.json")).read_text())["deck"]
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    view = shop_resume.scene(path)
+    hand = [("ひと呼吸+",66), ("至高のエンタメ+",168), ("エキサイト+",270), ("鳴り止まない拍手",474)]
+    slots = road.visible_exam_slots(view,frame,hand,deck=deck)
+    assert slots[2] == ("エキサイト+", view.find("エキサイト++").centre[0]*frame.shape[1])
+    assert not road.visible_exam_slots(view,frame,hand,deck=[*deck, "至高のエンタメ"])
+
+
+def test_t4_local_reader_without_tile_annotations():
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from gk.agent import road
+    from gk.agent.reader import Reader
+    root = Path(__file__).resolve().parents[3] / "data"
+    path = root / "produce/reviews/20261213-175615-T4.jpg"
+    if not path.is_file():
+        pytest.skip("private T4 hand absent")
+    deck = json.loads(next(root.glob("road/traces/*1797184681.config.json")).read_text())["deck"]
+    frame = cv2.imread(str(path))
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0,result=frame), road_produce=True,
+                          service=SimpleNamespace(reader=Reader()))
+    hud = asyncio.run(road.read_hud(run,sorted(deck)))
+    assert hud["exact_slots"]
+    assert [n for n,_ in hud["hand"]] == ["ひと呼吸+", "至高のエンタメ+", "エキサイト+", "鳴り止まない拍手"]
+    assert hud["hand"][2][1] == hud["selection_view"].find("エキサイト++").centre[0]*frame.shape[1]

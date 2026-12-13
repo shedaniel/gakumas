@@ -613,3 +613,5 @@ On the Agitato final retry (trace 1797184681, turn 4), the surviving エキサ�
 The December 13 Agitato final retry (trace 1797184681) showed three cards in hand, 19 in 山札, zero in 捨札 and four 基本 in 除外. The live mirror had flattened all 26 into the draw pool after skipping start effects. The verified scan already reflects the item, so replaying all start effects would risk applying other bonuses twice.
 
 In 175615 T4 the right edge of 至高のエンタメ showed a dash and the 鳴り止まない拍手 icon included part of the artwork. Use the unique matching rack variant for the former and require the latter to overlap the row and match its own tile. Preserve the separate title and effect checks before play.
+
+At 180915 the local reader emitted icons instead of tile annotations for two overlapping labels. A same-row neighboring control now corroborates icon width, spacing and baseline. A missing upgrade mark on 至高のエンタメ can resolve only to the sole matching deck variant, with the exact ordered rack still required. The actual saved T4 frame and retry deck reproduce the collision and the corrected binding.

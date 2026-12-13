@@ -123,7 +123,7 @@ async def current_slots(r, hud, names):
     view = View.parse({"ts":time.time(), **await asyncio.to_thread(r.service.reader,frame)})
     if view.dialog or battle_targets.tooltip(frame):
         raise Failed("mixed card hand covered before selection")
-    live = road.visible_exam_slots(view,frame,hud["hand"])
+    live = road.visible_exam_slots(view,frame,hud["hand"],deck=names)
     if live and [n for n,_ in live] == [n for n,_ in hud["hand"]]:
         hud["hand"] = live
         hud["frame"] = frame
