@@ -664,7 +664,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                             == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
                         aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
                 aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
-                if not aligned and len(hand) < len(labels):
+                if not aligned and (len(hand) < len(labels) or any(len(e["text"].split()) > 1 for e in hand)):
                     enlarged = await ocr_regions(r, f, {str(k): (*regions["hand"][:4], k) for k in (2,3)})
                     for readings in enlarged.values():
                         printed = [(resolve.rules_canonical("card", word), e["box"][0]+e["box"][2]/2)
