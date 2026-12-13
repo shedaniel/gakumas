@@ -315,9 +315,29 @@ def test_t4_reinforced_score_preserves_both_trained_effects():
     for path in paths:
         raw=json.loads(path.read_text())
         view=View.parse(raw["scene"])
-        if not view.find("スコア+13") or raw["meant"] != "エキサイト+":
+        if not any(e.text=="スコア+13" for e in view.elements) or raw["meant"] != "エキサイト+":
             continue
         frame=cv2.imread(str(path.with_suffix(".jpg")))
         assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is True
         view.find("スコア+13").text = "スコア+12"
         assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is None
+
+
+def test_t9_title_icon_on_the_preview_seam():
+    import cv2
+    import json
+    import pytest
+    from gk.agent.scene import View
+    from gk.config import CONFIG
+    folder = CONFIG.data / "road/traces"
+    path = next(folder.glob("*1797186674884307664.json"), None)
+    if not path:
+        pytest.skip("private T9 lift absent")
+    cfg = json.loads(next(folder.glob("*1797184681.config.json")).read_text())
+    record = next(r["record"] for r in cfg["custom_instances"].values() if r["name"]=="エキサイト+")
+    raw = json.loads(path.read_text())
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    view = View.parse(raw["scene"])
+    assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is False
+    view.find("絶好調4タン").text = "絶好調5タン"
+    assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is None

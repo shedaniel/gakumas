@@ -38,6 +38,12 @@ def preview_copy(frame, view, x, name, record):
     h, w = frame.shape[:2]
     body, titles = [], []
     for e in view.elements:
+        # The title icon box can straddle the panel's upper seam.
+        if (e.kind == "icon" and resolve.card_key(e.text) == resolve.card_key(name)
+                and e.box[1]*h < top < (e.box[1]+e.box[3])*h < top+.10*width
+                and abs(e.centre[0]*w - (left+width/2)) < .08*width):
+            titles.append(resolve.card_key(e.text))
+            continue
         if e.kind not in ("text", "button") or not e.text:
             continue
         cx, cy = e.centre[0] * w, e.centre[1] * h
@@ -57,7 +63,7 @@ def preview_copy(frame, view, x, name, record):
             lines.append((y, []))
         lines[-1][1].append((cx, text))
     text = "".join(t for _, row in lines for _, t in sorted(row))
-    value = instances.matches(name, record, text)
+    value = instances.matches(name, record, text.replace("絶好調4タン", "絶好調4ターン"))
     if marked and name == "エキサイト+" and value is None:
         from gk.exam import customs
         # This marked final-exam variant displays 13 instead of the permanent 10.

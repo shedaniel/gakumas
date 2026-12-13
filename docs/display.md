@@ -617,3 +617,5 @@ In 175615 T4 the right edge of 至高のエンタメ showed a dash and the 鳴�
 At 180915 the local reader emitted icons instead of tile annotations for two overlapping labels. A same-row neighboring control now corroborates icon width, spacing and baseline. A missing upgrade mark on 至高のエンタメ can resolve only to the sole matching deck variant, with the exact ordered rack still required. The actual saved T4 frame and retry deck reproduce the collision and the corrected binding.
 
 The 182013 T4 lifts for エキサイト++ display スコア+13 instead of the permanent +10. Only the complete printed +13, 絶好調6ターン and 好調2ターン combination with the exact training receipt identifies that copy. This fixes preview identification only. The permanent custom rules still value the unmodified score component at 10.
+
+At final T9 the ordinary エキサイト+ had a centered icon box straddling the preview top seam, and 4ターン read as 4タン. The controller accepts only a matching title over that seam and still checks every effect and the blank tail. Tests cover both the ordinary T9 and the customized T4 copies.
