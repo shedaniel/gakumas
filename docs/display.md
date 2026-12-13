@@ -591,3 +591,5 @@ After the W12 perfect lesson, 152543 split アイスコーヒー into アイス�
 In W14 segment 153057 the 初星スペシャル青汁 effect wrapped across two lines and the drink pictogram sometimes prefixed the title. Matching the entire effect in vertical order and the prior points receipt prevents a stray tile behind the reveal from triggering a new campaign comparison.
 
 Segment 155923 additionally rendered the card creation pictogram as û in 札に生成. The split-effect check normalizes only that phrase before comparing all characters against the master.
+
+W15 segment 160341 returned the separate −8 stamina badge as part of the class tooltip. The reader excludes that dim badge only when it sits on the selected answer and the remaining preview matches a master effect with exactly that stamina cost.

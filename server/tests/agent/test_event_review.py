@@ -158,3 +158,26 @@ def test_all_pinned_class_and_outing_effects(state):
         assert evaluation["score"] is not None
         if row["p_point_cost"]:
             assert f'Pポイント-{row["p_point_cost"]}' in evaluation["effect_summary"]
+
+
+def test_class_cost_badge_is_not_an_extra_effect():
+    import json
+    import pytest
+    from gk.agent import produce
+    from gk.config import CONFIG
+
+    source = next(CONFIG.data.glob("produce/runs/20261213-160341-*.json"), None)
+    if not source:
+        pytest.skip("private W15 class preview absent")
+    state = produce.ProduceState.from_dict(json.loads(source.read_text()))
+    with (CONFIG.data/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+        for row in map(json.loads, log):
+            if row["event"] == "scene":
+                view = produce._as_view(row["scene"])
+    result = produce.scout_scene(view, state)
+    assert result["recommendation"]["choice_index"] == 1
+    assert result["recommendation"]["action"] == "preview_choice"
+    for e in view.elements:
+        if e.text == "-8":
+            e.text = "-7"
+    assert not produce.scout_scene(view, state)["planned_tap"]

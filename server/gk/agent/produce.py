@@ -2904,8 +2904,31 @@ def _event_options(
     return _event_rows(choices, ranked)
 
 
+def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
+    """A disabled cost badge on the selected answer can merge into the preview tooltip."""
+    if not ev.selected_choice or not any(_clean(e.text) == "授業" for e in v.elements):
+        return v
+    choice = ev.selected_choice
+    badges = [e for e in v.all("button") if e.state == "dim" and re.fullmatch(r"-[0-9]+", _clean(e.text))
+              and choice.box[0] <= e.centre[0] <= choice.box[0]+choice.box[2]
+              and abs(e.centre[1]-choice.box[1]) < e.box[3]]
+    if len(badges) != 1:
+        return v
+    badge = badges[0]
+    trial = View([e for e in v.elements if e is not badge], v.ts)
+    revised = parse_event_screen(trial)
+    if revised.selected_choice != choice or revised.choices != ev.choices:
+        return v
+    rows = (produce_master.load_hajime_legend() or {}).get("events", {}).get("suggestions", [])
+    costs = {row.get("stamina_cost") for row in rows if row.get("kind") == "school"
+             and row.get("plan") in (None, st.plan, "フリー")
+             and _clean("".join(row.get("lines", []))) == _clean(revised.tooltip_text or "")}
+    return trial if costs == {-int(_clean(badge.text))} else v
+
+
 def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, Any]) -> None:
     """Only the immediately preceding event step can supply preview evidence."""
+    v = _separate_class_cost(v, ev, st)
     previous = st.history[-1] if st.history else {}
     prior = (previous.get("recommendation") or {}).get("review") if previous.get("screen") == "event_choice" else None
     decide = getattr(_rust.load(), "produce_event_decision", None)
