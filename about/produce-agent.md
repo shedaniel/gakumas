@@ -252,3 +252,9 @@ The final attempt ended sixth at 75,210. The game returned to title during the d
 ### Training continuity check
 
 The [W17 controller replay](../docs/setup.md#replay-w17-training-through-final-entry) follows 22 guarded actions from the training grid to final entry. It spends 70, 40 and 40 P on one 楽観的+ while leaving the other copy untouched, then 40 P on 存在感+. The balance falls from 270 to 80 P. Repeated screens and a missing receipt label recover without another charge. A changed price, a conflicting selected card, an absent completion or a stale balance prevents further spending. Some transitions are reconstructed from adjacent screens, so this checks part of an unattended run only.
+
+### What a class or outing can give
+
+The simulator now compares all three answers from a real menu for the idol's plan and the current phase. In class, any of the three stats can be attached to the free card change. The two other answers cost 5, 6 or 8 HP as the class gain rises from 100 to 150 to 200. An outing offers two 80 P card choices and one free change. All three include a drink choice and recovery of 40% of maximum HP early or 60% late, capped at full health.
+
+A free change replaces a non-trouble card and adds 眠気. In the recorded W11 outing, 25 P stayed at 25 while HP rose from 30 to 45. The known menu combinations and prices come from the game data. How often each menu appears and which replacement will be drawn remain estimates. This correction changes offline comparisons and leaves live choices unchanged.

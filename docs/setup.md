@@ -1193,3 +1193,15 @@ From `server/` run `OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 GK_RUST_WORK
 From the repository root, `OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 server/.venv/bin/python tools/agent/battle_speed.py --evidence` times the caller under the default enabled recording settings using `data/produce/reviews/20261212-105104-t5.jpg`. Only the archived image and inert sample hand are used. The recorder writes 12 images inside a private temporary directory and drains its encoder outside each timed interval. The directory is deleted automatically.
 
 From `server/` run `uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q -rs tests/agent/test_battle_evidence.py tests/agent/test_produce_evidence.py`. Include the corresponding Week 4 JSON and the `20261212-reopen-w10t2` JPEG and JSON pair. The tests verify one grab per observation, exact image bytes after source reuse, the image cap, exclusions for nonbattle and sensitive scenes, and linkage only after a successful trace write. Missing local archives yield skips instead of evidence.
+
+### Regenerate the simulator's class and outing menus
+
+The Rust build embeds the ordered suggestion IDs in `crates/gk-produce/fixtures/event_menus.json`. Normal builds use the checked-in file. To reproduce it at the current master pin, run these commands in the repository root with the usual `GK_DATA` and Python environment.
+
+```sh
+server/.venv/bin/python -I tools/exam/masterdata.py --keep-yaml
+server/.venv/bin/python tools/exam/event_menus.py --check
+cargo test --offline --locked -j 2 -p gk-produce --lib event_menu -- --test-threads=1
+```
+
+The checker reads `ProduceStepEventDetail.yaml` and `ProduceStepEventSuggestion.yaml` from the retained master YAML directory. An explicit `--yaml DIR` may point to those two files from the same pin. After a reviewed pin update, omit `--check` to regenerate, review new IDs and effect types, rerun the checks and rebuild. Keep the raw YAML local. The current pin yields 15 groups, 120 distinct menus and 132 referenced effects. The Rust cases require the Legend and card master extracts. They also check the original W11 evidence if the private 091931 archive is present.

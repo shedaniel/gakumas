@@ -14,6 +14,8 @@ pub mod shop_replay;
 pub mod final_visit;
 #[path = "training.rs"]
 pub mod training;
+#[path = "event_menu.rs"]
+mod event_menu;
 #[path = "campaign.rs"]
 mod campaign;
 use campaign::env_reward_required;
@@ -3025,144 +3027,9 @@ impl<'a> SimState<'a> {
     }
 
     fn execute_school_week(&mut self, week: u32) -> (String, String) {
-        let sched = self.env.master.week_schedule(week);
-        let phase = sched
-            .and_then(|s| s.event_phase.as_deref())
-            .unwrap_or(if week <= 2 {
-                "early"
-            } else if week == 6 {
-                "middle"
-            } else {
-                "final"
-            });
-
-        let hp_cost = match phase {
-            "early" => 5,
-            "middle" => 6,
-            _ => 8,
+        let Some(detail) = self.event_menu(week, "school") else {
+            return ("授業".into(), "unresolved menu; no effects applied".into());
         };
-        let stat_gain = match phase {
-            "early" => 100,
-            "middle" => 150,
-            _ => 200,
-        };
-
-        // Pick 2 HP-cost card_select options (on top weighted stats) and 1 0-HP card_change+眠気 option.
-        let mut stat_order = ["vo", "da", "vi"];
-        stat_order.sort_by(|a, b| {
-            self.stat_weights
-                .get(b)
-                .total_cmp(&self.stat_weights.get(a))
-        });
-        let primary_fam = specialty_to_family(if !self.info.family.is_empty() {
-            &self.info.family
-        } else {
-            &self.info.specialty
-        })
-        .to_string();
-        let alt_fam = match (self.info.plan.as_str(), primary_fam.as_str()) {
-            ("センス", "parameter_buff") => "lesson_buff",
-            ("センス", _) => "parameter_buff",
-            ("ロジック", "review") => "card_play_aggressive",
-            ("ロジック", _) => "review",
-            ("アノマリー", "concentration") => "full_power",
-            _ => "concentration",
-        };
-
-        let mut candidates: Vec<(String, i32, &str, bool, Option<String>)> = Vec::new();
-        let school_specs = [
-            (stat_order[0], primary_fam.as_str(), true),
-            (stat_order[1], alt_fam, true),
-            (stat_order[2], primary_fam.as_str(), false),
-        ];
-        for (st, fam, is_get) in school_specs {
-            let action_want = if is_get {
-                format!("get_{fam}")
-            } else {
-                format!("change_{fam}")
-            };
-            let matched = self.env.master.events.suggestions.iter().find(|s| {
-                s.kind.as_deref() == Some("school")
-                    && s.phase.as_deref() == Some(phase)
-                    && s.plan.as_deref() == Some(self.info.plan.as_str())
-                    && s.stat.as_deref() == Some(st)
-                    && s.action.as_deref() == Some(action_want.as_str())
-            });
-            let text = matched.map(|s| s.text.clone());
-            let eff_cost = matched.map(|s| s.stamina_cost).unwrap_or(if is_get { hp_cost } else { 0 });
-            candidates.push((st.to_string(), eff_cost, fam, is_get, text));
-        }
-        // Slight swap when primary stat is already near cap.
-        if self.stats[stat_idx(stat_order[0])] >= self.stat_cap - 100 {
-            candidates.swap(0, 1);
-        }
-
-        let choice_inputs: Vec<EventChoiceInput> = candidates
-            .iter()
-            .map(|(st, cost, fam, is_get, real_text)| {
-                let text = if let Some(rt) = real_text {
-                    if *is_get {
-                        rt.clone()
-                    } else {
-                        format!("{rt} / トラブル追加")
-                    }
-                } else {
-                    let st_jp = stat_jp(st);
-                    if *is_get {
-                        format!("{st_jp}上昇+{stat_gain} / {fam}関係のスキルカードを選択して獲得")
-                    } else {
-                        format!("{st_jp}上昇+{stat_gain} / 異なるスキルカードにチェンジ / トラブル追加")
-                    }
-                };
-                let tooltip = if *cost > 0 {
-                    Some(format!("体力-{cost}"))
-                } else {
-                    None
-                };
-                EventChoiceInput { text, tooltip }
-            })
-            .collect();
-
-        let eval_state = EventEvalState {
-            stamina: self.stamina,
-            max_stamina: self.max_stamina,
-            p_points: self.p_points,
-            drinks_count: self.drinks.len(),
-            max_drinks: DEFAULT_MAX_DRINK_SLOTS,
-            stats: self.stats_map(),
-            stat_weights: self.stat_weights,
-            stat_cap: self.stat_cap as f64,
-            week,
-            plan: Some(self.info.plan.clone()),
-            family: Some(primary_fam.clone()),
-            event_phase: Some(phase.to_string()),
-        };
-        let ranked = rank_event_choices(&choice_inputs, &eval_state, Some(&self.env.master));
-        let chosen_idx = ranked.first().map(|r| r.choice_index).unwrap_or(0);
-        let (ref st_key, cost, fam, is_get, _) = candidates[chosen_idx];
-
-        self.apply_stamina_delta(-cost);
-        self.add_stat(st_key, stat_gain);
-        if is_get {
-            let offers = self.offer_cards(OfferSource::Family(fam));
-            self.pick_card_from_3(week, &offers, true, Some(OfferSource::Family(fam)));
-        } else {
-            // 0-HP choice adds 眠気 and changes one card.
-            if self.env.cards.contains_key("眠気") {
-                self.deck.push("眠気".to_string());
-                self.on_card_acquired();
-            }
-            if let Some(pos) = self
-                .deck
-                .iter()
-                .position(|c| c.contains("の基本") && !c.ends_with('+'))
-            {
-                let offers = self.offer_cards(OfferSource::Family(fam));
-                if let Some(new_card) = offers.first() {
-                    self.change_card(pos, new_card);
-                }
-            }
-        }
         self.fire(MapEvent::SchoolEnd);
 
         // Challenge Slot 2 `school_end` trigger (up to 3×).
@@ -3175,15 +3042,7 @@ impl<'a> SimState<'a> {
             }
         }
 
-        (
-            "授業".to_string(),
-            format!(
-                "{} +{stat_gain}, HP -{cost}, {}{}",
-                st_key.to_uppercase(),
-                if is_get { "card_pick" } else { "change+眠気" },
-                extra_detail
-            ),
-        )
+        ("授業".to_string(), format!("{detail}{extra_detail}"))
     }
 
     fn settle_lesson(&mut self, ls: &crate::master::LessonSpec, stat: usize, sp: bool, raw_stat_gain: i32) -> i32 {
@@ -3353,69 +3212,11 @@ impl<'a> SimState<'a> {
     }
 
     fn execute_outing(&mut self, week: u32) -> (String, String) {
-        let phase = if week <= 10 { "early" } else { "final" };
-        let rec_pct = if phase == "early" { 40.0 } else { 60.0 };
-        self.recover_pct(rec_pct);
-
-        let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, true, false);
-        self.pick_drink_from_3(week, &drink_cands);
-
-        let fam = specialty_to_family(if !self.info.family.is_empty() {
-            &self.info.family
-        } else {
-            &self.info.specialty
-        })
-        .to_string();
-        let choice_inputs = vec![
-            EventChoiceInput {
-                text: format!(
-                    "最大体力の{rec_pct:.0}%分回復 / Pドリンク（SR以上）を選択して獲得 / 好調関係のスキルカードを選択して獲得"
-                ),
-                tooltip: Some("Pポイント-80".to_string()),
-            },
-            EventChoiceInput {
-                text: format!(
-                    "最大体力の{rec_pct:.0}%分回復 / Pドリンク（SR以上）を選択して獲得 / トラブルカード以外のスキルカードを選択して異なるスキルカードにチェンジ"
-                ),
-                tooltip: None,
-            },
-        ];
-        let eval_state = EventEvalState {
-            stamina: self.stamina,
-            max_stamina: self.max_stamina,
-            p_points: self.p_points,
-            drinks_count: self.drinks.len(),
-            max_drinks: DEFAULT_MAX_DRINK_SLOTS,
-            stats: self.stats_map(),
-            stat_weights: self.stat_weights,
-            stat_cap: self.stat_cap as f64,
-            week,
-            plan: Some(self.info.plan.clone()),
-            family: Some(fam.clone()),
-            event_phase: Some(phase.to_string()),
+        let Some(detail) = self.event_menu(week, "activity") else {
+            return ("おでかけ".into(), "unresolved menu; no effects applied".into());
         };
-        let ranked = rank_event_choices(&choice_inputs, &eval_state, Some(&self.env.master));
-        let choose_get = ranked.first().is_none_or(|r| r.choice_index == 0) && self.p_points >= 80;
-        if choose_get {
-            self.p_points -= 80;
-            let cands = self.offer_cards(OfferSource::Family(&fam));
-            self.pick_card_from_3(week, &cands, true, Some(OfferSource::Family(&fam)));
-            self.fire(MapEvent::ActivityEnd);
-            ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, -80P card"))
-        } else {
-            if let Some(pos) = self
-                .deck
-                .iter()
-                .position(|c| c.contains("の基本") && !c.ends_with('+'))
-            {
-                let cands = self.offer_cards(OfferSource::Family(&fam));
-                if let Some(new_card) = cands.first() {
-                    self.change_card(pos, new_card);
-                }
-            }
-            self.fire(MapEvent::ActivityEnd);
-            ("おでかけ".to_string(), format!("+{rec_pct:.0}% HP, drink, 0P change"))
-        }
+        self.fire(MapEvent::ActivityEnd);
+        ("おでかけ".to_string(), detail)
     }
 
     fn execute_allowance(&mut self, week: u32) -> (String, String) {

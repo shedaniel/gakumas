@@ -516,3 +516,7 @@ The W14 result in 164107 guard 3 reads 1156 / 751 / 1688, consistent with 106 / 
 In the Week 12 SP lesson the grid showed two cards in hand, thirteen in the draw pile and 22 total. The opening inventory had 21. Replaying the five observed plays accounts for a generated trouble card and places five cards in discard and two in exclusion. The replay predicted 134 points and the visible countdown gave 128. This mismatch makes the predicted score unsuitable for resuming play. The controller checks the original inventory separately from the current score and reads statuses after closing the grid.
 
 In the Week 14 timeout trace a temporary second upgrade rendered 楽観的++ in the hand and lifted title. The next HUD shows the shield decreasing from two to one. The ordinary + rule in the older mirror would consume both points. The timeout replay checks the actual observed charge and hand change. It does not claim full simulation parity for temporary enhancements.
+
+### W11 outing receipt check
+
+The Agitato 20261212-091931 continuation shows `30/45 25` in the first guard summary for ライブに行きます, then 眠気, then `45/45 | 25`, a drink reward and a card-change picker. The surrounding campaign history establishes W11. This resumed segment alone incorrectly labels the week as 1. Both pinned late Sense menus support that unpaid path. These summaries do not identify which replacement family was offered. The pinned suggestion grants 眠気 separately from the change text, so reading the description alone would miss a card.
