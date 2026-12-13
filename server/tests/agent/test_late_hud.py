@@ -264,7 +264,8 @@ def test_dim_legend_label_on_two_independent_lesson_frames():
         assert [n for n,x in hand] == names
 
 
-def test_lesson_dark_first_card_does_not_shift_the_other_slots():
+@pytest.mark.parametrize("narrow", [True, False])
+def test_lesson_dark_first_card_does_not_shift_the_other_slots(narrow):
     from gk.agent.reader import Reader
     folder = CONFIG.data / "produce/reviews"
     path = folder / "20261213-151548-w12.jpg"
@@ -272,7 +273,12 @@ def test_lesson_dark_first_card_does_not_shift_the_other_slots():
         pytest.skip("private W12 lesson hand absent")
     frame = cv2.imread(str(path))
     run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
-    hud = asyncio.run(road._read_lesson_hud(run, frame, sorted(road.load_cards()),
+    names = sorted(road.load_cards())
+    if narrow:
+        import json
+        cfg = next(CONFIG.data.glob("road/traces/*1797174374.config.json"))
+        names = sorted(set(json.loads(cfg.read_text())["deck"]) | {"眠気"})
+    hud = asyncio.run(road._read_lesson_hud(run, frame, names,
                                             {"clear_score":190, "perfect_score":400}))
     assert [name for name, _ in hud["hand"]] == ["眠気", "なりきりデビル", "スリリング", "軌道修正+"]
     assert hud["turns_left"] == 3 and hud["score"] == 155

@@ -583,3 +583,5 @@ W12 segment 150522 showed 開始する between schedule confirmation and the bri
 In W12 segment 151026 the dim 最高傑作 vanished from alternating hand reads. Higher contrast on the detected hand row recovered the missing title on three saved frames. The controller requires agreeing consecutive reads before resuming decisions.
 
 W12 segment 151548 showed 眠気 at the start of a four-card hand. The strip detector shifted every center right. If the strips disagree, the controller can instead use a complete row of distinct full-frame title positions matching all rack identities. The local regression uses the 20261213-151548-w12 image in produce/reviews.
+
+On resuming W12 the limited deck biased the reader toward an upgrade absent from both printed labels. For mismatched strip centers, matching base identities and two exact OCR readings can locate the printed variant for a separate lifted-card verification. The regression now checks both the full catalogue and the recorded 1797174374 deck.

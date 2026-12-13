@@ -655,6 +655,14 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                     hud["evidence_obstructed"] = _obstructed_scene(view)
                 aligned = aligned_hand_labels(view, f.shape[1],
                                               (*regions["hand"][:4], f.shape[0]), bands, labels, raw_labels=hand)
+                # The narrowed deck can force a clipped title into the wrong upgrade.
+                # Require both OCR passes to agree before using the printed variant.
+                if not aligned:
+                    printed = [(resolve.rules_canonical("card", e["text"]), e["box"][0]+e["box"][2]/2)
+                               for e in hand]
+                    if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
+                            == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
+                        aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
                 labels = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
         else:
             # A dark 眠気 label can be invisible to the band detector.
