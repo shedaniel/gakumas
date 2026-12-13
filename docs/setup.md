@@ -667,6 +667,19 @@ Pause at the numeric result message after the growth animation. Use the next sch
 
 **Account growth and historical awards.** From the repo root run `python3 tools/exam/agitato_progression.py` with the December Agitato archive, `data/inventory/memories.json` (the complete 2026-12-12 12:39 JST snapshot), the paired setup evidence and extracted support and memory catalogs. It checks candidates against all four memory-card popups. Optional `--awards` downloads three dated public ProduceStepEventDetail YAML files and prints the first-place payouts and their [effect on the January grade](../about/hajime-mao-ledger.md). It leaves the production master pin and the live game untouched.
 
+### Reconstruct the two Agitato formations
+
+From the project root use the extracted master at `1d29cc81` and the checked-in exam rules. Both inputs are embedded from [first.json](../crates/gk-produce/fixtures/agitato/first.json), [second.json](../crates/gk-produce/fixtures/agitato/second.json) and [memories.json](../crates/gk-produce/fixtures/agitato/memories.json). Rebuild after changing any fixture. No inventory or live preset is needed for the two configs.
+
+```sh
+export GK_DATA="$PWD/data"
+cargo test --release -j2 -p gk-produce --test formation
+cargo test --release -j2 -p gk-produce --test formation archived_openings -- --ignored
+cargo test --release -j2 -p gk-produce --test formation second_class_and_midterm_receipts -- --ignored
+```
+
+The first command after the export checks separation of starting cards and later grants without local data. The next checks both against the master. The final command additionally needs the December 12 UTC Agitato JSON segments 101342, 101537 and 155535 under `$GK_DATA/produce/runs` and `$GK_DATA/road/traces/葛城リーリヤ【Agitato】-produce-midterm-1797087333.config.json`. It checks rental evidence, the class receipt, one 眠気 at the actual midterm and three subsequent grants. The archived files are private and must be restored from the dated snapshot.
+
 ### Compare Agitato memories offline
 
 From the repo root use the existing release `gk-py`, exam rules, `data/models/q_v2.npz`, master extract at `1d29cc81` and the December 12 archive. Restore the 12:39 JST `data/inventory/memories.json` and `data/inventory/raw/memories/{004,081}.json`, `data/produce/runs/20261212-<stamp>-*Agitato*.json` for 082537, 085909, 101342 and 101537, `data/produce/reviews/20261212-175135.stage.json`, and Agitato files in `data/road/traces/` ending 1797064890, 1797066028, 1797067443, 1797071374 and 1797072730 (JSONL and companion config JSON). The optional `data/produce/loadout.json` is printed for comparison only. The [report](../about/agitato-memory-review.md) uses the four IDs from the December 12 18:03 file even if the local recommendation changes.

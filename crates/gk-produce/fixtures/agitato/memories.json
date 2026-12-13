@@ -1,0 +1,64 @@
+[
+  {
+    "idx": 174,
+    "plan": "センス",
+    "card": {
+      "name": "存在感+",
+      "id": "p_card-01-men-2_037",
+      "after_midterm": false
+    },
+    "abilities": [
+      "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+      "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+      "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001"
+    ]
+  },
+  {
+    "idx": 4,
+    "plan": "センス",
+    "card": {
+      "name": "国民的アイドル+",
+      "id": "p_card-01-men-3_006",
+      "after_midterm": true
+    },
+    "abilities": [
+      "ability-p_cd-memory-vocal-1000-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-03-001",
+      "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-produce_point_addition_disable_trigger-03-001",
+      "ability-001-p_memory_skill-common-p_trigger-start_lesson-lesson_vocal-exam_status_enchant-exam_turn_timer-exam_block-02-001",
+      "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+      "ability-p_cd-memory-plan1-001-p_memory_skill-plan1-p_trigger-start_lesson-lesson_dance_sp-exam_status_enchant-exam_turn_timer-exam_lesson_buff-02-001"
+    ]
+  },
+  {
+    "idx": 54,
+    "plan": "センス",
+    "card": {
+      "name": "シュプレヒコール+",
+      "id": "p_card-01-act-2_001",
+      "after_midterm": true
+    },
+    "abilities": [
+      "ability-p_cd-memory-visual-1000-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-03-001",
+      "ability-p_cd-memory-plan1-001-p_memory_skill-plan1-p_trigger-start_lesson-lesson_dance_sp-exam_status_enchant-exam_turn_timer-exam_lesson_buff-02-001",
+      "ability-001-p_memory_skill-common-p_trigger-start_lesson-lesson_vocal-exam_status_enchant-exam_turn_timer-exam_stamina_consumption_down-01-001",
+      "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-01-001",
+      "ability-001-p_memory_skill-common-p_trigger-produce_start-no_description-dance_growth_rate_addition-01-001"
+    ]
+  },
+  {
+    "idx": 81,
+    "plan": "センス",
+    "card": {
+      "name": "至高のエンタメ+",
+      "id": "p_card-01-act-3_049",
+      "after_midterm": true
+    },
+    "abilities": [
+      "ability-001-p_memory_skill-common-p_trigger-end_lesson-lesson_visual-stamina_recover_fix-01-001",
+      "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+      "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
+      "ability-p_cd-memory-plan1-001-p_memory_skill-plan1-p_trigger-start_lesson-lesson_dance_sp-exam_status_enchant-exam_turn_timer-exam_lesson_buff-01-001",
+      "ability-001-p_memory_skill-common-p_trigger-start_lesson-lesson_visual_sp-exam_status_enchant-exam_turn_timer-exam_stamina_consumption_down-01-001"
+    ]
+  }
+]

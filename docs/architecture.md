@@ -1712,6 +1712,12 @@ Written by the inventory scrape into `$GK_DATA/inventory/` (never committed); ev
 
 `plan_allows(idol_plan, entry_plan)`: the entry's plan equals the idol's or is `フリー`; empty / unknown is refused. `candidates()` drops every support card, memory and memory card that fails it (listed under `rejected` with the reason), and `build_loadout()` returns an error for any wrong-plan support card or memory, so no search, test or caller can build one. The rental (`--rental-support`) is checked the same way.
 
+### Archived Agitato formations
+
+[formation.rs](../crates/gk-produce/src/formation.rs) exposes `first(&ProduceSimEnv)` and `second(&ProduceSimEnv)`, each returning `Result<ProduceSimConfig, ProduceError>`. The embedded JSON has `idol`, `producer_level`, five `supports` and one `rental` (ID, name, level, limit break), three `challenge` names, four inferred `memories` indices into the dated inventory, `opening_deck` before memory grants, `midterm_item` and evidence notes. The linked memory fixture stores the actual transfer name, phase flag and master ability IDs for each inferred slot. `opening` is the pre-trigger HUD check in Vocal / Dance / Visual order. `week_one_after_whey` records the later checkpoint. The simulator acquires the opening memory and whey once on this path. 眠気 comes from a class choice.
+
+Build the six supports and memory abilities once with `build_loadout`. Apply `formation::with_account` once to that fresh result. The common unexplained account contribution in both runs is +25 / +45 / +50, +4 / +4 / +0 growth points, +8 HP and +30 P relative to the master idol plus equipment. The loader checks reconstructed totals against the HUD and rejects drift. Never add the displayed totals or the rental's post-exam award to these inputs. See [reproduction](setup.md#reconstruct-the-two-agitato-formations).
+
 ### What a loadout does in the emulator
 
 `build_loadout(cats, LoadoutSpec {supports, memories}, plan)` → `SupportLoadout`. Support skills are read at the owned level (each skill's highest `levels[]` entry whose `card_level` ≤ the level).

@@ -25,6 +25,17 @@ All costs below are **EXP between the two level floors** from the card's `Suppor
 
 The **current** W5 resume screen showed 533 / 260 / 589 and growth of 18 / 21.4 / 18%. The five owned cards were 小悪魔になっちゃえ♪, まるで王子様みたいな, 新たな挑戦の成功ですわ！, おい、来てやったぞ！ and お嬢様、失礼いたします, each 40/40. The setup's +65 opening Vo and 仲良しアルバム indicate the Lv60 rental こんなお写真もありますわ. The **earlier completed run** used ほら、一緒に持と♪ at 50/50 instead of お嬢様、失礼いたします and a different rental. The [177-memory review](agitato-memory-review.md) concerns a separate source of growth. The calculations retain the displayed growth once, without adding another assumed memory set.
 
+## What each campaign started with
+
+Both [offline setups](../docs/setup.md#reconstruct-the-two-agitato-formations) reproduce the opening screen using PLv60, five owned cards at their scanned levels, one level-60 rental and the three recorded Challenge items. The figures include the starting benefits of all four memories. They precede the +2 Visual from receiving 存在感+ and +4 Dance from the whey pickup.
+
+| Campaign | Fifth owned slot | Rental | Vocal / Dance / Visual | Growth (%) | HP | P |
+|---|---|---|---|---|---:|---:|
+| First | ほら、一緒に持と♪ 50 | もうすぐ本番ですね | 140 / 182 / 321 | 18 / 28.9 / 18 | 45 | 110 |
+| Second | お嬢様、失礼いたします 40 | こんなお写真もありますわ | 257 / 182 / 321 | 18 / 21.4 / 18 | 36 | 70 |
+
+The second rental matches 仲良しアルバム and the increase from 132 to 197 Vocal. The owned copy was level 50. Only the first rental can pay the +37 Visual reward. The inferred [memory set](agitato-memory-review.md) uses #174 at the start and #4, #54 and #81 after a passed midterm. The three later cards are visible in both campaigns. The equipped IDs remain uncertain. The reconstruction restores the Dance SP effect on #4 and Visual recovery on #81 from the raw scans and treats the extra Dance on #81 as a duplicated Vocal reading. These adjustments stay in the comparison. The two upgrades visible by week four are assumed present at the start. Each class can add 眠気 through its own choice. The recorded second midterm had exactly one.
+
 ## The cost of freeing a slot
 
 - **Visual.** 体当たりのラブコール retains the +21 points of Vi SP chance from 新たな挑戦の成功ですわ！. At 41 it still gives +5.4 growth points. Going to 45 raises growth to +5.9 and costs **15,720 EXP from 40**. On the [earlier observed route](agitato-supports.md), the Lv41 swap projects **−22 to +8 Vi before the final** and **−5 to +25 after**. Lv45 gives **−17 to +13 before**, **0 to +30 after**. These include the lost 52 opening Vi, five assumed active-card rewards, the difference between second events and one to three lost class triggers. They exclude the lost 2–6 HP, the missed random upgrade and any effect of adding お姉ちゃんだもの！. Upgrading a card and deciding to equip it are separate decisions.

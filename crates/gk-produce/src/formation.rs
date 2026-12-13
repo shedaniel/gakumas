@@ -1,0 +1,132 @@
+//! Archived Agitato inputs. The HUD is an independent cross-check, never an extra bonus.
+use crate::loadout::{build_loadout, resolve_support, InvSupport, LoadoutSpec, OwnedMemory};
+use crate::sim::{ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout};
+use crate::ProduceError::{self, InvalidConfig};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Opening {
+    stats: [i32; 3],
+    growth_pct: [f64; 3],
+    max_stamina: i32,
+    p_points: i32,
+}
+
+#[derive(Deserialize)]
+struct Fixture {
+    idol: String,
+    producer_level: u32,
+    supports: [InvSupport; 5],
+    rental: InvSupport,
+    challenge: [String; 3],
+    memories: [u32; 4],
+    opening: Opening,
+    opening_deck: Vec<String>,
+    midterm_item: String,
+}
+
+fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, ProduceError> {
+    serde_json::from_str(s).map_err(|e| InvalidConfig(e.to_string()))
+}
+
+/// Apply the common difference between both dated openings and the base idol
+/// plus six supports and four reconstructed memories. Only call on a fresh build.
+pub fn with_account(mut s: SupportLoadout) -> SupportLoadout {
+    s.initial_stats.vo += 25;
+    s.initial_stats.da += 45;
+    s.initial_stats.vi += 50;
+    s.para_bonus_pct.vo += 4.0;
+    s.para_bonus_pct.da += 4.0;
+    s.bonus_max_stamina += 8;
+    s.initial_p_points += 30;
+    s
+}
+
+/// Inferred identities, phase and ability corrections shared by replay and candidate tests.
+pub fn inferred_memories() -> Result<Vec<OwnedMemory>, ProduceError> {
+    parse(include_str!("../fixtures/agitato/memories.json"))
+}
+
+fn load(env: &ProduceSimEnv, json: &str) -> Result<ProduceSimConfig, ProduceError> {
+    let f: Fixture = parse(json)?;
+    let cats = env
+        .catalogs
+        .as_ref()
+        .ok_or_else(|| InvalidConfig("missing loadout catalogs".into()))?;
+    let info = env
+        .master
+        .idol_plan(&f.idol)
+        .ok_or_else(|| InvalidConfig(f.idol.clone()))?;
+    let mut spec = LoadoutSpec::default();
+    for slot in f.supports.iter().chain([&f.rental]) {
+        let card = resolve_support(cats, slot)
+            .filter(|c| {
+                Some(c.level) == slot.level
+                    && Some(&c.name) == slot.name.as_ref()
+                    && Some(&c.id) == slot.id.as_ref()
+            })
+            .ok_or_else(|| InvalidConfig(format!("invalid support {:?}", slot.id)))?;
+        spec.supports.push(card);
+    }
+    spec.memories = inferred_memories()?;
+    if spec.memories.iter().map(|m| m.idx).ne(f.memories)
+        || spec.memories.iter().any(|m| {
+            m.abilities.iter().any(|a| !cats.abilities.contains_key(a))
+                || m.card
+                    .as_ref()
+                    .is_none_or(|c| !env.cards.contains_key(&c.name))
+        })
+        || f.opening_deck.iter().any(|c| !env.cards.contains_key(c))
+    {
+        return Err(InvalidConfig("Agitato memory or deck mismatch".into()));
+    }
+    let s = with_account(build_loadout(cats, &spec, &info.plan)?);
+    let base = &info.base_stats;
+    let growth = &info.growth_rate_permil;
+    let stats = [
+        base.vo + s.initial_stats.vo,
+        base.da + s.initial_stats.da,
+        base.vi + s.initial_stats.vi,
+    ];
+    let pct = [
+        growth.vo as f64 / 10.0 + s.para_bonus_pct.vo,
+        growth.da as f64 / 10.0 + s.para_bonus_pct.da,
+        growth.vi as f64 / 10.0 + s.para_bonus_pct.vi,
+    ];
+    let hp = info.stamina + s.bonus_max_stamina;
+    let p = env.master.scenario.settings.initial_produce_point + s.initial_p_points;
+    if f.opening.stats != stats
+        || f.opening
+            .growth_pct
+            .iter()
+            .zip(pct)
+            .any(|(a, b)| (a - b).abs() > 1e-6)
+        || hp != f.opening.max_stamina
+        || p != f.opening.p_points
+    {
+        return Err(InvalidConfig(format!(
+            "Agitato opening mismatch {stats:?} {pct:?} HP {hp} P {p}"
+        )));
+    }
+    Ok(ProduceSimConfig {
+        idol: f.idol,
+        producer_level: f.producer_level,
+        support: Some(s),
+        challenge: Some(ChallengeLoadout::from_items(f.challenge.into(), info)),
+        midterm_item: Some(f.midterm_item),
+        opening_deck: Some(f.opening_deck),
+        start_choice: StartChoice::Whey,
+        offer_rerolls: 5,
+        ..Default::default()
+    })
+}
+
+/// First December 12 campaign, with the Lv60 Visual rental.
+pub fn first(env: &ProduceSimEnv) -> Result<ProduceSimConfig, ProduceError> {
+    load(env, include_str!("../fixtures/agitato/first.json"))
+}
+
+/// Second December 12 campaign, with the Lv60 Vocal rental.
+pub fn second(env: &ProduceSimEnv) -> Result<ProduceSimConfig, ProduceError> {
+    load(env, include_str!("../fixtures/agitato/second.json"))
+}
