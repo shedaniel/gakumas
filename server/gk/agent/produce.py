@@ -3956,6 +3956,8 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             frame = await r.frame()
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
+    if (state.consult_selected_target or {}).get("review_stock") and v.find("交換する"):
+        frame = await r.frame()
     prepared = await _schedule_sp_view(r, v)
     if state.terminal_version:
         report = await asyncio.to_thread(scout_scene, prepared, state, deals=deals, guard=guard, training_frame=frame)
@@ -4890,7 +4892,17 @@ def scout_scene(
         avail_cards = shop_target.with_badges(v, [c for c in cs.cards if tuple(_slot_key(c.point)) not in bought_set])
         reviewed = None
         if confirm_primary and st.consult_selected_target and (st.campaign_origin or st.campaign_parent):
-            reviewed = shop_target.review_upgrade(v, st, cs.selected_name, avail_cards, _slot_key)
+            if stock := st.consult_selected_target.get("review_stock"):
+                try:
+                    reviewed = shop_target.selected_stock(v, training_frame, st, st.consult_selected_target)
+                except ValueError as exc:
+                    result["recommendation"] = {"action":"wait_shop","reason":str(exc)}
+                    return result
+                if [(c.name,c.price,_slot_key(c.point)) for c in reviewed] != stock:
+                    result["recommendation"] = {"action":"wait_shop","reason":"changed stock"}
+                    return result
+            else:
+                reviewed = shop_target.review_upgrade(v, st, cs.selected_name, avail_cards, _slot_key)
             if reviewed:
                 avail_cards = reviewed
         if st.terminal_version:
@@ -5017,6 +5029,18 @@ def scout_scene(
                     result["parsed"]["reviewed_upgrade"] = best
                     if audit:
                         result["parsed"]["shop_forecast"] = audit
+                elif st.consult_selected_target.get("review_stock") and st.terminal_version and (
+                        not best or (best.get("kind") == "buy_card" and best.get("slot") != st.consult_selected_target.get("slot"))):
+                    if best:
+                        best = dict(best, review_stock=st.consult_selected_target["review_stock"])
+                        result["planned_tap"] = {"label":best["label"], "point":best["point"],
+                                                 "reason":"select higher ranked verified shop card"}
+                    elif cs.exit_el and cs.exit_el.state == "secondary" and norm(cs.exit_el.text) == "終了":
+                        best = {"kind":"exit","reason":"saving points maximizes mean final evaluation"}
+                        result["planned_tap"] = {"label":cs.exit_el.text,"point":list(cs.exit_el.centre),
+                                                 "reason":"exit after comparing upgraded shop offers"}
+                    result["recommendation"] = {"best":best,"shop_forecast":audit,"options":original_options}
+                    return result
                 else:
                     result["recommendation"] = {"action": "wait_shop", "reason": "upgraded preview did not win review"}
                     return result
@@ -8012,6 +8036,14 @@ async def produce_play(r: Run) -> str:
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
+        elif campaign_id and opening == "consult" and first_view.find("交換する"):
+            from gk.agent import shop_target
+            try:
+                campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                first_view = await shop_target.resume_preview(r, first_view, state)
+                opening = "recovered_shop"
+            except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                return f"stopped safely: shop preview verification failed ({exc})"
         elif opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
         if campaign_id:

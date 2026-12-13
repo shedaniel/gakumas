@@ -300,3 +300,5 @@ If the map reader misses a stat, the controller can now check the number directl
 During activity supplies the controller distinguishes an accepted drink and the following support bonus from another drink offer.
 
 The final visit compares expected final evaluations for the available venues, including when one copy of a repeated skill was customized. The controller records uncertainty for review and proceeds with the highest estimated result once the choices and resources are verified.
+
+If a shop preview reveals that the selected skill was already upgraded, the controller can recheck the whole shelf and compare it again before paying.

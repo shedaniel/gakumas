@@ -3181,3 +3181,5 @@ For terminal map comparisons, missing stat columns can use multiple OCR reads at
 A campaign comparison copies decision state without the asynchronous weekly forecast task. Applying the comparison retains newly published weekly estimates. The W11 140710 replay exercises confirmation of the previously selected allowance while the display worker is active.
 
 Terminal version 1 W17 comparisons bind customization levels by copy. An existing local venue result under produce/reviews/venue-<sha256>.json can seed the same-run cache for the exact serialized campaign origin, request and setup. Validate the stored key, legal options and seeds and check the menu on a fresh frame. The cached comparison carries no action target. Recompute the target from the current tile.
+
+An exact resume_campaign for a W17 selected consultation card can rebuild an unpaid preview from the latest selection, two fresh matching shelves and a full drink inventory. It rechecks the four current prices, selected level and balance before ranking again. The prior quote cannot authorize an exchange. Canceled services stay excluded.

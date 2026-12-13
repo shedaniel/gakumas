@@ -400,3 +400,31 @@ def test_merged_deletion_panel_requires_its_own_icon_and_exact_balance():
     icon = next(e for e in view.all("tile") if e.text == "視線の基本" and e.centre[1] > view.find("Pポイント").centre[1])
     icon.text = "思考の基本"
     assert cost() is None
+
+
+def test_selected_shop_reprices_the_verified_upgrade():
+    import cv2
+    from gk.agent import shop_target
+    from gk.config import CONFIG
+    from types import SimpleNamespace
+
+    source = next(CONFIG.data.glob("produce/runs/20261213-172035-*.json"), None)
+    if not source:
+        pytest.skip("private W17 shop preview absent")
+    state = p.ProduceState.from_dict(json.loads(source.read_text()))
+    state.prior_history, state.history = state.history, []
+    folder = CONFIG.data/"produce/evidence"/source.stem
+    with (folder/"events.jsonl").open() as log:
+        rows = [r for r in map(json.loads, log) if r["event"] == "scene"][-2:]
+    views = [p._as_view(row["scene"]) for row in rows]
+    frames = [cv2.imread(str(folder/row["image"]["file"])) for row in rows]
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frames.pop(0)),
+                          scene=lambda *args: asyncio.sleep(0, result=views[1]))
+    asyncio.run(shop_target.resume_preview(run, views[0], state))
+    pending = state.consult_selected_target
+    assert [(name,price) for name,price,_ in pending["review_stock"]] == [
+        ("魅惑のパフォーマンス+",105), ("始まりの合図+",110), ("情熱ターン+",110), ("天真爛漫",100)]
+    assert state.consult_skip_actions == {"upgrade","delete"}
+    state.p_points -= 1
+    with pytest.raises(ValueError):
+        shop_target.selected_stock(views[1], None, state, pending)

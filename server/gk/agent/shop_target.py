@@ -148,3 +148,70 @@ def review_upgrade(view, state, selected, cards, slot_key):
     if not last or last[1:] != (selected, state.p_points) or not 0 < view.ts-last[0] <= 30:
         return None
     return [replace(c, name=selected) if c is tile else c for c in cards]
+
+
+def selected_stock(view, frame, state, previous):
+    """Rebuild the shelf only from the selected card, four price pills and current balance."""
+    from dataclasses import replace
+    from gk.agent import produce as p, shop_resume, training
+    from gk.agent.scene import View
+
+    cs = p.parse_consult_screen(view)
+    info = p.inspect_produce_screen(view)
+    confirm = cs.confirm_el
+    if (not state.terminal_version or state.week != 17 or not state.final_visit_confirmed
+            or info.kind != "consult" or info.danger.dangerous or not info.danger.in_consult_shop
+            or cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_tokubetsu_shido
+            or not confirm or confirm.state != "primary" or norm(confirm.text) != "交換する"
+            or cs.p_points != state.p_points or not cs.selected_name
+            or len(state.drinks) != 3 or not previous.get("terminal") or previous.get("kind") != "buy_card"):
+        raise ValueError("unverified selected shop")
+    # The bottom inventory bar can be detected as an empty panel below every shop control.
+    if view.dialog and (view.dialog.text or view.dialog.box[1] <= confirm.box[1]+confirm.box[3]
+                        or view.dialog.box[1]+view.dialog.box[3] < .999):
+        raise ValueError("overlapping shop dialog")
+    tiles = sorted((t for t in view.all("tile") if t.tile_class == "card"), key=lambda t:t.centre[1])
+    if len(tiles) != 5 or not tiles[0].box[1]+tiles[0].box[3] < min(t.box[1] for t in tiles[1:]):
+        raise ValueError("missing preview or shelf")
+    if resolve.card_key(tiles[0].text).removesuffix("+") != cs.selected_name.removesuffix("+"):
+        raise ValueError("unmatched preview art")
+    stock, _ = shop_resume._offers(View([e for e in view.elements if e.kind != "tile" or e in tiles[1:]],view.ts))
+    cards = []
+    for c in stock:
+        read = training.tile_evidence(frame, c.el)
+        if not read or read[1]:
+            raise ValueError("ambiguous card badge")
+        name = resolve.rules_canonical("card", c.name.removesuffix("+") + ("+" if read[0] else ""))
+        if not name or (c.name.endswith("+") and name != c.name):
+            raise ValueError("ambiguous card level")
+        cards.append(replace(c, name=name))
+    pick = [c for c in cards if p._slot_key(c.point) == previous["slot"]]
+    if (len(pick) != 1 or cs.selected_name != pick[0].name or pick[0].price != previous["price"]
+            or pick[0].name not in (previous["target"], previous["target"]+"+")
+            or pick[0].price > state.p_points):
+        raise ValueError("selected offer changed")
+    return cards
+
+
+async def resume_preview(run, first, state):
+    from gk.agent import produce as p
+
+    actions = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+    if not actions or actions[-1].get("screen") != "consult" or actions[-1].get("p_points") != state.p_points:
+        raise ValueError("no recorded selection")
+    pick = (actions[-1].get("recommendation") or {}).get("best") or {}
+    if not pick.get("terminal") or pick.get("slot") != p._slot_key(actions[-1]["planned_tap"]["point"]):
+        raise ValueError("unmatched selection slot")
+    first_cards = selected_stock(first, await run.frame(), state, pick)
+    second = await run.scene(lambda v:v.ts > first.ts, "verify selected consultation shelf")
+    later_cards = selected_stock(second, await run.frame(), state, pick)
+    def signature(cards):
+        return [(c.name,c.price,p._slot_key(c.point)) for c in cards]
+    if signature(first_cards) != signature(later_cards):
+        raise ValueError("changed shop stock")
+    for row in actions:
+        rec = row.get("recommendation") or {}
+        if rec.get("action") in ("cancel_upgrade","cancel_delete"):
+            state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+    state.consult_selected_target = dict(pick, review_stock=signature(later_cards))
+    return second
