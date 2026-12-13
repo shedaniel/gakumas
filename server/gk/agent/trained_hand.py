@@ -19,6 +19,13 @@ class CardReadMismatch(Failed):
         self.name,self.x=name,x
 
 
+def training_suffix(name, title, record):
+    """The extra blue plus is eligible only for a known master edit, never as a general alias."""
+    return (name.endswith("+") and resolve.card_key(title or "") == name + "+"
+            and record.get("source") == "master" and not record.get("unresolved")
+            and not resolve.rules_canonical("card", name + "+"))
+
+
 def preview_copy(frame, view, x, name, record):
     """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
     from gk.agent import road
@@ -40,7 +47,8 @@ def preview_copy(frame, view, x, name, record):
             titles.append(resolve.card_key(e.text))
         elif norm(e.text).lower() not in ("mental", "active", "trouble", "↓"):
             body.append((cy, cx, e.text))
-    if titles != [resolve.card_key(name)] or not body:
+    marked = len(titles) == 1 and training_suffix(name, titles[0], record)
+    if not body or (not marked and titles != [resolve.card_key(name)]):
         return None
     # OCR may emit the right half of a single effect line first.
     lines = []
@@ -49,6 +57,8 @@ def preview_copy(frame, view, x, name, record):
             lines.append((y, []))
         lines[-1][1].append((cx, text))
     value = instances.matches(name, record, "".join(t for _, row in lines for _, t in sorted(row)))
+    if marked and value is not True:
+        return None
     if value is False and any(e["kind"] == "add" for e in record["effects"]):
         # An OCR omission of the added line cannot turn it into the ordinary card.
         bottom = top + height
@@ -135,11 +145,15 @@ async def identify(r, s, hud, hand, names, records):
                 or battle_targets.tooltip(hud["frame"])):
             raise CardReadMismatch(name,x,f"incomplete hand for training preview of {name}")
         verdict, title = await road.select_card(r, x, name, names)
-        if verdict == "wrong" or title and resolve.card_key(title) != resolve.card_key(name):
+        # The suffix alone never establishes copy identity.
+        marked = training_suffix(name, title, records[name])
+        if verdict == "wrong" or title and not marked and resolve.card_key(title) != resolve.card_key(name):
             raise CardReadMismatch(name,x,f"training preview title changed: {name} vs {title}")
         # The controller handles typed mismatches in one place. It verifies
         # the marker before at most one dismissal, then observes the settled HUD.
         edited = await read_preview(r, x, name, records[name])
+        if marked and not edited:
+            raise CardReadMismatch(name, x, f"training marker conflicts with ordinary copy of {name}")
         proof[str(pos)] = {"name": name, "custom": edited}
         await road._deselect_lift(r)
         fresh = await road.wait_ready(r, names, timeout=30, prior=hud)

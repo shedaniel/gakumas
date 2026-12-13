@@ -52,3 +52,7 @@ On アイドルへの道, retries with the same memory set on the same stage sha
 - All reshuffles (`R1 → R2 → …`) consume from **one continuous uniform RNG stream** (`u_0, u_1, …`).
 
 `deals.py` decomposes observed reshuffles into `[lo_k, hi_k)` uniform intervals and intersects them across retries. Both Python and Rust (`gk_exam::engine::reshuffle_discard`) sample directly from those intervals—meaning once a deal has been seen, steps pinned to a single swap index become **100% deterministic**, letting the search plan accurately across reshuffles.
+
+### Trained copies during exams
+
+A second blue plus can appear on a trained card. The controller checks every effect in its preview before ranking that copy and checks again before playing it. A changed preview or stale battle reading triggers a fresh decision with the card or drink still eligible. Persistent uncertainty pauses play.

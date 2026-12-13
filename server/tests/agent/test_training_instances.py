@@ -102,6 +102,8 @@ def test_tooltip_matches_full_effect_and_marker(monkeypatch):
         titles = [name, "Mental", "好調4ターン", "好調状態の場合、集中+1", added]
         return View([El("text", (.27, (215+26*i)/800, .45, .02), t) for i,t in enumerate(titles) if t], 1)
     assert trained_hand.preview_copy(frame, view(), 240, NAME, record()) is True
+    assert trained_hand.preview_copy(frame, view(NAME + "+"), 240, NAME, record()) is True
+    assert trained_hand.preview_copy(frame, view(NAME + "+", added=""), 240, NAME, record()) is None
     assert trained_hand.preview_copy(frame, view("楽観的"), 240, NAME, record()) is None
     assert trained_hand.preview_copy(frame, view(), 350, NAME, record()) is None
     assert trained_hand.preview_copy(frame, view(added="パラメータ+7"), 240, NAME, record()) is None
@@ -268,3 +270,30 @@ def test_clipped_duration_recovered_from_the_same_lift():
     run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
     asyncio.run(trained_hand.clipped_duration(run, frame, view))
     assert trained_hand.preview_copy(frame, view, raw["slot_x"], raw["meant"], record) is True
+    title = next(e for e in view.elements if e.text == raw["meant"])
+    title.text += "+"
+    assert trained_hand.preview_copy(frame, view, raw["slot_x"], raw["meant"], record) is True
+    title.text += "+"
+    assert trained_hand.preview_copy(frame, view, raw["slot_x"], raw["meant"], record) is None
+
+
+def test_retry_training_suffix_requires_complete_master_effect(monkeypatch):
+    import cv2
+    from gk.config import CONFIG
+
+    trace = next(CONFIG.data.glob("road/traces/*-produce-final-1797184681.jsonl"), None)
+    scene = CONFIG.data / "produce/reviews/20261213-175615-T4.json"
+    if not trace or not scene.exists() or not scene.with_suffix(".jpg").exists():
+        pytest.skip("private retry evidence absent")
+    cfg = json.loads(trace.with_suffix(".config.json").read_text())
+    row = json.loads(trace.read_text().splitlines()[-1])
+    assert row["play"] == "なりきりデビル+"
+    name = row["hand"][3]
+    edit = trained_hand.mixed(cfg)[name]
+    payload = json.loads(scene.read_text())
+    view = View.parse(dict(payload["payload"], ts=payload["ts"]))
+    frame = cv2.imread(str(scene.with_suffix(".jpg")))
+    title = next(e.text for e in view.elements if e.text == name + "+")
+    assert trained_hand.training_suffix(name, title, edit)
+    assert not trained_hand.training_suffix(name, title, dict(edit, unresolved=True))
+    assert trained_hand.preview_copy(frame, view, None, name, edit) is None

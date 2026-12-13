@@ -248,3 +248,4 @@ def test_live_replans_without_input_on_transient_drink_hud(monkeypatch,current):
     run=SimpleNamespace(road_produce=True,_scene=scene)
     assert not asyncio.run(road.play_ranked_drink(run,m,a,{a:(1.,1)},hud,[],None))
     assert m.remaining_drinks()==["初星水"]
+    assert run.road_drink_stale is True

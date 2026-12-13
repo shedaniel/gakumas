@@ -4638,7 +4638,8 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         raise Failed(f"{name} slot {slot} target {forced!r}: no verified pile picker, "
                      "card identity or selection confirmation; drink untouched")
 
-    def withheld(reason):
+    def withheld(reason, *, stale=False):
+        r.road_drink_stale = stale
         r.road_drink_refusal = reason
         log.info("P-drink %s withheld: %s", name, reason)
         return False
@@ -4647,7 +4648,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     # The scene started alongside search can predate the decision. Read both the
     # guard scene and the actual battle HUD again, including the current icon row.
     if hud.get("hand_partial"):
-        return withheld("incomplete searched hand")
+        return withheld("incomplete searched hand", stale=True)
     expected_hand = [resolve.card_key(m.s.cards[i].name) for i in m.s.hand]
     for attempt in range(3):
         since = time.time()
@@ -4656,7 +4657,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         except Failed as exc:
             if not str(exc).startswith("waited "):
                 raise
-            return withheld("no fresh toolbar scene before timeout")
+            return withheld("no fresh toolbar scene before timeout", stale=True)
         if view.ts < since or view.dialog or _is_drink_modal_view(view):
             raise Failed(f"{name}: stale or obstructed P-drink inventory")
         current = await read_hud(r, names)
@@ -4668,7 +4669,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
                 # Still before input. Never use a slot from the preceding animation.
                 changed = [k for k in ("skip", "select", "turns_left", "hp", "genki", "score")
                            if current.get(k) != hud.get(k)]
-                return withheld(f"battle changed after search ({changed or ['hand']})")
+                return withheld(f"battle changed after search ({changed or ['hand']})", stale=True)
             raise Failed(f"{name}: battle changed or incomplete after search")
         seen = [resolve.card_key(n) for n, _ in current["hand"]]
         if (not current.get("hand_partial") and seen == expected_hand
@@ -4676,13 +4677,13 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
             break
         if len(seen) == len(expected_hand) and not current.get("hand_partial") and seen != expected_hand:
             if getattr(r, "road_produce", False):
-                return withheld(f"hand changed {expected_hand} → {seen}")
+                return withheld(f"hand changed {expected_hand} → {seen}", stale=True)
             raise Failed(f"{name}: battle changed (hand mismatch)")
         if attempt < 2:
             await nap(r, .15)
     else:
-        # No game input was sent. Re-read the hand and rank other actions.
-        return withheld(f"incomplete or unstable HUD {seen} vs {expected_hand}")
+        # No game input was sent. Re-read the hand and rerank all actions.
+        return withheld(f"incomplete or unstable HUD {seen} vs {expected_hand}", stale=True)
     frame = current["frame"]
     icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
     if not icons and complete_drink_bar(frame, icons):
@@ -5299,6 +5300,16 @@ async def play_battle(
     sure = False  # the last play's card was read lifted before its playing tap: which_landed is not asked
     refused: dict[str, str] = {}
     refused_at = None
+    stale_reads = 0
+
+    def invalidate_read(reason):
+        from gk.agent.actions import Failed
+        nonlocal stale_reads
+        verified_slots.clear()
+        stale_reads += 1
+        if stale_reads > 2:
+            raise Failed(f"battle observation still unstable after two refreshes: {reason}")
+
     prev_rivals: list[int | None] | None = None
     while True:
         hud = await wait_ready(r, names, timeout=60, allow_empty=played)
@@ -5514,10 +5525,7 @@ async def play_battle(
                 action = await reconsider_exam_lift(r,names,hud,exc.x)
                 if not action:
                     raise
-                if action=="exclude":
-                    refused[exc.name] = str(exc)
-                else:
-                    verified_slots.clear()
+                invalidate_read(exc)
                 await ahead.drop()
                 await r.step(f"{exc.name}: refreshing hand before ranking")
                 continue
@@ -5595,7 +5603,7 @@ async def play_battle(
                 raise
             took = time.perf_counter() - t0
             if refused and (gone := drop_refused(m.s, stats, refused)):
-                await r.step("refused by the game, searched without: " + ", ".join(
+                await r.step("unavailable for this decision: " + ", ".join(
                     f"{n} ({refused[n]})" for n in gone), "warn")
             # POLICY[BATTLE-14] Supply Rest when no evaluated action remains.
             if sim.REST not in stats and not any(x != sim.REST for x in stats):
@@ -5633,6 +5641,11 @@ async def play_battle(
             before = trace_state(m.s)
             pre_state = m.s.copy()
             if not await play_ranked_drink(r, m, a, stats, hud, names, guard):
+                if getattr(r, "road_drink_stale", False):
+                    invalidate_read(r.road_drink_refusal)
+                    await ahead.drop()
+                    await r.step(f"{drink_label}: {r.road_drink_refusal}, refreshing before search", "warn")
+                    continue
                 refused[drink_label] = getattr(r, "road_drink_refusal", None) or "unverified drink"
                 misses += 1
                 await r.step(f"{drink_label}: {refused[drink_label]}, replanning", "warn")
@@ -5655,7 +5668,7 @@ async def play_battle(
             check = tapped = None
             misplay = prev_landed = None
             fresh_status = False
-            misses = 0
+            misses = stale_reads = 0
             wrong_lifts = 0
             verified_slots.clear()
             continue
@@ -5705,6 +5718,12 @@ async def play_battle(
                         if verdict == "replan":
                             ok = None
                             break
+                        if (meant in mixed and verdict != "wrong"
+                                and trained_hand.training_suffix(meant, title, mixed[meant])):
+                            # Still requires the same physical slot and a new full effect read below.
+                            if not proof.get(str(m.s.hand.index(a)), {}).get("custom"):
+                                raise trained_hand.CardReadMismatch(meant, x, "training marker changed")
+                            verdict, title = "ok", meant
                         if is_lesson and verdict == "unknown" and not title:
                             # Only a known preview may be dismissed. An unseen change to the
                             # hand, health or turn is never grounds for a second click.
@@ -5729,10 +5748,7 @@ async def play_battle(
                         if not is_lesson and verdict=="unknown" and getattr(r,"road_produce",False):
                             settled=await reconsider_exam_lift(r,names,hud,x)
                             if settled:
-                                if settled=="exclude":
-                                    refused[meant]="title unavailable on the same verified hand"
-                                else:
-                                    verified_slots.clear()
+                                invalidate_read(f"title unavailable for {meant}")
                                 await ahead.drop()
                                 await r.step(f"{meant}: unchanged hand or delayed action, ranking again")
                                 ok=None
@@ -5835,10 +5851,7 @@ async def play_battle(
             recovery=await reconsider_exam_lift(r,names,hud,exc.x)
             if not recovery:
                 raise
-            if recovery=="exclude":
-                refused[exc.name]=str(exc)
-            else:
-                verified_slots.clear()
+            invalidate_read(exc)
             await ahead.drop()
             await r.step(f"{exc.name}: reading fresh hand before another decision")
             continue
@@ -5865,7 +5878,7 @@ async def play_battle(
                 continue
             await tap_battle_skip(r)
             a = sim.REST
-        misses = 0
+        misses = stale_reads = 0
         before = trace_state(m.s)
         forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice)
         check = (m.s.copy(), a)
