@@ -1420,6 +1420,9 @@ pub struct ProduceSimConfig {
     /// Offline only. Compare post-midterm activity venues through the final grade.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_activities: bool,
+    /// Offline second pass over actual reward finalists, with searched future exams.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_deck: bool,
     /// Explicit pre-memory roster, including the idol skill, for a recorded start.
     #[serde(default)]
     pub opening_deck: Option<Vec<String>>,
@@ -1482,6 +1485,7 @@ impl Default for ProduceSimConfig {
             legacy_mechanics: false,
             rank_by_evaluation: false,
             plan_activities: false,
+            plan_deck: false,
             opening_deck: None,
             idol: "葛城リーリヤ【Agitato】".to_string(),
             support: None,
@@ -1558,6 +1562,10 @@ pub struct OfferRerollTrace {
     pub replacement: Option<Vec<String>>,
 }
 
+fn zero_count(count: &u32) -> bool {
+    *count == 0
+}
+
 /// Result of one full (or early-failed at W10) 18-week **定期公演『初』 レジェンド** simulation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProduceRunResult {
@@ -1593,6 +1601,15 @@ pub struct ProduceRunResult {
     pub offers: Vec<CardOffer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offer_rerolls: Vec<OfferRerollTrace>,
+    /// Actual retained pages submitted to the optional paired second pass.
+    #[serde(default, skip_serializing_if = "zero_count")]
+    pub deck_decisions: u32,
+    /// Completed comparisons that changed the first-pass winner.
+    #[serde(default, skip_serializing_if = "zero_count")]
+    pub deck_overrides: u32,
+    /// Failed comparisons that retained the first-pass winner.
+    #[serde(default, skip_serializing_if = "zero_count")]
+    pub deck_failures: u32,
     /// Support events as they fired, with the cards they deleted.
     #[serde(default)]
     pub support_events: Vec<SupportEventFired>,
@@ -2101,6 +2118,7 @@ struct SimState<'a> {
     // Only independent, short continuations use the inexpensive policy.
     projecting: bool,
     activity_sp: Option<f64>,
+    deck_sp: Option<f64>,
     activity_validation: bool,
     activity_decision: Option<activity::Decision>,
     exam_rollouts: Option<usize>,
@@ -2126,6 +2144,9 @@ struct SimState<'a> {
     rerolls_left: u32,
     reward_policy: RewardPolicy,
     reroll_log: Vec<OfferRerollTrace>,
+    deck_decisions: u32,
+    deck_overrides: u32,
+    deck_failures: u32,
 
     // ── real loadout state ──
     seed: u64,
@@ -2830,11 +2851,10 @@ impl<'a> SimState<'a> {
                 opts,
                 model,
             )
-            .ok()?
-            .into_iter()
-            .next()
+            .ok()
         };
-        let Some(mut best) = rank(cands) else { return };
+        let Some(mut ranked) = rank(cands) else { return };
+        let Some(best) = ranked.first() else { return };
         if let Some(pool) = source.filter(|_| self.rerolls_left > 0 && cands.len() == 3) {
             let params = crate::reroll::RerollParams::default();
             // The page sampler enforces PLv, family, uniqueness, rarity and
@@ -2843,7 +2863,7 @@ impl<'a> SimState<'a> {
             let draw = |rng: &mut Rng| self.card_pools.sample_3(rng, pool, &self.deck, &env.cards);
             let mut estimate_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 101));
             let sample: Vec<_> = (0..params.pool_sample / params.draws)
-                .filter_map(|_| rank(&draw(&mut estimate_rng)).map(|r| r.delta_vs_base))
+                .filter_map(|_| rank(&draw(&mut estimate_rng))?.first().map(|r| r.delta_vs_base))
                 .collect();
             let future_pages = self.future_reward_pages(week, first_page);
             if let Some(quote) = crate::reroll_budget::quote(
@@ -2872,19 +2892,79 @@ impl<'a> SimState<'a> {
                     let replacement = draw(&mut actual_rng);
                     self.rerolls_left -= 1;
                     self.log_offers(&replacement);
-                    let new_best = rank(&replacement);
+                    let replacement_rows = rank(&replacement);
                     trace.replacement = Some(replacement);
                     self.reroll_log.push(trace);
-                    let Some(new_best) = new_best else { return };
-                    best = new_best;
+                    let Some(rows) = replacement_rows else { return };
+                    ranked = rows;
                 } else {
                     self.reroll_log.push(trace);
                 }
             }
         }
-        if let Some(chosen) = best.candidate {
-            self.acquire_card(&chosen);
+        // Only the retained real page reaches the expensive pass. A rejected
+        // page, a synthetic redraw quote and a projection can never enter it.
+        let winner = match self.deck_finalist(&ranked, source, opts.deals) {
+            None => 0,
+            Some(outcome) => {
+                self.deck_decisions += 1;
+                self.deck_failures += u32::from(outcome.is_err());
+                let winner = outcome.unwrap_or(0);
+                self.deck_overrides += u32::from(winner != 0);
+                winner
+            }
+        };
+        if let Some(chosen) = ranked.get(winner).and_then(|r| r.candidate.as_deref()) {
+            self.acquire_card(chosen);
         }
+    }
+
+    // POLICY[DECK-01] Restrict lookahead to complete week boundaries. A
+    // family page can still owe a class reward or an activity-end trigger.
+    fn deck_finalist(
+        &self,
+        ranked: &[crate::pick::PickEval],
+        source: Option<OfferSource<'_>>,
+        deals: usize,
+    ) -> Option<Result<usize, ProduceError>> {
+        let base_sp_rate = self.deck_sp?;
+        if self.projecting || ranked.len() < 2 || matches!(source, Some(OfferSource::Family(_))) {
+            return None;
+        }
+        let master = &self.env.master;
+        let mid = master.midterm_week();
+        let before = self.week < mid;
+        // Before the midterm only price the last lesson. Continue through
+        // the exam so scheduled memories arrive only on a pass.
+        if before {
+            let lesson = |w| master.week_schedule(w)
+                .is_some_and(|s| s.steps.iter().any(|k| k == "legend_lesson"));
+            if !lesson(self.week) || (self.week + 1..mid).any(lesson) {
+                return None;
+            }
+        }
+        let rewards = if before { early_shop::rewards(self) } else { vec![None] };
+        let deals = deals.clamp(2, 4).div_ceil(rewards.len()) * rewards.len();
+        let width = if source.is_none() { ranked.len() } else { 2 };
+        // Only the visible state identifies this sample panel. Never reuse
+        // the campaign seed, upcoming reward or future support-event dates.
+        let key = mix_seed(0x4445_434b, fnv1a(&self.info.id), self.week.into());
+        let key = self.deck.iter().fold(key, |k, card| mix_seed(k, fnv1a(card), 116));
+        Some(crate::pick::paired_finalist(ranked, width, deals, |deal, candidates| {
+            let seed = mix_seed(key, deal as u64, 117);
+            let mut world = early_shop::future(self, seed);
+            world.projecting = true;
+            world.activity_validation = true;
+            world.rerolls_left = 0;
+            let item = rewards[deal % rewards.len()];
+            candidates.iter().map(|candidate| {
+                let mut branch = world.clone();
+                if let Some(name) = candidate {
+                    branch.acquire_card(name);
+                }
+                finish_run(branch, base_sp_rate, false, item, None).map(|run| run.eval_score)
+            }).collect()
+        }))
     }
 
     fn pick_drink_from_3(&mut self, week: u32, cands: &[String]) {
@@ -4147,6 +4227,7 @@ fn initial_state<'a>(
         use_battle_utility: config.use_battle_utility,
         projecting: false,
         activity_sp: (config.plan_activities && !config.legacy_mechanics).then_some(config.base_sp_rate),
+        deck_sp: (config.plan_deck && !config.legacy_mechanics).then_some(config.base_sp_rate),
         activity_validation: false,
         activity_decision: None,
         exam_rollouts: config.exam_rollouts,
@@ -4170,6 +4251,9 @@ fn initial_state<'a>(
         rerolls_left: config.offer_rerolls,
         reward_policy: config.reward_policy,
         reroll_log: Vec::new(),
+        deck_decisions: 0,
+        deck_overrides: 0,
+        deck_failures: 0,
         seed,
         world_rng: Rng::seed_from_u64(mix_seed(seed, 0, 1)),
         proc_rng: Rng::seed_from_u64(mix_seed(seed, 0, 4)),
@@ -4443,6 +4527,9 @@ fn finish_observed<'a>(
         acquisitions: sim.acquisitions,
         offers: sim.offers,
         offer_rerolls: sim.reroll_log,
+        deck_decisions: sim.deck_decisions,
+        deck_overrides: sim.deck_overrides,
+        deck_failures: sim.deck_failures,
         support_events: sim.support_events,
         trigger_fires,
     })
@@ -4645,6 +4732,75 @@ mod offer_tests {
             .into_iter()
             .find(|p| p.join("produce_hajime_legend.json").is_file() && p.join("cards.json").is_file())?;
         Some(ProduceSimEnv::load(&m, root.join("server/gk/exam/rules")).expect("load env"))
+    }
+
+    #[test]
+    fn deck_planning_is_opt_in_and_never_recursive() {
+        let default = ProduceSimConfig::default();
+        let json = serde_json::to_value(&default).unwrap();
+        assert!(json.get("plan_deck").is_none());
+        assert!(!serde_json::from_value::<ProduceSimConfig>(json).unwrap().plan_deck);
+        let Some(env) = load_env() else { return };
+        let mut cfg = crate::formation::second(&env).unwrap();
+        cfg.plan_deck = true;
+        cfg.plan_activities = true;
+        let s = initial_state(&env, &cfg, None, 7).unwrap();
+        assert_eq!(s.deck_sp, Some(cfg.base_sp_rate));
+        let future = early_shop::future(&s, 42);
+        assert!(future.deck_sp.is_none() && future.activity_sp.is_none());
+        cfg.legacy_mechanics = true;
+        assert!(initial_state(&env, &cfg, None, 7).unwrap().deck_sp.is_none());
+    }
+
+    #[test]
+    fn deck_finalists_are_paired_and_keep_screen_order_on_ties() {
+        use crate::pick::{paired_finalist, PickEval};
+        let ranked = [Some("A"), None, Some("B")].map(|name| PickEval {
+            candidate: name.map(String::from),
+            mean_score: 0.,
+            delta_vs_base: 0.,
+            win_rate_vs_base: 0.,
+            se: 0.,
+            produce_forecast: None,
+        });
+        let scores = [[12000, 14000], [15000, 14000]];
+        let winner = paired_finalist(&ranked, 2, 2, |i, choices| {
+            assert_eq!(choices, &[Some("A"), None]);
+            Ok(scores[i].to_vec())
+        });
+        assert_eq!(winner.unwrap(), 1);
+        let tie = paired_finalist(&ranked, 3, 2, |_, _| Ok(vec![1, 1, 1]));
+        assert_eq!(tie.unwrap(), 0);
+        assert!(paired_finalist(&ranked, 3, 2, |_, _| Ok(vec![1, 2])).is_err());
+    }
+
+    #[test]
+    fn deck_trial_keeps_actual_offer_and_ignores_hidden_schedule() {
+        let Some(env) = load_env() else { return };
+        let mut cfg = crate::formation::second(&env).unwrap();
+        cfg.plan_deck = true;
+        cfg.deals = 2;
+        cfg.offer_rerolls = 0;
+        let mut s = initial_state(&env, &cfg, None, 7).unwrap();
+        s.week = 16;
+        let page = s.offer_cards(OfferSource::Plan);
+        let ranked = rank_cards(
+            &s.eval_stage_spec(s.week), &page, false, &env.cards, &env.drinks,
+            Some(&env.master), s.rollout_opts(), None,
+        ).unwrap();
+        assert!(s.deck_finalist(&ranked, Some(OfferSource::Family("x")), 2).is_none());
+        let best = s.deck_finalist(&ranked, Some(OfferSource::Plan), 2).unwrap().unwrap();
+        let mut other = s.clone();
+        other.seed = 777;
+        other.event_weeks.clear();
+        other.world_rng = Rng::seed_from_u64(999);
+        assert_eq!(other.deck_finalist(&ranked, Some(OfferSource::Plan), 2).unwrap().unwrap(), best);
+        let before = s.deck.len();
+        s.pick_card_from_3(s.week, &page, false, Some(OfferSource::Plan));
+        assert_eq!(s.deck.len(), before + 1);
+        assert!(page.contains(s.deck.last().unwrap()));
+        assert_eq!((s.deck_decisions, s.deck_failures), (1, 0));
+        assert!(s.deck_overrides <= 1);
     }
 
     #[test]

@@ -1183,6 +1183,19 @@ The [offline comparison](../tools/exam/agitato_grade_picks.py) uses the W13 logg
 
 Run `server/.venv/bin/python tools/exam/agitato_shop_budget.py` to compare the receipts in segments 134007, 162741, 163243, 171938 and 184231. The default is arithmetic only. Add `--forecast` to repeat the previously measured 32-deal, one-worker conditional Week 13 shelf comparison using the release extension. It combines observed prices across visits within that shop and assumes the later offer and rewards remain available. It does not infer their probabilities or change the live policy.
 
+### Smoke test paired card rewards
+
+Use the [owned formation inputs](#compare-owned-agitato-formations), including the dated inventory, q_v2 and extracted Legend data. From the repository root, with Python 3.10+ and Rust, run the following offline.
+
+```sh
+export GK_DATA="$PWD/data" CARGO_TARGET_DIR="$(mktemp -d)" CARGO_BUILD_JOBS=2
+cargo test --locked --release -p gk-produce --lib deck_ -- --test-threads=1
+cargo build --locked --release -p gk-produce --example agitato_formations
+python3 tools/exam/agitato_deck_smoke.py "$CARGO_TARGET_DIR/release/examples/agitato_formations"
+```
+
+The smoke test runs the first two archived Dance seeds and two fresh seeds in a separate sampling range. It prints four JSON lines, each with a new Control and Deck result from the same binary. It checks the configurations, matching first six weeks, rivals, grant, redraw budget, active planner and zero failures. The Deck arm enables only `plan_deck`. Check the [decision policy](decision-policy.md#paired-card-rewards) before interpreting this small sample. The game and services can stay closed.
+
 ### Project future decks offline
 
 From the root, use the Legend master files, supports, memories, customization data, compiled rules and q_v2 model described above. The [second formation](../crates/gk-produce/fixtures/agitato/second.json) must contain seven opening cards before the memory grant and no preloaded 眠気. The example rejects legacy mechanics. It needs no running service. Python 3.10+ with the standard library is enough for the reporting tool.

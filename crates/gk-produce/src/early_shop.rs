@@ -195,6 +195,8 @@ fn apply(
 pub(super) fn future<'a>(observed: &SimState<'a>, seed: u64) -> SimState<'a> {
     let mut sim = observed.clone();
     sim.seed = seed;
+    sim.deck_sp = None;
+    sim.activity_sp = None;
     let week = sim.week as u64;
     sim.rng = Rng::seed_from_u64(mix_seed(seed, week, 0));
     sim.world_rng = Rng::seed_from_u64(mix_seed(seed, week, 1));

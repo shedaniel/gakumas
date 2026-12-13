@@ -1415,6 +1415,32 @@ pub fn rank_cards(
     Ok(ranked)
 }
 
+/// Recompare the screened actions on complete matched campaign outcomes.
+/// The screen only breaks exact ties. Never mix its raw points with grades,
+/// or keep a partial comparison after a failed continuation.
+pub(crate) fn paired_finalist(
+    ranked: &[PickEval],
+    width: usize,
+    deals: usize,
+    mut evaluate: impl FnMut(usize, &[Option<&str>]) -> Result<Vec<i32>, ProduceError>,
+) -> Result<usize, ProduceError> {
+    let choices: Vec<_> = ranked.iter().take(width).map(|r| r.candidate.as_deref()).collect();
+    if choices.len() < 2 {
+        return Ok(0);
+    }
+    let mut totals = vec![0i64; choices.len()];
+    for i in 0..deals {
+        let scores = evaluate(i, &choices)?;
+        if scores.len() != choices.len() {
+            return Err(ProduceError::InvalidConfig("incomplete paired deck comparison".into()));
+        }
+        for (sum, score) in totals.iter_mut().zip(scores) {
+            *sum += i64::from(score);
+        }
+    }
+    Ok((0..totals.len()).rev().max_by_key(|&i| totals[i]).unwrap())
+}
+
 /// Rank upgrading each un-upgraded card (`name -> name+`) in the deck via coupled-deal rollouts.
 #[allow(clippy::too_many_arguments)]
 pub fn rank_upgrades(
