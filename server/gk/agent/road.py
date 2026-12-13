@@ -3680,6 +3680,33 @@ def same_battle_decision(a, b):
                for (n,x),(m,y) in zip(a["hand"],b["hand"]))
 
 
+async def lesson_contrast_hand(run, hud, names):
+    """Read darkened card labels from the same detected hand row during late settlement."""
+    frame = hud["frame"]
+    region = lesson_boxes(frame).get("hand")
+    if not region or battle_targets.tooltip(frame):
+        return None
+    enhanced = cv2.convertScaleAbs(frame, alpha=3, beta=-60)
+    labels = (await ocr_regions(run, enhanced, {"row": (*region[:4], 3)}))["row"]
+    hand = list(hud["hand"])
+    width = frame.shape[1]
+    known = {resolve.card_key(n) for n in names}
+    for label in labels:
+        name = resolve.rules_canonical("card", label["text"])
+        if not name or name not in known:
+            continue
+        x = label["box"][0] + label["box"][2]/2
+        close = [(n, cx) for n,cx in hand if abs(cx-x) < .13*width]
+        if close:
+            if len(close) != 1 or resolve.card_key(close[0][0]) != name:
+                return None
+            hand.remove(close[0])
+        hand.append((name, x))
+    if len(hand) > min(5, len(hud["hand"])+1):
+        return None
+    return sorted(hand, key=lambda pair: pair[1])
+
+
 async def observe_late_hud(r, names, *, prior=None, expected=None, preview=None, allow_empty=False):
     """Observe only. A late transition must never replay a card, confirm, SKIP or panel input."""
     from gk.agent.actions import Failed
@@ -3731,6 +3758,10 @@ async def observe_late_hud(r, names, *, prior=None, expected=None, preview=None,
             previous=None
             reason="incomplete or selected hand"
             continue
+        if hud.get("lesson_dial") and hasattr(getattr(r,"service",None),"reader"):
+            aligned = await lesson_contrast_hand(r, hud, names)
+            if aligned:
+                hud["hand"] = aligned
         if hud.get("lesson_dial") and preview is not None:
             if preview[0]!=hud["turns_left"] or (preview[1] is not None and not any(
                     target and target-hud["score"]==preview[1] for target in

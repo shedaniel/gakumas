@@ -579,3 +579,5 @@ In 144110 the card reveal showed 大声援+ twice and then displayed the precedi
 In the W12 lift ending 1797174397488134743 the trained エキサイト+ tooltip read 好調2夕. Both enlarged crops anchored to the detected fragment recovered 好調2ターン. Conflicting digits or missing agreement still prevent using that copy.
 
 W12 segment 150522 showed 開始する between schedule confirmation and the brief reappearance of the same lesson without its SP badge. The controller checks the exact confirmation action, week and timestamps and preserves the original SP selection.
+
+In W12 segment 151026 the dim 最高傑作 vanished from alternating hand reads. Higher contrast on the detected hand row recovered the missing title on three saved frames. The controller requires agreeing consecutive reads before resuming decisions.

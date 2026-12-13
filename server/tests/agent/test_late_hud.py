@@ -248,3 +248,17 @@ def test_midterm_reinforcement_does_not_shift_slot_centres():
     assert [n for n, _ in slots] == [n for n, _ in hand]
     assert slots[1][1] == view.find("大胆不敵++").centre[0] * frame.shape[1]
     assert not road.visible_exam_slots(view, frame, [hand[0], ("大胆不敵", 250.33), hand[2]])
+
+
+def test_dim_legend_label_on_two_independent_lesson_frames():
+    from gk.agent.reader import Reader
+    folder = next(CONFIG.data.glob("produce/evidence/20261213-151026-*"), None)
+    if not folder:
+        pytest.skip("private W12 HUD absent")
+    run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
+    names = ["エキサイト+", "大声援+", "最高傑作"]
+    for path in sorted(folder.glob("hud*.png"))[-3:]:
+        frame = cv2.imread(str(path))
+        hud = dict(frame=frame, hand=[(name,frame.shape[1]*i) for name,i in zip(names, (.2,.5))])
+        hand = asyncio.run(road.lesson_contrast_hand(run, hud, names))
+        assert [n for n,x in hand] == names
