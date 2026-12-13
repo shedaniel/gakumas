@@ -31,3 +31,15 @@ All failures count. Each pair uses the same independently sampled world for ever
 ## Faster offline comparison
 
 A separate experiment screens the available choices in weeks 11 and 13. If a different choice leads, the simulator compares it with the current recommendation in four new futures with a stronger battle search. It uses final evaluation including failures and reports SS+ separately. A two-sample screen can discard the better action. The experiment leaves live recommendations and all pre-midterm decisions unchanged. The 24-pair study above used the original, more expensive comparison.
+
+### Timing check on the second formation
+
+In a [three-seed timing check](../tools/exam/agitato_activity_timing.jsonl) the faster planner took **9.07 seconds per full simulated campaign** on average, including ordinary play. The standard simulation took **3.45 seconds**. All three pairs had identical histories through the midterm. Each planner run evaluated both W11 and W13, and in these cases every screen required a second comparison. Across those six comparisons the additional cost averaged about 2.81 seconds per menu.
+
+| Seed | Standard seconds | Planner seconds | Standard evaluation | Planner evaluation |
+|---|---:|---:|---:|---:|
+| 13110000 | 3.15 | 9.90 | 13,590 | 16,021 |
+| 13110001 | 3.15 | 7.53 | 16,898 | 16,016 |
+| 13110002 | 4.06 | 9.78 | 16,997 | 14,414 |
+
+The pilot changed four of six choices. One run improved and two declined. Neither arm reached SS+ in this sample. These were timing probes with the second recorded formation on a busy host. They cannot establish that the planner scores better. The [24-pair comparison](#a-low-budget-week-11) examines one position at a larger budget, and the [bounded planner](../docs/decision-policy.md#bounded-activity-challenger) uses inexpensive play, no optional redraws and very few independent continuations. Do not pool these studies or translate their timings into live decision latency.
