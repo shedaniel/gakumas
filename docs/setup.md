@@ -803,7 +803,7 @@ Check six active tiles, five distinct names, 12 priced effects and a 20P minimum
 
 #### Campaign continuity checks
 
-**Verify campaign checkpoint continuity offline.** Deploy `campaign_state.py`, `produce.py`, `legend_reward.py` and `day_reset.py` together from `server/gk/agent/`. From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_campaign_continuity.py tests/agent/test_campaign_state.py tests/agent/test_reward_transitions.py tests/agent/test_post_exam_run.py`. The continuity test reads `tests/agent/fixtures/readiness/interruptions.tsv` and advances a temporary archive one live segment at a time, including the separate opening setup. Keep the original 20261212 Agitato runs and lesson configuration files under `$GK_DATA/produce/runs/` and `$GK_DATA/road/traces/`. The archive test skips when the endpoint is absent. Missing intermediate evidence is a failure. Pre-log starts recheck the previous checkpoint and cannot prove the state of the game at those instants. The generated cases need no live account.
+**Verify campaign checkpoint continuity offline.** Deploy `campaign_state.py`, `produce.py`, `legend_reward.py` and `day_reset.py` together from `server/gk/agent/`. From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_campaign_continuity.py tests/agent/test_campaign_state.py tests/agent/test_w7_recovery.py tests/agent/test_reward_transitions.py tests/agent/test_post_exam_run.py`. The continuity test reads `tests/agent/fixtures/readiness/interruptions.tsv` and advances a temporary archive one live segment at a time, including the separate opening setup. Keep the original 20261212 Agitato runs and lesson configuration files under `$GK_DATA/produce/runs/` and `$GK_DATA/road/traces/`. The archive test skips when the endpoint is absent. Missing intermediate evidence is a failure. Pre-log starts recheck the previous checkpoint and cannot prove the state of the game at those instants. The generated cases need no live account.
 
 **Recheck interrupted selections and deletion prompts offline.** From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_controller_recovery_chain.py tests/agent/test_produce.py::test_delete_requires_matching_preview_and_immediate_confirmation`. The image checks use saved W5 and W7 files under `$GK_DATA/produce/reviews/` and skip if unavailable. All actions target an in-memory recorder.
 
@@ -989,6 +989,35 @@ Keep the original `*Agitato*1797101489.config.json` and retry `*Agitato*17971044
 From the project root, the command `(cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_day_reset.py tests/agent/test_card_read_recovery.py tests/agent/test_late_hud.py tests/agent/test_training_instances.py)` replays the control checks. Use `cargo test --locked -p gk-produce --test screen_tests` for result parsing and rebuild the release extension before expecting new Rust behavior in the desktop controller.
 
 When the server interrupts the final result with 日付変更, use the same `produce-play` action with the existing exact idol, preset and `resume_campaign` set to the latest failed final segment. The normal idle and manual-play checks apply. The controller records the trace and prior attempt in `data/produce/reviews/<segment>.rollover.json`. Keep this receipt for any continuation through the title, login bonus and in-progress campaign. Do not use a new Produce, retry or manual game input to clear the interruption. If the latest segment stopped on a completed summary after verified memory generation, the exact `resume_campaign` source can acknowledge the remaining Next button. Stop at Home.
+
+### Validate Agitato slot 20 offline
+
+Use the repository root, Python 3.10+ (standard library), the Rust toolchain and the locked workspace dependencies. Restore `data/master/{produce_hajime_legend,cards,supports,memories,customs}.json`, `data/models/q_v2.npz`, the four compiled rules files in `server/gk/exam/rules/` and the checked-in Agitato fixtures. The runner checks the resolved second formation against the observed HUD. No service, Python extension, live connection or controller is required.
+
+```sh
+export GK_DATA="$PWD/data"
+out=$(mktemp -d)
+nice -n 12 cargo build -j 1 --locked --release --target-dir "$out" -p gk-produce --example agitato_validation --bin produce_sim
+runner="$out/release/examples/agitato_validation"
+tool=tools/exam/agitato_validation.py
+python3 -m unittest discover -s tools/exam -p test_agitato_validation.py
+"$runner" Current config
+nice -n 12 python3 "$tool" run "$runner" smoke Current "$out/smoke"
+nice -n 12 python3 "$tool" run "$runner" baseline Current "$out/baseline"
+python3 "$tool" report "$out/baseline" --export "$out/baseline.jsonl"
+for arm in Current Cheapest Evaluation Projected; do
+  nice -n 12 python3 "$tool" run "$runner" pilot "$arm" "$out/$arm" || break
+done
+python3 "$tool" report "$out/Current" --compare "$out/Cheapest" --compare "$out/Evaluation" --compare "$out/Projected" --export "$out/pilot.jsonl"
+```
+
+The generic `produce_sim` binary also accepts `--rank-by-evaluation` for opt-in W11+ scoring. Use `--legacy-mechanics` only to reproduce historical mechanics. Both options default off. Its `agitato-live` preset is a different lineup. Use the example above for slot 20. For a single replay, give the runner the arm name and a decimal seed instead of `config`. The trial JSON includes every week, exam, final deck rarity count, threshold and solver time.
+
+Use fresh output directories on a filesystem supporting hard links. The default is five outer workers with one solver worker each. Use `--workers N` (1–6) to reduce contention. Each seed has a 30-second process limit. If interrupted, rerun the same command with `--resume` to validate the immutable design and existing complete trials before running missing seeds. The command reports progress every 16 completions and timing for this invocation. A timeout, crash, wrong item or incomplete trace blocks the batch. Never replace a troublesome seed or count a partial batch as validation.
+
+For a candidate passing the [pilot criteria](architecture.md#held-out-agitato-campaigns), run the same two `run` commands for Current and that arm with `confirmation` in place of `pilot`, in fresh directories. Use `report CONTROL --compare CANDIDATE` on those two directories. Keep the executable and inputs unchanged across matched arms. The confirmation schedule is single use. Reserve a new versioned seed schedule before testing subsequent tuned policies.
+
+For the [recorded results](../about/agitato-validation.md), the compact evidence needs Python alone. Run `python3 tools/exam/agitato_validation.py replay tools/exam/agitato_validation_baseline.jsonl` and repeat with `agitato_validation_pilot.jsonl`. Check the stored configuration and input digests before attributing differences to a policy change. Rebuilding the executable can change its digest.
 
 ### Offline first shop pilot
 

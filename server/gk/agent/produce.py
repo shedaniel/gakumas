@@ -2074,6 +2074,7 @@ class ProduceState:
     campaign_parent: str | None = None
     weekly_forecasts: list[dict[str, Any]] = field(default_factory=list)
     campaign_sources: list[str] = field(default_factory=list)
+    _legacy_lineage: bool = field(default=False, repr=False)
     resume_evidence: dict[str, Any] | None = None
     prior_history: list[dict[str, Any]] = field(default_factory=list, repr=False)  # loaded via sources
     midterm_result: dict[str, int] | None = None
@@ -2487,9 +2488,11 @@ class ProduceState:
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
             "campaign_origin": self.campaign_origin,
-            "campaign_parent": self.campaign_parent,
             "weekly_forecasts": list(self.weekly_forecasts),
-            "campaign_sources": list(self.campaign_sources),
+            # An archive predating lineage lists has no claim to a complete,
+            # empty ancestry. Preserve absence when reserializing that file.
+            **({} if self._legacy_lineage and not self.campaign_sources and not self.campaign_parent
+               else {"campaign_parent": self.campaign_parent, "campaign_sources": list(self.campaign_sources)}),
             "resume_evidence": self.resume_evidence,
             "offer_rerolls_used": self.offer_rerolls_used,
             "offer_rerolls_page": self.offer_rerolls_page,
@@ -2581,6 +2584,7 @@ class ProduceState:
             campaign_parent=str(raw["campaign_parent"]) if raw.get("campaign_parent") else None,
             weekly_forecasts=weekly.merge(raw.get("weekly_forecasts")),
             campaign_sources=list(raw.get("campaign_sources") or ()),
+            _legacy_lineage="campaign_sources" not in raw and "campaign_parent" not in raw,
             resume_evidence=dict(raw["resume_evidence"]) if raw.get("resume_evidence") else None,
             offer_rerolls_used=int(raw.get("offer_rerolls_used") or 0),
             offer_rerolls_page=int(raw.get("offer_rerolls_page") or 0),

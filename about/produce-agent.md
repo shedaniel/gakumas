@@ -176,6 +176,8 @@ Each restart keeps a link to the original campaign and the previous segment. Inv
 
 The offline recovery check follows all 85 interruptions in the second Agitato run. It checks 73 saved stops, including the initial setup and the final result. For the other 12 starts, it verifies that the most recent checkpoint is still usable. There is no saved observation of what changed during those starts. The [recovery checks](../docs/setup.md#campaign-continuity-checks) also exercise 25 consecutive restarts and temporary upgrades. An interrupted battle retains the previous drink list for diagnosis while requiring a fresh read for play. Loading delays between picking a card and seeing the reward no longer count it a second time. These checks cover saved state. They cannot establish uninterrupted play.
 
+Two early Week 7 saves used the original file format. Re-saving those files now preserves their missing history instead of making each look like a new campaign.
+
 In the December 12 run, repeated interruptions had reset the remembered deck to nine cards by the midterm. A matched opening scan and one confirmed reward recovered the 17 slots seen in the exam. The scan establishes what was visible in battle. It cannot prove that each upgrade is permanent or recover every missing Challenge trigger.
 
 A pending deletion expires if the next screen changes unexpectedly. The controller requires the exact card title inside the confirmation and checks any displayed debit against the balance and the game price. The saved Week 5 overlay mixed background cards with an unreadable confirmation button. It now stops safely before another input.

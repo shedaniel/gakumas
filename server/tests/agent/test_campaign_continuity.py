@@ -209,3 +209,18 @@ def test_last_known_drinks_survive_repeated_recovery_only_as_evidence(tmp_path):
         assert target.drinks == []
         assert target.to_state_cfg()["drinks"] == []
         st = target
+
+
+def test_old_archive_does_not_gain_a_false_empty_source_chain():
+    raw = fresh().to_dict()
+    raw.pop("campaign_parent")
+    raw.pop("campaign_sources")
+    raw["campaign_origin"] = "verified-older-run"
+    for _ in range(3):
+        raw = p.ProduceState.from_dict(raw).to_dict()
+        assert "campaign_sources" not in raw and "campaign_parent" not in raw
+        assert raw["campaign_origin"] == "verified-older-run"
+    st = p.ProduceState.from_dict(raw)
+    st.campaign_parent = "previous"
+    st.campaign_sources = ["verified-older-run", "previous"]
+    assert st.to_dict()["campaign_sources"] == st.campaign_sources
