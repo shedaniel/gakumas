@@ -589,3 +589,5 @@ On resuming W12 the limited deck biased the reader toward an upgrade absent from
 After the W12 perfect lesson, 152543 split アイスコーヒー into アイスコー and ヒ. The receipt requires adjacent fragments, the exact 集中+3 effect and the preceding points receipt in the same week.
 
 In W14 segment 153057 the 初星スペシャル青汁 effect wrapped across two lines and the drink pictogram sometimes prefixed the title. Matching the entire effect in vertical order and the prior points receipt prevents a stray tile behind the reveal from triggering a new campaign comparison.
+
+Segment 155923 additionally rendered the card creation pictogram as û in 札に生成. The split-effect check normalizes only that phrase before comparing all characters against the master.

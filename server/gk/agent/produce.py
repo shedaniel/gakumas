@@ -3899,7 +3899,7 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     if not effect or not any(_clean(e.text) == _clean(effect[0]) for e in lines):
         if not effect or not any(
             second.centre[1] - first.centre[1] < 2 * max(first.box[3], second.box[3])
-            and _clean(first.text + second.text) == _clean(effect[0])
+            and _clean(first.text + second.text).replace("札にû生成", "札に生成") == _clean(effect[0])
             for first, second in zip(lines, lines[1:])
         ):
             return None

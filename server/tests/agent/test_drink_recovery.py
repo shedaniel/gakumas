@@ -239,11 +239,13 @@ def test_lesson_drink_effect_wrap_and_stray_offer_tile():
     state = produce.ProduceState.from_dict(json.loads(path.read_text()))
     with (DATA/"produce/evidence"/path.stem/"events.jsonl").open() as log:
         scenes = [r for r in map(json.loads, log) if r["event"] == "scene"]
-    for row in scenes[-3:]:
+    with next(DATA.glob("produce/evidence/20261213-155923-*/events.jsonl")).open() as log:
+        scenes = scenes[-3:] + [r for r in map(json.loads, log) if r["event"] == "scene"]
+    for row in scenes:
         view = produce._as_view(row["scene"])
         _, name = produce._lesson_drink_receipt(view, state)
         assert name == "初星スペシャル青汁"
         if produce.inspect_produce_screen(view).kind == "drink_pick":
             assert produce.scout_scene(view, state)["screen"] == "popup_reward"
-        view.find("札に生成").text = "札に追加"
+        view.find("札に").text = "札に追加"
         assert not produce._lesson_drink_receipt(view, state)
