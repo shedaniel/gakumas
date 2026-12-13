@@ -510,3 +510,9 @@ The game showed **S and 13,607**. The grade was a large emblem and its text was 
 In the December 12 UTC archive, segment 101537 guard 13 shows the W1 trouble reward. The W10 trace 1797087333 opening has one 眠気 in 17 cards. Starting with a permanent copy as well as granting one for the class gives an extra card. Segment 155535 guards 1–3 show the three delayed memory cards before 160120’s item choice. Segment 164107 guards 15–17 show the W15 class picker with separate カード除去 and 受け取る. The W4 images 1797073489706 and 1797073494213 in `data/produce/reviews/20261212-101537-offers` show the same distinction. Neither removal nor the canceled redraw is a free decline.
 
 The W14 result in 164107 guard 3 reads 1156 / 751 / 1688, consistent with 106 / 109 / 436 after growth. The score estimate alone cannot establish a Perfect. The [18-week replay](../about/agitato-simulator.md) separates these readings from the sensitivity to undated support events and to treating 絶好調 as 好調. The latter overpredicts W3 Visual by 32 on the reconstructed deck.
+
+### Lesson resume after an extra play
+
+In the Week 12 SP lesson the grid showed two cards in hand, thirteen in the draw pile and 22 total. The opening inventory had 21. Replaying the five observed plays accounts for a generated trouble card and places five cards in discard and two in exclusion. The replay predicted 134 points and the visible countdown gave 128. This mismatch makes the predicted score unsuitable for resuming play. The controller checks the original inventory separately from the current score and reads statuses after closing the grid.
+
+In the Week 14 timeout trace a temporary second upgrade rendered 楽観的++ in the hand and lifted title. The next HUD shows the shield decreasing from two to one. The ordinary + rule in the older mirror would consume both points. The timeout replay checks the actual observed charge and hand change. It does not claim full simulation parity for temporary enhancements.

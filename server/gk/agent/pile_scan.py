@@ -236,3 +236,45 @@ def retry_upgrades(opening: dict, tracked: list[str], report: dict, hud: dict) -
                 if not name.endswith("+") and bases[name] == 1 and name+"+" in seen}
     except (AttributeError, KeyError, TypeError, ValueError):
         return {}
+
+
+def verified_lesson_grid(view: View, zones: dict, after: float) -> El | None:
+    """Match the visible zone counts and ordered art to a replay, never infer card upgrades."""
+    from gk.exam import resolve
+
+    if (view.ts <= after or not card_panel(view) or not at_hand_header(view)
+            or tab_count(view) != sum(len(zones[k]) for k in ZONES)):
+        return None
+    icon = view_icon(view)
+    close = [e for e in view.all("button") if norm(e.text) == "閉じる" and e.state == "secondary"]
+    if not icon or icon.text != "view-grid" or len(close) != 1:
+        return None
+    headers = []
+    for e in view.elements:
+        match = re.fullmatch(r"[+＋]?(手札|山札|捨札|除外)\((\d+)\)", norm(e.text))
+        if match:
+            headers.append((e.centre[1], match[1], int(match[2])))
+    headers.sort()
+    if ([k for _, k, _ in headers] != ["手札", "山札"]
+            or any(count != len(zones[k]) for _, k, count in headers)):
+        return None
+    cutoff = next(e.box[1] for e in view.all("button") if norm(e.text) == "Pアイテム")
+    if not headers[0][0] < headers[1][0] < cutoff < close[0].centre[1]:
+        return None
+    def base(name):
+        return resolve.card_key(name).removesuffix("+")
+    for (top, zone, _), bottom in zip(headers, (headers[1][0], cutoff), strict=True):
+        tiles = sorted((t for t in view.all("tile") if t.tile_class == "card"
+                        and top < t.centre[1] < bottom), key=lambda t:t.centre[1])
+        rows = []
+        for t in tiles:
+            if not rows or t.centre[1] - rows[-1][0].centre[1] > t.box[3]/2:
+                rows.append([])
+            rows[-1].append(t)
+        observed = [base(t.text) for row in rows for t in sorted(row,key=lambda e:e.centre[0])]
+        expected = [base(n) for n in zones[zone]]
+        if (not observed or observed != expected[:len(observed)]
+                or zone == "手札" and len(observed) != len(expected)
+                or zone == "山札" and len(rows)<2 and len(observed) < len(expected)):
+            return None
+    return close[0]

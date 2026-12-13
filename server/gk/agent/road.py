@@ -619,7 +619,9 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                 near = [i for i, (_, cx) in enumerate(labels) if abs(cx - band) < .65 * w]
                 if len(near) == 1:
                     labels[near[0]] = (labels[near[0]][0], band)
-    hud.update(turns_left=lesson_turn(f, regions, scalar("turn")), hp=None if selected else scalar("hp"),
+    exact = (exam_observation.isolated_labels(hand, labels, regions["hand"])
+             if labels and not selected and "hand" in regions else [])
+    hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")), hp=None if selected else scalar("hp"),
                genki=None if selected else number(got["genki"]),
                hand=labels, select=selected, skip="SKIP" in text("skip"),
                deselect=(x + w // 2, y + h + w))
@@ -655,6 +657,7 @@ def shield_value(got,count):
 
 
 async def read_hud(r: Run, names: list[str]) -> dict:
+    captured = time.time()
     f = await r.frame()
     if (spec := getattr(r, "road_lesson", None)) is not None:
         return await _read_lesson_hud(r, f, names, spec)
@@ -716,16 +719,19 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         f, regions["hand"][1], regions["hand"][1] + regions["hand"][3]))
     slot_source = "labels" if slots else "strips"
     scene_ms = 0
+    full_view = None
     if dynamic and labels and skip_label and not slots:
         started = time.monotonic()
         with clock(r).span("ocr"):
             raw = await asyncio.to_thread(r.service.reader, f)
         scene_ms = round(1000 * (time.monotonic() - started))
-        slots = visible_exam_slots(View.parse({"ts": time.time(), **raw}), f, labels)
+        full_view = View.parse({**raw, "ts": captured})
+        slots = visible_exam_slots(full_view, f, labels)
         if slots:
             labels = slots
             slot_source = "scene"
     return {
+        **({"selection_view": full_view} if full_view is not None and slots else {}),
         "exact_slots": bool(slots), "slot_source": slot_source, "roi_ms": roi_ms, "scene_ms": scene_ms,
         "turns_left": turns_left,
         "deselect": (f.shape[1] // 2, round(skip_label["box"][1] * .45)) if skip_label else None,
@@ -855,6 +861,19 @@ def _popup_scroll_texts(els: list[dict]) -> list[str]:
     return mid if mid else [norm(e["text"]) for e in els]
 
 
+async def _selection_scene(r, hud):
+    """Only the same fresh full read that established the visible slots can replace this request."""
+    from gk.agent.actions import SETTLE_AFTER_TAP
+
+    view = hud.get("selection_view")
+    if (view and view.ts >= getattr(r,"tapped_at",0) + SETTLE_AFTER_TAP
+            and hud.get("double_checked") and hud.get("exact_slots") and hud.get("skip") and not hud.get("select")
+            and not hud.get("hand_partial") and not view.dialog and battle_skip_button(view)
+            and not _is_drink_modal_view(view) and not pile_scan.card_panel(view)):
+        return view
+    return await r._scene(lambda v: True, "the screen", 12.0)
+
+
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
                            to_end: bool = False, scroll_wait: float | None = None) -> list[list[dict]]:
     """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
@@ -870,22 +889,31 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
 
     pages: list[list[dict]] = []
     f = await r.frame()
-    job = None
+    # A remote helper has multiple workers. Start OCR on the newly settled
+    # page while the previous one is still returning. Never advance another
+    # scroll before consuming the preceding result. Local OCR has one lock.
+    pipeline = to_end and getattr(r, "road_produce", False) and not _is_adb(r) and ocr_remote(r)
+    job = upcoming = None
     try:
         for i in range(scrolls + 1):
-            job = asyncio.create_task(asyncio.to_thread(r.service.reader, f))
+            if job is None:
+                job = asyncio.create_task(asyncio.to_thread(r.service.reader, f))
             if i < scrolls:
                 f_prev = f
                 await r.wheel(*at, notches)
                 f = await _wait_scroll_frame(r, f_prev, notches=notches, scroll_wait=scroll_wait, expect_change=True)
-            with clock(r).span("ocr"):  # only the part of the read the scroll did not hide
+                if pipeline and not job.done() and ocr_remote(r):
+                    upcoming = asyncio.create_task(asyncio.to_thread(r.service.reader, f))
+            with clock(r).span("ocr"):
                 pages.append(elements(await job))
-            job = None
+            job, upcoming = upcoming, None
             if to_end and i and _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]):
                 break
     finally:
-        if job is not None:
-            job.cancel()
+        for task in (job, upcoming):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
     return pages
 
 
@@ -1637,7 +1665,7 @@ def _confirmed_pile_list(view: View, after: float, count: int | None) -> bool:
     return any(re.fullmatch(r"[+＋]?(?:手札|山札|捨札|除外)\(\d+\)", norm(e.text)) for e in view.elements)
 
 
-async def _produce_inventory_list(r: Run) -> tuple[View, int, tuple[int, int]]:
+async def _produce_inventory_list(r: Run, initial: View | None = None) -> tuple[View, int, tuple[int, int]]:
     """Resolve an already opened card tab by observation. Switch modes at most once."""
     from gk.agent.actions import Failed
 
@@ -1669,7 +1697,9 @@ async def _produce_inventory_list(r: Run) -> tuple[View, int, tuple[int, int]]:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise Failed("inventory layout did not settle")
-            v = await r.scene(ready, "verified inventory layout", timeout=remaining)
+            v = initial if initial is not None and ready(initial) else await r.scene(
+                ready, "verified inventory layout", timeout=remaining)
+            initial = None
             if not pile_scan.card_panel(v) or v.ts <= after or pile_scan.tab_count(v) != expected:
                 raise Failed("unverified card inventory")
             if not _in_piles_grid_mode(v):
@@ -1706,7 +1736,8 @@ async def _produce_inventory_list(r: Run) -> tuple[View, int, tuple[int, int]]:
         raise
 
 
-async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None) -> dict:
+async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None,
+                     lesson_resume=None) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs.
 
     The P items are snapped to masterdata (gk.exam.resolve.snap_items): canonical names carrying the master
@@ -1721,7 +1752,26 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     await r.poke(*button)
     await nap(r, 0.35)
     if getattr(r, "road_produce", False):
-        v, tab_count, at = await _produce_inventory_list(r)
+        panel = None
+        if lesson_resume:
+            hud, spec = lesson_resume
+            panel = await r.scene(lambda v: v.dialog or pile_scan.card_panel(v), "lesson inventory", timeout=10)
+            cached = cached_lesson_opening(r, hud, spec, grid=panel)
+            if cached:
+                cfg, close = cached
+                await r.tap(close, "close verified current lesson inventory")
+                await nap(r, .45)
+                fresh = await wait_ready(r, names)
+                if not fresh:
+                    raise Failed("lesson ended during inventory verification")
+                if not same_battle_decision(hud, fresh):
+                    # Discard the shortcut. Never carry a pre-panel observation
+                    # forward after a changed hand, HP, shield or countdown.
+                    return await read_piles(r, names, item_names, plan=plan)
+                report = cfg["deck_read"]
+                return {**report["zones"], "counts": report["counts"], "deck_read": dict(report),
+                        "verified_lesson": cfg, "verified_hud": fresh}
+        v, tab_count, at = await _produce_inventory_list(r, panel)
     else:
         v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
         tab_count = pile_scan.tab_count(v)
@@ -3618,6 +3668,23 @@ async def observe_late_hud(r, names, *, prior=None, expected=None, preview=None,
     raise Failed(f"battle observation unresolved without further input: {reason}")
 
 
+def corroborated_hud(before, after):
+    """A newly captured view confirms an exact, stable, unobstructed decision."""
+    if before.get("lesson_dial") or after.get("lesson_dial"):
+        return (all(h.get("lesson_dial") and h.get("exact_slots") and h.get("genki") is not None
+                    for h in (before,after)) and same_battle_decision(before,after))
+    return exam_observation.repeated_exam(before,after)
+
+
+async def _post_status_hud(r, names, first, raw_left, *, observed_status, uncertain):
+    """After a status panel, always obtain a fresh HUD. Otherwise reuse exactly two agreeing reads."""
+    if raw_left == first.get("turns_left") and not uncertain and first.get("exact_slots"):
+        if not observed_status and first.get("double_checked"):
+            return first
+        return await wait_ready(r, names, prior=first)
+    return await wait_ready(r, names)
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
                      *, prior: dict | None = None) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
@@ -3635,10 +3702,12 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                       *, prior: dict | None = None, checks: Counter | None = None) -> dict | None:
     end = time.time() + timeout
     last, hud = None, None
+    previous = None
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
     quick = 0  # reads in a row taken as soon as SKIP's pixels came back, without the full read between
     back = SKIP_BACK  # longer once a full read found no popup to answer: an animation is playing
     preview = None
+    preview_score = None
     status_recovered = False
     if checks is None:
         checks = Counter()
@@ -3648,9 +3717,9 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         checks["roi_ms"] += hud.get("roi_ms", 0)
         checks["scene_ms"] += hud.get("scene_ms", 0)
         if prior is not None:
-            if exam_observation.repeated_exam(prior, hud):
+            if corroborated_hud(prior, hud):
                 checks["post_status_match"] += 1
-                return counted(hud, [hud])
+                return counted(dict(hud, double_checked=True), [hud])
             prior = None  # any uncertainty requires the usual independent checks
         if hud.get("lesson_dial") and hud["skip"]:
             if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
@@ -3664,7 +3733,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             # A selected preview can hide CLEAR/PERFECT and includes pending costs.
             # Require the same turn and pre-play countdown, then trust two stable
             # unselected reads of the actual goal, score and resources.
-            if preview is not None and (preview[0] != observation[0] or (
+            if preview is not None and (preview[0] != observation[0] or
+                    (not hud["select"] and preview_score is not None and preview_score != hud["score"]) or (
                     not hud["select"] and preview[1] is not None
                     and not any(target and target - observation[1] == preview[1]
                                 for target in (r.road_lesson.get("clear_score"),
@@ -3677,6 +3747,9 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                     await nap(r, 0.18)
                     continue
                 preview = (observation[0], hud.get("before_left"))
+                # "score" already excludes the pending effect, even when
+                # the reader only supplied an absolute verified value.
+                preview_score = hud.get("score") if preview[1] is None else None
                 await r.poke(*hud["deselect"])
                 await nap(r, 0.45)
                 last, loose = None, []
@@ -3707,6 +3780,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             if hud.get("lesson_dial"):
                 sig += (hud["score"],)
             if sig == last:  # the same twice in a row: settled
+                if previous and corroborated_hud(previous, hud):
+                    hud["double_checked"] = True
                 return counted(hud, [hud])
             # A crowded hand (5 overlapping cards) or a noisy dial/HP crop can read a different subset or
             # transient None each time, so the exact same sig never comes twice: settled too when the cards
@@ -3733,7 +3808,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                     return counted(best, loose)
             else:
                 loose = []
-            last = sig
+            last, previous = sig, hud
             await nap(r, 0.18)
             continue
         checks["no_skip" if not hud["skip"] else "no_hand"] += 1
@@ -4507,7 +4582,7 @@ async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.
     await r.step(f"drink forecast: {json.dumps(reserve, ensure_ascii=False)}")
 
 
-def cached_lesson_opening(r: Run, hud: dict, spec: dict) -> dict | None:
+def cached_lesson_opening(r: Run, hud: dict, spec: dict, *, grid=None):
     """Reuse the battle-local opening, never a permanent inventory or an input plan."""
     windows = getattr(r, "lesson_trace_windows", None)
     if not windows or not hud.get("lesson_dial") or hud.get("select") or not hud.get("hand"):
@@ -4540,12 +4615,40 @@ def cached_lesson_opening(r: Run, hud: dict, spec: dict) -> dict | None:
                     for p in report["passes"]) < 2)):
             return None
         after = rows[-1]["sim_after"]
+        if grid is not None:
+            # A model score can disagree with a real card's damage. Prove
+            # the inventory independently. Current score and buffs come from
+            # the next HUD and status read, never from this inventory proof.
+            if (not report["complete"] or report["stop"] != "repeat" or cfg["rules"]["partial"]
+                    or report["observed"] != counts or report["observed_count"] != len(deck)
+                    or any(not any(a <= row["t"] <= b for a, b in windows) for row in rows)
+                    or not hud.get("skip") or hud.get("hand_partial") or cfg.get("custom_instances")
+                    or not after["plays_left"] or rows[-1]["turn"] != now or hud.get("select")
+                    or any(not isinstance(row.get("t"), (int, float)) for row in rows)
+                    or not rows[-1]["hud"]["score"] <= hud["score"] < spec["perfect_score"]
+                    or any(row.get("hand_partial") is not False or row["hand_count"] != len(row["hand"])
+                           or row.get("misplay") or row.get("choices") or row.get("prev_landed") is False
+                           or not row.get("lifts") or row["lifts"][-1][-1] != "ok"
+                           or resolve.card_key(row["lifts"][-1][1]) != resolve.card_key(row["play"])
+                           for row in rows)):
+                return None
+            replay = traces.run(rows, traces.compiled(cfg), follow=True, upto=len(rows), strict_draws=True)
+            state = replay[-1]["state"]
+            live = {k:[state.cards[i].name for i in getattr(state, attr)]
+                    for k,attr in zip(pile_scan.ZONES, ("hand","deck","discard","removed"),strict=True)}
+            if (not all(e["ok"] for e in replay if e["at"]=="play")
+                    or state.turn != now or state.held or state.done or state.turn_over
+                    or (state.stamina,state.genki)!=(hud["hp"],hud["genki"])
+                    or [resolve.card_key(n) for n,_ in hud["hand"]] != list(map(resolve.card_key,live["手札"]))):
+                return None
+            close = pile_scan.verified_lesson_grid(grid, live, r.tapped_at)
+            return (cfg, close) if close else None
         if (rows[-1]["turn"] + int(after["plays_left"] == 0 or rows[-1].get("play") == "SKIP") != now or after["stamina"] != hud["hp"]
                 or after["score"] != hud["score"] or after["genki"] != hud["genki"]
                 or Counter(resolve.card_key(n) for n, _ in hud["hand"]) - Counter(map(resolve.card_key, deck))):
             return None
         return cfg
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
 
 
@@ -4617,7 +4720,12 @@ async def play_battle(
         else:
             await r.step(f"exam resume: verified opening and replay, skipping inventory scan {opening['resume']}")
     else:
-        piles = await read_piles(r, catalogue, item_names, **({"plan": plan} if plan else {}))
+        options = {"plan": plan} if plan else {}
+        if is_lesson and battle_spec and getattr(r,"lesson_trace_windows",None):
+            options["lesson_resume"] = (hud, battle_spec)
+        piles = await read_piles(r, catalogue, item_names, **options)
+        if cached := piles.pop("verified_lesson", None):
+            await r.step("lesson resume: verified opening, strict draw replay and current grid agree")
     deck = [n for p in ("手札", "山札", "捨札", "除外") for n in piles[p]]
     deck_read = piles.get("deck_read") or {}
     want = deck_read.get("tab_count") or sum(piles["counts"].values()) or None
@@ -4720,7 +4828,7 @@ async def play_battle(
     if is_lesson:
         r.road_lesson["perfect_score"] = perfect_score
     if verified_drinks is None:
-        hud = await wait_ready(r, names)
+        hud = piles.pop("verified_hud", None) or await wait_ready(r, names)
     if drinks is not None:
         if verified_drinks is not None:
             # There was no intervening input. The exact hand and complete
@@ -5146,10 +5254,12 @@ async def play_battle(
                 log.info("statuses T%d: %s", total - hud["turns_left"] + 1, "; ".join(
                     f"{k} {was[k]} → {now_st[k]}" for k in now_st if now_st[k] != was[k]) or "as the mirror")
             first = hud
-            if not is_lesson and first.get("exact_slots") and raw_turns_left == first.get("turns_left"):
-                hud = await wait_ready(r, names, prior=first) or first
-            else:
-                hud = await wait_ready(r, names) or hud
+            hud = await _post_status_hud(r, names, first, raw_turns_left,
+                                         observed_status=not fast or bool(why),
+                                         uncertain=bool(misplay or added))
+            if hud is None:
+                await ahead.drop()
+                break
             if hud.get("lesson_dial") and hud["turns_left"] != turn_seen:
                 from gk.agent.actions import Failed
 
@@ -5311,7 +5421,7 @@ async def play_battle(
             await r.step(f"T{m.s.turn} [script] hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                          f"やる気 {m.s.motivation} score {hud['score']}: {'SKIP' if a == sim.REST else m.s.cards[a].name}")
         else:
-            screen = asyncio.create_task(r._scene(lambda v: True, "the screen", 12.0))
+            screen = asyncio.create_task(_selection_scene(r, hud))
             t0 = time.perf_counter()
             try:
                 with clock(r).span("think"):

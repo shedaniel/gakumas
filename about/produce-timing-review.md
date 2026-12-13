@@ -126,3 +126,16 @@ The earlier result sequence repeatedly aimed for a missing Next button. A text-o
 4. **Keep decision guards separate from recovery.** A repeated deletion preview must never authorize deletion. Show the exact missing proof for a stale checkpoint, ambiguous price or changed exam HUD. Correct the observation first and re-evaluate the action against current state.
 
 Reproduce from the Linux host with [the interruption audit](../tools/agent/produce_interruptions.py) and [setup instructions](../docs/setup.md). The audit joins snapshots to the local controller journal. A missing journal range prevents a reliable breakdown.
+
+## Second Agitato campaign and the 30-minute target
+
+The second campaign took 9 h 59 min 18 s elapsed. Its 74 saved attempts totaled 2 h 13 min 41 s of recorded session time, which includes repeated work. Neither number measures one uninterrupted playthrough. The journal records 149 exam settling intervals with 193.96 seconds of regional reads and 159.56 seconds of additional full-scene reads. They include unsuccessful attempts.
+
+| Workstream | Since the last report | Now and why | Next |
+|---|---|---|---|
+| Inventory | The original Week 12 scan took 40.756 seconds for 19 pages. A separate resumed scan took 37.817 seconds from the card tab to the close request. | The saved resume meets the stricter inventory check, avoiding the second list and item scans. It still requires fresh confirmation of the hand, score and statuses. Some of the 37.817 seconds still go to confirmation. The live saving is unknown. | Measure the next authorized resume. |
+| Page reading | The same six archived responses and six wheel movements took 4.248 seconds with the old scheduling and 3.480 seconds with overlapping reads. | Replay time fell 18.1%. Real network contention and game animation can change the gain. | Check live scan times on the next authorized run. |
+| Turn changes | Verified pairs of unchanged hands can replace redundant waiting. Every intervening status check still requires a fresh view. | This removes a second pair when no action occurred, and avoids requesting a full scene that was already read for this decision. | Measure how often those conditions hold. |
+| Timeout recovery | Five cases now continue through the recorded action and following observed hand or resource change. | These checks bridge missing footage with recorded observations and simulated input. They cannot prove unattended completion or a 30-minute run. | Retain continuous observations in a future authorized run. |
+
+The [reproduction steps](../docs/setup.md#measure-the-battle-read-changes) explain the benchmark. At W4 the score rose from 143 to 178. The first midterm case gained 460 points, and the second moved to the next turn with HP falling from 25 to 22. The W14 whey drink enabled the extra play, followed by 楽観的+ leaving the hand and the shield falling from two to one. The final's turn 11 went from 12 shield to nine after 大胆不敵+. These are comparisons against later observed game readings, with reconstructed confirmation events where the original images were missing.
