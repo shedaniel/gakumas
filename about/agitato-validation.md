@@ -57,6 +57,14 @@ On [128 new pairs](../tools/exam/agitato_validation_exploratory.jsonl), ranking 
 
 The paired changes were +3.91 percentage points for passes, +3.91 for SS+ and −2.34 for SSS, with standard errors of 4.76, 3.91 and 2.34 points respectively. Mean evaluation rose from 15,427 to 15,544, a gain of 117 with a standard error of 190. Sixty starts improved, 65 worsened and three tied. The size and direction of the scoring benefit remain uncertain. This comparison ran on one worker alongside confirmation and took 476 seconds for current play and 230 for the alternative.
 
+## Dance lineup policy tests
+
+The [Dance opening](agitato-support-levels.md#larger-check-on-512-matched-starts) uses 0017, memory 172 and the same level-60 rental. We rechecked eight of its published starts with the original simulator. All eight matched, including each week. Correcting class and outing choices and aligning the shopping and stamina thresholds with live play changed all eight histories. The original 24.61% SS+ rate describes the previous model. Each new comparison gets its own fresh control on the corrected model.
+
+**The [Deck pilot](../tools/exam/agitato_dance_deck.jsonl) earned a larger test.** Reconsidering card choices before accepting them raised passes from 21 to 25 and SS+ or higher from eight to 11 in 32 pairs. Both arms reached five SSS, with no SSS+. Medal qualification rose from 27 to 31 of 32. Average evaluation rose 637 points, with an approximate paired 95% interval from −301 to +1,575. The planner changed 92 of 186 choices. It took 19.03 seconds per simulated start against 4.30 for the control. The four-worker comparison took 196 seconds. This small sample leaves room for a loss or a gain.
+
+The [late activity planner](agitato-activities.md) compares eligible activities in Weeks 11 and 13. The primary test reserves 512 separate matched starts, with the first ten weeks and midterm held identical. The Deck follow-up reserves another 128 independent pairs. Both retain the ordinary shop policy, five redraws and one attempt per exam. All results are offline. [Reproduction instructions](../docs/setup.md#validate-the-dance-lineup-planners-offline) cover the scripts and assumptions.
+
 ## What was held fixed
 
 The second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.

@@ -727,6 +727,35 @@ python3 "$study" audit "$out/baseline" "$out/dance"
 
 For a single start use `"$formation" dance_early SEED` or `"$formation" current SEED`, substituting a decimal seed. Replace SEED with `config` to inspect the inputs. Only with the original raw baseline can `audit --export PATH` create a new compact challenger archive against the committed control, as this checks every control row including timings. The reported study linked both wrappers to the same archived release libraries and compiled the corrected seven-card formation loader separately because the old library embedded an extra 眠気. Current source already embeds the correction. The original gk-produce library SHA-256 was `6f207223429e5ad1d404387f3e9158dfb2371ac24aadb778864c80241b2093b5`.
 
+### Validate the Dance lineup planners offline
+
+From the project root use Python 3.10+, Git history including `27b1a69`, `c8ca78c`, `bfa89be` and `babccd8`, Bash, GNU tar, Cargo and the [dated inventory](#compare-owned-agitato-formations). Restore the [slot 20 model and five master files](#validate-agitato-slot-20-offline). The [build script](../tools/exam/agitato_dance_build.sh) copies them and the two private inventory files into a new owner-only directory. Keep that directory private. It uses the original simulator rules and a separate locked release build. No service, extension or game session is needed.
+
+```bash
+export GK_DATA="${GK_DATA:-$PWD/data}"
+out=$(mktemp -d)/dance
+tools/exam/agitato_dance_build.sh "$out" babccd8
+(
+  set -e
+  cd "$out"
+  export GK_DATA="$PWD/data"
+  runner=target/release/examples/agitato_formations
+  tool=tools/exam/agitato_dance_validation.py
+  "$runner" Control config
+  "$runner" Weekly config
+  for phase in timing pilot deck-confirmation confirmation; do
+    workers=4
+    if [ "$phase" = deck-confirmation ]; then workers=2; fi
+    nice -n 12 python3 "$tool" run "$runner" "$phase" "$phase" --workers "$workers"
+    python3 "$tool" report "$phase" --export "$phase.jsonl"
+  done
+)
+```
+
+The example accepts `Control`, `Weekly`, `Deck` or `Combined` followed by `config` or a decimal seed. The driver checks eight old control histories before each batch. It reports counts and elapsed time, without summarizing partial batches. Each child process has one solver worker and a 300-second limit for study trials. Repeat just the same `run` command to resume after interruption. Keep the binary, inputs, options and folder unchanged. An existing export cannot be replaced. The optional `combined-pilot` phase uses 32 separate pairs. Use two, four or six workers, keeping the total at most six on this host. The [design](architecture.md#dance-policy-comparisons) specifies which starts belong to each study.
+
+For account-free replay, run `python3 -m unittest discover -s tools/exam -p 'test_agitato*validation.py'`, then `python3 tools/exam/agitato_dance_validation.py replay tools/exam/agitato_dance_deck.jsonl` and `python3 tools/exam/agitato_dance_chart.py tools/exam/agitato_dance_deck.jsonl /tmp/agitato-dance-deck.html` with an unused chart path. These commands also work with the other paired archives in the [results](../about/agitato-validation.md#dance-lineup-policy-tests). The chart uses T3 theme colors. Timings depend on machine load.
+
 ### Check the separate slot 20 report
 
 From the project root with the dated inventory, master, server environment and default release extension, run `GK_DATA="$PWD/data" PYTHONPATH=server server/.venv/bin/python tools/exam/agitato_candidate.py`. This verifies [agitato_dance_early.json](../tools/exam/agitato_dance_early.json) using the actual slot reader and both dry-run setup steps with no game transport. If the separate report is missing, append `--create` to create it exclusively at that path. The script never overwrites it. The check requires the exact December inventory digests. A new scrape can reorder indices and requires a fresh identity comparison.
