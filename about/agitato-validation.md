@@ -34,6 +34,23 @@ Only the cheapest purchase qualified for confirmation. Compared with current sho
 
 Ranking later choices by projected evaluation gained three SS+ and five SSS results. The mean gain was 738 points with a standard error of 455. One fewer medal qualification ruled it out under the original criteria. The separate follow-up on 128 new starts was requested after seeing these gains. It is exploratory and cannot authorize adoption.
 
+## Buying the cheapest qualifier on 512 fresh pairs
+
+**Early buying cleared the medal target, with no reliable gain in passing or grades.** Across [512 new matched starts](../tools/exam/agitato_validation_confirmation.jsonl), it turned 91 failures into passes and 78 passes into failures. It gained 58 SS+ outcomes and lost 67. The pilot's apparent improvement in mean evaluation did not repeat. Keep the current policy.
+
+| Measure | Current | Buy early | Change ± paired standard error |
+|---|---:|---:|---:|
+| Pass | 319/512 | 332/512 | +2.54 ± 2.54 percentage points |
+| SS+ or higher | 89/512 | 80/512 | −1.76 ± 2.18 percentage points |
+| SSS or higher | 25/512 | 26/512 | +0.20 ± 1.25 percentage points |
+| SSS+ or higher | 0/512 | 0/512 | No observed successes |
+| Medal across all starts | 427/512 | 474/512 | +9.18 ± 1.86 percentage points |
+| Mean evaluation | 15,487 | 15,331 | −156 ± 142 |
+
+Midterm losses rose from four to 14. Among final entrants with the medal equipped, qualification rose from 427/508 (84.06%, 95% interval 80.62–86.98%) to 474/498 (95.18%, 92.93–96.74%). The number one card short fell from 52 to 17. The policy buys the cheapest legal qualifying card when available at the first early shop and leaves. That also changes later purchases and draws. These results do not isolate the value of one card or prove that qualifying helps every deck.
+
+Five workers ran the control in 383 seconds and the early purchase in 287 seconds. Other jobs shared the host, so elapsed times cannot establish a policy speedup.
+
 ## What was held fixed
 
 The second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.
