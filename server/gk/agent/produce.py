@@ -3865,12 +3865,23 @@ def _last_reward_input(state: ProduceState) -> dict[str, Any] | None:
 def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
     """A drink name and its exact rule in a post-lesson reveal, never a drink picker."""
     if (v.dialog or any(e.state == "primary" for e in v.all("button"))
-            or not any("レッスン" in e.text for e in v.all("button"))
+            or not any("レッスン" in e.text for e in v.elements)
             or not any("獲得Pポ" in _clean(e.text) for e in v.elements)
             or any(any(word in _clean(e.text) for word in ("選択", "決定", "使う", "キャンセル", "交換", "受け取"))
                    for e in v.elements)):
         return None
     items = [(e, name) for e in v.all("text") if (name := resolve.rules_canonical("drink", e.text))]
+    if not items:
+        # A split title can lose its final long-vowel mark at the right edge.
+        for title in v.all("text"):
+            if _clean(title.text) != "アイスコー":
+                continue
+            x, y, width, height = title.box
+            endings = [e for e in v.all("text") if _clean(e.text) in ("ヒ", "ヒー")
+                       and y < e.centre[1] < y + height
+                       and abs(e.centre[0] - (x + width)) < height]
+            if len(endings) == 1:
+                items.append((title, "アイスコーヒー"))
     if len(items) != 1:
         return None
     title, name = items[0]

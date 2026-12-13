@@ -585,3 +585,5 @@ In W12 segment 151026 the dim 最高傑作 vanished from alternating hand reads.
 W12 segment 151548 showed 眠気 at the start of a four-card hand. The strip detector shifted every center right. If the strips disagree, the controller can instead use a complete row of distinct full-frame title positions matching all rack identities. The local regression uses the 20261213-151548-w12 image in produce/reviews.
 
 On resuming W12 the limited deck biased the reader toward an upgrade absent from both printed labels. For mismatched strip centers, matching base identities and two exact OCR readings can locate the printed variant for a separate lifted-card verification. The regression now checks both the full catalogue and the recorded 1797174374 deck.
+
+After the W12 perfect lesson, 152543 split アイスコーヒー into アイスコー and ヒ. The receipt requires adjacent fragments, the exact 集中+3 effect and the preceding points receipt in the same week.

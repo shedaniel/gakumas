@@ -215,3 +215,18 @@ def test_supply_drink_transition_not_a_new_offer():
         assert not bonus["planned_tap"]
         assert bonus["recommendation"]["action"] == "wait_reward_transition"
         assert produce.inspect_produce_screen(produce._as_view(scenes[-1]["scene"])).kind == "popup_reward"
+
+
+def test_lesson_split_drink_title_requires_matching_effect():
+    path = next(DATA.glob("produce/runs/20261213-152543-*.json"), None)
+    if not path:
+        pytest.skip("private W12 lesson receipt absent")
+    state = produce.ProduceState.from_dict(json.loads(path.read_text()))
+    with (DATA/"produce/evidence"/path.stem/"events.jsonl").open() as log:
+        for row in map(json.loads, log):
+            if row["event"] == "scene":
+                view = produce._as_view(row["scene"])
+    _, name = produce._lesson_drink_receipt(view, state)
+    assert name == "アイスコーヒー"
+    view.find("集中+3").text = "集中+4"
+    assert not produce._lesson_drink_receipt(view, state)
