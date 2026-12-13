@@ -50,6 +50,32 @@ def compatible_slots(before, after):
     return bool(shared)
 
 
+def stable_subset(reads):
+    """A loose read can omit a label, never shift or replace one.
+
+    Compare all samples with one fullest hand. Per-pair tolerance alone
+    lets a sliding card move one bucket at a time for the entire window.
+    Use the one-bucket uncertainty already used when counting distinct slots.
+    """
+    reference = max((h["hand"] for h in reversed(reads)), key=len)
+    for field in ("turns_left", "hp", "genki", "score", "type", "mult"):
+        if len({h[field] for h in reads if h.get(field) is not None}) > 1:
+            return False
+    for h in reads:
+        hand = h["hand"]
+        if hand is reference:
+            continue
+        # Each observation must map to a different slot in the original
+        # order, including when the same title appears more than once.
+        remaining = iter(reference)
+        for name, x in hand:
+            if not any(abs(round(x/12)-round(y/12)) <= 1
+                       and resolve.card_key(name) == resolve.card_key(other)
+                       for other, y in remaining):
+                return False
+    return True
+
+
 def repeated_exam(before, after):
     """Can a fresh post-status HUD corroborate the preceding settled exam read?"""
     for hud in (before, after):

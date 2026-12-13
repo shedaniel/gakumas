@@ -143,3 +143,13 @@ The [reproduction steps](../docs/setup.md#measure-the-battle-read-changes) expla
 ### Battle recording overhead
 
 The recorder can preserve the same frame the controller read, including hand and turn observations made outside the normal screen reader. On 12 local saves of the archived 540 × 960 Week 4 hand, the median delay to the caller was **0.222 ms** and the longest was **0.799 ms**. The background worker finished each PNG outside the timed interval. This measures submission and copying on one host. It cannot establish total overhead during live play or guarantee an image for every decision.
+
+## Offline controller latency check
+
+**The 30-minute target remains unverified.** The [offline ledger](../tools/agent/produce_latency.py) matched each of the first run's 99 logged moves to a trace by time, turn and action. They comprised 88 card plays, eight drinks and three skips. The eight handoffs, including one interrupted midterm, requested a second per decision. Foreground search waited 33.43 seconds in total. Removing even that entire wait would leave 65:53 of active work.
+
+The first run took 66:27 of active time up to the photo stop. Reducing only the measured full-screen and regional reading waits by half would leave 45:34. A 75% reduction would leave 35:08. Hitting 30 minutes this way would require reducing those waits by **87.3%**, holding all other work fixed. The calculation retains 15:47 without detailed counters and excludes the 20:16 gaps. It does not add overlapping waits or credit any separate benchmark as observed live savings.
+
+**Inventory parsing.** On 58 saved inventory scenes, all 218 parsed rows matched the prior implementation with the same 1,045-name catalogue. Processor time fell from 21.55 to 1.22 seconds, a 94.3% reduction. A separate trial measured 20.33 to 1.16 seconds. These timings start after OCR. The second campaign logged 700 inventory pages over 38 passes, including repeated attempts. The 58 saved scenes are a convenience sample, so multiplying this gain across the whole campaign would be unreliable.
+
+**Continuity.** The separate inert route reached Home across all 18 weeks, with 74 accepted views and 59 authorized inputs. It omits most intermediate screens, uses a simulated clock and substitutes the battle handoff. Five separate timeout replays continued through the next action and observed effect. All 80 injected moving-hand or changed-label sequences waited for the new settled pair. These checks cannot predict elapsed time on a fresh unattended run. See the [reproduction steps](../docs/setup.md#measure-produce-controller-latency-offline).

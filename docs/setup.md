@@ -1231,3 +1231,17 @@ cargo test --offline --locked -j 1 -p gk-produce --lib sim::activity -- --test-t
 ```
 
 Arguments are activity week, simulated campaign seed, independent future seed and number of futures per scenario (at least two). The example uses one worker, two deals per pick, eight lesson rollouts and 128 exam rollouts per decision. Scenarios before the midterm can cost several times more because they cover every compatible removal reward separately. For a small W8 menu smoke test run `target/release/examples/activity_compare 8 13110000 17031400 2`. The Python summary is for reached, three-option W11 checkpoints with the outing as the aligned baseline. It checks matching worlds, unique seeds, unchanged midterm and paired statistics. Intervals are paired mean ±1.96 standard errors. The raw outputs include host-dependent timing.
+
+### Measure Produce controller latency offline
+
+Run from the root on the original host or provide the equivalent archived `journalctl -o cat` files from the same local timezone. Use the complete first campaign snapshots, the Agitato battle traces ending in 1797064890, 1797066028 and 1797067443, and the sparse campaign, timeout and inventory captures under `$GK_DATA`. The journal commands only export existing records. Keep them private.
+
+```sh
+export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1 GK_RUST_WORKERS=1
+journalctl --user -u gk-actions --since '2026-12-12 17:25:00' --until '2026-12-12 18:54:00' -o cat > /tmp/gk-latency-first.log
+journalctl --user -u gk-actions --since '2026-12-12 19:13:41' --until '2026-12-13 05:15:00' -o cat > /tmp/gk-journey-second.log
+uv run --offline --project server --no-sync --with pytest --with httpx2 -- python tools/agent/produce_latency.py --journal /tmp/gk-latency-first.log --second-journal /tmp/gk-journey-second.log --route --parser
+(cd server && uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_{produce_latency,exam_settle,timeout_journey,late_hud,battle_speed,exam_recovery_journey,road,road_resume,speed}.py)
+```
+
+Only `--journal` is required. The separate second journal counts inventory passes, including retries. The `--route` option uses local OCR and inert delivery for the sparse campaign, then five separate timeout replays. The `--parser` option compares each saved inventory page with the frozen matcher in `server/tests/agent/latency_reference.py` and rejects differing entries. An archived timing ledger can be built without the private images by omitting both replay options. [Read the measurements and bounds](../about/produce-timing-review.md#offline-controller-latency-check).

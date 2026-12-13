@@ -169,12 +169,31 @@ def name_key(text: str) -> str:
     return re.sub(r"(?<=[ァ-ヶ])[一—―−]", "ー", t)
 
 
+@lru_cache(maxsize=8)
+def _catalogue_keys(names: tuple[str, ...]):
+    """Cache only normalized catalogue strings. Preserve the first alias on ties."""
+    exact = {}
+    for n in names:
+        exact.setdefault(name_key(n), n)
+    return exact
+
+
 def best_name(text: str, names: list[str], least: float = 0.6) -> tuple[str | None, float]:
     t = name_key(text)
+    keys = _catalogue_keys(tuple(names))
+    if t in keys:
+        return (keys[t] if least <= 1.0 else None), 1.0
     best, score = None, 0.0
-    for n in names:
-        k = name_key(n)
-        s = 1.0 if t == k else SequenceMatcher(None, t, k).ratio()
+    chars = set(t)
+    for k, n in keys.items():
+        # Each matched character must belong to both strings. A tie cannot
+        # replace the first match. Return the exact best score even below least.
+        if chars.isdisjoint(k):
+            continue
+        bound = min(len(t), sum(c in chars for c in k))
+        if 2 * bound / (len(t) + len(k)) <= score:
+            continue
+        s = SequenceMatcher(None, t, k).ratio()
         if s > score:
             best, score = n, s
     return (best, score) if score >= least else (None, score)
@@ -215,16 +234,23 @@ def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
             out.append((found, len(t)))
             break
         best, score, used = None, 0.0, 0
-        for n in names:
-            k = name_key(n)
+        chars = set(t)
+        for k, n in _catalogue_keys(tuple(names)).items():
+            if chars.isdisjoint(k):
+                continue
+            # A candidate must share enough characters even with perfect
+            # ordering. The denominator increases with each longer cut.
+            common = sum(c in chars for c in k)
             for cut in range(max(2, len(k) - 2), min(len(t), len(k) + 2) + 1):
+                if 2 * common / (cut + len(k)) < max(0.6, score):
+                    break
                 s = SequenceMatcher(None, t[:cut], k).ratio()
                 if s > score or (s == score and cut > used):
                     best, score, used = n, s, cut
-            for size in range(min(4, len(k) - 1), len(k)):  # a cut-off label: the name's first `size` characters
-                if size < 3:
-                    continue
+            for size in range(max(3, min(4, len(k) - 1)), len(k)):
                 for cut in range(max(2, size - 2), min(len(t), size + 1) + 1):
+                    if 2 * common / (cut + size) < max(0.75, score):
+                        break
                     s = SequenceMatcher(None, t[:cut], k[:size]).ratio()
                     if s >= 0.75 and (s > score or (s == score and cut > used)):
                         best, score, used = n, s, cut
@@ -1279,9 +1305,12 @@ def _split_wide_entry(t: str, names: list[str], loose: bool) -> tuple[str, str] 
         return None
     nk_full = name_key(stripped)
     if names and nk_full:
-        for cand in sorted(names, key=lambda n: len(name_key(n)), reverse=True):
-            ck = name_key(cand)
-            if ck and len(ck) >= 2 and nk_full.startswith(ck) and not is_effect_line_name(cand):
+        keys = _catalogue_keys(tuple(names))
+        # A matching title must be a prefix. Walk longest first, retaining
+        # the catalogue's first match for normalized aliases.
+        for size in range(len(nk_full), 1, -1):
+            ck = nk_full[:size]
+            if (cand := keys.get(ck)) and not is_effect_line_name(cand):
                 matched = 0
                 end_pos = 0
                 for idx, ch in enumerate(stripped):
@@ -3825,7 +3854,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             sig = (hud["turns_left"], tuple((resolve.card_key(n), round(x / 12)) for n, x in hud["hand"]), hud["hp"])
             if hud.get("lesson_dial"):
                 sig += (hud["score"],)
-            if sig == last:  # the same twice in a row: settled
+            produce = getattr(r, "road_produce", False)
+            if sig == last and (not produce or exam_observation.stable_subset([previous, hud])):
                 if previous and corroborated_hud(previous, hud):
                     hud["double_checked"] = True
                 return counted(hud, [hud])
@@ -3841,7 +3871,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                                      ("hand_changed", last[1] != sig[1])):
                     if changed:
                         checks[key] += 1
-            if last and turns_ok and hp_ok and exam_observation.compatible_slots(last[1], sig[1]):
+            if (last and turns_ok and hp_ok and exam_observation.compatible_slots(last[1], sig[1])
+                    and (not produce or exam_observation.stable_subset([*loose, previous, hud]))):
                 loose.append(hud)
                 if len(loose) >= 3:
                     best = dict(max(loose, key=lambda h: (len(h["hand"]), h.get("turns_left") is not None, h.get("hp") is not None)))

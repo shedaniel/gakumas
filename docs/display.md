@@ -524,3 +524,7 @@ In the Week 14 timeout trace a temporary second upgrade rendered 楽観的++ in 
 ### W11 outing receipt check
 
 The Agitato 20261212-091931 continuation shows `30/45 25` in the first guard summary for ライブに行きます, then 眠気, then `45/45 | 25`, a drink reward and a card-change picker. The surrounding campaign history establishes W11. This resumed segment alone incorrectly labels the week as 1. Both pinned late Sense menus support that unpaid path. These summaries do not identify which replacement family was offered. The pinned suggestion grants 眠気 separately from the change text, so reading the description alone would miss a card.
+
+### Moving hands in the offline stress replay
+
+The W4, W10 T2/T4, W14 and W18 timeout archives supplied five original hands for the movement test. Injected successive one-bucket shifts caused the old reader to return after the fourth still-moving observation on all five fixtures. The check now waits through continued motion, conflicting variants or changes in resources. Verified stationary partial reads can still recover a missing label. These perturbations test possible failure paths and do not establish their live frequency.
