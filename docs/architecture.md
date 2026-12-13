@@ -3177,3 +3177,5 @@ For a live decision, check the ranked choices in the terminal report. A simulate
 After a verified Legend acquisition, a matching single card reveal can acknowledge the printed card title once. The controller records receipt_only and keeps the original deck count.
 
 For terminal map comparisons, missing stat columns can use multiple OCR reads at two scales and two contrast settings. At least two valid values must agree without conflict. The ordinary stat plausibility checks and fresh post-comparison check remain active.
+
+A campaign comparison copies decision state without the asynchronous weekly forecast task. Applying the comparison retains newly published weekly estimates. The W11 140710 replay exercises confirmation of the previously selected allowance while the display worker is active.

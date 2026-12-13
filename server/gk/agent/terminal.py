@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import ContextVar
-from copy import deepcopy
+from copy import copy, deepcopy
 import json
 import time
 from pathlib import Path
@@ -196,6 +196,15 @@ def activity(state, options, deals):
                                            best.reason, tuple(ranked)), report
 
 
+def _trial_state(state):
+    """Isolate planner edits without copying the asynchronous weekly display worker."""
+    trial = copy(state)
+    trial.__dict__ = deepcopy({key: value for key, value in vars(state).items()
+                               if not key.startswith("_weekly_") and key != "weekly_forecasts"})
+    trial.weekly_forecasts = deepcopy(state.weekly_forecasts)
+    return trial
+
+
 async def scout(run, view, state, deals, guard):
     """No coordinates or debit authorizations enter the cache. Reparse after slow work."""
     from gk.agent import produce
@@ -208,7 +217,7 @@ async def scout(run, view, state, deals, guard):
     session = dict(cache=cache, keys=[], fresh=False, miss=False)
     token = _session.set(session)
     try:
-        trial = deepcopy(state)
+        trial = _trial_state(state)
         task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
         started = time.monotonic()
         try:
@@ -227,14 +236,14 @@ async def scout(run, view, state, deals, guard):
             if fresh.ts <= after or guard.classify(fresh).dangerous:
                 raise Failed("unsafe or stale post-simulation screen")
             session.update(fresh=True, keys=[])
-            trial = deepcopy(state)
+            trial = _trial_state(state)
             checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
             if (session["keys"] != before or checked["screen"] != report["screen"]
                     or not checked.get("planned_tap")
                     or checked["planned_tap"]["label"] != report["planned_tap"]["label"]):
                 raise Failed("campaign offer changed during calculation")
             view, report = fresh, checked
-        state.__dict__.update(vars(trial))
+        state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
         return view, report
     finally:
         _session.reset(token)

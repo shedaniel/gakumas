@@ -100,3 +100,37 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
         else:
             raise AssertionError("changed balance accepted")
         assert state.p_points == 150 and len(calls) == 2
+
+
+def test_weekly_forecast_worker_survives_activity_confirmation():
+    import asyncio
+    import os
+    import pytest
+    from pathlib import Path
+    from gk.agent import produce
+
+    data = Path(os.environ.get("GK_DATA", "../data"))
+    source = next(data.glob("produce/runs/20261213-140710-*.json"), None)
+    if not source:
+        pytest.skip("private W11 allowance menu absent")
+    state = ProduceState.from_dict(json.loads(source.read_text()))
+    from gk.agent import activity_schedule
+    event = state.history[-1]
+    activity_schedule.sent(state, event["recommendation"], event["ts"])
+    with (data/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+        for row in map(json.loads, log):
+            if row["event"] == "scene":
+                view = produce._as_view(row["scene"])
+
+    async def check():
+        state._weekly_task = asyncio.current_task()
+        async def scout(run, view, trial, deals, guard):
+            assert not hasattr(trial, "_weekly_task")
+            state.weekly_forecasts = [{"week": 11}]
+            return produce.scout_scene(view, trial, guard=guard)
+        with patch.object(produce, "_scout_live_scene", scout):
+            _, report = await terminal.scout(NS(), view, state, 32, produce.ProduceGuard())
+        assert report["planned_tap"]["label"] == "活動支給"
+        assert state._weekly_task is asyncio.current_task()
+        assert state.weekly_forecasts == [{"week": 11}]
+    asyncio.run(check())
