@@ -581,3 +581,5 @@ In the W12 lift ending 1797174397488134743 the trained エキサイト+ tooltip 
 W12 segment 150522 showed 開始する between schedule confirmation and the brief reappearance of the same lesson without its SP badge. The controller checks the exact confirmation action, week and timestamps and preserves the original SP selection.
 
 In W12 segment 151026 the dim 最高傑作 vanished from alternating hand reads. Higher contrast on the detected hand row recovered the missing title on three saved frames. The controller requires agreeing consecutive reads before resuming decisions.
+
+W12 segment 151548 showed 眠気 at the start of a four-card hand. The strip detector shifted every center right. If the strips disagree, the controller can instead use a complete row of distinct full-frame title positions matching all rack identities. The local regression uses the 20261213-151548-w12 image in produce/reviews.

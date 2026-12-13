@@ -262,3 +262,17 @@ def test_dim_legend_label_on_two_independent_lesson_frames():
         hud = dict(frame=frame, hand=[(name,frame.shape[1]*i) for name,i in zip(names, (.2,.5))])
         hand = asyncio.run(road.lesson_contrast_hand(run, hud, names))
         assert [n for n,x in hand] == names
+
+
+def test_lesson_dark_first_card_does_not_shift_the_other_slots():
+    from gk.agent.reader import Reader
+    folder = CONFIG.data / "produce/reviews"
+    path = folder / "20261213-151548-w12.jpg"
+    if not path.is_file():
+        pytest.skip("private W12 lesson hand absent")
+    frame = cv2.imread(str(path))
+    run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
+    hud = asyncio.run(road._read_lesson_hud(run, frame, sorted(road.load_cards()),
+                                            {"clear_score":190, "perfect_score":400}))
+    assert [name for name, _ in hud["hand"]] == ["眠気", "なりきりデビル", "スリリング", "軌道修正+"]
+    assert hud["turns_left"] == 3 and hud["score"] == 155

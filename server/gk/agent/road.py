@@ -533,9 +533,9 @@ async def _verified_lesson_x(r: Run, s: sim.State, index: int, hud: dict,
     return x
 
 
-def visible_exam_slots(view, frame, labels):
+def visible_exam_slots(view, frame, labels, *, lesson_row=None):
     """A full OCR row may read dark labels more accurately than the grouped strips."""
-    row = battle_targets.hand_and_skip(frame).get("hand")
+    row = lesson_row or battle_targets.hand_and_skip(frame).get("hand")
     if not row or not battle_skip_button(view) or view.find("SELEC"):
         return []
     _, top, _, height = row
@@ -548,6 +548,11 @@ def visible_exam_slots(view, frame, labels):
             label = label[:-1]
         return resolve.card_key(label)
 
+    if lesson_row and any(e.kind in ("text", "button", "icon")
+                          and top <= e.centre[1]*frame.shape[0] <= top+height
+                          and resolve.rules_canonical("card", e.text) and variant(e.text) not in keys
+                          for e in view.elements):
+        return []
     visible = sorted((e.centre[0]*frame.shape[1], keys[variant(e.text)])
                      for e in view.elements if e.kind in ("text", "button", "icon")
                      and e.box[2] > 0 and top <= e.centre[1]*frame.shape[0] <= top+height
@@ -648,8 +653,9 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                 view = View.parse({"ts": time.time(), **raw})
                 if _battle_recorder(r) is not None:
                     hud["evidence_obstructed"] = _obstructed_scene(view)
-                labels = aligned_hand_labels(view, f.shape[1],
-                                             (*regions["hand"][:4], f.shape[0]), bands, labels, raw_labels=hand)
+                aligned = aligned_hand_labels(view, f.shape[1],
+                                              (*regions["hand"][:4], f.shape[0]), bands, labels, raw_labels=hand)
+                labels = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
         else:
             # A dark 眠気 label can be invisible to the band detector.
             for band in bands:
