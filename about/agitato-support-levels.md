@@ -36,6 +36,40 @@ Both [offline setups](../docs/setup.md#reconstruct-the-two-agitato-formations) r
 
 The second rental matches 仲良しアルバム and the increase from 132 to 197 Vocal. The owned copy was level 50. Only the first rental can pay the +37 Visual reward. The inferred [memory set](agitato-memory-review.md) uses #174 at the start and #4, #54 and #81 after a passed midterm. The three later cards are visible in both campaigns. The equipped IDs remain uncertain. The reconstruction restores the Dance SP effect on #4 and Visual recovery on #81 from the raw scans and treats the extra Dance on #81 as a duplicated Vocal reading. These adjustments stay in the comparison. The two upgrades visible by week four are assumed present at the start. Each class can add 眠気 through its own choice. The recorded second midterm had exactly one.
 
+## Which changes improved whole campaigns?
+
+**The strongest challenger uses resources already owned.** Swap お嬢様、失礼いたします for ほら、一緒に持と♪ at level 50, and move シュプレヒコール+ to the start with #172 in place of #54. Keep #174, #4 and #81 and the same level-60 Vocal rental. This trades 52 opening Vocal and a Vocal SP bonus for 40 P and 7.5 points of Dance growth. The memory change adds 5 / 15 / −5 starting stats and costs 1.4 points of Dance growth.
+
+| On 48 fresh matched starts | Current | Challenger |
+|---|---:|---:|
+| Mean evaluation including failures | 15,717 | 16,592 |
+| Lower tenth percentile | 13,266 | 13,352 |
+| Passed | 33 | 39 |
+| SS+ or higher | 9 (18.75%) | 15 (31.25%) |
+| SSS+ | 0 | 0 |
+
+The challenger scored higher on 30 starts and lower on 18. Its mean gain was **875 evaluation** with an approximate paired 95% interval of +72 to +1,678. It added 12 SS+ finishes on starts where the current lineup missed and lost six where the current lineup succeeded. The difference of **+12.5 percentage points** has an interval from −4.6 to +29.6. The evidence for higher average scores is stronger than the evidence for more SS+ finishes. The live lineup remains unchanged.
+
+The [study](../docs/setup.md#compare-owned-agitato-formations) screened eight alternatives on eight starts each, then compared only the highest average challenger against the current lineup on the fresh starts above. The other options included a Visual growth swap, alternate memory grants and the four previously saved recommendations. Both changes in the winner were tested together on the fresh starts. We cannot attribute the gain to either one alone or rule out stronger combinations. Both used the same rental, orange medal after passing, five available redraws and no retry. The intervals cover variation across simulated starts. [Uncertain event timing](agitato-simulator.md) and inferred memory effects can still change the result.
+
+### Larger check on 512 matched starts
+
+**Prefer the combined change for the next offline comparisons.** It raised both average evaluation and SS+ frequency in the [larger study](../docs/setup.md#confirm-the-formation-change-on-512-starts). The challenger was fixed before running it on the 512 starts in the [published baseline](agitato-validation.md). Those starts are separate from the screening and 48-pair tests. This compares formations with the same shopping policy.
+
+| Result | Current | Dance support and earlier #172 |
+|---|---:|---:|
+| Mean evaluation | 15,341 | 16,180 |
+| Tenth percentile | 12,185 | 13,114 |
+| Passed | 326/512 | 377/512 |
+| SS+ or higher | 82/512 (16.02%) | 126/512 (24.61%) |
+| SSS or higher | 27/512 | 44/512 |
+| SSS+ | 0/512 | 0/512 |
+| Medal qualified among final entrants | 421/500 | 474/506 |
+
+Evaluation rose by **839 points** with an approximate paired 95% interval of +545 to +1,133. SS+ improved by **8.59 percentage points** (+4.19 to +13.00). The challenger gained 90 SS+ finishes and lost 46. It finished one qualifying card short 20 times versus 48, but 114 qualifying decks still failed. Its best result was 22,721. These are simulated results.
+
+The separate [candidate report](../tools/exam/agitato_dance_early.json) passed both setup reader checks without game input. It leaves the active recommendation unchanged. The reader handles five owned cards and four memories. It cannot ensure the same friend rental will be offered or selected. Check [the report assumptions](../docs/setup.md#check-the-separate-slot-20-report) before relying on this comparison.
+
 ## The cost of freeing a slot
 
 - **Visual.** 体当たりのラブコール retains the +21 points of Vi SP chance from 新たな挑戦の成功ですわ！. At 41 it still gives +5.4 growth points. Going to 45 raises growth to +5.9 and costs **15,720 EXP from 40**. On the [earlier observed route](agitato-supports.md), the Lv41 swap projects **−22 to +8 Vi before the final** and **−5 to +25 after**. Lv45 gives **−17 to +13 before**, **0 to +30 after**. These include the lost 52 opening Vi, five assumed active-card rewards, the difference between second events and one to three lost class triggers. They exclude the lost 2–6 HP, the missed random upgrade and any effect of adding お姉ちゃんだもの！. Upgrading a card and deciding to equip it are separate decisions.

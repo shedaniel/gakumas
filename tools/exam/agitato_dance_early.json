@@ -1,0 +1,113 @@
+{
+  "idol": "葛城リーリヤ【Agitato】",
+  "idol_id": "i_card-kllj-3-022",
+  "plan": "センス",
+  "preset_slot": 20,
+  "supports": [
+    {
+      "id": "s_card-3-0007",
+      "name": "まるで王子様みたいな",
+      "plan": "フリー",
+      "level": 40,
+      "limit_break": 0
+    },
+    {
+      "id": "s_card-3-0111",
+      "name": "小悪魔になっちゃえ♪",
+      "plan": "センス",
+      "level": 40,
+      "limit_break": 0
+    },
+    {
+      "id": "s_card-3-0025",
+      "name": "新たな挑戦の成功ですわ！",
+      "plan": "フリー",
+      "level": 40,
+      "limit_break": 0
+    },
+    {
+      "id": "s_card-3-0070",
+      "name": "おい、来てやったぞ！",
+      "plan": "センス",
+      "level": 40,
+      "limit_break": 0
+    },
+    {
+      "id": "s_card-3-0017",
+      "name": "ほら、一緒に持と♪",
+      "plan": "フリー",
+      "level": 50,
+      "limit_break": 2
+    }
+  ],
+  "memories": [
+    {
+      "idx": 174,
+      "plan": "センス",
+      "idol_card_id": "i_card-ttmr-1-000",
+      "card": {
+        "id": "p_card-01-men-2_037",
+        "name": "存在感+",
+        "after_midterm": false
+      }
+    },
+    {
+      "idx": 4,
+      "plan": "センス",
+      "idol_card_id": "i_card-hkne-3-000",
+      "card": {
+        "id": "p_card-01-men-3_006",
+        "name": "国民的アイドル+",
+        "after_midterm": true
+      }
+    },
+    {
+      "idx": 172,
+      "plan": "センス",
+      "idol_card_id": "i_card-hski-1-000",
+      "card": {
+        "id": "p_card-01-act-2_001",
+        "name": "シュプレヒコール+",
+        "after_midterm": false
+      }
+    },
+    {
+      "idx": 81,
+      "plan": "センス",
+      "idol_card_id": "i_card-ssmk-3-000",
+      "card": {
+        "id": "p_card-01-act-3_049",
+        "name": "至高のエンタメ+",
+        "after_midterm": true
+      }
+    }
+  ],
+  "rental_support": {
+    "id": "s_card-3-0122",
+    "name": "こんなお写真もありますわ",
+    "level": 60,
+    "limit_break": 4
+  },
+  "challenge": [
+    "メイクアップミラー",
+    "はつぼし手鏡（紫）",
+    "初星名刺ケース（橙）"
+  ],
+  "producer_level": 60,
+  "assessment": {
+    "study": "agitato_formation_confirmation.jsonl",
+    "arm": "dance_early",
+    "starts": 512,
+    "mean_evaluation": 16179.92,
+    "ss_plus": {
+      "k": 126,
+      "n": 512,
+      "pct": 24.61,
+      "wilson95": [
+        21.08,
+        28.52
+      ]
+    },
+    "note": "The slot reader selects owned supports and memories only. Rental and challenge items are separate."
+  }
+}

@@ -692,6 +692,43 @@ cargo test --release -j2 -p gk-produce --test formation second_class_and_midterm
 
 The first command after the export checks separation of starting cards and later grants without local data. The next checks both against the master. The final command additionally needs the December 12 UTC Agitato JSON segments 101342, 101537 and 155535 under `$GK_DATA/produce/runs` and `$GK_DATA/road/traces/葛城リーリヤ【Agitato】-produce-midterm-1797087333.config.json`. It checks rental evidence, the class receipt, one 眠気 at the actual midterm and three subsequent grants. The archived files are private and must be restored from the dated snapshot.
 
+### Compare owned Agitato formations
+
+Run `python3 tools/exam/agitato_formations.py` from the project root to validate the [archived trials](../tools/exam/agitato_formations.jsonl) and print their paired results. Only Python's standard library is needed. For a fresh simulation, restore the master, rules and [formation inputs](#reconstruct-the-two-agitato-formations), `$GK_DATA/models/q_v2.npz`, and the private 2026-12-12 `$GK_DATA/inventory/supports.json` (12:27:27 JST, 99) and `memories.json` (12:39:30 JST, 177). No live loadout file is used. The simulator uses two outer workers with one inner worker each.
+
+```sh
+export GK_DATA="$PWD/data"
+nice -n 10 cargo build --release -j2 -p gk-produce --example agitato_formations
+nice -n 10 target/release/examples/agitato_formations tools/exam/agitato_formations.jsonl
+out=$(mktemp)
+nice -n 10 target/release/examples/agitato_formations >"$out"
+python3 tools/exam/agitato_formations.py "$out"
+```
+
+With a trial file argument the Rust example checks every archived evaluation of 18,000 or higher against a fresh run, requiring the exact score and a pass. Without one it runs 168 full starts, including failed campaigns. The report checks the two seed blocks, formation identities across stages, rental parity and paired arithmetic. See [selection rules](decision-policy.md#owned-agitato-formation-study).
+
+### Confirm the formation change on 512 starts
+
+`python3 tools/exam/agitato_formation_confirmation.py replay` joins [the challenger](../tools/exam/agitato_formation_confirmation.jsonl) to the [original baseline](../tools/exam/agitato_validation_baseline.jsonl). The files include every start. No account data is needed for replay. Run `python3 -m unittest discover -s tools/exam -p test_agitato_formations.py` to check both archived studies and rejection of mismatched controls.
+
+To repeat the experiment, first restore the [dated inventory](#compare-owned-agitato-formations) and run the [slot 20 baseline](#validate-agitato-slot-20-offline) through its 512 Current trials. Keep the same shell, `GK_DATA`, build tree, source, model and inputs. The commands below reuse the full control traces in `$out/baseline`. They run four challenger workers. To resume after interruption repeat the same `run` command.
+
+```sh
+nice -n 10 cargo build -j 2 --locked --release --target-dir "$out" -p gk-produce --example agitato_formations
+formation="$out/release/examples/agitato_formations"
+study=tools/exam/agitato_formation_confirmation.py
+nice -n 10 python3 "$study" run "$formation" "$out/baseline" "$out/dance"
+python3 "$study" audit "$out/baseline" "$out/dance"
+```
+
+For a single start use `"$formation" dance_early SEED` or `"$formation" current SEED`, substituting a decimal seed. Replace SEED with `config` to inspect the inputs. Only with the original raw baseline can `audit --export PATH` create a new compact challenger archive against the committed control, as this checks every control row including timings. The reported study linked both wrappers to the same archived release libraries and compiled the corrected seven-card formation loader separately because the old library embedded an extra 眠気. Current source already embeds the correction. The original gk-produce library SHA-256 was `6f207223429e5ad1d404387f3e9158dfb2371ac24aadb778864c80241b2093b5`.
+
+### Check the separate slot 20 report
+
+From the project root with the dated inventory, master, server environment and default release extension, run `GK_DATA="$PWD/data" PYTHONPATH=server server/.venv/bin/python tools/exam/agitato_candidate.py`. This verifies [agitato_dance_early.json](../tools/exam/agitato_dance_early.json) using the actual slot reader and both dry-run setup steps with no game transport. If the separate report is missing, append `--create` to create it exclusively at that path. The script never overwrites it. The check requires the exact December inventory digests. A new scrape can reorder indices and requires a fresh identity comparison.
+
+The optional explicit report path is `/home/shedaniel/.t3/projects/gakumas/tools/exam/agitato_dance_early.json` in the reference checkout. It is outside `$GK_DATA/produce/loadout.json`. Do not interpret a successful read as evidence that the separate rental picker found the level-60 0122 or that the game applied any changes.
+
 ### Compare Agitato memories offline
 
 From the repo root use the existing release `gk-py`, exam rules, `data/models/q_v2.npz`, master extract at `1d29cc81` and the December 12 archive. Restore the 12:39 JST `data/inventory/memories.json` and `data/inventory/raw/memories/{004,081}.json`, `data/produce/runs/20261212-<stamp>-*Agitato*.json` for 082537, 085909, 101342 and 101537, `data/produce/reviews/20261212-175135.stage.json`, and Agitato files in `data/road/traces/` ending 1797064890, 1797066028, 1797067443, 1797071374 and 1797072730 (JSONL and companion config JSON). The optional `data/produce/loadout.json` is printed for comparison only. The [report](../about/agitato-memory-review.md) uses the four IDs from the December 12 18:03 file even if the local recommendation changes.
