@@ -77,10 +77,11 @@ class ValidationTest(unittest.TestCase):
 
     def test_matched_screening_rule(self):
         base = [av.compact(fixture(i, 18), "Current", i) for i in range(2)]
-        self.assertFalse(av.paired(base, base)["advance_to_confirmation"])
+        self.assertFalse(av.paired(base, base, screen=True)["advance_to_confirmation"])
         alt = [{**row, "failed_week": None, "evaluation": 23001} for row in base]
-        self.assertTrue(av.paired(base, alt)["advance_to_confirmation"])
+        self.assertTrue(av.paired(base, alt, screen=True)["advance_to_confirmation"])
+        self.assertNotIn("advance_to_confirmation", av.paired(base, alt))
         alt[0]["rare"] = 20
-        self.assertFalse(av.paired(base, alt)["advance_to_confirmation"])
+        self.assertFalse(av.paired(base, alt, screen=True)["advance_to_confirmation"])
         with self.assertRaises(ValueError):
             av.paired(base, alt[::-1])

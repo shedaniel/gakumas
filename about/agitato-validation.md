@@ -19,6 +19,21 @@ Mean evaluation was 15,341 including partial scores at midterm failure. The midd
 
 The [512 saved results](../tools/exam/agitato_validation_baseline.jsonl) took 348 seconds on five workers on December 13, 2026. The baseline used the 14:31 JST simulator build with the corrected seven-card formation loaded separately before testing. It included the reconciled class and lesson rewards, lesson rounding, memory triggers and copy-specific training. The later experiments use a separate build and separate seeds.
 
+## Which changes earned a larger test?
+
+The [pilot](../tools/exam/agitato_validation_pilot.jsonl) gave each approach the same 32 fresh starts. The integrated build first reproduced the five timing histories from the baseline build. No pilot reached SSS+.
+
+| Approach | Pass | SS+ or higher | SSS or higher | Medal | Mean evaluation | Wall time |
+|---|---:|---:|---:|---:|---:|---:|
+| Current | 20 | 6 | 0 | 28 | 15,674 | 19 s |
+| Cheapest qualifying card at the first shop | 23 | 6 | 2 | 32 | 16,193 | 20 s |
+| Rank later choices by projected evaluation | 22 | 9 | 5 | 27 | 16,411 | 21 s |
+| Forecast first-shop purchases | 20 | 5 | 1 | 30 | 15,919 | 39 s |
+
+Only the cheapest purchase qualified for confirmation. Compared with current shopping it gained nine passes and lost six. Mean evaluation rose 519 points with a paired standard error of 588. The forecast took about twice as long as current shopping and lost one SS+ result. Its mean gain was 245 points with a standard error of 520.
+
+Ranking later choices by projected evaluation gained three SS+ and five SSS results. The mean gain was 738 points with a standard error of 455. One fewer medal qualification ruled it out under the original criteria. The separate follow-up on 128 new starts was requested after seeing these gains. It is exploratory and cannot authorize adoption.
+
 ## What was held fixed
 
 The second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.

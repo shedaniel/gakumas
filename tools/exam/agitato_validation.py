@@ -18,7 +18,7 @@ from agitato_rerolls import interval
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("GK_DATA", ROOT / "data")).resolve()
-SIZES = {"smoke": 5, "baseline": 512, "pilot": 32, "confirmation": 512}
+SIZES = {"smoke": 5, "baseline": 512, "pilot": 32, "confirmation": 512, "exploratory": 128}
 ARMS = ("Current", "Cheapest", "Projected", "Evaluation")
 MEDAL = "はつぼしメダル（橙）"
 CUTS = {"SS+": 18000, "SSS": 20000, "SSS+": 23000}
@@ -95,6 +95,7 @@ def compact(report, arm, seed):
 def check_design(design):
     arm, phase = design["arm"], design["phase"]
     require(arm in ARMS and (phase != "baseline" or arm == "Current"), "invalid arm")
+    require(phase != "exploratory" or arm in ("Current", "Evaluation"), "reserved exploratory seeds")
     require(design["seeds"] == seeds(phase), "modified schedule")
     config = design["config"]
     expected = dict(idol="葛城リーリヤ【Agitato】", producer_level=60, midterm_item=MEDAL, start_choice="Whey",
@@ -201,10 +202,10 @@ def compare(left, right):
             require(x["kind"] == y["kind"] and all(
                 abs(u/x["rival_mult"] - v/y["rival_mult"]) <= 1
                 for u, v in zip(x["rivals"], y["rivals"], strict=True)), "unmatched rivals")
-    return paired(left[1], right[1])
+    return paired(left[1], right[1], screen=a["phase"] == "pilot")
 
 
-def paired(control, candidate):
+def paired(control, candidate, *, screen=False):
     require([r["seed"] for r in control] == [r["seed"] for r in candidate], "unmatched rows")
     result = {}
     for key in [*metrics(control[0]), "evaluation", "seconds"]:
@@ -214,6 +215,8 @@ def paired(control, candidate):
         result[key] = dict(delta=round(statistics.mean(differences), 3),
                            se=round(statistics.stdev(differences) / len(differences)**.5, 3),
                            wins=sum(x > 0 for x in differences), losses=sum(x < 0 for x in differences))
+    if not screen:
+        return result
     result["advance_to_confirmation"] = (
         result["evaluation"]["delta"] > 0
         and min(result[m]["delta"] for m in ("pass", "SS+", "medal")) >= 0
@@ -246,7 +249,7 @@ def replay(path):
     groups = dict(zip(arms, zip(*rows, strict=True), strict=True))
     output = {arm: summary(runs) for arm, runs in groups.items()}
     for arm in arms[1:]:
-        output[arm + " minus Current"] = paired(groups["Current"], groups[arm])
+        output[arm + " minus Current"] = paired(groups["Current"], groups[arm], screen=control["phase"] == "pilot")
     return output
 
 

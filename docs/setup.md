@@ -1029,7 +1029,9 @@ Use fresh output directories on a filesystem supporting hard links. The default 
 
 For a candidate passing the [pilot criteria](architecture.md#held-out-agitato-campaigns), run the same two `run` commands for Current and that arm with `confirmation` in place of `pilot`, in fresh directories. Use `report CONTROL --compare CANDIDATE` on those two directories. Keep the executable and inputs unchanged across matched arms. The confirmation schedule is single use. Reserve a new versioned seed schedule before testing subsequent tuned policies.
 
-For the [recorded results](../about/agitato-validation.md), the compact evidence needs Python alone. Run `python3 tools/exam/agitato_validation.py replay tools/exam/agitato_validation_baseline.jsonl` and repeat with `agitato_validation_pilot.jsonl`. Check the stored configuration and input digests before attributing differences to a policy change. Rebuilding the executable can change its digest.
+The recorded confirmation pairs Current with Cheapest. For the separate post-hoc check run `python3 "$tool" run "$runner" exploratory Current "$out/explore-current" --workers 1`, then repeat with `Evaluation` and a fresh `"$out/explore-evaluation"` folder. Compare them with `python3 "$tool" report "$out/explore-current" --compare "$out/explore-evaluation"`. This exploratory check does not qualify an arm for promotion.
+
+For the [recorded results](../about/agitato-validation.md), the compact evidence needs Python alone. Run `python3 tools/exam/agitato_validation.py replay tools/exam/agitato_validation_baseline.jsonl` and repeat with `agitato_validation_pilot.jsonl`, `agitato_validation_confirmation.jsonl` or `agitato_validation_exploratory.jsonl`. Run `python3 tools/exam/agitato_validation_chart.py "$out/baseline.html"` to create a T3 chart of the 512 baseline outcomes against the targets. Use `--confirmation` with a fresh output path to include the second set of 512 pairs. Check the stored configuration and input digests before attributing differences to a policy change. Rebuilding the executable can change its digest.
 
 ### Offline first shop pilot
 
