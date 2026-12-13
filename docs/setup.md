@@ -970,6 +970,30 @@ Set `GK_PRODUCE_EVIDENCE=full` in the environment of both `gk-actions` and `gk-p
 
 From `server/` run `GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_full_evidence.py tests/agent/test_battle_evidence.py tests/agent/test_exit_evidence.py`. These tests use temporary directories and an inert transport. The archived exit test needs the original 200548 chain and completed summary. The other full-mode tests cover privacy, image and metadata boundaries, mirror RNG, setup intent and repeated reconstruction from checkpoints. [Record format](architecture.md#guarded-produce-observation-archive).
 
+#### Replay a linked Produce with the current simulator
+
+Run at the project root after the recorder has closed. Set `GK_DATA` to the archive root. Keep original run JSON, matching `produce/evidence/<run_id>/events.jsonl`, `road/traces/*.jsonl` and their exact `.config.json` snapshots. Use the normal server Python, compiled rule files, master extracts and an existing `gk-py` extension. The optional prebuilt `target/debug/examples/grade_observation` is described under [final evaluation](#replay-a-final-produce-evaluation-offline). The tool never builds dependencies or uses a game connection. The following commands write only new local reports and an exclusive manifest, with no saved inputs changed.
+
+```sh
+export GK_DATA="$PWD/data" GK_RUST_WORKERS=1 OPENBLAS_NUM_THREADS=1
+out=$(mktemp -d)
+tool=tools/agent/produce_replay.py
+server/.venv/bin/python "$tool" latest --repeat 2 --manifest-out "$out/inputs.json" > "$out/replay.json"
+server/.venv/bin/python "$tool" --manifest "$out/inputs.json" --repeat 2 > "$out/again.json"
+cmp "$out/replay.json" "$out/again.json"
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["summary"])' "$out/replay.json"
+```
+
+Substitute a unique run-ID prefix, root or continuation for `latest`. The historical second Agitato campaign uses `20261212-101537` through `20261212-201257`. Selector resolution follows explicit links, excluding dry runs. The unlinked setup attempt at 101342 stays separate. Missing parents, forks, overlapping segments, a running segment, changed trace prefixes, changed pinned files or nondeterministic repeats return status 2. Status 0 means a report was produced. Inspect `summary.unknown_by_kind`, `summary.divergence_by_kind`, `summary.first_battle_difference` and `draw_explained` before drawing conclusions. Empty or incomplete battle evidence does not establish agreement.
+
+Keep the manifest with a private copy of the source data and matching checkout, master, rules and binaries for exact reproduction. The manifest hashes the files consumed and pins the run. It cannot restore overwritten files. To evaluate a new engine deliberately, retain the old report and run again with a new output directory and no prior manifest. Compare the two reports by trace filename and move. Do not edit the original archive to make an older manifest pass.
+
+For regression checks run from `server/` with the same data environment.
+
+```sh
+uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_replay.py tests/agent/test_full_evidence.py tests/agent/test_timeout_journey.py tests/agent/test_exam_recovery_journey.py tests/exam/test_traces.py
+```
+
 #### Replay the Week 11 activity
 
 Deploy `server/gk/agent/activity_schedule.py` with `produce.py` and `campaign_state.py`. From `server/` run `GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_activity_schedule.py tests/agent/test_campaign_replay.py`. Restore the local 20261212-160414 Agitato JSON and the sparse replay fixtures. Original Week 11 frames are unavailable. The replay uses the journal’s option identities and selected control boxes, with synthetic placement of missing controls. The disturbed case must cross five partial menus without choosing rest.

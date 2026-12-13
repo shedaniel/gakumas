@@ -528,3 +528,7 @@ The Agitato 20261212-091931 continuation shows `30/45 25` in the first guard sum
 ### Moving hands in the offline stress replay
 
 The W4, W10 T2/T4, W14 and W18 timeout archives supplied five original hands for the movement test. Injected successive one-bucket shifts caused the old reader to return after the fourth still-moving observation on all five fixtures. The check now waits through continued motion, conflicting variants or changes in resources. Verified stationary partial reads can still recover a missing label. These perturbations test possible failure paths and do not establish their live frequency.
+
+### Agitato midterm draw discrepancy
+
+The T2 image `data/produce/reviews/20261212-reopen-w10t2.jpg` shows the player in sixth with zero points, 25 HP and 11 shield. The full-screen OCR omitted the player score. Both the last T1 decision and the T2 continuation in trace 1797087333 recorded zero. The T1 lift read 一発勝負, with the shorter alias 発勝負 in the hand. The following observed draw explains the 597-point simulation difference in the [worked replay](../about/produce-agent.md#finding-simulator-disagreements-after-a-run). A separate W18 reading fell from 63,984 to 77. The replay treats it as an unreliable transition.

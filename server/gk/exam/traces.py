@@ -633,7 +633,7 @@ def _status_pairs(s: sim.State, st: dict) -> dict:
 
 def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None = None, sync_status: bool = False,
         think: float = 0.0, on_play=None, upto: int | None = None, follow: bool = False,
-        strict_draws: bool = False) -> list[dict]:
+        strict_draws: bool = False, before_sync=None) -> list[dict]:
     """Replay a whole road battle in the engine, free-running: the engine keeps its own 体力 / 元気 / score /
     statuses from the start and takes only each row's hand (the draws are luck), the card that really left the
     hand (`played`) and the popup answers (`answers`). A trace that starts mid-battle (a resume filed as its own
@@ -647,6 +647,8 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
     `upto` stops before row `upto` is played and returns with the state in the last event's `state` (`upto` =
     len(rows): after the last row's play, before any turn end). `follow` syncs the engine to each row's HUD
     (体力, 元気, score) and status list before its play, as the road agent's mirror did live (resume_state).
+    The optional before_sync(i, s) observer sees the state after turn transitions and before any HUD
+    or status correction at this row. A trace starting mid-battle is seeded from its first observation.
     With strict_draws, a trace hand requiring an unobserved new card or a pull from discard/exclusion
     invalidates the fast resume proof. Ordinary replay keeps its historical repair behavior."""
     skips = skips or {}
@@ -678,6 +680,8 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
             before = s.score
             m.end_turn()
             out.append(dict(turn=s.turn - 1, at="turn_end", gain=s.score - before, engine=s.score, row=i))
+        if before_sync is not None:
+            before_sync(i, s)
         st = row.get("statuses")
         if st is not None and (i == 0 or rows[i - 1]["turn"] != row["turn"]):
             pairs = _status_pairs(s, st)
