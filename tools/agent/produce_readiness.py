@@ -309,7 +309,9 @@ CHECKS = {
                                "post_exam_run.exit_evidence_never_replays_input"),
     "archived continuity": ("resume", "campaign_continuity.every_recorded_interruption_and_final_checkpoint",
                             "campaign_continuity.durable_roundtrip_many_restarts_and_zero_values",
-                            "campaign_continuity.lost_provenance_cannot_silently_reset_state"),
+                            "campaign_continuity.lost_provenance_cannot_silently_reset_state",
+                            "campaign_continuity.old_archive_does_not_gain_a_false_empty_source_chain",
+                            "w7_recovery.replay_stopped_135303_and_135718"),
     "fresh Home after exit": ("unsupported",),
     "continuous W1 through lobby": ("unsupported",),
 }

@@ -2,6 +2,8 @@
 
 **Still unproven.** The [second Agitato campaign](agitato-second-review.md) returned Home with **S, 13,607** and a generated memory after one free retry. The controller needed repeated restarts. The [offline check](../docs/setup.md#check-unattended-produce-readiness) remains blocked even when every individual test passes.
 
+The checkpoint checks also load, save and reopen two Week 7 attempts written before the controller recorded parent links. Both must recover the original lesson target without starting a fresh campaign.
+
 ## What happened in the monitored campaign
 
 On 12 December 2026 UTC there were **86 live starts** from 10:13:42 through the last restart at 20:12:57. Two dry runs are excluded. The [ledger](../server/tests/agent/fixtures/readiness/interruptions.tsv) records **85 interruptions**. Of these, 73 had saved histories (43 failures, 29 stops and one guard block) and 12 ended before a history was saved. The completed exit is counted separately.
