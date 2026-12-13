@@ -36,3 +36,19 @@ The decision ranked the medal 53 points behind Glass Hatsumi with a standard err
 From the start confirmation at 20:16:56 to completion at 03:46:33 JST, 51 segments took 7h 29m 37s including 2h 57m 23s between segments. Six earlier setup segments are outside this window. All 51 have images, but two lack decision histories, limiting reconstruction. There were 24 stops, 24 failures and two guard blocks. The last screens included 17 battles, ten consultations and eight events. Start with week 17’s ambiguous customized card (37m 20s gap) and week 9’s unverified 40 P エキサイト+ confirmation (21m 23s). Replay each through the next confirmed action with ambiguous cases still blocked. Track interruptions, repeated actions and idle time separately from time spent evaluating moves.
 
 The local evidence is in data/produce/runs under origin 20261213-111651 through 20261213-183731 UTC, including the week 10 selection in 20261213-130306. In data/road/traces use the Agitato midterm ending at Unix time 1797167513 and final traces 1797183943 and 1797184681 with their opening configurations. The [Legend calculation](../crates/gk-produce/src/rating.rs) uses final stats after placement bonuses. See also the [retry safeguards](final-exam-retry.md).
+
+## Tomorrow’s agenda
+
+These are open questions. First reconcile both finals, then compare choices under the same conditions through the end of play.
+
+| Workstream | Since the last report | Now and why | Next |
+|---|---|---|---|
+| Coffee | Both final attempts are saved. | Early use could open up stronger combinations or waste a later opportunity. | Compare the earliest legal use with the actual drink timing in each attempt, including any unused drink. |
+| 至高のエンタメ+ | The retry narrowly missed first. | Waiting for a combination risks losing the chance to play the card. | Compare playing on first availability, waiting and the recorded timing. Measure missed plays and wins. |
+| 国民的アイドル | The retry score remains partly unexplained. | A mistake about which effects repeat could change the best partner. | Verify what consumes the repeat, which effects and costs recur and when it expires. Compare pairing with 至高のエンタメ+ and other legal targets against playing them alone. |
+| Multiple plays per turn | The saved hands provide starting points. | Order can change which cards are playable next. | Compare legal sequences of drinks and cards, updating options after each play. Check which gains survive to the final score. |
+| Final forecasts | The two closing estimates fell short by different amounts. | Separate scorekeeping errors from overly optimistic or pessimistic predictions. | Track predicted score and win chance from opening through each turn. Compare updates with results across independent exams. |
+| Produce forecasts | The campaign reached SS+ after a retry. | One result gives little evidence about grade odds. | Track expected evaluation and grade chances by week and after each exam. Compare with completed campaigns under the same retry rules. |
+| Decision speed | The review separated gaps between segments from total time. | We need to know where players actually wait. | Time each decision stage and report median and slowest 5% waits. Reuse identical opening sequences and verified partial results. Check choices and full outcomes against fresh calculations on the same deals. |
+
+For both forecasts, measure average overprediction or underprediction, how often stated probabilities match observed frequencies and how often 95% prediction ranges contain individual results. Use 95% confidence intervals for the **mean** separately. Group updates from the same run together and check whether later forecasts improve on earlier ones. Report sample counts and flag gaps where evidence is thin.
