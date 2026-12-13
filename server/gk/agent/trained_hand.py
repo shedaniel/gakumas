@@ -56,7 +56,18 @@ def preview_copy(frame, view, x, name, record):
         if not lines or y-lines[-1][0] > .03*width:
             lines.append((y, []))
         lines[-1][1].append((cx, text))
-    value = instances.matches(name, record, "".join(t for _, row in lines for _, t in sorted(row)))
+    text = "".join(t for _, row in lines for _, t in sorted(row))
+    value = instances.matches(name, record, text)
+    if marked and name == "エキサイト+" and value is None:
+        from gk.exam import customs
+        # This marked final-exam variant displays 13 instead of the permanent 10.
+        # Both independent training edits must still match the verified receipt.
+        printed = customs.key(text.replace("絕好調6タン", "絶好調6ターン"))
+        expected = customs.card_lines(name, record)
+        if (record.get("pick_counts") == [2, 0, 1]
+                and expected == ["パラメータ+10", "絶好調6ターン", "好調2ターン"]
+                and printed == customs.key("スコア+13絶好調6ターン好調2ターン")):
+            value = True
     if marked and value is not True:
         return None
     if value is False and any(e["kind"] == "add" for e in record["effects"]):

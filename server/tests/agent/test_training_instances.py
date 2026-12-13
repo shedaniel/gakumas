@@ -297,3 +297,27 @@ def test_retry_training_suffix_requires_complete_master_effect(monkeypatch):
     assert trained_hand.training_suffix(name, title, edit)
     assert not trained_hand.training_suffix(name, title, dict(edit, unresolved=True))
     assert trained_hand.preview_copy(frame, view, None, name, edit) is None
+
+
+def test_t4_reinforced_score_preserves_both_trained_effects():
+    import cv2
+    import json
+    from gk.agent.scene import View
+    from gk.config import CONFIG
+    import pytest
+
+    folder = CONFIG.data / "road/traces"
+    paths = sorted(folder.glob("*1797184681.lift-*.json"))
+    if not paths:
+        pytest.skip("private T4 final lifts absent")
+    cfg=json.loads(next(folder.glob("*1797184681.config.json")).read_text())
+    record=next(r["record"] for r in cfg["custom_instances"].values() if r["name"]=="エキサイト+")
+    for path in paths:
+        raw=json.loads(path.read_text())
+        view=View.parse(raw["scene"])
+        if not view.find("スコア+13") or raw["meant"] != "エキサイト+":
+            continue
+        frame=cv2.imread(str(path.with_suffix(".jpg")))
+        assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is True
+        view.find("スコア+13").text = "スコア+12"
+        assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is None

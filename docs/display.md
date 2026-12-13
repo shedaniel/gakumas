@@ -615,3 +615,5 @@ The December 13 Agitato final retry (trace 1797184681) showed three cards in han
 In 175615 T4 the right edge of 至高のエンタメ showed a dash and the 鳴り止まない拍手 icon included part of the artwork. Use the unique matching rack variant for the former and require the latter to overlap the row and match its own tile. Preserve the separate title and effect checks before play.
 
 At 180915 the local reader emitted icons instead of tile annotations for two overlapping labels. A same-row neighboring control now corroborates icon width, spacing and baseline. A missing upgrade mark on 至高のエンタメ can resolve only to the sole matching deck variant, with the exact ordered rack still required. The actual saved T4 frame and retry deck reproduce the collision and the corrected binding.
+
+The 182013 T4 lifts for エキサイト++ display スコア+13 instead of the permanent +10. Only the complete printed +13, 絶好調6ターン and 好調2ターン combination with the exact training receipt identifies that copy. This fixes preview identification only. The permanent custom rules still value the unmodified score component at 10.
