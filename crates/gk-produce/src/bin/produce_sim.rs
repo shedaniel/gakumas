@@ -81,6 +81,8 @@ struct CliArgs {
     no_hp_opt: bool,
     compare_hp_opt: bool,
     no_stat_plan: bool,
+    rank_by_evaluation: bool,
+    legacy_mechanics: bool,
     compare_stat_plan: bool,
     dump: Option<PathBuf>,
     exam_rollouts: Option<usize>,
@@ -112,6 +114,8 @@ OPTIONS:
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
     --compare-hp-opt         Run CRN-paired A/B comparison (baseline vs BattleUtility + v_hp)
+    --legacy-mechanics       Restore pre-reconciliation mechanics for historical comparisons
+    --rank-by-evaluation     Rank W11+ picks by projected final evaluation (experimental)
     --no-stat-plan           Weekly stat choice by the old balance rule instead of the StatPlanner
     --compare-stat-plan      Run CRN-paired A/B comparison (old balance rule vs StatPlanner)
     --exam-rollouts <N>      Search rollouts per decision in the midterm and final (default: 128)
@@ -183,6 +187,8 @@ fn parse_args() -> Result<CliArgs, String> {
         no_hp_opt: false,
         compare_hp_opt: false,
         no_stat_plan: false,
+        rank_by_evaluation: false,
+        legacy_mechanics: false,
         compare_stat_plan: false,
         dump: None,
         exam_rollouts: None,
@@ -200,6 +206,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "--no-challenge-items" => cfg.no_challenge_items = true,
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
+            "--legacy-mechanics" => cfg.legacy_mechanics = true,
+            "--rank-by-evaluation" => cfg.rank_by_evaluation = true,
             "--no-stat-plan" => cfg.no_stat_plan = true,
             "--compare-stat-plan" => cfg.compare_stat_plan = true,
             "--slow-loadout" | "--search-loadout" => cfg.search_loadout = true,
@@ -421,6 +429,8 @@ fn main() {
         midterm_item: args.midterm_item.clone(),
         offer_rerolls: args.offer_rerolls,
         reward_policy: args.reward_policy,
+        rank_by_evaluation: args.rank_by_evaluation,
+        legacy_mechanics: args.legacy_mechanics,
         support,
         challenge: if args.no_challenge_items {
             Some(ChallengeLoadout::disabled())
@@ -458,6 +468,12 @@ fn main() {
         "enabled".to_string()
     };
 
+    if args.legacy_mechanics {
+        eprintln!("Historical Produce mechanics enabled");
+    }
+    if args.rank_by_evaluation {
+        eprintln!("Experimental W11+ ranking by projected final evaluation enabled");
+    }
     if args.search_loadout || args.noise_study {
         run_search(&args, &env, model.as_ref(), &base_cfg);
         return;
