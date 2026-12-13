@@ -605,3 +605,5 @@ The W16 post-lesson receipt in 163347 rendered the drink icon as 近. Verify the
 W17 segment 172035 showed a bottom inventory strip classified as an empty dialog below the exchange button. The shelf preview also revealed an upgrade missing from the original title. Read four independently located prices and the plus badges on their own tiles. Reject an overlapping dialog or any discrepancy in balance or selected slot.
 
 On final exam T1 segment 173935 the card row was visible in both recorded unselected frames after a preview but missing on the next capture. The controller may reobserve the row before a lift. A drag still requires a fresh named card read and the lift still needs title verification before play.
+
+The final result in segment 174435 omitted 合格. A visible 3rd marker aligned with the idol name, points and log control agreed with the completed trace and all four visible rival totals. The original inventory scan merged two identical starting cards, while multiple full HUD reads and the linked continuation independently accounted for both.

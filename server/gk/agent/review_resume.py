@@ -14,6 +14,9 @@ async def recover(run, root, state, source, first, guard):
     rows = saved["history"]
     last = rows[-1]
     if not last.get("final_retry"):
+        if (last.get("screen") == "exam_ranking" and last.get("reason") == "unverified final ranking"
+                and rows[-2].get("screen") == "lesson_or_exam"):
+            return await _passing_read(run, root, state, saved, first, guard)
         return first
     review = last["final_retry"]
     if (last.get("planned_tap") or last.get("screen")!="exam_ranking" or len(rows)<2
@@ -143,4 +146,99 @@ async def confirm_free(run, root, state, source, first, guard):
     state.retry_context.update(decision=ev["final_retry"]["forecast"],observation=ev["final_retry"]["observed"],
         pending_ticket=True,reservation=approval,payment=approval["payment"],summary=ev["final_retry"]["summary"],
         sent=first.ts,free_receipt=two[1:])
+    return later
+
+
+def _final_archive(root, segment):
+    """Use only the unique trace and immutable config linked by the evidence recorder."""
+    import hashlib
+    with (root/"produce/evidence"/segment/"events.jsonl").open() as log:
+        events = list(map(json.loads, log))
+    files = {}
+    for row in events:
+        if row["event"] != "trace_digest" or "-produce-final-" not in row["file"]:
+            continue
+        name = row["file"]
+        if Path(name).name != name:
+            raise ValueError("invalid trace path")
+        raw = (root/"road/traces"/name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            raise ValueError("changed final trace")
+        files[name] = raw
+    path, = [n for n in files if n.endswith(".jsonl")]
+    cfg = json.loads(files[path.removesuffix(".jsonl")+".config.json"])
+    return cfg, list(map(json.loads, files[path].splitlines())), events
+
+
+def passing_review(root, state, saved):
+    from collections import Counter
+    from gk.agent import produce
+
+    source = saved["run_id"]
+    parent = saved["campaign_parent"]
+    if (not parent or parent != saved["history"][0].get("resume_exam")
+            or saved["status"] != "stopped" or saved["campaign_origin"] != state.campaign_origin
+            or saved["last_battle_spec"]["kind"] != "final" or saved["week"] != state.total_weeks
+            or saved["history"][-1].get("planned_tap") or retry._claim_path(root,state.campaign_origin).exists()):
+        raise ValueError("not a linked unspent final")
+    before = json.loads((root/"produce/runs"/(parent+".json")).read_text())
+    if (before["campaign_origin"] != state.campaign_origin or before["status"] != "failed"
+            or before["last_battle_spec"]["kind"] != "final" or before["idol"] != state.idol):
+        raise ValueError("unlinked original final")
+    cfg, plays, events = _final_archive(root, parent)
+    current, rows, _ = _final_archive(root, source)
+    terminal = rows[-1]
+    for i, row in enumerate(rows[:-1]):
+        if (i and row.get("mult") is None and rows[i-1].get("mult") == rows[i+1].get("mult")
+                and all(rows[i-1].get(k) == row[k] == rows[i+1].get(k)
+                        for k in ("turn", "type", "turns_left"))):
+            row["mult"] = rows[i-1]["mult"]
+    if (terminal.get("kind") != "final" or terminal["turn"] != 12 or terminal["result"] != "合格"
+            or not 1 <= terminal["rank"] <= 3 or not terminal.get("score")
+            or not saved["started_at"] <= terminal["t"] <= saved["updated_at"]
+            or cfg["idol"] != current["idol"] or cfg["mults"] != current["mults"]
+            or cfg["challenge"] != current["challenge"] or cfg["turns"] != current["turns"]
+            or not retry._verified_final_schedule(cfg, current, plays + rows[:-1])):
+        raise ValueError("unverified final trace")
+    read = cfg["deck_read"]
+    hand = plays[0]["hand"]
+    # The pile scan may collapse two identical adjacent titles. The complete rack
+    # before any action and the later turn-one inventory must independently agree.
+    if (not read["opening"] or read["source"] != "piles" or read["counts"]["手札"] != len(hand)
+            or plays[0]["turn"] != 1 or plays[0]["hand_partial"] or plays[0]["drink_slots"] != cfg["drinks"]
+            or plays[0]["hud"]["hp"] != cfg["stamina"] or not before["started_at"] <= cfg["saved"] <= plays[0]["t"] <= before["updated_at"]
+            or len({r["captured"] for r in events if r["event"] == "hud" and r["captured"] < plays[0]["t"]
+                    and r["hud"]["hand"] == hand and not r["hud"]["select"]}) < 2):
+        raise ValueError("unverified initial hand")
+    missing = Counter(hand) - Counter(read["zones"]["手札"])
+    if (len(plays) != 2 or plays[0]["play"] != "drink:初星スペシャル青汁" or plays[1]["play"] != "スリリング"
+            or plays[1]["turn"] != 1 or plays[1]["hand"][:-1] != hand
+            or sum(missing.values()) != 1 or not set(missing) <= set(read["zones"]["手札"])
+            or read["tab_count"] != len(cfg["deck"])+1 or not current["deck_read"]["complete"]
+            or current["from_turn"] != 1 or not current["deck_read"]["opening"]
+            or Counter(current["deck"]) != Counter(cfg["deck"]) + missing + Counter([plays[1]["hand"][-1], "眠気"])
+            or any(len(read["zones"][k]) != n for k,n in read["counts"].items() if k != "手札")):
+        raise ValueError("unverified inventory difference")
+    records = {r["name"]:(r["record"],r["slot"]) for r in cfg.get("custom_instances",{}).values()}
+    if records != {name:(r["variant"],r["slot"]) for name,r in state.custom_receipts.items()}:
+        raise ValueError("training records changed")
+    cfg["deck"].extend(missing.elements())
+    read["zones"]["手札"] = hand
+    read.update(complete=True, observed_count=len(cfg["deck"]), observed=dict(read["counts"]),
+                recovery="two opening HUDs and linked turn-one scan")
+    state.last_battle_spec = saved["last_battle_spec"]
+    retry.capture(state, cfg, {"is_lesson":False,"outcome":"合格"}, before["started_at"])
+    if not state.retry_context or state.retry_context.get("restriction"):
+        raise ValueError("unverified retry setup")
+    state.retry_context["passing_trace"] = terminal
+
+
+async def _passing_read(run, root, state, saved, first, guard):
+    passing_review(root, state, saved)
+    later = await run.scene(lambda v:v.ts > first.ts, "verify passing final and free retry", timeout=18)
+    for view in (first, later):
+        if (guard.classify(view).dangerous or not retry._control(view, False)
+                or (retry._payment(view) or {}).get("currency") != "free"
+                or not retry._ranking(view, state.retry_context)):
+            raise ValueError("passing result or retry terms changed")
     return later

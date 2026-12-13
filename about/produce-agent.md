@@ -302,3 +302,5 @@ During activity supplies the controller distinguishes an accepted drink and the 
 The final visit compares expected final evaluations for the available venues, including when one copy of a repeated skill was customized. The controller records uncertainty for review and proceeds with the highest estimated result once the choices and resources are verified.
 
 If a shop preview reveals that the selected skill was already upgraded, the controller can recheck the whole shelf and compare it again before paying.
+
+A passing final result can be verified against the recorded battle if the ranking omits the pass label. The controller still checks the displayed score, placement, opponents and free retry terms before deciding.

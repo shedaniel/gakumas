@@ -117,7 +117,15 @@ def _ranking(view: View, context):
     if not any(abs(e.centre[1] - logs[0].centre[1]) <= max(e.box[3], logs[0].box[3]) for e in names):
         return None
     failed = "不合格" in labels
-    if failed == ("合格" in labels) or failed != (context["outcome"] == "不合格"):
+    if proof := context.get("passing_trace"):
+        own, others = road.result_scores(view)
+        rank = road.our_rank(view)
+        marker = {1:"1st", 2:"2nd", 3:"3rd"}.get(rank)
+        if (failed or proof["result"] != "合格" or rank != proof["rank"] or own != proof["score"]
+                or others != proof["rivals"] or not marker or not any(norm(e.text) == marker
+                    and abs(e.centre[1]-logs[0].centre[1]) < logs[0].box[3]/2 for e in view.elements)):
+            return None
+    elif failed == ("合格" in labels) or failed != (context["outcome"] == "不合格"):
         return None
     score, rivals = road.result_scores(view)
     rank = road.our_rank(view)

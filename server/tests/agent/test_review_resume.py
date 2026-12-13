@@ -40,3 +40,25 @@ def test_mismatched_retry_receipt(bad):
     if bad=="unrelated":
         v.elements=[e for e in v.elements if "再抽選" not in e.text]
     assert review_resume.free_dialog(v) is None
+
+
+def test_passing_rank_linked_to_turn_one_and_two_matching_hands():
+    root=Path(__file__).resolve().parents[3]/"data"
+    source=next(root.glob("produce/runs/20261213-174435-*.json"),None)
+    if not source:
+        pytest.skip("private passing review absent")
+    saved=json.loads(source.read_text())
+    state=produce.ProduceState.from_dict(saved)
+    if final_retry._claim_path(root,state.campaign_origin).exists():
+        pytest.skip("campaign already used its single retry")
+    review_resume.passing_review(root,state,saved)
+    with (root/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+        for row in map(json.loads, log):
+            if row["event"] == "scene":
+                view=produce._as_view(row["scene"])
+    ctx=state.retry_context
+    assert len(ctx["config"]["deck"]) == 26
+    assert len(ctx["config"]["drinks"]) == 3
+    assert final_retry._ranking(view,ctx)["score"] == 207892
+    ctx["passing_trace"]["score"] += 1
+    assert final_retry._ranking(view,ctx) is None
