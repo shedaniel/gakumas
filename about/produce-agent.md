@@ -24,6 +24,10 @@ The [Produce chart](gateway-and-console.md) marks the grade of the mean and ever
 
 After Week 10, supported card, training, drink and shop comparisons combine the actual midterm score and placement with projected stats, a simulated final and its placement. Missing midterm results and too few deals leave the estimate blank. Weekly schedule priorities use their own scale.
 
+**An offline experiment ranks choices by expected final evaluation.** It counts placement awards and the room left before each stat reaches its cap. In [five archived menus](../docs/setup.md#compare-post-midterm-evaluation-ranking), we repeated each choice 16 times and tested the two methods on fresh draws. The first week 13 shop shortlist gained 48 evaluation points on average, with a 95% interval from 6 to 90. The second gained 14 ± 44 and the week 15 reward gained 25 ± 76. At week 16 and the first week 17 training menu both methods always chose alike.
+
+These comparisons use the available balance, a reconstructed drink inventory for the rewards and one copy of the week 15 card. They cover one campaign, and only the first estimate excludes zero before accounting for multiple comparisons. They leave later spending and new rewards open. Live choices remain unchanged.
+
 **The separate weekly graph estimates the final 評価値 at the start of each week.** Open Produce on the Live page if the sidebar is collapsed. The same graph appears in saved Produce. A filled point was captured during play. A hollow point replays the evidence available at that time. Gaps mean a reliable observation was missing. The shaded area covers the middle 80% of modeled results. The final diamond is the observed grade.
 
 This estimate can start before the midterm because it uses growth, remaining lesson opportunities and historical exam score variation. Once the midterm result is known it replaces the simulated midterm. The graph does not play out the exact deck, drinks or final retries. The controller never uses these readings to pick an action.

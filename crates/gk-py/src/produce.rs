@@ -265,8 +265,16 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
         week: raw.week,
         midterm_week: raw.midterm_week,
         exam_kind: raw.exam_kind,
-        // Optional display metadata must never invalidate an otherwise legal action.
-        forecast: raw.forecast.and_then(|v| serde_json::from_value(v).ok()),
+        // Malformed display metadata is optional. An explicit unit change must
+        // succeed or fail as a whole, never silently return exam points.
+        forecast: match raw.forecast {
+            Some(v) if v.get("rank_by_evaluation").is_some_and(|flag| flag != false) => {
+                Some(serde_json::from_value(v).map_err(|e| {
+                    PyValueError::new_err(format!("invalid evaluation ranking forecast: {e}"))
+                })?)
+            }
+            other => other.and_then(|v| serde_json::from_value(v).ok()),
+        },
     })
 }
 

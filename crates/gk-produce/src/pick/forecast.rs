@@ -1,8 +1,8 @@
-//! Display-only conditional Legend evaluation. Reuse real bare-deck final deals,
-//! before mature-deck blending, protection penalties or other ranking adjustments.
+//! Conditional Legend evaluation. Default display estimates reuse bare deals.
+//! Opt-in ranking plays the projected exam and grades each paired deal first.
 use super::{
-    NormalizedStage, ProduceStageSpec, StatPlanInputs, StatPlanner, STAT_PLAN_DEFAULT_SP_RATE,
-    STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K,
+    NormalizedStage, ProduceError, ProduceStageSpec, StatPlanInputs, StatPlanner,
+    STAT_PLAN_DEFAULT_SP_RATE, STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K,
 };
 use crate::{
     master::{
@@ -19,6 +19,9 @@ pub struct ForecastInput {
     pub midterm_score: i64,
     pub midterm_rank: u8,
     pub growth_pct: Option<StatMap>,
+    /// Use evaluation points instead of exam points for all rank_* comparisons.
+    #[serde(default)]
+    pub rank_by_evaluation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -70,7 +73,7 @@ fn summarize(mut totals: Vec<f64>) -> Option<ProduceForecast> {
 }
 
 /// One deterministic continuation and common random numbers per decision.
-pub(super) struct Projection {
+pub(crate) struct Projection {
     input: ForecastInput,
     exam: ExamSpec,
     seed: u64,
@@ -80,7 +83,47 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    pub(super) fn new(
+    /// Explicit requests must never silently fall back to exam points. A shop
+    /// compares actions across calls, so a partial fallback would mix units.
+    pub(crate) fn prepare(
+        spec: &ProduceStageSpec,
+        master: Option<&ProduceMaster>,
+        norm: &mut NormalizedStage,
+        seed: u64,
+    ) -> Result<Option<Self>, ProduceError> {
+        let projection = Self::new(spec, master, norm, seed);
+        if !spec.forecast.is_some_and(|f| f.rank_by_evaluation) {
+            return Ok(projection);
+        }
+        let mut p = projection.ok_or_else(|| {
+            ProduceError::InvalidConfig(
+                "evaluation ranking requires a verified post-midterm Legend final".into(),
+            )
+        })?;
+        let set_mults = |setup: &mut gk_exam::StageSetup, [vo, da, vi]: [i32; 3]| {
+            let m = p.exam.score_mults(vo as f64, da as f64, vi as f64);
+            setup.mult_by_type = m.as_array();
+            setup.mults = setup
+                .turn_types
+                .iter()
+                .map(|turn| m.get(turn.as_str()))
+                .collect();
+        };
+        set_mults(&mut norm.setup, p.stats[0]);
+        // Card 17 can change a stat even when it does not grant a battle passive.
+        if p.stats[1] != p.stats[0] || norm.after_acquisition.is_some() {
+            set_mults(
+                norm.after_acquisition
+                    .get_or_insert_with(|| norm.setup.clone()),
+                p.stats[1],
+            );
+        }
+        // The policy already played at the future per-turn multipliers.
+        p.scale = [1.; 2];
+        Ok(Some(p))
+    }
+
+    fn new(
         spec: &ProduceStageSpec,
         master: Option<&ProduceMaster>,
         norm: &NormalizedStage,
@@ -130,6 +173,14 @@ impl Projection {
         let growth_pct = input.growth_pct.unwrap_or_else(|| {
             StatMap::new(g.vo as f64 / 10.0, g.da as f64 / 10.0, g.vi as f64 / 10.0)
         });
+        if input.rank_by_evaluation
+            && growth_pct
+                .as_array()
+                .iter()
+                .any(|g| !(0.0..100.).contains(g))
+        {
+            return None;
+        }
         let planner = StatPlanner::new(
             master,
             Some(idol),
@@ -177,6 +228,14 @@ impl Projection {
     }
 
     pub(super) fn estimate(&self, scores: &[f64], acquired: bool) -> Option<ProduceForecast> {
+        if self.input.rank_by_evaluation {
+            // Already converted before the paired comparison.
+            return summarize(scores.to_vec());
+        }
+        summarize(self.totals(scores, acquired)?)
+    }
+
+    fn totals(&self, scores: &[f64], acquired: bool) -> Option<Vec<f64>> {
         // Distinct stream from the exam draws. Reuse the rival draws across
         // alternatives, including skip, before applying each trigger multiplier.
         let option = acquired as usize;
@@ -202,8 +261,26 @@ impl Projection {
                 .total as f64,
             );
         }
-        summarize(totals)
+        Some(totals)
     }
+}
+
+/// Convert the entire batch, including the unchanged baseline, before computing
+/// differences or sorting. A duplicate that didn't grow the deck earns no trigger.
+pub(crate) fn grade_rows(
+    projection: Option<&Projection>,
+    rows: &mut [gk_exam::DeckEvalRow],
+    acquired: impl Fn(usize) -> bool,
+) -> Result<(), ProduceError> {
+    if let Some(p) = projection.filter(|p| p.input.rank_by_evaluation) {
+        for (idx, row) in rows.iter_mut().enumerate() {
+            let totals = p.totals(&row.scores, acquired(idx)).ok_or_else(|| {
+                ProduceError::InvalidConfig("invalid exam score for evaluation ranking".into())
+            })?;
+            *row = super::summarize_scores(totals);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -234,11 +311,12 @@ mod tests {
                 })
                 .collect(),
         };
-        let p = Projection {
+        let mut p = Projection {
             input: ForecastInput {
                 midterm_score: 36833,
                 midterm_rank: 1,
                 growth_pct: None,
+                rank_by_evaluation: false,
             },
             exam,
             seed: 7,
@@ -258,6 +336,24 @@ mod tests {
             eval_legend([2990, 1500, 1115], 36833, 1, 105000, 4).total as f64
         );
         assert!(p.estimate(&[f64::INFINITY; 16], false).is_none());
+
+        // The same acquisition can win on raw points but lose expected
+        // evaluation by making the rivals harder. A no-op sees the same field.
+        p.input.rank_by_evaluation = true;
+        let raw = [scores.clone(), [91000., 106000.].repeat(4), scores.clone()];
+        let mut rows = raw.map(super::super::summarize_scores);
+        assert!(rows[1].mean > rows[0].mean);
+        grade_rows(Some(&p), &mut rows, |i| i == 1).unwrap();
+        assert_eq!(rows[0].mean, skip.mean);
+        assert_eq!(rows[0].scores, rows[2].scores);
+        let (mean, delta, win_rate, se) =
+            super::super::paired_stats(&rows[1].scores, &rows[0].scores);
+        let gain = f64::from(eval_legend([2990, 1500, 1115], 36833, 1, 91000, 4).total - fail);
+        let loss = f64::from(eval_legend([2990, 1500, 1115], 36833, 1, 106000, 4).total - win);
+        assert_eq!((delta, win_rate), ((gain + loss) / 2., 0.5));
+        assert!(delta < 0.);
+        assert!((se - (gain - loss) / (2. * 7_f64.sqrt())).abs() < 1e-8);
+        assert_eq!(p.estimate(&rows[1].scores, true).unwrap().mean, mean);
     }
 
     #[test]

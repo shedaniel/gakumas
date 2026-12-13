@@ -1293,8 +1293,8 @@ pub fn rank_cards(
     opts: RolloutOptions,
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
-    let norm = normalize_stage_spec(spec, master)?;
-    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
+    let mut norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::prepare(spec, master, &mut norm, opts.seed0)?;
     let cands = dedup_preserve_order(candidates);
     let mut check_names = norm.deck.clone();
     check_names.extend(cands.iter().cloned());
@@ -1311,13 +1311,13 @@ pub fn rank_cards(
 
     let plan = infer_plan(&norm, &cands, cards);
     let raw_w = mature_blend_weight(&norm, plan, cards);
-    let projected = if raw_w > 0.0 {
+    let projected = if raw_w > 0.0 && !spec.forecast.is_some_and(|f| f.rank_by_evaluation) {
         plan.and_then(|p| build_projected_mature_stage(&norm, p, &cands, cards))
     } else {
         None
     };
 
-    let (bare_rows, mature_eval) = if let Some(ref mature_norm) = projected {
+    let (mut bare_rows, mature_eval) = if let Some(ref mature_norm) = projected {
         let total_deals = opts.deals.max(1);
         let (bare_deals, mature_deals) = if total_deals >= 2 {
             let md = ((total_deals as f64) * raw_w).round_ties_even() as usize;
@@ -1354,6 +1354,7 @@ pub fn rank_cards(
         (b_rows, None)
     };
 
+    forecast::grade_rows(projection.as_ref(), &mut bare_rows, |i| decks[i].len() > norm.deck.len())?;
     let base_scores = &bare_rows[0].scores;
     let base_mean = bare_rows[0].mean;
 
@@ -1420,8 +1421,8 @@ pub fn rank_upgrades(
     opts: RolloutOptions,
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
-    let norm = normalize_stage_spec(spec, master)?;
-    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
+    let mut norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::prepare(spec, master, &mut norm, opts.seed0)?;
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
 
     let targets: Vec<String> = match upgradable {
@@ -1475,7 +1476,8 @@ pub fn rank_upgrades(
     decks.push(norm.deck.clone());
     decks.extend(upgraded_decks);
 
-    let rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+    let mut rows = rollout_decks_coupled(&norm, &decks, cards, drinks, opts, model)?;
+    forecast::grade_rows(projection.as_ref(), &mut rows, |_| false)?;
     let base_scores = &rows[0].scores;
 
     let mut ranked = Vec::with_capacity(valid_targets.len());
@@ -1520,8 +1522,8 @@ pub fn rank_customs(
     opts: RolloutOptions,
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
-    let norm = normalize_stage_spec(spec, master)?;
-    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
+    let mut norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::prepare(spec, master, &mut norm, opts.seed0)?;
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
 
     let Some(idx) = norm.deck.iter().position(|c| c == card_name) else {
@@ -1563,7 +1565,8 @@ pub fn rank_customs(
         resolved_decks.push(var_deck);
     }
 
-    let rows = rollout_resolved_decks_coupled(&norm, &resolved_decks, cards, drinks, opts, model)?;
+    let mut rows = rollout_resolved_decks_coupled(&norm, &resolved_decks, cards, drinks, opts, model)?;
+    forecast::grade_rows(projection.as_ref(), &mut rows, |_| false)?;
     let base_scores = &rows[0].scores;
     let base_mean = rows[0].mean;
 
@@ -1646,15 +1649,16 @@ pub fn rank_deletes(
     opts: RolloutOptions,
     model: Option<&DistillModel>,
 ) -> Result<Vec<PickEval>, ProduceError> {
-    let norm = normalize_stage_spec(spec, master)?;
-    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
+    let mut norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::prepare(spec, master, &mut norm, opts.seed0)?;
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
 
     if norm.deck.len() <= 1 {
         if !allow_skip {
             return Ok(Vec::new());
         }
-        let rows = rollout_decks_coupled(&norm, &[norm.deck.clone()], cards, drinks, opts, model)?;
+        let mut rows = rollout_decks_coupled(&norm, &[norm.deck.clone()], cards, drinks, opts, model)?;
+        forecast::grade_rows(projection.as_ref(), &mut rows, |_| false)?;
         return Ok(vec![PickEval {
             produce_forecast: projection.as_ref().and_then(|p| p.estimate(&rows[0].scores, false)),
             candidate: None,
@@ -1698,13 +1702,13 @@ pub fn rank_deletes(
 
     let plan = infer_plan(&norm, &valid_targets, cards);
     let raw_w = mature_blend_weight(&norm, plan, cards);
-    let projected = if raw_w > 0.0 {
+    let projected = if raw_w > 0.0 && !spec.forecast.is_some_and(|f| f.rank_by_evaluation) {
         plan.and_then(|p| build_projected_mature_stage(&norm, p, &valid_targets, cards))
     } else {
         None
     };
 
-    let (bare_rows, mature_eval) = if let Some(ref mature_norm) = projected {
+    let (mut bare_rows, mature_eval) = if let Some(ref mature_norm) = projected {
         let total_deals = opts.deals.max(1);
         let (bare_deals, mature_deals) = if total_deals >= 2 {
             let md = ((total_deals as f64) * raw_w).round_ties_even() as usize;
@@ -1743,6 +1747,7 @@ pub fn rank_deletes(
         (b_rows, None)
     };
 
+    forecast::grade_rows(projection.as_ref(), &mut bare_rows, |_| false)?;
     let base_scores = &bare_rows[0].scores;
     let base_mean = bare_rows[0].mean;
 
@@ -1811,8 +1816,8 @@ pub fn rank_drinks(
     opts: RolloutOptions,
     model: Option<&DistillModel>,
 ) -> Result<Vec<DrinkPickEval>, ProduceError> {
-    let norm = normalize_stage_spec(spec, master)?;
-    let projection = forecast::Projection::new(spec, master, &norm, opts.seed0);
+    let mut norm = normalize_stage_spec(spec, master)?;
+    let projection = forecast::Projection::prepare(spec, master, &mut norm, opts.seed0)?;
     validate_cards(&norm.deck, cards, &norm.custom_cards)?;
     let current = norm.drinks.clone();
     let cands = dedup_preserve_order(candidates);
@@ -1854,7 +1859,8 @@ pub fn rank_drinks(
     }
 
     let drink_lists: Vec<Vec<String>> = options.iter().map(|o| o.3.clone()).collect();
-    let rows = rollout_drinks_coupled(&norm, &drink_lists, cards, drinks, opts, model)?;
+    let mut rows = rollout_drinks_coupled(&norm, &drink_lists, cards, drinks, opts, model)?;
+    forecast::grade_rows(projection.as_ref(), &mut rows, |_| false)?;
     let base_scores = &rows[0].scores;
     let base_mean = rows[0].mean;
 

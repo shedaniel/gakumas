@@ -101,3 +101,41 @@ def test_customs_skip_pairs_and_legacy_tuple(state):
         assert produce._pick_eval_dict(row)["produce_forecast"]["n"] == 8
     plain = produce_pick.pick_row(("old", 1, 2, .5, 1))
     assert len(plain) == 5 and "produce_forecast" not in produce._pick_eval_dict(plain)
+
+
+def test_evaluation_ranking_common_baseline_and_original_units(state):
+    cfg = state.to_state_cfg()
+    grade = dict(cfg, forecast=dict(cfg["forecast"], rank_by_evaluation=True))
+    batches = [
+        pick(grade, names, deals=16) for pick, names in (
+            (produce_pick.rank_card_picks, ["スタンドプレー"]),
+            (produce_pick.rank_drink_picks, ["アイスコーヒー"]),
+            (produce_pick.rank_deletions, ["アピールの基本"]),
+            (produce_pick.rank_upgrades, ["アピールの基本"]),
+        )
+    ]
+    batches.append(produce_pick.rank_customs(
+        grade, "ファンサ", [("パラメータ+", ["パラメータ+24"])], deals=16,
+    ))
+    baseline = next(r.mean_score for r in batches[0] if r.candidate is None)
+    for rows in batches:
+        assert rows and any(r.candidate for r in rows)
+        assert rows == sorted(rows, key=lambda r: -r.delta_vs_base)
+        for row in rows:
+            assert row.produce_forecast["mean"] == row.mean_score
+            assert row.mean_score - row.delta_vs_base == baseline
+            assert row.se >= 0
+    old, = produce_pick.rank_upgrades(cfg, ["アピールの基本"], deals=16)
+    assert old.mean_score != old.produce_forecast["mean"]
+    assert old == produce_pick.rank_upgrades(dict(cfg, forecast=None), ["アピールの基本"], deals=16)[0]
+
+
+def test_explicit_evaluation_cannot_fall_back_to_raw_scores(state):
+    cfg = state.to_state_cfg()
+    cfg["forecast"]["rank_by_evaluation"] = True
+    for patch in ({"week": 10}, {"is_lesson": True}, {"stats": None},
+                  {"forecast": {"rank_by_evaluation": True}},
+                  {"forecast": dict(cfg["forecast"], midterm_rank=4)},
+                  {"forecast": dict(cfg["forecast"], rank_by_evaluation="true")}):
+        with pytest.raises(ValueError, match="evaluation ranking"):
+            produce_pick.rank_card_picks({**cfg, **patch}, ["スタンドプレー"], deals=8)

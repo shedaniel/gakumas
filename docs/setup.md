@@ -1030,6 +1030,21 @@ From `server/` run `uv run --no-sync --with pytest -- python -m pytest -q tests/
 
 The test replays recorded ranking estimates against the 26-card checkpoint. It runs the controller, actual charge checks and guarded taps on a fake transport, replacing battle execution at the final handoff. The fixture lists reconstructed transitions. These include the opening and exhausted grids, intermediate picker states, three completion overlays and removal of the last transient fee. All four payment views use their own original captures. Their fresh rereads are simulated copies with distinct timestamps. The test verifies the action sequence and receipts, not camera reliability or which choice a new search would make.
 
+### Compare post-midterm evaluation ranking
+
+Use the December 12 UTC Agitato summaries in `$GK_DATA/produce/runs` for 162346, 162741, 163243, 164107, 170708 and 171938. Supply the Legend master, compiled rules, server environment and `$GK_DATA/models/q_v2.npz` (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`). From the repository root use an isolated build.
+
+```bash
+export GK_DATA="$PWD/data" CARGO_TARGET_DIR="$HOME/.cache/gk-eval-pick-target"
+export GK_PY_SO="$CARGO_TARGET_DIR/release/libgk_py.so" GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+cargo build --locked --release -j1 -p gk-py
+cargo test --locked -j1 -p gk-produce --lib pick::forecast -- --test-threads=1
+(cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_forecast.py)
+nice -n 15 server/.venv/bin/python tools/exam/agitato_grade_picks.py
+```
+
+The [offline comparison](../tools/exam/agitato_grade_picks.py) uses the W13 logged shortlists and quoted prices, W15 and W16 offer decks and the W17 first training menu. W15–16 reconstruct drinks from earlier rewards and use pre-choice HUD stats even if stale. W16 counts the W15 confirmation once. Each menu gets 16 paired 32-deal choices and 32 fresh deals per pair, seeded from 41300000 plus 10000 per menu, 100 per block and 50 for the holdout. Report the average change in evaluation across blocks with a two-sided 95% Student interval. This tests simulation choices on fresh draws within five recorded menus. It cannot estimate campaign improvement.
+
 ### Check the observed shop budget
 
 Run `server/.venv/bin/python tools/exam/agitato_shop_budget.py` to compare the receipts in segments 134007, 162741, 163243, 171938 and 184231. The default is arithmetic only. Add `--forecast` to repeat the previously measured 32-deal, one-worker conditional Week 13 shelf comparison using the release extension. It combines observed prices across visits within that shop and assumes the later offer and rewards remain available. It does not infer their probabilities or change the live policy.
