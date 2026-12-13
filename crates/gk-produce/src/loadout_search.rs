@@ -61,6 +61,7 @@ pub struct SearchOptions {
 impl Default for SearchOptions {
     fn default() -> Self {
         Self {
+            // POLICY[LOADOUT-04] Default race, holdout and acceptance settings.
             first_rung_runs: 6,
             rungs: 3,
             swap_rounds: 1,
@@ -141,6 +142,7 @@ pub fn candidates(
             });
             continue;
         }
+        // POLICY[LOADOUT-02] Keep the highest-level representative per support ID.
         match best.get(&o.id) {
             Some(cur) if cur.level >= o.level => out.rejected.push(Rejected {
                 kind: "support".into(),
@@ -204,6 +206,7 @@ pub fn candidates(
             });
             continue;
         }
+        // POLICY[LOADOUT-02] Collapse memories with matching modeled effects.
         let sig = memory_signature(&o);
         if let Some(&kept) = seen.get(&sig) {
             out.rejected.push(Rejected {
@@ -431,6 +434,7 @@ pub struct StepLog {
     pub confirms: Vec<(String, PairedDelta)>,
 }
 
+// POLICY[LOADOUT-03] Limit fresh-seed trials for each memory slot.
 /// A memory slot tries the race's top candidates (last rung order) on held-out seeds until one
 /// has a positive gain; with none of these, the slot and the rest stay empty.
 pub const MEMORY_CONFIRM_TRIES: usize = 3;
@@ -541,6 +545,7 @@ impl<'a> Search<'a> {
             if rung + 1 == self.opts.rungs.max(1) {
                 break;
             }
+            // POLICY[LOADOUT-04] Eliminate two thirds before tripling the sample count.
             let keep = ranked.len().div_ceil(3).max(1);
             alive = ranked.iter().take(keep).map(|x| x.0).collect();
             r *= 3;
@@ -718,6 +723,7 @@ fn search_impl(
     let t0 = Instant::now();
     let mut opts = opts;
     if fast {
+        // POLICY[LOADOUT-04] Fast search skips swaps and holdout confirmation of individual changes.
         opts.swap_rounds = 0;
         opts.confirm_runs = 0;
     }
@@ -757,6 +763,7 @@ fn search_impl(
     };
     let mut steps = Vec::new();
     let (mut cur, n_sup, n_mem) = if fast {
+        // POLICY[LOADOUT-04] Cap battle effort during the fast race.
         s.base.exam_rollouts = Some(base.exam_rollouts.unwrap_or(24).min(24));
         s.base.lesson_rollouts = Some(base.lesson_rollouts.unwrap_or(8).min(8));
         let (winner, step) = s.fast_race(info)?;
@@ -767,6 +774,7 @@ fn search_impl(
     };
 
     // Forward selection: supports first (their stats set the context memories are judged in).
+    // POLICY[LOADOUT-03] Set the support context before valuing memories.
     for k in 0..n_sup {
         let pool: Vec<(Combo, String)> = (0..cands.supports.len())
             .filter(|i| !cur.sup.contains(i))
@@ -826,6 +834,7 @@ fn search_impl(
     // Single-swap refinement.
     let pre_swap = cur.clone();
     let mut swaps: Vec<String> = Vec::new();
+    // POLICY[LOADOUT-03] Refine one slot at a time.
     for round in 0..opts.swap_rounds {
         let mut pool: Vec<(Combo, String)> = Vec::new();
         for (slot, &old) in cur.sup.iter().enumerate() {

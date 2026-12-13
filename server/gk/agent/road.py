@@ -3585,6 +3585,7 @@ async def pick_choice(r: Run, v: View) -> None:
                 await r.tap(b, "confirm choosing none")  # TODO(live): unseen whether none asks to confirm
             r.road_tapped = getattr(r, "road_tapped", []) + [None]
             return
+        # POLICY[BATTLE-14] Use the highest ranked card when declining fails.
         alt = next((f for f in getattr(r, "road_choice_rows", []) if f and f[0] is not None), None)
         await r.step("キャンセル left the choice popup up: taking the best card instead", "warn")
         m = getattr(r, "road_mirror", None)
@@ -3968,6 +3969,7 @@ def merge_setup_events(events: dict[int, str], setup: dict[int, str], now: int) 
     return out, notes
 
 
+# POLICY[BATTLE-13] Use the highest observed rival at the requested rank.
 def rivals_target(seen: list[dict], rank: int = 1) -> int | None:
     """The score that beats the rival at `rank` (the one to pass for that place) in every result seen: each
     entry's `rivals` is the other competitors' final Pt, best first."""
@@ -3975,6 +3977,7 @@ def rivals_target(seen: list[dict], rank: int = 1) -> int | None:
     return max(finals) + 1 if finals else None
 
 
+# POLICY[BATTLE-13] Substitute the top of the master range for missing or conflicting reads.
 def stage_target(read: int | None, ref: dict | None, rank: int = 1) -> tuple[int | None, str]:
     """The battle's target and where it came from: the read (`rivals_target`) when it agrees with master data
     (it beats the rival at `rank` by at most one point over that place's master range, so min + 1 ≤ read ≤ max + 1),
@@ -4618,6 +4621,7 @@ async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.
         if reserve["drinks"] != names or len(reserve["drink_values"]) != len(names):
             raise ValueError("drink forecast does not match the live inventory")
     except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+        # POLICY[BATTLE-04] Keep fallback utility when the slot forecast fails.
         await r.step(f"drink forecast unavailable, using default battle utility: {exc}", "warn")
         return
     # A replay keeps holes at consumed slots. Mirror.play_drink never compacts the list.
@@ -5070,6 +5074,7 @@ async def play_battle(
         await r.step(f"target {target:,} (the rival at rank {rank} over {len(seen)} results)")
     if objective is None:
         objective = "lesson" if is_lesson else (r.args.get("objective") or "mean")
+    # POLICY[BATTLE-13] Optimize mean when target probability cannot be priced.
     if objective == "target" and not target:
         await r.step("objective target: no target yet (no result of this stage seen), searching for the mean", "warn")
         objective = "mean"
@@ -5486,6 +5491,7 @@ async def play_battle(
             if refused and (gone := drop_refused(m.s, stats, refused)):
                 await r.step("refused by the game, searched without: " + ", ".join(
                     f"{n} ({refused[n]})" for n in gone), "warn")
+            # POLICY[BATTLE-14] Supply Rest when no evaluated action remains.
             if sim.REST not in stats and not any(x != sim.REST for x in stats):
                 stats[sim.REST] = (m.s.score, 0) if goal is None else (m.s.score, 0, float(m.s.score >= goal))
             a = search.best(stats)

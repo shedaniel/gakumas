@@ -239,6 +239,7 @@ async def contest(r: Run) -> str:
     return "; ".join(results) or "no contest attempts left"
 
 
+# POLICY[CONTEST-01] Default to the weakest opponent by displayed power.
 def procedures(make, param):
     return [make("contest", "Fight コンテスト", contest,
                  (param("opponent", "Opponent by power (1 strongest, 3 weakest)", "3", ("1", "2", "3")),

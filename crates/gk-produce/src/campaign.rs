@@ -191,6 +191,7 @@ impl SimState<'_> {
             {
                 break;
             }
+            // POLICY[SHOP-05] Take the highest positive mean before pricing another copy.
             let Some(((edit, rule), _)) = candidates
                 .into_iter()
                 .zip(&scores[1..])

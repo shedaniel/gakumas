@@ -549,6 +549,7 @@ impl BattleUtility {
                 if *fail_score > 0 && s < *fail_score as f64 {
                     let pass_at_thr =
                         eval_segments_f64(segments, *fail_score as f64) + self.clear_bonus;
+                    // POLICY[BATTLE-15] Smooth below-threshold value for interior exam positions.
                     let eff_slope = (*fail_slope).min(pass_at_thr / (*fail_score as f64));
                     eff_slope * s
                 } else {

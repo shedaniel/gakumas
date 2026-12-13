@@ -2638,6 +2638,7 @@ impl PyExam {
         z=RACE_Z,
         zf=0.0,
         min_rounds=2,
+        // POLICY[BATTLE-08] Direct Python callers inherit the race pruning defaults.
         elim0=8,
         expand=true,
         only=None,
@@ -2712,6 +2713,7 @@ impl PyExam {
         workers=1,
         seed=0,
         model=None,
+        // POLICY[BATTLE-11] Direct Python beam defaults also restrict the search.
         width=48,
         depth=10,
         worlds=8,

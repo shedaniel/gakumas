@@ -1155,6 +1155,7 @@ pub fn produce_rank_drinks(
     Ok(rows.into_pyobject(py)?.into_any().unbind())
 }
 
+// POLICY[OFFER-06] Direct Python defaults for the weekly heuristic.
 #[pyfunction]
 #[pyo3(signature = (status_json, options_json, master=None, consult_threshold=150, stamina_floor_ratio=0.30, oikomi_floor_ratio=0.55))]
 pub fn produce_recommend_week<'py>(

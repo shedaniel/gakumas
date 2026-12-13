@@ -181,6 +181,7 @@ impl Projection {
         {
             return None;
         }
+        // POLICY[OFFER-05] Use the default SP assumption for every stat.
         let planner = StatPlanner::new(
             master,
             Some(idol),
@@ -199,6 +200,7 @@ impl Projection {
         )?;
         // Select a single allocation independently of these deals. Never optimize
         // against the sampled rivals or use any later observation from the run.
+        // POLICY[OFFER-05] Choose one future allocation before evaluating the alternatives.
         let projected = StatPlanner::sums(&planner.post)
             .into_iter()
             .map(|gain| planner.add_capped(current, gain))

@@ -1270,6 +1270,7 @@ pub fn challenge_p_item_r_fallback(info: &IdolPlanInfo) -> &'static str {
     }
 }
 
+// POLICY[LOADOUT-01] Use a fixed +90 challenge template by stat and family.
 /// Select the optimal 3 SSR `【高難易度】` (`+30` each = `+90` `通常・SPレッスン上限`)
 /// `チャレンジPアイテム` for `初 レジェンド` based on `info.family` and primary stat.
 pub fn recommend_challenge_p_items(info: &IdolPlanInfo) -> Vec<String> {

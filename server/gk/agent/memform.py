@@ -101,6 +101,7 @@ def _finals(row: dict, kind: str) -> list[float]:
     return list((row.get(kind) or {}).get("finals") or ())
 
 
+# POLICY[ROAD-03] Treat statistically close sets as interchangeable for retries.
 def equivalent_sets(rows: list[dict], target: float | None, max_score: bool, z: float = RACE_Z) -> list[int]:
     """Indexes of the sets the ranker cannot tell from its best one: the best by mean utility (memsets.utility:
     P(target) first, then the mean) over its race games (greedy games when no set has race ones), and every set
@@ -139,6 +140,7 @@ def deal_class(row: dict, rec: dict) -> tuple[int, float]:
     return (0 if best >= mean else 2), best
 
 
+# POLICY[ROAD-03] Rotate after two misses, preferring favorable deal histories.
 def next_set(state: dict, chosen: dict | list, max_score: bool, rec: dict | None = None) -> bool:
     """After a miss: which set to play next. A set is played twice in a row (the second try explores other
     plays on the same deal, road.play_battle); then the run moves among the sets `equivalent_sets` cannot tell
@@ -274,6 +276,7 @@ def row_of(result: dict, key: str) -> dict | None:
     return next((x for x in result.get("sets", []) if (sorted(x["subs"]), x["main"]) == want), None)
 
 
+# POLICY[ROAD-02] Keep the power baseline unless race means favor a challenger.
 def decide(rows: list[dict], base: str | None) -> list[dict]:
     """The measured sets in the order to try: by race mean (greedy where a set has no race). The ステージ総合力 top
     set (`base`) stays first unless a set beats it under race (greedy has misjudged a whole stage: 香名江's

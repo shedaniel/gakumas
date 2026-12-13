@@ -265,6 +265,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
                 if model is None:
                     raise FileNotFoundError(f"distill model not found: {kw['model']}")
         only = kw.get("only")
+        # POLICY[BATTLE-08] Desktop race defaults also set the elimination schedule.
         return "race", {
             "eps": float(kw.get("eps", 0.0)),
             "z": float(kw.get("z", RACE_Z)),
@@ -302,6 +303,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
                 if model is None:
                     raise FileNotFoundError(f"distill model not found: {kw['model']}")
         only = kw.get("only")
+        # POLICY[BATTLE-11] Desktop beam width, depth and sampled worlds.
         return "beam", {
             "width": max(1, int(kw.get("width", 48))),
             "depth": max(0, int(kw.get("depth", 10))),
@@ -576,6 +578,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
                  traces=getattr(stats, "traces", {}))
 
 
+# POLICY[BATTLE-09] Break objective ties by mean then sample count.
 def best(stats: dict[int, tuple]) -> int:
     """The action evaluate() ranks first: the highest objective value (`stats.value`), then mean, then
     rollouts; for plain stats without one, the highest P(reach target) when given, then mean."""

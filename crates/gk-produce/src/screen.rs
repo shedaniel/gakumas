@@ -466,6 +466,7 @@ const GEN_MEM_MODAL_CONFIRM_LABELS: &[&str] = &[
     "変換する",
 ];
 
+// POLICY[OFFER-04] Proxy values for drink effects when exact ranking is unavailable.
 const OVERFLOW_EFFECT_WEIGHTS: &[(&str, f64)] = &[
     ("スキルカード使用数追加", 140.0),
     ("使用数追加", 130.0),
@@ -6867,6 +6868,7 @@ fn extract_picker_selected_pitem_name(items: &[SceneItem], catalog: &ScreenCatal
     Some(txt.to_string())
 }
 
+// POLICY[OFFER-04] Add keyword points instead of simulating the retained set.
 /// Heuristic priority score for a `Pドリンク所持上限` row's effect description.
 pub fn score_overflow_row_text(text: &str) -> f64 {
     let ct = clean_text(text);

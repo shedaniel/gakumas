@@ -768,6 +768,7 @@ def tried_after(deal: dict | None, prefix: list[list]) -> dict[str, float]:
     return out
 
 
+# POLICY[ROAD-03] Try an untested close action on a repeated deal.
 def explore(stats, lead: int, name_of, deal: dict | None, prefix: list[list], z: float,
             target: float | None = None) -> tuple[int, str]:
     """On a retry of a known deal: among the plays equivalent to `lead` (`equivalent`), the one this deal has

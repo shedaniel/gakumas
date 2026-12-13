@@ -34,6 +34,7 @@ pub const OWN_SUPPORT_SLOTS: usize = 5;
 /// Memory slots in a saved formation.
 pub const MEMORY_SLOTS: usize = 4;
 
+// POLICY[LOADOUT-07] Assumed event frequency affects formation comparisons.
 /// Probability that each unlocked support event fires (sequentially: event 2 needs event 1).
 /// Not in the master (an approximation; docs/architecture.md, Loadouts).
 pub const SUPPORT_EVENT_FIRE_P: f64 = 0.8;
@@ -824,6 +825,7 @@ pub struct SupportEventSpec {
     pub stamina_up: f64,
 }
 
+// POLICY[LOADOUT-07] Assume timing windows for later event value.
 /// Window of weeks event `number` may fire in (approximation; events fire in order).
 pub fn support_event_window(number: u32) -> (u32, u32) {
     match number {

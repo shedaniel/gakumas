@@ -155,6 +155,7 @@ pub(super) fn price_drinks(
         let mut next = st.clone();
         next.drinks.push(name.clone());
         let inventory_scores = scores(&next)?;
+        // POLICY[SHOP-03] Restrict passive credit to guaranteed, non-random effects.
         if mode != Pricing::InventoryOnly {
             // Never reveal a random trigger to the picker. Only score guaranteed effects.
             for trigger in next

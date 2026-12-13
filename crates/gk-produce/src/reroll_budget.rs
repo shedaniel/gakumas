@@ -9,6 +9,7 @@ pub(crate) struct Quote {
     pub spend: bool,
 }
 
+// POLICY[OFFER-03] Price future rolls using the current sample of pages.
 pub(crate) fn quote(
     best: f64,
     best_se: f64,

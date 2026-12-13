@@ -22,7 +22,9 @@ use crate::state::{
     Action, BattleUtility, ForcedChoice, OptionKey, PctKind, REST_HEAL, State, TurnBuff,
 };
 
+// POLICY[BATTLE-08] Default paired elimination margin.
 pub const RACE_Z: f64 = 2.5;
+// POLICY[BATTLE-02] Cap branching answer sets after the first split.
 pub const MAX_VARIANTS: usize = 24;
 
 /// Calibration curve for `race` (`search.CALIBRATION["race"]`): `(fraction_turns_left, factor)`.
@@ -96,6 +98,7 @@ impl Default for PlanWeights {
     }
 }
 
+// POLICY[BATTLE-03] Fixed resource prices for heuristic continuations.
 impl PlanWeights {
     /// Default untuned weights (`WEIGHTS[""]`, also used for アノマリー).
     pub const fn default_plan() -> Self {
@@ -246,6 +249,7 @@ impl PlanWeights {
     }
 }
 
+// POLICY[BATTLE-03] Choose a weight table by majority non-free plan.
 /// Majority non-free plan among cards in `s` (`search.plan_of`).
 pub fn plan_of(s: &State) -> &str {
     let mut counts: SmallVec<[(&str, usize); 4]> = SmallVec::new();
@@ -272,9 +276,11 @@ pub fn weights_for(s: &State) -> PlanWeights {
     PlanWeights::for_plan(plan_of(s))
 }
 
+// POLICY[BATTLE-04] Fallback prices for lesson resources.
 pub const LESSON_HP_WEIGHT: f64 = 10.0;
 pub const LESSON_DRINK_WEIGHT: f64 = 200.0;
 pub const LESSON_VALUE_DRINK_HOLD: f64 = 15.0;
+// POLICY[BATTLE-16] Give unpriced inventory a small heuristic bonus.
 pub const W_DRINK_HOLD: f64 = 0.5;
 
 /// Effective post-lesson HP accounting for `+REST_HEAL` (+2) per remaining turn
@@ -299,6 +305,7 @@ fn lesson_drink_reserve(s: &State) -> Option<f64> {
         .sum())
 }
 
+// POLICY[BATTLE-04] Smooth progress toward the cap and reward held resources.
 /// Lesson interior heuristic value: preserves smooth score-progress gradients below `perfect_score`
 /// (avoiding saturation from large `v`) while rewarding remaining HP and unused P-drinks.
 #[inline]
@@ -328,6 +335,7 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
         + reserve.unwrap_or((LESSON_VALUE_DRINK_HOLD * drink_scale) * rem_drinks as f64)
 }
 
+// POLICY[BATTLE-04] Tier and carry preferences value the result beyond raw points.
 /// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
 /// perfect > clear > raw score, rewarding effective post-lesson stamina (including
 /// `+2 HP` per remaining turn after early `PERFECT` completion, capped at `max_stamina`)
@@ -343,6 +351,7 @@ pub fn lesson_outcome(s: &State) -> f64 {
     // When a paired exam forecast exists, both sides are in raw lesson stat points.
     // A tier bonus would dwarf the actual benefit of a one-point PERFECT upgrade.
     // Resolve exactly equivalent outcomes in favor of keeping more options.
+    // POLICY[BATTLE-05] Favor more bottles at equal forecast value.
     let saved = reserve.map(|v| v + 1e-6 * rem_drinks);
     let Some(g) = goal else {
         return s.score as f64
@@ -358,6 +367,7 @@ pub fn lesson_outcome(s: &State) -> f64 {
             // progress. Once PERFECT is reached, break ties by actual HP after the
             // unused-turn refund, then by earlier finish and fewer card plays. This
             // lets Rest win on passive finishes without rewarding a speculative skip.
+            // POLICY[BATTLE-05] Break close PERFECT finishes by HP, timing and play count.
             let finish = if hp_weight == 0.0 {
                 let fewer_plays = 1.0 / (2.0 + s.cards_used.max(0) as f64);
                 let early = (rem_turns + fewer_plays) / (s.max_turns as f64 + 1.0);
@@ -409,6 +419,7 @@ fn exam_interior_utility(s: &State, fut_score: f64, rem_drinks: usize) -> f64 {
         return s.score as f64 + fut_score;
     };
     let est_score = (s.score as f64 + fut_score).max(0.0);
+    // POLICY[BATTLE-15] Credit potential turn-end recovery before finishing the line.
     let eff_hp = if !s.turn_over {
         (s.stamina + REST_HEAL).min(s.max_stamina.max(s.stamina))
     } else {
@@ -417,6 +428,7 @@ fn exam_interior_utility(s: &State, fut_score: f64, rem_drinks: usize) -> f64 {
     u.eval_interior(est_score, eff_hp, rem_drinks)
 }
 
+// POLICY[BATTLE-03] Estimate remaining points from resources and average multipliers.
 /// Heuristic state value with weights `w` (`search.value`).
 #[inline]
 pub fn value(s: &State, w: &PlanWeights) -> f64 {
@@ -480,6 +492,7 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
     exam_interior_utility(s, m * v, rem_drinks)
 }
 
+// POLICY[BATTLE-03] Approximate future trigger rewards without playing the line.
 fn eval_triggers_val(
     s: &State,
     n: usize,
@@ -814,6 +827,7 @@ fn eval_if_then_reward(
     rew
 }
 
+// POLICY[BATTLE-03] Estimate scheduled effects using current resources.
 fn eval_delayed_val(
     s: &State,
     start: usize,
@@ -951,6 +965,7 @@ fn eval_delayed_val(
     val
 }
 
+// POLICY[BATTLE-03] Time-weight resources and finishers against future multipliers.
 /// Schedule-aware heuristic state value (`search.value_timed`).
 pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     if s.is_lesson && (s.done || s.is_lesson_perfect()) {
@@ -1303,6 +1318,7 @@ fn rng_unit_f64<R: ExamRng>(rng: &mut R) -> f64 {
     ((rng.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
+// POLICY[BATTLE-06] Prefer non-drinks inside heuristic lesson rollouts.
 /// Legal actions available inside interior rollout steps (`playout` / `playout_with_policy`).
 ///
 /// In produce lessons (`s.is_lesson`), P-drinks carry over to later exams (midterm/final),
@@ -1319,6 +1335,7 @@ fn rollout_actions(s: &State) -> Vec<Action> {
     acts
 }
 
+// POLICY[BATTLE-06] Suppress interior drinks in lessons and positive-weight exams.
 #[inline]
 fn rollout_actions_distilled(s: &State) -> Vec<Action> {
     let mut acts = legal_actions(s);
@@ -1503,6 +1520,7 @@ pub fn playout_with_policy<R: ExamRng>(
                     cand.clone_from_state(s);
                     apply(cand, a, rng);
                     cand.chosen.clear();
+                    // POLICY[BATTLE-07] Prefer done or PERFECT children before comparing model values.
                     let (is_perfect, v) = if s.is_lesson && (cand.done || cand.is_lesson_perfect()) {
                         (true, lesson_outcome(cand))
                     } else {
@@ -1607,6 +1625,7 @@ fn option_key_to_forced(k: &OptionKey) -> ForcedChoice {
 /// Returns `[vec![]]` when playing `action` meets no choice points.
 pub fn variants(s: &State, action: Action) -> Vec<Vec<OptionKey>> {
     let mut frontier: Vec<Vec<OptionKey>> = vec![Vec::new()];
+    // POLICY[BATTLE-02] Stop expanding nested answers after four levels.
     for _ in 0..4 {
         let mut nxt: Vec<Vec<Vec<OptionKey>>> = Vec::with_capacity(frontier.len());
         let mut grew = false;
@@ -1717,6 +1736,7 @@ pub struct SearchConfig {
     pub horizon: usize,
 }
 
+// POLICY[BATTLE-08] Set race sampling, pruning and lookahead defaults.
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
@@ -2027,6 +2047,7 @@ fn race_worker(
             let u = match solver_target {
                 Some(t) => {
                     let hit = if v >= t { 1.0 } else { 0.0 };
+                    // POLICY[BATTLE-10] Nudge target utility toward higher scores.
                     hit + 1e-4 * v / t.max(1.0)
                 }
                 None if lesson_mode => lesson_outcome(&c),
@@ -2050,6 +2071,7 @@ fn race_worker(
             // A short lucky streak can make "rest, then draw a finisher" look
             // certain. Keep testing near-tied PERFECT lines against hidden draws
             // for up to 32 paired worlds, still respecting the search budget.
+            // POLICY[BATTLE-08] Extend close Rest comparisons to 32 rounds when draws are hidden.
             let verify_rest = lesson_mode
                 && s.is_lesson
                 && s.perfect_score.is_some()
@@ -2077,6 +2099,7 @@ fn race_worker(
                                 sum_sq += diff * diff;
                             }
                             let var = sum_sq / (n - 1) as f64;
+                            // POLICY[BATTLE-08] Prune trailing candidates at the configured paired margin.
                             let zz = if zf > 0.0 && alive_len == 2 { zf } else { z_eff };
                             if m * m * (n as f64) > zz * zz * var {
                                 continue;
@@ -2105,6 +2128,7 @@ fn race_worker(
             } else {
                 f64::NEG_INFINITY
             };
+            // POLICY[BATTLE-09] Favor additional samples when mean utilities tie.
             ma.total_cmp(&mb).then_with(|| na.cmp(&nb))
         })
         .unwrap_or(&0);
@@ -2159,6 +2183,7 @@ fn race_worker(
             let m = if lesson_mode {
                 lm - sum_d / paired as f64
             } else {
+                // POLICY[BATTLE-09] Keep the race leader ahead after paired correction.
                 (lm - sum_d / paired as f64).min(lm - 1e-6)
             };
             let um = (lum - sum_du / paired as f64).min(lum - 1e-6);
@@ -2308,6 +2333,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
     }
 
     if cands.len() <= 1 {
+        // POLICY[BATTLE-14] Use the first action when the restricted race is empty.
         let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
         let mean = if s.is_lesson {
             s.score as f64
@@ -2748,6 +2774,7 @@ pub fn choose_action(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>
 // ───────────────────────────── multi-turn beam search ─────────────────────────────
 
 const BEAM_STREAM_LEN: usize = 64;
+// POLICY[BATTLE-11] Only consider the first few interior answers.
 const BEAM_MAX_INTERIOR_VARIANTS: usize = 8;
 
 /// Multi-world coordination mode for [`beam_evaluate`].
@@ -2821,6 +2848,7 @@ pub struct BeamConfig {
     pub mode: BeamMode,
 }
 
+// POLICY[BATTLE-11] Default depth, width and world budget.
 impl Default for BeamConfig {
     fn default() -> Self {
         Self {
@@ -3235,6 +3263,7 @@ fn stratified_prune<T>(
         group.sort_by(|a, b| rank_of(b).total_cmp(&rank_of(a)));
     }
     let active_roots = by_root.iter().filter(|g| !g.is_empty()).count().max(1);
+    // POLICY[BATTLE-11] Reserve bounded beam capacity per root before global pruning.
     let floor_k = if width >= active_roots {
         (width / (2 * active_roots))
             .clamp(1, 6)
@@ -3634,6 +3663,7 @@ fn beam_single_world(
     }
 }
 
+// POLICY[BATTLE-10] Blend a small mean preference into beam target and quantile ranks.
 fn objective_rank(scores: &[f64], obj: Objective) -> f64 {
     if scores.is_empty() {
         return f64::NEG_INFINITY;
@@ -3931,6 +3961,7 @@ fn beam_shared_tree(
 
     // Phase 1 gets up to 45% of time budget (or 50% of rollout_cap) for tree expansion so
     // Phase 2 can re-evaluate the top frontier states over many additional coupled CRN worlds.
+    // POLICY[BATTLE-11] Split expansion and refinement budgets in shared search.
     let phase1_deadline = deadline.map(|dl| {
         let now = Instant::now();
         if now >= dl {
@@ -3943,6 +3974,7 @@ fn beam_shared_tree(
     let phase1_cap = rollout_cap.map(|cap| (cap / 2).max(nc * eval_worlds.len()));
 
     // Track top K=2 distinct frontier/best nodes per root candidate for Phase 2 CRN refinement.
+    // POLICY[BATTLE-11] Refine only two frontier candidates per root.
     const TOP_K_PER_ROOT: usize = 2;
     let mut top_nodes: Vec<Vec<SharedNode>> = vec![Vec::new(); nc];
     let mut total_rollouts = 0usize;
@@ -4060,6 +4092,7 @@ fn beam_shared_tree(
             beam.push(n);
         }
     }
+    // POLICY[BATTLE-11] Cap automatic shared searches at width 24.
     let shared_width = if cfg.mode == BeamMode::Auto {
         cfg.width.clamp(1, 24)
     } else {
@@ -4651,6 +4684,7 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
     }
 
     if cands.len() <= 1 {
+        // POLICY[BATTLE-14] Use the first action when the restricted beam is empty.
         let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
         let mean = if s.is_lesson {
             s.score as f64
@@ -4717,6 +4751,7 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
     // In `Auto` mode, when neither opening draws (`s.known >= 3`) nor active `reshuffle_u`
     // intervals remain, delegate directly to unbiased CRN racing (`evaluate`) so unknown states
     // never suffer from small-world PIMC clairvoyance overfitting.
+    // POLICY[BATTLE-17] Switch to racing when fewer than three opening draws are known.
     if cfg.mode == BeamMode::Auto && !deterministic && !active_ru && s.known < 3 {
         let rcfg = SearchConfig {
             budget_s: cfg.budget_s,
@@ -4735,6 +4770,7 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
         return evaluate(s, &rcfg, model);
     }
 
+    // POLICY[BATTLE-17] Use separate worlds for active reshuffle evidence, otherwise share decisions.
     let effective_mode = match cfg.mode {
         BeamMode::Auto => {
             if deterministic {

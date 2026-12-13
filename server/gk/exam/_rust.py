@@ -26,6 +26,7 @@ log = logging.getLogger("gk.exam._rust")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SO_CANDIDATES = ("libgk_py.so", "gk_py.so", "libgk_py.dylib")
 _DEFAULT_POLICY_NAME = "q_v2.npz"
+# POLICY[BATTLE-12] Switch rollout policy by time budget and plan.
 _HYBRID_BUDGET_THRESHOLD = 0.5
 _DEFAULT_HYBRID_PLANS = frozenset(("アノマリー", "センス"))
 _ALL_PLANS = frozenset(("アノマリー", "センス", "ロジック"))

@@ -97,6 +97,7 @@ pub(crate) fn rare(card: &Card) -> bool {
     )
 }
 
+// POLICY[SHOP-01] Approximate the remaining opportunity to grow the deck.
 fn future_weeks(spec: &ProduceStageSpec, master: &ProduceMaster) -> Vec<u32> {
     let mut weeks = vec![];
     let mut triggers = spec.challenge_triggers;
@@ -182,6 +183,7 @@ fn legal_next(
     Some(state)
 }
 
+// POLICY[SHOP-02] Minimize worst regret after a one-error discount, favoring lower cost.
 fn choose(plans: &mut [ShopPlan]) -> (Option<ShopAction>, f64) {
     // One paired standard error of caution. Compare worst shortfall across
     // possible net gains, including no gains, rather than guessing their odds.
@@ -253,6 +255,7 @@ pub fn forecast(
     let mut seen = BTreeSet::new();
     // Enumerate only the distinct, actually observed card slots. Fold
     // duplicate labels to a single cheapest copy when slot IDs are unknown.
+    // POLICY[SHOP-01] Keep the cheapest duplicate and restrict bundles to trigger paths.
     let mut sorted = offers.to_vec();
     sorted.sort_by_key(|a| a.price);
     for action in sorted {
@@ -324,6 +327,7 @@ pub fn forecast(
                     .any(|o| o.kind == "buy_card" && o.target.trim_end_matches('+') == n)
         })
         .collect();
+    // POLICY[SHOP-01] Use one sampled reward sequence across all basket sizes.
     let sample_cards = sample_pool(&available, reward_weeks.len(), opts.seed0);
     if sample_cards.len() != reward_weeks.len() {
         return Ok(None);

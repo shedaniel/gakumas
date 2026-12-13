@@ -349,6 +349,7 @@ pub fn evaluate(
             model,
         )?);
     }
+    // POLICY[SHOP-06] Keep skip unless a single step improves the mean.
     let mut one = 0;
     for (i, p) in plans.iter().enumerate() {
         if one_step(p) && scores[i].mean > scores[one].mean {
@@ -375,6 +376,7 @@ pub fn evaluate(
             vs_reference_se,
         });
     }
+    // POLICY[SHOP-06] Prefer remaining P at equal forecast score.
     ranked.sort_by(|a, b| {
         b.mean
             .total_cmp(&a.mean)

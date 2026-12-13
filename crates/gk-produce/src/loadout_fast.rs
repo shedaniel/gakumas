@@ -8,6 +8,7 @@ use crate::pick::ProduceError;
 use crate::sim::SupportLoadout;
 use gk_rules::{Effect, Resource};
 
+// POLICY[LOADOUT-05] Assign approximate stat prices and fixed trigger opportunities.
 /// Approximate the value of a formation with a fixed split of lesson gains. Count SP
 /// only up to 100% and value it most on the stat the planner tends to train.
 fn priority(lo: &SupportLoadout, share: [f64; 3], sp_cap: f64) -> f64 {
@@ -58,6 +59,7 @@ fn priority(lo: &SupportLoadout, share: [f64; 3], sp_cap: f64) -> f64 {
 }
 
 impl Search<'_> {
+    // POLICY[LOADOUT-05] Add the best marginal support greedily.
     /// Greedy marginal gains, with the rental already equipped. The two splits cover
     /// concentrating on the first stat vs spending more lessons on the second.
     fn support_set(&self, share: [f64; 3]) -> Result<Combo, ProduceError> {
@@ -94,6 +96,7 @@ impl Search<'_> {
             let mut v = priority(&lo, share, 100.0);
             if let Some(c) = &mem.card {
                 if let Some(card) = self.env.cards.get(&c.name) {
+                    // POLICY[LOADOUT-06] Price card traits and discount arrivals after midterm.
                     let mut points = 40.0;
                     if card.upgraded {
                         points += 35.0;
@@ -127,6 +130,7 @@ impl Search<'_> {
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         // Prefer distinct produce cards. Try replacing each of the two lowest
         // priorities with the runner-up, keeping the highest-value core together.
+        // POLICY[LOADOUT-06] Prefer distinct cards and vary only the bottom two slots.
         let mut names = std::collections::BTreeSet::new();
         ranked.retain(|&(i, _)| {
             self.cands.memories[i]
@@ -160,6 +164,7 @@ impl Search<'_> {
                     .min(2)]
             })
         };
+        // POLICY[LOADOUT-05] Try only two assumed lesson splits for supports.
         let main = split([0.70, 0.20, 0.10]);
         let memories = self.memory_sets(main)?;
         let mut pool = Vec::new();

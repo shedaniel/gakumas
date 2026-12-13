@@ -420,6 +420,7 @@ def choose_challenge_items(owned: list[str], recommended: list[str], stat_order:
     """`n` distinct owned items not in `exclude`: the master recommendation first (`recommend_challenge_p_items`,
     in order), then +30 stat items in the idol's stat order, other +30 items, the textbooks (+20) in stat order,
     then any other owned item in list order."""
+    # POLICY[LOADOUT-01] Prefer recommendations, then cap and stat order among owned items.
     order = list(recommended)
     order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 30]
     order += [n for n, (_, c) in CHALLENGE_ITEMS.items() if c == 30]

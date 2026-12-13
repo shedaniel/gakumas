@@ -47,6 +47,7 @@ fn rank(mut ranked: Vec<Estimate>, seed: u64) -> Forecast {
     let best = &ranked[0];
     let (_, margin, _, margin_se) = paired_stats(&best.samples, &ranked[1].samples);
     // A noisy lead or two identical exits cannot authorize an irreversible choice.
+    // POLICY[SHOP-04] Demand a paired lead over exit and each venue.
     let clear = best.gain > 1.96 * best.se
         && ranked[1..].iter().all(|other| {
             let (_, delta, _, se) = paired_stats(&best.samples, &other.samples);
@@ -151,6 +152,7 @@ pub fn forecast(
 
     // Choose purchases on a different stream from the final evaluation.
     let opts = RolloutOptions {
+        // POLICY[SHOP-04] Floor the independent final comparison budget.
         deals: deals.max(64),
         seed0: mix_seed(seed, 17, 111),
         workers: 1,
@@ -171,6 +173,7 @@ pub fn forecast(
         });
         Ok(())
     };
+    // POLICY[SHOP-04] Compare public shop services against legacy guidance and available rest.
     let mut shop = state.clone();
     let (_, receipt) = shop.shop_visit(17, false, None)?;
     price("consult", &shop, receipt)?;

@@ -169,6 +169,7 @@ pub struct Design {
     pub item_probability: f64,
 }
 
+// POLICY[PILOT-02] Use a small prior over compatible midterm items.
 impl Default for Design {
     fn default() -> Self {
         // Same four equally weighted strata as the earlier shop pilot.
@@ -253,6 +254,7 @@ pub(super) fn compare(
             );
             let mut world = future(observed, seed);
             world.projecting = true;
+            // POLICY[PILOT-03] Omit speculative redraws inside forecasts.
             world.rerolls_left = 0;
             let weight = if scenarios.len() == 1 {
                 1.
@@ -311,6 +313,7 @@ pub(super) fn compare(
             }
         }
     }
+    // POLICY[PILOT-02] Prefer lower cost for equal weighted forecast grades.
     ranked.sort_by(|a, b| {
         b.expected_grade
             .total_cmp(&a.expected_grade)
@@ -325,6 +328,7 @@ pub(super) fn compare(
 
 // The actual run still searches. A sampled continuation makes one direct
 // policy playout per battle, using the same initialized stage and legal effects.
+// POLICY[PILOT-03] Approximate later battles with a direct policy playout.
 pub(in crate::sim) fn play(
     mut state: gk_exam::State,
     mut rng: gk_exam::KeyedRng,
@@ -350,6 +354,7 @@ pub(in crate::sim) fn play(
 
 // One independent next-exam deal per option *inside* a projection. No proxy
 // cards, decline bonus or raw-score comparison across different stages.
+// POLICY[PILOT-03] Compare later options on short next-exam forecasts.
 fn next_action(
     s: &SimState,
     week: u32,
@@ -404,6 +409,7 @@ pub(in crate::sim) fn shop(
     let options = shelf(s, cards);
     let opts = s.rollout_opts();
     let mut rng = Rng::seed_from_u64(opts.seed0);
+    // POLICY[PILOT-03] Sample a single target per service alongside card purchases.
     let mut sample: Vec<_> = options
         .iter()
         .filter(|a| matches!(a, Action::Skip | Action::Buy { .. }))
@@ -555,6 +561,7 @@ pub(in crate::sim) fn train(s: &mut SimState, week: u32) -> (String, String) {
             break;
         }
         let mut rng = Rng::seed_from_u64(mix_seed(opts.seed0, week as u64, 111));
+        // POLICY[PILOT-03] Test one sampled edit against stopping.
         let (edit, rule) = choices.swap_remove(rng.gen_range(choices.len()));
         let mut candidate = s.clone();
         candidate.proc_rng = rng;

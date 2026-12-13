@@ -16,6 +16,7 @@ use crate::{
     sim::play_searched_battle,
 };
 
+// POLICY[RETRY-01] Fix the per-move budget for retry forecasts.
 const SEARCH_ROLLOUTS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -230,6 +231,7 @@ pub fn price_retry(
                 expected_evaluation: current as f64 + gain,
                 delta: gain,
                 se,
+                // POLICY[RETRY-01] Discount uncertain gains before comparing the limiting scenario.
                 lower_gain: gain - 1.96 * se - obs.opportunity_cost,
                 improve_probability: changes.iter().filter(|&&x| x > 0.).count() as f64 / nf,
                 worse_probability: changes.iter().filter(|&&x| x < 0.).count() as f64 / nf,
@@ -279,6 +281,7 @@ fn fresh_opponents(
     centers.sort_by(|a, b| b.total_cmp(a));
     let mut rivals = obs.rivals.clone();
     rivals.sort_unstable_by(|a, b| b.cmp(a));
+    // POLICY[RETRY-02] Infer missing rival scale from the observed top three.
     let scale = obs.rival_mult.unwrap_or_else(|| {
         rivals.iter().take(3).map(|x| *x as f64).sum::<f64>() / centers[..3].iter().sum::<f64>()
     });

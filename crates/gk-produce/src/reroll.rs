@@ -45,9 +45,12 @@ pub struct RerollParams {
 impl Default for RerollParams {
     fn default() -> Self {
         Self {
+            // POLICY[OFFER-01] Bound the pool and approximate a replacement with three draws.
             pool_sample: 24,
             draws: 3,
+            // POLICY[OFFER-02] Limit page-level redraw opportunities in the scorer.
             max_per_page: 1,
+            // POLICY[OFFER-02] Charge for noisy current estimates and scarce redraws.
             se_k: 0.5,
             reserve_scale: 1.0,
         }
@@ -163,6 +166,7 @@ pub fn decide_from_values(
     }
     let floor = allow_skip.then_some(0.0);
     let (ev, opt) = reroll_values(pool_deltas, params.draws, floor);
+    // POLICY[OFFER-02] Hold a reserve only for the final roll.
     let cost = if rerolls_left <= 1 { opt * params.reserve_scale } else { 0.0 };
     let threshold = cost + params.se_k * best_se;
     d.ev_reroll = ev;
@@ -190,6 +194,7 @@ fn mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+// POLICY[OFFER-01] Approximate replacement eligibility from the current page.
 /// Cards that can appear in an offer: same plan (or フリー), not upgraded / trouble / 基本 /
 /// idol-signature / legend, in the rarities of the current offers, excluding the offers.
 pub fn offer_pool(

@@ -4,6 +4,8 @@ These steps take a bare headless Arch box with an Intel iGPU to a running game a
 
 The code lives in the private repo `github.com/shedaniel/gakumas`. Clone it to `~/.t3/projects/gakumas`, the path the unit files expect (§6 covers other paths). `<repo>` below means that clone.
 
+**Offline policy audit.** From the repository root run `python3 tools/check_policy_tags.py` with standard Python 3. It compares active markers in `crates/*/src/**/*.rs` and `server/gk/**/*.py` with [the decision policy](decision-policy.md#replacement-checklist). Use `rg -F 'POLICY[BATTLE-06]' crates server/gk docs/decision-policy.md` to trace an example. Repeated sites can share an ID. Malformed markers or an ID present on only one side fail the check. It cannot find an unmarked choice or verify the reasoning. No build, game or service is needed.
+
 Paths below use the reference layout. Big data sits on a second disk and is symlinked back:
 
 | Path used by the code | Real location | What |

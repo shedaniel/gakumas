@@ -166,6 +166,7 @@ def summarize(decision, rank):
     risk = rates("worse_probability")
     decision["ss_plus_range"] = odds
     decision["worse_range"] = risk
+    # POLICY[RETRY-03] Protect confirmed SS+ from sampled downgrade risk.
     if (rank <= 3 and odds and not decision.get("score_is_bound") and decision.get("current_evaluation", 0) >= 18_000
             and odds[0] < 1 and decision.get("retry")):
         decision["retry"] = False
@@ -229,6 +230,7 @@ def capture(state, stage, result, started):
                            "finished": time.time(), "idol": state.idol, "earlier": earlier}
 
 
+# POLICY[RETRY-01] Price replacement using a fixed 24-deal sample.
 def _evaluate(context, observation):
     model = _rust.resolve_policy_model(None, all_plans=True)
     return _rust.load().produce_final_retry(

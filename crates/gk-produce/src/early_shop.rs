@@ -143,6 +143,7 @@ pub fn run(
     })
 }
 
+// POLICY[PILOT-01] Restrict pilot challengers to individual deck-growing purchases.
 fn purchases(sim: &SimState, cards: &[String]) -> Vec<Plan> {
     let mut buys = vec![];
     for name in cards {
@@ -201,6 +202,7 @@ fn future<'a>(observed: &SimState<'a>, seed: u64) -> SimState<'a> {
     sim.event_weeks.clear();
     sim.schedule_support_events();
     sim.inner_workers = 1;
+    // POLICY[PILOT-01] Reduce picker, exam and lesson effort inside forecast branches.
     sim.deals = 1;
     sim.exam_rollouts = Some(16);
     sim.lesson_rollouts = Some(2);
@@ -208,6 +210,7 @@ fn future<'a>(observed: &SimState<'a>, seed: u64) -> SimState<'a> {
 }
 
 impl Quote {
+    // POLICY[PILOT-01] Prioritize SS+ and SSS+ counts over mean grade.
     fn key(&self) -> (usize, usize, usize, i32, i64) {
         let wins = |grade| {
             self.outcomes
@@ -284,6 +287,7 @@ pub(super) fn visit(
     let buys = purchases(sim, &cards);
     let chosen = match trial.policy {
         Policy::Current => Plan::Current,
+        // POLICY[PILOT-01] Cheap control buys the least expensive qualifying card.
         Policy::Cheapest => buys.first().cloned().unwrap_or(Plan::Current),
         Policy::Projected => {
             // Match the cheap control's one purchase or exit. Services and

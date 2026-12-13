@@ -62,6 +62,7 @@ log = logging.getLogger("gk.exam.memsets")
 TYPES = ("vo", "da", "vi")
 MAX_SCORE_STAGES = {24}   # as gk.agent.road: stages scored for points, not rank
 RACE_Z = 2.0
+# POLICY[ROAD-02] Make target hits dominate raw score in set utility.
 BIG = 1e9                 # utility weight of reaching the target (above any score)
 RACE_SEED_OFFSET = 100000  # race seeds apart from the greedy screen's: the finalists are re-tested on fresh draws
 # The おすすめ効果 (plan) of the Main → the road schedule family (docs/architecture.md, Master data).
@@ -561,6 +562,7 @@ def _score_keyed(source: str | None, deck: tuple[str, ...], rules_text: str) -> 
     return any('"res": "score"' in t for t in texts)
 
 
+# POLICY[ROAD-01] Prune lower multipliers under modeled equivalence assumptions.
 def dominated(a: dict, b: dict) -> bool:
     """Config a can never beat b: the same deck, items, customised cards, stage and 体力, the same turn-type
     order, and b's multipliers all ≥ a's (one >). 体力 must be equal, since rules test 体力 both ways (「体力が
@@ -792,6 +794,7 @@ def parse_set_key(key: str) -> MemSet:
     return MemSet(main, tuple(sorted(subs)))
 
 
+# POLICY[ROAD-01] Budget the local shortlist, halving and finalist race.
 def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool = False, seeds: int = 200,
          n0: int = 16, seed0: int = 0, exhaustive: int = 256, beam: int = 8, pool_size: int = 32,
          max_sets: int = 2000, finalists: int = 3, race_seeds: int = 32, race_block: int = 8,
@@ -918,6 +921,7 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
                 sig = rep(of_set.get(s)) if s else None
                 return sig if sig in liveset else None
 
+            # POLICY[ROAD-01] Start local exploration at power leaders.
             starts = {norm(power_top(mems, subs, cross_plan, main=k, sub_groups=sub_groups))
                       for k, m in mems.items() if can_main(m)}
             starts.discard(None)
@@ -962,6 +966,7 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
                 break
             n = min(seeds, n * 2)
             lead = pool[0]
+            # POLICY[ROAD-01] Halve the pool with limited room for close challengers.
             keep = pool[: max(finalists, math.ceil(len(pool) / 2))]
             for sig in pool[len(keep):]:
                 d, se = _paired(classes[sig].scores, classes[lead].scores, target, max_score)
@@ -995,6 +1000,7 @@ def rank(cat: dict, bases: dict[str, dict], *, subs: int = 3, cross_plan: bool =
                 d, se = _paired(classes[race_order[0]].race, classes[race_order[1]].race, target, max_score)
                 z = d / se if 0 < se < float("inf") else (math.inf if d > 0 and se == 0 else None)
             log(f"  race: {len(racing)} sets × {done} seeds, top z {z if z is None else round(z, 2)}")
+            # POLICY[ROAD-01] Stop the finalist race on a paired lead.
             if len(race_order) < 2 or (z is not None and z >= race_z):
                 race_resolved = True
                 break

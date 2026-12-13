@@ -13,6 +13,7 @@ one-sided: it never makes a try play differently, it only drops tries that the s
 """
 from __future__ import annotations
 
+# POLICY[ROAD-04] Fixed optimistic multiplier and minimum sample for retirement.
 FIDELITY = 1.75  # the worst real ÷ predicted seen (1.60) and some room; a max sample is above p90, so safer still
 MIN_SAMPLES = 32
 

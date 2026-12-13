@@ -561,6 +561,7 @@ pub fn legal_actions(s: &State) -> Vec<Action> {
         return Vec::new();
     }
     let mut acts = Vec::with_capacity(s.hand.len() + s.drinks.len() + 1);
+    // POLICY[BATTLE-01] Collapse equal hand cards and same-name drinks before search.
     let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
     for &inst in &s.hand {
         if playable(s, inst) {
@@ -781,6 +782,7 @@ pub fn option_key(s: &State, inst: Option<usize>) -> OptionKey {
 }
 
 pub fn distinct(s: &State, pool: &[usize]) -> Vec<usize> {
+    // POLICY[BATTLE-01] Popup choices use the coarser name and modifiers key.
     let mut seen: HashSet<(&str, CardMods)> = HashSet::with_capacity(pool.len());
     let mut out = Vec::with_capacity(pool.len());
     for &i in pool {
@@ -811,6 +813,7 @@ pub fn choose<R: ExamRng>(
             }),
         };
     }
+    // POLICY[BATTLE-02] Sample an unresolved simulation answer uniformly.
     let idx = picked.unwrap_or_else(|| {
         if opts.len() > 1 {
             rng.gen_range(opts.len())
