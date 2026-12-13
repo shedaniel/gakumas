@@ -146,15 +146,18 @@ def restore_completed(root,state,source):
             or any(e["screen"]!="result" or e.get("planned_tap") is not None for e in last["history"][-2:])):
         raise ValueError("not a verified pending completion")
     from gk.agent.produce import ProduceState
+    if state.campaign_origin and state.campaign_origin != last["campaign_origin"]:
+        raise ValueError("different campaign already attached")
+    lineage = campaign_state._lineage(records, state)
     restored=ProduceState.from_dict(last)
-    for key in campaign_state.DURABLE:
-        if key in last:
-            setattr(state,key,getattr(restored,key))
+    campaign_state.restore_inventory(state, restored, last)
+    state.prior_history = [event for row in lineage for event in row.get("history", [])]
+    state.resume_evidence = dict(restored.resume_evidence or {}, segment=source, drinks="persisted")
     state.final_rank,state.final_score=last.get("final_rank"),last["final_score"]
     state.post_produce=state.memory_generated=True
     state.campaign_origin=last["campaign_origin"]
     state.campaign_parent=source
-    state.campaign_sources=[*last["campaign_sources"],source]
+    state.campaign_sources=[row["run_id"] for row in lineage]
     state.weekly_forecasts=restored.weekly_forecasts
 
 

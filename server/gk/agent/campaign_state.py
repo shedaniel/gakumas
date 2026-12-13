@@ -14,7 +14,8 @@ DURABLE = (
     "week", "total_weeks", "midterm_week", "weeks_remaining", "weeks_to_exam",
     "stamina", "max_stamina", "p_points", "stats", "stat_weights", "specialty", "family",
     "known_plan", "deck", "items", "custom_cards", "custom_card_slots", "custom_receipts", "consult_upgrade_count",
-    "consult_delete_count", "rest_weeks", "challenge_triggers", "school_weeks",
+    "consult_delete_count", "tokubetsu_customize_count", "offer_rerolls_page", "rest_weeks",
+    "challenge_triggers", "school_weeks",
     "setup_challenge_equipped", "growth_reading", "midterm_result", "offer_rerolls_used",
     "final_visit_confirmed", "slot20_done", "setup_rental_picked", "setup_challenge_items_done",
 )
@@ -130,8 +131,10 @@ def _lineage(records, target):
             raise ValueError("missing shop lineage")
     elif lineage[0].get("campaign_parent"):
         raise ValueError("missing campaign parent")
+    if origin and "campaign_sources" in lineage[0] and lineage[0]["run_id"] != origin:
+        raise ValueError("missing campaign origin")
     for i, row in enumerate(lineage):
-        if row.get("campaign_sources") and row["campaign_sources"] != [r["run_id"] for r in lineage[:i]]:
+        if "campaign_sources" in row and row["campaign_sources"] != [r["run_id"] for r in lineage[:i]]:
             raise ValueError("campaign source list disagrees with parent")
     return lineage
 
@@ -145,10 +148,59 @@ def attach_shop(data, state, sources):
     state.campaign_sources = list(sources)
     state.prior_history = [h for r in records for h in r.get("history", [])]
     state.resume_evidence = {"segment": sources[-1], "deck": {"source": "shop_receipt"}}
-    for key in ("offer_rerolls_used", "final_visit_confirmed", "slot20_done", "setup_rental_picked",
-                "setup_challenge_items_done"):
+    for key in ("offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
+                "custom_card_slots", "custom_receipts", "setup_rental_picked", "setup_challenge_items_done"):
         if key in records[-1]:
             setattr(state, key, deepcopy(records[-1][key]))
+
+
+def restore_inventory(target, restored, latest):
+    """Copy committed campaign facts only. A reused target must lose one-frame permissions too."""
+    for key in ("custom_cards", "custom_card_slots", "custom_receipts"):
+        if key in latest and getattr(restored, key) != latest[key]:
+            raise ValueError(f"inconsistent saved {key}")
+    target.clear_consult_visit()
+    for key in ("pending_change", "pending_reroll", "pending_delete", "training_authorization",
+                "training_execution", "retry_entry", "retry_context", "last_battle_spec",
+                "last_change_pick_base", "last_change_pick_point", "resume_lesson",
+                "last_week_pick", "final_visit_pick"):
+        setattr(target, key, None)
+    target.drink_cap_skip_pending = False
+    target.stats_suspect = {}
+    for key in DURABLE:
+        if key in latest:
+            setattr(target, key, deepcopy(getattr(restored, key)))
+    target.drinks = list(restored.drinks)
+
+
+def reconcile_opening(tracked, observed):
+    """Preserve permanent upgrades and copy positions through opening-only reinforcement.
+
+    The opening may reveal missing cards, but the positions are shuffled. A
+    temporary + or a hidden N card must not replace a tracked copy. Consume
+    exact matches before reconciling upgrade variants of the same base.
+    """
+    remaining = Counter(resolve.card_key(name) for name in observed)
+    missing = []
+    for name in tracked:
+        key = resolve.card_key(name)
+        if remaining[key]:
+            remaining[key] -= 1
+        else:
+            missing.append(key)
+    for key in missing:
+        other = key[:-1] if key.endswith("+") else key + "+"
+        if not remaining[other]:
+            # The opening is filtered or disagrees with a confirmed acquisition.
+            return list(tracked)
+        remaining[other] -= 1
+    merged = list(tracked)
+    for name in observed:
+        key = resolve.card_key(name)
+        if remaining[key]:
+            merged.append(name)
+            remaining[key] -= 1
+    return merged
 
 
 def _opening(snapshot):
@@ -310,11 +362,9 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
     correction = legend_reward.repair_duplicate(lineage, restored)
     banner = _verified_banner_duplicate(data_dir, lineage, restored)
     proof = None
-    if latest.get("campaign_origin") and not latest.get("campaign_parent"):
+    if latest.get("campaign_origin") and not latest.get("campaign_parent") and "campaign_sources" not in latest:
         proof = _repair_legacy_deck(data_dir, lineage, restored)
-    for key in DURABLE:
-        if key in latest or key == "deck" and proof:
-            setattr(target, key, deepcopy(getattr(restored, key)))
+    restore_inventory(target, restored, latest)
     # Only an original launch or authenticated shop receipt establishes retry identity.
     target.campaign_origin = latest.get("campaign_origin")
     from gk.agent import weekly
@@ -339,6 +389,15 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         "drinks": "await_battle_read" if interrupted_battle else "persisted",
         "challenge_triggers": "saved_counters_only",
     }
+    if interrupted_battle:
+        # Evidence only. Never submit a use from an old toolbar or equate an
+        # unobserved toolbar with a confirmed empty inventory.
+        prior = (latest.get("resume_evidence") or {}).get("last_known_drinks")
+        if restored.drinks:
+            target.resume_evidence["last_known_drinks"] = {
+                "segment": latest["run_id"], "names": list(restored.drinks)}
+        elif isinstance(prior, dict) and prior.get("segment") in target.campaign_sources:
+            target.resume_evidence["last_known_drinks"] = deepcopy(prior)
     if banner or (latest.get("resume_evidence") or {}).get("duplicate_receipt"):
         target.resume_evidence["duplicate_receipt"] = banner or latest["resume_evidence"]["duplicate_receipt"]
     if correction:

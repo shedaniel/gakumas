@@ -2487,6 +2487,7 @@ class ProduceState:
             "campaign_sources": list(self.campaign_sources),
             "resume_evidence": self.resume_evidence,
             "offer_rerolls_used": self.offer_rerolls_used,
+            "offer_rerolls_page": self.offer_rerolls_page,
             "final_visit_confirmed": self.final_visit_confirmed,
             "slot20_done": dict(self.slot20_done),
             "setup_rental_picked": self.setup_rental_picked,
@@ -2577,6 +2578,7 @@ class ProduceState:
             campaign_sources=list(raw.get("campaign_sources") or ()),
             resume_evidence=dict(raw["resume_evidence"]) if raw.get("resume_evidence") else None,
             offer_rerolls_used=int(raw.get("offer_rerolls_used") or 0),
+            offer_rerolls_page=int(raw.get("offer_rerolls_page") or 0),
             final_visit_confirmed=bool(raw.get("final_visit_confirmed")),
             slot20_done=dict(raw.get("slot20_done") or {}),
             setup_rental_picked=bool(raw.get("setup_rental_picked")),
@@ -2598,6 +2600,15 @@ class ProduceState:
                 else None
             ),
         )
+        # Initializing a new run seeds an idol signature and default weights.
+        # A checkpoint's explicit inventory and weights take precedence, even
+        # for a deliberately empty item list or a uniform distribution.
+        if "items" in raw:
+            st.items = [str(item) for item in raw["items"] or ()]
+        if "deck" in raw:
+            st.deck = [str(card) for card in raw["deck"] or ()]
+        if isinstance(raw_weights, Mapping):
+            st.stat_weights = stat_weights
         # Runs saved before `known_plan` existed: a plan restored next to an idol was the idol's.
         st.known_plan = str(raw["known_plan"] or "") if "known_plan" in raw else (st.plan if st.idol else "")
         return st
@@ -6919,15 +6930,18 @@ async def _run_battle_handoff(
             read_deck_complete = bool(
                 battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
             )
-            if read_deck and (read_deck_complete or (
-                    len(read_deck) >= len(state.deck) and (
-                        not state.campaign_parent or not Counter(state.deck) - Counter(read_deck)))):
+            if read_deck and read_deck_complete and "deck_read" in battle_res:
+                state.deck = campaign_state.reconcile_opening(state.deck, read_deck)
+            elif (read_deck and "deck_read" not in battle_res and
+                  (read_deck_complete or (len(read_deck) >= len(state.deck)
+                   and (not state.campaign_parent or not Counter(state.deck) - Counter(read_deck))))):
+                # Legacy handoffs have no pile provenance.
                 state.deck = read_deck
         if battle_res.get("items") is not None:
             incoming = list(battle_res["items"])
-            if state.campaign_parent:
-                # A clipped battle tab can omit the permanent map and support effects.
-                incoming.extend(name for name in state.items if name not in slot20.CHALLENGE_ITEMS)
+            # A clipped battle tab can omit permanent map and support effects
+            # on the original run as well as after a restart.
+            incoming.extend(name for name in state.items if name not in slot20.CHALLENGE_ITEMS)
             state.items = _merge_battle_items(
                 state.items,
                 incoming,

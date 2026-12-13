@@ -113,10 +113,22 @@ def repair_duplicate(lineage, state):
 def is_receipt(state, name):
     # A second independently confirmed pick of the same repeatable card
     # is legitimate. Only its immediately following receipt is redundant.
-    events = state.history or state.prior_history
-    if not events or events[-1].get("week") != state.week:
+    # Waiting for the banner can span a restart. Only transparent loading
+    # frames can intervene. A new interaction ends this receipt's scope.
+    for prev in reversed(state.prior_history + state.history):
+        if prev.get("week") != state.week or prev.get("dry_run"):
+            return False
+        if prev.get("planned_tap"):
+            break
+        if (prev.get("screen") == "unknown" and prev.get("wait_kind") in
+                ("loading/transition", "in-produce transition") and not prev.get("lesson_clear_hints")):
+            continue
+        if (prev.get("screen") == "popup_reward"
+                and (prev.get("recommendation") or {}).get("action") == "wait_reward_transition"):
+            continue
+        break
+    else:
         return False
-    prev = events[-1]
     rec = prev.get("recommendation") or {}
     if rec.get("receipt_only") and rec.get("acquired_card") == name:
         return True
