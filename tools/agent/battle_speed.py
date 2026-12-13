@@ -70,11 +70,48 @@ async def bench(pages, speed, parallel):
     return result,player.pos,time.perf_counter()-start
 
 
+def evidence_cost():
+    """Time only the synchronous caller. Drain the background encoder outside the interval."""
+    import statistics
+    from tempfile import TemporaryDirectory
+    import cv2
+    from gk.agent import produce_evidence
+    from gk.agent.produce import ProduceState
+
+    image = cv2.imread(str(CONFIG.data/"produce/reviews/20261212-105104-t5.jpg"))
+    if image is None:
+        raise ValueError("requires the W4 HUD capture")
+    hud = dict(turns_left=4, hp=21, genki=0, score=143, skip=True, frame=image,
+               hand=[(n,None) for n in ("眠気","思考の基本","大胆不敵+")])
+    with TemporaryDirectory() as root:
+        state = ProduceState(run_id="offline-hud",dry_run=False,week=4)
+        recorder = produce_evidence.Recorder.start(Path(root),state)
+        if recorder is None:
+            raise ValueError("recording disabled or unavailable")
+        run = SimpleNamespace(road_produce=True,proc=SimpleNamespace(id="produce-play"),produce_evidence=recorder)
+        timings = []
+        try:
+            for _ in range(12):
+                start = time.perf_counter()
+                road._observed_hud(run,hud,image,time.time())
+                timings.append((time.perf_counter()-start)*1000)
+                recorder.encoder.submit(lambda:None).result()
+        finally:
+            recorder.close()
+        assert len(list(recorder.folder.glob("hud-*.png"))) == len(timings)
+        print(f"HUD evidence caller over {len(timings)} saved frames: "
+              f"median {statistics.median(timings):.3f}ms, max {max(timings):.3f}ms")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--journal",type=Path,help="offline gk-actions journal in cat format for W12")
     parser.add_argument("--speed",type=float,default=1.)
+    parser.add_argument("--evidence",action="store_true",help="time local Produce HUD evidence only")
     args=parser.parse_args()
+    if args.evidence:
+        evidence_cost()
+        return
     if not 0<args.speed<=50:
         parser.error("speed must be in (0, 50]")
     pages=[]

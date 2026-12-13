@@ -611,7 +611,10 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                 labels = [(pair[0], band) for pair, band in zip(by_band, bands)]
             else:
                 raw = await asyncio.to_thread(r.service.reader, f)
-                labels = aligned_hand_labels(View.parse({"ts": time.time(), **raw}), f.shape[1],
+                view = View.parse({"ts": time.time(), **raw})
+                if _battle_recorder(r) is not None:
+                    hud["evidence_obstructed"] = _obstructed_scene(view)
+                labels = aligned_hand_labels(view, f.shape[1],
                                              (*regions["hand"][:4], f.shape[0]), bands, labels, raw_labels=hand)
         else:
             # A dark 眠気 label can be invisible to the band detector.
@@ -656,11 +659,46 @@ def shield_value(got,count):
     return next((v for v in choices if v is not None),None)
 
 
+def _battle_recorder(r):
+    if getattr(r, "road_produce", False) and getattr(getattr(r, "proc", None), "id", None) == "produce-play":
+        return getattr(r, "produce_evidence", None)
+    return None
+
+
+def _obstructed_scene(view):
+    from gk.agent.produce_evidence import SENSITIVE
+
+    return bool(view.dialog or _is_drink_modal_view(view) or pile_scan.card_panel(view)
+                or SENSITIVE.search(" ".join(e.text for e in view.elements if e.text)))
+
+
+def _observed_hud(r, hud, frame, captured, scene=None):
+    """Pass the exact source frame to the optional recorder once, after both OCR passes."""
+    recorder = _battle_recorder(r)
+    if recorder is None:
+        return hud
+    turn = hud.get("turns_left")
+    scene = scene or hud.get("selection_view")
+    if (type(turn) is not int or turn <= 0 or not hud.get("skip")
+            or not (hud.get("hand") or hud.get("select"))
+            or not any(type(hud.get(k)) is int and hud[k] >= 0 for k in ("hp", "score"))
+            or hud.get("frame") is not frame
+            or hud.get("evidence_obstructed") or (scene and _obstructed_scene(scene))):
+        return hud
+    try:
+        recorder.hud(hud, frame, captured)
+    except Exception as exc:
+        # Evidence must not affect a decision. Do not log frames, OCR text or paths.
+        log.warning("battle HUD evidence unavailable (%s)", type(exc).__name__)
+    return hud
+
+
 async def read_hud(r: Run, names: list[str]) -> dict:
     captured = time.time()
     f = await r.frame()
     if (spec := getattr(r, "road_lesson", None)) is not None:
-        return await _read_lesson_hud(r, f, names, spec)
+        hud = await _read_lesson_hud(r, f, names, spec)
+        return _observed_hud(r, hud, f, captured)
     dynamic = getattr(r, "road_produce", False)
     if dynamic:
         layout = battle_targets.exam_regions(f)
@@ -730,7 +768,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         if slots:
             labels = slots
             slot_source = "scene"
-    return {
+    hud = {
         **({"selection_view": full_view} if full_view is not None and slots else {}),
         "exact_slots": bool(slots), "slot_source": slot_source, "roi_ms": roi_ms, "scene_ms": scene_ms,
         "turns_left": turns_left,
@@ -747,6 +785,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "rivals": [number(got[f"rival{i}"]) for i in range(len(rivals))],  # their scores now, 1st place first
         "frame": f,
     }
+    return _observed_hud(r, hud, f, captured, full_view)
 
 
 # ───────────────────────────── popups ─────────────────────────────
@@ -1933,6 +1972,12 @@ def trace(r: Run, row: dict) -> None:
                 json.dumps(r.road_saved, ensure_ascii=False, indent=1))
     with open(root / name, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    recorder = _battle_recorder(r)
+    if recorder is not None:
+        try:
+            recorder.trace(Path(name).name, row)
+        except Exception as exc:
+            log.warning("battle trace evidence unavailable (%s)", type(exc).__name__)
 
 
 def save_stage(r: Run, fields: dict) -> None:

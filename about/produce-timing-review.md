@@ -139,3 +139,7 @@ The second campaign took 9 h 59 min 18 s elapsed. Its 74 saved attempts totaled 
 | Timeout recovery | Five cases now continue through the recorded action and following observed hand or resource change. | These checks bridge missing footage with recorded observations and simulated input. They cannot prove unattended completion or a 30-minute run. | Retain continuous observations in a future authorized run. |
 
 The [reproduction steps](../docs/setup.md#measure-the-battle-read-changes) explain the benchmark. At W4 the score rose from 143 to 178. The first midterm case gained 460 points, and the second moved to the next turn with HP falling from 25 to 22. The W14 whey drink enabled the extra play, followed by 楽観的+ leaving the hand and the shield falling from two to one. The final's turn 11 went from 12 shield to nine after 大胆不敵+. These are comparisons against later observed game readings, with reconstructed confirmation events where the original images were missing.
+
+### Battle recording overhead
+
+The recorder can preserve the same frame the controller read, including hand and turn observations made outside the normal screen reader. On 12 local saves of the archived 540 × 960 Week 4 hand, the median delay to the caller was **0.222 ms** and the longest was **0.799 ms**. The background worker finished each PNG outside the timed interval. This measures submission and copying on one host. It cannot establish total overhead during live play or guarantee an image for every decision.
