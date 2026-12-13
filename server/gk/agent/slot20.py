@@ -776,7 +776,10 @@ class Writer:
                 await self.tap(s, (t[0] + t[2]) / 2, (t[1] + t[3]) / 2, f"{what}タイル",
                                f"select a {what} tile to read it")
                 await asyncio.sleep(0.3)
-                s = await self.read(what=f"the {what} picker")
+                # A selected tile can close or replace the picker while the
+                # former geometry still exists. Never send the next stale tap.
+                s = await self.read(lambda active:list_band(active) is not None,
+                                    what=f"the {what} picker after selection")
                 if await matches(s):
                     return s
             frame = await self.r.frame()

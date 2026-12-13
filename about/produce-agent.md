@@ -272,3 +272,5 @@ On the second Agitato campaign, the replay linked 73 segments and 129 moves in n
 The earliest remaining difference is week 12, turn one after 天下無双. The simulator expected two points and the following HUD showed zero. The same card's immediate gain matched the later week 16 observation. A change to every use of the card would need stronger evidence.
 
 The monitored setup follows the visible title prompt and login bonus. It waits if the prompt is hidden and never substitutes an empty area of the screen.
+
+The memory search rechecks that the picker is still visible after every inspected tile. It stops applying old tile positions if the game has already gone back to the formation.
