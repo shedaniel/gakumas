@@ -3866,11 +3866,19 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     """A drink name and its exact rule in a post-lesson reveal, never a drink picker."""
     if (v.dialog or any(e.state == "primary" for e in v.all("button"))
             or not any("レッスン" in e.text for e in v.elements)
-            or not any("獲得Pポ" in _clean(e.text) for e in v.elements)
+            or not any("獲得Pポ" in _clean(e.text) or _clean(e.text) == "獲得P术" for e in v.elements)
             or any(any(word in _clean(e.text) for word in ("選択", "決定", "使う", "キャンセル", "交換", "受け取"))
                    for e in v.elements)):
         return None
-    items = [(e, name) for e in v.all("text") if (name := resolve.rules_canonical("drink", e.text))]
+    items=[]
+    for e in v.all("text"):
+        # The drink pictogram can join the title. Require a complete,
+        # unambiguous rule name after at most one observed icon character.
+        label = _clean(e.text)
+        matches={name for name in rulelang.drink_db() if label==_clean(name)
+                 or (label[:1] in {"ザ","硚","サ","©","图","囗","田","口"} and label[1:]==_clean(name))}
+        if len(matches)==1:
+            items.append((e,matches.pop()))
     if not items:
         # A split title can lose its final long-vowel mark at the right edge.
         for title in v.all("text"):
@@ -3886,9 +3894,15 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
         return None
     title, name = items[0]
     effect = (rulelang.drink_db().get(name) or {}).get("source_text", [])
-    if not effect or not any(e.centre[1] > title.centre[1] and _clean(e.text) == _clean(effect[0])
-                             for e in v.all("text")):
-        return None
+    lines = sorted([e for e in v.all("text") if e.centre[1] > title.centre[1]],
+                   key=lambda e: e.centre[1])
+    if not effect or not any(_clean(e.text) == _clean(effect[0]) for e in lines):
+        if not effect or not any(
+            second.centre[1] - first.centre[1] < 2 * max(first.box[3], second.box[3])
+            and _clean(first.text + second.text) == _clean(effect[0])
+            for first, second in zip(lines, lines[1:])
+        ):
+            return None
     prior = _last_reward_input(state)
     if (not prior or prior["screen"] != "popup_reward" or not prior.get("ts")
             or not v.ts > prior["ts"] or _clean(prior["planned_tap"].get("label", "")) != "獲得Pポイント"
@@ -4473,6 +4487,12 @@ def scout_scene(
         return result
 
     if info.kind == "drink_pick":
+        if receipt := _lesson_drink_receipt(v, st):
+            title, name = receipt
+            result.update(screen="popup_reward", recommendation={"action": "dismiss_popup", "drink": name},
+                          planned_tap={"label": title.text, "point": list(title.centre),
+                                       "reason": f"advance observed lesson drink {name}"})
+            return result
         from gk.agent import supply
         if supply.drink_transition(v, st, result):
             return result

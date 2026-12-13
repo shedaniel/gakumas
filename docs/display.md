@@ -587,3 +587,5 @@ W12 segment 151548 showed 眠気 at the start of a four-card hand. The strip det
 On resuming W12 the limited deck biased the reader toward an upgrade absent from both printed labels. For mismatched strip centers, matching base identities and two exact OCR readings can locate the printed variant for a separate lifted-card verification. The regression now checks both the full catalogue and the recorded 1797174374 deck.
 
 After the W12 perfect lesson, 152543 split アイスコーヒー into アイスコー and ヒ. The receipt requires adjacent fragments, the exact 集中+3 effect and the preceding points receipt in the same week.
+
+In W14 segment 153057 the 初星スペシャル青汁 effect wrapped across two lines and the drink pictogram sometimes prefixed the title. Matching the entire effect in vertical order and the prior points receipt prevents a stray tile behind the reveal from triggering a new campaign comparison.

@@ -230,3 +230,20 @@ def test_lesson_split_drink_title_requires_matching_effect():
     assert name == "アイスコーヒー"
     view.find("集中+3").text = "集中+4"
     assert not produce._lesson_drink_receipt(view, state)
+
+
+def test_lesson_drink_effect_wrap_and_stray_offer_tile():
+    path = next(DATA.glob("produce/runs/20261213-153057-*.json"), None)
+    if not path:
+        pytest.skip("private W14 lesson receipt absent")
+    state = produce.ProduceState.from_dict(json.loads(path.read_text()))
+    with (DATA/"produce/evidence"/path.stem/"events.jsonl").open() as log:
+        scenes = [r for r in map(json.loads, log) if r["event"] == "scene"]
+    for row in scenes[-3:]:
+        view = produce._as_view(row["scene"])
+        _, name = produce._lesson_drink_receipt(view, state)
+        assert name == "初星スペシャル青汁"
+        if produce.inspect_produce_screen(view).kind == "drink_pick":
+            assert produce.scout_scene(view, state)["screen"] == "popup_reward"
+        view.find("札に生成").text = "札に追加"
+        assert not produce._lesson_drink_receipt(view, state)
