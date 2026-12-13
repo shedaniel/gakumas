@@ -3106,14 +3106,14 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path,
     )
     rep_local_full = produce.scout_scene(full_47_local, st_full_strong, deals=8, guard=guard)
     assert rep_local_full["screen"] == "drink_pick"
-    assert rep_local_full["recommendation"]["action"] == "confirm_skip_drink"
-    assert rep_local_full["planned_tap"]["point"][1] > 0.82
+    assert rep_local_full["recommendation"]["action"] == "wait_reward_tiles"
+    assert rep_local_full["planned_tap"] is None
 
     st_empty = produce.ProduceState(run_id="t-47-empty", plan="センス", week=13, stamina=23, max_stamina=36)
     rep_local_empty = produce.scout_scene(full_47_local, st_empty, deals=8, guard=guard)
     assert rep_local_empty["screen"] == "drink_pick"
-    assert rep_local_empty["recommendation"]["action"] == "select_drink_slot"
-    assert rep_local_empty["planned_tap"]["point"] == list(produce.PICK_SLOT_3_POINTS[0])
+    assert rep_local_empty["recommendation"]["action"] == "wait_reward_tiles"
+    assert rep_local_empty["planned_tap"] is None
 
     # 3. 2-step picker with `厳選初星マキアート` ALREADY selected in preview (y≈0.402) + all 3 tiles
     #    + `[ ] 受け取らない` checkbox + `受け取る` enabled (`secondary` or `primary` with warning pill):

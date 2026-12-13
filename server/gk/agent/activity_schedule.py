@@ -24,7 +24,7 @@ def recognize(state, ws):
     return True
 
 
-def plan(state, ws, view, result, **settings):
+def plan(state, ws, view, result, *, deals=32, **settings):
     """Rank once on the complete menu. Wait for the chosen control to reappear."""
     intent = state.activity_selection
 
@@ -62,7 +62,15 @@ def plan(state, ws, view, result, **settings):
             return wait("waiting for complete post-midterm menu")
         status = ws.to_status_dict(state)
         status["stats"] = dict(state.stats)
-        choice = produce_pick.recommend_week_action(status, [o.to_pick_dict() for o in active.values()], **settings)
+        if state.terminal_version:
+            from gk.agent import terminal
+            try:
+                choice, result["parsed"]["terminal"] = terminal.activity(
+                    state, [o.to_pick_dict() for o in active.values()], deals)
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                return wait(f"campaign activity unavailable: {exc}")
+        else:
+            choice = produce_pick.recommend_week_action(status, [o.to_pick_dict() for o in active.values()], **settings)
         opt = active.get(choice.kind)
         if not opt or selected - {choice.kind} or len(badges) > 1:
             return wait("selection disagrees with calculated activity")

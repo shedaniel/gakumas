@@ -2154,3 +2154,35 @@ impl PyMasterResolver {
         serde_to_py(py, &out)
     }
 }
+
+#[pyfunction]
+pub fn produce_terminal(
+    py: Python<'_>,
+    master_dir: String,
+    rules_dir: String,
+    request_json: String,
+    setup_json: String,
+    model: &PyDistillModel,
+) -> PyResult<Py<PyAny>> {
+    use gk_produce::sim::{terminal, ProduceSimEnv};
+    let model = Arc::clone(&model.inner);
+    let mut request: terminal::Request =
+        serde_json::from_str(&request_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let result = py.allow_threads(move || {
+        let env = ProduceSimEnv::load(&master_dir, rules_dir)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let root = std::path::Path::new(&master_dir)
+            .parent()
+            .ok_or_else(|| PyValueError::new_err("missing data directory"))?;
+        gk_produce::formation::restore_setup(
+            &env,
+            &root.join("inventory"),
+            &mut request.config,
+            &setup_json,
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        terminal::evaluate_with_model(&env, request, Some(model.as_ref()))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    })?;
+    to_py_json(py, &result)
+}

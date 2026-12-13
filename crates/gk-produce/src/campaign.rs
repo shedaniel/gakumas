@@ -132,6 +132,10 @@ impl SimState<'_> {
 
     pub(super) fn train_copies(&mut self, week: u32) -> (String, String) {
         self.fire(MapEvent::CustomizeStart);
+        self.finish_training(week, HashSet::new())
+    }
+
+    pub(super) fn finish_training(&mut self, week: u32, mut used: HashSet<usize>) -> (String, String) {
         let label = "特別指導".to_string();
         let Some(limit) = self
             .env
@@ -143,9 +147,8 @@ impl SimState<'_> {
         else {
             return (label, "missing training limit".into());
         };
-        let mut used = HashSet::new();
         let mut receipt = Vec::new();
-        for _ in 0..limit {
+        for _ in used.len()..limit as usize {
             let candidates: Vec<_> = (0..self.deck.len())
                 .filter(|i| !used.contains(i))
                 .flat_map(|i| self.priced_edits(i))

@@ -96,7 +96,6 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
 # - `次へ` / `プロデュース開始` center button on setup wizard: px y=[790, 849] -> (0.50, 0.854)
 # - First friend rental card slot fallback on support/memory rental picker: (0.25, 0.36)
 # - Safe dismissal tap on reward/memory/stat-gain popups (avoids card tooltip): (0.50, 0.81)
-# - 2-slot and 3-slot icon rows in real `受け取るPドリンク` / `受け取るスキルカード` pickers: y = 0.688
 # - Bottom-left horizontal P-drink slots in produce lessons & exams (540x960 px): (45, 912), (110, 912), (175, 912)
 LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
 SCENARIO_PREV_ARROW_POINT: tuple[float, float] = (round(27.0 / 540.0, 4), round(471.0 / 960.0, 4))
@@ -181,8 +180,6 @@ MEMORY_GENERATE_RETRY_HOLD_S: float = 0.50
 # while staying comfortably inside the button on both DMM PC and Android.
 COLOROS_HOMEGESTURE_DEAD_BAND_Y: tuple[float, float] = (0.744, 0.782)
 POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
-PICK_SLOT_2_POINTS: tuple[tuple[float, float], ...] = ((0.404, 0.688), (0.596, 0.688))
-PICK_SLOT_3_POINTS: tuple[tuple[float, float], ...] = ((0.308, 0.688), (0.500, 0.688), (0.692, 0.688))
 
 SCREEN_TYPES: tuple[str, ...] = (
     "danger",
@@ -2074,6 +2071,8 @@ class ProduceState:
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
     resume_lesson: dict[str, Any] | None = None
+    terminal_version: int = 0
+    terminal_setup: dict[str, Any] | None = None
     campaign_origin: str | None = None
     campaign_parent: str | None = None
     weekly_forecasts: list[dict[str, Any]] = field(default_factory=list)
@@ -2491,6 +2490,8 @@ class ProduceState:
             "growth_reading": growth.validated(self.growth_reading, self.idol),
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
+            "terminal_version": self.terminal_version,
+            "terminal_setup": self.terminal_setup,
             "campaign_origin": self.campaign_origin,
             "weekly_forecasts": list(self.weekly_forecasts),
             # An archive predating lineage lists has no claim to a complete,
@@ -2584,6 +2585,8 @@ class ProduceState:
             challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
+            terminal_version=int(raw.get("terminal_version", 0)),
+            terminal_setup=raw.get("terminal_setup"),
             campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
             campaign_parent=str(raw["campaign_parent"]) if raw.get("campaign_parent") else None,
             weekly_forecasts=weekly.merge(raw.get("weekly_forecasts")),
@@ -3121,6 +3124,14 @@ def _plan_deck_removal_pick(
             return
 
     if cand_names:
+        if ranked is None and st.terminal_version and not is_change:
+            from gk.agent import terminal
+            try:
+                ranked, result["parsed"]["terminal"] = terminal.deck_actions(
+                    st, [(n, n, dict(kind="delete")) for n in cand_names], deals, cancel_el is not None)
+            except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                result["recommendation"] = {"action": "wait_delete", "reason": str(exc)}
+                return
         if ranked is None:
             ranked = produce_pick.rank_deletions(
                 eval_cfg,
@@ -3264,11 +3275,24 @@ def _training_steps(name: str, st: ProduceState) -> list[dict[str, Any]]:
     return _next_custom_steps(name, entry, st.custom_cards, 10**9)
 
 
-def _rank_training(cfg, name, steps, audit, deals):
+def _rank_training(cfg, name, steps, audit, deals, state=None):
     """Shared scoring for the hub and picker. Never interpret a missing evaluation as zero."""
     by_label = {step["step_label"]: step for step in steps}
     if not steps:
         return None
+    if state and state.terminal_version:
+        from gk.agent import terminal
+        actions = [(name, label, dict(kind="training", picks=step["next_picks"], price=step["cost"]))
+                   for label, step in by_label.items()]
+        rows, report = terminal.deck_actions(state, actions, deals, True)
+        audit.setdefault("terminal", {})[name] = report
+        for row in rows:
+            if row.candidate is not None:
+                step = by_label[row.candidate]
+                audit["ranked"].append({"target": name, **_pick_eval_dict(row), "cost": step["cost"],
+                                        "effects": step["record"]["effects"]})
+        best = rows[0]
+        return (by_label[best.candidate], best.delta_vs_base) if best.delta_vs_base > 0 else None
     variants = [(k, s["variant"]) for k, s in by_label.items()]
     if name in cfg.get("custom_unresolved", []):
         raise ValueError("missing proof for previous customization")
@@ -3407,7 +3431,7 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         available = [s for s in steps if s["cost"] <= budget and not rows[_clean(s["option_label"])].dimmed]
         audit["candidates"] = [name]
         audit["min_cost"] = min(s["cost"] for s in steps)
-        best = _rank_training(st.to_state_cfg(), name, available, audit, deals)
+        best = _rank_training(st.to_state_cfg(), name, available, audit, deals, state=st)
         if not best:
             return tap(cs.cancel_el, "cancel_custom_picker", "no positive affordable verified training option",
                        target=name)
@@ -3497,14 +3521,20 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             return wait(f"active card has no verified next step for {name}")
         minimum = min(s["cost"] for s in steps)
         audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
-        best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals)
+        best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals, state=st)
         if best:
             step, delta = best
             actions.append(dict(kind="customize", target=name, option=step["option_label"],
                                 step_label=step["step_label"], cost=step["cost"], delta_vs_base=delta,
                                 slot=_slot_key(card.point)))
     if upgrade and budget >= cs.upgrade_cost:
-        ranked = produce_pick.rank_upgrades(cfg, deals=deals)
+        if st.terminal_version:
+            from gk.agent import terminal
+            actions_up = [(n, n, dict(kind="upgrade", price=cs.upgrade_cost)) for n in dict.fromkeys(st.deck)
+                          if not n.endswith("+") and n+"+" in rulelang.card_db()]
+            ranked, audit["terminal_upgrades"] = terminal.deck_actions(st, actions_up, deals, True)
+        else:
+            ranked = produce_pick.rank_upgrades(cfg, deals=deals)
         if not ranked or not math.isfinite(ranked[0].delta_vs_base):
             return wait("missing upgrade evaluation")
         audit["ranked"].extend({"cost": cs.upgrade_cost, **_pick_eval_dict(r)} for r in ranked)
@@ -3860,7 +3890,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             frame = await r.frame()
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
-    report = scout_scene(await _schedule_sp_view(r, v), state, deals=deals, guard=guard, training_frame=frame)
+    prepared = await _schedule_sp_view(r, v)
+    if state.terminal_version:
+        report = await asyncio.to_thread(scout_scene, prepared, state, deals=deals, guard=guard, training_frame=frame)
+    else:
+        report = scout_scene(prepared, state, deals=deals, guard=guard, training_frame=frame)
     if report["screen"] == "consult" and report["parsed"].get("training"):
         previous = training_debit.last_training_action(state)
         best = (report.get("recommendation") or {}).get("best") or {}
@@ -4097,7 +4131,7 @@ def scout_scene(
         st.update_from_week(ws)
         if activity:
             result["parsed"] = ws.to_dict()
-            activity_schedule.plan(st, ws, v, result, consult_threshold=LEGEND_CONSULT_THRESHOLD,
+            activity_schedule.plan(st, ws, v, result, deals=deals, consult_threshold=LEGEND_CONSULT_THRESHOLD,
                                    stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
                                    oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO)
             return result
@@ -4207,13 +4241,23 @@ def scout_scene(
                 return result
         pick_opts = ws.to_pick_options()
         if pick_opts:
-            rec = produce_pick.recommend_week_action(
-                ws.to_status_dict(st),
-                pick_opts,
-                consult_threshold=LEGEND_CONSULT_THRESHOLD,
-                stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
-                oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO,
-            )
+            if st.terminal_version and kinds <= {"outing", "allowance", "consult", "rest"}:
+                from gk.agent import terminal
+                options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
+                           and (o.kind != "rest" or st.rests_left() > 0)]
+                try:
+                    rec, result["parsed"]["terminal"] = terminal.activity(st, options, deals)
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                    result["recommendation"] = {"kind": "wait_activity", "reason": str(exc)}
+                    return result
+            else:
+                rec = produce_pick.recommend_week_action(
+                    ws.to_status_dict(st),
+                    pick_opts,
+                    consult_threshold=LEGEND_CONSULT_THRESHOLD,
+                    stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
+                    oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO,
+                )
             result["recommendation"] = {
                 "kind": rec.kind,
                 "stat": rec.stat,
@@ -4311,7 +4355,21 @@ def scout_scene(
             }
             return result
         if cand_names:
-            ranked, offer_decision = _card_offer_decision(st, cp, cand_names, deals, v)
+            if st.terminal_version:
+                from gk.agent import terminal
+                left = offer_rerolls_left(st, cp) if offer_reroll_enabled() else 0
+                redraw = left > 0 and st.offer_rerolls_page < 1 and card_reroll_allowed(v)[0]
+                try:
+                    ranked, audit = terminal.rewards(st, cand_names, deals, "card", cp.skip_el is not None, redraw)
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                    result["recommendation"] = {"action": "wait_card", "reason": str(exc)}
+                    return result
+                result["parsed"]["terminal"] = audit
+                offer_decision = None
+                if audit["choices"][audit["best_index"]]["kind"] == "reroll":
+                    offer_decision = dict(action="reroll", reason="highest mean final evaluation", rerolls_left=left)
+            else:
+                ranked, offer_decision = _card_offer_decision(st, cp, cand_names, deals, v)
             if offer_decision is not None and offer_decision["action"] == "reroll" and cp.reroll_el is not None:
                 result["recommendation"] = {
                     "pick": None,
@@ -4554,13 +4612,22 @@ def scout_scene(
             dp.skip_el is not None and "受け取らない" in _clean(dp.skip_el.text)
         )
         if cand_names and not dp.is_pitem:
-            ranked = produce_pick.rank_drink_picks(
-                st.to_state_cfg(),
-                cand_names,
-                max_slots=produce_pick.DEFAULT_MAX_DRINK_SLOTS,
-                allow_skip=dp.skip_el is not None,
-                deals=deals,
-            )
+            if st.terminal_version:
+                from gk.agent import terminal
+                try:
+                    ranked, audit = terminal.rewards(st, cand_names, deals, "drink", dp.skip_el is not None)
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                    result["recommendation"] = {"action": "wait_drink", "reason": str(exc)}
+                    return result
+                result["parsed"]["terminal"] = audit
+            else:
+                ranked = produce_pick.rank_drink_picks(
+                    st.to_state_cfg(),
+                    cand_names,
+                    max_slots=produce_pick.DEFAULT_MAX_DRINK_SLOTS,
+                    allow_skip=dp.skip_el is not None,
+                    deals=deals,
+                )
             best = ranked[0]
             rec_drink: dict[str, Any] = {
                 "pick": best.candidate,
@@ -4609,37 +4676,32 @@ def scout_scene(
                 if (len(tiles) == dp.slot_count and all(n for _, n in tiles)
                         and len({n for _, n in tiles}) == len(tiles)):
                     offers = sorted(tiles, key=lambda pair: pair[0].centre[0])
-                    cfg = st.to_state_cfg(lesson_week=st.total_weeks)
-                    rows = [{"candidate": name, "mean_score": round(produce_pick.eval_deck(
-                        dict(cfg, items=[*cfg["items"], name]), deals=deals, workers=1)["mean"], 2)}
-                            for _, name in offers]
-                    rows.sort(key=lambda row: row["mean_score"], reverse=True)
+                    if st.terminal_version:
+                        from gk.agent import terminal
+                        try:
+                            ranked, result["parsed"]["terminal"] = terminal.rewards(
+                                st, [name for _, name in offers], deals, "item", False)
+                        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                            result["recommendation"] = {"action": "wait_reward_tiles", "reason": str(exc)}
+                            return result
+                        rows = [_pick_eval_dict(row) for row in ranked]
+                    else:
+                        cfg = st.to_state_cfg(lesson_week=st.total_weeks)
+                        rows = [{"candidate": name, "mean_score": round(produce_pick.eval_deck(
+                            dict(cfg, items=[*cfg["items"], name]), deals=deals, workers=1)["mean"], 2)}
+                                for _, name in offers]
+                        rows.sort(key=lambda row: row["mean_score"], reverse=True)
                     top = rows[0]
                     tile = next(e for e, n in offers if n == top["candidate"])
-                    for row in rows:
-                        row["delta_vs_base"] = row["mean_score"] - rows[-1]["mean_score"]
+                    if not st.terminal_version:
+                        for row in rows:
+                            row["delta_vs_base"] = row["mean_score"] - rows[-1]["mean_score"]
                     result["recommendation"] = {**top, "pick": top["candidate"], "action": "select_pitem_slot",
                                                   "ranked": rows}
                     result["planned_tap"] = {"label": tile.text, "point": list(tile.centre),
                                              "reason": "select detected P-item " + top["candidate"]}
         elif dp.skip_el is not None and dp.skip_el.state == "primary" and dp.skip_el.centre[1] >= 0.80:
-            # Local OCR on `47_pdrink_3pick_full.jpg` (`[✓] 受け取らない` checked, no `tile` elements):
-            # if holding < 3 drinks, select slot 1 instead of skipping; if full, confirm `受け取らない`.
-            if len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-                slots = PICK_SLOT_2_POINTS if dp.slot_count == 2 else PICK_SLOT_3_POINTS
-                result["recommendation"] = {"pick": None, "action": "select_drink_slot"}
-                result["planned_tap"] = {
-                    "label": "Pドリンク選択",
-                    "point": list(slots[0]),
-                    "reason": f"select P-drink slot 1/{dp.slot_count} (1st tap)",
-                }
-            else:
-                result["recommendation"] = {"pick": None, "action": "confirm_skip_drink"}
-                result["planned_tap"] = {
-                    "label": dp.skip_el.text,
-                    "point": list(dp.skip_el.centre),
-                    "reason": "confirm skip P-drink pick (受け取らない)",
-                }
+            result["recommendation"] = {"action": "wait_reward_tiles", "reason": "missing named drink targets"}
         elif dp.skip_el is None and dp.confirm_el is None:
             # Defense-in-depth: if a centered `Pドリンク獲得` / `Pアイテム獲得` splash banner
             # ever reaches `drink_pick` with no candidates, no `受け取る`, and no `受け取らない`,
@@ -4684,7 +4746,7 @@ def scout_scene(
             try:
                 return _plan_tokubetsu_shido(v, cs, st, result, deals=deals, frame=training_frame,
                                              pending=pending_training)
-            except (ValueError, TypeError, KeyError, IndexError, RuntimeError) as exc:
+            except (ValueError, TypeError, KeyError, IndexError, RuntimeError, OSError, AttributeError, ImportError) as exc:
                 return _training_wait(result, f"unverified training decision: {exc}")
         if st.restored_shop and not cs.is_exchange_confirm and not cs.is_exit_confirm:
             from gk.agent.shop_resume import price_restored_offers
@@ -4746,104 +4808,121 @@ def scout_scene(
             reviewed = shop_target.review_upgrade(v, st, cs.selected_name, avail_cards, _slot_key)
             if reviewed:
                 avail_cards = reviewed
-        dlr = []
-        actions_ranked: list[dict[str, Any]] = []
-        option_details: dict[str, dict[str, Any]] = {}
+        if st.terminal_version:
+            from gk.agent import terminal
+            actions_ranked, forecast, original_options = [], None, []
+            if not confirm_primary or reviewed:
+                try:
+                    actions_ranked, forecast, original_options = terminal.shop(
+                        st, cs, avail_cards, avail_drinks, deals, _slot_key)
+                except (ValueError, RuntimeError, TypeError, KeyError, OSError, AttributeError, ImportError) as exc:
+                    result["recommendation"] = {"action": "wait_shop", "reason": f"campaign forecast unavailable: {exc}"}
+                    return result
+            elif not (st.consult_selected_target or {}).get("terminal"):
+                result["recommendation"] = {"action": "wait_shop", "reason": "missing campaign comparison"}
+                return result
+        else:
+            dlr = []
+            actions_ranked: list[dict[str, Any]] = []
+            option_details: dict[str, dict[str, Any]] = {}
 
-        affordable_drinks = [d for d in avail_drinks if d.price is None or d.price <= budget]
-        if affordable_drinks:
-            dr = produce_pick.rank_drink_picks(
-                st.to_state_cfg(),
-                [d.name for d in affordable_drinks],
-                allow_skip=True,
-                deals=deals,
+            affordable_drinks = [d for d in avail_drinks if d.price is None or d.price <= budget]
+            if affordable_drinks:
+                dr = produce_pick.rank_drink_picks(
+                    st.to_state_cfg(),
+                    [d.name for d in affordable_drinks],
+                    allow_skip=True,
+                    deals=deals,
+                )
+                top_d = next((x for x in dr if x.candidate is not None), None)
+                if top_d is not None and top_d.delta_vs_base > 0:
+                    cand = next(d for d in affordable_drinks if d.name == top_d.candidate)
+                    option_details["buy_drink"] = produce_pick.forecast_fields(top_d)
+                    actions_ranked.append({
+                        "kind": "buy_drink",
+                        "target": cand.name,
+                        "delta_vs_base": round(top_d.delta_vs_base, 2),
+                        "price": cand.price,
+                        "label": cand.el.text,
+                        "point": list(cand.point),
+                        "slot": _slot_key(cand.point),
+                    })
+
+            affordable_cards = [c for c in avail_cards if c.price is None or c.price <= budget]
+            if affordable_cards:
+                cr = produce_pick.rank_card_picks(
+                    st.to_state_cfg(),
+                    [c.name for c in affordable_cards],
+                    allow_skip=True,
+                    deals=deals,
+                )
+                top_c = next((x for x in cr if x.candidate is not None), None)
+                if top_c is not None and top_c.delta_vs_base > 0:
+                    cand = next(c for c in affordable_cards if c.name == top_c.candidate)
+                    option_details["buy_card"] = produce_pick.forecast_fields(top_c)
+                    actions_ranked.append({
+                        "kind": "buy_card",
+                        "target": cand.name,
+                        "delta_vs_base": round(top_c.delta_vs_base, 2),
+                        "price": cand.price,
+                        "label": cand.el.text,
+                        "point": list(cand.point),
+                        "slot": _slot_key(cand.point),
+                    })
+
+            up_cost = (
+                cs.upgrade_cost
+                if cs.upgrade_cost is not None
+                else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
             )
-            top_d = next((x for x in dr if x.candidate is not None), None)
-            if top_d is not None and top_d.delta_vs_base > 0:
-                cand = next(d for d in affordable_drinks if d.name == top_d.candidate)
-                option_details["buy_drink"] = produce_pick.forecast_fields(top_d)
-                actions_ranked.append({
-                    "kind": "buy_drink",
-                    "target": cand.name,
-                    "delta_vs_base": round(top_d.delta_vs_base, 2),
-                    "price": cand.price,
-                    "label": cand.el.text,
-                    "point": list(cand.point),
-                    "slot": _slot_key(cand.point),
-                })
+            if "upgrade" not in st.consult_skip_actions and cs.upgrade_el is not None and budget >= up_cost:
+                ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
+                if ur and ur[0].delta_vs_base > 0:
+                    option_details["upgrade"] = produce_pick.forecast_fields(ur[0])
+                    actions_ranked.append({
+                        "kind": "upgrade",
+                        "target": ur[0].candidate,
+                        "delta_vs_base": round(ur[0].delta_vs_base, 2),
+                        "price": up_cost,
+                        "label": cs.upgrade_el.text,
+                        "point": list(cs.upgrade_el.centre),
+                    })
 
-        affordable_cards = [c for c in avail_cards if c.price is None or c.price <= budget]
-        if affordable_cards:
-            cr = produce_pick.rank_card_picks(
-                st.to_state_cfg(),
-                [c.name for c in affordable_cards],
-                allow_skip=True,
-                deals=deals,
+            del_cost = (
+                cs.delete_cost
+                if cs.delete_cost is not None
+                else (produce_master.consult_cost("delete", count=st.consult_delete_count) or 100)
             )
-            top_c = next((x for x in cr if x.candidate is not None), None)
-            if top_c is not None and top_c.delta_vs_base > 0:
-                cand = next(c for c in affordable_cards if c.name == top_c.candidate)
-                option_details["buy_card"] = produce_pick.forecast_fields(top_c)
-                actions_ranked.append({
-                    "kind": "buy_card",
-                    "target": cand.name,
-                    "delta_vs_base": round(top_c.delta_vs_base, 2),
-                    "price": cand.price,
-                    "label": cand.el.text,
-                    "point": list(cand.point),
-                    "slot": _slot_key(cand.point),
-                })
+            # POLICY[DESKTOP-07] Exclude decks at or below six before ranking deletion.
+            if "delete" not in st.consult_skip_actions and cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
+                dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
+                top_del = next((x for x in dlr if x.candidate is not None), None)
+                if top_del is not None and top_del.delta_vs_base > 0:
+                    option_details["delete"] = produce_pick.forecast_fields(top_del)
+                    actions_ranked.append({
+                        "kind": "delete",
+                        "target": top_del.candidate,
+                        "delta_vs_base": round(top_del.delta_vs_base, 2),
+                        "price": del_cost,
+                        "label": cs.delete_el.text,
+                        "point": list(cs.delete_el.centre),
+                    })
 
-        up_cost = (
-            cs.upgrade_cost
-            if cs.upgrade_cost is not None
-            else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
-        )
-        if "upgrade" not in st.consult_skip_actions and cs.upgrade_el is not None and budget >= up_cost:
-            ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
-            if ur and ur[0].delta_vs_base > 0:
-                option_details["upgrade"] = produce_pick.forecast_fields(ur[0])
-                actions_ranked.append({
-                    "kind": "upgrade",
-                    "target": ur[0].candidate,
-                    "delta_vs_base": round(ur[0].delta_vs_base, 2),
-                    "price": up_cost,
-                    "label": cs.upgrade_el.text,
-                    "point": list(cs.upgrade_el.centre),
-                })
+            # POLICY[DESKTOP-07] Immediate shop gains and insertion order decide ties.
+            actions_ranked.sort(key=lambda a: a["delta_vs_base"], reverse=True)
 
-        del_cost = (
-            cs.delete_cost
-            if cs.delete_cost is not None
-            else (produce_master.consult_cost("delete", count=st.consult_delete_count) or 100)
-        )
-        # POLICY[DESKTOP-07] Exclude decks at or below six before ranking deletion.
-        if "delete" not in st.consult_skip_actions and cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
-            dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
-            top_del = next((x for x in dlr if x.candidate is not None), None)
-            if top_del is not None and top_del.delta_vs_base > 0:
-                option_details["delete"] = produce_pick.forecast_fields(top_del)
-                actions_ranked.append({
-                    "kind": "delete",
-                    "target": top_del.candidate,
-                    "delta_vs_base": round(top_del.delta_vs_base, 2),
-                    "price": del_cost,
-                    "label": cs.delete_el.text,
-                    "point": list(cs.delete_el.centre),
-                })
-
-        # POLICY[DESKTOP-07] Immediate shop gains and insertion order decide ties.
-        actions_ranked.sort(key=lambda a: a["delta_vs_base"], reverse=True)
-
-        # The shop exposes one best target per action kind. Only decorate copies
-        # sent to the console, keeping all pricing and receipt inputs unchanged.
-        original_options = [{**a, **option_details[a["kind"]]} for a in actions_ranked]
+            # The shop exposes one best target per action kind. Only decorate copies
+            # sent to the console, keeping all pricing and receipt inputs unchanged.
+            original_options = [{**a, **option_details[a["kind"]]} for a in actions_ranked]
 
         # 3. If an item is ALREADY selected (`交換する` is `primary`), tap `交換する` instead of
         #    re-tapping the same card (which would open `スキルカード詳細`!).
         if confirm_primary and cs.confirm_el is not None:
             if reviewed:
-                reranked, audit = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
+                if not st.terminal_version:
+                    reranked, audit = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
+                else:
+                    reranked, audit = actions_ranked, forecast
                 best = reranked[0] if reranked else {}
                 if (best.get("kind") == "buy_card" and best.get("target") == cs.selected_name
                         and best.get("slot") == st.consult_selected_target.get("slot")
@@ -4889,7 +4968,8 @@ def scout_scene(
                 }
                 return result
 
-        actions_ranked, forecast = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
+        if not st.terminal_version:
+            actions_ranked, forecast = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
         if actions_ranked:
             best_a = actions_ranked[0]
             result["recommendation"] = {"best": best_a, "options": original_options}
@@ -4907,6 +4987,8 @@ def scout_scene(
             }
         if forecast and result.get("recommendation"):
             result["recommendation"]["shop_forecast"] = forecast
+            if st.terminal_version and not actions_ranked:
+                result["recommendation"]["best"]["reason"] = "saving points maximizes mean final evaluation"
             if forecast.get("plans") and not actions_ranked:
                 result["recommendation"]["best"]["reason"] = "holding points minimizes worst forecast shortfall"
         return result
@@ -4945,7 +5027,16 @@ def scout_scene(
             if not c.name.endswith("+") and f"{c.name}+" in db
         ))
         if upgradeable:
-            ranked = produce_pick.rank_upgrades(eval_cfg, upgradeable, deals=deals)
+            if st.terminal_version:
+                from gk.agent import terminal
+                try:
+                    ranked, result["parsed"]["terminal"] = terminal.deck_actions(
+                        st, [(n, n, dict(kind="upgrade")) for n in upgradeable], deals, False)
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                    result["recommendation"] = {"action": "wait_upgrade", "reason": str(exc)}
+                    return result
+            else:
+                ranked = produce_pick.rank_upgrades(eval_cfg, upgradeable, deals=deals)
             best = ranked[0]
             chosen = next((c for c in avail_cands if c.name == best.candidate), None)
             result["recommendation"] = {
@@ -4960,7 +5051,7 @@ def scout_scene(
                     "point": list(chosen.point),
                     "reason": f"upgrade {chosen.name} (delta={best.delta_vs_base:+.1f})",
                 }
-        elif avail_cands:
+        elif avail_cands and not st.terminal_version:
             first = avail_cands[0]
             result["recommendation"] = {"upgrade": first.name, "delta_vs_base": 0.0, "ranked": [], "slot": _slot_key(first.point)}
             result["planned_tap"] = {
@@ -7853,6 +7944,12 @@ async def produce_play(r: Run) -> str:
             return "stopped safely: observed week disagrees with campaign checkpoint"
     else:
         first_view = None
+    if not dry_run and os.environ.get("GK_TERMINAL_ORIGIN"):
+        from gk.agent import terminal
+        try:
+            terminal.migrate(state, os.environ["GK_TERMINAL_ORIGIN"])
+        except (ValueError, RuntimeError, OSError, TypeError, KeyError, ImportError) as exc:
+            return f"stopped safely: campaign evaluator migration failed ({exc})"
     run_file = save_run(data_dir, state)
     await _emit_produce_live(r, state, active=True, step=0)
     await r.step(
@@ -7913,6 +8010,10 @@ async def produce_play(r: Run) -> str:
             elif (state.retry_context or {}).get("pending_ticket") and any(_clean(e.text) == "再挑戦確認" for e in v.elements):
                 report = {"screen": "setup_modal", "screen_info": {"cues": ["再挑戦確認"]},
                           "parsed": {}, "recommendation": None, "planned_tap": None}
+            elif state.terminal_version:
+                from gk.agent import terminal
+                v, report = await terminal.scout(r, v, state, deals, guard)
+                sig = _scene_signature(v)
             else:
                 report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
@@ -8433,6 +8534,13 @@ async def produce_play(r: Run) -> str:
                     if (screen == "setup_wizard" and rec.get("action") == "start_produce"
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id
+                        state.terminal_version = 1
+                        setup_file = _loadout_path(loadout_arg, data_dir)
+                        if setup_file:
+                            try:
+                                state.terminal_setup = json.loads(setup_file.read_text())
+                            except (OSError, ValueError):
+                                state.terminal_setup = None
                     if screen == "setup_modal" and rec.get("modal") == "休み確認" and _clean(el.text) == "休む":
                         state.note_rest("rest")
                     # Re-entry at SELECT has no prior pick. Only infer a class on an

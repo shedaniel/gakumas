@@ -11,6 +11,7 @@ from gk.exam import resolve
 # Transient selections, confirmations, shop controls, dead-man timers, battle
 # contexts and HUD state are deliberately absent. History remains segment-local.
 DURABLE = (
+    "terminal_version",
     "week", "total_weeks", "midterm_week", "weeks_remaining", "weeks_to_exam",
     "stamina", "max_stamina", "p_points", "stats", "stat_weights", "specialty", "family",
     "known_plan", "deck", "items", "custom_cards", "custom_card_slots", "custom_receipts", "consult_upgrade_count",
@@ -149,7 +150,7 @@ def attach_shop(data, state, sources):
     state.campaign_sources = list(sources)
     state.prior_history = [h for r in records for h in r.get("history", [])]
     state.resume_evidence = {"segment": sources[-1], "deck": {"source": "shop_receipt"}}
-    for key in ("offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
+    for key in ("terminal_version", "offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
                 "custom_card_slots", "custom_receipts", "setup_rental_picked", "setup_challenge_items_done"):
         if key in records[-1]:
             setattr(state, key, deepcopy(records[-1][key]))

@@ -55,7 +55,14 @@ def card_grid(view, state, cp, report, deals):
     choices = {_legend(e.text): e for e in tiles}
     if None in choices or len(choices) != len(tiles):
         return _wait(report, "unknown or duplicate Legend tile")
-    rows = produce_pick.rank_card_picks(state.to_state_cfg(), list(choices), allow_skip=False, deals=deals)
+    if state.terminal_version:
+        from gk.agent import terminal
+        try:
+            rows, report["parsed"]["terminal"] = terminal.rewards(state, list(choices), deals, "card", False)
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+            return _wait(report, str(exc))
+    else:
+        rows = produce_pick.rank_card_picks(state.to_state_cfg(), list(choices), allow_skip=False, deals=deals)
     if not rows or rows[0].candidate not in choices:
         return _wait(report, "no legal Legend pick")
     best = rows[0].candidate

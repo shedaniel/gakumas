@@ -1,0 +1,185 @@
+use super::*;
+use gk_exam::CardId;
+
+// Ordinary library cards already have IDs in BTreeMap order. Only per-copy
+// exceptions can append IDs, and their relative order must be preserved.
+pub(super) struct Prepared {
+    exceptions: Vec<Card>,
+    exception_ids: Vec<CardId>,
+    pool: Arc<CardPool>,
+}
+
+impl SimState<'_> {
+    fn rebuild_battle_pool(&self) -> (Arc<CardPool>, Vec<CardId>) {
+        let mut deck_cards: Vec<Card> = Vec::with_capacity(self.deck.len());
+        let mut custom_cards: BTreeMap<String, Card> = BTreeMap::new();
+        for (name, rule) in &self.custom_rules {
+            custom_cards.insert(name.clone(), rule.to_card(name.clone()));
+        }
+        let mut merged_lib = self.env.cards.clone();
+        for (k, v) in &custom_cards {
+            merged_lib.insert(k.clone(), v.clone());
+        }
+        for (index, name) in self.deck.iter().enumerate() {
+            if let Some((_, rule)) = self.trained.get(&index) {
+                deck_cards.push(rule.to_card(name.clone()));
+            } else if let Some(c) = merged_lib.get(name) {
+                deck_cards.push(c.clone());
+            }
+        }
+        let (pool, deck_ids) = CardPool::build(&deck_cards, &merged_lib);
+        let pool = Arc::new(pool);
+
+        (pool, deck_ids)
+    }
+
+    pub(super) fn prepare_battle_pool(&mut self) -> (Arc<CardPool>, Vec<CardId>) {
+        #[cfg(test)]
+        if self.rebuild_pool {
+            return self.rebuild_battle_pool();
+        }
+        // Legacy customizations replace library entries globally.
+        if !self.custom_rules.is_empty() {
+            return self.rebuild_battle_pool();
+        }
+        let mut exceptions = Vec::new();
+        for (index, name) in self.deck.iter().enumerate() {
+            if let Some((_, rule)) = self.trained.get(&index) {
+                exceptions.push(rule.to_card(name.clone()));
+            } else if let Some(card) = self.env.cards.get(name) {
+                // Slot zero has a special definition. Also avoid assuming
+                // externally supplied libraries always use canonical keys.
+                if name == "眠気" {
+                    exceptions.push(card.clone());
+                } else if card.name != *name {
+                    return self.rebuild_battle_pool();
+                }
+            }
+        }
+        if self
+            .battle_pool
+            .as_ref()
+            .is_none_or(|p| p.exceptions != exceptions)
+        {
+            let (pool, exception_ids) = CardPool::build(&exceptions, &self.env.cards);
+            self.battle_pool = Some(Arc::new(Prepared {
+                exceptions,
+                exception_ids,
+                pool: Arc::new(pool),
+            }));
+        }
+        let prepared = self.battle_pool.as_ref().unwrap();
+        let mut exceptional = prepared.exception_ids.iter();
+        let ids = self
+            .deck
+            .iter()
+            .enumerate()
+            .filter_map(|(index, name)| {
+                if self.trained.contains_key(&index)
+                    || (name == "眠気" && self.env.cards.contains_key(name))
+                {
+                    exceptional.next().copied()
+                } else if self.env.cards.contains_key(name) {
+                    prepared.pool.id_by_name(name)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        (prepared.pool.clone(), ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_and_reordered_instances() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let mut sim = initial_state(&env, &ProduceSimConfig::default(), None, 42).unwrap();
+        let (opening, _) = sim.prepare_battle_pool();
+        assert!(Arc::ptr_eq(&opening, &sim.prepare_battle_pool().0));
+        let name = sim.deck[0].clone();
+        sim.deck.push(name.clone());
+        let mut rule = env.card_rules[&name].clone();
+        rule.rules.clear();
+        for i in 0..5 {
+            match i {
+                1 => {
+                    sim.trained.insert(0, (vec![], rule.clone()));
+                }
+                2 => {
+                    sim.deck.insert(1, "unknown".into());
+                }
+                3 => {
+                    sim.trained.clear();
+                }
+                4 => {
+                    sim.custom_rules.insert(name.clone(), rule.clone());
+                }
+                _ => {}
+            }
+            let (expected, ids) = sim.rebuild_battle_pool();
+            let (actual, cached) = sim.prepare_battle_pool();
+            assert_eq!(ids, cached);
+            for id in ids {
+                assert_eq!(expected.get(id), actual.get(id));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local master data and release build"]
+    fn paired_pool_campaigns() {
+        let env = offer_tests::load_env().expect("local master data");
+        let config = ProduceSimConfig {
+            record_trace: true,
+            support: Some(SupportLoadout::agitato_live_preset()),
+            ..Default::default()
+        };
+        let mut probe = initial_state(&env, &config, None, 42).unwrap();
+        for rebuild in [true, false] {
+            probe.rebuild_pool = rebuild;
+            let start = Instant::now();
+            for _ in 0..256 {
+                std::hint::black_box(probe.prepare_battle_pool());
+            }
+            eprintln!(
+                "256 pool preparations rebuild={rebuild} {:?}",
+                start.elapsed()
+            );
+        }
+        let mut elapsed = [0.0; 2];
+        for seed in 42..46 {
+            let mut results = Vec::new();
+            for rebuild in [seed % 2 == 0, seed % 2 != 0] {
+                let mut sim = initial_state(&env, &config, None, seed).unwrap();
+                sim.rebuild_pool = rebuild;
+                let reward = midterm_reward(&env.items, &sim.info.plan, None, seed)
+                    .unwrap()
+                    .filter(|_| {
+                        !sim.support
+                            .support_items
+                            .iter()
+                            .any(|name| env.items.get(name).is_some_and(removes_basics))
+                    });
+                let start = Instant::now();
+                let run = finish_run(sim, config.base_sp_rate, true, reward, None).unwrap();
+                elapsed[rebuild as usize] += start.elapsed().as_secs_f64();
+                results.push(serde_json::to_value(run).unwrap());
+            }
+            assert_eq!(results[0], results[1], "seed {seed}");
+            eprintln!(
+                "seed {seed} matched, cumulative rebuild {:.4}s cached {:.4}s",
+                elapsed[1], elapsed[0]
+            );
+        }
+        eprintln!(
+            "4 matched campaigns, rebuild {:.4}s cached {:.4}s",
+            elapsed[1], elapsed[0]
+        );
+    }
+}

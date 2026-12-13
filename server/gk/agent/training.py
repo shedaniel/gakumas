@@ -194,7 +194,7 @@ def plan_menu(v, cs, st, result, frame, deals):
     audit = result["parsed"]["training"]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
     affordable = [s for s in steps if s["cost"] <= st.p_points]
-    best = produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals)
+    best = produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
     if not best:
         return wait("no verified positive training option")
     step, delta = best
@@ -302,7 +302,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         hits[step["option_label"]] = options[0]
     audit = result["parsed"]["training"]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
-    best = produce._rank_training(st.to_state_cfg(), name, [s for s in steps if s["cost"] <= st.p_points], audit, deals)
+    best = produce._rank_training(st.to_state_cfg(), name, [s for s in steps if s["cost"] <= st.p_points], audit, deals, state=st)
     if not best:
         if repeated and len(previews) == 1 and execute[0].state == "dim":
             return _return_to_grid(v, st, result, name, "no further positive training effect")

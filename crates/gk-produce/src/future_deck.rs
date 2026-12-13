@@ -68,14 +68,12 @@ impl Action {
                     && available(card, Some(*index))
             }),
             Self::Upgrade { index, .. } => s.deck.get(*index).is_some_and(|old| {
-                !old.ends_with('+')
-                    && s.env.cards[old].card_type != CardType::Trouble
-                    && s.env.cards.contains_key(&format!("{old}+"))
+                super::super::terminal::can_upgrade(s.env, old)
             }),
         }
     }
 
-    pub(super) fn apply(&self, s: &mut SimState) -> Result<String, ProduceError> {
+    pub(in crate::sim) fn apply(&self, s: &mut SimState) -> Result<String, ProduceError> {
         if !self.legal(s) {
             return Err(invalid("illegal or unaffordable option"));
         }

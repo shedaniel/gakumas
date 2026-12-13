@@ -1,0 +1,240 @@
+"""Serialize campaign evidence for the Rust continuation evaluator."""
+from __future__ import annotations
+
+import asyncio
+from contextvars import ContextVar
+from copy import deepcopy
+import json
+import time
+from pathlib import Path
+
+from gk.exam import _rust, instances, master, produce_pick, resolve, rulelang
+
+
+_session = ContextVar("campaign_evaluation", default=None)
+
+
+def setup_for(state):
+    origin = state.campaign_origin
+    if not origin or Path(origin).name != origin:
+        raise ValueError("missing campaign origin")
+    path = master.master_dir().parent / "produce" / "runs" / f"{origin}.json"
+    start = json.loads(path.read_text())
+    if (start["idol"] != state.idol or start["run_id"] != origin or start["dry_run"]
+            or not any((h.get("recommendation") or {}).get("action") == "start_produce"
+                       and h.get("planned_tap") for h in start["history"])):
+        raise ValueError("missing campaign setup evidence")
+    setup = start.get("terminal_setup")
+    if not setup:
+        root = Path(__file__).resolve().parents[3] / "tools" / "exam"
+        archive = json.loads((root / "campaign_setups.json").read_text())
+        if origin not in archive:
+            raise ValueError("unrecorded campaign formation")
+        setup = json.loads((root / archive[origin]).read_text())
+    if not set(setup["challenge"]).issubset(state.items):
+        raise ValueError("campaign challenge items disagree")
+    return setup
+
+
+def evaluate(state, choices, deals):
+    setup = setup_for(state)
+    copies = instances.config(state.deck, state.custom_cards, state.custom_receipts,
+                              slots=state.custom_card_slots)
+    if copies.get("custom_unresolved"):
+        raise ValueError("unresolved trained card")
+    slots = {i: row["record"]["pick_counts"] for i, row in copies.get("custom_instances", {}).items()}
+    for name, record in copies["custom"].items():
+        slots[str(state.deck.index(name))] = record["pick_counts"]
+    if not state.growth_reading:
+        raise ValueError("missing observed growth")
+    growth = state.growth_reading["growth_pct"]
+    request = dict(
+        config=dict(idol=state.idol, deals=deals, exam_rollouts=128, rank_by_evaluation=True),
+        week=state.week, stats=[state.stats[k] for k in produce_pick.TYPES],
+        growth_pct=[growth[k] for k in produce_pick.TYPES],
+        stamina=state.stamina, max_stamina=state.max_stamina, p_points=state.p_points,
+        deck=state.deck, drinks=state.drinks, items=state.items, custom_slots=slots,
+        rests_used=len(state.rest_weeks), upgrade_count=state.consult_upgrade_count,
+        delete_count=state.consult_delete_count, custom_count=state.tokubetsu_customize_count,
+        triggers=state.challenge_triggers, rerolls_left=max(0, 5 - state.offer_rerolls_used),
+        seeds=list(range(produce_pick.DEFAULT_SEED0, produce_pick.DEFAULT_SEED0 + deals)),
+        choices=choices,
+    )
+    if state.midterm_result:
+        for key in ("midterm_rank", "midterm_score"):
+            request[key] = state.midterm_result[key]
+    session = _session.get()
+    key = json.dumps([state.campaign_origin, request, setup], sort_keys=True, allow_nan=False)
+    if session is not None:
+        session["keys"].append(key)
+        if key in session["cache"]:
+            return deepcopy(session["cache"][key])
+        if session["fresh"]:
+            from gk.agent.actions import Failed
+            raise Failed("campaign inputs changed during calculation")
+        session["miss"] = True
+    model = _rust.resolve_policy_model(None, all_plans=True)
+    if model is None:
+        raise ValueError("missing rollout model")
+    report = _rust.load().produce_terminal(str(master.master_dir()), str(rulelang.rules_dir()),
+                                           json.dumps(request), json.dumps(setup), model)
+    report.update(choices=choices, seeds=request["seeds"], horizon=state.total_weeks,
+                  assumptions=["prior support events and passive counts unavailable",
+                               "five initial redraws less recorded uses", "inventory memory inference"])
+    if session is not None:
+        session["cache"][key] = deepcopy(report)
+    return report
+
+
+def shop(state, cs, cards, drinks, deals, slot_key):
+    options = [{"kind": "exit"}]
+    choices = [{"kind": "save"}]
+    for kind, offers in (("card", cards), ("drink", drinks)):
+        if kind == "drink" and len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+            continue
+        for offer in offers:
+            if offer.el.state in ("disabled", "dim") or offer.el.kind != "tile":
+                continue
+            if not offer.price or offer.price < 0:
+                raise ValueError("unverified shop price")
+            if offer.price > state.p_points:
+                continue
+            if resolve.rules_canonical(kind, offer.el.text) not in (offer.name, offer.name.removesuffix("+")):
+                raise ValueError("unverified shop offer")
+            choices.append(dict(kind=kind, name=offer.name, price=offer.price))
+            options.append(dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
+                                point=list(offer.el.centre), slot=slot_key(offer.el.centre)))
+    for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
+                                 ("delete", cs.delete_el, cs.delete_cost)):
+        if (kind in state.consult_skip_actions or not control or control.state in ("disabled", "dim")
+                or (kind == "delete" and len(state.deck) <= 6)):
+            continue
+        if not price or price < 0:
+            raise ValueError("unverified service price")
+        if price > state.p_points:
+            continue
+        for name in dict.fromkeys(state.deck):
+            if name in state.custom_cards and state.deck.count(name) > 1:
+                continue
+            if kind == "upgrade" and (name.endswith("+") or name+"+" not in rulelang.card_db()):
+                continue
+            choices.append(dict(kind=kind, index=state.deck.index(name), price=price))
+            options.append(dict(kind=kind, target=name, price=price, label=control.text, point=list(control.centre)))
+    report = evaluate(state, choices, deals)
+    rows = {row["index"]: row for row in report["ranked"]}
+    for i, option in enumerate(options):
+        option.update(delta_vs_base=rows[i]["mean_grade"] - rows[0]["mean_grade"], forecast=True, terminal=True)
+    best = options[report["best_index"]]
+    return ([best] if best["delta_vs_base"] > 0 else []), report, options
+
+
+def migrate(state, origin):
+    """Only an explicit matching campaign may cross the controller version boundary."""
+    if not origin or state.terminal_version:
+        return
+    if state.campaign_origin != origin or not state.campaign_parent:
+        raise ValueError("campaign evaluator migration requires a matching verified resume")
+    if not hasattr(_rust.load(), "produce_terminal"):
+        raise ValueError("missing campaign evaluator extension")
+    setup_for(state)
+    state.terminal_version = 1
+
+
+def rewards(state, names, deals, kind, skip, reroll=False):
+    choices = [{"kind": "save"}] if skip else []
+    for name in names:
+        if kind == "drink" and len(state.drinks) == produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+            choices.extend(dict(kind=kind, name=name, index=i) for i in range(len(state.drinks)))
+        else:
+            choices.append(dict(kind=kind, name=name))
+    if reroll:
+        choices.append(dict(kind="reroll", allow_skip=skip))
+    report = evaluate(state, choices, deals)
+    rows = []
+    for row in report["ranked"]:
+        choice = choices[row["index"]]
+        if choice["kind"] == "reroll":
+            continue
+        args = (choice.get("name"), row["mean_grade"], row["delta_vs_base"],
+                row["win_rate_vs_base"], row["paired_se_vs_base"])
+        if kind == "drink":
+            drinks = list(state.drinks)
+            idx = choice.get("index")
+            replaced = None
+            if idx is not None:
+                replaced, drinks[idx] = drinks[idx], choice["name"]
+            elif choice.get("name"):
+                drinks.append(choice["name"])
+            rows.append(produce_pick.DrinkPickEval(*args, idx, replaced, tuple(drinks)))
+        else:
+            rows.append(produce_pick.PickEval(*args))
+    return rows, report
+
+
+def deck_actions(state, actions, deals, skip):
+    choices = [{"kind":"save"}] if skip else []
+    labels = [None] if skip else []
+    for name, label, action in actions:
+        if name not in state.deck:
+            raise ValueError(f"missing deck copy for {name}")
+        labels.append(label)
+        choices.append(dict(action, index=state.deck.index(name)))
+    report = evaluate(state, choices, deals)
+    return [produce_pick.PickEval(labels[r["index"]], r["mean_grade"], r["delta_vs_base"],
+            r["win_rate_vs_base"], r["paired_se_vs_base"]) for r in report["ranked"]], report
+
+
+def activity(state, options, deals):
+    report = evaluate(state, [dict(kind="activity", name=o["kind"]) for o in options], deals)
+    ranked = []
+    for row in report["ranked"]:
+        option = options[row["index"]]
+        ranked.append(produce_pick.WeekActionScore(option, option["kind"], option.get("stat"),
+                      option.get("sp", False), row["mean_grade"], "mean final evaluation"))
+    best = ranked[0]
+    return produce_pick.WeekRecommendation(best.option, best.kind, best.stat, best.score,
+                                           best.reason, tuple(ranked)), report
+
+
+async def scout(run, view, state, deals, guard):
+    """No coordinates or debit authorizations enter the cache. Reparse after slow work."""
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+
+    cache = getattr(run, "campaign_estimates", {})
+    run.campaign_estimates = cache
+    if len(cache) > 128:
+        cache.clear()
+    session = dict(cache=cache, keys=[], fresh=False, miss=False)
+    token = _session.set(session)
+    try:
+        trial = deepcopy(state)
+        task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
+        started = time.monotonic()
+        try:
+            while not (await asyncio.wait([task], timeout=10))[0]:
+                await run.step(f"campaign simulation W{state.week} to W{state.total_weeks} "
+                               f"({len(session['keys'])} comparisons started, {time.monotonic()-started:.0f}s)")
+            report = task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+        if session["miss"] and report.get("planned_tap"):
+            before = list(session["keys"])
+            after = max(view.ts, time.time())
+            await run.step("campaign simulation complete, checking fresh offers and balance")
+            fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
+            if fresh.ts <= after or guard.classify(fresh).dangerous:
+                raise Failed("unsafe or stale post-simulation screen")
+            session.update(fresh=True, keys=[])
+            trial = deepcopy(state)
+            checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+            if (session["keys"] != before or checked["screen"] != report["screen"]
+                    or not checked.get("planned_tap")
+                    or checked["planned_tap"]["label"] != report["planned_tap"]["label"]):
+                raise Failed("campaign offer changed during calculation")
+            view, report = fresh, checked
+        state.__dict__.update(vars(trial))
+        return view, report
+    finally:
+        _session.reset(token)

@@ -8,6 +8,7 @@
 
 #[path = "activity.rs"]
 pub mod activity;
+pub mod terminal;
 #[path = "early_shop.rs"]
 pub mod early_shop;
 #[path = "shop_replay.rs"]
@@ -20,6 +21,8 @@ pub mod training;
 mod event_menu;
 #[path = "campaign.rs"]
 mod campaign;
+mod battle_pool;
+pub mod battle_terminal;
 use campaign::env_reward_required;
 
 use std::collections::{BTreeMap, HashSet};
@@ -1410,6 +1413,7 @@ impl RewardPolicy {
 
 /// Complete configuration for simulating an 18-week **定期公演『初』 レジェンド** produce run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProduceSimConfig {
     /// Retain the pre-reconciliation simulator for paired historical controls.
     #[serde(default)]
@@ -2097,6 +2101,10 @@ impl ProduceSimEnv {
 
 #[derive(Clone)]
 struct SimState<'a> {
+    battle_probe: Option<Arc<battle_terminal::Probe>>,
+    battle_pool: Option<Arc<battle_pool::Prepared>>,
+    #[cfg(test)]
+    rebuild_pool: bool,
     legacy_mechanics: bool,
     rank_by_evaluation: bool,
     trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
@@ -3011,24 +3019,7 @@ impl<'a> SimState<'a> {
         perfect_score: Option<i64>,
         utility: Option<BattleUtility>,
     ) -> (i64, i32, i32) {
-        let mut deck_cards: Vec<Card> = Vec::with_capacity(self.deck.len());
-        let mut custom_cards: BTreeMap<String, Card> = BTreeMap::new();
-        for (name, rule) in &self.custom_rules {
-            custom_cards.insert(name.clone(), rule.to_card(name.clone()));
-        }
-        let mut merged_lib = self.env.cards.clone();
-        for (k, v) in &custom_cards {
-            merged_lib.insert(k.clone(), v.clone());
-        }
-        for (index, name) in self.deck.iter().enumerate() {
-            if let Some((_, rule)) = self.trained.get(&index) {
-                deck_cards.push(rule.to_card(name.clone()));
-            } else if let Some(c) = merged_lib.get(name) {
-                deck_cards.push(c.clone());
-            }
-        }
-        let (pool, deck_ids) = CardPool::build(&deck_cards, &merged_lib);
-        let pool = Arc::new(pool);
+        let (pool, deck_ids) = self.prepare_battle_pool();
 
         let turn_mults: Vec<f64> = turn_types
             .iter()
@@ -3104,7 +3095,8 @@ impl<'a> SimState<'a> {
         let s = if self.projecting && !self.activity_validation {
             early_shop::future_deck::play(s, brng, self.model)
         } else {
-            play_searched_battle(s, brng, battle_seed, obj, rollouts_per_decision, self.model)
+            let probe = self.battle_probe.as_deref().filter(|p| !self.projecting && p.week == self.week);
+            play_with_probe(s, brng, battle_seed, obj, rollouts_per_decision, self.model, probe)
         };
 
         // Sync consumed P-drinks back into inventory.
@@ -3983,16 +3975,29 @@ impl<'a> SimState<'a> {
 /// Race every live-style decision with an independently hidden draw pile.
 /// Shared by full Produce simulations and same-deck final retry estimates.
 pub(crate) fn play_searched_battle(
+    s: gk_exam::State,
+    brng: gk_exam::KeyedRng,
+    battle_seed: u64,
+    obj: Objective,
+    rollouts_per_decision: usize,
+    model: Option<&DistillModel>,
+) -> gk_exam::State {
+    play_with_probe(s, brng, battle_seed, obj, rollouts_per_decision, model, None)
+}
+
+fn play_with_probe(
     mut s: gk_exam::State,
     mut brng: gk_exam::KeyedRng,
     battle_seed: u64,
     obj: Objective,
     rollouts_per_decision: usize,
     model: Option<&DistillModel>,
+    probe: Option<&battle_terminal::Probe>,
 ) -> gk_exam::State {
     let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
     let mut search_rng = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
 
+    let mut index = 0;
     while !s.done {
         let acts = legal_actions(&s);
         if acts.is_empty() {
@@ -4013,7 +4018,9 @@ pub(crate) fn play_searched_battle(
                 ..Default::default()
             };
             let res = evaluate(&view, &cfg, model);
-            let best = res.best_action;
+            let best = probe.filter(|p| p.index == index)
+                .map_or(res.best_action, |p| p.choose(&s, &acts, res.best_action));
+            index += 1;
             let forced: Vec<ForcedChoice> = res
                 .best_choices(best)
                 .iter()
@@ -4207,6 +4214,10 @@ fn initial_state<'a>(
     week_params.use_hp_opt = config.use_battle_utility;
 
     let mut sim = SimState {
+        battle_probe: None,
+        battle_pool: None,
+        #[cfg(test)]
+        rebuild_pool: false,
         legacy_mechanics: config.legacy_mechanics,
         rank_by_evaluation: config.rank_by_evaluation,
         trained: BTreeMap::new(),
@@ -4350,6 +4361,12 @@ pub fn simulate_produce_run(
     seed: u64,
 ) -> Result<ProduceRunResult, ProduceError> {
     let sim = initial_state(env, config, model, seed)?;
+    finish_campaign(sim, config)
+}
+
+fn finish_campaign(sim: SimState<'_>, config: &ProduceSimConfig) -> Result<ProduceRunResult, ProduceError> {
+    let env = sim.env;
+    let seed = sim.seed;
     let reward = midterm_reward(&env.items, &sim.info.plan, config.midterm_item.as_deref(), seed)?
         .filter(|_| !sim.support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
     finish_run(sim, config.base_sp_rate, config.record_trace, reward, None)

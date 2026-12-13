@@ -12,7 +12,7 @@ pub enum Venue {
 }
 
 impl Venue {
-    fn kind(self) -> &'static str {
+    pub(super) fn kind(self) -> &'static str {
         match self {
             Self::Outing => "outing",
             Self::Allowance => "allowance",

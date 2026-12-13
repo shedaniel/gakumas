@@ -130,3 +130,69 @@ pub fn first(env: &ProduceSimEnv) -> Result<ProduceSimConfig, ProduceError> {
 pub fn second(env: &ProduceSimEnv) -> Result<ProduceSimConfig, ProduceError> {
     load(env, include_str!("../fixtures/agitato/second.json"))
 }
+
+/// Restore a recorded setup using its original support levels and memory identities.
+pub fn restore_setup(
+    env: &ProduceSimEnv,
+    inventory: &std::path::Path,
+    config: &mut ProduceSimConfig,
+    json: &str,
+) -> Result<(), ProduceError> {
+    #[derive(Deserialize)]
+    struct Memory {
+        idx: u32,
+        card: crate::loadout::MemoryCard,
+    }
+    #[derive(Deserialize)]
+    struct Setup {
+        idol: String,
+        supports: [InvSupport; 5],
+        rental_support: InvSupport,
+        memories: [Memory; 4],
+        challenge: [String; 3],
+        producer_level: u32,
+    }
+    let setup: Setup = parse(json)?;
+    let info = env
+        .master
+        .idol_plan(&config.idol)
+        .filter(|_| setup.idol == config.idol)
+        .ok_or_else(|| InvalidConfig("setup idol mismatch".into()))?;
+    let cats = env
+        .catalogs
+        .as_ref()
+        .ok_or_else(|| InvalidConfig("missing catalogs".into()))?;
+    let inv = crate::loadout::Inventory::load(inventory)?;
+    let pool = crate::loadout_search::candidates(env, cats, &inv, &info.plan);
+    let inferred = inferred_memories()?;
+    let mut spec = LoadoutSpec::default();
+    for slot in setup.supports.iter().chain([&setup.rental_support]) {
+        let card = resolve_support(cats, slot)
+            .filter(|c| {
+                Some(c.level) == slot.level
+                    && Some(&c.id) == slot.id.as_ref()
+                    && Some(&c.name) == slot.name.as_ref()
+            })
+            .ok_or_else(|| InvalidConfig(format!("invalid support {:?}", slot.id)))?;
+        spec.supports.push(card);
+    }
+    for slot in setup.memories {
+        let mut mem = pool
+            .memories
+            .iter()
+            .find(|m| m.idx == slot.idx && m.card.as_ref() == Some(&slot.card))
+            .ok_or_else(|| InvalidConfig(format!("invalid memory {}", slot.idx)))?
+            .clone();
+        if let Some(m) = inferred
+            .iter()
+            .find(|m| m.idx == slot.idx && m.card == mem.card)
+        {
+            mem.abilities.clone_from(&m.abilities);
+        }
+        spec.memories.push(mem);
+    }
+    config.support = Some(build_loadout(cats, &spec, &info.plan)?);
+    config.challenge = Some(ChallengeLoadout::from_items(setup.challenge.into(), info));
+    config.producer_level = setup.producer_level;
+    Ok(())
+}
