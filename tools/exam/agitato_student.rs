@@ -225,8 +225,14 @@ fn greedy(
     panic!("unfinished greedy final at seed {seed}")
 }
 
+#[path = "agitato_transfer.rs"]
+mod transfer;
+
 fn main() {
     let args: Vec<_> = env::args().collect();
+    if args[1] == "transfer" {
+        return transfer::run(&args[2]);
+    }
     if args[1] == "verify" {
         return Student::load(&args[2]).verify();
     }

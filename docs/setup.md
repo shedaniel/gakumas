@@ -813,6 +813,21 @@ nice -n 19 server/.venv/bin/python "$tool" confirm "$out"
 
 Generation takes several minutes on one core. For a smoke test use a new directory and `--seed 56300000 --train 3 --test 2`. The directory contains `spec` (stage and pages), `student`, `train` and `test` (JSONL), `model.json`, `played` and `confirm` (paired scores and timing JSONL). For the saved model, replace the fit step with `cp tools/exam/agitato_student_model.json "$out/model.json"`. For a quick replay of the 256 confirmation deals alone, run build, copy the saved weights and run confirm. It uses the seed plus 300,000. Each data file is created exclusively. After interruption use a fresh directory. Report rechecks logits without simulating. See the [pilot](../about/agitato-student.md) and [format](architecture.md#offline-agitato-move-student). No game or service access is involved.
 
+### Check frozen student transfer
+
+Use the [student prerequisites](#distill-the-agitato-final-search), the second Agitato final config ending in `1797101489.config.json`, current compiled card rules and the 20261212 Agitato run JSON files for 164107 and 170708. The offline adapter `tools/exam/agitato_transfer.rs` uses the teacher and student implementation directly. It links the existing release libraries into a temporary executable and never installs anything. Run at the root, selecting one permitted CPU on Linux.
+
+```sh
+export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1
+core=$(server/.venv/bin/python -c 'import os; print(min(os.sched_getaffinity(0)))')
+out=$(mktemp -d)/transfer
+nice -n 19 taskset -c "$core" server/.venv/bin/python -m unittest discover -s tools/exam -p 'test_agitato_*.py' -k StudentTests -k TransferTests
+nice -n 19 taskset -c "$core" server/.venv/bin/python tools/exam/agitato_transfer.py "$out" --generate
+nice -n 19 taskset -c "$core" server/.venv/bin/python tools/exam/agitato_transfer.py "$out"
+```
+
+Generation needs a new directory. After compilation, the paired simulation has a 360-second limit. The last command only verifies and summarizes the saved inputs and outputs. The directory contains `training_spec` for comparison, `transfer_spec` for this run, the `student` executable and `rows.jsonl` with exactly eight groups of seven finals. Keep these private. The report uses the column order hidden-pile q_v2, student, search. Menu indices start at zero. Intervals show the paired mean, lower and upper endpoints. The [transfer findings](../about/agitato-student.md#does-the-gain-transfer-to-the-second-final) apply only to this configuration.
+
 ### Compare final search policies
 
 Use the same archive and model as the Agitato criteria check. From the repository root run `GK_DATA="$PWD/data" nice -n 12 server/.venv/bin/python tools/exam/agitato_search.py --pairs 96 --seed 12281000 --rollouts 128 --raw --seconds 150 --output /tmp/agitato-128.jsonl`. Repeat with `--strong 512 --seconds 360 --output /tmp/agitato-512.jsonl` in place of the last four options starting at `--raw`. Add `--timing` and use `--pairs 8` and a fresh output path for the timing check. The soft deadline ends after a complete opening and all its arms. Pairing uses the same opening deck and game RNG, with a separate search RNG. Single worker only. `--reports /tmp/agitato-128.jsonl /tmp/agitato-512.jsonl` checks exact repeated arms before summarizing. Multiple adjacent seed ranges can also be supplied. No game access or release build is performed. See the [pilot scope](../about/agitato-search.md).
