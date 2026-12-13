@@ -123,11 +123,16 @@ class Perception:
                 log.exception("naming tiles")
             scene["ts"] = now
             if request:
+                # A timed-out thread can still leave a valid but unlinked file.
+                # Full recording needs the original receipt before AP verification.
+                full = isinstance(request, dict) and request.get("mode") == "full" and evidence_mode() == "full"
                 try:
                     image = await asyncio.wait_for(
-                        asyncio.to_thread(perception_image, self.cfg.data, request, scene, frame), 0.075)
+                        asyncio.to_thread(perception_image, self.cfg.data, request, scene, frame),
+                        timeout=0.600 if full else 0.075)
                 except TimeoutError:
                     image = None
+                    log.warning("Produce image receipt timed out at scene %.6f", now)
                 if image:
                     scene["produce_frame"] = image
             if self.ws:

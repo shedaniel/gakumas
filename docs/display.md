@@ -544,3 +544,7 @@ The slot 20 memory picker can close after a tile preview instead of waiting for 
 ### Selected memory tiles
 
 A memory tile with orange corner brackets can close the picker when tapped again. In the December 13 monitored setup, a preselected tile was accepted before the requested memory was verified. The picker now reads the orange ring against the current whole tile and skips it. Archived 20261213-sup-after.jpg detects one selected tile out of six. The 110514 scene-026 image ranks 存在感+ first and also detects it as selected.
+
+### Delayed Produce image receipts
+
+In segment 110136 on December 13, several unlinked PNGs had modification times just after observations missing their image links. This timing is consistent with delayed writes but does not prove individual frame identity. The 75 ms deadline could expire while the encoder continued in the background. Replaying the archived AP setup with a 130 ms injected delay reproduced the condition. Full mode now waits up to 600 ms for the same request. The supervised AP check still requires the exact scene timestamp and image digest. Never pair old PNGs by filename order or modification time.

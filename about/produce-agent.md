@@ -176,6 +176,8 @@ A guarded Produce now keeps a local timeline of accepted game observations, cont
 
 For a closer review, [full recording](../docs/setup.md#preserve-decisions-for-repeated-offline-replay) saves the choices and the deck, stats, drinks, spending and training state after each checkpoint. It links the battle history and records which evidence went missing. Repeated offline reviews can then compare what the controller chose with what changed. The hidden game draw order remains unknown. A request to equip a support or use a drink is not proof that the game accepted it.
 
+A busy recorder could finish saving the setup screenshot just after sending the screen reading, leaving the start check without proof of the AP cost. Full recording now allows more time for that same screenshot. A later, unrelated screenshot cannot substitute for it.
+
 ### Resuming the same Produce
 
 Each restart keeps a link to the original campaign and the previous segment. Inventory, card copies, P points, rest uses and previous decisions stay available across interruptions. The controller checks the exact idol card and refuses an expired automatic match. A named checkpoint can reconnect the same campaign later. Pending purchases and ticket confirmations expire. During an interrupted battle the controller reads remaining drinks again.

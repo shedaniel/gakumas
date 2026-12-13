@@ -132,3 +132,54 @@ def test_private_and_skipped_observations_never_carry_text(tmp_path):
     assert "forbidden-marker-abc" not in str(events) and not list(rec.folder.glob("*.png"))
     assert any(e["event"]=="skipped_scene" and e["reason"]=="stale" for e in events)
     assert next(e for e in events if e["event"]=="input")["target"] is None
+
+
+def test_delayed_exact_setup_image_reaches_ap_check(tmp_path, monkeypatch):
+    """An encoder delayed beyond the sampled deadline must bind to the same AP scene."""
+    import asyncio
+    import time
+    from pathlib import Path
+    from gk.agent import perception, supervised
+    from gk.config import CONFIG
+
+    src = CONFIG.data / "shots/produce/06_step4_confirm.jpg"
+    if not src.exists():
+        pytest.skip("requires archived setup")
+    frame = cv2.imread(str(src))
+    scene = json.loads((Path(__file__).parent/"fixtures/setup/step4-confirm.json").read_text())
+    owner = produce.ProduceState("delayed", dry_run=False)
+    rec = evidence.Recorder.start(tmp_path, owner)
+    seen = []
+    class Delivered(Exception):
+        pass
+
+    async def publish(msg):
+        seen.append(json.loads(msg)["payload"])
+        raise Delivered
+
+    def delayed(*args):
+        time.sleep(.13)
+        return evidence.perception_image(*args)
+
+    watcher = object.__new__(perception.Perception)
+    watcher.grabber = SimpleNamespace(grab=lambda: frame)
+    watcher.cfg = SimpleNamespace(data=tmp_path)
+    watcher.ws = SimpleNamespace(send=publish)
+    watcher.detector = lambda f: []
+    watcher.reader = lambda f: dict(scene)
+    watcher.name_tiles = lambda *args: None
+    watcher._on({"topic":"perceive", "payload":{"produce_evidence":rec.request()}})
+    monkeypatch.setattr(perception, "perception_image", delayed)
+    monkeypatch.setattr(perception, "GRAB_EVERY", .01)
+    try:
+        with pytest.raises(Delivered):
+            asyncio.run(asyncio.wait_for(watcher._watch(), 3))
+        raw, = seen
+        view = View.parse(raw)
+        rec.scene(view, raw)
+        report = {"parsed":{"ap_before":100,"ap_after":80},"recommendation":{"action":"start_produce"}}
+        assert raw["produce_frame"]["ts"] == view.ts
+        assert supervised.start_hold(view, report, rec, raw) is None
+        assert supervised.start_hold(view, report, rec, dict(raw, ts=view.ts+1))
+    finally:
+        rec.close()
