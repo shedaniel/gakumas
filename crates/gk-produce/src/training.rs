@@ -83,7 +83,7 @@ fn grow(rules: &mut [Effect], target: Resource, delta: i32) -> usize {
 
 /// Only support grow commands whose complete effects we can reconstruct.
 /// Never replay a partial or unknown option as a zero-value edit.
-fn compile(
+pub(super) fn compile(
     base: &CardRule,
     entry: &CustomCardEntry,
     variant: &CustomVariantRecord,
@@ -153,7 +153,7 @@ fn compile(
     Some(out)
 }
 
-fn alternatives(
+pub(super) fn alternatives(
     menu: &Menu,
     entry: &CustomCardEntry,
     budget: i32,

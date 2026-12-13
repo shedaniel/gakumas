@@ -1,0 +1,23 @@
+# Replaying Lilja’s second campaign
+
+The [18-week check](../docs/setup.md#check-all-18-agitato-receipts) follows the [recorded decisions](agitato-second-review.md#weekly-record). It takes the choices and battle results as inputs. It checks what the simulator awards, spends and carries forward. It cannot estimate how often those choices win.
+
+**The deck and spending match.** The replay reaches the five measured openings with 11, 15, 17, 19 and 20 qualifying cards out of 17, 21, 23, 25 and 26. One 始まりの合図+ counts once. There is no free decline on the simulated class, supplies or lesson pages. The separate removal control was limited. We still lack a confirmed outing page and a complete record of removal costs and replacements.
+
+The shop used 380 P. Training used 190 P on two cards, leaving 80 P. Three edits affected one of two 楽観的+ copies and a fourth affected 存在感+. The other 楽観的+ keeps its original effect. The old simulation could buy only two edits and changed every matching copy. The historical comparison carries the actual cost through that week because the old model cannot represent the receipt.
+
+**The five direct lesson awards total 2,577 stats**, six fewer than the previous calculation. The current estimate keeps the leftover raw points on the trained subject and rounds each grown stat down. W7 uses an inferred 246 and W14 assumes the cap of 550. The records do not prove a Perfect at W14. All five week-to-week changes from W12 through W16 agree with the reconciled record, including the two drink bonuses from shopping. W11 Dance and the W13 closing stats use adjacent readings.
+
+| Lesson | Previous Vo / Da / Vi | Revised Vo / Da / Vi |
+|---|---|---|
+| W4 Visual SP | 65 / 67 / 165 | 64 / 66 / 165 |
+| W7 Dance | 61 / 172 / 61 | 61 / 172 / 61 |
+| W12 Visual SP | 83 / 85 / 307 | 82 / 84 / 306 |
+| W14 Visual SP | 106 / 109 / 437 | 106 / 109 / 436 |
+| W16 Dance | 127 / 611 / 127 | 127 / 611 / 127 |
+
+## Which bonuses are still uncertain?
+
+Without guesses about the dates of support events, the replay reaches **1,418 / 1,360 / 1,806** at final entry, short by 70 / 30 / 90. Applying the six second support events once each in a separate calculation gives **1,488 / 1,390 / 1,896**, exactly the recorded total. The earlier calculation on the same receipts lands four points high. The match is evidence for the total contribution. It cannot identify which events fired, their order, or how often they should occur in other campaigns.
+
+W3 Visual runs 32 high. Two early +16 bonuses count cards that grant 絶好調 toward a 好調 requirement. Excluding those two effects in an isolated check reproduces the W3 reading, leaves 30 Visual unexplained at W4, and gives the same total by W7. The simulator still uses its broader classification pending confirmation. Missing event dates, uncertain opening upgrades and grouped checkpoints make a unique reconstruction impossible. No scores or simulated decisions were adjusted to fit these gaps.

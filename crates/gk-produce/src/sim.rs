@@ -14,6 +14,9 @@ pub mod shop_replay;
 pub mod final_visit;
 #[path = "training.rs"]
 pub mod training;
+#[path = "campaign.rs"]
+mod campaign;
+use campaign::env_reward_required;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -844,6 +847,8 @@ pub fn compile_gimmicks(gimmicks: &[serde_json::Value]) -> BTreeMap<usize, Vec<E
 pub enum StartChoice {
     /// Choose `ブーストエキス` (+0 P).
     BoostExtract,
+    /// The observed pre-W1 drink choice in the second Agitato campaign.
+    Whey,
     /// Choose `+80 Pポイント` (no starting drink).
     ProducePoints80,
     /// Evaluate via `rank_drinks` on W1 deck and take `ブーストエキス` if positive.
@@ -1376,8 +1381,8 @@ impl ChallengeLoadout {
     }
 }
 
-/// The class Challenge bonus and the allowance show no free skip. Other
-/// sources without a confirmed capture retain their previous eligibility.
+/// Observed reward controls are distinct from the limited removal/redraw
+/// controls. Outing pages remain unverified.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RewardPolicy {
@@ -1402,6 +1407,15 @@ impl RewardPolicy {
 /// Complete configuration for simulating an 18-week **定期公演『初』 レジェンド** produce run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProduceSimConfig {
+    /// Retain the pre-reconciliation simulator for paired historical controls.
+    #[serde(default)]
+    pub legacy_mechanics: bool,
+    /// Opt in to conditional evaluation after a completed midterm.
+    #[serde(default)]
+    pub rank_by_evaluation: bool,
+    /// Explicit pre-memory roster, including the idol skill, for a recorded start.
+    #[serde(default)]
+    pub opening_deck: Option<Vec<String>>,
     /// Idol full name, card name, or ID (default `"葛城リーリヤ【Agitato】"`).
     pub idol: String,
     /// Optional explicit support loadout (`None` derives from `SupportLoadout::for_idol`).
@@ -1458,6 +1472,9 @@ fn default_producer_level() -> u32 {
 impl Default for ProduceSimConfig {
     fn default() -> Self {
         Self {
+            legacy_mechanics: false,
+            rank_by_evaluation: false,
+            opening_deck: None,
             idol: "葛城リーリヤ【Agitato】".to_string(),
             support: None,
             challenge: None,
@@ -2052,6 +2069,9 @@ impl ProduceSimEnv {
 
 #[derive(Clone)]
 struct SimState<'a> {
+    legacy_mechanics: bool,
+    rank_by_evaluation: bool,
+    trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
     env: &'a ProduceSimEnv,
     info: &'a IdolPlanInfo,
     support: SupportLoadout,
@@ -2255,7 +2275,7 @@ impl<'a> SimState<'a> {
                             .get(c.as_str())
                             .is_some_and(|x| x.card_type == CardType::Trouble)
                     }) {
-                        let old = self.deck.remove(pos);
+                        let old = self.remove_copy(pos);
                         self.fire(MapEvent::CardDelete(&old));
                         deleted.push(old);
                     }
@@ -2289,7 +2309,7 @@ impl<'a> SimState<'a> {
             .and_then(|r| r.into_iter().find_map(|x| x.candidate))
             .and_then(|name| self.deck.iter().position(|c| *c == name))
             .unwrap_or(0);
-        let old = self.deck.remove(pos);
+        let old = self.remove_copy(pos);
         self.fire(MapEvent::CardDelete(&old));
         Some(old)
     }
@@ -2353,6 +2373,7 @@ impl<'a> SimState<'a> {
 
     fn upgrade_card(&mut self, pos: usize) {
         let up = format!("{}+", base_name(&self.deck[pos]));
+        self.trained.remove(&pos);
         self.deck[pos] = up.clone();
         self.acquisitions.push(CardAcquisition {
             card: base_name(&up).to_string(),
@@ -2364,6 +2385,7 @@ impl<'a> SimState<'a> {
     }
 
     fn change_card(&mut self, pos: usize, new_card: &str) {
+        self.trained.remove(&pos);
         let old = std::mem::replace(&mut self.deck[pos], new_card.to_string());
         self.acquisitions.push(CardAcquisition {
             card: base_name(new_card).to_string(),
@@ -2389,6 +2411,14 @@ impl<'a> SimState<'a> {
                 week: self.week,
                 upgraded: o.ends_with('+'),
             });
+        }
+    }
+
+    fn grant_midterm_memories(&mut self) {
+        for mc in self.support.memory_cards_after_midterm.clone() {
+            if self.env.cards.contains_key(&mc) {
+                self.acquire_card_from(&mc, "memory");
+            }
         }
     }
 
@@ -2579,7 +2609,14 @@ impl<'a> SimState<'a> {
     fn acquire_card_from(&mut self, name: &str, source: &str) {
         let next = add_card_to_deck(&self.deck, name, &self.env.cards, &BTreeMap::new());
         if next.len() > self.deck.len() || next != self.deck {
+            let changed = next.iter().enumerate().find(|(i,c)|self.deck.get(*i) != Some(c)).map(|(i,_)|i);
             self.deck = next;
+            if let Some(i) = changed {
+                self.trained.remove(&i);
+                if source == "memory" && !self.legacy_mechanics {
+                    self.install_memory_edit(i);
+                }
+            }
             self.acquisitions.push(CardAcquisition {
                 card: base_name(name).to_string(),
                 week: self.week,
@@ -2664,7 +2701,12 @@ impl<'a> SimState<'a> {
             challenge: Some(self.challenge.clone()),
             challenge_triggers: self.triggers,
             custom: self.custom_rules.clone(),
-            custom_instances: BTreeMap::new(),
+            custom_instances: self.trained.iter().map(|(&index, (_, rule))| {
+                (index, crate::pick::instances::InstanceRule {
+                    name: self.deck[index].clone(),
+                    rule: rule.clone(),
+                })
+            }).collect(),
             drinks: self.drinks.clone(),
             is_lesson: false,
             clear_score: None,
@@ -2674,7 +2716,15 @@ impl<'a> SimState<'a> {
             week: Some(week),
             midterm_week: Some(midterm_wk),
             exam_kind: Some(exam_kind.to_string()),
-            forecast: None,
+            forecast: self.exam_log.iter()
+                .find(|e| self.rank_by_evaluation && self.week > midterm_wk && week > midterm_wk
+                    && e.kind == "midterm" && e.score > 0)
+                .map(|e| crate::pick::forecast::ForecastInput {
+                    midterm_score: e.score,
+                    midterm_rank: e.rank,
+                    growth_pct: None,
+                    rank_by_evaluation: true,
+                }),
         }
     }
 
@@ -2739,7 +2789,9 @@ impl<'a> SimState<'a> {
         let spec = self.eval_stage_spec(week);
         let opts = self.rollout_opts();
         let first_page = allow_skip;
-        let allow_skip = allow_skip && self.reward_policy.can_skip(false);
+        // Keep first_page independent of whether the first class reward is mandatory.
+        let confirmed = !self.legacy_mechanics && env_reward_required(&self.env.master, week);
+        let allow_skip = allow_skip && self.reward_policy.can_skip(confirmed);
         let env = self.env;
         let model = self.model;
         let rank = |page: &[String]| {
@@ -2863,8 +2915,10 @@ impl<'a> SimState<'a> {
         for (k, v) in &custom_cards {
             merged_lib.insert(k.clone(), v.clone());
         }
-        for name in &self.deck {
-            if let Some(c) = merged_lib.get(name) {
+        for (index, name) in self.deck.iter().enumerate() {
+            if let Some((_, rule)) = self.trained.get(&index) {
+                deck_cards.push(rule.to_card(name.clone()));
+            } else if let Some(c) = merged_lib.get(name) {
                 deck_cards.push(c.clone());
             }
         }
@@ -3122,6 +3176,25 @@ impl<'a> SimState<'a> {
         )
     }
 
+    fn settle_lesson(&mut self, ls: &crate::master::LessonSpec, stat: usize, sp: bool, raw_stat_gain: i32) -> i32 {
+        let gains = self.lesson_gains(stat, raw_stat_gain, ls.clear_score,
+            ls.overflow_split == "equal_all_three");
+        let final_stat_gain = gains[stat];
+        for (st, gain) in ["vo", "da", "vi"].into_iter().zip(gains) {
+            self.add_stat(st, gain);
+        }
+        let pp = ls.p_point_gain.max(80);
+        self.p_points += pp;
+        self.lesson_pp_base = pp;
+        self.fire(MapEvent::LessonEnd {
+            stat: stat,
+            sp: sp,
+        });
+        self.lesson_pp_base = 0;
+
+        final_stat_gain
+    }
+
     fn execute_lesson_week(&mut self, week: u32, base_sp_rate: f64) -> (String, String) {
         // SP rolls: one shared roll for a legacy preset, one per stat for real support cards.
         let sp_flags: [bool; 3] = match self.support.sp_rate_by_stat {
@@ -3225,8 +3298,8 @@ impl<'a> SimState<'a> {
             None
         };
 
-self.lesson_stat = Some(chosen_idx);
-                let (score, end_hp, _) = self.run_battle(
+        self.lesson_stat = Some(chosen_idx);
+        let (score, end_hp, _) = self.run_battle(
             ls.turns as usize,
             mults,
             turn_types,
@@ -3249,33 +3322,7 @@ self.lesson_stat = Some(chosen_idx);
         } else {
             ((score as i32) / 2).max(10)
         };
-        // レジェンドレッスン (`overflow_split: equal_all_three`): the chosen stat gets the clear score, and the
-        // score past clear is split in thirds over Vo/Da/Vi. SP tier 1 at PERFECT with the +90 cap: 85 + 165/3
-        // = 140 / 55 / 55, the figure human guides quote for W4 (tier 5: 455 + 345/3 = 570 / 115 / 115).
-        let (chosen_raw, each_raw) = if ls.overflow_split == "equal_all_three" && raw_stat_gain > ls.clear_score {
-            let third = (raw_stat_gain - ls.clear_score) / 3;
-            (ls.clear_score + third, third)
-        } else {
-            (raw_stat_gain, 0)
-        };
-        let mut final_stat_gain = 0;
-        for st in ["vo", "da", "vi"] {
-            let raw = if st == chosen_stat { chosen_raw } else { each_raw };
-            let bonus_pct = (self.info.growth_rate_permil.get(st) as f64 / 10.0) + self.support.para_bonus_pct.get(st);
-            let gain = ((raw as f64) * (1.0 + bonus_pct / 100.0)).round() as i32;
-            if st == chosen_stat {
-                final_stat_gain = gain;
-            }
-            self.add_stat(st, gain);
-        }
-        let pp = ls.p_point_gain.max(80);
-        self.p_points += pp;
-        self.lesson_pp_base = pp;
-        self.fire(MapEvent::LessonEnd {
-            stat: chosen_idx,
-            sp: is_sp,
-        });
-        self.lesson_pp_base = 0;
+        let final_stat_gain = self.settle_lesson(&ls, chosen_idx, is_sp, raw_stat_gain);
 
         let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, is_sp);
         self.pick_drink_from_3(week, &drink_cands);
@@ -3615,7 +3662,7 @@ self.lesson_stat = Some(chosen_idx);
                     used_delete = true;
                     self.delete_count += 1;
                     if let Some(pos) = self.deck.iter().position(|c| c == &target) {
-                        let old = self.deck.remove(pos);
+                        let old = self.remove_copy(pos);
                         self.fire(MapEvent::CardDelete(&old));
                     }
                     actions_taken.push(format!("delete:{target}(-{price}P)"));
@@ -3635,6 +3682,13 @@ self.lesson_stat = Some(chosen_idx);
     }
 
     fn execute_special_guidance(&mut self, week: u32) -> (String, String) {
+        if !self.legacy_mechanics {
+            return self.train_copies(week);
+        }
+        self.legacy_guidance(week)
+    }
+
+    fn legacy_guidance(&mut self, week: u32) -> (String, String) {
         self.fire(MapEvent::CustomizeStart);
         let Some(ref customs) = self.env.customs else {
             return ("特別指導".to_string(), "no customs.json loaded".to_string());
@@ -4191,6 +4245,12 @@ fn initial_state<'a>(
     if !info.signature_card_name.is_empty() && env.cards.contains_key(&info.signature_card_name) {
         deck = add_card_to_deck(&deck, &info.signature_card_name, &env.cards, &BTreeMap::new());
     }
+    if let Some(opening) = &config.opening_deck {
+        if opening.is_empty() || opening.iter().any(|name| !env.cards.contains_key(name)) {
+            return Err(ProduceError::InvalidConfig("empty or unknown opening deck".into()));
+        }
+        deck.clone_from(opening);
+    }
     let mut acquisitions: Vec<CardAcquisition> = deck
         .iter()
         .map(|c| CardAcquisition {
@@ -4200,7 +4260,10 @@ fn initial_state<'a>(
             source: "start".to_string(),
         })
         .collect();
-    for mc in &support.memory_cards {
+    // Recorded starts acquire the memory before the opening drink. Apply
+    // support and challenge triggers in sequence on the initialized state.
+    let acquire_opening = config.opening_deck.is_some() && !config.legacy_mechanics;
+    for mc in support.memory_cards.iter().filter(|_| !acquire_opening) {
         if env.cards.contains_key(mc) {
             deck = add_card_to_deck(&deck, mc, &env.cards, &BTreeMap::new());
             acquisitions.push(CardAcquisition {
@@ -4213,7 +4276,7 @@ fn initial_state<'a>(
     }
     let mut custom_rules: BTreeMap<String, CardRule> = BTreeMap::new();
     let mut custom_picks: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    if let Some(customs) = env.customs.as_ref() {
+    if let Some(customs) = env.customs.as_ref().filter(|_| config.legacy_mechanics) {
         for (name, picks) in &support.memory_customs {
             if let Some(rule) = env
                 .card_rules
@@ -4240,6 +4303,9 @@ fn initial_state<'a>(
     week_params.use_hp_opt = config.use_battle_utility;
 
     let mut sim = SimState {
+        legacy_mechanics: config.legacy_mechanics,
+        rank_by_evaluation: config.rank_by_evaluation,
+        trained: BTreeMap::new(),
         env,
         info,
         support: support.clone(),
@@ -4295,10 +4361,35 @@ fn initial_state<'a>(
     for name in &support.support_items {
         sim.install_map_item(name);
     }
+    if !config.legacy_mechanics && !acquire_opening {
+        for (i, card) in support.memory_cards.iter().enumerate() {
+            if let Some(index) = sim.deck.iter().enumerate().filter(|(_, c)| *c == card)
+                .nth(support.memory_cards[..i].iter().filter(|c| *c == card).count()).map(|(i, _)| i)
+            {
+                sim.install_memory_edit(index);
+            }
+        }
+    }
+    if acquire_opening {
+        for mc in &support.memory_cards {
+            if !env.cards.contains_key(mc) {
+                return Err(ProduceError::InvalidConfig(format!("unknown memory card {mc}")));
+            }
+            sim.acquire_card_from(mc, "memory");
+        }
+    }
     sim.schedule_support_events();
 
     // Pre-W1 start choice (`ブーストエキス` vs `+80 P`).
     match config.start_choice {
+        StartChoice::Whey => {
+            let name = "初星ホエイプロテイン";
+            if !env.drinks.contains_key(name) {
+                return Err(ProduceError::InvalidConfig(format!("unknown drink {name}")));
+            }
+            sim.drinks.push(name.into());
+            sim.fire(MapEvent::DrinkGet);
+        }
         StartChoice::BoostExtract => {
             if env.drinks.contains_key("ブーストエキス") {
                 sim.drinks.push("ブーストエキス".to_string());
@@ -4388,16 +4479,17 @@ fn finish_run(
                 for st_key in ["vo", "da", "vi"] {
                     sim.add_stat(st_key, bonus);
                 }
+                if !sim.legacy_mechanics {
+                    sim.grant_midterm_memories();
+                }
                 if let Some(name) = reward {
                     sim.gain_item(name);
                 }
                 // The exam just finished. Price the legend pick against the final.
                 // Logging and the decision RNG still use the real acquisition week.
                 sim.legend_pick_after_midterm(week + 1);
-                for mc in sim.support.memory_cards_after_midterm.clone() {
-                    if env.cards.contains_key(&mc) {
-                        sim.acquire_card_from(&mc, "memory");
-                    }
+                if sim.legacy_mechanics {
+                    sim.grant_midterm_memories();
                 }
             } else {
                 failed_week = Some(week);

@@ -175,7 +175,7 @@ pub fn forecast(
     let (_, receipt) = shop.shop_visit(17, false, None)?;
     price("consult", &shop, receipt)?;
     let mut training = state.clone();
-    let (_, receipt) = training.execute_special_guidance(17);
+    let (_, receipt) = training.legacy_guidance(17);
     price("special_guidance", &training, receipt)?;
     if obs.rest_available && state.stamina < state.max_stamina {
         let recovery = env.master.scenario.settings.refresh_stamina_recovery_permil;

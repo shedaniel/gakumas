@@ -45,6 +45,8 @@ The retained 4,774 stats contribute 10,025. The first-place 36,833-point midterm
 
 ## Weekly record
 
+The [18-week simulator comparison](agitato-simulator.md) separates direct lesson gains, recorded purchases and undated support bonuses.
+
 Stats are **Vocal / Dance / Visual** after each interval, including nearby rewards. Grouped weeks lack reliable intervening readings. The opening drink took 257 / 182 / 321 to **257 / 186 / 323** with 70 P.
 
 | Week | What happened | Stats | P |

@@ -27,7 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .catalogs
         .as_ref()
         .ok_or("missing support and memory catalogs")?;
-    let config = ProduceSimConfig::default();
+    // These published controls predate the second receipt reconciliation.
+    let config = ProduceSimConfig {
+        legacy_mechanics: true,
+        ..Default::default()
+    };
     let info = game
         .master
         .idol_plan(&config.idol)
