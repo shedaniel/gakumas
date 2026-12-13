@@ -3081,6 +3081,7 @@ def _plan_deck_removal_pick(
                     )
                     sel_protected = _is_protected_change_card(dp.selected_name)
                     best_protected = _is_protected_change_card(ranked[0].candidate)
+                    # POLICY[DESKTOP-04] Require a lead over both 150 points and one standard error.
                     if (
                         sel_eval is None
                         or (sel_protected and not best_protected)
@@ -3285,7 +3286,7 @@ def _rank_training(cfg, name, steps, audit, deals):
             raise ValueError("missing previous training level")
         cfg = dict(cfg, custom={k:v for k,v in cfg["custom"].items() if k != name})
         variants.append(("keep_current", prior))
-        # A second level changes only one copy. Small samples can reverse the incremental winner.
+        # POLICY[DESKTOP-05] A second level changes only one copy. Small samples can reverse the incremental winner.
         deals = max(512, deals)
         audit["deals"] = deals
     ranked = produce_pick.rank_customs(cfg, name, variants, allow_skip=True, deals=deals)
@@ -3313,6 +3314,7 @@ def _rank_training(cfg, name, steps, audit, deals):
 def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     """Bind each training action to the grid, option rows or a single guarded transaction."""
     budget = st.p_points
+    # POLICY[DESKTOP-05] Initial training comparisons use at least 128 paired deals.
     deals = max(128, deals)
     audit = result["parsed"]["training"] = {
         "deals": deals,
@@ -4810,6 +4812,7 @@ def scout_scene(
             if cs.delete_cost is not None
             else (produce_master.consult_cost("delete", count=st.consult_delete_count) or 100)
         )
+        # POLICY[DESKTOP-07] Exclude decks at or below six before ranking deletion.
         if "delete" not in st.consult_skip_actions and cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
             dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
             top_del = next((x for x in dlr if x.candidate is not None), None)

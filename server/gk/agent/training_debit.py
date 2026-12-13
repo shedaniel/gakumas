@@ -150,6 +150,7 @@ def authorize(state, first, later, frame, deals, *, first_frame=None):
         raise ValueError("cost icon was not stable in two fresh captures")
     if not one or not two or any(abs(one.centre[i]-two.centre[i]) > two.box[i+2]/10 for i in (0,1)):
         raise ValueError("unverified training debit or effect")
+    # POLICY[DESKTOP-05] Recheck with the same minimum sample budget as the training grid.
     quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
                              p._training_steps(state.tokubetsu_target_card, state),
                              {"ranked": []}, max(deals, 128))
