@@ -60,13 +60,41 @@ def preview_copy(frame, view, x, name, record):
     return value
 
 
+async def clipped_duration(run, frame, view):
+    """Recover a truncated duration only from two matching enlarged reads."""
+    from gk.agent import road
+    import re
+
+    panel = battle_targets.tooltip(frame)
+    if not panel or view.dialog:
+        return
+    left, top, width, height = panel
+    h, w = frame.shape[:2]
+    candidates = [el for el in view.all("text") if re.fullmatch("絶?好調[0-9]+[夕タ]", norm(el.text))
+                  and left < el.centre[0]*w < left+width and top < el.centre[1]*h < top+height]
+    if len(candidates) != 1:
+        return
+    el = candidates[0]
+    x, y, a, b = [round(z*k) for z,k in zip(el.box,(w,h,w,h))]
+    x -= round(.2*b)
+    y -= round(.04*b)
+    if a <= 0 or b <= 0 or x < left or y < top or x+2*a > left+width:
+        return
+    rows = await road.ocr_regions(run, frame, {str(k):(x,y,2*a,round(1.08*b),k) for k in (2,3)})
+    expected = norm(el.text)[:-1] + "ターン"
+    if len(rows) == 2 and all(len(row) == 1 and norm(row[0]["text"]) == expected for row in rows.values()):
+        el.text = expected
+
+
 async def read_preview(r, x, name, record):
     from gk.agent import road
 
     for _ in range(2):
         frame = await r.frame()
         raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
-        value = preview_copy(frame, View.parse(raw), x, name, record)
+        view = View.parse(raw)
+        await clipped_duration(r, frame, view)
+        value = preview_copy(frame, view, x, name, record)
         if value is not None:
             return value
     road.record_lift_observation(r, frame, raw, name, x)

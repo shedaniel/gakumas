@@ -575,3 +575,5 @@ In 135807 the full map read Dance as 150 instead of 450. A value below the previ
 Supply segment 141712 kept a dim 受け取る behind the 烏龍茶 receipt. The following dance bonus briefly exposed the previous drink choices. The controller checks the confirmed inventory and effect text before acknowledging the receipt and waits through the bonus.
 
 In 144110 the card reveal showed 大声援+ twice and then displayed the preceding offers behind a support stat bonus. A single card with two identical matching titles and a preceding confirmed acquisition is one receipt. The controller waits through the subsequent bonus instead of running another comparison.
+
+In the W12 lift ending 1797174397488134743 the trained エキサイト+ tooltip read 好調2夕. Both enlarged crops anchored to the detected fragment recovered 好調2ターン. Conflicting digits or missing agreement still prevent using that copy.

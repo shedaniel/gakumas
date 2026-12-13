@@ -244,3 +244,27 @@ def test_generated_sleepy_metadata_is_not_a_training_effect(monkeypatch):
     s.cards[2]=replace(ordinary,cost=1)
     with pytest.raises(Failed,match="unverified mixed"):
         road._playable_card_x(s,1,hand)
+
+
+def test_clipped_duration_recovered_from_the_same_lift():
+    import asyncio
+    import cv2
+    import json
+    import pytest
+    from types import SimpleNamespace
+    from gk.config import CONFIG
+    from gk.agent.reader import Reader
+    from gk.agent.scene import View
+
+    path = next(CONFIG.data.glob("road/traces/*1797174397488134743.json"), None)
+    if not path:
+        pytest.skip("private W12 preview absent")
+    saved = json.loads(next(CONFIG.data.glob("produce/runs/20261213-150522-*.json")).read_text())
+    raw = json.loads(path.read_text())
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    view = View.parse(raw["scene"])
+    record = saved["custom_cards"][raw["meant"]]
+    assert trained_hand.preview_copy(frame, view, raw["slot_x"], raw["meant"], record) is None
+    run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
+    asyncio.run(trained_hand.clipped_duration(run, frame, view))
+    assert trained_hand.preview_copy(frame, view, raw["slot_x"], raw["meant"], record) is True
