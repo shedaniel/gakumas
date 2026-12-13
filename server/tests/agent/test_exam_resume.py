@@ -224,3 +224,20 @@ def test_status_close_is_not_a_diagonal_text_glyph():
     marker,=[e for e in view.all("text") if e.text=="×"] or [e for e in view.elements if e.text=="×"]
     assert abs(marker.centre[0]-observed.centre[0]) < marker.box[2]
     assert abs(marker.centre[1]-observed.centre[1]) < marker.box[3]
+
+
+def test_occluded_final_card_label_needs_unambiguous_rack_variant():
+    from gk.agent import road
+    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261213-175615-T4.json"
+    if not path.is_file():
+        pytest.skip("private T4 hand absent")
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    view = shop_resume.scene(path)
+    hand = [(e.text.removesuffix("+") if e.text.endswith("++") else e.text, e.centre[0]*frame.shape[1])
+            for e in view.elements if e.text in ("ひと呼吸+", "至高のエンタメ","エキサイト++","鳴り止まない拍手")
+            and e.kind in ("text","button","icon")]
+    hand.sort(key=lambda pair: pair[1])
+    assert len(hand) == 4
+    view.find("至高のエンタメ").text = "至高のエンタメー"
+    assert road.visible_exam_slots(view,frame,hand) == hand
+    assert not road.visible_exam_slots(view,frame,hand + [("至高のエンタメ+", hand[1][1])])

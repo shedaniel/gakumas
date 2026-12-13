@@ -542,6 +542,12 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None):
     keys = {resolve.card_key(n): n for n, _ in labels}
     def variant(text):
         label = norm(text)
+        # An overlapped long label can end with the exposed stroke of a +.
+        # Only recover the slot when the rack already resolved the same title.
+        if label == "至高のエンタメー":
+            possible = [k for k in ("至高のエンタメ", "至高のエンタメ+") if k in keys]
+            if len(possible) == 1:
+                return possible[0]
         if (label.endswith("++") and not label.endswith("+++")
                 and not resolve.rules_canonical("card", label)
                 and resolve.rules_canonical("card", label[:-1])):
@@ -553,9 +559,18 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None):
                           and resolve.rules_canonical("card", e.text) and variant(e.text) not in keys
                           for e in view.elements):
         return []
+    def in_row(e):
+        if top <= e.centre[1]*frame.shape[0] <= top+height:
+            return True
+        # A detected icon can cover the lower card artwork as well as its label.
+        return (not lesson_row and e.kind == "icon"
+                and top < (e.box[1]+e.box[3])*frame.shape[0] <= top+height
+                and any(t.tile_class == "card" and t.text and variant(t.text) == variant(e.text)
+                        and abs(t.centre[0]-e.centre[0]) < t.box[2]/4 for t in view.all("tile")))
+
     visible = sorted((e.centre[0]*frame.shape[1], keys[variant(e.text)])
                      for e in view.elements if e.kind in ("text", "button", "icon")
-                     and e.box[2] > 0 and top <= e.centre[1]*frame.shape[0] <= top+height
+                     and e.box[2] > 0 and in_row(e)
                      and variant(e.text) in keys)
     if (Counter(n for _, n in visible) != Counter(n for n, _ in labels)
             or any(b[0] - a[0] <= height for a, b in zip(visible, visible[1:]))):
