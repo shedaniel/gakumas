@@ -169,3 +169,22 @@ def test_alert_workflow_on_inert_websocket(tmp_path, monkeypatch, capsys):
     result = asyncio.run(monitor["watch"](True,120,evidence=Watch(tmp_path)))
     assert result["state"]=="recording_incomplete"
     assert "attached" in capsys.readouterr().out
+
+
+def test_supervised_launch_needs_a_visible_title_and_does_not_repeat():
+    import asyncio
+    from gk.agent import produce
+    from unittest.mock import AsyncMock
+
+    title = View([El("text",(.1,.2,.2,.1),"Ver. 3.6.1"),El("text",(.2,.3,.2,.1),"BANDAI"),
+                  El("text",(.3,.5,.25,.04),"+ TAP TO START")],1.)
+    hidden=View(title.elements[:-1],0.)
+    home=View([El("text",(.1,.2,.2,.1),"プロデュース"),El("text",(.2,.3,.2,.1),"ミッション")],4.)
+    frames=iter([title,View(title.elements,2.),View(title.elements,3.),home])
+    async def read(want,*args,**kwargs):
+        v=next(frames)
+        assert want(v)
+        return v
+    run=SimpleNamespace(scene=read,tap=AsyncMock())
+    assert asyncio.run(profile.from_title(run,hidden,produce.ProduceState("audit"),produce.ProduceGuard())) is home
+    assert run.tap.await_count==1 and run.tap.await_args.args[0]==title.elements[-1]

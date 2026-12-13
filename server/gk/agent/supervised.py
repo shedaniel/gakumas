@@ -86,3 +86,34 @@ def start_hold(view, report, recorder, raw):
         if e.state!="unchecked" and norm(e.text)!="使わない":
             return "boost switch is not explicitly off"
     return None
+
+
+async def from_title(run, first, state, guard):
+    """Advance only a verified title and a clearly identified login bonus, never an empty area."""
+    from gk.agent import day_reset, produce
+
+    current = first
+    sent = set()
+    for _ in range(48):
+        if current.is_home or produce._campaign_reopen(current):
+            return current
+        if guard.classify(current).dangerous:
+            raise ValueError("blocked screen during title transition")
+        event = day_reset.step(current)
+        if event and event[0] in ("title", "login") and event[0] not in sent:
+            kind, _ = event
+            fresh = await run.scene(
+                lambda v: v.ts > current.ts and (day_reset.step(v) is not None or not day_reset.is_title(v)),
+                "second title or login observation", timeout=35,
+            )
+            other = day_reset.step(fresh)
+            if other and other[0] == kind and not guard.classify(fresh).dangerous:
+                await produce.guarded_tap(run, guard, fresh, other[1], f"verified {kind} transition",
+                                          state=state)
+                sent.add(kind)
+            current = fresh
+            continue
+        if current.dialog:
+            return current
+        current = await run.scene(lambda v: v.ts > current.ts, "wait for Home after title", timeout=15)
+    raise ValueError("title transition did not reach Home")

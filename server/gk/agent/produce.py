@@ -7754,6 +7754,13 @@ async def produce_play(r: Run) -> str:
         # Check an interrupted shop before writing a segment. A failed preflight must never
         # supersede the real checkpoint or turn into a new Week 1.
         first_view = await r.scene(what="verify entry screen")
+        if supervised_live and not campaign_id:
+            from gk.agent import day_reset
+            if day_reset.is_title(first_view) or (day_reset.step(first_view) or (None,))[0] == "login":
+                try:
+                    first_view = await supervised.from_title(r, first_view, state, guard)
+                except ValueError as exc:
+                    return f"stopped safely: {exc}"
         opening = inspect_produce_screen(first_view, guard=guard).kind
         has_records = any(runs_dir(data_dir).glob("*.json"))
         if _campaign_reopen(first_view):

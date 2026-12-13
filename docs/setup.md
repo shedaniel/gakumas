@@ -1424,3 +1424,5 @@ systemctl --user restart gk-perception.service gk-actions.service
 ```
 
 Runtime overrides expire when the user manager's runtime directory is discarded. The private plan survives. Revalidate it against current files before reapplying. Run the inert checks with `(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_preflight.py tests/agent/test_watch_produce_stop.py tests/agent/test_full_evidence.py tests/agent/test_slot20.py tests/agent/test_produce_guard.py tests/agent/test_final_visit.py tests/agent/test_final_retry.py)`.
+
+On a monitored fresh launch, Produce waits for two independently observed title or login-bonus controls before advancing. A hidden title prompt is not a tap target. The supervisor must not use the legacy empty-space Home action to get past the title. If Actions alone is patched during supervised recovery, stage its updated fingerprint separately and attest the unchanged Perception invocation against its original snapshot.

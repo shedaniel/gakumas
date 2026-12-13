@@ -270,3 +270,5 @@ On the second Agitato campaign, the replay linked 73 segments and 129 moves in n
 **Worked example.** In the midterm trace ending 1797087333, inspect the third observation on turn one. The previous lift showed 一発勝負 and the saved hand called it 発勝負. Both names have the same compiled effects. The simulator drew 眠気 and predicted 597 points. The next hand contained 大声援+ instead. Replaying the single available copy of 大声援+ from the draw pile yielded zero, with the same 28 HP and every item still enabled. The next turn's saved image also showed zero. An item scores after card use when 眠気 is in hand, so the draw explains the discrepancy. The reverse case at week 16, move eight, reproduced 198 instead of 150 after drawing 眠気.
 
 The earliest remaining difference is week 12, turn one after 天下無双. The simulator expected two points and the following HUD showed zero. The same card's immediate gain matched the later week 16 observation. A change to every use of the card would need stronger evidence.
+
+The monitored setup follows the visible title prompt and login bonus. It waits if the prompt is hidden and never substitutes an empty area of the screen.
