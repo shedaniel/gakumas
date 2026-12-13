@@ -14,6 +14,8 @@
 - **Brings up guarded 定期公演『初』 レジェンド Produce automation:** Evaluates card picks, upgrades, deletions, and P drinks in milliseconds via coupled-deal Rust rollouts, hands lessons and exams off to the battle loop, and enforces hard safety guardrails against accidental jewel spends or destructive taps.
 - **Inspects everything in a Finder-style web console:** Live streaming + Battle assist overlay, all-idol Road matrix (`#/road`), Produce run inspector (`#/produce`), P図鑑 and Memory browsers, interactive Emulator, Trace Replays, Engine Lab (`#/lab`), and Host health (`#/host`).
 
+Read the [third Agitato campaign review](agitato-third-review.md) for the SS+ result, the near miss at SSS and the next scoring tests.
+
 ## Which decisions still rely on estimates?
 
 The [decision checklist](../docs/decision-policy.md#replacement-checklist) shows where fixed priorities or limits can hide a stronger move. Each entry links to the decision and describes the comparison needed to replace it. Test one change at a time on the same starting positions, then confirm the result on fresh runs. Account protections and the rules of play always apply.
