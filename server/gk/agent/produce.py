@@ -7681,6 +7681,13 @@ async def produce_play(r: Run) -> str:
     )
     data_dir = _data_dir_for(r)
     state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
+    from gk.agent import supervised
+    supervised_live = supervised.enabled() and not dry_run
+    if supervised_live:
+        try:
+            supervised.validate(data_dir, r.args)
+        except (ValueError, OSError) as exc:
+            return f"stopped safely: supervised preflight ({exc})"
     if getattr(getattr(r, "proc", None), "id", None) == "produce-play" and hasattr(r, "produce_evidence"):
         from gk.agent.produce_evidence import Recorder
         r.produce_evidence = Recorder.start(data_dir, state)
@@ -7690,6 +7697,8 @@ async def produce_play(r: Run) -> str:
     exam_id = str(r.args.get("resume_exam", "") or "").strip()
     resume_id = lesson_id or shop_id or exam_id
     recorder = getattr(r, "produce_evidence", None)
+    if supervised_live and (not recorder or not recorder.full or recorder.dropped):
+        return "stopped safely: high-coverage recording unavailable"
     if recorder and recorder.full:
         recorder.settings(deals, think, produce_pick.DEFAULT_SEED0, loadout_arg,
                           dict(campaign=campaign_id, lesson=lesson_id, shop=shop_id, exam=exam_id))
@@ -7934,6 +7943,10 @@ async def produce_play(r: Run) -> str:
                 save_run(data_dir, state)
                 return f"stopped safely: cannot resume a lesson on {screen}"
             steps_taken += 1
+            if supervised_live and supervised.starts_campaign(report):
+                raw = getattr(getattr(r, "service", None), "scene_raw", None)
+                if reason := supervised.start_hold(v, report, recorder, raw):
+                    report.update(planned_tap=None,recommendation={"action":"hold_supervised_start","reason":reason})
             if recorder and recorder.full:
                 recorder.decision(step_idx, v, report)
 
@@ -7955,7 +7968,7 @@ async def produce_play(r: Run) -> str:
                 event["final_retry"] = review
                 await r.step(f"final retry · {review['summary']} · {review['payment']['display']}")
             if (report.get("recommendation") or {}).get("action") in (
-                    "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite"):
+                    "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite", "hold_supervised_start"):
                 state.status = "stopped"
                 event["reason"] = report["recommendation"]["reason"]
                 state.history.append(event)

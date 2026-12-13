@@ -532,3 +532,7 @@ The W4, W10 T2/T4, W14 and W18 timeout archives supplied five original hands for
 ### Agitato midterm draw discrepancy
 
 The T2 image `data/produce/reviews/20261212-reopen-w10t2.jpg` shows the player in sixth with zero points, 25 HP and 11 shield. The full-screen OCR omitted the player score. Both the last T1 decision and the T2 continuation in trace 1797087333 recorded zero. The T1 lift read 一発勝負, with the shorter alias 発勝負 in the hand. The following observed draw explains the 597-point simulation difference in the [worked replay](../about/produce-agent.md#finding-simulator-disagreements-after-a-run). A separate W18 reading fell from 63,984 to 77. The replay treats it as an unreliable transition.
+
+### Setup boost ambiguity
+
+Both historical captures `data/shots/produce/06_step4_confirm.jpg` and `06b_step4_unchecked.jpg` show gray marks beside 使う. Their filenames and the presence of the glyph alone do not identify the active state. The captured setup OCR likewise contains two 使う elements with no explicit state. The monitored profile therefore refuses this presentation. It has no guessed control or automatic unticking action.

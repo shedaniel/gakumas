@@ -1379,3 +1379,48 @@ Only `--journal` is required. The separate second journal counts inventory passe
 Run `cargo test --locked --offline -j 1 -p gk-produce --lib sim::activity -- --test-threads=1` from the repository root with the normal master data. Set `ProduceSimConfig.plan_activities = true` in an offline nonlegacy simulation with `record_trace = true` and the same seed and formation as its control. Use `formation::second`, two deals per picker, eight lesson rollouts, 128 exam rollouts and one inner worker for the second Agitato campaign comparison. Check identical W1–W10 traces, retained midterm score and placement, and the presence of `trace[].activity` only on reached eligible menus. The independent full-budget `activity_compare` example above still accepts earlier activity weeks. No live setting changes.
 
 The [timing probe](../about/agitato-activities.md#timing-check-on-the-second-formation) used the ordinary second formation, distinct from the separate Dance benchmark. `tools/exam/agitato_activity_timing.jsonl` contains one line per seed with control and planner grades, simulator wall seconds, a shared W1–W10 SHA-256, the simulated midterm and every trial grade by venue. To repeat the workload use `formation::second` with the budgets above and `sim::early_shop::run` with `Policy::Current` and `unavailable=false` for seeds 13110000 through 13110002. Run each seed twice, switching only `plan_activities`. Compare the two trace prefixes as JSON values before hashing the first ten weeks with Python `json.dumps(prefix, sort_keys=True, ensure_ascii=False).encode()`. The measurements used an isolated optimized build while other work was running. Later changes to item handling or costs can affect results. The three seeds are unsuitable for deciding whether to promote the planner.
+
+### Prepare one monitored Agitato campaign
+
+Run from the main checkout, with the game stopped. This workflow has no launch or input command. A separate decision to use AP is required. The durable private plan on this machine is `/home/shedaniel/.t3/projects/gakumas/tmp/agitato-supervised/plan.json`. It contains the absolute path to `tools/exam/agitato_dance_early.json`, target preset 20, 初 Legend, 葛城リーリヤ【Agitato】, センス, 32 deals, one second of search and 3,000 steps. It specifies dry-run mode. Neither the default loadout nor a game preset is modified by preparing it.
+
+1. On a fresh installation create `tmp/` and a new private plan. If the directory already exists use `--check-stage` instead. If sources, compiled library, rules or lineup change, create a new private directory and restage before applying. Have 32 GiB free per segment on the data filesystem, covering 16 GiB for recording plus a 16 GiB reserve. No automatic pruning occurs.
+
+```sh
+mkdir -p tmp
+server/.venv/bin/python tools/agent/produce_preflight.py --stage tmp/agitato-supervised
+```
+
+2. A blocked result listing only Actions and Perception configuration mismatches is expected on an unstaged host. Verify game off, no viewers or human input, no active procedure, empty queue and passing Dance, guard, storage, capture and staged-file checks. After explicit deployment approval, use temporary user unit overrides. These commands assume no existing overrides of the same names. Preserve unrelated files.
+
+```sh
+for role in actions perception; do
+  dir="$XDG_RUNTIME_DIR/systemd/user/gk-$role.service.d"
+  mkdir -p "$dir"
+  install -m 600 "tmp/agitato-supervised/gk-$role.conf" "$dir/95-agitato-supervised.conf"
+done
+systemctl --user daemon-reload
+systemctl --user restart gk-perception.service gk-actions.service
+```
+
+3. The verification and alert workflow below is read-only. It emits an offline report, then listens for a separately authorized run. The watcher has no input connection to the game. Keep the listener under active supervision, using one listener per run segment. No controller run starts from this command.
+
+```sh
+cd /home/shedaniel/.t3/projects/gakumas
+server/.venv/bin/python tools/agent/produce_preflight.py --check-stage tmp/agitato-supervised &&
+  server/.venv/bin/python tools/agent/watch_produce_stop.py --next --require-full --quiet 120
+```
+
+Require `prepared_offline` and an armed listener before any separately authorized setup. Check the actual rental, Challenge items and both boost controls on the setup screen. Gray check marks alone are inconclusive. A missing or active boost state blocks the AP start. Stop for investigation if recording never begins, an action stops, or the watcher reports a quiet period or incomplete recording. Do not submit a second launch or manually clear dialogs. A verified terminal receipt is a limited recording check. Use the replay and unattended-readiness tools separately.
+
+After the monitored campaign or to roll back under the same idle conditions, remove only these two runtime files and restart only these two units.
+
+```sh
+for role in actions perception; do
+  rm -f "$XDG_RUNTIME_DIR/systemd/user/gk-$role.service.d/95-agitato-supervised.conf"
+done
+systemctl --user daemon-reload
+systemctl --user restart gk-perception.service gk-actions.service
+```
+
+Runtime overrides expire when the user manager's runtime directory is discarded. The private plan survives. Revalidate it against current files before reapplying. Run the inert checks with `(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_preflight.py tests/agent/test_watch_produce_stop.py tests/agent/test_full_evidence.py tests/agent/test_slot20.py tests/agent/test_produce_guard.py tests/agent/test_final_visit.py tests/agent/test_final_retry.py)`.
