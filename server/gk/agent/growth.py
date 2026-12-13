@@ -86,7 +86,8 @@ async def missing_map_stats(run, view, state):
     if any(float(norm(e.text)[:-1]) != readings[k] for e, k in zip(rates, AXES)):
         return {}
     parsed = produce.parse_week_status(view)
-    absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None]
+    absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None
+              or parsed.stats[key] < (state.stats.get(key) or 0)]
     if not absent or not parsed.week:
         return {}
     frame = await run.frame()

@@ -190,14 +190,15 @@ def test_legend_banner_without_tile_title_is_receipt_only(segment):
     assert not legend_reward.reveal(view, state, {})
 
 
-def test_post_midterm_comparison_recovers_missing_stat_columns():
+@pytest.mark.parametrize("segment", ["134757","135807"])
+def test_post_midterm_comparison_recovers_missing_stat_columns(segment):
     import asyncio
     import cv2
     from types import SimpleNamespace
     from gk.agent import growth
     from gk.agent.reader import Reader
 
-    path = next(CONFIG.data.glob("produce/runs/20261213-134757-*.json"), None)
+    path = next(CONFIG.data.glob(f"produce/runs/20261213-{segment}-*.json"), None)
     if not path:
         pytest.skip("private W11 schedule absent")
     state = produce.ProduceState.from_dict(json.loads(path.read_text()))

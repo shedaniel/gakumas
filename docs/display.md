@@ -569,3 +569,5 @@ W10 segment 133205 showed 最高傑作 twice on a single card reveal despite an 
 The title on the card in 134618 was itself classified as a secondary button. Its width relative to the detected tile distinguishes it from the wider repeated title beneath the card.
 
 On the first map after midterm in 134757, whole-frame reads alternated between missing Dance and 450. Both missed Vocal. Re-reading each missing column above the detected caps using growth-row spacing recovered 440, 450 and 1404 on both frames.
+
+In 135807 the full map read Dance as 150 instead of 450. A value below the previously observed stat now triggers the same anchored OCR check as a missing number. The saved pre- and post-comparison frames both yielded 440, 450 and 1404.
