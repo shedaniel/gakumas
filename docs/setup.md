@@ -827,6 +827,17 @@ Restore the 12 December 2026 Agitato JSON segments from 101342 through 201257 UT
 
 Deploy the updated `produce.py` and `day_reset.py` together on the next normal controller reload. No new service or scheduled action is needed. The registered and direct `produce-play` defaults are now 3,000 steps, matching the explicit live workflow. Dry run remains the default, explicit step limits still apply, and the controller keeps the existing separate retry, loop, and spending checks. Look for the read-only `observe_home` event after the verified completion tap. Missing or false `home_after_exit.observed` leaves Home unverified. Never relaunch Produce to collect a missing receipt.
 
+### Verify one recorded Produce exit offline
+
+With matching server dependencies and the current Rust extension, use the exact completed JSON filename without its extension. Keep the original `$GK_DATA/produce/runs/<run_id>.json` and `$GK_DATA/produce/evidence/<run_id>/events.jsonl` together. From the project root, run
+
+```sh
+server/.venv/bin/python tools/agent/verify_produce_exit.py --data "${GK_DATA:-$PWD/data}" "$RUN_ID"
+(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q -rs tests/agent/test_exit_evidence.py)
+```
+
+The first command reads local files only. Exit 0 verifies the recorded exit transition alone. Missing or inconsistent evidence returns 1. The test suite uses a reconstructed positive and deliberately broken controls, plus the historical unverified exit. Restore the 201257 run and w18complete scene from the December 12 archive for those tests. No live controller or OCR service is required. An old run without bundled evidence stays unverified, even if Home was observed separately.
+
 ### Replay Produce scene sequences offline
 
 Use the existing server environment, release extension, master and rules. From the repository root, run the following in Bash. Select an allowed CPU from the current process mask. The regression tool has no game connection and writes run records only into a temporary directory.

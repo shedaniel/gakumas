@@ -56,6 +56,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Exam Engine](exam-engine.md) | Shared Rust workspace (`gk-rules`, `gk-exam`, `gk-py`), `gakumasu-diff` master-data compilation, 163/163 `idolroad` rule coverage, and exact backward Fisher–Yates reshuffle modeling. |
 | [Search & ML](search-and-ml.md) | Common-random-numbers (CRN) racing search, known-deal multi-turn beam search, the `q_v2` distilled rollout MLP, and `gakumas-bench` results vs `hiro-gakumas-hero`. |
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
+| [Next Legend run](next-run-readiness.md) | What changed after Lilja’s second campaign, the 512-run results and what remains unverified. |
 | [Produce readiness](produce-readiness.md) | Interruptions in the second Agitato campaign, what the offline replays prove and where unattended play remains unverified. |
 | [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
 | [Agitato campaign validation](agitato-validation.md) | Passes, grades and medal qualification across independent slot 20 campaigns and matched policy tests. |
