@@ -1089,3 +1089,33 @@ The [offline comparison](../tools/exam/agitato_grade_picks.py) uses the W13 logg
 ### Check the observed shop budget
 
 Run `server/.venv/bin/python tools/exam/agitato_shop_budget.py` to compare the receipts in segments 134007, 162741, 163243, 171938 and 184231. The default is arithmetic only. Add `--forecast` to repeat the previously measured 32-deal, one-worker conditional Week 13 shelf comparison using the release extension. It combines observed prices across visits within that shop and assumes the later offer and rewards remain available. It does not infer their probabilities or change the live policy.
+
+### Project future decks offline
+
+From the root, use the Legend master files, supports, memories, customization data, compiled rules and q_v2 model described above. The [second formation](../crates/gk-produce/fixtures/agitato/second.json) must contain seven opening cards before the memory grant and no preloaded 眠気. The example rejects legacy mechanics. It needs no running service. Python 3.10+ with the standard library is enough for the reporting tool.
+
+```sh
+export GK_DATA="$PWD/data" CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=1
+out=$(mktemp -d)
+export CARGO_TARGET_DIR="$out"
+cargo build --locked --release -p gk-produce --example future_deck
+cargo test --locked --release -p gk-produce --test future_deck --test shop_forecast -- --test-threads=1
+cargo test --locked --release -p gk-produce --lib sim::early_shop -- --test-threads=1
+exe="$out/release/examples/future_deck"
+fixtures=crates/gk-produce/fixtures/agitato
+"$exe" snapshot 8 < "$fixtures/future_w5.json" > "$out/w5"
+python3 tools/exam/agitato_future_deck.py --one-sleepy < "$fixtures/future_w5.json" | "$exe" snapshot 8 > "$out/one"
+"$exe" snapshot 32 < "$fixtures/future_w13.json" > "$out/w13"
+"$exe" snapshot 128 < "$fixtures/future_w17.json" > "$out/w17"
+python3 tools/exam/agitato_future_deck.py --without-item < "$fixtures/future_w17.json" | "$exe" snapshot 128 > "$out/none"
+python3 tools/exam/agitato_future_deck.py --estimates "$out/w5" "$out/one" "$out/w13" "$out/w17" "$out/none"
+nice -n 12 "$exe" projected 13177000 4 > "$out/projected" &
+projected_pid=$!
+nice -n 12 "$exe" controls 13177000 4 > "$out/controls"
+wait "$projected_pid"
+python3 tools/exam/agitato_future_deck.py --pair "$out/controls" "$out/projected" > "$out/paired.jsonl"
+python3 tools/exam/agitato_future_deck.py "$out/paired.jsonl"
+python3 tools/exam/agitato_future_deck.py tools/exam/agitato_future_deck_trials.jsonl
+```
+
+To regenerate the three small decision snapshots, use `python3 tools/exam/agitato_future_deck.py --snapshot 5`, substituting 13 or 17 as needed. This requires the 20261212 UTC Agitato run JSONs for 134007, 162741 and 171938 in `$GK_DATA/produce/runs`. Check semantic JSON equality against the fixtures. W5 takes the logged service targets and purchase from step 1. The one-copy sensitivity drops the two extra 眠気 that first appear in the resumed W4 battle read. W13 uses step 4's card label and step 8's two service targets after the drink purchase, assuming the same card is still available. The later upgraded receipt is excluded. W17 pairs the saved deck with a hypothetical extra card for a boundary check. No W17 shelf was observed. Reproduction limits and results are in the [medal review](../about/agitato-medal.md#projected-deck-pilot).

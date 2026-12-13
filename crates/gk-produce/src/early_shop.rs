@@ -1,5 +1,8 @@
 //! Experimental first pre-midterm shop. No desktop binding or default policy switch.
 use super::*;
+
+#[path = "future_deck.rs"]
+pub mod future_deck;
 use crate::shop_forecast::{rare, removal_threshold};
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -7,6 +10,7 @@ pub enum Policy {
     Current,
     Cheapest,
     Forecast,
+    Projected,
 }
 
 #[derive(Debug, Serialize, PartialEq, Clone)]
@@ -14,6 +18,7 @@ enum Plan {
     Current,
     Save,
     Buy { card: String, price: i32 },
+    Edit(future_deck::Action),
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -43,6 +48,8 @@ pub(super) struct Trial {
     cards: Vec<String>,
     quotes: Vec<Quote>,
     chosen: Option<Plan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projection: Option<future_deck::Comparison>,
 }
 
 #[derive(Serialize)]
@@ -121,6 +128,7 @@ pub fn run(
         cards: Vec::new(),
         quotes: Vec::new(),
         chosen: None,
+        projection: None,
     };
     let run = finish_run(sim, cfg.base_sp_rate, true, reward, Some(&mut trial))?;
     let final_rare = final_rare(env, &run);
@@ -171,6 +179,7 @@ fn apply(
 ) -> Result<(String, String), ProduceError> {
     let detail = match plan {
         Plan::Current => return sim.shop_stock(sim.week, None, cards.to_vec(), drinks.to_vec()),
+        Plan::Edit(action) => action.apply(sim)?,
         Plan::Save => format!("skip (P={})", sim.p_points),
         Plan::Buy { card, price } => {
             sim.p_points -= price;
@@ -276,6 +285,31 @@ pub(super) fn visit(
     let chosen = match trial.policy {
         Policy::Current => Plan::Current,
         Policy::Cheapest => buys.first().cloned().unwrap_or(Plan::Current),
+        Policy::Projected => {
+            // Match the cheap control's one purchase or exit. Services and
+            // exchanges remain available in observed-menu comparisons.
+            let mut actions = future_deck::shelf(sim, &cards);
+            actions.retain(|a| {
+                matches!(
+                    a,
+                    future_deck::Action::Skip | future_deck::Action::Buy { .. }
+                )
+            });
+            let projection = future_deck::compare(
+                sim,
+                &actions,
+                trial.base_sp_rate,
+                None,
+                future_deck::Design::default(),
+            )?;
+            let chosen = match projection.ranked[0].action.clone() {
+                future_deck::Action::Skip => Plan::Save,
+                future_deck::Action::Buy { card, price } => Plan::Buy { card, price },
+                edit => Plan::Edit(edit),
+            };
+            trial.projection = Some(projection);
+            chosen
+        }
         Policy::Forecast => {
             let mut plans = vec![Plan::Current, Plan::Save];
             plans.extend(buys);

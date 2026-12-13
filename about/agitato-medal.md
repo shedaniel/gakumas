@@ -74,3 +74,28 @@ The [eight matched starts](../tools/exam/agitato_early_shop_trials.jsonl) use th
 The recorded Week 5 shelf priced 情熱ターン at 50 P with 330 P available. Holding later receipts and income fixed, that purchase would leave **370 P** at the observed 420 P point in Week 13, then 60 P on exit, 220 P at Week 17 and 30 P after the same 190 P in training. The shelf observation establishes the offered price. It does not establish that the purchase would have left subsequent draws or rewards unchanged.
 
 The [shelf replay](../docs/setup.md#check-the-observed-shop-budget) found 16 qualifying cards at Week 13. Three scheduled reward opportunities plus one verified qualifying shop offer could reach only 20. With one earlier additional qualifying copy, the same ceiling reaches 21. That case favors 静かな意志+ for 110 P if all three opportunities add qualifying cards. The replay includes no speculative second shop offer and does not authorize spending before the medal is known.
+
+### Projected deck pilot
+
+**The medal mattered at exam entry. The early purchase remains unproven.** Starting with the second campaign’s saved W17 deck before training, adding 情熱ターン raised the qualifying count from 20 to 21. On 128 matched deals the extra card gained **1,142 evaluation** on average (paired standard error 150) and passes rose from 27 to 74. With the medal removed, the same card changed evaluation by **−13** (standard error 87) and passes went from 27 to 26. This was a hypothetical addition. No W17 shop offer was observed. The calculation used the actual item effects and awarded no points for reaching a particular card count.
+
+Earlier in the run, the agent has to estimate what it will still be offered and what it can afford later. Each comparison below used 32 possible futures from the saved decision, keeping the offers and opponent draws matched where legal. The W5 comparison included one scenario without a removal reward for every three with one. Those proportions test uncertainty about availability. The game's actual odds are unknown.
+
+| Decision | Item active after saving | Item active after buying | Average evaluation change from buying | Paired standard error |
+|---|---:|---:|---:|---:|
+| W5, 情熱ターン for 50 P, as logged | 12/32 | 20/32 | −336 | 392 |
+| W5 with only one permanent 眠気 | 12/32 | 18/32 | −263 | 688 |
+| W13, 静かな意志 for 110 P | 0/32 | 15/32 | +105 | 324 |
+
+The W5 log carried three 眠気 from a resumed battle. Keeping only the opening copy changed the best estimated service from upgrading 演出計画 to removing 楽観的+. The W13 estimate used the earlier base title visible at the time, with 420 P left. It assumed that slot was still available after the drink purchase. Buying led upgrading 成功への道筋 by just six points. The subsequent upgraded receipt was excluded. None of these comparisons reliably identifies the best live action.
+
+**Keep ordinary shopping enabled.** In [four separate paired starts](../tools/exam/agitato_future_deck_trials.jsonl) the faster forecast saved about 15 seconds per campaign compared with the original forecast. All four projected runs failed the final, even though three activated removal. The cheaper card reached SS+ once. On start 13177000, two different 50 P purchases both activated removal, yet エキサイト earned 18,060 and 勢い任せ earned 14,310.
+
+| First shop strategy | Mean evaluation | Passed | Item active | Lowest evaluation | Mean seconds |
+|---|---:|---:|---:|---:|---:|
+| Ordinary | 13,663 | 1/4 | 2/4 | 11,172 | 2.99 |
+| Cheapest qualifying card | 15,271 | 2/4 | 3/4 | 13,392 | 3.21 |
+| Original forecast | 15,231 | 2/4 | 3/4 | 13,426 | 23.82 |
+| Projected decks | 13,943 | 0/4 | 3/4 | 13,065 | 8.40 |
+
+The [offline pilot](../docs/setup.md#project-future-decks-offline) used the reconstructed second lineup, one start per possible removal item or none, five available redraws and no retry. Each actual run used two deals per choice, eight lesson rollouts and 128 exam rollouts per move. The forecast used much shorter battles and fewer later shopping and training options. In the W5 replay even its best option passed just three times in 32, so the early estimates may be especially unreliable. These four starts measure feasibility on a shared host. They cannot establish which strategy wins more often and are separate from the [larger fixed-medal validation](agitato-validation.md).

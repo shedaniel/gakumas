@@ -1,0 +1,72 @@
+{
+  "idol": "葛城リーリヤ【Agitato】",
+  "week": 5,
+  "stats": {
+    "vo": 533,
+    "da": 260,
+    "vi": 589
+  },
+  "stamina": 23,
+  "max_stamina": 36,
+  "p_points": 330,
+  "deck": [
+    "大胆不敵+",
+    "思考の基本",
+    "眠気",
+    "無自覚チャーム+",
+    "演出計画",
+    "存在感+",
+    "楽観的+",
+    "楽観的",
+    "タイミングの基本",
+    "眠気",
+    "眠気",
+    "ステージングの基本",
+    "ステップの基本+",
+    "ステップの基本",
+    "一発勝負",
+    "大声援+"
+  ],
+  "items": [
+    "天性の才能",
+    "はつぼし手鏡（紫）",
+    "初星名刺ケース（橙）",
+    "ピークタイムフラッグ",
+    "とうちょーのきろく",
+    "メイクアップミラー",
+    "仲良しアルバム"
+  ],
+  "drinks": [
+    "初星水"
+  ],
+  "challenge_triggers": {
+    "cards_acquired": 6,
+    "slot1": 0,
+    "school_end": 2,
+    "every3": 2
+  },
+  "consult_upgrade_count": 0,
+  "consult_delete_count": 0,
+  "midterm_result": null,
+  "actions": [
+    "Skip",
+    {
+      "Buy": {
+        "card": "情熱ターン",
+        "price": 50
+      }
+    },
+    {
+      "Remove": {
+        "index": 6,
+        "price": 100
+      }
+    },
+    {
+      "Upgrade": {
+        "index": 4,
+        "price": 100
+      }
+    }
+  ]
+}

@@ -2087,6 +2087,8 @@ struct SimState<'a> {
     inner_workers: usize,
     week_params: WeekHeuristicParams,
     use_battle_utility: bool,
+    // Only independent, short continuations use the inexpensive policy.
+    projecting: bool,
     exam_rollouts: Option<usize>,
     lesson_rollouts: Option<usize>,
 
@@ -2792,6 +2794,10 @@ impl<'a> SimState<'a> {
         // Keep first_page independent of whether the first class reward is mandatory.
         let confirmed = !self.legacy_mechanics && env_reward_required(&self.env.master, week);
         let allow_skip = allow_skip && self.reward_policy.can_skip(confirmed);
+        if self.projecting {
+            early_shop::future_deck::reward(self, week, cands, allow_skip, opts);
+            return;
+        }
         let env = self.env;
         let model = self.model;
         let rank = |page: &[String]| {
@@ -2996,7 +3002,11 @@ impl<'a> SimState<'a> {
             Some(n) if !is_lesson => n.max(1),
             _ => self.lesson_rollouts.unwrap_or((self.deals * 2).clamp(16, 48)).max(1),
         };
-        let s = play_searched_battle(s, brng, battle_seed, obj, rollouts_per_decision, self.model);
+        let s = if self.projecting {
+            early_shop::future_deck::play(s, brng, self.model)
+        } else {
+            play_searched_battle(s, brng, battle_seed, obj, rollouts_per_decision, self.model)
+        };
 
         // Sync consumed P-drinks back into inventory.
         let remaining_drinks: Vec<String> = s
@@ -3278,7 +3288,7 @@ impl<'a> SimState<'a> {
                 0,
                 None,
             );
-            if !self.drinks.is_empty() {
+            if !self.projecting && !self.drinks.is_empty() {
                 // Separate seed stream so forecasting never changes the actual
                 // rewards or the coupled draws for subsequent picker decisions.
                 let opts = RolloutOptions {
@@ -3469,6 +3479,9 @@ impl<'a> SimState<'a> {
         mut shop_cards: Vec<String>,
         mut shop_drinks: Vec<String>,
     ) -> Result<(String, String), ProduceError> {
+        if self.projecting {
+            return early_shop::future_deck::shop(self, &shop_cards);
+        }
         let mut used_upgrade = false;
         let mut used_delete = false;
         let mut actions_taken: Vec<String> = Vec::new();
@@ -3682,6 +3695,9 @@ impl<'a> SimState<'a> {
     }
 
     fn execute_special_guidance(&mut self, week: u32) -> (String, String) {
+        if self.projecting {
+            return early_shop::future_deck::train(self, week);
+        }
         if !self.legacy_mechanics {
             return self.train_copies(week);
         }
@@ -3816,6 +3832,14 @@ impl<'a> SimState<'a> {
     /// Both buttons consume the same weekly slot. Forecast guaranteed
     /// services only, then enter exactly one venue on the real state.
     fn execute_final_visit(&mut self, week: u32) -> Result<(String, String), ProduceError> {
+        if self.projecting {
+            // Choose a venue before the simulated shelf is drawn.
+            return Ok(if self.world_rng.gen_range(2) == 0 {
+                self.execute_consult(week)
+            } else {
+                self.execute_special_guidance(week)
+            });
+        }
         let before = self.p_points;
         let opts = RolloutOptions {
             deals: self.deals.max(8),
@@ -4321,6 +4345,7 @@ fn initial_state<'a>(
         inner_workers: config.inner_workers.max(1),
         week_params,
         use_battle_utility: config.use_battle_utility,
+        projecting: false,
         exam_rollouts: config.exam_rollouts,
         lesson_rollouts: config.lesson_rollouts,
         stats: initial_stats,
