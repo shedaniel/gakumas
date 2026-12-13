@@ -18,6 +18,7 @@ from gk.agent.catalogue import Catalogue
 from gk.agent.detector import Detector
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
+from gk.agent.produce_evidence import perception_image
 from gk.config import Config
 from gk.proto import envelope
 
@@ -49,6 +50,7 @@ class Perception:
         self.catalogue = Catalogue()
         self.detector = Detector()
         self.ws: websockets.ClientConnection | None = None
+        self.evidence_request = None
         self.force = False  # read the next settled frame even if it looks unchanged
 
     async def run(self) -> None:
@@ -71,6 +73,8 @@ class Perception:
         topic = env.get("topic")
         if topic == "perceive":
             self.force = True
+            payload = env.get("payload")
+            self.evidence_request = payload.get("produce_evidence") if isinstance(payload, dict) else None
         elif topic == "status":
             self.grabber.apply_status(env.get("payload"))
 
@@ -104,6 +108,7 @@ class Perception:
             if not settled or (not self.force and diff(read, t) < CHANGED and now - read_at < REREAD_AFTER):
                 continue
             read, read_at, self.force = t, now, False
+            request, self.evidence_request = self.evidence_request, None
             # The read is usually remote, so detect icons here meanwhile.
             try:
                 scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
@@ -117,6 +122,14 @@ class Perception:
             except Exception:  # naming is extra: a bug in it must not stop the reads
                 log.exception("naming tiles")
             scene["ts"] = now
+            if request:
+                try:
+                    image = await asyncio.wait_for(
+                        asyncio.to_thread(perception_image, self.cfg.data, request, scene, frame), 0.075)
+                except TimeoutError:
+                    image = None
+                if image:
+                    scene["produce_frame"] = image
             if self.ws:
                 try:
                     await self.ws.send(envelope("scene", scene))

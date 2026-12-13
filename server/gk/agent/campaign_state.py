@@ -30,7 +30,8 @@ def fresh_id(data, stem):
     folder = data / "produce" / "runs"
     candidate = stem
     suffix = 0
-    while any((folder / (candidate + ext)).exists() for ext in (".json", ".jsonl")):
+    while ((folder.parent / "evidence" / candidate).exists()
+           or any((folder / (candidate + ext)).exists() for ext in (".json", ".jsonl"))):
         suffix += 1
         candidate = f"{stem}-{suffix}"
     return candidate

@@ -7637,6 +7637,9 @@ async def produce_play(r: Run) -> str:
     )
     data_dir = _data_dir_for(r)
     state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
+    if getattr(getattr(r, "proc", None), "id", None) == "produce-play" and hasattr(r, "produce_evidence"):
+        from gk.agent.produce_evidence import Recorder
+        r.produce_evidence = Recorder.start(data_dir, state)
     campaign_id = str(r.args.get("resume_campaign", "") or "").strip()
     lesson_id = str(r.args.get("resume_lesson", "") or "").strip()
     shop_id = str(r.args.get("resume_shop", "") or "").strip()

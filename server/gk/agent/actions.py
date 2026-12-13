@@ -23,6 +23,7 @@ import websockets
 
 from gk.agent import contest, inventory, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber, Region, region_from_status
+from gk.agent.produce_evidence import Recorder
 from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
 from gk.agent.timing import clock
@@ -69,6 +70,7 @@ class Run:
     def __init__(self, service: Actions, proc: Procedure, args: dict | None = None):
         self.service = service
         self.proc = proc
+        self.produce_evidence: Recorder | None = None
         given = args or {}
         self.args = {}
         for prm in proc.params:
@@ -114,6 +116,8 @@ class Run:
         while True:
             v = self.service.view
             if v and v.ts >= self.tapped_at + SETTLE_AFTER_TAP and want(v):
+                if recorder := getattr(self, "produce_evidence", None):
+                    recorder.scene(v, getattr(self.service, "scene_raw", {}))
                 return v
             left = deadline - time.time()
             if left <= 0:
@@ -142,7 +146,15 @@ class Run:
         ev: dict[str, object] = {"kind": "tap", "x": x, "y": y, "source": "action"}
         if hold is not None:
             ev["hold"] = float(hold)
-        await self.service.send(envelope("input", ev))
+        delivered = await self.service.send(envelope("input", ev))
+        self._sent("tap", delivered)
+
+    def _sent(self, kind, delivered):
+        if recorder := getattr(self, "produce_evidence", None):
+            if delivered is True:
+                recorder.sent(kind, self.tapped_at)
+            else:
+                recorder.dropped += 1
 
     async def drag(
         self,
@@ -164,7 +176,7 @@ class Run:
         with clock(self).span("drag"):
             await asyncio.sleep(0.15)
             self.tapped_at = time.time()
-            await self.service.send(envelope("input", {"kind": "down", "x": x0, "y": y0, "source": "action"}))
+            delivered = await self.service.send(envelope("input", {"kind": "down", "x": x0, "y": y0, "source": "action"}))
             n_steps = max(2, int(steps))
             step_delay = max(0.008, float(duration) / n_steps)
             for i in range(1, n_steps + 1):
@@ -173,11 +185,13 @@ class Run:
                 my = y0 + (y1 - y0) * frac
                 self.point = (mx, my)
                 await asyncio.sleep(step_delay)
-                await self.service.send(envelope("input", {"kind": "move", "x": mx, "y": my, "source": "action"}))
+                sent = await self.service.send(envelope("input", {"kind": "move", "x": mx, "y": my, "source": "action"}))
+                delivered = delivered and sent
             if hold > 0:
                 await asyncio.sleep(hold)
-            await self.service.send(envelope("input", {"kind": "up", "x": x1, "y": y1, "source": "action"}))
+            sent = await self.service.send(envelope("input", {"kind": "up", "x": x1, "y": y1, "source": "action"}))
             self.tapped_at = time.time()
+            self._sent("drag", delivered and sent)
 
     # --- fast path, for bulk work such as scraping: raw frames and taps, no perception round trip ---
 
@@ -198,8 +212,9 @@ class Run:
             raise Failed("no game window")
         self.point = (x / (r.w - 1), y / (r.h - 1))
         self.tapped_at = time.time()
-        await self.service.send(envelope("input", {"kind": kind, "x": self.point[0], "y": self.point[1],
-                                                   "source": "action", **extra}))
+        delivered = await self.service.send(envelope("input", {"kind": kind, "x": self.point[0], "y": self.point[1],
+                                                               "source": "action", **extra}))
+        self._sent(kind if kind in ("wheel", "move") else "poke", delivered)
 
     async def wheel(self, x: float, y: float, notches: int) -> None:
         """Scroll at x, y; positive notches scroll the content up (towards later items)."""
@@ -645,12 +660,16 @@ class Actions:
             self.ws = None
             await asyncio.sleep(1)
 
-    async def send(self, text: str) -> None:
+    async def send(self, text: str) -> bool:
         if self.ws:
             await self.ws.send(text)
+            return True
+        return False
 
     async def request_read(self) -> None:
-        await self.send(envelope("perceive", {}))
+        recorder = getattr(self.current, "produce_evidence", None)
+        request = recorder.request() if recorder else None
+        await self.send(envelope("perceive", {"produce_evidence": request} if request else {}))
 
     def catalogue(self) -> list[dict]:
         """The procedures as the console lists them. Each param's `options` are read from the data dir now,
@@ -803,6 +822,10 @@ class Actions:
             log.exception("run %d crashed", r.id)
             r.state = "failed"
             await r.step(f"crashed: {e}", "error")
+        finally:
+            if recorder := getattr(r, "produce_evidence", None):
+                r.produce_evidence = None
+                await asyncio.to_thread(recorder.close)
         feed = getattr(r, "road_feed", None)
         if feed is not None and feed.active:  # a battle cut off mid-way: the console's live view ends too
             await feed.emit(feed.end, None, result=r.state)

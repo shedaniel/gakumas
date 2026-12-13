@@ -170,6 +170,10 @@ An explicit shop receipt can restore the parked shop’s recorded week, deck, dr
 
 In Week 5 the shop recommended removing 楽観的+ and then showed ステージングの基本. In Week 13 it recommended removing 眠気 and showed タイミングの基本. Both deletions were canceled. A separate 100 P upgrade went to タイミングの基本. The intended card, 成功への道筋, received a free upgrade after the shop closed. The [offline replay](../docs/setup.md#replay-the-w5-and-w13-shop-decisions-offline) checks each decision, payment and reward separately so a later reward cannot hide an earlier wrong purchase.
 
+### What the next run records
+
+A guarded Produce now keeps a local timeline of accepted game observations, controller actions and selected screenshots. It checks the saved run by its exact file contents. Early lessons cannot use up the screenshot allowance for the final weeks. The result and return Home have separate space. Private or unrecognized screens are omitted, and missing images stay missing. This lets us check whether an action actually led to a fresh response while keeping a distinction between sending an action and seeing it succeed. [Recording and verification](../docs/setup.md#capture-produce-evidence-offline-for-later-review).
+
 ### Resuming the same Produce
 
 Each restart keeps a link to the original campaign and the previous segment. Inventory, card copies, P points, rest uses and previous decisions stay available across interruptions. The controller checks the exact idol card and refuses an expired automatic match. A named checkpoint can reconnect the same campaign later. Pending purchases and ticket confirmations expire. During an interrupted battle the controller reads remaining drinks again.
