@@ -1456,3 +1456,5 @@ The W8 replay needs the configured distilled model and the original December 13 
 Replay the archived Legend grid with tests/agent/test_legend_reward.py in the training test environment. The December 13 segment 130306 uses its paired 20261213-130306-legend JSON and JPEG under data/produce/reviews.
 
 The optional W17 comparison cache lives in $GK_DATA/produce/reviews/venue-<SHA-256 of terminal.comparison_inputs key>.json. The JSON holds key and report from the matching verified offline evaluation. An absent file triggers ordinary calculation. Run the training guard test command with tests/agent/test_final_visit.py and tests/agent/test_terminal.py for the venue and cache checks.
+
+For live battle pile restoration, run `cd server && uv run --no-sync --with pytest pytest tests/agent/test_challenge_battle.py -q` after installing the server environment. This uses synthetic scans and does not touch the game.

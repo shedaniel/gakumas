@@ -114,6 +114,7 @@ class Mirror:
         events, items, _ = stage_rules(config)
         sim.add_stage(s, events, items, types,
                       extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
+        sim.seed_observed_piles(s, config)
         sim.seed_challenge(s, config, items, self.rng)
         self.challenge = bool(config["rules"].get("challenge"))
 

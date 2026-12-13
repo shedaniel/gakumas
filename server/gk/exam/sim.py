@@ -790,6 +790,25 @@ def run(
     s._invalidate()
 
 
+def seed_observed_piles(s: State, config: dict) -> None:
+    """Restore an already-open scan by instance index. Turn zero runs begin() instead."""
+    report = config.get("deck_read") or {}
+    if s.turn <= 0 or not report.get("complete") or report.get("source") == "tracked":
+        return
+    zones = report.get("zones") or {}
+    order = ("手札", "山札", "捨札", "除外")
+    if any(not isinstance(zones.get(z), list) for z in order):
+        return
+    deck = [name for z in order for name in zones[z]]
+    if (deck != config["deck"] or report.get("tab_count") != len(deck)
+            or report.get("counts") != {z: len(zones[z]) for z in order}
+            or s.deck != list(range(len(deck))) or s.hand or s.discard or s.removed or s.held):
+        return
+    # Scans flatten these four zones in order. Keep duplicate/custom copies distinct.
+    ids = iter(s.deck)
+    s.hand, s.deck, s.discard, s.removed = ([next(ids) for _ in zones[z]] for z in order)
+
+
 def seed_challenge(s: State, config: dict, items, rng: random.Random) -> None:
     """An already open battle skips turn-one effects in add_stage. Seed only its persistent
     Challenge effects before status observations overwrite the estimates. A turn-zero

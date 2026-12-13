@@ -5221,6 +5221,7 @@ async def play_battle(
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
     if recorder := _battle_recorder(r):
         recorder.battle(m.rng, config, resumed)
+    sim.seed_observed_piles(m.s, config)
     sim.seed_challenge(m.s, config, item_rules, m.rng)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:

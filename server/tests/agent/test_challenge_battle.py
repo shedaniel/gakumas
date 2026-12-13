@@ -205,3 +205,19 @@ def test_explicit_lesson_resume_restores_the_school_deduplication_key(tmp_path):
     assert st.school_weeks == prior.school_weeks and st.challenge_triggers == prior.challenge_triggers
     st.note_card_acquired()
     assert st.challenge_triggers["every3"] == 2
+
+
+@pytest.mark.parametrize("source", ["piles", "opening_trace"])
+def test_live_pile_scan_preserves_excluded_copies(source):
+    cfg = _config()
+    zones = dict(手札=cfg["deck"][:2], 山札=cfg["deck"][2:3], 捨札=cfg["deck"][3:4], 除外=cfg["deck"][4:])
+    cfg["deck_read"] = dict(source=source, complete=True, tab_count=6, zones=zones,
+                            counts={z: len(v) for z, v in zones.items()})
+    s = traces.Mirror(cfg, 1).s
+    assert (s.hand, s.deck, s.discard, s.removed) == ([0, 1], [2], [3], [4, 5])
+    assert traces.Mirror(cfg, 0).s.deck == list(range(6))
+    cfg["deck_read"]["complete"] = False
+    assert traces.Mirror(cfg, 1).s.deck == list(range(6))
+    cfg["deck_read"]["complete"] = True
+    zones["除外"][0] = "別の札"
+    assert traces.Mirror(cfg, 1).s.deck == list(range(6))
