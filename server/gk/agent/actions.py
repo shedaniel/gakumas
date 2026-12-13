@@ -23,7 +23,7 @@ import websockets
 
 from gk.agent import contest, inventory, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber, Region, region_from_status
-from gk.agent.produce_evidence import Recorder
+from gk.agent.produce_evidence import Recorder, mode as evidence_mode
 from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
 from gk.agent.timing import clock
@@ -119,6 +119,9 @@ class Run:
                 if recorder := getattr(self, "produce_evidence", None):
                     recorder.scene(v, getattr(self.service, "scene_raw", {}))
                 return v
+            if recorder := getattr(self, "produce_evidence", None):
+                recorder.skipped(v, "absent" if not v else "stale" if v.ts < self.tapped_at + SETTLE_AFTER_TAP
+                                 else "predicate")
             left = deadline - time.time()
             if left <= 0:
                 seen = v.name if v else "nothing"
@@ -147,12 +150,12 @@ class Run:
         if hold is not None:
             ev["hold"] = float(hold)
         delivered = await self.service.send(envelope("input", ev))
-        self._sent("tap", delivered)
+        self._sent("tap", delivered, el)
 
-    def _sent(self, kind, delivered):
+    def _sent(self, kind, delivered, el=None):
         if recorder := getattr(self, "produce_evidence", None):
             if delivered is True:
-                recorder.sent(kind, self.tapped_at)
+                recorder.sent(kind, self.tapped_at, el)
             else:
                 recorder.dropped += 1
 
@@ -842,4 +845,5 @@ class Actions:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    log.info("Produce evidence mode=%s schema=1", evidence_mode())
     asyncio.run(Actions(Config()).run())

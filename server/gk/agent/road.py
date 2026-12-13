@@ -710,6 +710,8 @@ def _observed_hud(r, hud, frame, captured, scene=None):
             or not any(type(hud.get(k)) is int and hud[k] >= 0 for k in ("hp", "score"))
             or hud.get("frame") is not frame
             or hud.get("evidence_obstructed") or (scene and _obstructed_scene(scene))):
+        if getattr(recorder, "full", False) is True:
+            recorder.unavailable("unverified_hud")
         return hud
     try:
         recorder.hud(hud, frame, captured)
@@ -5145,6 +5147,8 @@ async def play_battle(
     m.s.turn = now
     st = await read_statuses(r)
     sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
+    if recorder := _battle_recorder(r):
+        recorder.battle(m.rng, config, resumed)
     sim.seed_challenge(m.s, config, item_rules, m.rng)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:

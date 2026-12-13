@@ -172,7 +172,9 @@ In Week 5 the shop recommended removing 楽観的+ and then showed ステージ�
 
 ### What the next run records
 
-A guarded Produce now keeps a local timeline of accepted game observations, controller actions and selected screenshots. It checks the saved run by its exact file contents. Early lessons cannot use up the screenshot allowance for the final weeks. The result and return Home have separate space. Private or unrecognized screens are omitted, and missing images stay missing. This lets us check whether an action actually led to a fresh response while keeping a distinction between sending an action and seeing it succeed. [Recording and verification](../docs/setup.md#capture-produce-evidence-offline-for-later-review).
+A guarded Produce now keeps a local timeline of accepted game observations, controller actions and selected screenshots. It checks the saved run by its exact file contents. In sampled mode early lessons cannot use up the screenshot allowance for the final weeks. The result and return Home have separate space. Private or unrecognized screens are omitted, and missing images stay missing. This lets us check whether an action actually led to a fresh response while keeping a distinction between sending an action and seeing it succeed. [Recording and verification](../docs/setup.md#capture-produce-evidence-offline-for-later-review).
+
+For a closer review, [full recording](../docs/setup.md#preserve-decisions-for-repeated-offline-replay) saves the choices and the deck, stats, drinks, spending and training state after each checkpoint. It links the battle history and records which evidence went missing. Repeated offline reviews can then compare what the controller chose with what changed. The hidden game draw order remains unknown. A request to equip a support or use a drink is not proof that the game accepted it.
 
 ### Resuming the same Produce
 

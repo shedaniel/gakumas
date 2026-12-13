@@ -18,7 +18,7 @@ from gk.agent.catalogue import Catalogue
 from gk.agent.detector import Detector
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
-from gk.agent.produce_evidence import perception_image
+from gk.agent.produce_evidence import perception_image, mode as evidence_mode
 from gk.config import Config
 from gk.proto import envelope
 
@@ -182,4 +182,5 @@ def _iou(a: tuple, b: tuple) -> float:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    log.info("Produce evidence mode=%s schema=1", evidence_mode())
     asyncio.run(Perception(Config()).run())

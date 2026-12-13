@@ -121,9 +121,11 @@ def test_offline_controller_exit_records_the_accepted_observations_and_input(tmp
     doc = (root / "produce/runs" / (folder.name + ".json")).read_bytes()
     after = json.loads(doc)
     items = rows(SimpleNamespace(folder=folder))
+    assert [r["seq"] for r in items] == list(range(1, len(items)+1))
+    if items[0].get("mode") == "full":
+        items = [r for r in items if r["event"] in ("start", "scene", "input", "end")]
     assert [r["event"] for r in items] == ["start", "scene", "input", "scene", "end"]
     assert items[-1]["dropped"] == 0 and items[-1]["run_sha256"] == hashlib.sha256(doc).hexdigest()
-    assert [r["seq"] for r in items] == [1, 2, 3, 4, 5]
     signal = after["history"][-1]["home_after_exit"]
     assert items[1]["scene"]["ts"] == signal["summary_ts"] < items[2]["sent_at"] < signal["home_ts"]
     assert items[2]["kind"] == "tap" and "x" not in items[2] and "label" not in items[2]

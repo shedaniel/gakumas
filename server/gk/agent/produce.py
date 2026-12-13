@@ -2647,8 +2647,13 @@ def save_run(data_dir: Path, state: ProduceState, event: dict[str, Any] | None =
     out_dir = runs_dir(data_dir)
     json_path = out_dir / f"{state.run_id}.json"
     tmp_path = out_dir / f".{state.run_id}.json.tmp"
-    tmp_path.write_text(json.dumps(state.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    snapshot = state.to_dict()
+    tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(json_path)
+    owner = getattr(state, "_evidence", None)
+    recorder = owner() if owner else None
+    if recorder is not None and recorder.state is state:
+        recorder.checkpoint(snapshot, event)
     if event is not None:
         jsonl_path = out_dir / f"{state.run_id}.jsonl"
         with jsonl_path.open("a", encoding="utf-8") as fh:
@@ -7488,6 +7493,8 @@ async def _slot20_hook(
         raise slot20.Stop("plan guard refused the loadout: " + "; ".join(problems))
     is_mem = step == "step3_memory"
     targets = winner.memories if is_mem else winner.supports
+    if recorder := getattr(r, "produce_evidence", None):
+        recorder.setup(step, targets, is_mem)
     names = [
         f"#{m.get('idx')} {slot20.memory_card(m).get('name')}" if is_mem else f"{m.get('name')} Lv{m.get('level')}"
         for m in targets
@@ -7682,6 +7689,10 @@ async def produce_play(r: Run) -> str:
     shop_id = str(r.args.get("resume_shop", "") or "").strip()
     exam_id = str(r.args.get("resume_exam", "") or "").strip()
     resume_id = lesson_id or shop_id or exam_id
+    recorder = getattr(r, "produce_evidence", None)
+    if recorder and recorder.full:
+        recorder.settings(deals, think, produce_pick.DEFAULT_SEED0, loadout_arg,
+                          dict(campaign=campaign_id, lesson=lesson_id, shop=shop_id, exam=exam_id))
     if campaign_id and resume_id:
         return "stopped safely: specify only one resume source"
     shop_evidence = None
@@ -7923,6 +7934,8 @@ async def produce_play(r: Run) -> str:
                 save_run(data_dir, state)
                 return f"stopped safely: cannot resume a lesson on {screen}"
             steps_taken += 1
+            if recorder and recorder.full:
+                recorder.decision(step_idx, v, report)
 
             event: dict[str, Any] = {
                 "ts": time.time(),
