@@ -593,3 +593,5 @@ In W14 segment 153057 the 初星スペシャル青汁 effect wrapped across two 
 Segment 155923 additionally rendered the card creation pictogram as û in 札に生成. The split-effect check normalizes only that phrase before comparing all characters against the master.
 
 W15 segment 160341 returned the separate −8 stamina badge as part of the class tooltip. The reader excludes that dim badge only when it sits on the selected answer and the remaining preview matches a master effect with exactly that stamina cost.
+
+The W16 hand in 161225 produced a second ring-and-heart pair inside the cards. Candidate dials must fit the associated hand row on screen before the uniqueness check. The saved W16 frame then gives four remaining turns.

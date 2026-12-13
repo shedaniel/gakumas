@@ -282,3 +282,13 @@ def test_lesson_dark_first_card_does_not_shift_the_other_slots(narrow):
                                             {"clear_score":190, "perfect_score":400}))
     assert [name for name, _ in hud["hand"]] == ["眠気", "なりきりデビル", "スリリング", "軌道修正+"]
     assert hud["turns_left"] == 3 and hud["score"] == 155
+
+
+def test_w16_card_art_cannot_be_a_goal_dial():
+    path = CONFIG.data / "produce/reviews/20261213-161225-w16.jpg"
+    if not path.is_file():
+        pytest.skip("private W16 hand absent")
+    image = cv2.imread(str(path))
+    regions = road.lesson_boxes(image)
+    assert regions and road.lesson_turn(image, regions, None) == 4
+    assert regions["meter"][1] < regions["hand"][1]

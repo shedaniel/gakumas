@@ -15,7 +15,7 @@ def lesson_boxes(frame: np.ndarray) -> dict[str, tuple[int, ...]]:
     rings = []
     for c in contours:
         x, y, w, h = cv2.boundingRect(c)
-        if .16 * width < w < .31 * width and abs(w - h) < .08 * w and cv2.contourArea(c) < .2 * w * h:
+        if y + 6.73*w <= height and .16 * width < w < .31 * width and abs(w - h) < .08 * w and cv2.contourArea(c) < .2 * w * h:
             rings.append((x, y, w))
     if not rings:
         return {}
