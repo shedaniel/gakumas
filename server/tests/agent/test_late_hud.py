@@ -307,3 +307,15 @@ def test_w16_split_merged_lesson_labels():
     hud = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score":455, "perfect_score":800}))
     assert [name for name, _ in hud["hand"]] == ["眠気", "エキサイト+", "無自覚チャーム", "ひと呼吸+"]
     assert hud["turns_left"] == 2 and hud["score"] == 734
+
+
+def test_card_motion_waits_for_preview_to_disappear():
+    folder = next(CONFIG.data.glob("produce/evidence/20261213-173935-*"), None)
+    if not folder:
+        pytest.skip("private W18 preview absent")
+    frames = [cv2.imread(str(folder/f"hud-{i:03}.png")) for i in (18,19)]
+    assert road.battle_targets.tooltip(frames[0])
+    row = road.battle_targets.card_row(frames[1])
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0,result=frames.pop(0)))
+    y, _ = asyncio.run(road._card_motion(run, road.battle_targets.tooltip(frames[0])[0]))
+    assert y == sum(row)/2 and not frames

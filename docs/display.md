@@ -603,3 +603,5 @@ The raw 162953 HUD included an extra rainbow badge that made the number of OCR b
 The W16 post-lesson receipt in 163347 rendered the drink icon as 近. Verify the remaining exact drink title and matching 体力回復6 after the recorded points acknowledgment.
 
 W17 segment 172035 showed a bottom inventory strip classified as an empty dialog below the exchange button. The shelf preview also revealed an upgrade missing from the original title. Read four independently located prices and the plus badges on their own tiles. Reject an overlapping dialog or any discrepancy in balance or selected slot.
+
+On final exam T1 segment 173935 the card row was visible in both recorded unselected frames after a preview but missing on the next capture. The controller may reobserve the row before a lift. A drag still requires a fresh named card read and the lift still needs title verification before play.

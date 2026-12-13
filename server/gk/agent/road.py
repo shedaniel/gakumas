@@ -2978,10 +2978,17 @@ async def _card_motion(r: Run, x: float, *, drag_name: str | None = None) -> tup
         frame = hud["frame"]
     else:
         frame = await r.frame()
-    row = battle_targets.card_row(frame)
-    if (not row or battle_targets.tooltip(frame) or not 0 <= x < frame.shape[1]
-            or not (battle_targets.dial(frame) or lesson_boxes(frame))):
-        raise Failed("unselected card row not located")
+    for attempt in range(4):
+        row = battle_targets.card_row(frame)
+        if (row and not battle_targets.tooltip(frame) and 0 <= x < frame.shape[1]
+                and (battle_targets.dial(frame) or lesson_boxes(frame))):
+            break
+        if drag_name is not None or attempt == 3:
+            raise Failed("unselected card row not located")
+        # After a dismissal the old tooltip can linger on a single capture.
+        # A lift still requires separate title verification before play.
+        await asyncio.sleep(.15)
+        frame = await r.frame()
     top, bottom = row
     return (top + bottom) / 2, top - 1.5 * (bottom - top)
 
