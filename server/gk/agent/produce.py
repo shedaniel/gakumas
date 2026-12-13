@@ -1899,6 +1899,11 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
         "rank": raw.get("rank"),
         "score": int(raw["score"]) if raw.get("score") is not None else None,
         "memory_generated": bool(raw.get("memory_generated", False)),
+        # The legacy parser flag also describes photo selection and the
+        # pre-generation prompt. Neither proves that generation succeeded.
+        "memory_receipt": bool(raw.get("is_memory_reveal") or raw.get("is_generated_memory_detail")
+                               or (raw.get("memory_generated") and not raw.get("is_memory_photo_select")
+                                   and not raw.get("is_memory_generate"))),
         "is_produce_complete": bool(raw.get("is_produce_complete", False)),
         "is_terminal_text": bool(raw.get("is_terminal_text", False)),
         "done_el": done_el,
@@ -5465,8 +5470,17 @@ def scout_scene(
                     ),
                 }
                 return result
+            if st.campaign_origin == st.run_id or any(
+                (row.get("recommendation") or {}).get("action") == "start_produce"
+                and row.get("planned_tap") for row in st.history
+            ):
+                result["recommendation"] = {"action": "wait_start", "reason": "already submitted Produce start"}
+                return result
             start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
-            pt = list(start_el.centre) if start_el is not None else list(SETUP_NEXT_POINT)
+            if start_el is None or start_el.state in ("dim", "disabled"):
+                result["recommendation"] = {"action": "wait_start", "reason": "await enabled Produce start"}
+                return result
+            pt = list(start_el.centre)
             # Logged so a start without Challenge items is explainable from the run .jsonl alone.
             result["recommendation"] = {
                 "action": "start_produce",
@@ -7580,6 +7594,11 @@ def _interrupted_inventory_close(v: View) -> El | None:
     return found[0] if len(found) == 1 else None
 
 
+# A full campaign includes many animation-only observations and can exceed
+# 200 steps before the midterm. Explicit shorter limits still take precedence.
+DEFAULT_PRODUCE_STEPS = 3000
+
+
 async def produce_play(r: Run) -> str:
     """Guarded state-machine loop driving a 定期公演『初』 produce run.
 
@@ -7591,7 +7610,7 @@ async def produce_play(r: Run) -> str:
     scenario = str(r.args.get("scenario", DEFAULT_SCENARIO) or DEFAULT_SCENARIO).strip()
     difficulty = str(r.args.get("difficulty", DEFAULT_DIFFICULTY) or DEFAULT_DIFFICULTY).strip().lower()
     idol = str(r.args.get("idol", "") or "").strip()
-    max_steps = max(1, int(r.args.get("max_steps", "200") or "200"))
+    max_steps = max(1, int(r.args.get("max_steps") or DEFAULT_PRODUCE_STEPS))
     deals = max(4, int(r.args.get("deals", "16") or "16"))
     think = max(0.25, float(r.args.get("think", "1") or "1"))
     plan = str(r.args.get("plan", "") or "").strip()
@@ -7827,6 +7846,15 @@ async def produce_play(r: Run) -> str:
                 report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
             if screen == "exam_ranking" and not dry_run:
+                # The last venue can go directly to the exam without a new
+                # schedule. Carry its handoff week into the observed ranking
+                # and all later checkpoints, including the completion receipt.
+                spec = state.last_battle_spec or {}
+                exam_week = {"midterm": state.midterm_week, "final": state.total_weeks}.get(spec.get("kind"))
+                last = next((row for row in reversed(state.history) if row.get("screen") != "unknown"), {})
+                if (exam_week and state.week + 1 == spec.get("week") == exam_week
+                        and last.get("screen") == "lesson_or_exam" and last.get("week") == exam_week):
+                    state.week = exam_week
                 final_retry.remember_midterm(state, v)
             if state.retry_context and (report.get("recommendation") or {}).get("action") != "wait_exam_transition":
                 v = await final_retry.review(r, data_dir, state, guard, v, report)
@@ -8070,7 +8098,7 @@ async def produce_play(r: Run) -> str:
                     state.final_rank = parsed["rank"]
                 if parsed.get("score") is not None:
                     state.final_score = parsed["score"]
-                if parsed.get("memory_generated"):
+                if parsed.get("memory_receipt"):
                     state.memory_generated = True
                 seen_result = True
                 rec = report["recommendation"] or {}
@@ -8111,8 +8139,15 @@ async def produce_play(r: Run) -> str:
                         await r.step(f"[dry_run] step {step_idx}: waiting for post-produce result transition")
                     continue
                 result_wait_streak = 0
+                from gk.agent import day_reset
+                # A full 次へ and a clipped 次 leave the same verified summary.
+                # Never feed a repeated summary to the planner after this tap.
+                exiting = bool(not dry_run and planned and state.memory_generated and state.final_score
+                               and _clean(planned.get("label", "")) in ("次", "次へ")
+                               and day_reset.completed(v))
                 is_intermediate_advance = (
                     not dry_run
+                    and not exiting
                     and planned is not None
                     and (
                         rec_action in ("generate_memory", "advance_result")
@@ -8194,6 +8229,17 @@ async def produce_play(r: Run) -> str:
                 state.history.append(event)
                 state.guard_audit = list(guard.audit_log)
                 save_run(data_dir, state, event)
+                if exiting:
+                    # Persist completion before the read. A timeout cannot undo
+                    # the result or authorize a second exit / another Produce.
+                    observation = await day_reset.observe_exit(r, v.ts)
+                    evidence = dict(event, ts=time.time(), step=step_idx + 1, planned_tap=None,
+                                    screen="lobby" if observation["observed"] else "unknown",
+                                    recommendation={"action": "observe_home"}, home_after_exit=observation)
+                    state.history.append(evidence)
+                    save_run(data_dir, state, evidence)
+                    await r.step("Home observed after Produce" if observation["observed"]
+                                 else "Produce completed, Home unverified")
                 rank_str = state.final_rank or "?"
                 score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
                 mode = "dry_run " if dry_run else ""
@@ -8642,7 +8688,7 @@ def procedures(make, param) -> list:
                 param("difficulty", "Produce difficulty (初 レジェンド only)", DEFAULT_DIFFICULTY, (DEFAULT_DIFFICULTY,)),
                 param("idol", "Idol (blank: current / preselected)", "", options=road.known_idols),
                 param("plan", "Plan override (blank: auto from idol or センス)", "", ("", "センス", "ロジック", "アノマリー")),
-                param("max_steps", "Maximum state-machine steps", "200"),
+                param("max_steps", "Maximum state-machine steps", str(DEFAULT_PRODUCE_STEPS)),
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),
                 param("resume_campaign", "Verify the latest map or reward by exact run ID (optional)", ""),

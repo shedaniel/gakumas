@@ -12,6 +12,12 @@ The last 11 interruptions followed the stale screen in the attempt that began at
 
 ## What the replays establish
 
+### One offline run from setup to Home
+
+The [campaign replay](../docs/setup.md#run-the-sparse-campaign-replay) uses one controller and one temporary save across all 18 weeks. Both the clean and disrupted runs send the same 58 actions to a disconnected test driver. A missing start button, its delayed reappearance, five stale deliveries, a clipped ranking label, 130 blank result frames and a missing exit button no longer change the expected sequence. The midterm image yields 36,833 and first place. Four training charges take 270 P to 80 P, and the final ends with S, 13,607 and one generated memory. Changing a price or inserting a memory overwrite blocks the affected transaction.
+
+This checks the route between selected points. It reconstructs the setup and weekly menus from saved labels and uses one earlier lesson image, recorded training estimates, reconstructed training screens and a synthetic lobby. It fills in the missing resources once before training. It skips most intermediate screens and battle turns, including the retry and day change covered separately below. It therefore cannot establish a completion rate or prove that a full run needs no help.
+
 ### Rewards and training
 
 The [offline replays](../docs/setup.md#replay-three-reward-transitions) take one Week 6 card through the reward animation to the next lesson choice. After restarting at the midterm ranking, the controller reads Next from the image and reaches the memory reward. A Week 16 restart uses the logged points receipt to acknowledge the drink once. The original points image is missing. A separate check uses an earlier lesson. The delayed drink check during battle still uses a different screen from the final.
@@ -28,10 +34,10 @@ A further resume check covers the 19:54:27 attempt. Capture 11369 shows the fina
 
 The [Agitato ending replay](../docs/setup.md#replay-the-archived-agitato-ending-offline) now links one verified free retry request and confirmation to an offline controller sequence from the daily reset through completion. The recorded outcome was S, 13,607. The controller dismisses the reset, matches the title and bonus, resumes the linked campaign, advances the official failure and grade, saves the memory photo, generates one memory and leaves the summary. Repeated photo and generation prompts produce no duplicate action. A changed fee and a memory overwrite are refused.
 
-The original battle is represented by its trace, and the model decision uses its saved forecast. The ranking's independently read Next label and the generation screen were reconstructed from the original action journal. The replay omits intervening animation and reward pages. Home is checked separately with a synthetic lobby after the saved completion. It establishes that the controller issues no new play there. No continuous real-frame recording exists for this whole route, so unattended completion remains unproven.
+The original battle is represented by its trace, and the model decision uses its saved forecast. The ranking's independently read Next label and the generation screen were reconstructed from the original action journal. The replay omits intervening animation and reward pages. The same controller now checks a synthetic lobby after a repeated completed summary. It establishes that the controller issues no new play there. No continuous real-frame recording exists for this whole route, so unattended completion remains unproven.
 
 ## What would establish unattended play
 
-- Cover the five battle timeouts through the next action and its observed effect. Verify that persistent ambiguity still prevents input.
+- The five battle timeout checks now link recovered readings to recorded actions and later observations. They bridge missing footage, so continuous recovery through the next play still needs observation.
 - Connect setup, all 18 weeks, the final and the result flow in one guarded controller run. Keep the original observations across the midterm and Week 16 reward, training payments, retry and daily reset. Require a fresh Home observation after the completed exit. No manual input, resumed checkpoints, duplicate actions or unverified spending may count as success.
 - For each unchanged controller version, report **unassisted completions divided by all monitored campaigns started**, with the counts and a 95% binomial confidence interval. Count restarts within a campaign once as an interrupted campaign. Show cancellations and safe refusals separately, and track score, final placement and any unsafe attempts independently. Exclude dry runs and synthetic replays. This campaign changed during recovery, so it provides no success-rate estimate for the current version.

@@ -156,9 +156,15 @@ def post_frames():
             actual(11620),actual(11621),actual("w18complete")]
 
 
+def synthetic_home():
+    # A post-completion Home check is synthetic. No Home image was archived.
+    return View([El("button",box,label,"primary") for box,label in [
+        ((.5,.78,.2,.04),"プロデュース"),((.8,.12,.2,.04),"ミッション"),((.8,.2,.2,.04),"プレゼント")]],time.time())
+
+
 def test_rollover_to_completion(tmp_path,monkeypatch):
     recorded_retry(tmp_path,monkeypatch)
-    run=Offline(tmp_path,post_frames())
+    run=Offline(tmp_path,[*post_frames(), actual("w18complete"), (None,synthetic_home())])
     run.args["resume_campaign"]=linked_result(tmp_path)
     result=asyncio.run(p.produce_play(run))
     assert run.actions==["×タイトルへ","+ TAP TO START +","ログインボーナス","再開する","次へ",
@@ -166,9 +172,10 @@ def test_rollover_to_completion(tmp_path,monkeypatch):
     assert result.startswith("produce complete:")
     stored=json.loads(max((tmp_path/"produce/runs").glob("*.json"),key=lambda file:file.stat().st_mtime_ns).read_text())
     assert stored["memory_generated"] and stored["final_score"]==13607 and stored["status"]=="done"
-    # A post-completion Home check is synthetic. No Home image was archived.
-    home=View([El("button",box,label,"primary") for box,label in [
-        ((.5,.78,.2,.04),"プロデュース"),((.8,.12,.2,.04),"ミッション"),((.8,.2,.2,.04),"プレゼント")]],time.time())
+    evidence = stored["history"][-1]
+    assert evidence["home_after_exit"]["observed"] and evidence["planned_tap"] is None
+    assert evidence["home_after_exit"]["home_ts"] > evidence["home_after_exit"]["summary_ts"]
+    home = synthetic_home()
     state=p.ProduceState.from_dict(stored)
     assert state.post_produce
     report=p.scout_scene(home,state)
@@ -189,3 +196,27 @@ def test_changed_payment_and_destructive_prompt_never_commit(tmp_path,monkeypatc
     _,prompt=actual("afterretry")
     prompt.elements.append(El("text",prompt.elements[0].box,"ジュエル消費"))
     assert not retry._payment(prompt)
+
+
+@pytest.mark.parametrize("fault", ["stale", "modal", "missing", "timeout"])
+def test_exit_evidence_never_replays_input(fault):
+    from gk.agent import day_reset
+    from gk.agent.actions import Failed
+
+    home = synthetic_home()
+    summary_ts = home.ts - 1
+    if fault == "stale":
+        home.ts = summary_ts
+    if fault == "modal":
+        home.elements.append(El("dialog", home.elements[0].box, "上書き"))
+    if fault == "missing":
+        home.elements.clear()
+
+    async def read(want, what):
+        if fault == "timeout":
+            raise Failed("offline timeout")
+        assert not want(home)
+        return home
+
+    assert asyncio.run(day_reset.observe_exit(SimpleNamespace(scene=read), summary_ts)) == {
+        "observed": False, "summary_ts": summary_ts}

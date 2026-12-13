@@ -632,7 +632,7 @@ def test_produce_procedures_registered_in_actions():
     assert play_params["scenario"].default == "初"
     assert play_params["difficulty"].default == "legend"
     assert play_params["difficulty"].choices == ("legend",)
-    assert play_params["max_steps"].default == "200"
+    assert play_params["max_steps"].default == "3000"
     assert "idol" in play_params
 
 
@@ -4157,7 +4157,8 @@ def test_ending_cutscene_25_blank_frames_with_ocr_glitches_does_not_abort(tmp_pa
     assert saved["status"] == "done"
     assert saved["final_rank"] == "A"
     assert saved["final_score"] == 8453
-    assert saved["memory_generated"] is True
+    # The sparse control ends immediately after photo selection, without a reveal.
+    assert saved["memory_generated"] is False
 
 
 def test_memory_photo_save_confirm_modal_classifies_setup_modal_and_allows_decide():

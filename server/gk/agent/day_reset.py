@@ -182,3 +182,22 @@ def completed_trace(root, trace):
         except (KeyError,ValueError,TypeError,OSError):
             continue
     return False
+
+
+async def observe_exit(run, summary_ts):
+    """A bounded, read-only receipt, independent of completion and any future launch."""
+    from gk.agent.actions import Failed
+    from gk.agent.produce import classify_produce_screen
+
+    def returned(view):
+        return (view.ts > summary_ts and view.is_home and not completed(view)
+                and classify_produce_screen(view) == "lobby")
+
+    try:
+        home = await run.scene(returned, what="Home after Produce")
+    except (Failed, TimeoutError):
+        return {"observed": False, "summary_ts": summary_ts}
+    if not returned(home):
+        return {"observed": False, "summary_ts": summary_ts}
+    return {"observed": True, "summary_ts": summary_ts, "home_ts": home.ts,
+            "controls": [home.find("プロデュース").text, (home.find("ミッション") or home.find("プレゼント")).text]}

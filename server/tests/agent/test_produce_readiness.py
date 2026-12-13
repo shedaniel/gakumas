@@ -122,6 +122,11 @@ def test_partial_checks_and_stops_cannot_pass_readiness(capsys):
     assert gate("W17 training", tests) == gate("card-transition", tests) == "sequence"
     assert gate("unexpected-deletion", tests) == "resume"
     assert gate("inventory-toggle", tests) == "sequence"
+    assert gate("sparse W1–18 replay", tests) == "sequence"
+    assert gate("archived continuity", tests) == "resume"
+    assert gate("battle-timeout", tests) == "resume"
+    assert gate("fresh Home after exit", tests) == "unsupported"
+    assert gate("continuous W1 through lobby", tests) == "unsupported"
     assert QA["report"](QA["incidents"](), tests, 0) == 1
     out = capsys.readouterr().out
     assert "BLOCKED through 20261212-201257" in out

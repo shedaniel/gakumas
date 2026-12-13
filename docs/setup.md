@@ -766,6 +766,18 @@ rm "$journal"
 
 Use a matching release extension for the Week 6 receipt and grade checks. For an isolated build, set `GK_PY_SO` to the absolute path of its `release/libgk_py.so` before running the two commands. The grade check uses `20261212-final-evidence-11598-1797106126.json` from reviews. The extraction cutoff includes the completed exit. Only interruptions are emitted. Earlier cutoffs can be replayed with `--through`. Investigate any later linked segment before changing the endpoint or its expected source chain. A gap in retained journal history can hide an unsaved attempt. See [evidence limits](architecture.md#unattended-produce-evidence).
 
+### Run the sparse campaign replay
+
+From the project root with the same extension, local OCR models and archives as the readiness check, run
+
+```sh
+(cd server && GK_DATA="$PWD/../data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q -rs tests/agent/test_campaign_replay.py tests/agent/test_post_exam_run.py)
+```
+
+Restore the 12 December 2026 Agitato JSON segments from 101342 through 201257 UTC, the [three reward captures](#replay-three-reward-transitions), [training images and customizations](#replay-w17-training-through-final-entry) and [ending archive](#replay-the-archived-agitato-ending-offline). The setup template ships in `server/tests/agent/fixtures/setup/step4-confirm.json`. The driver writes to pytest temporary storage only and uses a local-only Reader. Run the four cases clean, disturbed, changed_price and overwrite together. Skipping a missing archive supplies no evidence. The sparse route has one controller invocation and a resource bridge before W17. It cannot certify an uninterrupted campaign.
+
+Deploy the updated `produce.py` and `day_reset.py` together on the next normal controller reload. No new service or scheduled action is needed. The registered and direct `produce-play` defaults are now 3,000 steps, matching the explicit live workflow. Dry run remains the default, explicit step limits still apply, and the controller keeps the existing separate retry, loop, and spending checks. Look for the read-only `observe_home` event after the verified completion tap. Missing or false `home_after_exit.observed` leaves Home unverified. Never relaunch Produce to collect a missing receipt.
+
 ### Replay Produce scene sequences offline
 
 Use the existing server environment, release extension, master and rules. From the repository root, run the following in Bash. Select an allowed CPU from the current process mask. The regression tool has no game connection and writes run records only into a temporary directory.
