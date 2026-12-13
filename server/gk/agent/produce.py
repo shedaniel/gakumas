@@ -4134,6 +4134,9 @@ def scout_scene(
         }
         return result
 
+    if info.kind in ("event_choice", "unknown", "popup_reward") and legend_reward.reveal(v, st, result):
+        return result
+
     if info.kind == "week_schedule":
         prev_week = st.week
         ws = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)

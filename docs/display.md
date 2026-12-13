@@ -563,3 +563,5 @@ The W10 124853 card inventory took more than ten seconds to produce a fresh OCR 
 W10 T1 segment 125245 printed 大胆不敵++ after temporary reinforcement. Full-frame exam slot alignment now uses the same known + variant as the card strip when ++ has no independent rule. A base-card disagreement still blocks alignment.
 Segment 125819 rejected stale SKIP reads for five seconds after playing a card. The fresh-scene wait now permits twenty seconds, still requiring one enabled SKIP with no dialog.
 W10 Legend comparison in 130306 failed after a fresh observation. Detector tile order can vary on an unchanged screen. The controller compares the sorted set of unique canonical card names, then uses fresh tile positions. A missing or different offer still invalidates the comparison.
+
+W10 segment 133205 showed 最高傑作 twice on a single card reveal despite an unnamed tile. Both visible names and the restriction line below them identify the reveal.

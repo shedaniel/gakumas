@@ -170,3 +170,20 @@ def test_terminal_rechecks_legend_names_independently_of_detector_order(monkeypa
     second = produce.scout_scene(view, deepcopy(state))
     assert first["planned_tap"] == second["planned_tap"] and first["planned_tap"]
     assert len(requests) == 2 and len(requests[0]) == 5 and requests[0] == requests[1]
+
+
+def test_legend_banner_without_tile_title_is_receipt_only():
+    source = next(CONFIG.data.glob("produce/runs/20261213-133205-*.json"), None)
+    if not source:
+        pytest.skip("private post-Legend receipt absent")
+    state = produce.ProduceState.from_dict(json.loads(source.read_text()))
+    with (CONFIG.data/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+        for row in map(json.loads, log):
+            if row["event"] == "scene":
+                view = produce._as_view(row["scene"])
+    state.prior_history, state.history = state.history, []
+    first = produce.scout_scene(view, state)
+    assert first["recommendation"]["receipt_only"] and first["planned_tap"]["label"] == "最高傑作"
+    assert state.deck.count("最高傑作") == 1
+    state.history.append(first)
+    assert not legend_reward.reveal(view, state, {})

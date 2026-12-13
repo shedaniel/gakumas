@@ -292,3 +292,5 @@ In a replay of the week 8 consultation, saving the 125 points averaged 20,772 fi
 
 A live battle still uses battle search to pick each card or drink. Only an [offline replay](agitato-simulator.md#reusing-card-definitions) follows alternative moves from a single deal through the end of Produce. School event previews, the final visit schedule and the separate drink overflow screen also have their own rules.
 The Legend reward comparison checks that the same choices are still on screen after the simulation finishes, even when the reader returns them in a different order.
+
+The controller now recognizes the Legend card reveal after collection and avoids counting the same card twice.

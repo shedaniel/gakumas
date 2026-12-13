@@ -143,3 +143,32 @@ def is_receipt(state, name):
         rec.get("action") == "receive_legend" or (
             rec.get("action") == "confirm_card" and not rec.get("legend")
             and prev.get("offer_deck") and state.deck.count(name) == prev["offer_deck"].count(name)+1)))
+
+
+def reveal(view, state, report):
+    """A single Legend reveal may have an unnamed tile but two matching titles."""
+    if view.dialog or state.week != state.midterm_week or not state.midterm_result:
+        return None
+    previous = next((row for row in reversed(state.prior_history + state.history)
+                     if row.get("planned_tap")), {})
+    rec = previous.get("recommendation") or {}
+    name = rec.get("pick")
+    if (previous.get("dry_run") or previous.get("week") != state.week
+            or rec.get("action") != "receive_legend" or rec.get("modal") != MODAL
+            or not name or _legend(name) != name or state.deck.count(name) != 1
+            or any(e.state == "primary" for e in view.all("button"))):
+        return None
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    titles = [e for e in view.all("text") if _legend(e.text) == name]
+    bars = [e for e in view.all("button") if e.state == "secondary" and _legend(e.text) == name]
+    if (len(tiles) != 1 or len(titles) != 1 or len(bars) != 1
+            or (tiles[0].text and _legend(tiles[0].text) != name)
+            or not tiles[0].centre[1] < titles[0].centre[1] < bars[0].centre[1]
+            or not any(norm(e.text) == "重複不可" and e.centre[1] > bars[0].centre[1]
+                       for e in view.all("text"))):
+        return None
+    report.update(screen="popup_reward", recommendation={"action": "dismiss_popup",
+                  "acquired_card": name, "receipt_only": True},
+                  planned_tap={"label": titles[0].text, "point": list(titles[0].centre),
+                               "reason": "acknowledge confirmed Legend card reveal"})
+    return report
