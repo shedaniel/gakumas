@@ -310,6 +310,7 @@ CHECKS = {
                            "result_evidence.unreadable_or_ambiguous_photo_next_is_never_a_tap",
                            "produce.post_produce_friend_follow_modal_cancels_and_never_misclassifies_as_rental_picker"),
     "sparse W1–18 replay": ("sequence", "campaign_replay.sparse_campaign",
+                               "campaign_stress.seeded_route", "campaign_stress.unsafe_route",
                                "post_exam_run.exit_evidence_never_replays_input"),
     "archived continuity": ("resume", "campaign_continuity.every_recorded_interruption_and_final_checkpoint",
                             "campaign_continuity.durable_roundtrip_many_restarts_and_zero_values",

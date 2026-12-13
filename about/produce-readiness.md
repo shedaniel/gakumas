@@ -22,6 +22,14 @@ The [campaign replay](../docs/setup.md#run-the-sparse-campaign-replay) uses one 
 
 This checks the route between selected points. It reconstructs the setup and weekly menus from saved labels and uses one earlier lesson image, recorded training estimates, reconstructed training screens and a synthetic lobby. It fills in the missing resources once before training. It skips most intermediate screens and battle turns, including the retry and day change covered separately below. It therefore cannot establish a completion rate or prove that a full run needs no help.
 
+### Delayed controls across 32 replay variations
+
+Before the change, **0 of 32** deliberately disrupted replays reached the synthetic lobby. The first stop was a lingering setup screen in 14, Week 6 card receipt in 14, Week 10 ranking in one and Week 10 memory in three. After four observations with no new action the controller gave up, even when it recognized that it had submitted the previous action.
+
+With the new wait, **32 of 32** reached the synthetic lobby. Each sent the expected 59 actions. The [seeded replay](../docs/setup.md#repeat-the-seeded-campaign-drills) varied the duration and location of delays. It scheduled 96 delayed controls across setup, receipt, ranking, memory and Week 16 points. All had the right following action, including the drink after the points reward. A separate delayed lobby entered Produce once. Persistent setup, expired training authorization, changed price and overwrite controls all withheld the unsafe action.
+
+These are different deliveries of one sparse route. The 32 outcomes say nothing about the probability of success on an unfamiliar live screen. The [five interrupted battles](produce-timing-review.md#second-agitato-campaign-and-the-30-minute-target) and moving hands use separate replays. They do not fill the battle gaps in this route.
+
 ### Rewards and training
 
 The [offline replays](../docs/setup.md#replay-three-reward-transitions) take one Week 6 card through the reward animation to the next lesson choice. After restarting at the midterm ranking, the controller reads Next from the image and reaches the memory reward. A Week 16 restart uses the logged points receipt to acknowledge the drink once. The original points image is missing. A separate check uses an earlier lesson. The delayed drink check during battle still uses a different screen from the final.

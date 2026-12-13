@@ -829,6 +829,16 @@ Restore the 12 December 2026 Agitato JSON segments from 101342 through 201257 UT
 
 Deploy the updated `produce.py` and `day_reset.py` together on the next normal controller reload. No new service or scheduled action is needed. The registered and direct `produce-play` defaults are now 3,000 steps, matching the explicit live workflow. Dry run remains the default, explicit step limits still apply, and the controller keeps the existing separate retry, loop, and spending checks. Look for the read-only `observe_home` event after the verified completion tap. Missing or false `home_after_exit.observed` leaves Home unverified. Never relaunch Produce to collect a missing receipt.
 
+### Repeat the seeded campaign drills
+
+Restore the [sparse replay](#run-the-sparse-campaign-replay) and [battle timing](#measure-the-battle-read-changes) archives. From the root, with the matching extension and local OCR models, run
+
+```sh
+(cd server && GK_DATA="$PWD/../data" GK_CAMPAIGN_DRILLS=32 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q -s --tb=short tests/agent/test_campaign_stress.py tests/agent/test_timeout_journey.py tests/agent/test_late_hud.py)
+```
+
+`GK_CAMPAIGN_DRILLS` sets how many route variations to run from seed zero. The minimum and default are four in the readiness suite. With 32, count the 32 positive drill cases separately from the five additional controls. Each drill prints its seed, number of actions, delayed transition names, virtual timestamps and redraw counts. An assertion failure or missing archive invalidates that case. The captured battle hand changes and the five timeout journeys run separately. Synthetic timestamps are for ordering and expiry checks only, never a speed measurement.
+
 ### Verify one recorded Produce exit offline
 
 With matching server dependencies and the current Rust extension, use the exact completed JSON filename without its extension. Keep the original `$GK_DATA/produce/runs/<run_id>.json` and `$GK_DATA/produce/evidence/<run_id>/events.jsonl` together. From the project root, run

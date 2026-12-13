@@ -6131,6 +6131,11 @@ def scout_scene(
             return result
         btn = _find_exact_or_contains(v, ("プロデュース中", "プロデュース"), ("button", "text"))
         if btn is not None:
+            prior = next((event for event in reversed(st.history) if event.get("planned_tap")), {})
+            if (prior.get("screen") == "lobby" and (prior.get("recommendation") or {}).get("action") == "enter_produce"
+                    and prior["planned_tap"].get("label") == btn.text):
+                result["recommendation"] = {"action": "wait_start", "reason": "await Produce entry"}
+                return result
             is_resume = "プロデュース中" in _clean(btn.text)
             result["recommendation"] = {"action": "enter_produce"}
             result["planned_tap"] = {
@@ -8635,7 +8640,10 @@ async def produce_play(r: Run) -> str:
                 else:
                     no_tap_streak += 1
                     activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
-                    limit = UNKNOWN_HUD_MAX_RETRIES if activity_wait else NO_PLANNED_TAP_MAX_STREAK
+                    # A submitted action that is still settling is not a new
+                    # decision. Re-read without reissuing its input.
+                    settling = rec_action in ("wait_reward_transition", "wait_exam_transition", "wait_start")
+                    limit = UNKNOWN_HUD_MAX_RETRIES if activity_wait or settling else NO_PLANNED_TAP_MAX_STREAK
                     await r.step(
                         f"step {step_idx}: screen={screen} has no planned tap "
                         f"({no_tap_streak}/{limit})"
@@ -8647,12 +8655,12 @@ async def produce_play(r: Run) -> str:
                         save_run(data_dir, state, event)
                         await r.step(
                             f"step {step_idx}: stopped safely: screen={screen} had no planned tap "
-                            f"{NO_PLANNED_TAP_MAX_STREAK} times",
+                            f"{limit} times",
                             "error",
                         )
                         return (
                             f"stopped safely: screen={screen} had no planned tap "
-                            f"{NO_PLANNED_TAP_MAX_STREAK} times"
+                            f"{limit} times"
                         )
                 if not dry_run:
                     _align_poll_ts(r, v)

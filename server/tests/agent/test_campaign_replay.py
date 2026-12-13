@@ -237,7 +237,12 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
     reason = asyncio.run(p.produce_play(run))
     path, = p.runs_dir(tmp_path).glob("*.json")
     doc = json.loads(path.read_text())
-    if case == "changed_price":
+    if case == "stalled_start":
+        assert reason.endswith("no planned tap 10 times")
+        assert doc["status"] == "stopped" and not battles
+        assert [tap[0] for tap in run.taps] == ["プロデュース", "プロデュース開始"]
+        return
+    if case in ("changed_price", "expired_training"):
         assert reason.startswith("stopped safely") and not battles
         assert doc["p_points"] == 270 and not doc.get("custom_receipts")
         assert [tap[0] for tap in run.taps][27:] == ["楽観的", "カスタマイズ", "パラメータ追加", "実行する"]

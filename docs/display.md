@@ -479,6 +479,10 @@ Two temporary final-exam enhancements had a visible upgraded tooltip despite tru
 
 The Agitato W18 opening showed coffee to the right of the macchiato. After the macchiato was consumed, coffee moved to the leftmost slot. The saved turn-three status overlay obscures the toolbar anchor, so a blank detection there cannot establish empty inventory. In `20261212-drinkobs-10554.json`, the title is アイスコーヒー and the corresponding tile is アイスコーヒ一. Both normalize to the same title. The scene shows 集中+3 and an enabled 使う. The earlier canceled turn-one detail was not retained, so the missing field at that instant remains unknown.
 
+### Lingering Produce screens
+
+A fresh read of the same Home button could previously send three entry taps before the loop detector intervened. A missing setup label, repeated receipt or ranking could instead hit the four-read no-action limit. The [delayed screen checks](setup.md#repeat-the-seeded-campaign-drills) introduce these faults deliberately. They exercise the recognized screen again after it settles, without granting another input on a lingering control. The clean and corrupted readings share the same underlying capture and do not establish live timing.
+
 ### Agitato setup and ending replay
 
 On the archived W18 sequence, frame 11601 offers photo selection and 11602 requests confirmation. Neither proves memory generation. The first completion evidence is メモリー生成完了 on 11620, followed by the card detail on 11621. A repeated summary may show 次 or 次へ. After one authorized exit the controller now waits read-only for Home, which must have a later timestamp, no dialog, a Produce control, and Missions or Presents. The original recording stops at the summary. The following Home and the degraded reads in the [sparse replay](setup.md#run-the-sparse-campaign-replay) are explicit test inputs. An injected missing start control on the setup template exposed a fixed-point fallback. It was removed, and a repeated start screen now waits without resubmitting.
