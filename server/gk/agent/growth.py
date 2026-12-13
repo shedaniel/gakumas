@@ -67,3 +67,46 @@ def observation(v: View, idol: str) -> dict | None:
         if max(a.box[1] for a in row) >= min(a.box[1] + a.box[3] for a in row):
             return None
     return validated(dict(source=source, idol_id=info.id, growth_pct=rates), idol)
+
+
+async def missing_map_stats(run, view, state):
+    """Read missing weekly values directly above aligned cap labels and growth percentages."""
+    from statistics import median
+    from gk.agent import produce, road
+
+    if (view.dialog or not hasattr(run, "frame") or not view.find("行動を選択")
+            or not view.find("P手帳") or not validated(state.growth_reading, state.idol)):
+        return {}
+    rates = sorted([e for e in view.elements if re.fullmatch(r"\d{1,2}\.\d%", norm(e.text))],
+                   key=lambda e: e.centre[0])
+    caps = [e for e in view.all("text") if norm(e.text) in ("3000", "/3000")]
+    if len(rates) != 3 or len(caps) not in (2, 3):
+        return {}
+    readings = state.growth_reading["growth_pct"]
+    if any(float(norm(e.text)[:-1]) != readings[k] for e, k in zip(rates, AXES)):
+        return {}
+    parsed = produce.parse_week_status(view)
+    absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None]
+    if not absent or not parsed.week:
+        return {}
+    frame = await run.frame()
+    height, width = frame.shape[:2]
+    xs = [e.centre[0] * width for e in rates]
+    gap = (xs[2] - xs[0]) / 2
+    top = median(e.box[1] * height for e in caps)
+    if (gap <= 0 or abs(xs[1] - xs[0] - gap) > gap * .15 or top < gap * .3
+            or any(abs(e.box[1] * height - top) > gap * .08 for e in caps)
+            or any(min(abs(e.centre[0]*width - x) for x in xs) > gap * .25 for e in caps)):
+        return {}
+    regions = {f"{i}-{scale}-{mask}": (round(xs[i]-gap*.21), round(top-gap*.30),
+               round(.69*gap), round(.31*gap), scale, mask)
+               for i in absent for scale in (3, 4) for mask in (0, 1)}
+    raw = await road.ocr_regions(run, frame, regions)
+    result = {}
+    for i in absent:
+        values = [int(norm(row[0]["text"])) for key, row in raw.items() if key.startswith(f"{i}-")
+                  and len(row) == 1 and re.fullmatch(r"\d{2,4}", norm(row[0]["text"]))
+                  and 0 < int(norm(row[0]["text"])) <= produce.LEGEND_STAT_CAPS[AXES[i]]]
+        if len(values) >= 2 and len(set(values)) == 1:
+            result[AXES[i]] = values[0]
+    return result

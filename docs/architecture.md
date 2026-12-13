@@ -3175,3 +3175,5 @@ Version 1 scouts a private copy of the checkpoint off the action loop. During a 
 For a live decision, check the ranked choices in the terminal report. A simulated future battle contributes to the projected grade, but the live battle search does not call `battle_terminal::compare` for individual plays. Likewise, choosing a training edit with version 1 does not imply that the schedule decision to visit training used the same evaluator.
 
 After a verified Legend acquisition, a matching single card reveal can acknowledge the printed card title once. The controller records receipt_only and keeps the original deck count.
+
+For terminal map comparisons, missing stat columns can use multiple OCR reads at two scales and two contrast settings. At least two valid values must agree without conflict. The ordinary stat plausibility checks and fresh post-comparison check remain active.

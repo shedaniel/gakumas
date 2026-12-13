@@ -294,3 +294,5 @@ A live battle still uses battle search to pick each card or drink. Only an [offl
 The Legend reward comparison checks that the same choices are still on screen after the simulation finishes, even when the reader returns them in a different order.
 
 The controller now recognizes the Legend card reveal after collection and avoids counting the same card twice.
+
+If the map reader misses a stat, the controller can now check the number directly above its growth percentage before comparing activities.

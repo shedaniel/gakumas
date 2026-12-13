@@ -188,3 +188,27 @@ def test_legend_banner_without_tile_title_is_receipt_only(segment):
     assert state.deck.count("最高傑作") == 1
     state.history.append(first)
     assert not legend_reward.reveal(view, state, {})
+
+
+def test_post_midterm_comparison_recovers_missing_stat_columns():
+    import asyncio
+    import cv2
+    from types import SimpleNamespace
+    from gk.agent import growth
+    from gk.agent.reader import Reader
+
+    path = next(CONFIG.data.glob("produce/runs/20261213-134757-*.json"), None)
+    if not path:
+        pytest.skip("private W11 schedule absent")
+    state = produce.ProduceState.from_dict(json.loads(path.read_text()))
+    folder = CONFIG.data / "produce/evidence" / path.stem
+    with (folder / "events.jsonl").open() as log:
+        scenes = [row for row in map(json.loads, log) if row["event"] == "scene"]
+    run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
+    for row in scenes[-2:]:
+        frame = cv2.imread(str(folder / row["image"]["file"]))
+        run.frame = lambda: asyncio.sleep(0, result=frame)
+        view = produce._as_view(row["scene"])
+        stats = produce.parse_week_status(view).stats
+        stats.update(asyncio.run(growth.missing_map_stats(run, view, state)))
+        assert stats == {"vo": 440, "da": 450, "vi": 1404}
