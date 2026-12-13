@@ -2,6 +2,23 @@
 
 This study follows the [second campaign](agitato-second-review.md) from the opening decision to the final result or an earlier failed exam. Every start counts. Winning one replay of an already strong final would answer a different question.
 
+## Results from 512 independent starts
+
+**The current policy missed all five targets.** Twelve campaigns ended at midterm. Of the 500 that reached the final, 174 failed it. The medal qualified in 421 of those 500, yet 129 of those qualifying decks still failed. The 48 that ended one card short are worth investigating, but improving card count alone cannot explain most failures.
+
+| Measure | Observed | 95% interval | Target |
+|---|---:|---:|---:|
+| Pass | 326/512 · 63.67% | 59.42–67.72% | 90% |
+| SS+ or higher | 82/512 · 16.02% | 13.09–19.44% | 60% |
+| SSS or higher | 27/512 · 5.27% | 3.65–7.56% | 30% |
+| SSS+ or higher | 0/512 | 0–0.74% | Repeated successes |
+| Medal qualified across all starts | 421/512 · 82.23% | 78.68–85.29% | — |
+| Medal qualified when equipped | 421/500 · 84.20% | 80.74–87.13% | 90% |
+
+Mean evaluation was 15,341 including partial scores at midterm failure. The middle 80% ranged from 12,185 to 18,645. The best result was 22,392 with 685,309 exam points, 608 evaluation short of SSS+. The policy spent 3.45 redraws on average. These intervals describe sampling uncertainty under one simulator model. They exclude any error in how well that model represents live play.
+
+The [512 saved results](../tools/exam/agitato_validation_baseline.jsonl) took 348 seconds on five workers on December 13, 2026. The baseline used the 14:31 JST simulator build with the corrected seven-card formation loaded separately before testing. It included the reconciled class and lesson rewards, lesson rounding, memory triggers and copy-specific training. The later experiments use a separate build and separate seeds.
+
 ## What was held fixed
 
 The second lineup uses five level-40 supports, a level-60 rental, the observed opening totals and the reconstructed memory abilities. The opening has seven cards before the first memory. The class can add 眠気. Picking it up depends on what the controller chooses.

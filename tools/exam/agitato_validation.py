@@ -177,7 +177,9 @@ def summary(rows):
                 failed_midterm=n-finals, failed_final=finals-rates["pass"]["k"],
                 one_short=sum(r["rare"] == 20 for r in rows),
                 mean_evaluation=round(statistics.mean(values), 2),
-                p10_median_p90_max=[values[math.ceil(n*p)-1] for p in (.1, .5, .9, 1)],
+                p10_median_p90_max=[values[math.ceil(n*.1)-1], statistics.median(values),
+                                    values[math.ceil(n*.9)-1], values[-1]],
+                qualified_but_failed=sum(metrics(r)["medal"] and r["failed_week"] == 18 for r in rows),
                 mean_redraws=round(statistics.mean(r["redraws"] for r in rows), 2),
                 mean_seconds=round(statistics.mean(r["seconds"] for r in rows), 3),
                 SSS_plus_seeds=[r["seed"] for r in rows if metrics(r)["SSS+"]])
