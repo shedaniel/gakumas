@@ -570,6 +570,11 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
                 and top < (e.box[1]+e.box[3])*frame.shape[0] <= top+height
                 and (any(t.tile_class == "card" and t.text and variant(t.text) == variant(e.text)
                          and abs(t.centre[0]-e.centre[0]) < t.box[2]/4 for t in view.all("tile"))
+                     or any(t.kind == "text" and variant(t.text) in keys
+                            and top <= t.centre[1]*frame.shape[0] <= top+height
+                            and abs((t.box[1]+t.box[3])-(e.box[1]+e.box[3])) < t.box[3]/3
+                            and .8 < abs(t.centre[0]-e.centre[0])/e.box[2] < 1.3
+                            for t in view.elements if e.box[2] > 0)
                      or any(t.kind == "button" and variant(t.text) in keys
                             and top <= t.centre[1]*frame.shape[0] <= top+height
                             and abs((t.box[1]+t.box[3])-(e.box[1]+e.box[3])) < t.box[3]/4

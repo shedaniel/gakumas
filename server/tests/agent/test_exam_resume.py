@@ -277,3 +277,19 @@ def test_t4_local_reader_without_tile_annotations():
     assert hud["exact_slots"]
     assert [n for n,_ in hud["hand"]] == ["ひと呼吸+", "至高のエンタメ+", "エキサイト+", "鳴り止まない拍手"]
     assert hud["hand"][2][1] == hud["selection_view"].find("エキサイト++").centre[0]*frame.shape[1]
+
+
+def test_t9_neighboring_text_aligns_the_side_icon():
+    import json
+    from gk.agent import road
+    root = Path(__file__).resolve().parents[3] / "data"
+    path = root / "produce/reviews/20261213-182547-T9.jpg"
+    if not path.is_file():
+        pytest.skip("private T9 hand absent")
+    deck = json.loads(next(root.glob("road/traces/*1797184681.config.json")).read_text())["deck"]
+    frame = cv2.imread(str(path))
+    view = shop_resume.scene(path.with_suffix(".json"))
+    rack = [("至高のエンタメ+",66), ("勢い任せ",168), ("エキサイト+",372), ("鳴り止まない拍手",474)]
+    slots = road.visible_exam_slots(view,frame,rack,deck=deck)
+    assert slots[2][1] == view.find("エキサイト+").centre[0]*frame.shape[1]
+    assert [n for n,_ in slots] == [n for n,_ in rack]

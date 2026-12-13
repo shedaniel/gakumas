@@ -619,3 +619,5 @@ At 180915 the local reader emitted icons instead of tile annotations for two ove
 The 182013 T4 lifts for エキサイト++ display スコア+13 instead of the permanent +10. Only the complete printed +13, 絶好調6ターン and 好調2ターン combination with the exact training receipt identifies that copy. This fixes preview identification only. The permanent custom rules still value the unmodified score component at 10.
 
 At final T9 the ordinary エキサイト+ had a centered icon box straddling the preview top seam, and 4ターン read as 4タン. The controller accepts only a matching title over that seam and still checks every effect and the blank tail. Tests cover both the ordinary T9 and the customized T4 copies.
+
+At T9 the neighboring middle labels were recognized as plain text instead of buttons. They now corroborate an extended icon only when their lower edge agrees and spacing matches a card width, with the same complete rack check.
