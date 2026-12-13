@@ -112,3 +112,42 @@ def test_final_visit_rejects_unanchored_rust_index_and_unknown_custom():
     st = state()
     st.custom_cards = {"静かな意志+": {"picks": ["unreadable"]}}
     assert produce.scout_scene(schedule(SHOP, TRAIN), st)["planned_tap"] is None
+
+
+def test_terminal_visit_compares_each_venue_with_exit_and_full_rest(monkeypatch):
+    from gk.agent import terminal
+    st = state()
+    st.max_stamina = 36
+    st.stamina = 17
+    st.terminal_version = 1
+    st.week = 17
+    scores = [10, 40, 80, 20]
+
+    def compare(state, choices, count):
+        assert count == 64 and choices == [{"kind":"save"}, {"kind":"activity","name":"consult"},
+             {"kind":"activity","name":"training"}, {"kind":"event","hp":25}]
+        return {"ranked":[{"index":i,"grades":[scores[i]] * count} for i in (2,1,3,0)], "seeds":list(range(count))}
+
+    monkeypatch.setattr(terminal, "evaluate", compare)
+    assert final_visit.forecast(st,True,32)["winner"] == "special_guidance"
+    scores[1] = 80
+    assert final_visit.forecast(st,True,32)["margin"] == 0
+
+
+def test_w17_dance_confirmation_needs_the_actual_number():
+    import json
+    from gk.config import CONFIG
+
+    source = next(CONFIG.data.glob("produce/runs/20261213-163723-*.json"), None)
+    if not source:
+        pytest.skip("private W17 venue offer absent")
+    st = produce.ProduceState.from_dict(json.loads(source.read_text()))
+    with (CONFIG.data/"produce/evidence"/source.stem/"events.jsonl").open() as log:
+        rows = [r for r in map(json.loads, log) if r["event"] == "scene"]
+    for row in rows[-3:]:
+        view = produce._as_view(row["scene"])
+        ws = produce.parse_week_status(view)
+        assert final_visit.corroborated_stats(view, st, ws)
+        if ws.stats["da"] is None:
+            view.find("2020").text = "2010"
+            assert not final_visit.corroborated_stats(view, st, ws)

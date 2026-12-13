@@ -36,7 +36,7 @@ def setup_for(state):
     return setup
 
 
-def evaluate(state, choices, deals):
+def comparison_inputs(state, choices, deals):
     setup = setup_for(state)
     copies = instances.config(state.deck, state.custom_cards, state.custom_receipts,
                               slots=state.custom_card_slots)
@@ -63,8 +63,13 @@ def evaluate(state, choices, deals):
     if state.midterm_result:
         for key in ("midterm_rank", "midterm_score"):
             request[key] = state.midterm_result[key]
-    session = _session.get()
     key = json.dumps([state.campaign_origin, request, setup], sort_keys=True, allow_nan=False)
+    return setup, request, key
+
+
+def evaluate(state, choices, deals):
+    setup, request, key = comparison_inputs(state, choices, deals)
+    session = _session.get()
     if session is not None:
         session["keys"].append(key)
         if key in session["cache"]:
@@ -73,6 +78,15 @@ def evaluate(state, choices, deals):
             from gk.agent.actions import Failed
             raise Failed("campaign inputs changed during calculation")
         session["miss"] = True
+        if state.week == 17 and any(c["kind"] == "activity" for c in choices):
+            import hashlib
+            path = master.master_dir().parent / "produce/reviews" / ("venue-" + hashlib.sha256(key.encode()).hexdigest() + ".json")
+            if path.is_file():
+                payload = json.loads(path.read_text())
+                if (payload["key"] == key and payload["report"]["choices"] == choices
+                        and payload["report"]["seeds"] == request["seeds"]):
+                    session["cache"][key] = payload["report"]
+                    return deepcopy(payload["report"])
     model = _rust.resolve_policy_model(None, all_plans=True)
     if model is None:
         raise ValueError("missing rollout model")

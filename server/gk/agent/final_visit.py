@@ -15,9 +15,72 @@ VENUES = {"consult", "special_guidance"}
 LABELS = {"相談": "consult", "特別指導": "special_guidance", "休む": "rest"}
 
 
+def corroborated_stats(view, st, ws):
+    """A missed parsed column must still show its exact prior value above the correct growth rate."""
+    from gk.agent import growth
+
+    if ws.stats == st.stats:
+        return True
+    if not st.terminal_version or not growth.validated(st.growth_reading, st.idol):
+        return False
+    rates = sorted([e for e in view.elements if "%" in e.text], key=lambda e: e.centre[0])
+    if len(rates) != 3:
+        return False
+    for key, rate in zip(growth.AXES, rates):
+        if norm(rate.text) != str(st.growth_reading["growth_pct"][key]) + "%":
+            return False
+        if ws.stats.get(key) is not None:
+            if ws.stats[key] != st.stats[key]:
+                return False
+            continue
+        hits = [e for e in view.all("text") if norm(e.text).isdigit()
+                and rate.box[0] <= e.centre[0] <= rate.box[0]+rate.box[2]
+                and 0 < rate.centre[1]-e.centre[1] < 3*e.box[3]]
+        if len(hits) != 1 or norm(hits[0].text) != str(st.stats.get(key)):
+            return False
+    return True
+
+
+def indexed_forecast(st, rest_available, deals):
+    """Use the terminal evaluator's per-copy receipts and paired grade samples."""
+    import math
+    import statistics
+    from gk.agent import terminal
+
+    kinds = ["save", "consult", "special_guidance"]
+    choices = [{"kind": "save"}, {"kind": "activity", "name": "consult"},
+               {"kind": "activity", "name": "training"}]
+    if rest_available:
+        recovery = produce_master.load_hajime_legend()["scenario"]["settings"]["refresh_stamina_recovery_permil"]
+        if recovery <= 0:
+            raise ValueError("unknown rest recovery")
+        kinds.append("rest")
+        choices.append({"kind": "event", "hp": st.max_stamina * recovery // 1000})
+    count = max(64, deals)
+    report = terminal.evaluate(st, choices, count)
+    rows = report["ranked"]
+    if (sorted(r["index"] for r in rows) != list(range(len(kinds))) or
+            any(len(r["grades"]) != count for r in rows)):
+        raise ValueError("incomplete venue comparison")
+    # The unchanged reference is a measurement, not a selectable venue.
+    ranked = sorted((row for row in rows if row["index"] != 0),
+                    key=lambda row: -sum(row["grades"]))
+    winner, *others = ranked
+    margins = []
+    for row in others:
+        differences = [a-b for a,b in zip(winner["grades"], row["grades"], strict=True)]
+        margins.append((statistics.mean(differences), statistics.stdev(differences) / math.sqrt(count)))
+    return {"winner": kinds[winner["index"]],
+            "margin": margins[0][0], "margin_se": margins[0][1], "deals": count,
+            "ranked": [dict(row, kind=kinds[row["index"]]) for row in rows],
+            "seeds": report["seeds"]}
+
+
 def forecast(st: ProduceState, rest_available: bool, deals: int, *, seed: int = 12180000) -> dict:
     if problem := produce_master.stale(produce_master.load_hajime_legend()):
         raise ValueError(problem)
+    if st.terminal_version:
+        return indexed_forecast(st, rest_available, deals)
     model = _rust.resolve_policy_model(None, all_plans=True)
     if model is None:
         raise ValueError("missing rollout model")
@@ -89,7 +152,7 @@ def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deal
             report["recommendation"] = {"kind": opt.kind, "action": opt.to_pick_dict(), "reason": reason}
         else:
             if (not VENUES.issubset(active) or ws.p_points is None or ws.stamina is None
-                    or ws.max_stamina is None or ws.stats != st.stats or st.stats_suspect):
+                    or ws.max_stamina is None or not corroborated_stats(v, st, ws) or st.stats_suspect):
                 return hold("incomplete final visit evidence")
             try:
                 result = forecast(st, "rest" in active, deals)

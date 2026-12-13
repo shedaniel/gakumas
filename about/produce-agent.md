@@ -298,3 +298,5 @@ The controller now recognizes the Legend card reveal after collection and avoids
 If the map reader misses a stat, the controller can now check the number directly above its growth percentage before comparing activities.
 
 During activity supplies the controller distinguishes an accepted drink and the following support bonus from another drink offer.
+
+The final visit compares expected final evaluations for the available venues, including when one copy of a repeated skill was customized. The controller records uncertainty for review and proceeds with the highest estimated result once the choices and resources are verified.

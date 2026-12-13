@@ -3179,3 +3179,5 @@ After a verified Legend acquisition, a matching single card reveal can acknowled
 For terminal map comparisons, missing stat columns can use multiple OCR reads at two scales and two contrast settings. At least two valid values must agree without conflict. The ordinary stat plausibility checks and fresh post-comparison check remain active.
 
 A campaign comparison copies decision state without the asynchronous weekly forecast task. Applying the comparison retains newly published weekly estimates. The W11 140710 replay exercises confirmation of the previously selected allowance while the display worker is active.
+
+Terminal version 1 W17 comparisons bind customization levels by copy. An existing local venue result under produce/reviews/venue-<sha256>.json can seed the same-run cache for the exact serialized campaign origin, request and setup. Validate the stored key, legal options and seeds and check the menu on a fresh frame. The cached comparison carries no action target. Recompute the target from the current tile.
