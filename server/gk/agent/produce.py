@@ -3815,6 +3815,45 @@ _EVENT_TOOLTIP_HINTS: tuple[str, ...] = (
 )
 
 
+async def _reread_crop_text(
+    frame: Any,
+    box: tuple[float, float, float, float],
+    reader: Any,
+    *,
+    scale: int = 1,
+) -> str | None:
+    """Re-read a normalized box crop with optional cubic upscaling and 24 px replicate padding."""
+    if frame is None or getattr(frame, "ndim", 0) < 2:
+        return None
+    fh, fw = frame.shape[:2]
+    x0 = max(0, int(math.floor(box[0] * fw)))
+    y0 = max(0, int(math.floor(box[1] * fh)))
+    x1 = min(fw, int(math.ceil((box[0] + box[2]) * fw)))
+    y1 = min(fh, int(math.ceil((box[1] + box[3]) * fh)))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    import cv2
+    from gk.agent import vision
+    crop = frame[y0:y1, x0:x1]
+    if scale > 1:
+        crop = cv2.resize(crop, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(crop, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
+    scene = await asyncio.to_thread(reader, padded)
+    items = [
+        item for item in ((scene or {}).get("elements") or ())
+        if isinstance(item, Mapping)
+        and item.get("kind") in ("text", "button")
+        and (item.get("text") or "").strip()
+        and len(item.get("box") or ()) == 4
+        and item["box"][2] > 0 and item["box"][3] > 0
+    ]
+    if not items:
+        return None
+    ordered = vision.order_reading_rows(items, row_tol=0.5)
+    joined = " ".join(str(item.get("text") or "").strip() for item in ordered).strip()
+    return joined or None
+
+
 async def _reread_event_tooltip(r: Run, v: View) -> View | None:
     """Re-read a wide multi-line event preview tooltip via a padded frame crop when OCR misordered rows."""
     reader = getattr(getattr(r, "service", None), "reader", None)
@@ -3843,38 +3882,63 @@ async def _reread_event_tooltip(r: Run, v: View) -> View | None:
         frame = await r.frame()
     except (Failed, OSError, TimeoutError):
         return None
-    if frame is None or getattr(frame, "ndim", 0) < 2:
-        return None
-    fh, fw = frame.shape[:2]
-    x0 = max(0, int(math.floor(btn.box[0] * fw)))
-    y0 = max(0, int(math.floor(btn.box[1] * fh)))
-    x1 = min(fw, int(math.ceil((btn.box[0] + btn.box[2]) * fw)))
-    y1 = min(fh, int(math.ceil((btn.box[1] + btn.box[3]) * fh)))
-    if x1 <= x0 or y1 <= y0:
-        return None
-    import cv2
-    from gk.agent import vision
-    crop = frame[y0:y1, x0:x1]
-    padded = cv2.copyMakeBorder(crop, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
-    scene = await asyncio.to_thread(reader, padded)
-    items = [
-        item for item in ((scene or {}).get("elements") or ())
-        if isinstance(item, Mapping)
-        and item.get("kind") in ("text", "button")
-        and (item.get("text") or "").strip()
-        and len(item.get("box") or ()) == 4
-        and item["box"][2] > 0 and item["box"][3] > 0
-    ]
-    if not items:
-        return None
-    ordered = vision.order_reading_rows(items, row_tol=0.5)
-    joined = " ".join(str(item.get("text") or "").strip() for item in ordered).strip()
+    joined = await _reread_crop_text(frame, btn.box, reader)
     if not joined or _clean(joined) == _clean(btn.text):
         return None
     return View(
         [El(el.kind, el.box, joined, el.state, el.badge, el.tile_class) if el is btn else el for el in v.elements],
         v.ts,
     )
+
+
+async def _reread_week_stamina(r: Run, v: View) -> View:
+    """Re-read top-bar stamina with 2x/3x padded crops when week_schedule OCR drops or misreads `/`."""
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if v.dialog or not hasattr(r, "frame") or not reader or not any("行動を選択" in e.text for e in v.elements):
+        return v
+    ws = parse_week_status(v)
+    if ws.stamina is not None and ws.max_stamina is not None:
+        return v
+    p_el = None
+    if ws.p_points is not None:
+        p_cands = [
+            e for e in v.elements
+            if e.kind in ("text", "button")
+            and 0.28 <= e.centre[0] <= 0.72
+            and e.centre[1] < 0.15
+            and norm(e.text) == str(ws.p_points)
+        ]
+        if len(p_cands) == 1:
+            p_el = p_cands[0]
+    candidates = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and 0.28 <= e.centre[0] <= 0.72
+        and 0.0 < e.centre[1] < 0.12
+        and e.box[2] > 0 and e.box[3] > 0
+        and re.fullmatch(r"\d{4,7}|\d{1,3}[/|｜lI!]\d{1,3}", norm(e.text))
+        and (p_el is None or e.centre[1] < p_el.centre[1])
+    ]
+    if len(candidates) != 1:
+        return v
+    el = candidates[0]
+    from gk.agent.actions import Failed
+    try:
+        frame = await r.frame()
+    except (Failed, OSError, TimeoutError):
+        return v
+    for scale in (2, 3):
+        joined = await _reread_crop_text(frame, el.box, reader, scale=scale)
+        if not joined:
+            continue
+        updated = View(
+            [El(e.kind, e.box, joined, e.state, e.badge, e.tile_class) if e is el else e for e in v.elements],
+            v.ts,
+        )
+        updated_ws = parse_week_status(updated)
+        if updated_ws.stamina is not None and updated_ws.max_stamina is not None:
+            return updated
+    return v
 
 
 async def _schedule_sp_view(r: Run, v: View) -> View:
@@ -4139,7 +4203,7 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     if (selected.get("terminal") and selected.get("kind") == "buy_card" and v.find("交換する")
             and hasattr(r, "frame")):
         frame = await r.frame()
-    prepared = await _schedule_sp_view(r, v)
+    prepared = await _schedule_sp_view(r, await _reread_week_stamina(r, v))
 
     async def _run_scout(view: View) -> dict[str, Any]:
         if state.terminal_version:
@@ -4626,6 +4690,9 @@ def scout_scene(
         pick_opts = ws.to_pick_options()
         if pick_opts:
             if st.terminal_version and kinds <= {"outing", "allowance", "consult", "rest"}:
+                if growth.incomplete_schedule_hud(v, st, ws):
+                    result["recommendation"] = {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+                    return result
                 from gk.agent import terminal
                 options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
                            and (o.kind != "rest" or st.rests_left() > 0)]

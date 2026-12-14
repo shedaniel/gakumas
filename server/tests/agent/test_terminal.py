@@ -281,3 +281,202 @@ def test_comparison_inputs_allows_absent_growth_reading_before_map():
     with patch.object(terminal, "setup_for", return_value={}):
         _, req_obs, _ = terminal.comparison_inputs(st, [{"kind": "save"}], 8)
     assert req_obs["growth_pct"] == [20.1, 28.9, 20.1]
+
+
+def test_weekly_terminal_stamina_reread_and_hud_guard():
+    import asyncio
+    import os
+    import time
+    from pathlib import Path
+    import cv2
+    import numpy as np
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    data = Path(os.environ.get("GK_DATA", "../data"))
+    ev_dir = data / "produce/evidence/20261214-173638-初-legend-葛城リーリヤ_Agitato_"
+    if ev_dir.is_dir():
+        recs = [json.loads(line) for line in (ev_dir / "events.jsonl").read_text().splitlines()]
+        snap = next(r for r in recs if r["seq"] == 383)["snapshot"]
+        s104 = next(r for r in recs if r["seq"] == 385)["scene"]
+        s105 = next(r for r in recs if r["seq"] == 389)["scene"]
+        scene_104 = produce._as_view(s104)
+        scene_105_fresh = produce._as_view({**s105, "ts": time.time() + 10.0})
+        img_104 = cv2.imread(str(ev_dir / "scene-104.png"))
+        assert img_104 is not None
+
+        def make_state():
+            return ProduceState(
+                run_id="replay-seq385",
+                idol=snap["idol"],
+                plan=snap["plan"],
+                specialty="ダンス",
+                family=snap["family"],
+                week=snap["week"],
+                stamina=snap["stamina"],
+                max_stamina=snap["max_stamina"],
+                p_points=snap["p_points"],
+                stats=dict(snap["stats"]),
+                drinks=list(snap["drinks"]),
+                items=list(snap["items"]),
+                deck=list(snap["deck"]),
+                growth_reading=snap["growth_reading"],
+                terminal_version=1,
+                campaign_origin=snap["campaign_origin"],
+                terminal_setup=snap["terminal_setup"],
+            )
+    else:
+        def _w3_view(stamina_text: str, ts: float) -> View:
+            return View([
+                El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 7週", "secondary"),
+                El("text", (0.4093, 0.0365, 0.1926, 0.0323), stamina_text),
+                El("button", (0.3889, 0.0729, 0.2241, 0.0333), "110", "dim"),
+                El("text", (0.7833, 0.0250, 0.1241, 0.0240), "審查基準"),
+                El("text", (0.7481, 0.0646, 0.0630, 0.0219), "300"),
+                El("icon", (0.8259, 0.4844, 0.1296, 0.0917), "P手帳"),
+                El("text", (0.2611, 0.5302, 0.1389, 0.0333), "230"),
+                El("icon", (0.4556, 0.4740, 0.1278, 0.0896), "305"),
+                El("icon", (0.6352, 0.4562, 0.1370, 0.1062), "407"),
+                El("text", (0.2611, 0.5875, 0.0963, 0.0187), "20.1%"),
+                El("icon", (0.4259, 0.5302, 0.1333, 0.0771), "28.9%"),
+                El("text", (0.6278, 0.5865, 0.1315, 0.0219), "20.1%"),
+                El("text", (0.3463, 0.6667, 0.3130, 0.0208), "行動を選択してください"),
+                El("text", (0.3148, 0.8302, 0.1481, 0.0281), "おでかけ"),
+                El("text", (0.5389, 0.8292, 0.1463, 0.0292), "活動支給"),
+            ], ts)
+
+        scene_104 = _w3_view("35145", time.time())
+        scene_105_fresh = _w3_view("35/45", time.time() + 10.0)
+        img_104 = np.zeros((960, 540, 3), dtype=np.uint8)
+
+        def make_state():
+            return ProduceState(
+                run_id="replay-seq385",
+                idol="葛城リーリヤ【Agitato】",
+                plan="センス",
+                specialty="ダンス",
+                family="parameter_buff",
+                week=2,
+                stamina=40,
+                max_stamina=45,
+                p_points=110,
+                stats={"vo": 130, "da": 303, "vi": 341},
+                drinks=["初星ホエイプロテイン"],
+                deck=["眠気"],
+                growth_reading={"source": "week_schedule", "idol_id": "i_card-kllj-3-022",
+                                "growth_pct": {"vo": 20.1, "da": 28.9, "vi": 20.1}},
+                terminal_version=1,
+            )
+
+    calls = []
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        calls.append(req)
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": i, "mean_grade": 420.0 - i * 10.0, "delta_vs_base": -float(i),
+                 "win_rate_vs_base": 0.5, "paired_se_vs_base": 0.1}
+                for i in range(len(req["choices"]))
+            ],
+        }
+
+    # Offline scout_scene on '35145' must hold rather than running terminal with stale stamina=40.
+    st_off = make_state()
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust.load(), "produce_terminal", side_effect=fake_terminal, create=True) if hasattr(
+            terminal._rust.load(), "produce_terminal") else patch.object(terminal, "evaluate", side_effect=AssertionError("offline must hold")):
+        off_rep = produce.scout_scene(scene_104, st_off, deals=32, guard=produce.ProduceGuard())
+    assert off_rep["screen"] == "week_schedule"
+    assert off_rep["recommendation"]["kind"] == "wait_activity"
+    assert off_rep["recommendation"]["reason"] == "incomplete week_schedule HUD"
+    assert off_rep["planned_tap"] is None
+    assert calls == []
+
+    # Live terminal.scout recovers '35/45' via 2x padded crop, evaluates once with stamina=35, and confirms fresh post-sim scene.
+    real_rust = terminal._rust.load()
+    fake_rust = type("FakeRust", (), {
+        "__getattr__": lambda self, name: getattr(real_rust, name),
+        "produce_terminal": staticmethod(fake_terminal),
+    })()
+
+    crops = []
+    steps = []
+
+    def stub_reader(padded):
+        crops.append(padded.shape)
+        return {
+            "size": [padded.shape[1], padded.shape[0]],
+            "elements": [{"kind": "text", "box": [0.1, 0.2, 0.8, 0.6], "text": "35/45"}],
+        }
+
+    async def read_fresh(want, _what):
+        scene_105_fresh.ts = max(scene_105_fresh.ts, time.time() + 1.0)
+        assert want(scene_105_fresh)
+        return scene_105_fresh
+
+    async def record_step(text):
+        steps.append(text)
+
+    stub_run = NS(
+        service=NS(reader=stub_reader),
+        frame=lambda: asyncio.sleep(0, result=img_104),
+        scene=read_fresh,
+        step=record_step,
+    )
+    st_live = make_state()
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=fake_rust):
+        out_view, live_rep = asyncio.run(terminal.scout(stub_run, scene_104, st_live, 32, produce.ProduceGuard()))
+    assert len(crops) == 1
+    assert out_view is scene_105_fresh
+    assert len(calls) == 1
+    assert calls[0]["week"] == 3 and calls[0]["stamina"] == 35 and calls[0]["max_stamina"] == 45
+    assert st_live.week == 3 and st_live.stamina == 35
+    assert live_rep["planned_tap"] is not None
+    assert any("checking fresh offers" in s for s in steps)
+
+
+def test_activity_schedule_guards_incomplete_week_schedule_hud():
+    from gk.agent import activity_schedule, produce
+
+    st = ProduceState(
+        run_id="w11-guard",
+        week=11,
+        stamina=30,
+        max_stamina=45,
+        p_points=120,
+        stats={"vo": 300, "da": 400, "vi": 500},
+        midterm_result={"midterm_rank": 1, "midterm_score": 50000},
+        terminal_version=1,
+    )
+    opt_outing = produce.WeekOption(
+        kind="outing", stat=None, sp=False, label="おでかけ",
+        box=(0.3, 0.8, 0.15, 0.03), point=(0.375, 0.815),
+        el=produce.El("text", (0.3, 0.8, 0.15, 0.03), "おでかけ"),
+    )
+    opt_allow = produce.WeekOption(
+        kind="allowance", stat=None, sp=False, label="活動支給",
+        box=(0.5, 0.8, 0.15, 0.03), point=(0.575, 0.815),
+        el=produce.El("text", (0.5, 0.8, 0.15, 0.03), "活動支給"),
+    )
+    opt_rest = produce.WeekOption(
+        kind="rest", stat=None, sp=False, label="休む",
+        box=(0.7, 0.8, 0.15, 0.03), point=(0.775, 0.815),
+        el=produce.El("text", (0.7, 0.8, 0.15, 0.03), "休む"),
+    )
+    ws = produce.WeekStatus(
+        week=11, total_weeks=18, midterm_week=10, weeks_remaining=7, weeks_to_exam=7,
+        phase="final", stamina=None, max_stamina=None, p_points=120,
+        stats={"vo": 300, "da": 400, "vi": 500}, options=[opt_outing, opt_allow, opt_rest],
+    )
+    view = produce.View([opt_outing.el, opt_allow.el, opt_rest.el], ts=100.0)
+    result = {"screen": "week_schedule", "parsed": {}, "recommendation": None, "planned_tap": None}
+    with patch.object(terminal, "activity", side_effect=AssertionError("must hold before terminal.activity")):
+        activity_schedule.plan(st, ws, view, result, deals=32)
+    assert result["planned_tap"] is None
+    assert result["recommendation"]["kind"] == "wait_activity"
+    assert result["recommendation"]["reason"] == "incomplete week_schedule HUD"

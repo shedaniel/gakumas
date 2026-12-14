@@ -1,5 +1,5 @@
 """Bind a post-midterm activity to the currently observed schedule controls."""
-from gk.agent import weekly
+from gk.agent import growth, weekly
 from gk.agent.scene import norm
 from gk.exam import produce_master, produce_pick
 
@@ -63,6 +63,8 @@ def plan(state, ws, view, result, *, deals=32, **settings):
         status = ws.to_status_dict(state)
         status["stats"] = dict(state.stats)
         if state.terminal_version:
+            if growth.incomplete_schedule_hud(view, state, ws):
+                return wait("incomplete week_schedule HUD")
             from gk.agent import terminal
             try:
                 choice, result["parsed"]["terminal"] = terminal.activity(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from typing import Any
 
 from gk.agent.scene import View, norm
 from gk.exam import produce_master
@@ -48,6 +49,14 @@ def corroborated_stats(view, st, ws):
         if len(hits) != 1 or norm(hits[0].text) != str(st.stats.get(key)):
             return False
     return True
+
+
+def incomplete_schedule_hud(view: View, state: Any, ws: Any) -> bool:
+    """True when a terminal week_schedule lacks stamina/P-points or has uncorroborated stats."""
+    if ws.p_points is None or ws.stamina is None or ws.max_stamina is None or state.stats_suspect:
+        return True
+    has_stats = any(v is not None for v in ws.stats.values()) or validated(state.growth_reading, state.idol) is not None
+    return bool(has_stats and not corroborated_stats(view, state, ws))
 
 
 def observation(v: View, idol: str) -> dict | None:

@@ -272,7 +272,7 @@ async def scout(run, view, state, deals, guard):
         started = time.monotonic()
         try:
             while not (await asyncio.wait([task], timeout=10))[0]:
-                await run.step(f"campaign simulation W{state.week} to W{state.total_weeks} "
+                await run.step(f"campaign simulation W{trial.week} to W{trial.total_weeks} "
                                f"({len(session['keys'])} comparisons started, {time.monotonic()-started:.0f}s)")
             report = task.result()
         finally:
