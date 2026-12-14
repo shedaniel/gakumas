@@ -228,3 +228,54 @@ def test_dimmed_small_kana_variation_continues_review(state):
         rec1, tap1 = step(replay_st, dimmed)
         assert rec1["action"] == "preview_choice" and rec1["choice_index"] == 1 and tap1
         assert rec1["review"]["previews"][0] == "特定のPドリンクを選択して獲得"
+
+
+def test_class_icon_prefix_noise_continues_review(state):
+    def class_frame(selected=None, tip=None, opt_labels=None):
+        elems = [El("button", (.04, .03, .22, .09), "授業"),
+                 El("button", (.79, .92, .17, .038), "早送り", "primary")]
+        for i, name in enumerate(opt_labels):
+            elems.append(El("button", (.06, .516 + i * .08, .88, .058),
+                            name, "primary" if i == selected else "secondary"))
+        if tip:
+            elems.append(El("button", (.18, .407, .74, .09), tip, "secondary"))
+        return View(elems, ts=1)
+
+    state.week = 1
+    opt0, opt2 = "現場の改善を訴える", "ケアを万全に"
+    rec, tap = step(state, class_frame(opt_labels=[f"日 {opt0}", "§負けないアイドルにする", opt2]))
+    assert rec["action"] == "preview_choice" and rec["choice_index"] == 0 and tap
+
+    rec, tap = step(state, class_frame(
+        0, "ボーカル上昇+100 集中関係のスキルカードを選択して獲得",
+        opt_labels=[opt0, "目|負けないアイドルにする", opt2],
+    ))
+    assert rec["action"] == "preview_choice" and rec["choice_index"] == 1 and tap
+    assert rec["review"]["labels"][1] == "負けないアイドルにする"
+    assert "p_s_e_s-event-detail-produce_006-school-early-plan1-vocal-get_lesson_buff" in (
+        rec["ranked"][0]["matched_effect_id"] or ""
+    )
+
+    rec, tap = step(state, class_frame(
+        1, "ダンス上昇+100 好調関係のスキルカードを選択して獲得",
+        opt_labels=[f"』{opt0}", "』負けないアイドルにする", opt2],
+    ))
+    assert rec["action"] == "preview_choice" and rec["choice_index"] == 2 and tap
+
+    # Replay archived 20261214-165414 Week 1 class scenes when present.
+    source = CONFIG.data / "produce/evidence/20261214-165414-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if source.is_file():
+        by_seq = {row["seq"]: produce._as_view(row["scene"])
+                  for row in map(json.loads, source.read_text().splitlines())
+                  if row["event"] == "scene"}
+        for late_seq in (98, 102, 106):
+            if 88 in by_seq and late_seq in by_seq:
+                replay_st = produce.ProduceState(
+                    run_id=f"class-replay-{late_seq}", week=1, plan="センス", family="parameter_buff",
+                    stamina=45, max_stamina=45, p_points=110,
+                )
+                r0, t0 = step(replay_st, by_seq[88])
+                assert r0["action"] == "preview_choice" and r0["choice_index"] == 0 and t0
+                r1, t1 = step(replay_st, by_seq[late_seq])
+                assert r1["action"] == "preview_choice" and r1["choice_index"] == 1 and t1
+                assert r1["ranked"][0]["matched_effect_id"] is not None

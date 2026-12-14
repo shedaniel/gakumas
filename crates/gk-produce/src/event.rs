@@ -54,17 +54,54 @@ fn fold_small_kana(c: char) -> char {
     }
 }
 
-// The colored subject pictogram is frequently read as 日 / 县 / 」.
+fn fold_kana_str(s: &str) -> String {
+    s.chars().map(fold_small_kana).collect()
+}
+
+// The colored subject pictogram is frequently read as 日 / 县 / 」 / 』 / ß.
 // Allow only observed leading icon noise. Never assign an effect by row.
 fn label(text: &str) -> String {
     let s = clean_text(text);
-    let tail = s.trim_start_matches(['日', '县', '亀', '」']);
+    let tail = s.trim_start_matches(['日', '县', '亀', '」', '』', 'ß']);
     let base = if tail.chars().count() >= 3 && s.chars().count() <= tail.chars().count() + 2 {
         tail
     } else {
         s.as_str()
     };
-    base.chars().map(fold_small_kana).collect()
+    fold_kana_str(base)
+}
+
+/// Match two normalized event choice labels allowing up to 2 differing leading
+/// icon-noise characters on either side when they share a trailing suffix of at
+/// least 4 characters covering at least half of the longer label. Returns the
+/// icon-free common suffix when matched.
+fn common_label_suffix(a: &str, b: &str) -> Option<String> {
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    if a == b {
+        return Some(a.to_owned());
+    }
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let suf = ac
+        .iter()
+        .rev()
+        .zip(bc.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let rem_a = ac.len() - suf;
+    let rem_b = bc.len() - suf;
+    let max_len = ac.len().max(bc.len());
+    if rem_a <= 2 && rem_b <= 2 && suf >= 4 && suf * 2 >= max_len {
+        Some(ac[ac.len() - suf..].iter().collect())
+    } else {
+        None
+    }
+}
+
+fn same_label(a: &str, b: &str) -> bool {
+    common_label_suffix(a, b).is_some()
 }
 
 pub fn decide(
@@ -105,16 +142,26 @@ pub fn decide(
     let mut problem = None;
     let pending = prior.clone();
     if let Some(prev) = prior {
-        if prev.week != review.week
-            || prev.plan != review.plan
-            || prev.labels != review.labels
-            || prev.enabled != review.enabled
-            || prev.previews.len() != n
-            || Some(prev.expected) != selected
-        {
-            problem = Some("Event or selection changed unexpectedly");
+        let merged_labels: Option<Vec<String>> = if prev.labels.len() == review.labels.len() {
+            prev.labels
+                .iter()
+                .zip(&review.labels)
+                .map(|(a, b)| common_label_suffix(a, b))
+                .collect()
         } else {
+            None
+        };
+        if let Some(labels) = merged_labels.filter(|_| {
+            prev.week == review.week
+                && prev.plan == review.plan
+                && prev.enabled == review.enabled
+                && prev.previews.len() == n
+                && Some(prev.expected) == selected
+        }) {
             review = prev;
+            review.labels = labels;
+        } else {
+            problem = Some("Event or selection changed unexpectedly");
         }
     }
     if event.ambiguous_selection
@@ -123,7 +170,7 @@ pub fn decide(
             .labels
             .iter()
             .enumerate()
-            .any(|(i, s)| s.is_empty() || review.labels[..i].contains(s))
+            .any(|(i, s)| s.is_empty() || review.labels[..i].iter().any(|p| same_label(p, s)))
     {
         problem = Some("Ambiguous or disabled event selection");
     }
@@ -131,7 +178,11 @@ pub fn decide(
         if let Some(i) = selected {
             if let Some(t) = event.choice_tooltips.get(&i) {
                 let tip = clean_text(t);
-                if review.previews[i].as_ref().is_some_and(|old| *old != tip) {
+                if review
+                    .previews[i]
+                    .as_ref()
+                    .is_some_and(|old| fold_kana_str(old) != fold_kana_str(&tip))
+                {
                     problem = Some("Event preview changed");
                 } else {
                     review.previews[i] = Some(tip);
@@ -313,5 +364,72 @@ mod tests {
         );
         assert_eq!(d1.action, "wait_event_effects");
         assert_eq!(d1.reason, "Event or selection changed unexpectedly");
+    }
+
+    #[test]
+    fn unseen_leading_icon_noise_converges_and_continues_review() {
+        let state = EventEvalState {
+            week: 1,
+            plan: Some("センス".into()),
+            ..EventEvalState::default()
+        };
+        let d0 = decide(
+            &event_scene(None, None, "§負けないアイドルにする"),
+            &state,
+            None,
+            None,
+            true,
+        );
+        assert_eq!(d0.action, "preview_choice");
+        assert_eq!(d0.choice_index, Some(0));
+
+        let d1 = decide(
+            &event_scene(Some(0), Some("特定のPドリンクを選択して獲得"), "目|負けないアイドルにする"),
+            &state,
+            None,
+            d0.review,
+            true,
+        );
+        assert_eq!(d1.action, "preview_choice");
+        assert_eq!(d1.choice_index, Some(1));
+        let rev = d1.review.expect("review");
+        assert_eq!(rev.labels[1], "負けないアイドルにする");
+        assert_eq!(rev.previews[0].as_deref(), Some("特定のPドリンクを選択して獲得"));
+
+        let d2 = decide(
+            &event_scene(Some(1), Some("Pポイント+80"), "』負けないアイドルにする"),
+            &state,
+            None,
+            Some(rev),
+            true,
+        );
+        assert_eq!(d2.action, "preview_choice");
+        assert_eq!(d2.choice_index, Some(0));
+        assert_eq!(d2.review.expect("review").labels[1], "負けないアイドルにする");
+    }
+
+    #[test]
+    fn short_suffix_or_duplicate_icon_rows_still_rejected() {
+        let state = EventEvalState {
+            week: 1,
+            plan: Some("センス".into()),
+            ..EventEvalState::default()
+        };
+        let d0 = decide(&event_scene(None, None, "赤にする"), &state, None, None, true);
+        let d1 = decide(
+            &event_scene(Some(0), Some("特定のPドリンクを選択して獲得"), "青にする"),
+            &state,
+            None,
+            d0.review,
+            true,
+        );
+        assert_eq!(d1.action, "wait_event_effects");
+        assert_eq!(d1.reason, "Event or selection changed unexpectedly");
+
+        let mut dup = event_scene(None, None, "負けないアイドルにする");
+        dup.push(btn("§負けないアイドルにする", 0.516, "secondary"));
+        let d_dup = decide(&dup, &state, None, None, true);
+        assert_eq!(d_dup.action, "wait_event_effects");
+        assert_eq!(d_dup.reason, "Ambiguous or disabled event selection");
     }
 }
