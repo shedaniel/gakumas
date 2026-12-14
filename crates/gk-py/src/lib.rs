@@ -2645,7 +2645,8 @@ impl PyExam {
         collect_traces=true,
         horizon=0,
         plan_weights=None,
-        battle_utility=None
+        battle_utility=None,
+        intra_turn_expand=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate<'py>(
@@ -2670,6 +2671,7 @@ impl PyExam {
         horizon: usize,
         plan_weights: Option<&str>,
         battle_utility: Option<Bound<'_, PyDict>>,
+        intra_turn_expand: bool,
     ) -> PyResult<Py<PyDict>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -2695,6 +2697,7 @@ impl PyExam {
             weights: plan_weights.map(PlanWeights::for_plan),
             collect_traces,
             horizon,
+            intra_turn_expand,
         };
         let mut state_clone = self.state.clone();
         if let Some(ref bu_dict) = battle_utility {
@@ -2964,7 +2967,8 @@ impl PyExam {
         beam_worlds=8,
         beam_mode="auto",
         beam_rollout_depth=1,
-        known_deal=false
+        known_deal=false,
+        intra_turn_expand=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn play_game<'py>(
@@ -2989,6 +2993,7 @@ impl PyExam {
         beam_mode: &str,
         beam_rollout_depth: usize,
         known_deal: bool,
+        intra_turn_expand: bool,
     ) -> PyResult<Py<PyDict>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -3069,6 +3074,7 @@ impl PyExam {
                                 seed: search_rng.next_u64(),
                                 weights,
                                 collect_traces: false,
+                                intra_turn_expand,
                                 ..Default::default()
                             };
                             evaluate(&view, &cfg, model_arc.as_deref())
