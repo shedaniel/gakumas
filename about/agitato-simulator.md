@@ -58,4 +58,12 @@ Wave 8B measurements at 12 workers against the Wave 4 baselines (measured under 
 | `w8_shop.json` (1,059.3s / 9,574.6s) | 298.91s / 2,632.9s (**3.54×** / 3.64×, **0.0 pts**, match) | 80.60–96.76s / 553.0–559.9s (**10.9–13.1×** / 17.1–17.3×, **0.0 pts**, match) | 31.68s / 240.5s (**33.4×** / 39.8×, **0.0 pts**, match) |
 | `w17_shop.json` (740.4s / 6,193.3s) | 225.41s / 1,692.1s (**3.28×** / 3.66×, **0.0 pts**, match) | 41.89–71.80s / 332.2–346.9s (**10.3–17.7×** / 17.9–18.6×, **10.3 pts**) | 26.26s / 182.8s (**28.2×** / 33.9×, 474.7 pts) |
 
+Quiet idle-box **combined Wave 8 (`8A + 8B` on `main`, ThinLTO)** measurements at 12 workers across all four effort tiers (zero competing jobs):
+
+| Benchmark (12 workers) | `lossless` Wall / CPU (Speedup, 0 mismatches) | `high` Wall / CPU (Speedup, Regret) | `balanced` Wall / CPU (Speedup, Regret) | `fast` Wall / CPU (Speedup, Regret) |
+|---|---|---|---|---|
+| `w17_venue.json` (119.50s / 754.90s) | 59.32s / 534.02s (**2.01×** / 1.41×, 0/256) | 67.63s / 549.33s (1.77× / 1.37×, **0.00 pts**, match) | 9.37s / 70.32s (**12.75×** / **10.73×**, **0.00 pts**, match) | 5.05s / 37.67s (**23.67×** / 20.04×, 314.72 pts) |
+| `w8_shop.json` (1,059.31s / 9,574.56s) | 468.60s / 4,075.44s (**2.26×** / **2.35×**, 0/672) | 242.39s / 2,099.72s (**4.37×** / **4.56×**, **0.00 pts**, match) | 57.63s / 436.13s (**18.38×** / **21.95×**, **0.00 pts**, match) | 27.07s / 200.38s (**39.13×** / 47.78×, **0.00 pts**, match) |
+| `w17_shop.json` (740.43s / 6,193.27s) | 362.88s / 3,308.14s (**2.04×** / 1.87×, 0/1,440) | 147.51s / 1,299.77s (**5.02×** / **4.76×**, **0.00 pts**, match) | 29.82s / 260.62s (**24.83×** / **23.76×**, **10.31 pts**) | 17.77s / 148.52s (**41.66×** / 41.70×, 474.66 pts) |
+
 On the saved Week 17 `550 P` shop snapshot (`tools/exam/w17_multibuy.py`), sequential multi-step evaluation until `Save` wins spends **502 / 550 P** across `Delete 眠気` (`125 P`), `Upgrade スリリング+` (`100 P`), and three drink slot replacements ending at `アイスコーヒ一` / `初星ホエイプロテイン` / `パワフル漢方ドリンク` (while skipping all 3 shop skill cards), raising W18 expected `評価値` from `19,999.75` to **`22,073.97`** (`+2,074.22`, `32/32` pass).
