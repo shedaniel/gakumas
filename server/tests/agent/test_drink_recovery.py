@@ -262,3 +262,86 @@ def test_lesson_recovery_drink_prefix():
         view = produce._as_view(row["scene"])
         _, name = produce._lesson_drink_receipt(view, state)
         assert name == "リカバリドリンク"
+
+
+def test_effect_matches_allows_katakana_ocr_drops_and_blocks_semantic_changes(monkeypatch):
+    from gk.agent import supply
+    from gk.agent.scene import El, View
+
+    assert supply.effect_matches("スキルカド使用数追加+1", "スキルカード使用数追加+1")
+    assert supply.effect_matches("スキルド使用数追加+1", "スキルカード使用数追加+1")
+    assert supply.effect_matches(
+        "ランダムな強化済みスキルカード(SSR)を手札にû生成",
+        "ランダムな強化済みスキルカード（SSR）を、手札に生成",
+    )
+
+    assert not supply.effect_matches("集中+4", "集中+3")
+    assert not supply.effect_matches("パラメータ-10", "パラメータ+10")
+    assert not supply.effect_matches(
+        "ランダムな強化済みスキルカード(SR)を手札に生成",
+        "ランダムな強化済みスキルカード(SSR)を手札に生成",
+    )
+    assert not supply.effect_matches(
+        "ランダムな強化済みスキルカード(SSR)を手札に追加",
+        "ランダムな強化済みスキルカード(SSR)を手札に生成",
+    )
+
+    assert (DATA / "master/produce_hajime_legend.json").is_file()
+    monkeypatch.setenv("GK_DATA", str(DATA))
+
+    ev_path = DATA / "produce/evidence/20261214-204631-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    seq878 = None
+    step22_view = None
+    if ev_path.is_file():
+        for raw in ev_path.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene":
+                if row.get("seq") == 878:
+                    seq878 = produce._as_view(row["scene"])
+                if row.get("step") == 22 and step22_view is None:
+                    step22_view = produce._as_view(row["scene"])
+    if seq878 is None:
+        seq878 = View(
+            [
+                El("button", (0.0444, 0.0187, 0.2222, 0.0917), "Da.レッスン", "secondary"),
+                El("button", (0.7352, 0.0187, 0.2222, 0.0917), "300 審查基準", "secondary"),
+                El("text", (0.1741, 0.7135, 0.4296, 0.026), "スキルカド使用数追加+1"),
+                El("text", (0.3093, 0.6656, 0.3926, 0.0344), "初星ホエイプロテイン"),
+                El("text", (0.4556, 0.0406, 0.1426, 0.0281), "45/45"),
+                El("text", (0.5148, 0.074, 0.0944, 0.0271), "110"),
+                El("text", (0.1037, 0.5823, 0.1556, 0.0292), "獲得Pポ"),
+                El("text", (0.8037, 0.5813, 0.0796, 0.0323), "80"),
+            ],
+            ts=10.0,
+        )
+    if step22_view is None:
+        step22_view = View(
+            [
+                El("text", e.box, "スキルド使用数追加+1") if "スキルカド" in e.text else e
+                for e in seq878.elements
+            ],
+            ts=seq878.ts,
+        )
+
+    for view in (seq878, step22_view):
+        st = produce.ProduceState(
+            run_id="drink-ocr-sim",
+            week=4,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+        )
+        st.history = [
+            {
+                "week": 4,
+                "ts": view.ts - 5.0,
+                "screen": "popup_reward",
+                "recommendation": {"action": "dismiss_popup", "cues": ["獲得Pポイント"]},
+                "planned_tap": {"label": "獲得Pポイント"},
+            }
+        ]
+        receipt = produce._lesson_drink_receipt(view, st)
+        assert receipt is not None
+        assert receipt[1] == WHEY

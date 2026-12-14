@@ -1,4 +1,5 @@
 """Visually locate unlabelled rewards in a verified 活動支給 or 差し入れ sequence."""
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -75,11 +76,36 @@ def drink_titles(titles, fragments):
             yield title, matches.pop()
 
 
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for ca in a:
+        cur = [prev[0] + 1]
+        for j, cb in enumerate(b):
+            cur.append(min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
 def effect_matches(observed, expected):
-    """Allow one non-ASCII Latin OCR artifact between Japanese glyphs, never alter numbers."""
-    observed = _clean(observed)
-    return (observed == _clean(expected) or re.sub(
-        r"(?<=[ぁ-ヿ一-龯])[À-ÖØ-öø-ÿ](?=[ぁ-ヿ一-龯])", "", observed, count=1) == _clean(expected))
+    """Digit-, sign-, uppercase-ASCII-, and kanji-strict bounded OCR similarity for effect lines."""
+    obs = _clean(observed)
+    exp = _clean(expected)
+    if not obs or not exp:
+        return False
+    if obs == exp:
+        return True
+    if (
+        re.findall(r"[0-9+\-%]", obs) != re.findall(r"[0-9+\-%]", exp)
+        or re.findall(r"[A-Z]", obs) != re.findall(r"[A-Z]", exp)
+        or re.findall(r"[\u4e00-\u9fff]", obs) != re.findall(r"[\u4e00-\u9fff]", exp)
+    ):
+        return False
+    max_len = max(len(obs), len(exp))
+    min_len = min(len(obs), len(exp))
+    if max_len < 6 or min_len < 4:
+        return False
+    limit = 1 if max_len <= 8 else 2
+    return _edit_distance(obs, exp) <= limit and SequenceMatcher(None, obs, exp).ratio() >= 0.80
 
 
 def drink_effects(elements, title, lines):
