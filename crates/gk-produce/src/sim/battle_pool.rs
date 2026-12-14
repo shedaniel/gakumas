@@ -61,12 +61,19 @@ impl SimState<'_> {
             .as_ref()
             .is_none_or(|p| p.exceptions != exceptions)
         {
-            let (pool, exception_ids) = CardPool::build(&exceptions, &self.env.cards);
-            self.battle_pool = Some(Arc::new(Prepared {
-                exceptions,
-                exception_ids,
-                pool: Arc::new(pool),
-            }));
+            let slot = memo::active().map(|m| m.prepared.slot(format!("{exceptions:?}")));
+            let build = || {
+                let (pool, exception_ids) = CardPool::build(&exceptions, &self.env.cards);
+                Arc::new(Prepared {
+                    exceptions,
+                    exception_ids,
+                    pool: Arc::new(pool),
+                })
+            };
+            self.battle_pool = Some(match slot {
+                Some(slot) => slot.get_or_init(build).clone(),
+                None => build(),
+            });
         }
         let prepared = self.battle_pool.as_ref().unwrap();
         let mut exceptional = prepared.exception_ids.iter();

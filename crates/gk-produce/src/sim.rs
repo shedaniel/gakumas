@@ -22,6 +22,7 @@ mod event_menu;
 #[path = "campaign.rs"]
 mod campaign;
 mod battle_pool;
+pub(crate) mod memo;
 pub mod battle_terminal;
 use campaign::env_reward_required;
 
@@ -3042,58 +3043,105 @@ impl<'a> SimState<'a> {
                 key: fnv1a(&u.source),
             })
             .collect();
-        // Coupled keyed RNG: shuffles follow card identity and upgrade rolls have their own keyed
-        // streams, so two loadouts on one seed deal the same cards unless their decks differ.
-        // The upgrades are set before turn 1 is dealt so the opening hand rolls too.
-        let (mut s, brng) = build_keyed_state_with(pool, &deck_ids, &setup, battle_seed, true, |s| {
-            s.set_support_upgrades(&ups)
-        });
+        let slot = memo::active()
+            .filter(|_| self.battle_probe.is_none())
+            .map(|memo| {
+                memo.battles.slot(format!(
+                    "{:?}",
+                    (
+                        (&self.deck, &self.trained, &self.custom_rules, &self.drinks),
+                        (&setup, battle_seed, &ups, clear_score, perfect_score, &utility),
+                        (
+                            self.projecting,
+                            self.activity_validation,
+                            self.exam_rollouts,
+                            self.lesson_rollouts,
+                            self.deals,
+                            self.model.is_some()
+                        ),
+                    )
+                ))
+            });
+        let play = || {
+            // Coupled keyed RNG: shuffles follow card identity and upgrade rolls have their own keyed
+            // streams, so two loadouts on one seed deal the same cards unless their decks differ.
+            // The upgrades are set before turn 1 is dealt so the opening hand rolls too.
+            let (mut s, brng) = build_keyed_state_with(pool, &deck_ids, &setup, battle_seed, true, |s| {
+                s.set_support_upgrades(&ups)
+            });
 
-        let drink_slots: Vec<Option<Arc<Drink>>> = self
-            .drinks
-            .iter()
-            .filter_map(|n| self.env.drinks.get(n).cloned().map(|d| Some(Arc::new(d))))
-            .collect();
-        if !drink_slots.is_empty() {
-            s.set_drink_slots(drink_slots);
-        }
-        if is_lesson {
-            s.set_lesson(clear_score, perfect_score);
-        }
-        if let Some(u) = utility {
-            s.set_utility(Some(u));
-        }
+            let drink_slots: Vec<Option<Arc<Drink>>> = self
+                .drinks
+                .iter()
+                .filter_map(|n| self.env.drinks.get(n).cloned().map(|d| Some(Arc::new(d))))
+                .collect();
+            if !drink_slots.is_empty() {
+                s.set_drink_slots(drink_slots);
+            }
+            if is_lesson {
+                s.set_lesson(clear_score, perfect_score);
+            }
+            if let Some(u) = utility {
+                s.set_utility(Some(u));
+            }
 
-        let obj = if is_lesson {
-            Objective::Lesson
-        } else {
-            Objective::Mean
-        };
-        let rollouts_per_decision = match self.exam_rollouts {
-            Some(n) if !is_lesson => n.max(1),
-            _ => self.lesson_rollouts.unwrap_or((self.deals * 2).clamp(16, 48)).max(1),
-        };
-        let s = if self.projecting && !self.activity_validation {
-            early_shop::future_deck::play(s, brng, self.model)
-        } else {
-            let probe = self.battle_probe.as_deref().filter(|p| !self.projecting && p.week == self.week);
-            play_with_probe(s, brng, battle_seed, obj, rollouts_per_decision, self.model, probe)
-        };
+            let obj = if is_lesson {
+                Objective::Lesson
+            } else {
+                Objective::Mean
+            };
+            let rollouts_per_decision = match self.exam_rollouts {
+                Some(n) if !is_lesson => n.max(1),
+                _ => self
+                    .lesson_rollouts
+                    .unwrap_or((self.deals * 2).clamp(16, 48))
+                    .max(1),
+            };
+            let s = if self.projecting && !self.activity_validation {
+                early_shop::future_deck::play(s, brng, self.model)
+            } else {
+                let probe = self
+                    .battle_probe
+                    .as_deref()
+                    .filter(|p| !self.projecting && p.week == self.week);
+                play_with_probe(
+                    s,
+                    brng,
+                    battle_seed,
+                    obj,
+                    rollouts_per_decision,
+                    self.model,
+                    probe,
+                )
+            };
 
-        // Sync consumed P-drinks back into inventory.
-        let remaining_drinks: Vec<String> = s
-            .drinks
-            .iter()
-            .filter_map(|slot| slot.as_ref().map(|d| d.name.clone()))
-            .collect();
-        self.drinks = remaining_drinks;
+            // Sync consumed P-drinks back into inventory.
+            let remaining_drinks: Vec<String> = s
+                .drinks
+                .iter()
+                .filter_map(|slot| slot.as_ref().map(|d| d.name.clone()))
+                .collect();
 
-        let eff_hp = if clear_score.is_some() || perfect_score.is_some() {
-            lesson_effective_end_hp(&s)
-        } else {
-            s.stamina
+            let eff_hp = if clear_score.is_some() || perfect_score.is_some() {
+                lesson_effective_end_hp(&s)
+            } else {
+                s.stamina
+            };
+            (
+                (
+                    s.score,
+                    eff_hp.clamp(0, self.max_stamina),
+                    s.stamina.clamp(0, self.max_stamina),
+                ),
+                remaining_drinks,
+            )
         };
-        (s.score, eff_hp.clamp(0, self.max_stamina), s.stamina.clamp(0, self.max_stamina))
+        let (result, drinks) = match slot {
+            Some(slot) => slot.get_or_init(play).clone(),
+            None => play(),
+        };
+        self.drinks = drinks;
+        result
     }
 
     fn execute_school_week(&mut self, week: u32) -> (String, String) {

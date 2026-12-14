@@ -412,6 +412,74 @@ impl Request {
     }
 }
 
+// Seed, reward, environment, model and immutable configuration are scoped by
+// the cache. Shelf and training exclusions expire inside apply_root. Include
+// the remaining mutable state, excluding derived pool and write-only traces.
+fn continuation_key(s: &SimState<'_>) -> String {
+    format!(
+        "{:?}",
+        (
+            (
+                s.seed,
+                s.week,
+                s.rng,
+                s.world_rng,
+                s.proc_rng,
+                s.decision_counter,
+                &s.event_weeks
+            ),
+            (
+                s.stats,
+                &s.support,
+                s.stamina,
+                s.max_stamina,
+                s.min_hp_reached,
+                s.p_points
+            ),
+            (
+                &s.deck,
+                &s.trained,
+                &s.custom_rules,
+                &s.custom_picks,
+                &s.drinks,
+                &s.held_items,
+                s.signature_item_upgraded
+            ),
+            (
+                s.rests_used,
+                s.upgrade_count,
+                s.delete_count,
+                s.custom_count,
+                s.rerolls_left,
+                s.triggers
+            ),
+            (
+                &s.support_events,
+                &s.trig_counts,
+                &s.item_triggers,
+                &s.item_counts,
+                &s.exam_log
+            ),
+            (
+                s.lesson_pp_base,
+                s.lesson_stat,
+                s.projecting,
+                s.activity_sp,
+                s.deck_sp,
+                s.activity_validation,
+                &s.activity_decision
+            ),
+            (
+                s.deck_decisions,
+                s.deck_overrides,
+                s.deck_failures,
+                &s.challenge,
+                &s.textbook_lesson_effects
+            ),
+        )
+    )
+}
+
 pub fn evaluate(env: &ProduceSimEnv, r: Request) -> Result<Report, ProduceError> {
     evaluate_with_model(env, r, None)
 }
@@ -457,12 +525,36 @@ pub fn evaluate_with_model(
         .workers
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, jobs);
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+    // Drop each seed's memo as soon as all its jobs have claimed a reference.
+    let caches: Vec<_> = worlds
+        .iter()
+        .map(|_| Mutex::new((n, Some(Arc::new(memo::Memo::default())))))
+        .collect();
     let run = |job: usize| {
         let (s, reward) = &worlds[job / n];
-        let mut branch = s.clone();
-        r.apply_root(job % n, &mut branch)?;
-        let result = finish_run(branch, r.config.base_sp_rate, false, *reward, None)?;
-        Ok::<_, ProduceError>((result.eval_score, result.failed_week.is_none()))
+        let cache = {
+            let mut c = caches[job / n].lock().unwrap();
+            c.0 -= 1;
+            if c.0 == 0 {
+                c.1.take().unwrap()
+            } else {
+                c.1.as_ref().unwrap().clone()
+            }
+        };
+        memo::enter(cache.clone(), || {
+            let mut branch = s.clone();
+            r.apply_root(job % n, &mut branch)?;
+            let slot = cache.roots.slot(continuation_key(&branch));
+            slot.get_or_init(|| {
+                finish_run(branch, r.config.base_sp_rate, false, *reward, None)
+                    .map(|result| (result.eval_score, result.failed_week.is_none()))
+            })
+            .clone()
+        })
     };
     let mut ranked: Vec<_> = (0..n)
         .map(|index| Estimate {
@@ -475,28 +567,33 @@ pub fn evaluate_with_model(
             passes: 0,
         })
         .collect();
+    let next = AtomicUsize::new(0);
+    let slots: Vec<_> = (0..jobs).map(|_| OnceLock::new()).collect();
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
-            .map(|i| {
-                scope.spawn(move || {
-                    (i..jobs)
-                        .step_by(workers)
-                        .map(|j| run(j).map(|out| (j, out)))
-                        .collect::<Result<Vec<_>, _>>()
+            .map(|_| {
+                scope.spawn(|| {
+                    loop {
+                        let j = next.fetch_add(1, Ordering::Relaxed);
+                        if j >= jobs {
+                            break;
+                        }
+                        slots[j].set(run(j)).unwrap();
+                    }
                 })
             })
             .collect();
         for handle in handles {
-            for (job, (grade, passed)) in
-                handle.join().map_err(|_| invalid("worker panicked"))??
-            {
-                let e = &mut ranked[job % n];
-                e.grades[job / n] = grade;
-                e.passes += usize::from(passed);
-            }
+            handle.join().map_err(|_| invalid("worker panicked"))?;
         }
         Ok::<_, ProduceError>(())
     })?;
+    for (job, slot) in slots.into_iter().enumerate() {
+        let (grade, passed) = slot.into_inner().unwrap()?;
+        let e = &mut ranked[job % n];
+        e.grades[job / n] = grade;
+        e.passes += usize::from(passed);
+    }
     let grades = |e: &Estimate| e.grades.iter().map(|&g| f64::from(g)).collect::<Vec<_>>();
     let baseline = grades(&ranked[0]);
     for e in &mut ranked {
@@ -536,6 +633,38 @@ mod tests {
           "items":[],"drinks":[],"seeds":[15],
           "choices":[{"kind":"save"},{"kind":"card","name":"情熱ターン","price":50},{"kind":"delete","index":0,"price":100}]
         })).unwrap()
+    }
+
+    #[test]
+    fn continuation_requires_identical_streams_order_and_growth() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let base = w8().observed(&env, None).unwrap();
+        let key = continuation_key(&base);
+        let mut same = base.clone();
+        Choice::Save.apply(&mut same).unwrap();
+        assert_eq!(key, continuation_key(&same));
+        for change in [
+            (|s: &mut SimState| {
+                s.rng.next_u64();
+            }) as fn(&mut SimState),
+            |s| {
+                s.world_rng.next_u64();
+            },
+            |s| {
+                s.proc_rng.next_u64();
+            },
+            |s| s.deck.swap(0, 1),
+            |s| s.decision_counter += 1,
+            |s| s.support.para_bonus_pct.vo += 0.01,
+            |s| s.min_hp_reached -= 1,
+            |s| s.item_counts.push(1),
+        ] {
+            let mut changed = base.clone();
+            change(&mut changed);
+            assert_ne!(key, continuation_key(&changed));
+        }
     }
 
     #[test]

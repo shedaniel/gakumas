@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use gk_exam::{
-    BattleUtility, CardPool, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, ScoreCurve,
+    BattleUtility, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, ScoreCurve,
     StageSetup, build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks,
     weights_for,
 };
@@ -42,7 +42,7 @@ pub const DEFAULT_OIKOMI_FLOOR_RATIO: f64 = 0.55;
 const TYPES: [&str; 3] = ["vo", "da", "vi"];
 
 /// Errors returned by produce decision & evaluation routines.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum ProduceError {
     #[error("state_cfg must contain a non-empty `deck`")]
     EmptyDeck,
@@ -682,7 +682,11 @@ pub(crate) fn rollout_resolved_decks_coupled(
     };
 
     // Fast direct delegation to `gk_exam::rollout_decks` when no drinks or lesson flags apply.
-    if norm.drinks.is_empty() && !norm.is_lesson && norm.after_acquisition.is_none() {
+    if crate::sim::memo::active().is_none()
+        && norm.drinks.is_empty()
+        && !norm.is_lesson
+        && norm.after_acquisition.is_none()
+    {
         return Ok(rollout_decks(
             effective_lib,
             resolved_decks,
@@ -697,14 +701,16 @@ pub(crate) fn rollout_resolved_decks_coupled(
 
     let drink_slots = resolve_drink_slots(&norm.drinks, drinks)?;
 
-    // Build one shared CardPool & PoolVocabMap across all candidate decks.
-    let mut all_deck_cards: Vec<Card> = Vec::new();
-    for d in resolved_decks {
-        all_deck_cards.extend(d.iter().cloned());
-    }
-    let (pool, all_ids) = CardPool::build(&all_deck_cards, effective_lib);
-    let pool = Arc::new(pool);
-    let pool_map = model.map(|m| m.map_pool(&pool));
+    let cache = crate::sim::memo::active();
+    let (compiled, all_ids) = crate::sim::memo::prepare(
+        cache.as_deref(),
+        resolved_decks,
+        effective_lib,
+        &norm.custom_cards,
+        model,
+    );
+    let pool = compiled.pool.clone();
+    let pool_map = compiled.map.as_ref();
 
     let mut deck_id_slices: Vec<&[gk_exam::CardId]> = Vec::with_capacity(resolved_decks.len());
     let mut off = 0;
@@ -722,36 +728,55 @@ pub(crate) fn rollout_resolved_decks_coupled(
     let eval_one = |deck_ids: &[gk_exam::CardId]| -> DeckEvalRow {
         // An unchanged duplicate, upgrade, deletion or skip doesn't advance
         // acquisition counters. Only the actual added copy gets the next buff.
-        let setup = norm.after_acquisition.as_ref()
-            .filter(|_| deck_ids.len() > norm.deck.len()).unwrap_or(setup);
-        let mut scratch = model.map(DistillScratch::new);
-        let mut scores = Vec::with_capacity(deals);
-        for k in 0..deals {
-            let (mut s, mut rng) =
-                build_keyed_state(Arc::clone(&pool), deck_ids, setup, seed0 + k as u64, true);
-            if !drink_slots.is_empty() {
-                s.set_drink_slots(drink_slots.clone());
+        let setup = norm
+            .after_acquisition
+            .as_ref()
+            .filter(|_| deck_ids.len() > norm.deck.len())
+            .unwrap_or(setup);
+        let compute = || {
+            let mut scratch = model.map(DistillScratch::new);
+            let mut scores = Vec::with_capacity(deals);
+            for k in 0..deals {
+                let (mut s, mut rng) =
+                    build_keyed_state(Arc::clone(&pool), deck_ids, setup, seed0 + k as u64, true);
+                if !drink_slots.is_empty() {
+                    s.set_drink_slots(drink_slots.clone());
+                }
+                if is_lesson {
+                    s.set_lesson(clear_score, perfect_score);
+                }
+                let policy = match (model, pool_map) {
+                    (Some(m), Some(map)) => RolloutPolicy::Distilled {
+                        model: m,
+                        map,
+                        eps: 0.0,
+                        horizon: 0,
+                    },
+                    _ => RolloutPolicy::Heuristic {
+                        weights: weights_for(&s),
+                        eps: 0.0,
+                        depth: 1,
+                    },
+                };
+                let v = playout_with_policy(&mut s, &mut rng, policy, scratch.as_mut(), None);
+                scores.push(v);
             }
-            if is_lesson {
-                s.set_lesson(clear_score, perfect_score);
-            }
-            let policy = match (model, pool_map.as_ref()) {
-                (Some(m), Some(map)) => RolloutPolicy::Distilled {
-                    model: m,
-                    map,
-                    eps: 0.0,
-                    horizon: 0,
-                },
-                _ => RolloutPolicy::Heuristic {
-                    weights: weights_for(&s),
-                    eps: 0.0,
-                    depth: 1,
-                },
-            };
-            let v = playout_with_policy(&mut s, &mut rng, policy, scratch.as_mut(), None);
-            scores.push(v);
+            summarize_scores(scores)
+        };
+        if let Some(cache) = &cache {
+            cache.row(
+                &compiled,
+                deck_ids,
+                setup,
+                &drink_slots,
+                (is_lesson, clear_score, perfect_score),
+                seed0,
+                deals,
+                compute,
+            )
+        } else {
+            compute()
         }
-        summarize_scores(scores)
     };
 
     let eff_workers = workers.min(resolved_decks.len());
@@ -764,17 +789,10 @@ pub(crate) fn rollout_resolved_decks_coupled(
         let mut handles = Vec::with_capacity(eff_workers);
         for slice_chunk in deck_id_slices.chunks(chunk) {
             let eval_ref = &eval_one;
-            handles.push(scope.spawn(move || {
-                slice_chunk
-                    .iter()
-                    .map(|ids| eval_ref(ids))
-                    .collect::<Vec<_>>()
-            }));
+            handles
+                .push(scope.spawn(move || slice_chunk.iter().map(|ids| eval_ref(ids)).collect::<Vec<_>>()));
         }
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect()
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     }))
 }
 
@@ -955,9 +973,16 @@ fn rollout_drinks_coupled(
         resolved_slots.push(resolve_drink_slots(dl, drinks)?);
     }
 
-    let (pool, deck_ids) = CardPool::build(&deck_cards, effective_lib);
-    let pool = Arc::new(pool);
-    let pool_map = model.map(|m| m.map_pool(&pool));
+    let cache = crate::sim::memo::active();
+    let (compiled, deck_ids) = crate::sim::memo::prepare(
+        cache.as_deref(),
+        std::slice::from_ref(&deck_cards),
+        effective_lib,
+        &norm.custom_cards,
+        model,
+    );
+    let pool = compiled.pool.clone();
+    let pool_map = compiled.map.as_ref();
 
     let is_lesson = norm.is_lesson;
     let clear_score = norm.clear_score;
@@ -967,34 +992,50 @@ fn rollout_drinks_coupled(
     let deck_ids_ref = deck_ids.as_slice();
 
     let eval_loadout = |slots: &[Option<Arc<Drink>>]| -> DeckEvalRow {
-        let mut scratch = model.map(DistillScratch::new);
-        let mut scores = Vec::with_capacity(deals);
-        for k in 0..deals {
-            let (mut s, mut rng) =
-                build_keyed_state(Arc::clone(&pool), deck_ids_ref, setup, seed0 + k as u64, true);
-            if !slots.is_empty() {
-                s.set_drink_slots(slots.to_vec());
+        let compute = || {
+            let mut scratch = model.map(DistillScratch::new);
+            let mut scores = Vec::with_capacity(deals);
+            for k in 0..deals {
+                let (mut s, mut rng) =
+                    build_keyed_state(Arc::clone(&pool), deck_ids_ref, setup, seed0 + k as u64, true);
+                if !slots.is_empty() {
+                    s.set_drink_slots(slots.to_vec());
+                }
+                if is_lesson {
+                    s.set_lesson(clear_score, perfect_score);
+                }
+                let policy = match (model, pool_map) {
+                    (Some(m), Some(map)) => RolloutPolicy::Distilled {
+                        model: m,
+                        map,
+                        eps: 0.0,
+                        horizon: 0,
+                    },
+                    _ => RolloutPolicy::Heuristic {
+                        weights: weights_for(&s),
+                        eps: 0.0,
+                        depth: 1,
+                    },
+                };
+                let v = playout_with_policy(&mut s, &mut rng, policy, scratch.as_mut(), None);
+                scores.push(v);
             }
-            if is_lesson {
-                s.set_lesson(clear_score, perfect_score);
-            }
-            let policy = match (model, pool_map.as_ref()) {
-                (Some(m), Some(map)) => RolloutPolicy::Distilled {
-                    model: m,
-                    map,
-                    eps: 0.0,
-                    horizon: 0,
-                },
-                _ => RolloutPolicy::Heuristic {
-                    weights: weights_for(&s),
-                    eps: 0.0,
-                    depth: 1,
-                },
-            };
-            let v = playout_with_policy(&mut s, &mut rng, policy, scratch.as_mut(), None);
-            scores.push(v);
+            summarize_scores(scores)
+        };
+        if let Some(cache) = &cache {
+            cache.row(
+                &compiled,
+                deck_ids_ref,
+                setup,
+                slots,
+                (is_lesson, clear_score, perfect_score),
+                seed0,
+                deals,
+                compute,
+            )
+        } else {
+            compute()
         }
-        summarize_scores(scores)
     };
 
     let eff_workers = workers.min(resolved_slots.len());
@@ -1007,17 +1048,9 @@ fn rollout_drinks_coupled(
         let mut handles = Vec::with_capacity(eff_workers);
         for slot_chunk in resolved_slots.chunks(chunk) {
             let eval_ref = &eval_loadout;
-            handles.push(scope.spawn(move || {
-                slot_chunk
-                    .iter()
-                    .map(|sl| eval_ref(sl))
-                    .collect::<Vec<_>>()
-            }));
+            handles.push(scope.spawn(move || slot_chunk.iter().map(|sl| eval_ref(sl)).collect::<Vec<_>>()));
         }
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect()
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     }))
 }
 

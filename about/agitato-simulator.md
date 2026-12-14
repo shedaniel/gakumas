@@ -27,3 +27,11 @@ W3 Visual runs 32 high. Two early +16 bonuses count cards that grant 絶好調 t
 The simulator now prepares the card library once and shares it across battles until a change such as training requires new definitions. Each battle still plays out independently with the same search budget. The [offline comparison](../docs/setup.md#compare-campaign-card-pool-reuse) checks the complete campaign record, including exam results and weekly decisions.
 
 A separate offline replay can now try each legal move at one simulated battle decision and show how each campaign ends. It reuses the same hidden deal. That answers what would have happened in that particular simulation. It cannot tell us which move is best across unknown deals in a live game.
+
+### Comparing choices through the final exam
+
+Workers take the next available choice and seed as soon as they finish. Each result goes back into its original slot, so a faster worker cannot change the order of paired grades. Within a seed, choices that reach the same campaign state and random streams can share the remaining run. Identical battle and deck evaluations can also share results, including which drinks remain. The simulator discards this work after the seed finishes.
+
+The [offline check](../docs/setup.md#verify-terminal-comparisons-against-wave-4) compares the winner, ranking, pass counts and every grade against saved runs through Week 18 with 128 exam rollouts.
+
+Across the Wave 4 samples, all 256 venue grades and 672 shop grades matched. At 12 workers the W8 shop took 843 seconds versus 1,059 recorded, using 6,624 versus 9,575 CPU seconds. The W17 venue took 125 and 94 seconds in two runs versus 119 recorded. Both runs used more CPU time than the original (877 and 855 versus 755 seconds). Host load varied and the originals ran under a profiler, so the venue timings do not establish a consistent speedup. One worker reproduced the same venue results.

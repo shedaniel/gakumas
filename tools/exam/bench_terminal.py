@@ -1,0 +1,72 @@
+"""Replay a Wave 4 terminal comparison against the selected Rust extension."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import time
+
+
+def verify(base, result):
+    expected = base["ranked"]
+    actual = result["ranked"]
+    seeds = base["request"]["seeds"]
+    choices = len(base["request"]["choices"])
+    if sorted(row["index"] for row in expected) != list(range(choices)):
+        raise ValueError("incomplete baseline")
+    if result["best_index"] != base["best_index"] or [
+        row["index"] for row in actual
+    ] != [row["index"] for row in expected]:
+        raise AssertionError("best_index or ranked order differs")
+    errors = []
+    for ref, row in zip(expected, actual, strict=True):
+        index = ref["index"]
+        if ref["passes"] != row["passes"]:
+            errors.append((index, "passes", ref["passes"], row["passes"]))
+        for seed, a, b in zip(seeds, ref["grades"], row["grades"], strict=True):
+            if a != b:
+                errors.append((index, seed, a, b))
+    if errors:
+        raise AssertionError(f"{len(errors)} mismatches, first 10 {errors[:10]}")
+    return len(seeds) * choices
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("--workers", type=int)
+    args = parser.parse_args()
+    base = json.loads(args.baseline.read_text())
+    request = base["request"]
+    workers = base["workers"] if args.workers is None else args.workers
+    if not 1 <= workers <= len(request["choices"]) * len(request["seeds"]):
+        parser.error("workers must be between 1 and the job count")
+    request["workers"] = workers
+    spec = importlib.util.spec_from_file_location("gk_py", os.environ["GK_PY_SO"])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if hashlib.sha256(Path(base["model"]).read_bytes()).hexdigest() != base["model_sha256"]:
+        raise ValueError("policy model differs from baseline")
+    model = module.PyDistillModel.load(base["model"])
+    start = time.perf_counter()
+    cpu_start = time.process_time()
+    result = module.produce_terminal(
+        base["master"], base["rules"], json.dumps(request, ensure_ascii=False),
+        json.dumps(base["setup"], ensure_ascii=False), model,
+    )
+    elapsed = time.perf_counter() - start
+    cpu = time.process_time() - cpu_start
+    count = verify(base, result)
+    print(json.dumps(dict(
+        baseline=args.baseline.name, workers=workers, grades=count, mismatches=0,
+        elapsed_seconds=elapsed, cpu_seconds=cpu,
+        baseline_workers=base["workers"], baseline_seconds=base["elapsed_seconds"],
+        baseline_cpu_seconds=base["cpu_seconds"],
+        speedup=base["elapsed_seconds"] / elapsed, cpu_speedup=base["cpu_seconds"] / cpu,
+    )))
+
+
+if __name__ == "__main__":
+    main()

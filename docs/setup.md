@@ -1478,3 +1478,24 @@ PYTHONPATH="$PWD" uv run --offline --no-sync --with pytest --with httpx -- pytho
 ```
 
 For live battle pile restoration, run `cd server && uv run --no-sync --with pytest pytest tests/agent/test_challenge_battle.py -q` after installing the server environment. This uses synthetic scans and does not touch the game.
+
+### Verify terminal comparisons against Wave 4
+
+Use the saved Wave 4 results from `/home/shedaniel/.t3/projects/gakumas/tmp/wave4-baseline` or a restored copy. Each JSON needs the original request and setup, master and rules paths, model path and SHA-256, worker count, elapsed and CPU seconds, winner and complete ranked rows. Restore the corresponding inventory beside the master directory. On another machine relocate the three paths in a copy of the JSON. The verifier reads these paths directly. Use the results files without the `_profile` suffix.
+
+From the repository root, with the server Python environment installed, run the following offline.
+
+```bash
+export GK_DATA=/media/gakumas/data
+export UV_PROJECT_ENVIRONMENT=/home/shedaniel/.t3/projects/gakumas/server/.venv
+export GK_PY_SO="$PWD/target/release/libgk_py.so"
+baseline=/home/shedaniel/.t3/projects/gakumas/tmp/wave4-baseline
+cargo build --release -p gk-py
+"$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/bench_terminal.py "$baseline/w17_venue.json" --workers 12
+"$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/bench_terminal.py "$baseline/w17_venue.json" --workers 1
+"$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/bench_terminal.py "$baseline/w8_shop.json" --workers 12
+"$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/bench_terminal.py "$baseline/w17_shop.json" --workers 12
+cargo test -p gk-produce
+```
+
+The [verifier](../tools/exam/bench_terminal.py) defaults to the saved worker count. It checks the model digest and fails on any changed winner, rank order, pass count or individual integer grade. The timed interval covers request serialization and the extension call. Wall and process CPU ratios use the saved timings, even for the single-worker run. Compare speed at matched worker counts and account for host load and profiling overhead in the originals.
