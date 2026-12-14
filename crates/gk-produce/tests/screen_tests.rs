@@ -2944,3 +2944,55 @@ fn outing_event_choice_assembles_loose_4line_text_tooltip() {
     assert!(unselected.choice_tooltips.is_empty());
     assert_eq!(unselected.tooltip_text, None);
 }
+
+#[test]
+fn upgraded_card_reveal_with_base_tile_classifies_as_popup_reward() {
+    let cat = ScreenCatalog::from_names(
+        &["なりきりデビル".to_string(), "なりきりデビル+".to_string()],
+        &[],
+        &[],
+    );
+    let opts = InspectOptions::default();
+
+    let seq351 = vec![
+        el_state("button", "中間まで 6週", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "300 審查基準", 0.7352, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "なりきりデビル+", 0.1056, 0.6604, 0.7907, 0.0448, "primary"),
+        el("text", "45/45", 0.4556, 0.0500, 0.1426, 0.0281),
+        el("text", "30", 0.5389, 0.0833, 0.0722, 0.0292),
+        el("text", "なりきりデビル+", 0.3759, 0.6188, 0.2519, 0.0240),
+        el("text", "集中消費2", 0.1796, 0.7146, 0.1685, 0.0250),
+        el("text", "3ターン目以降の場合、使用可", 0.1167, 0.7427, 0.4611, 0.0240),
+        el("text", "好調増加量追加+2(3ターン)", 0.1889, 0.7698, 0.5130, 0.0271),
+        el("text", "好調4ターン", 0.3889, 0.7990, 0.2500, 0.0250),
+        el("text", "重複不可レッスン中1回", 0.1148, 0.8271, 0.3741, 0.0250),
+        el("tile", "なりきりデビル", 0.3500, 0.4250, 0.3037, 0.1906),
+    ];
+    assert!(parse_event_choices(&seq351).choices.is_empty());
+    let info351 = inspect_produce_screen(&seq351, &cat, opts);
+    assert_eq!(info351.kind, ScreenKind::PopupReward);
+    assert!(info351.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info351.acquired_card.as_deref(), Some("なりきりデビル+"));
+
+    let mut seq343 = seq351.clone();
+    seq343[5] = el_state("button", "なりきりデビル+", 0.3519, 0.6031, 0.3000, 0.0458, "secondary");
+    assert!(parse_event_choices(&seq343).choices.is_empty());
+    let info343 = inspect_produce_screen(&seq343, &cat, opts);
+    assert_eq!(info343.kind, ScreenKind::PopupReward);
+    assert!(info343.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info343.acquired_card.as_deref(), Some("なりきりデビル+"));
+}
+
+#[test]
+fn parse_week_status_joins_split_top_left_exam_counter() {
+    let seq311 = vec![
+        el_state("button", "300 審查基準", 0.7352, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "中間まで", 0.0944, 0.0281, 0.1222, 0.0219),
+        el("text", "45/45", 0.4111, 0.0385, 0.1907, 0.0292),
+        el("text", "6週", 0.1037, 0.0604, 0.1130, 0.0448),
+    ];
+    let ws = parse_week_status(&seq311, 18, 10);
+    assert_eq!(ws.week, Some(4));
+    assert_eq!(ws.weeks_to_exam, Some(6));
+    assert_eq!(ws.weeks_remaining, Some(14));
+}

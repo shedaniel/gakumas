@@ -4777,7 +4777,7 @@ pub fn inspect_produce_screen(
                 let unique_cands: HashSet<String> = parse_card_offers(items, catalog)
                     .candidates
                     .into_iter()
-                    .map(|c| c.name)
+                    .map(|c| base_card_name(&c.name).to_string())
                     .collect();
                 if unique_cands.len() <= 1 {
                     extracted_card = Some(card_popup_name);
@@ -6207,18 +6207,44 @@ pub fn parse_week_status(
     };
 
     let joined = all_clean_texts(items).join(" ");
+    let mut top_left_items: Vec<(f64, f64, String)> = items
+        .iter()
+        .filter(|e| {
+            matches!(e.kind.as_str(), "button" | "text")
+                && e.centre()[0] < 0.30
+                && e.centre()[1] < 0.16
+        })
+        .filter_map(|e| {
+            let ct = clean_text(&e.text);
+            if ct.is_empty() {
+                None
+            } else {
+                Some((e.centre()[1], e.box_or_default()[0] as f64, ct))
+            }
+        })
+        .collect();
+    top_left_items.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let top_left_joined = top_left_items
+        .into_iter()
+        .map(|(_, _, t)| t)
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut week: Option<u32> = None;
     let mut weeks_remaining: Option<u32> = None;
     let mut weeks_to_exam: Option<u32> = None;
     let mut phase = "unknown".to_string();
 
-    if let Some(rem_exam) = find_exam_weeks_re(&joined, "中間") {
+    if let Some(rem_exam) = find_exam_weeks_re(&joined, "中間")
+        .or_else(|| find_exam_weeks_re(&top_left_joined, "中間"))
+    {
         phase = "midterm".to_string();
         weeks_to_exam = Some(rem_exam);
         let wk = midterm_week.saturating_sub(rem_exam).max(1);
         week = Some(wk);
         weeks_remaining = Some(total_weeks.saturating_sub(wk));
-    } else if let Some(rem_exam) = find_exam_weeks_re(&joined, "最終") {
+    } else if let Some(rem_exam) = find_exam_weeks_re(&joined, "最終")
+        .or_else(|| find_exam_weeks_re(&top_left_joined, "最終"))
+    {
         phase = "final".to_string();
         weeks_to_exam = Some(rem_exam);
         let wk = total_weeks.saturating_sub(rem_exam).max(1);
@@ -8564,9 +8590,10 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         .map(|e| e.centre()[1])
         .collect();
 
-    let has_centered_reveal_tile = items.iter().any(|e| {
+    let centered_reveal_tile_base: Option<String> = items.iter().find_map(|e| {
         let [cx, cy] = e.centre();
-        e.kind == "tile" && (0.25..=0.75).contains(&cx) && (0.32..=0.66).contains(&cy)
+        (e.kind == "tile" && (0.25..=0.75).contains(&cx) && (0.32..=0.66).contains(&cy))
+            .then(|| base_card_name(&clean_text(&e.text)).to_string())
     });
 
     let mut raw_choices: Vec<usize> = Vec::new();
@@ -8591,17 +8618,20 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
             continue;
         }
         let cy = e.centre()[1];
-        if has_centered_reveal_tile
-            && (0.56..=0.78).contains(&cy)
-            && e.state != "primary"
-            && (matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
-                || match_trouble_card_name(
-                    strip_trailing_badge_suffix(ct.trim_matches(is_pitem_title_trim_char).trim())
-                        .trim(),
+        if let Some(ref tile_base) = centered_reveal_tile_base {
+            if (0.56..=0.78).contains(&cy) {
+                let stripped = strip_trailing_badge_suffix(
+                    ct.trim_matches(is_pitem_title_trim_char).trim(),
                 )
-                .is_some())
-        {
-            continue;
+                .trim();
+                let is_non_primary_reveal = e.state != "primary"
+                    && (matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
+                        || match_trouble_card_name(stripped).is_some());
+                let matches_tile_card = !tile_base.is_empty() && base_card_name(stripped) == tile_base;
+                if is_non_primary_reveal || matches_tile_card {
+                    continue;
+                }
+            }
         }
         let b = e.box_or_default();
         if e.state != "primary"

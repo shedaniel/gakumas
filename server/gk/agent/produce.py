@@ -3767,10 +3767,32 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
             return primary[0]
     if any(c in cues for c in ("card_popup", "pitem_popup")) and len(v.all("tile")) == 1:
         tile = v.all("tile")[0]
-        name = resolve.rules_canonical("card", tile.text) if tile.text else None
-        titles = [e for e in v.all("text") if e.state != "dim" and _clean(e.text) == name]
-        if (name and len(titles) == 1 and len(primary) == 1 and _clean(primary[0].text) == name
-                and any("レッスン中1回" in _clean(e.text) for e in v.all("text"))):
+        tile_name = resolve.rules_canonical("card", tile.text) if tile.text else None
+        raw_acquired = report["parsed"].get("acquired_card") or ""
+        acquired = resolve.rules_canonical("card", raw_acquired) if raw_acquired else None
+        name = (
+            acquired
+            if acquired and (not tile_name or _clean(acquired).removesuffix("+") == _clean(tile_name).removesuffix("+"))
+            else tile_name
+        )
+        titles = [
+            e for e in v.elements
+            if e.kind in ("text", "button")
+            and e.state != "dim"
+            and (not primary or e is not primary[0])
+            and _clean(e.text) == _clean(name or "")
+        ]
+        if (
+            name
+            and len(titles) == 1
+            and len(primary) == 1
+            and _clean(primary[0].text) == _clean(name)
+            and any(
+                any(tok in _clean(e.text) for tok in ("レッスン中1回", "重複不可", "消去"))
+                for e in v.elements
+                if e.kind in ("text", "button")
+            )
+        ):
             return titles[0]
     if primary:
         return None
@@ -4621,6 +4643,14 @@ def scout_scene(
             st.weeks_remaining = max(0, st.total_weeks - st.week)
             if st.week <= st.midterm_week:
                 st.weeks_to_exam = max(0, st.midterm_week - st.week)
+        elif info.kind in ("popup_reward", "event_choice", "drink_pick", "card_pick", "upgrade_pick", "change_pick"):
+            ws_hud = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
+            if ws_hud.week is not None and ws_hud.week == st.week + 1:
+                st.week = ws_hud.week
+                if ws_hud.weeks_remaining is not None:
+                    st.weeks_remaining = ws_hud.weeks_remaining
+                if ws_hud.weeks_to_exam is not None:
+                    st.weeks_to_exam = ws_hud.weeks_to_exam
 
     result: dict[str, Any] = {
         "screen": info.kind,
@@ -5733,17 +5763,21 @@ def scout_scene(
             if last.get("action") == "dismiss_popup" and last.get("acquired_card") == card_popup_name:
                 result["recommendation"] = {"action": "wait_reward_transition"}
                 return result
-            if state is not None and not legend_reward.is_receipt(st, card_popup_name):
-                # The Rust screen catalogue recognizes some trouble titles outside the rule DB.
-                # Preserve an explicit one-use receipt rather than guessing a similar named card.
-                lines = {_clean(e.text).lstrip("・") for e in v.elements if e.kind in ("button", "text")}
-                if (not resolve.rules_canonical("card", card_popup_name) and _clean(card_popup_name) in lines
-                        and "使用時、消去" in lines):
-                    st.deck.append(card_popup_name)
-                    st.note_card_acquired()
-                else:
-                    st.add_card(card_popup_name)
             result["parsed"]["acquired_card"] = card_popup_name
+
+        def _apply_card_popup_grant() -> None:
+            if not card_popup_name or state is None or legend_reward.is_receipt(st, card_popup_name):
+                return
+            # The Rust screen catalogue recognizes some trouble titles outside the rule DB.
+            # Preserve an explicit one-use receipt rather than guessing a similar named card.
+            lines = {_clean(e.text).lstrip("・") for e in v.elements if e.kind in ("button", "text")}
+            if (not resolve.rules_canonical("card", card_popup_name) and _clean(card_popup_name) in lines
+                    and "使用時、消去" in lines):
+                st.deck.append(card_popup_name)
+                st.note_card_acquired()
+            else:
+                st.add_card(card_popup_name)
+
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
             "判定" in info.cues
@@ -5776,6 +5810,7 @@ def scout_scene(
                     "point": list(gift_el.centre),
                     "reason": f"open {cue} gift/reward",
                 }
+                _apply_card_popup_grant()
                 return result
             # The title alone does not locate a gift box.
             return result
@@ -5786,6 +5821,7 @@ def scout_scene(
                 "point": list(gift_el.centre),
                 "reason": f"open {cue} reward banner",
             }
+            _apply_card_popup_grant()
             return result
         if tap_next_el is not None:
             result["planned_tap"] = {
@@ -5793,6 +5829,7 @@ def scout_scene(
                 "point": list(tap_next_el.centre),
                 "reason": f"advance popup ({cue})",
             }
+            _apply_card_popup_grant()
             return result
         if "stat_gain" in info.cues:
             lines = [e for e in v.elements if e.kind in ("button", "text") and "上昇した" in _clean(e.text)]
@@ -5819,11 +5856,13 @@ def scout_scene(
                     "point": list(banner_btn.centre),
                     "reason": f"advance post-produce banner ({cue})",
                 }
+                _apply_card_popup_grant()
                 return result
         line = _reward_line(v, result)
         if line is not None:
             result["planned_tap"] = {"label": line.text, "point": list(line.centre),
                                      "reason": f"dismiss reward popup ({cue})"}
+            _apply_card_popup_grant()
         return result
 
     if info.kind == "setup_modal":

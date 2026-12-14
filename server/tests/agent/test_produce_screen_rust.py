@@ -900,3 +900,79 @@ def test_battle_skip_d_and_turn_typos_rust_classification() -> None:
     assert info2.kind == "lesson_or_exam"
     assert info2.battle_turns_left == 10
     assert info2.lesson_clear_target == 120
+
+
+def test_upgraded_card_reveal_popup_seq343_and_seq351_and_split_week_counter(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    from gk.config import CONFIG
+
+    data = CONFIG.data
+    assert (data / "master/produce_hajime_legend.json").is_file()
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    ev_path = data / "produce/evidence/20261214-200911-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    archived: dict[int, View] = {}
+    if ev_path.is_file():
+        for raw in ev_path.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene" and row.get("seq") in (311, 343, 351):
+                archived[int(row["seq"])] = produce._as_view(row["scene"])
+
+    seq311 = archived.get(311) or _view(
+        _el("button", "300 審查基準", 0.7352, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("text", "中間まで", 0.0944, 0.0281, 0.1222, 0.0219),
+        _el("text", "45/45", 0.4111, 0.0385, 0.1907, 0.0292),
+        _el("text", "6週", 0.1037, 0.0604, 0.1130, 0.0448),
+    )
+    ws311 = produce.parse_week_status(seq311, total_weeks=18, midterm_week=10)
+    assert ws311.week == 4
+    assert ws311.weeks_to_exam == 6
+
+    seq351 = archived.get(351) or _view(
+        _el("button", "中間まで 6週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "300 審查基準", 0.7352, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "なりきりデビル+", 0.1056, 0.6604, 0.7907, 0.0448, state="primary"),
+        _el("text", "45/45", 0.4556, 0.0500, 0.1426, 0.0281),
+        _el("text", "30", 0.5389, 0.0833, 0.0722, 0.0292),
+        _el("text", "なりきりデビル+", 0.3759, 0.6188, 0.2519, 0.0240),
+        _el("text", "集中消費2", 0.1796, 0.7146, 0.1685, 0.0250),
+        _el("text", "3ターン目以降の場合、使用可", 0.1167, 0.7427, 0.4611, 0.0240),
+        _el("text", "好調増加量追加+2(3ターン)", 0.1889, 0.7698, 0.5130, 0.0271),
+        _el("text", "好調4ターン", 0.3889, 0.7990, 0.2500, 0.0250),
+        _el("text", "重複不可レッスン中1回", 0.1148, 0.8271, 0.3741, 0.0250),
+        _el("tile", "なりきりデビル", 0.3500, 0.4250, 0.3037, 0.1906),
+    )
+    seq343 = archived.get(343) or View(
+        [
+            _el("button", "なりきりデビル+", 0.3519, 0.6031, 0.3000, 0.0458, state="secondary")
+            if e.kind == "text" and produce._clean(e.text) == "なりきりデビル+"
+            else e
+            for e in seq351.elements
+        ],
+        ts=343.0,
+    )
+
+    for tag, scene in (("seq351", seq351), ("seq343", seq343)):
+        st = produce.ProduceState(run_id=f"w4-reveal-{tag}", week=3, plan="センス", dry_run=False)
+        guard = produce.ProduceGuard()
+        rep = produce.scout_scene(scene, st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert "card_popup" in rep["screen_info"]["cues"]
+        assert rep["parsed"]["acquired_card"] == "なりきりデビル+"
+        assert st.week == 4
+        assert st.deck.count("なりきりデビル+") == 1
+        assert rep["planned_tap"] is not None
+        assert "なりきりデビル+" in rep["planned_tap"]["label"]
+        assert produce._anchored_tap(scene, rep["planned_tap"])
+        assert guard.check_tap(scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+        st.history.append({**rep, "week": st.week})
+        rep2 = produce.scout_scene(
+            View(scene.elements, ts=scene.ts + 1.0),
+            st,
+            guard=guard,
+        )
+        assert rep2["screen"] == "popup_reward"
+        assert rep2["recommendation"]["action"] == "wait_reward_transition"
+        assert rep2["planned_tap"] is None
+        assert st.deck.count("なりきりデビル+") == 1
