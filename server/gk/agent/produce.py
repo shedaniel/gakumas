@@ -3808,6 +3808,75 @@ async def _verify_growth(r: Run, v: View, state: ProduceState) -> None:
         state.growth_reading = candidate
 
 
+_EVENT_TOOLTIP_HINTS: tuple[str, ...] = (
+    "体力", "元気", "Pポイント", "スキルカード", "Pドリンク", "Pアイテム",
+    "ボーカル", "ダンス", "ビジュアル", "上昇", "減少", "獲得",
+    "強化", "チェンジ", "削除", "トラブル", "トラプル", "ランダム",
+)
+
+
+async def _reread_event_tooltip(r: Run, v: View) -> View | None:
+    """Re-read a wide multi-line event preview tooltip via a padded frame crop when OCR misordered rows."""
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if not reader or not hasattr(r, "frame") or v.dialog:
+        return None
+    parsed = parse_event_screen(v)
+    if not parsed.choices or parsed.choice_tooltips or parsed.tooltip_text:
+        return None
+    min_choice_cy = min(c.centre[1] for c in parsed.choices)
+    candidates = [
+        el for el in v.elements
+        if el.kind == "button"
+        and el.state != "primary"
+        and el.box[0] < 0.25
+        and el.box[2] >= 0.45
+        and el.box[3] >= 0.07
+        and 0.32 <= el.centre[1] <= 0.54
+        and el.centre[1] < min_choice_cy
+        and any(tok in _clean(el.text) for tok in _EVENT_TOOLTIP_HINTS)
+    ]
+    if len(candidates) != 1:
+        return None
+    btn = candidates[0]
+    from gk.agent.actions import Failed
+    try:
+        frame = await r.frame()
+    except (Failed, OSError, TimeoutError):
+        return None
+    if frame is None or getattr(frame, "ndim", 0) < 2:
+        return None
+    fh, fw = frame.shape[:2]
+    x0 = max(0, int(math.floor(btn.box[0] * fw)))
+    y0 = max(0, int(math.floor(btn.box[1] * fh)))
+    x1 = min(fw, int(math.ceil((btn.box[0] + btn.box[2]) * fw)))
+    y1 = min(fh, int(math.ceil((btn.box[1] + btn.box[3]) * fh)))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    import cv2
+    from gk.agent import vision
+    crop = frame[y0:y1, x0:x1]
+    padded = cv2.copyMakeBorder(crop, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
+    scene = await asyncio.to_thread(reader, padded)
+    items = [
+        item for item in ((scene or {}).get("elements") or ())
+        if isinstance(item, Mapping)
+        and item.get("kind") in ("text", "button")
+        and (item.get("text") or "").strip()
+        and len(item.get("box") or ()) == 4
+        and item["box"][2] > 0 and item["box"][3] > 0
+    ]
+    if not items:
+        return None
+    ordered = vision.order_reading_rows(items, row_tol=0.5)
+    joined = " ".join(str(item.get("text") or "").strip() for item in ordered).strip()
+    if not joined or _clean(joined) == _clean(btn.text):
+        return None
+    return View(
+        [El(el.kind, el.box, joined, el.state, el.badge, el.tile_class) if el is btn else el for el in v.elements],
+        v.ts,
+    )
+
+
 async def _schedule_sp_view(r: Run, v: View) -> View:
     """Attach measured icons only when the shared parser assigns them to the same tiles."""
     from gk.agent.lesson_hud import schedule_sp_badges
@@ -4071,10 +4140,20 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             and hasattr(r, "frame")):
         frame = await r.frame()
     prepared = await _schedule_sp_view(r, v)
-    if state.terminal_version:
-        report = await asyncio.to_thread(scout_scene, prepared, state, deals=deals, guard=guard, training_frame=frame)
-    else:
-        report = scout_scene(prepared, state, deals=deals, guard=guard, training_frame=frame)
+
+    async def _run_scout(view: View) -> dict[str, Any]:
+        if state.terminal_version:
+            return await asyncio.to_thread(scout_scene, view, state, deals=deals, guard=guard, training_frame=frame)
+        return scout_scene(view, state, deals=deals, guard=guard, training_frame=frame)
+
+    report = await _run_scout(prepared)
+    if (
+        report["screen"] == "event_choice"
+        and (report.get("recommendation") or {}).get("action") == "wait_event_effects"
+        and not report.get("planned_tap")
+        and (reread := await _reread_event_tooltip(r, prepared)) is not None
+    ):
+        report = await _run_scout(reread)
     if report["screen"] == "consult" and report["parsed"].get("training"):
         previous = training_debit.last_training_action(state)
         best = (report.get("recommendation") or {}).get("best") or {}

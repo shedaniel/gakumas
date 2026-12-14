@@ -279,3 +279,127 @@ def test_class_icon_prefix_noise_continues_review(state):
                 r1, t1 = step(replay_st, by_seq[late_seq])
                 assert r1["action"] == "preview_choice" and r1["choice_index"] == 1 and t1
                 assert r1["ranked"][0]["matched_effect_id"] is not None
+
+
+def test_vision_segments_sorts_multiline_rows_top_to_bottom():
+    from gk.agent import vision
+
+    # 3-line wrapped tooltip where line 3 starts left of line 2 which starts left of line 1.
+    el = vision.Element("button", (42, 359, 457, 120), "")
+    texts = [
+        vision.Element("text", (60, 370, 200, 24), "ビジュアル上昇+100"),
+        vision.Element("text", (58, 405, 380, 24), "トラブルカード以外のスキルカードを選択し"),
+        vision.Element("text", (52, 440, 390, 24), "て異なる集中関係のスキルカードにチェンジ"),
+    ]
+    segs = vision._segments(el, texts)
+    assert len(segs) == 1
+    assert segs[0].text == (
+        "ビジュアル上昇+100 "
+        "トラブルカード以外のスキルカードを選択し "
+        "て異なる集中関係のスキルカードにチェンジ"
+    )
+
+    # Single-row segmented control with slight vertical jitter still splits horizontally.
+    seg_el = vision.Element("button", (20, 100, 500, 40), "")
+    row_texts = [
+        vision.Element("text", (400, 108, 110, 24), "Pドリンク"),
+        vision.Element("text", (175, 109, 20, 24), "✦"),
+        vision.Element("text", (30, 108, 120, 24), "スキルカード"),
+        vision.Element("text", (355, 109, 20, 24), "✦"),
+        vision.Element("text", (220, 107, 110, 24), "Pアイテム"),
+    ]
+    row_segs = vision._segments(seg_el, row_texts)
+    assert [s.text for s in row_segs] == ["スキルカード", "Pアイテム", "Pドリンク"]
+
+
+def test_live_reread_event_tooltip_recovers_reversed_3line_class_preview():
+    import asyncio
+    from types import SimpleNamespace
+    import cv2
+    import numpy as np
+
+    ev_dir = CONFIG.data / "produce/evidence/20261214-172603-初-legend-葛城リーリヤ_Agitato_"
+    if ev_dir.is_dir():
+        recs = [json.loads(line) for line in (ev_dir / "events.jsonl").read_text().splitlines()]
+        scenes = [r for r in recs if r.get("event") == "scene" and r["seq"] <= 36]
+        prior_views = [produce._as_view(r["scene"]) for r in scenes[:-1]]
+        target_view = produce._as_view(scenes[-1]["scene"])
+        img = cv2.imread(str(ev_dir / "scene-008.png"))
+        assert img is not None
+    else:
+        prior_views = [
+            frame([
+                ("現場の改善を訴える", (0.0741, 0.5177, 0.8537, 0.0583), "primary"),
+                ("』負けないアイドルにする", (0.0741, 0.5969, 0.8537, 0.0583), "secondary"),
+                ("ケアを万全に", (0.0574, 0.6750, 0.8870, 0.0594), "secondary"),
+                ("ボーカル上昇+100 集中関係のスキルカードを選択して獲得", (0.0778, 0.374, 0.8463, 0.125), "secondary"),
+            ]),
+            frame([
+                ("現場の改善を訴える", (0.0741, 0.5177, 0.8537, 0.0583), "secondary"),
+                ("』負けないアイドルにする", (0.0741, 0.5969, 0.8537, 0.0583), "primary"),
+                ("ケアを万全に", (0.0574, 0.6750, 0.8870, 0.0594), "secondary"),
+                ("ダンス上昇+100 好調関係のスキルカードを選択して獲得", (0.0778, 0.374, 0.8463, 0.125), "secondary"),
+            ]),
+        ]
+        target_view = frame([
+            ("現場の改善を訴える", (0.0741, 0.5177, 0.8537, 0.0583), "secondary"),
+            ("』負けないアイドルにする", (0.0741, 0.5969, 0.8537, 0.0583), "secondary"),
+            ("ケアを万全に", (0.0574, 0.6750, 0.8870, 0.0594), "primary"),
+            (
+                "ビジュアル上昇+100 て異なる集中関係のスキルカードにチェンジ トラブルカード以外のスキルカードを選択し",
+                (0.0778, 0.374, 0.8463, 0.125),
+                "secondary",
+            ),
+        ])
+        img = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    def seed_state() -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id="replay-seq36",
+            week=1,
+            plan="センス",
+            family="parameter_buff",
+            stamina=45,
+            max_stamina=45,
+            p_points=110,
+            stats={"vo": 130, "da": 203, "vi": 305},
+        )
+        for pv in prior_views:
+            _, _ = step(st, pv)
+        return st
+
+    # Offline scout_scene must still reject pre-scrambled fragments without permuting.
+    off_report = produce.scout_scene(target_view, seed_state(), deals=16, guard=produce.ProduceGuard())
+    assert off_report["screen"] == "event_choice"
+    assert off_report["recommendation"]["action"] == "wait_event_effects"
+    assert off_report["planned_tap"] is None
+
+    crops = []
+
+    def stub_reader(padded):
+        crops.append(padded.shape)
+        return {
+            "size": [padded.shape[1], padded.shape[0]],
+            "elements": [
+                {"kind": "text", "box": [0.05, 0.14, 0.50, 0.16], "text": "ビジュアル上昇+100"},
+                {"kind": "text", "box": [0.04, 0.52, 0.90, 0.16], "text": "て異なる集中関係のスキルカードにチェンジ"},
+                {"kind": "text", "box": [0.05, 0.34, 0.88, 0.16], "text": "トラブルカード以外のスキルカードを選択し"},
+            ],
+        }
+
+    stub_run = SimpleNamespace(
+        service=SimpleNamespace(reader=stub_reader),
+        frame=lambda: asyncio.sleep(0, result=img),
+    )
+    live_report = asyncio.run(
+        produce._scout_live_scene(stub_run, target_view, seed_state(), deals=16, guard=produce.ProduceGuard())
+    )
+    assert crops == [(169, 506, 3)]
+    assert live_report["screen"] == "event_choice"
+    rec = live_report["recommendation"]
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 1
+    assert live_report["planned_tap"] is not None
+    opt2 = next(row for row in rec["ranked"] if row["choice_index"] == 2)
+    assert opt2["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-school-early-plan1-visual-change_lesson_buff"
+    assert opt2["trouble_penalty"] is True

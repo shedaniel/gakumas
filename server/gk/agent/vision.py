@@ -14,9 +14,11 @@ import os
 import platform
 import re
 from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -501,11 +503,37 @@ def _nearest(box: Box, cands: list[Element], reach: int) -> Element | None:
 SEPARATORS = set("+＋✦◆・|｜/")
 
 
+def order_reading_rows(elements: Sequence[Any], *, row_tol: float = 0.6) -> list[Any]:
+    """Order box-bearing OCR elements left-to-right within each visual row, top-to-bottom across rows."""
+    if len(elements) <= 1:
+        return list(elements)
+
+    def _box(item: Any) -> tuple[float, float, float, float]:
+        return item["box"] if isinstance(item, Mapping) else item.box
+
+    rows: list[tuple[float, float, list[Any]]] = []
+    for item in sorted(elements, key=lambda el: (_box(el)[1] + _box(el)[3] / 2.0, _box(el)[0])):
+        _, y, _, h = _box(item)
+        cy = y + h / 2.0
+        hf = float(h)
+        if rows and abs(cy - rows[-1][0]) <= row_tol * max(hf, rows[-1][1], 1e-6):
+            row_cy, row_h, group = rows[-1]
+            group.append(item)
+            n = len(group)
+            rows[-1] = ((row_cy * (n - 1) + cy) / n, max(row_h, hf), group)
+        else:
+            rows.append((cy, hf, [item]))
+    ordered: list[Any] = []
+    for _, _, group in rows:
+        ordered.extend(sorted(group, key=lambda el: _box(el)[0]))
+    return ordered
+
+
 def _segments(el: Element, texts: list[Element]) -> list[Element]:
     """One element per group of labels, splitting where labels sit far apart side by side (a segmented
-    control such as スキルカード ✦ Pアイテム ✦ Pドリンク); labels close together join in reading order, e.g.
-    "× 閉じる". Separator glyphs between segments are dropped."""
-    texts = sorted(texts, key=lambda t: t.box[0])
+    control such as スキルカード ✦ Pアイテム ✦ Pドリンク); multi-line labels join in row-major reading
+    order instead of column-splitting. Separator glyphs between single-row segments are dropped."""
+    texts = order_reading_rows(texts)
     # Nested button candidates can overlap completely yet enclose different labels.
     # Keep the measured text, never clip or extrapolate a control from those bounds.
     def raw_texts() -> list[Element]:
@@ -515,6 +543,10 @@ def _segments(el: Element, texts: list[Element]) -> list[Element]:
     if not texts or any(t.box[2] <= 0 or t.box[3] <= 0 or not _inside(t.box, el.box) for t in texts):
         return raw_texts()
     height = max(t.box[3] for t in texts)
+    centres_y = [t.box[1] + t.box[3] / 2.0 for t in texts]
+    if len(texts) >= 2 and max(centres_y) - min(centres_y) > 0.6 * height:
+        el.text = " ".join(t.text for t in texts)
+        return [el]
     words = [t for t in texts if not set(t.text.replace(" ", "")) <= SEPARATORS] or texts
     groups = [[words[0]]]
     for a, b in zip(words, words[1:]):
