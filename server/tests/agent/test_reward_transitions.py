@@ -359,3 +359,49 @@ def test_class_card_receipt_accepts_text_banner_and_rejects_unconfirmed():
         prior_history=list(prior_history),
     )
     assert p.scout_scene(seq294_syn, wrong_count)["planned_tap"] is None
+
+
+def test_pitem_primary_banner_tolerates_icon_prefix_and_rejects_mismatch():
+    from gk.agent.scene import El, View
+
+    seq90_syn = View(
+        [
+            El("button", (0.044, 0.029, 0.222, 0.092), "中間まで 3週", "secondary"),
+            El("button", (0.735, 0.029, 0.222, 0.092), "300 審査基準", "secondary"),
+            El("button", (0.106, 0.660, 0.791, 0.045), "äとうちょーのきろく", "primary"),
+            El("button", (0.100, 0.698, 0.802, 0.109), "授業·営業終了時、 ビジュアル上昇+15 体力回復2", "secondary"),
+            El("text", (0.443, 0.050, 0.161, 0.029), "39/45"),
+            El("text", (0.509, 0.081, 0.102, 0.031), "290"),
+        ],
+        ts=200.0,
+    )
+    views = [seq90_syn]
+    ev_path = ARCHIVE / "evidence/20261214-215538-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if ev_path.is_file():
+        for raw in ev_path.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene" and row.get("seq") == 90:
+                views.append(p._as_view(row["scene"]))
+
+    for view in views:
+        st = p.ProduceState(
+            "pitem-prefix-test",
+            week=7,
+            idol="葛城リーリヤ【Agitato】",
+            dry_run=False,
+            items=["とうちょーのきろく"],
+        )
+        out = p.scout_scene(view, st)
+        assert out["screen"] == "popup_reward"
+        assert out["recommendation"]["item"] == "とうちょーのきろく"
+        assert out["planned_tap"] is not None
+        assert out["planned_tap"]["label"] == "äとうちょーのきろく"
+        assert st.items.count("とうちょーのきろく") == 1
+
+    assert p._matches_banner_title("äとうちょーのきろく", "とうちょーのきろく")
+    assert p._matches_banner_title("©とうちょーのきろく", "とうちょーのきろく")
+    assert p._matches_banner_title("団なりきりデビル+", "なりきりデビル+")
+    assert not p._matches_banner_title("星のリトルプリンス", "とうちょーのきろく")
+    assert not p._matches_banner_title("とうちょーのきろくを購入", "とうちょーのきろく")
+    assert not p._matches_banner_title("なりきりデビル", "なりきりデビル+")
+    assert not p._matches_banner_title("決定", "とうちょーのきろく")

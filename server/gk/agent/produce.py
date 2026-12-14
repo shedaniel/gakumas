@@ -3742,6 +3742,24 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
     return False
 
 
+def _matches_banner_title(observed: str, canonical: str) -> bool:
+    """Match a reward banner title allowing a 1-2 char icon prefix or bounded OCR similarity."""
+    obs = _clean(observed)
+    exp = _clean(canonical)
+    if not obs or not exp:
+        return False
+    if obs == exp:
+        return True
+    if len(obs) in (len(exp) + 1, len(exp) + 2) and obs.endswith(exp):
+        return True
+    from gk.agent import supply
+    return any(
+        supply.effect_matches(candidate, exp)
+        for candidate in (obs, obs[1:] if len(obs) > len(exp) else "")
+        if candidate
+    )
+
+
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """A passive receipt needs an observed anchor, even when its name is unreadable."""
     if v.dialog or len(v.all("tile")) > 1:
@@ -3761,7 +3779,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     if primary:
         # Rainbow title strip on the earned item is itself detected as a primary button.
         item = report["parsed"].get("item")
-        if (len(primary) == 1 and item and _clean(primary[0].text).lstrip("©Ⓟ☆★") == _clean(item)
+        if (len(primary) == 1 and item and _matches_banner_title(primary[0].text, item)
                 and resolve.rules_canonical("item", item)
                 and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
             return primary[0]
@@ -3786,7 +3804,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
             name
             and len(titles) == 1
             and len(primary) == 1
-            and _clean(primary[0].text) == _clean(name)
+            and _matches_banner_title(primary[0].text, name)
             and any(
                 any(tok in _clean(e.text) for tok in ("レッスン中1回", "重複不可", "消去"))
                 for e in v.elements
