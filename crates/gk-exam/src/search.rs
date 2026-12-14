@@ -2,7 +2,7 @@
 //! distilled-policy rollouts, choice-point expansion, spread/projection summaries,
 //! and coupled-deal deck evaluation (mirrors `server/gk/exam/search.py` & `deckeval.py`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -13,13 +13,14 @@ use smallvec::SmallVec;
 
 use crate::distill::{DistillModel, DistillScratch, PoolVocabMap};
 use crate::engine::{
-    add_stage, apply, begin, choice_points, end_turn, legal_actions, new_state_with_pool,
-    shuffle_pile,
+    add_stage, apply, begin, choice_points, close_turn, end_turn, legal_actions,
+    new_state_with_pool, playable, shuffle_pile,
 };
-use crate::pool::CardPool;
+use crate::pool::{CardId, CardPool};
 use crate::rng::{ExamRng, Rng};
 use crate::state::{
-    Action, BattleUtility, ForcedChoice, OptionKey, PctKind, REST_HEAL, State, TurnBuff,
+    Action, BattleUtility, CardMods, FiredRecord, ForcedChoice, OptionKey, PctKind, REST_HEAL,
+    State, TurnBuff,
 };
 
 // POLICY[BATTLE-08] Default paired elimination margin.
@@ -1727,6 +1728,11 @@ pub struct SearchConfig {
     pub weights: Option<PlanWeights>,
     pub collect_traces: bool,
     pub horizon: usize,
+    /// Expand deterministic same-turn follow-up action sequences up to any chance boundary
+    /// (draw, redraw/reshuffle, random card generation, or RNG branch) at root, and evaluate
+    /// remaining same-turn plays after stochastic draws via concrete-hand lookahead/beam.
+    /// Defaults to `false` to preserve bit-exact baseline search behavior.
+    pub intra_turn_expand: bool,
 }
 
 // POLICY[BATTLE-08] Set race sampling, pruning and lookahead defaults.
@@ -1750,6 +1756,7 @@ impl Default for SearchConfig {
             weights: None,
             collect_traces: true,
             horizon: 0,
+            intra_turn_expand: false,
         }
     }
 }
@@ -1953,11 +1960,1095 @@ pub fn compute_spread_row(s: &State, action: Action, mean: f64, rollouts: usize,
 
 // ───────────────────────────── CRN racing core ─────────────────────────────
 
+// POLICY[BATTLE-18] Bounded draw-safe intra-turn root expansion & post-chance lookahead.
+const INTRA_TURN_MAX_DEPTH: usize = 4;
+const INTRA_TURN_MAX_FOLLOWUP_VARIANTS: usize = 4;
+const INTRA_TURN_MAX_PER_ROOT: usize = 16;
+const INTRA_TURN_MAX_CANDS: usize = 64;
+const POST_CHANCE_BEAM_WIDTH: usize = 6;
+const POST_CHANCE_MAX_PLIES: usize = 4;
+const POST_CHANCE_LOOKAHEAD_TOP: usize = 8;
+
+#[derive(Clone)]
+struct FollowUpStep {
+    action: Action,
+    forced_choices: Vec<ForcedChoice>,
+    /// For `Action::Play(inst)`, fallback `(CardId, CardMods)` in case an earlier
+    /// `hand_pick` / `move_named` pulled an identical duplicate instance from a shuffled deck.
+    play_sig: Option<(CardId, CardMods)>,
+}
+
 #[derive(Clone)]
 struct Candidate {
     action: Action,
     forced_keys: Vec<OptionKey>,
     forced_choices: Vec<ForcedChoice>,
+    follow_ups: Vec<FollowUpStep>,
+    ended_at_chance: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ProbeRng {
+    inner: Rng,
+    raw_calls: usize,
+    gen_range_calls: usize,
+    shuffle_calls: usize,
+    support_calls: usize,
+}
+
+impl ProbeRng {
+    fn new(seed: u64) -> Self {
+        Self {
+            inner: Rng::seed_from_u64(seed),
+            raw_calls: 0,
+            gen_range_calls: 0,
+            shuffle_calls: 0,
+            support_calls: 0,
+        }
+    }
+}
+
+impl ExamRng for ProbeRng {
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        self.raw_calls += 1;
+        self.inner.next_u64()
+    }
+
+    fn gen_range(&mut self, upper: usize) -> usize {
+        self.gen_range_calls += 1;
+        self.inner.gen_range(upper)
+    }
+
+    fn shuffle_instances(&mut self, pile: &mut [usize]) {
+        self.shuffle_calls += 1;
+        self.inner.shuffle_instances(pile);
+    }
+
+    fn support_roll(&mut self, turn: usize, inst: usize, key: u64) -> u32 {
+        self.support_calls += 1;
+        self.inner.support_roll(turn, inst, key)
+    }
+}
+
+/// True when `effects` directly (or via `If` / `StageStart`) contain a chance-boundary
+/// operation that draws cards, redraws/reshuffles hand, generates random cards, or moves
+/// a random card. Delayed / Trigger / Growth / Replay bodies are excluded here because
+/// any trigger that actually fires during `apply` is inspected separately via `fired_log`.
+fn effects_have_chance(effects: &[Effect]) -> bool {
+    for e in effects {
+        match e {
+            Effect::Draw { n } if *n > 0 => return true,
+            Effect::Zone { op, .. }
+                if matches!(
+                    op.as_str(),
+                    "replace_hand"
+                        | "gen_upgraded_to_hand"
+                        | "play_gen_upgraded"
+                        | "move_random"
+                        | "pad_deck_basic"
+                ) =>
+            {
+                return true;
+            }
+            Effect::If { then, .. } | Effect::StageStart { then } => {
+                if effects_have_chance(then) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// True when `effects` contain a fixed-identity deck insertion whose only RNG usage is the
+/// insertion index inside `s.deck` (which cannot affect the current turn's hand or legal plays).
+fn effects_have_deck_insert_rng(effects: &[Effect]) -> bool {
+    for e in effects {
+        match e {
+            Effect::Zone { op, where_, .. }
+                if ((op == "gen_sleepy" || op == "gen_named")
+                    && where_ != "top"
+                    && where_ != "discard")
+                    || (op == "unremove" && where_ == "random") =>
+            {
+                return true;
+            }
+            Effect::If { then, .. } | Effect::StageStart { then } => {
+                if effects_have_deck_insert_rng(then) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// True when `effects` contain a `move_named` from the deck/pile to hand/held while the
+/// unknown deck prefix contains at least two distinct matching `(CardId, CardMods)` entries,
+/// making the moved card identity depend on the hidden deck permutation.
+fn move_named_is_ambiguous(s: &State, effects: &[Effect]) -> bool {
+    if s.known >= s.deck.len() {
+        return false;
+    }
+    let unknown = &s.deck[..s.deck.len() - s.known];
+    if unknown.len() < 2 {
+        return false;
+    }
+    for e in effects {
+        match e {
+            Effect::Zone {
+                op,
+                src,
+                where_,
+                name,
+                ..
+            } if op == "move_named"
+                && src != "removed"
+                && (where_ == "hand" || where_ == "held") =>
+            {
+                let is_idol_unique = name == "アイドル固有スキルカード";
+                let mut first_sig: Option<(CardId, CardMods)> = None;
+                for &inst in unknown {
+                    let matched = if is_idol_unique {
+                        s.card(inst).tags.contains("idol-unique")
+                    } else {
+                        s.card(inst).name.starts_with(name.as_str())
+                    };
+                    if matched {
+                        let sig = (s.cards[inst], s.mods[inst]);
+                        if let Some(prev) = first_sig {
+                            if prev != sig {
+                                return true;
+                            }
+                        } else {
+                            first_sig = Some(sig);
+                        }
+                    }
+                }
+            }
+            Effect::If { then, .. } | Effect::StageStart { then } => {
+                if move_named_is_ambiguous(s, then) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Probe executing one intra-turn step `(action, forced_choices)` from `s` and detect whether
+/// it crossed a stochastic chance boundary (draw, redraw/reshuffle, random card generation,
+/// deck-order dependence, or unresolved RNG choice).
+fn probe_intra_turn_step(
+    s: &State,
+    action: Action,
+    forced_choices: &[ForcedChoice],
+) -> (State, bool) {
+    let mut is_chance = false;
+    let mut has_deck_insert_rng = false;
+    match action {
+        Action::Play(inst) => {
+            let effs = &s.card(inst).effects;
+            if effects_have_chance(effs) || move_named_is_ambiguous(s, effs) {
+                is_chance = true;
+            }
+            if effects_have_deck_insert_rng(effs) {
+                has_deck_insert_rng = true;
+            }
+        }
+        Action::Drink(slot) => {
+            if let Some(Some(drink)) = s.drinks.get(slot) {
+                if effects_have_chance(&drink.effects)
+                    || move_named_is_ambiguous(s, &drink.effects)
+                {
+                    is_chance = true;
+                }
+                if effects_have_deck_insert_rng(&drink.effects) {
+                    has_deck_insert_rng = true;
+                }
+            }
+        }
+        Action::Rest => {}
+    }
+
+    let mut next = s.clone();
+    next.forced.clear();
+    if !forced_choices.is_empty() {
+        next.forced.extend_from_slice(forced_choices);
+    }
+    next.chosen.clear();
+    next.fired_log = Some(Vec::new());
+
+    let mut prng = ProbeRng::new(0);
+    apply(&mut next, action, &mut prng);
+
+    let fired = next.fired_log.take().unwrap_or_default();
+    if !is_chance {
+        for rec in &fired {
+            if let FiredRecord::Trigger { owner, trigger } = rec {
+                if effects_have_chance(&trigger.then) || move_named_is_ambiguous(s, &trigger.then) {
+                    is_chance = true;
+                    break;
+                }
+                if effects_have_deck_insert_rng(&trigger.then) {
+                    has_deck_insert_rng = true;
+                }
+                if let Some(own) = *owner {
+                    let is_replay_owner = s
+                        .triggers
+                        .iter()
+                        .any(|t| t.replay_self && t.owner == Some(own));
+                    if is_replay_owner {
+                        let own_effs = &s.card(own).effects;
+                        if effects_have_chance(own_effs) || move_named_is_ambiguous(s, own_effs) {
+                            is_chance = true;
+                            break;
+                        }
+                        if effects_have_deck_insert_rng(own_effs) {
+                            has_deck_insert_rng = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !is_chance {
+        let unresolved_choice = next
+            .chosen
+            .iter()
+            .skip(forced_choices.len())
+            .any(|rec| rec.options.len() > 1);
+        let unexpected_rng =
+            (prng.gen_range_calls > 0 || prng.raw_calls > 0) && !has_deck_insert_rng;
+        if next.reshuffle_pos != s.reshuffle_pos
+            || prng.shuffle_calls > 0
+            || prng.support_calls > 0
+            || unresolved_choice
+            || unexpected_rng
+        {
+            is_chance = true;
+        }
+    }
+
+    next.forced.clear();
+    next.chosen.clear();
+    (next, is_chance)
+}
+
+#[inline]
+fn card_sig_hash(s: &State, inst: usize) -> u64 {
+    let cid = s.cards[inst].0 as u64;
+    let m = s.mods[inst];
+    let packed = (cid << 48)
+        ^ ((m.param as u16 as u64) << 32)
+        ^ ((m.times as u16 as u64) << 16)
+        ^ (m.cost as u16 as u64)
+        ^ splitmix64(m.genki as u64);
+    splitmix64(packed)
+}
+
+fn hash_pile_multiset(h1: &mut u64, h2: &mut u64, s: &State, pile: &[usize]) {
+    hash_mix2(h1, h2, pile.len() as u64);
+    let mut sum = 0u64;
+    let mut xor = 0u64;
+    for &inst in pile {
+        let x = card_sig_hash(s, inst);
+        sum = sum.wrapping_add(x);
+        xor ^= x;
+    }
+    hash_mix2(h1, h2, sum);
+    hash_mix2(h1, h2, xor);
+}
+
+/// 128-bit transposition key for deduplicating identical intra-turn states.
+/// Uses order-independent multisets for unknown deck cards (so harmless random deck insertion
+/// positions like `gen_sleepy` deduplicate cleanly), while preserving exact discard/hand order
+/// whenever `reshuffle_u` is active.
+fn intra_turn_state_key(s: &State) -> (u64, u64) {
+    let preserve_discard = has_active_reshuffle_u(s);
+    let mut h1 = 0xcbf29ce484222325u64;
+    let mut h2 = 0x9e3779b97f4a7c15u64;
+
+    hash_mix2(&mut h1, &mut h2, ((s.turn as u64) << 32) | (s.max_turns as u64));
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        (s.turn_over as u64)
+            | ((s.done as u64) << 1)
+            | ((s.plays_left as u32 as u64) << 8)
+            | ((s.extra_draw as u32 as u64) << 40),
+    );
+    hash_mix2(&mut h1, &mut h2, s.score as u64);
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.stamina as u32 as u64) << 32) | (s.genki as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.impression as u32 as u64) << 32) | (s.focus as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.motivation as u32 as u64) << 32) | (s.good as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.perfect as u32 as u64) << 32) | (s.fullpower as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.fullpower_total as u32 as u64) << 32) | (s.enthusiasm as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.consumed_genki as u32 as u64) << 32) | (s.consumed_impression as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.consumed_stamina as u32 as u64) << 32) | (s.trouble as u32 as u64),
+    );
+    let st_code = s.stance.map(|x| x as u64 + 1).unwrap_or(0);
+    let lt_code = s.last_type.map(|x| x as u64 + 1).unwrap_or(0);
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        st_code
+            | ((s.stance_level as u64) << 4)
+            | ((s.meta as u64) << 8)
+            | ((s.meta_half as u64) << 12)
+            | (lt_code << 20)
+            | ((s.fresh_res as u64) << 24)
+            | ((s.fresh_tbuff as u64) << 32)
+            | ((s.cost_cut as u16 as u64) << 48),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.stance_changes as u32 as u64) << 32) | (s.debuff_immune as u32 as u64),
+    );
+    for &c in &s.stance_counts {
+        hash_mix(&mut h1, c as u64);
+    }
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.cards_used as u32 as u64) << 32) | (s.turn_uses as u32 as u64),
+    );
+    hash_mix2(
+        &mut h1,
+        &mut h2,
+        ((s.turn_active_uses as u32 as u64) << 32) | (s.turn_mental_uses as u32 as u64),
+    );
+    hash_mix2(&mut h1, &mut h2, s.reshuffle_pos as u64);
+
+    for &t in &s.tbuff {
+        hash_mix(&mut h1, t as u64);
+    }
+    hash_mix2(&mut h1, &mut h2, s.no_tag_buffs.len() as u64);
+    for (tag, rem) in &s.no_tag_buffs {
+        for &b in tag.as_bytes() {
+            hash_mix(&mut h1, b as u64);
+        }
+        hash_mix(&mut h2, *rem as u64);
+    }
+    hash_mix2(&mut h1, &mut h2, s.debuff_order.len() as u64);
+    for d in &s.debuff_order {
+        for &b in d.as_bytes() {
+            hash_mix(&mut h1, b as u64);
+        }
+    }
+
+    hash_mix2(&mut h1, &mut h2, s.pct.len() as u64);
+    for p in &s.pct {
+        for &b in p.kind.to_name().as_bytes() {
+            hash_mix(&mut h1, b as u64);
+        }
+        hash_mix2(
+            &mut h1,
+            &mut h2,
+            p.value.to_bits() ^ ((p.turns.unwrap_or(-1) as u32 as u64) << 1) ^ (p.fresh as u64),
+        );
+    }
+
+    hash_mix2(&mut h1, &mut h2, s.repeat.len() as u64);
+    for rep in &s.repeat {
+        hash_mix2(
+            &mut h1,
+            &mut h2,
+            ((rep.n as u32 as u64) << 32)
+                | ((rep.uses as u16 as u64) << 16)
+                | ((rep.turns.unwrap_or(-1) as u16 as u64) << 1)
+                | (rep.active_only as u64),
+        );
+    }
+
+    if let Some((a, b)) = s.next_cost {
+        hash_mix2(&mut h1, &mut h2, ((a as u32 as u64) << 32) | (b as u32 as u64));
+        for &byte in s.next_cost_filter.as_bytes() {
+            hash_mix(&mut h1, byte as u64);
+        }
+    } else {
+        hash_mix(&mut h1, 0xdeadbeef);
+    }
+
+    hash_mix2(&mut h1, &mut h2, s.triggers.len() as u64);
+    let mut tsum = 0u64;
+    let mut txor = 0u64;
+    for tr in s.triggers.iter() {
+        let mut th = splitmix64(tr.trigger.event as u64);
+        for &b in tr.trigger.filter.as_bytes() {
+            hash_mix(&mut th, b as u64);
+        }
+        hash_mix(&mut th, tr.trigger.n as u64);
+        hash_mix(&mut th, tr.trigger.then.len() as u64);
+        hash_mix(&mut th, tr.left.unwrap_or(-1) as u64);
+        hash_mix(&mut th, tr.expiry.unwrap_or(usize::MAX) as u64);
+        hash_mix(&mut th, tr.count as u64);
+        hash_mix(&mut th, tr.fired_this_turn as u64);
+        hash_mix(&mut th, tr.replay_self as u64);
+        if let Some(own) = tr.owner {
+            hash_mix(&mut th, s.cards[own].0 as u64 + 1);
+        }
+        tsum = tsum.wrapping_add(th);
+        txor ^= th;
+    }
+    hash_mix2(&mut h1, &mut h2, tsum);
+    hash_mix2(&mut h1, &mut h2, txor);
+
+    hash_mix2(&mut h1, &mut h2, s.delayed.len() as u64);
+    let mut dsum = 0u64;
+    let mut dxor = 0u64;
+    for d in &s.delayed {
+        let dh = splitmix64(
+            ((d.at_turn as u64) << 16) | ((d.effects.len() as u64) << 1) | (d.at_end as u64),
+        );
+        dsum = dsum.wrapping_add(dh);
+        dxor ^= dh;
+    }
+    hash_mix2(&mut h1, &mut h2, dsum);
+    hash_mix2(&mut h1, &mut h2, dxor);
+
+    // Drinks (slot occupancy & names)
+    let mut dmask = 0u64;
+    for (i, d) in s.drinks.iter().enumerate() {
+        if let Some(drink) = d {
+            dmask |= 1u64 << i;
+            for &b in drink.name.as_bytes() {
+                hash_mix(&mut h1, b as u64);
+            }
+        }
+    }
+    hash_mix2(&mut h1, &mut h2, dmask);
+
+    // Hand
+    if preserve_discard {
+        hash_mix2(&mut h1, &mut h2, s.hand.len() as u64);
+        for &inst in &s.hand {
+            hash_mix2(&mut h1, &mut h2, card_sig_hash(s, inst));
+        }
+    } else {
+        hash_pile_multiset(&mut h1, &mut h2, s, &s.hand);
+    }
+
+    // Deck: unknown prefix order-independent, known top order-preserving
+    let known = s.known.min(s.deck.len());
+    let n_unk = s.deck.len() - known;
+    hash_pile_multiset(&mut h1, &mut h2, s, &s.deck[..n_unk]);
+    hash_mix2(&mut h1, &mut h2, known as u64);
+    for &inst in &s.deck[n_unk..] {
+        hash_mix2(&mut h1, &mut h2, card_sig_hash(s, inst));
+    }
+
+    // Discard
+    if preserve_discard {
+        hash_mix2(&mut h1, &mut h2, s.discard.len() as u64);
+        for &inst in &s.discard {
+            hash_mix2(&mut h1, &mut h2, card_sig_hash(s, inst));
+        }
+    } else {
+        hash_pile_multiset(&mut h1, &mut h2, s, &s.discard);
+    }
+
+    // Removed & held
+    hash_pile_multiset(&mut h1, &mut h2, s, &s.removed);
+    hash_mix2(&mut h1, &mut h2, s.held.len() as u64);
+    for &inst in &s.held {
+        hash_mix2(&mut h1, &mut h2, card_sig_hash(s, inst));
+    }
+
+    (h1, h2)
+}
+
+#[inline]
+fn eval_model_interior(s: &State, model: &DistillModel, raw: f64) -> f64 {
+    if !s.is_lesson && !model.is_qmode() {
+        match s.utility() {
+            Some(u) => u.eval_interior(raw, s.stamina, s.remaining_drinks()),
+            None => raw,
+        }
+    } else {
+        raw
+    }
+}
+
+#[inline]
+fn rollout_actions_for_policy(s: &State, policy: RolloutPolicy<'_>) -> SmallVec<[Action; 10]> {
+    match policy {
+        RolloutPolicy::Heuristic { .. } => rollout_actions(s),
+        RolloutPolicy::Distilled { .. } | RolloutPolicy::Leaf { .. } => rollout_actions_distilled(s),
+    }
+}
+
+#[inline]
+fn quick_eval_state(
+    s: &State,
+    policy: RolloutPolicy<'_>,
+    scratch: Option<&mut DistillScratch>,
+) -> f64 {
+    if s.is_lesson && (s.done || s.is_lesson_perfect()) {
+        return lesson_outcome(s);
+    }
+    match policy {
+        RolloutPolicy::Heuristic { weights, .. } => value(s, &weights),
+        RolloutPolicy::Leaf { weights, .. } => value(s, &weights),
+        RolloutPolicy::Distilled { model, map, .. } => {
+            let mut local;
+            let sc = match scratch {
+                Some(sc) => sc,
+                None => {
+                    local = DistillScratch::new(model);
+                    &mut local
+                }
+            };
+            let raw = model.value_single(s, map, sc);
+            eval_model_interior(s, model, raw)
+        }
+    }
+}
+
+/// Evaluate a concrete end-of-turn state via 1-ply next-turn lookahead on an independent
+/// reshuffled unknown deck (zero clairvoyance about the rollout world's actual future draw).
+fn lookahead_eval_end_of_turn(
+    end_state: &State,
+    eval_seed: u64,
+    policy: RolloutPolicy<'_>,
+    scratch: Option<&mut DistillScratch>,
+) -> (bool, f64) {
+    if end_state.is_lesson && (end_state.done || end_state.is_lesson_perfect()) {
+        return (true, lesson_outcome(end_state));
+    }
+    if !end_state.turn_over || end_state.done {
+        return (false, quick_eval_state(end_state, policy, scratch));
+    }
+
+    let mut nxt = end_state.clone();
+    let mut lr = Rng::seed_from_u64(eval_seed);
+    shuffle_pile(&mut nxt, &mut lr);
+    end_turn(&mut nxt, &mut lr);
+
+    if nxt.done {
+        return if nxt.is_lesson {
+            (nxt.is_lesson_perfect(), lesson_outcome(&nxt))
+        } else {
+            (false, terminal_utility(&nxt))
+        };
+    }
+
+    let next_acts = rollout_actions_for_policy(&nxt, policy);
+    if next_acts.is_empty() {
+        return (false, quick_eval_state(&nxt, policy, scratch));
+    }
+
+    let mut best_perfect = false;
+    let mut best_v = f64::NEG_INFINITY;
+    let mut has_best = false;
+    let mut cand = nxt.clone();
+
+    match policy {
+        RolloutPolicy::Distilled { model, map, .. } => {
+            let mut local;
+            let sc = match scratch {
+                Some(sc) => sc,
+                None => {
+                    local = DistillScratch::new(model);
+                    &mut local
+                }
+            };
+            model.prepare_base(&nxt, map, sc);
+            for b in next_acts {
+                cand.clone_from_state(&nxt);
+                let mut br = lr;
+                apply(&mut cand, b, &mut br);
+                cand.chosen.clear();
+                let (ip, v) = if nxt.is_lesson && (cand.done || cand.is_lesson_perfect()) {
+                    (true, lesson_outcome(&cand))
+                } else if cand.turn_over && !cand.done && cand.turn >= cand.max_turns {
+                    close_turn(&mut cand, &mut br);
+                    if cand.is_lesson {
+                        (cand.is_lesson_perfect(), lesson_outcome(&cand))
+                    } else {
+                        (false, terminal_utility(&cand))
+                    }
+                } else {
+                    let raw = model.value_from_base(&nxt, &cand, map, sc);
+                    (false, eval_model_interior(&cand, model, raw))
+                };
+                if !has_best || (ip && !best_perfect) || (ip == best_perfect && v > best_v) {
+                    best_perfect = ip;
+                    best_v = v;
+                    has_best = true;
+                }
+            }
+        }
+        RolloutPolicy::Heuristic { weights, .. } | RolloutPolicy::Leaf { weights, .. } => {
+            for b in next_acts {
+                cand.clone_from_state(&nxt);
+                let mut br = lr;
+                apply(&mut cand, b, &mut br);
+                cand.chosen.clear();
+                let (ip, v) = if nxt.is_lesson && (cand.done || cand.is_lesson_perfect()) {
+                    (true, lesson_outcome(&cand))
+                } else if cand.turn_over && !cand.done && cand.turn >= cand.max_turns {
+                    close_turn(&mut cand, &mut br);
+                    if cand.is_lesson {
+                        (cand.is_lesson_perfect(), lesson_outcome(&cand))
+                    } else {
+                        (false, terminal_utility(&cand))
+                    }
+                } else {
+                    (false, value(&cand, &weights))
+                };
+                if !has_best || (ip && !best_perfect) || (ip == best_perfect && v > best_v) {
+                    best_perfect = ip;
+                    best_v = v;
+                    has_best = true;
+                }
+            }
+        }
+    }
+
+    if has_best {
+        (best_perfect, best_v)
+    } else {
+        (false, quick_eval_state(&nxt, policy, None))
+    }
+}
+
+/// After a stochastic chance boundary resolves into a concrete drawn hand inside one sampled
+/// rollout deal, finish the remaining plays of the current turn via bounded same-turn beam
+/// search + 1-ply next-turn lookahead, leaving `s` at `turn_over` (or `done`) before `end_turn`.
+fn finish_current_turn_lookahead<R: ExamRng>(
+    s: &mut State,
+    rng: &mut R,
+    policy: RolloutPolicy<'_>,
+    mut scratch: Option<&mut DistillScratch>,
+) {
+    if s.turn_over || s.done {
+        return;
+    }
+
+    let mut frontier: Vec<State> = vec![s.clone()];
+    let mut completed: Vec<State> = Vec::new();
+    let mut seen_mid: HashSet<(u64, u64)> = HashSet::new();
+    let mut seen_done: HashSet<(u64, u64)> = HashSet::new();
+    seen_mid.insert(intra_turn_state_key(s));
+
+    for _ in 0..POST_CHANCE_MAX_PLIES {
+        if frontier.is_empty() {
+            break;
+        }
+        let ply_seed = rng.next_u64();
+        let mut next_frontier: Vec<(f64, usize, State)> = Vec::new();
+        for st in frontier {
+            let acts = rollout_actions_for_policy(&st, policy);
+            if acts.is_empty() {
+                if seen_done.insert(intra_turn_state_key(&st)) {
+                    completed.push(st);
+                }
+                continue;
+            }
+            for a in acts {
+                let mut child = st.clone();
+                let mut cr = Rng::seed_from_u64(ply_seed);
+                apply(&mut child, a, &mut cr);
+                child.chosen.clear();
+                let key = intra_turn_state_key(&child);
+                if child.turn_over || child.done {
+                    if seen_done.insert(key) {
+                        completed.push(child);
+                    }
+                } else if seen_mid.insert(key) {
+                    let sc = quick_eval_state(&child, policy, scratch.as_deref_mut());
+                    let ord = next_frontier.len();
+                    next_frontier.push((sc, ord, child));
+                }
+            }
+        }
+        next_frontier.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        next_frontier.truncate(POST_CHANCE_BEAM_WIDTH);
+        frontier = next_frontier.into_iter().map(|(_, _, st)| st).collect();
+    }
+
+    for st in frontier {
+        if seen_done.insert(intra_turn_state_key(&st)) {
+            completed.push(st);
+        }
+    }
+
+    if completed.is_empty() {
+        return;
+    }
+    if completed.len() == 1 {
+        *s = completed.into_iter().next().unwrap();
+        return;
+    }
+
+    if completed.len() > POST_CHANCE_LOOKAHEAD_TOP {
+        let mut scored: Vec<(f64, usize, State)> = completed
+            .into_iter()
+            .enumerate()
+            .map(|(idx, st)| {
+                let sc = quick_eval_state(&st, policy, scratch.as_deref_mut());
+                (sc, idx, st)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.truncate(POST_CHANCE_LOOKAHEAD_TOP);
+        completed = scored.into_iter().map(|(_, _, st)| st).collect();
+    }
+
+    let eval_seed = rng.next_u64();
+    let mut best_idx = 0usize;
+    let mut best_perfect = false;
+    let mut best_v = f64::NEG_INFINITY;
+    for (idx, st) in completed.iter().enumerate() {
+        let (ip, v) =
+            lookahead_eval_end_of_turn(st, eval_seed, policy, scratch.as_deref_mut());
+        if idx == 0 || (ip && !best_perfect) || (ip == best_perfect && v > best_v) {
+            best_idx = idx;
+            best_perfect = ip;
+            best_v = v;
+        }
+    }
+    *s = completed.swap_remove(best_idx);
+}
+
+/// Replay a deterministic follow-up step on `c`, falling back to `(CardId, CardMods)` match
+/// if an earlier `hand_pick` / `move_named` pulled an identical duplicate instance id.
+fn replay_followup_step<R: ExamRng>(c: &mut State, step: &FollowUpStep, rng: &mut R) {
+    let act = match step.action {
+        Action::Play(inst) => {
+            if c.hand.contains(&inst) && playable(c, inst) {
+                Action::Play(inst)
+            } else if let Some((cid, mods)) = step.play_sig {
+                if let Some(&alt) = c
+                    .hand
+                    .iter()
+                    .find(|&&i| c.cards[i] == cid && c.mods[i] == mods && playable(c, i))
+                {
+                    Action::Play(alt)
+                } else {
+                    debug_assert!(
+                        false,
+                        "deterministic intra-turn follow-up Play({inst}) became illegal"
+                    );
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+        Action::Drink(slot) => {
+            if c.drinks.get(slot).is_some_and(Option::is_some) {
+                Action::Drink(slot)
+            } else {
+                debug_assert!(
+                    false,
+                    "deterministic intra-turn follow-up Drink({slot}) became illegal"
+                );
+                return;
+            }
+        }
+        Action::Rest => Action::Rest,
+    };
+    if !step.forced_choices.is_empty() {
+        c.forced.clone_from(&step.forced_choices);
+    }
+    apply(c, act, rng);
+    c.forced.clear();
+    c.chosen.clear();
+}
+
+/// Prune a single root's expanded intra-turn leaves down to `cap`, balancing both
+/// heuristic and distilled rankings plus second-step action diversity.
+fn prune_root_leaves(
+    leaves: Vec<(State, Candidate)>,
+    cap: usize,
+    w: &PlanWeights,
+    model: Option<&DistillModel>,
+    pool_map: Option<&PoolVocabMap>,
+    scratch: &mut Option<DistillScratch>,
+) -> Vec<(State, Candidate)> {
+    if leaves.len() <= cap {
+        return leaves;
+    }
+    let n = leaves.len();
+    let mut heur_scores = Vec::with_capacity(n);
+    let mut model_scores = Vec::with_capacity(n);
+    for (st, _) in &leaves {
+        let hs = if st.is_lesson && (st.done || st.is_lesson_perfect()) {
+            lesson_outcome(st)
+        } else {
+            value(st, w)
+        };
+        heur_scores.push(hs);
+        let ms = match (model, pool_map, scratch.as_mut()) {
+            (Some(m), Some(map), Some(sc)) => {
+                if st.is_lesson && (st.done || st.is_lesson_perfect()) {
+                    lesson_outcome(st)
+                } else {
+                    eval_model_interior(st, m, m.value_single(st, map, sc))
+                }
+            }
+            _ => hs,
+        };
+        model_scores.push(ms);
+    }
+
+    let mut chosen = vec![false; n];
+    let mut picked: Vec<usize> = Vec::with_capacity(cap);
+
+    // 1. Keep the top leaf per distinct immediate second-step action (by heuristic score).
+    let mut second_best: Vec<(Option<Action>, usize)> = Vec::new();
+    for (i, (_, cand)) in leaves.iter().enumerate() {
+        let sec = cand.follow_ups.first().map(|f| f.action);
+        if let Some((_, best_i)) = second_best.iter_mut().find(|(a, _)| *a == sec) {
+            if heur_scores[i] > heur_scores[*best_i] {
+                *best_i = i;
+            }
+        } else {
+            second_best.push((sec, i));
+        }
+    }
+    second_best.sort_by(|a, b| {
+        heur_scores[b.1]
+            .total_cmp(&heur_scores[a.1])
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    for (_, idx) in second_best {
+        if picked.len() >= cap {
+            break;
+        }
+        if !chosen[idx] {
+            chosen[idx] = true;
+            picked.push(idx);
+        }
+    }
+
+    // 2. Interleave remaining slots by distilled score and heuristic score.
+    let mut by_model: Vec<usize> = (0..n).collect();
+    by_model.sort_by(|&a, &b| model_scores[b].total_cmp(&model_scores[a]).then_with(|| a.cmp(&b)));
+    let mut by_heur: Vec<usize> = (0..n).collect();
+    by_heur.sort_by(|&a, &b| heur_scores[b].total_cmp(&heur_scores[a]).then_with(|| a.cmp(&b)));
+
+    let mut mi = 0usize;
+    let mut hi = 0usize;
+    while picked.len() < cap && (mi < n || hi < n) {
+        while mi < n && chosen[by_model[mi]] {
+            mi += 1;
+        }
+        if mi < n && picked.len() < cap {
+            let idx = by_model[mi];
+            chosen[idx] = true;
+            picked.push(idx);
+            mi += 1;
+        }
+        while hi < n && chosen[by_heur[hi]] {
+            hi += 1;
+        }
+        if hi < n && picked.len() < cap {
+            let idx = by_heur[hi];
+            chosen[idx] = true;
+            picked.push(idx);
+            hi += 1;
+        }
+    }
+
+    picked.sort_unstable();
+    let mut out = Vec::with_capacity(picked.len());
+    let mut slots: Vec<Option<(State, Candidate)>> = leaves.into_iter().map(Some).collect();
+    for idx in picked {
+        if let Some(item) = slots[idx].take() {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Expand deterministic same-turn follow-up action sequences from root up to any chance
+/// boundary (draw, hand redraw/reshuffle, random generation, or RNG branch), deduplicating
+/// transposed identical same-turn states and bounding depth/branching.
+fn expand_intra_turn_candidates(
+    s: &State,
+    acts: &[Action],
+    cfg: &SearchConfig,
+    w: &PlanWeights,
+    model: Option<&DistillModel>,
+    pool_map: Option<&PoolVocabMap>,
+) -> Vec<Candidate> {
+    let mut scratch = model.map(DistillScratch::new);
+    let mut buckets: Vec<Vec<(State, Candidate)>> = Vec::new();
+
+    for &a in acts {
+        if let Some(only) = cfg.only {
+            if a != only {
+                continue;
+            }
+        }
+        let vs = if cfg.expand {
+            variants(s, a)
+        } else {
+            vec![Vec::new()]
+        };
+        for fk in vs {
+            let fc: Vec<ForcedChoice> = fk.iter().map(option_key_to_forced).collect();
+            let (s1, is_chance1) = probe_intra_turn_step(s, a, &fc);
+            if s1.turn_over || s1.done || is_chance1 || INTRA_TURN_MAX_DEPTH <= 1 {
+                let ended_at_chance = is_chance1 && !s1.turn_over && !s1.done;
+                buckets.push(vec![(
+                    s1,
+                    Candidate {
+                        action: a,
+                        forced_keys: fk,
+                        forced_choices: fc,
+                        follow_ups: Vec::new(),
+                        ended_at_chance,
+                    },
+                )]);
+                continue;
+            }
+
+            // BFS over deterministic same-turn follow-ups for this root `(a, fk)`.
+            let mut leaves: Vec<(State, Candidate)> = Vec::new();
+            let mut seen_mid: HashSet<(u64, u64)> = HashSet::new();
+            let mut seen_leaf: HashSet<(u64, u64)> = HashSet::new();
+            let mut queue: VecDeque<(State, Vec<FollowUpStep>, usize)> = VecDeque::new();
+            seen_mid.insert(intra_turn_state_key(&s1));
+            queue.push_back((s1, Vec::new(), 1));
+
+            while let Some((cur, path, depth)) = queue.pop_front() {
+                let next_acts = legal_actions(&cur);
+                if next_acts.is_empty() {
+                    let key = intra_turn_state_key(&cur);
+                    if seen_leaf.insert(key) {
+                        leaves.push((
+                            cur,
+                            Candidate {
+                                action: a,
+                                forced_keys: fk.clone(),
+                                forced_choices: fc.clone(),
+                                follow_ups: path,
+                                ended_at_chance: false,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+                for na in next_acts {
+                    let mut nvs = if cfg.expand {
+                        variants(&cur, na)
+                    } else {
+                        vec![Vec::new()]
+                    };
+                    if nvs.len() > INTRA_TURN_MAX_FOLLOWUP_VARIANTS {
+                        nvs.truncate(INTRA_TURN_MAX_FOLLOWUP_VARIANTS);
+                    }
+                    let play_sig = match na {
+                        Action::Play(inst) => Some((cur.cards[inst], cur.mods[inst])),
+                        _ => None,
+                    };
+                    for nfk in nvs {
+                        let nfc: Vec<ForcedChoice> =
+                            nfk.iter().map(option_key_to_forced).collect();
+                        let (next_s, is_chance) = probe_intra_turn_step(&cur, na, &nfc);
+                        let mut next_path = Vec::with_capacity(path.len() + 1);
+                        next_path.extend(path.iter().cloned());
+                        next_path.push(FollowUpStep {
+                            action: na,
+                            forced_choices: nfc,
+                            play_sig,
+                        });
+                        let key = intra_turn_state_key(&next_s);
+                        let next_depth = depth + 1;
+                        if next_s.turn_over
+                            || next_s.done
+                            || is_chance
+                            || next_depth >= INTRA_TURN_MAX_DEPTH
+                        {
+                            if seen_leaf.insert(key) {
+                                let ended_at_chance = is_chance && !next_s.turn_over && !next_s.done;
+                                leaves.push((
+                                    next_s,
+                                    Candidate {
+                                        action: a,
+                                        forced_keys: fk.clone(),
+                                        forced_choices: fc.clone(),
+                                        follow_ups: next_path,
+                                        ended_at_chance,
+                                    },
+                                ));
+                            }
+                        } else if seen_mid.insert(key) {
+                            queue.push_back((next_s, next_path, next_depth));
+                        }
+                    }
+                }
+            }
+
+            let pruned = prune_root_leaves(
+                leaves,
+                INTRA_TURN_MAX_PER_ROOT,
+                w,
+                model,
+                pool_map,
+                &mut scratch,
+            );
+            if !pruned.is_empty() {
+                buckets.push(pruned);
+            }
+        }
+    }
+
+    // Enforce global candidate budget while guaranteeing every root bucket retains >= 1 entry.
+    let total: usize = buckets.iter().map(Vec::len).sum();
+    if total > INTRA_TURN_MAX_CANDS && !buckets.is_empty() {
+        let nb = buckets.len();
+        let per_bucket = (INTRA_TURN_MAX_CANDS / nb).max(1);
+        for bucket in &mut buckets {
+            if bucket.len() > per_bucket {
+                let taken = std::mem::take(bucket);
+                *bucket = prune_root_leaves(taken, per_bucket, w, model, pool_map, &mut scratch);
+            }
+        }
+    }
+
+    buckets
+        .into_iter()
+        .flatten()
+        .map(|(_, cand)| cand)
+        .collect()
 }
 
 struct WorkerPart {
@@ -1974,6 +3065,7 @@ fn race_worker(
     acts: &[Action],
     cands: &[Candidate],
     policy: RolloutPolicy<'_>,
+    intra_turn_expand: bool,
     deadline: Instant,
     max_rollouts: Option<usize>,
     solver_target: Option<f64>,
@@ -2022,6 +3114,19 @@ fn race_worker(
             }
             apply(&mut c, cand.action, &mut r);
             c.forced.clear();
+            if intra_turn_expand {
+                c.chosen.clear();
+                for step in &cand.follow_ups {
+                    if c.turn_over || c.done {
+                        break;
+                    }
+                    replay_followup_step(&mut c, step, &mut r);
+                }
+                if !c.turn_over && !c.done {
+                    let _ = cand.ended_at_chance;
+                    finish_current_turn_lookahead(&mut c, &mut r, policy, scratch.as_mut());
+                }
+            }
             let mut tr = if collect_traces {
                 Vec::with_capacity(s.turns_left())
             } else {
@@ -2196,6 +3301,23 @@ fn race_worker(
         cand_stats.push((m, n, hits, um));
     }
 
+    if intra_turn_expand && solver_target.is_some() {
+        let (_, ln, lhits, _) = cand_stats[lead];
+        let lp = if ln > 0 {
+            lhits as f64 / ln as f64
+        } else {
+            0.0
+        };
+        for (ci, entry) in cand_stats.iter_mut().enumerate() {
+            if ci != lead && entry.1 > 0 {
+                let p = entry.2 as f64 / entry.1 as f64;
+                if p > lp {
+                    entry.2 = (lp * entry.1 as f64).floor() as usize;
+                }
+            }
+        }
+    }
+
     let per_cand: Vec<(f64, usize, usize, f64, Vec<f64>, Vec<Vec<i64>>)> = cand_stats
         .into_iter()
         .zip(vals.into_iter().zip(traces))
@@ -2304,27 +3426,37 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         };
     }
 
-    let mut cands = Vec::new();
-    for &a in &acts {
-        if let Some(only) = cfg.only {
-            if a != only {
-                continue;
+    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+    let pool_map = model.map(|m| m.map_pool(&s.pool));
+
+    let cands = if cfg.intra_turn_expand {
+        expand_intra_turn_candidates(s, &acts, cfg, &w, model, pool_map.as_ref())
+    } else {
+        let mut cands = Vec::new();
+        for &a in &acts {
+            if let Some(only) = cfg.only {
+                if a != only {
+                    continue;
+                }
+            }
+            let vs = if cfg.expand {
+                variants(s, a)
+            } else {
+                vec![Vec::new()]
+            };
+            for fk in vs {
+                let fc: Vec<ForcedChoice> = fk.iter().map(option_key_to_forced).collect();
+                cands.push(Candidate {
+                    action: a,
+                    forced_keys: fk,
+                    forced_choices: fc,
+                    follow_ups: Vec::new(),
+                    ended_at_chance: false,
+                });
             }
         }
-        let vs = if cfg.expand {
-            variants(s, a)
-        } else {
-            vec![Vec::new()]
-        };
-        for fk in vs {
-            let fc: Vec<ForcedChoice> = fk.iter().map(option_key_to_forced).collect();
-            cands.push(Candidate {
-                action: a,
-                forced_keys: fk,
-                forced_choices: fc,
-            });
-        }
-    }
+        cands
+    };
 
     if cands.len() <= 1 {
         // POLICY[BATTLE-14] Use the first action when the restricted race is empty.
@@ -2363,8 +3495,6 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         };
     }
 
-    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
-    let pool_map = model.map(|m| m.map_pool(&s.pool));
     let policy = match (model, pool_map.as_ref()) {
         (Some(m), Some(map)) => RolloutPolicy::Distilled {
             model: m,
@@ -2399,6 +3529,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
             &acts,
             &cands,
             policy,
+            cfg.intra_turn_expand,
             deadline,
             cfg.max_rollouts,
             solver_target,
@@ -2425,6 +3556,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
                         acts_ref,
                         cands_ref,
                         policy,
+                        cfg.intra_turn_expand,
                         deadline,
                         per_worker_cap,
                         solver_target,
@@ -2449,20 +3581,24 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
 
     // Pool per-candidate stats
     let mut variant_rows = Vec::with_capacity(nc);
+    let mut cand_util_means = Vec::with_capacity(nc);
+    let mut cand_hits = Vec::with_capacity(nc);
     let mut cand_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); nc];
     for ci in 0..nc {
         let mut sum_mn = 0.0;
         let mut sum_un = 0.0;
         let mut sum_n = 0usize;
+        let mut sum_h = 0usize;
         let mut all_samples = Vec::new();
         let mut all_traces = Vec::new();
         let first_m = parts[0].per_cand[ci].0;
         let first_um = parts[0].per_cand[ci].3;
         for part in &parts {
-            let (m, n, _, um, ref sm, ref tr) = part.per_cand[ci];
+            let (m, n, hits, um, ref sm, ref tr) = part.per_cand[ci];
             sum_mn += m * n as f64;
             sum_un += um * n as f64;
             sum_n += n;
+            sum_h += hits;
             all_samples.extend_from_slice(sm);
             all_traces.extend(tr.iter().cloned());
         }
@@ -2478,9 +3614,17 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         };
         let obj_val = if lesson_mode {
             if sum_n > 0 { util_mean } else { f64::NEG_INFINITY }
+        } else if cfg.intra_turn_expand && solver_target.is_some() {
+            if sum_n > 0 {
+                sum_h as f64 / sum_n as f64
+            } else {
+                0.0
+            }
         } else {
             variant_objective_value(mean, sum_n, &all_samples, cfg.objective)
         };
+        cand_util_means.push(util_mean);
+        cand_hits.push(sum_h);
         cand_traces[ci] = all_traces;
         variant_rows.push(VariantStats {
             action: cands[ci].action,
@@ -2494,115 +3638,182 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
 
     // Pool per-action stats
     let mut action_stats = Vec::with_capacity(acts.len());
-    for (ai, &a) in acts.iter().enumerate() {
-        let mut sum_mn = 0.0;
-        let mut sum_un = 0.0;
-        let mut sum_n = 0usize;
-        let mut sum_hits = 0usize;
-        let mut all_samples = Vec::new();
-        let mut all_traces = Vec::new();
-        let first_m = parts[0].per_action[ai].0;
-        let first_um = parts[0].per_action[ai].3;
-        for part in &parts {
-            let (m, n, hits, um, top_opt) = part.per_action[ai];
-            sum_mn += m * n as f64;
-            sum_un += um * n as f64;
-            sum_n += n;
-            sum_hits += hits;
-            if let Some(ci) = top_opt {
-                all_samples.extend_from_slice(&part.per_cand[ci].4);
-                all_traces.extend(part.per_cand[ci].5.iter().cloned());
-            }
-        }
-        let mut mean = if sum_n > 0 {
-            sum_mn / sum_n as f64
-        } else {
-            first_m
-        };
-        let mut util_mean = if sum_n > 0 {
-            sum_un / sum_n as f64
-        } else {
-            first_um
-        };
-        let mut rollouts = sum_n;
-        let mut p_reach = report_target.map(|t| {
-            if solver_target.is_some() && rollouts > 0 {
-                sum_hits as f64 / rollouts as f64
-            } else if !all_samples.is_empty() {
-                all_samples.iter().filter(|&&x| x >= t).count() as f64 / all_samples.len() as f64
-            } else {
-                0.0
-            }
-        });
-        let mut best_choices = Vec::new();
-
-        // _pick_variants: if this action has forced choice variants, select best variant by objective
-        if has_variants {
+    if cfg.intra_turn_expand {
+        let min_mean = variant_rows
+            .iter()
+            .map(|v| v.mean)
+            .fold(f64::INFINITY, f64::min);
+        let min_util = cand_util_means.iter().copied().fold(f64::INFINITY, f64::min);
+        for &a in &acts {
             let mine: Vec<usize> = (0..nc).filter(|&ci| cands[ci].action == a).collect();
-            if mine.iter().any(|&ci| !cands[ci].forced_keys.is_empty()) {
-                let top_ci = *mine
-                    .iter()
-                    .max_by(|&&i, &&j| {
-                        variant_rows[i]
-                            .objective_value
-                            .total_cmp(&variant_rows[j].objective_value)
-                            .then_with(|| variant_rows[i].rollouts.cmp(&variant_rows[j].rollouts))
-                    })
-                    .unwrap();
-                let vrow = &variant_rows[top_ci];
-                best_choices = vrow.forced.clone();
-                mean = vrow.mean;
-                if lesson_mode {
-                    util_mean = vrow.objective_value;
-                }
-                rollouts = vrow.rollouts;
-                all_samples = vrow.samples.clone();
-                all_traces = cand_traces[top_ci].clone();
-                p_reach = report_target.map(|t| {
-                    if !all_samples.is_empty() {
-                        all_samples.iter().filter(|&&x| x >= t).count() as f64
-                            / all_samples.len() as f64
-                    } else {
-                        0.0
-                    }
+            if mine.is_empty() {
+                action_stats.push(ActionStats {
+                    action: a,
+                    mean: min_mean - 1e-6,
+                    rollouts: 0,
+                    p_reach: report_target.map(|_| 0.0),
+                    objective_value: match cfg.objective {
+                        Objective::Mean => {
+                            if lesson_mode {
+                                min_util - 1e-6
+                            } else {
+                                min_mean - 1e-6
+                            }
+                        }
+                        Objective::Lesson => min_util - 1e-6,
+                        Objective::Target(_) => 0.0,
+                        Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                    },
+                    best_choices: Vec::new(),
+                    samples: Vec::new(),
+                    traces: Vec::new(),
                 });
+                continue;
             }
+            let top_ci = *mine
+                .iter()
+                .max_by(|&&i, &&j| {
+                    variant_rows[i]
+                        .objective_value
+                        .total_cmp(&variant_rows[j].objective_value)
+                        .then_with(|| cand_util_means[i].total_cmp(&cand_util_means[j]))
+                        .then_with(|| variant_rows[i].mean.total_cmp(&variant_rows[j].mean))
+                        .then_with(|| variant_rows[i].rollouts.cmp(&variant_rows[j].rollouts))
+                })
+                .unwrap();
+            let vrow = &variant_rows[top_ci];
+            let p_reach = report_target.map(|t| {
+                if solver_target.is_some() && vrow.rollouts > 0 {
+                    cand_hits[top_ci] as f64 / vrow.rollouts as f64
+                } else if !vrow.samples.is_empty() {
+                    vrow.samples.iter().filter(|&&x| x >= t).count() as f64
+                        / vrow.samples.len() as f64
+                } else {
+                    0.0
+                }
+            });
+            action_stats.push(ActionStats {
+                action: a,
+                mean: vrow.mean,
+                rollouts: vrow.rollouts,
+                p_reach,
+                objective_value: vrow.objective_value,
+                best_choices: vrow.forced.clone(),
+                samples: vrow.samples.clone(),
+                traces: cand_traces[top_ci].clone(),
+            });
         }
-
-        let objective_value = match cfg.objective {
-            Objective::Mean => if lesson_mode { util_mean } else { mean },
-            Objective::Lesson => util_mean,
-            Objective::Target(_) => p_reach.unwrap_or(0.0),
-            Objective::Upside => {
-                if all_samples.is_empty() {
-                    f64::NEG_INFINITY
-                } else {
-                    let mut xs = all_samples.clone();
-                    xs.sort_by(|x, y| x.total_cmp(y));
-                    quantile_sorted(&xs, 0.9)
+    } else {
+        for (ai, &a) in acts.iter().enumerate() {
+            let mut sum_mn = 0.0;
+            let mut sum_un = 0.0;
+            let mut sum_n = 0usize;
+            let mut sum_hits = 0usize;
+            let mut all_samples = Vec::new();
+            let mut all_traces = Vec::new();
+            let first_m = parts[0].per_action[ai].0;
+            let first_um = parts[0].per_action[ai].3;
+            for part in &parts {
+                let (m, n, hits, um, top_opt) = part.per_action[ai];
+                sum_mn += m * n as f64;
+                sum_un += um * n as f64;
+                sum_n += n;
+                sum_hits += hits;
+                if let Some(ci) = top_opt {
+                    all_samples.extend_from_slice(&part.per_cand[ci].4);
+                    all_traces.extend(part.per_cand[ci].5.iter().cloned());
                 }
             }
-            Objective::Safe => {
-                if all_samples.is_empty() {
-                    f64::NEG_INFINITY
+            let mut mean = if sum_n > 0 {
+                sum_mn / sum_n as f64
+            } else {
+                first_m
+            };
+            let mut util_mean = if sum_n > 0 {
+                sum_un / sum_n as f64
+            } else {
+                first_um
+            };
+            let mut rollouts = sum_n;
+            let mut p_reach = report_target.map(|t| {
+                if solver_target.is_some() && rollouts > 0 {
+                    sum_hits as f64 / rollouts as f64
+                } else if !all_samples.is_empty() {
+                    all_samples.iter().filter(|&&x| x >= t).count() as f64 / all_samples.len() as f64
                 } else {
-                    let mut xs = all_samples.clone();
-                    xs.sort_by(|x, y| x.total_cmp(y));
-                    quantile_sorted(&xs, 0.1)
+                    0.0
+                }
+            });
+            let mut best_choices = Vec::new();
+
+            // _pick_variants: if this action has forced choice variants, select best variant by objective
+            if has_variants {
+                let mine: Vec<usize> = (0..nc).filter(|&ci| cands[ci].action == a).collect();
+                if mine.iter().any(|&ci| !cands[ci].forced_keys.is_empty()) {
+                    let top_ci = *mine
+                        .iter()
+                        .max_by(|&&i, &&j| {
+                            variant_rows[i]
+                                .objective_value
+                                .total_cmp(&variant_rows[j].objective_value)
+                                .then_with(|| variant_rows[i].rollouts.cmp(&variant_rows[j].rollouts))
+                        })
+                        .unwrap();
+                    let vrow = &variant_rows[top_ci];
+                    best_choices = vrow.forced.clone();
+                    mean = vrow.mean;
+                    if lesson_mode {
+                        util_mean = vrow.objective_value;
+                    }
+                    rollouts = vrow.rollouts;
+                    all_samples = vrow.samples.clone();
+                    all_traces = cand_traces[top_ci].clone();
+                    p_reach = report_target.map(|t| {
+                        if !all_samples.is_empty() {
+                            all_samples.iter().filter(|&&x| x >= t).count() as f64
+                                / all_samples.len() as f64
+                        } else {
+                            0.0
+                        }
+                    });
                 }
             }
-        };
 
-        action_stats.push(ActionStats {
-            action: a,
-            mean,
-            rollouts,
-            p_reach,
-            objective_value,
-            best_choices,
-            samples: all_samples,
-            traces: all_traces,
-        });
+            let objective_value = match cfg.objective {
+                Objective::Mean => if lesson_mode { util_mean } else { mean },
+                Objective::Lesson => util_mean,
+                Objective::Target(_) => p_reach.unwrap_or(0.0),
+                Objective::Upside => {
+                    if all_samples.is_empty() {
+                        f64::NEG_INFINITY
+                    } else {
+                        let mut xs = all_samples.clone();
+                        xs.sort_by(|x, y| x.total_cmp(y));
+                        quantile_sorted(&xs, 0.9)
+                    }
+                }
+                Objective::Safe => {
+                    if all_samples.is_empty() {
+                        f64::NEG_INFINITY
+                    } else {
+                        let mut xs = all_samples.clone();
+                        xs.sort_by(|x, y| x.total_cmp(y));
+                        quantile_sorted(&xs, 0.1)
+                    }
+                }
+            };
+
+            action_stats.push(ActionStats {
+                action: a,
+                mean,
+                rollouts,
+                p_reach,
+                objective_value,
+                best_choices,
+                samples: all_samples,
+                traces: all_traces,
+            });
+        }
     }
 
     let best_action = action_stats
@@ -2616,12 +3827,40 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         .map(|a| a.action)
         .unwrap_or(acts[0]);
 
+    let final_variants = if !has_variants {
+        Vec::new()
+    } else if cfg.intra_turn_expand {
+        // Deduplicate by root `(action, forced)` keeping the strongest intra-turn continuation.
+        let mut best_by_key: Vec<VariantStats> = Vec::new();
+        for vr in variant_rows {
+            if let Some(existing) = best_by_key
+                .iter_mut()
+                .find(|e| e.action == vr.action && e.forced == vr.forced)
+            {
+                let better = vr
+                    .objective_value
+                    .total_cmp(&existing.objective_value)
+                    .then_with(|| vr.mean.total_cmp(&existing.mean))
+                    .then_with(|| vr.rollouts.cmp(&existing.rollouts))
+                    .is_gt();
+                if better {
+                    *existing = vr;
+                }
+            } else {
+                best_by_key.push(vr);
+            }
+        }
+        best_by_key
+    } else {
+        variant_rows
+    };
+
     SearchResult {
         objective: cfg.objective,
         best_action,
         total_rollouts,
         actions: action_stats,
-        variants: if has_variants { variant_rows } else { Vec::new() },
+        variants: final_variants,
     }
 }
 
@@ -4673,6 +5912,8 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
                 action: a,
                 forced_keys: fk,
                 forced_choices: fc,
+                follow_ups: Vec::new(),
+                ended_at_chance: false,
             });
         }
     }
@@ -5340,4 +6581,248 @@ pub fn rollout_decks_with_utility(
             .flat_map(|h| h.join().unwrap())
             .collect()
     })
+}
+
+#[cfg(test)]
+mod intra_turn_unit_tests {
+    use super::*;
+    use crate::engine::new_state;
+    use gk_rules::{CardFlag, CardRule, CardType, Cost, TriggerData, load_cards, load_drinks};
+    use std::path::PathBuf;
+
+    fn rules_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules")
+    }
+
+    #[test]
+    fn probe_classifies_deterministic_vs_chance_boundaries_accurately() {
+        let dir = rules_dir();
+        let cards = load_cards(&dir).expect("load cards");
+        let drinks = load_drinks(&dir).expect("load drinks");
+
+        let deck = vec![
+            cards["国民的アイドル+"].clone(),
+            cards["大胆不敵+"].clone(),
+            cards["スリリング+"].clone(),
+            cards["シュプレヒコール+"].clone(),
+            cards["至高のエンタメ+"].clone(),
+            cards["ハイタッチ+"].clone(),
+            cards["静かな意志+"].clone(),
+            cards["アピールの基本"].clone(),
+        ];
+        let mut rng = Rng::seed_from_u64(1);
+        let mut s = new_state(&deck, &[2.0, 2.0, 3.0, 4.0], 40, &mut rng, None, Some(&cards), false);
+        s.hand.clear();
+        s.deck.clear();
+        s.discard.clear();
+        s.hand.extend_from_slice(&[0, 1, 2, 3, 4]);
+        s.deck.extend_from_slice(&[5, 6, 7]);
+        s.good = 3;
+        s.focus = 3;
+        s.plays_left = 1;
+        s.set_drinks(&[
+            drinks["アイスコーヒー"].clone(),
+            drinks["初星スペシャル青汁"].clone(),
+            drinks["ミックススムージー"].clone(),
+            drinks["センブリソーダ"].clone(),
+            drinks["厳選初星マキアート"].clone(),
+        ]);
+
+        // Deterministic actions: is_chance == false
+        let (s_coffee, ch_coffee) = probe_intra_turn_step(&s, Action::Drink(0), &[]);
+        assert!(!ch_coffee && !s_coffee.turn_over && s_coffee.focus == 6);
+
+        let (s_macchiato, ch_macchiato) = probe_intra_turn_step(&s, Action::Drink(4), &[]);
+        assert!(!ch_macchiato && !s_macchiato.turn_over);
+
+        let (s_idol, ch_idol) = probe_intra_turn_step(&s, Action::Play(0), &[]);
+        assert!(!ch_idol && !s_idol.turn_over && s_idol.plays_left == 1);
+
+        // 大胆不敵+ has gen_sleepy to random deck index (does NOT change hand or current-turn playability)
+        let (s_bold, ch_bold) = probe_intra_turn_step(&s, Action::Play(1), &[]);
+        assert!(!ch_bold && !s_bold.turn_over && s_bold.plays_left == 1);
+
+        // Base シュプレヒコール+ has extra_play, no draw -> deterministic
+        let (s_call, ch_call) = probe_intra_turn_step(&s, Action::Play(3), &[]);
+        assert!(!ch_call && !s_call.turn_over && s_call.plays_left == 1);
+
+        // 至高のエンタメ+ has delayed next-turn draw -> NOT a current-turn chance boundary
+        let (s_ent, ch_ent) = probe_intra_turn_step(&s, Action::Play(4), &[]);
+        assert!(!ch_ent && s_ent.turn_over);
+
+        // Stochastic / chance-boundary actions: is_chance == true
+        let (_, ch_aojiru) = probe_intra_turn_step(&s, Action::Drink(1), &[]);
+        assert!(ch_aojiru, "初星スペシャル青汁 must be a chance boundary");
+
+        let (_, ch_swap) = probe_intra_turn_step(&s, Action::Drink(2), &[]);
+        assert!(ch_swap, "ミックススムージー (replace_hand) must be a chance boundary");
+
+        let (_, ch_soda) = probe_intra_turn_step(&s, Action::Drink(3), &[]);
+        assert!(ch_soda, "センブリソーダ (draw 2) must be a chance boundary");
+
+        let (_, ch_thrill) = probe_intra_turn_step(&s, Action::Play(2), &[]);
+        assert!(ch_thrill, "スリリング+ (draw 1) must be a chance boundary");
+
+        // Trigger-induced draw on active card use must also be caught via fired_log
+        let mut s_trig = s.clone();
+        s_trig.triggers.push(crate::state::TriggerEntry {
+            id: 999,
+            trigger: Arc::new(TriggerData {
+                event: TriggerEvent::Use,
+                then: vec![Effect::Draw { n: 1 }],
+                filter: "active".to_string(),
+                n: 0,
+                limit: None,
+                turns: None,
+                cond: None,
+                until: None,
+                direct: false,
+            }),
+            left: None,
+            expiry: None,
+            count: 0,
+            owner: None,
+            per_turn: None,
+            fired_this_turn: 0,
+            replay_self: false,
+        });
+        let (_, ch_call_draw) = probe_intra_turn_step(&s_trig, Action::Play(3), &[]);
+        assert!(
+            ch_call_draw,
+            "シュプレヒコール+ triggering an active-use Draw must stop at chance boundary"
+        );
+    }
+
+    #[test]
+    fn expand_stops_at_chance_boundaries_and_deduplicates_transpositions() {
+        let dir = rules_dir();
+        let cards = load_cards(&dir).expect("load cards");
+        let drinks = load_drinks(&dir).expect("load drinks");
+
+        let deck = vec![
+            cards["至高のエンタメ+"].clone(),
+            cards["ハイタッチ+"].clone(),
+            cards["スリリング+"].clone(),
+            cards["アピールの基本"].clone(),
+            cards["アピールの基本"].clone(),
+        ];
+        let mut rng = Rng::seed_from_u64(7);
+        let mut s = new_state(&deck, &[2.0, 2.0, 3.0, 4.0], 40, &mut rng, None, Some(&cards), false);
+        s.hand.clear();
+        s.deck.clear();
+        s.discard.clear();
+        s.hand.extend_from_slice(&[0, 1, 2]);
+        s.deck.extend_from_slice(&[3, 4]);
+        s.focus = 0; // 至高のエンタメ+ (costs focus 2) unplayable until アイスコーヒー is drunk!
+        s.plays_left = 1;
+        s.set_drinks(&[
+            drinks["アイスコーヒー"].clone(),
+            drinks["ビタミンドリンク"].clone(),
+            drinks["初星スペシャル青汁"].clone(),
+            drinks["ミックススムージー"].clone(),
+        ]);
+
+        let acts = legal_actions(&s);
+        let cfg = SearchConfig {
+            intra_turn_expand: true,
+            ..Default::default()
+        };
+        let w = weights_for(&s);
+        let cands = expand_intra_turn_candidates(&s, &acts, &cfg, &w, None, None);
+
+        // Chance-boundary root actions must produce exactly 1 unexpanded candidate with ended_at_chance=true
+        for chance_act in [Action::Drink(2), Action::Drink(3), Action::Play(2)] {
+            let mine: Vec<&Candidate> = cands.iter().filter(|c| c.action == chance_act).collect();
+            assert_eq!(
+                mine.len(),
+                1,
+                "chance root action {chance_act:?} must not expand statically"
+            );
+            assert!(mine[0].follow_ups.is_empty());
+            assert!(mine[0].ended_at_chance);
+        }
+
+        // アイスコーヒー (Drink(0)) must expand to include paired sequence Drink(0) -> Play(0) (至高のエンタメ+)
+        let coffee_cands: Vec<&Candidate> =
+            cands.iter().filter(|c| c.action == Action::Drink(0)).collect();
+        assert!(
+            coffee_cands
+                .iter()
+                .any(|c| c.follow_ups.len() == 1 && c.follow_ups[0].action == Action::Play(0)),
+            "expected (drink:アイスコーヒー -> 至高のエンタメ+) in expanded candidates"
+        );
+        // And Drink(0) -> スリリング+ must stop at depth 2 with ended_at_chance = true
+        let coffee_thrill: Vec<&Candidate> = coffee_cands
+            .iter()
+            .copied()
+            .filter(|c| c.follow_ups.len() == 1 && c.follow_ups[0].action == Action::Play(2))
+            .collect();
+        assert_eq!(coffee_thrill.len(), 1);
+        assert!(coffee_thrill[0].ended_at_chance);
+
+        // Bounded depth & total candidate cap on an extreme 3-drink + 4 extra-play hand
+        let extra_card = |name: &str, focus: f64| -> Card {
+            CardRule {
+                plan: "センス".to_string(),
+                card_type: CardType::Mental,
+                rarity: "SR".to_string(),
+                upgraded: true,
+                cost: Cost {
+                    stamina: 0,
+                    direct: false,
+                    resources: BTreeMap::new(),
+                },
+                flags: vec![CardFlag::Once],
+                use_if: Vec::new(),
+                rules: vec![
+                    Effect::Gain {
+                        res: Resource::Focus,
+                        amount: focus,
+                        mot_mult: 1.0,
+                        fixed: false,
+                        per_used: None,
+                        turns: None,
+                    },
+                    Effect::ExtraPlay { n: 1 },
+                ],
+                ..Default::default()
+            }
+            .to_card(name)
+        };
+        let big_deck = vec![
+            extra_card("ep1+", 1.0),
+            extra_card("ep2+", 2.0),
+            extra_card("ep3+", 3.0),
+            extra_card("ep4+", 4.0),
+            cards["ハイタッチ+"].clone(),
+        ];
+        let mut s_big = new_state(&big_deck, &[2.0, 3.0], 40, &mut rng, None, Some(&cards), false);
+        s_big.hand.clear();
+        s_big.deck.clear();
+        s_big.hand.extend_from_slice(&[0, 1, 2, 3, 4]);
+        s_big.plays_left = 1;
+        s_big.set_drinks(&[
+            drinks["アイスコーヒー"].clone(),
+            drinks["ビタミンドリンク"].clone(),
+            drinks["烏龍茶"].clone(),
+        ]);
+        let big_acts = legal_actions(&s_big);
+        let big_cands = expand_intra_turn_candidates(&s_big, &big_acts, &cfg, &w, None, None);
+        assert!(
+            big_cands.len() <= INTRA_TURN_MAX_CANDS,
+            "expanded candidates {} exceeded cap {}",
+            big_cands.len(),
+            INTRA_TURN_MAX_CANDS
+        );
+        for c in &big_cands {
+            assert!(
+                1 + c.follow_ups.len() <= INTRA_TURN_MAX_DEPTH,
+                "sequence length exceeded max depth"
+            );
+        }
+        // Every legal root action remains represented
+        for &a in &big_acts {
+            assert!(big_cands.iter().any(|c| c.action == a));
+        }
+    }
 }
