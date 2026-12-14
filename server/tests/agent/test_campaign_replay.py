@@ -7,12 +7,13 @@ import asyncio
 from copy import deepcopy
 import json
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import pytest
 
-from gk.agent import actions, produce as p, training_debit
+from gk.agent import actions, produce as p, terminal, training_debit
 from gk.agent.scene import El, View
 from test_reward_transitions import Replay, saved, reader, ARCHIVE, CLASS
 from test_slot20 import scene
@@ -192,7 +193,8 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
                 altered += 1
         assert altered == 2
     run = Route(tmp_path, frames, len(frames), reader)
-    run.args.update(idol=IDOL, plan="センス")
+    loadout = Path(__file__).resolve().parents[3] / "tools/exam/agitato_dance_early.json"
+    run.args.update(idol=IDOL, plan="センス", loadout=str(loadout))
     run.args.pop("max_steps")  # exercise the same default as the unattended action
     for mod in (p, actions):
         monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: run.now))
@@ -200,7 +202,7 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
     monkeypatch.setattr(p.weekly, "queue", lambda *args, **kwargs: None)
     (tmp_path / "master").mkdir()
     shutil.copyfile(ARCHIVE.parent / "master/customs.json", tmp_path / "master/customs.json")
-    original = p._scout_live_scene
+    original = terminal.scout
     ledger, battles, bridges = [], [], []
     sample = p.ProduceState.from_dict(training.record(training.ROUTE["opening"]))
     estimates = {}
@@ -222,17 +224,35 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
         ledger.append(state)
         return await original(run, view, state, deals, guard)
 
-    def ranks(cfg, name, variants, **kwargs):
-        scores = estimates[ledger[-1].p_points]
-        return [p.produce_pick.PickEval(label,0,0 if label=="keep_current" else scores[name,label],.5,0)
-                for label,_ in variants]
+    route = schedules()
+
+    def evaluate(state, choices, deals):
+        # Replay the recorded route and comparisons. The sparse tape omits
+        # growth and intervening lessons required for a fresh simulation.
+        setup = terminal.setup_for(state) if state.final_visit_confirmed else None
+        ranked = []
+        for index, choice in enumerate(choices):
+            if choice["kind"] == "activity":
+                expected = route[state.week]["recommendation"]["action"]["kind"]
+                score = int(choice["name"] == expected)
+            elif choice["kind"] == "save":
+                score = 0
+            else:
+                assert choice["kind"] == "training"
+                assert sorted(setup["challenge"]) == sorted(state.setup_challenge_equipped)
+                name = state.deck[choice["index"]]
+                step, = [s for s in p._training_steps(name, state) if s["next_picks"] == choice["picks"]]
+                score = estimates[state.p_points][name, step["step_label"]]
+            ranked.append(dict(index=index, mean_grade=score, delta_vs_base=score,
+                               win_rate_vs_base=.5, paired_se_vs_base=0))
+        return {"ranked": sorted(ranked, key=lambda row: -row["mean_grade"])}
 
     async def battle(run, think, **kwargs):
         battles.append(kwargs["battle_spec"])
         return "offline final"
 
-    monkeypatch.setattr(p, "_scout_live_scene", observe)
-    monkeypatch.setattr(p.produce_pick, "rank_customs", ranks)
+    monkeypatch.setattr(terminal, "scout", observe)
+    monkeypatch.setattr(terminal, "evaluate", evaluate)
     monkeypatch.setattr(p.road, "play_battle", battle)
     reason = asyncio.run(p.produce_play(run))
     path, = p.runs_dir(tmp_path).glob("*.json")

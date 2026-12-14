@@ -44,7 +44,7 @@ def test_delayed_reward_recovers_same_two_actions_as_control():
 
 
 @pytest.mark.parametrize("case,label,screen,action", [
-    ("w13-full", "閉じる", "drink_pick", "select_drink_slot"),
+    ("w13-full", "閉じる", "drink_pick", "wait_reward_tiles"),
     ("final-retry", "次へ", "setup_modal", "dismiss_setup_modal"),
 ])
 def test_persistent_unresolved_control_is_a_hold(case, label, screen, action):

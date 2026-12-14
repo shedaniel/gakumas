@@ -18,7 +18,8 @@ def setup_for(state):
     origin = state.campaign_origin
     if not origin or Path(origin).name != origin:
         raise ValueError("missing campaign origin")
-    path = master.master_dir().parent / "produce" / "runs" / f"{origin}.json"
+    data = state.run_data_dir or master.master_dir().parent
+    path = data / "produce" / "runs" / f"{origin}.json"
     start = json.loads(path.read_text())
     if (start["idol"] != state.idol or start["run_id"] != origin or start["dry_run"]
             or not any((h.get("recommendation") or {}).get("action") == "start_produce"

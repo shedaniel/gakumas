@@ -1709,39 +1709,6 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         )
         for r in (raw.get("overflow_rows") or ())
     ]
-    if raw.get("is_overflow"):
-        # The Rust parser also returns placeholder rows for OCR gaps. Only
-        # observed rows can supply Y. Derive the checkbox column from this
-        # frame's selected row bounds or the aligned headers and footer.
-        bands = [e for e in v.all("button") if any(
-            row.selected and abs(e.centre[1] - row.point[1]) < e.box[3] / 4 for row in overflow_rows)]
-        footer = _el_from_target(v, raw.get("confirm_el"))
-        headers = [e for e in v.all("text") if _clean(e.text) in ("受け取ったドリンク", "手持ちのドリンク")]
-        if bands:
-            anchor = max(bands, key=lambda e: e.box[2])
-            left, width = anchor.box[0], anchor.box[2]
-        elif footer and len(headers) == 2:
-            left = min(e.box[0] for e in headers)
-            width = 2 * (footer.centre[0] - left)
-        else:
-            left = width = 0
-        if (not footer or not 0 <= left < left + width <= 1 or width <= footer.box[2]
-                or len(overflow_rows) != produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
-                or not all(row.text for row in overflow_rows)):
-            overflow_rows = []
-        else:
-            effects = {}
-            for name, rule in rulelang.drink_db().items():
-                key = _clean("".join(rule.get("source_text") or []))
-                if key:
-                    effects.setdefault(key, set()).add(resolve.rules_canonical("drink", name) or name)
-            for row in overflow_rows:
-                row.point = (left + width * .94, row.point[1])
-                matches = effects.get(_clean(row.text), set())
-                if len(matches) == 1:
-                    row.drink_name, = matches
-                elif row.drink_name:
-                    row.drink_name = resolve.rules_canonical("drink", row.drink_name) or row.drink_name
     return DrinkPickScreen(
         candidates=[_offer_from_rust(v, c) for c in (raw.get("candidates") or ())],
         skip_el=_el_from_target(v, raw.get("skip_el")),
@@ -1755,6 +1722,48 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         remaining_select=int(raw["remaining_select"]) if raw.get("remaining_select") is not None else None,
         receive_blocked_by_cap=bool(raw.get("receive_blocked_by_cap", False)),
     )
+
+
+def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
+    """Bind checkbox positions to the current frame before planning or verifying a tap."""
+    overflow_rows = dp.overflow_rows
+    # The Rust parser also returns placeholder rows for OCR gaps. Only
+    # observed rows can supply Y. Derive the checkbox column from this
+    # frame's selected row bounds or the aligned headers and footer.
+    bands = [e for e in v.all("button") if any(
+        row.selected and abs(e.centre[1] - row.point[1]) < e.box[3] / 4 for row in overflow_rows)]
+    footer = dp.confirm_el
+    headers = [e for e in v.all("text") if _clean(e.text) in ("受け取ったドリンク", "手持ちのドリンク")]
+    if bands:
+        anchor = max(bands, key=lambda e: e.box[2])
+        left, width = anchor.box[0], anchor.box[2]
+    elif footer and len(headers) == 2:
+        left = min(e.box[0] for e in headers)
+        width = 2 * (footer.centre[0] - left)
+    else:
+        left = width = 0
+    if (not footer or not 0 <= left < left + width <= 1 or width <= footer.box[2]
+            or len(overflow_rows) != produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
+            or not all(row.text for row in overflow_rows)):
+        dp.overflow_rows = []
+        return
+    for row in overflow_rows:
+        row.point = (left + width * .94, row.point[1])
+
+
+def _resolve_overflow_names(overflow_rows: list[OverflowDrinkRow]) -> None:
+    """Only a unique effect match can supply a missing drink identity."""
+    effects = {}
+    for name, rule in rulelang.drink_db().items():
+        key = _clean("".join(rule.get("source_text") or []))
+        if key:
+            effects.setdefault(key, set()).add(resolve.rules_canonical("drink", name) or name)
+    for row in overflow_rows:
+        matches = effects.get(_clean(row.text), set())
+        if len(matches) == 1:
+            row.drink_name, = matches
+        elif row.drink_name:
+            row.drink_name = resolve.rules_canonical("drink", row.drink_name) or row.drink_name
 
 
 def _custom_option_from_rust(v: View, raw: Mapping[str, Any]) -> CustomOptionRow:
@@ -2101,6 +2110,8 @@ class ProduceState:
     last_change_pick_point: tuple[float, float] | None = None
     resume_lesson: dict[str, Any] | None = None
     terminal_version: int = 0
+    # Runtime only. Never accept a filesystem root from a saved campaign.
+    run_data_dir: Path | None = field(default=None, init=False, repr=False, compare=False)
     terminal_setup: dict[str, Any] | None = None
     campaign_origin: str | None = None
     campaign_parent: str | None = None
@@ -3703,6 +3714,8 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
     if "overflow_row" in tap:
         # Independently rebind the derived checkbox to the same named row.
         dp = parse_drink_offers(v)
+        _bind_overflow_rows(v, dp)
+        _resolve_overflow_names(dp.overflow_rows)
         return bool(dp.is_overflow and "retry_point" not in tap and len(dp.overflow_rows) == produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
                     and all(row.drink_name for row in dp.overflow_rows)
                     and sum(row.index == tap["overflow_row"] and _clean(row.drink_name) == label and list(row.point) == point
@@ -4302,6 +4315,10 @@ def _overflow_plan(dp, st, deals, result):
     from gk.agent import terminal
 
     rows = dp.overflow_rows
+    _resolve_overflow_names(rows)
+    result["parsed"] = dp.to_dict()
+    if not (st.terminal_version or st.pending_drink_replace or all(r.drink_name for r in rows)):
+        return None
     held = [r.drink_name for r in rows if r.section == "held"]
     new = [r.drink_name for r in rows if r.section == "received"]
     limit = produce_pick.DEFAULT_MAX_DRINK_SLOTS
@@ -4739,10 +4756,10 @@ def scout_scene(
         if supply.drink_transition(v, st, result):
             return result
         dp = parse_drink_offers(v)
-        result["parsed"] = dp.to_dict()
         if dp.is_overflow:
-            if st.terminal_version or st.pending_drink_replace or all(r.drink_name for r in dp.overflow_rows):
-                return _overflow_plan(dp, st, deals, result)
+            _bind_overflow_rows(v, dp)
+            if _overflow_plan(dp, st, deals, result) is not None:
+                return result
             selected_rows = [row for row in dp.overflow_rows if row.selected]
             unselected_rows = [row for row in dp.overflow_rows if not row.selected]
             can_confirm = (
@@ -4785,6 +4802,7 @@ def scout_scene(
                 return result
             result["recommendation"] = {"action": "wait_drink", "reason": "incomplete overflow selection"}
             return result
+        result["parsed"] = dp.to_dict()
         if dp.replace_els and not dp.is_pitem:
             # A direct swap needs the chosen held name aligned with exactly one control.
             pending = st.pending_drink_replace or {}
@@ -8111,6 +8129,7 @@ async def produce_play(r: Run) -> str:
         target_preset=target_preset,
     )
     data_dir = _data_dir_for(r)
+    state.run_data_dir = data_dir
     state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
     from gk.agent import supervised
     supervised_live = supervised.enabled() and not dry_run
