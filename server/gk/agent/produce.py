@@ -4891,10 +4891,30 @@ def scout_scene(
             # receive button is still visible. Never rank this receipt as a new offer.
             tiles = [e for e in v.all("tile") if e.tile_class == "card"]
             if cp.confirm_el.state == "dim" and len(tiles) == 1 and not v.dialog:
-                seen = [e for e in v.elements if e.kind in ("text", "button") and e.state != "dim"
-                        and (n := resolve.rules_canonical("card", e.text))
-                        and n.removesuffix("+") == resolve.card_key(tiles[0].text).removesuffix("+")
-                        and legend_reward.is_receipt(st, n)]
+                tile = tiles[0]
+                tile_base = resolve.card_key(tile.text).removesuffix("+")
+                unnamed_reveal = (
+                    not tile_base
+                    and not any("選んでください" in _clean(e.text) for e in v.elements)
+                    and tile.box[1] + tile.box[3] < cp.confirm_el.box[1]
+                    and tile.box[2] >= cp.confirm_el.box[2] * 0.65
+                    and abs(tile.centre[0] - cp.confirm_el.centre[0]) <= tile.box[2] / 3
+                )
+                seen = [
+                    e for e in v.elements
+                    if e.kind in ("text", "button") and e.state != "dim"
+                    and (n := resolve.rules_canonical("card", e.text))
+                    and legend_reward.is_receipt(st, n)
+                    and (
+                        (tile_base and n.removesuffix("+") == tile_base)
+                        or (
+                            unnamed_reveal
+                            and tile.centre[1] < e.centre[1] < cp.confirm_el.box[1]
+                            and abs(e.centre[0] - tile.centre[0]) <= tile.box[2] / 2
+                            and {c.name.removesuffix("+") for c in cp.candidates} <= {n.removesuffix("+")}
+                        )
+                    )
+                ]
                 if len(seen) == 2 and resolve.card_key(seen[0].text) == resolve.card_key(seen[1].text):
                     seen = [min(seen, key=lambda e: e.centre[1])]
                 if len(seen) == 1:

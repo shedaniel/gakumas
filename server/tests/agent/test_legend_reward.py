@@ -245,3 +245,105 @@ def test_lesson_confirmation_between_select_and_fade():
     assert action["stat"] == "vi" and action["sp"]
     state.history[2]["planned_tap"]["label"] = "決定"
     assert produce._confirmed_lesson(state) is None
+
+
+def test_unnamed_reveal_tile_over_dim_confirm_is_receipt_only(monkeypatch):
+    from gk.agent import terminal
+
+    def base_chrome():
+        return [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "Da.レッスン", "secondary"),
+            El("button", (0.7352, 0.0187, 0.2222, 0.0917), "300 審査基準", "secondary"),
+            El("button", (0.7463, 0.3271, 0.1778, 0.0292), "獲得ガイド", "dim"),
+            El("button", (0.1093, 0.8156, 0.1389, 0.0250), "あと1回", "dim"),
+            El("button", (0.3241, 0.8260, 0.3537, 0.0615), "受け取る", "dim"),
+            El("button", (0.7204, 0.9177, 0.1111, 0.0625), "+'", "dim"),
+            El("text", (0.4556, 0.0406, 0.1426, 0.0281), "45/45"),
+            El("text", (0.5148, 0.0740, 0.0963, 0.0271), "110"),
+            El("text", (0.1444, 0.7135, 0.2556, 0.0240), "パラメータ+9"),
+            El("text", (0.2444, 0.7406, 0.1981, 0.0281), "好調4ターン"),
+            El("text", (0.7870, 0.8146, 0.1296, 0.0260), "あと3回"),
+            El("text", (0.0889, 0.8448, 0.1926, 0.0240), "カード除去"),
+            El("text", (0.8019, 0.8458, 0.0944, 0.0229), "再抽選"),
+        ]
+
+    seq39_syn = View(
+        [
+            *base_chrome(),
+            El("tile", (0.3667, 0.4375, 0.2704, 0.1708), "", tile_class="card"),
+            El("text", (0.4315, 0.6083, 0.1389, 0.0219), "アドリブ+"),
+            El("button", (0.1056, 0.6604, 0.7907, 0.0448), "団アドリブ+", "primary"),
+        ],
+        ts=100.0,
+    )
+    seq42_syn = View(
+        [
+            *base_chrome(),
+            El("tile", (0.3407, 0.4177, 0.3204, 0.2052), "", tile_class="card"),
+            El("text", (0.4204, 0.6219, 0.1648, 0.0281), "アドリブ+"),
+            El("text", (0.4019, 0.6677, 0.2130, 0.0281), "田アドリブ+"),
+        ],
+        ts=128.0,
+    )
+    positives = [seq39_syn, seq42_syn]
+    ev_path = CONFIG.data / "produce/evidence/20261214-210228-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if ev_path.is_file():
+        for raw in ev_path.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene" and row.get("seq") in (39, 42):
+                positives.append(produce._as_view(row["scene"]))
+
+    def make_state(*, terminal_version: int) -> produce.ProduceState:
+        return produce.ProduceState(
+            "unnamed-reveal-test",
+            week=4,
+            idol=IDOL,
+            dry_run=False,
+            terminal_version=terminal_version,
+            deck=["楽観的+", "アドリブ+"],
+            prior_history=[
+                {
+                    "week": 4,
+                    "screen": "card_pick",
+                    "offer_deck": ["楽観的+"],
+                    "recommendation": {"action": "confirm_card", "pick": "アドリブ+"},
+                    "planned_tap": {"label": "受け取る"},
+                }
+            ],
+        )
+
+    monkeypatch.setattr(terminal, "evaluate", lambda *a, **kw: pytest.fail("ranked an earned-card receipt"))
+    for view in positives:
+        st = make_state(terminal_version=1)
+        out = produce.scout_scene(view, st)
+        assert out["screen"] == "popup_reward"
+        assert out["recommendation"]["action"] == "dismiss_popup"
+        assert out["recommendation"]["receipt_only"] is True
+        assert out["recommendation"]["acquired_card"] == "アドリブ+"
+        assert out["planned_tap"]["label"] == "アドリブ+"
+        assert st.deck.count("アドリブ+") == 1
+
+    monkeypatch.setattr(
+        produce,
+        "_card_offer_decision",
+        lambda state, cp, names, deals, view: ([produce.produce_pick.PickEval(names[0], 100.0, 10.0, 0.6, 1.0)], None),
+    )
+    with_prompt = View(
+        [*seq39_syn.elements, El("text", (0.20, 0.30, 0.60, 0.03), "受け取るスキルカードを選んでください。")],
+        ts=130.0,
+    )
+    with_other_card = View(
+        [*seq39_syn.elements, El("text", (0.6056, 0.6417, 0.1778, 0.0300), "仕切り直し")],
+        ts=131.0,
+    )
+    with_narrow_tile = View(
+        [
+            *[e for e in seq39_syn.elements if e.kind != "tile"],
+            El("tile", (0.4111, 0.6417, 0.1778, 0.1000), "", tile_class="card"),
+        ],
+        ts=132.0,
+    )
+    for neg_view in (with_prompt, with_other_card, with_narrow_tile):
+        out = produce.scout_scene(neg_view, make_state(terminal_version=0))
+        assert out["screen"] == "card_pick"
+        assert not out["recommendation"].get("receipt_only")
