@@ -55,6 +55,24 @@ def starts_campaign(report):
             or "プロデュース開始" in label)
 
 
+def boost_heading(view):
+    """Return the unique verified boost-item panel heading element, or None."""
+    if view.dialog:
+        return None
+    headings = [e for e in view.elements if norm(e.text) in ("獲得量上昇アイテム", "獲得量上昇")]
+    if len(headings) != 1:
+        return None
+    heading = headings[0]
+    x, y = heading.centre
+    width, height = heading.box[2:]
+    if norm(heading.text) == "獲得量上昇" and not any(
+        norm(e.text) == "アイテム" and abs(e.centre[0] - x) < width / 2
+        and 0 < e.centre[1] - y < 2 * height for e in view.elements
+    ):
+        return None
+    return heading
+
+
 def start_hold(view, report, recorder, raw):
     """Return a reason to withhold the AP start. Never toggle boost items."""
     if (report.get("recommendation") or {}).get("action") != "start_produce":

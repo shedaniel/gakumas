@@ -368,3 +368,154 @@ def test_passive_text_and_schedule_are_not_grants():
     assert produce._single_card_reveal(view, state)[1] == "楽観的+"
     state.history.append(dict(week=state.week, screen="week_schedule"))
     assert produce._single_card_reveal(view, state) is None
+
+
+def test_boost_heading_rejects_ocr_flicker_and_dialog():
+    box_h = (.54, .69, .16, .03)
+    box_sub = (.54, .71, .13, .025)
+    valid = View([El("text", box_h, "獲得量上昇"), El("text", box_sub, "アイテム")], 1.0)
+    assert profile.boost_heading(valid) == valid.elements[0]
+    combined = View([El("text", box_h, "獲得量上昇アイテム")], 1.0)
+    assert profile.boost_heading(combined) == combined.elements[0]
+    flicker = View([El("text", box_h, "獲得量止昇"), El("text", box_sub, "アイテム")], 1.0)
+    assert profile.boost_heading(flicker) is None
+    missing_sub = View([El("text", box_h, "獲得量上昇")], 1.0)
+    assert profile.boost_heading(missing_sub) is None
+    with_dialog = View([El("dialog", (.2, .3, .6, .3), "確認"),
+                        El("text", box_h, "獲得量上昇"), El("text", box_sub, "アイテム")], 1.0)
+    assert profile.boost_heading(with_dialog) is None
+
+
+def test_step4_fresh_setup_skips_transient_boost_heading_flicker(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    import cv2
+    import numpy as np
+    from gk.agent import produce
+
+    monkeypatch.setenv("GK_PRODUCE_EVIDENCE", "full")
+    monkeypatch.setenv("GK_W17_FORECAST", "1")
+    monkeypatch.setenv("GK_SUPERVISED_AGITATO", "1")
+    monkeypatch.setenv("GK_DANCE_SHA256", APP["digest"](profile.DANCE))
+    monkeypatch.setattr(profile, "storage", lambda _: 100 * 1024**3)
+    data_holder = {"dir": tmp_path / "ok"}
+    monkeypatch.setattr(produce, "_data_dir_for", lambda _r: data_holder["dir"])
+    monkeypatch.setattr(produce, "_emit_produce_live", AsyncMock())
+
+    # 1. Verify against the archived 20261214-155511 evidence when present on disk.
+    archived_dir = CONFIG.data / "produce/evidence/20261214-155511-初-legend-葛城リーリヤ_Agitato_"
+    if archived_dir.is_dir():
+        ev_rows = [json.loads(line) for line in (archived_dir / "events.jsonl").read_text().splitlines()]
+        seq219 = next(r for r in ev_rows if r["seq"] == 219)
+        seq217 = next(r for r in ev_rows if r["seq"] == 217)
+        v_flicker = produce._as_view(seq219["scene"])
+        v_clean = produce._as_view(seq217["scene"])
+        assert profile.final_setup(v_flicker) and profile.boost_heading(v_flicker) is None
+        assert profile.final_setup(v_clean) and profile.boost_heading(v_clean) is not None
+        run_id = ev_rows[0]["run_id"]
+        rep = {"parsed": {"ap_before": 100, "ap_after": 80}, "recommendation": {"action": "start_produce"}}
+        rec_flicker = SimpleNamespace(full=True, dropped=0, last_scene=v_flicker.ts, folder=archived_dir, run_id=run_id)
+        assert profile.start_hold(
+            v_flicker, rep, rec_flicker, {"ts": v_flicker.ts, "produce_frame": dict(seq219["image"], ts=v_flicker.ts, run_id=run_id)}
+        ) == "boost item panel not verified"
+        rec_clean = SimpleNamespace(full=True, dropped=0, last_scene=v_clean.ts, folder=archived_dir, run_id=run_id)
+        assert profile.start_hold(
+            v_clean, rep, rec_clean, {"ts": v_clean.ts, "produce_frame": dict(seq217["image"], ts=v_clean.ts, run_id=run_id)}
+        ) is None
+
+    # 2. Verify live produce_play loop skips the flickered frame in fresh_recorded_setup
+    # and accepts the following clean recorded frame, while still holding if checked.
+    ok_png = cv2.imencode(".png", np.zeros((16, 16, 3), dtype=np.uint8))[1].tobytes()
+
+    def make_step4(ts, heading_text, boost_state="unchecked"):
+        return {
+            "ts": ts,
+            "elements": [
+                {"kind": "button", "text": "4.開始確認", "box": [0.16, 0.02, 0.27, 0.03], "state": "dim"},
+                {"kind": "text", "text": "[Agitato]", "box": [0.82, 0.02, 0.15, 0.03]},
+                {"kind": "text", "text": "葛城リーリヤ", "box": [0.54, 0.05, 0.43, 0.05]},
+                {"kind": "button", "text": "合計 +90", "box": [0.47, 0.35, 0.17, 0.06], "state": "primary"},
+                {"kind": "button", "text": "100→80", "box": [0.37, 0.86, 0.25, 0.02], "state": "dim"},
+                {"kind": "text", "text": heading_text, "box": [0.54, 0.69, 0.16, 0.03]},
+                {"kind": "text", "text": "アイテム", "box": [0.54, 0.71, 0.13, 0.025]},
+                {"kind": "icon", "text": "使う", "box": [0.73, 0.71, 0.09, 0.07], "state": boost_state},
+                {"kind": "icon", "text": "使う", "box": [0.86, 0.71, 0.09, 0.07], "state": "unchecked"},
+                {"kind": "button", "text": "プロデュース開始", "box": [0.35, 0.83, 0.32, 0.05], "state": "primary"},
+            ],
+        }
+
+    def attach_receipt(recorder, raw_payload):
+        path = recorder.folder / f"scene-{len(list(recorder.folder.glob('*.png'))):03d}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(ok_png)
+        receipt = {"ts": raw_payload["ts"], "run_id": recorder.run_id, "file": path.name,
+                   "sha256": hashlib.sha256(ok_png).hexdigest()}
+        raw_payload["produce_frame"] = receipt
+        recorder.last_scene = raw_payload["ts"]
+        return raw_payload
+
+    async def run_sequence(subdir, frames_raw):
+        data_holder["dir"] = tmp_path / subdir
+        taps = []
+        seen_ts = []
+        service = SimpleNamespace(scene_raw={}, grabber=None)
+        it = iter(frames_raw)
+
+        class _SeqDone(BaseException):
+            pass
+
+        async def scene_fn(want=lambda v: True, what="", timeout=12):
+            for raw_item in it:
+                raw_copy = attach_receipt(run.produce_evidence, dict(raw_item))
+                service.scene_raw = raw_copy
+                view = produce._as_view(raw_copy)
+                seen_ts.append((view.ts, what, want(view)))
+                if want(view):
+                    run.produce_evidence.scene(view, raw_copy)
+                    return view
+            if taps:
+                raise _SeqDone()
+            raise AssertionError(f"no frame satisfied predicate for {what}")
+
+        async def tap_fn(el, why, point=None, **kw):
+            taps.append((el.text, why))
+
+        async def step_fn(*args, **kwargs):
+            return None
+
+        run = SimpleNamespace(
+            proc=SimpleNamespace(id="produce-play"),
+            args={**profile.ARGUMENTS, "dry_run": "0"},
+            service=service,
+            produce_evidence=None,
+            scene=scene_fn,
+            tap=tap_fn,
+            step=step_fn,
+        )
+        try:
+            msg = await produce.produce_play(run)
+        except _SeqDone:
+            msg = "tapped"
+        return msg, taps, seen_ts
+
+    seq_ok = [
+        make_step4(1.0, "獲得量上昇"),
+        make_step4(2.0, "獲得量止昇"),
+        make_step4(3.0, "獲得量上昇"),
+    ]
+    msg_ok, taps_ok, seen_ok = asyncio.run(run_sequence("ok", seq_ok))
+    assert msg_ok == "tapped"
+    assert taps_ok and taps_ok[0][0] == "プロデュース開始"
+    assert (2.0, "fresh recorded AP and boost evidence", False) in seen_ok
+    assert (3.0, "fresh recorded AP and boost evidence", True) in seen_ok
+
+    seq_checked = [
+        make_step4(1.0, "獲得量上昇"),
+        make_step4(2.0, "獲得量止昇"),
+        make_step4(3.0, "獲得量上昇", boost_state="checked"),
+    ]
+    msg_hold, taps_hold, seen_hold = asyncio.run(run_sequence("checked", seq_checked))
+    assert "active or ambiguous boost item" in msg_hold
+    assert not taps_hold
+    assert (2.0, "fresh recorded AP and boost evidence", False) in seen_hold
+    assert (3.0, "fresh recorded AP and boost evidence", True) in seen_hold

@@ -8364,11 +8364,14 @@ async def produce_play(r: Run) -> str:
             v = first_view if step_idx == 1 and first_view is not None else await r.scene(what="produce screen")
             if supervised_live and supervised.final_setup(v):
                 def fresh_recorded_setup(observation):
-                    raw = getattr(r.service,"scene_raw",{}) or {}
+                    raw = getattr(r.service, "scene_raw", {}) or {}
                     receipt = raw.get("produce_frame") or {}
-                    return (observation.ts>v.ts and receipt.get("ts")==observation.ts
-                            and receipt.get("run_id")==state.run_id)
-                v=await r.scene(fresh_recorded_setup,"fresh recorded AP and boost evidence",timeout=20)
+                    if not (observation.ts > v.ts and receipt.get("ts") == observation.ts
+                            and receipt.get("run_id") == state.run_id):
+                        return False
+                    return (not supervised.final_setup(observation)
+                            or supervised.boost_heading(observation) is not None)
+                v = await r.scene(fresh_recorded_setup, "fresh recorded AP and boost evidence", timeout=20)
             if state.tokubetsu_pending_confirm:
                 from gk.agent import training_debit
                 if training_debit.present(v):
