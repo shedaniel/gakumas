@@ -1184,7 +1184,15 @@ impl WeekKey {
             .find(|e| e.kind == "midterm")
             .map(|e| (e.score, e.rank));
         let keep_reward = week <= s.env.master.midterm_week();
-        let (trig_counts, item_counts) = if is_final {
+        let audition_cascades = s
+            .support
+            .triggers
+            .iter()
+            .chain(s.item_triggers.iter())
+            .any(|t| {
+                t.fires_on(&MapEvent::AuditionEnd, None) && (t.random_upgrade || t.drink_sr_plus)
+            });
+        let (trig_counts, item_counts) = if is_final && !audition_cascades {
             let tc = s
                 .support
                 .triggers

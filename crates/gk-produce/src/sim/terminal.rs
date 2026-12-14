@@ -284,11 +284,11 @@ enum CanonicalChoice {
         price: i32,
     },
     Change {
-        run_start: usize,
+        index: usize,
         name: String,
     },
     Upgrade {
-        run_start: usize,
+        index: usize,
         price: i32,
     },
     Delete {
@@ -299,7 +299,7 @@ enum CanonicalChoice {
         name: String,
     },
     Training {
-        run_start: usize,
+        index: usize,
         picks: Vec<usize>,
         price: i32,
     },
@@ -421,7 +421,7 @@ impl Request {
                     return None;
                 }
                 CanonicalChoice::Change {
-                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    index: *idx,
                     name: name.clone(),
                 }
             }
@@ -433,7 +433,7 @@ impl Request {
                     return None;
                 }
                 CanonicalChoice::Upgrade {
-                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    index: *idx,
                     price: *price,
                 }
             }
@@ -456,7 +456,7 @@ impl Request {
                     return None;
                 }
                 CanonicalChoice::Training {
-                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    index: *idx,
                     picks: picks.clone(),
                     price: *price,
                 }
@@ -1182,15 +1182,15 @@ mod tests {
         let (rep_of, unique) = r_w17.equivalence_classes(&obs);
         // choice 1 (event +25hp) saturates to same W18 HP (36) as choice 0 (save)
         assert_eq!(rep_of[1], 0);
-        // choice 3 (upgrade idx 1) deduplicates with choice 2 (upgrade idx 0)
-        assert_eq!(rep_of[3], 2);
+        // KeyedRng copy numbering and deck order keep duplicate Upgrade indices distinct.
+        assert_ne!(rep_of[3], 2);
         // choice 5 (delete idx 1) deduplicates with choice 4 (delete idx 0)
         assert_eq!(rep_of[5], 4);
         // choice 6 (trigger-free self-drink replace at price 0) deduplicates with choice 0 (save)
         assert_eq!(rep_of[6], 0);
         // choice 7 (-16 HP -> stamina 1 -> W18 pre-exam heal 1+25=26 < 36) MUST NOT deduplicate with save!
         assert_ne!(rep_of[7], 0);
-        assert_eq!(unique, vec![0, 2, 4, 7]);
+        assert_eq!(unique, vec![0, 2, 3, 4, 7]);
 
         // 2. When a DrinkGet trigger IS active, self-drink replacement MUST NOT deduplicate with Save!
         let mut obs_with_trig = obs.clone();
@@ -1350,5 +1350,59 @@ mod tests {
         let save_full = full.ranked.iter().find(|e| e.index == 0).unwrap();
         let rest_full = full.ranked.iter().find(|e| e.index == 4).unwrap();
         assert_eq!(save_full.grades, rest_full.grades);
+    }
+
+    #[test]
+    fn duplicate_untrained_delete_dedups_bit_exact_while_upgrade_stays_distinct() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let req: Request = serde_json::from_value(json!({
+          "config":{"exam_rollouts":4},
+          "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+          "p_points":300,
+          "deck":["ステップの基本","ステップの基本","視線の基本","表現の基本","眠気","楽観的+","情熱ターン+","存在感+"],
+          "items":[],"drinks":["センブリソーダ"],
+          "midterm_score":25000,"midterm_rank":1,
+          "seeds":[1,2,3],
+          "choices":[
+            {"kind":"delete","index":0,"price":125},
+            {"kind":"delete","index":1,"price":125},
+            {"kind":"upgrade","index":0,"price":100},
+            {"kind":"upgrade","index":1,"price":100}
+          ]
+        }))
+        .unwrap();
+        let obs = req.observed(&env, None).unwrap();
+        let (rep_of, unique) = req.equivalence_classes(&obs);
+        assert_eq!(rep_of[1], 0);
+        assert_ne!(rep_of[3], 2);
+        assert_eq!(unique, vec![0, 2, 3]);
+
+        let single_d1_req: Request = serde_json::from_value(json!({
+          "config":{"exam_rollouts":4},
+          "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+          "p_points":300,
+          "deck":["ステップの基本","ステップの基本","視線の基本","表現の基本","眠気","楽観的+","情熱ターン+","存在感+"],
+          "items":[],"drinks":["センブリソーダ"],
+          "midterm_score":25000,"midterm_rank":1,
+          "seeds":[1,2,3],
+          "choices":[
+            {"kind":"delete","index":1,"price":125},
+            {"kind":"upgrade","index":0,"price":100},
+            {"kind":"upgrade","index":1,"price":100}
+          ]
+        }))
+        .unwrap();
+        let single_d1 = evaluate(&env, single_d1_req).unwrap();
+        let single_d1_row = single_d1.ranked.iter().find(|e| e.index == 0).unwrap();
+
+        let out = evaluate(&env, req).unwrap();
+        let d0 = out.ranked.iter().find(|e| e.index == 0).unwrap();
+        let d1 = out.ranked.iter().find(|e| e.index == 1).unwrap();
+        assert_eq!(d0.grades, d1.grades);
+        assert_eq!(d0.passes, d1.passes);
+        assert_eq!(single_d1_row.grades, d0.grades);
+        assert_eq!(single_d1_row.passes, d0.passes);
     }
 }

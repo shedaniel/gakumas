@@ -497,15 +497,6 @@ pub fn control_variate_estimate(
         };
     };
 
-    let (_, v_var) = sample_mean_var(v);
-    if v_var <= 1e-12 {
-        return CvEstimate {
-            mean: y_bar,
-            se: raw_se,
-            beta: 0.0,
-        };
-    }
-
     if let Some(b_raw) = fixed_beta.filter(|b| b.is_finite()) {
         let beta = b_raw * scale;
         let adj: Vec<f64> = (0..k).map(|i| y[i] - beta * v[i]).collect();
@@ -521,7 +512,8 @@ pub fn control_variate_estimate(
         return CvEstimate { mean, se, beta };
     }
 
-    if k < 4 {
+    let (v_bar, v_var) = sample_mean_var(v);
+    if v_var <= 1e-12 || k < 4 {
         return CvEstimate {
             mean: y_bar,
             se: raw_se,
@@ -529,20 +521,22 @@ pub fn control_variate_estimate(
         };
     }
 
-    let sum_y: f64 = y.iter().sum();
-    let sum_v: f64 = v.iter().sum();
-    let sum_yv: f64 = y.iter().zip(v).map(|(&yi, &vi)| yi * vi).sum();
-    let sum_vv: f64 = v.iter().map(|&vi| vi * vi).sum();
+    let yc: Vec<f64> = y.iter().map(|&yi| yi - y_bar).collect();
+    let vc: Vec<f64> = v.iter().map(|&vi| vi - v_bar).collect();
+    let sum_yc: f64 = yc.iter().sum();
+    let sum_vc: f64 = vc.iter().sum();
+    let sum_yv: f64 = yc.iter().zip(&vc).map(|(&yi, &vi)| yi * vi).sum();
+    let sum_vv: f64 = vc.iter().map(|&vi| vi * vi).sum();
     let n1 = (k - 1) as f64;
 
     let mut betas = Vec::with_capacity(k);
     let mut z = Vec::with_capacity(k);
     let mut adj = Vec::with_capacity(k);
     for i in 0..k {
-        let sy = sum_y - y[i];
-        let sv = sum_v - v[i];
-        let syv = sum_yv - y[i] * v[i];
-        let svv = sum_vv - v[i] * v[i];
+        let sy = sum_yc - yc[i];
+        let sv = sum_vc - vc[i];
+        let syv = sum_yv - yc[i] * vc[i];
+        let svv = sum_vv - vc[i] * vc[i];
         let my = sy / n1;
         let mv = sv / n1;
         let cov_num = syv - n1 * my * mv;
@@ -819,5 +813,24 @@ pub(crate) mod tests {
             avg_cv_pse < avg_raw_pse * 0.55,
             "paired CV SE should drop sharply: {avg_cv_pse:.2} vs {avg_raw_pse:.2}"
         );
+    }
+
+    #[test]
+    fn control_variate_fixed_beta_handles_zero_sample_var_and_loo_is_shift_invariant() {
+        let y = [10.0, 12.0, 14.0, 16.0];
+        let v_const = [1.0, 1.0, 1.0, 1.0];
+        let fixed = control_variate_estimate(&y, &v_const, None, Some(0.9), Some(1.0));
+        assert!((fixed.mean - 12.9).abs() < 1e-12);
+        assert!((fixed.beta - 1.0).abs() < 1e-12);
+
+        let y0 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let v0 = [0.001, 0.002, 0.004, 0.003, 0.006, 0.007];
+        let shift = 20_000.0;
+        let y_hi: Vec<f64> = y0.iter().map(|&x| x + shift).collect();
+        let v_hi: Vec<f64> = v0.iter().map(|&x| x + shift).collect();
+        let est0 = control_variate_estimate(&y0, &v0, None, Some(0.0035), None);
+        let est_hi = control_variate_estimate(&y_hi, &v_hi, None, Some(shift + 0.0035), None);
+        assert!((est0.beta - est_hi.beta).abs() < 1e-6);
+        assert!(((est0.mean + shift) - est_hi.mean).abs() < 1e-6);
     }
 }
