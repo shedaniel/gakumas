@@ -345,3 +345,90 @@ def test_effect_matches_allows_katakana_ocr_drops_and_blocks_semantic_changes(mo
         receipt = produce._lesson_drink_receipt(view, st)
         assert receipt is not None
         assert receipt[1] == WHEY
+
+
+def test_resume_unknown_lesson_drink_receipt_retries_transient_ocr_drop(tmp_path, monkeypatch):
+    from gk.agent.scene import El, View
+    from test_produce import FakeProduceRun
+
+    assert (DATA / "master/produce_hajime_legend.json").is_file()
+    monkeypatch.setenv("GK_DATA", str(DATA))
+    monkeypatch.delenv("GK_TERMINAL_ORIGIN", raising=False)
+
+    def make_view(effect_text: str, ts: float) -> View:
+        return View(
+            [
+                El("button", (0.0444, 0.0187, 0.2222, 0.0917), "Da.レッスン", "secondary"),
+                El("button", (0.7352, 0.0187, 0.2222, 0.0917), "300 審査基準", "secondary"),
+                El("text", (0.1741, 0.7135, 0.4296, 0.026), effect_text),
+                El("text", (0.3093, 0.6656, 0.3926, 0.0344), WHEY),
+                El("text", (0.4556, 0.0406, 0.1426, 0.0281), "45/45"),
+                El("text", (0.5148, 0.074, 0.0944, 0.0271), "110"),
+                El("text", (0.1037, 0.5823, 0.1556, 0.0292), "獲得Pポ"),
+                El("text", (0.8037, 0.5813, 0.0796, 0.0323), "80"),
+            ],
+            ts=ts,
+        )
+
+    def make_checkpoint(root, run_id: str) -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id=run_id,
+            campaign_origin=run_id,
+            week=4,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+            status="stopped",
+            p_points=190,
+            stats={"vo": 150, "da": 260, "vi": 150},
+            deck=["楽観的+", "始まりの合図"],
+            drinks=[],
+            history=[
+                {
+                    "week": 4,
+                    "ts": 5.0,
+                    "screen": "popup_reward",
+                    "recommendation": {"action": "dismiss_popup", "cues": ["獲得Pポイント"]},
+                    "planned_tap": {"label": "獲得Pポイント"},
+                }
+            ],
+        )
+        produce.save_run(root, st)
+        return st
+
+    pos_dir = tmp_path / "recover"
+    ckpt = make_checkpoint(pos_dir, "ckpt-pos")
+    bad_frame = make_view("スカド使用数追加+1", 10.0)
+    good_frame = make_view("スキルカド使用数追加+1", 11.0)
+    args = {
+        "max_steps": "1",
+        "dry_run": "0",
+        "idol": "葛城リーリヤ【Agitato】",
+        "scenario": "初",
+        "difficulty": "legend",
+        "resume_campaign": ckpt.run_id,
+    }
+    run = FakeProduceRun([bad_frame, good_frame], args=args, data_dir=pos_dir)
+    result = asyncio.run(produce.produce_play(run))
+    assert "stopped safely" not in result
+    assert any(label == WHEY for label, _why, _pt in run.taps)
+
+    neg_dir = tmp_path / "abort"
+    ckpt_neg = make_checkpoint(neg_dir, "ckpt-neg")
+    bad_frames = [make_view("スカド使用数追加+1", 10.0 + i) for i in range(4)]
+    bad_run = FakeProduceRun(bad_frames, args={**args, "resume_campaign": ckpt_neg.run_id}, data_dir=neg_dir)
+    seen_scenes = 0
+    orig_scene = bad_run.scene
+
+    async def counted_scene(*a, **kw):
+        nonlocal seen_scenes
+        seen_scenes += 1
+        return await orig_scene(*a, **kw)
+
+    bad_run.scene = counted_scene
+    bad_result = asyncio.run(produce.produce_play(bad_run))
+    assert bad_result == "stopped safely: unverified receipt (missing matching reward transition)"
+    assert seen_scenes == 4
+    assert not bad_run.taps

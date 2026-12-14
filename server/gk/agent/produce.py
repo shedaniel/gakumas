@@ -8556,8 +8556,29 @@ async def produce_play(r: Run) -> str:
             if opening == "unknown":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
-                    if not (_lesson_drink_receipt(first_view, state) or _accepted_drink_receipt(first_view, state)
-                            or _single_card_reveal(first_view, state)):
+                    def _matched_receipt(view: View) -> bool:
+                        return bool(
+                            _lesson_drink_receipt(view, state)
+                            or _accepted_drink_receipt(view, state)
+                            or _single_card_reveal(view, state)
+                        )
+                    if not _matched_receipt(first_view) and not dry_run and _last_reward_input(state):
+                        from gk.agent.actions import Failed
+                        prev_ts = first_view.ts
+                        for _ in range(3):
+                            try:
+                                candidate = await r.scene(
+                                    lambda v: v.ts > prev_ts,
+                                    "fresh reward receipt frame",
+                                    timeout=5,
+                                )
+                            except (Failed, TimeoutError, StopAsyncIteration):
+                                break
+                            prev_ts = candidate.ts
+                            if _matched_receipt(candidate):
+                                first_view = candidate
+                                break
+                    if not _matched_receipt(first_view):
                         raise ValueError("missing matching reward transition")
                     opening = "verified_receipt"
                 except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
