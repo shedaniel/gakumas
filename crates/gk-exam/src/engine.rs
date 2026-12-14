@@ -76,7 +76,7 @@ pub fn new_state_with_pool<R: ExamRng>(
     let mut mults = SmallVec::with_capacity(turns.len());
     mults.extend_from_slice(turns);
 
-    let mut triggers = Vec::new();
+    let mut triggers = crate::state::TriggerList::default();
     let mut next_trigger_id = 1u64;
     for (i, &cid) in cards.iter().enumerate() {
         for e in &pool.get(cid).effects {
@@ -557,10 +557,14 @@ pub fn playable(s: &State, inst: usize) -> bool {
 
 /// Playable deduplicated hand card instances, usable deduplicated P-drink slots, then `Action::Rest` (`sim.legal_actions`).
 pub fn legal_actions(s: &State) -> Vec<Action> {
+    action_list(s, true).into_vec()
+}
+
+pub(crate) fn action_list(s: &State, include_drinks: bool) -> SmallVec<[Action; 10]> {
+    let mut acts = SmallVec::new();
     if s.done || s.turn_over {
-        return Vec::new();
+        return acts;
     }
-    let mut acts = Vec::with_capacity(s.hand.len() + s.drinks.len() + 1);
     // POLICY[BATTLE-01] Collapse equal hand cards and same-name drinks before search.
     let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
     for &inst in &s.hand {
@@ -575,7 +579,7 @@ pub fn legal_actions(s: &State) -> Vec<Action> {
             }
         }
     }
-    if !s.drinks.is_empty() {
+    if include_drinks && !s.drinks.is_empty() {
         let mut seen_drinks: SmallVec<[&str; 4]> = SmallVec::new();
         for (slot, d) in s.drinks.iter().enumerate() {
             if let Some(drink) = d {
@@ -2217,10 +2221,13 @@ fn fire_triggers<R: ExamRng>(
     skip_every_use_from_id: Option<u64>,
     direct: bool,
 ) {
-    if s.triggers.is_empty() || depth > 3 {
+    if depth > 3 || !s.triggers.listens(event, s.turn) {
         return;
     }
-    let ids: SmallVec<[u64; 16]> = s.triggers.iter().map(|t| t.id).collect();
+    let ids: SmallVec<[u64; 16]> = s.triggers.iter()
+        .filter(|t| t.trigger.event == event || t.expiry.is_some_and(|exp| s.turn > exp))
+        .map(|t| t.id)
+        .collect();
     for tid in ids {
         let Some(pos) = s.triggers.iter().position(|t| t.id == tid) else {
             continue;
@@ -2269,7 +2276,7 @@ fn fire_triggers<R: ExamRng>(
             continue;
         }
         if event == TriggerEvent::EveryUse {
-            s.triggers[pos].count += 1;
+            s.triggers.counters()[pos].count += 1;
             let num = match s.triggers[pos].trigger.filter.as_str() {
                 "turn" => s.turn_uses,
                 "turn:active" => s.turn_active_uses,
@@ -2281,7 +2288,7 @@ fn fire_triggers<R: ExamRng>(
                 continue;
             }
         } else if event == TriggerEvent::EveryTurns {
-            s.triggers[pos].count += 1;
+            s.triggers.counters()[pos].count += 1;
             let denom = s.triggers[pos].trigger.n.max(1);
             if s.triggers[pos].count % denom != 0 {
                 continue;
@@ -2289,17 +2296,17 @@ fn fire_triggers<R: ExamRng>(
         } else if matches!(event, TriggerEvent::GainCount | TriggerEvent::StanceChange)
             && s.triggers[pos].trigger.n > 1
         {
-            s.triggers[pos].count += 1;
+            s.triggers.counters()[pos].count += 1;
             if s.triggers[pos].count % s.triggers[pos].trigger.n != 0 {
                 continue;
             }
         }
-        if let Some(cond) = s.triggers[pos].trigger.cond.clone() {
-            if !eval_cond(s, &cond) {
+        if let Some(cond) = &s.triggers[pos].trigger.cond {
+            if !eval_cond(s, cond) {
                 continue;
             }
         }
-        s.triggers[pos].fired_this_turn += 1;
+        s.triggers.counters()[pos].fired_this_turn += 1;
         let trig_arc = Arc::clone(&s.triggers[pos].trigger);
         if let Some(log) = &mut s.fired_log {
             log.push(FiredRecord::Trigger {
@@ -2315,7 +2322,7 @@ fn fire_triggers<R: ExamRng>(
             run_effects_inner(s, &trig_arc.then, rng, inst, depth, None, false, false);
         }
         if let Some(cur_pos) = s.triggers.iter().position(|t| t.id == tid) {
-            if let Some(left) = s.triggers[cur_pos].left.as_mut() {
+            if let Some(left) = s.triggers.counters()[cur_pos].left.as_mut() {
                 *left -= 1;
                 if *left <= 0 {
                     s.triggers.remove(cur_pos);
@@ -2349,7 +2356,7 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
     for p in &mut s.pct {
         p.fresh = false;
     }
-    for t in &mut s.triggers {
+    for t in s.triggers.counters() {
         t.fired_this_turn = 0;
     }
     s.whim.clear();
@@ -2367,19 +2374,10 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
         entered_fp = true;
     }
 
-    let due: Vec<Arc<[Effect]>> = {
-        let mut due_list = Vec::new();
-        let mut keep = Vec::with_capacity(s.delayed.len());
-        for d in std::mem::take(&mut s.delayed) {
-            if d.at_turn == s.turn && !d.at_end {
-                due_list.push(d.effects);
-            } else {
-                keep.push(d);
-            }
-        }
-        s.delayed = keep;
-        due_list
-    };
+    let due: SmallVec<[Arc<[Effect]>; 4]> = s.delayed
+        .extract_if(.., |d| d.at_turn == s.turn && !d.at_end)
+        .map(|d| d.effects)
+        .collect();
     for eff in due {
         if let Some(log) = &mut s.fired_log {
             log.push(FiredRecord::Delayed {
@@ -2462,10 +2460,9 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         }
     }
 
-    let (direct, card_type, once, res_costs) = {
-        let c = s.pool.get(cid);
-        (c.direct, c.card_type, c.once, c.res_costs.clone())
-    };
+    let pool_clone = Arc::clone(&s.pool);
+    let card = pool_clone.get(cid);
+    let (direct, card_type, once) = (card.direct, card.card_type, card.once);
 
     if direct {
         s.stamina -= cost;
@@ -2486,8 +2483,8 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         }
     }
 
-    if !res_costs.is_empty() {
-        for (res, amt) in res_costs {
+    if !card.res_costs.is_empty() {
+        for &(res, amt) in &card.res_costs {
             consume_res(s, res, res_cost_amount(s, amt));
         }
         fire_triggers(s, rng, TriggerEvent::CostBuff, "", 0, Some(cid), Some(inst), 0, None, false);
@@ -2523,8 +2520,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
 
     let before_trigger_id = s.next_trigger_id;
     let first_genki_idx = s.pool.first_genki_idx(cid);
-    let pool_clone = Arc::clone(&s.pool);
-    let card_effects = &pool_clone.get(cid).effects;
+    let card_effects = &card.effects;
     for _ in 0..reps {
         run_effects_inner(s, card_effects, rng, Some(inst), 0, first_genki_idx, true, false);
     }
@@ -2566,19 +2562,10 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
 
 /// Turn end without next-turn start (`sim.close_turn`). Returns `true` if a next turn should start.
 pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
-    let due: Vec<Arc<[Effect]>> = {
-        let mut due_list = Vec::new();
-        let mut keep = Vec::with_capacity(s.delayed.len());
-        for d in std::mem::take(&mut s.delayed) {
-            if d.at_turn == s.turn && d.at_end {
-                due_list.push(d.effects);
-            } else {
-                keep.push(d);
-            }
-        }
-        s.delayed = keep;
-        due_list
-    };
+    let due: SmallVec<[Arc<[Effect]>; 4]> = s.delayed
+        .extract_if(.., |d| d.at_turn == s.turn && d.at_end)
+        .map(|d| d.effects)
+        .collect();
     for eff in due {
         if let Some(log) = &mut s.fired_log {
             log.push(FiredRecord::Delayed {

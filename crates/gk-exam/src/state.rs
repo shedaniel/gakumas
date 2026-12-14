@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gk_rules::{Card, CardType, Drink, Effect, Resource, StanceKind, TriggerData, TurnType};
+use gk_rules::{Card, CardType, Drink, Effect, Resource, StanceKind, TriggerData, TriggerEvent, TurnType};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -304,6 +304,77 @@ pub struct TriggerEntry {
     pub per_turn: Option<i32>,
     pub fired_this_turn: i32,
     pub replay_self: bool,
+}
+
+/// Ordered registrations with a conservative event mask. Expiration is processed
+/// on *any* event, even when no registration listens for that hook.
+#[derive(Debug, Default, Clone)]
+pub struct TriggerList {
+    entries: Vec<TriggerEntry>,
+    hooks: u32,
+    earliest_expiry: usize,
+}
+
+impl TriggerList {
+    pub fn push(&mut self, entry: TriggerEntry) {
+        if self.entries.is_empty() {
+            self.earliest_expiry = usize::MAX;
+            self.hooks = 0;
+        }
+        self.hooks |= 1 << (entry.trigger.event as u32);
+        self.earliest_expiry = self.earliest_expiry.min(entry.expiry.unwrap_or(usize::MAX));
+        self.entries.push(entry);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn remove(&mut self, pos: usize) -> TriggerEntry {
+        // Stale bits can only cause extra scans until the next insertion/reset.
+        self.entries.remove(pos)
+    }
+
+    pub(crate) fn listens(&self, event: TriggerEvent, turn: usize) -> bool {
+        !self.entries.is_empty()
+            && (self.hooks & (1 << (event as u32)) != 0 || turn > self.earliest_expiry)
+    }
+
+    /// Only counters may change through this view.
+    pub(crate) fn counters(&mut self) -> &mut [TriggerEntry] {
+        &mut self.entries
+    }
+
+    fn copy_from(&mut self, src: &Self) {
+        self.hooks = src.hooks;
+        self.earliest_expiry = src.earliest_expiry;
+        self.entries.truncate(src.len());
+        for (dst, entry) in self.entries.iter_mut().zip(src.iter()) {
+            // The same registration usually survives many sibling actions.
+            if !Arc::ptr_eq(&dst.trigger, &entry.trigger) {
+                dst.trigger = Arc::clone(&entry.trigger);
+            }
+            let TriggerEntry { id, trigger: _, left, expiry, count, owner, per_turn,
+                fired_this_turn, replay_self } = *entry;
+            dst.id = id;
+            dst.left = left;
+            dst.expiry = expiry;
+            dst.count = count;
+            dst.owner = owner;
+            dst.per_turn = per_turn;
+            dst.fired_this_turn = fired_this_turn;
+            dst.replay_self = replay_self;
+        }
+        self.entries.extend_from_slice(&src[self.len()..]);
+    }
+}
+
+impl std::ops::Deref for TriggerList {
+    type Target = [TriggerEntry];
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
 }
 
 /// Key identifying a choice-point option (`None` or `(card_name, mods)`).
@@ -621,7 +692,7 @@ pub struct State {
     pub turn_mental_uses: i32,
 
     pub delayed: Vec<DelayedEntry>,
-    pub triggers: Vec<TriggerEntry>,
+    pub triggers: TriggerList,
     pub next_trigger_id: u64,
     pub repeat: SmallVec<[RepeatEntry; 4]>,
     pub next_cost: Option<(i32, i32)>,
@@ -845,18 +916,27 @@ impl State {
         if !Arc::ptr_eq(pool, &src.pool) {
             *pool = Arc::clone(&src.pool);
         }
-        cards.clone_from(&src.cards);
-        mods.clone_from(&src.mods);
-        deck.clone_from(&src.deck);
-        hand.clone_from(&src.hand);
-        discard.clone_from(&src.discard);
-        removed.clone_from(&src.removed);
-        held.clone_from(&src.held);
+        cards.clear();
+        cards.extend_from_slice(&src.cards);
+        mods.clear();
+        mods.extend_from_slice(&src.mods);
+        deck.clear();
+        deck.extend_from_slice(&src.deck);
+        hand.clear();
+        hand.extend_from_slice(&src.hand);
+        discard.clear();
+        discard.extend_from_slice(&src.discard);
+        removed.clear();
+        removed.extend_from_slice(&src.removed);
+        held.clear();
+        held.extend_from_slice(&src.held);
 
         *turn = src.turn;
         *max_turns = src.max_turns;
-        mults.clone_from(&src.mults);
-        turn_types.clone_from(&src.turn_types);
+        mults.clear();
+        mults.extend_from_slice(&src.mults);
+        turn_types.clear();
+        turn_types.extend_from_slice(&src.turn_types);
 
         *score = src.score;
         *stamina = src.stamina;
@@ -908,7 +988,7 @@ impl State {
             delayed.clone_from(&src.delayed);
         }
         if !(triggers.is_empty() && src.triggers.is_empty()) {
-            triggers.clone_from(&src.triggers);
+            triggers.copy_from(&src.triggers);
         }
         *next_trigger_id = src.next_trigger_id;
         if !(repeat.is_empty() && src.repeat.is_empty()) {
@@ -948,7 +1028,14 @@ impl State {
             skipped.clone_from(&src.skipped);
         }
         if !(drinks.is_empty() && src.drinks.is_empty()) {
-            drinks.clone_from(&src.drinks);
+            drinks.truncate(src.drinks.len());
+            for (dst, slot) in drinks.iter_mut().zip(&src.drinks) {
+                match (&*dst, slot) {
+                    (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+                    _ => *dst = slot.clone(),
+                }
+            }
+            drinks.extend(src.drinks[drinks.len()..].iter().cloned());
         }
         *is_lesson = src.is_lesson;
         *clear_score = src.clear_score;

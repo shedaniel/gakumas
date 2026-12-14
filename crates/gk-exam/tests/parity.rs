@@ -1852,3 +1852,42 @@ fn legend_top_pick_gen_named_and_move_random_hand() {
     assert!(s3.hand.contains(&ssr_i), "move_random tag:strength should move ssr_strength into hand");
     assert!(s3.skipped.is_empty());
 }
+
+#[test]
+fn scratch_trigger_mask_tracks_replacement_and_unrelated_expiry() {
+    let (mut s, mut rng) = make_state(vec![filler()], &[1.0; 4], 30, 3, None);
+    s.turn = 1;
+    let entry = |event, expiry| TriggerEntry {
+        id: 1,
+        trigger: Arc::new(TriggerData {
+            event,
+            then: vec![gain_eff(Resource::Genki, 3.0)],
+            filter: String::new(),
+            n: 1,
+            limit: None,
+            turns: None,
+            cond: None,
+            until: None,
+            direct: false,
+        }),
+        left: None,
+        expiry,
+        count: 0,
+        owner: None,
+        per_turn: None,
+        fired_this_turn: 0,
+        replay_self: false,
+    };
+    s.triggers.push(entry(TriggerEvent::Gain, Some(0)));
+    let mut scratch = s.clone();
+    apply(&mut scratch, Action::Rest, &mut rng);
+    assert!(scratch.triggers.is_empty());
+    scratch.clone_from_state(&s);
+    s.triggers.clear();
+    s.triggers.push(entry(TriggerEvent::Skip, None));
+    scratch.clone_from_state(&s);
+    apply(&mut scratch, Action::Rest, &mut rng);
+    assert_eq!(scratch.genki, 3);
+    assert_eq!(scratch.triggers[0].fired_this_turn, 1);
+    assert_eq!(s.triggers[0].fired_this_turn, 0);
+}

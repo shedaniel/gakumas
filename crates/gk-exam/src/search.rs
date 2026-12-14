@@ -516,7 +516,7 @@ fn eval_triggers_val(
     } else {
         1.0
     };
-    for tr in &s.triggers {
+    for tr in s.triggers.iter() {
         let rem_t = match tr.expiry {
             None => n,
             Some(exp) => exp.saturating_sub(cur_t).min(n),
@@ -1327,23 +1327,16 @@ fn rng_unit_f64<R: ExamRng>(rng: &mut R) -> f64 {
 /// candidates in `evaluate`/`beam_evaluate`) lets root search cleanly compare "spend a drink
 /// now" against "save all drinks" using the lesson objective and each slot’s opportunity cost.
 #[inline]
-fn rollout_actions(s: &State) -> Vec<Action> {
-    let mut acts = legal_actions(s);
-    if s.is_lesson && acts.iter().any(|a| !matches!(a, Action::Drink(_))) {
-        acts.retain(|a| !matches!(a, Action::Drink(_)));
-    }
-    acts
+fn rollout_actions(s: &State) -> SmallVec<[Action; 10]> {
+    crate::engine::action_list(s, !s.is_lesson)
 }
 
 // POLICY[BATTLE-06] Suppress interior drinks in lessons and positive-weight exams.
+// Rest is always present on a live turn, so drink filtering can happen before collection.
 #[inline]
-fn rollout_actions_distilled(s: &State) -> Vec<Action> {
-    let mut acts = legal_actions(s);
-    let conserve_drinks = s.is_lesson || s.utility().is_some_and(|u| u.drink_weight > 0.0);
-    if conserve_drinks && acts.iter().any(|a| !matches!(a, Action::Drink(_))) {
-        acts.retain(|a| !matches!(a, Action::Drink(_)));
-    }
-    acts
+fn rollout_actions_distilled(s: &State) -> SmallVec<[Action; 10]> {
+    let conserve = s.is_lesson || s.utility().is_some_and(|u| u.drink_weight > 0.0);
+    crate::engine::action_list(s, !conserve)
 }
 
 fn lookahead_depth2(c: &State, w: &PlanWeights, seed: u64) -> f64 {
@@ -2005,6 +1998,7 @@ fn race_worker(
         RolloutPolicy::Heuristic { .. } => None,
     };
 
+    let mut c = s.clone();
     let mut done_n = 0usize;
     let mut rounds = 0usize;
     while alive.len() > 1 {
@@ -2021,10 +2015,10 @@ fn race_worker(
         for &ci in &alive {
             let cand = &cands[ci];
             let mut r = Rng::seed_from_u64(world_seed);
-            let mut c = s.clone();
+            c.clone_from_state(s);
             shuffle_pile(&mut c, &mut r);
             if !cand.forced_choices.is_empty() {
-                c.forced = cand.forced_choices.clone();
+                c.forced.clone_from(&cand.forced_choices);
             }
             apply(&mut c, cand.action, &mut r);
             c.forced.clear();

@@ -1541,6 +1541,72 @@ mod simd_x86 {
 
     use super::{Aligned128, N_DENSE};
 
+    #[test]
+    fn grouped_masks_match_ordered_logits_and_actions() {
+        if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("fma") {
+            return;
+        }
+        // Independent scalar reference for the original eight-lane reduction.
+        let mut seed = 41u32;
+        let mut sample = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32 as f32) / 2147483648.0
+        };
+        let w2: [f32; 128 * 64] = std::array::from_fn(|_| sample());
+        let b2: [f32; 64] = std::array::from_fn(|_| sample());
+        let w3: [f32; 64] = std::array::from_fn(|_| sample());
+        for round in 0..64 {
+            let mut expected = (0, f32::NEG_INFINITY);
+            let mut actual = expected;
+            for action in 0..6 {
+                let input: [f32; 128] = std::array::from_fn(|i| match round {
+                    0 => 0.0, // all tied, first action wins
+                    1 => 1.0,
+                    2 => ((i + action) % 32 == 31) as u8 as f32,
+                    _ => sample(),
+                });
+                let mut hidden = b2;
+                for (&x, row) in input.iter().zip(w2.chunks_exact(64)) {
+                    if x > 0.0 {
+                        for (h, &w) in hidden.iter_mut().zip(row) {
+                            *h = x.mul_add(w, *h);
+                        }
+                    }
+                }
+                let mut sums = [0.0; 16];
+                for i in 0..64 {
+                    let x = hidden[i].max(0.0);
+                    sums[i % 16] = if i < 16 {
+                        x * w3[i]
+                    } else {
+                        x.mul_add(w3[i], sums[i % 16])
+                    };
+                }
+                for width in [8, 4] {
+                    for i in 0..width {
+                        sums[i] += sums[i + width];
+                    }
+                }
+                let dot = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+                let reference = (dot + 0.31) * 1.23 - 0.73;
+                // SAFETY: feature checks above and fixed-size input arrays.
+                let logit = unsafe {
+                    relu_l2_l3_128_64(
+                        input.as_ptr(), w2.as_ptr(), b2.as_ptr(), w3.as_ptr(), 0.31, 1.23, -0.73,
+                    )
+                };
+                assert_eq!(reference.to_bits(), logit.to_bits());
+                if reference > expected.1 {
+                    expected = (action, reference);
+                }
+                if logit > actual.1 {
+                    actual = (action, logit);
+                }
+            }
+            assert_eq!(actual.0, expected.0);
+        }
+    }
+
     #[inline]
     #[target_feature(enable = "avx2,fma")]
     unsafe fn copy_128_ptr(dst: *mut f32, src: *const f32) {
@@ -1625,8 +1691,14 @@ mod simd_x86 {
 
         let mut chunk = 0usize;
         while chunk < 128 {
-            let v = _mm256_loadu_ps(a1.add(chunk));
-            let mut mask = _mm256_movemask_ps(_mm256_cmp_ps(v, zero, _CMP_GT_OQ)) as u32;
+            // Combine four masks before walking the set bits. This removes
+            // three unpredictable loop exits without regrouping any FMAs.
+            let mut mask = 0u32;
+            for offset in [0, 8, 16, 24] {
+                let v = _mm256_loadu_ps(a1.add(chunk + offset));
+                let positive = _mm256_cmp_ps(v, zero, _CMP_GT_OQ);
+                mask |= (_mm256_movemask_ps(positive) as u32) << offset;
+            }
             while mask != 0 {
                 let b = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
@@ -1642,7 +1714,7 @@ mod simd_x86 {
                 acc6 = _mm256_fmadd_ps(vv, _mm256_loadu_ps(row.add(48)), acc6);
                 acc7 = _mm256_fmadd_ps(vv, _mm256_loadu_ps(row.add(56)), acc7);
             }
-            chunk += 8;
+            chunk += 32;
         }
 
         // Fused Layer 3: ReLU(a2) · w3 + b3

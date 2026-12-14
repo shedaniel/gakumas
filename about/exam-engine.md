@@ -15,6 +15,16 @@ At the heart of the agent is a fast, deterministic battle simulator for *Gakuen 
 
 `server/gk/exam/sim.py`, `produce_master.py`, `produce_pick.py`, and `server/gk/agent/produce_guard.py` are thin Python facades over the Rust workspace, and `server/gk/agent/produce.py` delegates all pure screen classification and OCR-box parsing to `gk-produce::screen`—there is no duplicate pure-Python simulator, masterdata query layer, safety guard, screen classifier, or produce ranker left to drift out of sync. On one CPU core, Rust executes **~7,174 heuristic rollouts/second (~127× faster than the old Python interpreter)** and evaluates **~298 coupled decks/second/core**.
 
+## Inside a policy rollout
+
+Each search worker reuses a battle state across candidate deals. Sibling actions share the card catalogue, drink definitions and compiled trigger rules. Their counters, card piles and turn schedules stay independent because a card can add turns. Most action lists and pending effect batches fit on the stack. Larger batches can grow without dropping actions.
+
+An event mask lets the engine skip hooks with no listeners. An expired trigger still gets checked on the next event, even on an unrelated hook. The engine snapshots matching and expired IDs in registration order so nested effects can remove triggers safely.
+
+The distilled policy maps card names to model rows once per pool and reuses feature and hidden buffers. On AVX2/FMA hosts the 128×64 network checks 32 activations at a time and visits positive rows in the same order as before. The unit test compares the exact output bits and first winning action against a scalar implementation of the same reduction. Search horizons, rollout budgets and tie rules are unchanged.
+
+The Wave 4 offline replay used the same q_v2 model and 128 exam rollouts. All 256 week 17 venue grades and 672 week 8 shop grades matched, including pass counts, complete rankings and winning indices. The venue call used 746.80 CPU seconds (754.90 previously) and the shop call used 7,994.61 (9,574.56 previously). Wall times increased from 119.50 to 152.45 seconds and from 1,059.31 to 1,252.44 seconds respectively. Tests and other jobs overlapped the replay on the shared machine, so these measurements do not establish a latency improvement.
+
 ## P-items
 
 Four items now grant permanent random upgrades during Produce. [Agitato’s support review](agitato-supports.md#which-missing-items-could-affect-agitato) explains which two the account can bring and how a free upgrade can also earn stats.
