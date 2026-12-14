@@ -1,7 +1,6 @@
 """Preserve missing status counters and check the legal hand against archived control states."""
 import asyncio
 import json
-from pathlib import Path
 import random
 from types import SimpleNamespace
 
@@ -10,9 +9,10 @@ import pytest
 
 from gk.agent import road
 from gk.agent.actions import Failed
+from gk.config import CONFIG
 from gk.exam import sim, traces
 
-DATA = Path(__file__).resolve().parents[3] / "data"
+DATA = CONFIG.data
 
 
 def archive(stamp, *, signature=True):
@@ -96,3 +96,27 @@ def test_w7_grounding_rejects_any_changed_state_or_missing_label(monkeypatch):
         fresh = dict(hud, **diff)
         with pytest.raises(Failed):
             asyncio.run(road._verified_lesson_x(run, s, 0, hud, hand, []))
+
+
+@pytest.mark.parametrize("turn", [0, 1])
+def test_opening_status_numbers_override_estimates(turn):
+    state = SimpleNamespace(turn=turn, good=9, focus=22)
+    assert traces.observed_buff(state, "good", {"turns": 0}) == 0
+    assert traces.observed_buff(state, "focus", {"n": 4}) == 4
+
+
+def test_short_duration_correction_requires_consistent_adjacent_reads():
+    pending = {}
+
+    def read(turn, current, line):
+        return traces.observed_buff(SimpleNamespace(turn=turn, perfect=current), "perfect",
+                                    {"line": line}, pending=pending)
+
+    assert read(5, 21, "6ターン") is None
+    assert read(6, 20, "5ターン") is None
+    assert read(7, 11, "6ターン") is None
+    assert read(7, 11, "6ターン") is None
+    assert read(8, 8, "4ターン") == 4
+    assert read(9, 7, "3ターン") is None
+    assert read(10, 6, "0ターン") is None
+    assert read(11, 5, "1ターン") is None

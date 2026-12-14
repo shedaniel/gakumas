@@ -66,7 +66,18 @@ def test_five_timeouts_to_recorded_action_and_visible_effect(monkeypatch,tmp_pat
         before=state.plays_left
         monkeypatch.setattr(road,"use_drink",AsyncMock(return_value=True))
         run._scene = AsyncMock(return_value=replace(view,ts=float("inf")))
-        monkeypatch.setattr(road,"read_hud",AsyncMock(return_value=got))
+        # No post-use toolbar image survived. Supply its detector receipt from
+        # the closing inventory, retaining the real pre-use image checks.
+        assert not any(r["play"].startswith("drink:") for r in rows[i+1:])
+        remaining = marks[-1]["remaining_drinks"]
+        post = object()
+        read_icons, complete_bar = road.read_battle_drinks, road.complete_drink_bar
+        monkeypatch.setattr(road, "read_battle_drinks", lambda frame, **kw:
+                            [(j, n, None) for j, n in enumerate(remaining)] if frame is post
+                            else read_icons(frame, **kw))
+        monkeypatch.setattr(road, "complete_drink_bar", lambda frame, hits:
+                            frame is post or complete_bar(frame, hits))
+        monkeypatch.setattr(road, "read_hud", AsyncMock(side_effect=[got, dict(got, frame=post)]))
         assert asyncio.run(road.play_ranked_drink(run,mirror,action,{action:(1,1)},got,names,None))
         road.use_drink.assert_awaited_once()
         assert road.use_drink.await_args.kwargs["coord"]==icons[row["drink_slot"]][2]

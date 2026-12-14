@@ -20,6 +20,10 @@ class CardReadMismatch(Failed):
         self.name,self.x=name,x
 
 
+class UnreadablePreview(CardReadMismatch):
+    """Both reads of the same lifted copy failed to establish its effects."""
+
+
 def training_suffix(name, title, record):
     """The extra blue plus is eligible only for a known master edit, never as a general alias."""
     return (name.endswith("+") and resolve.card_key(title or "") == name + "+"
@@ -140,7 +144,7 @@ async def read_preview(r, x, name, record):
         elif previous is None and value is not None:
             return value
     road.record_lift_observation(r, frame, raw, name, x)
-    raise CardReadMismatch(name,x,f"unverified training effect on lifted {name}")
+    raise UnreadablePreview(name,x,f"unverified training effect on lifted {name}")
 
 
 def mixed(config):

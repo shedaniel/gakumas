@@ -88,9 +88,10 @@ def duration_line(line):
     return re.sub(r"(?<=\d)\s+(?=\d+(?:\s+\d+)*\s*タ)", "", line)
 
 
-def observed_buff(s, key, info):
+def observed_buff(s, key, info, *, pending=None):
     """Compare against the post-action state, which already paid costs and ticked durations."""
     timed = key in ("good", "perfect")
+    prior = pending.pop(key, None) if timed and pending is not None else None
     line = duration_line(info.get("line") or "")
     value = read_value(info, "turns" if timed else "n")
     if timed and line:
@@ -103,10 +104,20 @@ def observed_buff(s, key, info):
     current = getattr(s, key)
     # A single list OCR cannot undo a known spend or erase a long stack.
     # Allow a one-turn boundary and independent HUD corroboration.
-    if current and abs(current - value) > 1 and not info.get("corroborated"):
-        if s.turn > 1 or (timed and current >= 10):
-            return None
-    return value
+    turn = getattr(s, "turn", 0)
+    if (not current or abs(current - value) <= 1 or info.get("corroborated")
+            or (turn <= 1 and not (timed and current >= 10))):
+        return value
+
+    # A simulated extra trigger can overestimate duration across turns.
+    # Require two full readings with consistent errors (within one tick).
+    # Never use this to shorten a double-digit stack or clear a buff.
+    if pending is not None and timed and line and 0 < value < current:
+        error = current - value
+        if current < 10 and prior and prior[0] == turn - 1 and abs(prior[1] - error) <= 1:
+            return value
+        pending[key] = (turn, error)
+    return None
 
 
 def read_value(d: dict, which: str) -> int | None:
@@ -122,6 +133,7 @@ class Mirror:
 
     def __init__(self, config: dict, first_turn: int):
         deck, lib = _cards(config)
+        self.duration_errors = {}
         self.rng = random.Random(0)
         st = stage_turns(config)  # {mults: per type, turns: [type]}; old per-turn files too
         mults = turn_mults(st)
@@ -215,7 +227,7 @@ class Mirror:
                 continue
             v = read_value(st[name], which) if name in st else 0
             if key in ("good", "perfect", "focus", "impression", "motivation"):
-                v = observed_buff(s, key, st[name])
+                v = observed_buff(s, key, st[name], pending=getattr(self, "duration_errors", None))
             if v is None:
                 # Permanent/∞-turn turn-buffs (e.g. 不安/不調 with empty line on stages 23/26/27)
                 if key.startswith("tbuff:") and name in st and not (st[name].get("line") or "").strip():
@@ -692,7 +704,8 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
         s.stamina = int(config.get("stamina") or 30)
         s.max_stamina = max(s.stamina, int(config.get("max_stamina") or s.stamina))
         m.observe_turn(rows[0], 1)
-        s.turn = 1
+        # Keep the historical turn-zero deal and transition into turn one.
+        # Starting directly at one changes the draw pool and replay RNG.
         sim.begin(s, m.rng)
         s.deck += s.hand
         s.hand = []

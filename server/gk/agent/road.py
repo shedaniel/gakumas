@@ -2453,6 +2453,7 @@ class Mirror:
         clear_score: float | None = None,
         perfect_score: float | None = None,
     ):
+        self.duration_errors = {}
         self.rng = random.Random()
         self.names = deck
         cards = cards or {}
@@ -2568,7 +2569,7 @@ class Mirror:
         # the mirror spends and ticks these itself, so only overwrite when a number was actually parsed
         for name in ("好印象", "やる気", "集中", "好調", "絶好調"):
             key = STATUS_NAMES[name]
-            if (value := traces.observed_buff(s, key, st.get(name, {}))) is not None:
+            if (value := traces.observed_buff(s, key, st.get(name, {}), pending=self.duration_errors)) is not None:
                 setattr(s, key, value)
         if (v := _num("スランプ", "turns")) is not None:
             s.tbuff["slump"] = v or 1
@@ -3331,13 +3332,15 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
 
 
 def exclude_mismatch(counts, decision, exc, recovery):
-    """Count across hand changes. Only two stable failures of the same decision exclude."""
+    """Count lifts across hand changes. Repeated failed effect reads need no second lift."""
+    from gk.agent.trained_hand import UnreadablePreview
+
     turn = decision[0]
     key = (turn, exc.name, decision, recovery)
     counts[key] += 1
     if sum(n for (t, *_), n in counts.items() if t == turn) > 4:
         raise exc
-    return recovery == "exclude" and counts[key] >= 2
+    return recovery == "exclude" and (counts[key] >= 2 or isinstance(exc, UnreadablePreview))
 
 
 async def reconsider_exam_lift(r, names, before, x):
