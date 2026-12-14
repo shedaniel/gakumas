@@ -667,3 +667,7 @@ before publishing the trial state. An unresolved spend stops the controller.
 ### Step-4 boost heading flicker
 
 In monitored setup segment `20261214-155511` (`4.開始確認`), full-frame PP-OCR read `獲得量上昇` on `scene-081.png` (`seq 217`), then misread the same box on the next frame (`seq 219`, over the animated 3D background) as `獲得量止昇`. Because `fresh_recorded_setup` only checked timestamp, image digest, and run ID on the very next frame, `supervised.start_hold` saw `獲得量止昇` and stopped cleanly with `"boost item panel not verified"`. `fresh_recorded_setup` now keeps waiting within its 20 s timeout while on `final_setup` until an observation also satisfies `supervised.boost_heading` (`獲得量上昇` + `アイテム` or `獲得量上昇アイテム`, no dialog), preserving strict exact-heading and gray-tick boost verification in `start_hold` without aliasing misread kanji.
+
+### Dimmed event button kana-size flicker
+
+In Week 1 segment `20261214-160357`, after previewing choice 0 (`飲み物買っておきました` → `特定のPドリンクを選択して獲得`), PP-OCR read the newly dimmed choice 1 button (`今日のレッスンメニューです`) as `今日のレッスンメニユーです` (`ユ` vs `ュ`). Because `crates/gk-produce/src/event.rs` compared `prev.labels != review.labels` with exact string equality, it flagged `"Event or selection changed unexpectedly"` before saving choice 0's tooltip. `event::label` now folds Japanese small kana (`ァィゥェォッャュョヮヵヶ` and hiragana equivalents) to full-size kana solely for event-continuity matching, while keeping full-text effect/tooltip parsing and distinct-label mismatch checks intact.

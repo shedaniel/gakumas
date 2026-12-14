@@ -26,16 +26,45 @@ pub struct Decision {
     review: Option<Review>,
 }
 
+fn fold_small_kana(c: char) -> char {
+    match c {
+        'ァ' => 'ア',
+        'ィ' => 'イ',
+        'ゥ' => 'ウ',
+        'ェ' => 'エ',
+        'ォ' => 'オ',
+        'ッ' => 'ツ',
+        'ャ' => 'ヤ',
+        'ュ' => 'ユ',
+        'ョ' => 'ヨ',
+        'ヮ' => 'ワ',
+        'ヵ' => 'カ',
+        'ヶ' => 'ケ',
+        'ぁ' => 'あ',
+        'ぃ' => 'い',
+        'ぅ' => 'う',
+        'ぇ' => 'え',
+        'ぉ' => 'お',
+        'っ' => 'つ',
+        'ゃ' => 'や',
+        'ゅ' => 'ゆ',
+        'ょ' => 'よ',
+        'ゎ' => 'わ',
+        _ => c,
+    }
+}
+
 // The colored subject pictogram is frequently read as 日 / 县 / 」.
 // Allow only observed leading icon noise. Never assign an effect by row.
 fn label(text: &str) -> String {
     let s = clean_text(text);
     let tail = s.trim_start_matches(['日', '县', '亀', '」']);
-    if tail.chars().count() >= 3 && s.chars().count() <= tail.chars().count() + 2 {
-        tail.to_owned()
+    let base = if tail.chars().count() >= 3 && s.chars().count() <= tail.chars().count() + 2 {
+        tail
     } else {
-        s
-    }
+        s.as_str()
+    };
+    base.chars().map(fold_small_kana).collect()
 }
 
 pub fn decide(
@@ -210,4 +239,79 @@ pub fn decide(
     result.choice_index = Some(review.expected);
     result.review = Some(review);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn btn(text: &str, y: f32, state: &str) -> SceneItem {
+        let mut item = SceneItem::new("button", text);
+        item.box_xywh = Some([0.06, y, 0.88, 0.058]);
+        item.state = state.into();
+        item
+    }
+
+    fn event_scene(selected: Option<usize>, tip: Option<&str>, choice1_text: &str) -> Vec<SceneItem> {
+        let mut items = vec![
+            {
+                let mut ff = SceneItem::new("button", "早送り");
+                ff.box_xywh = Some([0.79, 0.92, 0.17, 0.038]);
+                ff.state = "primary".into();
+                ff
+            },
+            btn("飲み物買っておきました", 0.596, if selected == Some(0) { "primary" } else { "secondary" }),
+            btn(choice1_text, 0.676, if selected == Some(1) { "primary" } else { "secondary" }),
+        ];
+        if let Some(t) = tip {
+            let mut tb = SceneItem::new("button", t);
+            tb.box_xywh = Some([0.31, 0.520, 0.61, 0.059]);
+            tb.state = "secondary".into();
+            items.push(tb);
+        }
+        items
+    }
+
+    #[test]
+    fn dimmed_small_kana_variation_continues_review() {
+        let state = EventEvalState {
+            week: 1,
+            plan: Some("センス".into()),
+            ..EventEvalState::default()
+        };
+        let d0 = decide(&event_scene(None, None, "今日のレッスンメニューです"), &state, None, None, true);
+        assert_eq!(d0.action, "preview_choice");
+        assert_eq!(d0.choice_index, Some(0));
+
+        let d1 = decide(
+            &event_scene(Some(0), Some("特定のPドリンクを選択して獲得"), "今日のレッスンメニユーです"),
+            &state,
+            None,
+            d0.review,
+            true,
+        );
+        assert_eq!(d1.action, "preview_choice");
+        assert_eq!(d1.choice_index, Some(1));
+        let rev = d1.review.expect("review");
+        assert_eq!(rev.previews[0].as_deref(), Some("特定のPドリンクを選択して獲得"));
+    }
+
+    #[test]
+    fn changed_label_still_triggers_unexpected_change() {
+        let state = EventEvalState {
+            week: 1,
+            plan: Some("センス".into()),
+            ..EventEvalState::default()
+        };
+        let d0 = decide(&event_scene(None, None, "今日のレッスンメニューです"), &state, None, None, true);
+        let d1 = decide(
+            &event_scene(Some(0), Some("特定のPドリンクを選択して獲得"), "別の選択肢です"),
+            &state,
+            None,
+            d0.review,
+            true,
+        );
+        assert_eq!(d1.action, "wait_event_effects");
+        assert_eq!(d1.reason, "Event or selection changed unexpectedly");
+    }
 }

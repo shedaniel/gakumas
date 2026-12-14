@@ -179,3 +179,52 @@ def test_class_cost_badge_is_not_an_extra_effect():
         if e.text == "-8":
             e.text = "-7"
     assert not produce.scout_scene(view, state)["planned_tap"]
+
+
+def test_dimmed_small_kana_variation_continues_review(state):
+    def w1_frame(selected=None, tip=None, opt_labels=None):
+        elems = [El("button", (.79, .92, .17, .038), "早送り", "primary")]
+        for i, name in enumerate(opt_labels):
+            st_str = "primary" if i == selected else "secondary"
+            elems.append(El("button", (.06, .596 + i * .08, .88, .058), name, st_str))
+        if tip:
+            elems.append(El("button", (.31, .520, .61, .059), tip, "secondary"))
+        return View(elems, ts=1)
+
+    state.week = 1
+    labels = ["飲み物買っておきました", "今日のレッスンメニューです"]
+    rec, tap = step(state, w1_frame(opt_labels=labels))
+    assert rec["action"] == "preview_choice" and rec["choice_index"] == 0 and tap
+
+    flickered = ["飲み物買っておきました", "今日のレッスンメニユーです"]
+    rec, tap = step(state, w1_frame(0, "特定のPドリンクを選択して獲得", opt_labels=flickered))
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 1
+    assert rec["review"]["previews"][0] == "特定のPドリンクを選択して獲得"
+
+    # Real label changes must still block confirmation / inspection.
+    rec, tap = step(state, w1_frame(1, "ボーカル上昇+30", opt_labels=["飲み物買っておきました", "別の選択肢です"]))
+    assert rec["action"] == "wait_event_effects"
+    assert rec["reason"] == "Event or selection changed unexpectedly"
+    assert tap is None
+
+    # Replay archived 20261214-160357 Week 1 scene transition when present.
+    source = CONFIG.data / "produce/evidence/20261214-160357-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if source.is_file():
+        scenes = [
+            produce._as_view(row["scene"])
+            for row in map(json.loads, source.read_text().splitlines())
+            if row["event"] == "scene"
+            and any("飲み物買っておきました" in (e.get("text") or "") for e in row["scene"]["elements"])
+        ]
+        unselected = next(v for v in scenes if any("メニュー" in e.text for e in v.elements)
+                          and not any("特定のPドリンク" in e.text for e in v.elements))
+        dimmed = next(v for v in scenes if any("メニユー" in e.text for e in v.elements)
+                      and any("特定のPドリンク" in e.text for e in v.elements))
+        replay_st = produce.ProduceState(run_id="event-replay", week=1, plan="センス", family="parameter_buff",
+                                         stamina=45, max_stamina=45, p_points=110)
+        rec0, tap0 = step(replay_st, unselected)
+        assert rec0["action"] == "preview_choice" and rec0["choice_index"] == 0 and tap0
+        rec1, tap1 = step(replay_st, dimmed)
+        assert rec1["action"] == "preview_choice" and rec1["choice_index"] == 1 and tap1
+        assert rec1["review"]["previews"][0] == "特定のPドリンクを選択して獲得"
