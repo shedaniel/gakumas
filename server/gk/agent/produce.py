@@ -2949,10 +2949,16 @@ def _event_options(
 
 def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     """A disabled cost badge on the selected answer can merge into the preview tooltip."""
-    if not ev.selected_choice or not any(_clean(e.text) == "授業" for e in v.elements):
+    if not ev.selected_choice:
+        return v
+    if any(_clean(e.text) == "授業" for e in v.elements):
+        event_kind, pat, field = "school", r"-[0-9]+", "stamina_cost"
+    elif any(_clean(e.text) in ("おでかけ", "お出かけ") for e in v.elements):
+        event_kind, pat, field = "activity", r"[Pp]-[0-9]+", "p_point_cost"
+    else:
         return v
     choice = ev.selected_choice
-    badges = [e for e in v.all("button") if e.state == "dim" and re.fullmatch(r"-[0-9]+", _clean(e.text))
+    badges = [e for e in v.all("button") if e.state == "dim" and re.fullmatch(pat, _clean(e.text))
               and choice.box[0] <= e.centre[0] <= choice.box[0]+choice.box[2]
               and abs(e.centre[1]-choice.box[1]) < e.box[3]]
     if len(badges) != 1:
@@ -2963,10 +2969,12 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     if revised.selected_choice != choice or revised.choices != ev.choices:
         return v
     rows = (produce_master.load_hajime_legend() or {}).get("events", {}).get("suggestions", [])
-    costs = {row.get("stamina_cost") for row in rows if row.get("kind") == "school"
+    costs = {row.get(field) for row in rows if row.get("kind") == event_kind
              and row.get("plan") in (None, st.plan, "フリー")
              and _clean("".join(row.get("lines", []))) == _clean(revised.tooltip_text or "")}
-    return trial if costs == {-int(_clean(badge.text))} else v
+    ct = _clean(badge.text)
+    expected = -int(ct) if event_kind == "school" else int(ct.split("-", 1)[1])
+    return trial if costs == {expected} else v
 
 
 def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, Any]) -> None:

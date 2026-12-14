@@ -3,7 +3,7 @@
 use crate::SceneItem;
 use crate::master::ProduceMaster;
 use crate::pick::{EventChoiceInput, EventChoiceScore, EventEvalState, rank_event_choices};
-use crate::screen::{clean_text, parse_event_choices};
+use crate::screen::{clean_text, ocr_similar, parse_event_choices};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,64 +26,22 @@ pub struct Decision {
     review: Option<Review>,
 }
 
-fn fold_small_kana(c: char) -> char {
-    match c {
-        'ァ' => 'ア',
-        'ィ' => 'イ',
-        'ゥ' => 'ウ',
-        'ェ' => 'エ',
-        'ォ' => 'オ',
-        'ッ' => 'ツ',
-        'ャ' => 'ヤ',
-        'ュ' => 'ユ',
-        'ョ' => 'ヨ',
-        'ヮ' => 'ワ',
-        'ヵ' => 'カ',
-        'ヶ' => 'ケ',
-        'ぁ' => 'あ',
-        'ぃ' => 'い',
-        'ぅ' => 'う',
-        'ぇ' => 'え',
-        'ぉ' => 'お',
-        'っ' => 'つ',
-        'ゃ' => 'や',
-        'ゅ' => 'ゆ',
-        'ょ' => 'よ',
-        'ゎ' => 'わ',
-        _ => c,
-    }
-}
-
-fn fold_kana_str(s: &str) -> String {
-    s.chars().map(fold_small_kana).collect()
-}
-
-// The colored subject pictogram is frequently read as 日 / 县 / 」 / 』 / ß.
-// Allow only observed leading icon noise. Never assign an effect by row.
 fn label(text: &str) -> String {
-    let s = clean_text(text);
-    let tail = s.trim_start_matches(['日', '县', '亀', '」', '』', 'ß']);
-    let base = if tail.chars().count() >= 3 && s.chars().count() <= tail.chars().count() + 2 {
-        tail
-    } else {
-        s.as_str()
-    };
-    fold_kana_str(base)
+    clean_text(text)
 }
 
-/// Match two normalized event choice labels allowing up to 2 differing leading
-/// icon-noise characters on either side when they share a trailing suffix of at
-/// least 4 characters covering at least half of the longer label. Returns the
-/// icon-free common suffix when matched.
-fn common_label_suffix(a: &str, b: &str) -> Option<String> {
-    if a.is_empty() || b.is_empty() {
+/// Match two normalized event choice labels via shared digit-strict OCR similarity,
+/// converging to any shared icon-free trailing suffix of length >= 4 when <= 2 leading
+/// glyphs differ, otherwise keeping `prev` to prevent mid-label OCR drift.
+fn merge_label(prev: &str, cur: &str) -> Option<String> {
+    if !ocr_similar(prev, cur) {
         return None;
     }
-    if a == b {
-        return Some(a.to_owned());
+    if prev == cur {
+        return Some(prev.to_owned());
     }
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
+    let ac: Vec<char> = prev.chars().collect();
+    let bc: Vec<char> = cur.chars().collect();
     let suf = ac
         .iter()
         .rev()
@@ -96,12 +54,12 @@ fn common_label_suffix(a: &str, b: &str) -> Option<String> {
     if rem_a <= 2 && rem_b <= 2 && suf >= 4 && suf * 2 >= max_len {
         Some(ac[ac.len() - suf..].iter().collect())
     } else {
-        None
+        Some(prev.to_owned())
     }
 }
 
 fn same_label(a: &str, b: &str) -> bool {
-    common_label_suffix(a, b).is_some()
+    ocr_similar(a, b)
 }
 
 pub fn decide(
@@ -146,7 +104,7 @@ pub fn decide(
             prev.labels
                 .iter()
                 .zip(&review.labels)
-                .map(|(a, b)| common_label_suffix(a, b))
+                .map(|(a, b)| merge_label(a, b))
                 .collect()
         } else {
             None
@@ -181,7 +139,7 @@ pub fn decide(
                 if review
                     .previews[i]
                     .as_ref()
-                    .is_some_and(|old| fold_kana_str(old) != fold_kana_str(&tip))
+                    .is_some_and(|old| crate::resolve::fold_key(old) != crate::resolve::fold_key(&tip))
                 {
                     problem = Some("Event preview changed");
                 } else {
@@ -431,5 +389,93 @@ mod tests {
         let d_dup = decide(&dup, &state, None, None, true);
         assert_eq!(d_dup.action, "wait_event_effects");
         assert_eq!(d_dup.reason, "Ambiguous or disabled event selection");
+    }
+
+    #[test]
+    fn mid_label_and_preview_ocr_drift_continue_while_numeric_changes_reject() {
+        let state = EventEvalState {
+            week: 3,
+            plan: Some("センス".into()),
+            ..EventEvalState::default()
+        };
+        let d0 = decide(
+            &event_scene(None, None, "似合いそうですね"),
+            &state,
+            None,
+            None,
+            true,
+        );
+        assert_eq!(d0.action, "preview_choice");
+        assert_eq!(d0.choice_index, Some(0));
+
+        let d1 = decide(
+            &event_scene(
+                Some(0),
+                Some("特定のPドリンクを選択して獲得 Pポイント+100"),
+                "似合いそうですれ",
+            ),
+            &state,
+            None,
+            d0.review,
+            true,
+        );
+        assert_eq!(d1.action, "preview_choice");
+        assert_eq!(d1.choice_index, Some(1));
+        let rev1 = d1.review.expect("review");
+        assert_eq!(rev1.labels[1], "似合いそうですね");
+
+        // Complete review of option 1 so planner re-selects higher-scoring option 0 (expected=0).
+        let d2 = decide(
+            &event_scene(Some(1), Some("Pポイント+30"), "似合いそうですね"),
+            &state,
+            None,
+            Some(rev1),
+            true,
+        );
+        assert_eq!(d2.action, "preview_choice");
+        assert_eq!(d2.choice_index, Some(0));
+        let rev2 = d2.review.expect("review");
+
+        // Re-reading choice 0 with kana-folded drift keeps continuity, while kanji or numeric swaps reject.
+        let d_kana = decide(
+            &event_scene(
+                Some(0),
+                Some("特定のPドりンクを選択して獲得 Pポイント+100"),
+                "似合いそうですね",
+            ),
+            &state,
+            None,
+            Some(rev2.clone()),
+            true,
+        );
+        assert_eq!(d_kana.action, "confirm_choice");
+
+        let d_kanji = decide(
+            &event_scene(
+                Some(0),
+                Some("特定のPドリンクを選択して獲待 Pポイント+100"),
+                "似合いそうですね",
+            ),
+            &state,
+            None,
+            Some(rev2.clone()),
+            true,
+        );
+        assert_eq!(d_kanji.action, "wait_event_effects");
+        assert_eq!(d_kanji.reason, "Event preview changed");
+
+        let d_num = decide(
+            &event_scene(
+                Some(0),
+                Some("特定のPドリンクを選択して獲得 Pポイント+80"),
+                "似合いそうですね",
+            ),
+            &state,
+            None,
+            Some(rev2),
+            true,
+        );
+        assert_eq!(d_num.action, "wait_event_effects");
+        assert_eq!(d_num.reason, "Event preview changed");
     }
 }

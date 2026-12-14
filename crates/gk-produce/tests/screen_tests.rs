@@ -2813,3 +2813,92 @@ fn final_visit_preserves_distinct_targets_and_requires_anchored_budget() {
     items.remove(1);
     assert_eq!(parse_week_status(&items, 18, 10).p_points, None);
 }
+
+#[test]
+fn outing_event_choices_ignore_right_corner_option_badges() {
+    let mut items = vec![
+        el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "300 審查基準", 0.7352, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "P -80", 0.7926, 0.5000, 0.1352, 0.0354, "dim"),
+        el_state("button", "似合いそうですね", 0.0741, 0.5177, 0.8537, 0.0583, "secondary"),
+        el_state("button", "プレゼントしますよ", 0.0741, 0.5969, 0.8537, 0.0583, "secondary"),
+        el_state("button", "トラブル追加", 0.7333, 0.6615, 0.1944, 0.0281, "dim"),
+        el_state("button", "番大事な要素は？", 0.0741, 0.6760, 0.8537, 0.0583, "secondary"),
+        el_state("button", "早送り", 0.7907, 0.9198, 0.1741, 0.0375, "primary"),
+    ];
+    let ev = parse_event_choices(&items);
+    assert_eq!(ev.choices.len(), 3);
+    assert_eq!(ev.selected_index, None);
+    assert!(ev.choice_tooltips.is_empty());
+    assert_eq!(ev.tooltip_text, None);
+
+    items[3].state = "primary".to_string();
+    items.push(el_state(
+        "button",
+        "ビジュアル上昇+80 / スキルカードを選択して獲得",
+        0.10,
+        0.37,
+        0.80,
+        0.10,
+        "secondary",
+    ));
+    let selected = parse_event_choices(&items);
+    assert_eq!(selected.selected_index, Some(0));
+    assert_eq!(
+        selected.choice_tooltips.get(&0).map(String::as_str),
+        Some("ビジュアル上昇+80 / スキルカードを選択して獲得 / P -80")
+    );
+    assert_eq!(
+        selected.tooltip_text.as_deref(),
+        Some("ビジュアル上昇+80 / スキルカードを選択して獲得 / P -80")
+    );
+
+    items[3].state = "secondary".to_string();
+    items[6].state = "primary".to_string();
+    let sel2 = parse_event_choices(&items);
+    assert_eq!(sel2.selected_index, Some(2));
+    assert_eq!(
+        sel2.choice_tooltips.get(&2).map(String::as_str),
+        Some("ビジュアル上昇+80 / スキルカードを選択して獲得")
+    );
+}
+
+#[test]
+fn ocr_similarity_tolerates_minor_label_drift_and_keeps_digits_strict() {
+    use gk_produce::screen::{ocr_close_label, ocr_similar};
+
+    assert!(ocr_similar(
+        "今日のレッスンメニューです",
+        "今日のレッスンメニユーです"
+    ));
+    assert!(ocr_similar("似合いそうですね", "似合いそうですれ"));
+    assert!(!ocr_similar("赤にする", "青にする"));
+    assert!(!ocr_similar("ビジュアル上昇+100", "ビジュアル上昇+80"));
+    assert!(ocr_close_label("活動支絲", "活動支給"));
+    assert!(ocr_close_label("特别指導", "特別指導"));
+    assert!(!ocr_close_label("特別指導開始確認", "特別指導"));
+
+    let fading = vec![
+        el_state("button", "中間まで 7週", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "35/45", 0.4093, 0.0375, 0.1926, 0.0323),
+        el_state("button", "110", 0.3889, 0.0729, 0.2241, 0.0333, "dim"),
+        el("text", "おでかけ", 0.3185, 0.8208, 0.1370, 0.0219),
+        el_state("button", "活動支絲", 0.5130, 0.7281, 0.2074, 0.1375, "secondary"),
+        el_state("button", "特別指導開始確認", 0.10, 0.60, 0.30, 0.05, "secondary"),
+    ];
+    let ws = parse_week_status(&fading, 18, 10);
+    let kinds: Vec<&str> = ws.options.iter().map(|o| o.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["allowance", "outing"]);
+
+    let guidance = vec![
+        el_state("button", "特別指導", 0.51, 0.73, 0.21, 0.13, "secondary"),
+    ];
+    assert_eq!(
+        parse_week_status(&guidance, 18, 10)
+            .options
+            .iter()
+            .map(|o| o.kind.as_str())
+            .collect::<Vec<_>>(),
+        vec!["special_guidance"]
+    );
+}

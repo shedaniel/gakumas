@@ -403,3 +403,66 @@ def test_live_reread_event_tooltip_recovers_reversed_3line_class_preview():
     opt2 = next(row for row in rec["ranked"] if row["choice_index"] == 2)
     assert opt2["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-school-early-plan1-visual-change_lesson_buff"
     assert opt2["trouble_penalty"] is True
+
+
+def test_outing_right_corner_cost_badge_does_not_block_preview():
+    from gk.agent.scene import El, View
+
+    ev_path = CONFIG.data / "produce/evidence/20261214-181349-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if ev_path.is_file():
+        recs = [json.loads(line) for line in ev_path.read_text().splitlines()]
+        view = produce._as_view(next(r for r in recs if r["seq"] == 42)["scene"])
+    else:
+        view = View([
+            El("button", (0.0444, 0.0292, 0.2222, 0.0917), "おでかけ", "secondary"),
+            El("button", (0.7352, 0.0292, 0.2222, 0.0917), "300 審查基準", "secondary"),
+            El("button", (0.7926, 0.5000, 0.1352, 0.0354), "P -80", "dim"),
+            El("button", (0.0741, 0.5177, 0.8537, 0.0583), "似合いそうですね", "secondary"),
+            El("button", (0.0741, 0.5969, 0.8537, 0.0583), "プレゼントしますよ", "secondary"),
+            El("button", (0.7333, 0.6615, 0.1944, 0.0281), "トラブル追加", "dim"),
+            El("button", (0.0741, 0.6760, 0.8537, 0.0583), "番大事な要素は？", "secondary"),
+            El("button", (0.7907, 0.9198, 0.1741, 0.0375), "早送り", "primary"),
+        ], ts=1797272048.0)
+
+    st = produce.ProduceState(
+        run_id="outing-seq42",
+        week=3,
+        plan="センス",
+        family="parameter_buff",
+        stamina=35,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 230, "da": 305, "vi": 407},
+    )
+    report = produce.scout_scene(view, st, deals=32, guard=produce.ProduceGuard())
+    assert report["screen"] == "event_choice"
+    assert report["recommendation"]["action"] == "preview_choice"
+    assert report["recommendation"]["choice_index"] == 0
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "似合いそうですね"
+
+    # Once option 0 is selected on おでかけ, a matching P-80 cost badge separates cleanly while wrong P-70 holds.
+    st.history.append(report)
+    selected_tip = "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得"
+
+    def outing_selected_view(cost_label: str) -> View:
+        return View([
+            El("button", (0.0444, 0.0292, 0.2222, 0.0917), "おでかけ", "secondary"),
+            El("button", (0.7352, 0.0292, 0.2222, 0.0917), "300 審查基準", "secondary"),
+            El("button", (0.10, 0.37, 0.80, 0.12), selected_tip, "secondary"),
+            El("button", (0.7926, 0.5000, 0.1352, 0.0354), cost_label, "dim"),
+            El("button", (0.0741, 0.5177, 0.8537, 0.0583), "似合いそうですね", "primary"),
+            El("button", (0.0741, 0.5969, 0.8537, 0.0583), "プレゼントしますよ", "secondary"),
+            El("button", (0.7333, 0.6615, 0.1944, 0.0281), "トラブル追加", "dim"),
+            El("button", (0.0741, 0.6760, 0.8537, 0.0583), "番大事な要素は？", "secondary"),
+            El("button", (0.7907, 0.9198, 0.1741, 0.0375), "早送り", "primary"),
+        ], ts=1797272050.0)
+
+    good = produce.scout_scene(outing_selected_view("P -80"), st, deals=32, guard=produce.ProduceGuard())
+    assert good["recommendation"]["action"] == "preview_choice"
+    assert good["recommendation"]["choice_index"] == 1
+    assert good["planned_tap"] is not None
+
+    bad = produce.scout_scene(outing_selected_view("P -70"), st, deals=32, guard=produce.ProduceGuard())
+    assert bad["recommendation"]["action"] == "wait_event_effects"
+    assert bad["planned_tap"] is None

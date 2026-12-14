@@ -1409,6 +1409,70 @@ pub fn like_text(text: &str, word: &str) -> bool {
     !t.is_empty() && (t.contains(&w) || sequence_matcher_ratio(&t, &w) >= 0.7)
 }
 
+fn ascii_digits(s: &str) -> String {
+    norm_scene_text(s)
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect()
+}
+
+fn char_edit_distance(a: &[char], b: &[char]) -> usize {
+    let m = b.len();
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur = vec![0; m + 1];
+    for &ca in a {
+        cur[0] = prev[0] + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[m]
+}
+
+/// Digit-strict OCR similarity over [`crate::resolve::fold_key`], keeping `< 5`-char labels exact.
+pub fn ocr_similar(a: &str, b: &str) -> bool {
+    if ascii_digits(a) != ascii_digits(b) {
+        return false;
+    }
+    let fa = crate::resolve::fold_key(a);
+    let fb = crate::resolve::fold_key(b);
+    if fa.is_empty() || fb.is_empty() {
+        return false;
+    }
+    if fa == fb {
+        return true;
+    }
+    let ac: Vec<char> = fa.chars().collect();
+    let bc: Vec<char> = fb.chars().collect();
+    let min_len = ac.len().min(bc.len());
+    let max_len = ac.len().max(bc.len());
+    if max_len < 5 || min_len < 4 {
+        return false;
+    }
+    let d = char_edit_distance(&ac, &bc);
+    (max_len <= 8 && d <= 1) || (max_len >= 9 && d <= 2 && sequence_matcher_ratio(&fa, &fb) >= 0.80)
+}
+
+/// Digit-strict 1-edit tolerance for whole `>= 4`-char UI tile labels over [`crate::resolve::fold_key`].
+pub fn ocr_close_label(text: &str, expected: &str) -> bool {
+    if ascii_digits(text) != ascii_digits(expected) {
+        return false;
+    }
+    let ft = crate::resolve::fold_key(text);
+    let fe = crate::resolve::fold_key(expected);
+    if ft.is_empty() || fe.is_empty() {
+        return false;
+    }
+    if ft == fe {
+        return true;
+    }
+    let tc: Vec<char> = ft.chars().collect();
+    let ec: Vec<char> = fe.chars().collect();
+    ec.len() >= 4 && tc.len().abs_diff(ec.len()) <= 1 && char_edit_distance(&tc, &ec) <= 1
+}
+
 /// Strip trailing upgrade `+` / `＋` markers for tile-vs-preview card matching.
 pub fn base_card_name(name: &str) -> &str {
     name.trim().trim_end_matches(&['+', '＋'][..]).trim()
@@ -5998,20 +6062,29 @@ fn classify_week_button(
     let mut sp = is_legend_lesson || low.contains("sp");
 
     let kind: &'static str;
-    if ct.contains("中間試験") || ct.contains("最終試験") {
+    if ct.contains("中間試験")
+        || ct.contains("最終試験")
+        || ocr_close_label(&ct, "中間試験")
+        || ocr_close_label(&ct, "最終試験")
+    {
         kind = "exam";
         stat = None;
         sp = false;
-    } else if ct.contains("追い込み") || ct.contains("おいこみ") {
+    } else if ct.contains("追い込み") || ct.contains("おいこみ") || ocr_close_label(&ct, "追い込み")
+    {
         kind = "oikomi";
         sp = false;
     } else if ct.contains("レッスン") || ct.contains("レッス") {
         kind = "lesson";
-    } else if matches!(ct.as_str(), "特別指導" | "特别指導") {
+    } else if ocr_close_label(&ct, "特別指導") {
         kind = "special_guidance";
         stat = None;
         sp = false;
-    } else if ct.contains("お出かけ") || ct.contains("おでかけ") {
+    } else if ct.contains("お出かけ")
+        || ct.contains("おでかけ")
+        || ocr_close_label(&ct, "おでかけ")
+        || ocr_close_label(&ct, "お出かけ")
+    {
         kind = "outing";
         stat = None;
         sp = false;
@@ -6022,7 +6095,7 @@ fn classify_week_button(
     } else if ct.contains("授業") {
         kind = "class";
         sp = false;
-    } else if ct.contains("活動支給") {
+    } else if ct.contains("活動支給") || ocr_close_label(&ct, "活動支給") {
         kind = "allowance";
         stat = None;
         sp = false;
@@ -8369,6 +8442,7 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
 
     let mut raw_choices: Vec<usize> = Vec::new();
     let mut tooltip_indices: Vec<usize> = Vec::new();
+    let mut right_badge_indices: Vec<usize> = Vec::new();
     for (i, e) in items.iter().enumerate() {
         if control_indices.contains(&i) || e.kind != "button" {
             continue;
@@ -8398,6 +8472,16 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
                 )
                 .is_some())
         {
+            continue;
+        }
+        let b = e.box_or_default();
+        if e.state != "primary"
+            && (0.44..=0.78).contains(&cy)
+            && (b[0] as f64) >= 0.58
+            && (b[2] as f64) <= 0.35
+            && (b[3] as f64) <= 0.055
+        {
+            right_badge_indices.push(i);
             continue;
         }
         if EVENT_TOOLTIP_MARKERS.iter().any(|&m| ct.contains(m)) {
@@ -8474,6 +8558,30 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
             }
             selected_choice = Some(UiTarget::from_item(ci, e));
             selected_index = Some(pos);
+        }
+    }
+
+    if let Some(sel_pos) = selected_index {
+        let sel_box = items[choice_indices[sel_pos]].box_or_default();
+        for &bi in &right_badge_indices {
+            let be = &items[bi];
+            let bb = be.box_or_default();
+            let [bcx, bcy] = be.centre();
+            let bct = clean_text(&be.text);
+            let rest = bct
+                .strip_prefix('P')
+                .or_else(|| bct.strip_prefix('p'))
+                .unwrap_or(&bct);
+            let is_cost_badge = rest
+                .strip_prefix('-')
+                .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+            if is_cost_badge
+                && (sel_box[0] as f64) <= bcx
+                && bcx <= (sel_box[0] + sel_box[2]) as f64
+                && (bcy - sel_box[1] as f64).abs() < (bb[3] as f64)
+            {
+                tooltip_indices.push(bi);
+            }
         }
     }
 
