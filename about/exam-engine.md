@@ -25,6 +25,8 @@ The distilled policy maps card names to model rows once per pool (plus an L1-hot
 
 The Wave 4 offline replay used the same q_v2 model and 128 exam rollouts. All 256 week 17 venue grades and 672 week 8 shop grades matched, including pass counts, complete rankings and winning indices. The venue call used 746.80 CPU seconds (754.90 previously) and the shop call used 7,994.61 (9,574.56 previously). Wall times increased from 119.50 to 152.45 seconds and from 1,059.31 to 1,252.44 seconds respectively. Tests and other jobs overlapped the replay on the shared machine, so these measurements do not establish a latency improvement.
 
+With Wave 6 merged (`distill.rs` AVX2+FMA incremental kernels on P-core 0 via `microbench_qv2_distill_eval`), `q_v2.npz` evaluation runs at **247 ns/eval incremental** (`272 ns/eval` full vs `19,595 ns` bit-exact scalar fallback, `0.0e0` max diff). In 32-seed CRN-paired Agitato final trials (`tools/exam/eval_intra_turn.py`, `workers=2`), opt-in `intra_turn_expand=True` lifted mean final score by **+15,291** (`246,816 → 262,108`, SSS `4/32 → 6/32`, Turn-1 `アイスコーヒー` `5 → 17 / 32`, `0.28s → 0.38s` think/game) at fixed `128` rollouts, and **+27,208** (`284,151 → 311,359`, Turn-1 `アイスコーヒー` `9 → 17 / 32`, `13.18s → 16.82s` think/game) at timed `1.0s` budget (`intra_turn_expand` remains `false` by default until promoted).
+
 ## P-items
 
 Four items now grant permanent random upgrades during Produce. [Agitato’s support review](agitato-supports.md#which-missing-items-could-affect-agitato) explains which two the account can bring and how a free upgrade can also earn stats.

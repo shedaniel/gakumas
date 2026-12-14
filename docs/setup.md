@@ -1498,4 +1498,20 @@ cargo build --release -p gk-py
 cargo test -p gk-produce
 ```
 
-The [verifier](../tools/exam/bench_terminal.py) defaults to the saved worker count. It checks the model digest and fails on any changed winner, rank order, pass count or individual integer grade. The timed interval covers request serialization and the extension call. Wall and process CPU ratios use the saved timings, even for the single-worker run. Compare speed at matched worker counts and account for host load and profiling overhead in the originals.
+The [verifier](../tools/exam/bench_terminal.py) defaults to the saved worker count. It checks the model digest and fails on any changed winner, rank order, pass count or individual integer grade. Pass `--race-choices` to measure early-stop paired racing or `--value-model <path>` to attach `produce_value.json` control-variate diagnostics without changing raw grades. The timed interval covers request serialization and the extension call. Wall and process CPU ratios use the saved timings, even for the single-worker run. Compare speed at matched worker counts and account for host load and profiling overhead in the originals.
+
+Additional offline Wave 7 verification & benchmark commands:
+
+```bash
+# Pinned P-core 0 distill.rs AVX2+FMA release microbenchmark (bit-exact vs scalar)
+taskset -c 0 env GK_DATA=/media/gakumas/data \
+  cargo test --release -p gk-exam --lib microbench_qv2_distill_eval -- --ignored --nocapture
+
+# Matched 32-seed Agitato final evaluation of opt-in 6B intra_turn_expand
+GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH=server:tools/exam \
+  "$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/eval_intra_turn.py --seeds 32 --workers 2
+
+# W17 550P sequential multi-buy optimization until Save wins
+GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH=server \
+  "$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/w17_multibuy.py --workers 12
+```
