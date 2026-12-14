@@ -1,7 +1,9 @@
 """Opt-in constraints for the monitored Dance comparison. No transport or service control."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -74,17 +76,27 @@ def start_hold(view, report, recorder, raw):
     before,after = parsed.get("ap_before"),parsed.get("ap_after")
     if before is None or after is None or not before>after>=0:
         return "unclear AP cost"
-    labels = [norm(e.text) for e in view.elements]
-    if view.dialog or "獲得量上昇アイテム" not in "".join(labels):
+    headings = [e for e in view.elements if norm(e.text) in ("獲得量上昇アイテム", "獲得量上昇")]
+    if view.dialog or len(headings) != 1:
         return "boost item panel not verified"
-    controls = [e for e in view.elements if norm(e.text) in ("使う","使わない")]
-    if len(controls)!=2 or len({e.box for e in controls})!=2:
-        return "both boost controls must be visible"
+    heading = headings[0]
+    x, y = heading.centre
+    width, height = heading.box[2:]
+    if norm(heading.text) == "獲得量上昇" and not any(
+            norm(e.text) == "アイテム" and abs(e.centre[0]-x) < width/2
+            and 0 < e.centre[1]-y < 2*height for e in view.elements):
+        return "incomplete boost heading"
+    controls = [e for e in view.elements if norm(e.text) in ("使う", "使わない")]
+    if (len(controls) != 2 or len({e.box for e in controls}) != 2
+            or any(not x < e.centre[0] <= x+3*width or abs(e.centre[1]-y) > 2*height for e in controls)):
+        return "both boost controls must be visible beside the panel"
     for e in controls:
         if e.state in ("selected","checked","active","primary") or e.badge:
             return "active or ambiguous boost item"
-        if e.state!="unchecked" and norm(e.text)!="使わない":
-            return "boost switch is not explicitly off"
+    if not all(e.state=="unchecked" or norm(e.text)=="使わない" for e in controls):
+        from gk.agent.boost_evidence import gray_ticks_off
+        if not gray_ticks_off(path, controls):
+            return "boost switch is not verified off"
     return None
 
 
@@ -117,3 +129,125 @@ async def from_title(run, first, state, guard):
             return current
         current = await run.scene(lambda v: v.ts > current.ts, "wait for Home after title", timeout=15)
     raise ValueError("title transition did not reach Home")
+
+
+def empty_rental_plus(view, frame):
+    """The rental cell has dark artwork. Require its own add glyph, not the dim OCR button."""
+    import cv2
+    from gk.agent import produce, slot20
+    from gk.agent.scene import El
+
+    scene = produce._view_to_scene(view)
+    grid = slot20.setup_slot_grid(scene, False)
+    preset = slot20.preset_counter(scene)
+    cells = [e for e in view.elements if norm(e.text)=="レンタルのみ"]
+    if view.dialog or not grid or not preset or preset[1:]!=(20,20) or len(cells)!=1:
+        return None
+    x0,y0,x1,y1=grid.cells[-1]
+    cx,cy=cells[0].centre
+    if not x0<cx<x1 or not y0<cy<y1:
+        return None
+    h,w=frame.shape[:2]
+    left,top,right,bottom=round(x0*w),round(y0*h),round(x1*w),round(y1*h)
+    white=(frame[top:bottom,left:right].min(axis=2)>215).astype("uint8")
+    boxes=cv2.connectedComponentsWithStats(white)[2]
+    crosses=[]
+    for x,y,a,b,area in boxes[1:]:
+        if not (.18*(bottom-top)<b<.46*(bottom-top) and .8*b<a<1.25*b and .15<area/(a*b)<.5):
+            continue
+        glyph=white[y:y+b,x:x+a]
+        if (glyph.mean(axis=1).max()>.8 and glyph.mean(axis=0).max()>.8
+                and abs(x+a/2-(right-left)/2)<.15*(right-left)):
+            crosses.append(El("icon",((left+x)/w,(top+y)/h,a/w,b/h),"empty rental slot"))
+    return crosses[0] if len(crosses)==1 else None
+
+
+def challenge_explanation(view):
+    """Recognize the read-only slot-unlock explanation above a setup page."""
+    labels = [norm(e.text) for e in view.elements]
+    close = [e for e in view.all("button") if norm(e.text)=="閉じる" and e.state=="secondary"]
+    if (not view.dialog and len(close)==1 and "チャレンジPアイテム" in labels and "解放条件" in labels
+            and "解放済み" in labels and any("レッスン" in t for t in labels)
+            and all(e == close[0] or e.state in ("dim", "disabled") for e in view.all("button"))):
+        return close[0]
+    return None
+
+
+async def leave_explanation(run, first, state, guard):
+    from gk.agent import produce
+    fresh=await run.scene(lambda v:v.ts>first.ts,"confirm read-only Challenge explanation")
+    button=challenge_explanation(fresh)
+    if button is None or guard.classify(fresh).dangerous:
+        raise ValueError("changed Challenge explanation")
+    await produce.guarded_tap(run,guard,fresh,button,"close verified read-only Challenge explanation",state=state)
+    return await run.scene(lambda v:v.ts>fresh.ts and not v.dialog and not challenge_explanation(v)
+                          and any("選択" in e.text or "編成" in e.text for e in v.elements),
+                          "return to the existing setup",timeout=20)
+
+
+def rental_notice(v):
+    labels=[norm(e.text) for e in v.elements]
+    return (v.dialog and norm(v.dialog.text)=="レンタル可能"
+            and "レンタルメモリーを編成せず次へ進みますか?" in labels
+            and any("キャンセル" in norm(e.text) for e in v.all("button")))
+
+
+def restore_setup(data, st, source, view):
+    """Authorize either setup surface against the same closed, unspent segment."""
+    from gk.agent import campaign_state
+
+    rows = campaign_state.segments(data, st)
+    if not rows or rows[-1]["run_id"] != source:
+        raise ValueError("not the latest setup segment")
+    previous = rows[-1]
+    history = previous["history"]
+    if (not campaign_state._identity(previous, st) or previous.get("campaign_origin")
+            or previous["status"] != "stopped" or not previous["slot20_done"].get("step3_memory")
+            or not history or any(h.get("screen") not in ("setup_wizard", "setup_modal")
+                                  or starts_campaign(h) for h in history)):
+        raise ValueError("missing unspent memory setup")
+
+    folder = data / "produce/evidence" / source
+    events = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
+    run = (data / "produce/runs" / (source + ".json")).read_bytes()
+    if (not events or (folder / ".active").exists() or json.loads(run) != previous
+            or events[0]["event"] != "start" or events[0]["mode"] != "full"
+            or events[0]["run_id"] != source or events[-1]["event"] != "end"
+            or events[-1]["run_id"] != source or events[-1]["status"] != "stopped"
+            or events[-1]["dropped"] != 0 or events[-1].get("omitted", {}).get("unlinked_tap")
+            or events[-1]["run_sha256"] != hashlib.sha256(run).hexdigest()
+            or any(e["seq"] != i for i, e in enumerate(events, 1))
+            or not view.ts > max(previous["updated_at"], events[-1]["ts"], *(h["ts"] for h in history))):
+        raise ValueError("incomplete or stale setup recording")
+    for event in events[1:-1]:
+        if event["event"] in ("start", "end"):
+            raise ValueError("multiple setup recordings")
+        if event["event"] == "decision" and starts_campaign(event):
+            raise ValueError("previous start decision")
+        if event["event"] == "input":
+            label = (event.get("target") or {}).get("text")
+            if event["kind"] == "poke" or (event["kind"] == "tap" and
+                    (not label or "プロデュース開始" in norm(label))):
+                raise ValueError("unverified or previous start input")
+
+    memories = json.loads(DANCE.read_text())["memories"]
+    expected = [dict(idx=m["idx"], plan=m["plan"], idol_card_id=m["idol_card_id"],
+                     phase="EndAuditionMid" if m["card"]["after_midterm"] else "ProduceStart")
+                for m in memories]
+    targets = [e["intended"] for e in events if e["event"] == "setup" and e["stage"] == "step3_memory"]
+    if targets != [expected]:
+        raise ValueError("memory receipt mismatch")
+    if final_setup(view):
+        names = Counter(norm(m["card"]["name"]) for m in memories)
+        if Counter(norm(e.text) for e in view.all("tile") if e.tile_class != "item") != names:
+            raise ValueError("final memory identities differ")
+    elif not rental_notice(view):
+        raise ValueError("missing verified setup surface")
+    st.slot20_done["step3_memory"] = True
+    st.prior_history = list(history)
+
+
+def final_setup(view):
+    labels=[norm(e.text) for e in view.elements]
+    return ("4.開始確認" in labels and "[Agitato]" in labels and
+            any("プロデュース開始" in t for t in labels) and not view.dialog)

@@ -1411,7 +1411,7 @@ server/.venv/bin/python tools/agent/produce_preflight.py --check-stage tmp/agita
   server/.venv/bin/python tools/agent/watch_produce_stop.py --next --require-full --quiet 120
 ```
 
-Require `prepared_offline` and an armed listener before any separately authorized setup. Check the actual rental, Challenge items and both boost controls on the setup screen. Gray check marks alone are inconclusive. A missing or active boost state blocks the AP start. Stop for investigation if recording never begins, an action stops, or the watcher reports a quiet period or incomplete recording. Do not submit a second launch or manually clear dialogs. A verified terminal receipt is a limited recording check. Use the replay and unattended-readiness tools separately.
+Require `prepared_offline` and an armed listener before any separately authorized setup. Check the actual rental, Challenge items and both boost controls on the setup screen. The user confirmed the gray boxes with white ticks next to both 使う labels mean off. Require two separate matching controls in the exact captured setup image. Gray artwork alone is inconclusive. A missing or active boost state blocks the AP start. Stop for investigation if recording never begins, an action stops, or the watcher reports a quiet period or incomplete recording. Do not submit a second launch or manually clear dialogs. A verified terminal receipt is a limited recording check. Use the replay and unattended-readiness tools separately.
 
 After the monitored campaign or to roll back under the same idle conditions, remove only these two runtime files and restart only these two units.
 
@@ -1423,7 +1423,7 @@ systemctl --user daemon-reload
 systemctl --user restart gk-perception.service gk-actions.service
 ```
 
-Runtime overrides expire when the user manager's runtime directory is discarded. The private plan survives. Revalidate it against current files before reapplying. Run the inert checks with `(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_preflight.py tests/agent/test_watch_produce_stop.py tests/agent/test_full_evidence.py tests/agent/test_slot20.py tests/agent/test_produce_guard.py tests/agent/test_final_visit.py tests/agent/test_final_retry.py)`.
+Runtime overrides expire when the user manager's runtime directory is discarded. The private plan survives. Revalidate it against current files before reapplying. Run the inert checks with `(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_preflight.py tests/agent/test_boost_evidence.py tests/agent/test_watch_produce_stop.py tests/agent/test_full_evidence.py tests/agent/test_slot20.py tests/agent/test_produce_guard.py tests/agent/test_final_visit.py tests/agent/test_final_retry.py)`.
 
 On a monitored fresh launch, Produce waits for two independently observed title or login-bonus controls before advancing. A hidden title prompt is not a tap target. The supervisor must not use the legacy empty-space Home action to get past the title. If Actions alone is patched during supervised recovery, stage its updated fingerprint separately and attest the unchanged Perception invocation against its original snapshot.
 
@@ -1431,9 +1431,17 @@ On a monitored fresh launch, Produce waits for two independently observed title 
 
 After the existing catalog scrape, the memory shortcut uses `$GK_DATA/zukan/zukan.json` and `$GK_DATA/zukan/icons/card/NNNN.png`. Run from server with `uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_memory_thumbnail.py tests/agent/test_slot20.py`. The archived setup test uses the private December 13 sup-after JPG/JSON pair under data/produce/reviews and optionally the linked 110514 scene-026 image. It skips if the private setup image is absent.
 
+Replay passive rewards from the server directory with `GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_reward_transitions.py -k passive`. Archived cases use the private December 13 segments 113350 and 114313 under data/produce/{evidence,runs} and skip when unavailable. The control checks run without those captures.
+
 Replay the merged W8 deletion panel from the repo root with `(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_shop_journey.py tests/agent/test_controller_recovery_chain.py)`. The private December 13 segment 114945 and its evidence log enable the merged-panel test.
+
+Check the equipped orange medal in the live picker without game input using
+`(cd server && uv run --offline --no-sync --with pytest -- python -m pytest -q tests/exam/test_produce_pick.py -k medal_rechecks)`.
+The synthetic decks isolate 20, 21 and 22 R+ copies. The test compares deletion and upgrade of 視線の基本 and checks the reduced deck after deleting a qualifying card against a no-item control.
+
 Run training guard and recovery checks with `(cd server && GK_DATA="$PWD/../data" uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_training*.py)`. Pre-midterm training recovery uses the latest exact resume_campaign and requires the typed training guard extension.
 Use the matching release extension for the W9 confirmation variants. Run `cargo test -p gk-produce --test training_receipt` before the training guard suite. The paired private December 13 W9 scenes 120505 and 120658 enable the footnote and currency checks.
+
 ### Compare campaign card pool reuse
 
 With the local master extract and compiled rules used by the Produce emulator, run `nice -n 15 cargo test --release -j 1 -p gk-produce --lib sim::battle_pool::tests -- --include-ignored --nocapture` from the repository root. This offline test compares the original rebuild and cached paths, including per-copy training and deck changes. It times 256 opening pool preparations and four pairs of Agitato campaigns (seeds 42–45, one worker, default search budgets, heuristic battle rollouts). The campaign check alternates arm order and compares every serialized result including week and exam traces. Repeat on an idle machine before drawing conclusions about total runtime.
