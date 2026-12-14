@@ -518,3 +518,138 @@ def test_resume_stopped_lesson_follows_pre_lesson_pitem_popup_across_segments(tm
     produce.save_run(neg_dir, seg_bad)
     target_bad = produce.ProduceState("resume-bad", idol=IDOL, scenario="初", difficulty="legend", plan="センス", dry_run=False)
     assert not produce._resume_stopped_lesson(neg_dir, target_bad, seg_bad.run_id)
+
+
+def test_resume_stopped_lesson_follows_three_segment_chain_with_missing_turn_type(tmp_path):
+    import time
+
+    now = time.time()
+    pos_dir = tmp_path / "pos"
+    seg1 = produce.ProduceState(
+        "20261214-215538-seg1",
+        campaign_origin="20261214-215538-seg1",
+        idol=IDOL,
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=7,
+        dry_run=False,
+        status="stopped",
+        started_at=now - 40.0,
+        updated_at=now - 20.0,
+        history=[
+            {
+                "week": 7,
+                "ts": now - 35.0,
+                "screen": "week_schedule",
+                "recommendation": {"action": {"kind": "lesson", "stat": "da", "sp": False, "label": "Da.レッスン"}},
+                "planned_tap": {"label": "Da.レッスン"},
+            },
+            {
+                "week": 7,
+                "ts": now - 33.0,
+                "screen": "week_schedule",
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "SELECT"},
+            },
+            {"week": 7, "ts": now - 30.0, "screen": "week_schedule", "planned_tap": None},
+            {
+                "week": 7,
+                "ts": now - 25.0,
+                "screen": "popup_reward",
+                "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"], "item": "とうちょーのきろく"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(pos_dir, seg1)
+
+    seg2 = produce.ProduceState(
+        "20261214-220213-seg2",
+        campaign_origin="20261214-215538-seg1",
+        campaign_parent="20261214-215538-seg1",
+        campaign_sources=["20261214-215538-seg1"],
+        idol=IDOL,
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=7,
+        dry_run=False,
+        status="failed",
+        started_at=now - 18.0,
+        updated_at=now - 10.0,
+        last_battle_spec={"kind": "lesson", "week": 7, "lesson_limit_up": 90, "sp": False},
+        history=[
+            {
+                "week": 7,
+                "ts": now - 17.0,
+                "screen": "popup_reward",
+                "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"], "item": "とうちょーのきろく"},
+                "planned_tap": {"label": "äとうちょーのきろく"},
+            },
+            {"week": 7, "ts": now - 15.0, "screen": "unknown", "planned_tap": None},
+            {
+                "week": 7,
+                "ts": now - 12.0,
+                "screen": "lesson_or_exam",
+                "recommendation": {"action": "handoff_battle"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(pos_dir, seg2)
+
+    seg3 = produce.ProduceState(
+        "20261214-221638-seg3",
+        campaign_origin="20261214-215538-seg1",
+        campaign_parent="20261214-220213-seg2",
+        campaign_sources=["20261214-215538-seg1", "20261214-220213-seg2"],
+        idol=IDOL,
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=7,
+        dry_run=False,
+        status="failed",
+        started_at=now - 8.0,
+        updated_at=now - 2.0,
+        last_battle_spec={"kind": "lesson", "week": 7, "turn_type": "da", "lesson_limit_up": 90, "sp": True},
+        history=[
+            {
+                "week": 7,
+                "ts": now - 5.0,
+                "screen": "lesson_or_exam",
+                "recommendation": {"action": "handoff_battle"},
+                "planned_tap": None,
+                "resume_lesson": "20261214-220213-seg2",
+            },
+        ],
+    )
+    produce.save_run(pos_dir, seg3)
+
+    target = produce.ProduceState("resume-target-3hop", idol=IDOL, scenario="初", difficulty="legend", plan="センス", dry_run=False)
+    assert produce._resume_stopped_lesson(pos_dir, target, seg3.run_id)
+    assert target.resume_lesson is not None
+    assert target.resume_lesson["stat"] == "da"
+    assert target.resume_lesson["lesson_limit_up"] == 90
+    assert len(target.resume_lesson["trace_windows"]) == 3
+
+    neg_dir = tmp_path / "neg"
+    seg1_bad = produce.ProduceState.from_dict({
+        **seg1.to_dict(),
+        "history": [
+            {
+                "week": 7,
+                "ts": now - 35.0,
+                "screen": "week_schedule",
+                "recommendation": {"action": {"kind": "lesson", "stat": "vo", "sp": False, "label": "Vo.レッスン"}},
+                "planned_tap": {"label": "Vo.レッスン"},
+            },
+            *seg1.history[1:],
+        ],
+    })
+    produce.save_run(neg_dir, seg1_bad)
+    produce.save_run(neg_dir, seg2)
+    produce.save_run(neg_dir, seg3)
+    target_bad = produce.ProduceState("resume-bad-3hop", idol=IDOL, scenario="初", difficulty="legend", plan="センス", dry_run=False)
+    assert not produce._resume_stopped_lesson(neg_dir, target_bad, seg3.run_id)

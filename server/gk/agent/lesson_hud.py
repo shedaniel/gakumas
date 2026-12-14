@@ -78,7 +78,8 @@ def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None
     scores = sorted(((float(cv2.matchTemplate(glyph, ref, cv2.TM_CCOEFF_NORMED)[0, 0]), int(k))
                      for k, ref in DIGITS.items()), reverse=True)
     score, digit = scores[0]
-    if len(scores) < 2 or score < .80 or score - scores[1][0] < .15:
+    margin = score - scores[1][0] if len(scores) >= 2 else 0.0
+    if len(scores) < 2 or not ((score >= .80 and margin >= .15) or (score >= .74 and margin >= .25)):
         return ocr
     return digit if ocr is None or ocr == digit else None
 

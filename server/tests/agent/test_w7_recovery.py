@@ -217,3 +217,99 @@ def test_duplicate_dark_title_centres_must_all_be_observed():
     assert road.lesson_label_x(v, frame, hand, 0) is None
     v.elements.append(v.find("眠気"))
     assert road.lesson_label_x(v, frame, hand, 0) is None
+
+
+def test_isolated_labels_accepts_temporary_plus_plus_only():
+    from gk.agent import exam_observation
+
+    row = (0, 795, 540, 69)
+    labels = [("鳴り止まない拍手+", 107.5), ("楽観的+", 270.0), ("存在感+", 432.5)]
+    els = [
+        {"text": "鳴り止まない拍手++", "box": (38.0, 827.0, 138.0, 20.0)},
+        {"text": "楽観的+", "box": (241.0, 827.0, 59.0, 20.0)},
+        {"text": "存在感+", "box": (404.0, 827.0, 59.0, 20.0)},
+    ]
+    assert exam_observation.isolated_labels(els, labels, row) == [
+        ("鳴り止まない拍手+", 107.0), ("楽観的+", 270.5), ("存在感+", 433.5),
+    ]
+    assert not exam_observation.isolated_labels([dict(els[0], text="鳴り止まない拍手+++"), *els[1:]], labels, row)
+    assert not exam_observation.isolated_labels([dict(els[0], text="鳴り止まない拍手"), *els[1:]], labels, row)
+
+
+def test_read_lesson_hud_recovers_enlarged_double_plus_and_wide_boxes(monkeypatch):
+    from types import SimpleNamespace
+    import cv2
+    import numpy as np
+    from gk.agent import road
+    from gk.agent.lesson_hud import lesson_boxes
+    from gk.agent.scene import El
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    _, top, _, height = regions["hand"]
+    title_y = top + 0.55 * height
+    icon_y = top + 0.15 * height
+    bands = [107.5, 270.0, 432.5]
+    names = ["鳴り止まない拍手", "楽観的+", "存在感+"]
+
+    full_payload = {
+        "elements": [
+            {"kind": "text", "text": "鳴り止まない拍手++", "box": [38 / 540, (title_y - 10) / 960, 138 / 540, 20 / 960], "score": 0.99},
+            {"kind": "text", "text": "楽観的+", "box": [241 / 540, (title_y - 10) / 960, 59 / 540, 20 / 960], "score": 0.99},
+            {"kind": "button", "text": "存在感+", "box": [404 / 540, (title_y - 10) / 960, 59 / 540, 20 / 960], "score": 0.99},
+        ]
+    }
+    got_1x = {
+        "turn": [{"text": "6", "box": regions["turn"][:4]}],
+        "goal": [{"text": "CLEARまで", "box": regions["goal"][:4]}],
+        "meter": [{"text": "60", "box": regions["meter"][:4]}],
+        "hp": [{"text": "41", "box": regions["hp"][:4]}],
+        "genki": [],
+        "skip": [{"text": "SKIP", "box": regions["skip"][:4]}],
+        "hand": [
+            {"text": "鳴止まない拍手", "box": (0.0, float(top), 200.0, float(height))},
+            {"text": "楽観的+", "box": (200.0, float(top), 152.0, float(height))},
+            {"text": "存在感+", "box": (352.0, float(top), 189.0, float(height))},
+        ],
+        "before": [],
+        "cleared": [],
+        "icon": [],
+    }
+    enlarged_mode = {"agree": True}
+
+    async def fake_ocr_regions(run, f, regs):
+        if "2" in regs and "3" in regs:
+            card0 = "鳴り止まない拍手++" if enlarged_mode["agree"] else "鳴り止まない拍手"
+            return {
+                "2": [
+                    {"text": card0, "box": (38.5, title_y - 11, 140.0, 22.0)},
+                    {"text": "楽観的+", "box": (240.0, title_y - 11, 60.0, 22.0)},
+                    {"text": "回", "box": (364.0, icon_y - 9, 20.0, 18.0)},
+                    {"text": "存在感+", "box": (404.0, title_y - 10, 59.0, 20.0)},
+                ],
+                "3": [
+                    {"text": card0, "box": (38.7, title_y - 10, 138.0, 20.0)},
+                    {"text": "M", "box": (205.0, icon_y - 9, 17.0, 18.0)},
+                    {"text": "楽観的+", "box": (241.7, title_y - 10, 59.0, 19.3)},
+                    {"text": "存在感+", "box": (404.0, title_y - 10, 59.0, 19.3)},
+                ],
+            }
+        return got_1x
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road, "card_bands", lambda *a: list(bands))
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    run = SimpleNamespace(service=SimpleNamespace(reader=lambda f: full_payload))
+
+    hud = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score": 90, "perfect_score": 250}))
+    assert hud["hand"] == [("鳴り止まない拍手+", 107.5), ("楽観的+", 270.0), ("存在感+", 432.5)]
+    assert hud["turns_left"] == 6 and hud["score"] == 30 and hud["hp"] == 41 and hud["exact_slots"] is True
+
+    # Negative: if enlarged strips disagree on the + upgrade, full-frame ++ must not pass alone.
+    enlarged_mode["agree"] = False
+    hud_bad = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score": 90, "perfect_score": 250}))
+    assert hud_bad["hand"] == []

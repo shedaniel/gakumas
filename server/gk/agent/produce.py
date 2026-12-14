@@ -7377,7 +7377,8 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             and segment.history[-1].get("screen") == "lesson_or_exam"
             and battle.get("kind") == "lesson"
             and battle.get("week") == segment.week
-            and battle.get("turn_type") == spec.get("turn_type")
+            and (not battle.get("turn_type") or not spec.get("turn_type")
+                 or battle.get("turn_type") == spec.get("turn_type"))
         )
         pre_lesson_stop = (
             i > 0
@@ -7395,6 +7396,9 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             windows.append((segment.started_at, segment.updated_at))
         pending = _confirmed_lesson(segment)
         if pending:
+            if (spec.get("turn_type") and pending[1].get("stat")
+                    and pending[1].get("stat") != spec.get("turn_type")):
+                return False
             break
         only_handoff_after_transitions = (
             bool(segment.history)

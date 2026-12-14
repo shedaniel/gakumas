@@ -113,3 +113,35 @@ def test_counter_template_recovers_omitted_four_and_rejects_conflict():
     assert lesson_turn(frame, regions, None) == 4
     assert lesson_turn(frame, regions, 4) == 4
     assert lesson_turn(frame, regions, 1) is None
+
+
+def test_counter_template_accepts_high_margin_sub_80_and_rejects_low_margin(monkeypatch):
+    from gk.agent.cards import DIGITS
+    from gk.agent.lesson_hud import lesson_turn
+
+    frame = np.zeros((60, 70, 3), np.uint8)
+    regions = {"turn": (5, 8, 47, 37)}
+    frame[16:32, 25:37] = cv2.cvtColor(((DIGITS["6"] > 128) * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+    # High-margin 0.795 ('6') vs 0.456 ('3') recovers digit 6 while preserving OCR conflict checks.
+    scores = {"6": 0.7953, "3": 0.4555, "5": 0.4480}
+    real_match = cv2.matchTemplate
+    calls = {"index": 0}
+    order = list(DIGITS.keys())
+
+    def patched_match(glyph, ref, method):
+        res = real_match(glyph, ref, method)
+        idx = calls["index"] % len(order)
+        calls["index"] += 1
+        key = order[idx]
+        return np.array([[scores.get(key, 0.2)]], dtype=np.float32)
+
+    monkeypatch.setattr(cv2, "matchTemplate", patched_match)
+    assert lesson_turn(frame, regions, None) == 6
+    assert lesson_turn(frame, regions, 6) == 6
+    assert lesson_turn(frame, regions, 5) is None
+
+    # Low-margin 0.78 ('6') vs 0.60 ('3') (margin 0.18 < 0.25) must not override OCR.
+    scores.update({"6": 0.78, "3": 0.60})
+    assert lesson_turn(frame, regions, None) is None
+    assert lesson_turn(frame, regions, 3) == 3

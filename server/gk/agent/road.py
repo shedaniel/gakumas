@@ -588,6 +588,17 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
     return [(n, x) for x, n in visible]
 
 
+def _canonical_hand_card(text: str) -> str | None:
+    """Canonical playable card name, folding temporary in-battle ++ reinforcement to +."""
+    name = norm(text)
+    exact = resolve.rules_canonical("card", name)
+    if not exact and name.endswith("++") and not name.endswith("+++"):
+        # A temporary reinforcement adds a second coloured + on top of
+        # an upgraded card. Its playable rule is the known + version.
+        exact = resolve.rules_canonical("card", name[:-1])
+    return exact
+
+
 def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[float],
                         labels: list[tuple[str, float]], *, raw_labels=()) -> list[tuple[str, float]]:
     """Ground each exact variant independently, since merged OCR can reverse the two labels."""
@@ -599,11 +610,7 @@ def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[fl
                    and abs(e.centre[0]*frame_width - band) < height*.55 and e.text]
         keys = set()
         for name in visible:
-            exact = resolve.rules_canonical("card", name)
-            if not exact and name.endswith("++") and not name.endswith("+++"):
-                # A temporary reinforcement adds a second coloured + on top of
-                # an upgraded card. Its playable rule is the known + version.
-                exact = resolve.rules_canonical("card", name[:-1])
+            exact = _canonical_hand_card(name)
             if exact:
                 keys.add(exact)
         if len(keys) != 1:
@@ -616,10 +623,7 @@ def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[fl
         return ordered
     separate = Counter()
     for e in raw_labels:
-        name = norm(e["text"])
-        exact = resolve.rules_canonical("card", name)
-        if not exact and name.endswith("++") and not name.endswith("+++"):
-            exact = resolve.rules_canonical("card", name[:-1])
+        exact = _canonical_hand_card(e["text"])
         if exact:
             separate[exact] += 1
     bases = Counter(resolve.card_key(n).rstrip("+") for n, _ in labels)
@@ -683,16 +687,23 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                 # The narrowed deck can force a clipped title into the wrong upgrade.
                 # Require both OCR passes to agree before using the printed variant.
                 if not aligned:
-                    printed = [(resolve.rules_canonical("card", e["text"]), e["box"][0]+e["box"][2]/2)
+                    printed = [(_canonical_hand_card(e["text"]), e["box"][0]+e["box"][2]/2)
                                for e in hand]
                     if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
                             == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
                         aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
                 aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
-                if not aligned and (len(hand) < len(labels) or any(len(e["text"].split()) > 1 for e in hand)):
+                if not aligned:
                     enlarged = await ocr_regions(r, f, {str(k): (*regions["hand"][:4], k) for k in (2,3)})
                     for readings in enlarged.values():
-                        printed = [(resolve.rules_canonical("card", word), e["box"][0]+e["box"][2]/2)
+                        aligned = aligned_hand_labels(view, f.shape[1], (*regions["hand"][:4], f.shape[0]),
+                                                      bands, labels, raw_labels=readings)
+                        if aligned:
+                            title_els = [e for e in readings if e["box"][1] + e["box"][3] / 2 >= top + .35 * height]
+                            if exam_observation.isolated_labels(title_els, aligned, regions["hand"]):
+                                hand = title_els
+                            break
+                        printed = [(_canonical_hand_card(word), e["box"][0]+e["box"][2]/2)
                                    for e in readings for word in e["text"].split() if not word.isdigit()]
                         if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
                                 == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):

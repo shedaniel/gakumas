@@ -20,7 +20,11 @@ def isolated_labels(elements, labels, row):
     slots = []
     for e, (name, _) in zip(elements, labels):
         x, y, w, h = e["box"]
-        if (resolve.rules_canonical("card", e["text"]) != resolve.card_key(name)
+        text = e["text"].strip().replace("＋", "+")
+        canon = resolve.rules_canonical("card", text)
+        if not canon and text.endswith("++") and not text.endswith("+++"):
+            canon = resolve.rules_canonical("card", text[:-1])
+        if (canon != resolve.card_key(name)
                 or x < right or x+w > left+width or w <= 0 or h <= 0
                 or not top <= y+h/2 <= top+height or (slots and x+w/2 - slots[-1][1] <= height)):
             return []
