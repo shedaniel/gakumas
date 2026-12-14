@@ -280,3 +280,82 @@ def test_passive_reward_anchor_rejects_controls(control):
                 p.El("button", (.2, .6, .5, .1), control, "primary"),
                 p.El("text", (.1, .8, .5, .05), "好調5ターン")], 123)
     assert not p._reward_line(v, {"parsed": {}, "recommendation": {"cues": ["pitem_popup"]}})
+
+
+def test_class_card_receipt_accepts_text_banner_and_rejects_unconfirmed():
+    from gk.agent.scene import El, View
+
+    seq294_syn = View(
+        [
+            El("button", (0.044, 0.029, 0.222, 0.092), "授業", "secondary"),
+            El("button", (0.735, 0.029, 0.222, 0.092), "300 審査基準", "secondary"),
+            El("text", (0.411, 0.050, 0.189, 0.029), "39/45"),
+            El("text", (0.509, 0.082, 0.107, 0.031), "290"),
+            El("text", (0.239, 0.341, 0.122, 0.021), "【高難易度】"),
+            El("text", (0.226, 0.358, 0.124, 0.022), "授業終了時"),
+            El("tile", (0.344, 0.421, 0.315, 0.200), "深呼吸", tile_class="card"),
+            El("text", (0.443, 0.620, 0.117, 0.029), "深呼吸"),
+            El("text", (0.428, 0.668, 0.159, 0.028), "深呼吸"),
+            El("text", (0.244, 0.713, 0.130, 0.029), "集中+2"),
+        ],
+        ts=200.0,
+    )
+    views = [seq294_syn]
+    ev_path = ARCHIVE / "evidence/20261214-211836-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if ev_path.is_file():
+        for raw in ev_path.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene" and row.get("seq") == 294:
+                views.append(p._as_view(row["scene"]))
+
+    prior_history = [
+        {
+            "week": 6,
+            "ts": 100.0,
+            "screen": "card_pick",
+            "offer_deck": ["アドリブ"],
+            "recommendation": {"action": "confirm_card", "pick": "深呼吸"},
+            "planned_tap": {"label": "受け取る"},
+        },
+        {
+            "week": 6,
+            "ts": 102.0,
+            "screen": "popup_reward",
+            "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"]},
+            "planned_tap": None,
+        },
+    ]
+
+    for view in views:
+        st = p.ProduceState(
+            "class-card-receipt-test",
+            week=6,
+            idol="葛城リーリヤ【Agitato】",
+            dry_run=False,
+            deck=["アドリブ", "深呼吸"],
+            prior_history=list(prior_history),
+        )
+        out = p.scout_scene(view, st)
+        assert out["screen"] == "popup_reward"
+        assert out["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "深呼吸",
+        }
+        assert out["planned_tap"] is not None
+        assert out["planned_tap"]["label"] == "深呼吸"
+        assert out["planned_tap"]["point"][1] > 0.65
+        assert st.deck.count("深呼吸") == 1
+
+    no_history = p.ProduceState("no-hist", week=6, idol="葛城リーリヤ【Agitato】", dry_run=False, deck=["アドリブ", "深呼吸"])
+    assert p.scout_scene(seq294_syn, no_history)["planned_tap"] is None
+
+    wrong_count = p.ProduceState(
+        "wrong-cnt",
+        week=6,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        deck=["アドリブ"],
+        prior_history=list(prior_history),
+    )
+    assert p.scout_scene(seq294_syn, wrong_count)["planned_tap"] is None

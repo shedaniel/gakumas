@@ -5737,7 +5737,18 @@ def scout_scene(
             pick = prior.get("recommendation") or {}
             name = info.acquired_card
             before = prior.get("offer_deck")
-            titles = [e for e in v.all("button") if e.state == "secondary" and _clean(e.text) == name]
+            tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+            titles = [
+                e for e in v.elements
+                if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
+                and _clean(e.text) == name
+                and (not tiles or (
+                    e.centre[1] > tiles[0].centre[1]
+                    and abs(e.centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
+                ))
+            ]
+            if len(titles) == 2 and titles[0].centre[1] != titles[1].centre[1]:
+                titles = [max(titles, key=lambda e: e.centre[1])]
             if (name and len(titles) == 1 and pick.get("action") == "confirm_card" and pick.get("pick") == name
                     and before and st.deck.count(name) == before.count(name) + 1
                     and prior.get("ts") and v.ts > prior["ts"]):

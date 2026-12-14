@@ -2996,3 +2996,51 @@ fn parse_week_status_joins_split_top_left_exam_counter() {
     assert_eq!(ws.weeks_to_exam, Some(6));
     assert_eq!(ws.weeks_remaining, Some(14));
 }
+
+#[test]
+fn class_card_receipt_accepts_text_and_secondary_button_banners() {
+    let cat = ScreenCatalog::from_names(
+        &["深呼吸".to_string(), "深呼吸+".to_string()],
+        &[],
+        &[],
+    );
+    let opts = InspectOptions::default();
+    let mut card_tile = el("tile", "深呼吸", 0.344, 0.421, 0.315, 0.200);
+    card_tile.tile_class = "card".to_string();
+
+    let seq294 = vec![
+        el_state("button", "授業", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "300 審查基準", 0.735, 0.029, 0.222, 0.092, "secondary"),
+        el("text", "39/45", 0.411, 0.050, 0.189, 0.029),
+        el("text", "290", 0.509, 0.082, 0.107, 0.031),
+        el("text", "【高難易度】", 0.239, 0.341, 0.122, 0.021),
+        el("text", "授業終了時", 0.226, 0.358, 0.124, 0.022),
+        card_tile,
+        el("text", "深呼吸", 0.443, 0.620, 0.117, 0.029),
+        el("text", "深呼吸", 0.428, 0.668, 0.159, 0.028),
+        el("text", "集中+2", 0.244, 0.713, 0.130, 0.029),
+    ];
+
+    let info_text = inspect_produce_screen(&seq294, &cat, opts);
+    assert_eq!(info_text.kind, ScreenKind::PopupReward);
+    assert!(info_text.cues.iter().any(|c| c == "class_card_receipt"));
+    assert_eq!(info_text.acquired_card.as_deref(), Some("深呼吸"));
+
+    let mut with_btn = seq294.clone();
+    with_btn[8] = el_state("button", "深呼吸", 0.106, 0.660, 0.791, 0.045, "secondary");
+    let info_btn = inspect_produce_screen(&with_btn, &cat, opts);
+    assert_eq!(info_btn.acquired_card.as_deref(), Some("深呼吸"));
+
+    let mut upgraded = seq294.clone();
+    upgraded[7] = el("text", "深呼吸+", 0.443, 0.620, 0.117, 0.029);
+    upgraded[8] = el("text", "深呼吸+", 0.428, 0.668, 0.159, 0.028);
+    let info_up = inspect_produce_screen(&upgraded, &cat, opts);
+    assert_eq!(info_up.acquired_card.as_deref(), Some("深呼吸+"));
+
+    let mut single_label = seq294;
+    single_label.remove(8);
+    let info_single = inspect_produce_screen(&single_label, &cat, opts);
+    assert_eq!(info_single.kind, ScreenKind::PopupReward);
+    assert!(info_single.cues.iter().any(|c| c == "class_card_receipt"));
+    assert_eq!(info_single.acquired_card, None);
+}

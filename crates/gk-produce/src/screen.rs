@@ -4649,12 +4649,16 @@ pub fn inspect_produce_screen(
                 .filter(|e| e.kind == "tile" && e.tile_class == "card")
                 .collect();
             if let [tile] = tiles.as_slice() {
-                let titles: Vec<_> = items
+                let mut titles: Vec<_> = items
                     .iter()
                     .filter(|e| {
-                        if e.kind != "button"
-                            || e.state != "secondary"
+                        let valid_kind =
+                            e.kind == "text" || (e.kind == "button" && e.state == "secondary");
+                        if !valid_kind
                             || e.centre()[1] <= tile.centre()[1]
+                            || tile.box_xywh.is_some_and(|b| {
+                                (e.centre()[0] - tile.centre()[0]).abs() > f64::from(b[2]) / 2.0
+                            })
                         {
                             return false;
                         }
@@ -4662,6 +4666,7 @@ pub fn inspect_produce_screen(
                         catalog.card_entries.iter().any(|(_, key)| *key == title)
                     })
                     .collect();
+                titles.sort_by(|a, b| a.centre()[1].total_cmp(&b.centre()[1]));
                 let mut info = make_screen_info(
                     ScreenKind::PopupReward,
                     danger,
@@ -4669,20 +4674,12 @@ pub fn inspect_produce_screen(
                     vec!["class_card_receipt".to_string()],
                     "class card receipt".to_string(),
                 );
-                if let [title] = titles.as_slice() {
-                    let name = clean_text(&title.text);
+                if let [upper, lower] = titles.as_slice() {
+                    let name = clean_text(&lower.text);
                     if !tile.text.is_empty()
+                        && clean_text(&upper.text) == name
+                        && upper.centre()[1] < lower.centre()[1]
                         && base_card_name(&name) == clean_text(&tile.text)
-                        && items
-                            .iter()
-                            .filter(|e| {
-                                e.kind == "text"
-                                    && clean_text(&e.text) == name
-                                    && tile.centre()[1] < e.centre()[1]
-                                    && e.centre()[1] < title.centre()[1]
-                            })
-                            .count()
-                            == 1
                     {
                         info.acquired_card = Some(name);
                     }
