@@ -20,3 +20,9 @@ thiserror = "2.0"
 gk-rules = { path = "crates/gk-rules" }
 gk-exam = { path = "crates/gk-exam" }
 gk-produce = { path = "crates/gk-produce" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

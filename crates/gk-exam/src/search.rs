@@ -13,14 +13,15 @@ use smallvec::SmallVec;
 
 use crate::distill::{DistillModel, DistillScratch, PoolVocabMap};
 use crate::engine::{
-    add_stage, apply, begin, choice_points, close_turn, end_turn, legal_actions,
-    new_state_with_pool, playable, shuffle_pile,
+    add_stage, apply, apply_with_pool, apply_with_pool_tracked, begin_with_pool, choice_points,
+    close_turn, end_turn, end_turn_with_pool, end_turn_with_pool_tracked, legal_actions,
+    new_state_with_pool, new_state_with_pool_unshuffled, playable, shuffle_pile,
 };
 use crate::pool::{CardId, CardPool};
 use crate::rng::{ExamRng, Rng};
 use crate::state::{
-    Action, BattleUtility, CardMods, FiredRecord, ForcedChoice, OptionKey, PctKind, REST_HEAL,
-    State, TurnBuff,
+    Action, BattleUtility, CardMods, DIRTY_ALL, DIRTY_COLD, FiredRecord, ForcedChoice, OptionKey,
+    PctKind, REST_HEAL, State, TurnBuff,
 };
 
 // POLICY[BATTLE-08] Default paired elimination margin.
@@ -1340,20 +1341,26 @@ fn rollout_actions_distilled(s: &State) -> SmallVec<[Action; 10]> {
     crate::engine::action_list(s, !conserve)
 }
 
-fn lookahead_depth2(c: &State, w: &PlanWeights, seed: u64) -> f64 {
+fn lookahead_depth2(c: &State, pool: &CardPool, w: &PlanWeights, seed: u64) -> f64 {
     if !c.turn_over || c.done {
         return value(c, w);
     }
     let mut nxt = c.clone();
     let mut r = Rng::seed_from_u64(seed);
-    end_turn(&mut nxt, &mut r);
+    end_turn_with_pool(&mut nxt, pool, &mut r);
     if nxt.done {
         return terminal_utility(&nxt);
     }
     let mut best = f64::NEG_INFINITY;
+    let mut d = nxt.clone();
+    let mut first = true;
     for b in rollout_actions(&nxt) {
-        let mut d = nxt.clone();
-        apply(&mut d, b, &mut r);
+        if first {
+            first = false;
+        } else {
+            d.clone_from_state(&nxt);
+        }
+        apply_with_pool(&mut d, pool, b, &mut r);
         let v = value(&d, w);
         if v > best {
             best = v;
@@ -1370,11 +1377,26 @@ pub fn playout<R: ExamRng>(
     w: &PlanWeights,
     eps: f64,
     depth: usize,
+    trace: Option<&mut Vec<i64>>,
+) -> i64 {
+    let pool = Arc::clone(&s.pool);
+    playout_with_pool(s, &pool, rng, w, eps, depth, trace)
+}
+
+fn playout_with_pool<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    w: &PlanWeights,
+    eps: f64,
+    depth: usize,
     mut trace: Option<&mut Vec<i64>>,
 ) -> i64 {
+    let mut cand_buf: Option<Box<State>> = None;
+    let mut best_buf: Option<Box<State>> = None;
     while !s.done {
         if s.turn_over {
-            end_turn(s, rng);
+            end_turn_with_pool(s, pool, rng);
             if let Some(tr) = trace.as_deref_mut() {
                 tr.push(s.score);
             }
@@ -1387,29 +1409,36 @@ pub fn playout<R: ExamRng>(
             } else {
                 acts[rng.gen_range(acts.len())]
             };
-            apply(s, a, rng);
-            s.chosen.clear();
+            apply_with_pool(s, pool, a, rng);
+            if !s.chosen.is_empty() {
+                s.chosen.clear();
+            }
             continue;
         }
         let seed = if depth > 1 { rng.next_u64() } else { 0 };
-        let mut best_state: Option<State> = None;
+        let cand = cand_buf.get_or_insert_with(|| Box::new(s.clone()));
+        let best = best_buf.get_or_insert_with(|| Box::new(s.clone()));
+        let mut has_best = false;
         let mut best_v = f64::NEG_INFINITY;
         for a in acts {
-            let mut c = s.clone();
-            apply(&mut c, a, rng);
-            c.chosen.clear();
+            cand.clone_from_state(s);
+            apply_with_pool(cand, pool, a, rng);
+            if !cand.chosen.is_empty() {
+                cand.chosen.clear();
+            }
             let v = if depth > 1 {
-                lookahead_depth2(&c, w, seed)
+                lookahead_depth2(cand, pool, w, seed)
             } else {
-                value(&c, w)
+                value(cand, w)
             };
             if v > best_v {
                 best_v = v;
-                best_state = Some(c);
+                std::mem::swap(best, cand);
+                has_best = true;
             }
         }
-        if let Some(nxt) = best_state {
-            *s = nxt;
+        if has_best {
+            std::mem::swap(s, best);
         }
     }
     s.score
@@ -1443,11 +1472,23 @@ pub fn playout_with_policy<R: ExamRng>(
     rng: &mut R,
     policy: RolloutPolicy<'_>,
     scratch: Option<&mut DistillScratch>,
+    trace: Option<&mut Vec<i64>>,
+) -> f64 {
+    let pool = Arc::clone(&s.pool);
+    playout_with_policy_with_pool(s, &pool, rng, policy, scratch, trace)
+}
+
+fn playout_with_policy_with_pool<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    policy: RolloutPolicy<'_>,
+    scratch: Option<&mut DistillScratch>,
     mut trace: Option<&mut Vec<i64>>,
 ) -> f64 {
     match policy {
         RolloutPolicy::Heuristic { weights, eps, depth } => {
-            let raw = playout(s, rng, &weights, eps, depth, trace);
+            let raw = playout_with_pool(s, pool, rng, &weights, eps, depth, trace);
             if s.is_lesson {
                 raw as f64
             } else {
@@ -1470,10 +1511,14 @@ pub fn playout_with_policy<R: ExamRng>(
             };
             let mut cand_buf = sc.cand_state.take();
             let mut best_buf = sc.best_state.take();
+            let mut cand_dirty = DIRTY_ALL;
+            let mut best_dirty = DIRTY_ALL;
             let mut ends = 0usize;
             while !s.done {
                 if s.turn_over {
-                    end_turn(s, rng);
+                    let d = end_turn_with_pool_tracked(s, pool, rng);
+                    cand_dirty |= d;
+                    best_dirty |= d;
                     ends += 1;
                     if let Some(tr) = trace.as_deref_mut() {
                         tr.push(s.score);
@@ -1500,8 +1545,13 @@ pub fn playout_with_policy<R: ExamRng>(
                     } else {
                         acts[rng.gen_range(acts.len())]
                     };
-                    apply(s, a, rng);
-                    s.chosen.clear();
+                    let mut d = apply_with_pool_tracked(s, pool, a, rng);
+                    if !s.chosen.is_empty() {
+                        s.chosen.clear();
+                        d |= DIRTY_COLD;
+                    }
+                    cand_dirty |= d;
+                    best_dirty |= d;
                     continue;
                 }
                 model.prepare_base(s, map, sc);
@@ -1510,10 +1560,38 @@ pub fn playout_with_policy<R: ExamRng>(
                 let mut best_is_perfect = false;
                 let mut best_v = f64::NEG_INFINITY;
                 let mut has_best = false;
-                for a in acts {
-                    cand.clone_from_state(s);
-                    apply(cand, a, rng);
-                    cand.chosen.clear();
+                let last_idx = acts.len() - 1;
+                for (idx, a) in acts.into_iter().enumerate() {
+                    if idx == last_idx
+                        && a == Action::Rest
+                        && !s.triggers.listens(TriggerEvent::Skip, s.turn)
+                    {
+                        // Zero-copy Action::Rest evaluation: only scalar `stamina` and `turn_over`
+                        // change, neither of which `value_from_base` reads from `parent`.
+                        s.stamina = (s.stamina + REST_HEAL).min(s.max_stamina);
+                        s.turn_over = true;
+                        let (is_perfect, v) = if s.is_lesson && (s.done || s.is_lesson_perfect()) {
+                            (true, lesson_outcome(s))
+                        } else {
+                            (false, model.value_from_base(s, s, map, sc))
+                        };
+                        if !has_best
+                            || (is_perfect && !best_is_perfect)
+                            || (is_perfect == best_is_perfect && v > best_v)
+                        {
+                            // `s` already holds the winning post-Rest state.
+                            has_best = false;
+                        }
+                        break;
+                    }
+                    cand.clone_from_state_masked(s, cand_dirty);
+                    #[cfg(debug_assertions)]
+                    cand.debug_assert_eq_state(s);
+                    cand_dirty = apply_with_pool_tracked(cand, pool, a, rng);
+                    if !cand.chosen.is_empty() {
+                        cand.chosen.clear();
+                        cand_dirty |= DIRTY_COLD;
+                    }
                     // POLICY[BATTLE-07] Prefer done or PERFECT children before comparing model values.
                     let (is_perfect, v) = if s.is_lesson && (cand.done || cand.is_lesson_perfect()) {
                         (true, lesson_outcome(cand))
@@ -1527,11 +1605,13 @@ pub fn playout_with_policy<R: ExamRng>(
                         best_is_perfect = is_perfect;
                         best_v = v;
                         std::mem::swap(best, cand);
+                        std::mem::swap(&mut best_dirty, &mut cand_dirty);
                         has_best = true;
                     }
                 }
                 if has_best {
                     std::mem::swap(s, best);
+                    cand_dirty |= best_dirty;
                 }
             }
             sc.cand_state = cand_buf;
@@ -1556,16 +1636,20 @@ pub fn playout_with_policy<R: ExamRng>(
                     &mut local_scratch
                 }
             };
+            let mut cand_buf = sc.cand_state.take();
+            let mut best_buf = sc.best_state.take();
             let mut ends = 0usize;
             while !s.done {
                 if s.turn_over {
-                    end_turn(s, rng);
+                    end_turn_with_pool(s, pool, rng);
                     ends += 1;
                     if let Some(tr) = trace.as_deref_mut() {
                         tr.push(s.score);
                     }
                     if ends >= horizon && !s.done {
                         let out = model.value_single(s, map, sc);
+                        sc.cand_state = cand_buf;
+                        sc.best_state = best_buf;
                         return if !s.is_lesson && !model.is_qmode() {
                             match s.utility() {
                                 Some(u) => u.eval_interior(out, s.stamina, s.remaining_drinks()),
@@ -1579,24 +1663,29 @@ pub fn playout_with_policy<R: ExamRng>(
                 }
                 let acts = rollout_actions(s);
                 if acts.len() == 1 {
-                    apply(s, acts[0], rng);
+                    apply_with_pool(s, pool, acts[0], rng);
                     continue;
                 }
-                let mut best_state: Option<State> = None;
+                let cand = cand_buf.get_or_insert_with(|| Box::new(s.clone()));
+                let best = best_buf.get_or_insert_with(|| Box::new(s.clone()));
+                let mut has_best = false;
                 let mut best_v = f64::NEG_INFINITY;
                 for a in acts {
-                    let mut c = s.clone();
-                    apply(&mut c, a, rng);
-                    let v = value(&c, &weights);
+                    cand.clone_from_state(s);
+                    apply_with_pool(cand, pool, a, rng);
+                    let v = value(cand, &weights);
                     if v > best_v {
                         best_v = v;
-                        best_state = Some(c);
+                        std::mem::swap(best, cand);
+                        has_best = true;
                     }
                 }
-                if let Some(nxt) = best_state {
-                    *s = nxt;
+                if has_best {
+                    std::mem::swap(s, best);
                 }
             }
+            sc.cand_state = cand_buf;
+            sc.best_state = best_buf;
             if s.is_lesson {
                 s.score as f64
             } else {
@@ -3090,6 +3179,7 @@ fn race_worker(
         RolloutPolicy::Heuristic { .. } => None,
     };
 
+    let pool = Arc::clone(&s.pool);
     let mut c = s.clone();
     let mut done_n = 0usize;
     let mut rounds = 0usize;
@@ -3112,10 +3202,14 @@ fn race_worker(
             if !cand.forced_choices.is_empty() {
                 c.forced.clone_from(&cand.forced_choices);
             }
-            apply(&mut c, cand.action, &mut r);
-            c.forced.clear();
+            apply_with_pool(&mut c, &pool, cand.action, &mut r);
+            if !c.forced.is_empty() {
+                c.forced.clear();
+            }
             if intra_turn_expand {
-                c.chosen.clear();
+                if !c.chosen.is_empty() {
+                    c.chosen.clear();
+                }
                 for step in &cand.follow_ups {
                     if c.turn_over || c.done {
                         break;
@@ -3132,8 +3226,9 @@ fn race_worker(
             } else {
                 Vec::new()
             };
-            let v = playout_with_policy(
+            let v = playout_with_policy_with_pool(
                 &mut c,
+                &pool,
                 &mut r,
                 policy,
                 scratch.as_mut(),
@@ -6222,11 +6317,10 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-#[inline]
-fn hash_card_key(seed: u64, cycle: u64, base_name: &str, copy_num: u32) -> u64 {
+#[inline(always)]
+fn hash_card_key_with_h0(mut h: u64, base_bytes: &[u8], copy_num: u32) -> u64 {
     // FNV-1a 64-bit mixed through SplitMix64 (fast, deterministic, zero allocation)
-    let mut h = 0xcbf29ce484222325u64 ^ splitmix64(seed) ^ splitmix64(cycle.wrapping_mul(0x517cc1b727220a95));
-    for &b in base_name.as_bytes() {
+    for &b in base_bytes {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -6240,59 +6334,118 @@ fn hash_card_key(seed: u64, cycle: u64, base_name: &str, copy_num: u32) -> u64 {
 pub struct KeyedRng {
     inner: Rng,
     salt: u64,
+    seed_mix: u64,
     cycle: u64,
     coupled: bool,
-    /// Per card instance id in starting deck: `(base_name_without_plus, copy_num)`.
-    ident: Vec<(String, u32)>,
+    /// Flat UTF-8 buffer of all base card names (single allocation instead of one `String` per card).
+    name_buf: Vec<u8>,
+    /// Per card instance id in starting deck: `(byte_offset, byte_len, copy_num)`.
+    ident: SmallVec<[(u32, u16, u32); 32]>,
 }
 
 impl KeyedRng {
+    fn build_ident<'a>(
+        seed: u64,
+        coupled: bool,
+        count: usize,
+        names: impl Iterator<Item = &'a str>,
+    ) -> Self {
+        let mut name_buf = Vec::with_capacity(count * 20);
+        let mut ident = SmallVec::with_capacity(count);
+        if count <= 40 {
+            let mut counts: SmallVec<[(&str, u32); 32]> = SmallVec::new();
+            for base in names {
+                let copy_num = if let Some(entry) = counts.iter_mut().find(|(k, _)| *k == base) {
+                    entry.1 += 1;
+                    entry.1
+                } else {
+                    counts.push((base, 1));
+                    1
+                };
+                let off = name_buf.len() as u32;
+                name_buf.extend_from_slice(base.as_bytes());
+                ident.push((off, base.len() as u16, copy_num));
+            }
+        } else {
+            let mut counts: HashMap<&str, u32> = HashMap::with_capacity(count);
+            for base in names {
+                let cnt = counts.entry(base).or_insert(0);
+                *cnt += 1;
+                let off = name_buf.len() as u32;
+                name_buf.extend_from_slice(base.as_bytes());
+                ident.push((off, base.len() as u16, *cnt));
+            }
+        }
+        Self {
+            inner: Rng::seed_from_u64(splitmix64(seed ^ 0x706c61795f6b6579)),
+            salt: seed,
+            seed_mix: splitmix64(seed),
+            cycle: 0,
+            coupled,
+            name_buf,
+            ident,
+        }
+    }
+
     pub fn from_pool_ids(
         seed: u64,
         pool: &CardPool,
         deck_ids: &[crate::pool::CardId],
         coupled: bool,
     ) -> Self {
-        let mut counts: HashMap<&str, u32> = HashMap::with_capacity(deck_ids.len());
-        let mut ident = Vec::with_capacity(deck_ids.len());
-        for &cid in deck_ids {
-            let base = pool.get(cid).name.trim_end_matches('+');
-            let cnt = counts.entry(base).or_insert(0);
-            *cnt += 1;
-            ident.push((base.to_string(), *cnt));
-        }
-        Self {
-            inner: Rng::seed_from_u64(splitmix64(seed ^ 0x706c61795f6b6579)),
-            salt: seed,
-            cycle: 0,
+        Self::build_ident(
+            seed,
             coupled,
-            ident,
-        }
+            deck_ids.len(),
+            deck_ids
+                .iter()
+                .map(|&cid| pool.get(cid).name.trim_end_matches('+')),
+        )
     }
 
     pub fn new(seed: u64, cards: &[Card]) -> Self {
-        let mut counts: HashMap<&str, u32> = HashMap::with_capacity(cards.len());
-        let mut ident = Vec::with_capacity(cards.len());
-        for c in cards {
-            let base = c.name.trim_end_matches('+');
-            let cnt = counts.entry(base).or_insert(0);
-            *cnt += 1;
-            ident.push((base.to_string(), *cnt));
-        }
-        Self {
-            inner: Rng::seed_from_u64(splitmix64(seed ^ 0x706c61795f6b6579)),
-            salt: seed,
-            cycle: 0,
-            coupled: true,
-            ident,
+        Self::build_ident(
+            seed,
+            true,
+            cards.len(),
+            cards.iter().map(|c| c.name.trim_end_matches('+')),
+        )
+    }
+
+    #[inline]
+    pub fn sort_key(&self, cycle: u64, inst: usize) -> u64 {
+        if let Some(&(off, len, copy_num)) = self.ident.get(inst) {
+            let h0 = 0xcbf29ce484222325u64
+                ^ self.seed_mix
+                ^ splitmix64(cycle.wrapping_mul(0x517cc1b727220a95));
+            let bytes = &self.name_buf[off as usize..off as usize + len as usize];
+            hash_card_key_with_h0(h0, bytes, copy_num)
+        } else {
+            splitmix64(self.salt ^ (cycle << 32) ^ (inst as u64))
         }
     }
 
-    pub fn sort_key(&self, cycle: u64, inst: usize) -> u64 {
-        if let Some((ref base, copy_num)) = self.ident.get(inst) {
-            hash_card_key(self.salt, cycle, base, *copy_num)
-        } else {
-            splitmix64(self.salt ^ (cycle << 32) ^ (inst as u64))
+    /// Stable sort of `pile` by `self.sort_key(cycle, inst)`, hashing each element once on the stack.
+    fn sort_pile_by_cycle(&self, cycle: u64, pile: &mut [usize]) {
+        if pile.len() <= 1 {
+            return;
+        }
+        let h0 = 0xcbf29ce484222325u64
+            ^ self.seed_mix
+            ^ splitmix64(cycle.wrapping_mul(0x517cc1b727220a95));
+        let mut keyed: SmallVec<[(u64, usize); 32]> = SmallVec::with_capacity(pile.len());
+        for &inst in pile.iter() {
+            let k = if let Some(&(off, len, copy_num)) = self.ident.get(inst) {
+                let bytes = &self.name_buf[off as usize..off as usize + len as usize];
+                hash_card_key_with_h0(h0, bytes, copy_num)
+            } else {
+                splitmix64(self.salt ^ (cycle << 32) ^ (inst as u64))
+            };
+            keyed.push((k, inst));
+        }
+        keyed.sort_by_key(|&(k, _)| k);
+        for (dst, &(_, inst)) in pile.iter_mut().zip(keyed.iter()) {
+            *dst = inst;
         }
     }
 }
@@ -6310,7 +6463,7 @@ impl ExamRng for KeyedRng {
         }
         self.cycle += 1;
         let cyc = self.cycle;
-        pile.sort_by_key(|&inst| self.sort_key(cyc, inst));
+        self.sort_pile_by_cycle(cyc, pile);
     }
 
     fn support_roll(&mut self, turn: usize, inst: usize, key: u64) -> u32 {
@@ -6320,7 +6473,13 @@ impl ExamRng for KeyedRng {
         let salt = splitmix64(self.salt ^ 0x7570_6772_6164_6573 ^ splitmix64(key));
         let at = ((turn as u64) << 32) | (self.cycle & 0xffff_ffff);
         let h = match self.ident.get(inst) {
-            Some((base, copy_num)) => hash_card_key(salt, at, base, *copy_num),
+            Some(&(off, len, copy_num)) => {
+                let bytes = &self.name_buf[off as usize..off as usize + len as usize];
+                let h0 = 0xcbf29ce484222325u64
+                    ^ splitmix64(salt)
+                    ^ splitmix64(at.wrapping_mul(0x517cc1b727220a95));
+                hash_card_key_with_h0(h0, bytes, copy_num)
+            }
             None => splitmix64(salt ^ splitmix64(at) ^ (inst as u64)),
         };
         (h % 1000) as u32
@@ -6343,7 +6502,11 @@ pub struct StageSetup {
     pub mult_by_type: [f64; 3],
 }
 
-fn draw_seeded_turns(tc: [usize; 3], mult_by_type: [f64; 3], seed: u64) -> (Vec<f64>, Vec<TurnType>) {
+fn draw_seeded_turns(
+    tc: [usize; 3],
+    mult_by_type: [f64; 3],
+    seed: u64,
+) -> (SmallVec<[f64; 32]>, SmallVec<[TurnType; 32]>) {
     const KINDS: [TurnType; 3] = [TurnType::Vo, TurnType::Da, TurnType::Vi];
     let mut order = [0usize, 1, 2];
     order.sort_by(|&a, &b| {
@@ -6352,7 +6515,7 @@ fn draw_seeded_turns(tc: [usize; 3], mult_by_type: [f64; 3], seed: u64) -> (Vec<
             .then_with(|| a.cmp(&b))
     });
     let total = tc[0] + tc[1] + tc[2];
-    let mut pool = Vec::with_capacity(total);
+    let mut pool: SmallVec<[usize; 32]> = SmallVec::with_capacity(total);
     for r in 0..3 {
         for _ in 0..tc[r].saturating_sub(1) {
             pool.push(order[r]);
@@ -6363,8 +6526,12 @@ fn draw_seeded_turns(tc: [usize; 3], mult_by_type: [f64; 3], seed: u64) -> (Vec<
     pool.push(order[2]);
     pool.push(order[1]);
     pool.push(order[0]);
-    let turn_types: Vec<TurnType> = pool.iter().map(|&idx| KINDS[idx]).collect();
-    let mults: Vec<f64> = pool.iter().map(|&idx| mult_by_type[idx]).collect();
+    let mut turn_types = SmallVec::with_capacity(pool.len());
+    let mut mults = SmallVec::with_capacity(pool.len());
+    for &idx in &pool {
+        turn_types.push(KINDS[idx]);
+        mults.push(mult_by_type[idx]);
+    }
     (mults, turn_types)
 }
 
@@ -6398,32 +6565,40 @@ pub fn build_keyed_state_with(
         None => (stage.mults.as_slice(), stage.turn_types.as_slice()),
     };
     let mut init_rng = Rng::seed_from_u64(if coupled { 0 } else { seed });
-    let mut s = new_state_with_pool(
-        Arc::clone(&pool),
-        deck_ids,
-        mults_slice,
-        stage.stamina,
-        &mut init_rng,
-        stage.max_stamina,
-        false,
-    );
     let mut keyed_rng = KeyedRng::from_pool_ids(seed, &pool, deck_ids, coupled);
-    if coupled {
+    let mut s = if coupled {
+        let mut st = new_state_with_pool_unshuffled(
+            Arc::clone(&pool),
+            deck_ids,
+            mults_slice,
+            stage.stamina,
+            stage.max_stamina,
+        );
         let mut innate: SmallVec<[usize; 8]> = SmallVec::new();
         let mut rest: SmallVec<[usize; 32]> = SmallVec::new();
-        for i in 0..s.cards.len() {
-            if s.card(i).start_in_hand {
+        for (i, &cid) in deck_ids.iter().enumerate() {
+            if pool.get(cid).start_in_hand {
                 innate.push(i);
             } else {
                 rest.push(i);
             }
         }
-        rest.sort_by_key(|&i| keyed_rng.sort_key(0, i));
-        innate.sort_by_key(|&i| keyed_rng.sort_key(0, i));
-        s.deck.clear();
-        s.deck.extend(rest);
-        s.deck.extend(innate);
-    }
+        keyed_rng.sort_pile_by_cycle(0, &mut rest);
+        keyed_rng.sort_pile_by_cycle(0, &mut innate);
+        st.deck.extend(rest);
+        st.deck.extend(innate);
+        st
+    } else {
+        new_state_with_pool(
+            Arc::clone(&pool),
+            deck_ids,
+            mults_slice,
+            stage.stamina,
+            &mut init_rng,
+            stage.max_stamina,
+            false,
+        )
+    };
     add_stage(
         &mut s,
         &stage.events,
@@ -6438,9 +6613,9 @@ pub fn build_keyed_state_with(
     );
     prep(&mut s);
     if coupled {
-        begin(&mut s, &mut keyed_rng);
+        begin_with_pool(&mut s, &pool, &mut keyed_rng);
     } else {
-        begin(&mut s, &mut init_rng);
+        begin_with_pool(&mut s, &pool, &mut init_rng);
         keyed_rng.inner = init_rng;
     }
     (s, keyed_rng)

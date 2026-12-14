@@ -10,21 +10,46 @@ use smallvec::SmallVec;
 use crate::pool::CardPool;
 use crate::rng::{ExamRng, Rng};
 use crate::state::{
-    ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DOUBLE_COST_MULT, DRAW_PER_TURN,
-    DelayedEntry, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, FiredRecord,
-    ForcedChoice, GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN,
-    PctKind, REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
+    ANXIETY_MULT, Action, BAD_MULT, CardMods, ChoiceRecord, DIRTY_CARDS, DIRTY_COLD, DIRTY_DECK,
+    DIRTY_DELAYED, DIRTY_DISCARD, DIRTY_DRINKS, DIRTY_HAND, DIRTY_HELD, DIRTY_MODS, DIRTY_MULTS,
+    DIRTY_PCT, DIRTY_REMOVED, DIRTY_TRIGGERS, DOUBLE_COST_MULT, DRAW_PER_TURN, DelayedEntry,
+    FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, FiredRecord, ForcedChoice,
+    GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN, PctKind,
+    REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
     is_debuff_kind, stance_cost_mult, stance_index, stance_score_mult,
 };
 
-#[inline]
+#[inline(always)]
 fn ceil_eps_i64(x: f64) -> i64 {
-    (x - 1e-9).ceil() as i64
+    let y = x - 1e-9;
+    // Exact inline SSE2 ceil for |y| < 2^52 (avoids libm PLT call and register spills).
+    if y.abs() < 4_503_599_627_370_496.0 {
+        let t = y as i64;
+        t + i64::from(y > t as f64)
+    } else {
+        y.ceil() as i64
+    }
 }
 
-#[inline]
+#[inline(always)]
 fn ceil_eps_i32(x: f64) -> i32 {
-    (x - 1e-9).ceil() as i32
+    let y = x - 1e-9;
+    if y > (i32::MIN as f64) && y < (i32::MAX as f64) {
+        let t = y as i32;
+        t + i32::from(y > t as f64)
+    } else {
+        y.ceil() as i32
+    }
+}
+
+#[inline(always)]
+fn ceil_i32(y: f64) -> i32 {
+    if y > (i32::MIN as f64) && y < (i32::MAX as f64) {
+        let t = y as i32;
+        t + i32::from(y > t as f64)
+    } else {
+        y.ceil() as i32
+    }
 }
 
 /// Create a fresh exam state matching `sim.new_state`.
@@ -52,19 +77,12 @@ pub fn new_state_with_pool<R: ExamRng>(
     max_stamina: Option<i32>,
     start: bool,
 ) -> State {
-    let mut cards = SmallVec::with_capacity(deck_ids.len());
-    let mut mods = SmallVec::with_capacity(deck_ids.len());
-    for &id in deck_ids {
-        cards.push(id);
-        mods.push(CardMods::default());
-    }
-
-    let mut order: Vec<usize> = (0..cards.len()).collect();
+    let mut order: SmallVec<[usize; 32]> = (0..deck_ids.len()).collect();
     rng.shuffle(&mut order);
-    let mut deck_pile = SmallVec::with_capacity(cards.len());
+    let mut deck_pile = SmallVec::with_capacity(deck_ids.len());
     let mut innate = SmallVec::<[usize; 8]>::new();
     for i in order {
-        if pool.get(cards[i]).start_in_hand {
+        if pool.get(deck_ids[i]).start_in_hand {
             innate.push(i);
         } else {
             deck_pile.push(i);
@@ -72,6 +90,49 @@ pub fn new_state_with_pool<R: ExamRng>(
     }
     // Top of the deck is the end of the list
     deck_pile.extend(innate);
+
+    let mut s = build_state_with_deck(pool, deck_ids, deck_pile, turns, stamina, max_stamina);
+    if start {
+        let pool_ref = Arc::clone(&s.pool);
+        let mut dirty = 0u16;
+        start_turn_with_pool(&mut s, &pool_ref, rng, true, &mut dirty);
+    }
+    s
+}
+
+/// Create a fresh exam state without shuffling `deck` (for callers like `build_keyed_state_with`
+/// that immediately populate `s.deck` in a deterministic coupled order).
+pub(crate) fn new_state_with_pool_unshuffled(
+    pool: Arc<CardPool>,
+    deck_ids: &[crate::pool::CardId],
+    turns: &[f64],
+    stamina: i32,
+    max_stamina: Option<i32>,
+) -> State {
+    build_state_with_deck(
+        pool,
+        deck_ids,
+        SmallVec::with_capacity(deck_ids.len()),
+        turns,
+        stamina,
+        max_stamina,
+    )
+}
+
+fn build_state_with_deck(
+    pool: Arc<CardPool>,
+    deck_ids: &[crate::pool::CardId],
+    deck_pile: SmallVec<[usize; 32]>,
+    turns: &[f64],
+    stamina: i32,
+    max_stamina: Option<i32>,
+) -> State {
+    let mut cards = SmallVec::with_capacity(deck_ids.len());
+    let mut mods = SmallVec::with_capacity(deck_ids.len());
+    for &id in deck_ids {
+        cards.push(id);
+        mods.push(CardMods::default());
+    }
 
     let mut mults = SmallVec::with_capacity(turns.len());
     mults.extend_from_slice(turns);
@@ -113,7 +174,7 @@ pub fn new_state_with_pool<R: ExamRng>(
         }
     }
 
-    let mut s = State {
+    State {
         pool,
         cards,
         mods,
@@ -188,17 +249,19 @@ pub fn new_state_with_pool<R: ExamRng>(
         utility: None,
         support_upgrades: None,
         support_spent: (0, 0),
-    };
-
-    if start {
-        start_turn(&mut s, rng, true);
     }
-    s
 }
 
 /// Start turn 1 on a state built with `start = false` (after `add_stage`).
 pub fn begin<R: ExamRng>(s: &mut State, rng: &mut R) {
-    start_turn(s, rng, true);
+    let pool = Arc::clone(&s.pool);
+    let mut dirty = 0u16;
+    start_turn_with_pool(s, &pool, rng, true, &mut dirty);
+}
+
+pub(crate) fn begin_with_pool<R: ExamRng>(s: &mut State, pool: &CardPool, rng: &mut R) {
+    let mut dirty = 0u16;
+    start_turn_with_pool(s, pool, rng, true, &mut dirty);
 }
 
 // ───────────────────────────── scoring & conditions ─────────────────────────────
@@ -264,11 +327,30 @@ pub fn score_hit(
     if base <= 0.0 || s.tbuff(TurnBuff::Slump) > 0 {
         return 0;
     }
-    let focus = ceil_eps_i64(s.focus as f64 * (1.0 + s.pct_sum(&PctKind::BoostFocus) / 100.0));
+    let mut boost_focus = 0.0;
+    let mut nervous = 0.0;
+    let mut boost_good = 0.0;
+    let mut score_boost = 0.0;
+    let mut score_down = 0.0;
+    if !s.pct.is_empty() {
+        for e in &s.pct {
+            match e.kind {
+                PctKind::BoostFocus => boost_focus += e.value,
+                PctKind::Nervous => nervous += e.value,
+                PctKind::BoostGood => boost_good += e.value,
+                PctKind::ScoreBoost => score_boost += e.value,
+                PctKind::ScoreDown => score_down += e.value,
+                _ => {}
+            }
+        }
+    }
+    let focus = if boost_focus == 0.0 {
+        s.focus as i64
+    } else {
+        ceil_eps_i64(s.focus as f64 * (1.0 + boost_focus / 100.0))
+    };
     let v = ceil_eps_i64(
-        (base + focus as f64 * focus_mult + s.enthusiasm as f64 * enth_mult
-            - s.pct_sum(&PctKind::Nervous))
-        .max(0.0),
+        (base + focus as f64 * focus_mult + s.enthusiasm as f64 * enth_mult - nervous).max(0.0),
     );
     let mut m = 1.0;
     if s.good > 0 {
@@ -278,11 +360,15 @@ pub fn score_hit(
             } else {
                 0.0
             };
-        m *= 1.0 + bonus * good_mult * (1.0 + s.pct_sum(&PctKind::BoostGood) / 100.0);
+        m *= 1.0 + bonus * good_mult * (1.0 + boost_good / 100.0);
     }
     m *= stance_score_mult(s.stance, s.stance_level);
-    m *= 1.0 + s.pct_sum(&PctKind::ScoreBoost) / 100.0;
-    m *= (1.0 - s.pct_sum(&PctKind::ScoreDown) / 100.0).max(0.0);
+    if score_boost != 0.0 {
+        m *= 1.0 + score_boost / 100.0;
+    }
+    if score_down != 0.0 {
+        m *= (1.0 - score_down / 100.0).max(0.0);
+    }
     if s.meta != MetaPhase::None {
         m *= s.meta.score_mult();
     }
@@ -320,6 +406,7 @@ fn debuff_count(s: &State) -> i32 {
 }
 
 /// Evaluate a condition predicate against state (`sim.check`).
+#[inline]
 pub fn eval_cond(s: &State, c: &Cond) -> bool {
     match c {
         Cond::Res { res, op, value } => op.eval_f64(source_value(s, *res), *value),
@@ -343,55 +430,8 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
         Cond::TurnEq { value, negate } => (s.turn as i32 == *value) != *negate,
         Cond::LastTurn { negate } => (s.turn == s.max_turns) != *negate,
         Cond::TroubleGe { value, negate } => (s.trouble >= *value) != *negate,
-        Cond::PileTroubleGe { value, negate } => {
-            let count = s
-                .deck
-                .iter()
-                .chain(s.discard.iter())
-                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
-                .count() as i32;
-            (count >= *value) != *negate
-        }
         Cond::RemovedGe { op, value, negate } => {
             op.eval_f64(s.removed.len() as f64, *value as f64) != *negate
-        }
-        Cond::RemovedRarity {
-            name,
-            op,
-            value,
-            negate,
-        } => {
-            let rars: SmallVec<[&str; 4]> = name.split(',').collect();
-            let count = s
-                .removed
-                .iter()
-                .filter(|&&i| {
-                    let r = s.card(i).rarity.to_uppercase();
-                    rars.iter().any(|&w| w.eq_ignore_ascii_case(&r))
-                })
-                .count() as f64;
-            op.eval_f64(count, *value as f64) != *negate
-        }
-        Cond::DeckRarityGe {
-            name,
-            op,
-            value,
-            negate,
-        } => {
-            let min_rank = rarity_rank(name);
-            let count = s
-                .deck
-                .iter()
-                .chain(s.hand.iter())
-                .chain(s.discard.iter())
-                .chain(s.held.iter())
-                .chain(s.removed.iter())
-                .filter(|&&i| rarity_rank(&s.card(i).rarity) >= min_rank)
-                .count() as f64;
-            op.eval_f64(count, *value as f64) != *negate
-        }
-        Cond::DebuffCount { op, value, negate } => {
-            op.eval_f64(debuff_count(s) as f64, *value as f64) != *negate
         }
         Cond::PileGe { value, negate } => {
             ((s.deck.len() + s.discard.len()) as i32 >= *value) != *negate
@@ -418,6 +458,72 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
         Cond::FullpowerTotalGe { op, value, negate } => {
             op.eval_f64(s.fullpower_total as f64, *value as f64) != *negate
         }
+        Cond::HandTroubleGe { op, value, negate } => {
+            let count = s
+                .hand
+                .iter()
+                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
+                .count() as f64;
+            op.eval_f64(count, *value as f64) != *negate
+        }
+        Cond::LastType { name, negate } => (s.last_type == Some(*name)) != *negate,
+        Cond::TurnType { name, negate } => (s.turn_type(None) == Some(*name)) != *negate,
+        Cond::Never {} => false,
+        _ => eval_cond_slow(s, c),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn eval_cond_slow(s: &State, c: &Cond) -> bool {
+    match c {
+        Cond::PileTroubleGe { value, negate } => {
+            let count = s
+                .deck
+                .iter()
+                .chain(s.discard.iter())
+                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
+                .count() as i32;
+            (count >= *value) != *negate
+        }
+        Cond::RemovedRarity {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            let rars: SmallVec<[&str; 4]> = name.split(',').collect();
+            let count = s
+                .removed
+                .iter()
+                .filter(|&&i| {
+                    let r = s.card(i).rarity.as_str();
+                    rars.iter().any(|&w| w.eq_ignore_ascii_case(r))
+                })
+                .count() as f64;
+            op.eval_f64(count, *value as f64) != *negate
+        }
+        Cond::DeckRarityGe {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            let min_rank = rarity_rank(name);
+            let count = s
+                .deck
+                .iter()
+                .chain(s.hand.iter())
+                .chain(s.discard.iter())
+                .chain(s.held.iter())
+                .chain(s.removed.iter())
+                .filter(|&&i| rarity_rank(&s.card(i).rarity) >= min_rank)
+                .count() as f64;
+            op.eval_f64(count, *value as f64) != *negate
+        }
+        Cond::DebuffCount { op, value, negate } => {
+            op.eval_f64(debuff_count(s) as f64, *value as f64) != *negate
+        }
         Cond::HandNamedGe {
             name,
             op,
@@ -431,16 +537,6 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
                 .count() as f64;
             op.eval_f64(count, *value as f64) != *negate
         }
-        Cond::HandTroubleGe { op, value, negate } => {
-            let count = s
-                .hand
-                .iter()
-                .filter(|&&i| s.card(i).card_type == CardType::Trouble)
-                .count() as f64;
-            op.eval_f64(count, *value as f64) != *negate
-        }
-        Cond::LastType { name, negate } => (s.last_type == Some(*name)) != *negate,
-        Cond::TurnType { name, negate } => (s.turn_type(None) == Some(*name)) != *negate,
         Cond::Buff { name, negate } => {
             let active = if let Some(tb) = TurnBuff::from_name(name) {
                 s.tbuff(tb) > 0
@@ -451,7 +547,7 @@ pub fn eval_cond(s: &State, c: &Cond) -> bool {
             };
             active != *negate
         }
-        Cond::Never {} => false,
+        _ => unreachable!(),
     }
 }
 
@@ -497,9 +593,8 @@ fn res_cost_amount(s: &State, amt: i32) -> i32 {
     }
 }
 
-/// Stamina cost of card instance `inst`, matching `sim.stamina_cost`.
-pub fn stamina_cost(s: &State, inst: usize) -> i32 {
-    let c = s.card(inst);
+#[inline]
+fn stamina_cost_for(s: &State, inst: usize, c: &Card) -> i32 {
     let mut cost = (c.cost + s.mods[inst].cost).max(0);
     if let Some(w) = s.whim_cost(inst) {
         cost = w;
@@ -516,12 +611,22 @@ pub fn stamina_cost(s: &State, inst: usize) -> i32 {
     if s.tbuff(TurnBuff::DoubleCost) > 0 {
         m *= DOUBLE_COST_MULT;
     }
-    (ceil_eps_i32(cost as f64 * m) - s.cost_cut).max(0)
+    let scaled = if m == 1.0 {
+        cost
+    } else {
+        ceil_eps_i32(cost as f64 * m)
+    };
+    (scaled - s.cost_cut).max(0)
 }
 
-/// Whether card instance `inst` can currently be played (`sim.playable`).
-pub fn playable(s: &State, inst: usize) -> bool {
-    let c = s.card(inst);
+/// Stamina cost of card instance `inst`, matching `sim.stamina_cost`.
+#[inline]
+pub fn stamina_cost(s: &State, inst: usize) -> i32 {
+    stamina_cost_for(s, inst, s.card(inst))
+}
+
+#[inline]
+fn playable_for(s: &State, inst: usize, c: &Card) -> bool {
     if s.tbuff(TurnBuff::NoCard) > 0 {
         return false;
     }
@@ -547,12 +652,17 @@ pub fn playable(s: &State, inst: usize) -> bool {
             return false;
         }
     }
-    let cost = stamina_cost(s, inst);
+    let cost = stamina_cost_for(s, inst, c);
     if c.direct {
         cost <= s.stamina
     } else {
         cost <= s.stamina + s.genki
     }
+}
+
+/// Whether card instance `inst` can currently be played (`sim.playable`).
+pub fn playable(s: &State, inst: usize) -> bool {
+    playable_for(s, inst, s.card(inst))
 }
 
 /// Playable deduplicated hand card instances, usable deduplicated P-drink slots, then `Action::Rest` (`sim.legal_actions`).
@@ -566,16 +676,38 @@ pub(crate) fn action_list(s: &State, include_drinks: bool) -> SmallVec<[Action; 
         return acts;
     }
     // POLICY[BATTLE-01] Collapse equal hand cards and same-name drinks before search.
-    let mut seen: SmallVec<[usize; 8]> = SmallVec::new();
-    for &inst in &s.hand {
-        if playable(s, inst) {
-            // Same title and mods may hide different permanent training effects.
-            if !seen.iter().any(|&i| {
-                s.mods[i] == s.mods[inst]
-                    && (s.cards[i] == s.cards[inst] || s.card(i) == s.card(inst))
-            }) {
-                seen.push(inst);
-                acts.push(Action::Play(inst));
+    if s.tbuff(TurnBuff::NoCard) == 0 && !s.hand.is_empty() {
+        let no_whim = s.whim.is_empty();
+        let mut seen: SmallVec<[(crate::pool::CardId, CardMods); 8]> = SmallVec::new();
+        for &inst in &s.hand {
+            let cid = s.cards[inst];
+            let imods = s.mods[inst];
+            if no_whim
+                && seen
+                    .iter()
+                    .any(|&(scid, smods)| smods == imods && scid == cid)
+            {
+                continue;
+            }
+            let c = s.pool.get(cid);
+            if playable_for(s, inst, c) {
+                // Same title and mods may hide different permanent training effects.
+                if !seen.iter().any(|&(scid, smods)| {
+                    if smods != imods {
+                        return false;
+                    }
+                    if scid == cid {
+                        return true;
+                    }
+                    let sc = s.pool.get(scid);
+                    sc.card_type == c.card_type
+                        && sc.cost == c.cost
+                        && sc.name.len() == c.name.len()
+                        && sc == c
+                }) {
+                    seen.push((cid, imods));
+                    acts.push(Action::Play(inst));
+                }
             }
         }
     }
@@ -650,46 +782,89 @@ fn reshuffle_discard<R: ExamRng>(s: &mut State, rng: &mut R) {
 
 /// スキルカードサポート: equipped supports may upgrade a card as it enters the hand
 /// (`State::support_upgrades`; at most one success per support per turn).
-fn support_upgrade_roll<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize) {
-    let Some(ups) = s.support_upgrades.clone() else {
+fn support_upgrade_roll<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    inst: usize,
+    dirty: &mut u16,
+) {
+    let Some(ups) = s.support_upgrades.as_deref() else {
         return;
     };
-    if s.pool.upgrade_of(s.cards[inst]).is_none() {
+    let Some(upgraded) = pool.upgrade_of(s.cards[inst]) else {
         return;
-    }
+    };
     if s.support_spent.0 != s.turn {
         s.support_spent = (s.turn, 0);
     }
     let tt = s.turn_type(None);
+    let turn = s.turn;
+    let mut spent = s.support_spent.1;
+    let mut did_upgrade = false;
     for (k, u) in ups.iter().enumerate().take(32) {
-        if s.support_spent.1 & (1 << k) != 0 || u.turn_type.is_some_and(|t| Some(t) != tt) {
+        if spent & (1 << k) != 0 || u.turn_type.is_some_and(|t| Some(t) != tt) {
             continue;
         }
-        if rng.support_roll(s.turn, inst, u.key) < u.permil {
-            upgrade_inst(s, inst);
-            s.support_spent.1 |= 1 << k;
-            return;
+        if rng.support_roll(turn, inst, u.key) < u.permil {
+            spent |= 1 << k;
+            did_upgrade = true;
+            break;
         }
+    }
+    if did_upgrade {
+        s.cards[inst] = upgraded;
+        s.support_spent.1 = spent;
+        *dirty |= DIRTY_CARDS;
     }
 }
 
 pub fn draw_cards<R: ExamRng>(s: &mut State, rng: &mut R, n: usize) {
+    let pool = Arc::clone(&s.pool);
+    let mut dirty = 0u16;
+    draw_cards_with_pool(s, &pool, rng, n, &mut dirty);
+}
+
+fn draw_cards_with_pool<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    n: usize,
+    dirty: &mut u16,
+) {
     for _ in 0..n {
         if s.deck.is_empty() {
             if s.discard.is_empty() {
                 return;
             }
             reshuffle_discard(s, rng);
+            *dirty |= DIRTY_DECK | DIRTY_DISCARD;
         }
         let Some(inst) = s.deck.pop() else {
             return;
         };
+        *dirty |= DIRTY_DECK;
         if s.hand.len() < HAND_MAX {
             s.hand.push(inst);
-            support_upgrade_roll(s, rng, inst);
-            fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(inst), 0, None, false);
+            *dirty |= DIRTY_HAND;
+            support_upgrade_roll(s, pool, rng, inst, dirty);
+            fire_triggers(
+                s,
+                pool,
+                rng,
+                TriggerEvent::Move,
+                "hand",
+                0,
+                None,
+                Some(inst),
+                0,
+                None,
+                false,
+                dirty,
+            );
         } else {
             s.discard.push(inst);
+            *dirty |= DIRTY_DISCARD;
         }
     }
 }
@@ -708,14 +883,29 @@ pub fn upgrade_inst(s: &mut State, inst: usize) {
     }
 }
 
-fn apply_card_mod(s: &mut State, inst: usize, field: &str, delta: i32) {
+fn apply_card_mod(s: &mut State, inst: usize, field: &str, delta: i32, dirty: &mut u16) {
     let m = &mut s.mods[inst];
     match field {
-        "param" => m.param += delta,
-        "times" => m.times += delta,
-        "cost" | "stamina_cost" => m.cost += delta,
-        "genki" => m.genki += delta,
-        other => s.record_skip(&format!("CardMod:{other}")),
+        "param" => {
+            m.param += delta;
+            *dirty |= DIRTY_MODS;
+        }
+        "times" => {
+            m.times += delta;
+            *dirty |= DIRTY_MODS;
+        }
+        "cost" | "stamina_cost" => {
+            m.cost += delta;
+            *dirty |= DIRTY_MODS;
+        }
+        "genki" => {
+            m.genki += delta;
+            *dirty |= DIRTY_MODS;
+        }
+        other => {
+            s.record_skip(&format!("CardMod:{other}"));
+            *dirty |= DIRTY_COLD;
+        }
     }
 }
 
@@ -844,6 +1034,7 @@ pub fn choice_points(s: &State, action: Action, forced: &[ForcedChoice]) -> Vec<
     c.chosen
 }
 
+#[inline]
 fn remove_one(pile: &mut SmallVec<[usize; 32]>, target: usize) -> bool {
     if let Some(pos) = pile.iter().position(|&x| x == target) {
         pile.remove(pos);
@@ -853,6 +1044,7 @@ fn remove_one(pile: &mut SmallVec<[usize; 32]>, target: usize) -> bool {
     }
 }
 
+#[inline]
 fn remove_one_hand(pile: &mut SmallVec<[usize; 8]>, target: usize) -> bool {
     if let Some(pos) = pile.iter().position(|&x| x == target) {
         pile.remove(pos);
@@ -862,8 +1054,10 @@ fn remove_one_hand(pile: &mut SmallVec<[usize; 8]>, target: usize) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_zone<R: ExamRng>(
     s: &mut State,
+    card_pool: &CardPool,
     op: &str,
     n: i32,
     src: &str,
@@ -871,7 +1065,16 @@ fn apply_zone<R: ExamRng>(
     name: &str,
     rng: &mut R,
     owner: Option<usize>,
+    dirty: &mut u16,
 ) {
+    *dirty |= DIRTY_CARDS
+        | DIRTY_MODS
+        | DIRTY_DECK
+        | DIRTY_HAND
+        | DIRTY_DISCARD
+        | DIRTY_REMOVED
+        | DIRTY_HELD
+        | DIRTY_COLD;
     let count = n.max(0) as usize;
     match op {
         "upgrade_hand" => {
@@ -884,7 +1087,7 @@ fn apply_zone<R: ExamRng>(
             let hand_len = s.hand.len();
             s.discard.extend_from_slice(&s.hand);
             s.hand.clear();
-            draw_cards(s, rng, hand_len);
+            draw_cards_with_pool(s, card_pool, rng, hand_len, dirty);
         }
         "gen_sleepy" => {
             let sleepy_id = s.pool.sleepy_id();
@@ -1068,7 +1271,7 @@ fn apply_zone<R: ExamRng>(
                     remove_one(&mut s.discard, best);
                 }
                 s.held.push(best);
-                fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(best), 0, None, false);
+                fire_triggers(s, card_pool, rng, TriggerEvent::Move, "held", 0, None, Some(best), 0, None, false, dirty);
             }
         }
         "hand_pick" => {
@@ -1085,14 +1288,14 @@ fn apply_zone<R: ExamRng>(
                     p.extend_from_slice(&s.discard);
                     p
                 };
-                let pool: Vec<usize> = raw_pool
+                let pool_cands: Vec<usize> = raw_pool
                     .into_iter()
                     .filter(|&i| s.cards[i] != sleepy_id && Some(i) != owner)
                     .collect();
-                if pool.is_empty() {
+                if pool_cands.is_empty() {
                     break;
                 }
-                let opts: Vec<Option<usize>> = distinct(s, &pool).into_iter().map(Some).collect();
+                let opts: Vec<Option<usize>> = distinct(s, &pool_cands).into_iter().map(Some).collect();
                 let Some(best) = choose(s, rng, op, &opts) else {
                     break;
                 };
@@ -1100,7 +1303,7 @@ fn apply_zone<R: ExamRng>(
                     remove_one(&mut s.discard, best);
                 }
                 s.hand.push(best);
-                fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(best), 0, None, false);
+                fire_triggers(s, card_pool, rng, TriggerEvent::Move, "hand", 0, None, Some(best), 0, None, false, dirty);
             }
         }
         "top_pick" => {
@@ -1188,7 +1391,7 @@ fn apply_zone<R: ExamRng>(
                 } else {
                     s.discard.push(inst);
                 }
-                play_card_free(s, rng, inst, 0, false);
+                play_card_free(s, card_pool, rng, inst, 0, false, dirty);
             }
         }
         "pad_deck_basic" => {
@@ -1264,7 +1467,7 @@ fn apply_zone<R: ExamRng>(
                 }
                 if where_ == "hand" {
                     s.hand.push(pick);
-                    fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(pick), 0, None, false);
+                    fire_triggers(s, card_pool, rng, TriggerEvent::Move, "hand", 0, None, Some(pick), 0, None, false, dirty);
                 } else {
                     s.deck.push(pick);
                 }
@@ -1290,10 +1493,10 @@ fn apply_zone<R: ExamRng>(
                     }
                     if where_ == "hand" {
                         s.hand.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false, dirty);
                     } else {
                         s.held.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false, dirty);
                     }
                     moved += 1;
                 }
@@ -1317,10 +1520,10 @@ fn apply_zone<R: ExamRng>(
                     remove_one(&mut s.deck, i);
                     if where_ == "hand" {
                         s.hand.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false, dirty);
                     } else {
                         s.held.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false, dirty);
                     }
                     moved += 1;
                 }
@@ -1339,10 +1542,10 @@ fn apply_zone<R: ExamRng>(
                     remove_one(&mut s.discard, i);
                     if where_ == "hand" {
                         s.hand.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false, dirty);
                     } else {
                         s.held.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false, dirty);
                     }
                     moved += 1;
                 }
@@ -1363,7 +1566,7 @@ fn apply_zone<R: ExamRng>(
                             s.held.remove(pos);
                         }
                         s.hand.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "hand", 0, None, Some(i), 0, None, false, dirty);
                         moved += 1;
                     }
                 }
@@ -1382,7 +1585,7 @@ fn apply_zone<R: ExamRng>(
                     if matched {
                         remove_one_hand(&mut s.hand, i);
                         s.held.push(i);
-                        fire_triggers(s, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false);
+                        fire_triggers(s, card_pool, rng, TriggerEvent::Move, "held", 0, None, Some(i), 0, None, false, dirty);
                         moved += 1;
                     }
                 }
@@ -1397,6 +1600,7 @@ fn apply_zone<R: ExamRng>(
 #[allow(clippy::too_many_arguments)]
 fn apply_gain<R: ExamRng>(
     s: &mut State,
+    pool: &CardPool,
     rng: &mut R,
     res: Resource,
     amount: f64,
@@ -1407,6 +1611,7 @@ fn apply_gain<R: ExamRng>(
     is_first_genki: bool,
     depth: u8,
     direct: bool,
+    dirty: &mut u16,
 ) {
     let mut amt = amount;
     if let Some((n, inc)) = per_used {
@@ -1427,15 +1632,29 @@ fn apply_gain<R: ExamRng>(
                     amt += s.mods[i].genki as f64;
                 }
             }
+            let mut timid = 0.0;
+            let mut gain_pct = 0.0;
+            let mut add_val = 0.0;
+            if !s.pct.is_empty() {
+                for e in &s.pct {
+                    match e.kind {
+                        PctKind::Timid => timid += e.value,
+                        PctKind::Gain(Resource::Genki) => gain_pct += e.value,
+                        PctKind::Add(Resource::Genki) => add_val += e.value,
+                        _ => {}
+                    }
+                }
+            }
             if !fixed {
                 amt += s.motivation as f64 * mot_mult;
                 if s.tbuff(TurnBuff::Anxiety) > 0 {
                     amt *= ANXIETY_MULT;
                 }
-                amt = (amt - s.pct_sum(&PctKind::Timid)).max(0.0);
+                amt = (amt - timid).max(0.0);
             }
-            amt = amt * (1.0 + s.pct_sum(&PctKind::Gain(Resource::Genki)) / 100.0)
-                + s.pct_sum(&PctKind::Add(Resource::Genki));
+            if gain_pct != 0.0 || add_val != 0.0 {
+                amt = amt * (1.0 + gain_pct / 100.0) + add_val;
+            }
         }
         Resource::Impression
         | Resource::Focus
@@ -1450,8 +1669,20 @@ fn apply_gain<R: ExamRng>(
             {
                 amt += s.meta.gain_delta();
             }
-            amt = amt * (1.0 + s.pct_sum(&PctKind::Gain(res)) / 100.0)
-                + s.pct_sum(&PctKind::Add(res));
+            if !s.pct.is_empty() {
+                let mut gain_pct = 0.0;
+                let mut add_val = 0.0;
+                for e in &s.pct {
+                    match e.kind {
+                        PctKind::Gain(r) if r == res => gain_pct += e.value,
+                        PctKind::Add(r) if r == res => add_val += e.value,
+                        _ => {}
+                    }
+                }
+                if gain_pct != 0.0 || add_val != 0.0 {
+                    amt = amt * (1.0 + gain_pct / 100.0) + add_val;
+                }
+            }
         }
         Resource::Stamina => {}
     }
@@ -1480,6 +1711,7 @@ fn apply_gain<R: ExamRng>(
     if depth < 3 && delta > 0 {
         fire_triggers(
             s,
+            pool,
             rng,
             TriggerEvent::Gain,
             res.as_str(),
@@ -1489,9 +1721,11 @@ fn apply_gain<R: ExamRng>(
             depth + 1,
             None,
             direct,
+            dirty,
         );
         fire_triggers(
             s,
+            pool,
             rng,
             TriggerEvent::GainCount,
             res.as_str(),
@@ -1501,17 +1735,21 @@ fn apply_gain<R: ExamRng>(
             depth + 1,
             None,
             direct,
+            dirty,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_stance<R: ExamRng>(
     s: &mut State,
+    pool: &CardPool,
     rng: &mut R,
     kind: Option<StanceKind>,
     mut level: u8,
     depth: u8,
     direct: bool,
+    dirty: &mut u16,
 ) {
     if s.tbuff(TurnBuff::StanceLock) > 0
         || (s.stance == Some(StanceKind::Fullpower) && kind.is_some())
@@ -1561,6 +1799,7 @@ fn apply_stance<R: ExamRng>(
     if depth < 3 {
         fire_triggers(
             s,
+            pool,
             rng,
             TriggerEvent::StanceEnter,
             new_kind.as_str(),
@@ -1570,9 +1809,11 @@ fn apply_stance<R: ExamRng>(
             depth + 1,
             None,
             direct,
+            dirty,
         );
         fire_triggers(
             s,
+            pool,
             rng,
             TriggerEvent::StanceChange,
             "",
@@ -1582,6 +1823,7 @@ fn apply_stance<R: ExamRng>(
             depth + 1,
             None,
             direct,
+            dirty,
         );
     }
 }
@@ -1634,7 +1876,7 @@ fn remove_debuff_key(s: &mut State, dk: &str) -> bool {
     false
 }
 
-fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &str) {
+fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &str, dirty: &mut u16) {
     let mut val = value;
     if let Some(rstr) = per.strip_prefix("removed:") {
         let rars: SmallVec<[&str; 4]> = rstr.split(',').collect();
@@ -1642,8 +1884,8 @@ fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &s
             .removed
             .iter()
             .filter(|&&i| {
-                let r = s.card(i).rarity.to_uppercase();
-                rars.iter().any(|&w| w.eq_ignore_ascii_case(&r))
+                let r = s.card(i).rarity.as_str();
+                rars.iter().any(|&w| w.eq_ignore_ascii_case(r))
             })
             .count();
         if cnt == 0 {
@@ -1656,6 +1898,7 @@ fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &s
         return;
     }
     if kind == "debuff_cure" {
+        *dirty |= DIRTY_PCT | DIRTY_COLD;
         let mut left = if val != 0.0 { val as i32 } else { 99 };
         while left > 0 {
             let Some(dk) = s.debuff_order.pop() else {
@@ -1691,6 +1934,7 @@ fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &s
         return;
     }
     if is_debuff_kind(kind) {
+        *dirty |= DIRTY_COLD;
         if let Some(pos) = s.debuff_order.iter().position(|x| x == kind) {
             s.debuff_order.remove(pos);
         }
@@ -1703,6 +1947,7 @@ fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &s
         }
         s.tbuff[idx] += turns.unwrap_or(1);
     } else if let Some(tag) = kind.strip_prefix("no_tag:") {
+        *dirty |= DIRTY_COLD;
         let add = turns.unwrap_or(1);
         if let Some((_, rem)) = s.no_tag_buffs.iter_mut().find(|(t, _)| t == tag) {
             *rem += add;
@@ -1719,6 +1964,7 @@ fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &s
     } else if kind == "debuff_immune" {
         s.debuff_immune += val as i32;
     } else if let Some(pct_kind) = PctKind::from_name(kind) {
+        *dirty |= DIRTY_PCT;
         s.add_pct(pct_kind, val, turns);
     } else if kind == "metamorphosis" {
         s.meta = if val as i32 == 2 {
@@ -1728,6 +1974,7 @@ fn apply_buff(s: &mut State, kind: &str, value: f64, turns: Option<i32>, per: &s
         };
         s.meta_half = s.mults.len() / 2;
     } else {
+        *dirty |= DIRTY_COLD;
         s.record_skip(&format!("Buff:{kind}"));
     }
 }
@@ -1785,7 +2032,9 @@ pub fn apply_effects<R: ExamRng>(
     inst: Option<usize>,
     depth: u8,
 ) {
-    run_effects_inner(s, effects, rng, inst, depth, None, false, false);
+    let pool = Arc::clone(&s.pool);
+    let mut dirty = 0u16;
+    run_effects_inner(s, &pool, effects, rng, inst, depth, None, false, false, &mut dirty);
 }
 
 /// Run a slice of effects with an explicit `direct` flag (`sim.run(..., direct=...)`).
@@ -1797,12 +2046,15 @@ pub fn apply_effects_direct<R: ExamRng>(
     depth: u8,
     direct: bool,
 ) {
-    run_effects_inner(s, effects, rng, inst, depth, None, direct, false);
+    let pool = Arc::clone(&s.pool);
+    let mut dirty = 0u16;
+    run_effects_inner(s, &pool, effects, rng, inst, depth, None, direct, false, &mut dirty);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_effects_inner<R: ExamRng>(
     s: &mut State,
+    pool: &CardPool,
     effects: &[Effect],
     rng: &mut R,
     inst: Option<usize>,
@@ -1810,6 +2062,7 @@ fn run_effects_inner<R: ExamRng>(
     first_genki_idx: Option<usize>,
     direct: bool,
     is_replay: bool,
+    dirty: &mut u16,
 ) {
     let mods = inst.map(|i| s.mods[i]).unwrap_or_default();
     for (idx, e) in effects.iter().enumerate() {
@@ -1847,8 +2100,8 @@ fn run_effects_inner<R: ExamRng>(
             } => {
                 let is_first = first_genki_idx == Some(idx);
                 apply_gain(
-                    s, rng, *res, *amount, *mot_mult, *fixed, *per_used, inst, is_first, depth,
-                    direct,
+                    s, pool, rng, *res, *amount, *mot_mult, *fixed, *per_used, inst, is_first,
+                    depth, direct, dirty,
                 );
             }
             Effect::ScorePct { res, pct, per } => {
@@ -1858,7 +2111,7 @@ fn run_effects_inner<R: ExamRng>(
                         .removed
                         .iter()
                         .filter(|&&i| {
-                            let c = s.card(i);
+                            let c = pool.get(s.cards[i]);
                             c.name.trim_end_matches('+') == card_name || c.name.starts_with(card_name)
                         })
                         .count();
@@ -1871,19 +2124,19 @@ fn run_effects_inner<R: ExamRng>(
             }
             Effect::If { cond, then } => {
                 if eval_cond(s, cond) {
-                    run_effects_inner(s, then, rng, inst, depth, None, direct, is_replay);
+                    run_effects_inner(s, pool, then, rng, inst, depth, None, direct, is_replay, dirty);
                 }
             }
             Effect::Draw { n } => {
                 if *n > 0 {
-                    draw_cards(s, rng, *n as usize);
+                    draw_cards_with_pool(s, pool, rng, *n as usize, dirty);
                 }
             }
             Effect::ExtraPlay { n } => {
                 s.plays_left += *n;
             }
             Effect::Stance { kind, level } => {
-                apply_stance(s, rng, Some(*kind), (*level).max(1) as u8, depth, direct);
+                apply_stance(s, pool, rng, Some(*kind), (*level).max(1) as u8, depth, direct, dirty);
             }
             Effect::Buff {
                 kind,
@@ -1891,7 +2144,7 @@ fn run_effects_inner<R: ExamRng>(
                 turns,
                 per,
             } => {
-                apply_buff(s, kind, *value, *turns, per);
+                apply_buff(s, kind, *value, *turns, per, dirty);
             }
             Effect::Delayed {
                 turns,
@@ -1908,13 +2161,15 @@ fn run_effects_inner<R: ExamRng>(
                     at_end: *at_end,
                     effects: Arc::from(then.as_slice()),
                 });
+                *dirty |= DIRTY_DELAYED;
             }
             Effect::Trigger(trig) => {
                 let turn = s.turn;
                 install_trigger(s, trig, inst, turn);
+                *dirty |= DIRTY_TRIGGERS;
             }
             Effect::StageStart { then } => {
-                run_effects_inner(s, then, rng, inst, depth, None, false, false);
+                run_effects_inner(s, pool, then, rng, inst, depth, None, false, false, dirty);
             }
             Effect::Consume { res, amount } | Effect::ResCost { res, amount } => {
                 let before_hp = s.stamina;
@@ -1922,6 +2177,7 @@ fn run_effects_inner<R: ExamRng>(
                 if *res == Resource::Stamina && s.stamina < before_hp && depth < 3 {
                     fire_triggers(
                         s,
+                        pool,
                         rng,
                         TriggerEvent::LoseStamina,
                         "",
@@ -1931,6 +2187,7 @@ fn run_effects_inner<R: ExamRng>(
                         depth + 1,
                         None,
                         direct,
+                        dirty,
                     );
                 }
             }
@@ -1950,6 +2207,7 @@ fn run_effects_inner<R: ExamRng>(
                 let v = source_value(s, *src);
                 apply_gain(
                     s,
+                    pool,
                     rng,
                     *dst,
                     v * pct / 100.0,
@@ -1960,21 +2218,23 @@ fn run_effects_inner<R: ExamRng>(
                     false,
                     depth,
                     direct,
+                    dirty,
                 );
             }
             Effect::Heal { amount, pct_max } => {
                 if s.tbuff(TurnBuff::NoHeal) == 0 {
-                    let pct_amt = (s.max_stamina as f64 * pct_max / 100.0).ceil() as i32;
+                    let pct_amt = ceil_i32(s.max_stamina as f64 * pct_max / 100.0);
                     s.stamina = (s.stamina + amount + pct_amt).min(s.max_stamina);
                 }
             }
             Effect::LoseStamina { pct_max } => {
                 let before_hp = s.stamina;
-                let loss = (s.max_stamina as f64 * pct_max / 100.0).ceil() as i32;
+                let loss = ceil_i32(s.max_stamina as f64 * pct_max / 100.0);
                 s.stamina = (s.stamina - loss).max(0);
                 if s.stamina < before_hp && depth < 3 {
                     fire_triggers(
                         s,
+                        pool,
                         rng,
                         TriggerEvent::LoseStamina,
                         "",
@@ -1984,13 +2244,14 @@ fn run_effects_inner<R: ExamRng>(
                         depth + 1,
                         None,
                         direct,
+                        dirty,
                     );
                 }
             }
             Effect::CardMod(cm) => {
                 let targets = scope_instances(s, &cm.scope, inst);
                 for target in targets {
-                    apply_card_mod(s, target, &cm.field, cm.delta);
+                    apply_card_mod(s, target, &cm.field, cm.delta, dirty);
                 }
             }
             Effect::Zone {
@@ -2000,7 +2261,7 @@ fn run_effects_inner<R: ExamRng>(
                 where_,
                 name,
             } => {
-                apply_zone(s, op, *n, src, where_, name, rng, inst);
+                apply_zone(s, pool, op, *n, src, where_, name, rng, inst, dirty);
             }
             Effect::RepeatNext {
                 n,
@@ -2014,6 +2275,7 @@ fn run_effects_inner<R: ExamRng>(
                     uses: *uses,
                     turns: *turns,
                 });
+                *dirty |= DIRTY_COLD;
             }
             Effect::NextCost {
                 value,
@@ -2022,6 +2284,7 @@ fn run_effects_inner<R: ExamRng>(
             } => {
                 s.next_cost = Some((*value, *uses));
                 s.next_cost_filter = filter.clone();
+                *dirty |= DIRTY_COLD;
             }
             Effect::ExtraTurn { n } => {
                 if *n > 0 {
@@ -2036,6 +2299,7 @@ fn run_effects_inner<R: ExamRng>(
                             s.turn_types.push(last_tt);
                         }
                     }
+                    *dirty |= DIRTY_MULTS;
                 }
             }
             Effect::Growth { .. } => {}
@@ -2065,21 +2329,44 @@ fn run_effects_inner<R: ExamRng>(
                             fired_this_turn: 0,
                             replay_self: true,
                         });
+                        *dirty |= DIRTY_TRIGGERS;
                     }
                 }
             }
-            Effect::Unknown { .. } => s.record_skip("Unknown"),
-            Effect::UseCond { .. } => s.record_skip("UseCond"),
-            Effect::StaminaCostLine { .. } => s.record_skip("StaminaCostLine"),
-            Effect::StartInHand {} => s.record_skip("StartInHand"),
-            Effect::OnceLine {} => s.record_skip("OnceLine"),
+            Effect::Unknown { .. } => {
+                s.record_skip("Unknown");
+                *dirty |= DIRTY_COLD;
+            }
+            Effect::UseCond { .. } => {
+                s.record_skip("UseCond");
+                *dirty |= DIRTY_COLD;
+            }
+            Effect::StaminaCostLine { .. } => {
+                s.record_skip("StaminaCostLine");
+                *dirty |= DIRTY_COLD;
+            }
+            Effect::StartInHand {} => {
+                s.record_skip("StartInHand");
+                *dirty |= DIRTY_COLD;
+            }
+            Effect::OnceLine {} => {
+                s.record_skip("OnceLine");
+                *dirty |= DIRTY_COLD;
+            }
         }
     }
 }
 
+#[inline]
 fn card_filter_matches(f: &str, card: Option<&Card>, owner: Option<usize>, inst: Option<usize>) -> bool {
     if f.is_empty() || f == "turn" {
         return true;
+    }
+    if f == "active" {
+        return card.is_some_and(|c| c.card_type == CardType::Active);
+    }
+    if f == "mental" {
+        return card.is_some_and(|c| c.card_type == CardType::Mental);
     }
     if f == "self" {
         return owner == inst;
@@ -2102,8 +2389,8 @@ fn card_filter_matches(f: &str, card: Option<&Card>, owner: Option<usize>, inst:
             }
         } else if let Some(rstr) = part.strip_prefix("rarity:") {
             let ok = card.is_some_and(|c| {
-                let r = c.rarity.to_uppercase();
-                rstr.split(',').any(|w| w.eq_ignore_ascii_case(&r))
+                let r = c.rarity.as_str();
+                rstr.split(',').any(|w| w.eq_ignore_ascii_case(r))
             });
             if !ok {
                 return false;
@@ -2119,6 +2406,7 @@ fn card_filter_matches(f: &str, card: Option<&Card>, owner: Option<usize>, inst:
     true
 }
 
+#[inline]
 fn trigger_matches(
     trig: &TriggerData,
     filt: &str,
@@ -2146,20 +2434,30 @@ fn trigger_matches(
 
 /// Cost-free self-replay of a card instance (`再演` / `ExamStatusEnchantEncore`).
 /// Does not consume plays or costs, does not move the card, and does not re-install `Effect::Replay`.
-fn replay_card<R: ExamRng>(s: &mut State, rng: &mut R, inst: usize, depth: u8) {
-    play_card_free(s, rng, inst, depth, true);
+fn replay_card<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    inst: usize,
+    depth: u8,
+    dirty: &mut u16,
+) {
+    play_card_free(s, pool, rng, inst, depth, true, dirty);
 }
 
 /// Play a card instance without paying costs or plays_left (used by `再演` replay and `play_gen_upgraded`).
 fn play_card_free<R: ExamRng>(
     s: &mut State,
+    pool: &CardPool,
     rng: &mut R,
     inst: usize,
     depth: u8,
     is_replay: bool,
+    dirty: &mut u16,
 ) {
     let cid = s.cards[inst];
-    let card_type = s.pool.get(cid).card_type;
+    let card = pool.get(cid);
+    let card_type = card.card_type;
 
     s.cards_used += 1;
     s.turn_uses += 1;
@@ -2169,7 +2467,7 @@ fn play_card_free<R: ExamRng>(
         CardType::Trouble => {}
     }
 
-    fire_triggers(s, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), depth + 1, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), depth + 1, None, false, dirty);
 
     let mut reps = 1;
     if let Some(first_rep) = s.repeat.first().copied() {
@@ -2180,20 +2478,21 @@ fn play_card_free<R: ExamRng>(
             } else {
                 s.repeat[0].uses -= 1;
             }
+            *dirty |= DIRTY_COLD;
         }
     }
 
     let before_trigger_id = s.next_trigger_id;
-    let first_genki_idx = s.pool.first_genki_idx(cid);
-    let pool_clone = Arc::clone(&s.pool);
-    let card_effects = &pool_clone.get(cid).effects;
+    let first_genki_idx = pool.first_genki_idx(cid);
+    let card_effects = &card.effects;
     for _ in 0..reps {
-        run_effects_inner(s, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, is_replay);
+        run_effects_inner(s, pool, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, is_replay, dirty);
     }
 
-    fire_triggers(s, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), depth + 1, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), depth + 1, None, false, dirty);
     fire_triggers(
         s,
+        pool,
         rng,
         TriggerEvent::EveryUse,
         "",
@@ -2203,6 +2502,7 @@ fn play_card_free<R: ExamRng>(
         depth + 1,
         Some(before_trigger_id),
         false,
+        dirty,
     );
 
     s.last_type = Some(card_type);
@@ -2211,6 +2511,7 @@ fn play_card_free<R: ExamRng>(
 #[allow(clippy::too_many_arguments)]
 fn fire_triggers<R: ExamRng>(
     s: &mut State,
+    pool: &CardPool,
     rng: &mut R,
     event: TriggerEvent,
     filt: &str,
@@ -2220,26 +2521,55 @@ fn fire_triggers<R: ExamRng>(
     depth: u8,
     skip_every_use_from_id: Option<u64>,
     direct: bool,
+    dirty: &mut u16,
 ) {
     if depth > 3 || !s.triggers.listens(event, s.turn) {
         return;
     }
-    let ids: SmallVec<[u64; 16]> = s.triggers.iter()
-        .filter(|t| t.trigger.event == event || t.expiry.is_some_and(|exp| s.turn > exp))
-        .map(|t| t.id)
-        .collect();
-    for tid in ids {
-        let Some(pos) = s.triggers.iter().position(|t| t.id == tid) else {
+    let card_ref = card_id.map(|cid| pool.get(cid));
+    let is_use_event = matches!(event, TriggerEvent::Use | TriggerEvent::Used | TriggerEvent::EveryUse);
+    let mut ids: SmallVec<[(usize, u64); 8]> = SmallVec::new();
+    for (idx, t) in s.triggers.iter().enumerate() {
+        if t.expiry.is_some_and(|exp| s.turn > exp) {
+            ids.push((idx, t.id));
             continue;
-        };
+        }
+        if t.trigger.event != event {
+            continue;
+        }
         if let Some(min_id) = skip_every_use_from_id {
-            if tid >= min_id && !s.triggers[pos].trigger.filter.starts_with("turn") {
+            if t.id >= min_id && !t.trigger.filter.starts_with("turn") {
                 continue;
             }
         }
+        if let Some(cap) = t.per_turn {
+            if t.fired_this_turn >= cap {
+                continue;
+            }
+        }
+        if t.replay_self && is_use_event && t.owner.is_some() && t.owner == owner {
+            continue;
+        }
+        if !trigger_matches(&t.trigger, filt, n, card_ref, owner, t.owner, direct) {
+            continue;
+        }
+        ids.push((idx, t.id));
+    }
+    if ids.is_empty() {
+        return;
+    }
+    for (hint, tid) in ids {
+        let pos = if s.triggers.get(hint).is_some_and(|t| t.id == tid) {
+            hint
+        } else if let Some(p) = s.triggers.iter().position(|t| t.id == tid) {
+            p
+        } else {
+            continue;
+        };
         if let Some(exp) = s.triggers[pos].expiry {
             if s.turn > exp {
                 s.triggers.remove(pos);
+                *dirty |= DIRTY_TRIGGERS;
                 continue;
             }
         }
@@ -2253,30 +2583,9 @@ fn fire_triggers<R: ExamRng>(
         }
         let inst = s.triggers[pos].owner;
         let replay_self = s.triggers[pos].replay_self;
-        if replay_self
-            && inst.is_some()
-            && inst == owner
-            && matches!(event, TriggerEvent::Use | TriggerEvent::Used | TriggerEvent::EveryUse)
-        {
-            continue;
-        }
-        let matched = {
-            let card_ref = card_id.map(|cid| s.pool.get(cid));
-            trigger_matches(
-                &s.triggers[pos].trigger,
-                filt,
-                n,
-                card_ref,
-                owner,
-                inst,
-                direct,
-            )
-        };
-        if !matched {
-            continue;
-        }
         if event == TriggerEvent::EveryUse {
             s.triggers.counters()[pos].count += 1;
+            *dirty |= DIRTY_TRIGGERS;
             let num = match s.triggers[pos].trigger.filter.as_str() {
                 "turn" => s.turn_uses,
                 "turn:active" => s.turn_active_uses,
@@ -2289,6 +2598,7 @@ fn fire_triggers<R: ExamRng>(
             }
         } else if event == TriggerEvent::EveryTurns {
             s.triggers.counters()[pos].count += 1;
+            *dirty |= DIRTY_TRIGGERS;
             let denom = s.triggers[pos].trigger.n.max(1);
             if s.triggers[pos].count % denom != 0 {
                 continue;
@@ -2297,6 +2607,7 @@ fn fire_triggers<R: ExamRng>(
             && s.triggers[pos].trigger.n > 1
         {
             s.triggers.counters()[pos].count += 1;
+            *dirty |= DIRTY_TRIGGERS;
             if s.triggers[pos].count % s.triggers[pos].trigger.n != 0 {
                 continue;
             }
@@ -2307,21 +2618,28 @@ fn fire_triggers<R: ExamRng>(
             }
         }
         s.triggers.counters()[pos].fired_this_turn += 1;
+        *dirty |= DIRTY_TRIGGERS;
         let trig_arc = Arc::clone(&s.triggers[pos].trigger);
         if let Some(log) = &mut s.fired_log {
             log.push(FiredRecord::Trigger {
                 owner: inst,
                 trigger: Arc::clone(&trig_arc),
             });
+            *dirty |= DIRTY_COLD;
         }
         if replay_self {
             if let Some(owner_inst) = inst {
-                replay_card(s, rng, owner_inst, depth);
+                replay_card(s, pool, rng, owner_inst, depth, dirty);
             }
         } else {
-            run_effects_inner(s, &trig_arc.then, rng, inst, depth, None, false, false);
+            run_effects_inner(s, pool, &trig_arc.then, rng, inst, depth, None, false, false, dirty);
         }
-        if let Some(cur_pos) = s.triggers.iter().position(|t| t.id == tid) {
+        let cur_pos = if s.triggers.get(pos).is_some_and(|t| t.id == tid) {
+            Some(pos)
+        } else {
+            s.triggers.iter().position(|t| t.id == tid)
+        };
+        if let Some(cur_pos) = cur_pos {
             if let Some(left) = s.triggers.counters()[cur_pos].left.as_mut() {
                 *left -= 1;
                 if *left <= 0 {
@@ -2344,7 +2662,13 @@ fn check_lesson_done(s: &mut State) -> bool {
     false
 }
 
-fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
+fn start_turn_with_pool<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    first: bool,
+    dirty: &mut u16,
+) {
     s.plays_left = 1;
     s.turn_uses = 0;
     s.turn_active_uses = 0;
@@ -2352,45 +2676,63 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
     s.turn_over = false;
     s.fresh_res = 0;
     s.fresh_tbuff = 0;
-    s.fresh_no_tag.clear();
-    for p in &mut s.pct {
-        p.fresh = false;
+    if !s.fresh_no_tag.is_empty() {
+        s.fresh_no_tag.clear();
+        *dirty |= DIRTY_COLD;
+    }
+    if !s.pct.is_empty() {
+        for p in &mut s.pct {
+            p.fresh = false;
+        }
+        *dirty |= DIRTY_PCT;
     }
     for t in s.triggers.counters() {
-        t.fired_this_turn = 0;
+        if t.fired_this_turn != 0 {
+            t.fired_this_turn = 0;
+            *dirty |= DIRTY_TRIGGERS;
+        }
     }
-    s.whim.clear();
+    if !s.whim.is_empty() {
+        s.whim.clear();
+        *dirty |= DIRTY_COLD;
+    }
     s.unfresh = true;
 
     let mut entered_fp = false;
     if s.stance == Some(StanceKind::Fullpower) {
         s.stance = None;
         s.stance_level = 0;
-        fire_triggers(s, rng, TriggerEvent::FullpowerEnd, "", 0, None, None, 0, None, false);
+        fire_triggers(s, pool, rng, TriggerEvent::FullpowerEnd, "", 0, None, None, 0, None, false, dirty);
     }
     if s.fullpower >= FULLPOWER_AT && s.tbuff(TurnBuff::StanceLock) == 0 {
         s.fullpower -= FULLPOWER_AT;
-        apply_stance(s, rng, Some(StanceKind::Fullpower), 1, 0, false);
+        apply_stance(s, pool, rng, Some(StanceKind::Fullpower), 1, 0, false, dirty);
         entered_fp = true;
     }
 
-    let due: SmallVec<[Arc<[Effect]>; 4]> = s.delayed
-        .extract_if(.., |d| d.at_turn == s.turn && !d.at_end)
-        .map(|d| d.effects)
-        .collect();
-    for eff in due {
-        if let Some(log) = &mut s.fired_log {
-            log.push(FiredRecord::Delayed {
-                at_turn: s.turn,
-                at_end: false,
-                effects: Arc::clone(&eff),
-            });
+    if !s.delayed.is_empty() {
+        let due: SmallVec<[Arc<[Effect]>; 4]> = s.delayed
+            .extract_if(.., |d| d.at_turn == s.turn && !d.at_end)
+            .map(|d| d.effects)
+            .collect();
+        if !due.is_empty() {
+            *dirty |= DIRTY_DELAYED;
         }
-        apply_effects(s, &eff, rng, None, 0);
+        for eff in due {
+            if let Some(log) = &mut s.fired_log {
+                log.push(FiredRecord::Delayed {
+                    at_turn: s.turn,
+                    at_end: false,
+                    effects: Arc::clone(&eff),
+                });
+                *dirty |= DIRTY_COLD;
+            }
+            run_effects_inner(s, pool, &eff, rng, None, 0, None, false, false, dirty);
+        }
     }
 
-    fire_triggers(s, rng, TriggerEvent::TurnStart, "", 0, None, None, 0, None, false);
-    fire_triggers(s, rng, TriggerEvent::EveryTurns, "", 0, None, None, 0, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::TurnStart, "", 0, None, None, 0, None, false, dirty);
+    fire_triggers(s, pool, rng, TriggerEvent::EveryTurns, "", 0, None, None, 0, None, false, dirty);
 
     let hand_down = s.pct_sum(&PctKind::HandDown) as i32;
     let mut n = (DRAW_PER_TURN as i32 - hand_down).max(0) + s.extra_draw;
@@ -2398,12 +2740,12 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
         let innate_cnt = s
             .deck
             .iter()
-            .filter(|&&i| s.card(i).start_in_hand)
+            .filter(|&&i| pool.get(s.cards[i]).start_in_hand)
             .count() as i32;
         n = n.max(innate_cnt);
     }
     if n > 0 {
-        draw_cards(s, rng, n as usize);
+        draw_cards_with_pool(s, pool, rng, n as usize, dirty);
     }
 
     if entered_fp {
@@ -2411,18 +2753,22 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
         while !s.held.is_empty() && s.hand.len() < HAND_MAX {
             let inst = s.held.remove(0);
             s.hand.push(inst);
+            *dirty |= DIRTY_HELD | DIRTY_HAND;
         }
     }
 
     if s.tbuff(TurnBuff::Whim) > 0 && !first {
         let hand_copy = s.hand.clone();
+        if !hand_copy.is_empty() {
+            *dirty |= DIRTY_COLD;
+        }
         for inst in hand_copy {
             let cost = WHIM_COSTS[rng.gen_range(WHIM_COSTS.len())];
             s.whim.push((inst, cost));
         }
     }
 
-    fire_triggers(s, rng, TriggerEvent::TurnDrawn, "", 0, None, None, 0, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::TurnDrawn, "", 0, None, None, 0, None, false, dirty);
     s.unfresh = false;
     check_lesson_done(s);
 }
@@ -2430,46 +2776,71 @@ fn start_turn<R: ExamRng>(s: &mut State, rng: &mut R, first: bool) {
 /// Play one card instance, use a P-drink slot, or rest (`sim.apply`).
 /// Sets `s.turn_over` when plays run out, and `s.done` immediately when a lesson reaches `perfect_score`.
 pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
+    let pool = Arc::clone(&s.pool);
+    apply_with_pool(s, &pool, action, rng);
+}
+
+/// Zero-`Arc::clone` variant of [`apply`] for hot rollout loops that already hold `&CardPool`.
+pub(crate) fn apply_with_pool<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    action: Action,
+    rng: &mut R,
+) {
+    let _ = apply_with_pool_tracked(s, pool, action, rng);
+}
+
+/// Variant of [`apply_with_pool`] returning a bitmask of non-scalar `State` fields mutated.
+pub(crate) fn apply_with_pool_tracked<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    action: Action,
+    rng: &mut R,
+) -> u16 {
+    let mut dirty = 0u16;
     let inst = match action {
         Action::Rest => {
             s.stamina = (s.stamina + REST_HEAL).min(s.max_stamina);
-            fire_triggers(s, rng, TriggerEvent::Skip, "", 0, None, None, 0, None, false);
+            fire_triggers(s, pool, rng, TriggerEvent::Skip, "", 0, None, None, 0, None, false, &mut dirty);
             s.turn_over = true;
-            return;
+            return dirty;
         }
         Action::Drink(slot) => {
             if let Some(drink) = s.drinks.get_mut(slot).and_then(Option::take) {
-                run_effects_inner(s, &drink.effects, rng, None, 0, None, false, false);
+                dirty |= DIRTY_DRINKS;
+                run_effects_inner(s, pool, &drink.effects, rng, None, 0, None, false, false, &mut dirty);
                 check_lesson_done(s);
             }
-            return;
+            return dirty;
         }
         Action::Play(i) => i,
     };
 
     let cid = s.cards[inst];
-    let cost = stamina_cost(s, inst);
+    let card = pool.get(cid);
+    let cost = stamina_cost_for(s, inst, card);
     if let Some((v, uses)) = s.next_cost {
-        if next_cost_matches(s.pool.get(cid), &s.next_cost_filter) {
+        if next_cost_matches(card, &s.next_cost_filter) {
             if uses > 1 {
                 s.next_cost = Some((v, uses - 1));
             } else {
                 s.next_cost = None;
-                s.next_cost_filter.clear();
+                if !s.next_cost_filter.is_empty() {
+                    s.next_cost_filter.clear();
+                    dirty |= DIRTY_COLD;
+                }
             }
         }
     }
 
-    let pool_clone = Arc::clone(&s.pool);
-    let card = pool_clone.get(cid);
     let (direct, card_type, once) = (card.direct, card.card_type, card.once);
 
     if direct {
         s.stamina -= cost;
         s.consumed_stamina += cost;
         if cost > 0 {
-            fire_triggers(s, rng, TriggerEvent::CostStamina, "", 0, None, None, 0, None, false);
-            fire_triggers(s, rng, TriggerEvent::LoseStamina, "", 0, None, None, 0, None, true);
+            fire_triggers(s, pool, rng, TriggerEvent::CostStamina, "", 0, None, None, 0, None, false, &mut dirty);
+            fire_triggers(s, pool, rng, TriggerEvent::LoseStamina, "", 0, None, None, 0, None, true, &mut dirty);
         }
     } else {
         let g = s.genki.min(cost);
@@ -2479,7 +2850,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         s.stamina -= hp_paid;
         s.consumed_stamina += hp_paid;
         if hp_paid > 0 {
-            fire_triggers(s, rng, TriggerEvent::CostStamina, "", 0, None, None, 0, None, false);
+            fire_triggers(s, pool, rng, TriggerEvent::CostStamina, "", 0, None, None, 0, None, false, &mut dirty);
         }
     }
 
@@ -2487,7 +2858,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         for &(res, amt) in &card.res_costs {
             consume_res(s, res, res_cost_amount(s, amt));
         }
-        fire_triggers(s, rng, TriggerEvent::CostBuff, "", 0, Some(cid), Some(inst), 0, None, false);
+        fire_triggers(s, pool, rng, TriggerEvent::CostBuff, "", 0, Some(cid), Some(inst), 0, None, false, &mut dirty);
     }
 
     if s.stance == Some(StanceKind::Strength) && s.stance_level == 2 {
@@ -2495,6 +2866,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
     }
 
     remove_one_hand(&mut s.hand, inst);
+    dirty |= DIRTY_HAND;
     s.plays_left -= 1;
     s.cards_used += 1;
     s.turn_uses += 1;
@@ -2504,7 +2876,7 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         CardType::Trouble => {}
     }
 
-    fire_triggers(s, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), 0, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), 0, None, false, &mut dirty);
 
     let mut reps = 1;
     if let Some(first_rep) = s.repeat.first().copied() {
@@ -2515,31 +2887,35 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
             } else {
                 s.repeat[0].uses -= 1;
             }
+            dirty |= DIRTY_COLD;
         }
     }
 
     let before_trigger_id = s.next_trigger_id;
-    let first_genki_idx = s.pool.first_genki_idx(cid);
+    let first_genki_idx = pool.first_genki_idx(cid);
     let card_effects = &card.effects;
     for _ in 0..reps {
-        run_effects_inner(s, card_effects, rng, Some(inst), 0, first_genki_idx, true, false);
+        run_effects_inner(s, pool, card_effects, rng, Some(inst), 0, first_genki_idx, true, false, &mut dirty);
     }
 
     if !s.held.contains(&inst) {
         if once {
             s.removed.push(inst);
+            dirty |= DIRTY_REMOVED;
             if card_type == CardType::Trouble {
                 s.trouble -= 1;
             }
-            fire_triggers(s, rng, TriggerEvent::Removed, "", 0, None, None, 0, None, false);
+            fire_triggers(s, pool, rng, TriggerEvent::Removed, "", 0, None, None, 0, None, false, &mut dirty);
         } else {
             s.discard.push(inst);
+            dirty |= DIRTY_DISCARD;
         }
     }
 
-    fire_triggers(s, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), 0, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), 0, None, false, &mut dirty);
     fire_triggers(
         s,
+        pool,
         rng,
         TriggerEvent::EveryUse,
         "",
@@ -2549,53 +2925,85 @@ pub fn apply<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
         0,
         Some(before_trigger_id),
         false,
+        &mut dirty,
     );
 
     s.last_type = Some(card_type);
     if check_lesson_done(s) {
-        return;
+        return dirty;
     }
     if s.plays_left <= 0 {
         s.turn_over = true;
     }
+    dirty
 }
 
 /// Turn end without next-turn start (`sim.close_turn`). Returns `true` if a next turn should start.
 pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
-    let due: SmallVec<[Arc<[Effect]>; 4]> = s.delayed
-        .extract_if(.., |d| d.at_turn == s.turn && d.at_end)
-        .map(|d| d.effects)
-        .collect();
-    for eff in due {
-        if let Some(log) = &mut s.fired_log {
-            log.push(FiredRecord::Delayed {
-                at_turn: s.turn,
-                at_end: true,
-                effects: Arc::clone(&eff),
-            });
+    let pool = Arc::clone(&s.pool);
+    let mut dirty = 0u16;
+    close_turn_with_pool(s, &pool, rng, &mut dirty)
+}
+
+fn close_turn_with_pool<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+    dirty: &mut u16,
+) -> bool {
+    if !s.delayed.is_empty() {
+        let due: SmallVec<[Arc<[Effect]>; 4]> = s.delayed
+            .extract_if(.., |d| d.at_turn == s.turn && d.at_end)
+            .map(|d| d.effects)
+            .collect();
+        if !due.is_empty() {
+            *dirty |= DIRTY_DELAYED;
         }
-        apply_effects(s, &eff, rng, None, 0);
+        for eff in due {
+            if let Some(log) = &mut s.fired_log {
+                log.push(FiredRecord::Delayed {
+                    at_turn: s.turn,
+                    at_end: true,
+                    effects: Arc::clone(&eff),
+                });
+                *dirty |= DIRTY_COLD;
+            }
+            run_effects_inner(s, pool, &eff, rng, None, 0, None, false, false, dirty);
+        }
     }
 
-    fire_triggers(s, rng, TriggerEvent::TurnEnd, "", 0, None, None, 0, None, false);
+    fire_triggers(s, pool, rng, TriggerEvent::TurnEnd, "", 0, None, None, 0, None, false, dirty);
 
     if s.impression > 0 {
         if let Some(log) = &mut s.fired_log {
             log.push(FiredRecord::ImpressionHit);
+            *dirty |= DIRTY_COLD;
+        }
+        let mut extra_imp = 0.0;
+        let mut boost_imp = 0.0;
+        if !s.pct.is_empty() {
+            for e in &s.pct {
+                match e.kind {
+                    PctKind::ImpressionExtra => extra_imp += e.value,
+                    PctKind::BoostImpression => boost_imp += e.value,
+                    _ => {}
+                }
+            }
+        }
+        let imp_hits = (1 + extra_imp as i32).max(0);
+        for _ in 0..imp_hits {
+            if s.impression > 0 {
+                let base = s.impression as f64 * (1.0 + boost_imp / 100.0);
+                score_hit(s, base, 1.0, 1.0, 1.0);
+            }
         }
     }
 
-    let extra_imp = s.pct_sum(&PctKind::ImpressionExtra) as i32;
-    let imp_hits = (1 + extra_imp).max(0);
-    for _ in 0..imp_hits {
-        if s.impression > 0 {
-            let base = s.impression as f64 * (1.0 + s.pct_sum(&PctKind::BoostImpression) / 100.0);
-            score_hit(s, base, 1.0, 1.0, 1.0);
-        }
+    if !s.hand.is_empty() {
+        s.discard.extend_from_slice(&s.hand);
+        s.hand.clear();
+        *dirty |= DIRTY_HAND | DIRTY_DISCARD;
     }
-
-    s.discard.extend_from_slice(&s.hand);
-    s.hand.clear();
 
     if check_lesson_done(s) {
         return false;
@@ -2625,29 +3033,31 @@ pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
         }
     }
 
-    let mut next_no_tag = SmallVec::new();
-    for (tag, mut rem) in std::mem::take(&mut s.no_tag_buffs) {
-        if !s.fresh_no_tag.iter().any(|f| f == &tag) {
-            rem -= 1;
-        }
-        if rem > 0 {
-            next_no_tag.push((tag, rem));
-        }
-    }
-    s.no_tag_buffs = next_no_tag;
-
-    let mut next_pct = SmallVec::with_capacity(s.pct.len());
-    for mut entry in std::mem::take(&mut s.pct) {
-        if !entry.fresh {
-            if let Some(t) = entry.turns.as_mut() {
-                *t -= 1;
+    if !s.no_tag_buffs.is_empty() {
+        let mut next_no_tag = SmallVec::new();
+        for (tag, mut rem) in std::mem::take(&mut s.no_tag_buffs) {
+            if !s.fresh_no_tag.iter().any(|f| f == &tag) {
+                rem -= 1;
+            }
+            if rem > 0 {
+                next_no_tag.push((tag, rem));
             }
         }
-        if entry.turns.is_none_or(|t| t > 0) {
-            next_pct.push(entry);
-        }
+        s.no_tag_buffs = next_no_tag;
+        *dirty |= DIRTY_COLD;
     }
-    s.pct = next_pct;
+
+    if !s.pct.is_empty() {
+        s.pct.retain_mut(|entry| {
+            if !entry.fresh {
+                if let Some(t) = entry.turns.as_mut() {
+                    *t -= 1;
+                }
+            }
+            entry.turns.is_none_or(|t| t > 0)
+        });
+        *dirty |= DIRTY_PCT;
+    }
 
     if s.tbuff(TurnBuff::EnthusiasmExtend) == 0 {
         s.enthusiasm = 0;
@@ -2667,16 +3077,32 @@ pub fn close_turn<R: ExamRng>(s: &mut State, rng: &mut R) -> bool {
 
 /// Turn end followed by next turn start (`sim.end_turn`).
 pub fn end_turn<R: ExamRng>(s: &mut State, rng: &mut R) {
-    if close_turn(s, rng) {
-        start_turn(s, rng, false);
+    let pool = Arc::clone(&s.pool);
+    end_turn_with_pool(s, &pool, rng);
+}
+
+pub(crate) fn end_turn_with_pool<R: ExamRng>(s: &mut State, pool: &CardPool, rng: &mut R) {
+    let _ = end_turn_with_pool_tracked(s, pool, rng);
+}
+
+pub(crate) fn end_turn_with_pool_tracked<R: ExamRng>(
+    s: &mut State,
+    pool: &CardPool,
+    rng: &mut R,
+) -> u16 {
+    let mut dirty = 0u16;
+    if close_turn_with_pool(s, pool, rng, &mut dirty) {
+        start_turn_with_pool(s, pool, rng, false, &mut dirty);
     }
+    dirty
 }
 
 /// Play `action` and automatically advance the turn when `s.turn_over` (`sim.step`).
 pub fn step<R: ExamRng>(s: &mut State, action: Action, rng: &mut R) {
-    apply(s, action, rng);
+    let pool = Arc::clone(&s.pool);
+    apply_with_pool(s, &pool, action, rng);
     if s.turn_over && !s.done {
-        end_turn(s, rng);
+        end_turn_with_pool(s, &pool, rng);
     }
 }
 
@@ -2689,7 +3115,7 @@ pub fn add_stage(
     extra_draw: i32,
     now: usize,
 ) {
-    let opt_types: Option<Vec<Option<TurnType>>> =
+    let opt_types: Option<SmallVec<[Option<TurnType>; 32]>> =
         turn_types.map(|tts| tts.iter().copied().map(Some).collect());
     add_stage_opt(s, events, items, opt_types.as_deref(), extra_draw, now);
 }
@@ -2749,7 +3175,8 @@ fn schedule_stage_effects(s: &mut State, effects: &[Effect], at: usize, now: usi
                 turns,
                 per,
             } if kind == "metamorphosis" && at <= now => {
-                apply_buff(s, kind, *value, *turns, per);
+                let mut dirty = 0u16;
+                apply_buff(s, kind, *value, *turns, per, &mut dirty);
                 if s.meta == MetaPhase::Prep && now > s.meta_half {
                     s.meta = MetaPhase::Show;
                 }
@@ -2762,6 +3189,60 @@ fn schedule_stage_effects(s: &mut State, effects: &[Effect], at: usize, now: usi
                 });
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ceil_helpers_match_libm_exact() {
+        let mut xs = vec![
+            0.0,
+            -0.0,
+            1e-12,
+            -1e-12,
+            1e-9,
+            -1e-9,
+            1.0,
+            -1.0,
+            1.0 + 1e-12,
+            1.0 + 1e-9,
+            1.0 + 2e-9,
+            1.0 - 1e-12,
+            1.0 - 1e-9,
+            -1.0 + 1e-12,
+            -1.0 - 1e-12,
+            0.5,
+            -0.5,
+            2.3,
+            -2.3,
+            123456.789,
+            -123456.789,
+            (i32::MAX as f64) - 0.5,
+            (i32::MAX as f64),
+            (i32::MAX as f64) + 10.0,
+            (i32::MIN as f64) + 0.5,
+            (i32::MIN as f64),
+            (i32::MIN as f64) - 10.0,
+            4_503_599_627_370_495.5,
+            4_503_599_627_370_496.0,
+            -4_503_599_627_370_495.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for n in -200..=200 {
+            for frac in [-1e-8, -1e-9, -5e-10, 0.0, 5e-10, 1e-9, 1e-8, 0.25, 0.5, 0.75] {
+                xs.push(n as f64 + frac);
+            }
+        }
+        for x in xs {
+            assert_eq!(ceil_eps_i64(x), (x - 1e-9).ceil() as i64, "ceil_eps_i64({x:?})");
+            assert_eq!(ceil_eps_i32(x), (x - 1e-9).ceil() as i32, "ceil_eps_i32({x:?})");
+            assert_eq!(ceil_i32(x), x.ceil() as i32, "ceil_i32({x:?})");
         }
     }
 }

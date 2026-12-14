@@ -308,14 +308,40 @@ pub struct TriggerEntry {
 
 /// Ordered registrations with a conservative event mask. Expiration is processed
 /// on *any* event, even when no registration listens for that hook.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct TriggerList {
     entries: Vec<TriggerEntry>,
     hooks: u32,
     earliest_expiry: usize,
 }
 
+impl Default for TriggerList {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            hooks: 0,
+            earliest_expiry: usize::MAX,
+        }
+    }
+}
+
 impl TriggerList {
+    #[inline]
+    fn recompute_meta(&mut self) {
+        let mut hooks = 0u32;
+        let mut earliest = usize::MAX;
+        for entry in &self.entries {
+            hooks |= 1 << (entry.trigger.event as u32);
+            if let Some(exp) = entry.expiry {
+                if exp < earliest {
+                    earliest = exp;
+                }
+            }
+        }
+        self.hooks = hooks;
+        self.earliest_expiry = earliest;
+    }
+
     pub fn push(&mut self, entry: TriggerEntry) {
         if self.entries.is_empty() {
             self.earliest_expiry = usize::MAX;
@@ -328,23 +354,31 @@ impl TriggerList {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.hooks = 0;
+        self.earliest_expiry = usize::MAX;
     }
 
     pub fn remove(&mut self, pos: usize) -> TriggerEntry {
-        // Stale bits can only cause extra scans until the next insertion/reset.
-        self.entries.remove(pos)
+        let entry = self.entries.remove(pos);
+        // Keep hooks and earliest_expiry exact so removing an expired or one-shot
+        // trigger does not permanently disable the event mask for the rest of the battle.
+        self.recompute_meta();
+        entry
     }
 
+    #[inline]
     pub(crate) fn listens(&self, event: TriggerEvent, turn: usize) -> bool {
         !self.entries.is_empty()
             && (self.hooks & (1 << (event as u32)) != 0 || turn > self.earliest_expiry)
     }
 
     /// Only counters may change through this view.
+    #[inline]
     pub(crate) fn counters(&mut self) -> &mut [TriggerEntry] {
         &mut self.entries
     }
 
+    #[inline]
     fn copy_from(&mut self, src: &Self) {
         self.hooks = src.hooks;
         self.earliest_expiry = src.earliest_expiry;
@@ -365,7 +399,9 @@ impl TriggerList {
             dst.fired_this_turn = fired_this_turn;
             dst.replay_self = replay_self;
         }
-        self.entries.extend_from_slice(&src[self.len()..]);
+        if self.entries.len() < src.len() {
+            self.entries.extend_from_slice(&src[self.len()..]);
+        }
     }
 }
 
@@ -634,6 +670,112 @@ impl BattleUtility {
     }
 }
 
+/// Bitmask flags tracking which non-scalar `State` fields were mutated by an engine step,
+/// allowing sibling rollout states in `playout_with_policy` to restore only changed fields.
+pub(crate) const DIRTY_CARDS: u16 = 1 << 0;
+pub(crate) const DIRTY_MODS: u16 = 1 << 1;
+pub(crate) const DIRTY_DECK: u16 = 1 << 2;
+pub(crate) const DIRTY_HAND: u16 = 1 << 3;
+pub(crate) const DIRTY_DISCARD: u16 = 1 << 4;
+pub(crate) const DIRTY_REMOVED: u16 = 1 << 5;
+pub(crate) const DIRTY_HELD: u16 = 1 << 6;
+pub(crate) const DIRTY_MULTS: u16 = 1 << 7;
+pub(crate) const DIRTY_PCT: u16 = 1 << 8;
+pub(crate) const DIRTY_DELAYED: u16 = 1 << 9;
+pub(crate) const DIRTY_TRIGGERS: u16 = 1 << 10;
+pub(crate) const DIRTY_DRINKS: u16 = 1 << 11;
+pub(crate) const DIRTY_COLD: u16 = 1 << 12;
+pub(crate) const DIRTY_ALL: u16 = (1 << 13) - 1;
+
+#[inline]
+fn copy_smallvec_fast<A: smallvec::Array>(dst: &mut SmallVec<A>, src: &[A::Item])
+where
+    A::Item: Copy,
+{
+    let n = src.len();
+    let dlen = dst.len();
+    if n == dlen {
+        if n > 0 {
+            dst.copy_from_slice(src);
+        }
+    } else if n < dlen {
+        dst.truncate(n);
+        if n > 0 {
+            dst.copy_from_slice(src);
+        }
+    } else {
+        if dlen > 0 {
+            dst[..dlen].copy_from_slice(&src[..dlen]);
+        }
+        let extra = &src[dlen..];
+        if extra.len() <= 4 {
+            for &x in extra {
+                dst.push(x);
+            }
+        } else {
+            dst.extend_from_slice(extra);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn clone_cold_fields(dst: &mut State, src: &State) {
+    if !(dst.no_tag_buffs.is_empty() && src.no_tag_buffs.is_empty()) {
+        dst.no_tag_buffs.clone_from(&src.no_tag_buffs);
+    }
+    if !(dst.debuff_order.is_empty() && src.debuff_order.is_empty()) {
+        dst.debuff_order.clone_from(&src.debuff_order);
+    }
+    if !(dst.fresh_no_tag.is_empty() && src.fresh_no_tag.is_empty()) {
+        dst.fresh_no_tag.clone_from(&src.fresh_no_tag);
+    }
+    if !(dst.repeat.is_empty() && src.repeat.is_empty()) {
+        copy_smallvec_fast(&mut dst.repeat, &src.repeat);
+    }
+    if !(dst.next_cost_filter.is_empty() && src.next_cost_filter.is_empty()) {
+        dst.next_cost_filter.clone_from(&src.next_cost_filter);
+    }
+    if !(dst.whim.is_empty() && src.whim.is_empty()) {
+        copy_smallvec_fast(&mut dst.whim, &src.whim);
+    }
+    if !(dst.forced.is_empty() && src.forced.is_empty()) {
+        dst.forced.clone_from(&src.forced);
+    }
+    if !(dst.chosen.is_empty() && src.chosen.is_empty()) {
+        dst.chosen.clone_from(&src.chosen);
+    }
+    if !(dst.skipped.is_empty() && src.skipped.is_empty()) {
+        dst.skipped.clone_from(&src.skipped);
+    }
+    if !(dst.fired_log.is_none() && src.fired_log.is_none()) {
+        dst.fired_log.clone_from(&src.fired_log);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn clone_shared_arcs(dst: &mut State, src: &State) {
+    if !Arc::ptr_eq(&dst.pool, &src.pool) {
+        dst.pool = Arc::clone(&src.pool);
+    }
+    match (dst.reshuffle_u.as_ref(), src.reshuffle_u.as_ref()) {
+        (None, None) => {}
+        (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+        _ => dst.reshuffle_u = src.reshuffle_u.clone(),
+    }
+    match (dst.utility.as_ref(), src.utility.as_ref()) {
+        (None, None) => {}
+        (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+        _ => dst.utility = src.utility.clone(),
+    }
+    match (dst.support_upgrades.as_ref(), src.support_upgrades.as_ref()) {
+        (None, None) => {}
+        (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+        _ => dst.support_upgrades = src.support_upgrades.clone(),
+    }
+}
+
 /// Flat, allocation-light battle state mirroring `server/gk/exam/sim.py:State`.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -646,7 +788,7 @@ pub struct State {
     pub hand: SmallVec<[usize; 8]>,
     pub discard: SmallVec<[usize; 32]>,
     pub removed: SmallVec<[usize; 16]>,
-    pub held: SmallVec<[usize; 8]>,
+    pub held: SmallVec<[usize; 4]>,
 
     pub turn: usize,
     pub max_turns: usize,
@@ -675,15 +817,15 @@ pub struct State {
     pub stance_changes: u16,
 
     pub tbuff: [i32; TURN_BUFF_COUNT],
-    pub no_tag_buffs: SmallVec<[(String, i32); 4]>,
+    pub no_tag_buffs: SmallVec<[(String, i32); 1]>,
     pub cost_cut: i32,
     pub debuff_immune: i32,
-    pub debuff_order: SmallVec<[String; 8]>,
-    pub pct: SmallVec<[PctEntry; 16]>,
+    pub debuff_order: SmallVec<[String; 2]>,
+    pub pct: SmallVec<[PctEntry; 8]>,
 
     pub fresh_res: u8,
     pub fresh_tbuff: u16,
-    pub fresh_no_tag: SmallVec<[String; 4]>,
+    pub fresh_no_tag: SmallVec<[String; 1]>,
 
     pub plays_left: i32,
     pub cards_used: i32,
@@ -694,7 +836,7 @@ pub struct State {
     pub delayed: Vec<DelayedEntry>,
     pub triggers: TriggerList,
     pub next_trigger_id: u64,
-    pub repeat: SmallVec<[RepeatEntry; 4]>,
+    pub repeat: SmallVec<[RepeatEntry; 2]>,
     pub next_cost: Option<(i32, i32)>,
     pub next_cost_filter: String,
 
@@ -706,7 +848,7 @@ pub struct State {
     pub meta: MetaPhase,
     pub meta_half: usize,
     pub unfresh: bool,
-    pub whim: SmallVec<[(usize, i32); 8]>,
+    pub whim: SmallVec<[(usize, i32); 1]>,
     pub known: usize,
     /// Continuous-stream backward Fisher-Yates `[lo, hi)` intervals for reshuffle prediction.
     pub reshuffle_u: Option<Arc<[(f64, f64)]>>,
@@ -766,11 +908,16 @@ impl State {
 
     #[inline]
     pub fn pct_sum(&self, kind: &PctKind) -> f64 {
-        self.pct
-            .iter()
-            .filter(|e| &e.kind == kind)
-            .map(|e| e.value)
-            .sum()
+        if self.pct.is_empty() {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        for e in &self.pct {
+            if &e.kind == kind {
+                sum += e.value;
+            }
+        }
+        sum
     }
 
     pub fn add_pct(&mut self, kind: PctKind, value: f64, turns: Option<i32>) {
@@ -782,7 +929,11 @@ impl State {
         });
     }
 
+    #[inline]
     pub fn whim_cost(&self, inst: usize) -> Option<i32> {
+        if self.whim.is_empty() {
+            return None;
+        }
         self.whim
             .iter()
             .find(|&&(i, _)| i == inst)
@@ -836,6 +987,13 @@ impl State {
     /// same allocation. Uses exhaustive destructuring so adding a field to `State` is caught at
     /// compile time.
     pub fn clone_from_state(&mut self, src: &State) {
+        self.clone_from_state_masked(src, DIRTY_ALL);
+    }
+
+    /// Copy all scalar fields plus only the non-scalar fields flagged in `mask` from `src`.
+    /// Callers passing `mask != DIRTY_ALL` guarantee that all unflagged fields already match `src`.
+    #[inline]
+    pub(crate) fn clone_from_state_masked(&mut self, src: &State, mask: u16) {
         let State {
             pool,
             cards,
@@ -913,31 +1071,9 @@ impl State {
             support_spent,
         } = self;
 
-        if !Arc::ptr_eq(pool, &src.pool) {
-            *pool = Arc::clone(&src.pool);
-        }
-        cards.clear();
-        cards.extend_from_slice(&src.cards);
-        mods.clear();
-        mods.extend_from_slice(&src.mods);
-        deck.clear();
-        deck.extend_from_slice(&src.deck);
-        hand.clear();
-        hand.extend_from_slice(&src.hand);
-        discard.clear();
-        discard.extend_from_slice(&src.discard);
-        removed.clear();
-        removed.extend_from_slice(&src.removed);
-        held.clear();
-        held.extend_from_slice(&src.held);
-
+        // Contiguous scalar copies grouped together so LLVM can coalesce loads/stores.
         *turn = src.turn;
         *max_turns = src.max_turns;
-        mults.clear();
-        mults.extend_from_slice(&src.mults);
-        turn_types.clear();
-        turn_types.extend_from_slice(&src.turn_types);
-
         *score = src.score;
         *stamina = src.stamina;
         *max_stamina = src.max_stamina;
@@ -953,52 +1089,22 @@ impl State {
         *consumed_genki = src.consumed_genki;
         *consumed_impression = src.consumed_impression;
         *consumed_stamina = src.consumed_stamina;
-
         *stance = src.stance;
         *stance_level = src.stance_level;
         *stance_counts = src.stance_counts;
         *stance_changes = src.stance_changes;
-
         *tbuff = src.tbuff;
-        if !(no_tag_buffs.is_empty() && src.no_tag_buffs.is_empty()) {
-            no_tag_buffs.clone_from(&src.no_tag_buffs);
-        }
         *cost_cut = src.cost_cut;
         *debuff_immune = src.debuff_immune;
-        if !(debuff_order.is_empty() && src.debuff_order.is_empty()) {
-            debuff_order.clone_from(&src.debuff_order);
-        }
-        if !(pct.is_empty() && src.pct.is_empty()) {
-            pct.clone_from(&src.pct);
-        }
-
         *fresh_res = src.fresh_res;
         *fresh_tbuff = src.fresh_tbuff;
-        if !(fresh_no_tag.is_empty() && src.fresh_no_tag.is_empty()) {
-            fresh_no_tag.clone_from(&src.fresh_no_tag);
-        }
-
         *plays_left = src.plays_left;
         *cards_used = src.cards_used;
         *turn_uses = src.turn_uses;
         *turn_active_uses = src.turn_active_uses;
         *turn_mental_uses = src.turn_mental_uses;
-
-        if !(delayed.is_empty() && src.delayed.is_empty()) {
-            delayed.clone_from(&src.delayed);
-        }
-        if !(triggers.is_empty() && src.triggers.is_empty()) {
-            triggers.copy_from(&src.triggers);
-        }
         *next_trigger_id = src.next_trigger_id;
-        if !(repeat.is_empty() && src.repeat.is_empty()) {
-            repeat.clone_from(&src.repeat);
-        }
         *next_cost = src.next_cost;
-        if !(next_cost_filter.is_empty() && src.next_cost_filter.is_empty()) {
-            next_cost_filter.clone_from(&src.next_cost_filter);
-        }
-
         *turn_over = src.turn_over;
         *done = src.done;
         *trouble = src.trouble;
@@ -1007,27 +1113,69 @@ impl State {
         *meta = src.meta;
         *meta_half = src.meta_half;
         *unfresh = src.unfresh;
-        if !(whim.is_empty() && src.whim.is_empty()) {
-            whim.clone_from(&src.whim);
-        }
         *known = src.known;
-        match (reshuffle_u.as_ref(), src.reshuffle_u.as_ref()) {
-            (None, None) => {}
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
-            _ => *reshuffle_u = src.reshuffle_u.clone(),
-        }
         *reshuffle_pos = src.reshuffle_pos;
+        *is_lesson = src.is_lesson;
+        *clear_score = src.clear_score;
+        *perfect_score = src.perfect_score;
+        *support_spent = src.support_spent;
 
-        if !(forced.is_empty() && src.forced.is_empty()) {
-            forced.clone_from(&src.forced);
+        if mask & DIRTY_CARDS != 0 {
+            copy_smallvec_fast(cards, &src.cards);
         }
-        if !(chosen.is_empty() && src.chosen.is_empty()) {
-            chosen.clone_from(&src.chosen);
+        if mask & DIRTY_MODS != 0 {
+            copy_smallvec_fast(mods, &src.mods);
         }
-        if !(skipped.is_empty() && src.skipped.is_empty()) {
-            skipped.clone_from(&src.skipped);
+        if mask & DIRTY_DECK != 0 {
+            copy_smallvec_fast(deck, &src.deck);
         }
-        if !(drinks.is_empty() && src.drinks.is_empty()) {
+        if mask & DIRTY_HAND != 0 {
+            copy_smallvec_fast(hand, &src.hand);
+        }
+        if mask & DIRTY_DISCARD != 0 {
+            copy_smallvec_fast(discard, &src.discard);
+        }
+        if mask & DIRTY_REMOVED != 0 {
+            copy_smallvec_fast(removed, &src.removed);
+        }
+        if mask & DIRTY_HELD != 0 {
+            copy_smallvec_fast(held, &src.held);
+        }
+        if mask & DIRTY_MULTS != 0 {
+            copy_smallvec_fast(mults, &src.mults);
+            copy_smallvec_fast(turn_types, &src.turn_types);
+        }
+        if mask & DIRTY_PCT != 0 && !(pct.is_empty() && src.pct.is_empty()) {
+            pct.truncate(src.pct.len());
+            for (dst, entry) in pct.iter_mut().zip(&src.pct) {
+                if dst.kind != entry.kind {
+                    dst.kind.clone_from(&entry.kind);
+                }
+                dst.value = entry.value;
+                dst.turns = entry.turns;
+                dst.fresh = entry.fresh;
+            }
+            if pct.len() < src.pct.len() {
+                pct.extend(src.pct[pct.len()..].iter().cloned());
+            }
+        }
+        if mask & DIRTY_DELAYED != 0 && !(delayed.is_empty() && src.delayed.is_empty()) {
+            delayed.truncate(src.delayed.len());
+            for (dst, entry) in delayed.iter_mut().zip(&src.delayed) {
+                dst.at_turn = entry.at_turn;
+                dst.at_end = entry.at_end;
+                if !Arc::ptr_eq(&dst.effects, &entry.effects) {
+                    dst.effects = Arc::clone(&entry.effects);
+                }
+            }
+            if delayed.len() < src.delayed.len() {
+                delayed.extend_from_slice(&src.delayed[delayed.len()..]);
+            }
+        }
+        if mask & DIRTY_TRIGGERS != 0 && !(triggers.is_empty() && src.triggers.is_empty()) {
+            triggers.copy_from(&src.triggers);
+        }
+        if mask & DIRTY_DRINKS != 0 && !(drinks.is_empty() && src.drinks.is_empty()) {
             drinks.truncate(src.drinks.len());
             for (dst, slot) in drinks.iter_mut().zip(&src.drinks) {
                 match (&*dst, slot) {
@@ -1035,25 +1183,86 @@ impl State {
                     _ => *dst = slot.clone(),
                 }
             }
-            drinks.extend(src.drinks[drinks.len()..].iter().cloned());
+            if drinks.len() < src.drinks.len() {
+                drinks.extend(src.drinks[drinks.len()..].iter().cloned());
+            }
         }
-        *is_lesson = src.is_lesson;
-        *clear_score = src.clear_score;
-        *perfect_score = src.perfect_score;
-        if !(fired_log.is_none() && src.fired_log.is_none()) {
-            fired_log.clone_from(&src.fired_log);
+
+        let need_cold = (mask & DIRTY_COLD != 0)
+            && (!(no_tag_buffs.is_empty() && src.no_tag_buffs.is_empty())
+                || !(debuff_order.is_empty() && src.debuff_order.is_empty())
+                || !(fresh_no_tag.is_empty() && src.fresh_no_tag.is_empty())
+                || !(repeat.is_empty() && src.repeat.is_empty())
+                || !(next_cost_filter.is_empty() && src.next_cost_filter.is_empty())
+                || !(whim.is_empty() && src.whim.is_empty())
+                || !(forced.is_empty() && src.forced.is_empty())
+                || !(chosen.is_empty() && src.chosen.is_empty())
+                || !(skipped.is_empty() && src.skipped.is_empty())
+                || !(fired_log.is_none() && src.fired_log.is_none()));
+        let need_arcs = mask == DIRTY_ALL
+            && (!Arc::ptr_eq(pool, &src.pool)
+                || match (reshuffle_u.as_ref(), src.reshuffle_u.as_ref()) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    _ => true,
+                }
+                || match (utility.as_ref(), src.utility.as_ref()) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    _ => true,
+                }
+                || match (support_upgrades.as_ref(), src.support_upgrades.as_ref()) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    _ => true,
+                });
+
+        if need_cold {
+            clone_cold_fields(self, src);
         }
-        match (utility.as_ref(), src.utility.as_ref()) {
-            (None, None) => {}
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
-            _ => *utility = src.utility.clone(),
+        if need_arcs {
+            clone_shared_arcs(self, src);
         }
-        match (support_upgrades.as_ref(), src.support_upgrades.as_ref()) {
-            (None, None) => {}
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
-            _ => *support_upgrades = src.support_upgrades.clone(),
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_assert_eq_state(&self, other: &State) {
+        debug_assert!(Arc::ptr_eq(&self.pool, &other.pool), "pool mismatch");
+        debug_assert_eq!(self.cards, other.cards, "cards mismatch");
+        debug_assert_eq!(self.mods, other.mods, "mods mismatch");
+        debug_assert_eq!(self.deck, other.deck, "deck mismatch");
+        debug_assert_eq!(self.hand, other.hand, "hand mismatch");
+        debug_assert_eq!(self.discard, other.discard, "discard mismatch");
+        debug_assert_eq!(self.removed, other.removed, "removed mismatch");
+        debug_assert_eq!(self.held, other.held, "held mismatch");
+        debug_assert_eq!(self.mults, other.mults, "mults mismatch");
+        debug_assert_eq!(self.turn_types, other.turn_types, "turn_types mismatch");
+        debug_assert_eq!(self.no_tag_buffs, other.no_tag_buffs, "no_tag_buffs mismatch");
+        debug_assert_eq!(self.debuff_order, other.debuff_order, "debuff_order mismatch");
+        debug_assert_eq!(self.pct, other.pct, "pct mismatch");
+        debug_assert_eq!(self.fresh_no_tag, other.fresh_no_tag, "fresh_no_tag mismatch");
+        debug_assert_eq!(self.delayed, other.delayed, "delayed mismatch");
+        debug_assert_eq!(&*self.triggers, &*other.triggers, "triggers mismatch");
+        debug_assert_eq!(self.triggers.hooks, other.triggers.hooks, "triggers.hooks mismatch");
+        debug_assert_eq!(
+            self.triggers.earliest_expiry, other.triggers.earliest_expiry,
+            "triggers.earliest_expiry mismatch"
+        );
+        debug_assert_eq!(self.repeat, other.repeat, "repeat mismatch");
+        debug_assert_eq!(self.next_cost_filter, other.next_cost_filter, "next_cost_filter mismatch");
+        debug_assert_eq!(self.whim, other.whim, "whim mismatch");
+        debug_assert_eq!(self.forced, other.forced, "forced mismatch");
+        debug_assert_eq!(self.chosen, other.chosen, "chosen mismatch");
+        debug_assert_eq!(self.skipped, other.skipped, "skipped mismatch");
+        debug_assert_eq!(self.drinks.len(), other.drinks.len(), "drinks.len mismatch");
+        for (a, b) in self.drinks.iter().zip(&other.drinks) {
+            debug_assert_eq!(
+                a.as_ref().map(|x| x.name.as_str()),
+                b.as_ref().map(|x| x.name.as_str()),
+                "drinks slot mismatch"
+            );
         }
-        *support_spent = src.support_spent;
+        debug_assert_eq!(self.fired_log, other.fired_log, "fired_log mismatch");
     }
 
     pub fn summary(&self) -> String {
@@ -1090,5 +1299,46 @@ impl State {
             hand_names,
             drinks_suffix
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_list_recomputes_hooks_and_expiry_on_remove() {
+        let mut list = TriggerList::default();
+        let make = |id: u64, event: TriggerEvent, expiry: Option<usize>| TriggerEntry {
+            id,
+            trigger: Arc::new(TriggerData {
+                event,
+                then: Vec::new(),
+                filter: String::new(),
+                n: 0,
+                limit: None,
+                turns: None,
+                cond: None,
+                until: None,
+                direct: false,
+            }),
+            left: None,
+            expiry,
+            count: 0,
+            owner: None,
+            per_turn: None,
+            fired_this_turn: 0,
+            replay_self: false,
+        };
+        list.push(make(1, TriggerEvent::TurnStart, Some(3)));
+        list.push(make(2, TriggerEvent::Use, None));
+
+        assert!(list.listens(TriggerEvent::Gain, 4));
+        assert!(list.listens(TriggerEvent::TurnStart, 2));
+        list.remove(0);
+        // After removing the expired TurnStart trigger, neither stale expiry nor TurnStart hook remains.
+        assert!(!list.listens(TriggerEvent::Gain, 4));
+        assert!(!list.listens(TriggerEvent::TurnStart, 4));
+        assert!(list.listens(TriggerEvent::Use, 4));
     }
 }
