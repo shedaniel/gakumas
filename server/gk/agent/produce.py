@@ -4853,8 +4853,11 @@ def scout_scene(
         return result
 
     if info.kind == "card_pick":
-        if (not v.dialog and any("スキルカード獲得" in norm(e.text) and "上昇" in norm(e.text)
-                                 for e in v.elements)
+        if (not v.dialog
+                and any(
+                    ("スキルカード獲得時" in (t + t) or ("スキルカード獲得" in (t + t) and "上昇" in t))
+                    for e in v.elements if (t := norm(e.text))
+                )
                 and any(norm(e.text) == "受け取る" and e.state == "dim" for e in v.all("button"))):
             result.update(screen="popup_reward", recommendation={"action": "wait_reward_transition"})
             return result

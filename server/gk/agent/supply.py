@@ -130,7 +130,7 @@ def drink_transition(view, state, report):
     rec = last.get("recommendation") or {}
     if last.get("week") != state.week or last.get("dry_run") or not last.get("ts") or view.ts <= last["ts"]:
         return None
-    if any("Pドリンク獲得時" in text for text in labels):
+    if any("Pドリンク獲得時" in (text + text) for text in labels):
         report.update(screen="popup_reward", recommendation={"action": "wait_reward_transition"})
         return report
     name = rec.get("pick")

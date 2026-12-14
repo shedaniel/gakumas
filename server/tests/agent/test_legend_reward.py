@@ -347,3 +347,71 @@ def test_unnamed_reveal_tile_over_dim_confirm_is_receipt_only(monkeypatch):
         out = produce.scout_scene(neg_view, make_state(terminal_version=0))
         assert out["screen"] == "card_pick"
         assert not out["recommendation"].get("receipt_only")
+
+
+def test_wrapped_support_trigger_banner_waits_for_reward_transition(monkeypatch):
+    from gk.agent import terminal
+
+    def base_chrome():
+        return [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "Da.レッスン", "secondary"),
+            El("button", (0.7352, 0.0187, 0.2222, 0.0917), "300 審査基準", "secondary"),
+            El("button", (0.1093, 0.8156, 0.1389, 0.0250), "あと1回", "dim"),
+            El("button", (0.3241, 0.8260, 0.3537, 0.0615), "受け取る", "dim"),
+            El("text", (0.4556, 0.0406, 0.1426, 0.0260), "45/45"),
+            El("text", (0.5148, 0.0740, 0.0944, 0.0271), "110"),
+            El("text", (0.7889, 0.8146, 0.1259, 0.0260), "あと3回"),
+            El("text", (0.1204, 0.8458, 0.1574, 0.0219), "カード除去"),
+            El("text", (0.8037, 0.8458, 0.0926, 0.0229), "再抽選"),
+            El("tile", (0.2185, 0.6417, 0.1796, 0.1000), "アドリブ", tile_class="card"),
+            El("tile", (0.4130, 0.6417, 0.1796, 0.1000), "仕切り直し", tile_class="card"),
+            El("tile", (0.6056, 0.6417, 0.1778, 0.1000), "楽観的", tile_class="card"),
+        ]
+
+    seq14_syn = View(
+        [
+            *base_chrome(),
+            El("button", (0.0370, 0.3417, 0.6315, 0.0938), "得時、ビジュアル上昇+2 アクティブスキルカード獲", "secondary"),
+            El("button", (0.0370, 0.4448, 0.6315, 0.0927), "得時、ダンス上昇+2 アクティブスキルカード獲", "secondary"),
+        ],
+        ts=200.0,
+    )
+    non_stat_syn = View(
+        [
+            *base_chrome(),
+            El("button", (0.0370, 0.3417, 0.6315, 0.0938), "得時、体力回復2 スキルカード獲", "secondary"),
+        ],
+        ts=201.0,
+    )
+    positives = [seq14_syn, non_stat_syn]
+    ev_path = CONFIG.data / "produce/evidence/20261214-211251-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if ev_path.is_file():
+        for raw in ev_path.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene" and row.get("seq") == 14:
+                positives.append(produce._as_view(row["scene"]))
+
+    monkeypatch.setattr(terminal, "evaluate", lambda *a, **kw: pytest.fail("ranked fading offers behind support trigger banner"))
+    for view in positives:
+        st = produce.ProduceState("wrapped-trigger-test", week=4, idol=IDOL, dry_run=False, terminal_version=1)
+        out = produce.scout_scene(view, st)
+        assert out["screen"] == "popup_reward"
+        assert out["recommendation"] == {"action": "wait_reward_transition"}
+        assert out["planned_tap"] is None
+
+    monkeypatch.setattr(
+        produce,
+        "_card_offer_decision",
+        lambda state, cp, names, deals, view: ([produce.produce_pick.PickEval(names[0], 100.0, 10.0, 0.6, 1.0)], None),
+    )
+    normal_header_view = View(
+        [
+            *base_chrome(),
+            El("text", (0.3500, 0.2500, 0.3000, 0.0300), "スキルカード獲得"),
+        ],
+        ts=205.0,
+    )
+    st_neg = produce.ProduceState("normal-header-test", week=4, idol=IDOL, dry_run=False, terminal_version=0)
+    neg_out = produce.scout_scene(normal_header_view, st_neg)
+    assert neg_out["screen"] == "card_pick"
+    assert neg_out["recommendation"]["action"] == "select_card"

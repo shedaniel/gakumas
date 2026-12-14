@@ -432,3 +432,42 @@ def test_resume_unknown_lesson_drink_receipt_retries_transient_ocr_drop(tmp_path
     assert bad_result == "stopped safely: unverified receipt (missing matching reward transition)"
     assert seen_scenes == 4
     assert not bad_run.taps
+
+
+def test_supply_drink_transition_handles_wrapped_support_trigger_banner():
+    from gk.agent import supply
+    from gk.agent.scene import El, View
+
+    st = produce.ProduceState(
+        run_id="wrapped-drink-trigger",
+        campaign_origin="origin",
+        week=5,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        drinks=["烏龍茶"],
+        history=[
+            {
+                "week": 5,
+                "ts": 10.0,
+                "screen": "drink_pick",
+                "recommendation": {
+                    "action": "confirm_drink",
+                    "pick": "烏龍茶",
+                    "resulting_drinks": ["烏龍茶"],
+                },
+                "planned_tap": {"label": "受け取る"},
+            }
+        ],
+    )
+    view = View(
+        [
+            El("text", (0.0940, 0.0280, 0.1200, 0.0210), "活動支給"),
+            El("button", (0.3240, 0.8260, 0.3540, 0.0610), "受け取る", "dim"),
+            El("button", (0.0370, 0.3420, 0.6310, 0.0940), "得時、ダンス上昇+4 Pドリンク獲", "secondary"),
+        ],
+        ts=12.0,
+    )
+    out = supply.drink_transition(view, st, {"screen": "drink_pick"})
+    assert out is not None
+    assert out["screen"] == "popup_reward"
+    assert out["recommendation"] == {"action": "wait_reward_transition"}
