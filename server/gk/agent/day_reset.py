@@ -1,4 +1,5 @@
-"""Guarded passage from the daily reset to the same final or result."""
+"""Guarded passage from the daily reset to the same campaign, final, or result."""
+import asyncio
 from pathlib import Path
 import json
 import time
@@ -11,8 +12,31 @@ def interruption(v):
     labels={norm(e.text) for e in v.elements}
     if not {"日付変更","日付が変わりました。"}<=labels:
         return None
-    hits=[e for e in v.all("button") if norm(e.text) in ("×タイトルへ","タイトルへ","Xタイトルへ") and e.state=="secondary"]
+    hits=[
+        e for e in v.all("button")
+        if norm(e.text).replace("ヘ","へ") in ("×タイトルへ","タイトルへ","Xタイトルへ")
+        and e.state=="secondary"
+    ]
     return hits[0] if len(hits)==1 else None
+
+
+def midrun_evidence(root,st,source):
+    if not source or Path(source).name!=source or st.campaign_parent!=source or not st.campaign_origin:
+        raise ValueError("no matching mid-run campaign checkpoint")
+    row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+    history=row.get("history") or []
+    if (row.get("status")!="stopped" or row.get("dry_run") or row.get("post_produce")
+            or row.get("campaign_origin")!=st.campaign_origin or row.get("week")!=st.week
+            or not st.week or not st.total_weeks or not 1<=int(st.week)<=int(st.total_weeks)
+            or not history or history[-1].get("screen")=="lesson_or_exam"):
+        raise ValueError("wrong mid-run checkpoint")
+    return {
+        "mode":"midrun",
+        "source":source,
+        "origin":st.campaign_origin,
+        "week":st.week,
+        "updated_at":row["updated_at"],
+    }
 
 
 def evidence(root,st,source):
@@ -61,8 +85,20 @@ def step(v):
 
 async def recover(r,root,st,guard,source,view):
     from gk.agent import produce as p
-    campaign_state.restore(root,st,expected_id=source,interrupted_battle=True)
-    info=evidence(root,st,source)
+    if not source or Path(source).name!=source:
+        raise ValueError("invalid campaign source")
+    row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+    is_final=(
+        row.get("status")=="failed"
+        and row.get("week")==row.get("total_weeks")
+        and (row.get("history") or [{}])[-1].get("screen")=="lesson_or_exam"
+    )
+    if is_final:
+        campaign_state.restore(root,st,expected_id=source,interrupted_battle=True)
+        info=evidence(root,st,source)
+    else:
+        campaign_state.restore(root,st,expected_id=source,interrupted_battle=False)
+        info=midrun_evidence(root,st,source)
     mark=root/"produce"/"reviews"/(source+".rollover.json")
     if mark.exists():
         if json.loads(mark.read_text())!=info:
@@ -70,16 +106,22 @@ async def recover(r,root,st,guard,source,view):
     elif not interruption(view):
         raise ValueError("expected exact day-change screen")
     sent=set()
+    login_taps=0
     blank=0
     for _ in range(90):
         if guard.classify(view).dangerous:
             raise ValueError("unsafe transition")
         event=step(view)
-        if event and event[0] not in sent:
+        if event and (event[0] not in sent if event[0]!="login" else login_taps<4):
             label,target=event
             fresh=await r.scene(lambda v:v.ts>view.ts and (label!="title" or bool(step(v)) or not is_title(v)),"verify daily reset control",timeout=35)
             again=step(fresh)
-            if (not again or again[0]!=label or (label!="title" and norm(again[1].text)!=norm(target.text))
+            same_text=(
+                again is not None and norm(again[1].text).replace("ヘ","へ")==norm(target.text).replace("ヘ","へ")
+                if label=="reset"
+                else (again is not None and norm(again[1].text)==norm(target.text))
+            )
+            if (not again or again[0]!=label or (label!="title" and not same_text)
                     or guard.classify(fresh).dangerous):
                 view=fresh
                 continue
@@ -89,15 +131,34 @@ async def recover(r,root,st,guard,source,view):
                 mark.parent.mkdir(exist_ok=True,parents=True)
                 with mark.open("x") as out:
                     json.dump(info,out)
-            await p.guarded_tap(r,guard,fresh,again[1],"return from daily reset to the existing final",
-                                state=st,data_dir=root)
-            sent.add(label)
+            tap_reason="return from daily reset to the existing final" if is_final else "return from daily reset to Produce"
+            await p.guarded_tap(r,guard,fresh,again[1],tap_reason,state=st,data_dir=root)
+            if label=="login":
+                login_taps+=1
+                await asyncio.sleep(1.5)
+            else:
+                sent.add(label)
             blank=0
             view=fresh
         elif not event:
-            if p._campaign_reopen(view) or p.inspect_produce_screen(view,guard=guard).kind in ("result","exam_ranking"):
+            kind=p.inspect_produce_screen(view,guard=guard).kind
+            if (
+                p._campaign_reopen(view)
+                or kind in ("result","exam_ranking")
+                or (
+                    not is_final
+                    and kind in ("week_schedule","event_choice","card_pick","drink_pick",
+                                 "popup_reward","upgrade_pick","change_pick")
+                    and not p._has_system_interrupt_text(view)
+                )
+            ):
                 return view
-            if view.elements and not p._has_loading_text(view) and not is_title(view):
+            if (
+                view.elements
+                and not p._has_loading_text(view)
+                and not p._is_loading_or_transition_scene(view)
+                and not is_title(view)
+            ):
                 blank+=1
                 if blank>=10:
                     raise ValueError("unrecognized daily transition")

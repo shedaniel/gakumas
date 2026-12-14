@@ -50,3 +50,187 @@ def test_ignore_only_proven_completed_trace(tmp_path):
     (root/"runs/end.json").write_text(json.dumps(row))
     assert reset.completed_trace(tmp_path,"end.jsonl")
     assert not reset.completed_trace(tmp_path,"other.jsonl")
+
+
+def test_midrun_day_reset_katakana_title_he_and_recovery(tmp_path, monkeypatch):
+    import asyncio
+    from gk.config import CONFIG
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+    monkeypatch.setenv("GK_DATA", str(CONFIG.data))
+
+    def make_reset_view(ts):
+        return View(
+            [
+                El("dialog", (0.037, 0.7365, 0.9278, 0.1708), "+"),
+                El("button", (0.037, 0.7365, 0.7667, 0.049), "日付変更", "dim"),
+                El("button", (0.037, 0.7906, 0.9278, 0.1167), "日付が変わりました。", "secondary"),
+                El("button", (0.3241, 0.876, 0.3537, 0.0625), "タイトルヘ", "secondary"),
+            ],
+            ts=ts,
+        )
+
+    archived_ev = CONFIG.data / "produce/evidence/20261214-200157-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    if archived_ev.is_file():
+        seq47 = next(
+            json.loads(line)
+            for line in archived_ev.read_text().splitlines()
+            if json.loads(line).get("seq") == 47
+        )
+        archived_view = produce._as_view(seq47["scene"])
+        ctrl = reset.interruption(archived_view)
+        assert ctrl is not None and ctrl.text == "タイトルヘ"
+
+    first = make_reset_view(1.0)
+    ctrl = reset.interruption(first)
+    assert ctrl is not None and ctrl.text == "タイトルヘ"
+
+    def make_title_view(ts):
+        return View(
+            [
+                El("text", (0.1, 0.9, 0.3, 0.03), "VER.1.0.0"),
+                El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+                El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+            ],
+            ts=ts,
+        )
+
+    def make_login_view(ts):
+        return View(
+            [
+                El("text", (0.2, 0.12, 0.6, 0.05), "LOGIN BONUS"),
+                El("text", (0.2, 0.18, 0.6, 0.05), "ログインボーナス"),
+            ],
+            ts=ts,
+        )
+
+    reopen_view = View(
+        [El("button", (0.65, 0.78, 0.28, 0.08), "プロデュース再開", "primary")],
+        ts=7.0,
+    )
+
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    source = "20261214-200157-初-legend-葛城リーリヤ_Agitato_"
+    (runs_dir / f"{source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 3,
+                "total_weeks": 18,
+                "stamina": 35,
+                "max_stamina": 45,
+                "p_points": 110,
+                "stats": {"vo": 230, "da": 305, "vi": 407},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["初星ホエイプロテイン"],
+                "campaign_origin": "origin-1",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "event_choice"}],
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    state = produce.ProduceState(
+        run_id="resumed",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run = _RunStub(
+        [
+            make_reset_view(2.0),
+            make_title_view(3.0),
+            make_title_view(4.0),
+            make_login_view(5.0),
+            make_login_view(6.0),
+            reopen_view,
+        ]
+    )
+    returned = asyncio.run(
+        reset.recover(run, tmp_path, state, produce.ProduceGuard(), source, first)
+    )
+    assert returned is reopen_view
+    assert state.drinks == ["初星ホエイプロテイン"]
+    assert [label for label, _ in run.taps] == ["タイトルヘ", "TAP TO START", "ログインボーナス"]
+    mark_path = tmp_path / "produce" / "reviews" / f"{source}.rollover.json"
+    assert mark_path.is_file()
+    mark_data = json.loads(mark_path.read_text())
+    assert mark_data["mode"] == "midrun"
+    assert mark_data["week"] == 3
+    assert reset.completed_trace(tmp_path, "any.jsonl") is False
+
+    # Safety negative check: stopped checkpoint ending in lesson_or_exam must raise without tapping.
+    bad_source = "20261214-200158-初-legend-葛城リーリヤ_Agitato_"
+    (runs_dir / f"{bad_source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": bad_source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 3,
+                "total_weeks": 18,
+                "stamina": 35,
+                "max_stamina": 45,
+                "p_points": 110,
+                "stats": {"vo": 230, "da": 305, "vi": 407},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["初星ホエイプロテイン"],
+                "campaign_origin": "origin-2",
+                "started_at": 300.0,
+                "updated_at": 400.0,
+                "history": [{"screen": "lesson_or_exam"}],
+            },
+            ensure_ascii=False,
+        )
+    )
+    bad_state = produce.ProduceState(
+        run_id="resumed-bad",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    bad_run = _RunStub([make_reset_view(2.0)])
+    with pytest.raises(ValueError, match="wrong mid-run checkpoint"):
+        asyncio.run(reset.recover(bad_run, tmp_path, bad_state, produce.ProduceGuard(), bad_source, first))
+    assert bad_run.taps == []
+    assert not (tmp_path / "produce" / "reviews" / f"{bad_source}.rollover.json").exists()
