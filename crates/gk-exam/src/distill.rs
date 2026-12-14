@@ -176,6 +176,7 @@ pub struct DistillModel {
     h2: usize,
     qmode: bool,
     fast_128_64: bool,
+    #[cfg_attr(not(any(target_arch = "x86", target_arch = "x86_64")), allow(dead_code))]
     use_avx2: bool,
     /// `[n_dense, h1]` row-major, folded `w1[i, j] / sd[i]`.
     w1_dense: AlignedF32Vec,
@@ -1060,6 +1061,9 @@ impl DistillModel {
                 got: vec![n_dense],
             });
         }
+        if nv == 0 {
+            return Err(DistillError::Format("vocab must be non-empty".to_string()));
+        }
         let nin = n_dense + 3 * emb_dim;
         if emb.len() != nv * emb_dim
             || w1.len() != nin * h1
@@ -1205,6 +1209,7 @@ impl DistillModel {
 
     #[inline]
     fn proj_offset(&self, v: usize, z: usize) -> usize {
+        let v = if v < self.nv { v } else { 0 };
         (v * 3 + z) * self.h1
     }
 
@@ -1222,6 +1227,7 @@ impl DistillModel {
 
     #[inline]
     unsafe fn proj_row_128(
+        &self,
         proj_base: *const f32,
         oov_slot: Option<usize>,
         map: &PoolVocabMap,
@@ -1235,6 +1241,7 @@ impl DistillModel {
             }
             None => {
                 let v = map.get(card_id);
+                let v = if v < self.nv { v } else { 0 };
                 proj_base.add((v * 3 + zone) * 128)
             }
         }
@@ -1252,11 +1259,12 @@ impl DistillModel {
         let total = s.deck.len() + s.hand.len() + s.discard.len() + s.held.len();
         let (proj_base, oov_slot) = self.proj_table_128(map);
         let cards = s.cards.as_slice();
+        let nv = self.nv;
         if total <= 64 {
             let mut buf = std::mem::MaybeUninit::<[*const f32; 64]>::uninit();
             let dst = buf.as_mut_ptr() as *mut *const f32;
             let mut n = 0usize;
-            // SAFETY: `total <= 64` and `proj_base` covers `[0..=oov_slot, 3, 128]` or `[0..nv, 3, 128]`.
+            // SAFETY: `total <= 64`, `nv > 0`, and `proj_base` covers `[0..=oov_slot, 3, 128]` or `[0..nv, 3, 128]`.
             unsafe {
                 match oov_slot {
                     Some(oov) => {
@@ -1284,21 +1292,25 @@ impl DistillModel {
                     None => {
                         for &inst in &s.deck {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             dst.add(n).write(proj_base.add((v * 3) * 128));
                             n += 1;
                         }
                         for &inst in &s.hand {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             dst.add(n).write(proj_base.add((v * 3 + 1) * 128));
                             n += 1;
                         }
                         for &inst in &s.discard {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             dst.add(n).write(proj_base.add((v * 3 + 2) * 128));
                             n += 1;
                         }
                         for &inst in &s.held {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             dst.add(n).write(proj_base.add((v * 3 + 2) * 128));
                             n += 1;
                         }
@@ -1327,14 +1339,17 @@ impl DistillModel {
                     None => {
                         for &inst in &s.deck {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             vec.push(proj_base.add((v * 3) * 128));
                         }
                         for &inst in &s.hand {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             vec.push(proj_base.add((v * 3 + 1) * 128));
                         }
                         for &inst in s.discard.iter().chain(s.held.iter()) {
                             let v = map.get(cards[inst]);
+                            let v = if v < nv { v } else { 0 };
                             vec.push(proj_base.add((v * 3 + 2) * 128));
                         }
                     }
@@ -1521,8 +1536,13 @@ impl DistillModel {
                 .unwrap();
             encode_dense(child, bd);
             Self::init_first_slot_meta(parent, child, slot, scratch);
-            let src_zones = scratch.base_a1_128[0].0.as_ptr();
-            let dst_slot = scratch.base_a1_128[slot].0.as_mut_ptr();
+            let (src_zones, dst_slot) = if slot == 0 {
+                let p = scratch.base_a1_128[0].0.as_mut_ptr();
+                (p as *const f32, p)
+            } else {
+                let (s0, s1) = scratch.base_a1_128.split_at_mut(1);
+                (s0[0].0.as_ptr(), s1[0].0.as_mut_ptr())
+            };
             // SAFETY: `use_avx2` verified AVX2 + FMA, `fast_128_64` verified h1 == 128, h2 == 64.
             return unsafe {
                 simd_x86::eval_first_sibling_128_64_avx2(
@@ -1765,18 +1785,18 @@ impl DistillModel {
             if cd != pd {
                 if cd.len() < pd.len() && &pd[..cd.len()] == cd {
                     for &inst in &pd[cd.len()..] {
-                        sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[inst], 0));
+                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 0));
                     }
                 } else if cd.len() > pd.len() && &cd[..pd.len()] == pd {
                     for &inst in &cd[pd.len()..] {
-                        add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 0));
+                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 0));
                     }
                 } else {
                     for &inst in pd {
-                        sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[inst], 0));
+                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 0));
                     }
                     for &inst in cd {
-                        add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 0));
+                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 0));
                     }
                 }
             }
@@ -1795,23 +1815,23 @@ impl DistillModel {
                     }
                     if pos == pl {
                         for &inst in &ch[pl..] {
-                            add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
+                            add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
                         }
                         handled = true;
                     } else if &ph[pos + 1..] == &ch[pos..pl - 1] {
-                        sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[ph[pos]], 1));
+                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[ph[pos]], 1));
                         for &inst in &ch[pl - 1..] {
-                            add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
+                            add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
                         }
                         handled = true;
                     }
                 }
                 if !handled {
                     for &inst in ph {
-                        sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[inst], 1));
+                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 1));
                     }
                     for &inst in ch {
-                        add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
+                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
                     }
                 }
             }
@@ -1822,18 +1842,18 @@ impl DistillModel {
             if cdis != pdis {
                 if cdis.len() > pdis.len() && &cdis[..pdis.len()] == pdis {
                     for &inst in &cdis[pdis.len()..] {
-                        add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
+                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
                     }
                 } else if cdis.len() < pdis.len() && &pdis[..cdis.len()] == cdis {
                     for &inst in &pdis[cdis.len()..] {
-                        sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
+                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
                     }
                 } else {
                     for &inst in pdis {
-                        sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
+                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
                     }
                     for &inst in cdis {
-                        add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
+                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
                     }
                 }
             }
@@ -1841,10 +1861,10 @@ impl DistillModel {
             let cheld = child.held.as_slice();
             if cheld != pheld {
                 for &inst in pheld {
-                    sub_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
+                    sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
                 }
                 for &inst in cheld {
-                    add_ptrs.push(Self::proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
+                    add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
                 }
             }
         }
@@ -2276,21 +2296,14 @@ impl DistillModel {
         if self.fast_128_64 {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             if self.use_avx2 {
-                let mut dense_uninit = std::mem::MaybeUninit::<Aligned96>::uninit();
-                // SAFETY: `encode_dense` initializes `0..N_DENSE`, and we zero `N_DENSE..96` below.
-                let dense_aligned = unsafe {
-                    let p = dense_uninit.as_mut_ptr() as *mut f32;
-                    let dst = &mut *(p as *mut [f32; N_DENSE]);
-                    encode_dense(s, dst);
-                    std::ptr::write_bytes(p.add(N_DENSE), 0, 96 - N_DENSE);
-                    dense_uninit.assume_init_ref()
-                };
+                let mut dense_aligned = Aligned96([0.0; 96]);
+                encode_dense(s, (&mut dense_aligned.0[..N_DENSE]).try_into().unwrap());
                 return self.with_state_zone_ptrs_128(s, map, |add_ptrs| {
                     // SAFETY: `use_avx2` verified AVX2 + FMA, `fast_128_64` verified h1 == 128, h2 == 64.
                     unsafe {
                         simd_x86::eval_single_128_64_avx2(
                             self.b1_eff.as_ptr(),
-                            dense_aligned,
+                            &dense_aligned,
                             self.w1_dense_lo.as_ptr(),
                             self.w1_dense_hi.as_ptr(),
                             add_ptrs,
@@ -2569,10 +2582,10 @@ mod simd_x86 {
         let mut n_ops = 0usize;
         let mut chunk = 0usize;
         while chunk < 96 {
-            let m0 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk)), zero, _CMP_NEQ_OQ)) as u32;
-            let m1 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk + 8)), zero, _CMP_NEQ_OQ)) as u32;
-            let m2 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk + 16)), zero, _CMP_NEQ_OQ)) as u32;
-            let m3 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk + 24)), zero, _CMP_NEQ_OQ)) as u32;
+            let m0 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk)), zero, _CMP_NEQ_UQ)) as u32;
+            let m1 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk + 8)), zero, _CMP_NEQ_UQ)) as u32;
+            let m2 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk + 16)), zero, _CMP_NEQ_UQ)) as u32;
+            let m3 = _mm256_movemask_ps(_mm256_cmp_ps(_mm256_load_ps(dp.add(chunk + 24)), zero, _CMP_NEQ_UQ)) as u32;
             let mut mask = m0 | (m1 << 8) | (m2 << 16) | (m3 << 24);
             while mask != 0 {
                 let b = mask.trailing_zeros() as usize;
@@ -3343,18 +3356,18 @@ mod tests {
         }
     }
 
-    fn make_synthetic_model(h1: usize, h2: usize, emb_dim: usize, qmode: bool) -> DistillModel {
+    fn make_synthetic_model_with_names(
+        names: Vec<String>,
+        h1: usize,
+        h2: usize,
+        emb_dim: usize,
+        qmode: bool,
+    ) -> DistillModel {
         let mut seed = 0x51a7_9e31u32;
         let mut next_f32 = |scale: f32| {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             ((seed as i32 as f32) / 2147483648.0) * scale
         };
-        let names: Vec<String> = vec![
-            "?", "hit", "draw_up", "buff_up", "stance_a", "stance_b", "filler", "extra",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
         let nv = names.len();
         let nin = N_DENSE + 3 * emb_dim;
         let w = DistillWeightsJson {
@@ -3374,6 +3387,16 @@ mod tests {
             qmode,
         };
         DistillModel::from_json_bytes(&serde_json::to_vec(&w).unwrap()).unwrap()
+    }
+
+    fn make_synthetic_model(h1: usize, h2: usize, emb_dim: usize, qmode: bool) -> DistillModel {
+        let names: Vec<String> = vec![
+            "?", "hit", "draw_up", "buff_up", "stance_a", "stance_b", "filler", "extra",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        make_synthetic_model_with_names(names, h1, h2, emb_dim, qmode)
     }
 
     fn find_qv2_path() -> Option<PathBuf> {
@@ -3762,6 +3785,101 @@ mod tests {
                 "generic h1=40 h2=20 child {i} diverged: inc={} full={}",
                 batch[i],
                 full
+            );
+        }
+    }
+
+    #[test]
+    fn nv_zero_rejected_and_mismatched_vocab_map_clamps_safely() {
+        let emb_dim = 16;
+        let h1 = 128;
+        let h2 = 64;
+        let nin = N_DENSE + 3 * emb_dim;
+        let zero_vocab = DistillWeightsJson {
+            names: Vec::new(),
+            emb: Vec::new(),
+            emb_dim,
+            w1: vec![0.0; nin * h1],
+            b1: vec![0.0; h1],
+            w2: vec![0.0; h1 * h2],
+            b2: vec![0.0; h2],
+            w3: vec![0.0; h2],
+            b3: 0.0,
+            mu: vec![0.0; N_DENSE],
+            sd: vec![1.0; N_DENSE],
+            ymu: 0.0,
+            ysd: 1.0,
+            qmode: true,
+        };
+        assert!(DistillModel::from_json_bytes(&serde_json::to_vec(&zero_vocab).unwrap()).is_err());
+        assert!(
+            DistillModel::from_raw_arrays(
+                Vec::new(),
+                &[],
+                0,
+                emb_dim,
+                &zero_vocab.w1,
+                &zero_vocab.b1,
+                &zero_vocab.w2,
+                &zero_vocab.b2,
+                &zero_vocab.w3,
+                zero_vocab.b3,
+                &zero_vocab.mu,
+                &zero_vocab.sd,
+                zero_vocab.ymu,
+                zero_vocab.ysd,
+                N_DENSE,
+                h1,
+                h2,
+                true,
+            )
+            .is_err()
+        );
+
+        let deck = vec![
+            make_card("hit", 2, vec![score_eff(20)]),
+            make_card("draw_up", 1, vec![Effect::Draw { n: 1 }]),
+            make_card("buff_up", 2, vec![gain_eff(Resource::Focus, 2.0)]),
+            make_card("stance_a", 1, vec![gain_eff(Resource::Genki, 5.0)]),
+        ];
+        let small_model = make_synthetic_model_with_names(vec!["?".to_string()], h1, h2, emb_dim, true);
+        let big_model = make_synthetic_model_with_names(
+            vec![
+                "?".to_string(),
+                "hit".to_string(),
+                "draw_up".to_string(),
+                "buff_up".to_string(),
+                "stance_a".to_string(),
+            ],
+            h1,
+            h2,
+            emb_dim,
+            true,
+        );
+        let (parent, children) = build_stress_parent_and_children(&deck, 99);
+        let big_map = big_model.map_pool(&parent.pool);
+        assert!(big_map.get(parent.cards[0]) >= 1);
+        let small_map = small_model.map_pool(&parent.pool);
+
+        let mut sc_big = DistillScratch::new(&small_model);
+        let mut sc_small = DistillScratch::new(&small_model);
+        assert_eq!(
+            small_model.raw_single(&parent, &big_map, &mut sc_big).to_bits(),
+            small_model.raw_single(&parent, &small_map, &mut sc_small).to_bits()
+        );
+
+        small_model.prepare_base(&parent, &big_map, &mut sc_big);
+        small_model.prepare_base(&parent, &small_map, &mut sc_small);
+        for (ci, child) in children.iter().enumerate() {
+            assert_eq!(
+                small_model.raw_single(child, &big_map, &mut sc_big).to_bits(),
+                small_model.raw_single(child, &small_map, &mut sc_small).to_bits(),
+                "mismatched vocab map raw_single diverged on child {ci}"
+            );
+            assert_eq!(
+                small_model.raw_from_base(&parent, child, &big_map, &mut sc_big).to_bits(),
+                small_model.raw_from_base(&parent, child, &small_map, &mut sc_small).to_bits(),
+                "mismatched vocab map raw_from_base diverged on child {ci}"
             );
         }
     }
