@@ -594,3 +594,20 @@ def test_produce_pick_graceful_fallback_when_masterdata_missing(monkeypatch, tmp
     )
     assert rec.kind == "lesson"
     assert rec.stat == "da"
+
+
+@pytest.mark.parametrize("qualifying", [20, 21, 22])
+def test_medal_rechecks_candidate_deck(qualifying):
+    basic = "視線の基本"
+    rare = (["ファンサ", "ハイタッチ", "静かな意志"] * 8)[:qualifying]
+    cfg = dict(deck=[basic, *rare], items=["はつぼしメダル（橙）"], turns=["vo"] * 8)
+    deletes = {r.candidate: r for r in produce_pick.rank_deletions(cfg, [basic, rare[0]], deals=16)}
+    upgrade, = produce_pick.rank_upgrades(cfg, [basic], deals=16)
+    for row in (deletes[basic], upgrade):
+        assert (row.delta_vs_base == row.se == 0) == (qualifying >= 21)
+
+    # Compare with the same reduced deck without any item. A 21→20 deletion
+    # must lose both the exclusion and the five turns of good condition.
+    reduced = dict(cfg, deck=[basic, *rare[1:]], items=[])
+    plain = produce_pick.eval_deck(reduced, deals=16)
+    assert (deletes[rare[0]].mean_score == plain["mean"]) == (qualifying <= 21)

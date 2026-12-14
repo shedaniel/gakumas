@@ -6,6 +6,8 @@
 
 At the threshold the medal grants five turns of 好調 and excludes cards containing 基本. The five were ステップの基本, ステップの基本+, ステージングの基本+, 思考の基本 and タイミングの基本+. The sixth N card was 眠気, which stays. Upgrading an N card leaves its rarity unchanged. Deleting an N card reduces the total but leaves the qualifying count unchanged too.
 
+The December 13 W8 shop (114945, steps 47–52) had 13 qualifying cards and no medal. The picker valued deleting 視線の基本 for the coming midterm. It did not price the chance of receiving a medal later. With the medal equipped, matched tests at 21 and 22 qualifying cards gave zero score change for deleting or upgrading 視線の基本.
+
 ## Where the extra card could have come from
 
 | Week | Confirmed evidence | What it permits us to conclude |
