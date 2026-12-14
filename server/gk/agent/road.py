@@ -315,13 +315,22 @@ def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[s
 def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
     """The hand from the label row's OCR: (name, x centre) left to right. A box with two names is split
     in proportion to their lengths. A label matching no deck card is looked up in the whole catalogue."""
+    by_key = {}
+    for n in names:
+        by_key.setdefault(resolve.card_key(n), n)
     hand = []
     for e in els:
         x, _, w, _ = e["box"]
-        parts = split_labels(e["text"], names)
-        if not parts and CATALOGUE:
-            n, _ = best_name(e["text"], CATALOGUE, 0.75)
-            parts = [(n, len(n))] if n else []
+        whole = exam_observation.canonical_card(e["text"], candidates=names) if names else None
+        if whole and whole in by_key:
+            parts = [(by_key[whole], len(name_key(e["text"])))]
+        elif whole and name_key(e["text"]).endswith("++") and resolve.card_key(whole.rstrip("+")) in by_key:
+            parts = [(whole, len(name_key(e["text"])))]
+        else:
+            parts = split_labels(e["text"], names)
+            if not parts and CATALOGUE:
+                n, _ = best_name(e["text"], CATALOGUE, 0.75)
+                parts = [(n, len(n))] if n else []
         if not parts:
             continue
         if len(parts) == 1:  # a lone label whose box ran left into the neighbour (SELECT, a cut-off label):
@@ -504,7 +513,8 @@ def lesson_label_x(view: View, frame: np.ndarray, hand: list[tuple[str, float]],
     key = keys[index]
     matches = sorted(e.centre[0] * frame.shape[1] for e in view.elements
                      if e.kind in ("button", "text", "icon") and e.box[2] > 0 and e.box[3] > 0
-                     and top <= e.centre[1]*frame.shape[0] < top + height and resolve.card_key(e.text) == key)
+                     and top <= e.centre[1]*frame.shape[0] < top + height
+                     and exam_observation.canonical_card(e.text, candidates=keys) == key)
     if len(matches) != keys.count(key) or any(b-a <= height*.6 for a, b in zip(matches, matches[1:])):
         return None
     return matches[keys[:index].count(key)]
@@ -553,7 +563,8 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
                 and not resolve.rules_canonical("card", label)
                 and resolve.rules_canonical("card", label[:-1])):
             label = label[:-1]
-        return resolve.card_key(label)
+        matched = exam_observation.canonical_card(label, candidates=keys)
+        return matched if matched is not None else resolve.card_key(label)
 
     if lesson_row and any(e.kind in ("text", "button", "icon")
                           and top <= e.centre[1]*frame.shape[0] <= top+height
@@ -588,21 +599,18 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
     return [(n, x) for x, n in visible]
 
 
-def _canonical_hand_card(text: str) -> str | None:
-    """Canonical playable card name, folding temporary in-battle ++ reinforcement to +."""
-    name = norm(text)
-    exact = resolve.rules_canonical("card", name)
-    if not exact and name.endswith("++") and not name.endswith("+++"):
-        # A temporary reinforcement adds a second coloured + on top of
-        # an upgraded card. Its playable rule is the known + version.
-        exact = resolve.rules_canonical("card", name[:-1])
-    return exact
+def _canonical_hand_card(text: str, candidates=()) -> str | None:
+    """Canonical playable card name, folding temporary ++ to + and tolerating minor OCR slips on candidates."""
+    return exam_observation.canonical_card(text, candidates=candidates)
 
 
 def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[float],
                         labels: list[tuple[str, float]], *, raw_labels=()) -> list[tuple[str, float]]:
     """Ground each exact variant independently, since merged OCR can reverse the two labels."""
     _, top, _, height = row[:4]
+    base_cands = tuple(dict.fromkeys(
+        k for n, _ in labels for base in (resolve.card_key(n).rstrip("+"),) for k in (base, f"{base}+")
+    ))
     ordered = []
     for band in bands:
         visible = [norm(e.text) for e in view.elements if e.kind in ("text", "icon", "button")
@@ -610,7 +618,7 @@ def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[fl
                    and abs(e.centre[0]*frame_width - band) < height*.55 and e.text]
         keys = set()
         for name in visible:
-            exact = _canonical_hand_card(name)
+            exact = _canonical_hand_card(name, candidates=base_cands)
             if exact:
                 keys.add(exact)
         if len(keys) != 1:
@@ -623,7 +631,7 @@ def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[fl
         return ordered
     separate = Counter()
     for e in raw_labels:
-        exact = _canonical_hand_card(e["text"])
+        exact = _canonical_hand_card(e["text"], candidates=base_cands)
         if exact:
             separate[exact] += 1
     bases = Counter(resolve.card_key(n).rstrip("+") for n, _ in labels)
@@ -687,29 +695,32 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                 # The narrowed deck can force a clipped title into the wrong upgrade.
                 # Require both OCR passes to agree before using the printed variant.
                 if not aligned:
-                    printed = [(_canonical_hand_card(e["text"]), e["box"][0]+e["box"][2]/2)
+                    printed = [(_canonical_hand_card(e["text"], candidates=names), e["box"][0]+e["box"][2]/2)
                                for e in hand]
                     if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
                             == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
                         aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
                 aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
                 if not aligned:
-                    enlarged = await ocr_regions(r, f, {str(k): (*regions["hand"][:4], k) for k in (2,3)})
+                    enlarged = await ocr_regions(r, f, {str(k): (*regions["hand"][:4], k) for k in (3, 2)})
                     for readings in enlarged.values():
-                        aligned = aligned_hand_labels(view, f.shape[1], (*regions["hand"][:4], f.shape[0]),
-                                                      bands, labels, raw_labels=readings)
-                        if aligned:
+                        cand = aligned_hand_labels(view, f.shape[1], (*regions["hand"][:4], f.shape[0]),
+                                                   bands, labels, raw_labels=readings)
+                        if cand:
+                            aligned = cand
                             title_els = [e for e in readings if e["box"][1] + e["box"][3] / 2 >= top + .35 * height]
                             if exam_observation.isolated_labels(title_els, aligned, regions["hand"]):
                                 hand = title_els
-                            break
-                        printed = [(_canonical_hand_card(word), e["box"][0]+e["box"][2]/2)
-                                   for e in readings for word in e["text"].split() if not word.isdigit()]
-                        if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
-                                == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
-                            aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
-                            if aligned:
                                 break
+                            continue
+                        if not aligned:
+                            printed = [(_canonical_hand_card(word, candidates=names), e["box"][0]+e["box"][2]/2)
+                                       for e in readings for word in e["text"].split() if not word.isdigit()]
+                            if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
+                                    == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
+                                aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
+                                if aligned:
+                                    break
                 labels = aligned
         else:
             # A dark 眠気 label can be invisible to the band detector.
@@ -4781,15 +4792,21 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         if view.ts < since or view.dialog or _is_drink_modal_view(view):
             raise Failed(f"{name}: stale or obstructed P-drink inventory")
         current = await read_hud(r, names)
+        changed = [k for k in ("skip", "select", "turns_left", "hp", "genki", "score")
+                   if current.get(k) != hud.get(k)]
         if (not current.get("skip") or current.get("select") or not current.get("turns_left")
-                or not current.get("hand") or any(
-                    current.get(k) != hud.get(k) and None not in (current.get(k), hud.get(k))
-                    for k in ("turns_left", "hp", "genki", "score"))):
+                or any(current.get(k) != hud.get(k) and None not in (current.get(k), hud.get(k))
+                       for k in ("turns_left", "hp", "genki", "score"))):
             if getattr(r, "road_produce", False):
                 # Still before input. Never use a slot from the preceding animation.
-                changed = [k for k in ("skip", "select", "turns_left", "hp", "genki", "score")
-                           if current.get(k) != hud.get(k)]
                 return withheld(f"battle changed after search ({changed or ['hand']})", stale=True)
+            raise Failed(f"{name}: battle changed or incomplete after search")
+        if not current.get("hand"):
+            if attempt < 2:
+                await nap(r, .15)
+                continue
+            if getattr(r, "road_produce", False):
+                return withheld("battle changed after search (['hand'])", stale=True)
             raise Failed(f"{name}: battle changed or incomplete after search")
         seen = [resolve.card_key(n) for n, _ in current["hand"]]
         if (not current.get("hand_partial") and seen == expected_hand

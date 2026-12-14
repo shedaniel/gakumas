@@ -255,3 +255,52 @@ def test_live_replans_without_input_on_transient_drink_hud(monkeypatch,current):
     assert not asyncio.run(road.play_ranked_drink(run,m,a,{a:(1.,1)},hud,[],None))
     assert m.remaining_drinks()==["初星水"]
     assert run.road_drink_stale is True
+
+
+def test_play_ranked_drink_retries_transient_empty_hand_only(monkeypatch):
+    import numpy as np
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    m = mirror("初星ホエイプロテイン", "ブーストエキス", "ビタミンドリンク")
+    a = sim.drink_action(2)
+    hud = dict(turns_left=5, hand=[("表情の基本", 120.)], hp=30, score=0, genki=4, select=False, skip=True, frame=frame)
+    empty = dict(hud, hand=[])
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value={"好調": {"turns": 3}}))
+    confirm = AsyncMock(return_value=True)
+    monkeypatch.setattr(road, "use_drink", confirm)
+    icons = [
+        (0, "初星ホエイプロテイン", (80, 900)),
+        (1, "ブーストエキス", (160, 900)),
+        (2, "ビタミンドリンク", (240, 900)),
+    ]
+    monkeypatch.setattr(road, "read_battle_drinks", lambda source, **kw: icons[:-1] if confirm.await_count else icons)
+    monkeypatch.setattr(road, "drink_screen_coord", lambda drinks, slot, live_drinks=None: (slot, (240, 900)))
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+
+    async def scene(*args):
+        return View([], time.time())
+
+    # 1. Transient empty hand on attempt 0 recovers on attempt 1 without burning stale_reads.
+    reads = AsyncMock(side_effect=[empty, hud, hud])
+    monkeypatch.setattr(road, "read_hud", reads)
+    r = SimpleNamespace(road_produce=True, service=SimpleNamespace(cfg=CONFIG), _scene=scene)
+    assert asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, hud, [], None))
+    assert reads.await_count == 3 and confirm.await_count == 1 and r.road_drink_refusal is None
+
+    # 2. Persistent empty hand exhausts all 3 attempts then withholds stale=True without input.
+    m2 = mirror("初星ホエイプロテイン", "ブーストエキス", "ビタミンドリンク")
+    confirm.reset_mock()
+    reads_fail = AsyncMock(side_effect=[empty, empty, empty])
+    monkeypatch.setattr(road, "read_hud", reads_fail)
+    r2 = SimpleNamespace(road_produce=True, service=SimpleNamespace(cfg=CONFIG), _scene=scene)
+    assert not asyncio.run(road.play_ranked_drink(r2, m2, a, {a: (1., 1)}, hud, [], None))
+    assert reads_fail.await_count == 3 and r2.road_drink_stale is True
+    confirm.assert_not_awaited()
+
+    # 3. Genuine scalar change refuses on attempt 0 without retrying.
+    reads_hp = AsyncMock(side_effect=[dict(hud, hp=28), hud])
+    monkeypatch.setattr(road, "read_hud", reads_hp)
+    r3 = SimpleNamespace(road_produce=True, service=SimpleNamespace(cfg=CONFIG), _scene=scene)
+    assert not asyncio.run(road.play_ranked_drink(r3, m2, a, {a: (1., 1)}, hud, [], None))
+    assert reads_hp.await_count == 1 and r3.road_drink_stale is True

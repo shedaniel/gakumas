@@ -313,3 +313,96 @@ def test_read_lesson_hud_recovers_enlarged_double_plus_and_wide_boxes(monkeypatc
     enlarged_mode["agree"] = False
     hud_bad = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score": 90, "perfect_score": 250}))
     assert hud_bad["hand"] == []
+
+
+def test_canonical_card_similarity_preserves_upgrades_and_rejects_ambiguity():
+    from gk.agent import exam_observation, road
+
+    deck = ["アドリブ", "アドリブ+", "ステージングの基本", "鳴り止まない拍手"]
+    assert exam_observation.canonical_card("アドリプ+", candidates=deck) == "アドリブ+"
+    assert exam_observation.canonical_card("アドリプ++", candidates=deck) == "アドリブ+"
+    assert exam_observation.canonical_card("スジングの基本", candidates=deck) == "ステージングの基本"
+    assert exam_observation.canonical_card("鳴止まない拍手", candidates=deck) == "鳴り止まない拍手"
+    # Upgrade state must never flip across similarity matches.
+    assert exam_observation.canonical_card("アドリプ", candidates=["アドリブ+"]) is None
+    assert exam_observation.canonical_card("アドリプ+", candidates=["アドリブ"]) is None
+    assert exam_observation.canonical_card("鳴り止まない拍手+++", candidates=["鳴り止まない拍手+"]) is None
+    # Ambiguous near-ties must be rejected cleanly.
+    assert exam_observation.canonical_card("表の基本", candidates=["表情の基本", "表現の基本"]) is None
+
+    hand = road.read_hand(
+        [
+            {"text": "アドリプ+", "box": (151.0, 826.0, 77.0, 23.0)},
+            {"text": "スジングの基本", "box": (281.0, 822.0, 144.0, 29.0)},
+        ],
+        deck,
+    )
+    assert [n for n, _ in hand] == ["アドリブ+", "ステージングの基本"]
+
+
+def test_read_lesson_hud_recovers_t6_dakuten_slip_with_3x_priority(monkeypatch):
+    from types import SimpleNamespace
+    import cv2
+    import numpy as np
+    from gk.agent import road
+    from gk.agent.lesson_hud import lesson_boxes
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    _, top, _, height = regions["hand"]
+    title_y = top + 0.55 * height
+    bands = [188.5, 351.5]
+    names = ["アドリブ", "アドリブ+", "ステージングの基本"]
+
+    full_payload = {
+        "elements": [
+            {"kind": "text", "text": "アドリプ+", "box": [151 / 540, (title_y - 10) / 960, 77 / 540, 20 / 960], "score": 0.99},
+            {"kind": "text", "text": "ステージングの基本", "box": [281 / 540, (title_y - 10) / 960, 144 / 540, 24 / 960], "score": 0.99},
+        ]
+    }
+    got_1x = {
+        "turn": [{"text": "3", "box": regions["turn"][:4]}],
+        "goal": [{"text": "CLEARまで", "box": regions["goal"][:4]}],
+        "meter": [{"text": "34", "box": regions["meter"][:4]}],
+        "hp": [{"text": "33", "box": regions["hp"][:4]}],
+        "genki": [],
+        "skip": [{"text": "SKIP", "box": regions["skip"][:4]}],
+        "hand": [{"text": "アドリプ+ 2 ステージングの基本", "box": (0.0, float(top), 541.0, float(height))}],
+        "before": [],
+        "cleared": [],
+        "icon": [],
+    }
+    enlarged_mode = {"agree": True}
+
+    async def fake_ocr_regions(run, f, regs):
+        if "2" in regs and "3" in regs:
+            card0 = "アドリブ+" if enlarged_mode["agree"] else "アドリブ"
+            return {
+                "3": [
+                    {"text": card0, "box": (152.0, title_y - 10, 76.0, 21.0)},
+                    {"text": "ステージングの基本", "box": (281.0, title_y - 12, 143.0, 28.0)},
+                ],
+                "2": [
+                    {"text": card0, "box": (-0.5, float(top), 255.5, float(height))},
+                    {"text": "ステージングの基本", "box": (255.0, float(top), 286.0, float(height))},
+                ],
+            }
+        return got_1x
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road, "card_bands", lambda *a: list(bands))
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    run = SimpleNamespace(service=SimpleNamespace(reader=lambda f: full_payload))
+
+    hud = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score": 120, "perfect_score": 300}))
+    assert hud["hand"] == [("アドリブ+", 188.5), ("ステージングの基本", 351.5)]
+    assert hud["turns_left"] == 3 and hud["score"] == 86 and hud["hp"] == 33 and hud["exact_slots"] is True
+
+    # Negative: if enlarged disagrees on +, alignment must refuse rather than guess.
+    enlarged_mode["agree"] = False
+    hud_bad = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score": 120, "perfect_score": 300}))
+    assert hud_bad["hand"] == []

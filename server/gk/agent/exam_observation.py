@@ -2,9 +2,67 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
+from difflib import SequenceMatcher
 from itertools import combinations
+import re
 
+from gk.agent.scene import norm
 from gk.exam import resolve
+
+_OCR_FOLD = str.maketrans(
+    "ぁぃぅぇぉっゃゅょゎゕゖがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔ",
+    "あいうえおつやゆよわかけかきくけこさしすせそたちつてとはひふへほはひふへほう",
+)
+_KATA_DASH = re.compile(r"(?<=[ァ-ヶ])[一—―−]")
+
+
+def _fold_base(text: str) -> str:
+    chars = [chr(ord(ch) - 0x60) if 0x30A1 <= ord(ch) <= 0x30F6 else ch for ch in text]
+    return "".join(chars).translate(_OCR_FOLD).lower()
+
+
+def canonical_card(text: str, candidates: Iterable[str] = ()) -> str | None:
+    """Resolve one card OCR label to a canonical key, allowing bounded OCR similarity on candidates."""
+    name = _KATA_DASH.sub("ー", norm(text or "").replace("！", "!").replace("＋", "+"))
+    if not name or name.endswith("+++"):
+        return None
+    exact = resolve.rules_canonical("card", name)
+    if not exact and name.endswith("++"):
+        exact = resolve.rules_canonical("card", name[:-1])
+    if exact:
+        return exact
+    if not candidates:
+        return None
+    effective = name[:-1] if name.endswith("++") else name
+    q_plus = effective.endswith("+")
+    q_raw = effective[:-1] if q_plus else effective
+    q_fold = _fold_base(q_raw)
+    if not q_fold:
+        return None
+    q_chars = set(q_fold)
+    scored: list[tuple[float, str]] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        key = resolve.card_key(cand)
+        if not key or key in seen or key.endswith("+") != q_plus:
+            continue
+        seen.add(key)
+        c_raw = key[:-1] if q_plus else key
+        c_fold = _fold_base(c_raw)
+        if not c_fold or q_chars.isdisjoint(c_fold) or abs(len(q_fold) - len(c_fold)) > max(1, len(c_fold) // 4):
+            continue
+        f_ratio = SequenceMatcher(None, q_fold, c_fold).ratio()
+        r_ratio = SequenceMatcher(None, q_raw.lower(), c_raw.lower()).ratio()
+        score = 0.85 * f_ratio + 0.15 * r_ratio
+        if (q_fold == c_fold and len(q_fold) >= 2) or (len(c_fold) >= 4 and f_ratio >= 0.80 and score >= 0.80):
+            scored.append((score, key))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if len(scored) >= 2 and scored[0][0] - scored[1][0] < 0.06:
+        return None
+    return scored[0][1]
 
 
 def isolated_labels(elements, labels, row):
@@ -16,18 +74,17 @@ def isolated_labels(elements, labels, row):
     if not elements or len(elements) != len(labels):
         return []
     left, top, width, height = row[:4]
+    keys = [resolve.card_key(n) for n, _ in labels]
     right = left
     slots = []
-    for e, (name, _) in zip(elements, labels):
+    for e, expected_key in zip(elements, keys):
         x, y, w, h = e["box"]
-        text = e["text"].strip().replace("＋", "+")
-        canon = resolve.rules_canonical("card", text)
-        if not canon and text.endswith("++") and not text.endswith("+++"):
-            canon = resolve.rules_canonical("card", text[:-1])
-        if (canon != resolve.card_key(name)
+        canon = canonical_card(e["text"], candidates=keys)
+        if (canon != expected_key
                 or x < right or x+w > left+width or w <= 0 or h <= 0
                 or not top <= y+h/2 <= top+height or (slots and x+w/2 - slots[-1][1] <= height)):
             return []
+        name = labels[len(slots)][0]
         slots.append((name, x+w/2))
         right = x+w
     return slots
