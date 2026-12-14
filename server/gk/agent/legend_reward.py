@@ -145,6 +145,19 @@ def is_receipt(state, name):
             and prev.get("offer_deck") and state.deck.count(name) == prev["offer_deck"].count(name)+1)))
 
 
+def overlay_roles(view, tile, matches):
+    """Identify the small title and wide banner of one card reveal."""
+    titles, bars = [], []
+    for e in view.elements:
+        if e.kind not in ("text", "button") or not matches(e.text):
+            continue
+        if e.kind == "text":
+            titles.append(e)
+        elif e.state in ("primary", "secondary"):
+            (bars if e.state == "primary" or e.box[2] > tile.box[2] * 1.2 else titles).append(e)
+    return titles, bars
+
+
 def reveal(view, state, report):
     """A single Legend reveal may have an unnamed tile but two matching titles."""
     if view.dialog or state.week != state.midterm_week or not state.midterm_result:
@@ -162,10 +175,7 @@ def reveal(view, state, report):
     if len(tiles) != 1:
         return None
     tile = tiles[0]
-    titles = [e for e in view.elements if _legend(e.text) == name and (e.kind == "text" or (
-        e.kind == "button" and e.state == "secondary" and e.box[2] <= tile.box[2] * 1.2))]
-    bars = [e for e in view.all("button") if e.state == "secondary" and _legend(e.text) == name
-            and e.box[2] > tile.box[2] * 1.2]
+    titles, bars = overlay_roles(view, tile, lambda text: _legend(text) == name)
     if (len(titles) != 1 or len(bars) != 1
             or (tiles[0].text and _legend(tiles[0].text) != name)
             or not tiles[0].centre[1] < titles[0].centre[1] < bars[0].centre[1]

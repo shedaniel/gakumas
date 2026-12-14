@@ -1463,6 +1463,18 @@ For supervised terminal deployment set GK_PY_SO to the absolute path of tmp/term
 The W8 replay needs the configured distilled model and the original December 13 archive. The isolated release with SHA256 `bf764bf5d7ef3013d6d5ca5fc0de0eac16f7fafe2cc4bb3106b8433f9cb9963b` took 322.497 seconds on this busy host, including Python startup. Allow for multi-minute comparisons. A `campaign simulation` step in the running action every ten seconds indicates ongoing computation and grants no permission for input. Wait for the fresh post-simulation reading or an explicit stop. Verify with `GK_DATA="$PWD/data" PYTHONPATH="$PWD/server" GK_PY_SO="$PWD/tmp/terminal-live/release/libgk_py.so" server/.venv/bin/python -P tools/agent/replay_terminal.py` from the repository root.
 Replay the archived Legend grid with tests/agent/test_legend_reward.py in the training test environment. The December 13 segment 130306 uses its paired 20261213-130306-legend JSON and JPEG under data/produce/reviews.
 
-The optional W17 comparison cache lives in $GK_DATA/produce/reviews/venue-<SHA-256 of terminal.comparison_inputs key>.json. The JSON holds key and report from the matching verified offline evaluation. An absent file triggers ordinary calculation. Run the training guard test command with tests/agent/test_final_visit.py and tests/agent/test_terminal.py for the venue and cache checks.
+Venue comparisons run in memory. Old `produce/reviews/venue-*.json` files are ignored. Build a release exposing `guard_check_training` before enabling training. An older build cannot authorize any training debit.
+
+For offline controller verification, set `GK_DATA` to the existing data directory containing the master extracts, reviews and recorded campaigns. The December 13 run starting at 17:20:35 supplies the ordered 550 → 450 P upgrade receipt and selected shelf. Run from the repository root with the server environment installed. A separate checkout can point `GK_PY_SO` and `UV_PROJECT_ENVIRONMENT` at its existing release and environment. Production preflight still requires its configured library path.
+
+```sh
+export GK_DATA="${GK_DATA:-$PWD/data}"
+export GK_PY_SO="${GK_PY_SO:-$PWD/target/release/libgk_py.so}"
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD/server/.venv}"
+cd server
+PYTHONPATH="$PWD" uv run --offline --no-sync --with pytest --with httpx -- python -m pytest -q \
+  tests/agent/test_{produce,terminal,shop_journey,final_visit,drink_recovery,reward_transitions,produce_preflight,event_review}.py \
+  tests/exam/test_produce_pick.py tests/agent/test_{training,supply,growth,legend}*.py
+```
 
 For live battle pile restoration, run `cd server && uv run --no-sync --with pytest pytest tests/agent/test_challenge_battle.py -q` after installing the server environment. This uses synthetic scans and does not touch the game.

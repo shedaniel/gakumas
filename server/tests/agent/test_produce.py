@@ -2957,10 +2957,27 @@ def test_pdrink_overflow_checkbox_x_and_picker_warning_pill():
     assert rep_ov["parsed"]["is_overflow"] is True
     assert rep_ov["recommendation"]["action"] == "select_overflow_drink"
     for row in rep_ov["parsed"]["overflow_rows"]:
-        assert row["point"][0] == produce.OVERFLOW_ROW_TAP_X
+        assert row["point"][0] == pytest.approx(.875)
         assert 0.80 <= row["point"][0] <= 0.91
     assert rep_ov["planned_tap"] is not None
-    assert rep_ov["planned_tap"]["point"][0] == produce.OVERFLOW_ROW_TAP_X
+    assert rep_ov["planned_tap"]["point"][0] == pytest.approx(.875)
+    band = real_overflow.find("好調3ターン")
+    band.box = (.10, band.box[1], .75, band.box[3])
+    shifted = produce.scout_scene(real_overflow, st, deals=8, guard=guard)
+    assert shifted["planned_tap"]["point"][0] == pytest.approx(.10 + .75 * .94)
+
+    # Bind a fully recognized replacement to the shifted row in the live scout.
+    real_overflow.find("パラメータ上昇量増加").text = "集中+3"
+    held = ["初星ホエイプロテイン", "アイスコーヒー", "ビタミンドリンク"]
+    received = "厳選初星マキアート"
+    full = produce.ProduceState("replacement", drinks=held, terminal_version=1)
+    produce._remember_replacement(full, dict(pick=received, replaced=held[1], replace_slot=1,
+                                             resulting_drinks=[held[0], received, held[2]]))
+    live = asyncio.run(produce._scout_live_scene(object(), real_overflow, full, 8, guard))
+    assert live["planned_tap"]["overflow_row"] == 0
+    assert produce._anchored_tap(real_overflow, live["planned_tap"])
+    band.box = (.08, band.box[1], .80, band.box[3])
+    assert not produce._anchored_tap(real_overflow, live["planned_tap"])
 
     # 2. 2-step `受け取るPドリンク` picker after selecting `厳選初星マキアート` while holding 3 drinks:
     #    a bottom red `Pドリンク所持上限` warning pill appears near `受け取る` (y ≈ 0.86).
@@ -3168,6 +3185,17 @@ def test_pdrink_3pick_full_and_two_step_confirm_no_preview_retap(tmp_path: Path,
         _el("button", "受け取る", 0.3241, 0.8260, 0.3537, 0.0615, state="primary"),
         ts=154.0,
     )
+    original = list(st_full_weak.drinks)
+    chosen = "厳選初星マキアート"
+    expected = [original[0], chosen, original[2]]
+    produce._remember_replacement(st_full_weak, dict(pick=chosen, replace_slot=1, replaced=original[1],
+                                                     resulting_drinks=expected))
+    confirm = produce.scout_scene(selected_3tile, st_full_weak, deals=8, guard=guard)
+    assert confirm["recommendation"]["resulting_drinks"] == expected
+    assert st_full_weak.drinks == original
+    st_full_weak.pending_drink_replace["pick"] = "アイスコーヒー"
+    assert produce.scout_scene(selected_3tile, st_full_weak, guard=guard)["planned_tap"] is None
+
     # 1st tap only: `state.drinks` must still be empty!
     r1 = FakeProduceRun(
         [unselected_3tile],
@@ -3231,6 +3259,8 @@ def test_pdrink_receive_blocked_by_cap_two_step_decline(tmp_path: Path):
         ts=161.0,
     )
 
+    missing = _view(*(e for e in step1_cap_blocked.elements if e.text != "受け取らない"))
+    assert produce.scout_scene(missing, produce.ProduceState("missing"))["planned_tap"] is None
     dp1 = produce.parse_drink_offers(step1_cap_blocked)
     assert dp1.is_overflow is False
     assert dp1.receive_blocked_by_cap is True
@@ -6033,6 +6063,24 @@ def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: P
     assert len(saved["drinks"]) == produce.produce_pick.DEFAULT_MAX_DRINK_SLOTS
 
 
+    # At capacity the exchange charges once and leaves inventory unchanged until overflow.
+    from dataclasses import replace
+    held = ["センブリソーダ", "初星水", "烏龍茶"]
+    resulting = [held[0], "ブーストエキス", held[2]]
+    choice = produce.produce_pick.DrinkPickEval(resulting[1], 2, 1, 1, 0, 1, held[1], tuple(resulting))
+    monkeypatch.setattr(produce.produce_pick, "rank_drink_picks", lambda *_a, **_kw: [choice])
+    views = [drink_confirm_view, drink_confirm_3, drink_confirm_4_cap, consult_select_view,
+             consult_tap_exchange_view, consult_confirm_modal]
+    full = FakeProduceRun([replace(v, ts=200+i) for i, v in enumerate(views)],
+                          args={"dry_run": "0", "max_steps": "6"}, data_dir=tmp_path / "full")
+    asyncio.run(produce.produce_play(full))
+    saved = json.loads(next((tmp_path / "full/produce/runs").glob("*.json")).read_text())
+    assert [row[0] for row in full.taps][-3:] == ["ブーストエキス", "交換する", "交換"]
+    assert saved["drinks"] == held
+    assert saved["pending_drink_replace"] == dict(pick=resulting[1], replace_slot=1, replaced=held[1],
+                                                  resulting_drinks=resulting)
+
+
 def test_run_battle_handoff_fills_master_targets_when_ocr_misses_or_sees_stamina(monkeypatch):
     """Run #3 Week 4 (`31/36`) and Week 7 (`36/36`) regression:
     when OCR misses clear/perfect targets next to `クリア` (leaving stamina `31/36` / `36/36`),
@@ -7902,14 +7950,8 @@ def test_android_week5_consult_dimmed_exit_button_plans_exit_tap_and_passes_guar
     assert audit["in_consult_shop"] is True
 
 
-def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path):
-    """End-to-end 特別指導 flow via `produce_play`:
-    1. Hub selects best customizable card (`ファンサ+`), taps `カスタマイズ`,
-    2. 3-option picker picks highest positive-delta option, taps `カスタマイズする`,
-    3. `カスタマイズ確認` modal confirms -> records into `custom_cards` and deducts P-points,
-    4. Second customization hits visit cap (`tokubetsu_customize_count >= 2`) -> taps `×終了` -> `終了する`,
-    5. Persisted `custom_cards` survives `to_dict`/`from_dict` and populates `to_state_cfg()["custom"]`.
-    """
+def test_tokubetsu_shido_stops_at_untyped_confirmation(tmp_path: Path):
+    """A price-only modal cannot debit even the correct, selected master option."""
     from gk.exam import compiler
 
     hub_unselected = _view(
@@ -7978,27 +8020,19 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
         ts=8004.0,
     )
 
-    # Second round (2nd customization on ファンサ+): simulate remaining P-points.
-    hub_unselected_2 = _view(
-        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
-        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
-        _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
-        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
-        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
-        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
-        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
-        ts=8005.0,
+    run = FakeProduceRun(
+        [hub_unselected, hub_selected, picker_unselected, picker_selected, confirm_modal_1],
+        args={"dry_run": "0", "plan": "センス", "deals": "8", "max_steps": "5"},
+        data_dir=tmp_path / "toku_e2e",
     )
-    hub_selected_2 = _view(
-        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
-        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
-        _el("text", "ファンサ+", 0.30, 0.18, 0.30, 0.04),
-        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
-        El("tile", (0.35, 0.45, 0.19, 0.10), "アピールの基本", "", False, "card"),
-        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="primary"),
-        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
-        ts=8006.0,
-    )
+    asyncio.run(produce.produce_play(run))
+    assert [lbl for lbl, _, _ in run.taps] == ["ファンサ+", "→カスタマイズ", best_opt_1, "カスタマイズする"]
+    saved_path = next((tmp_path / "toku_e2e" / "produce" / "runs").glob("*.json"))
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert not saved["custom_cards"] and saved["p_points"] == 200
+    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
+
+    # Separately verify persistence and second-level ranking from an existing record.
     probe_st_2 = produce.ProduceState(
         run_id="probe2",
         plan="センス",
@@ -8024,95 +8058,9 @@ def test_tokubetsu_shido_end_to_end_customizes_records_and_exits(tmp_path: Path)
     if best_opt_1.endswith("追加"):
         picker_unselected_2.find(best_opt_1).state = "dim"
     probe_rep_2 = produce.scout_scene(picker_unselected_2, probe_st_2, deals=8)
-    best_opt_2 = probe_rep_2["planned_tap"]["label"]
-    best_cost_2 = int(probe_rep_2["recommendation"]["best"]["cost"])
-    rem_p_2 = rem_p_1 - best_cost_2
-
-    picker_selected_2 = _view(
-        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
-        _el("text", f"所持Pポイント {rem_p_1}", 0.52, 0.08, 0.35, 0.03),
-        _el("text", "ファンサ+", 0.15, 0.18, 0.35, 0.04),
-        _el("button", "好調追加", 0.10, 0.43, 0.55, 0.07, state="primary" if best_opt_2 == "好調追加" else "secondary"),
-        _el("text", "P 70", 0.72, 0.45, 0.16, 0.03),
-        _el("button", "絶好調追加", 0.10, 0.53, 0.55, 0.07, state="primary" if best_opt_2 == "絶好調追加" else "secondary"),
-        _el("text", "P 70", 0.72, 0.55, 0.16, 0.03),
-        _el("button", "パラメータ+", 0.10, 0.63, 0.55, 0.07, state="primary" if best_opt_2 == "パラメータ+" else "secondary"),
-        _el("text", "P 40", 0.72, 0.65, 0.16, 0.03),
-        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
-        _el("button", "カスタマイズする", 0.518, 0.875, 0.356, 0.062, state="primary"),
-        ts=8008.0,
-    )
-    if best_opt_1.endswith("追加"):
-        picker_selected_2.find(best_opt_1).state = "dim"
-    confirm_modal_2 = _view(
-        _el("dialog", "カスタマイズ確認", 0.10, 0.62, 0.80, 0.05),
-        _el("text", f"Pポイントを{best_cost_2}消費してカスタマイズしますか？", 0.10, 0.72, 0.80, 0.04),
-        _el("button", "キャンセル", 0.126, 0.875, 0.356, 0.062, state="secondary"),
-        _el("button", "決定", 0.518, 0.875, 0.356, 0.062, state="primary"),
-        ts=8009.0,
-    )
-    # After 2nd customization, hub is shown again -> visit cap (>= 2) triggers ×終了 -> 終了する.
-    hub_after_cap = _view(
-        _el("button", "特別指導", 0.044, 0.019, 0.222, 0.092, state="secondary"),
-        _el("text", f"所持Pポイント {rem_p_2}", 0.52, 0.08, 0.35, 0.03),
-        _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.107, 0.292, 0.787, 0.021),
-        El("tile", (0.10, 0.45, 0.19, 0.10), "ファンサ+", "", False, "card"),
-        _el("button", "カスタマイズ", 0.36, 0.82, 0.34, 0.06, state="dim"),
-        _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
-        ts=8010.0,
-    )
-    exit_confirm = _view(
-        _el("dialog", "特別指導終了確認", 0.037, 0.708, 0.767, 0.049),
-        _el("text", "特別指導を終了してよろしいですか？", 0.08, 0.812, 0.569, 0.024),
-        _el("button", "キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
-        _el("button", "終了する", 0.52, 0.878, 0.354, 0.058, state="primary"),
-        ts=8011.0,
-    )
-
-    run = FakeProduceRun(
-        [
-            hub_unselected,
-            hub_selected,
-            picker_unselected,
-            picker_selected,
-            confirm_modal_1,
-            hub_unselected_2,
-            hub_selected_2,
-            picker_unselected_2,
-            picker_selected_2,
-            confirm_modal_2,
-            hub_after_cap,
-            exit_confirm,
-        ],
-        args={"dry_run": "0", "plan": "センス", "deals": "8", "max_steps": "12"},
-        data_dir=tmp_path / "toku_e2e",
-    )
-    asyncio.run(produce.produce_play(run))
-
-    tapped_labels = [lbl for lbl, _, _ in run.taps]
-    assert tapped_labels == [
-        "ファンサ+",
-        "→カスタマイズ",
-        best_opt_1,
-        "カスタマイズする",
-        "カスタマイズする",
-        "ファンサ+",
-        "カスタマイズ",
-        best_opt_2,
-        "カスタマイズする",
-        "決定",
-        "×終了",
-        "終了する",
-    ]
-
-    saved_path = next((tmp_path / "toku_e2e" / "produce" / "runs").glob("*.json"))
-    saved = json.loads(saved_path.read_text(encoding="utf-8"))
-    assert "ファンサ+" in saved["custom_cards"]
-    assert saved["p_points"] == rem_p_2
-    assert all(a["decision"] == "allow" for a in saved["guard_audit"])
-
-    restored = produce.ProduceState.from_dict(saved)
-    assert restored.custom_cards == saved["custom_cards"]
+    assert probe_rep_2["planned_tap"]["label"] != best_opt_1 or not best_opt_1.endswith("追加")
+    restored = produce.ProduceState.from_dict(probe_st_2.to_dict())
+    assert restored.custom_cards == probe_st_2.custom_cards
     cfg = restored.to_state_cfg()
     assert "ファンサ+" in cfg["custom"]
     compiled = compiler.compile_stage(cfg)

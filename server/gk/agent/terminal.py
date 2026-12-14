@@ -36,15 +36,22 @@ def setup_for(state):
     return setup
 
 
-def comparison_inputs(state, choices, deals):
-    setup = setup_for(state)
+def custom_slots(state):
     copies = instances.config(state.deck, state.custom_cards, state.custom_receipts,
                               slots=state.custom_card_slots)
     if copies.get("custom_unresolved"):
         raise ValueError("unresolved trained card")
     slots = {i: row["record"]["pick_counts"] for i, row in copies.get("custom_instances", {}).items()}
     for name, record in copies["custom"].items():
+        if not record.get("pick_counts"):
+            raise ValueError("missing customization levels")
         slots[str(state.deck.index(name))] = record["pick_counts"]
+    return slots
+
+
+def comparison_inputs(state, choices, deals):
+    setup = setup_for(state)
+    slots = custom_slots(state)
     if not state.growth_reading:
         raise ValueError("missing observed growth")
     growth = state.growth_reading["growth_pct"]
@@ -78,15 +85,6 @@ def evaluate(state, choices, deals):
             from gk.agent.actions import Failed
             raise Failed("campaign inputs changed during calculation")
         session["miss"] = True
-        if state.week == 17 and any(c["kind"] == "activity" for c in choices):
-            import hashlib
-            path = master.master_dir().parent / "produce/reviews" / ("venue-" + hashlib.sha256(key.encode()).hexdigest() + ".json")
-            if path.is_file():
-                payload = json.loads(path.read_text())
-                if (payload["key"] == key and payload["report"]["choices"] == choices
-                        and payload["report"]["seeds"] == request["seeds"]):
-                    session["cache"][key] = payload["report"]
-                    return deepcopy(payload["report"])
     model = _rust.resolve_policy_model(None, all_plans=True)
     if model is None:
         raise ValueError("missing rollout model")
@@ -104,8 +102,6 @@ def shop(state, cs, cards, drinks, deals, slot_key):
     options = [{"kind": "exit"}]
     choices = [{"kind": "save"}]
     for kind, offers in (("card", cards), ("drink", drinks)):
-        if kind == "drink" and len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-            continue
         for offer in offers:
             if offer.el.state in ("disabled", "dim") or offer.el.kind != "tile":
                 continue
@@ -115,9 +111,18 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                 continue
             if resolve.rules_canonical(kind, offer.el.text) not in (offer.name, offer.name.removesuffix("+")):
                 raise ValueError("unverified shop offer")
-            choices.append(dict(kind=kind, name=offer.name, price=offer.price))
-            options.append(dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
-                                point=list(offer.el.centre), slot=slot_key(offer.el.centre)))
+            choice = dict(kind=kind, name=offer.name, price=offer.price)
+            option = dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
+                          point=list(offer.el.centre), slot=slot_key(offer.el.centre))
+            if kind == "drink" and len(state.drinks) == produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                for i, held in enumerate(state.drinks):
+                    result = list(state.drinks)
+                    result[i] = offer.name
+                    choices.append(dict(choice, index=i))
+                    options.append(dict(option, replace_slot=i, replaced=held, resulting_drinks=result))
+            else:
+                choices.append(choice)
+                options.append(option)
     for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
                                  ("delete", cs.delete_el, cs.delete_cost)):
         if (kind in state.consult_skip_actions or not control or control.state in ("disabled", "dim")

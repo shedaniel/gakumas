@@ -61,17 +61,6 @@ def price_matches(v: View, control: El, cost: int, *, below: bool = False) -> bo
     return prices == {cost}
 
 
-def confirm_cost(v: View) -> int | None:
-    amounts = set()
-    for e in v.elements:
-        text = norm(e.text)
-        if m := re.fullmatch(r"P(?:ポイント)?(\d+)", text):
-            amounts.add(int(m[1]))
-        amounts.update(int(n) for pair in re.findall(r"Pポイントを?(\d+)消費|(\d+)Pポイントを?消費", text)
-                       for n in pair if n)
-    return amounts.pop() if len(amounts) == 1 else None
-
-
 def missing_peer(frame: np.ndarray, tiles: list[El]) -> bool:
     """An unassigned bright cross in a visible card row means a detector omission."""
     if not tiles:
@@ -115,7 +104,7 @@ def _return_to_grid(v, st, result, name, reason):
 def card_title(text):
     from gk.exam import resolve
     # OCR sometimes reads the first horizontal stroke as a minus sign.
-    return resolve.rules_canonical("card", "一発勝負+" if norm(text) == "-発勝負+" else text)
+    return resolve.rules_canonical("card", "一" + norm(text)[1:] if norm(text).startswith("-") else text)
 
 
 def plan_menu(v, cs, st, result, frame, deals):
@@ -234,7 +223,9 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
             groups.append([])
         groups[-1].append(e)
     observed = ["".join(norm(e.text) for e in sorted(row, key=lambda e: e.centre[0])) for row in groups]
-    return [line.removeprefix("←").replace("位置にû生成", "位置に生成") for line in observed] == [norm(t) for t in expected]
+    from gk.agent.supply import effect_matches
+    return len(observed) == len(expected) and all(
+        effect_matches(line.removeprefix("←"), target) for line, target in zip(observed, expected))
 
 
 def _changed_preview(v, tile, name, old_lines, new_lines, bottom):
@@ -355,8 +346,8 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         if el.kind != "button" or not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
             return wait("training option bracket missing")
         from gk.agent import training_debit
-        if st.custom_cards and not repeated and not training_debit.typed_guard():
-            return wait("second card receipt needs independent verification")
+        if not training_debit.typed_guard():
+            return wait("training requires typed verification")
         el, kind, verb = execute[0], "tap_customize_confirm", "review"
     elif (execute[0].state == "dim" and not st.tokubetsu_pending_variant and not fees and len(previews) == 1
           and any(norm(e.text) == "メニューを選択してください" for e in v.elements)):

@@ -1,13 +1,12 @@
 """Archived W15 labels and outcomes. Preview bubbles are reconstructed from the pin."""
 import json
-from pathlib import Path
 
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import produce
 from gk.agent.scene import El, View
 
-ROOT = Path(__file__).resolve().parents[3]
 LABELS = ["日 お金を『取る』から", "立つ鳥跡を濁さずから", "Lastly （最後に）から"]
 EFFECTS = [
     "ボーカル上昇+200 / 好調関係のスキルカードを選択して獲得",
@@ -33,7 +32,7 @@ def frame(selected=None, tip=None, labels=LABELS, dim=()):
 
 @pytest.fixture
 def state(monkeypatch):
-    data = ROOT / "data"
+    data = CONFIG.data
     if not (data / "master/produce_hajime_legend.json").exists():
         pytest.skip("requires produce-006 extract")
     monkeypatch.setenv("GK_DATA", str(data))
@@ -52,7 +51,7 @@ def step(st, view):
 
 
 def test_archive_identifies_chosen_effect():
-    files = list((ROOT / "data/produce/runs").glob("20261212-164107-*Agitato*.json"))
+    files = list((CONFIG.data / "produce/runs").glob("20261212-164107-*Agitato*.json"))
     if not files:
         pytest.skip("requires W15 run archive")
     run = json.loads(files[0].read_text())
@@ -145,7 +144,7 @@ def test_scope_and_zero(state):
 
 
 def test_all_pinned_class_and_outing_effects(state):
-    master = json.loads((ROOT / "data/master/produce_hajime_legend.json").read_text())
+    master = json.loads((CONFIG.data / "master/produce_hajime_legend.json").read_text())
     for row in master["events"]["suggestions"]:
         state.week = next(w["week"] for w in master["schedule"]
                           if row["kind"] in w["steps"] and w["event_phase"] == row["phase"])
@@ -164,7 +163,6 @@ def test_class_cost_badge_is_not_an_extra_effect():
     import json
     import pytest
     from gk.agent import produce
-    from gk.config import CONFIG
 
     source = next(CONFIG.data.glob("produce/runs/20261213-160341-*.json"), None)
     if not source:

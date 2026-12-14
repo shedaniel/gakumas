@@ -134,3 +134,53 @@ def test_weekly_forecast_worker_survives_activity_confirmation():
         assert state._weekly_task is asyncio.current_task()
         assert state.weekly_forecasts == [{"week": 11}]
     asyncio.run(check())
+
+
+def test_full_shop_drink_prices_three_slots_and_preserves_intent():
+    from gk.agent import produce as p
+
+    held = ["アイスコーヒー", "初星ホエイプロテイン", "初星ホエイプロテイン"]
+    st = ProduceState("case", drinks=held, p_points=100, terminal_version=1)
+    cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
+    name = "ブーストエキス"
+    drink = NS(name=name, price=50, el=NS(state="", kind="tile", text=name, centre=(.2,.3)))
+
+    def run(state, choices, deals):
+        assert choices == [dict(kind="save")] + [
+            dict(kind="drink", name=name, price=50, index=i) for i in range(3)]
+        return dict(best_index=2, ranked=[dict(index=i, mean_grade=v) for i,v in enumerate([50,30,60,60])])
+
+    with patch.object(terminal, "evaluate", run):
+        ranked, _, options = terminal.shop(st, cs, [], [drink], 4, list)
+    assert [r["replace_slot"] for r in options[1:]] == [0, 1, 2]
+    best, = ranked
+    assert best["resulting_drinks"] == [held[0], name, held[2]]
+    p._remember_replacement(st, best)
+    st = ProduceState.from_dict(st.to_dict())
+    rows = [p.OverflowDrinkRow(i, "held" if i else "received", n, (.7, .1*i), i > 0, n)
+            for i, n in enumerate([name, *held])]
+    dp = p.DrinkPickScreen(is_overflow=True, overflow_rows=rows, confirm_el=NS(state="primary", text="残す", centre=(.5,.8)))
+    with patch.object(terminal, "rewards", side_effect=AssertionError("repriced paid replacement")):
+        for i in [3, 0]:
+            rec = p._overflow_plan(dp, st, 4, {})["recommendation"]
+            assert rec["row_index"] == i
+            rows[i].selected = not rows[i].selected
+        rec = p._overflow_plan(dp, st, 4, {})["recommendation"]
+        assert rec["action"] == "confirm_overflow"
+        assert rec["resulting_drinks"] == [name, held[0], held[1]]
+    assert st.drinks == held
+
+
+def test_stale_overflow_is_repriced_against_all_held():
+    from gk.agent import produce as p
+
+    st = ProduceState("case", drinks=["A", "B", "C"], terminal_version=1,
+                      pending_drink_replace=dict(pick="X", replace_slot=1, replaced="B", resulting_drinks=["A","X","C"]))
+    rows = [p.OverflowDrinkRow(i, "held" if i else "received", n, (.7, .1*i), i == 0, n)
+            for i, n in enumerate("DABC")]
+    dp = p.DrinkPickScreen(is_overflow=True, overflow_rows=rows)
+    with patch.object(terminal, "rewards", return_value=([NS(resulting_drinks=list("ABC"))], {})) as rank:
+        rec = p._overflow_plan(dp, st, 4, {"parsed": {}})["recommendation"]
+        trial, *args = rank.call_args.args
+        assert trial.drinks == list("ABC") and args == [["D"], 4, "drink", True]
+        assert rec["deselect"] and rec["row_index"] == 0

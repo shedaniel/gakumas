@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import supervised as profile
 from gk.agent.scene import El, View
 
@@ -15,7 +16,16 @@ APP = runpy.run_path(str(ROOT/"tools/agent/produce_preflight.py"))
 Watch = runpy.run_path(str(ROOT/"tools/agent/watch_produce_stop.py"))["EvidenceWatch"]
 
 
-def test_candidate_guard_and_disposable_camera():
+def test_candidate_guard_and_disposable_camera(monkeypatch):
+    import os
+
+    # An offline worktree may use a separately built release. Verify that the
+    # production check rejects it before using that build for the five probes.
+    override = os.environ.get("GK_PY_SO")
+    if override and Path(override).resolve() not in (APP["SO"], APP["TERMINAL_SO"]):
+        with pytest.raises(ValueError, match="unexpected native library"):
+            APP["safety"]()
+        monkeypatch.setitem(APP["safety"].__globals__, "SO", Path(override).resolve())
     assert APP["candidate"]()["memories"] == [174,4,172,81]
     assert APP["safety"]()["blocked_probes"] == 5
     assert "verified" in APP["capture_smoke"]()
@@ -195,7 +205,7 @@ def test_supervised_launch_needs_a_visible_title_and_does_not_repeat():
 
 
 def test_recorded_gray_pair_only_allows_supported_boost_evidence(tmp_path):
-    src = ROOT/"data/shots/produce/06_step4_confirm.jpg"
+    src = CONFIG.data/"shots/produce/06_step4_confirm.jpg"
     if not src.exists():
         pytest.skip("requires archived setup")
     view=View.parse(json.loads((Path(__file__).parent/"fixtures/setup/step4-confirm.json").read_text()))
@@ -212,7 +222,7 @@ def test_recorded_gray_pair_only_allows_supported_boost_evidence(tmp_path):
 def test_verified_early_drink_needs_confirmation_and_full_effect():
     import json
     from gk.agent import produce
-    path=ROOT/"data/produce/reviews/20261213-w1event.json"
+    path=CONFIG.data/"produce/reviews/20261213-w1event.json"
     if not path.is_file():
         pytest.skip("requires opening whey popup")
     v=produce._as_view(json.loads(path.read_text())["payload"])
@@ -233,7 +243,7 @@ def test_verified_early_drink_needs_confirmation_and_full_effect():
 def test_empty_rental_plus_needs_grid_and_add_glyph():
     import cv2
     from gk.agent import produce
-    path=ROOT/"data/produce/reviews/20261213-support5.json"
+    path=CONFIG.data/"produce/reviews/20261213-support5.json"
     if not path.is_file():
         pytest.skip("requires empty rental panel")
     v=produce._as_view(json.loads(path.read_text())["payload"])
@@ -247,7 +257,7 @@ def test_empty_rental_plus_needs_grid_and_add_glyph():
 def test_school_effect_wrapped_backwards_and_icon_noise():
     import json
     from gk.agent import produce
-    path=ROOT/"data/produce/reviews/20261213-w1class.json"
+    path=CONFIG.data/"produce/reviews/20261213-w1class.json"
     if not path.is_file():
         pytest.skip("requires the Dance opening class")
     v=produce._as_view(json.loads(path.read_text())["payload"])
@@ -260,7 +270,7 @@ def test_school_effect_wrapped_backwards_and_icon_noise():
 def test_rental_notice_requires_four_owned_memory_receipt():
     import json
     from gk.agent import produce
-    path=ROOT/"data/produce/reviews/20261213-memory4.json"
+    path=CONFIG.data/"produce/reviews/20261213-memory4.json"
     if not path.is_file():
         pytest.skip("requires the actual rental-notice scene")
     v=produce._as_view(json.loads(path.read_text())["payload"])

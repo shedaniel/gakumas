@@ -2,20 +2,19 @@
 import asyncio
 from dataclasses import replace
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import produce as p, training, training_debit as debit
 
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def archive(label):
-    path = ROOT / f"data/produce/reviews/20261212-w17{label}.json"
+    path = CONFIG.data / f"produce/reviews/20261212-w17{label}.json"
     if not path.exists() or not path.with_suffix(".jpg").exists():
         pytest.skip("original local W17 receipt")
     return p._as_view(json.loads(path.read_text())["payload"]), cv2.imread(str(path.with_suffix(".jpg")))

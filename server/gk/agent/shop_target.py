@@ -124,7 +124,14 @@ def price(state, ranked, cards, deletes, deals, slot_key):
     return [chosen], forecast
 
 
-def review_upgrade(view, state, selected, cards, slot_key):
+def _is_blocking_dialog(view, confirm_el):
+    panel = view.dialog
+    return bool(panel and (panel.text or not confirm_el
+                or panel.box[1] <= confirm_el.box[1] + confirm_el.box[3]
+                or panel.box[1] + panel.box[3] < .999))
+
+
+def review_upgrade(view, state, selected, cards, slot_key, confirm_el=None):
     """An upgrade first seen in the preview requires a second matching read and a new price comparison."""
     from dataclasses import replace
 
@@ -136,22 +143,23 @@ def review_upgrade(view, state, selected, cards, slot_key):
     observed = [c for c in cards if slot_key(c.point) == pending.get("slot") and c.el.kind == "tile"
                 and c.name in (old, selected) and c.price and c.price == pending.get("price")
                 and c.price <= state.p_points]
-    if len(observed) != 1 or view.dialog:
+    if len(observed) != 1 or _is_blocking_dialog(view, confirm_el):
         return None
     tile = observed[0]
     evidence = [e for e in view.elements if e.kind in ("text", "icon", "button")
                 and e.centre[1] < tile.el.box[1] and resolve.rules_canonical("card", e.text) == selected]
-    if not evidence:
+    if len(evidence) != 1:
         return None
     last = pending.get("upgrade_read")
-    pending["upgrade_read"] = (view.ts, selected, state.p_points)
-    if not last or last[1:] != (selected, state.p_points) or not 0 < view.ts-last[0] <= 30:
+    signature = (selected, state.p_points, [(c.name, c.price, slot_key(c.point)) for c in cards])
+    pending["upgrade_read"] = (view.ts, *signature)
+    if not last or last[1:] != signature or not 0 < view.ts-last[0] <= 30:
         return None
     return [replace(c, name=selected) if c is tile else c for c in cards]
 
 
 def selected_stock(view, frame, state, previous):
-    """Rebuild the shelf only from the selected card, four price pills and current balance."""
+    """Rebuild the shelf only from the selected card, aligned price pills and current balance."""
     from dataclasses import replace
     from gk.agent import produce as p, shop_resume, training
     from gk.agent.scene import View
@@ -159,23 +167,24 @@ def selected_stock(view, frame, state, previous):
     cs = p.parse_consult_screen(view)
     info = p.inspect_produce_screen(view)
     confirm = cs.confirm_el
-    if (not state.terminal_version or state.week != 17 or not state.final_visit_confirmed
+    if (not state.terminal_version
             or info.kind != "consult" or info.danger.dangerous or not info.danger.in_consult_shop
             or cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_tokubetsu_shido
             or not confirm or confirm.state != "primary" or norm(confirm.text) != "交換する"
             or cs.p_points != state.p_points or not cs.selected_name
-            or len(state.drinks) != 3 or not previous.get("terminal") or previous.get("kind") != "buy_card"):
+            or not previous.get("terminal") or previous.get("kind") != "buy_card"):
         raise ValueError("unverified selected shop")
     # The bottom inventory bar can be detected as an empty panel below every shop control.
-    if view.dialog and (view.dialog.text or view.dialog.box[1] <= confirm.box[1]+confirm.box[3]
-                        or view.dialog.box[1]+view.dialog.box[3] < .999):
+    if _is_blocking_dialog(view, confirm):
         raise ValueError("overlapping shop dialog")
     tiles = sorted((t for t in view.all("tile") if t.tile_class == "card"), key=lambda t:t.centre[1])
-    if len(tiles) != 5 or not tiles[0].box[1]+tiles[0].box[3] < min(t.box[1] for t in tiles[1:]):
+    if len(tiles) < 2 or not tiles[0].box[1]+tiles[0].box[3] < min(t.box[1] for t in tiles[1:]):
         raise ValueError("missing preview or shelf")
     if resolve.card_key(tiles[0].text).removesuffix("+") != cs.selected_name.removesuffix("+"):
         raise ValueError("unmatched preview art")
     stock, _ = shop_resume._offers(View([e for e in view.elements if e.kind != "tile" or e in tiles[1:]],view.ts))
+    if len(stock) != len(tiles) - 1:
+        raise ValueError("incomplete shelf")
     cards = []
     for c in stock:
         read = training.tile_evidence(frame, c.el)

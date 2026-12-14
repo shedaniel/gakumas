@@ -5,11 +5,12 @@ from pathlib import Path
 import pytest
 
 from gk.agent import produce, produce_guard, training_debit
+from gk.config import CONFIG
 
 
 ROOT = Path(__file__).resolve().parents[3]
 NAME = "楽観的+"
-DATA = ROOT / "data"
+DATA = CONFIG.data
 
 
 def setup_review(source):

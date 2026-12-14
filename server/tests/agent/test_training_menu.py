@@ -1,15 +1,15 @@
 """Pre-spend evidence on the original W17 selected grid."""
-from pathlib import Path
 import json
 import cv2
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import produce
 from gk.agent.scene import El
 
 
 def archive():
-    data = Path(__file__).resolve().parents[3] / "data/produce"
+    data = CONFIG.data / "produce"
     source = next((data / "runs").glob("20261212-170708-*Agitato*.json"), None)
     path = data / "reviews/20261212-w17custom.json"
     if not source or not path.exists():
@@ -65,7 +65,7 @@ def test_inconsistent_training_evidence_never_pays(change):
 
 def picker():
     st, _, _ = archive()
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-w17picker.json"
+    path = CONFIG.data / "produce/reviews/20261212-w17picker.json"
     if not path.is_file():
         pytest.skip("requires W17 horizontal option picker")
     return st, produce._as_view(json.loads(path.read_text())["payload"]), cv2.imread(str(path.with_suffix(".jpg")))
@@ -102,7 +102,7 @@ def test_picker_missing_or_changed_evidence_waits(change):
 @pytest.mark.parametrize("change", [None, "debit", "effect", "variant", "slot", "wrong_card", "prior", "title"])
 def test_selected_preview_matches_one_effect_and_debit_before_review(change):
     st, _, _ = picker()
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-w17selected.json"
+    path = CONFIG.data / "produce/reviews/20261212-w17selected.json"
     if not path.is_file():
         pytest.skip("requires W17 selected option preview")
     v = produce._as_view(json.loads(path.read_text())["payload"])

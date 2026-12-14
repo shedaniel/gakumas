@@ -298,7 +298,11 @@ Exam recovery can close an interrupted drink review and reconsider the move from
 
 In a replay of the week 8 consultation, saving the 125 points averaged 20,772 final evaluation versus 19,554 for removing 視線の基本. Both choices passed all 32 matched simulations. This compared just those two options and took about five minutes on the busy host. After a long calculation the controller reads the screen again before acting.
 
-A live battle still uses battle search to pick each card or drink. Only an [offline replay](agitato-simulator.md#reusing-card-definitions) follows alternative moves from a single deal through the end of Produce. School event previews, the final visit schedule and the separate drink overflow screen also have their own rules.
+A live battle still uses battle search to pick each card or drink. Only an [offline replay](agitato-simulator.md#reusing-card-definitions) follows alternative moves from a single deal through the end of Produce. School event previews and the final visit schedule also have their own rules.
+
+When all three drink slots are full, the controller compares keeping the current drinks with replacing each one. It carries the choice through the reward or shop confirmation and checks the actual overflow list before keeping three drinks. If the names changed, it compares the four possibilities again. Missing campaign drink identities or a missing decline button pause the action.
+
+If a shop preview reveals a stronger version of a card, the controller checks the shelf again. It can switch to another purchase, use a service or leave with the points. Paying for an upgrade requires both card titles in order and the exact balance change. Every special training payment also needs a verified card copy, effect, price and customization level.
 The Legend reward comparison checks that the same choices are still on screen after the simulation finishes, even when the reader returns them in a different order.
 
 The controller now recognizes the Legend card reveal after collection and avoids counting the same card twice.

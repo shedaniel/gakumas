@@ -6,7 +6,7 @@ import re
 import cv2
 import numpy as np
 
-from gk.agent.scene import El, View, norm
+from gk.agent.scene import El, View, fix_ocr, norm
 
 
 def supply_screen(v: View, cue: str) -> bool:
@@ -48,6 +48,49 @@ def chest(frame: np.ndarray, v: View, cue: str) -> El | None:
     return best[1] if best else None
 
 
+def _clean(text):
+    return norm(fix_ocr(text))
+
+
+def drink_titles(titles, fragments):
+    """Match a full master name, allowing one icon prefix or a split final syllable."""
+    from gk.exam import rulelang
+
+    from gk.exam import resolve
+    names = {_clean(name): resolve.rules_canonical("drink", name) or name for name in rulelang.drink_db()}
+    for title in titles:
+        label = _clean(title.text)
+        if not label:
+            continue
+        matches = {names[s] for s in (label, label[1:]) if s in names}
+        if not matches:
+            x, y, width, height = title.box
+            for e in fragments:
+                if (e is title or not y < e.centre[1] < y + height
+                        or e.centre[0] <= title.centre[0] or abs(e.centre[0] - x - width) >= height):
+                    continue
+                joined = label + _clean(e.text)
+                matches.update(names[s] for s in (joined, joined + "ー") if s in names)
+        if len(matches) == 1:
+            yield title, matches.pop()
+
+
+def effect_matches(observed, expected):
+    """Allow one non-ASCII Latin OCR artifact between Japanese glyphs, never alter numbers."""
+    observed = _clean(observed)
+    return (observed == _clean(expected) or re.sub(
+        r"(?<=[ぁ-ヿ一-龯])[À-ÖØ-öø-ÿ](?=[ぁ-ヿ一-龯])", "", observed, count=1) == _clean(expected))
+
+
+def drink_effects(elements, title, lines):
+    below = sorted((e for e in elements if e.centre[1] > title.centre[1]),
+                   key=lambda e: (e.centre[1], e.centre[0]))
+    readings = [e.text for e in below]
+    readings.extend(a.text + b.text for a, b in zip(below, below[1:])
+                    if b.centre[1] - a.centre[1] < 2 * max(a.box[3], b.box[3]))
+    return bool(lines) and all(any(effect_matches(text, line) for text in readings) for line in lines)
+
+
 def drink_transition(view, state, report):
     """Separate an already accepted drink and its support bonus from the next offer."""
     from gk.exam import rulelang
@@ -68,12 +111,12 @@ def drink_transition(view, state, report):
     if (rec.get("action") != "confirm_drink" or not name or name not in state.drinks
             or state.drinks != rec.get("resulting_drinks") or any(e.tile_class == "drink" for e in view.all("tile"))):
         return None
-    titles = [e for e in view.all("button") if e.state == "secondary" and norm(e.text) in (name, "近"+name)]
+    titles = list(drink_titles([e for e in view.all("button") if e.state == "secondary"], view.all("text")))
     lines = (rulelang.drink_db().get(name) or {}).get("source_text", [])
-    if (len(titles) != 1 or not lines or not all(any(norm(e.text) == norm(line)
-            and e.centre[1] > titles[0].centre[1] for e in view.all("text")) for line in lines)):
+    if len(titles) != 1 or titles[0][1] != name or not drink_effects(view.all("text"), titles[0][0], lines):
         return None
+    title, _ = titles[0]
     report.update(screen="popup_reward", recommendation={"action":"dismiss_popup","drink":name,"receipt_only":True},
-                  planned_tap={"label":titles[0].text,"point":list(titles[0].centre),
+                  planned_tap={"label":title.text,"point":list(title.centre),
                                "reason":"acknowledge verified supply drink receipt"})
     return report

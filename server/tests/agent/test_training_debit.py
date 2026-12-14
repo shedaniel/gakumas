@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import cv2
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import produce as p, training_debit as debit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -76,7 +77,7 @@ def test_authorization_is_single_use_even_on_failure(payment):
 
 
 def test_original_frame_without_mock():
-    path = ROOT / "data/produce/reviews/20261212-w17debit.json"
+    path = CONFIG.data / "produce/reviews/20261212-w17debit.json"
     if not path.exists() or not path.with_suffix(".jpg").exists():
         pytest.skip("local W17 capture")
     st = context()
@@ -270,3 +271,23 @@ def test_retained_preview_requires_verified_chain(monkeypatch,invalid):
     assert st.training_execution==(view.ts,el.centre,reason)
     assert request["recommendation"]["best"]["automatic_preview"]
     assert "training_execution" not in st.to_dict()
+
+
+def test_no_untyped_debit_even_at_verified_price(payment, monkeypatch):
+    state, view = payment
+    monkeypatch.setattr(debit, "typed_guard", lambda: False)
+    assert debit.verify(view, state, debit.quoted_step(state), object()) is None
+
+
+def test_catalog_wrap_preserves_observations(payment):
+    state, view = payment
+    line = view.find("パラメータ+6")
+    x, y, w, h = line.box
+    line.text = "パラメータ"
+    suffix = replace(line, text="+6", box=(x, y+h/2, w, h))
+    view.elements.insert(0, suffix)
+    joined = debit.receipt_lines(view)
+    assert any(e.text == "パラメータ+6" for e in joined.elements)
+    assert line.text == "パラメータ" and suffix in view.elements
+    suffix.text = "+999"
+    assert suffix in debit.receipt_lines(view).elements

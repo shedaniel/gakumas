@@ -1,13 +1,13 @@
 """No live game access. Exercise the same frame and decision guards used by the controller."""
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import produce as p
 from gk.agent.scene import View
 from test_produce import _el, _view
@@ -20,7 +20,7 @@ def _hold(report):
 
 
 def test_training_real_image_and_controller_recheck(monkeypatch):
-    archive = Path(__file__).resolve().parents[3] / "data" / "produce"
+    archive = CONFIG.data / "produce"
     scene = archive / "reviews" / "20261212-reopen-w9start.json"
     if not scene.exists():
         pytest.skip("archived W9 review unavailable")
@@ -115,5 +115,7 @@ def test_training_charge_bound_to_one_guarded_selection_and_not_restored():
     restored = p.ProduceState.from_dict(st.to_dict())
     assert restored.tokubetsu_customize_count == 1
     _hold(p.scout_scene(confirm(70), restored))
-    assert p.scout_scene(confirm(70), st)["recommendation"]["best"]["kind"] == "confirm_customize"
+    # A matching price alone cannot replace the typed result and balance receipt.
+    _hold(p.scout_scene(confirm(70), st))
+    assert st.tokubetsu_pending_confirm is None
     _hold(p.scout_scene(confirm(70), st))

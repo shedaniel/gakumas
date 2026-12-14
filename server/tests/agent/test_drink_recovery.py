@@ -1,17 +1,17 @@
 """Replay archived handoffs without touching the game, original trace or any inventory."""
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
 
+from gk.config import CONFIG
 from gk.agent import produce, road
 from gk.exam import sim, traces
 
-DATA = Path(__file__).resolve().parents[3] / "data"
+DATA = CONFIG.data
 WATER = "初星水"
 WHEY = "初星ホエイプロテイン"
 

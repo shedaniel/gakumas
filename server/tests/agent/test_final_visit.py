@@ -151,3 +151,19 @@ def test_w17_dance_confirmation_needs_the_actual_number():
         if ws.stats["da"] is None:
             view.find("2020").text = "2010"
             assert not final_visit.corroborated_stats(view, st, ws)
+
+
+def test_legacy_forecast_supplies_deck_indices_and_compatible_titles(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    st = state()
+    st.custom_cards = {"静かな意志+": {"pick_counts": [1, 0]}}
+    monkeypatch.setattr(final_visit.produce_master, "stale", lambda _: False)
+    monkeypatch.setattr(_rust, "resolve_policy_model", lambda *args, **kwargs: object())
+    def evaluate(master, rules, payload, **kwargs):
+        return json.loads(payload)
+    monkeypatch.setattr(_rust, "load", lambda: SimpleNamespace(produce_final_visit=evaluate))
+    request = final_visit.forecast(st, False, 4)
+    assert request["custom_slots"] == {"0": [1, 0]}
+    assert request["custom_picks"] == {"静かな意志+": [1, 0]}

@@ -5,6 +5,7 @@ import json
 import os
 from typing import TYPE_CHECKING, Any
 
+from gk.agent.growth import corroborated_stats
 from gk.agent.scene import View, norm
 from gk.exam import _rust, master, produce_master, rulelang
 
@@ -13,32 +14,6 @@ if TYPE_CHECKING:
 
 VENUES = {"consult", "special_guidance"}
 LABELS = {"相談": "consult", "特別指導": "special_guidance", "休む": "rest"}
-
-
-def corroborated_stats(view, st, ws):
-    """A missed parsed column must still show its exact prior value above the correct growth rate."""
-    from gk.agent import growth
-
-    if ws.stats == st.stats:
-        return True
-    if not st.terminal_version or not growth.validated(st.growth_reading, st.idol):
-        return False
-    rates = sorted([e for e in view.elements if "%" in e.text], key=lambda e: e.centre[0])
-    if len(rates) != 3:
-        return False
-    for key, rate in zip(growth.AXES, rates):
-        if norm(rate.text) != str(st.growth_reading["growth_pct"][key]) + "%":
-            return False
-        if ws.stats.get(key) is not None:
-            if ws.stats[key] != st.stats[key]:
-                return False
-            continue
-        hits = [e for e in view.all("text") if norm(e.text).isdigit()
-                and rate.box[0] <= e.centre[0] <= rate.box[0]+rate.box[2]
-                and 0 < rate.centre[1]-e.centre[1] < 3*e.box[3]]
-        if len(hits) != 1 or norm(hits[0].text) != str(st.stats.get(key)):
-            return False
-    return True
 
 
 def indexed_forecast(st, rest_available, deals):
@@ -84,7 +59,11 @@ def forecast(st: ProduceState, rest_available: bool, deals: int, *, seed: int = 
     model = _rust.resolve_policy_model(None, all_plans=True)
     if model is None:
         raise ValueError("missing rollout model")
+    from gk.agent.terminal import custom_slots
+
     obs = {
+        "custom_slots": custom_slots(st),
+        # The previous extension still requires the name-keyed field.
         "idol": st.idol, "stats": st.stats, "stamina": st.stamina, "max_stamina": st.max_stamina,
         "p_points": st.p_points, "deck": st.deck, "drinks": st.drinks, "items": st.items,
         "challenge_items": st.challenge_items(), "challenge_triggers": st.challenge_triggers,
@@ -103,13 +82,13 @@ def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deal
     def hold(reason: str) -> None:
         report["recommendation"] = {"kind": "wait_visit", "reason": reason}
 
-    if ws.week != 17 or st.week != 17 or ws.phase != "final":
+    if ws.week != st.week or st.week != st.total_weeks - 1 or ws.phase != "final":
         return hold("unverified final visit week")
     if st.final_visit_confirmed:
         return hold("waiting for confirmed visit to open")
 
     if not hasattr(_rust.load(), "produce_final_visit"):
-        return hold("W17 requires updated gk-py")
+        return hold("final visit requires updated gk-py")
 
     tiles = {}
     for opt in ws.options:

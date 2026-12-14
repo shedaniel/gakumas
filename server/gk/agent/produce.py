@@ -267,9 +267,6 @@ def _starter_deck_for(
         deck.append(sig)
     return deck
 
-# Standard checkbox tap X on the `Pドリンク所持上限` overflow modal (`crates/gk-produce/src/screen.rs`).
-OVERFLOW_ROW_TAP_X = 0.875
-
 # AP transition regex for `setup_wizard` step 4 (`100 → 80`) tap gating.
 _AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
 # Saved preset counter regex for `setup_wizard` `step2_support` / `step3_memory` (`三3/20` -> `3/20`).
@@ -1712,6 +1709,39 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
         )
         for r in (raw.get("overflow_rows") or ())
     ]
+    if raw.get("is_overflow"):
+        # The Rust parser also returns placeholder rows for OCR gaps. Only
+        # observed rows can supply Y. Derive the checkbox column from this
+        # frame's selected row bounds or the aligned headers and footer.
+        bands = [e for e in v.all("button") if any(
+            row.selected and abs(e.centre[1] - row.point[1]) < e.box[3] / 4 for row in overflow_rows)]
+        footer = _el_from_target(v, raw.get("confirm_el"))
+        headers = [e for e in v.all("text") if _clean(e.text) in ("受け取ったドリンク", "手持ちのドリンク")]
+        if bands:
+            anchor = max(bands, key=lambda e: e.box[2])
+            left, width = anchor.box[0], anchor.box[2]
+        elif footer and len(headers) == 2:
+            left = min(e.box[0] for e in headers)
+            width = 2 * (footer.centre[0] - left)
+        else:
+            left = width = 0
+        if (not footer or not 0 <= left < left + width <= 1 or width <= footer.box[2]
+                or len(overflow_rows) != produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
+                or not all(row.text for row in overflow_rows)):
+            overflow_rows = []
+        else:
+            effects = {}
+            for name, rule in rulelang.drink_db().items():
+                key = _clean("".join(rule.get("source_text") or []))
+                if key:
+                    effects.setdefault(key, set()).add(resolve.rules_canonical("drink", name) or name)
+            for row in overflow_rows:
+                row.point = (left + width * .94, row.point[1])
+                matches = effects.get(_clean(row.text), set())
+                if len(matches) == 1:
+                    row.drink_name, = matches
+                elif row.drink_name:
+                    row.drink_name = resolve.rules_canonical("drink", row.drink_name) or row.drink_name
     return DrinkPickScreen(
         candidates=[_offer_from_rust(v, c) for c in (raw.get("candidates") or ())],
         skip_el=_el_from_target(v, raw.get("skip_el")),
@@ -2051,6 +2081,7 @@ class ProduceState:
     stats_suspect: dict[str, int] = field(default_factory=dict)  # a stat read below the known value, awaiting a repeat
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
+    pending_drink_replace: dict[str, Any] | None = None
     drink_cap_skip_pending: bool = False
     # Skill-card offer rerolls: spent on the current page / over the run (see `_card_offer_decision`).
     offer_rerolls_page: int = 0
@@ -2475,6 +2506,7 @@ class ProduceState:
             "stat_weights": dict(self.stat_weights),
             "deck": list(self.deck),
             "items": list(self.items),
+            "pending_drink_replace": self.pending_drink_replace,
             "drinks": list(self.drinks),
             "custom_cards": {str(k): dict(v) for k, v in self.custom_cards.items()},
             "custom_card_slots": {k: list(v) for k, v in self.custom_card_slots.items()},
@@ -2562,6 +2594,7 @@ class ProduceState:
             stat_weights=stat_weights,
             deck=[str(c) for c in (raw.get("deck") or ())],
             items=[str(it) for it in (raw.get("items") or ())],
+            pending_drink_replace=raw.get("pending_drink_replace"),
             drinks=[str(d) for d in (raw.get("drinks") or ())],
             custom_cards=custom_cards,
             custom_receipts={k:dict(v) for k,v in raw["custom_receipts"].items()
@@ -3382,39 +3415,19 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         return result
 
     target = st.tokubetsu_target_card
-    if cs.is_customize_confirm or cs.is_exit_confirm:
-        allowed = {"exit", "exit_scored"} if cs.is_exit_confirm else {"tap_customize_confirm"}
-        if (not pending or pending[0] not in allowed or not 0 < v.ts - pending[1] <= 30 or pending[2] != budget
+    if cs.is_customize_confirm:
+        # Only training_debit.plan can bind execution to the typed receipt.
+        return wait("typed training receipt required")
+    if cs.is_exit_confirm:
+        if (not pending or pending[0] not in ("exit", "exit_scored")
+                or not 0 < v.ts - pending[1] <= 30 or pending[2] != budget
                 or not cs.confirm_el or cs.confirm_el.state != "primary"):
             return wait("missing or stale training confirmation evidence")
-        if cs.is_exit_confirm:
-            if (not cs.is_tokubetsu_shido or _clean(cs.confirm_el.text) not in ("終了する", "終了", "はい", "決定", "決定する")
-                    or (pending[0] != "exit_scored" and any("まだカスタマイズ可能" in _clean(e.text)
-                                                             for e in v.elements))):
-                return wait("training exit conflicts with remaining choices")
-            return tap(cs.confirm_el, "confirm_exit", "confirm verified 特別指導 exit")
-        cost = training.confirm_cost(v)
-        option = st.tokubetsu_target_option
-        if (not target or target not in st.deck or not cost or cost > budget or cost != st.tokubetsu_pending_cost
-                or st.tokubetsu_customize_count >= TOKUBETSU_MAX_PER_VISIT
-                or not option or not st.tokubetsu_pending_variant
-                or _clean(cs.confirm_el.text) not in ("カスタマイズする", "カスタマイズ", "決定", "決定する", "はい")
-                or (cs.selected_name and cs.selected_name != target)):
-            return wait("unverified training card, option or P-point charge")
-        steps = _training_steps(target, st)
-        matching = [s for s in steps if s["option_label"] == option and s["cost"] == cost
-                    and s["record"] == st.tokubetsu_pending_variant]
-        labels = {_clean(opt["label"]) for entry in customs.master_customs().values()
-                  for opt in entry.get("options", ())}
-        if len(matching) != 1 or any(
-            (e.text in rulelang.card_db() and e.text != target)
-            or (training.option_label(e.text) in labels and training.option_label(e.text) != option)
-            for e in v.elements if e.kind in ("button", "text", "tile")
-        ):
-            return wait("contradictory training confirmation")
-        return tap(cs.confirm_el, "confirm_customize", f"confirm 特別指導 {target} {option} for {cost}P",
-                   target=target, option=option, cost=cost, variant=matching[0]["record"],
-                   single_title=not st.final_visit_confirmed and st.deck.count(target) == 1)
+        if (not cs.is_tokubetsu_shido or _clean(cs.confirm_el.text) not in ("終了する", "終了", "はい", "決定", "決定する")
+                or (pending[0] != "exit_scored" and any("まだカスタマイズ可能" in _clean(e.text)
+                                                         for e in v.elements))):
+            return wait("training exit conflicts with remaining choices")
+        return tap(cs.confirm_el, "confirm_exit", "confirm verified 特別指導 exit")
 
     if pending or v.dialog or any("カスタマイズ確認" in _clean(e.text) for e in v.elements):
         return wait("unresolved training dialog")
@@ -3426,10 +3439,12 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     if not completed and (menu := training.plan_menu(v, cs, st, result, frame, deals)):
         return menu
     if cs.is_custom_picker:
+        from gk.exam import instances
         name = cs.selected_name
         if (not name or name not in st.deck or (target and target != name) or not cs.custom_options
                 or st.tokubetsu_customize_count >= TOKUBETSU_MAX_PER_VISIT
-                or any(st.deck.count(k) > 1 for k in st.custom_cards)
+                or instances.config(st.deck, st.custom_cards, st.custom_receipts,
+                                    slots=st.custom_card_slots).get("custom_unresolved")
                 or not any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements)):
             return wait("unverified training picker identity")
         steps = _training_steps(name, st)
@@ -3685,6 +3700,13 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
     point = tap.get("point")
     if not label or not point or tap.get("drag_to"):
         return False
+    if "overflow_row" in tap:
+        # Independently rebind the derived checkbox to the same named row.
+        dp = parse_drink_offers(v)
+        return bool(dp.is_overflow and "retry_point" not in tap and len(dp.overflow_rows) == produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
+                    and all(row.drink_name for row in dp.overflow_rows)
+                    and sum(row.index == tap["overflow_row"] and _clean(row.drink_name) == label and list(row.point) == point
+                            for row in dp.overflow_rows) == 1)
     for e in v.elements:
         if e.state == "dim" or not e.text or _clean(e.text) != label:
             continue
@@ -3918,43 +3940,23 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     """A drink name and its exact rule in a post-lesson reveal, never a drink picker."""
     if (v.dialog or any(e.state == "primary" for e in v.all("button"))
             or not any("レッスン" in e.text for e in v.elements)
-            or not any("獲得Pポ" in _clean(e.text) for e in v.elements)
+            or not any("獲得Pポ" in _clean(e.text) or (
+                re.fullmatch(r"獲得P.", _clean(e.text)) and any(
+                    _clean(n.text).isdigit() and n.box[0] > e.box[0] + e.box[2]
+                    and e.box[1] <= n.centre[1] <= e.box[1] + e.box[3] for n in v.all("text")))
+                for e in v.elements)
             or any(any(word in _clean(e.text) for word in ("選択", "決定", "使う", "キャンセル", "交換", "受け取"))
                    for e in v.elements)):
         return None
-    items=[]
-    for e in v.all("text"):
-        # The drink pictogram can join the title. Require a complete,
-        # unambiguous rule name after at most one observed icon character.
-        label = _clean(e.text)
-        matches={name for name in rulelang.drink_db() if label==_clean(name)
-                 or (label[:1] in {"ザ","硚","サ","©","图","囗","田","口","近"} and label[1:]==_clean(name))}
-        if len(matches)==1:
-            items.append((e,matches.pop()))
-    if not items:
-        # A split title can lose its final long-vowel mark at the right edge.
-        for title in v.all("text"):
-            if _clean(title.text) != "アイスコー":
-                continue
-            x, y, width, height = title.box
-            endings = [e for e in v.all("text") if _clean(e.text) in ("ヒ", "ヒー")
-                       and y < e.centre[1] < y + height
-                       and abs(e.centre[0] - (x + width)) < height]
-            if len(endings) == 1:
-                items.append((title, "アイスコーヒー"))
+    from gk.agent import supply
+
+    items = list(supply.drink_titles(v.all("text"), v.all("text")))
     if len(items) != 1:
         return None
     title, name = items[0]
-    effect = (rulelang.drink_db().get(name) or {}).get("source_text", [])
-    lines = sorted([e for e in v.all("text") if e.centre[1] > title.centre[1]],
-                   key=lambda e: e.centre[1])
-    if not effect or not any(_clean(e.text) == _clean(effect[0]) for e in lines):
-        if not effect or not any(
-            second.centre[1] - first.centre[1] < 2 * max(first.box[3], second.box[3])
-            and _clean(first.text + second.text).replace("札にû生成", "札に生成") == _clean(effect[0])
-            for first, second in zip(lines, lines[1:])
-        ):
-            return None
+    effect = rulelang.drink_db()[name].get("source_text", [])
+    if not supply.drink_effects(v.all("text"), title, effect[:1]):
+        return None
     prior = _last_reward_input(state)
     if (not prior or prior["screen"] != "popup_reward" or not prior.get("ts")
             or not v.ts > prior["ts"] or _clean(prior["planned_tap"].get("label", "")) != "獲得Pポイント"
@@ -3973,15 +3975,16 @@ def _single_card_reveal(v: View, state: ProduceState) -> tuple[El, str] | None:
     if len(cards)!=1:
         return None
     card=cards[0]
-    titles=[e for e in v.all("button") if e.state in ("primary","secondary")
-            and e.box[1]>card.box[1]+card.box[3] and norm(e.text).removesuffix("+")==norm(card.text)]
+    labels, titles = legend_reward.overlay_roles(v, card, lambda text: norm(text).removesuffix("+") == norm(card.text))
+    if len(titles) != 1 or titles[0].box[1] <= card.box[1] + card.box[3]:
+        return None
     if len(titles)!=1 or any(e!=titles[0] and e.state=="primary" for e in v.all("button")):
         return None
     title=titles[0]
     name=resolve.rules_canonical("card",title.text)
     if not name or card.text!=name.removesuffix("+") or norm(title.text)!=name:
         return None
-    labels=[e for e in v.elements if e.kind in ("text","button") and e!=title and norm(e.text)==name]
+    labels = [e for e in labels if norm(e.text) == name]
     if (len(labels)!=1 or not card.centre[1]<labels[0].centre[1]<title.centre[1]
             or abs(card.centre[0]-title.centre[0])>card.box[2]/3
             or not any(e.centre[1]>title.centre[1] and ("重複不可" in e.text or "レッスン中1回" in e.text)
@@ -4015,13 +4018,17 @@ def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | No
     name=resolve.rules_canonical("drink",rec["pick"])
     if not name or name not in state.drinks or state.drinks!=rec.get("resulting_drinks"):
         return None
-    titles=[e for e in v.elements if _clean(e.text)==_clean(name) and e.kind in ("text","button")]
-    effect=(rulelang.drink_db().get(name) or {}).get("source_text",[])
-    if (len(titles)!=1 or not effect or any(e!=titles[0] and e.state=="primary" for e in v.all("button"))
-            or not all(any(_clean(e.text)==_clean(t) and e.centre[1]>titles[0].centre[1] for e in v.elements)
-                       for t in effect)):
+    from gk.agent import supply
+
+    titles = list(supply.drink_titles([e for e in v.elements if e.kind in ("text", "button")], v.all("text")))
+    if len(titles) != 1 or titles[0][1] != name:
         return None
-    return titles[0],name
+    title, _ = titles[0]
+    effect = rulelang.drink_db()[name].get("source_text", [])
+    if (any(e != title and e.state == "primary" for e in v.all("button"))
+            or not supply.drink_effects(v.elements, title, effect)):
+        return None
+    return title, name
 
 
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
@@ -4046,7 +4053,9 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             frame = await r.frame()
         except (Failed, OSError, TimeoutError):
             return _training_wait({"screen": "consult", "parsed": {}}, "await training frame")
-    if (state.consult_selected_target or {}).get("review_stock") and v.find("交換する"):
+    selected = state.consult_selected_target or {}
+    if (selected.get("terminal") and selected.get("kind") == "buy_card" and v.find("交換する")
+            and hasattr(r, "frame")):
         frame = await r.frame()
     prepared = await _schedule_sp_view(r, v)
     if state.terminal_version:
@@ -4263,6 +4272,86 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     return report
 
 
+def _replacement(rec):
+    if rec.get("replace_slot") is None:
+        return {}
+    return {k: rec[k] for k in ("replace_slot", "replaced", "resulting_drinks")}
+
+
+def _remember_replacement(st, rec):
+    detail = _replacement(rec)
+    st.pending_drink_replace = dict(detail, pick=rec.get("pick") or rec.get("target")) if detail else None
+
+
+def _matches_replacement(st, pick):
+    pending = st.pending_drink_replace or {}
+    slot = pending.get("replace_slot")
+    if (not pick or pending.get("pick") != pick or type(slot) is not int
+            or len(st.drinks) != produce_pick.DEFAULT_MAX_DRINK_SLOTS
+            or not 0 <= slot < len(st.drinks) or st.drinks[slot] != pending.get("replaced")):
+        return False
+    expected = list(st.drinks)
+    expected[slot] = pick
+    return expected == pending.get("resulting_drinks")
+
+
+def _overflow_plan(dp, st, deals, result):
+    """Bind the chosen inventory to observed rows, including duplicate names and preselected rows."""
+    from collections import Counter
+    from copy import copy
+    from gk.agent import terminal
+
+    rows = dp.overflow_rows
+    held = [r.drink_name for r in rows if r.section == "held"]
+    new = [r.drink_name for r in rows if r.section == "received"]
+    limit = produce_pick.DEFAULT_MAX_DRINK_SLOTS
+    if len(held) != limit or len(new) != 1 or len(rows) != limit + 1 or not all(held + new):
+        result["recommendation"] = {"action": "wait_drink", "reason": "incomplete overflow identities"}
+        return result
+    if _matches_replacement(st, new[0]) and Counter(st.drinks) == Counter(held):
+        desired = st.pending_drink_replace["resulting_drinks"]
+    else:
+        trial = copy(st)
+        trial.drinks = held
+        try:
+            if st.terminal_version:
+                ranked, result["parsed"]["terminal"] = terminal.rewards(trial, new, deals, "drink", True)
+            else:
+                ranked = produce_pick.rank_drink_picks(trial.to_state_cfg(), new, max_slots=limit,
+                                                       allow_skip=True, deals=deals)
+            desired = list(ranked[0].resulting_drinks)
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError, IndexError) as exc:
+            result["recommendation"] = {"action": "wait_drink", "reason": str(exc)}
+            return result
+    result["recommendation"] = {"action": "wait_drink", "reason": "unverified overflow selection"}
+    if len(desired) != limit or Counter(desired) - Counter(held + new):
+        return result
+    remaining = Counter(desired)
+    selected = [r for r in rows if r.selected]
+    if dp.remaining_select not in (None, limit - len(selected)):
+        return result
+    change = None
+    for row in selected:
+        if not remaining[row.drink_name]:
+            change = row
+            break
+        remaining[row.drink_name] -= 1
+    if not change:
+        change = next((r for r in rows if not r.selected and remaining[r.drink_name]), None)
+    if change:
+        result["recommendation"] = dict(action="select_overflow_drink", pick=change.drink_name,
+                                        row_index=change.index, resulting_drinks=desired,
+                                        remaining_select=dp.remaining_select, deselect=change.selected)
+        result["planned_tap"] = dict(label=change.drink_name, point=list(change.point), overflow_row=change.index,
+                                     reason="toggle P-drink overflow row for ranked inventory")
+    elif len(selected) == limit and dp.confirm_el and dp.confirm_el.state == "primary":
+        result["recommendation"] = dict(action="confirm_overflow", pick=None, selected_count=limit,
+                                        resulting_drinks=[r.drink_name for r in selected])
+        result["planned_tap"] = dict(label=dp.confirm_el.text, point=list(dp.confirm_el.centre),
+                                     reason="confirm P-drink overflow (残す)")
+    return result
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -4275,6 +4364,8 @@ def scout_scene(
     v = _as_view(scene)
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
+    if info.kind not in ("consult", "drink_pick"):
+        st.pending_drink_replace = None
     pending_reroll, st.pending_reroll = st.pending_reroll, None
     pending_training, st.tokubetsu_pending_confirm = st.tokubetsu_pending_confirm, None
     if state is not None:
@@ -4349,7 +4440,7 @@ def scout_scene(
         if st.difficulty == "legend" and st.total_weeks == 18 and (
             final_visit.VENUES.issubset(kinds)
             or (st.final_visit_pick and kinds != {"exam"})
-            or (17 in (prev_week, st.week) and (kinds & final_visit.VENUES or kinds <= {"rest"}))
+            or (st.total_weeks - 1 in (prev_week, st.week) and (kinds & final_visit.VENUES or kinds <= {"rest"}))
             or (ws.week is None and kinds & final_visit.VENUES)
         ):
             final_visit.plan(v, st, ws, result, deals)
@@ -4650,6 +4741,8 @@ def scout_scene(
         dp = parse_drink_offers(v)
         result["parsed"] = dp.to_dict()
         if dp.is_overflow:
+            if st.terminal_version or st.pending_drink_replace or all(r.drink_name for r in dp.overflow_rows):
+                return _overflow_plan(dp, st, deals, result)
             selected_rows = [row for row in dp.overflow_rows if row.selected]
             unselected_rows = [row for row in dp.overflow_rows if not row.selected]
             can_confirm = (
@@ -4657,7 +4750,7 @@ def scout_scene(
                 and dp.confirm_el.state != "dim"
                 and (dp.remaining_select is None or dp.remaining_select == 0)
             )
-            if can_confirm and dp.confirm_el is not None:
+            if can_confirm and len(selected_rows) == produce_pick.DEFAULT_MAX_DRINK_SLOTS:
                 kept_names = [r.drink_name for r in selected_rows if r.drink_name]
                 rec_ov: dict[str, Any] = {
                     "action": "confirm_overflow",
@@ -4674,31 +4767,8 @@ def scout_scene(
                 }
                 return result
             if unselected_rows:
-                # If all unselected rows have recognized catalogue names, rank via Rust `produce_pick`.
-                named_unselected = [r for r in unselected_rows if r.drink_name]
-                best_row: OverflowDrinkRow
-                if len(named_unselected) == len(unselected_rows):
-                    ranked_ov = produce_pick.rank_drink_picks(
-                        st.to_state_cfg(),
-                        [r.drink_name for r in named_unselected if r.drink_name],
-                        max_slots=produce_pick.DEFAULT_MAX_DRINK_SLOTS,
-                        allow_skip=False,
-                        deals=deals,
-                    )
-                    top_name = ranked_ov[0].candidate if ranked_ov else None
-                    best_row = next(
-                        (r for r in named_unselected if r.drink_name == top_name),
-                        unselected_rows[0],
-                    )
-                else:
-                    best_row = max(
-                        unselected_rows,
-                        key=lambda r: (
-                            _score_overflow_row_text(r.text),
-                            1.0 if r.section == "held" else 0.0,
-                            -r.index,
-                        ),
-                    )
+                best_row = max(unselected_rows, key=lambda r: (
+                    _score_overflow_row_text(r.text), r.section == "held", -r.index))
                 lbl = best_row.drink_name or best_row.text or f"Pドリンク{best_row.index + 1}"
                 rem_str = f", {dp.remaining_select} left" if dp.remaining_select is not None else ""
                 result["recommendation"] = {
@@ -4713,17 +4783,25 @@ def scout_scene(
                     "reason": f"select P-drink to keep ({best_row.section} #{best_row.index + 1}{rem_str})",
                 }
                 return result
-            if dp.confirm_el is not None:
-                result["recommendation"] = {
-                    "action": "confirm_overflow",
-                    "pick": None,
-                    "selected_count": len(selected_rows),
-                }
-                result["planned_tap"] = {
-                    "label": dp.confirm_el.text,
-                    "point": list(dp.confirm_el.centre),
-                    "reason": "confirm P-drink overflow (残す)",
-                }
+            result["recommendation"] = {"action": "wait_drink", "reason": "incomplete overflow selection"}
+            return result
+        if dp.replace_els and not dp.is_pitem:
+            # A direct swap needs the chosen held name aligned with exactly one control.
+            pending = st.pending_drink_replace or {}
+            result["recommendation"] = {"action": "wait_drink", "reason": "unverified replacement control"}
+            if not _matches_replacement(st, dp.selected_name):
+                return result
+            buttons = [b for b in dp.replace_els if b.state not in ("dim", "disabled")
+                       and any(e.kind in ("text", "tile") and e.box[0] + e.box[2] <= b.box[0]
+                               and b.box[1] <= e.centre[1] <= b.box[1] + b.box[3]
+                               and resolve.rules_canonical("drink", e.text) == pending["replaced"]
+                               for e in v.elements)]
+            if len(buttons) == 1:
+                button = buttons[0]
+                result["recommendation"] = dict(action="replace_drink", pick=pending["pick"],
+                                                resulting_drinks=pending["resulting_drinks"])
+                result["planned_tap"] = dict(label=button.text, point=list(button.centre),
+                                             reason="replace verified held P-drink")
             return result
         cand_names = [d.name for d in dp.candidates]
         confirm_is_receive = (
@@ -4734,8 +4812,7 @@ def scout_scene(
         confirm_enabled = confirm_is_receive and dp.confirm_el is not None and (
             dp.confirm_el.state == "primary"
             or (
-                dp.confirm_el.state != "dim"
-                and dp.confirm_el.centre[1] >= 0.78
+                dp.confirm_el.state not in ("dim", "disabled")
                 and dp.selected_name is not None
             )
         )
@@ -4762,14 +4839,13 @@ def scout_scene(
                 }
                 return result
             picked_name = dp.selected_name or (cand_names[0] if cand_names else None)
-            resulting = list(st.drinks)
-            if picked_name and len(resulting) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-                resulting.append(picked_name)
-            result["recommendation"] = {
-                "pick": picked_name,
-                "action": "confirm_drink",
-                "resulting_drinks": resulting,
-            }
+            pending = st.pending_drink_replace
+            if pending and not _matches_replacement(st, dp.selected_name):
+                result["recommendation"] = {"action": "wait_drink", "reason": "changed replacement preview"}
+                return result
+            result["recommendation"] = dict(pick=picked_name, action="confirm_drink", **_replacement(pending or {}))
+            if picked_name and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                result["recommendation"]["resulting_drinks"] = [*st.drinks, picked_name]
             result["planned_tap"] = {
                 "label": dp.confirm_el.text,
                 "point": list(dp.confirm_el.centre),
@@ -4778,17 +4854,16 @@ def scout_scene(
             return result
         # On 2-step `受け取るPドリンク` pickers when all 3 P-drink slots are full, selecting a
         # drink leaves `受け取る` disabled (`dim`) with a red `Pドリンク所持上限` warning pill
-        # beneath it (`y >= 0.80`). Tapping drink tiles cannot enable `受け取る`; decline via the
+        # beneath it. Tapping drink tiles cannot enable `受け取る`; decline via the
         # 2-step `受け取らない` checkbox -> primary `受け取らない` confirm flow instead.
         if dp.receive_blocked_by_cap:
-            if dp.skip_el is not None:
-                is_confirm_skip = dp.skip_el.state == "primary" and dp.skip_el.centre[1] >= 0.80
+            if dp.skip_el is not None and dp.skip_el in v.elements and dp.skip_el.state not in ("dim", "disabled"):
+                is_confirm_skip = dp.skip_el.state == "primary"
                 skip_label = dp.skip_el.text
                 skip_point = list(dp.skip_el.centre)
             else:
-                is_confirm_skip = False
-                skip_label = "受け取らない"
-                skip_point = [0.503, 0.788]
+                result["recommendation"] = {"action": "wait_drink", "reason": "missing decline control"}
+                return result
             result["recommendation"] = {
                 "pick": None,
                 "action": "confirm_skip_drink" if is_confirm_skip else "skip_drink",
@@ -4808,7 +4883,6 @@ def scout_scene(
             st.drink_cap_skip_pending
             and dp.skip_el is not None
             and dp.skip_el.state == "primary"
-            and dp.skip_el.centre[1] >= 0.80
         ):
             result["recommendation"] = {
                 "pick": None,
@@ -4852,7 +4926,7 @@ def scout_scene(
                 "ranked": [_drink_eval_dict(ev) for ev in ranked],
             }
             if best.candidate is None and dp.skip_el is not None:
-                is_confirm_skip = dp.skip_el.state == "primary" and dp.skip_el.centre[1] >= 0.80
+                is_confirm_skip = dp.skip_el.state == "primary"
                 rec_drink["action"] = "confirm_skip_drink" if is_confirm_skip else "skip_drink"
                 result["recommendation"] = rec_drink
                 result["planned_tap"] = {
@@ -4913,7 +4987,7 @@ def scout_scene(
                                                   "ranked": rows}
                     result["planned_tap"] = {"label": tile.text, "point": list(tile.centre),
                                              "reason": "select detected P-item " + top["candidate"]}
-        elif dp.skip_el is not None and dp.skip_el.state == "primary" and dp.skip_el.centre[1] >= 0.80:
+        elif dp.skip_el is not None and dp.skip_el.state == "primary":
             result["recommendation"] = {"action": "wait_reward_tiles", "reason": "missing named drink targets"}
         elif dp.skip_el is None and dp.confirm_el is None:
             # Defense-in-depth: if a centered `Pドリンク獲得` / `Pアイテム獲得` splash banner
@@ -4980,7 +5054,7 @@ def scout_scene(
             return result
         if cs.is_exchange_confirm and cs.confirm_el is not None:
             pending = st.consult_pending_confirm or st.consult_selected_target or {}
-            if (st.restored_shop or st.campaign_origin or st.campaign_parent) and (
+            if (st.terminal_version or st.restored_shop or st.campaign_origin or st.campaign_parent) and (
                                      not st.consult_pending_confirm or not pending.get("target")
                                      or not pending.get("price") or pending["price"] > st.p_points
                                      or (cs.selected_name and _clean(cs.selected_name) != _clean(pending["target"]))):
@@ -4989,6 +5063,7 @@ def scout_scene(
             item_kind = pending.get("item_kind") or pending.get("kind")
             result["recommendation"] = {
                 "best": {
+                    **_replacement(pending),
                     "kind": "confirm_exchange",
                     "item_kind": item_kind,
                     "target": pending.get("target") or cs.selected_name,
@@ -5017,20 +5092,24 @@ def scout_scene(
         from gk.agent import shop_target
         avail_cards = shop_target.with_badges(v, [c for c in cs.cards if tuple(_slot_key(c.point)) not in bought_set])
         reviewed = None
-        if confirm_primary and st.consult_selected_target and (st.campaign_origin or st.campaign_parent):
-            if stock := st.consult_selected_target.get("review_stock"):
+        if confirm_primary and st.consult_selected_target and (st.terminal_version or st.campaign_origin or st.campaign_parent):
+            pending = st.consult_selected_target
+            stock = pending.get("review_stock")
+            upgraded = cs.selected_name == (pending.get("target") or "") + "+"
+            if stock or (upgraded and pending.get("terminal") and training_frame is not None):
                 try:
                     reviewed = shop_target.selected_stock(v, training_frame, st, st.consult_selected_target)
                 except ValueError as exc:
                     result["recommendation"] = {"action":"wait_shop","reason":str(exc)}
                     return result
-                if [(c.name,c.price,_slot_key(c.point)) for c in reviewed] != stock:
+                if stock and [(c.name,c.price,_slot_key(c.point)) for c in reviewed] != stock:
                     result["recommendation"] = {"action":"wait_shop","reason":"changed stock"}
                     return result
-            else:
-                reviewed = shop_target.review_upgrade(v, st, cs.selected_name, avail_cards, _slot_key)
+            if not stock:
+                reviewed = shop_target.review_upgrade(v, st, cs.selected_name, reviewed or avail_cards,
+                                                       _slot_key, cs.confirm_el)
             if reviewed:
-                avail_cards = reviewed
+                avail_cards = [c for c in reviewed if tuple(_slot_key(c.point)) not in bought_set]
         if st.terminal_version:
             from gk.agent import terminal
             actions_ranked, forecast, original_options = [], None, []
@@ -5062,6 +5141,7 @@ def scout_scene(
                     cand = next(d for d in affordable_drinks if d.name == top_d.candidate)
                     option_details["buy_drink"] = produce_pick.forecast_fields(top_d)
                     actions_ranked.append({
+                        **(_replacement(_drink_eval_dict(top_d)) if len(st.drinks) == produce_pick.DEFAULT_MAX_DRINK_SLOTS else {}),
                         "kind": "buy_drink",
                         "target": cand.name,
                         "delta_vs_base": round(top_d.delta_vs_base, 2),
@@ -5155,13 +5235,14 @@ def scout_scene(
                     result["parsed"]["reviewed_upgrade"] = best
                     if audit:
                         result["parsed"]["shop_forecast"] = audit
-                elif st.consult_selected_target.get("review_stock") and st.terminal_version and (
-                        not best or (best.get("kind") == "buy_card" and best.get("slot") != st.consult_selected_target.get("slot"))):
+                elif st.terminal_version and (not best or best.get("kind") != "buy_card"
+                                              or best.get("slot") != st.consult_selected_target.get("slot")):
                     if best:
-                        best = dict(best, review_stock=st.consult_selected_target["review_stock"])
+                        if best["kind"] == "buy_card" and st.consult_selected_target.get("review_stock"):
+                            best = dict(best, review_stock=st.consult_selected_target["review_stock"])
                         result["planned_tap"] = {"label":best["label"], "point":best["point"],
-                                                 "reason":"select higher ranked verified shop card"}
-                    elif cs.exit_el and cs.exit_el.state == "secondary" and norm(cs.exit_el.text) == "終了":
+                                                 "reason":"select higher ranked verified shop option"}
+                    elif cs.exit_el and cs.exit_el.state == "secondary" and norm(cs.exit_el.text).lstrip("×X") in ("終了", "相談を終了"):
                         best = {"kind":"exit","reason":"saving points maximizes mean final evaluation"}
                         result["planned_tap"] = {"label":cs.exit_el.text,"point":list(cs.exit_el.centre),
                                                  "reason":"exit after comparing upgraded shop offers"}
@@ -5170,7 +5251,7 @@ def scout_scene(
                 else:
                     result["recommendation"] = {"action": "wait_shop", "reason": "upgraded preview did not win review"}
                     return result
-            if (st.restored_shop or st.campaign_origin or st.campaign_parent) and (
+            if (st.terminal_version or st.restored_shop or st.campaign_origin or st.campaign_parent) and (
                     not st.consult_selected_target or not cs.selected_name
                     or resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")
                     or not st.consult_selected_target.get("price")
@@ -5188,6 +5269,7 @@ def scout_scene(
             if wanted_selected is not None:
                 result["recommendation"] = {
                     "best": {
+                        **_replacement(wanted_selected),
                         "kind": "tap_exchange",
                         "item_kind": wanted_selected.get("kind"),
                         "target": cs.selected_name or wanted_selected.get("target"),
@@ -5506,7 +5588,7 @@ def scout_scene(
             st.activity_selection = None
         if modal_title == legend_reward.MODAL and st.midterm_result:
             return legend_reward.confirm(v, st, result)
-        if (st.final_visit_pick or st.week == 17) and modal_title in ("相談開始確認", "特別指導開始確認"):
+        if (st.final_visit_pick or st.week == st.total_weeks - 1) and modal_title in ("相談開始確認", "特別指導開始確認"):
             if final_visit.LABELS[modal_title.removesuffix("開始確認")] != st.final_visit_pick:
                 result["recommendation"] = {"kind": "wait_visit", "reason": "conflicting visit confirmation"}
                 return result
@@ -6619,8 +6701,9 @@ async def guarded_tap(
 
     try:
         if (reason.startswith("confirm verified training at ")
-                or _clean(el.text) == "実行する" and training_debit.present(view)) and training_debit.typed_guard():
-            if dry_run or drag_to or state is None or data_dir is None or not point or card_reroll or verified_retry:
+                or _clean(el.text) == "実行する" and training_debit.present(view)):
+            if (not training_debit.typed_guard() or dry_run or drag_to or state is None or data_dir is None
+                    or not point or card_reroll or verified_retry):
                 if state is not None:
                     state.training_execution = None
                 raise GuardBlocked("invalid training request", category="training", label=el.text)
@@ -8855,6 +8938,8 @@ async def produce_play(r: Run) -> str:
                         "step3_memory",
                     ):
                         state.setup_next_stuck_on_preset.clear()
+                    if screen not in ("consult", "drink_pick"):
+                        state.pending_drink_replace = None
                     if screen != "drink_pick":
                         state.drink_cap_skip_pending = False
                     if screen == "card_pick" and rec.get("action") == "reroll_offer":
@@ -8884,6 +8969,10 @@ async def produce_play(r: Run) -> str:
                         state.offer_rerolls_page = 0
                     elif screen == "drink_pick":
                         act = rec.get("action")
+                        if act in ("select_drink", "confirm_drink") or (not act and rec.get("replace_slot") is not None):
+                            _remember_replacement(state, rec)
+                        elif act in ("confirm_overflow", "replace_drink", "skip_drink", "confirm_skip_drink"):
+                            state.pending_drink_replace = None
                         if act == "confirm_pitem" and rec.get("pick"):
                             state.add_item(rec["pick"])
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":
@@ -8891,7 +8980,7 @@ async def produce_play(r: Run) -> str:
                         elif act in ("confirm_skip_drink", "confirm_drink", "confirm_pitem", "confirm_overflow"):
                             state.drink_cap_skip_pending = False
                         if (
-                            rec.get("resulting_drinks") is not None
+                            rec.get("resulting_drinks") is not None and rec.get("replace_slot") is None
                             and act not in (
                                 "select_drink",
                                 "select_drink_slot",
@@ -8912,6 +9001,8 @@ async def produce_play(r: Run) -> str:
                                 state.tokubetsu_pending_confirm = (proof, v.ts, state.p_points)
                             if bkind in ("select_custom_card", "tap_customize") and receipt.get("deck"):
                                 state.deck = list(receipt["deck"])
+                        if bkind in ("buy_card", "buy_drink", "tap_exchange", "confirm_exchange", "exit"):
+                            _remember_replacement(state, best_c)
                         if bkind in ("buy_card", "buy_drink"):
                             state.consult_selected_target = dict(best_c)
                         elif bkind == "tap_exchange":
@@ -8972,7 +9063,7 @@ async def produce_play(r: Run) -> str:
                             target_card = best_c.get("target") or state.tokubetsu_target_card
                             variant = best_c.get("variant") or state.tokubetsu_pending_variant
                             if target_card and isinstance(variant, Mapping):
-                                slot = None if best_c.get("single_title") else state.tokubetsu_selected_slot
+                                slot = state.tokubetsu_selected_slot
                                 if slot and state.custom_card_slots.get(str(target_card)) != slot:
                                     state.custom_card_slots[str(target_card)] = list(slot)
                                     state.tokubetsu_customize_count += 1

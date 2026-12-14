@@ -77,6 +77,11 @@ def _payment(case):
         if case == UPGRADE:
             e.text = e.text.replace("削除", "強化")
             e.text = {"420": "320", "320": "220"}.get(e.text, e.text)
+    if case == UPGRADE:
+        # The source is a deletion dialog. Supply the second title from the upgrade layout.
+        title = [e for e in view.all("text") if e.text == _start(case)["best"]["target"]][-1]
+        x, y, w, h = title.box
+        view.elements.append(_el("text", title.text + "+", x, (y + view.find("→").box[1]) / 2, w, h))
     return view
 
 
@@ -428,3 +433,72 @@ def test_selected_shop_reprices_the_verified_upgrade():
     state.p_points -= 1
     with pytest.raises(ValueError):
         shop_target.selected_stock(views[1], None, state, pending)
+
+
+def test_saved_upgrade_payment_requires_ordered_titles():
+    from gk.agent import upgrade_receipt
+    from gk.config import CONFIG
+
+    log = next(CONFIG.data.glob("produce/evidence/20261213-172035-*/events.jsonl"), None)
+    if not log:
+        pytest.skip("private W17 upgrade payment absent")
+    with log.open() as events:
+        view = p._as_view(next(r["scene"] for r in map(json.loads, events) if r["seq"] == 70))
+    name = "鳴り止まない拍手"
+    state = p.ProduceState("offline", week=17, p_points=550, deck=[name])
+    state.consult_upgrade_request = dict(target=name, phase="payment", ts=view.ts-1, price=100)
+    view.elements.reverse()
+
+    def decision():
+        result = {}
+        upgrade_receipt.plan(view, state, None, result)
+        return result["recommendation"]
+
+    payment = decision()
+    assert payment == dict(action="pay_upgrade", upgrade=name, price=100)
+    before, = [e for e in view.all("text") if e.text == name and e.centre[1] > upgrade_receipt.debit_prompt(view)[0].centre[1]]
+    after, = [e for e in view.all("text") if e.text == name + "+"]
+    before.box, after.box = after.box, before.box
+    assert decision()["action"] == "cancel_upgrade"
+    view.elements.remove(after)
+    assert decision()["action"] == "cancel_upgrade"
+    upgrade_receipt.record(state, payment, view.ts)
+    assert _ledger(state) == ([name + "+"], 450, 0, 1)
+
+
+@pytest.mark.parametrize("winner", ["buy_card", "buy_drink", "upgrade", "delete", "exit"])
+def test_newly_verified_preview_can_change_shop_action(monkeypatch, winner):
+    import cv2
+    from gk.agent import terminal
+    from gk.config import CONFIG
+
+    source = next(CONFIG.data.glob("produce/runs/20261213-172035-*.json"), None)
+    if not source:
+        pytest.skip("private selected shop archive absent")
+    state = p.ProduceState.from_dict(json.loads(source.read_text()))
+    state.week = 13
+    state.final_visit_confirmed = False
+    state.consult_selected_target = next(row["recommendation"]["best"] for row in reversed(state.history)
+                                         if row.get("planned_tap"))
+    folder = CONFIG.data / "produce/evidence" / source.stem
+    with (folder / "events.jsonl").open() as log:
+        frames = [r for r in map(json.loads, log) if r["event"] == "scene"][-2:]
+
+    def compare(st, cs, cards, drinks, deals, slot_key):
+        assert [(c.name, c.price) for c in cards] == [
+            ("魅惑のパフォーマンス+", 105), ("始まりの合図+", 110), ("情熱ターン+", 110), ("天真爛漫", 100)]
+        assert len(drinks) == 4
+        if winner == "exit":
+            return [], {}, []
+        el = {"buy_card": cards[0].el, "buy_drink": drinks[0].el,
+              "upgrade": cs.upgrade_el, "delete": cs.delete_el}[winner]
+        return [dict(kind=winner, slot=slot_key(el.centre), label=el.text, point=list(el.centre))], {}, []
+
+    monkeypatch.setattr(terminal, "shop", compare)
+    def read(row):
+        return p.scout_scene(row["scene"], state, training_frame=cv2.imread(str(folder / row["image"]["file"])))
+
+    assert read(frames[0])["planned_tap"] is None
+    result = read(frames[1])
+    assert result["recommendation"]["best"]["kind"] == winner
+    assert result["planned_tap"]["label"] != "交換する"

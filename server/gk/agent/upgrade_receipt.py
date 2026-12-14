@@ -50,11 +50,12 @@ def plan(view, state, picker, result):
             return
         arrow = arrows[0]
         body = [e for e in view.all("text") if prompts[0].centre[1] < e.centre[1] < arrow.centre[1]]
-        names = [c for e in body if (c := resolve.rules_canonical("card", e.text))]
+        cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
         amounts = sorted([e for e in view.all("text") if norm(e.text).isdigit()
                           and abs(e.centre[1] - arrow.centre[1]) <= max(e.box[3], arrow.box[3])],
                          key=lambda e: e.centre[0])
-        if not (names == [target] and len(amounts) == 2
+        if not ([name for _, name in cards] == [target, target + "+"] and cards[0][0] < cards[1][0]
+                and len(amounts) == 2
                 and amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
                 and arrow.centre[1] < approved[0].centre[1]
                 and int(norm(amounts[0].text)) == state.p_points

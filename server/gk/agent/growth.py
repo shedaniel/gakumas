@@ -26,6 +26,30 @@ def validated(read: object, idol: str) -> dict | None:
     return {"source": read["source"], "idol_id": info.id, "growth_pct": dict(values)}
 
 
+def corroborated_stats(view, st, ws):
+    """A missed parsed column must still show its exact prior value above the correct growth rate."""
+    if ws.stats == st.stats:
+        return True
+    if not st.terminal_version or not validated(st.growth_reading, st.idol):
+        return False
+    rates = sorted([e for e in view.elements if "%" in e.text], key=lambda e: e.centre[0])
+    if len(rates) != 3:
+        return False
+    for key, rate in zip(AXES, rates):
+        if norm(rate.text) != str(st.growth_reading["growth_pct"][key]) + "%":
+            return False
+        if ws.stats.get(key) is not None:
+            if ws.stats[key] != st.stats[key]:
+                return False
+            continue
+        hits = [e for e in view.all("text") if norm(e.text).isdigit()
+                and rate.box[0] <= e.centre[0] <= rate.box[0]+rate.box[2]
+                and 0 < rate.centre[1]-e.centre[1] < 3*e.box[3]]
+        if len(hits) != 1 or norm(hits[0].text) != str(st.stats.get(key)):
+            return False
+    return True
+
+
 def observation(v: View, idol: str) -> dict | None:
     """One aligned Vo/Da/Vi row under three stat values, on confirmation or on the weekly map only."""
     texts = [(norm(e.text or ""), e) for e in v.elements if e.kind in ("text", "button", "icon")]
@@ -44,6 +68,7 @@ def observation(v: View, idol: str) -> dict | None:
         source = "week_schedule"
     else:
         return None
+    cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
     rates = {}
     value_row = []
     right = 0.0
@@ -53,8 +78,8 @@ def observation(v: View, idol: str) -> dict | None:
         if not match or x < right or width <= 0 or height <= 0:
             return None
         # Require a unique number immediately above each percentage. Exclude cap labels.
-        anchors = [a for s, a in texts if re.fullmatch(r"\d{2,4}(?:/3000)?", s)
-                   and 0 < int(s.split("/")[0]) <= 3000 and x <= a.centre[0] <= x+width
+        anchors = [a for s, a in texts if re.fullmatch(rf"\d{{2,4}}(?:/{cap})?", s)
+                   and 0 < int(s.split("/")[0]) <= cap and x <= a.centre[0] <= x+width
                    and 0 < e.centre[1]-a.centre[1] < (1.75 if source == "step4_confirm" else 3.0) * max(height, a.box[3])]
         if len(anchors) != 1:
             return None
@@ -79,7 +104,8 @@ async def missing_map_stats(run, view, state):
         return {}
     rates = sorted([e for e in view.elements if re.fullmatch(r"\d{1,2}\.\d%", norm(e.text))],
                    key=lambda e: e.centre[0])
-    caps = [e for e in view.all("text") if norm(e.text) in ("3000", "/3000")]
+    cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
+    caps = [e for e in view.all("text") if norm(e.text) in (str(cap), f"/{cap}")]
     if len(rates) != 3 or len(caps) not in (2, 3):
         return {}
     readings = state.growth_reading["growth_pct"]
@@ -107,7 +133,7 @@ async def missing_map_stats(run, view, state):
     for i in absent:
         values = [int(norm(row[0]["text"])) for key, row in raw.items() if key.startswith(f"{i}-")
                   and len(row) == 1 and re.fullmatch(r"\d{2,4}", norm(row[0]["text"]))
-                  and 0 < int(norm(row[0]["text"])) <= produce.LEGEND_STAT_CAPS[AXES[i]]]
+                  and 0 < int(norm(row[0]["text"])) <= cap]
         if len(values) >= 2 and len(set(values)) == 1:
             result[AXES[i]] = values[0]
     return result

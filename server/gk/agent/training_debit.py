@@ -96,36 +96,64 @@ def _measured_cost(view, state, step, frame):
 
 
 def receipt_lines(view):
-    """Reassemble a wrapped effect and split the two restriction words for the typed verifier."""
+    """Build a separate guard view from adjacent fragments of a catalogued card effect."""
     from dataclasses import replace
+    from gk.exam import customs
 
-    title = _only(view, "一発勝負+")
     tiles = view.all("tile")
-    flags = _only(view, "重複不可レッスン中1回")
-    first = _only(view, "眠気を山札のランダムな位置に")
-    last = _only(view, "生成")
-    if (not title or title.kind != "text" or len(tiles) != 1 or tiles[0].text not in ("発勝負", "一発勝負")
-            or not all(e and e.kind == "text" and not e.state for e in (first, last, flags))
-            or not title.centre[1] < first.centre[1] < last.centre[1] < flags.centre[1]
-            or last.centre[1] - first.centre[1] > 1.5 * max(first.box[3], last.box[3])
-            or last.box[0] < tiles[0].box[0] + tiles[0].box[2]):
+    if len(tiles) != 1 or tiles[0].tile_class != "card":
         return view
-    elements = []
-    for e in view.elements:
-        if e is tiles[0]:
-            elements.append(replace(e, text="一発勝負"))
-        elif e is first:
-            elements.append(replace(e, text=first.text + last.text))
-        elif e is flags:
-            elements.extend(replace(e, text=word) for word in ("重複不可", "レッスン中1回"))
-        elif e is not last:
-            elements.append(e)
+    tile = tiles[0]
+    right = tile.box[0] + tile.box[2]
+    text = sorted((e for e in view.all("text") if not e.state and e.box[0] >= right),
+                  key=lambda e: (e.centre[1], e.centre[0]))
+    catalog = customs.master_customs()
+    titles = [(e, name) for e in text if (name := training.card_title(e.text))
+              and name.endswith("+") and customs.fold(name) in catalog]
+    if len(titles) != 1:
+        return view
+    title, name = titles[0]
+    base = name.removesuffix("+")
+    # A leading horizontal stroke may disappear at the tile boundary. Require
+    # the complete independent title and reject a different recognised card.
+    edits = {}
+    if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
+            and norm(title.text) == norm(name)):
+        edits[id(tile)] = [replace(tile, text=base)]
+    entry = catalog[customs.fold(name)]
+    effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
+    fragments = text[text.index(title)+1:]
+    for i, first in enumerate(fragments):
+        if id(first) in edits:
+            continue
+        joined = norm(first.text)
+        if joined == "重複不可レッスン中1回":
+            edits[id(first)] = [replace(first, text=w) for w in ("重複不可", "レッスン中1回")]
+            continue
+        if joined in effects:
+            continue
+        prev = first
+        for j, nxt in enumerate(fragments[i+1:], i+1):
+            if not 0 < nxt.centre[1]-prev.centre[1] <= 1.5 * max(prev.box[3], nxt.box[3]):
+                break
+            joined += norm(nxt.text)
+            if joined in effects:
+                edits[id(first)] = [replace(first, text=joined)]
+                for part in fragments[i+1:j+1]:
+                    edits[id(part)] = []
+                break
+            if not any(line.startswith(joined) for line in effects):
+                break
+            prev = nxt
+    elements = [part for e in view.elements for part in edits.get(id(e), [e])]
     return replace(view, elements=elements)
 
 
 def verify(view, state, option, frame):
     from gk.agent import produce as p
 
+    if not typed_guard():
+        return None
     view = receipt_lines(view)
     name, cost = state.tokubetsu_target_card, option["cost"]
     if (not state.campaign_origin or not confirmed_visit(state)
@@ -141,7 +169,7 @@ def verify(view, state, option, frame):
         return None
     if (execute.kind != "button" or execute.state != "primary"
             or not ((effect.kind == "button" and effect.state == "primary")
-                    or ((cost == 40 or typed_guard()) and effect.kind == "text" and not effect.state))
+                    or (effect.kind == "text" and not effect.state))
             or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1]
             < arrow.centre[1] < execute.centre[1]):
         return None
@@ -159,7 +187,7 @@ def verify(view, state, option, frame):
                       and abs(e.centre[1]-arrow.centre[1]) < arrow.box[3]/2), key=lambda e:e.centre[0])
     signed = [e for e in view.elements if norm(e.text).startswith(("-", "−"))]
     debit = _only(view, f"-{cost}")
-    retained = (not signed and typed_guard() and automatic_preview(state))
+    retained = (not signed and automatic_preview(state))
     if (fees != [str(cost)] or not (debit or retained) or len(amounts) != 2
             or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
             or [norm(e.text) for e in amounts] != [str(state.p_points), str(state.p_points-cost)]):
@@ -291,14 +319,12 @@ async def plan(run, view, state, report):
         option=step["option_label"], variant=step["record"], cost=step["cost"],
         reason="verified training card, price, effect and balance"), "options":[]}
     reason = f"confirm verified training at {step['cost']}P"
-    if step["cost"] == 40 or typed_guard():
-        levels = ",".join(map(str, step["record"]["pick_counts"]))
-        reason += f" {state.tokubetsu_target_card} {step['option_label']} {levels}"
+    levels = ",".join(map(str, step["record"]["pick_counts"]))
+    reason += f" {state.tokubetsu_target_card} {step['option_label']} {levels}"
     report["planned_tap"] = {"label": execute.text, "point":list(execute.centre), "reason":reason}
-    if typed_guard():
-        state.training_execution = (view.ts, execute.centre, reason, measured) if measured else (view.ts, execute.centre, reason)
-        if automatic_preview(state):
-            report["recommendation"]["best"]["automatic_preview"] = True
+    state.training_execution = (view.ts, execute.centre, reason, measured) if measured else (view.ts, execute.centre, reason)
+    if automatic_preview(state):
+        report["recommendation"]["best"]["automatic_preview"] = True
     return report
 
 
