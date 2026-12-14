@@ -2296,9 +2296,8 @@ impl<'a> SimState<'a> {
                 }
                 EventEffect::Item { name } => self.gain_item(name),
                 EventEffect::Drink { name } => {
-                    if self.drinks.len() < DEFAULT_MAX_DRINK_SLOTS && self.env.drinks.contains_key(name) {
-                        self.drinks.push(name.clone());
-                        self.fire(MapEvent::DrinkGet);
+                    if self.env.drinks.contains_key(name) {
+                        self.receive_drink(name);
                     }
                 }
                 EventEffect::Upgrade { select } => self.upgrade_one(*select),
@@ -2553,11 +2552,10 @@ impl<'a> SimState<'a> {
         if t.p_point_pct > 0.0 {
             self.p_points += ((self.lesson_pp_base as f64) * t.p_point_pct / 100.0).round() as i32;
         }
-        if t.drink_sr_plus && self.drinks.len() < DEFAULT_MAX_DRINK_SLOTS {
+        if t.drink_sr_plus {
             let d = self.drink_pools.sample_3(&mut self.proc_rng, true, false);
             if let Some(name) = d.first() {
-                self.drinks.push(name.clone());
-                self.fire(MapEvent::DrinkGet);
+                self.receive_drink(name);
             }
         }
     }
@@ -2602,33 +2600,7 @@ impl<'a> SimState<'a> {
             "da" | "DA" | "Da" => 1,
             _ => 2,
         };
-        let room = (self.stat_cap - self.stats[idx]).max(0);
-        if amount <= room {
-            self.stats[idx] += amount;
-        } else {
-            self.stats[idx] = self.stat_cap;
-            // Overflow split across remaining uncapped stats (`equal_all_three`).
-            let mut rem = amount - room;
-            let other_idxs: Vec<usize> = (0..3)
-                .filter(|&i| i != idx && self.stats[i] < self.stat_cap)
-                .collect();
-            if !other_idxs.is_empty() {
-                let share = rem / (other_idxs.len() as i32);
-                for &oi in &other_idxs {
-                    let add = share.min(self.stat_cap - self.stats[oi]);
-                    self.stats[oi] += add;
-                    rem -= add;
-                }
-                for &oi in &other_idxs {
-                    if rem <= 0 {
-                        break;
-                    }
-                    let add = rem.min(self.stat_cap - self.stats[oi]);
-                    self.stats[oi] += add;
-                    rem -= add;
-                }
-            }
-        }
+        self.stats[idx] = self.stats[idx].saturating_add(amount).min(self.stat_cap);
     }
 
     fn apply_stamina_delta(&mut self, delta: i32) {
@@ -2973,6 +2945,15 @@ impl<'a> SimState<'a> {
                 finish_run(branch, base_sp_rate, false, item, None).map(|run| run.eval_score)
             }).collect()
         }))
+    }
+
+    fn receive_drink(&mut self, name: &String) {
+        if self.drinks.len() >= DEFAULT_MAX_DRINK_SLOTS {
+            self.pick_drink_from_3(self.week, std::slice::from_ref(name));
+        } else {
+            self.drinks.push(name.clone());
+            self.fire(MapEvent::DrinkGet);
+        }
     }
 
     fn pick_drink_from_3(&mut self, week: u32, cands: &[String]) {
@@ -3395,7 +3376,7 @@ impl<'a> SimState<'a> {
                 .filter(|d| {
                     let r = self.env.drinks.get(d.as_str()).map(|x| x.rarity.as_str()).unwrap_or("SR");
                     if let Some(stock) = shelf {
-                        return self.drinks.len() < DEFAULT_MAX_DRINK_SLOTS && stock.drinks[*d] <= self.p_points;
+                        return stock.drinks[*d] <= self.p_points;
                     }
                     self.drink_price(r) <= self.p_points
                 })
@@ -3408,7 +3389,11 @@ impl<'a> SimState<'a> {
                         .max_by(|a, b| a.delta.total_cmp(&b.delta))
                     {
                         let mut held = self.drinks.clone();
-                        held.push(top.name.clone());
+                        if let Some(i) = top.replace_slot {
+                            held[i] = top.name.clone();
+                        } else {
+                            held.push(top.name.clone());
+                        }
                         drink_result = Some(held);
                         best_kind = Some(("drink", top.name.clone(), stock.drinks[&top.name], top.delta));
                     }
@@ -3718,7 +3703,8 @@ impl<'a> SimState<'a> {
         Ok(scores.iter().map(|&score| {
             let score = score.round() as i64;
             let (rank, _) = rank_against_rivals(score, &exam, rival_mult, &mut rng);
-            crate::rating::eval_legend_pre_bonus(self.stats, 0, 0, score, rank).total as f64
+            let post = crate::rating::apply_exam_rank_stat_bonus(self.stats, 0, rank);
+            crate::rating::eval_legend_with_cap(post, 0, 0, score, rank, self.stat_cap).total as f64
         }).collect())
     }
 
@@ -4500,12 +4486,13 @@ fn finish_observed<'a>(
         }
     }
 
-    let eval_breakdown = eval_legend(
+    let eval_breakdown = crate::rating::eval_legend_with_cap(
         sim.stats,
         midterm_score,
         midterm_rank,
         final_score,
         final_rank,
+        sim.stat_cap,
     );
     let eval_score = eval_breakdown.total;
     let grade = grade_for_eval(eval_score).to_string();
@@ -4871,6 +4858,54 @@ mod offer_tests {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
         }
+    }
+
+    #[test]
+    fn full_event_and_trigger_drinks_replace_once() {
+        let Some(env) = load_env() else { return };
+        let config = ProduceSimConfig {
+            idol: "葛城リーリヤ【Agitato】".into(),
+            deals: 8,
+            ..Default::default()
+        };
+        let mut s = initial_state(&env, &config, None, 1700).unwrap();
+        s.begin_week(5);
+        s.stats = [533, 260, 589];
+        s.deck = ["ステップの基本","思考の基本","視線の基本","エキサイト","トークタイム","無自覚チャーム"]
+            .map(String::from).to_vec();
+        s.drinks = vec!["初星水".into(); 3];
+        s.support.triggers = vec![serde_json::from_value(serde_json::json!({
+            "source":"test", "text":"", "on":"drink_get", "p_points":1
+        })).unwrap()];
+        s.trig_counts = vec![0];
+        let mut trigger = s.clone();
+        s.support.events = vec![serde_json::from_value(serde_json::json!({
+            "source":"test", "text":"", "number":1,
+            "effects":[{"do":"drink", "name":"ブーストエキス"}]
+        })).unwrap()];
+        s.apply_support_event(0);
+        assert_eq!(s.drinks, ["ブーストエキス", "初星水", "初星水"]);
+        assert_eq!(s.trig_counts, [1]);
+        trigger.drink_pools.by_rarity = std::array::from_fn(|_| vec!["ブーストエキス".into()]);
+        trigger.apply_trigger(&serde_json::from_value(serde_json::json!({
+            "source":"test", "text":"", "on":"school_end", "drink_sr_plus":true
+        })).unwrap());
+        assert_eq!(trigger.drinks, s.drinks);
+        assert_eq!(trigger.trig_counts, [1]);
+    }
+
+    #[test]
+    fn capped_gains_do_not_leak_to_other_stats() {
+        let Some(env) = load_env() else { return };
+        let mut state = initial_state(&env, &ProduceSimConfig::default(), None, 2401).unwrap();
+        state.stat_cap = 500;
+        state.stats = [499, 100, 200];
+        state.add_stat("vo", 25);
+        state.add_stat("vo", 25);
+        assert_eq!(state.stats, [500, 100, 200]);
+        let rating = crate::rating::eval_legend_with_cap([600, 100, 200], 0, 0, 0, 0, state.stat_cap);
+        assert_eq!(rating.capped_stats, state.stats);
+        assert_eq!(rating.stats_eval, 1680);
     }
 
     #[test]

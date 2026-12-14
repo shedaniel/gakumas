@@ -14,6 +14,9 @@ pub struct Observation {
     items: Vec<String>,
     challenge_items: Vec<String>,
     challenge_triggers: ChallengeTriggers,
+    #[serde(default)]
+    custom_slots: BTreeMap<usize, Vec<usize>>,
+    #[serde(default)]
     custom_picks: BTreeMap<String, Vec<usize>>,
     upgrade_count: i32,
     delete_count: i32,
@@ -137,17 +140,30 @@ pub fn forecast(
     state.triggers = obs.challenge_triggers;
     state.upgrade_count = obs.upgrade_count;
     state.delete_count = obs.delete_count;
-    for (name, picks) in obs.custom_picks {
-        if state.deck.iter().filter(|c| **c == name).count() != 1 {
-            return Err(invalid("ambiguous customized card"));
+    let mut slots = obs.custom_slots;
+    if slots.is_empty() {
+        for (name, picks) in obs.custom_picks {
+            let mut matches = state.deck.iter().enumerate().filter(|(_, n)| **n == name);
+            let Some((index, _)) = matches.next() else {
+                return Err(invalid("missing customized card"));
+            };
+            if matches.next().is_some() {
+                return Err(invalid("ambiguous customized card"));
+            }
+            slots.insert(index, picks);
         }
+    }
+    for (index, picks) in slots {
+        let name = state
+            .deck
+            .get(index)
+            .ok_or_else(|| invalid("missing trained copy"))?;
         let rule = env
             .card_rules
-            .get(&name)
-            .and_then(|base| customs.rule_for_picks(&name, base, &picks))
+            .get(name)
+            .and_then(|base| customs.rule_for_picks(name, base, &picks))
             .ok_or_else(|| invalid("unknown customization level"))?;
-        state.custom_rules.insert(name.clone(), rule);
-        state.custom_picks.insert(name, picks);
+        state.trained.insert(index, (picks, rule));
     }
 
     // Choose purchases on a different stream from the final evaluation.
@@ -178,7 +194,12 @@ pub fn forecast(
     let (_, receipt) = shop.shop_visit(17, false, None)?;
     price("consult", &shop, receipt)?;
     let mut training = state.clone();
-    let (_, receipt) = training.legacy_guidance(17);
+    let (_, receipt) = if training.trained.is_empty() {
+        training.legacy_guidance(17)
+    } else {
+        // Name-based ranking cannot continue a specific trained copy.
+        training.train_copies(17)
+    };
     price("special_guidance", &training, receipt)?;
     if obs.rest_available && state.stamina < state.max_stamina {
         let recovery = env.master.scenario.settings.refresh_stamina_recovery_permil;
@@ -194,6 +215,35 @@ pub fn forecast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_customizations_require_copy_indices() {
+        let Some(env) = super::super::offer_tests::load_env() else {
+            return;
+        };
+        let mut obs = serde_json::json!({
+            "idol":"葛城リーリヤ【Agitato】", "stats":{"vo":1500,"da":1300,"vi":1400},
+            "stamina":25, "max_stamina":36, "p_points":40,
+            "deck":["エキサイト+","エキサイト+","トークタイム","思考の基本","視線の基本","ステップの基本"],
+            "items":[], "drinks":[], "challenge_items":[], "challenge_triggers":{},
+            "upgrade_count":0, "delete_count":0, "rest_available":false,
+            "custom_picks":{"エキサイト+":[0,0,1]}
+        });
+        let run = |v: &serde_json::Value| {
+            forecast(
+                &env,
+                serde_json::from_value(v.clone()).unwrap(),
+                None,
+                2,
+                17,
+            )
+        };
+        assert!(run(&obs).is_err());
+        obs["custom_slots"] = serde_json::json!({"1":[1,0,1]});
+        run(&obs).unwrap();
+        obs["custom_slots"] = serde_json::json!({"6":[1,0,1]});
+        assert!(run(&obs).is_err());
+    }
 
     #[test]
     fn final_visit_requires_a_paired_lead_over_every_alternative_and_exit() {

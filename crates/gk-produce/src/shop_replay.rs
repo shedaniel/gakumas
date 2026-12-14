@@ -119,6 +119,7 @@ impl Checkpoint {
 #[derive(Debug, Serialize)]
 pub struct Quote {
     pub name: String,
+    pub replace_slot: Option<usize>,
     pub delta: f64,
     pub se: f64,
     pub passive_lift: f64,
@@ -135,7 +136,7 @@ pub(super) fn price_drinks(
     opts: RolloutOptions,
     mode: Pricing,
 ) -> Result<Vec<Quote>, ProduceError> {
-    if names.is_empty() || st.drinks.len() >= DEFAULT_MAX_DRINK_SLOTS {
+    if names.is_empty() {
         return Ok(vec![]);
     }
     let scores = |state: &SimState<'_>| {
@@ -152,42 +153,66 @@ pub(super) fn price_drinks(
     let baseline = scores(st)?;
     let mut rows = Vec::new();
     for name in names {
-        let mut next = st.clone();
-        next.drinks.push(name.clone());
-        let inventory_scores = scores(&next)?;
-        // POLICY[SHOP-03] Restrict passive credit to guaranteed, non-random effects.
-        if mode != Pricing::InventoryOnly {
-            // Never reveal a random trigger to the picker. Only score guaranteed effects.
-            for trigger in next
-                .support
-                .triggers
-                .iter_mut()
-                .chain(next.item_triggers.iter_mut())
-            {
-                if trigger.rate < 1.0 || trigger.drink_sr_plus {
-                    trigger.rate = 0.0;
+        let quote = |replace_slot: Option<usize>| -> Result<Quote, ProduceError> {
+            let mut next = st.clone();
+            if let Some(i) = replace_slot {
+                next.drinks[i] = name.clone();
+            } else {
+                next.drinks.push(name.clone());
+            }
+            let inventory_scores = scores(&next)?;
+            // POLICY[SHOP-03] Restrict passive credit to guaranteed, non-random effects.
+            if mode != Pricing::InventoryOnly {
+                // Never reveal a random trigger to the picker. Only score guaranteed effects.
+                for trigger in next
+                    .support
+                    .triggers
+                    .iter_mut()
+                    .chain(next.item_triggers.iter_mut())
+                {
+                    if trigger.rate < 1.0 || trigger.drink_sr_plus {
+                        trigger.rate = 0.0;
+                    }
                 }
+                if mode.acquisition() {
+                    next.fire(MapEvent::DrinkGet);
+                }
+                next.fire(MapEvent::ShopBuyDrink);
             }
-            if mode.acquisition() {
-                next.fire(MapEvent::DrinkGet);
-            }
-            next.fire(MapEvent::ShopBuyDrink);
-        }
-        let scored = if next.stats == st.stats {
-            &inventory_scores
-        } else {
-            &scores(&next)?
+            let scored = if next.stats == st.stats {
+                &inventory_scores
+            } else {
+                &scores(&next)?
+            };
+            let (_, delta, _, se) = paired_stats(scored, &baseline);
+            let (_, passive_lift, _, passive_lift_se) = paired_stats(scored, &inventory_scores);
+            Ok(Quote {
+                replace_slot,
+                name: name.clone(),
+                delta,
+                se,
+                passive_lift,
+                passive_lift_se,
+                stats_gained: std::array::from_fn(|i| next.stats[i] - st.stats[i]),
+            })
         };
-        let (_, delta, _, se) = paired_stats(scored, &baseline);
-        let (_, passive_lift, _, passive_lift_se) = paired_stats(scored, &inventory_scores);
-        rows.push(Quote {
-            name: name.clone(),
-            delta,
-            se,
-            passive_lift,
-            passive_lift_se,
-            stats_gained: std::array::from_fn(|i| next.stats[i] - st.stats[i]),
-        });
+        if st.drinks.len() < DEFAULT_MAX_DRINK_SLOTS {
+            rows.push(quote(None)?);
+            continue;
+        }
+        // Like rank_drinks, skip unchanged and duplicate resulting inventories.
+        let mut best: Option<Quote> = None;
+        for i in 0..DEFAULT_MAX_DRINK_SLOTS {
+            let old = &st.drinks[i];
+            if old == name || st.drinks[..i].contains(old) {
+                continue;
+            }
+            let candidate = quote(Some(i))?;
+            if candidate.delta > 0.0 && best.as_ref().is_none_or(|q| candidate.delta > q.delta) {
+                best = Some(candidate);
+            }
+        }
+        rows.extend(best);
     }
     Ok(rows)
 }
@@ -363,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn observed_shops_never_replace_full_inventory_or_invent_credit() {
+    fn observed_shops_replace_only_improving_slots_within_budget() {
         let Some(env) = data() else { return };
         let mut c = fixture();
         let owned = [support(70, 40)];
@@ -385,6 +410,19 @@ mod tests {
         assert!(r.first_drink_quotes.is_empty());
         assert_eq!(r.inventory, c.state.drinks);
         assert_eq!(r.stats_gained, [0; 3]);
+        c.shop.drinks[0].1 = 50;
+        c.shop.drinks[2].1 = 35;
+        let r = run(&c);
+        let q = &r.first_drink_quotes[0];
+        assert!(q.delta > 0.0);
+        assert_eq!(q.replace_slot, Some(0));
+        assert_eq!(r.remaining_p, 0);
+        assert_eq!(r.inventory, ["ブーストエキス", "初星水", "初星水"]);
+        assert_eq!(r.stats_gained, [0, 4, 0]);
+        c.state.drinks = vec!["初星水".into(), "フレッシュビネガー".into(), "アイスコーヒー".into()];
+        let r = run(&c);
+        assert_eq!(r.first_drink_quotes[0].replace_slot, Some(2));
+        assert_eq!(r.inventory, ["初星水", "フレッシュビネガー", "ブーストエキス"]);
         c.state.drinks.clear();
         c.shop.points = 34;
         c.state.p_points = 34;
@@ -427,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn pricing_respects_overflow_and_a_fully_capped_deck() {
+    fn pricing_discards_stat_overflow_even_with_other_stats_uncapped() {
         let Some(env) = data() else { return };
         let mut c = fixture();
         c.state.stats.da = env.master.stat_cap();
@@ -441,8 +479,8 @@ mod tests {
             None,
         )
         .unwrap();
-        // The sim redistributes overflow to the two uncapped subjects.
-        assert_eq!(r.first_drink_quotes[0].stats_gained, [2, 0, 2]);
+        assert_eq!(r.first_drink_quotes[0].stats_gained, [0; 3]);
+        assert_eq!(r.first_drink_quotes[0].passive_lift, 0.0);
         c.state.stats.vo = env.master.stat_cap();
         c.state.stats.vi = env.master.stat_cap();
         let r = replay(

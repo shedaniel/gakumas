@@ -332,3 +332,283 @@ fn measured_zero_requires_matching_cost_effects_and_unchanged_flags() {
     stale.entries.get_mut(name).unwrap().flags.clear();
     assert!(!check_training_tap(&items, "実行する", &reason(&quote), &stale, &quote).allowed);
 }
+
+fn optimistic(
+    cat: &CustomCatalog,
+    option: &str,
+    next: [usize; 3],
+    balance: i32,
+    cost: i32,
+) -> TrainingDebit {
+    let entry = cat.get("楽観的+").unwrap();
+    let mut previous = next;
+    previous[entry
+        .options
+        .iter()
+        .position(|op| op.label == option)
+        .unwrap()] -= 1;
+    TrainingDebit {
+        name: "楽観的+".into(),
+        card_id: entry.id.clone(),
+        previous: previous.to_vec(),
+        next: next.to_vec(),
+        option: option.into(),
+        balance,
+        cost,
+        automatic_preview: false,
+        zero_tile: None,
+    }
+}
+
+#[test]
+fn w9_40p_receipt_uses_geometry_for_static_widgets() {
+    // 20261213-120658 events[45], scene-013.png
+    let items: Vec<SceneItem> =
+        serde_json::from_str(include_str!("fixtures/training-w9.json")).unwrap();
+    let cat = catalog();
+    let q = TrainingDebit {
+        name: "エキサイト+".into(),
+        card_id: cat.get("エキサイト+").unwrap().id.clone(),
+        previous: vec![0, 0, 1],
+        next: vec![1, 0, 1],
+        option: "絶好調+".into(),
+        balance: 280,
+        cost: 40,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let allow = |v: &[SceneItem]| check_training_tap(v, "実行する", &reason(&q), &cat, &q).allowed;
+    assert!(allow(&items));
+    let mut varied = items.clone();
+    for item in &mut varied {
+        if matches!(
+            item.text.as_str(),
+            "P" | "絶好調+" | "280" | "240" | "40" | "次回以降表示しない"
+        ) {
+            item.kind = if item.kind == "button" {
+                "text"
+            } else {
+                "button"
+            }
+            .into();
+            item.state = "dim".into();
+        }
+    }
+    assert!(allow(&varied));
+    for field in [
+        "240",
+        "絶好調5ターン",
+        "好調2ターン",
+        "絶好調+",
+        "エキサイト",
+        "40",
+        "実行する",
+        "メキャンセル",
+    ] {
+        let mut bad = varied.clone();
+        bad.iter_mut().find(|item| item.text == field).unwrap().text = "別".into();
+        assert!(!allow(&bad), "{field}");
+    }
+}
+
+#[test]
+fn training_debit_requires_one_complete_p_only_receipt() {
+    let items: Vec<SceneItem> =
+        serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
+    let cat = catalog();
+    let q = optimistic(&cat, "パラメータ追加", [0, 0, 1], 270, 70);
+    let decision = |v: &[SceneItem], label| check_training_tap(v, label, &reason(&q), &cat, &q);
+    let ok = decision(&items, "実行する");
+    assert!(ok.allowed && ok.in_consult_shop);
+    for label in ["購入", "削除", "交換", "実行", "決定", "OK"] {
+        assert!(!decision(&items, label).allowed, "{label}");
+    }
+    for extra in [
+        "ジュエル50",
+        "有償",
+        "チケット1枚",
+        "マニー",
+        "コイン",
+        "100P",
+        "不明",
+        "確認",
+        "AP回復",
+    ] {
+        let mut v = items.clone();
+        v.push(SceneItem::text(extra));
+        assert!(!decision(&v, "実行する").allowed, "{extra}");
+    }
+    for item in [
+        "カスタマイズ実行確認",
+        "70",
+        "-70",
+        "楽観的+",
+        "楽観的",
+        "集中+1",
+        "パラメータ+6",
+        "パラメータ追加",
+        "実行後",
+        "実行する",
+        "メキャンセル",
+        "→",
+        "270",
+        "200",
+    ] {
+        let mut v = items.clone();
+        let index = v.iter().position(|t| t.text == item).unwrap();
+        v.remove(index);
+        assert!(!decision(&v, "実行する").allowed, "missing {item}");
+        let mut v = items.clone();
+        v.push(v[index].clone());
+        assert!(!decision(&v, "実行する").allowed, "duplicate {item}");
+    }
+    for (from, to) in [
+        ("200", "201"),
+        ("270", "269"),
+        ("70", "60"),
+        ("-70", "-60"),
+        ("楽観的+", "楽観的"),
+        ("パラメータ+6", "パラメータ+5"),
+    ] {
+        let mut v = items.clone();
+        v.iter_mut().find(|t| t.text == from).unwrap().text = to.into();
+        assert!(!decision(&v, "実行する").allowed, "{from} -> {to}");
+    }
+    let mut v = items.clone();
+    v.iter_mut().find(|t| t.text == "実行する").unwrap().state = "dim".into();
+    assert!(!decision(&v, "実行する").allowed);
+}
+
+#[test]
+fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
+    // Mutate the saved 70P dialog. These are contract cases, not observed purchases.
+    let source: Vec<SceneItem> =
+        serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
+    let cat = catalog();
+    for (option, counts, after_good, after_focus, from, to) in [
+        ("好調+", "0,1,1", "好調5ターン", "集中+1", "200", "160"),
+        ("集中+", "1,0,1", "好調4ターン", "集中+2", "200", "160"),
+        ("好調+", "0,2,1", "好調6ターン", "集中+1", "160", "120"),
+        ("集中+", "2,0,1", "好調4ターン", "集中+3", "160", "120"),
+        ("好調+", "1,1,1", "好調5ターン", "集中+2", "197", "157"),
+        ("集中+", "1,1,1", "好調5ターン", "集中+2", "160", "120"),
+    ] {
+        let reason = format!("confirm verified training at 40P 楽観的+ {option} {counts}");
+        let q = optimistic(
+            &cat,
+            option,
+            serde_json::from_str(&format!("[{counts}]")).unwrap(),
+            from.parse().unwrap(),
+            40,
+        );
+        let allow = |items: &[SceneItem], r: &str| {
+            check_training_tap(items, "実行する", r, &cat, &q).allowed
+        };
+        let mut items = source.clone();
+        for item in &mut items {
+            item.text = match item.text.as_str() {
+                "パラメータ追加" => option,
+                "-70" => "-40",
+                "70" => "40",
+                "270" => from,
+                "200" => to,
+                "好調4ターン" => after_good,
+                "集中+1" => after_focus,
+                _ => continue,
+            }
+            .into();
+        }
+        assert!(allow(&items, &reason), "{reason}");
+        assert!(!allow(&source, &reason));
+        let other = if option == "好調+" {
+            "集中+"
+        } else {
+            "好調+"
+        };
+        for wrong in [
+            "",
+            "training",
+            "confirm verified training at 40P",
+            &reason.replace(option, other),
+            &reason.replace(counts, "1,2,1"),
+            &reason.replace(counts, "0,0,1"),
+            &reason.replace(counts, "1,1,0"),
+            &reason.replace("40P", "70P"),
+            &reason.replace("楽観的+", "楽観的"),
+        ] {
+            assert!(!allow(&items, wrong), "{wrong}");
+        }
+        for (field, wrong) in [
+            (option, other),
+            (after_good, "好調7ターン"),
+            (after_focus, "集中+4"),
+            ("パラメータ+6", "パラメータ+5"),
+            ("40", "41"),
+            ("-40", "-41"),
+            (from, "199"),
+            (to, "121"),
+            ("楽観的+", "楽観的"),
+            ("カスタマイズ実行確認", "確認"),
+        ] {
+            let mut bad = items.clone();
+            bad.iter_mut().find(|i| i.text == field).unwrap().text = wrong.into();
+            assert!(!allow(&bad, &reason), "{field} -> {wrong}");
+        }
+        let mut bad = items.clone();
+        bad.push(SceneItem::text("有償ジュエル"));
+        assert!(!allow(&bad, &reason));
+        for field in ["パラメータ+6", option, "40", "-40", "→", "実行する"] {
+            let mut bad = items.clone();
+            bad.retain(|it| it.text != field);
+            assert!(!allow(&bad, &reason), "missing {field}");
+        }
+    }
+}
+
+#[test]
+fn live_short_training_label_requires_exact_levels_and_verified_balance() {
+    let mut items: Vec<SceneItem> =
+        serde_json::from_str(include_str!("fixtures/training-plus.json")).unwrap();
+    let cat = catalog();
+    let first = "confirm verified training at 40P 楽観的+ 好調+ 0,1,1";
+    let next = "confirm verified training at 40P 楽観的+ 好調+ 0,2,1";
+    let allow = |items: &[SceneItem], r: &str| {
+        let q = if r == first {
+            optimistic(&cat, "好調+", [0, 1, 1], 200, 40)
+        } else {
+            optimistic(&cat, "好調+", [0, 2, 1], 160, 40)
+        };
+        check_training_tap(items, "実行する", r, &cat, &q).allowed
+    };
+    assert!(allow(&items, first));
+    assert!(!allow(&items, next));
+    for field in [
+        "好調+",
+        "好調5ターン",
+        "集中+1",
+        "パラメータ+6",
+        "200",
+        "160",
+        "40",
+        "-40",
+    ] {
+        let mut bad = items.clone();
+        bad.retain(|it| it.text != field);
+        assert!(!allow(&bad, first), "missing {field}");
+    }
+    let mut bad = items.clone();
+    bad.iter_mut().find(|it| it.text == "P").unwrap().text = "有償ジュエル".into();
+    assert!(!allow(&bad, first));
+    // Synthetic next level. The actual capture above only verifies the first.
+    for item in &mut items {
+        item.text = match item.text.as_str() {
+            "200" => "160",
+            "160" => "120",
+            "好調5ターン" => "好調6ターン",
+            _ => continue,
+        }
+        .into();
+    }
+    assert!(allow(&items, next));
+    assert!(!allow(&items, first));
+}

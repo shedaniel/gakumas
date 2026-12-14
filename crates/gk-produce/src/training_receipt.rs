@@ -1,7 +1,7 @@
 //! A quoted transition is an expectation, never proof that an edit succeeded.
 //! The desktop controller separately binds the campaign, tile, previous receipt,
 //! before/after frames and a single-use execution token.
-use crate::guard::{norm_guard_text as norm, SceneItem};
+use crate::guard::{SceneItem, norm_guard_text as norm};
 use crate::sim::CustomCatalog;
 use serde::Deserialize;
 
@@ -161,7 +161,6 @@ pub(crate) fn verified(
         ("button", "実行する"),
     ];
     let mut fields = required.map(|_| None);
-    let mut balances = Vec::new();
     let mut nums = Vec::new();
     let mut effects = Vec::new();
     let mut currency = None;
@@ -204,25 +203,24 @@ pub(crate) fn verified(
             continue;
         }
         match (item.kind.as_str(), text.as_str()) {
-            ("button", label) if label == debit && projection.is_none() => projection = Some(item),
-            ("text", "P") if currency.is_none() => currency = Some(item),
-            ("button", "P") if currency.is_none() && item.state == "secondary" => {
-                currency = Some(item)
+            ("text" | "button", label) if label == debit && projection.is_none() => {
+                projection = Some(item)
             }
+            ("text" | "button", "P") if currency.is_none() => currency = Some(item),
             ("text", "重複不可") if unique.is_none() => unique = Some(item),
             ("text", "レッスン中1回") if once.is_none() => once = Some(item),
             ("text", "M") if focus_icon.is_none() => focus_icon = Some(item),
             ("text", "0") if quote.zero_tile.is_some() && glyph.is_none() => glyph = Some(item),
             ("badge", "")
             | (
-                "text",
+                "text" | "button",
                 "↓"
                 | "次回以降表示しない"
                 | "「メニュー>設定」からいつでも変更できます。"
                 | "「メニュ>設定」からいつでも変更できます。"
                 | "「メ二ュ>設定」からいつでも変更できます。",
             ) => (),
-            ("text", s)
+            ("text" | "button", s)
                 if s.split_once('/')
                     .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok()) =>
             {
@@ -232,13 +230,7 @@ pub(crate) fn verified(
                 let Ok(n) = s.parse::<i32>() else {
                     return false;
                 };
-                if item.kind == "button" && item.state == "secondary" {
-                    balances.push((item, n));
-                } else if item.kind == "text" {
-                    nums.push((item, n));
-                } else {
-                    return false;
-                }
+                nums.push((item, n));
             }
             ("text", s) if !s.is_empty() => effects.push((item, text)),
             _ => return false,
@@ -247,11 +239,23 @@ pub(crate) fn verified(
     if fields.iter().any(Option::is_none) {
         return false;
     }
-    let [header, payment, option, result, title, tile, arrow, cancel, confirm] =
-        fields.map(Option::unwrap);
-    nums.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
+    let [
+        header,
+        payment,
+        option,
+        result,
+        title,
+        tile,
+        arrow,
+        cancel,
+        confirm,
+    ] = fields.map(Option::unwrap);
+    // Locate the transaction row by its arrow, independently of OCR widget tags.
+    let (mut balances, mut other): (Vec<_>, Vec<_>) =
+        nums.into_iter().partition(|(item, _)| aligned(arrow, item));
     balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
-    let [(hud, balance), (fee, cost)] = nums[..] else {
+    other.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
+    let [(hud, balance), (fee, cost)] = other[..] else {
         return false;
     };
     let [(before, from), (after, to)] = balances[..] else {
@@ -266,11 +270,9 @@ pub(crate) fn verified(
         .all(|p| p[0].centre()[1] < p[1].centre()[1])
         && confirm.state == "primary"
         && cancel.state == "secondary"
-        && ((option.kind == "button" && option.state == "primary")
-            || (option.kind == "text" && option.state.is_empty()))
         && currency.is_none_or(|p| {
-            if p.kind == "text" {
-                return aligned(hud, p) && p.centre()[0] < hud.centre()[0];
+            if aligned(hud, p) && p.centre()[0] < hud.centre()[0] {
+                return true;
             }
             // A segmented HUD background can group the P glyph with the HP row.
             // It must sit between the signed projection and the actual balance.

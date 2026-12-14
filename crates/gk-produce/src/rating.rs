@@ -165,11 +165,19 @@ pub fn eval_legend(
     final_score: i64,
     final_rank: u8,
 ) -> EvalBreakdown {
-    let capped_stats = [
-        stats[0].clamp(0, LEGEND_STAT_CAP),
-        stats[1].clamp(0, LEGEND_STAT_CAP),
-        stats[2].clamp(0, LEGEND_STAT_CAP),
-    ];
+    eval_legend_with_cap(stats, mid_score, mid_rank, final_score, final_rank, LEGEND_STAT_CAP)
+}
+
+/// Use the loaded scenario cap when available.
+pub fn eval_legend_with_cap(
+    stats: [i32; 3],
+    mid_score: i64,
+    mid_rank: u8,
+    final_score: i64,
+    final_rank: u8,
+    stat_cap: i32,
+) -> EvalBreakdown {
+    let capped_stats = stats.map(|v| v.clamp(0, stat_cap.max(0)));
     let stats_sum = capped_stats[0] + capped_stats[1] + capped_stats[2];
     // Exact integer floor(2.1 * stats_sum) avoids IEEE-754 boundary drift like 2099.9999999999995.
     let stats_eval = ((stats_sum as i64 * 21) / 10) as i32;

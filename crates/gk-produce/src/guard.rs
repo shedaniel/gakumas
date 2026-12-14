@@ -2143,135 +2143,6 @@ fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
     false
 }
 
-/// Expected receipt fields, independent of the OCR values they must match.
-/// This guard has no master handle. Only the verified 楽観的+ effect grammar
-/// with parameter addition is understood. The controller also verifies the
-/// starting copy, paid levels, current balance and exact master transition.
-struct TrainingQuote<'a> {
-    option: &'a str,
-    cost: u32,
-    good: u32,
-    focus: u32,
-}
-
-fn training_quote(reason: &str) -> Option<TrainingQuote<'_>> {
-    const PREFIX: &str = "confirm verified training at 40P 楽観的+ ";
-    let Some(rest) = reason.strip_prefix(PREFIX) else {
-        // Keep the existing parameter-add receipt. A malformed continuation
-        // must never fall back to the old 70P confirmation.
-        if reason.starts_with("confirm verified training at ") && reason != "confirm verified training at 70P" {
-            return None;
-        }
-        return Some(TrainingQuote {option:"パラメータ追加", cost:70, good:4, focus:1});
-    };
-    let (option, levels) = rest.split_once(' ')?;
-    let [f, b',', g, b',', b'1'] = *levels.as_bytes() else { return None };
-    if !(b'0'..=b'2').contains(&f) || !(b'0'..=b'2').contains(&g) {
-        return None;
-    }
-    let (focus, good) = (u32::from(f - b'0'), u32::from(g - b'0'));
-    // The retained +6 uses one of three levels. Either buff's first two
-    // levels cost 40 each and increase its value by one per level.
-    if focus + good > 2 || !match option {
-        "集中+" => focus > 0,
-        "好調+" => good > 0,
-        _ => false,
-    } {
-        return None;
-    }
-    Some(TrainingQuote { option, cost:40, good:4 + good, focus:1 + focus })
-}
-
-fn verified_training_debit(items: &[SceneItem], reason: &str) -> bool {
-    let Some(quote) = training_quote(reason) else { return false };
-    // The shorter 40P label may be segmented as bare text above its
-    // price. It is descriptive. Only the primary 実行する is actionable.
-    let text_option = quote.cost == 40 && items.iter().any(|i| {
-        i.kind == "text" && norm_guard_text(&i.text) == quote.option
-    });
-    let price = quote.cost.to_string();
-    let projected = format!("-{}", quote.cost);
-    let turns = format!("好調{}ターン", quote.good);
-    let concentration = format!("集中+{}", quote.focus);
-    let required = [
-        ("button", "カスタマイズ実行確認"),
-        ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
-        (if text_option { "text" } else { "button" }, quote.option),
-        ("text", price.as_str()),
-        ("text", "実行後"),
-        ("text", "楽観的+"),
-        ("tile", "楽観的"),
-        ("text", turns.as_str()),
-        ("text", "好調状態の場合、"),
-        ("text", concentration.as_str()),
-        ("text", "パラメータ+6"),
-        ("button", "→"),
-        ("button", "キャンセル"),
-        ("button", "実行する"),
-        ("button", projected.as_str()),
-    ];
-    let mut currency = None;
-    let mut fields = required.map(|_| None);
-    let mut balances = Vec::new();
-    let mut hud = None;
-    for item in items {
-        let mut label = norm_guard_text(&item.text);
-        if item.kind == "button" && matches!(label.as_str(), "Xキャンセル" | "×キャンセル" | "メキャンセル") {
-            label = "キャンセル".into();
-        }
-        if let Some(index) = required.iter().position(|&(kind, text)| item.kind == kind && label == text) {
-            if fields[index].replace(item).is_some() || item.box_xywh.is_none() {
-                return false;
-            }
-            continue;
-        }
-        match (item.kind.as_str(), label.as_str()) {
-            ("text", "P") if quote.cost == 40 && item.box_xywh.is_some() && currency.is_none() => {
-                currency = Some(item);
-            }
-            ("badge", "") | ("text", "↓" | "次回以降表示しない"
-                | "「メニュー>設定」からいつでも変更できます。"
-                | "「メ二ュ>設定」からいつでも変更できます。") => (),
-            ("text", t) if t.split_once('/').is_some_and(|(a, b)| {
-                a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok()
-            }) => (),
-            ("button" | "text", t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
-                let (Some(_), Ok(n)) = (item.box_xywh, t.parse::<u32>()) else { return false };
-                if item.kind == "button" && item.state == "secondary" {
-                    balances.push((item, n));
-                } else if item.kind != "text" || hud.replace((item, n)).is_some() {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    if fields.iter().any(Option::is_none) || balances.len() != 2 {
-        return false;
-    }
-    let [header, payment, option, cost, result, name, tile, good, condition, focus, effect, arrow,
-        cancel, confirm, debit] = fields.map(Option::unwrap);
-    let Some((balance, amount)) = hud else { return false };
-    balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
-    let [(before, from), (after, to)] = balances[..] else { return false };
-    let aligned = |a: &SceneItem, b: &SceneItem| {
-        (a.centre()[1] - b.centre()[1]).abs() < 0.5 * a.box_or_default()[3] as f64
-    };
-    let ordered = [balance, header, payment, option, cost, result, name, good, condition, effect, arrow, confirm];
-    ordered.windows(2).all(|p| p[0].centre()[1] < p[1].centre()[1])
-        && confirm.state == "primary" && cancel.state == "secondary"
-        && (option.state == "primary" || (text_option && option.state.is_empty()))
-        && currency.is_none_or(|p| aligned(balance, p) && p.centre()[0] < balance.centre()[0])
-        && cancel.centre()[0] < confirm.centre()[0] && aligned(confirm, cancel)
-        && aligned(arrow, before) && aligned(arrow, after)
-        && before.centre()[0] < arrow.centre()[0] && arrow.centre()[0] < after.centre()[0]
-        && debit.centre()[1] < header.centre()[1] && tile.centre()[0] < name.centre()[0]
-        && aligned(condition, focus) && condition.centre()[0] < focus.centre()[0]
-        && option.box_or_default()[0] as f64 <= cost.centre()[0]
-        && cost.centre()[0] <= (option.box_or_default()[0] + option.box_or_default()[2]) as f64
-        && amount == from && from.checked_sub(to) == Some(quote.cost)
-}
-
 /// Verify a planned tap against hard produce safety guardrails.
 ///
 /// Returns a [`GuardDecision`] with `allowed == true` (`decision == "allow"`) or
@@ -2308,7 +2179,13 @@ fn check_tap_inner(
     let (norm_items, dialog_indices) = prepare_items(items);
     let (mut report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
-    let training = norm_items.iter().any(|it| it.norm_text == "カスタマイズ実行確認");
+    let training = norm_items.iter().any(|it| {
+        let text = &it.norm_text;
+        text.contains("カスタマイズ実行確認")
+            || text.contains("カスタマイズ確認")
+            || (it.kind == "dialog" && text == "カスタマイズする")
+            || (text.contains("カスタマイズ") && text.contains("消費") && text.contains("Pポイント"))
+    });
     if training {
         // Never grant a broader purchase or deletion exception on this screen.
         report.in_consult_shop = false;
@@ -2410,10 +2287,13 @@ fn check_tap_inner(
         return make_decision(false, Some(cat), Some(matched), Some(msg), report);
     }
 
-    if transition.is_some() || (training || reason.starts_with("confirm verified training at ")) && is_confirm_label(&label_norm) {
+    if transition.is_some()
+        || (training && !is_escape_label(&label_norm))
+        || (reason.starts_with("confirm verified training at ") && is_confirm_label(&label_norm))
+    {
         if training && label_norm == "実行する" && match transition {
             Some((catalog, quote)) => crate::training_receipt::verified(items, reason, catalog, quote),
-            None => verified_training_debit(items, reason),
+            None => false,
         } {
             report.in_consult_shop = true;
             return make_decision(true, None, None, None, report);
@@ -2561,19 +2441,15 @@ pub fn check_card_reroll_confirm(
     let mut unexpected = None;
     let left = format!("あと{prior_count}回");
     let rest = format!("残り{prior_count}回");
-    // The expanded confirmation is one exact template. An explanatory line by
-    // itself cannot make another screen, a truncated count or a paid offer safe.
+    // Only the count and controls prove the allowance. Known static prose is optional.
     let expanded_count = format!("プロデュース中にあと{prior_count}回");
     let details = [
         "プロデュース中の再抽選可能回数には制限があります",
         "レアリティも再抽選になります",
         "再抽選可能回数",
         "次回以降表示しない",
-        "「メニュー>設定」からいつでも変更できます。",
+        "「メニュー>設定」からいつでも変更できます",
     ];
-    let mut expanded = 0;
-    let mut question = 0;
-    let mut seen = [0; 5];
     for item in items {
         let norm = norm_guard_text(&item.text);
         match norm.as_str() {
@@ -2583,17 +2459,10 @@ pub fn check_card_reroll_confirm(
             "キャンセル" | "Xキャンセル" | "×キャンセル" | "メキャンセル"
                 if item.kind == "button" && item.state != "dim" => cancels += 1,
             t if t == left || t == rest => counts += 1,
-            t if t == expanded_count && item.kind == "text" => {
-                counts += 1;
-                expanded += 1;
-            }
-            "獲得可能なスキルカードの候補を再抽選しますか?" => question += 1,
-            "無料" | "再抽選しますか?" | "スキルカードを再抽選しますか?" => (),
-            t if item.kind == "text" && details.contains(&t) => {
-                if let Some(index) = details.iter().position(|s| *s == t) {
-                    seen[index] += 1;
-                }
-            }
+            t if t == expanded_count && item.kind == "text" => counts += 1,
+            "無料" | "再抽選しますか?" | "スキルカードを再抽選しますか?"
+            | "獲得可能なスキルカードの候補を再抽選しますか?" if item.kind == "text" => (),
+            t if item.kind == "text" && details.contains(&t.trim_end_matches('。')) => (),
             "" if item.kind != "button" => (),
             t if item.box_xywh.is_some_and(|b| b[1] + b[3] <= 0.15)
                 && t.chars().all(|c| c.is_ascii_digit() || c == '/') => (),
@@ -2603,7 +2472,6 @@ pub fn check_card_reroll_confirm(
     let allowed = !report.dangerous
         && prior_count > 0
         && (titles, confirms, cancels, counts) == (1, 1, 1, 1)
-        && ((expanded == 0 && seen == [0; 5]) || (expanded == 1 && question == 1 && seen == [1; 5]))
         && unexpected.is_none();
     GuardDecision {
         allowed,

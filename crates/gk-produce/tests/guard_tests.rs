@@ -1899,7 +1899,7 @@ fn retry_confirm_allows_end_produce_and_blocks_retry_and_mid_run_abandon() {
 }
 
 #[test]
-fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_danger_hard_blocks() {
+fn special_guidance_allows_picker_but_requires_typed_payment() {
     // 1. Live `特别指導` hub (PP-OCR simplified `别` -> `別`).
     let toku_hub = vec![
         SceneItem::with_box("button", "特别指導", [0.044, 0.019, 0.222, 0.092]),
@@ -1959,7 +1959,7 @@ fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_dange
     assert!(check_tap(&custom_picker_headerless, "カスタマイズする", "apply custom", GuardPolicy::strict()).allowed);
     assert!(check_tap(&custom_picker_headerless, "決定", "confirm custom", GuardPolicy::strict()).allowed);
 
-    // 3. Customization confirmation dialogs WITH P-points are allowed.
+    // 3. P-point context alone cannot authorize a customization debit.
     for title in ["カスタマイズ確認", "スキルカードカスタマイズ確認", "カスタマイズする"] {
         let confirm = view(&[
             ("dialog", title),
@@ -1972,12 +1972,12 @@ fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_dange
         assert!(!rep.dangerous, "title={title} unexpected danger: {:?}", rep.matches);
         assert!(rep.in_consult_shop, "title={title} should be in_consult_shop");
         assert!(
-            check_tap(&confirm, "決定", "confirm P-point customization", GuardPolicy::strict()).allowed,
-            "title={title} should allow 決定"
+            !check_tap(&confirm, "決定", "confirm P-point customization", GuardPolicy::strict()).allowed,
+            "title={title} should block 決定"
         );
         assert!(
-            check_tap(&confirm, "カスタマイズする", "confirm P-point customization", GuardPolicy::strict()).allowed,
-            "title={title} should allow カスタマイズする"
+            !check_tap(&confirm, "カスタマイズする", "confirm P-point customization", GuardPolicy::strict()).allowed,
+            "title={title} should block カスタマイズする"
         );
     }
 
@@ -1994,7 +1994,7 @@ fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_dange
         assert!(!rep.in_consult_shop, "title={title} without P-points must NOT be in_consult_shop");
         let dec_ok = check_tap(&non_consult_confirm, "決定", "must block without consult", GuardPolicy::strict());
         assert!(!dec_ok.allowed, "title={title} must block 決定 without consult");
-        assert_eq!(dec_ok.category.as_deref(), Some("unexpected_popup"));
+        assert_eq!(dec_ok.category.as_deref(), Some("blind_confirm"));
         let dec_cust = check_tap(
             &non_consult_confirm,
             "カスタマイズする",
@@ -2002,7 +2002,7 @@ fn special_guidance_ocr_hub_custom_picker_and_ppoint_confirm_allowed_while_dange
             GuardPolicy::strict(),
         );
         assert!(!dec_cust.allowed, "title={title} must block カスタマイズする without consult");
-        assert_eq!(dec_cust.category.as_deref(), Some("unexpected_popup"));
+        assert_eq!(dec_cust.category.as_deref(), Some("blind_confirm"));
     }
 
     // 5. Any jewel / shop / destructive cue on the same screen MUST hard-block and revoke in_consult_shop.
@@ -2263,7 +2263,12 @@ fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
     assert!(allows(&items, 5));
     assert!(!allows(&items, 4));
     assert!(!allows(&items, 0));
-    for i in 0..items.len() {
+    let mut concise = items[..3].to_vec();
+    concise.push(items[7].clone());
+    assert!(allows(&concise, 5));
+    concise.push(SceneItem::text("レアリティも再抽選になります。"));
+    assert!(allows(&concise, 5));
+    for i in [0, 1, 2, 7] {
         let mut partial = items.clone();
         partial.remove(i);
         assert!(!allows(&partial, 5), "missing field {i}");
@@ -2281,110 +2286,14 @@ fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
 }
 
 #[test]
-fn training_debit_requires_one_complete_p_only_receipt() {
-    let items: Vec<SceneItem> = serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
-    let decision = |v: &[SceneItem], label| check_tap(v, label, "training", GuardPolicy::strict());
-    let ok = decision(&items, "実行する");
-    assert!(ok.allowed && ok.in_consult_shop);
-    for label in ["購入", "削除", "交換", "実行", "決定", "OK"] {
-        assert!(!decision(&items, label).allowed, "{label}");
-    }
-    for extra in ["ジュエル50", "有償", "チケット1枚", "マニー", "コイン", "100P", "不明", "確認", "AP回復"] {
-        let mut v = items.clone();
-        v.push(SceneItem::text(extra));
-        assert!(!decision(&v, "実行する").allowed, "{extra}");
-    }
-    for item in ["カスタマイズ実行確認", "70", "-70", "楽観的+", "楽観的", "集中+1", "パラメータ+6",
-                 "パラメータ追加", "実行後", "実行する", "メキャンセル", "→", "270", "200"] {
-        let mut v = items.clone();
-        let index = v.iter().position(|t| t.text == item).unwrap();
-        v.remove(index);
-        assert!(!decision(&v, "実行する").allowed, "missing {item}");
-        let mut v = items.clone();
-        v.push(v[index].clone());
-        assert!(!decision(&v, "実行する").allowed, "duplicate {item}");
-    }
-    for (from, to) in [("200", "201"), ("270", "269"), ("70", "60"), ("-70", "-60"),
-                       ("楽観的+", "楽観的"), ("パラメータ+6", "パラメータ+5")] {
-        let mut v = items.clone();
-        v.iter_mut().find(|t| t.text == from).unwrap().text = to.into();
-        assert!(!decision(&v, "実行する").allowed, "{from} -> {to}");
-    }
-    let mut v = items.clone();
-    v.iter_mut().find(|t| t.text == "実行する").unwrap().state = "dim".into();
-    assert!(!decision(&v, "実行する").allowed);
-}
-
-#[test]
-fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
-    // Mutate the saved 70P dialog. These are contract cases, not observed purchases.
-    let source: Vec<SceneItem> = serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
-    let allow = |items: &[SceneItem], reason: &str| check_tap(items, "実行する", reason, GuardPolicy::strict()).allowed;
-    for (option, counts, after_good, after_focus, from, to) in [
-        ("好調+", "0,1,1", "好調5ターン", "集中+1", "200", "160"),
-        ("集中+", "1,0,1", "好調4ターン", "集中+2", "200", "160"),
-        ("好調+", "0,2,1", "好調6ターン", "集中+1", "160", "120"),
-        ("集中+", "2,0,1", "好調4ターン", "集中+3", "160", "120"),
-        ("好調+", "1,1,1", "好調5ターン", "集中+2", "197", "157"),
-        ("集中+", "1,1,1", "好調5ターン", "集中+2", "160", "120"),
+fn training_debit_never_accepts_reason_alone() {
+    for (source, reason) in [
+        (include_str!("fixtures/training-debit.json"), "confirm verified training at 70P"),
+        (include_str!("fixtures/training-plus.json"), "confirm verified training at 40P 楽観的+ 好調+ 0,1,1"),
     ] {
-        let reason = format!("confirm verified training at 40P 楽観的+ {option} {counts}");
-        let mut items = source.clone();
-        for item in &mut items {
-            item.text = match item.text.as_str() {
-                "パラメータ追加" => option, "-70" => "-40", "70" => "40", "270" => from,
-                "200" => to, "好調4ターン" => after_good, "集中+1" => after_focus,
-                _ => continue,
-            }.into();
-        }
-        assert!(allow(&items, &reason), "{reason}");
-        assert!(!allow(&source, &reason));
-        let other = if option == "好調+" { "集中+" } else { "好調+" };
-        for wrong in ["", "training", "confirm verified training at 40P", &reason.replace(option, other),
-            &reason.replace(counts, "1,2,1"), &reason.replace(counts, "0,0,1"), &reason.replace(counts, "1,1,0"),
-            &reason.replace("40P", "70P"), &reason.replace("楽観的+", "楽観的")] {
-            assert!(!allow(&items, wrong), "{wrong}");
-        }
-        for (field, wrong) in [(option, other), (after_good, "好調7ターン"), (after_focus, "集中+4"),
-            ("パラメータ+6", "パラメータ+5"), ("40", "41"), ("-40", "-41"), (from, "199"),
-            (to, "121"), ("楽観的+", "楽観的"), ("カスタマイズ実行確認", "確認")] {
-            let mut bad = items.clone();
-            bad.iter_mut().find(|i| i.text == field).unwrap().text = wrong.into();
-            assert!(!allow(&bad, &reason), "{field} -> {wrong}");
-        }
-        let mut bad = items.clone();
-        bad.push(SceneItem::text("有償ジュエル"));
-        assert!(!allow(&bad, &reason));
-        for field in ["パラメータ+6", option, "40", "-40", "→", "実行する"] {
-            let mut bad = items.clone();
-            bad.retain(|it| it.text != field);
-            assert!(!allow(&bad, &reason), "missing {field}");
+        let items: Vec<SceneItem> = serde_json::from_str(source).unwrap();
+        for why in ["", "training", reason] {
+            assert!(!check_tap(&items, "実行する", why, GuardPolicy::strict()).allowed);
         }
     }
-}
-
-#[test]
-fn live_short_training_label_requires_exact_levels_and_verified_balance() {
-    let mut items: Vec<SceneItem> = serde_json::from_str(include_str!("fixtures/training-plus.json")).unwrap();
-    let allow = |items: &[SceneItem], reason: &str| check_tap(items, "実行する", reason, GuardPolicy::strict()).allowed;
-    let first = "confirm verified training at 40P 楽観的+ 好調+ 0,1,1";
-    let next = "confirm verified training at 40P 楽観的+ 好調+ 0,2,1";
-    assert!(allow(&items, first));
-    assert!(!allow(&items, next));
-    for field in ["好調+", "好調5ターン", "集中+1", "パラメータ+6", "200", "160", "40", "-40"] {
-        let mut bad = items.clone();
-        bad.retain(|it| it.text != field);
-        assert!(!allow(&bad, first), "missing {field}");
-    }
-    let mut bad = items.clone();
-    bad.iter_mut().find(|it| it.text == "P").unwrap().text = "有償ジュエル".into();
-    assert!(!allow(&bad, first));
-    // Synthetic next level. The actual capture above only verifies the first.
-    for item in &mut items {
-        item.text = match item.text.as_str() {
-            "200" => "160", "160" => "120", "好調5ターン" => "好調6ターン", _ => continue,
-        }.into();
-    }
-    assert!(allow(&items, next));
-    assert!(!allow(&items, first));
 }

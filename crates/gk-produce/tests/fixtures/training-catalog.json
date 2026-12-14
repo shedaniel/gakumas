@@ -651,5 +651,359 @@
    }
   ],
   "gaps": []
+ },
+ "エキサイト+": {
+  "id": "p_card-01-act-1_036",
+  "upgrade": 1,
+  "max": 3,
+  "lines": [
+   "パラメータ+10",
+   "絶好調4ターン"
+  ],
+  "flags": [
+   "once"
+  ],
+  "stamina": 4,
+  "force_stamina": 0,
+  "cost": null,
+  "options": [
+   {
+    "id": "p_card_custom-040_040_070-g_effect-parameter_buff_multiple_per_turn_add-1-g_effect-parameter_buff_multiple_per_turn_add-2-g_effect-parameter_buff_multiple_per_turn_add-4",
+    "label": "絶好調+",
+    "points": [
+     40,
+     40,
+     70
+    ],
+    "grow": [
+     [
+      [
+       "ParameterBuffMultiplePerTurnAdd",
+       1
+      ]
+     ],
+     [
+      [
+       "ParameterBuffMultiplePerTurnAdd",
+       2
+      ]
+     ],
+     [
+      [
+       "ParameterBuffMultiplePerTurnAdd",
+       4
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-040_040_070-g_effect-lesson_add-6-g_effect-lesson_add-12-g_effect-lesson_add-30",
+    "label": "パラメータ+",
+    "points": [
+     40,
+     40,
+     70
+    ],
+    "grow": [
+     [
+      [
+       "LessonAdd",
+       6
+      ]
+     ],
+     [
+      [
+       "LessonAdd",
+       12
+      ]
+     ],
+     [
+      [
+       "LessonAdd",
+       30
+      ]
+     ]
+    ]
+   },
+   {
+    "id": "p_card_custom-070-g_effect-effect_add-e_effect-exam_parameter_buff-02",
+    "label": "好調追加",
+    "points": [
+     70
+    ],
+    "grow": [
+     [
+      [
+       "EffectAdd",
+       0
+      ]
+     ]
+    ]
+   }
+  ],
+  "variants": [
+   {
+    "picks": [
+     0,
+     0,
+     1
+    ],
+    "lines": [
+     "パラメータ+10",
+     "絶好調4ターン",
+     "好調2ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     1,
+     0
+    ],
+    "lines": [
+     "パラメータ+16",
+     "絶好調4ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     1,
+     1
+    ],
+    "lines": [
+     "パラメータ+16",
+     "絶好調4ターン",
+     "好調2ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     2,
+     0
+    ],
+    "lines": [
+     "パラメータ+22",
+     "絶好調4ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     2,
+     1
+    ],
+    "lines": [
+     "パラメータ+22",
+     "絶好調4ターン",
+     "好調2ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     0,
+     3,
+     0
+    ],
+    "lines": [
+     "パラメータ+40",
+     "絶好調4ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     0,
+     0
+    ],
+    "lines": [
+     "パラメータ+10",
+     "絶好調5ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     0,
+     1
+    ],
+    "lines": [
+     "パラメータ+10",
+     "絶好調5ターン",
+     "好調2ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     1,
+     0
+    ],
+    "lines": [
+     "パラメータ+16",
+     "絶好調5ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     1,
+     1
+    ],
+    "lines": [
+     "パラメータ+16",
+     "絶好調5ターン",
+     "好調2ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     1,
+     2,
+     0
+    ],
+    "lines": [
+     "パラメータ+22",
+     "絶好調5ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     2,
+     0,
+     0
+    ],
+    "lines": [
+     "パラメータ+10",
+     "絶好調6ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     2,
+     0,
+     1
+    ],
+    "lines": [
+     "パラメータ+10",
+     "絶好調6ターン",
+     "好調2ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     2,
+     1,
+     0
+    ],
+    "lines": [
+     "パラメータ+16",
+     "絶好調6ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   },
+   {
+    "picks": [
+     3,
+     0,
+     0
+    ],
+    "lines": [
+     "パラメータ+10",
+     "絶好調8ターン"
+    ],
+    "flags": [
+     "once"
+    ],
+    "stamina": 4,
+    "force_stamina": 0,
+    "cost": null
+   }
+  ],
+  "gaps": []
  }
 }
