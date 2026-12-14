@@ -84,7 +84,35 @@ def status_value(s: sim.State, key: str) -> float:
     return getattr(s, key)
 
 
+def duration_line(line):
+    return re.sub(r"(?<=\d)\s+(?=\d+(?:\s+\d+)*\s*タ)", "", line)
+
+
+def observed_buff(s, key, info):
+    """Compare against the post-action state, which already paid costs and ticked durations."""
+    timed = key in ("good", "perfect")
+    line = duration_line(info.get("line") or "")
+    value = read_value(info, "turns" if timed else "n")
+    if timed and line:
+        match = re.fullmatch(r"(\d+)\s*ターン", line.strip())
+        if not match:
+            return None
+        value = int(match[1])
+    if type(value) is not int or value < 0 or info.get("ambiguous"):
+        return None
+    current = getattr(s, key)
+    # A single list OCR cannot undo a known spend or erase a long stack.
+    # Allow a one-turn boundary and independent HUD corroboration.
+    if current and abs(current - value) > 1 and not info.get("corroborated"):
+        if s.turn > 1 or (timed and current >= 10):
+            return None
+    return value
+
+
 def read_value(d: dict, which: str) -> int | None:
+    if which == "turns" and (line := d.get("line")):
+        if match := re.search(r"(\d+)\s*ターン", duration_line(line)):
+            return int(match[1])
     v = d.get(which)
     return d.get("n") if v is None else v
 
@@ -112,10 +140,7 @@ class Mirror:
         s.deck, s.hand = list(range(len(deck))), []
         s.turn = first_turn
         events, items, _ = stage_rules(config)
-        sim.add_stage(s, events, items, types,
-                      extra_draw=int(config.get("extra_draw") or 0), now=first_turn)
-        sim.seed_observed_piles(s, config)
-        sim.seed_challenge(s, config, items, self.rng)
+        sim.init_observed_stage(s, config, events, items, types, int(config.get("extra_draw") or 0), self.rng)
         self.challenge = bool(config["rules"].get("challenge"))
 
     def observe_turn(self, row: dict, turn: int | None = None) -> None:
@@ -189,6 +214,8 @@ class Mirror:
                                    or (self.challenge and key == "pct:score_boost")):
                 continue
             v = read_value(st[name], which) if name in st else 0
+            if key in ("good", "perfect", "focus", "impression", "motivation"):
+                v = observed_buff(s, key, st[name])
             if v is None:
                 # Permanent/∞-turn turn-buffs (e.g. 不安/不調 with empty line on stages 23/26/27)
                 if key.startswith("tbuff:") and name in st and not (st[name].get("line") or "").strip():
@@ -665,6 +692,7 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
         s.stamina = int(config.get("stamina") or 30)
         s.max_stamina = max(s.stamina, int(config.get("max_stamina") or s.stamina))
         m.observe_turn(rows[0], 1)
+        s.turn = 1
         sim.begin(s, m.rng)
         s.deck += s.hand
         s.hand = []
@@ -690,8 +718,8 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
                             status=pairs, row=i))
             if sync_status:
                 for n, attr in (("集中", "focus"), ("好調", "good"), ("絶好調", "perfect")):
-                    if pairs.get(n) is not None:
-                        setattr(s, attr, pairs[n][1])
+                    if (value := observed_buff(s, attr, st.get(n, {}))) is not None:
+                        setattr(s, attr, value)
         m.observe_turn(row)
         if follow:
             m.sync(row, statuses=True)
@@ -701,8 +729,7 @@ def run(rows: list[dict], config: dict, skips: dict[tuple[int, str], str] | None
                 raise ValueError("trace hand unavailable in the draw pool")
         hand = m.sync_hand(row["hand"])
         if row.get("hand_instances"):
-            from . import instances
-            instances.align_hand(s, row["hand_instances"], strict=strict_draws)
+            sim.align_previews(s, row["hand_instances"], strict=strict_draws)
             hand = list(s.hand)
         s.turn_over = s.done = False
         s.plays_left = max(1, s.plays_left)

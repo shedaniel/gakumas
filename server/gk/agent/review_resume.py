@@ -172,7 +172,6 @@ def _final_archive(root, segment):
 
 def passing_review(root, state, saved):
     from collections import Counter
-    from gk.agent import produce
 
     source = saved["run_id"]
     parent = saved["campaign_parent"]
@@ -202,30 +201,22 @@ def passing_review(root, state, saved):
         raise ValueError("unverified final trace")
     read = cfg["deck_read"]
     hand = plays[0]["hand"]
-    # The pile scan may collapse two identical adjacent titles. The complete rack
-    # before any action and the later turn-one inventory must independently agree.
     if (not read["opening"] or read["source"] != "piles" or read["counts"]["手札"] != len(hand)
             or plays[0]["turn"] != 1 or plays[0]["hand_partial"] or plays[0]["drink_slots"] != cfg["drinks"]
             or plays[0]["hud"]["hp"] != cfg["stamina"] or not before["started_at"] <= cfg["saved"] <= plays[0]["t"] <= before["updated_at"]
             or len({r["captured"] for r in events if r["event"] == "hud" and r["captured"] < plays[0]["t"]
                     and r["hud"]["hand"] == hand and not r["hud"]["select"]}) < 2):
         raise ValueError("unverified initial hand")
-    missing = Counter(hand) - Counter(read["zones"]["手札"])
-    if (len(plays) != 2 or plays[0]["play"] != "drink:初星スペシャル青汁" or plays[1]["play"] != "スリリング"
-            or plays[1]["turn"] != 1 or plays[1]["hand"][:-1] != hand
-            or sum(missing.values()) != 1 or not set(missing) <= set(read["zones"]["手札"])
-            or read["tab_count"] != len(cfg["deck"])+1 or not current["deck_read"]["complete"]
-            or current["from_turn"] != 1 or not current["deck_read"]["opening"]
-            or Counter(current["deck"]) != Counter(cfg["deck"]) + missing + Counter([plays[1]["hand"][-1], "眠気"])
-            or any(len(read["zones"][k]) != n for k,n in read["counts"].items() if k != "手札")):
-        raise ValueError("unverified inventory difference")
+    # Never infer a permanent opening inventory from a later in-battle scan.
+    zones = read["zones"]
+    if (not read["complete"] or read["tab_count"] != len(cfg["deck"])
+            or Counter(zones["手札"]) != Counter(hand)
+            or {k: len(v) for k, v in zones.items()} != read["counts"]
+            or Counter(n for zone in zones.values() for n in zone) != Counter(cfg["deck"])):
+        raise ValueError("unverified initial inventory")
     records = {r["name"]:(r["record"],r["slot"]) for r in cfg.get("custom_instances",{}).values()}
     if records != {name:(r["variant"],r["slot"]) for name,r in state.custom_receipts.items()}:
         raise ValueError("training records changed")
-    cfg["deck"].extend(missing.elements())
-    read["zones"]["手札"] = hand
-    read.update(complete=True, observed_count=len(cfg["deck"]), observed=dict(read["counts"]),
-                recovery="two opening HUDs and linked turn-one scan")
     state.last_battle_spec = saved["last_battle_spec"]
     retry.capture(state, cfg, {"is_lesson":False,"outcome":"合格"}, before["started_at"])
     if not state.retry_context or state.retry_context.get("restriction"):

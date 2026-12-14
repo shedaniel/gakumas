@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 import numpy as np
@@ -9,7 +10,7 @@ import numpy as np
 from gk.agent import battle_targets
 from gk.agent.actions import Failed
 from gk.agent.scene import View, norm
-from gk.exam import instances, resolve
+from gk.exam import customs, instances, resolve, sim
 
 
 class CardReadMismatch(Failed):
@@ -26,7 +27,20 @@ def training_suffix(name, title, record):
             and not resolve.rules_canonical("card", name + "+"))
 
 
-def preview_copy(frame, view, x, name, record):
+def battle_score(name, record, text):
+    """Only one standalone score can vary. Costs, added clauses and durations stay literal."""
+    expected = customs.card_lines(name, record)
+    scores = [line for line in expected if re.fullmatch(r"パラメータ[+]\d+", customs.key(line))]
+    if len(scores) != 1 or any(e["kind"] == "add" and customs.key(e["to"]) == customs.key(scores[0])
+                               for e in record["effects"]):
+        return None
+    pattern = re.escape(customs.key("".join(expected))).replace(
+        re.escape(customs.key(scores[0])), r"パラメータ\+([1-9][0-9]{0,2})", 1)
+    match = re.fullmatch(pattern, customs.key(text))
+    return int(match[1]) if match else None
+
+
+def preview_copy(frame, view, x, name, record, evidence=None):
     """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
     from gk.agent import road
 
@@ -39,7 +53,8 @@ def preview_copy(frame, view, x, name, record):
     body, titles = [], []
     for e in view.elements:
         # The title icon box can straddle the panel's upper seam.
-        if (e.kind == "icon" and resolve.card_key(e.text) == resolve.card_key(name)
+        if (e.kind == "icon" and (resolve.card_key(e.text) == resolve.card_key(name)
+                                 or training_suffix(name, e.text, record))
                 and e.box[1]*h < top < (e.box[1]+e.box[3])*h < top+.10*width
                 and abs(e.centre[0]*w - (left+width/2)) < .08*width):
             titles.append(resolve.card_key(e.text))
@@ -63,17 +78,12 @@ def preview_copy(frame, view, x, name, record):
             lines.append((y, []))
         lines[-1][1].append((cx, text))
     text = "".join(t for _, row in lines for _, t in sorted(row))
-    value = instances.matches(name, record, text.replace("絶好調4タン", "絶好調4ターン"))
-    if marked and name == "エキサイト+" and value is None:
-        from gk.exam import customs
-        # This marked final-exam variant displays 13 instead of the permanent 10.
-        # Both independent training edits must still match the verified receipt.
-        printed = customs.key(text.replace("絕好調6タン", "絶好調6ターン"))
-        expected = customs.card_lines(name, record)
-        if (record.get("pick_counts") == [2, 0, 1]
-                and expected == ["パラメータ+10", "絶好調6ターン", "好調2ターン"]
-                and printed == customs.key("スコア+13絶好調6ターン好調2ターン")):
-            value = True
+    text = re.sub(r"(?<=\d)タン", "ターン", text.replace("絕", "絶"))
+    value = instances.matches(name, record, text)
+    if marked and value is None and (score := battle_score(name, record, text)) is not None:
+        if evidence is not None:
+            evidence["battle_score"] = score
+        value = True
     if marked and value is not True:
         return None
     if value is False and any(e["kind"] == "add" for e in record["effects"]):
@@ -90,7 +100,6 @@ def preview_copy(frame, view, x, name, record):
 async def clipped_duration(run, frame, view):
     """Recover a truncated duration only from two matching enlarged reads."""
     from gk.agent import road
-    import re
 
     panel = battle_targets.tooltip(frame)
     if not panel or view.dialog:
@@ -116,21 +125,30 @@ async def clipped_duration(run, frame, view):
 async def read_preview(r, x, name, record):
     from gk.agent import road
 
+    previous = None
     for _ in range(2):
         frame = await r.frame()
         raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
         view = View.parse(raw)
         await clipped_duration(r, frame, view)
-        value = preview_copy(frame, view, x, name, record)
-        if value is not None:
+        evidence = {}
+        value = preview_copy(frame, view, x, name, record, evidence)
+        if evidence:
+            if previous == evidence:
+                return evidence
+            previous = evidence
+        elif previous is None and value is not None:
             return value
     road.record_lift_observation(r, frame, raw, name, x)
     raise CardReadMismatch(name,x,f"unverified training effect on lifted {name}")
 
 
 def mixed(config):
-    return {row["name"]: row["record"] for row in config.get("custom_instances", {}).values()
-            if config["deck"].count(row["name"]) > 1}
+    records = {name: record for name, record in config.get("custom", {}).items()
+               if isinstance(record, dict) and record.get("source") == "master"
+               and not record.get("unresolved") and config["deck"].count(name) == 1}
+    records.update({row["name"]: row["record"] for row in config.get("custom_instances", {}).values()})
+    return records
 
 
 async def current_slots(r, hud, names):
@@ -171,7 +189,9 @@ async def identify(r, s, hud, hand, names, records):
         edited = await read_preview(r, x, name, records[name])
         if marked and not edited:
             raise CardReadMismatch(name, x, f"training marker conflicts with ordinary copy of {name}")
-        proof[str(pos)] = {"name": name, "custom": edited}
+        proof[str(pos)] = {"name": name, "custom": bool(edited)}
+        if isinstance(edited, dict):
+            proof[str(pos)].update(edited)
         await road._deselect_lift(r)
         fresh = await road.wait_ready(r, names, timeout=30, prior=hud)
         if not road.same_battle_decision(hud, fresh):
@@ -200,7 +220,7 @@ async def identify(r, s, hud, hand, names, records):
         hand[:] = fresh["hand"]
     if proof:
         try:
-            instances.align_hand(s, proof)
+            sim.align_previews(s, proof)
         except ValueError as exc:
             # A conflicting pair invalidates the matched title, not an
             # unrelated card that happened to be scanned later.

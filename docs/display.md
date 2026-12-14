@@ -631,3 +631,35 @@ The 182013 T4 lifts for エキサイト++ display スコア+13 instead of the pe
 At final T9 the ordinary エキサイト+ had a centered icon box straddling the preview top seam, and 4ターン read as 4タン. The controller accepts only a matching title over that seam and still checks every effect and the blank tail. Tests cover both the ordinary T9 and the customized T4 copies.
 
 At T9 the neighboring middle labels were recognized as plain text instead of buttons. They now corroborate an extended icon only when their lower edge agrees and spacing matches a card width, with the same complete rack check.
+
+### December 13 final exam reconciliation
+
+The retry trace ending in 1797184681 contains separate OCR boxes for the digits in
+`2 3ターン`, `2 2ターン` and `2 1ターン`. Searching for the last number before タ
+reduced them to 3, 2 and 1. Join adjacent digits before the unit and reparse the
+saved line on replay. Known titles anchor the popup column. Conflicting pages
+invalidate a reading. After the opening, the mirror already includes card costs,
+gains and turn ticks. For an established nonzero counter, a discrepancy larger
+than one needs a unique matching caption in the HUD and popup. A whole-column
+OCR pass returned no text on either closing frame. Read enlarged captions
+separately relative to the detected dial on the frame before the popup.
+
+The two closing HUDs are in the December 13 evidence segments starting at 174435
+(hud-072.png) and 183731 (hud-025.png). With the prior actions replayed, the first
+shows 集中 67 and 好調 65. 最高傑作 spends five turns and takes 146,795 to 207,892.
+The second shows 77 and 102 and takes 282,232 to 388,906. The trace alone lacks
+some observed counters. The regression supplies the transcribed closing rows and
+checks them against the archived images before applying the card.
+
+At a verified opening, install the stage at turn zero and run the engine's first
+turn once, preserving freshness and trigger counters. Restore scanned piles and
+observed HP. The retry starts with 集中 13, 元気 2 and 36 HP. 静かな意志+ leaves 34 HP.
+A mid-battle scan uses persistent Challenge effects and replay when available.
+Never infer a missing opening duplicate from generated cards in a later inventory.
+
+A lifted card whose location drifted needs a matching battle HUD and a detected
+dismissal target before deselection. Two stable mismatches exclude the title for
+that decision. More than four mismatches in one turn stop recovery. For drinks,
+a refusal before 使う allows replanning. Once 使う is attempted, require a complete
+toolbar showing the expected remaining copies and verify changed status counters
+before publishing the trial state. An unresolved spend stops the controller.

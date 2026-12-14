@@ -1409,7 +1409,17 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
                 "pass_rank": 3}
 
     async def fake_read_statuses(r):
-        return {}
+        return {"パラメータ上昇量増加": {"pct": 30}, "消費体力減少": {"turns": 3}} if "使う" in taps else {}
+
+    original_drinks = road.read_battle_drinks
+
+    def post_use_bar(source, **kwargs):
+        if "使う" in taps and isinstance(source, road.np.ndarray):
+            return [(i, name, None) for i, name in enumerate(["センブリソーダ"])]
+        return original_drinks(source, **kwargs)
+
+    monkeypatch.setattr(road, "read_battle_drinks", post_use_bar)
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: "使う" in taps)
 
     async def fake_master_check(r, config):
         return config
@@ -2359,7 +2369,17 @@ def test_play_battle_populates_drinks_from_live_screen_when_caller_passes_empty(
                 "pass_rank": 3}
 
     async def fake_read_statuses(r):
-        return {}
+        return {"好調": {"turns": 3}} if "使う" in taps else {}
+
+    original_drinks = road.read_battle_drinks
+
+    def post_use_bar(source, **kwargs):
+        if "使う" in taps and isinstance(source, road.np.ndarray):
+            return [(i, name, None) for i, name in enumerate(["ビタミンドリンク"] * 2)]
+        return original_drinks(source, **kwargs)
+
+    monkeypatch.setattr(road, "read_battle_drinks", post_use_bar)
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: "使う" in taps)
 
     async def fake_master_check(r, config):
         return config

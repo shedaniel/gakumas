@@ -223,7 +223,7 @@ def test_second_t12_decision_rechecks_delayed_score_without_playing(monkeypatch,
     monkeypatch.setattr(trained_hand, "read_preview", lambda *_: asyncio.sleep(0, result=False))
     monkeypatch.setattr(road, "_deselect_lift", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(road, "wait_ready", lambda *a, **kw: asyncio.sleep(0, result=fresh))
-    monkeypatch.setattr(trained_hand.instances, "align_hand", lambda *_: None)
+    monkeypatch.setattr(trained_hand.instances, "align_hand", lambda *_, **kw: None)
     decision = trained_hand.identify(r, s, stale, hand, [n for n,_ in hand], {hand[0][0]: {}})
     if changed == "settled":
         assert asyncio.run(decision) == {"0": {"name": "楽観的+", "custom": False}}

@@ -542,15 +542,13 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
     keys = {resolve.card_key(n): n for n, _ in labels}
     def variant(text):
         label = norm(text)
-        # An overlapped long label can end with the exposed stroke of a +.
-        # Only recover the slot when the rack already resolved the same title.
-        if (label == "至高のエンタメ" and deck and label not in deck and label+"+" in deck
-                and label+"+" in keys and label not in keys):
-            return label+"+"
-        if label == "至高のエンタメー":
-            possible = [k for k in ("至高のエンタメ", "至高のエンタメ+") if k in keys]
+        if label.endswith("ー") and label not in keys and not resolve.rules_canonical("card", label):
+            base = label.removesuffix("ー")
+            possible = [k for k in keys if k.rstrip("+") == base]
             if len(possible) == 1:
                 return possible[0]
+        if label not in keys and deck and label not in deck and label+"+" in deck and label+"+" in keys:
+            return label+"+"
         if (label.endswith("++") and not label.endswith("+++")
                 and not resolve.rules_canonical("card", label)
                 and resolve.rules_canonical("card", label[:-1])):
@@ -565,21 +563,20 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
     def in_row(e):
         if top <= e.centre[1]*frame.shape[0] <= top+height:
             return True
-        # A detected icon can cover the lower card artwork as well as its label.
-        return (not lesson_row and e.kind == "icon"
-                and top < (e.box[1]+e.box[3])*frame.shape[0] <= top+height
-                and (any(t.tile_class == "card" and t.text and variant(t.text) == variant(e.text)
-                         and abs(t.centre[0]-e.centre[0]) < t.box[2]/4 for t in view.all("tile"))
-                     or any(t.kind == "text" and variant(t.text) in keys
-                            and top <= t.centre[1]*frame.shape[0] <= top+height
-                            and abs((t.box[1]+t.box[3])-(e.box[1]+e.box[3])) < t.box[3]/3
-                            and .8 < abs(t.centre[0]-e.centre[0])/e.box[2] < 1.3
-                            for t in view.elements if e.box[2] > 0)
-                     or any(t.kind == "button" and variant(t.text) in keys
-                            and top <= t.centre[1]*frame.shape[0] <= top+height
-                            and abs((t.box[1]+t.box[3])-(e.box[1]+e.box[3])) < t.box[3]/4
-                            and .8 < e.box[2]/t.box[2] < 1.2 and .8 < abs(t.centre[0]-e.centre[0])/t.box[2] < 1.3
-                            for t in view.elements if t.box[2] > 0)))
+        bottom = e.box[1] + e.box[3]
+        if lesson_row or e.kind != "icon" or not top < bottom*frame.shape[0] <= top+height:
+            return False
+        for t in view.elements:
+            dx = abs(t.centre[0] - e.centre[0])
+            if t.kind == "tile" and t.tile_class == "card" and t.text and dx < t.box[2]/4:
+                if variant(t.text) == variant(e.text):
+                    return True
+            if (t.kind in ("text", "button") and variant(t.text) in keys
+                    and top <= t.centre[1]*frame.shape[0] <= top+height
+                    and abs(t.box[1]+t.box[3]-bottom) < t.box[3]/3
+                    and .8 < dx/e.box[2] < 1.3):
+                return True
+        return False
 
     visible = sorted((e.centre[0]*frame.shape[1], keys[variant(e.text)])
                      for e in view.elements if e.kind in ("text", "button", "icon")
@@ -1063,15 +1060,19 @@ STACKABLE_PCT = ("好印象強化", "パラメータ上昇量増加", "パラメ
 
 def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
     """{status: {"n": first number, "pct": %, "turns": N ターン, "times": N 回, "stacks": [(pct, turns), ...]}}
-    from the status popup. A title is a known status name at the title column (x ≈ 100–115); its values are on
+    from the status popup. Known status names anchor the title column. Their values are on
     the next line. Stackable percentage statuses collect all distinct (pct, turns) rows into `"stacks"` while
     preserving top-level fields for backward compatibility; an unparsed entry (`"n" not in found[key]`, e.g. a
     row clipped at a scroll boundary) is overwritten if a later page reads a number for it."""
     found: dict[str, dict] = {}
     for els in pages:
+        anchors = [e["box"][0] for e in els if norm(e["text"]).startswith((*STATUS_NAMES, *STATUS_ALIASES))]
+        if not anchors:
+            continue
+        column = float(np.median(anchors))
         for e in els:
             x, y, w, h = e["box"]
-            if not 90 <= x <= 125:
+            if abs(x-column) > h:
                 continue
             t = norm(e["text"])
             for a, b in STATUS_ALIASES.items():
@@ -1082,10 +1083,9 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
             if not key:
                 continue
             stackable = key in STACKABLE_PCT
-            if key in found and not stackable and "n" in found[key]:
-                continue
             line = " ".join(norm(o["text"]) for o in sorted(els, key=lambda o: o["box"][0])
-                            if 90 <= o["box"][0] <= 330 and 0 < o["box"][1] - y < 1.6 * h + 8)
+                            if x-h <= o["box"][0] <= x+9*h and .45*h < o["box"][1] - y < 1.9*h)
+            line = traces.duration_line(line)
             d: dict = {"line": line}
             if m := re.search(r"(\d+)\s*%", line):
                 d["pct"] = int(m.group(1))
@@ -1107,6 +1107,8 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
                         stacks.append(pair)
             elif key not in found or ("n" not in found[key] and "n" in d):
                 found[key] = d
+            elif "n" in d and found[key].get("n") != d["n"]:
+                found[key]["ambiguous"] = True
     return found
 
 
@@ -1200,8 +1202,29 @@ def status_overlay_close(v, frame):
     return close
 
 
+async def corroborate_statuses(r, frame, found):
+    """Check popup readings against the visible diamond counters on the pre-popup HUD."""
+    dial = battle_targets.dial(frame)
+    if not found or not dial:
+        return
+    x, y, size = dial
+    # Read each caption separately. OCR misses the small outlined digits
+    # when the entire column is passed as a single image.
+    regions = {str(i): (max(0, x-round(.05*size)), round(y+(1.72+i*.62)*size),
+                        round(1.12*size), round(.35*size), 3) for i in range(8)}
+    labels = await ocr_regions(r, frame, regions)
+    icons = Counter("".join(norm(e["text"]) for e in row) for row in labels.values())
+    rows = Counter(norm(d["line"]) for d in found.values())
+    for name, data in found.items():
+        text = norm(data["line"])
+        if (name in ("好調", "絶好調", "集中", "やる気", "好印象")
+                and re.fullmatch(r"\d{2,}(?:ターン)?", text) and icons[text] == rows[text] == 1):
+            data["corroborated"] = True
+
+
 async def _read_statuses(r: Run) -> dict[str, dict] | None:
-    button = battle_targets.status(await r.frame())
+    frame = await r.frame()
+    button = battle_targets.status(frame)
     if button is None:  # no visible status to inspect
         return None
     await r.poke(*button)
@@ -1213,6 +1236,7 @@ async def _read_statuses(r: Run) -> dict[str, dict] | None:
     pages = await read_popup_texts(r, 5, (close[0], round(.62 * close[1])), to_end=True)
     await close_popup(r)
     found = parse_statuses(pages)
+    await corroborate_statuses(r, frame, found)
     for k in [k for k in found if k.startswith("?")]:
         await r.step(f"unknown status 「{k[1:]}」: {found[k].get('line', '')}", "warn")
     return found
@@ -2542,16 +2566,10 @@ class Mirror:
         # a status missing from the list (or clipped to an empty line with no parsed number) is more often a row
         # the read lost (stage 18: 集中 98 → absent → 0; stage 24: 好印象 {'line': ''} → 0) than one that ran out:
         # the mirror spends and ticks these itself, so only overwrite when a number was actually parsed
-        if (v := _num("好印象")) is not None:
-            s.impression = v
-        if (v := _num("やる気")) is not None:
-            s.motivation = v
-        if (v := _num("集中")) is not None:
-            s.focus = v
-        if (v := _num("好調", "turns")) is not None:
-            s.good = v
-        if (v := _num("絶好調", "turns")) is not None:
-            s.perfect = v
+        for name in ("好印象", "やる気", "集中", "好調", "絶好調"):
+            key = STATUS_NAMES[name]
+            if (value := traces.observed_buff(s, key, st.get(name, {}))) is not None:
+                setattr(s, key, value)
         if (v := _num("スランプ", "turns")) is not None:
             s.tbuff["slump"] = v or 1
         for k, b in (("消費体力減少", "half_cost"), ("消費体力増加", "double_cost")):
@@ -2786,7 +2804,7 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             if config.get("max_stamina") and not cfg.get("max_stamina"):
                 cfg = dict(cfg, max_stamina=config["max_stamina"])
             n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
-            if n and source == "snapshot" and cfg.get("custom_instances"):
+            if n and source == "snapshot" and (cfg.get("custom_instances") or cfg.get("custom")):
                 # Replay restored the opening cards, even when a later OCR pass
                 # named one duplicate incorrectly. Require their previews too.
                 from gk.agent import trained_hand
@@ -3312,6 +3330,16 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
         x = retry_x
 
 
+def exclude_mismatch(counts, decision, exc, recovery):
+    """Count across hand changes. Only two stable failures of the same decision exclude."""
+    turn = decision[0]
+    key = (turn, exc.name, decision, recovery)
+    counts[key] += 1
+    if sum(n for (t, *_), n in counts.items() if t == turn) > 4:
+        raise exc
+    return recovery == "exclude" and counts[key] >= 2
+
+
 async def reconsider_exam_lift(r, names, before, x):
     """A missing or unsupported tooltip must not become a play, including an upgraded variant."""
     frame=await r.frame()
@@ -3319,7 +3347,12 @@ async def reconsider_exam_lift(r, names, before, x):
     selected=battle_targets.selected_card(frame,None)
     if panel or selected:
         if x is None or not panel or not battle_targets.selected_card(frame,x):
-            return None
+            live = await read_hud(r, names)
+            if (not live.get("skip") or not live.get("deselect")
+                    or not (live.get("select") or battle_targets.selected_card(live["frame"], None))
+                    or not battle_targets.tooltip(live["frame"])
+                    or any(live.get(k) is None or live[k] != before.get(k) for k in ("turns_left", "score", "hp"))):
+                return None
         await _deselect_lift(r)
     after=await observe_late_hud(r,names,prior=before)
     if not after:
@@ -4492,7 +4525,8 @@ def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]], proof=
             if s.cards[i].name != key[0]:
                 continue
             observed = (proof or {}).get(str(pos))
-            if not observed or observed != {"name": key[0], "custom": s.cards[i] != s.lib[key[0]]}:
+            if (not observed or observed.get("name") != key[0]
+                    or observed.get("custom") is not (s.cards[i] != s.lib[key[0]])):
                 raise Failed(f"unverified mixed training copies of {key[0]}")
     return hand[s.hand.index(a)][1]
 
@@ -4628,6 +4662,7 @@ async def use_drink(
         return False
     if guard is not None:
         guard.check_tap(confirm_view, use_btn.text, f"confirm P-drink ({drink_name})")
+    r.road_drink_state = "unresolved"
     await r.tap(use_btn, f"use P-drink {drink_name}")
     await nap(r, 0.5)
     post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 15.0)
@@ -4650,6 +4685,38 @@ async def use_drink(
     return True
 
 
+async def reconcile_drink(r, before, trial, names, hud, name):
+    """After 使う, only observe. Never replan with a possibly spent slot."""
+    from gk.agent.actions import Failed
+
+    expected = [name_key(n) for n in trial.remaining_drinks()]
+    for _ in range(3):
+        after = await read_hud(r, names)
+        if (after.get("skip") and not after.get("select") and after.get("frame") is not None
+                and after.get("turns_left") == hud["turns_left"]):
+            frame = after["frame"]
+            icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
+            if complete_drink_bar(frame, icons) and [name_key(n) for _, n, _ in icons] == expected:
+                break
+        await nap(r, .25)
+    else:
+        raise Failed(f"{name}: unresolved inventory after 使う")
+    changed = {title: key for title, (key, _) in traces.STATUS.items()
+               if traces.status_value(before.s, key) != traces.status_value(trial.s, key)}
+    if changed:
+        observed = await read_statuses(r) or {}
+        for title, key in changed.items():
+            info = observed.get(title, {})
+            if key.startswith("pct:") and info.get("stacks"):
+                value = sum(p for p, _ in info["stacks"])
+            elif key in ("focus", "good", "perfect", "impression", "motivation"):
+                value = traces.observed_buff(trial.s, key, info)
+            else:
+                value = traces.read_value(info, traces.STATUS[title][1])
+            if info.get("ambiguous") or value != traces.status_value(trial.s, key):
+                raise Failed(f"{name}: unresolved {title} after 使う")
+
+
 async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, names: list[str],
                             guard: ProduceGuard | None) -> bool:
     """Check the complete searched action before input. Publish its mirror state only after confirmation."""
@@ -4667,6 +4734,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
                      "card identity or selection confirmation; drink untouched")
 
     def withheld(reason, *, stale=False):
+        r.road_drink_state = "refused"
         r.road_drink_stale = stale
         r.road_drink_refusal = reason
         log.info("P-drink %s withheld: %s", name, reason)
@@ -4731,8 +4799,12 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     x, y = round(x * frame.shape[1] / W), round(y * frame.shape[0] / H)
     if not (0 < x < frame.shape[1] and 0 < y < frame.shape[0]):
         return withheld("slot outside current frame")
+    r.road_drink_state = "attempted"
     if not await use_drink(r, screen_slot, name, coord=(x, y), guard=guard, cur_view=view):
         return withheld("unverified drink detail or use control")
+    r.road_drink_state = "unresolved"
+    await reconcile_drink(r, m, trial, names, hud, name)
+    r.road_drink_state = "confirmed"
     m.s, m.rng = trial.s, trial.rng
     await _notify_inventory(r, m.remaining_drinks(), "confirmed_use")
     return True
@@ -5246,11 +5318,9 @@ async def play_battle(
         m.s.max_stamina = max(m.s.stamina, int(battle_spec["max_stamina"]))
     m.s.turn = now
     st = await read_statuses(r)
-    sim.add_stage(m.s, ev_rules, item_rules, types, extra_draw=1 if st and "応援" in st else 0, now=now)
     if recorder := _battle_recorder(r):
         recorder.battle(m.rng, config, resumed)
-    sim.seed_observed_piles(m.s, config)
-    sim.seed_challenge(m.s, config, item_rules, m.rng)
+    sim.init_observed_stage(m.s, config, ev_rules, item_rules, types, int(bool(st and "応援" in st)), m.rng)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:
         await resume_from_trace(r, m, config, now, hud)
@@ -5330,6 +5400,14 @@ async def play_battle(
     refused: dict[str, str] = {}
     refused_at = None
     stale_reads = 0
+
+    mismatches = Counter()
+
+    def mismatch(exc, recovery):
+        if exclude_mismatch(mismatches, refused_at, exc, recovery):
+            refused[exc.name] = str(exc)
+        # Bound mismatches independently of unrelated transient HUD reads.
+        verified_slots.clear()
 
     def invalidate_read(reason):
         from gk.agent.actions import Failed
@@ -5540,9 +5618,8 @@ async def play_battle(
             prior_row = None
         proof = trained_hand.carried_proof(prior_row, hud, hand, needed)
         if proof:
-            from gk.exam import instances
             try:
-                instances.align_hand(m.s, proof)
+                sim.align_previews(m.s, proof)
             except ValueError:
                 proof = {}  # atomic alignment left the original mirror intact
             else:
@@ -5554,7 +5631,7 @@ async def play_battle(
                 action = await reconsider_exam_lift(r,names,hud,exc.x)
                 if not action:
                     raise
-                invalidate_read(exc)
+                mismatch(exc, action)
                 await ahead.drop()
                 await r.step(f"{exc.name}: refreshing hand before ranking")
                 continue
@@ -5855,7 +5932,9 @@ async def play_battle(
 
                             pos = m.s.hand.index(a)
                             if (x != hand[pos][1] or str(pos) not in proof or
-                                    await trained_hand.read_preview(r, x, meant, mixed[meant]) != proof[str(pos)]["custom"]):
+                                    await trained_hand.read_preview(r, x, meant, mixed[meant]) != (
+                                        {"battle_score": proof[str(pos)]["battle_score"]}
+                                        if "battle_score" in proof[str(pos)] else proof[str(pos)]["custom"])):
                                 raise trained_hand.CardReadMismatch(meant,x,f"training copy changed for {meant}")
                         await _confirm_lift(r, x, meant)
                     if attempt:
@@ -5880,7 +5959,7 @@ async def play_battle(
             recovery=await reconsider_exam_lift(r,names,hud,exc.x)
             if not recovery:
                 raise
-            invalidate_read(exc)
+            mismatch(exc, recovery)
             await ahead.drop()
             await r.step(f"{exc.name}: reading fresh hand before another decision")
             continue

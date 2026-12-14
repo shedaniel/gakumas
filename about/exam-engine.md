@@ -55,4 +55,10 @@ On アイドルへの道, retries with the same memory set on the same stage sha
 
 ### Trained copies during exams
 
-A second blue plus can appear on a trained card. The controller checks every effect in its preview before ranking that copy and checks again before playing it. A changed preview or stale battle reading triggers a fresh decision with the card or drink still eligible. Persistent uncertainty pauses play.
+A second blue plus can appear on a trained card, even when the deck has only one copy. The controller checks the full preview against the earned edit, including costs, added effects and durations. A changed standalone score requires two matching reads. The simulator keeps that value on the verified copy through replay. One bad preview prompts a fresh read. Repeated failures on the same hand exclude that title for the decision, and persistent uncertainty pauses play.
+
+### Checking a battle after a restart
+
+The engine applies opening items once and keeps the observed hand, piles and stamina. During play it checks status readings against the running simulation and visible counters. A drink stays unconfirmed until the toolbar and changed buffs agree. A missing opening card blocks retry verification.
+
+The December 13 finals illustrate why these checks matter. With the closing counters verified against saved screenshots, the simulator reproduces both 最高傑作 finishes at **207,892** and **388,906**. These are closing-play checks using earlier action history. The action logs alone do not establish every buff.

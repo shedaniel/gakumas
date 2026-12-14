@@ -48,6 +48,7 @@ def test_unreadable_preview_dismisses_only_the_anchored_card(monkeypatch,matches
     before = hand("眠気","ひと呼吸")
     run = runner(before["frame"])
     x = before["hand"][1][1]
+    monkeypatch.setattr(road,"read_hud",AsyncMock(return_value=before))
     monkeypatch.setattr(road,"observe_late_hud",AsyncMock(return_value=before))
     monkeypatch.setattr(road,"_deselect_lift",AsyncMock())
     monkeypatch.setattr(battle_targets,"tooltip",lambda _: (1,2,10,15))

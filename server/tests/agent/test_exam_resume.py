@@ -1,5 +1,5 @@
 """Recovery must distinguish a true midterm from a final with ten turns left."""
-from pathlib import Path
+from gk.config import CONFIG
 
 import cv2
 import pytest
@@ -25,7 +25,7 @@ def test_schedule_identity(title, current, left, kind):
 
 
 def test_midterm_toggle_without_ocr():
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-reopen-w10stop.json"
+    path = CONFIG.data / "produce/reviews/20261212-reopen-w10stop.json"
     if not path.is_file():
         pytest.skip("requires W10 grid capture")
     view = shop_resume.scene(path)
@@ -40,7 +40,7 @@ def test_midterm_toggle_without_ocr():
 
 def test_dark_name_keeps_column_and_verifies_upgrade():
     from gk.agent import road
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-reopen-w10t2.json"
+    path = CONFIG.data / "produce/reviews/20261212-reopen-w10t2.json"
     if not path.is_file():
         pytest.skip("requires W10 T2 hand")
     view = shop_resume.scene(path)
@@ -67,7 +67,7 @@ def test_schedule_returns_only_after_matching_read(monkeypatch):
                                            ("w10prep", False), ("w10stop", False)])
 def test_status_overlay_requires_circle_and_status_lines(name, expected):
     from gk.agent import road
-    path = Path(__file__).resolve().parents[3] / f"data/produce/reviews/20261212-reopen-{name}.json"
+    path = CONFIG.data / f"produce/reviews/20261212-reopen-{name}.json"
     if not path.is_file():
         pytest.skip("requires W10 overlay capture")
     view = shop_resume.scene(path)
@@ -80,7 +80,7 @@ def test_status_overlay_requires_circle_and_status_lines(name, expected):
                                          ("w10stop", False), ("w10t4now", False), ("w7t7", False)])
 def test_exam_dial_with_varying_stage_background(name, visible):
     from gk.agent import battle_targets
-    path = Path(__file__).resolve().parents[3] / f"data/produce/reviews/20261212-reopen-{name}.jpg"
+    path = CONFIG.data / f"produce/reviews/20261212-reopen-{name}.jpg"
     if not path.is_file():
         pytest.skip("requires W10 and W7 captures")
     frame = cv2.imread(str(path))
@@ -100,7 +100,7 @@ def test_known_upgrade_requires_repricing_instead_of_confirmation():
 
 @pytest.mark.parametrize("name,selected", [("w10t7", False), ("w10t7b", True), ("w10t7c", True)])
 def test_preview_independent_of_select_spelling(name, selected):
-    path = Path(__file__).resolve().parents[3] / f"data/produce/reviews/20261212-reopen-{name}.json"
+    path = CONFIG.data / f"produce/reviews/20261212-reopen-{name}.json"
     if not path.exists():
         pytest.skip("requires held and unselected W10 T7 captures")
     frame = cv2.imread(str(path.with_suffix(".jpg")))
@@ -116,7 +116,7 @@ def test_preview_independent_of_select_spelling(name, selected):
 
 
 def test_live_upgrade_is_battle_only_and_requires_independent_title():
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-reopen-w10t7d.json"
+    path = CONFIG.data / "produce/reviews/20261212-reopen-w10t7d.json"
     if not path.exists():
         pytest.skip("requires active T7 upgrade capture")
     frame = cv2.imread(str(path.with_suffix(".jpg")))
@@ -129,7 +129,7 @@ def test_live_upgrade_is_battle_only_and_requires_independent_title():
 
 def test_leading_score_still_anchors_the_player_column():
     from gk.agent import battle_targets
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261212-reopen-w10t7e.jpg"
+    path = CONFIG.data / "produce/reviews/20261212-reopen-w10t7e.jpg"
     if not path.exists():
         pytest.skip("requires W10 T7 19,271-point screenshot")
     frame = cv2.imread(str(path))
@@ -157,7 +157,7 @@ def test_temporary_battle_upgrade_requires_matching_tile_and_effects():
     from dataclasses import replace
     from gk.agent import produce
 
-    path=Path(__file__).resolve().parents[3]/"data/produce/reviews/20261212-w18variant.json"
+    path=CONFIG.data / "produce/reviews/20261212-w18variant.json"
     if not path.is_file():
         pytest.skip("requires W18 actual temporary upgrade")
     import json
@@ -177,7 +177,7 @@ def test_upgrade_hidden_strip_requires_exact_tooltip_and_raised_slot():
     from dataclasses import replace
     from gk.agent import produce
 
-    path=Path(__file__).resolve().parents[3]/"data/produce/reviews/20261212-w18t6.json"
+    path=CONFIG.data / "produce/reviews/20261212-w18t6.json"
     if not path.is_file():
         pytest.skip("requires W18 hidden title strip")
     v=produce._as_view(json.loads(path.read_text())["payload"])
@@ -192,7 +192,7 @@ def test_upgrade_hidden_strip_requires_exact_tooltip_and_raised_slot():
 def test_upgrade_in_crowded_hand_without_tile_still_verifies():
     import cv2, json
     from gk.agent import produce
-    data=Path(__file__).resolve().parents[3]/"data"
+    data=CONFIG.data
     path=next((data/"road/traces").glob("*1797104694181402706.json"),None)
     if not path:
         pytest.skip("requires real retry T5 preview")
@@ -214,7 +214,7 @@ def test_independent_score_fallback():
 def test_status_close_is_not_a_diagonal_text_glyph():
     import cv2,json
     from gk.agent import produce, road
-    path=Path(__file__).resolve().parents[3]/"data/produce/reviews/20261212-r2t9.json"
+    path=CONFIG.data / "produce/reviews/20261212-r2t9.json"
     if not path.is_file():
         pytest.skip("requires scrolled retry status overlay")
     view=produce._as_view(json.loads(path.read_text())["payload"])
@@ -228,7 +228,7 @@ def test_status_close_is_not_a_diagonal_text_glyph():
 
 def test_occluded_final_card_label_needs_unambiguous_rack_variant():
     from gk.agent import road
-    path = Path(__file__).resolve().parents[3] / "data/produce/reviews/20261213-175615-T4.json"
+    path = CONFIG.data / "produce/reviews/20261213-175615-T4.json"
     if not path.is_file():
         pytest.skip("private T4 hand absent")
     frame = cv2.imread(str(path.with_suffix(".jpg")))
@@ -246,7 +246,7 @@ def test_occluded_final_card_label_needs_unambiguous_rack_variant():
 def test_t4_clipped_neighbor_keeps_trained_copy_on_its_own_slot():
     import json
     from gk.agent import road
-    root = Path(__file__).resolve().parents[3] / "data"
+    root = CONFIG.data
     path = root/"produce/reviews/20261213-175615-T4.json"
     if not path.is_file():
         pytest.skip("private T4 hand absent")
@@ -265,7 +265,7 @@ def test_t4_local_reader_without_tile_annotations():
     from types import SimpleNamespace
     from gk.agent import road
     from gk.agent.reader import Reader
-    root = Path(__file__).resolve().parents[3] / "data"
+    root = CONFIG.data
     path = root / "produce/reviews/20261213-175615-T4.jpg"
     if not path.is_file():
         pytest.skip("private T4 hand absent")
@@ -282,7 +282,7 @@ def test_t4_local_reader_without_tile_annotations():
 def test_t9_neighboring_text_aligns_the_side_icon():
     import json
     from gk.agent import road
-    root = Path(__file__).resolve().parents[3] / "data"
+    root = CONFIG.data
     path = root / "produce/reviews/20261213-182547-T9.jpg"
     if not path.is_file():
         pytest.skip("private T9 hand absent")

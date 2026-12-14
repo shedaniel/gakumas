@@ -1,14 +1,14 @@
 """Matching price, payment and identity evidence is needed even for the daily free retry."""
 import json
 from dataclasses import replace
-from pathlib import Path
 import pytest
 
 from gk.agent import produce,review_resume,final_retry
+from gk.config import CONFIG
 
 
 def current():
-    root=Path(__file__).resolve().parents[3]/"data/produce/reviews"
+    root=CONFIG.data/"produce/reviews"
     path=root/"20261212-afterretry.json"
     if not path.exists():
         pytest.skip("local retry modal")
@@ -42,15 +42,27 @@ def test_mismatched_retry_receipt(bad):
     assert review_resume.free_dialog(v) is None
 
 
-def test_passing_rank_linked_to_turn_one_and_two_matching_hands():
-    root=Path(__file__).resolve().parents[3]/"data"
+def test_passing_rank_linked_to_turn_one_and_two_matching_hands(monkeypatch, tmp_path):
+    root=CONFIG.data
     source=next(root.glob("produce/runs/20261213-174435-*.json"),None)
     if not source:
         pytest.skip("private passing review absent")
     saved=json.loads(source.read_text())
     state=produce.ProduceState.from_dict(saved)
-    if final_retry._claim_path(root,state.campaign_origin).exists():
-        pytest.skip("campaign already used its single retry")
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: tmp_path/"unused")
+    archive = review_resume._final_archive
+    parent = saved["campaign_parent"]
+    cfg, plays, events = archive(root, parent)
+    assert [row["play"] for row in plays] == ["drink:初星スペシャル青汁", "スリリング"]
+    with pytest.raises(ValueError, match="unverified initial inventory"):
+        review_resume.passing_review(root,state,saved)
+    # Only the fixture reconstructs the collapsed duplicate from two matching hands.
+    read = cfg["deck_read"]
+    read["zones"]["手札"] = plays[0]["hand"]
+    cfg["deck"] = [n for k in ("手札", "山札", "捨札", "除外") for n in read["zones"][k]]
+    read.update(complete=True, observed_count=len(cfg["deck"]), observed=dict(read["counts"]))
+    monkeypatch.setattr(review_resume, "_final_archive",
+                        lambda root, segment: (cfg, plays, events) if segment == parent else archive(root, segment))
     review_resume.passing_review(root,state,saved)
     with (root/"produce/evidence"/source.stem/"events.jsonl").open() as log:
         for row in map(json.loads, log):

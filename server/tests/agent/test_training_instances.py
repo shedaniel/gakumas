@@ -1,6 +1,6 @@
 """A verified assignment to one 楽観的+ must not change another same-title copy."""
 import json
-from pathlib import Path
+from gk.config import CONFIG
 
 import numpy as np
 import pytest
@@ -11,7 +11,6 @@ from gk.exam import _rust, compiler, customs, instances, produce_pick, rulelang,
 
 
 NAME = "楽観的+"
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def record(counts=(0, 0, 1)):
@@ -31,7 +30,7 @@ def cfg(counts=(0, 0, 1)):
 
 
 def test_recorded_w17_one_edit_only():
-    path = next((ROOT / "data/produce/runs").glob("20261212-174250-*.json"), None)
+    path = next((CONFIG.data / "produce/runs").glob("20261212-174250-*.json"), None)
     if not path:
         pytest.skip("local W17 snapshot")
     state = produce.ProduceState.from_dict(json.loads(path.read_text()))
@@ -179,7 +178,7 @@ def test_extra_same_title_deletion_fails_closed():
 
 
 def test_recorded_two_receipts_leave_untrained_twin_unchanged():
-    path = next((ROOT / "data/produce/runs").glob("20261212-184231-*.json"), None)
+    path = next((CONFIG.data / "produce/runs").glob("20261212-184231-*.json"), None)
     if not path:
         pytest.skip("local W17 campaign with both success receipts")
     state = produce.ProduceState.from_dict(json.loads(path.read_text()))
@@ -199,10 +198,9 @@ def test_recorded_two_receipts_leave_untrained_twin_unchanged():
 
 def test_reanchor_reduced_hand_from_fresh_panel():
     import asyncio,cv2,json
-    from pathlib import Path
     from types import SimpleNamespace
     from gk.agent import trained_hand
-    root=Path(__file__).resolve().parents[3]/"data/produce/reviews"
+    root=CONFIG.data/"produce/reviews"
     path=root/"20261212-w18copy.json"
     if not path.exists():
         pytest.skip("requires real T11 two-card frame")
@@ -254,7 +252,6 @@ def test_clipped_duration_recovered_from_the_same_lift():
     import json
     import pytest
     from types import SimpleNamespace
-    from gk.config import CONFIG
     from gk.agent.reader import Reader
     from gk.agent.scene import View
 
@@ -279,14 +276,13 @@ def test_clipped_duration_recovered_from_the_same_lift():
 
 def test_retry_training_suffix_requires_complete_master_effect(monkeypatch):
     import cv2
-    from gk.config import CONFIG
 
     trace = next(CONFIG.data.glob("road/traces/*-produce-final-1797184681.jsonl"), None)
     scene = CONFIG.data / "produce/reviews/20261213-175615-T4.json"
     if not trace or not scene.exists() or not scene.with_suffix(".jpg").exists():
         pytest.skip("private retry evidence absent")
     cfg = json.loads(trace.with_suffix(".config.json").read_text())
-    row = json.loads(trace.read_text().splitlines()[-1])
+    row = next(r for r in map(json.loads, trace.read_text().splitlines()) if r.get("play") == "なりきりデビル+")
     assert row["play"] == "なりきりデビル+"
     name = row["hand"][3]
     edit = trained_hand.mixed(cfg)[name]
@@ -303,7 +299,6 @@ def test_t4_reinforced_score_preserves_both_trained_effects():
     import cv2
     import json
     from gk.agent.scene import View
-    from gk.config import CONFIG
     import pytest
 
     folder = CONFIG.data / "road/traces"
@@ -319,7 +314,10 @@ def test_t4_reinforced_score_preserves_both_trained_effects():
             continue
         frame=cv2.imread(str(path.with_suffix(".jpg")))
         assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is True
-        view.find("スコア+13").text = "スコア+12"
+        evidence = {}
+        assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record,evidence)
+        assert evidence == {"battle_score": 13}
+        view.find("スコア+13").text = "スコア+12好調1ターン"
         assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is None
 
 
@@ -328,7 +326,6 @@ def test_t9_title_icon_on_the_preview_seam():
     import json
     import pytest
     from gk.agent.scene import View
-    from gk.config import CONFIG
     folder = CONFIG.data / "road/traces"
     path = next(folder.glob("*1797186674884307664.json"), None)
     if not path:

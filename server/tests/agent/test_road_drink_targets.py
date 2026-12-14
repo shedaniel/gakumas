@@ -196,9 +196,15 @@ def test_ranked_drink_maps_current_scaled_frame_and_rejects_conflicting_tiles(mo
     assert not asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, hud, [], None))
     confirm.assert_not_awaited()
     tiles.clear()
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value={"好調": {"turns": 3}}))
+    icons = road.read_battle_drinks(frame, zukan_root=CONFIG.data / "zukan")
+    original_read = road.read_battle_drinks
+    monkeypatch.setattr(road, "read_battle_drinks", lambda source, **kw:
+                        icons[:-1] if confirm.await_count else original_read(source, **kw))
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
     assert asyncio.run(road.play_ranked_drink(r, m, a, {a: (1., 1)}, hud, [], None))
     assert confirm.await_args.args[1:] == (2, "ビタミンドリンク")
-    point = road.read_battle_drinks(original, zukan_root=CONFIG.data / "zukan")[2][2]
+    point = original_read(original, zukan_root=CONFIG.data / "zukan")[2][2]
     assert confirm.await_args.kwargs["coord"] == tuple(2 * v for v in point)
     assert m.s.turn == 2 and m.remaining_drinks() == ["初星ホエイプロテイン", "ブーストエキス"]
 

@@ -790,6 +790,40 @@ def run(
     s._invalidate()
 
 
+def align_previews(s, proof, *, strict=False):
+    """Apply repeated tooltip evidence to the bound instance only, including on replay."""
+    from dataclasses import replace
+    from . import instances
+    from .effects import Score
+
+    # Validate numeric evidence on a private binding so a malformed later
+    # slot cannot leave a partially reordered hand.
+    if not isinstance(proof, dict) or not any(isinstance(row, dict) and "battle_score" in row
+                                             for row in proof.values()):
+        instances.align_hand(s, proof, strict=strict)
+        return
+    bound = s.copy()
+    instances.align_hand(bound, proof, strict=strict)
+    updates = {}
+    for pos, row in proof.items():
+        if "battle_score" not in row:
+            continue
+        value = row["battle_score"]
+        index = bound.hand[int(pos)]
+        card = bound.cards[index]
+        scores = [e for e in card.effects if isinstance(e, Score)]
+        if (not row["custom"] or type(value) is not int or not 1 <= value <= 999
+                or len(scores) != 1 or scores[0].per_used or scores[0].fp_pct):
+            raise ValueError("ambiguous battle score")
+        # Rust adds the per-instance parameter modifier at play time.
+        base = value - bound.mods[index][0]
+        updates[index] = replace(card, effects=tuple(
+            replace(e, value=base) if isinstance(e, Score) else e for e in card.effects))
+    s.hand[:], s.deck[:], s.discard[:] = bound.hand, bound.deck, bound.discard
+    for index, card in updates.items():
+        s.cards[index] = card
+
+
 def seed_observed_piles(s: State, config: dict) -> None:
     """Restore an already-open scan by instance index. Turn zero runs begin() instead."""
     report = config.get("deck_read") or {}
@@ -807,6 +841,23 @@ def seed_observed_piles(s: State, config: dict) -> None:
     # Scans flatten these four zones in order. Keep duplicate/custom copies distinct.
     ids = iter(s.deck)
     s.hand, s.deck, s.discard, s.removed = ([next(ids) for _ in zones[z]] for z in order)
+
+
+def init_observed_stage(s, config, events, items, types, extra_draw, rng):
+    """Run opening effects once, discarding synthetic draws in favour of the scan."""
+    opening = s.turn == 1 and (config.get("deck_read") or {}).get("opening")
+    add_stage(s, events, items, types, extra_draw=extra_draw, now=0 if opening else s.turn)
+    if opening:
+        hp = s.stamina
+        begin(s, rng)
+        # The scan already includes generated cards and removals. Its indices
+        # identify trained copies. Keep triggers, counters and freshness from begin.
+        s.stamina = hp
+        s.deck, s.hand, s.discard, s.removed, s.held = list(range(len(config["deck"]))), [], [], [], []
+        s.known = 0
+    else:
+        seed_challenge(s, config, items, rng)
+    seed_observed_piles(s, config)
 
 
 def seed_challenge(s: State, config: dict, items, rng: random.Random) -> None:
