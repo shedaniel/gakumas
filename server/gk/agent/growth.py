@@ -60,8 +60,10 @@ def observation(v: View, idol: str) -> dict | None:
     if not info or idol not in (info.id, info.full_name):
         return None
     labels = {s for s, _ in texts}
+    card_label = norm(info.card_name)
     if ("4.開始確認" in labels and norm(info.character_name) in labels
-            and norm(info.card_name) in labels and any(s.startswith("プロデュース開始") for s in labels)):
+            and (card_label in labels or f"[{card_label}]" in labels)
+            and any(s.startswith("プロデュース開始") for s in labels)):
         source = "step4_confirm"
     elif ("P手帳" in labels and any("審査基準" in s or "審查基準" in s for s in labels)
           and any("中間まで" in s or "最終まで" in s for s in labels)):
@@ -73,7 +75,7 @@ def observation(v: View, idol: str) -> dict | None:
     value_row = []
     right = 0.0
     for key, (e, text) in zip(AXES, percentages, strict=True):
-        match = re.fullmatch(r"(\d{1,2}\.\d)%", text)
+        match = re.fullmatch(r"(?:[^\d\s])?(\d{1,2}\.\d)%", text)
         x, y, width, height = e.box
         if not match or x < right or width <= 0 or height <= 0:
             return None

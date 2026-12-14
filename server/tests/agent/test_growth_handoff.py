@@ -90,3 +90,29 @@ def test_w16_rust_planner_uses_verified_growth_once():
     assert fresh["growth_pct"] == dict(vo=18., da=28.9, vi=18.)
     assert produce_pick.recommend_week_action(fresh, options).stat == "da"
     assert ws.to_status_dict(state) == fresh
+
+
+def test_step4_confirm_accepts_bracketed_name_and_single_arrow_glyph():
+    view = View([
+        El("button", (.16, .02, .27, .03), "4.開始確認", "dim"),
+        El("text", (.82, .02, .15, .03), "[Agitato]"),
+        El("text", (.54, .05, .43, .05), "葛城リーリヤ"),
+        El("text", (.35, .83, .32, .03), "プロデュース開始"),
+        El("text", (.58, .229, .09, .027), "130"),
+        El("text", (.68, .228, .14, .029), "197"),
+        El("text", (.87, .229, .10, .026), "301"),
+        El("text", (.53, .254, .13, .021), "20.1%"),
+        El("text", (.69, .255, .13, .018), "公28.9%"),
+        El("text", (.83, .255, .13, .018), "A20.1%"),
+    ], 1.0)
+    obs = growth.observation(view, IDOL)
+    assert obs == {"source": "step4_confirm", "idol_id": "i_card-kllj-3-022",
+                   "growth_pct": {"vo": 20.1, "da": 28.9, "vi": 20.1}}
+
+    bad_multi = View(list(view.elements), 2.0)
+    bad_multi.elements[-2] = El("text", (.69, .255, .13, .018), "AB28.9%")
+    assert growth.observation(bad_multi, IDOL) is None
+
+    bad_misaligned = View(list(view.elements), 3.0)
+    bad_misaligned.elements[-1] = El("text", (.83, .60, .13, .018), "A20.1%")
+    assert growth.observation(bad_misaligned, IDOL) is None

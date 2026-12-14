@@ -46,8 +46,22 @@ def setup_for(state):
         if origin not in archive:
             raise ValueError("unrecorded campaign formation")
         setup = json.loads((root / archive[origin]).read_text())
-    if not set(setup["challenge"]).issubset(state.items):
-        raise ValueError("campaign challenge items disagree")
+    expected_challenge = set(setup.get("challenge") or ())
+    if expected_challenge:
+        from gk.agent import slot20
+
+        observed_challenge = {n for n in state.items if n in slot20.CHALLENGE_ITEMS}
+        if not observed_challenge:
+            observed_challenge = {n for n in state.setup_challenge_equipped if n in slot20.CHALLENGE_ITEMS}
+        if observed_challenge:
+            if not expected_challenge.issubset(observed_challenge):
+                raise ValueError("campaign challenge items disagree")
+        elif not any(
+            (h.get("recommendation") or {}).get("action") == "start_produce"
+            and (h.get("recommendation") or {}).get("challenge_empty_slots") == 0
+            for h in start["history"]
+        ):
+            raise ValueError("campaign challenge items disagree")
     return setup
 
 
@@ -67,13 +81,9 @@ def custom_slots(state):
 def comparison_inputs(state, choices, deals):
     setup = setup_for(state)
     slots = custom_slots(state)
-    if not state.growth_reading:
-        raise ValueError("missing observed growth")
-    growth = state.growth_reading["growth_pct"]
     request = dict(
         config=dict(idol=state.idol, deals=deals, exam_rollouts=128, rank_by_evaluation=True),
         week=state.week, stats=[state.stats[k] for k in produce_pick.TYPES],
-        growth_pct=[growth[k] for k in produce_pick.TYPES],
         stamina=state.stamina, max_stamina=state.max_stamina, p_points=state.p_points,
         deck=state.deck, drinks=state.drinks, items=state.items, custom_slots=slots,
         rests_used=len(state.rest_weeks), upgrade_count=state.consult_upgrade_count,
@@ -82,6 +92,9 @@ def comparison_inputs(state, choices, deals):
         seeds=list(range(produce_pick.DEFAULT_SEED0, produce_pick.DEFAULT_SEED0 + deals)),
         choices=choices,
     )
+    if state.growth_reading:
+        growth = state.growth_reading["growth_pct"]
+        request["growth_pct"] = [growth[k] for k in produce_pick.TYPES]
     if state.midterm_result:
         for key in ("midterm_rank", "midterm_score"):
             request[key] = state.midterm_result[key]

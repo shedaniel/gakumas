@@ -216,3 +216,68 @@ def test_terminal_effort_env_and_cache_key_separation(monkeypatch):
         monkeypatch.setenv("GK_TERMINAL_EFFORT", "invalid_tier")
         with pytest.raises(ValueError, match="unsupported GK_TERMINAL_EFFORT"):
             terminal.comparison_inputs(st, choices, 16)
+
+
+def test_setup_for_validates_prebattle_and_observed_challenge_items(tmp_path):
+    import pytest
+
+    challenge = ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    origin_id = "origin-w1"
+
+    def write_origin(*, empty_slots=0):
+        origin_payload = {
+            "run_id": origin_id,
+            "idol": "葛城リーリヤ【Agitato】",
+            "dry_run": False,
+            "terminal_setup": {"challenge": challenge},
+            "history": [{
+                "recommendation": {"action": "start_produce", "challenge_empty_slots": empty_slots},
+                "planned_tap": {"label": "プロデュース開始"},
+            }],
+        }
+        (runs_dir / f"{origin_id}.json").write_text(json.dumps(origin_payload, ensure_ascii=False))
+
+    write_origin(empty_slots=0)
+    st = ProduceState("resume", idol="葛城リーリヤ【Agitato】", campaign_origin=origin_id,
+                      items=["天性の才能"])
+    st.run_data_dir = tmp_path
+    assert terminal.setup_for(st)["challenge"] == challenge
+
+    # Observed wrong Challenge items in state.items or setup_challenge_equipped must still reject.
+    st_bad_items = ProduceState("resume", idol="葛城リーリヤ【Agitato】", campaign_origin=origin_id,
+                                items=["天性の才能", "メイクアップミラー"])
+    st_bad_items.run_data_dir = tmp_path
+    with pytest.raises(ValueError, match="campaign challenge items disagree"):
+        terminal.setup_for(st_bad_items)
+
+    st_bad_equipped = ProduceState("resume", idol="葛城リーリヤ【Agitato】", campaign_origin=origin_id,
+                                   items=["天性の才能"], setup_challenge_equipped=["メイクアップミラー"])
+    st_bad_equipped.run_data_dir = tmp_path
+    with pytest.raises(ValueError, match="campaign challenge items disagree"):
+        terminal.setup_for(st_bad_equipped)
+
+    # Matching equipped items pass before inventory scan.
+    st_equipped = ProduceState("resume", idol="葛城リーリヤ【Agitato】", campaign_origin=origin_id,
+                               items=["天性の才能"], setup_challenge_equipped=list(challenge))
+    st_equipped.run_data_dir = tmp_path
+    assert terminal.setup_for(st_equipped)["challenge"] == challenge
+
+    # Empty pre-battle Challenge lists require verified challenge_empty_slots == 0 at start_produce.
+    write_origin(empty_slots=1)
+    with pytest.raises(ValueError, match="campaign challenge items disagree"):
+        terminal.setup_for(st)
+
+
+def test_comparison_inputs_allows_absent_growth_reading_before_map():
+    st = ProduceState("case", week=1, stamina=45, max_stamina=45, p_points=110, deck=["眠気"],
+                      growth_reading=None)
+    with patch.object(terminal, "setup_for", return_value={}):
+        _, req_none, _ = terminal.comparison_inputs(st, [{"kind": "save"}], 8)
+    assert "growth_pct" not in req_none
+
+    st.growth_reading = {"growth_pct": {"vo": 20.1, "da": 28.9, "vi": 20.1}}
+    with patch.object(terminal, "setup_for", return_value={}):
+        _, req_obs, _ = terminal.comparison_inputs(st, [{"kind": "save"}], 8)
+    assert req_obs["growth_pct"] == [20.1, 28.9, 20.1]
