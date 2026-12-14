@@ -150,3 +150,32 @@ def test_target_objective_needs_a_target_and_reports_p_reach():
         search.evaluate(s.copy(), max_rollouts=10, objective="best")
     stats = search.evaluate(s.copy(), rng=random.Random(1), max_rollouts=60, target=10 ** 9, objective="mean")
     assert stats.objective == "mean" and all(len(v) == 3 and v[2] == 0.0 for v in stats.values())
+
+
+def test_race_intra_turn_expand_solver_and_env_toggle(monkeypatch):
+    monkeypatch.delenv("GK_INTRA_TURN_EXPAND", raising=False)
+    base, cfg = search.parse_solver("race")
+    assert base == "race" and cfg["intra_turn_expand"] is False
+
+    _, cfg_on = search.parse_solver("race:intra_turn_expand=1")
+    assert cfg_on["intra_turn_expand"] is True
+
+    monkeypatch.setenv("GK_INTRA_TURN_EXPAND", "1")
+    _, cfg_env = search.parse_solver("race")
+    assert cfg_env["intra_turn_expand"] is True
+
+    # Explicit solver arg overrides env var.
+    _, cfg_override = search.parse_solver("race:intra_turn_expand=0")
+    assert cfg_override["intra_turn_expand"] is False
+
+    monkeypatch.setenv("GK_INTRA_TURN_EXPAND", "bogus")
+    with pytest.raises(ValueError, match="invalid boolean flag"):
+        search.parse_solver("race")
+
+    monkeypatch.delenv("GK_INTRA_TURN_EXPAND", raising=False)
+    s, _ = game_state()
+    stats = search.evaluate(
+        s.copy(), rng=random.Random(7), max_rollouts=24, solver="race:intra_turn_expand=1", workers=1
+    )
+    assert set(stats) == set(legal_actions(s))
+    assert search.best(stats) in legal_actions(s)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import random
 from pathlib import Path
 
@@ -33,7 +34,8 @@ WORKERS: int | None = None
 _RUST_WEIGHTS = frozenset(("", "センス", "センス-timed", "ロジック", "アノマリー",
                            "sense", "sense-timed", "logic", "anomaly"))
 _RUST_RACE_KEYS = frozenset(("eps", "z", "zf", "min_rounds", "elim0", "depth", "expand",
-                             "only", "weights", "model", "horizon", "tuned"))
+                             "only", "weights", "model", "horizon", "tuned",
+                             "intra_turn_expand"))
 _RUST_BEAM_KEYS = frozenset(("width", "depth", "worlds", "expand", "only", "weights",
                              "model", "rollout_depth", "mode"))
 _RUST_BEAM_MODES = frozenset(("auto", "pimc", "world", "worlds", "shared", "coupled"))
@@ -226,6 +228,19 @@ def pool(parts: list[dict[int, tuple]]) -> Stats:
     return _score(_merge(parts, None), "mean", None)
 
 
+def _parse_bool_flag(v) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    s = str(v).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off", ""):
+        return False
+    raise ValueError(f"invalid boolean flag: {v!r}")
+
+
 def _parse_kv(args: str) -> dict:
     if not args:
         return {}
@@ -265,6 +280,11 @@ def parse_solver(name: str) -> tuple[str, dict]:
                 if model is None:
                     raise FileNotFoundError(f"distill model not found: {kw['model']}")
         only = kw.get("only")
+        if "intra_turn_expand" in kw:
+            intra_turn_expand = _parse_bool_flag(kw["intra_turn_expand"])
+        else:
+            env_ite = os.environ.get("GK_INTRA_TURN_EXPAND")
+            intra_turn_expand = _parse_bool_flag(env_ite) if env_ite is not None else False
         # POLICY[BATTLE-08] Desktop race defaults also set the elimination schedule.
         return "race", {
             "eps": float(kw.get("eps", 0.0)),
@@ -279,6 +299,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "plan_weights": plan_weights,
             "model": model,
             "model_disabled": model_disabled,
+            "intra_turn_expand": intra_turn_expand,
         }
     if base == "beam":
         unknown = set(kw) - _RUST_BEAM_KEYS
@@ -425,6 +446,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
             collect_traces=True,
             horizon=cfg["horizon"],
             plan_weights=cfg["plan_weights"],
+            intra_turn_expand=cfg["intra_turn_expand"],
         )
         return _rust_stats(res)
 

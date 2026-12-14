@@ -5,6 +5,7 @@ import asyncio
 from contextvars import ContextVar
 from copy import copy, deepcopy
 import json
+import os
 import time
 from pathlib import Path
 
@@ -12,6 +13,19 @@ from gk.exam import _rust, instances, master, produce_pick, resolve, rulelang
 
 
 _session = ContextVar("campaign_evaluation", default=None)
+VALID_EFFORTS = frozenset(("lossless", "high", "balanced", "fast"))
+
+
+def terminal_effort() -> str:
+    """Return the configured terminal effort tier (`GK_TERMINAL_EFFORT`, default `lossless`)."""
+    raw = (os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
+    if not raw:
+        return "lossless"
+    if raw not in VALID_EFFORTS:
+        raise ValueError(
+            f"unsupported GK_TERMINAL_EFFORT: {raw!r} (expected one of {', '.join(sorted(VALID_EFFORTS))})"
+        )
+    return raw
 
 
 def setup_for(state):
@@ -71,6 +85,9 @@ def comparison_inputs(state, choices, deals):
     if state.midterm_result:
         for key in ("midterm_rank", "midterm_score"):
             request[key] = state.midterm_result[key]
+    effort = terminal_effort()
+    if effort != "lossless":
+        request["effort"] = effort
     key = json.dumps([state.campaign_origin, request, setup], sort_keys=True, allow_nan=False)
     return setup, request, key
 

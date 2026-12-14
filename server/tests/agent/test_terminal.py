@@ -184,3 +184,35 @@ def test_stale_overflow_is_repriced_against_all_held():
         trial, *args = rank.call_args.args
         assert trial.drinks == list("ABC") and args == [["D"], 4, "drink", True]
         assert rec["deselect"] and rec["row_index"] == 0
+
+
+def test_terminal_effort_env_and_cache_key_separation(monkeypatch):
+    import pytest
+
+    st = ProduceState("case", week=8, stamina=20, p_points=100, deck=["眠気"],
+                      growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}})
+    choices = [{"kind": "save"}]
+
+    monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
+    with patch.object(terminal, "setup_for", return_value={}):
+        assert terminal.terminal_effort() == "lossless"
+        _, req_default, key_default = terminal.comparison_inputs(st, choices, 16)
+        assert "effort" not in req_default
+
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "lossless")
+        _, req_lossless, key_lossless = terminal.comparison_inputs(st, choices, 16)
+        assert "effort" not in req_lossless
+        assert key_lossless == key_default
+
+        seen_keys = {key_default}
+        for tier in ("high", "balanced", "fast"):
+            monkeypatch.setenv("GK_TERMINAL_EFFORT", tier.upper())
+            assert terminal.terminal_effort() == tier
+            _, req_tier, key_tier = terminal.comparison_inputs(st, choices, 16)
+            assert req_tier["effort"] == tier
+            assert key_tier not in seen_keys
+            seen_keys.add(key_tier)
+
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "invalid_tier")
+        with pytest.raises(ValueError, match="unsupported GK_TERMINAL_EFFORT"):
+            terminal.comparison_inputs(st, choices, 16)

@@ -8,6 +8,19 @@ const RACE_BATCH: usize = 4;
 const RACE_MIN_SEEDS: usize = 8;
 const RACE_Z: f64 = 2.58;
 
+/// Opt-in speed/accuracy effort tiers for terminal choice comparisons.
+/// Default `Lossless` preserves exact Wave 4 bit-exact full evaluation (`0` mismatches).
+// POLICY[TERM-01] Configurable approximate speed tiers for terminal comparisons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effort {
+    #[default]
+    Lossless,
+    High,
+    Balanced,
+    Fast,
+}
+
 #[derive(Deserialize)]
 pub struct Request {
     pub config: ProduceSimConfig,
@@ -51,6 +64,9 @@ pub struct Request {
     /// Optional path to a `produce_value.json` MLP for unbiased control-variate diagnostics.
     #[serde(default)]
     value_model_path: Option<String>,
+    /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "fast"`, default `"lossless"`).
+    #[serde(default)]
+    pub effort: Effort,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +129,16 @@ enum Choice {
 pub struct Report {
     pub best_index: usize,
     pub ranked: Vec<Estimate>,
+    #[serde(default)]
+    pub effort: Effort,
+    #[serde(default)]
+    pub exam_rollouts_used: usize,
+    #[serde(default)]
+    pub stage1_survivors: Option<usize>,
+    #[serde(default)]
+    pub stage1_seconds: f64,
+    #[serde(default)]
+    pub stage2_seconds: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -813,14 +839,235 @@ fn run_batch<'a>(
     Ok(out)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Stage1Spec {
+    min_unique_choices: usize,
+    max_seeds: usize,
+    exam_rollouts: usize,
+    lesson_rollouts: usize,
+    inner_deals: usize,
+    keep_top: usize,
+    se_margin: f64,
+    max_survivors: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RaceSpec {
+    batch: usize,
+    min_seeds: usize,
+    elim_z: f64,
+    early_stop_min_seeds: Option<usize>,
+    early_stop_z: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TierPlan {
+    stage1: Option<Stage1Spec>,
+    stage2_exam_rollouts: Option<usize>,
+    stage2_lesson_rollouts: Option<usize>,
+    stage2_deals: usize,
+    race: Option<RaceSpec>,
+}
+
+fn effective_exam_rollouts(cfg: &ProduceSimConfig) -> usize {
+    cfg.exam_rollouts.unwrap_or_else(|| {
+        cfg.lesson_rollouts
+            .unwrap_or((cfg.deals.max(1) * 2).clamp(16, 48))
+            .max(1)
+    })
+}
+
+fn effective_lesson_rollouts(cfg: &ProduceSimConfig) -> usize {
+    cfg.lesson_rollouts
+        .unwrap_or_else(|| (cfg.deals.max(1) * 2).clamp(16, 48))
+        .max(1)
+}
+
+// POLICY[TERM-01] Stage-1 CRN proxy screening, Stage-2 rollout scaling, and paired racing schedules.
+fn tier_plan(r: &Request) -> TierPlan {
+    let base_exam = effective_exam_rollouts(&r.config);
+    let base_lesson = effective_lesson_rollouts(&r.config);
+    let base_deals = r.config.deals.max(1);
+
+    match r.effort {
+        Effort::Lossless => TierPlan {
+            stage1: None,
+            stage2_exam_rollouts: r.config.exam_rollouts,
+            stage2_lesson_rollouts: r.config.lesson_rollouts,
+            stage2_deals: base_deals,
+            race: r.race_choices.then_some(RaceSpec {
+                batch: RACE_BATCH,
+                min_seeds: RACE_MIN_SEEDS,
+                elim_z: RACE_Z,
+                early_stop_min_seeds: None,
+                early_stop_z: 0.0,
+            }),
+        },
+        Effort::High => TierPlan {
+            stage1: Some(Stage1Spec {
+                min_unique_choices: 12,
+                max_seeds: 16,
+                exam_rollouts: base_exam.min(16),
+                lesson_rollouts: base_lesson.min(8),
+                inner_deals: base_deals.min(4),
+                keep_top: 10,
+                se_margin: 2.5,
+                max_survivors: 16,
+            }),
+            stage2_exam_rollouts: r.config.exam_rollouts,
+            stage2_lesson_rollouts: r.config.lesson_rollouts,
+            stage2_deals: base_deals,
+            race: Some(RaceSpec {
+                batch: 4,
+                min_seeds: 8,
+                elim_z: 2.58,
+                early_stop_min_seeds: None,
+                early_stop_z: 0.0,
+            }),
+        },
+        Effort::Balanced => {
+            // Keep total inner-picker Monte Carlo budget ~192-256 deals across the seed panel
+            // (6 inner deals for <=32 outer seeds, 4 inner deals for 64+ outer seeds).
+            let s2_deals = base_deals.min((192 / r.seeds.len().max(1)).clamp(4, 6));
+            let s2_exam = if base_exam == 0 {
+                0
+            } else {
+                (base_exam / 4).clamp(16, 32).min(base_exam)
+            };
+            let s2_lesson = (base_lesson / 2).clamp(8, 24).min(base_lesson);
+            TierPlan {
+                stage1: Some(Stage1Spec {
+                    min_unique_choices: 6,
+                    max_seeds: 16,
+                    exam_rollouts: 0,
+                    lesson_rollouts: 0,
+                    inner_deals: base_deals.min(4),
+                    keep_top: 6,
+                    se_margin: 1.5,
+                    max_survivors: 8,
+                }),
+                stage2_exam_rollouts: Some(s2_exam),
+                stage2_lesson_rollouts: Some(s2_lesson),
+                stage2_deals: s2_deals,
+                race: Some(RaceSpec {
+                    batch: 4,
+                    min_seeds: 8,
+                    elim_z: 2.0,
+                    early_stop_min_seeds: Some(16),
+                    early_stop_z: 2.58,
+                }),
+            }
+        }
+        Effort::Fast => {
+            let s2_deals = base_deals.min(2);
+            let s2_exam = base_exam.min(16);
+            let s2_lesson = base_lesson.min(8);
+            TierPlan {
+                stage1: Some(Stage1Spec {
+                    min_unique_choices: 6,
+                    max_seeds: 12,
+                    exam_rollouts: 0,
+                    lesson_rollouts: 0,
+                    inner_deals: base_deals.min(3),
+                    keep_top: 4,
+                    se_margin: 0.0,
+                    max_survivors: 5,
+                }),
+                stage2_exam_rollouts: Some(s2_exam),
+                stage2_lesson_rollouts: Some(s2_lesson),
+                stage2_deals: s2_deals,
+                race: Some(RaceSpec {
+                    batch: 4,
+                    min_seeds: 8,
+                    elim_z: 1.65,
+                    early_stop_min_seeds: Some(12),
+                    early_stop_z: 2.0,
+                }),
+            }
+        }
+    }
+}
+
+/// Pure Stage-1 CRN proxy selection helper (unit-testable).
+/// Always retains baseline `base_rep` plus top finalists (and any within `se_margin` paired SE
+/// of the Stage-1 leader), capped at `max_survivors` while preserving original `unique_reps` order.
+fn select_stage1_survivors(
+    unique_reps: &[usize],
+    base_rep: usize,
+    stage1_grades: &[Vec<i32>],
+    spec: Stage1Spec,
+) -> Vec<usize> {
+    if unique_reps.len() <= spec.keep_top {
+        return unique_reps.to_vec();
+    }
+    let mut ranked: Vec<(usize, f64)> = unique_reps
+        .iter()
+        .map(|&rep| {
+            let g = &stage1_grades[rep];
+            let mean = g.iter().map(|&v| f64::from(v)).sum::<f64>() / g.len().max(1) as f64;
+            (rep, mean)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let leader = ranked[0].0;
+    let leader_scores: Vec<f64> = stage1_grades[leader].iter().map(|&v| f64::from(v)).collect();
+
+    let mut chosen: Vec<usize> = Vec::new();
+    for (rank_pos, &(rep, _)) in ranked.iter().enumerate() {
+        if rank_pos < spec.keep_top {
+            chosen.push(rep);
+        } else if spec.se_margin > 0.0 {
+            let cand_scores: Vec<f64> = stage1_grades[rep].iter().map(|&v| f64::from(v)).collect();
+            let (_, mean_diff, _, paired_se) = crate::pick::paired_stats(&leader_scores, &cand_scores);
+            if (mean_diff - spec.se_margin * paired_se) <= 0.0 {
+                chosen.push(rep);
+            }
+        }
+    }
+
+    if !chosen.contains(&base_rep) {
+        chosen.push(base_rep);
+    }
+
+    if chosen.len() > spec.max_survivors && spec.max_survivors > 0 {
+        let mut trimmed: Vec<usize> = Vec::with_capacity(spec.max_survivors);
+        let reserve_base = !chosen[..spec.max_survivors].contains(&base_rep);
+        let non_base_slots = if reserve_base {
+            spec.max_survivors.saturating_sub(1)
+        } else {
+            spec.max_survivors
+        };
+        for &rep in &chosen {
+            if trimmed.len() >= non_base_slots {
+                break;
+            }
+            trimmed.push(rep);
+        }
+        if !trimmed.contains(&base_rep) {
+            trimmed.push(base_rep);
+        }
+        chosen = trimmed;
+    }
+
+    let keep_set: HashSet<usize> = chosen.into_iter().collect();
+    unique_reps
+        .iter()
+        .copied()
+        .filter(|rep| keep_set.contains(rep))
+        .collect()
+}
+
 /// Pure racing elimination helper (also directly unit-testable).
 /// Returns indices in `active_reps` that should be eliminated after `evaluated` paired seeds.
-fn racing_eliminations(
+fn racing_eliminations_with(
     active_reps: &[usize],
     rep_grades: &[Vec<i32>],
     evaluated: usize,
+    min_seeds: usize,
+    elim_z: f64,
 ) -> Vec<usize> {
-    if evaluated < RACE_MIN_SEEDS || active_reps.len() <= 2 {
+    if evaluated < min_seeds || active_reps.len() <= 2 {
         return Vec::new();
     }
     let mut ranked_active: Vec<(usize, f64)> = active_reps
@@ -844,36 +1091,67 @@ fn racing_eliminations(
         }
         let cand_scores: Vec<f64> = rep_grades[rep].iter().map(|&v| f64::from(v)).collect();
         let (_, mean_diff, _, paired_se) = crate::pick::paired_stats(&leader_scores, &cand_scores);
-        if mean_diff > 0.0 && (mean_diff - RACE_Z * paired_se) > 0.0 {
+        if mean_diff > 0.0 && (mean_diff - elim_z * paired_se) > 0.0 {
             eliminated.push(rep);
         }
     }
     eliminated
 }
 
-pub fn evaluate(env: &ProduceSimEnv, r: Request) -> Result<Report, ProduceError> {
-    evaluate_with_model(env, r, None)
+#[cfg(test)]
+fn racing_eliminations(
+    active_reps: &[usize],
+    rep_grades: &[Vec<i32>],
+    evaluated: usize,
+) -> Vec<usize> {
+    racing_eliminations_with(active_reps, rep_grades, evaluated, RACE_MIN_SEEDS, RACE_Z)
 }
 
-pub fn evaluate_with_model(
-    env: &ProduceSimEnv,
-    r: Request,
-    model: Option<&DistillModel>,
-) -> Result<Report, ProduceError> {
-    if r.seeds.is_empty() || r.choices.is_empty() {
-        return Err(invalid("empty comparison"));
+/// Pure leader early-stopping check (unit-testable).
+/// Returns `true` once `evaluated >= min_seeds` if the #1 active contender leads EVERY other
+/// surviving contender (including #2 and baseline 0) by `mean_diff - z * paired_se > 0`.
+fn leader_early_stop(
+    active_reps: &[usize],
+    rep_grades: &[Vec<i32>],
+    evaluated: usize,
+    min_seeds: usize,
+    z: f64,
+) -> bool {
+    if evaluated < min_seeds || active_reps.len() < 2 {
+        return false;
     }
-    let value_model = match &r.value_model_path {
-        Some(path) => Some(value_cv::ProduceValueModel::from_file(path)?),
-        None => None,
-    };
-    let mut observed = r.observed(env, model)?;
-    observed.prepare_battle_pool();
-    let (rep_of, unique_reps) = r.equivalence_classes(&observed);
+    let mut ranked_active: Vec<(usize, f64)> = active_reps
+        .iter()
+        .map(|&rep| {
+            let g = &rep_grades[rep];
+            let mean = g.iter().map(|&v| f64::from(v)).sum::<f64>() / g.len().max(1) as f64;
+            (rep, mean)
+        })
+        .collect();
+    ranked_active.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    let mut worlds = Vec::with_capacity(r.seeds.len());
-    for &seed in &r.seeds {
-        let mut s = observed.clone();
+    let leader = ranked_active[0].0;
+    let leader_scores: Vec<f64> = rep_grades[leader].iter().map(|&v| f64::from(v)).collect();
+
+    for &(rep, _) in &ranked_active[1..] {
+        let cand_scores: Vec<f64> = rep_grades[rep].iter().map(|&v| f64::from(v)).collect();
+        let (_, mean_diff, _, paired_se) = crate::pick::paired_stats(&leader_scores, &cand_scores);
+        if !(mean_diff > 0.0 && (mean_diff - z * paired_se) > 0.0) {
+            return false;
+        }
+    }
+    true
+}
+
+fn build_worlds<'a>(
+    env: &'a ProduceSimEnv,
+    r: &Request,
+    base: &SimState<'a>,
+    seed_count: usize,
+) -> Result<Vec<(SimState<'a>, Option<&'a str>)>, ProduceError> {
+    let mut worlds = Vec::with_capacity(seed_count);
+    for &seed in &r.seeds[..seed_count] {
+        let mut s = base.clone();
         s.seed = seed;
         s.event_weeks.clear();
         // Reset randomness without replaying this week's entry effects.
@@ -896,49 +1174,171 @@ pub fn evaluate_with_model(
         };
         worlds.push((s, reward));
     }
+    Ok(worlds)
+}
+
+pub fn evaluate(env: &ProduceSimEnv, r: Request) -> Result<Report, ProduceError> {
+    evaluate_with_model(env, r, None)
+}
+
+pub fn evaluate_with_model(
+    env: &ProduceSimEnv,
+    r: Request,
+    model: Option<&DistillModel>,
+) -> Result<Report, ProduceError> {
+    if r.seeds.is_empty() || r.choices.is_empty() {
+        return Err(invalid("empty comparison"));
+    }
+    let value_model = match &r.value_model_path {
+        Some(path) => Some(value_cv::ProduceValueModel::from_file(path)?),
+        None => None,
+    };
+    let mut observed = r.observed(env, model)?;
+    observed.prepare_battle_pool();
+    let (rep_of, unique_reps) = r.equivalence_classes(&observed);
+    let plan = tier_plan(&r);
 
     let n = r.choices.len();
-    let total_seeds = worlds.len();
+    let total_seeds = r.seeds.len();
+    let base_rep = rep_of[0];
+
     let mut rep_grades: Vec<Vec<i32>> = vec![Vec::new(); n];
     let mut rep_passes: Vec<usize> = vec![0; n];
     let mut rep_eliminated: Vec<bool> = vec![false; n];
+    let mut rep_stage2: Vec<bool> = vec![false; n];
 
-    if !r.race_choices {
-        let batch_out = run_batch(&r, &worlds, 0..total_seeds, &unique_reps, r.workers)?;
-        for (pos, &rep) in unique_reps.iter().enumerate() {
-            let mut grades = Vec::with_capacity(total_seeds);
-            let mut passes = 0usize;
-            for &(grade, passed) in &batch_out[pos] {
-                grades.push(grade);
-                passes += usize::from(passed);
+    let mut stage1_survivors: Option<usize> = None;
+    let mut stage1_seconds = 0.0f64;
+    let mut stage1_base_grades: Option<Vec<i32>> = None;
+
+    let stage2_reps: Vec<usize> = match plan.stage1 {
+        Some(s1) if unique_reps.len() > s1.min_unique_choices => {
+            let t1 = Instant::now();
+            let s1_seeds = s1.max_seeds.min(total_seeds);
+            let mut s1_obs = observed.clone();
+            s1_obs.exam_rollouts = Some(s1.exam_rollouts);
+            s1_obs.lesson_rollouts = Some(s1.lesson_rollouts);
+            s1_obs.deals = s1.inner_deals;
+            let s1_worlds = build_worlds(env, &r, &s1_obs, s1_seeds)?;
+            let s1_out = run_batch(&r, &s1_worlds, 0..s1_seeds, &unique_reps, r.workers)?;
+            let mut s1_grades: Vec<Vec<i32>> = vec![Vec::new(); n];
+            let mut s1_passes: Vec<usize> = vec![0; n];
+            for (pos, &rep) in unique_reps.iter().enumerate() {
+                let mut grades = Vec::with_capacity(s1_seeds);
+                let mut passes = 0usize;
+                for &(grade, passed) in &s1_out[pos] {
+                    grades.push(grade);
+                    passes += usize::from(passed);
+                }
+                s1_grades[rep] = grades;
+                s1_passes[rep] = passes;
             }
-            rep_grades[rep] = grades;
-            rep_passes[rep] = passes;
+            let survivors = select_stage1_survivors(&unique_reps, base_rep, &s1_grades, s1);
+            let survivor_set: HashSet<usize> = survivors.iter().copied().collect();
+            for &rep in &unique_reps {
+                if !survivor_set.contains(&rep) {
+                    rep_grades[rep] = std::mem::take(&mut s1_grades[rep]);
+                    rep_passes[rep] = s1_passes[rep];
+                    rep_eliminated[rep] = true;
+                }
+            }
+            stage1_base_grades = Some(std::mem::take(&mut s1_grades[base_rep]));
+            stage1_survivors = Some(survivors.len());
+            stage1_seconds = t1.elapsed().as_secs_f64();
+            survivors
         }
-    } else {
-        let mut active = unique_reps.clone();
-        let mut batch_start = 0usize;
-        while batch_start < total_seeds {
-            let batch_end = (batch_start + RACE_BATCH).min(total_seeds);
-            let batch_out = run_batch(&r, &worlds, batch_start..batch_end, &active, r.workers)?;
-            for (pos, &rep) in active.iter().enumerate() {
+        _ => unique_reps.clone(),
+    };
+
+    let t2 = Instant::now();
+    let mut s2_obs = observed.clone();
+    if r.effort != Effort::Lossless {
+        s2_obs.exam_rollouts = plan.stage2_exam_rollouts;
+        s2_obs.lesson_rollouts = plan.stage2_lesson_rollouts;
+        s2_obs.deals = plan.stage2_deals;
+    }
+    let exam_rollouts_used = s2_obs.exam_rollouts.unwrap_or_else(|| {
+        s2_obs
+            .lesson_rollouts
+            .unwrap_or((s2_obs.deals.max(1) * 2).clamp(16, 48))
+            .max(1)
+    });
+    let worlds = build_worlds(env, &r, &s2_obs, total_seeds)?;
+
+    for &rep in &stage2_reps {
+        rep_stage2[rep] = true;
+    }
+
+    match plan.race {
+        None => {
+            let batch_out = run_batch(&r, &worlds, 0..total_seeds, &stage2_reps, r.workers)?;
+            for (pos, &rep) in stage2_reps.iter().enumerate() {
+                let mut grades = Vec::with_capacity(total_seeds);
+                let mut passes = 0usize;
                 for &(grade, passed) in &batch_out[pos] {
-                    rep_grades[rep].push(grade);
-                    rep_passes[rep] += usize::from(passed);
+                    grades.push(grade);
+                    passes += usize::from(passed);
                 }
+                rep_grades[rep] = grades;
+                rep_passes[rep] = passes;
             }
-            if batch_end < total_seeds {
-                let to_elim = racing_eliminations(&active, &rep_grades, batch_end);
-                if !to_elim.is_empty() {
-                    for &rep in &to_elim {
-                        rep_eliminated[rep] = true;
+        }
+        Some(race) => {
+            let mut active = stage2_reps.clone();
+            let mut batch_start = 0usize;
+            while batch_start < total_seeds {
+                // Skip barrier syncs across seeds where neither elimination nor early-stopping can fire.
+                let protected_floor = if active.contains(&base_rep) { 3 } else { 2 };
+                let can_elim = active.len() > protected_floor;
+                let batch_end = if !can_elim {
+                    match race.early_stop_min_seeds {
+                        None => total_seeds,
+                        Some(early_min) if batch_start < early_min => early_min.min(total_seeds),
+                        Some(_) => (batch_start + race.batch.max(8)).min(total_seeds),
                     }
-                    active.retain(|rep| !rep_eliminated[*rep]);
+                } else if batch_start < race.min_seeds {
+                    race.min_seeds.min(total_seeds)
+                } else {
+                    (batch_start + race.batch).min(total_seeds)
+                };
+                let batch_out = run_batch(&r, &worlds, batch_start..batch_end, &active, r.workers)?;
+                for (pos, &rep) in active.iter().enumerate() {
+                    for &(grade, passed) in &batch_out[pos] {
+                        rep_grades[rep].push(grade);
+                        rep_passes[rep] += usize::from(passed);
+                    }
                 }
+                if batch_end < total_seeds {
+                    let to_elim = racing_eliminations_with(
+                        &active,
+                        &rep_grades,
+                        batch_end,
+                        race.min_seeds,
+                        race.elim_z,
+                    );
+                    if !to_elim.is_empty() {
+                        for &rep in &to_elim {
+                            rep_eliminated[rep] = true;
+                        }
+                        active.retain(|rep| !rep_eliminated[*rep]);
+                    }
+                    if let Some(early_min) = race.early_stop_min_seeds {
+                        if leader_early_stop(
+                            &active,
+                            &rep_grades,
+                            batch_end,
+                            early_min,
+                            race.early_stop_z,
+                        ) {
+                            break;
+                        }
+                    }
+                }
+                batch_start = batch_end;
             }
-            batch_start = batch_end;
         }
     }
+    let stage2_seconds = t2.elapsed().as_secs_f64();
 
     // Optional unbiased control-variate metadata (leaves raw `grades` untouched).
     let mut rep_cv_mean: Vec<Option<f64>> = vec![None; n];
@@ -971,7 +1371,6 @@ pub fn evaluate_with_model(
             rep_ctrl.insert(rep, ctrl);
             rep_aux.insert(rep, aux);
         }
-        let base_rep = rep_of[0];
         let base_y: Vec<f64> = rep_grades[base_rep].iter().map(|&g| f64::from(g)).collect();
         let base_ctrl = &rep_ctrl[&base_rep];
         let base_aux = &rep_aux[&base_rep];
@@ -1017,24 +1416,39 @@ pub fn evaluate_with_model(
         })
         .collect();
 
-    let grades = |e: &Estimate| e.grades.iter().map(|&g| f64::from(g)).collect::<Vec<_>>();
-    let baseline = grades(&ranked[0]);
+    let to_f64 = |gs: &[i32]| gs.iter().map(|&g| f64::from(g)).collect::<Vec<_>>();
+    let baseline = to_f64(&ranked[0].grades);
+    let stage1_baseline = stage1_base_grades.as_deref().map(to_f64);
     for e in &mut ranked {
+        let rep = rep_of[e.index];
+        let ref_base = if rep_stage2[rep] {
+            baseline.as_slice()
+        } else {
+            stage1_baseline.as_deref().unwrap_or(baseline.as_slice())
+        };
         (
             e.mean_grade,
             e.delta_vs_base,
             e.win_rate_vs_base,
             e.paired_se_vs_base,
-        ) = crate::pick::paired_stats(&grades(e), &baseline);
+        ) = crate::pick::paired_stats(&to_f64(&e.grades), ref_base);
     }
     ranked.sort_by(|a, b| {
+        let a_s2 = rep_stage2[rep_of[a.index]];
+        let b_s2 = rep_stage2[rep_of[b.index]];
         a.eliminated
             .cmp(&b.eliminated)
+            .then_with(|| b_s2.cmp(&a_s2))
             .then_with(|| b.mean_grade.total_cmp(&a.mean_grade))
     });
     Ok(Report {
         best_index: ranked[0].index,
         ranked,
+        effort: r.effort,
+        exam_rollouts_used,
+        stage1_survivors,
+        stage1_seconds,
+        stage2_seconds,
     })
 }
 
@@ -1404,5 +1818,173 @@ mod tests {
         assert_eq!(d0.passes, d1.passes);
         assert_eq!(single_d1_row.grades, d0.grades);
         assert_eq!(single_d1_row.passes, d0.passes);
+    }
+
+    #[test]
+    fn effort_defaults_to_lossless_and_deserializes_all_variants() {
+        let base = w8();
+        assert_eq!(base.effort, Effort::Lossless);
+        for (raw, expected) in [
+            ("lossless", Effort::Lossless),
+            ("high", Effort::High),
+            ("balanced", Effort::Balanced),
+            ("fast", Effort::Fast),
+        ] {
+            let parsed: Effort = serde_json::from_value(json!(raw)).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_value(parsed).unwrap(), json!(raw));
+        }
+    }
+
+    #[test]
+    fn stage1_selection_keeps_baseline_and_respects_cap_and_se_margin() {
+        let unique: Vec<usize> = (0..10).collect();
+        // Choice 0 (baseline) is ranked last; choices 1..=9 are ranked descending.
+        let mut s1_grades: Vec<Vec<i32>> = vec![Vec::new(); 10];
+        s1_grades[0] = vec![15000; 8]; // baseline (worst, must still survive!)
+        s1_grades[1] = vec![22000, 22100, 21900, 22050, 21950, 22020, 21980, 22000]; // leader
+        s1_grades[2] = vec![21800, 21900, 21700, 21850, 21750, 21820, 21780, 21800];
+        s1_grades[3] = vec![21600, 21700, 21500, 21650, 21550, 21620, 21580, 21600];
+        s1_grades[4] = vec![21400, 21500, 21300, 21450, 21350, 21420, 21380, 21400];
+        // Choice 5 has lower mean (21300 < 21400) but high variance -> within 1.5 SE of leader!
+        s1_grades[5] = vec![23300, 19300, 23300, 19300, 23300, 19300, 23300, 19300];
+        // Choices 6..=9 are clearly worse
+        for i in 6..10 {
+            s1_grades[i] = vec![18000 - (i as i32) * 200; 8];
+        }
+
+        let spec = Stage1Spec {
+            min_unique_choices: 6,
+            max_seeds: 8,
+            exam_rollouts: 0,
+            lesson_rollouts: 0,
+            inner_deals: 4,
+            keep_top: 4,
+            se_margin: 1.5,
+            max_survivors: 6,
+        };
+        let surv = select_stage1_survivors(&unique, 0, &s1_grades, spec);
+        assert!(surv.contains(&0), "baseline 0 must always survive Stage 1");
+        assert!(surv.contains(&1) && surv.contains(&2) && surv.contains(&3) && surv.contains(&4));
+        assert!(surv.contains(&5), "noisy choice within 1.5 SE must survive");
+        assert!(surv.len() <= spec.max_survivors);
+        // Tight cap of 4 must still reserve baseline 0.
+        let tight = Stage1Spec { max_survivors: 4, ..spec };
+        let surv_tight = select_stage1_survivors(&unique, 0, &s1_grades, tight);
+        assert_eq!(surv_tight.len(), 4);
+        assert!(surv_tight.contains(&0));
+        assert!(surv_tight.contains(&1));
+    }
+
+    #[test]
+    fn leader_early_stop_requires_margin_over_every_contender_including_baseline() {
+        let active = vec![0, 1, 2];
+        // Close top-2 (choice 1 vs choice 2): must NOT stop early.
+        let close = vec![
+            vec![18000; 16],
+            vec![21000, 20800, 21200, 20900, 21100, 20850, 21150, 20950,
+                 21000, 20800, 21200, 20900, 21100, 20850, 21150, 20950],
+            vec![20950, 20850, 21150, 20950, 21050, 20900, 21100, 20900,
+                 20950, 20850, 21150, 20950, 21050, 20900, 21100, 20900],
+        ];
+        assert!(!leader_early_stop(&active, &close, 16, 16, 2.58));
+
+        // Clear leader (choice 1 beats both choice 0 and choice 2 by >1000 with tiny variance).
+        let clear = vec![
+            vec![18000, 18050, 17950, 18020, 17980, 18010, 17990, 18030,
+                 17970, 18040, 17960, 18015, 17985, 18025, 17975, 18000],
+            vec![21500, 21540, 21460, 21510, 21490, 21520, 21480, 21530,
+                 21470, 21535, 21465, 21515, 21485, 21525, 21475, 21500],
+            vec![19800, 19840, 19760, 19810, 19790, 19820, 19780, 19830,
+                 19770, 19835, 19765, 19815, 19785, 19825, 19775, 19800],
+        ];
+        assert!(!leader_early_stop(&active, &clear, 12, 16, 2.58), "must wait for min_seeds");
+        assert!(leader_early_stop(&active, &clear, 16, 16, 2.58), "must stop early when clear");
+    }
+
+    #[test]
+    fn zero_rollout_greedy_battle_plays_cleanly() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let req: Request = serde_json::from_value(json!({
+          "config":{"exam_rollouts":0,"lesson_rollouts":0,"deals":2},
+          "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+          "p_points":300,
+          "deck":["ステップの基本","視線の基本","眠気","楽観的+","情熱ターン+","存在感+"],
+          "items":[],"drinks":["センブリソーダ"],
+          "midterm_score":25000,"midterm_rank":1,
+          "seeds":[1,2,3],
+          "workers":2,
+          "choices":[{"kind":"save"},{"kind":"event","stats":[300,300,300]}]
+        }))
+        .unwrap();
+        let rep1 = evaluate(&env, req).unwrap();
+        assert_eq!(rep1.exam_rollouts_used, 0);
+        assert_eq!(rep1.ranked.len(), 2);
+        assert!(rep1.ranked.iter().all(|e| e.grades.len() == 3 && e.grades.iter().all(|&g| g > 0)));
+        assert_eq!(rep1.best_index, 1, "massive stat boost should win in greedy battle too");
+    }
+
+    #[test]
+    fn effort_tiers_screen_race_and_early_stop_end_to_end() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let make_req = |effort: &str| -> Request {
+            serde_json::from_value(json!({
+              "config":{"exam_rollouts":4,"deals":2},
+              "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+              "p_points":300,
+              "deck":["ステップの基本","視線の基本","眠気","楽観的+","情熱ターン+","存在感+"],
+              "items":[],"drinks":["センブリソーダ"],
+              "midterm_score":25000,"midterm_rank":1,
+              "seeds":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20],
+              "workers":4,
+              "effort": effort,
+              "choices":[
+                {"kind":"save"},
+                {"kind":"event","stats":[600,600,600]},
+                {"kind":"event","stats":[200,200,200]},
+                {"kind":"event","stats":[150,150,150]},
+                {"kind":"event","stats":[100,100,100]},
+                {"kind":"event","stats":[50,50,50]},
+                {"kind":"event","stats":[25,25,25]},
+                {"kind":"event","stats":[0,0,0],"hp":-16}
+              ]
+            }))
+            .unwrap()
+        };
+
+        let lossless = evaluate(&env, make_req("lossless")).unwrap();
+        let balanced = evaluate(&env, make_req("balanced")).unwrap();
+        let fast = evaluate(&env, make_req("fast")).unwrap();
+
+        assert_eq!(lossless.effort, Effort::Lossless);
+        assert_eq!(lossless.stage1_survivors, None);
+        assert_eq!(lossless.exam_rollouts_used, 4);
+        assert_eq!(lossless.best_index, 1);
+
+        for (rep, expected_effort) in [(&balanced, Effort::Balanced), (&fast, Effort::Fast)] {
+            assert_eq!(rep.effort, expected_effort);
+            assert!(rep.stage1_survivors.is_some(), "8 unique choices should trigger Stage 1");
+            assert_eq!(rep.best_index, 1, "clear winner should still win in {expected_effort:?}");
+            assert_eq!(rep.ranked.len(), 8);
+            // Baseline 0 and winner 1 must never be marked eliminated.
+            let base_row = rep.ranked.iter().find(|e| e.index == 0).unwrap();
+            let win_row = rep.ranked.iter().find(|e| e.index == 1).unwrap();
+            assert!(!base_row.eliminated);
+            assert!(!win_row.eliminated);
+            // Early-stopping should finish before all 20 seeds on a runaway +1800 stat winner.
+            assert!(
+                win_row.seeds_evaluated < 20,
+                "expected leader early-stop on runaway winner in {expected_effort:?}, got {} seeds",
+                win_row.seeds_evaluated
+            );
+            // Non-eliminated rows must appear before eliminated rows and be sorted by mean_grade desc.
+            let non_elim: Vec<_> = rep.ranked.iter().filter(|e| !e.eliminated).collect();
+            assert!(non_elim.windows(2).all(|w| w[0].mean_grade >= w[1].mean_grade));
+            assert_eq!(rep.ranked[0].index, rep.best_index);
+        }
     }
 }

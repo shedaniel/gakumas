@@ -34,9 +34,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    BattleUtility, CardPool, SupportUpgrade, DistillModel, ExamRng, ForcedChoice, Objective, OptionKey, Rng,
-    SearchConfig, StageSetup, build_keyed_state_with, evaluate, legal_actions, lesson_effective_end_hp,
-    quantile_sorted, shuffle_pile, step,
+    Action as ExamAction, BattleUtility, CardPool, DistillModel, DistillScratch, ExamRng,
+    ForcedChoice, Objective, OptionKey, Rng, SearchConfig, StageSetup, SupportUpgrade,
+    apply as exam_apply, build_keyed_state_with, evaluate, legal_actions, lesson_effective_end_hp,
+    lesson_outcome, quantile_sorted, shuffle_pile, step, value as exam_value,
+    weights_for as exam_weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardModData, CardRule, CardType, CmpOp, Cond, Drink, Effect, ItemRule,
@@ -3114,12 +3116,17 @@ impl<'a> SimState<'a> {
             } else {
                 Objective::Mean
             };
-            let rollouts_per_decision = match self.exam_rollouts {
-                Some(n) if !is_lesson => n.max(1),
-                _ => self
-                    .lesson_rollouts
+            let rollouts_per_decision = if is_lesson {
+                self.lesson_rollouts
                     .unwrap_or((self.deals * 2).clamp(16, 48))
-                    .max(1),
+            } else {
+                match self.exam_rollouts {
+                    Some(n) => n,
+                    None => self
+                        .lesson_rollouts
+                        .unwrap_or((self.deals * 2).clamp(16, 48))
+                        .max(1),
+                }
             };
             let s = if self.projecting && !self.activity_validation {
                 early_shop::future_deck::play(s, brng, self.model)
@@ -3128,15 +3135,19 @@ impl<'a> SimState<'a> {
                     .battle_probe
                     .as_deref()
                     .filter(|p| !self.projecting && p.week == self.week);
-                play_with_probe(
-                    s,
-                    brng,
-                    battle_seed,
-                    obj,
-                    rollouts_per_decision,
-                    self.model,
-                    probe,
-                )
+                if rollouts_per_decision == 0 {
+                    play_greedy_battle(s, brng, battle_seed, self.model, probe)
+                } else {
+                    play_with_probe(
+                        s,
+                        brng,
+                        battle_seed,
+                        obj,
+                        rollouts_per_decision,
+                        self.model,
+                        probe,
+                    )
+                }
             };
 
             // Sync consumed P-drinks back into inventory.
@@ -4041,6 +4052,101 @@ pub(crate) fn play_searched_battle(
     model: Option<&DistillModel>,
 ) -> gk_exam::State {
     play_with_probe(s, brng, battle_seed, obj, rollouts_per_decision, model, None)
+}
+
+/// Zero-rollout greedy battle mode (`exam_rollouts == 0` / `lesson_rollouts == 0`).
+/// Hides the draw pile at each decision, evaluates each legal action via `DistillModel::prepare_base`
+/// + `value_from_base` (or 1-step heuristic `value` when no model is loaded), and steps the keyed state.
+// POLICY[TERM-01] Fast 0-rollout greedy battle mode for non-lossless effort screening.
+fn play_greedy_battle(
+    mut s: gk_exam::State,
+    mut brng: gk_exam::KeyedRng,
+    battle_seed: u64,
+    model: Option<&DistillModel>,
+    probe: Option<&battle_terminal::Probe>,
+) -> gk_exam::State {
+    let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
+    let mut eval_rng_stream = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
+    let map = model.map(|m| m.map_pool(&s.pool));
+    let mut scratch = model.map(DistillScratch::new);
+    let weights = exam_weights_for(&s);
+    let mut view = s.clone();
+    let mut cand = s.clone();
+
+    let mut index = 0usize;
+    while !s.done {
+        let mut acts = legal_actions(&s);
+        if acts.is_empty() {
+            break;
+        }
+        // Conserve P-drinks in lessons and positive-drink-weight exams (matches RolloutPolicy::Distilled)
+        // when at least one non-drink action is legal, because q_v2 scores immediate exam score only.
+        let conserve_drinks = s.is_lesson || s.utility().is_some_and(|u| u.drink_weight > 0.0);
+        if conserve_drinks && acts.len() > 1 {
+            let has_non_drink = acts.iter().any(|a| !matches!(a, ExamAction::Drink(_)));
+            if has_non_drink {
+                acts.retain(|a| !matches!(a, ExamAction::Drink(_)));
+            }
+        }
+        let chosen_action = if acts.len() == 1 {
+            acts[0]
+        } else {
+            view.clone_from_state(&s);
+            shuffle_pile(&mut view, &mut hide_rng);
+            let step_seed = eval_rng_stream.next_u64();
+            let mut best_action = acts[0];
+            let mut best_is_perfect = false;
+            let mut best_v = f64::NEG_INFINITY;
+            let mut has_best = false;
+
+            if let (Some(m), Some(map), Some(sc)) = (model, map.as_ref(), scratch.as_mut()) {
+                m.prepare_base(&view, map, sc);
+                for &a in &acts {
+                    cand.clone_from_state(&view);
+                    let mut local_rng = Rng::seed_from_u64(step_seed);
+                    exam_apply(&mut cand, a, &mut local_rng);
+                    cand.chosen.clear();
+                    let (is_perfect, v) =
+                        if view.is_lesson && (cand.done || cand.is_lesson_perfect()) {
+                            (true, lesson_outcome(&cand))
+                        } else {
+                            (false, m.value_from_base(&view, &cand, map, sc))
+                        };
+                    if !has_best
+                        || (is_perfect && !best_is_perfect)
+                        || (is_perfect == best_is_perfect && v > best_v)
+                    {
+                        best_is_perfect = is_perfect;
+                        best_v = v;
+                        best_action = a;
+                        has_best = true;
+                    }
+                }
+            } else {
+                for &a in &acts {
+                    cand.clone_from_state(&view);
+                    let mut local_rng = Rng::seed_from_u64(step_seed);
+                    exam_apply(&mut cand, a, &mut local_rng);
+                    cand.chosen.clear();
+                    let v = exam_value(&cand, &weights);
+                    if !has_best || v > best_v {
+                        best_v = v;
+                        best_action = a;
+                        has_best = true;
+                    }
+                }
+            }
+            let picked = probe
+                .filter(|p| p.index == index)
+                .map_or(best_action, |p| p.choose(&s, &acts, best_action));
+            index += 1;
+            picked
+        };
+        s.forced.clear();
+        step(&mut s, chosen_action, &mut brng);
+        s.forced.clear();
+    }
+    s
 }
 
 fn play_with_probe(

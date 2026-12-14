@@ -46,4 +46,16 @@ In the quiet idle-box Wave 7B verification at 12 workers with the integrated Wav
 | `w8_shop.json` (21 choices × 32 seeds) | 1,059.31s / 9,574.56s | 571.83s / 5,089.40s (1.85× / 1.88×, 0/672 mismatches) | 330.58s / 2,724.78s (3.20× / 3.51×, 348/672 seeds) |
 | `w17_shop.json` (45 choices × 32 seeds) | 740.43s / 6,193.27s | 478.48s / 4,186.56s (1.55× / 1.48×, 0/1,440 mismatches) | 386.62s / 3,189.28s (1.92× / 1.94×, 1,076/1,440 seeds) |
 
+#### Toggleable effort tiers (`lossless` / `high` / `balanced` / `fast`)
+
+For faster multi-choice comparisons without sacrificing reproducibility, `sim::terminal::Request` accepts an optional `effort` tier (default `"lossless"`, toggleable in the desktop agent via `GK_TERMINAL_EFFORT`). Non-lossless tiers combine Stage-1 common-random-number (CRN) proxy screening (powered by a 0-rollout greedy `q_v2` battle mode when `exam_rollouts == 0`), scaled Stage-2 battle rollouts and inner-picker deal counts, paired sequential racing with barrier skipping when no elimination can fire, and leader early-stopping once the top choice statistically dominates every remaining contender including baseline `0`. Setting `effort = "lossless"` disables every approximation and preserves exact Wave 4 bit-for-bit grades (`0` mismatches).
+
+Wave 8B measurements at 12 workers against the Wave 4 baselines (measured under shared host load ~12–19; CPU speedups reflect exact compute reduction independent of host load, and `true_ev_regret` is `baseline_best_mean - tier_pick_true_mean` in exact Wave 4 評価値 points):
+
+| Benchmark (12 workers) | `high` Wall / CPU (Speedup, Regret) | `balanced` Wall / CPU (Speedup, Regret) | `fast` Wall / CPU (Speedup, Regret) |
+|---|---|---|---|
+| `w17_venue.json` (119.5s / 754.9s) | 76.38s / 688.9s (1.56× / 1.10×, **0.0 pts**, match) | 11.63–13.91s / 91.7–93.4s (**8.6–10.3×** / 8.1–8.2×, **0.0 pts**, match) | 5.85s / 47.2s (**20.4×** / 16.0×, 314.7 pts) |
+| `w8_shop.json` (1,059.3s / 9,574.6s) | 298.91s / 2,632.9s (**3.54×** / 3.64×, **0.0 pts**, match) | 80.60–96.76s / 553.0–559.9s (**10.9–13.1×** / 17.1–17.3×, **0.0 pts**, match) | 31.68s / 240.5s (**33.4×** / 39.8×, **0.0 pts**, match) |
+| `w17_shop.json` (740.4s / 6,193.3s) | 225.41s / 1,692.1s (**3.28×** / 3.66×, **0.0 pts**, match) | 41.89–71.80s / 332.2–346.9s (**10.3–17.7×** / 17.9–18.6×, **10.3 pts**) | 26.26s / 182.8s (**28.2×** / 33.9×, 474.7 pts) |
+
 On the saved Week 17 `550 P` shop snapshot (`tools/exam/w17_multibuy.py`), sequential multi-step evaluation until `Save` wins spends **502 / 550 P** across `Delete 眠気` (`125 P`), `Upgrade スリリング+` (`100 P`), and three drink slot replacements ending at `アイスコーヒ一` / `初星ホエイプロテイン` / `パワフル漢方ドリンク` (while skipping all 3 shop skill cards), raising W18 expected `評価値` from `19,999.75` to **`22,073.97`** (`+2,074.22`, `32/32` pass).
