@@ -2902,3 +2902,45 @@ fn ocr_similarity_tolerates_minor_label_drift_and_keeps_digits_strict() {
         vec!["special_guidance"]
     );
 }
+
+#[test]
+fn outing_event_choice_assembles_loose_4line_text_tooltip() {
+    let mut items = vec![
+        el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "300 審查基準", 0.7352, 0.0292, 0.2222, 0.0917, "secondary"),
+        el("text", "/3000", 0.2222, 0.2865, 0.1204, 0.0260),
+        el("text", "13000", 0.4500, 0.2875, 0.1148, 0.0250),
+        el("text", "/3000", 0.6704, 0.2875, 0.1167, 0.0250),
+        // Four loose tooltip text lines supplied deliberately out of visual order:
+        el("text", "て異なる集中関係のスキルカードにチェンジ", 0.1167, 0.4573, 0.7500, 0.0240),
+        el("text", "Pドリンク（SR以上）を選択して獲得", 0.1074, 0.3885, 0.6389, 0.0271),
+        el("text", "最大体力の40%分回復", 0.1093, 0.3573, 0.3907, 0.0271),
+        el("text", "トラブルカード以外のスキルカードを選択し", 0.1167, 0.4240, 0.7556, 0.0240),
+        // Right-corner ungrouped cost pill just above option 0:
+        el("text", "80", 0.8704, 0.5083, 0.0444, 0.0167),
+        el_state("button", "似合いそうですね", 0.0741, 0.5177, 0.8537, 0.0583, "secondary"),
+        el_state("button", "プレゼントしますよ", 0.0741, 0.5969, 0.8537, 0.0583, "secondary"),
+        el("text", "回トラブル追加", 0.6981, 0.6594, 0.2389, 0.0312),
+        el_state("button", "一番大事な要素は？", 0.0667, 0.6760, 0.8685, 0.0573, "primary"),
+        el_state("button", "早送り", 0.7907, 0.9198, 0.1741, 0.0375, "primary"),
+        el("text", "（トレーニングウェアか。", 0.1222, 0.7625, 0.4111, 0.0292),
+        el("text", "買い物でも一生懸命だな……)", 0.1407, 0.7937, 0.5056, 0.0240),
+    ];
+
+    let expected = "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得 トラブルカード以外のスキルカードを選択し て異なる集中関係のスキルカードにチェンジ";
+    let ev = parse_event_choices(&items);
+    assert_eq!(ev.choices.len(), 3);
+    assert_eq!(ev.selected_index, Some(2));
+    assert_eq!(ev.choice_tooltips.get(&2).map(String::as_str), Some(expected));
+    assert_eq!(ev.tooltip_text.as_deref(), Some(expected));
+
+    for item in &mut items {
+        if item.text == "一番大事な要素は？" {
+            item.state = "secondary".to_string();
+        }
+    }
+    let unselected = parse_event_choices(&items);
+    assert_eq!(unselected.selected_index, None);
+    assert!(unselected.choice_tooltips.is_empty());
+    assert_eq!(unselected.tooltip_text, None);
+}

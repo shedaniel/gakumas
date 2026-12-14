@@ -3885,25 +3885,71 @@ async def _reread_event_tooltip(
         and el.centre[1] < min_choice_cy
         and any(tok in _clean(el.text) for tok in _EVENT_TOOLTIP_HINTS)
     ]
-    if len(candidates) != 1:
+    loose_texts: list[El] = []
+    if len(candidates) == 1:
+        btn = candidates[0]
+        crop_box = btn.box
+        prior_text = btn.text
+    elif len(candidates) == 0:
+        min_choice_top = min(c.box[1] for c in parsed.choices)
+        top_bound = max(
+            [0.32]
+            + [
+                el.box[1] + el.box[3] + 0.005
+                for el in v.elements
+                if el.kind == "text"
+                and 0.24 <= el.centre[1] <= 0.33
+                and (_clean(el.text).startswith("/") or _clean(el.text) == "13000" or _clean(el.text).endswith("3000"))
+            ]
+        )
+        loose_texts = [
+            el for el in v.elements
+            if el.kind == "text"
+            and top_bound <= el.centre[1] <= min_choice_top - 0.015
+            and el.box[0] < 0.58
+            and (ct := _clean(el.text))
+            and len(ct) > 1
+            and not ct.isdigit()
+            and not ct.startswith("/")
+        ]
+        if not loose_texts or not any(
+            tok in _clean("".join(el.text for el in loose_texts)) for tok in _EVENT_TOOLTIP_HINTS
+        ):
+            return None, frame
+        from gk.agent import vision
+        x0 = max(0.0, min(el.box[0] for el in loose_texts) - 0.02)
+        y0 = max(0.0, min(el.box[1] for el in loose_texts) - 0.01)
+        x1 = min(1.0, max(el.box[0] + el.box[2] for el in loose_texts) + 0.02)
+        y1 = min(1.0, max(el.box[1] + el.box[3] for el in loose_texts) + 0.01)
+        crop_box = (x0, y0, x1 - x0, y1 - y0)
+        ordered = vision.order_reading_rows(loose_texts, row_tol=0.6)
+        prior_text = " ".join(el.text for el in ordered)
+    else:
         return None, frame
-    btn = candidates[0]
     if frame is None:
         from gk.agent.actions import Failed
         try:
             frame = await r.frame()
         except (Failed, OSError, TimeoutError):
             return None, None
-    joined = await _reread_crop_text(frame, btn.box, reader, scale=scale)
-    if not joined or _clean(joined) == _clean(btn.text):
+    joined = await _reread_crop_text(frame, crop_box, reader, scale=scale)
+    if not joined or _clean(joined) == _clean(prior_text):
         return None, frame
-    return (
-        View(
-            [El(el.kind, el.box, joined, el.state, el.badge, el.tile_class) if el is btn else el for el in v.elements],
-            v.ts,
-        ),
-        frame,
-    )
+    if len(candidates) == 1:
+        elements = [
+            El(el.kind, el.box, joined, el.state, el.badge, el.tile_class) if el is btn else el
+            for el in v.elements
+        ]
+    else:
+        loose_ids = {id(el) for el in loose_texts}
+        first_id = id(loose_texts[0])
+        elements = []
+        for el in v.elements:
+            if id(el) == first_id:
+                elements.append(El("text", crop_box, joined, "", False, ""))
+            elif id(el) not in loose_ids:
+                elements.append(el)
+    return View(elements, v.ts), frame
 
 
 async def _reread_week_stamina(r: Run, v: View) -> View:

@@ -8400,6 +8400,148 @@ pub fn parse_consult_shop(
     }
 }
 
+const EVENT_CONTROL_WORDS: &[&str] = &[
+    "スキップ",
+    "SKIP",
+    "早送り",
+    "オート",
+    "AUTO",
+    "ログ",
+    "メニュー",
+    "非表示",
+    "次へ",
+    "OK",
+    "閉じる",
+];
+
+const CHOICE_EFFECT_KEYWORDS: &[&str] = &[
+    "体力",
+    "回復",
+    "上昇",
+    "獲得",
+    "Pドリンク",
+    "スキルカード",
+    "Pポイント",
+    "チェンジ",
+];
+
+fn assemble_loose_event_tooltip(
+    items: &[SceneItem],
+    choice_indices: &[usize],
+    control_indices: &HashSet<usize>,
+) -> Option<String> {
+    let min_choice_top = choice_indices
+        .iter()
+        .map(|&ci| items[ci].box_or_default()[1] as f64)
+        .fold(f64::INFINITY, f64::min);
+    if !min_choice_top.is_finite() {
+        return None;
+    }
+    let mut top_bound = 0.32_f64;
+    for e in items {
+        if e.kind != "text" {
+            continue;
+        }
+        let cy = e.centre()[1];
+        if !(0.24..=0.33).contains(&cy) {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.starts_with('/') || ct == "13000" || ct.ends_with("3000") {
+            let b = e.box_or_default();
+            top_bound = top_bound.max((b[1] as f64) + (b[3] as f64) + 0.005);
+        }
+    }
+
+    let mut collected: Vec<usize> = Vec::new();
+    for (i, e) in items.iter().enumerate() {
+        if control_indices.contains(&i) || e.kind != "text" {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ct.is_empty()
+            || EVENT_CONTROL_WORDS.contains(&ct.as_str())
+            || ct.chars().count() <= 1
+            || RANK_TOKEN_EXACT.contains(&ct.to_uppercase().as_str())
+            || matches!(ct.as_str(), ">>" | ">" | "»" | "》")
+            || is_pure_int(&ct, 1, 4)
+            || ct.starts_with('/')
+            || MEMORY_ABILITY_ROW_MARKERS
+                .iter()
+                .any(|&m| ct.contains(&clean_text(m)))
+        {
+            continue;
+        }
+        let cy = e.centre()[1];
+        if cy < top_bound || cy > min_choice_top - 0.015 {
+            continue;
+        }
+        let b = e.box_or_default();
+        if (b[0] as f64) >= 0.58
+            && (b[2] as f64) <= 0.35
+            && (b[3] as f64) <= 0.055
+            && (cy - min_choice_top).abs() < 0.04
+        {
+            continue;
+        }
+        collected.push(i);
+    }
+    if collected.is_empty() {
+        return None;
+    }
+
+    collected.sort_by(|&a, &b| {
+        items[a]
+            .centre()[1]
+            .total_cmp(&items[b].centre()[1])
+            .then_with(|| items[a].box_or_default()[0].total_cmp(&items[b].box_or_default()[0]))
+    });
+
+    let mut rows: Vec<(f64, f64, Vec<usize>)> = Vec::new();
+    for idx in collected {
+        let cy = items[idx].centre()[1];
+        let h = items[idx].box_or_default()[3] as f64;
+        if let Some((row_cy, row_h, group)) = rows.last_mut() {
+            if (cy - *row_cy).abs() <= 0.6 * h.max(*row_h).max(1e-6) {
+                let n = group.len() as f64;
+                *row_cy = (*row_cy * n + cy) / (n + 1.0);
+                *row_h = row_h.max(h);
+                group.push(idx);
+                continue;
+            }
+        }
+        rows.push((cy, h, vec![idx]));
+    }
+
+    let mut line_texts: Vec<String> = Vec::new();
+    for (_, _, mut group) in rows {
+        group.sort_by(|&a, &b| {
+            items[a].box_or_default()[0].total_cmp(&items[b].box_or_default()[0])
+        });
+        if (items[group[0]].box_or_default()[0] as f64) >= 0.58 {
+            continue;
+        }
+        for idx in group {
+            let t = items[idx].text.trim();
+            if !t.is_empty() {
+                line_texts.push(t.to_string());
+            }
+        }
+    }
+    let joined = line_texts.join(" ");
+    if joined.is_empty() {
+        return None;
+    }
+    let norm = clean_text(&joined);
+    if EVENT_TOOLTIP_MARKERS.iter().any(|&m| norm.contains(m))
+        || CHOICE_EFFECT_KEYWORDS.iter().any(|&k| norm.contains(k))
+    {
+        Some(joined)
+    } else {
+        None
+    }
+}
+
 /// Parse produce dialogue / event options, two-tap preview state, and skip controls.
 ///
 /// Exact Rust port of `server/gk/agent/produce.py:parse_event_screen`.
@@ -8412,19 +8554,6 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
     for idx in [skip_idx, fast_idx, advance_idx].into_iter().flatten() {
         control_indices.insert(idx);
     }
-    const CONTROL_WORDS: &[&str] = &[
-        "スキップ",
-        "SKIP",
-        "早送り",
-        "オート",
-        "AUTO",
-        "ログ",
-        "メニュー",
-        "非表示",
-        "次へ",
-        "OK",
-        "閉じる",
-    ];
 
     let arrow_ys: Vec<f64> = items
         .iter()
@@ -8448,7 +8577,7 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
             continue;
         }
         let ct = clean_text(&e.text);
-        if ct.is_empty() || CONTROL_WORDS.contains(&ct.as_str()) {
+        if ct.is_empty() || EVENT_CONTROL_WORDS.contains(&ct.as_str()) {
             continue;
         }
         if ct.chars().count() <= 1
@@ -8498,16 +8627,6 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
     let has_left_aligned_pill = raw_choices
         .iter()
         .any(|&i| (items[i].box_or_default()[0] as f64) < 0.18);
-    const CHOICE_EFFECT_KEYWORDS: &[&str] = &[
-        "体力",
-        "回復",
-        "上昇",
-        "獲得",
-        "Pドリンク",
-        "スキルカード",
-        "Pポイント",
-        "チェンジ",
-    ];
 
     let mut choice_indices: Vec<usize> = Vec::new();
     for &i in &raw_choices {
@@ -8561,6 +8680,16 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         }
     }
 
+    let loose_tip = if tooltip_indices.is_empty()
+        && !ambiguous_selection
+        && !choice_indices.is_empty()
+    {
+        selected_index
+            .and_then(|_| assemble_loose_event_tooltip(items, &choice_indices, &control_indices))
+    } else {
+        None
+    };
+
     if let Some(sel_pos) = selected_index {
         let sel_box = items[choice_indices[sel_pos]].box_or_default();
         for &bi in &right_badge_indices {
@@ -8586,6 +8715,11 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
     }
 
     let mut choice_tooltips: BTreeMap<usize, String> = BTreeMap::new();
+    let mut tip_parts: Vec<String> = Vec::new();
+    if let (Some(sel_pos), Some(loose)) = (selected_index, loose_tip) {
+        choice_tooltips.insert(sel_pos, loose.clone());
+        tip_parts.push(loose);
+    }
     for &ti in &tooltip_indices {
         let tip = &items[ti];
         let tip_txt = tip.text.trim();
@@ -8623,11 +8757,13 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         }
     }
 
-    let tip_parts: Vec<&str> = tooltip_indices
-        .iter()
-        .map(|&ti| items[ti].text.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
+    tip_parts.extend(
+        tooltip_indices
+            .iter()
+            .map(|&ti| items[ti].text.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    );
     let tooltip_text = if tip_parts.is_empty() {
         None
     } else {
