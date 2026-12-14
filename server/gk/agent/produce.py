@@ -7245,13 +7245,28 @@ def _merge_battle_items(
     return resolve.canonical_list("item", out, plan=plan, unique=True)
 
 
+def _pre_lesson_transition(event: Mapping[str, Any], week: int) -> bool:
+    """Only passive transitions or pre-lesson reward popups may separate SELECT from battle."""
+    if event.get("dry_run") or (event.get("week") is not None and event.get("week") != week):
+        return False
+    screen = event.get("screen")
+    if screen in ("unknown", "event_choice"):
+        return True
+    if screen == "week_schedule" and not event.get("planned_tap"):
+        return True
+    if screen == "popup_reward":
+        rec = event.get("recommendation") or {}
+        return not event.get("planned_tap") or rec.get("action") == "dismiss_popup"
+    return False
+
+
 def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | None:
     """A lesson pick followed by SELECT and only the transition into battle."""
     history = state.history
     end = len(history)
     if end and history[-1].get("screen") == "lesson_or_exam":
         end -= 1
-    while end and history[end - 1].get("screen") in ("unknown", "event_choice"):
+    while end and _pre_lesson_transition(history[end - 1], state.week):
         end -= 1
     # Low stamina can insert a start confirmation before the fading schedule.
     if end >= 4 and history[end-2].get("screen") == "setup_modal":
@@ -7357,11 +7372,23 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             if (link and link != segment.run_id) or previous.campaign_origin != segment.campaign_origin:
                 return False
         battle = segment.last_battle_spec or {}
-        if (segment.status not in ("stopped", "failed") or segment.dry_run or not segment.history
-                or segment.history[-1].get("screen") != "lesson_or_exam"
+        in_lesson = (
+            bool(segment.history)
+            and segment.history[-1].get("screen") == "lesson_or_exam"
+            and battle.get("kind") == "lesson"
+            and battle.get("week") == segment.week
+            and battle.get("turn_type") == spec.get("turn_type")
+        )
+        pre_lesson_stop = (
+            i > 0
+            and not battle
+            and bool(segment.history)
+            and _pre_lesson_transition(segment.history[-1], segment.week)
+        )
+        if (segment.status not in ("stopped", "failed") or segment.dry_run
+                or not (in_lesson or pre_lesson_stop)
                 or any(getattr(state, k) != getattr(segment, k) for k in ("idol", "plan", "difficulty", "scenario"))
-                or battle.get("kind") != "lesson" or battle.get("week") != segment.week
-                or segment.week != previous.week or battle.get("turn_type") != spec.get("turn_type")
+                or segment.week != previous.week
                 or not produce_master.lesson_spec(segment.week)):
             return False
         if previous.campaign_origin and previous.campaign_origin == segment.campaign_origin:
@@ -7369,8 +7396,14 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
         pending = _confirmed_lesson(segment)
         if pending:
             break
-        if (len(segment.history) != 1 or segment.history[0].get("planned_tap")
-                or (segment.history[0].get("recommendation") or {}).get("action") != "handoff_battle"):
+        only_handoff_after_transitions = (
+            bool(segment.history)
+            and segment.history[-1].get("screen") == "lesson_or_exam"
+            and not segment.history[-1].get("planned_tap")
+            and (segment.history[-1].get("recommendation") or {}).get("action") == "handoff_battle"
+            and all(_pre_lesson_transition(ev, segment.week) for ev in segment.history[:-1])
+        )
+        if not only_handoff_after_transitions:
             return False
     else:
         return False

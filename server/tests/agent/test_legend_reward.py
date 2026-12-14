@@ -415,3 +415,106 @@ def test_wrapped_support_trigger_banner_waits_for_reward_transition(monkeypatch)
     neg_out = produce.scout_scene(normal_header_view, st_neg)
     assert neg_out["screen"] == "card_pick"
     assert neg_out["recommendation"]["action"] == "select_card"
+
+
+def test_resume_stopped_lesson_follows_pre_lesson_pitem_popup_across_segments(tmp_path):
+    import time
+
+    now = time.time()
+    pos_dir = tmp_path / "pos"
+    seg1 = produce.ProduceState(
+        "20261214-215538-seg1",
+        campaign_origin="20261214-215538-seg1",
+        idol=IDOL,
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=7,
+        dry_run=False,
+        status="stopped",
+        started_at=now - 30.0,
+        updated_at=now - 10.0,
+        history=[
+            {
+                "week": 7,
+                "ts": now - 25.0,
+                "screen": "week_schedule",
+                "recommendation": {"action": {"kind": "lesson", "stat": "da", "sp": False, "label": "Da.レッスン"}},
+                "planned_tap": {"label": "Da.レッスン"},
+            },
+            {
+                "week": 7,
+                "ts": now - 23.0,
+                "screen": "week_schedule",
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "SELECT"},
+            },
+            {"week": 7, "ts": now - 21.0, "screen": "week_schedule", "planned_tap": None},
+            {"week": 7, "ts": now - 19.0, "screen": "unknown", "planned_tap": None},
+            {
+                "week": 7,
+                "ts": now - 12.0,
+                "screen": "popup_reward",
+                "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"], "item": "とうちょーのきろく"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(pos_dir, seg1)
+
+    seg2 = produce.ProduceState(
+        "20261214-220213-seg2",
+        campaign_origin="20261214-215538-seg1",
+        campaign_parent="20261214-215538-seg1",
+        campaign_sources=["20261214-215538-seg1"],
+        idol=IDOL,
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=7,
+        dry_run=False,
+        status="failed",
+        started_at=now - 8.0,
+        updated_at=now - 2.0,
+        last_battle_spec={"kind": "lesson", "week": 7, "turn_type": "da", "lesson_limit_up": 90, "sp": False},
+        history=[
+            {
+                "week": 7,
+                "ts": now - 7.0,
+                "screen": "popup_reward",
+                "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"], "item": "とうちょーのきろく"},
+                "planned_tap": {"label": "äとうちょーのきろく"},
+            },
+            {"week": 7, "ts": now - 5.0, "screen": "unknown", "planned_tap": None},
+            {
+                "week": 7,
+                "ts": now - 3.0,
+                "screen": "lesson_or_exam",
+                "recommendation": {"action": "handoff_battle"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(pos_dir, seg2)
+
+    target = produce.ProduceState("resume-target", idol=IDOL, scenario="初", difficulty="legend", plan="センス", dry_run=False)
+    assert produce._resume_stopped_lesson(pos_dir, target, seg2.run_id)
+    assert target.resume_lesson is not None
+    assert target.resume_lesson["stat"] == "da"
+    assert target.resume_lesson["lesson_limit_up"] == 90
+    assert len(target.resume_lesson["trace_windows"]) == 2
+
+    neg_dir = tmp_path / "neg"
+    produce.save_run(neg_dir, seg1)
+    seg_bad = produce.ProduceState.from_dict({
+        **seg2.to_dict(),
+        "run_id": "20261214-220213-bad",
+        "history": [
+            seg2.history[0],
+            {"week": 7, "ts": now - 4.0, "screen": "card_pick", "planned_tap": {"label": "受け取る"}},
+            seg2.history[2],
+        ],
+    })
+    produce.save_run(neg_dir, seg_bad)
+    target_bad = produce.ProduceState("resume-bad", idol=IDOL, scenario="初", difficulty="legend", plan="センス", dry_run=False)
+    assert not produce._resume_stopped_lesson(neg_dir, target_bad, seg_bad.run_id)

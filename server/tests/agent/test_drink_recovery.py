@@ -471,3 +471,62 @@ def test_supply_drink_transition_handles_wrapped_support_trigger_banner():
     assert out is not None
     assert out["screen"] == "popup_reward"
     assert out["recommendation"] == {"action": "wait_reward_transition"}
+
+
+def test_complete_drink_bar_matches_empty_cups_over_bright_background():
+    from pathlib import Path
+    from gk.agent import pile_scan
+
+    tpl = cv2.imread(
+        str(Path(road.__file__).with_name("refs") / "inventory/empty-drink.png"),
+        cv2.IMREAD_GRAYSCALE,
+    )
+    assert tpl is not None
+    th, tw = tpl.shape
+
+    zukan_root = DATA / "zukan"
+    zukan = json.loads((zukan_root / "zukan.json").read_text())
+    aojiru = next(e for e in zukan["kinds"]["drink"] if e["name"] == "初星スペシャル青汁")
+    aojiru_img = cv2.imread(str(zukan_root / aojiru["icon"]))
+    assert aojiru_img is not None
+
+    frame = np.full((road.H, road.W, 3), 50, dtype=np.uint8)
+    # Minimal hamburger menu (x=491, y=900.5, w=26) + hollow bag (x=418.5, y=906) matching pile_scan.inventory_button.
+    cv2.rectangle(frame, (478, 889), (503, 891), (245, 245, 245), -1)
+    cv2.rectangle(frame, (478, 899), (503, 901), (245, 245, 245), -1)
+    cv2.rectangle(frame, (478, 909), (503, 912), (245, 245, 245), -1)
+    cv2.rectangle(frame, (405, 896), (431, 915), (245, 245, 245), 2)
+    cv2.rectangle(frame, (412, 886), (424, 891), (245, 245, 245), 2)
+    assert pile_scan.inventory_button(frame) is not None
+
+    # Slot 0 (x=46, y=900): 初星スペシャル青汁 icon
+    sz = road._DRINK_MATCH_SIZE
+    icon_r = cv2.resize(aojiru_img, (sz, sz), interpolation=cv2.INTER_AREA)
+    frame[900 - sz // 2:900 - sz // 2 + sz, 46 - sz // 2:46 - sz // 2 + sz] = icon_r
+
+    # Slot 1 (x=110, y=900): bright floor background with low-contrast translucent empty cup
+    frame[872:928, 82:138] = (212, 218, 224)
+    cup_f = tpl.astype(np.float32)
+    roi1 = frame[900 - th // 2:900 - th // 2 + th, 110 - tw // 2:110 - tw // 2 + tw].astype(np.float32)
+    blended1 = np.clip(roi1 + 0.14 * (cup_f[..., None] - cup_f.mean()), 0, 255).astype(np.uint8)
+    frame[900 - th // 2:900 - th // 2 + th, 110 - tw // 2:110 - tw // 2 + tw] = blended1
+
+    # Slot 2 (x=174, y=900): darker floor background with translucent empty cup
+    roi2 = frame[900 - th // 2:900 - th // 2 + th, 174 - tw // 2:174 - tw // 2 + tw].astype(np.float32)
+    blended2 = np.clip(roi2 + 0.45 * np.maximum(0.0, cup_f[..., None] - 80.0), 0, 255).astype(np.uint8)
+    frame[900 - th // 2:900 - th // 2 + th, 174 - tw // 2:174 - tw // 2 + tw] = blended2
+
+    icons = road.read_battle_drinks(frame, zukan_root=zukan_root, held_row=True)
+    assert [n for _, n, _ in icons] == ["初星スペシャル青汁"]
+    assert road.complete_drink_bar(frame, icons)
+    assert not road.complete_drink_bar(frame, [])
+
+    ev_dir = DATA / "produce/evidence/20261214-220213-初-legend-葛城リーリヤ_Agitato_"
+    for name in ("hud-019.png", "hud-020.png"):
+        path = ev_dir / name
+        if path.is_file():
+            img = cv2.imread(str(path))
+            arch_icons = road.read_battle_drinks(img, zukan_root=zukan_root, held_row=True)
+            assert [n for _, n, _ in arch_icons] == ["初星スペシャル青汁"]
+            assert road.complete_drink_bar(img, arch_icons)
+            assert not road.complete_drink_bar(img, [])

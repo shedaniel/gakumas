@@ -2349,13 +2349,23 @@ def complete_drink_bar(frame: np.ndarray, icons: list) -> bool:
         return False
     slots = [xy for _, _, xy in icons]
     h, w = template.shape
-    scores = cv2.matchTemplate(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), template, cv2.TM_CCOEFF_NORMED)
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    raw = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+    sx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    sy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    tx = cv2.Sobel(template, cv2.CV_32F, 1, 0, ksize=3)
+    ty = cv2.Sobel(template, cv2.CV_32F, 0, 1, ksize=3)
+    edge = 0.5 * (
+        cv2.matchTemplate(sx, tx, cv2.TM_CCOEFF_NORMED)
+        + cv2.matchTemplate(sy, ty, cv2.TM_CCOEFF_NORMED)
+    )
+    scores = np.maximum(raw - 0.66, edge - 0.45)
     for _ in range(3):
-        _, score, _, (x, y) = cv2.minMaxLoc(scores)
-        if score < .66:
+        _, margin, _, (x, y) = cv2.minMaxLoc(scores)
+        if margin < 0.0:
             break
         slots.append((x + w//2, top + y + h//2))
-        scores[:, max(0, x-size//2):x+size//2] = -1
+        scores[:, max(0, x-size//2):x+size//2] = -2.0
     if len(slots) != 3 or any(abs(y-bag[1]) > _DRINK_SEARCH_DY for x, y in slots):
         return False
     # The game compacts held drinks leftwards. A hole before a positive
