@@ -2098,6 +2098,7 @@ class ProduceState:
     # One-use evidence for the very next frame. Never restored across sessions.
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
+    week_confirm_pending: dict[str, Any] | None = None
     activity_selection: dict[str, Any] | None = None
     final_visit_pick: str | None = None
     final_visit_confirmed: bool = False
@@ -4524,6 +4525,8 @@ def scout_scene(
     v = _as_view(scene)
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
+    if info.kind not in ("week_schedule", "unknown"):
+        st.week_confirm_pending = None
     if info.kind not in ("consult", "drink_pick"):
         st.pending_drink_replace = None
     pending_reroll, st.pending_reroll = st.pending_reroll, None
@@ -4605,6 +4608,16 @@ def scout_scene(
         ):
             final_visit.plan(v, st, ws, result, deals)
             return result
+        if st.week_confirm_pending is not None:
+            pending_week = st.week_confirm_pending.get("week")
+            if ws.week is not None and pending_week is not None and ws.week != pending_week:
+                st.week_confirm_pending = None
+            else:
+                result["recommendation"] = {
+                    "kind": "wait_activity",
+                    "reason": "waiting for confirmed schedule action to open",
+                }
+                return result
         exam_opt = ws.exam_option()
         if exam_opt is not None:
             st.last_week_pick = None
@@ -8562,6 +8575,8 @@ async def produce_play(r: Run) -> str:
             else:
                 report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
+            if screen not in ("week_schedule", "unknown"):
+                state.week_confirm_pending = None
             if screen == "exam_ranking" and not dry_run:
                 # The last venue can go directly to the exam without a new
                 # schedule. Carry its handoff week into the observed ranking
@@ -9076,6 +9091,8 @@ async def produce_play(r: Run) -> str:
                     rec = report["recommendation"] or {}
                     if screen == "week_schedule" and rec.get("activity"):
                         activity_schedule.sent(state, rec, v.ts)
+                    if screen == "week_schedule" and rec.get("kind") in ("confirm_selected", "exam"):
+                        state.week_confirm_pending = {"week": state.week, "ts": v.ts}
                     if (screen == "setup_wizard" and rec.get("action") == "start_produce"
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id

@@ -480,3 +480,86 @@ def test_activity_schedule_guards_incomplete_week_schedule_hud():
     assert result["planned_tap"] is None
     assert result["recommendation"]["kind"] == "wait_activity"
     assert result["recommendation"]["reason"] == "incomplete week_schedule HUD"
+
+
+def test_week_schedule_confirm_holds_closing_animation_frame():
+    import os
+    from pathlib import Path
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    data = Path(os.environ.get("GK_DATA", "../data"))
+    ev_dir = data / "produce/evidence/20261214-180236-初-legend-葛城リーリヤ_Agitato_"
+    if ev_dir.is_dir():
+        recs = [json.loads(line) for line in (ev_dir / "events.jsonl").read_text().splitlines()]
+        scene_006 = produce._as_view(next(r for r in recs if r["seq"] == 26)["scene"])
+        scene_030 = produce._as_view(next(r for r in recs if r["seq"] == 30)["scene"])
+    else:
+        scene_006 = View([
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 7週", "secondary"),
+            El("text", (0.4093, 0.0375, 0.1926, 0.0323), "35/45"),
+            El("button", (0.3889, 0.0729, 0.2241, 0.0333), "110", "dim"),
+            El("icon", (0.8222, 0.4844, 0.1296, 0.0896), "P手帳"),
+            El("text", (0.2611, 0.5302, 0.1389, 0.0333), "230"),
+            El("icon", (0.4574, 0.4740, 0.1259, 0.0896), "305"),
+            El("icon", (0.6315, 0.4583, 0.1370, 0.1021), "407"),
+            El("text", (0.2593, 0.5875, 0.0981, 0.0187), "20.1%"),
+            El("icon", (0.4259, 0.5219, 0.1333, 0.0844), "28.9%"),
+            El("text", (0.6278, 0.5865, 0.1315, 0.0208), "20.1%"),
+            El("button", (0.2, 0.6271, 0.6037, 0.0563), "主にPポイントを消費して体カを回復します。", "secondary"),
+            El("text", (0.3185, 0.8208, 0.1370, 0.0219), "おでかけ"),
+            El("button", (0.5130, 0.7281, 0.2074, 0.1375), "活動支絲", "secondary"),
+        ], 1797271445.20)
+        scene_030 = View([
+            El("button", (0.0444, 0.0292, 0.2222, 0.0917), "7週 中間まで", "secondary"),
+            El("button", (0.1056, 0.6604, 0.7907, 0.0448), "素敵なお仕事", "primary"),
+            El("text", (0.1167, 0.7146, 0.7389, 0.0240), "スキルカードチェンジ時、ビジュアルが400以上"),
+            El("button", (0.8537, 0.9073, 0.1111, 0.0625), "↓", "dim"),
+        ], 1797271477.83)
+
+    st = ProduceState(
+        run_id="replay-seq26",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        specialty="ダンス",
+        family="parameter_buff",
+        week=3,
+        stamina=35,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 230, "da": 305, "vi": 407},
+        items=["天性の才能"],
+        growth_reading={"source": "week_schedule", "idol_id": "i_card-kllj-3-022",
+                        "growth_pct": {"vo": 20.1, "da": 28.9, "vi": 20.1}},
+        terminal_version=1,
+        week_confirm_pending={"week": 3, "ts": 100.0},
+    )
+    with patch.object(terminal, "evaluate", side_effect=AssertionError("must hold closing schedule frame")):
+        held = produce.scout_scene(scene_006, st, deals=32, guard=produce.ProduceGuard())
+    assert held["screen"] == "week_schedule"
+    assert held["recommendation"]["kind"] == "wait_activity"
+    assert held["recommendation"]["reason"] == "waiting for confirmed schedule action to open"
+    assert held["planned_tap"] is None
+    assert st.week_confirm_pending == {"week": 3, "ts": 100.0}
+
+    pop = produce.scout_scene(scene_030, st, deals=32, guard=produce.ProduceGuard())
+    assert pop["screen"] == "popup_reward"
+    assert pop["recommendation"]["action"] == "dismiss_popup"
+    assert pop["planned_tap"] is not None
+    assert st.week_confirm_pending is None
+
+    # Advancing directly to Week 4 clears a Week 3 pending confirmation.
+    st.week_confirm_pending = {"week": 3, "ts": 100.0}
+    st.growth_reading = None
+    w4_view = View([
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 6週", "secondary"),
+        El("text", (0.4093, 0.0375, 0.1926, 0.0323), "40/45"),
+        El("button", (0.3889, 0.0729, 0.2241, 0.0333), "110", "dim"),
+        El("text", (0.3185, 0.8208, 0.1370, 0.0219), "おでかけ"),
+        El("text", (0.5389, 0.8292, 0.1463, 0.0292), "活動支給"),
+    ], 1797271500.0)
+    with patch.object(terminal, "activity", side_effect=RuntimeError("w4 reached terminal")):
+        w4 = produce.scout_scene(w4_view, st, deals=32, guard=produce.ProduceGuard())
+    assert w4["screen"] == "week_schedule"
+    assert w4["recommendation"]["reason"] == "w4 reached terminal"
+    assert st.week_confirm_pending is None
