@@ -3863,14 +3863,16 @@ async def _reread_crop_text(
     return joined or None
 
 
-async def _reread_event_tooltip(r: Run, v: View) -> View | None:
-    """Re-read a wide multi-line event preview tooltip via a padded frame crop when OCR misordered rows."""
+async def _reread_event_tooltip(
+    r: Run, v: View, *, scale: int = 1, frame: Any = None,
+) -> tuple[View | None, Any]:
+    """Re-read a wide multi-line event preview tooltip via a padded frame crop when OCR misordered or dropped text."""
     reader = getattr(getattr(r, "service", None), "reader", None)
     if not reader or not hasattr(r, "frame") or v.dialog:
-        return None
+        return None, frame
     parsed = parse_event_screen(v)
-    if not parsed.choices or parsed.choice_tooltips or parsed.tooltip_text:
-        return None
+    if not parsed.choices or not parsed.selected_choice:
+        return None, frame
     min_choice_cy = min(c.centre[1] for c in parsed.choices)
     candidates = [
         el for el in v.elements
@@ -3884,19 +3886,23 @@ async def _reread_event_tooltip(r: Run, v: View) -> View | None:
         and any(tok in _clean(el.text) for tok in _EVENT_TOOLTIP_HINTS)
     ]
     if len(candidates) != 1:
-        return None
+        return None, frame
     btn = candidates[0]
-    from gk.agent.actions import Failed
-    try:
-        frame = await r.frame()
-    except (Failed, OSError, TimeoutError):
-        return None
-    joined = await _reread_crop_text(frame, btn.box, reader)
+    if frame is None:
+        from gk.agent.actions import Failed
+        try:
+            frame = await r.frame()
+        except (Failed, OSError, TimeoutError):
+            return None, None
+    joined = await _reread_crop_text(frame, btn.box, reader, scale=scale)
     if not joined or _clean(joined) == _clean(btn.text):
-        return None
-    return View(
-        [El(el.kind, el.box, joined, el.state, el.badge, el.tile_class) if el is btn else el for el in v.elements],
-        v.ts,
+        return None, frame
+    return (
+        View(
+            [El(el.kind, el.box, joined, el.state, el.badge, el.tile_class) if el is btn else el for el in v.elements],
+            v.ts,
+        ),
+        frame,
     )
 
 
@@ -4224,9 +4230,20 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         report["screen"] == "event_choice"
         and (report.get("recommendation") or {}).get("action") == "wait_event_effects"
         and not report.get("planned_tap")
-        and (reread := await _reread_event_tooltip(r, prepared)) is not None
     ):
-        report = await _run_scout(reread)
+        tooltip_frame = None
+        for scale in (1, 2):
+            reread, tooltip_frame = await _reread_event_tooltip(
+                r, prepared, scale=scale, frame=tooltip_frame,
+            )
+            if reread is None:
+                if tooltip_frame is None:
+                    break
+                continue
+            candidate = await _run_scout(reread)
+            report = candidate
+            if candidate.get("planned_tap") is not None:
+                break
     if report["screen"] == "consult" and report["parsed"].get("training"):
         previous = training_debit.last_training_action(state)
         best = (report.get("recommendation") or {}).get("best") or {}

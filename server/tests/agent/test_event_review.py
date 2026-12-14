@@ -466,3 +466,129 @@ def test_outing_right_corner_cost_badge_does_not_block_preview():
     bad = produce.scout_scene(outing_selected_view("P -70"), st, deals=32, guard=produce.ProduceGuard())
     assert bad["recommendation"]["action"] == "wait_event_effects"
     assert bad["planned_tap"] is None
+
+
+def test_live_reread_event_tooltip_retries_2x_on_parsed_but_unmatched_3line_outing(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+
+    data = CONFIG.data
+    assert (data / "master/produce_hajime_legend.json").is_file()
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    source = data / "produce/evidence/20261214-193349-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    view = None
+    if source.is_file():
+        for raw in source.read_text().splitlines():
+            row = json.loads(raw)
+            if row.get("event") == "scene" and row.get("seq") == 33:
+                view = produce._as_view(row["scene"])
+                break
+    if view is None:
+        view = View(
+            [
+                El("text", (0.04, 0.03, 0.18, 0.04), "おでかけ"),
+                El("button", (0.79, 0.92, 0.17, 0.038), "早送り", "primary"),
+                El(
+                    "button",
+                    (0.1796, 0.374, 0.7444, 0.125),
+                    "最大体力の40％分回復 集中関係のスキルカードを選択して獲得 Pドリンク（SR以上）を選択して獲得",
+                    "secondary",
+                ),
+                El("button", (0.0741, 0.5177, 0.8537, 0.0583), "似合いそうですね", "secondary"),
+                El("button", (0.0556, 0.5958, 0.8907, 0.0594), "プレゼントしますよ", "primary"),
+                El("button", (0.0741, 0.676, 0.8537, 0.0583), "番大事な要素は？", "secondary"),
+            ],
+            ts=33.0,
+        )
+
+    def make_state():
+        st = produce.ProduceState(
+            run_id="outing-2x-reread",
+            week=3,
+            plan="センス",
+            family="parameter_buff",
+            stamina=35,
+            max_stamina=45,
+            p_points=180,
+        )
+        st.stats = dict(vo=200, da=300, vi=250)
+        st.stat_weights = dict(vo=0.75, da=1.29, vi=0.96)
+
+        def outing_view(selected=None, tip=None):
+            elems = [
+                El("text", (0.0926, 0.0365, 0.1241, 0.024), "おでかけ"),
+                El("button", (0.79, 0.92, 0.17, 0.038), "早送り", "primary"),
+                El("button", (0.0741, 0.5177, 0.8537, 0.0583), "似合いそうですね", "primary" if selected == 0 else "secondary"),
+                El("button", (0.0556, 0.5958, 0.8907, 0.0594), "プレゼントしますよ", "primary" if selected == 1 else "secondary"),
+                El("button", (0.0741, 0.676, 0.8537, 0.0583), "番大事な要素は？", "primary" if selected == 2 else "secondary"),
+            ]
+            if tip is not None:
+                elems.append(El("button", (0.1796, 0.374, 0.7444, 0.125), tip, "secondary"))
+            return View(elems, ts=31.0 if selected is None else 32.0)
+
+        r0 = produce.scout_scene(outing_view(), st, deals=32, guard=produce.ProduceGuard())
+        assert r0["screen"] == "event_choice"
+        st.history.append(r0)
+        r1 = produce.scout_scene(
+            outing_view(0, "最大体力の40%分回復 Pドリンク(SR以上)を選択して獲得 好調関係のスキルカードを選択して獲得"),
+            st,
+            deals=32,
+            guard=produce.ProduceGuard(),
+        )
+        assert r1["screen"] == "event_choice"
+        assert r1["recommendation"]["choice_index"] == 1
+        st.history.append(r1)
+        return st
+
+    offline = produce.scout_scene(view, make_state(), deals=32, guard=produce.ProduceGuard())
+    assert offline["screen"] == "event_choice"
+    assert offline["recommendation"]["action"] == "wait_event_effects"
+    assert offline["planned_tap"] is None
+
+    frame_calls = 0
+    reader_shapes = []
+    img = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    async def fake_frame():
+        nonlocal frame_calls
+        frame_calls += 1
+        return img
+
+    def fake_reader(crop):
+        reader_shapes.append(crop.shape)
+        if len(reader_shapes) == 1:
+            return {
+                "elements": [
+                    {
+                        "kind": "text",
+                        "box": [40, 30, 380, 90],
+                        "text": "最大体力の40％分回復 Pドリンク(SR以上）を選択て獲得 集中関係のスキルドを選択して獲得",
+                    }
+                ]
+            }
+        return {
+            "elements": [
+                {"kind": "text", "box": [40, 30, 300, 30], "text": "最大体力の40％分回復"},
+                {"kind": "text", "box": [40, 75, 420, 30], "text": "Pドリンク(SR以上）を選択して獲得"},
+                {"kind": "text", "box": [40, 120, 460, 30], "text": "集中関係のスキルカードを選択して獲得"},
+            ]
+        }
+
+    run = SimpleNamespace(frame=fake_frame, service=SimpleNamespace(reader=fake_reader))
+    live = asyncio.run(
+        produce._scout_live_scene(run, view, make_state(), deals=32, guard=produce.ProduceGuard())
+    )
+    assert frame_calls == 1
+    assert len(reader_shapes) == 2
+    assert reader_shapes[1][0] > reader_shapes[0][0]
+    assert reader_shapes[1][1] > reader_shapes[0][1]
+    assert live["screen"] == "event_choice"
+    rec = live["recommendation"]
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 2
+    assert live["planned_tap"] is not None
+    row1 = next(row for row in rec["ranked"] if row["choice_index"] == 1)
+    assert row1["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-activity-early-plan1-get_lesson_buff"
+    assert row1["score"] == 48.0
