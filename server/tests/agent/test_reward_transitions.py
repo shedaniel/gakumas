@@ -234,3 +234,49 @@ def test_w16_points_authority_is_narrow(fault):
         state.history.append(segment("170708")["history"][0])
     result = asyncio.run(p._scout_live_scene(SimpleNamespace(), view, state, 4, p.ProduceGuard()))
     assert not result["planned_tap"]
+
+
+@pytest.mark.parametrize("segment_id,step,week,expected", [
+    ("113350", 104, 4, "ビタミンドリンク"),
+    ("114313", 15, 5, "仲良しアルバム"),
+    ("114313", 39, 6, "ピークタイムフラッグ"),
+    ("114313", 58, 6, None),
+])
+def test_passive_reward_evidence(segment_id, step, week, expected):
+    root = next((ARCHIVE / "evidence").glob(f"20261213-{segment_id}-*Agitato*"), None)
+    if not root:
+        pytest.skip("private supervised run unavailable")
+    history = [json.loads(line) for line in (ARCHIVE / "runs" / f"{root.name}.jsonl").read_text().splitlines()]
+    with (root / "events.jsonl").open() as events:
+        scene = next(row["scene"] for line in events if (row := json.loads(line))["event"] == "scene"
+                     and row.get("step") == step)
+    v = p._as_view(scene)
+    state = p.ProduceState("offline", week=week)
+    state.history = [row for row in history if row["step"] < step]
+    if not expected:
+        state.deck = ["スリリング"]
+    guard = p.ProduceGuard()
+
+    def scout():
+        return asyncio.run(p._scout_live_scene(SimpleNamespace(), v, state, 4, guard))
+
+    report = scout()
+    tap = report["planned_tap"]
+    assert report["screen"] == "popup_reward" and p._anchored_tap(v, tap)
+    assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+    rec = report["recommendation"]
+    assert (rec.get("item") or rec.get("drink")) == expected
+    assert not rec.get("acquired_card")
+    state.history.append(dict(report, week=week, ts=v.ts))
+    v.ts += 1
+    assert not scout()["planned_tap"]
+    if not expected:
+        assert state.deck == ["スリリング"] and not state.items
+
+
+@pytest.mark.parametrize("control", ["購入する", "交換", "決定", "受け取る", "キャンセル", "選択してください"])
+def test_passive_reward_anchor_rejects_controls(control):
+    v = p.View([p.El("text", (.1, .2, .5, .05), "授業終了時"),
+                p.El("button", (.2, .6, .5, .1), control, "primary"),
+                p.El("text", (.1, .8, .5, .05), "好調5ターン")], 123)
+    assert not p._reward_line(v, {"parsed": {}, "recommendation": {"cues": ["pitem_popup"]}})

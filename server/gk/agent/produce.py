@@ -167,7 +167,6 @@ def _has_plan_mismatch(text: str, *, allow_single_char: bool = True) -> bool:
     if allow_single_char and compact in _PLAN_MISMATCH_SINGLE_CHAR_NOISE:
         return True
     return any(m in compact for m in _PLAN_MISMATCH_MARKERS)
-TAP_TO_NEXT_POINT: tuple[float, float] = (0.50, 0.895)
 # Hold duration (s) for the animated circular `生成` button on the end-of-produce `MEMORY` screen:
 # on Android ADB (30fps), the default 60ms `TAP_HOLD` (~1.8 frames) was delivered dead-center 6x
 # without triggering; both `adb.py` and `inputs.py` honor `"hold"` up to 0.5s.
@@ -179,7 +178,6 @@ MEMORY_GENERATE_RETRY_HOLD_S: float = 0.50
 # center (~0.762) smack inside that dead band; aiming at its upper/lower interior clears the band
 # while staying comfortably inside the button on both DMM PC and Android.
 COLOROS_HOMEGESTURE_DEAD_BAND_Y: tuple[float, float] = (0.744, 0.782)
-POPUP_DISMISS_POINT: tuple[float, float] = (0.50, 0.81)
 
 SCREEN_TYPES: tuple[str, ...] = (
     "danger",
@@ -3701,10 +3699,21 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
 
 
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
-    """Only a positive, visible reward message can replace a missing advance button."""
-    if v.dialog:
+    """A passive receipt needs an observed anchor, even when its name is unreadable."""
+    if v.dialog or len(v.all("tile")) > 1:
         return None
     primary = [e for e in v.all("button") if e.state == "primary"]
+    cues = (report.get("recommendation") or {}).get("cues", ())
+    blocked = ("選択", "決定", "受け取", "購入", "交換", "キャンセル", "使う", "捨てる",
+               "削除する", "除去", "更新", "支払", "確認", "ジュエル", "再挑戦", "SELECT")
+    if any(any(word in _clean(e.text).replace("選択時", "").upper() for word in blocked)
+           for e in v.elements):
+        return None
+    if "判定" in cues and not primary:
+        return next((e for e in v.elements if e.state != "dim" and _clean(e.text) == "判定"), None)
+    if "メモリー効果" in cues and not v.all("tile") and len(primary) == 2:
+        return next((e for e in primary if _clean(e.text) == "メモリー効果"
+                     and any(resolve.rules_canonical("card", b.text) for b in primary if b != e)), None)
     if primary:
         # Rainbow title strip on the earned item is itself detected as a primary button.
         item = report["parsed"].get("item")
@@ -3712,20 +3721,36 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                 and resolve.rules_canonical("item", item)
                 and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
             return primary[0]
+    if any(c in cues for c in ("card_popup", "pitem_popup")) and len(v.all("tile")) == 1:
+        tile = v.all("tile")[0]
+        name = resolve.rules_canonical("card", tile.text) if tile.text else None
+        titles = [e for e in v.all("text") if e.state != "dim" and _clean(e.text) == name]
+        if (name and len(titles) == 1 and len(primary) == 1 and _clean(primary[0].text) == name
+                and any("レッスン中1回" in _clean(e.text) for e in v.all("text"))):
+            return titles[0]
+    if primary:
         return None
     if "合格条件" in (report.get("recommendation") or {}).get("cues", ()):
         conditions = [e for e in v.elements if e.kind == "text" and "合格条件" in _clean(e.text)]
         if (len(conditions) == 1 and any(re.search(r"\d+位以内", _clean(e.text)) for e in v.elements)
                 and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル") for e in v.elements)):
             return conditions[0]
-    labels = [report["parsed"].get(k) for k in ("item", "acquired_card")]
+    labels = [_clean(report["parsed"].get(k) or "") for k in ("item", "acquired_card")]
+    if "card_popup" in cues and len(v.all("tile")) == 1:
+        markers = [e for e in v.elements if e.kind in ("text", "button") and e.state != "dim"
+                   and _clean(e.text).startswith("レッスン中1回")]
+        if len(markers) == 1 and any(_clean(e.text) == "NEW" for e in v.all("text")):
+            return markers[0]
     for e in v.elements:
         if e.kind not in ("text", "button") or e.state == "dim":
             continue
         text = _clean(e.text)
         if (any(word in text for word in ("獲得しました", "にチェンジ", "を強化しました", "獲得Pポイント",
+                                          "が強化されました", "を削除しました", "が削除されました",
                                           "が上昇しました", "上昇した!"))
-                or any(name and _clean(name) == text for name in labels)):
+                or any(c in _POST_PRODUCE_BANNER_MARKERS and _clean(c) in text for c in cues)
+                or any(name and (name == text or (len(text) == len(name)+1 and text[1:] == name
+                        and any(c in cues for c in ("card_popup", "pitem_popup")))) for name in labels)):
             return e
     return None
 
@@ -3876,12 +3901,16 @@ async def _next_pill(r: Run, v: View, below: float) -> El | None:
 
 def _last_reward_input(state: ProduceState) -> dict[str, Any] | None:
     """Only intervening unreadable reward frames may separate an input from its receipt."""
-    for event in reversed((state.prior_history + state.history)[-12:]):
-        if (event.get("week") != state.week or event.get("dry_run")
-                or event.get("screen") not in ("popup_reward", "event_choice", "card_pick")):
+    from itertools import chain, islice
+
+    recent = chain(reversed(state.history), reversed(state.prior_history))
+    for event in islice(recent, 240):
+        if event.get("week") != state.week or event.get("dry_run"):
             break
         if event.get("planned_tap"):
             return event
+        if event.get("screen") not in ("popup_reward", "event_choice", "unknown", "card_pick"):
+            break
     return None
 
 
@@ -3889,7 +3918,7 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     """A drink name and its exact rule in a post-lesson reveal, never a drink picker."""
     if (v.dialog or any(e.state == "primary" for e in v.all("button"))
             or not any("レッスン" in e.text for e in v.elements)
-            or not any("獲得Pポ" in _clean(e.text) or _clean(e.text) == "獲得P术" for e in v.elements)
+            or not any("獲得Pポ" in _clean(e.text) for e in v.elements)
             or any(any(word in _clean(e.text) for word in ("選択", "決定", "使う", "キャンセル", "交換", "受け取"))
                    for e in v.elements)):
         return None
@@ -3934,6 +3963,67 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     return title, name
 
 
+def _single_card_reveal(v: View, state: ProduceState) -> tuple[El, str] | None:
+    """Acknowledge a confirmed card only after the deck has gained exactly one copy."""
+    if (not state.campaign_origin or v.dialog or not any("中間まで" in e.text or "最終まで" in e.text or norm(e.text) in ("授業","おでかけ","特別指導","相談") for e in v.elements)
+            or any(any(t in norm(e.text) for t in ("キャンセル","決定","選択してください","使う","購入","チェンジ","受け取"))
+                   for e in v.elements)):
+        return None
+    cards=[e for e in v.all("tile") if e.tile_class=="card"]
+    if len(cards)!=1:
+        return None
+    card=cards[0]
+    titles=[e for e in v.all("button") if e.state in ("primary","secondary")
+            and e.box[1]>card.box[1]+card.box[3] and norm(e.text).removesuffix("+")==norm(card.text)]
+    if len(titles)!=1 or any(e!=titles[0] and e.state=="primary" for e in v.all("button")):
+        return None
+    title=titles[0]
+    name=resolve.rules_canonical("card",title.text)
+    if not name or card.text!=name.removesuffix("+") or norm(title.text)!=name:
+        return None
+    labels=[e for e in v.elements if e.kind in ("text","button") and e!=title and norm(e.text)==name]
+    if (len(labels)!=1 or not card.centre[1]<labels[0].centre[1]<title.centre[1]
+            or abs(card.centre[0]-title.centre[0])>card.box[2]/3
+            or not any(e.centre[1]>title.centre[1] and ("重複不可" in e.text or "レッスン中1回" in e.text)
+                       for e in v.all("text"))):
+        return None
+    prior = _last_reward_input(state)
+    if not prior or not prior.get("ts") or v.ts <= prior["ts"]:
+        return None
+    decision=prior.get("recommendation") or {}
+    before=prior.get("offer_deck")
+    if (prior.get("screen")=="card_pick" and decision.get("action")=="confirm_card"
+            and decision.get("pick")==name and before and state.deck.count(name)==before.count(name)+1):
+        return title, name
+    return None
+
+
+def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
+    """A just-confirmed drink can cover dialogue before the map opens."""
+    if (v.dialog or not state.campaign_origin or
+            any(any(word in _clean(e.text) for word in ("使う","選択","決定","キャンセル","受け取","交換","捨てる"))
+                for e in v.elements)):
+        return None
+    event = _last_reward_input(state)
+    if not event:
+        return None
+    rec=event.get("recommendation") or {}
+    if (event["screen"]!="drink_pick" or rec.get("action")!="confirm_drink"
+            or not event.get("ts") or event["ts"]>=v.ts or not rec.get("pick")
+            or _clean(event["planned_tap"].get("label",""))!="受け取る"):
+        return None
+    name=resolve.rules_canonical("drink",rec["pick"])
+    if not name or name not in state.drinks or state.drinks!=rec.get("resulting_drinks"):
+        return None
+    titles=[e for e in v.elements if _clean(e.text)==_clean(name) and e.kind in ("text","button")]
+    effect=(rulelang.drink_db().get(name) or {}).get("source_text",[])
+    if (len(titles)!=1 or not effect or any(e!=titles[0] and e.state=="primary" for e in v.all("button"))
+            or not all(any(_clean(e.text)==_clean(t) and e.centre[1]>titles[0].centre[1] for e in v.elements)
+                       for t in effect)):
+        return None
+    return titles[0],name
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     from gk.agent import training_debit
     if training_debit.success(v):
@@ -3968,8 +4058,14 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         best = (report.get("recommendation") or {}).get("best") or {}
         if previous and best.get("kind") == previous.get("kind") and report.get("planned_tap"):
             return _training_wait(report, "await transition after training action")
-    if report["screen"] in ("unknown", "event_choice") and not report.get("planned_tap"):
-        if receipt := _lesson_drink_receipt(v, state):
+    if report["screen"] in ("unknown","event_choice","popup_reward") and not report.get("planned_tap"):
+        if card := _single_card_reveal(v, state):
+            title, name = card
+            report.update(screen="popup_reward", recommendation={"action": "dismiss_popup",
+                          "acquired_card": name, "receipt_only": True},
+                          planned_tap={"label": title.text, "point": list(title.centre),
+                                       "reason": "acknowledge confirmed card reveal"})
+        elif receipt := _lesson_drink_receipt(v, state) or _accepted_drink_receipt(v, state):
             title, name = receipt
             report.update(screen="popup_reward", recommendation={"action": "dismiss_popup", "drink": name},
                           planned_tap={"label": title.text, "point": list(title.centre),
@@ -4091,8 +4187,34 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                     v.elements.append(box)
                     tap = report["planned_tap"] = {"label": box.text, "point": list(box.centre),
                                                    "reason": f"open detected {cue} reward box"}
+        if (report["screen"]=="setup_modal" and rec.get("modal")=="レンタル可能"
+                and state.slot20_done.get("step3_memory") and hasattr(r,"frame")):
+            from gk.agent import supervised
+            if supervised.rental_notice(v):
+                tap=report["planned_tap"]=None
+                if button:=await _next_pill(r,v,v.dialog.box[1]):
+                    v.elements.append(button)
+                    report["recommendation"]={"action":"dismiss_setup_modal","modal":"レンタル可能"}
+                    tap=report["planned_tap"]={"label":button.text,"point":list(button.centre),
+                        "reason":"confirm four verified owned memories without rental"}
         if tap and report["screen"] == "setup_wizard":
             action = rec.get("action")
+            if (action == "setup_next" and not _anchored_tap(v,tap)
+                    and rec.get("step") in {"step1_idol","step2_support","step3_memory"}
+                    and not v.dialog and hasattr(r,"frame") and getattr(getattr(r,"service",None),"reader",None)
+                    and not any(_clean(e.text)=="次へ" for e in v.elements)):
+                anchors = [e for e in v.elements if any(k in _clean(e.text) for k in
+                           ("アイドル選択","サポート選択","メモリー選択"))]
+                if len(anchors)==1 and (button:=await _next_pill(r,v,anchors[0].centre[1])):
+                    v.elements.append(button)
+                    tap.update(label=button.text, point=list(button.centre), reason="verified setup Next control")
+            if (action=="open_rental_picker" and rec.get("step")=="step2_support"
+                    and report["parsed"].get("empty_rental_slot") and not _anchored_tap(v,tap)
+                    and hasattr(r,"frame")):
+                from gk.agent import supervised
+                if add:=supervised.empty_rental_plus(v,await r.frame()):
+                    v.elements.append(add)
+                    tap.update(label=add.text,point=list(add.centre), reason="open confirmed empty rental slot")
             if action in ("next_setup_preset", "prev_setup_preset"):
                 swipe = _preset_swipe(v, rec.get("step") == "step3_memory", prev=action == "prev_setup_preset")
                 if swipe is not None:
@@ -4120,11 +4242,15 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             prior = _last_reward_input(state) or {}
             last = prior.get("recommendation") or {}
             label = _clean(report["planned_tap"]["label"])
-            if (rec["action"] == last.get("action") and (
-                    rec["action"] == "confirm_card"
-                    or (label in ("メモリー効果", "獲得Pポイント")
-                        and label == _clean(prior["planned_tap"].get("label", ""))
-                        and rec.get("memory_card") == last.get("memory_card")))):
+            same_label = label == _clean((prior.get("planned_tap") or {}).get("label", ""))
+            # Supply boxes open sequentially and have their own bounded loop guard.
+            gift = any(c in _SUPPLY_GIFT_CUES for c in rec.get("cues", ()))
+            same_receipt = rec == last or (
+                label in ("メモリー効果", "獲得Pポイント")
+                and rec.get("memory_card") == last.get("memory_card")
+            )
+            if rec["action"] == last.get("action") and (
+                    rec["action"] == "confirm_card" or (same_label and same_receipt and not gift)):
                 report.update(planned_tap=None, recommendation={"action": "wait_reward_transition"})
         return report
     badge = _schedule_badge(v)
@@ -5273,6 +5399,10 @@ def scout_scene(
             result["parsed"]["item"] = pitem_name
         card_popup_name = info.acquired_card if "card_popup" in info.cues else None
         if card_popup_name:
+            last = (_last_reward_input(st) or {}).get("recommendation") or {}
+            if last.get("action") == "dismiss_popup" and last.get("acquired_card") == card_popup_name:
+                result["recommendation"] = {"action": "wait_reward_transition"}
+                return result
             if state is not None and not legend_reward.is_receipt(st, card_popup_name):
                 # The Rust screen catalogue recognizes some trouble titles outside the rule DB.
                 # Preserve an explicit one-use receipt rather than guessing a similar named card.
@@ -5360,17 +5490,10 @@ def scout_scene(
                     "reason": f"advance post-produce banner ({cue})",
                 }
                 return result
-            result["planned_tap"] = {
-                "label": "TAPで次へ",
-                "point": list(TAP_TO_NEXT_POINT),
-                "reason": f"advance post-produce banner ({cue})",
-            }
-            return result
-        result["planned_tap"] = {
-            "label": "次へ",
-            "point": list(POPUP_DISMISS_POINT),
-            "reason": f"dismiss reward popup ({cue})",
-        }
+        line = _reward_line(v, result)
+        if line is not None:
+            result["planned_tap"] = {"label": line.text, "point": list(line.centre),
+                                     "reason": f"dismiss reward popup ({cue})"}
         return result
 
     if info.kind == "setup_modal":
@@ -7981,6 +8104,11 @@ async def produce_play(r: Run) -> str:
         first_view = await r.scene(what="verify entry screen")
         if supervised_live and not campaign_id:
             from gk.agent import day_reset
+            if supervised.challenge_explanation(first_view):
+                try:
+                    first_view = await supervised.leave_explanation(r, first_view, state, guard)
+                except ValueError as exc:
+                    return f"stopped safely: {exc}"
             if day_reset.is_title(first_view) or (day_reset.step(first_view) or (None,))[0] == "login":
                 try:
                     first_view = await supervised.from_title(r, first_view, state, guard)
@@ -7995,7 +8123,14 @@ async def produce_play(r: Run) -> str:
         verify_entry = has_records or "idol" in r.args or opening == "reopen"
         from gk.agent import training_debit
         from gk.agent import day_reset
-        if campaign_id and day_reset.completed(first_view):
+        if campaign_id and supervised_live and (supervised.final_setup(first_view)
+                                                or supervised.rental_notice(first_view)):
+            try:
+                supervised.restore_setup(data_dir, state, campaign_id, first_view)
+                opening = "recovered_setup"
+            except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
+                return f"stopped safely: unmatched pending setup ({exc})"
+        elif campaign_id and day_reset.completed(first_view):
             try:
                 day_reset.restore_completed(data_dir,state,campaign_id)
                 opening="recovered_shop"
@@ -8047,6 +8182,15 @@ async def produce_play(r: Run) -> str:
         elif opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
         if campaign_id:
+            if opening == "unknown":
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    if not (_lesson_drink_receipt(first_view, state) or _accepted_drink_receipt(first_view, state)
+                            or _single_card_reveal(first_view, state)):
+                        raise ValueError("missing matching reward transition")
+                    opening = "verified_receipt"
+                except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
+                    return f"stopped safely: unverified receipt ({exc})"
             if opening == "delete_pick":
                 from gk.agent import shop_cancel
                 try:
@@ -8057,10 +8201,11 @@ async def produce_play(r: Run) -> str:
                 if dry_run:
                     return "dry_run: matching unverified deletion, no cancellation sent"
                 opening = "recovered_shop"
-            if opening != "recovered_shop" and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
+            restored = opening in ("recovered_shop", "recovered_setup", "verified_receipt")
+            if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"
             try:
-                if opening != "recovered_shop":
+                if not restored:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: campaign verification failed ({exc})"
@@ -8074,7 +8219,7 @@ async def produce_play(r: Run) -> str:
                     return f"stopped safely: unable to verify final review ({exc})"
             if dry_run:
                 return "dry_run: matching campaign checkpoint"
-            resume_id = campaign_id
+            resume_id = "" if opening == "recovered_setup" else campaign_id
         elif opening in campaign_state.DIRECT_SCREENS and verify_entry:
             if not exact_idol(state.idol):
                 return "stopped safely: direct continuation requires an exact idol card"
@@ -8115,6 +8260,13 @@ async def produce_play(r: Run) -> str:
     try:
         for step_idx in range(1, max_steps + 1):
             v = first_view if step_idx == 1 and first_view is not None else await r.scene(what="produce screen")
+            if supervised_live and supervised.final_setup(v):
+                def fresh_recorded_setup(observation):
+                    raw = getattr(r.service,"scene_raw",{}) or {}
+                    receipt = raw.get("produce_frame") or {}
+                    return (observation.ts>v.ts and receipt.get("ts")==observation.ts
+                            and receipt.get("run_id")==state.run_id)
+                v=await r.scene(fresh_recorded_setup,"fresh recorded AP and boost evidence",timeout=20)
             if state.tokubetsu_pending_confirm:
                 from gk.agent import training_debit
                 if training_debit.present(v):

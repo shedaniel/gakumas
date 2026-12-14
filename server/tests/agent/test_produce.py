@@ -1464,7 +1464,7 @@ def test_popup_reward_and_real_two_step_drink_and_card_pickers():
     )
     rep_mem = produce.scout_scene(mem_popup)
     assert rep_mem["screen"] == "popup_reward"
-    assert rep_mem["planned_tap"]["point"] == list(produce.POPUP_DISMISS_POINT)
+    assert produce._anchored_tap(produce._as_view(mem_popup), rep_mem["planned_tap"])
 
     # NEW labels alone do not identify a drink tile.
     drink_unselected = _view(
@@ -3814,7 +3814,7 @@ def test_retry_confirm_modal_live_android_split_ocr_taps_end_produce_and_guard_b
 def test_post_exam_judgement_tap_to_next_banners_classify_as_popup_reward():
     """Exact live `判定 | 不合格 | TAPで次へ` banner (plus `判定 | 合格 | TAPで次へ`,
     dropped-prompt fallback, and `タップで次へ` / `タップして次へ` / `TAP TO NEXT` variants)
-    must classify as `popup_reward` (NEVER `event_choice`), tap the prompt or `(0.50, 0.895)`,
+    must classify as `popup_reward` (NEVER `event_choice`), tap the prompt or observed verdict,
     and pass `ProduceGuard.check_tap`.
     """
     live_fail_banner = {
@@ -3836,14 +3836,14 @@ def test_post_exam_judgement_tap_to_next_banners_classify_as_popup_reward():
     assert abs(rep_fail["planned_tap"]["point"][1] - 0.89525) < 0.002
     assert guard.check_tap(live_fail_banner, rep_fail["planned_tap"]["label"], rep_fail["planned_tap"]["reason"])["decision"] == "allow"
 
-    # Fallback when OCR drops `TAPで次へ`: `判定` + `不合格` still taps `(0.50, 0.895)`.
+    # Fallback when OCR drops `TAPで次へ`: `判定` + `不合格` still has a visible anchor.
     fail_no_prompt = {
         "ts": 801.0,
         "elements": [e for e in live_fail_banner["elements"] if e["text"] != "TAPで次へ"],
     }
     rep_no_prompt = produce.scout_scene(fail_no_prompt, guard=guard)
     assert rep_no_prompt["screen"] == "popup_reward"
-    assert rep_no_prompt["planned_tap"]["point"] == list(produce.TAP_TO_NEXT_POINT)
+    assert produce._anchored_tap(produce._as_view(fail_no_prompt), rep_no_prompt["planned_tap"])
     assert guard.check_tap(fail_no_prompt, rep_no_prompt["planned_tap"]["label"], rep_no_prompt["planned_tap"]["reason"])["decision"] == "allow"
 
     # `判定 | 合格 | TAPで次へ` pass banner.
@@ -4940,7 +4940,7 @@ def test_produce_play_stops_safely_after_four_consecutive_no_planned_tap(tmp_pat
 def test_week1_live_pitem_reveal_classifies_as_popup_reward_and_records_item():
     """Exact live Week 1 support-event P-item reveal (`?美鈴からの贈り物`, whose effect text
     mentions `ボーカルSPレッスン終了時`) must classify as `popup_reward` (`pitem_popup`),
-    NEVER `week_schedule`, tap `POPUP_DISMISS_POINT` (allowed by `ProduceGuard`), and
+    NEVER `week_schedule`, tap a visible reward line (allowed by `ProduceGuard`), and
     record `美鈴からの贈り物` into `state.items`.
     """
     raw_items = [
@@ -4971,8 +4971,7 @@ def test_week1_live_pitem_reveal_classifies_as_popup_reward_and_records_item():
     assert rep["recommendation"]["item"] == "美鈴からの贈り物"
     assert state.items == ["美鈴からの贈り物"]
     assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "次へ"
-    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert produce._anchored_tap(live_pitem, rep["planned_tap"])
 
     # ProduceGuard must allow the planned dismissal tap cleanly.
     audit = guard.check_tap(live_pitem, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
@@ -4999,7 +4998,7 @@ def test_week1_live_pitem_reveal_classifies_as_popup_reward_and_records_item():
     assert rep_name_only["screen"] == "popup_reward"
     assert "pitem_popup" in rep_name_only["screen_info"]["cues"]
     assert st2.items == ["美鈴からの贈り物"]
-    assert rep_name_only["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert produce._anchored_tap(no_trigger_pitem, rep_name_only["planned_tap"])
 
 
 def test_hud_only_screen_without_schedule_actions_is_not_week_schedule():
@@ -5024,7 +5023,7 @@ def test_hud_only_screen_without_schedule_actions_is_not_week_schedule():
 def test_week1_live_trouble_card_reveal_classifies_as_popup_reward_and_records_card():
     """Exact live Week 1 `授業` trouble-card (`眠気`) acquisition reveal overlay must
     classify as `popup_reward` (`card_popup`), append `"眠気"` to `state.deck`, plan a
-    `ProduceGuard`-approved tap at `POPUP_DISMISS_POINT`, and never fall through to `unknown`.
+    `ProduceGuard`-approved tap at a visible reward line, and never fall through to `unknown`.
     """
     raw_items = [
         ("button", "授業", [0.044, 0.029, 0.222, 0.092]),
@@ -5057,9 +5056,8 @@ def test_week1_live_trouble_card_reveal_classifies_as_popup_reward_and_records_c
     assert len(state.deck) == deck_before + 1
     assert state.deck[-1] == "眠気"
     assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "次へ"
     assert rep["planned_tap"]["reason"] == "dismiss reward popup (card_popup)"
-    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert produce._anchored_tap(live_trouble, rep["planned_tap"])
 
     audit = guard.check_tap(live_trouble, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
     assert audit["decision"] == "allow"
@@ -5110,7 +5108,7 @@ def test_skill_card_reveal_overlay_classifies_as_popup_reward_without_stealing_p
     assert rep["parsed"]["acquired_card"] == "魅惑の視線"
     assert rep["recommendation"]["acquired_card"] == "魅惑の視線"
     assert st.deck[-1] == "魅惑の視線"
-    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert produce._anchored_tap(skill_reveal, rep["planned_tap"])
     assert guard.check_tap(skill_reveal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
     # Real `card_pick` with `受け取る` button + HUD + single highlighted card must remain `card_pick`.
@@ -5717,7 +5715,7 @@ def test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant():
     """Exact live Week 15 `眠気` reveal overlay (with `日本の授業って` subtitle and split
     `レッスン中1回` / `眠気` buttons) AND the `因眠気` OCR icon-prefix variant must
     classify as `popup_reward` (`card_popup`), record `acquired_card == "眠気"`, plan
-    a `ProduceGuard`-approved tap at `POPUP_DISMISS_POINT`, and never steal real
+    a `ProduceGuard`-approved tap at a visible reward line, and never steal real
     `event_choice` screens.
     """
     live_w15 = View(
@@ -5744,7 +5742,7 @@ def test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant():
     assert rep["recommendation"]["acquired_card"] == "眠気"
     assert st.deck[-1] == "眠気"
     assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert produce._anchored_tap(live_w15, rep["planned_tap"])
     assert (
         guard.check_tap(live_w15, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
         == "allow"
@@ -5773,7 +5771,7 @@ def test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant():
     assert rep_prefix["recommendation"]["acquired_card"] == "眠気"
     assert st_prefix.deck[-1] == "眠気"
     assert rep_prefix["planned_tap"] is not None
-    assert rep_prefix["planned_tap"]["point"] == pytest.approx(list(produce.POPUP_DISMISS_POINT), abs=1e-4)
+    assert produce._anchored_tap(live_w15_prefix, rep_prefix["planned_tap"])
     assert (
         guard.check_tap(
             live_w15_prefix,

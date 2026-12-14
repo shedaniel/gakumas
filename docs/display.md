@@ -548,7 +548,15 @@ A memory tile with orange corner brackets can close the picker when tapped again
 ### Delayed Produce image receipts
 
 In segment 110136 on December 13, several unlinked PNGs had modification times just after observations missing their image links. This timing is consistent with delayed writes but does not prove individual frame identity. The 75 ms deadline could expire while the encoder continued in the background. Replaying the archived AP setup with a 130 ms injected delay reproduced the condition. Full mode now waits up to 600 ms for the same request. The supervised AP check still requires the exact scene timestamp and image digest. Never pair old PNGs by filename order or modification time.
+
+During the December 13 Dance setup the bright orange Next on the idol page was missing from the full OCR, but readable from the detected button. The memory-rental prompt showed the same failure. The empty friend rental cell showed a white plus even while OCR classified the background as dim. The corrected setup recorded 100 → 80 AP with both gray boost controls off and both inventories at 54.
+
+In week 1, a confirmed whey receipt appeared above a dialogue, causing an event-choice classification. Its exact title, effect, prior confirmation and current inventory resolved the receipt. A school preview concatenated its second and third lines in reverse order; without layout-grounded parsing, the controller leaves the unreadable choice unresolved and waits rather than permuting fragments. In week 2 a support reward and two skill selections all used similar rainbow banners. Both the tile caption and the lower banner can look like buttons. Only the title below the whole tile is an acknowledgment target.
+
+On December 13, segment 114313 step 58 showed スリリング already in the deck. The title strip looked like a primary control and 授業終了時 suggested a P-item reveal. Waiting for a canonical item name stalled this passive screen. The effect line was visible. Step 15 shows that 選択時 inside a passive effect describes a trigger, while 選択してください asks for a choice.
+
 The December 13 W8 shop receipt (114945 scene 176) grouped 視線の基本 and its effects into a single secondary button. Searching text alone missed the title. A matching tile above the question belongs to the faded picker and cannot establish the debit target.
+
 December 13 W9 segment 115841 showed レッスン中1回 below エキサイト+ effects. The master stores this restriction separately from the effects. Counting the restriction as an extra effect incorrectly rejected the selected card.
 The December 13 W9 picker (120342) read パラメー 40 タ+ as one control. An exact label reconstructed around its single matching price is valid in that option column. A conflicting price still blocks the review.
 W9 120505 recognized the static settings hint as 「メニュ>設定」からいつでも変更できます。 The typed Rust guard recognizes this exact static footnote. The unchanged Rust check still rejects a wrong projected balance.
@@ -560,6 +568,8 @@ In 123424 the orange generation icon read as û between 位置に and 生成. Th
 The W9 一発勝負+ receipt (123527) wrapped 生成 onto the next line and merged its two restriction labels. The controller joins these specific adjacent text fragments and splits the two words for both receipt checks. The detected tile alias 発勝負 requires the full matching 一発勝負+ title.
 A full-HP drink warning in 124035 prefixed Pドリンク詳細 with a middle dot on the dim detail sheet. Both spellings identify the detail only when the drink name is independently matched.
 The W10 124853 card inventory took more than ten seconds to produce a fresh OCR read after switching to list mode. The controller now allows thirty seconds for a new matching list without a second toggle.
+
+A checked decline control without named drink tiles does not identify which drink is offered. The cropped `47_pdrink_3pick_full.jpg` OCR case now waits for named tiles with either a full or empty inventory. It cannot justify a blind first-slot selection or an automatic decline.
 W10 T1 segment 125245 printed 大胆不敵++ after temporary reinforcement. Full-frame exam slot alignment now uses the same known + variant as the card strip when ++ has no independent rule. A base-card disagreement still blocks alignment.
 Segment 125819 rejected stale SKIP reads for five seconds after playing a card. The fresh-scene wait now permits twenty seconds, still requiring one enabled SKIP with no dialog.
 W10 Legend comparison in 130306 failed after a fresh observation. Detector tile order can vary on an unchanged screen. The controller compares the sorted set of unique canonical card names, then uses fresh tile positions. A missing or different offer still invalidates the comparison.

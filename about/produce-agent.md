@@ -279,8 +279,16 @@ The memory search rechecks that the picker is still visible after every inspecte
 
 Memory setup checks likely matches first using the small card picture. Different memories can share the same picture, so the controller still verifies the selected memory using its details. It avoids tapping the orange selection twice because that can accept an unwanted memory.
 
+The monitored Dance campaign entered with all five owned supports and four intended memories. It used one friend support and continued without renting a memory. The game displayed 100 → 80 AP and both boost controls were verified off.
+
+To resume before spending AP, the agent checks the last recording against the saved run and the four intended memories. It stops if a prior start attempt is possible or if the final screen loses an upgrade mark. It checks both boost switches again on a fresh recorded screen.
+
+Classroom icons and wrapped text can obscure an effect. The agent waits when it cannot identify the choice. It can acknowledge a recognizable reward message once, even if the reward name is unreadable. A schedule tap alone never proves the agent received a card or drink. A second announcement of a confirmed choice adds nothing to inventory.
+
 When the shop groups a card name and its effects on one line, the controller checks the printed name against the card image inside that same confirmation panel before approving the expected P-point cost. Interrupted payments still require cancellation.
+
 Training before the midterm now checks the selected visit against the controller’s schedule history. It uses the same card, price and balance checks as training before the final exam.
+
 ### Comparing decisions through the end of Produce
 
 The simulator can compare choices from the same observed position through the final evaluation, including runs that fail an exam. For example, buying a card can help a later medal activate, while keeping points can fund training. It gives every choice the same set of possible futures and uses the regular simulation policy for later decisions. The results depend on the recorded position and how accurately the simulator predicts future offers. The [Week 8 check](../docs/setup.md#check-produce-settlement-comparisons) uses a synthetic shop.
