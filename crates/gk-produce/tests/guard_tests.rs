@@ -2040,6 +2040,64 @@ fn special_guidance_allows_picker_but_requires_typed_payment() {
     }
 }
 
+#[test]
+fn week_schedule_special_guidance_preview_tooltip_allows_select_only() {
+    let w9_select = vec![
+        SceneItem::with_box("button", "中間まで 1週", [0.0444, 0.0187, 0.2222, 0.0917])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "300 審查基準", [0.7352, 0.0187, 0.2222, 0.0917])
+            .with_state("secondary"),
+        SceneItem::with_box("icon", "P手帳", [0.8241, 0.4844, 0.1296, 0.0917]),
+        SceneItem::with_box(
+            "button",
+            "スキルカードをカスタマイズできます。 Pポイントを消費し、強化済みの",
+            [0.1926, 0.624, 0.6167, 0.0625],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "45/45", [0.4574, 0.0406, 0.1407, 0.0281]),
+        SceneItem::with_box("text", "370", [0.5111, 0.0729, 0.1, 0.0312]),
+        SceneItem::with_box("text", "/3000", [0.25, 0.5604, 0.1111, 0.025]),
+        SceneItem::with_box("text", "SELECT", [0.4407, 0.8458, 0.1056, 0.0187]),
+    ];
+
+    let dec = check_tap(
+        &w9_select,
+        "SELECT",
+        "confirm schedule action on detected tile above SELECT",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed, "expected allow for W9 SELECT, got {:?}", dec.block_reason);
+    assert_eq!(dec.decision, "allow");
+
+    // Any payment prompt wording or confirm/cancel control must still block as `blind_confirm`.
+    for ctrl in ["実行する", "決定", "キャンセル"] {
+        let mut with_ctrl = w9_select.clone();
+        with_ctrl.push(SceneItem::new("button", ctrl));
+        let blk = check_tap(&with_ctrl, "SELECT", "confirm", GuardPolicy::strict());
+        assert!(!blk.allowed, "presence of `{ctrl}` must restore training guard");
+        assert_eq!(blk.category.as_deref(), Some("blind_confirm"));
+    }
+
+    let mut prompt_text = w9_select.clone();
+    prompt_text[3] = SceneItem::new("button", "Pポイントを消費してカスタマイズしますか？");
+    let blk_prompt = check_tap(&prompt_text, "SELECT", "confirm", GuardPolicy::strict());
+    assert!(!blk_prompt.allowed);
+    assert_eq!(blk_prompt.category.as_deref(), Some("blind_confirm"));
+
+    let mut with_dlg = w9_select.clone();
+    with_dlg.push(SceneItem::with_box("dialog", "カスタマイズ確認", [0.1, 0.7, 0.8, 0.2]));
+    let blk_dlg = check_tap(&with_dlg, "SELECT", "confirm", GuardPolicy::strict());
+    assert!(!blk_dlg.allowed);
+    assert_eq!(blk_dlg.category.as_deref(), Some("blind_confirm"));
+
+    // Hard danger keywords on the same screen must still hard-block as `jewel_spend`.
+    let mut with_jewel = w9_select;
+    with_jewel.push(SceneItem::text("無償ジュエル"));
+    let blk_jewel = check_tap(&with_jewel, "SELECT", "confirm", GuardPolicy::strict());
+    assert!(!blk_jewel.allowed);
+    assert_eq!(blk_jewel.category.as_deref(), Some("jewel_spend"));
+}
+
 fn setup_step_scene(header: &str, preset: Option<&str>) -> Vec<SceneItem> {
     let mut items = vec![
         SceneItem::with_box("button", header, [0.05, 0.07, 0.25, 0.03]),

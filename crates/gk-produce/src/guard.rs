@@ -2179,12 +2179,37 @@ fn check_tap_inner(
     let (norm_items, dialog_indices) = prepare_items(items);
     let (mut report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
+    let is_schedule_training_tooltip = |it: &NormItem<'_>| {
+        let text = &it.norm_text;
+        dialog_indices.is_empty()
+            && it.kind != "dialog"
+            && text.contains("カスタマイズできます")
+            && !text.contains("確認")
+            && !text.contains("実行")
+            && !text.contains("しますか")
+            && !text.contains("消費して")
+            && !norm_items.iter().any(|other| {
+                let o = &other.norm_text;
+                o == "実行する"
+                    || o == "決定"
+                    || o == "決定する"
+                    || o == "カスタマイズする"
+                    || o.contains("キャンセル")
+            })
+            && norm_items.iter().any(|other| {
+                let o = &other.norm_text;
+                o == "SELECT" || o == "SELEC" || o == "P手帳" || o.contains("特別指導")
+            })
+    };
     let training = norm_items.iter().any(|it| {
         let text = &it.norm_text;
         text.contains("カスタマイズ実行確認")
             || text.contains("カスタマイズ確認")
             || (it.kind == "dialog" && text == "カスタマイズする")
-            || (text.contains("カスタマイズ") && text.contains("消費") && text.contains("Pポイント"))
+            || (text.contains("カスタマイズ")
+                && text.contains("消費")
+                && text.contains("Pポイント")
+                && !is_schedule_training_tooltip(it))
     });
     if training {
         // Never grant a broader purchase or deletion exception on this screen.

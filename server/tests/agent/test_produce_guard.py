@@ -202,6 +202,35 @@ def test_blind_confirm_blocked_on_caution_keywords_and_unexpected_dialogs():
         check_tap(plain_buy, "購入", "buy outside 相談")
 
 
+def test_week_schedule_special_guidance_tooltip_allows_select_only():
+    w9_select = _view(
+        ("button", "中間まで 1週"),
+        ("button", "300 審查基準"),
+        ("icon", "P手帳"),
+        ("button", "スキルカードをカスタマイズできます。 Pポイントを消費し、強化済みの"),
+        ("text", "45/45"),
+        ("text", "370"),
+        ("text", "/3000"),
+        ("text", "SELECT"),
+    )
+    assert check_tap(w9_select, "SELECT", "confirm schedule action on detected tile above SELECT")["decision"] == "allow"
+
+    with_confirm = _view(*[(e.kind, e.text) for e in w9_select.elements], ("button", "実行する"))
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(with_confirm, "SELECT", "confirm schedule action")
+    assert exc.value.category == "blind_confirm"
+
+    prompt = _view(
+        ("button", "中間まで 1週"),
+        ("icon", "P手帳"),
+        ("button", "Pポイントを消費してカスタマイズしますか？"),
+        ("text", "SELECT"),
+    )
+    with pytest.raises(GuardBlocked) as exc2:
+        check_tap(prompt, "SELECT", "confirm schedule action")
+    assert exc2.value.category == "blind_confirm"
+
+
 def test_safe_produce_gameplay_screens_never_false_positive():
     # Battle / result screen with `TAP` (must not match `AP`) and card text `消費体力減少`.
     battle = _view(
