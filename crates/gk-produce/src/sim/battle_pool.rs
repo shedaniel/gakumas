@@ -61,7 +61,8 @@ impl SimState<'_> {
             .as_ref()
             .is_none_or(|p| p.exceptions != exceptions)
         {
-            let slot = memo::active().map(|m| m.prepared.slot(format!("{exceptions:?}")));
+            let slot =
+                memo::active().map(|m| m.prepared.slot(memo::PreparedKey(exceptions.clone())));
             let build = || {
                 let (pool, exception_ids) = CardPool::build(&exceptions, &self.env.cards);
                 Arc::new(Prepared {

@@ -1,6 +1,12 @@
 //! Compare observed, mutually exclusive choices using the ordinary Produce runner.
 use super::*;
 use early_shop::future_deck::Action;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+const RACE_BATCH: usize = 4;
+const RACE_MIN_SEEDS: usize = 8;
+const RACE_Z: f64 = 2.58;
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -39,6 +45,12 @@ pub struct Request {
     workers: Option<usize>,
     #[serde(default)]
     training_used: HashSet<usize>,
+    /// Opt-in paired sequential racing across root choices (default `false` for bit-exact full evaluation).
+    #[serde(default)]
+    race_choices: bool,
+    /// Optional path to a `produce_value.json` MLP for unbiased control-variate diagnostics.
+    #[serde(default)]
+    value_model_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,12 +109,13 @@ enum Choice {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub best_index: usize,
     pub ranked: Vec<Estimate>,
 }
-#[derive(Serialize)]
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Estimate {
     pub index: usize,
     pub mean_grade: f64,
@@ -111,6 +124,14 @@ pub struct Estimate {
     pub win_rate_vs_base: f64,
     pub grades: Vec<i32>,
     pub passes: usize,
+    #[serde(default)]
+    pub seeds_evaluated: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub eliminated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cv_mean_grade: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cv_paired_se: Option<f64>,
 }
 
 fn invalid(reason: &str) -> ProduceError {
@@ -118,6 +139,18 @@ fn invalid(reason: &str) -> ProduceError {
 }
 
 impl Choice {
+    fn is_fast_root(&self) -> bool {
+        match self {
+            Self::Save | Self::Change { .. } | Self::Item { .. } | Self::Event { .. } => true,
+            Self::Card { price, .. }
+            | Self::Upgrade { price, .. }
+            | Self::Delete { price, .. }
+            | Self::Drink { price, .. } => *price == 0,
+            Self::Activity { name } => name == "rest",
+            Self::Reroll { .. } | Self::Training { .. } => false,
+        }
+    }
+
     fn apply(&self, s: &mut SimState) -> Result<(), ProduceError> {
         let week = s.week;
         match self {
@@ -239,7 +272,269 @@ impl Choice {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum CanonicalChoice {
+    Save,
+    Reroll {
+        allow_skip: bool,
+        family: Option<String>,
+    },
+    Card {
+        name: String,
+        price: i32,
+    },
+    Change {
+        run_start: usize,
+        name: String,
+    },
+    Upgrade {
+        run_start: usize,
+        price: i32,
+    },
+    Delete {
+        run_start: usize,
+        price: i32,
+    },
+    Activity {
+        name: String,
+    },
+    Training {
+        run_start: usize,
+        picks: Vec<usize>,
+        price: i32,
+    },
+    Item {
+        name: String,
+        price: i32,
+    },
+    Drink {
+        name: String,
+        index: Option<usize>,
+        price: i32,
+    },
+    Event {
+        stats: [i32; 3],
+        hp: i32,
+        points: i32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreSimKey {
+    Choice(CanonicalChoice),
+    /// Deterministic post-root state immediately preceding the final exam week.
+    FinalExam(Box<memo::WeekKey>),
+}
+
+impl Hash for PreSimKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Choice(c) => c.hash(state),
+            Self::FinalExam(k) => k.hash(state),
+        }
+    }
+}
+
 impl Request {
+    fn contiguous_untrained_run_start(&self, observed: &SimState<'_>, index: usize) -> usize {
+        if index >= observed.deck.len()
+            || observed.trained.contains_key(&index)
+            || self.training_used.contains(&index)
+        {
+            return index;
+        }
+        let target = &observed.deck[index];
+        let mut start = index;
+        while start > 0
+            && observed.deck[start - 1] == *target
+            && !observed.trained.contains_key(&(start - 1))
+            && !self.training_used.contains(&(start - 1))
+        {
+            start -= 1;
+        }
+        start
+    }
+
+    /// Compute a provably bit-exact pre-simulation equivalence key for choice `index`.
+    /// Returns `None` if the choice may be invalid (so it runs individually and reports errors).
+    fn pre_sim_key(&self, observed: &SimState<'_>, index: usize) -> Option<PreSimKey> {
+        let env = observed.env;
+        let next_week = observed.week + 1;
+        let final_exam_next = next_week == env.master.final_week()
+            && env
+                .master
+                .week_schedule(next_week)
+                .is_some_and(|sc| sc.steps.iter().any(|st| st == "final_exam"));
+
+        let choice = &self.choices[index];
+
+        // At W17 (immediately before W18 final exam), any deterministic, trigger-free root choice
+        // can be projected directly onto its canonical W18 final-exam entry key (handling e.g.
+        // `save == rest`, `save == event { hp: 25 }`, `save == event { points: 50 }`, and
+        // trigger-free self-drink replacement).
+        if final_exam_next {
+            let deterministic_trigger_free = match choice {
+                Choice::Save | Choice::Event { .. } => true,
+                Choice::Activity { name } if name == "rest" => {
+                    !observed.has_active_trigger(MapEvent::Rest)
+                }
+                Choice::Drink { price: 0, .. } => !observed.has_active_trigger(MapEvent::DrinkGet),
+                _ => false,
+            };
+            if deterministic_trigger_free {
+                let mut probe = observed.clone();
+                if choice.apply(&mut probe).is_ok() {
+                    probe.week = next_week;
+                    return Some(PreSimKey::FinalExam(Box::new(memo::WeekKey::from_state(
+                        &probe,
+                        self.config.base_sp_rate,
+                        None,
+                    ))));
+                }
+                return None;
+            }
+        }
+
+        let canonical = match choice {
+            Choice::Save => CanonicalChoice::Save,
+            Choice::Reroll { allow_skip, family } => {
+                if observed.rerolls_left == 0 {
+                    return None;
+                }
+                CanonicalChoice::Reroll {
+                    allow_skip: *allow_skip,
+                    family: family.clone(),
+                }
+            }
+            Choice::Card { name, price } => {
+                if !(0..=observed.p_points).contains(price) || !env.cards.contains_key(name) {
+                    return None;
+                }
+                CanonicalChoice::Card {
+                    name: name.clone(),
+                    price: *price,
+                }
+            }
+            Choice::Change { index: idx, name } => {
+                if *idx >= observed.deck.len() || !env.cards.contains_key(name) {
+                    return None;
+                }
+                CanonicalChoice::Change {
+                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    name: name.clone(),
+                }
+            }
+            Choice::Upgrade { index: idx, price } => {
+                if *idx >= observed.deck.len()
+                    || !(0..=observed.p_points).contains(price)
+                    || !can_upgrade(env, &observed.deck[*idx])
+                {
+                    return None;
+                }
+                CanonicalChoice::Upgrade {
+                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    price: *price,
+                }
+            }
+            Choice::Delete { index: idx, price } => {
+                if *idx >= observed.deck.len() || !(0..=observed.p_points).contains(price) {
+                    return None;
+                }
+                CanonicalChoice::Delete {
+                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    price: *price,
+                }
+            }
+            Choice::Activity { name } => CanonicalChoice::Activity { name: name.clone() },
+            Choice::Training {
+                index: idx,
+                picks,
+                price,
+            } => {
+                if *idx >= observed.deck.len() || self.training_used.contains(idx) {
+                    return None;
+                }
+                CanonicalChoice::Training {
+                    run_start: self.contiguous_untrained_run_start(observed, *idx),
+                    picks: picks.clone(),
+                    price: *price,
+                }
+            }
+            Choice::Item { name, price } => {
+                if !(0..=observed.p_points).contains(price) || !env.items.contains_key(name) {
+                    return None;
+                }
+                CanonicalChoice::Item {
+                    name: name.clone(),
+                    price: *price,
+                }
+            }
+            Choice::Drink { name, index: slot, price } => {
+                if !(0..=observed.p_points).contains(price) || !env.drinks.contains_key(name) {
+                    return None;
+                }
+                if let Some(i) = *slot {
+                    if i >= observed.drinks.len() {
+                        return None;
+                    }
+                    // Replacing a held drink with the exact same drink at price 0 is a no-op
+                    // whenever no active DrinkGet trigger can fire.
+                    if *price == 0
+                        && observed.drinks[i] == *name
+                        && !observed.has_active_trigger(MapEvent::DrinkGet)
+                    {
+                        return Some(PreSimKey::Choice(CanonicalChoice::Save));
+                    }
+                } else if observed.drinks.len() >= DEFAULT_MAX_DRINK_SLOTS {
+                    return None;
+                }
+                CanonicalChoice::Drink {
+                    name: name.clone(),
+                    index: *slot,
+                    price: *price,
+                }
+            }
+            Choice::Event { stats, hp, points } => {
+                if *points < -observed.p_points || *hp < -observed.stamina {
+                    return None;
+                }
+                let eff_hp = (observed.stamina + *hp).clamp(0, observed.max_stamina) - observed.stamina;
+                if *stats == [0, 0, 0] && eff_hp == 0 && *points == 0 {
+                    CanonicalChoice::Save
+                } else {
+                    CanonicalChoice::Event {
+                        stats: *stats,
+                        hp: eff_hp,
+                        points: *points,
+                    }
+                }
+            }
+        };
+        Some(PreSimKey::Choice(canonical))
+    }
+
+    /// Partition choices into exact equivalence classes before running any campaign.
+    /// Returns `(rep_of, unique_reps)` where `rep_of[i] <= i` and `unique_reps` lists
+    /// each distinct representative in input order.
+    fn equivalence_classes(&self, observed: &SimState<'_>) -> (Vec<usize>, Vec<usize>) {
+        let mut seen: HashMap<PreSimKey, usize> = HashMap::with_capacity(self.choices.len());
+        let mut rep_of = Vec::with_capacity(self.choices.len());
+        let mut unique = Vec::with_capacity(self.choices.len());
+        for i in 0..self.choices.len() {
+            if let Some(key) = self.pre_sim_key(observed, i) {
+                if let Some(&rep) = seen.get(&key) {
+                    rep_of.push(rep);
+                    continue;
+                }
+                seen.insert(key, i);
+            }
+            rep_of.push(i);
+            unique.push(i);
+        }
+        (rep_of, unique)
+    }
+
     fn apply_root(&self, index: usize, s: &mut SimState) -> Result<(), ProduceError> {
         let root = &self.choices[index];
         root.apply(s)?;
@@ -415,69 +710,145 @@ impl Request {
 // Seed, reward, environment, model and immutable configuration are scoped by
 // the cache. Shelf and training exclusions expire inside apply_root. Include
 // the remaining mutable state, excluding derived pool and write-only traces.
-fn continuation_key(s: &SimState<'_>) -> String {
-    format!(
-        "{:?}",
-        (
-            (
-                s.seed,
-                s.week,
-                s.rng,
-                s.world_rng,
-                s.proc_rng,
-                s.decision_counter,
-                &s.event_weeks
-            ),
-            (
-                s.stats,
-                &s.support,
-                s.stamina,
-                s.max_stamina,
-                s.min_hp_reached,
-                s.p_points
-            ),
-            (
-                &s.deck,
-                &s.trained,
-                &s.custom_rules,
-                &s.custom_picks,
-                &s.drinks,
-                &s.held_items,
-                s.signature_item_upgraded
-            ),
-            (
-                s.rests_used,
-                s.upgrade_count,
-                s.delete_count,
-                s.custom_count,
-                s.rerolls_left,
-                s.triggers
-            ),
-            (
-                &s.support_events,
-                &s.trig_counts,
-                &s.item_triggers,
-                &s.item_counts,
-                &s.exam_log
-            ),
-            (
-                s.lesson_pp_base,
-                s.lesson_stat,
-                s.projecting,
-                s.activity_sp,
-                s.deck_sp,
-                s.activity_validation,
-                &s.activity_decision
-            ),
-            (
-                s.deck_decisions,
-                s.deck_overrides,
-                s.deck_failures,
-                &s.challenge,
-                &s.textbook_lesson_effects
-            ),
-        )
-    )
+fn continuation_key(s: &SimState<'_>) -> memo::ContinuationKey {
+    memo::ContinuationKey::from_state(s)
+}
+
+fn cheap_control_value(
+    observed: &SimState<'_>,
+    r: &Request,
+    choice_idx: usize,
+    seed: u64,
+    value_model: &value_cv::ProduceValueModel,
+) -> f64 {
+    let mut s = observed.clone();
+    s.seed = seed;
+    s.event_weeks.clear();
+    s.begin_week(r.week);
+    s.schedule_support_events();
+    if r.choices[choice_idx].is_fast_root() {
+        let _ = r.choices[choice_idx].apply(&mut s);
+    }
+    let next_week = r.week + 1;
+    if next_week < observed.env.master.final_week() {
+        s.begin_week(next_week);
+    }
+    value_model.predict_state(&s)
+}
+
+fn run_batch<'a>(
+    r: &Request,
+    worlds: &[(SimState<'a>, Option<&'a str>)],
+    seed_range: std::ops::Range<usize>,
+    active_reps: &[usize],
+    workers_limit: Option<usize>,
+) -> Result<Vec<Vec<(i32, bool)>>, ProduceError> {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let batch_seeds = seed_range.len();
+    let m = active_reps.len();
+    let jobs = batch_seeds * m;
+    if jobs == 0 {
+        return Ok(vec![Vec::new(); m]);
+    }
+    let workers = workers_limit
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+        .clamp(1, jobs);
+    let seed_offset = seed_range.start;
+    // Drop each seed's memo as soon as all its active jobs have claimed a reference.
+    let caches: Vec<_> = (0..batch_seeds)
+        .map(|_| Mutex::new((m, Some(Arc::new(memo::Memo::default())))))
+        .collect();
+    let run = |job: usize| {
+        let local_seed = job / m;
+        let choice_pos = job % m;
+        let choice_idx = active_reps[choice_pos];
+        let (s, reward) = &worlds[seed_offset + local_seed];
+        let cache = {
+            let mut c = caches[local_seed].lock().unwrap();
+            c.0 -= 1;
+            if c.0 == 0 {
+                c.1.take().unwrap()
+            } else {
+                c.1.as_ref().unwrap().clone()
+            }
+        };
+        memo::enter(cache.clone(), || {
+            let mut branch = s.clone();
+            r.apply_root(choice_idx, &mut branch)?;
+            let slot = cache.roots.slot(continuation_key(&branch));
+            slot.get_or_init(|| finish_outcome(branch, r.config.base_sp_rate, *reward))
+                .clone()
+        })
+    };
+
+    let next = AtomicUsize::new(0);
+    let slots: Vec<_> = (0..jobs).map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    loop {
+                        let j = next.fetch_add(1, Ordering::Relaxed);
+                        if j >= jobs {
+                            break;
+                        }
+                        slots[j].set(run(j)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().map_err(|_| invalid("worker panicked"))?;
+        }
+        Ok::<_, ProduceError>(())
+    })?;
+
+    let mut out = vec![vec![(0i32, false); batch_seeds]; m];
+    for (job, slot) in slots.into_iter().enumerate() {
+        out[job % m][job / m] = slot.into_inner().unwrap()?;
+    }
+    Ok(out)
+}
+
+/// Pure racing elimination helper (also directly unit-testable).
+/// Returns indices in `active_reps` that should be eliminated after `evaluated` paired seeds.
+fn racing_eliminations(
+    active_reps: &[usize],
+    rep_grades: &[Vec<i32>],
+    evaluated: usize,
+) -> Vec<usize> {
+    if evaluated < RACE_MIN_SEEDS || active_reps.len() <= 2 {
+        return Vec::new();
+    }
+    let mut ranked_active: Vec<(usize, f64)> = active_reps
+        .iter()
+        .map(|&rep| {
+            let g = &rep_grades[rep];
+            let mean = g.iter().map(|&v| f64::from(v)).sum::<f64>() / g.len().max(1) as f64;
+            (rep, mean)
+        })
+        .collect();
+    ranked_active.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let leader = ranked_active[0].0;
+    let runner_up = ranked_active[1].0;
+    let leader_scores: Vec<f64> = rep_grades[leader].iter().map(|&v| f64::from(v)).collect();
+
+    let mut eliminated = Vec::new();
+    for &(rep, _) in &ranked_active[2..] {
+        if rep == 0 || rep == leader || rep == runner_up {
+            continue;
+        }
+        let cand_scores: Vec<f64> = rep_grades[rep].iter().map(|&v| f64::from(v)).collect();
+        let (_, mean_diff, _, paired_se) = crate::pick::paired_stats(&leader_scores, &cand_scores);
+        if mean_diff > 0.0 && (mean_diff - RACE_Z * paired_se) > 0.0 {
+            eliminated.push(rep);
+        }
+    }
+    eliminated
 }
 
 pub fn evaluate(env: &ProduceSimEnv, r: Request) -> Result<Report, ProduceError> {
@@ -492,9 +863,15 @@ pub fn evaluate_with_model(
     if r.seeds.is_empty() || r.choices.is_empty() {
         return Err(invalid("empty comparison"));
     }
+    let value_model = match &r.value_model_path {
+        Some(path) => Some(value_cv::ProduceValueModel::from_file(path)?),
+        None => None,
+    };
     let mut observed = r.observed(env, model)?;
     observed.prepare_battle_pool();
-    let mut worlds = Vec::new();
+    let (rep_of, unique_reps) = r.equivalence_classes(&observed);
+
+    let mut worlds = Vec::with_capacity(r.seeds.len());
     for &seed in &r.seeds {
         let mut s = observed.clone();
         s.seed = seed;
@@ -519,81 +896,127 @@ pub fn evaluate_with_model(
         };
         worlds.push((s, reward));
     }
+
     let n = r.choices.len();
-    let jobs = worlds.len() * n;
-    let workers = r
-        .workers
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-        .clamp(1, jobs);
-    use std::sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    };
-    // Drop each seed's memo as soon as all its jobs have claimed a reference.
-    let caches: Vec<_> = worlds
-        .iter()
-        .map(|_| Mutex::new((n, Some(Arc::new(memo::Memo::default())))))
-        .collect();
-    let run = |job: usize| {
-        let (s, reward) = &worlds[job / n];
-        let cache = {
-            let mut c = caches[job / n].lock().unwrap();
-            c.0 -= 1;
-            if c.0 == 0 {
-                c.1.take().unwrap()
-            } else {
-                c.1.as_ref().unwrap().clone()
+    let total_seeds = worlds.len();
+    let mut rep_grades: Vec<Vec<i32>> = vec![Vec::new(); n];
+    let mut rep_passes: Vec<usize> = vec![0; n];
+    let mut rep_eliminated: Vec<bool> = vec![false; n];
+
+    if !r.race_choices {
+        let batch_out = run_batch(&r, &worlds, 0..total_seeds, &unique_reps, r.workers)?;
+        for (pos, &rep) in unique_reps.iter().enumerate() {
+            let mut grades = Vec::with_capacity(total_seeds);
+            let mut passes = 0usize;
+            for &(grade, passed) in &batch_out[pos] {
+                grades.push(grade);
+                passes += usize::from(passed);
             }
-        };
-        memo::enter(cache.clone(), || {
-            let mut branch = s.clone();
-            r.apply_root(job % n, &mut branch)?;
-            let slot = cache.roots.slot(continuation_key(&branch));
-            slot.get_or_init(|| {
-                finish_run(branch, r.config.base_sp_rate, false, *reward, None)
-                    .map(|result| (result.eval_score, result.failed_week.is_none()))
-            })
-            .clone()
-        })
-    };
+            rep_grades[rep] = grades;
+            rep_passes[rep] = passes;
+        }
+    } else {
+        let mut active = unique_reps.clone();
+        let mut batch_start = 0usize;
+        while batch_start < total_seeds {
+            let batch_end = (batch_start + RACE_BATCH).min(total_seeds);
+            let batch_out = run_batch(&r, &worlds, batch_start..batch_end, &active, r.workers)?;
+            for (pos, &rep) in active.iter().enumerate() {
+                for &(grade, passed) in &batch_out[pos] {
+                    rep_grades[rep].push(grade);
+                    rep_passes[rep] += usize::from(passed);
+                }
+            }
+            if batch_end < total_seeds {
+                let to_elim = racing_eliminations(&active, &rep_grades, batch_end);
+                if !to_elim.is_empty() {
+                    for &rep in &to_elim {
+                        rep_eliminated[rep] = true;
+                    }
+                    active.retain(|rep| !rep_eliminated[*rep]);
+                }
+            }
+            batch_start = batch_end;
+        }
+    }
+
+    // Optional unbiased control-variate metadata (leaves raw `grades` untouched).
+    let mut rep_cv_mean: Vec<Option<f64>> = vec![None; n];
+    let mut rep_cv_paired_se: Vec<Option<f64>> = vec![None; n];
+    if let Some(vm) = &value_model {
+        let aux_count = (total_seeds * 4).clamp(64, 256);
+        let mut seed_fp = 0x5643_5641_5558u64 ^ (r.week as u64);
+        for &s in &r.seeds {
+            seed_fp = mix_seed(seed_fp, s, 31);
+        }
+        let aux_seeds: Vec<u64> = (0..aux_count)
+            .map(|m| mix_seed(seed_fp, m as u64, 97))
+            .collect();
+
+        let mut rep_ctrl: HashMap<usize, Vec<f64>> = HashMap::with_capacity(unique_reps.len());
+        let mut rep_aux: HashMap<usize, Vec<f64>> = HashMap::with_capacity(unique_reps.len());
+        for &rep in &unique_reps {
+            let eval_n = rep_grades[rep].len();
+            let ctrl: Vec<f64> = r.seeds[..eval_n]
+                .iter()
+                .map(|&sd| cheap_control_value(&observed, &r, rep, sd, vm))
+                .collect();
+            let aux: Vec<f64> = aux_seeds
+                .iter()
+                .map(|&sd| cheap_control_value(&observed, &r, rep, sd, vm))
+                .collect();
+            let y: Vec<f64> = rep_grades[rep].iter().map(|&g| f64::from(g)).collect();
+            let single = value_cv::control_variate_estimate(&y, &ctrl, Some(&aux), None, None);
+            rep_cv_mean[rep] = Some(single.mean);
+            rep_ctrl.insert(rep, ctrl);
+            rep_aux.insert(rep, aux);
+        }
+        let base_rep = rep_of[0];
+        let base_y: Vec<f64> = rep_grades[base_rep].iter().map(|&g| f64::from(g)).collect();
+        let base_ctrl = &rep_ctrl[&base_rep];
+        let base_aux = &rep_aux[&base_rep];
+        for &rep in &unique_reps {
+            if rep == base_rep {
+                rep_cv_paired_se[rep] = Some(0.0);
+                continue;
+            }
+            let y: Vec<f64> = rep_grades[rep].iter().map(|&g| f64::from(g)).collect();
+            let k = y.len().min(base_y.len());
+            let paired = value_cv::paired_control_variate_estimate(
+                &y[..k],
+                &base_y[..k],
+                &rep_ctrl[&rep][..k],
+                &base_ctrl[..k],
+                Some(&rep_aux[&rep]),
+                Some(base_aux),
+                None,
+                None,
+            );
+            rep_cv_paired_se[rep] = Some(paired.se);
+        }
+    }
+
     let mut ranked: Vec<_> = (0..n)
-        .map(|index| Estimate {
-            index,
-            mean_grade: 0.,
-            delta_vs_base: 0.,
-            paired_se_vs_base: 0.,
-            win_rate_vs_base: 0.,
-            grades: vec![0; worlds.len()],
-            passes: 0,
+        .map(|index| {
+            let rep = rep_of[index];
+            let grades = rep_grades[rep].clone();
+            let seeds_evaluated = grades.len();
+            Estimate {
+                index,
+                mean_grade: 0.,
+                delta_vs_base: 0.,
+                paired_se_vs_base: 0.,
+                win_rate_vs_base: 0.,
+                grades,
+                passes: rep_passes[rep],
+                seeds_evaluated,
+                eliminated: rep_eliminated[rep],
+                cv_mean_grade: rep_cv_mean[rep],
+                cv_paired_se: rep_cv_paired_se[rep],
+            }
         })
         .collect();
-    let next = AtomicUsize::new(0);
-    let slots: Vec<_> = (0..jobs).map(|_| OnceLock::new()).collect();
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    loop {
-                        let j = next.fetch_add(1, Ordering::Relaxed);
-                        if j >= jobs {
-                            break;
-                        }
-                        slots[j].set(run(j)).unwrap();
-                    }
-                })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().map_err(|_| invalid("worker panicked"))?;
-        }
-        Ok::<_, ProduceError>(())
-    })?;
-    for (job, slot) in slots.into_iter().enumerate() {
-        let (grade, passed) = slot.into_inner().unwrap()?;
-        let e = &mut ranked[job % n];
-        e.grades[job / n] = grade;
-        e.passes += usize::from(passed);
-    }
+
     let grades = |e: &Estimate| e.grades.iter().map(|&g| f64::from(g)).collect::<Vec<_>>();
     let baseline = grades(&ranked[0]);
     for e in &mut ranked {
@@ -604,7 +1027,11 @@ pub fn evaluate_with_model(
             e.paired_se_vs_base,
         ) = crate::pick::paired_stats(&grades(e), &baseline);
     }
-    ranked.sort_by(|a, b| b.mean_grade.total_cmp(&a.mean_grade));
+    ranked.sort_by(|a, b| {
+        a.eliminated
+            .cmp(&b.eliminated)
+            .then_with(|| b.mean_grade.total_cmp(&a.mean_grade))
+    });
     Ok(Report {
         best_index: ranked[0].index,
         ranked,
@@ -715,11 +1142,213 @@ mod tests {
         let save = report.ranked.iter().find(|e| e.index == 0).unwrap();
         assert_eq!(save.grades, [expected.eval_score]);
         assert_eq!(save.passes, usize::from(expected.failed_week.is_none()));
+        assert_eq!(save.seeds_evaluated, 1);
+        assert!(!save.eliminated);
         assert!(
             report
                 .ranked
                 .windows(2)
                 .all(|w| w[0].mean_grade >= w[1].mean_grade)
         );
+    }
+
+    #[test]
+    fn equivalence_classes_deduplicate_w17_save_rest_basic_dups_and_trigger_free_self_drink() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        // 1. W17 save == rest (event +25 HP) + duplicate basic upgrades/deletes + trigger-free self-drink
+        let r_w17: Request = serde_json::from_value(json!({
+          "config":{"exam_rollouts":16},
+          "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+          "p_points":300,
+          "deck":["ステップの基本","ステップの基本","視線の基本","眠気","楽観的+"],
+          "items":[],"drinks":["センブリソーダ","リカバリドリンク"],
+          "midterm_score":25000,"midterm_rank":1,
+          "seeds":[1],
+          "choices":[
+            {"kind":"save"},
+            {"kind":"event","hp":25},
+            {"kind":"upgrade","index":0,"price":100},
+            {"kind":"upgrade","index":1,"price":100},
+            {"kind":"delete","index":0,"price":125},
+            {"kind":"delete","index":1,"price":125},
+            {"kind":"drink","name":"センブリソーダ","index":0,"price":0},
+            {"kind":"event","hp":-16}
+          ]
+        }))
+        .unwrap();
+        let obs = r_w17.observed(&env, None).unwrap();
+        let (rep_of, unique) = r_w17.equivalence_classes(&obs);
+        // choice 1 (event +25hp) saturates to same W18 HP (36) as choice 0 (save)
+        assert_eq!(rep_of[1], 0);
+        // choice 3 (upgrade idx 1) deduplicates with choice 2 (upgrade idx 0)
+        assert_eq!(rep_of[3], 2);
+        // choice 5 (delete idx 1) deduplicates with choice 4 (delete idx 0)
+        assert_eq!(rep_of[5], 4);
+        // choice 6 (trigger-free self-drink replace at price 0) deduplicates with choice 0 (save)
+        assert_eq!(rep_of[6], 0);
+        // choice 7 (-16 HP -> stamina 1 -> W18 pre-exam heal 1+25=26 < 36) MUST NOT deduplicate with save!
+        assert_ne!(rep_of[7], 0);
+        assert_eq!(unique, vec![0, 2, 4, 7]);
+
+        // 2. When a DrinkGet trigger IS active, self-drink replacement MUST NOT deduplicate with Save!
+        let mut obs_with_trig = obs.clone();
+        obs_with_trig.support.triggers.push(
+            serde_json::from_value(json!({
+                "source": "support:test",
+                "text": "drink get +10 vo",
+                "on": "drink_get",
+                "gains": [10, 0, 0],
+                "rate": 1.0,
+                "max_count": 3
+            }))
+            .unwrap(),
+        );
+        obs_with_trig.trig_counts.push(0);
+        let (rep_trig, _) = r_w17.equivalence_classes(&obs_with_trig);
+        assert_ne!(
+            rep_trig[6], 0,
+            "active DrinkGet trigger must prevent self-drink dedup"
+        );
+    }
+
+    #[test]
+    fn racing_eliminates_dominated_choices_and_protects_baseline_and_top_two() {
+        // 5 unique choices, 8 seeds evaluated so far:
+        // choice 0 (baseline): ~18000 (clearly worse than leader, MUST stay protected!)
+        // choice 1 (leader):   ~21000
+        // choice 2 (runner_up):~20400 (worse than leader, MUST stay protected as top 2!)
+        // choice 3 (dominated):~19000 (100% dominated by leader -> MUST be eliminated!)
+        // choice 4 (close):    ~20200 with high noise (not significantly worse -> MUST survive!)
+        let active = vec![0, 1, 2, 3, 4];
+        let rep_grades = vec![
+            vec![18000, 18100, 17900, 18050, 17950, 18020, 17980, 18000],
+            vec![21000, 21100, 20900, 21050, 20950, 21020, 20980, 21000],
+            vec![20400, 20500, 20300, 20450, 20350, 20420, 20380, 20400],
+            vec![19000, 19090, 18910, 19040, 18960, 19010, 18990, 19000],
+            vec![21500, 19500, 21200, 19400, 21400, 19300, 21100, 19200],
+        ];
+        // Before min_seeds (8), nothing eliminated.
+        assert!(racing_eliminations(&active, &rep_grades, 4).is_empty());
+        let elim = racing_eliminations(&active, &rep_grades, 8);
+        assert_eq!(elim, vec![3], "only clearly dominated choice 3 eliminated");
+    }
+
+    #[test]
+    fn week_boundary_memo_caches_converging_tails_bit_exact() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        // Two W17 choices that differ only in consumed RNG before W18 (so memo.roots misses,
+        // while memo.weeks hits after begin_week(18) reseeds streams).
+        let r: Request = serde_json::from_value(json!({
+          "config":{"exam_rollouts":4},
+          "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+          "p_points":300,
+          "deck":["ステップの基本","視線の基本","眠気","楽観的+","情熱ターン+","存在感+"],
+          "items":[],"drinks":["センブリソーダ"],
+          "midterm_score":25000,"midterm_rank":1,
+          "seeds":[42],
+          "choices":[{"kind":"save"}]
+        }))
+        .unwrap();
+        let obs = r.observed(&env, None).unwrap();
+        let memo = Arc::new(memo::Memo::default());
+        let (a_score, a_pass) = memo::enter(memo.clone(), || {
+            finish_outcome(obs.clone(), r.config.base_sp_rate, None).unwrap()
+        });
+        assert_eq!(memo.weeks.len(), 1);
+
+        let mut converged = obs.clone();
+        converged.rng.next_u64();
+        converged.world_rng.next_u64();
+        converged.stamina = 36; // saturates to same W18 HP (36) as stamina=17
+        converged.p_points = 0;
+        let (b_score, b_pass) = memo::enter(memo.clone(), || {
+            finish_outcome(converged, r.config.base_sp_rate, None).unwrap()
+        });
+        assert_eq!((a_score, a_pass), (b_score, b_pass));
+        assert_eq!(
+            memo.weeks.len(),
+            1,
+            "second converging branch must hit memo.weeks without adding a new entry"
+        );
+    }
+
+    #[test]
+    fn terminal_race_choices_and_value_cv_end_to_end() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let model_path = std::env::temp_dir().join(format!(
+            "gk_test_produce_value_{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &model_path,
+            value_cv::tests::synthetic_value_model_json(12000.0, 2.1, 150.0),
+        )
+        .unwrap();
+
+        let make_req = |race: bool, vm: Option<String>| -> Request {
+            serde_json::from_value(json!({
+              "config":{"exam_rollouts":4},
+              "week":17,"stats":[1000,1500,1500],"max_stamina":36,"stamina":17,
+              "p_points":300,
+              "deck":["ステップの基本","ステップの基本","視線の基本","眠気","楽観的+","情熱ターン+","存在感+"],
+              "items":[],"drinks":["センブリソーダ"],
+              "midterm_score":25000,"midterm_rank":1,
+              "seeds":[1,2,3,4,5,6,7,8,9,10,11,12],
+              "workers":4,
+              "race_choices":race,
+              "value_model_path":vm,
+              "choices":[
+                {"kind":"save"},
+                {"kind":"event","stats":[400,400,400]},
+                {"kind":"event","stats":[250,250,250]},
+                {"kind":"event","stats":[0,0,0],"hp":-16},
+                {"kind":"event","hp":25}
+              ]
+            }))
+            .unwrap()
+        };
+
+        let full = evaluate(&env, make_req(false, None)).unwrap();
+        let full_cv = evaluate(
+            &env,
+            make_req(false, Some(model_path.to_string_lossy().into_owned())),
+        )
+        .unwrap();
+        let raced = evaluate(&env, make_req(true, None)).unwrap();
+
+        let _ = std::fs::remove_file(&model_path);
+
+        // Enabling value_model_path leaves raw grades and ranking 100% untouched, while attaching CV metadata.
+        assert_eq!(full.best_index, full_cv.best_index);
+        for (a, b) in full.ranked.iter().zip(&full_cv.ranked) {
+            assert_eq!(a.index, b.index);
+            assert_eq!(a.grades, b.grades);
+            assert_eq!(a.passes, b.passes);
+            assert!(a.cv_mean_grade.is_none());
+            assert!(b.cv_mean_grade.is_some());
+            assert!(b.cv_paired_se.is_some());
+        }
+
+        // Racing finds the exact same winner and eliminates dominated choice 3 early (fewer seeds evaluated).
+        assert_eq!(raced.best_index, full.best_index);
+        let base_raced = raced.ranked.iter().find(|e| e.index == 0).unwrap();
+        assert!(!base_raced.eliminated);
+        assert_eq!(base_raced.seeds_evaluated, 12);
+        let dom_raced = raced.ranked.iter().find(|e| e.index == 3).unwrap();
+        assert!(dom_raced.eliminated, "dominated choice 3 should be eliminated");
+        assert_eq!(dom_raced.seeds_evaluated, RACE_MIN_SEEDS);
+        let raced_total: usize = raced.ranked.iter().map(|e| e.seeds_evaluated).sum();
+        let full_total: usize = full.ranked.iter().map(|e| e.seeds_evaluated).sum();
+        assert!(raced_total < full_total, "raced {raced_total} vs full {full_total}");
+        // Save (index 0) and event +25hp (index 4) must match bit-exact.
+        let save_full = full.ranked.iter().find(|e| e.index == 0).unwrap();
+        let rest_full = full.ranked.iter().find(|e| e.index == 4).unwrap();
+        assert_eq!(save_full.grades, rest_full.grades);
     }
 }

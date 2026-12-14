@@ -24,6 +24,7 @@ mod campaign;
 mod battle_pool;
 pub(crate) mod memo;
 pub mod battle_terminal;
+pub mod value_cv;
 use campaign::env_reward_required;
 
 use std::collections::{BTreeMap, HashSet};
@@ -2478,6 +2479,27 @@ impl<'a> SimState<'a> {
     }
 
     /// Fire every loadout / held-item trigger listening to `ev`.
+    fn has_active_trigger(&self, ev: MapEvent<'_>) -> bool {
+        let env = self.env;
+        let card = match ev {
+            MapEvent::CardGet(n)
+            | MapEvent::CardUpgrade(n)
+            | MapEvent::CardDelete(n)
+            | MapEvent::CardChange(n) => env.cards.get(n),
+            _ => None,
+        };
+        self.support
+            .triggers
+            .iter()
+            .zip(&self.trig_counts)
+            .any(|(t, &c)| t.fires_on(&ev, card) && (t.max_count == 0 || c < t.max_count))
+            || self
+                .item_triggers
+                .iter()
+                .zip(&self.item_counts)
+                .any(|(t, &c)| t.fires_on(&ev, card) && (t.max_count == 0 || c < t.max_count))
+    }
+
     fn fire(&mut self, ev: MapEvent) {
         let env = self.env;
         let card = match ev {
@@ -2943,7 +2965,7 @@ impl<'a> SimState<'a> {
                 if let Some(name) = candidate {
                     branch.acquire_card(name);
                 }
-                finish_run(branch, base_sp_rate, false, item, None).map(|run| run.eval_score)
+                finish_outcome(branch, base_sp_rate, item).map(|(score, _)| score)
             }).collect()
         }))
     }
@@ -3001,8 +3023,6 @@ impl<'a> SimState<'a> {
         perfect_score: Option<i64>,
         utility: Option<BattleUtility>,
     ) -> (i64, i32, i32) {
-        let (pool, deck_ids) = self.prepare_battle_pool();
-
         let turn_mults: Vec<f64> = turn_types
             .iter()
             .map(|tt| match tt {
@@ -3011,7 +3031,7 @@ impl<'a> SimState<'a> {
                 TurnType::Vi => mults.vi,
             })
             .collect();
-        let setup = StageSetup {
+        let setup = Arc::new(StageSetup {
             mults: if turn_mults.is_empty() {
                 vec![1.0; turns]
             } else {
@@ -3025,7 +3045,7 @@ impl<'a> SimState<'a> {
             items,
             type_counts: None,
             mult_by_type: mults.as_array(),
-        };
+        });
         let battle_seed = mix_seed(self.seed, ((self.week as u64) << 20) | 0xF_FFFF, 2);
         let is_lesson = clear_score.is_some() || perfect_score.is_some();
         // スキルカードサポート: in a lesson only the supports of its stat (and assists) roll; in
@@ -3046,23 +3066,27 @@ impl<'a> SimState<'a> {
         let slot = memo::active()
             .filter(|_| self.battle_probe.is_none())
             .map(|memo| {
-                memo.battles.slot(format!(
-                    "{:?}",
-                    (
-                        (&self.deck, &self.trained, &self.custom_rules, &self.drinks),
-                        (&setup, battle_seed, &ups, clear_score, perfect_score, &utility),
-                        (
-                            self.projecting,
-                            self.activity_validation,
-                            self.exam_rollouts,
-                            self.lesson_rollouts,
-                            self.deals,
-                            self.model.is_some()
-                        ),
-                    )
-                ))
+                memo.battles.slot(memo::BattleKey {
+                    deck: self.deck.clone(),
+                    trained: self.trained.clone(),
+                    custom_rules: self.custom_rules.clone(),
+                    drinks: self.drinks.clone(),
+                    setup: Arc::clone(&setup),
+                    battle_seed,
+                    ups: ups.clone(),
+                    clear_score,
+                    perfect_score,
+                    utility: utility.clone(),
+                    projecting: self.projecting,
+                    activity_validation: self.activity_validation,
+                    exam_rollouts: self.exam_rollouts,
+                    lesson_rollouts: self.lesson_rollouts,
+                    deals: self.deals,
+                    has_model: self.model.is_some(),
+                })
             });
         let play = || {
+            let (pool, deck_ids) = self.prepare_battle_pool();
             // Coupled keyed RNG: shuffles follow card identity and upgrade rolls have their own keyed
             // streams, so two loadouts on one seed deal the same cards unless their decks differ.
             // The upgrades are set before turn 1 is dealt so the opening hand rolls too.
@@ -4416,6 +4440,181 @@ fn finish_run(
     finish_observed(sim, base_sp_rate, record_trace, reward, experiment, None)
 }
 
+struct WeekStepOutcome {
+    action: String,
+    detail: String,
+    midterm: Option<(i64, u8)>,
+    final_exam: Option<(i64, u8)>,
+    failed: bool,
+}
+
+impl<'a> SimState<'a> {
+    fn step_week(
+        &mut self,
+        week: u32,
+        base_sp_rate: f64,
+        reward: Option<&str>,
+        experiment: Option<&mut early_shop::Trial>,
+        recorder: Option<&mut activity::Recorder<'a>>,
+    ) -> Result<WeekStepOutcome, ProduceError> {
+        let steps: Vec<String> = self
+            .env
+            .master
+            .week_schedule(week)
+            .map(|s| s.steps.clone())
+            .unwrap_or_default();
+        let mut midterm = None;
+        let mut final_exam = None;
+        let mut failed = false;
+
+        let (action, detail) = if steps.iter().any(|s| s == "midterm_exam") {
+            let (sc, rk, ex) = self.execute_exam("midterm");
+            midterm = Some((sc, rk));
+            let passed = rk <= ex.rank_threshold as u8;
+            if passed {
+                let bonus = midterm_rank_stat_bonus(rk);
+                for st_key in ["vo", "da", "vi"] {
+                    self.add_stat(st_key, bonus);
+                }
+                if !self.legacy_mechanics {
+                    self.grant_midterm_memories();
+                }
+                if let Some(name) = reward {
+                    self.gain_item(name);
+                }
+                // The exam just finished. Price the legend pick against the final.
+                // Logging and the decision RNG still use the real acquisition week.
+                self.legend_pick_after_midterm(week + 1);
+                if self.legacy_mechanics {
+                    self.grant_midterm_memories();
+                }
+            } else {
+                failed = true;
+            }
+            (
+                "中間試験".to_string(),
+                format!(
+                    "score={sc}, rank={rk} ({}), end_hp={}, midterm_item={}",
+                    if passed { "PASS" } else { "FAIL" },
+                    self.stamina,
+                    if passed { reward.unwrap_or("none") } else { "none" }
+                ),
+            )
+        } else if steps.iter().any(|s| s == "final_exam") {
+            let (sc, rk, ex) = self.execute_exam("final");
+            final_exam = Some((sc, rk));
+            let passed = rk <= ex.rank_threshold as u8;
+            if !passed {
+                failed = true;
+            }
+            let bonus = final_rank_stat_bonus(rk);
+            for st_key in ["vo", "da", "vi"] {
+                self.add_stat(st_key, bonus);
+            }
+            (
+                "最終試験".to_string(),
+                format!(
+                    "score={sc}, rank={rk} ({}), end_hp={}",
+                    if passed { "PASS" } else { "FAIL" },
+                    self.stamina
+                ),
+            )
+        } else if steps.iter().any(|s| s == "school") {
+            self.execute_school_week(week)
+        } else if steps.iter().any(|s| s == "legend_lesson") {
+            self.execute_lesson_week(week, base_sp_rate)
+        } else if steps.iter().any(|s| s == "special_guidance")
+            && !steps.iter().any(|s| s == "consult")
+        {
+            self.execute_special_guidance(week)
+        } else if steps.iter().any(|s| s == "consult")
+            && steps.iter().any(|s| s == "special_guidance")
+        {
+            self.execute_final_visit(week)?
+        } else {
+            if let Some(recorder) = recorder {
+                recorder.capture(self);
+            }
+            self.execute_choice_week(week, &steps, experiment)?
+        };
+        Ok(WeekStepOutcome {
+            action,
+            detail,
+            midterm,
+            final_exam,
+            failed,
+        })
+    }
+}
+
+fn finish_outcome_cached(
+    mut sim: SimState<'_>,
+    base_sp_rate: f64,
+    reward: Option<&str>,
+    memo: &Arc<memo::Memo>,
+) -> Result<(i32, bool), ProduceError> {
+    let total_weeks = sim.env.master.total_weeks();
+    if sim.week >= total_weeks {
+        let (midterm_score, midterm_rank) = sim
+            .exam_log
+            .iter()
+            .find(|e| e.kind == "midterm")
+            .map_or((0, 6), |e| (e.score, e.rank));
+        let eval_score = crate::rating::eval_legend_with_cap(
+            sim.stats,
+            midterm_score,
+            midterm_rank,
+            0,
+            6,
+            sim.stat_cap,
+        )
+        .total;
+        return Ok((eval_score, true));
+    }
+    let week = sim.week + 1;
+    sim.begin_week(week);
+    let key = memo::WeekKey::from_state(&sim, base_sp_rate, reward);
+    let slot = memo.weeks.slot(key);
+    slot.get_or_init(|| {
+        let step = sim.step_week(week, base_sp_rate, reward, None, None)?;
+        if step.failed || week >= total_weeks {
+            let (midterm_score, midterm_rank) = step.midterm.unwrap_or_else(|| {
+                sim.exam_log
+                    .iter()
+                    .find(|e| e.kind == "midterm")
+                    .map_or((0, 6), |e| (e.score, e.rank))
+            });
+            let (final_score, final_rank) = step.final_exam.unwrap_or((0, 6));
+            let eval_score = crate::rating::eval_legend_with_cap(
+                sim.stats,
+                midterm_score,
+                midterm_rank,
+                final_score,
+                final_rank,
+                sim.stat_cap,
+            )
+            .total;
+            Ok((eval_score, !step.failed))
+        } else {
+            finish_outcome_cached(sim, base_sp_rate, reward, memo)
+        }
+    })
+    .clone()
+}
+
+/// Fast outcome-only campaign runner that reuses week-boundary tails through `memo.weeks`.
+fn finish_outcome(
+    sim: SimState<'_>,
+    base_sp_rate: f64,
+    reward: Option<&str>,
+) -> Result<(i32, bool), ProduceError> {
+    if let Some(memo) = memo::active().filter(|_| sim.battle_probe.is_none()) {
+        return finish_outcome_cached(sim, base_sp_rate, reward, &memo);
+    }
+    finish_run(sim, base_sp_rate, false, reward, None)
+        .map(|result| (result.eval_score, result.failed_week.is_none()))
+}
+
 // Only the offline comparator records a pre-decision state. Continuations
 // enter finish_run without a recorder, so they cannot spawn more forecasts.
 fn finish_observed<'a>(
@@ -4439,87 +4638,31 @@ fn finish_observed<'a>(
     let total_weeks = env.master.total_weeks();
     for week in sim.week + 1..=total_weeks {
         sim.begin_week(week);
-        let steps: Vec<String> = env
-            .master
-            .week_schedule(week)
-            .map(|s| s.steps.clone())
-            .unwrap_or_default();
-
-        let (action, detail) = if steps.iter().any(|s| s == "midterm_exam") {
-            let (sc, rk, ex) = sim.execute_exam("midterm");
+        let step = sim.step_week(
+            week,
+            base_sp_rate,
+            reward,
+            experiment.as_deref_mut(),
+            recorder.as_deref_mut(),
+        )?;
+        if let Some((sc, rk)) = step.midterm {
             midterm_score = sc;
             midterm_rank = rk;
-            let passed = rk <= ex.rank_threshold as u8;
-            if passed {
-                let bonus = midterm_rank_stat_bonus(rk);
-                for st_key in ["vo", "da", "vi"] {
-                    sim.add_stat(st_key, bonus);
-                }
-                if !sim.legacy_mechanics {
-                    sim.grant_midterm_memories();
-                }
-                if let Some(name) = reward {
-                    sim.gain_item(name);
-                }
-                // The exam just finished. Price the legend pick against the final.
-                // Logging and the decision RNG still use the real acquisition week.
-                sim.legend_pick_after_midterm(week + 1);
-                if sim.legacy_mechanics {
-                    sim.grant_midterm_memories();
-                }
-            } else {
-                failed_week = Some(week);
-            }
-            (
-                "中間試験".to_string(),
-                format!(
-                    "score={sc}, rank={rk} ({}), end_hp={}, midterm_item={}",
-                    if passed { "PASS" } else { "FAIL" },
-                    sim.stamina,
-                    if passed { reward.unwrap_or("none") } else { "none" }
-                ),
-            )
-        } else if steps.iter().any(|s| s == "final_exam") {
-            let (sc, rk, ex) = sim.execute_exam("final");
+        }
+        if let Some((sc, rk)) = step.final_exam {
             final_score = sc;
             final_rank = rk;
-            let passed = rk <= ex.rank_threshold as u8;
-            if !passed {
-                failed_week = Some(week);
-            }
-            let bonus = final_rank_stat_bonus(rk);
-            for st_key in ["vo", "da", "vi"] {
-                sim.add_stat(st_key, bonus);
-            }
-            (
-                "最終試験".to_string(),
-                format!(
-                    "score={sc}, rank={rk} ({}), end_hp={}",
-                    if passed { "PASS" } else { "FAIL" },
-                    sim.stamina
-                ),
-            )
-        } else if steps.iter().any(|s| s == "school") {
-            sim.execute_school_week(week)
-        } else if steps.iter().any(|s| s == "legend_lesson") {
-            sim.execute_lesson_week(week, base_sp_rate)
-        } else if steps.iter().any(|s| s == "special_guidance") && !steps.iter().any(|s| s == "consult") {
-            sim.execute_special_guidance(week)
-        } else if steps.iter().any(|s| s == "consult") && steps.iter().any(|s| s == "special_guidance") {
-            sim.execute_final_visit(week)?
-        } else {
-            if let Some(recorder) = recorder.as_mut() {
-                recorder.capture(&sim);
-            }
-            sim.execute_choice_week(week, &steps, experiment.as_deref_mut())?
-        };
+        }
+        if step.failed {
+            failed_week = Some(week);
+        }
 
         if record_trace {
             trace.push(WeekTrace {
                 activity: sim.activity_decision.take(),
                 week,
-                action,
-                detail,
+                action: step.action,
+                detail: step.detail,
                 stats: sim.stats,
                 stamina: sim.stamina,
                 max_stamina: sim.max_stamina,

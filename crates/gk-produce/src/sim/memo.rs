@@ -1,40 +1,1483 @@
 //! One namespace per terminal seed. Worker threads are scoped to one request,
 //! so library definitions and the optional policy model stay immutable.
 use super::*;
-use gk_exam::{CardId, DeckEvalRow, PoolVocabMap};
+use crate::loadout::{CardFilter, TriggerKind};
+use gk_exam::{CardId, DeckEvalRow, PoolVocabMap, ScoreCurve};
+use gk_rules::{CardModData, Cond, Cost, TriggerData};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-pub(crate) struct Table<T>(Mutex<HashMap<String, Arc<OnceLock<T>>>>);
-impl<T> Default for Table<T> {
+pub(crate) struct Table<K, V>(Mutex<HashMap<K, Arc<OnceLock<V>>>>);
+
+impl<K, V> Default for Table<K, V> {
     fn default() -> Self {
         Self(Mutex::default())
     }
 }
-impl<T> Table<T> {
-    pub(super) fn slot(&self, key: String) -> Arc<OnceLock<T>> {
+
+impl<K: Eq + Hash, V> Table<K, V> {
+    pub(super) fn slot(&self, key: K) -> Arc<OnceLock<V>> {
         self.0.lock().unwrap().entry(key).or_default().clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
     }
 }
 
+// ───────────────────────────── compact typed key hashing ─────────────────────────────
+
+#[inline]
+pub(super) fn f64_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+#[inline]
+fn hash_f64<H: Hasher>(v: f64, state: &mut H) {
+    f64_bits(v).hash(state);
+}
+
+#[inline]
+fn eq_f64(a: f64, b: f64) -> bool {
+    f64_bits(a) == f64_bits(b)
+}
+
+#[inline]
+fn hash_f64_slice<H: Hasher>(xs: &[f64], state: &mut H) {
+    xs.len().hash(state);
+    for &x in xs {
+        hash_f64(x, state);
+    }
+}
+
+#[inline]
+fn eq_f64_slice(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| eq_f64(x, y))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KeyRng(pub(super) Rng);
+
+impl Hash for KeyRng {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Two Xoshiro256++ outputs mix all 256 state bits without allocations.
+        let mut copy = self.0;
+        copy.next_u64().hash(state);
+        copy.next_u64().hash(state);
+    }
+}
+
+fn hash_cond<H: Hasher>(c: &Cond, state: &mut H) {
+    std::mem::discriminant(c).hash(state);
+    match c {
+        Cond::Res { res, op, value } => {
+            res.hash(state);
+            op.hash(state);
+            hash_f64(*value, state);
+        }
+        Cond::Active { res } | Cond::Inactive { res } => res.hash(state),
+        Cond::StaminaPct { op, value } => {
+            op.hash(state);
+            hash_f64(*value, state);
+        }
+        Cond::Stance {
+            name,
+            value,
+            negate,
+        } => {
+            name.hash(state);
+            value.hash(state);
+            negate.hash(state);
+        }
+        Cond::AnyStance { negate } | Cond::LastTurn { negate } => negate.hash(state),
+        Cond::TurnGe { value, negate }
+        | Cond::TurnsLeftLe { value, negate }
+        | Cond::TurnEq { value, negate }
+        | Cond::TroubleGe { value, negate }
+        | Cond::PileTroubleGe { value, negate }
+        | Cond::PileGe { value, negate } => {
+            value.hash(state);
+            negate.hash(state);
+        }
+        Cond::RemovedGe { op, value, negate }
+        | Cond::DebuffCount { op, value, negate }
+        | Cond::StanceChanges { op, value, negate }
+        | Cond::FullpowerTotalGe { op, value, negate }
+        | Cond::HandTroubleGe { op, value, negate } => {
+            op.hash(state);
+            value.hash(state);
+            negate.hash(state);
+        }
+        Cond::RemovedRarity {
+            name,
+            op,
+            value,
+            negate,
+        }
+        | Cond::DeckRarityGe {
+            name,
+            op,
+            value,
+            negate,
+        }
+        | Cond::HandNamedGe {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            name.hash(state);
+            op.hash(state);
+            value.hash(state);
+            negate.hash(state);
+        }
+        Cond::StanceCount {
+            name,
+            op,
+            value,
+            negate,
+        } => {
+            name.hash(state);
+            op.hash(state);
+            value.hash(state);
+            negate.hash(state);
+        }
+        Cond::ClearPctLe { value, negate } => {
+            hash_f64(*value, state);
+            negate.hash(state);
+        }
+        Cond::LastType { name, negate } => {
+            name.hash(state);
+            negate.hash(state);
+        }
+        Cond::TurnType { name, negate } => {
+            name.hash(state);
+            negate.hash(state);
+        }
+        Cond::Buff { name, negate } => {
+            name.hash(state);
+            negate.hash(state);
+        }
+        Cond::Never {} => {}
+    }
+}
+
+fn hash_card_mod<H: Hasher>(m: &CardModData, state: &mut H) {
+    m.scope.hash(state);
+    m.field.hash(state);
+    m.delta.hash(state);
+    m.limit.hash(state);
+}
+
+fn hash_trigger_data<H: Hasher>(t: &TriggerData, state: &mut H) {
+    t.event.hash(state);
+    hash_effects(&t.then, state);
+    t.filter.hash(state);
+    t.n.hash(state);
+    t.limit.hash(state);
+    t.turns.hash(state);
+    t.cond.is_some().hash(state);
+    if let Some(c) = &t.cond {
+        hash_cond(c, state);
+    }
+    t.until.hash(state);
+    t.direct.hash(state);
+}
+
+fn hash_effect<H: Hasher>(e: &Effect, state: &mut H) {
+    std::mem::discriminant(e).hash(state);
+    match e {
+        Effect::Unknown { text } => text.hash(state),
+        Effect::Score {
+            value,
+            times,
+            focus_mult,
+            good_mult,
+            enth_mult,
+            fp_pct,
+            per_used,
+        } => {
+            value.hash(state);
+            times.hash(state);
+            hash_f64(*focus_mult, state);
+            hash_f64(*good_mult, state);
+            hash_f64(*enth_mult, state);
+            fp_pct.hash(state);
+            per_used.hash(state);
+        }
+        Effect::ScorePct { res, pct, per } => {
+            res.hash(state);
+            hash_f64(*pct, state);
+            per.hash(state);
+        }
+        Effect::Gain {
+            res,
+            amount,
+            mot_mult,
+            fixed,
+            per_used,
+            turns,
+        } => {
+            res.hash(state);
+            hash_f64(*amount, state);
+            hash_f64(*mot_mult, state);
+            fixed.hash(state);
+            per_used.hash(state);
+            turns.hash(state);
+        }
+        Effect::Consume { res, amount } | Effect::ResCost { res, amount } => {
+            res.hash(state);
+            amount.hash(state);
+        }
+        Effect::SetRes { res, value, half } => {
+            res.hash(state);
+            value.hash(state);
+            half.hash(state);
+        }
+        Effect::MulRes { res, factor } => {
+            res.hash(state);
+            hash_f64(*factor, state);
+        }
+        Effect::Convert { src, pct, dst } => {
+            src.hash(state);
+            hash_f64(*pct, state);
+            dst.hash(state);
+        }
+        Effect::Heal { amount, pct_max } => {
+            amount.hash(state);
+            hash_f64(*pct_max, state);
+        }
+        Effect::LoseStamina { pct_max } => hash_f64(*pct_max, state),
+        Effect::Buff {
+            kind,
+            value,
+            turns,
+            per,
+        } => {
+            kind.hash(state);
+            hash_f64(*value, state);
+            turns.hash(state);
+            per.hash(state);
+        }
+        Effect::Draw { n } | Effect::ExtraPlay { n } | Effect::ExtraTurn { n } => n.hash(state),
+        Effect::Stance { kind, level } => {
+            kind.hash(state);
+            level.hash(state);
+        }
+        Effect::Zone {
+            op,
+            n,
+            src,
+            where_,
+            name,
+        } => {
+            op.hash(state);
+            n.hash(state);
+            src.hash(state);
+            where_.hash(state);
+            name.hash(state);
+        }
+        Effect::CardMod(m) => hash_card_mod(m, state),
+        Effect::RepeatNext {
+            n,
+            active_only,
+            uses,
+            turns,
+        } => {
+            n.hash(state);
+            active_only.hash(state);
+            uses.hash(state);
+            turns.hash(state);
+        }
+        Effect::NextCost {
+            value,
+            uses,
+            filter,
+        } => {
+            value.hash(state);
+            uses.hash(state);
+            filter.hash(state);
+        }
+        Effect::If { cond, then } => {
+            hash_cond(cond, state);
+            hash_effects(then, state);
+        }
+        Effect::Delayed {
+            turns,
+            then,
+            at_end,
+        } => {
+            turns.hash(state);
+            hash_effects(then, state);
+            at_end.hash(state);
+        }
+        Effect::Trigger(t) => hash_trigger_data(t, state),
+        Effect::StageStart { then } => hash_effects(then, state),
+        Effect::Growth { event, mods } => {
+            hash_trigger_data(event.data(), state);
+            mods.len().hash(state);
+            for m in mods {
+                hash_card_mod(m.data(), state);
+            }
+        }
+        Effect::Replay {
+            event,
+            limit,
+            per_turn,
+        } => {
+            hash_trigger_data(event.data(), state);
+            limit.hash(state);
+            per_turn.hash(state);
+        }
+        Effect::UseCond { cond } => hash_cond(cond, state),
+        Effect::StaminaCostLine { value } => value.hash(state),
+        Effect::StartInHand {} | Effect::OnceLine {} => {}
+    }
+}
+
+fn hash_effects<H: Hasher>(effects: &[Effect], state: &mut H) {
+    effects.len().hash(state);
+    for e in effects {
+        hash_effect(e, state);
+    }
+}
+
+fn hash_cost<H: Hasher>(cost: &Cost, state: &mut H) {
+    cost.stamina.hash(state);
+    cost.direct.hash(state);
+    cost.resources.hash(state);
+}
+
+fn hash_card_rule<H: Hasher>(r: &CardRule, state: &mut H) {
+    r.search_tag.hash(state);
+    r.plan.hash(state);
+    r.card_type.hash(state);
+    r.rarity.hash(state);
+    r.upgraded.hash(state);
+    hash_cost(&r.cost, state);
+    r.flags.hash(state);
+    r.use_if.len().hash(state);
+    for c in &r.use_if {
+        hash_cond(c, state);
+    }
+    hash_effects(&r.rules, state);
+    r.rule_text.hash(state);
+    r.source_text.hash(state);
+    r.status.hash(state);
+    r.icon.hash(state);
+    r.alias_of.hash(state);
+}
+
+fn hash_card<H: Hasher>(c: &Card, state: &mut H) {
+    c.name.hash(state);
+    c.plan.hash(state);
+    c.card_type.hash(state);
+    c.rarity.hash(state);
+    c.upgraded.hash(state);
+    c.cost.hash(state);
+    c.direct.hash(state);
+    c.res_costs.hash(state);
+    c.conds.len().hash(state);
+    for cond in &c.conds {
+        hash_cond(cond, state);
+    }
+    hash_effects(&c.effects, state);
+    c.once.hash(state);
+    c.unique.hash(state);
+    c.start_in_hand.hash(state);
+    c.lines.hash(state);
+    c.unknown.hash(state);
+    c.tags.hash(state);
+}
+
+fn hash_drink<H: Hasher>(d: &Drink, state: &mut H) {
+    d.name.hash(state);
+    d.plan.hash(state);
+    d.rarity.hash(state);
+    hash_effects(&d.effects, state);
+    d.lines.hash(state);
+    d.unknown.hash(state);
+}
+
+fn hash_stage_setup<H: Hasher>(s: &StageSetup, state: &mut H) {
+    hash_f64_slice(&s.mults, state);
+    s.turn_types.hash(state);
+    s.stamina.hash(state);
+    s.max_stamina.hash(state);
+    s.extra_draw.hash(state);
+    s.events.len().hash(state);
+    for (k, v) in &s.events {
+        k.hash(state);
+        hash_effects(v, state);
+    }
+    s.items.len().hash(state);
+    for it in &s.items {
+        hash_effects(it, state);
+    }
+    s.type_counts.hash(state);
+    hash_f64_slice(&s.mult_by_type, state);
+}
+
+fn eq_stage_setup(a: &StageSetup, b: &StageSetup) -> bool {
+    eq_f64_slice(&a.mults, &b.mults)
+        && a.turn_types == b.turn_types
+        && a.stamina == b.stamina
+        && a.max_stamina == b.max_stamina
+        && a.extra_draw == b.extra_draw
+        && a.events == b.events
+        && a.items == b.items
+        && a.type_counts == b.type_counts
+        && eq_f64_slice(&a.mult_by_type, &b.mult_by_type)
+}
+
+fn hash_score_curve<H: Hasher>(c: &ScoreCurve, state: &mut H) {
+    std::mem::discriminant(c).hash(state);
+    match c {
+        ScoreCurve::Linear => {}
+        ScoreCurve::Piecewise {
+            segments,
+            fail_score,
+            fail_slope,
+        } => {
+            segments.len().hash(state);
+            for &(hi, slope, base) in segments {
+                hi.hash(state);
+                hash_f64(slope, state);
+                hash_f64(base, state);
+            }
+            fail_score.hash(state);
+            hash_f64(*fail_slope, state);
+        }
+    }
+}
+
+fn hash_battle_utility<H: Hasher>(u: &BattleUtility, state: &mut H) {
+    hash_f64(u.hp_weight, state);
+    hash_f64(u.drink_weight, state);
+    u.drink_values.is_some().hash(state);
+    if let Some(dv) = &u.drink_values {
+        hash_f64_slice(dv, state);
+    }
+    hash_score_curve(&u.score_curve, state);
+    hash_f64(u.clear_bonus, state);
+}
+
+fn hash_support_upgrade<H: Hasher>(u: &SupportUpgrade, state: &mut H) {
+    u.permil.hash(state);
+    u.turn_type.hash(state);
+    u.key.hash(state);
+}
+
+fn hash_stat_map<H: Hasher>(m: StatMap, state: &mut H) {
+    hash_f64(m.vo, state);
+    hash_f64(m.da, state);
+    hash_f64(m.vi, state);
+}
+
+fn hash_stat_ints<H: Hasher>(m: StatInts, state: &mut H) {
+    m.vo.hash(state);
+    m.da.hash(state);
+    m.vi.hash(state);
+}
+
+fn hash_card_filter<H: Hasher>(f: &CardFilter, state: &mut H) {
+    std::mem::discriminant(f).hash(state);
+    if let CardFilter::Group(g) = f {
+        g.hash(state);
+    }
+}
+
+fn hash_trigger_kind<H: Hasher>(k: &TriggerKind, state: &mut H) {
+    std::mem::discriminant(k).hash(state);
+    match k {
+        TriggerKind::LessonEnd { stat, sp } => {
+            stat.hash(state);
+            sp.hash(state);
+        }
+        TriggerKind::CardGet { filter }
+        | TriggerKind::CardUpgrade { filter }
+        | TriggerKind::CardDelete { filter }
+        | TriggerKind::CardChange { filter } => hash_card_filter(filter, state),
+        _ => {}
+    }
+}
+
+fn hash_map_trigger<H: Hasher>(t: &MapTrigger, state: &mut H) {
+    t.source.hash(state);
+    t.text.hash(state);
+    hash_trigger_kind(&t.on, state);
+    t.gains.hash(state);
+    t.stamina.hash(state);
+    t.p_points.hash(state);
+    hash_f64(t.p_point_pct, state);
+    t.drink_sr_plus.hash(state);
+    t.random_upgrade.hash(state);
+    hash_f64(t.rate, state);
+    t.max_count.hash(state);
+    t.stat_min.hash(state);
+    t.deck_min.hash(state);
+    t.owned_min.is_some().hash(state);
+    if let Some((f, n)) = &t.owned_min {
+        hash_card_filter(f, state);
+        n.hash(state);
+    }
+}
+
+fn hash_event_effect<H: Hasher>(e: &EventEffect, state: &mut H) {
+    std::mem::discriminant(e).hash(state);
+    match e {
+        EventEffect::Stat { idx, amount } => {
+            idx.hash(state);
+            amount.hash(state);
+        }
+        EventEffect::PPoints { amount } | EventEffect::Stamina { amount } => amount.hash(state),
+        EventEffect::Card { name } | EventEffect::Item { name } | EventEffect::Drink { name } => {
+            name.hash(state)
+        }
+        EventEffect::Upgrade { select } => select.hash(state),
+        EventEffect::ChangeStarter | EventEffect::DeleteTrouble | EventEffect::DeleteSelect => {}
+    }
+}
+
+fn hash_support_event_spec<H: Hasher>(e: &SupportEventSpec, state: &mut H) {
+    e.source.hash(state);
+    e.number.hash(state);
+    e.text.hash(state);
+    e.effects.len().hash(state);
+    for eff in &e.effects {
+        hash_event_effect(eff, state);
+    }
+    hash_f64(e.param_up, state);
+    hash_f64(e.p_point_up, state);
+    hash_f64(e.stamina_up, state);
+}
+
+fn hash_battle_upgrade_spec<H: Hasher>(u: &BattleUpgradeSpec, state: &mut H) {
+    u.source.hash(state);
+    u.permil.hash(state);
+    u.stat.hash(state);
+}
+
+fn hash_enchant_at<H: Hasher>(a: &EnchantAt, state: &mut H) {
+    std::mem::discriminant(a).hash(state);
+    match a {
+        EnchantAt::Lesson { stat, sp_only } => {
+            stat.hash(state);
+            sp_only.hash(state);
+        }
+        EnchantAt::Exam { kind } => kind.hash(state),
+    }
+}
+
+fn hash_battle_enchant<H: Hasher>(e: &BattleEnchant, state: &mut H) {
+    e.source.hash(state);
+    e.text.hash(state);
+    hash_enchant_at(&e.at, state);
+    hash_f64(e.rate, state);
+    hash_effects(&e.effects, state);
+}
+
+fn hash_support_loadout<H: Hasher>(s: &SupportLoadout, state: &mut H) {
+    hash_stat_ints(s.initial_stats, state);
+    s.initial_p_points.hash(state);
+    s.bonus_max_stamina.hash(state);
+    hash_f64(s.sp_rate_bonus_pct, state);
+    hash_stat_map(s.para_bonus_pct, state);
+    s.memory_cards.hash(state);
+    s.support_items.hash(state);
+    s.signature_item_upgraded.hash(state);
+    s.sp_rate_by_stat.is_some().hash(state);
+    if let Some(m) = s.sp_rate_by_stat {
+        hash_stat_map(m, state);
+    }
+    s.battle_upgrades.len().hash(state);
+    for u in &s.battle_upgrades {
+        hash_battle_upgrade_spec(u, state);
+    }
+    s.triggers.len().hash(state);
+    for t in &s.triggers {
+        hash_map_trigger(t, state);
+    }
+    s.events.len().hash(state);
+    for e in &s.events {
+        hash_support_event_spec(e, state);
+    }
+    s.battle_enchants.len().hash(state);
+    for e in &s.battle_enchants {
+        hash_battle_enchant(e, state);
+    }
+    s.memory_customs.hash(state);
+    s.memory_cards_after_midterm.hash(state);
+    hash_f64(s.drink_discount_pct, state);
+    s.notes.hash(state);
+}
+
+fn hash_challenge_exam_buff<H: Hasher>(b: ChallengeExamBuff, state: &mut H) {
+    std::mem::discriminant(&b).hash(state);
+    match b {
+        ChallengeExamBuff::Focus(v)
+        | ChallengeExamBuff::Impression(v)
+        | ChallengeExamBuff::Motivation(v)
+        | ChallengeExamBuff::StrengthParam(v)
+        | ChallengeExamBuff::FullpowerParam(v) => v.hash(state),
+    }
+}
+
+fn hash_challenge_loadout<H: Hasher>(c: &ChallengeLoadout, state: &mut H) {
+    c.enabled.hash(state);
+    c.items.hash(state);
+    c.lesson_limit_up.hash(state);
+    hash_f64(c.rival_score_mult, state);
+    hash_f64(c.rival_pct_on_17, state);
+    hash_f64(c.rival_pct_school_end, state);
+    hash_f64(c.rival_pct_every_3, state);
+    hash_f64(c.rival_pct_flat, state);
+    c.stat_on_17_stat.hash(state);
+    c.school_end_family.hash(state);
+    c.school_end_exam_buff.is_some().hash(state);
+    if let Some(b) = c.school_end_exam_buff {
+        hash_challenge_exam_buff(b, state);
+    }
+    c.every_3_cards_exam_buff.is_some().hash(state);
+    if let Some(b) = c.every_3_cards_exam_buff {
+        hash_challenge_exam_buff(b, state);
+    }
+    hash_f64(c.every_3_cards_param_up_pct, state);
+}
+
+fn hash_challenge_triggers<H: Hasher>(t: ChallengeTriggers, state: &mut H) {
+    t.cards_acquired.hash(state);
+    t.slot1.hash(state);
+    t.school_end.hash(state);
+    t.every3.hash(state);
+}
+
+fn hash_exam_trace<H: Hasher>(e: &ExamTrace, state: &mut H) {
+    e.kind.hash(state);
+    e.stats.hash(state);
+    e.stamina.hash(state);
+    e.max_stamina.hash(state);
+    e.deck.hash(state);
+    e.drinks.hash(state);
+    e.drinks_left.hash(state);
+    hash_f64_slice(&e.mults, state);
+    e.turn_types.hash(state);
+    hash_f64(e.rival_mult, state);
+    e.rivals.hash(state);
+    e.pass_line.hash(state);
+    e.score.hash(state);
+    e.rank.hash(state);
+    e.end_stamina.hash(state);
+}
+
+fn hash_support_event_fired<H: Hasher>(e: &SupportEventFired, state: &mut H) {
+    e.week.hash(state);
+    e.source.hash(state);
+    e.number.hash(state);
+    e.deleted.hash(state);
+}
+
+fn hash_venue<H: Hasher>(v: activity::Venue, state: &mut H) {
+    std::mem::discriminant(&v).hash(state);
+}
+
+fn hash_activity_decision<H: Hasher>(d: &activity::Decision, state: &mut H) {
+    hash_venue(d.heuristic, state);
+    hash_venue(d.chosen, state);
+    d.screen.len().hash(state);
+    for r in &d.screen {
+        hash_venue(r.venue, state);
+        r.grades.hash(state);
+        r.ss_plus.hash(state);
+    }
+    d.validation.len().hash(state);
+    for r in &d.validation {
+        hash_venue(r.venue, state);
+        r.grades.hash(state);
+        r.ss_plus.hash(state);
+    }
+}
+
+fn hash_reward_policy<H: Hasher>(p: RewardPolicy, state: &mut H) {
+    std::mem::discriminant(&p).hash(state);
+}
+
+fn hash_trained<H: Hasher>(m: &BTreeMap<usize, (Vec<usize>, CardRule)>, state: &mut H) {
+    m.len().hash(state);
+    for (k, (picks, rule)) in m {
+        k.hash(state);
+        picks.hash(state);
+        hash_card_rule(rule, state);
+    }
+}
+
+fn hash_custom_rules<H: Hasher>(m: &BTreeMap<String, CardRule>, state: &mut H) {
+    m.len().hash(state);
+    for (k, rule) in m {
+        k.hash(state);
+        hash_card_rule(rule, state);
+    }
+}
+
+// ───────────────────────────── typed cache keys ─────────────────────────────
+
+#[derive(Clone, Debug)]
+pub(super) struct PreparedKey(pub(super) Vec<Card>);
+
+impl PartialEq for PreparedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for PreparedKey {}
+impl Hash for PreparedKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for c in &self.0 {
+            hash_card(c, state);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PoolKey {
+    has_model: bool,
+    custom: BTreeMap<String, Card>,
+    exceptions: Vec<Card>,
+}
+
+impl PartialEq for PoolKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.has_model == other.has_model
+            && self.custom == other.custom
+            && self.exceptions == other.exceptions
+    }
+}
+impl Eq for PoolKey {}
+impl Hash for PoolKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.has_model.hash(state);
+        self.custom.len().hash(state);
+        for (k, v) in &self.custom {
+            k.hash(state);
+            hash_card(v, state);
+        }
+        self.exceptions.len().hash(state);
+        for c in &self.exceptions {
+            hash_card(c, state);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RowKey {
+    compiled_id: usize,
+    ids: Vec<CardId>,
+    stage: StageSetup,
+    drinks: Vec<Option<Arc<Drink>>>,
+    lesson: (bool, Option<i64>, Option<i64>),
+    seed: u64,
+    deals: usize,
+}
+
+impl PartialEq for RowKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.compiled_id == other.compiled_id
+            && self.seed == other.seed
+            && self.deals == other.deals
+            && self.lesson == other.lesson
+            && self.ids == other.ids
+            && eq_stage_setup(&self.stage, &other.stage)
+            && self.drinks.len() == other.drinks.len()
+            && self
+                .drinks
+                .iter()
+                .zip(&other.drinks)
+                .all(|(a, b)| match (a, b) {
+                    (Some(x), Some(y)) => Arc::ptr_eq(x, y) || x == y,
+                    (None, None) => true,
+                    _ => false,
+                })
+    }
+}
+impl Eq for RowKey {}
+impl Hash for RowKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.compiled_id.hash(state);
+        self.ids.hash(state);
+        hash_stage_setup(&self.stage, state);
+        self.drinks.len().hash(state);
+        for slot in &self.drinks {
+            slot.is_some().hash(state);
+            if let Some(d) = slot {
+                hash_drink(d, state);
+            }
+        }
+        self.lesson.hash(state);
+        self.seed.hash(state);
+        self.deals.hash(state);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct BattleKey {
+    pub deck: Vec<String>,
+    pub trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
+    pub custom_rules: BTreeMap<String, CardRule>,
+    pub drinks: Vec<String>,
+    pub setup: Arc<StageSetup>,
+    pub battle_seed: u64,
+    pub ups: Vec<SupportUpgrade>,
+    pub clear_score: Option<i64>,
+    pub perfect_score: Option<i64>,
+    pub utility: Option<BattleUtility>,
+    pub projecting: bool,
+    pub activity_validation: bool,
+    pub exam_rollouts: Option<usize>,
+    pub lesson_rollouts: Option<usize>,
+    pub deals: usize,
+    pub has_model: bool,
+}
+
+impl PartialEq for BattleKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.battle_seed == other.battle_seed
+            && self.clear_score == other.clear_score
+            && self.perfect_score == other.perfect_score
+            && self.projecting == other.projecting
+            && self.activity_validation == other.activity_validation
+            && self.exam_rollouts == other.exam_rollouts
+            && self.lesson_rollouts == other.lesson_rollouts
+            && self.deals == other.deals
+            && self.has_model == other.has_model
+            && self.deck == other.deck
+            && self.drinks == other.drinks
+            && self.ups == other.ups
+            && self.trained == other.trained
+            && self.custom_rules == other.custom_rules
+            && self.utility == other.utility
+            && (Arc::ptr_eq(&self.setup, &other.setup) || eq_stage_setup(&self.setup, &other.setup))
+    }
+}
+impl Eq for BattleKey {}
+impl Hash for BattleKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.deck.hash(state);
+        hash_trained(&self.trained, state);
+        hash_custom_rules(&self.custom_rules, state);
+        self.drinks.hash(state);
+        hash_stage_setup(&self.setup, state);
+        self.battle_seed.hash(state);
+        self.ups.len().hash(state);
+        for u in &self.ups {
+            hash_support_upgrade(u, state);
+        }
+        self.clear_score.hash(state);
+        self.perfect_score.hash(state);
+        self.utility.is_some().hash(state);
+        if let Some(u) = &self.utility {
+            hash_battle_utility(u, state);
+        }
+        self.projecting.hash(state);
+        self.activity_validation.hash(state);
+        self.exam_rollouts.hash(state);
+        self.lesson_rollouts.hash(state);
+        self.deals.hash(state);
+        self.has_model.hash(state);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ContinuationKey {
+    seed: u64,
+    week: u32,
+    rng: KeyRng,
+    world_rng: KeyRng,
+    proc_rng: KeyRng,
+    decision_counter: u64,
+    event_weeks: BTreeMap<u32, Vec<usize>>,
+    stats: [i32; 3],
+    support: SupportLoadout,
+    stamina: i32,
+    max_stamina: i32,
+    min_hp_reached: i32,
+    p_points: i32,
+    deck: Vec<String>,
+    trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
+    custom_rules: BTreeMap<String, CardRule>,
+    custom_picks: BTreeMap<String, Vec<usize>>,
+    drinks: Vec<String>,
+    held_items: Vec<String>,
+    signature_item_upgraded: bool,
+    rests_used: u32,
+    upgrade_count: i32,
+    delete_count: i32,
+    custom_count: usize,
+    rerolls_left: u32,
+    triggers: ChallengeTriggers,
+    support_events: Vec<SupportEventFired>,
+    trig_counts: Vec<u32>,
+    item_triggers: Vec<MapTrigger>,
+    item_counts: Vec<u32>,
+    exam_log: Vec<ExamTrace>,
+    lesson_pp_base: i32,
+    lesson_stat: Option<usize>,
+    projecting: bool,
+    activity_sp: Option<u64>,
+    deck_sp: Option<u64>,
+    activity_validation: bool,
+    activity_decision: Option<activity::Decision>,
+    deck_decisions: u32,
+    deck_overrides: u32,
+    deck_failures: u32,
+    challenge: ChallengeLoadout,
+    textbook_lesson_effects: Vec<Effect>,
+}
+
+impl ContinuationKey {
+    pub(super) fn from_state(s: &SimState<'_>) -> Self {
+        Self {
+            seed: s.seed,
+            week: s.week,
+            rng: KeyRng(s.rng),
+            world_rng: KeyRng(s.world_rng),
+            proc_rng: KeyRng(s.proc_rng),
+            decision_counter: s.decision_counter,
+            event_weeks: s.event_weeks.clone(),
+            stats: s.stats,
+            support: s.support.clone(),
+            stamina: s.stamina,
+            max_stamina: s.max_stamina,
+            min_hp_reached: s.min_hp_reached,
+            p_points: s.p_points,
+            deck: s.deck.clone(),
+            trained: s.trained.clone(),
+            custom_rules: s.custom_rules.clone(),
+            custom_picks: s.custom_picks.clone(),
+            drinks: s.drinks.clone(),
+            held_items: s.held_items.clone(),
+            signature_item_upgraded: s.signature_item_upgraded,
+            rests_used: s.rests_used,
+            upgrade_count: s.upgrade_count,
+            delete_count: s.delete_count,
+            custom_count: s.custom_count,
+            rerolls_left: s.rerolls_left,
+            triggers: s.triggers,
+            support_events: s.support_events.clone(),
+            trig_counts: s.trig_counts.clone(),
+            item_triggers: s.item_triggers.clone(),
+            item_counts: s.item_counts.clone(),
+            exam_log: s.exam_log.clone(),
+            lesson_pp_base: s.lesson_pp_base,
+            lesson_stat: s.lesson_stat,
+            projecting: s.projecting,
+            activity_sp: s.activity_sp.map(f64_bits),
+            deck_sp: s.deck_sp.map(f64_bits),
+            activity_validation: s.activity_validation,
+            activity_decision: s.activity_decision.clone(),
+            deck_decisions: s.deck_decisions,
+            deck_overrides: s.deck_overrides,
+            deck_failures: s.deck_failures,
+            challenge: s.challenge.clone(),
+            textbook_lesson_effects: s.textbook_lesson_effects.clone(),
+        }
+    }
+}
+
+impl PartialEq for ContinuationKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.seed == other.seed
+            && self.week == other.week
+            && self.rng == other.rng
+            && self.world_rng == other.world_rng
+            && self.proc_rng == other.proc_rng
+            && self.decision_counter == other.decision_counter
+            && self.stats == other.stats
+            && self.stamina == other.stamina
+            && self.max_stamina == other.max_stamina
+            && self.min_hp_reached == other.min_hp_reached
+            && self.p_points == other.p_points
+            && self.signature_item_upgraded == other.signature_item_upgraded
+            && self.rests_used == other.rests_used
+            && self.upgrade_count == other.upgrade_count
+            && self.delete_count == other.delete_count
+            && self.custom_count == other.custom_count
+            && self.rerolls_left == other.rerolls_left
+            && self.triggers == other.triggers
+            && self.lesson_pp_base == other.lesson_pp_base
+            && self.lesson_stat == other.lesson_stat
+            && self.projecting == other.projecting
+            && self.activity_sp == other.activity_sp
+            && self.deck_sp == other.deck_sp
+            && self.activity_validation == other.activity_validation
+            && self.deck_decisions == other.deck_decisions
+            && self.deck_overrides == other.deck_overrides
+            && self.deck_failures == other.deck_failures
+            && self.deck == other.deck
+            && self.drinks == other.drinks
+            && self.held_items == other.held_items
+            && self.trig_counts == other.trig_counts
+            && self.item_counts == other.item_counts
+            && self.event_weeks == other.event_weeks
+            && self.trained == other.trained
+            && self.custom_rules == other.custom_rules
+            && self.custom_picks == other.custom_picks
+            && self.support_events == other.support_events
+            && self.item_triggers == other.item_triggers
+            && self.exam_log == other.exam_log
+            && self.activity_decision == other.activity_decision
+            && self.support == other.support
+            && self.challenge == other.challenge
+            && self.textbook_lesson_effects == other.textbook_lesson_effects
+    }
+}
+impl Eq for ContinuationKey {}
+impl Hash for ContinuationKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.seed.hash(state);
+        self.week.hash(state);
+        self.rng.hash(state);
+        self.world_rng.hash(state);
+        self.proc_rng.hash(state);
+        self.decision_counter.hash(state);
+        self.event_weeks.hash(state);
+        self.stats.hash(state);
+        hash_support_loadout(&self.support, state);
+        self.stamina.hash(state);
+        self.max_stamina.hash(state);
+        self.min_hp_reached.hash(state);
+        self.p_points.hash(state);
+        self.deck.hash(state);
+        hash_trained(&self.trained, state);
+        hash_custom_rules(&self.custom_rules, state);
+        self.custom_picks.hash(state);
+        self.drinks.hash(state);
+        self.held_items.hash(state);
+        self.signature_item_upgraded.hash(state);
+        self.rests_used.hash(state);
+        self.upgrade_count.hash(state);
+        self.delete_count.hash(state);
+        self.custom_count.hash(state);
+        self.rerolls_left.hash(state);
+        hash_challenge_triggers(self.triggers, state);
+        self.support_events.len().hash(state);
+        for e in &self.support_events {
+            hash_support_event_fired(e, state);
+        }
+        self.trig_counts.hash(state);
+        self.item_triggers.len().hash(state);
+        for t in &self.item_triggers {
+            hash_map_trigger(t, state);
+        }
+        self.item_counts.hash(state);
+        self.exam_log.len().hash(state);
+        for e in &self.exam_log {
+            hash_exam_trace(e, state);
+        }
+        self.lesson_pp_base.hash(state);
+        self.lesson_stat.hash(state);
+        self.projecting.hash(state);
+        self.activity_sp.hash(state);
+        self.deck_sp.hash(state);
+        self.activity_validation.hash(state);
+        self.activity_decision.is_some().hash(state);
+        if let Some(d) = &self.activity_decision {
+            hash_activity_decision(d, state);
+        }
+        self.deck_decisions.hash(state);
+        self.deck_overrides.hash(state);
+        self.deck_failures.hash(state);
+        hash_challenge_loadout(&self.challenge, state);
+        hash_effects(&self.textbook_lesson_effects, state);
+    }
+}
+
+/// Canonical week-boundary key for `memo.weeks` DAG transposition table.
+///
+/// Built right after `sim.begin_week(week)` (which has already reset `rng`,
+/// `world_rng`, `proc_rng`, `decision_counter`, and `activity_decision`, and
+/// fired any scheduled support events for `week`). Excludes write-only traces
+/// (`min_hp_reached`, `deck_decisions`, `deck_overrides`, `deck_failures`),
+/// reduces `exam_log` to `(midterm_score, midterm_rank)`, canonicalizes
+/// pre-exam recovery on exam weeks, and drops post-exam-only fields on the
+/// final exam week.
+#[derive(Clone, Debug)]
+pub(super) struct WeekKey {
+    week: u32,
+    seed: u64,
+    base_sp_rate: u64,
+    reward: Option<String>,
+    final_exam_week: bool,
+    rng: KeyRng,
+    world_rng: KeyRng,
+    proc_rng: KeyRng,
+    decision_counter: u64,
+    stats: [i32; 3],
+    stamina: i32,
+    max_stamina: i32,
+    deck: Vec<String>,
+    trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
+    custom_rules: BTreeMap<String, CardRule>,
+    drinks: Vec<String>,
+    held_items: Vec<String>,
+    signature_item_upgraded: bool,
+    triggers: ChallengeTriggers,
+    support: SupportLoadout,
+    challenge: ChallengeLoadout,
+    textbook_lesson_effects: Vec<Effect>,
+    item_triggers: Vec<MapTrigger>,
+    trig_counts: Vec<u32>,
+    item_counts: Vec<u32>,
+    midterm: Option<(i64, u8)>,
+    projecting: bool,
+    activity_validation: bool,
+    exam_rollouts: Option<usize>,
+    lesson_rollouts: Option<usize>,
+    deals: usize,
+    use_battle_utility: bool,
+    legacy_mechanics: bool,
+    rank_by_evaluation: bool,
+    // Non-final-exam-week continuation state:
+    event_weeks: BTreeMap<u32, Vec<usize>>,
+    p_points: i32,
+    custom_picks: BTreeMap<String, Vec<usize>>,
+    rests_used: u32,
+    upgrade_count: i32,
+    delete_count: i32,
+    custom_count: usize,
+    rerolls_left: u32,
+    support_events: Vec<SupportEventFired>,
+    activity_sp: Option<u64>,
+    deck_sp: Option<u64>,
+    reward_policy: RewardPolicy,
+    lesson_pp_base: i32,
+    lesson_stat: Option<usize>,
+}
+
+impl WeekKey {
+    pub(super) fn from_state(s: &SimState<'_>, base_sp_rate: f64, reward: Option<&str>) -> Self {
+        let week = s.week;
+        let steps = s
+            .env
+            .master
+            .week_schedule(week)
+            .map(|sc| sc.steps.as_slice())
+            .unwrap_or(&[]);
+        let is_midterm = steps.iter().any(|st| st == "midterm_exam");
+        let is_final = steps.iter().any(|st| st == "final_exam");
+        let stamina = if is_midterm || is_final {
+            pre_exam_stamina(s)
+        } else {
+            s.stamina
+        };
+        let midterm = s
+            .exam_log
+            .iter()
+            .find(|e| e.kind == "midterm")
+            .map(|e| (e.score, e.rank));
+        let keep_reward = week <= s.env.master.midterm_week();
+        let (trig_counts, item_counts) = if is_final {
+            let tc = s
+                .support
+                .triggers
+                .iter()
+                .zip(&s.trig_counts)
+                .map(|(t, &c)| {
+                    if t.fires_on(&MapEvent::AuditionEnd, None) {
+                        c
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let ic = s
+                .item_triggers
+                .iter()
+                .zip(&s.item_counts)
+                .map(|(t, &c)| {
+                    if t.fires_on(&MapEvent::AuditionEnd, None) {
+                        c
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            (tc, ic)
+        } else {
+            (s.trig_counts.clone(), s.item_counts.clone())
+        };
+        let (
+            event_weeks,
+            p_points,
+            custom_picks,
+            rests_used,
+            upgrade_count,
+            delete_count,
+            custom_count,
+            rerolls_left,
+            support_events,
+            activity_sp,
+            deck_sp,
+            reward_policy,
+            lesson_pp_base,
+            lesson_stat,
+        ) = if is_final {
+            (
+                BTreeMap::new(),
+                0,
+                BTreeMap::new(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                Vec::new(),
+                None,
+                None,
+                RewardPolicy::Observed,
+                0,
+                None,
+            )
+        } else {
+            let future_events = s
+                .event_weeks
+                .range((week + 1)..)
+                .map(|(&w, v)| (w, v.clone()))
+                .collect();
+            (
+                future_events,
+                s.p_points,
+                s.custom_picks.clone(),
+                s.rests_used,
+                s.upgrade_count,
+                s.delete_count,
+                s.custom_count,
+                s.rerolls_left,
+                s.support_events.clone(),
+                s.activity_sp.map(f64_bits),
+                s.deck_sp.map(f64_bits),
+                s.reward_policy,
+                s.lesson_pp_base,
+                s.lesson_stat,
+            )
+        };
+        Self {
+            week,
+            seed: s.seed,
+            base_sp_rate: f64_bits(base_sp_rate),
+            reward: keep_reward.then(|| reward.map(str::to_owned)).flatten(),
+            final_exam_week: is_final,
+            rng: KeyRng(s.rng),
+            world_rng: KeyRng(s.world_rng),
+            proc_rng: KeyRng(s.proc_rng),
+            decision_counter: s.decision_counter,
+            stats: s.stats,
+            stamina,
+            max_stamina: s.max_stamina,
+            deck: s.deck.clone(),
+            trained: s.trained.clone(),
+            custom_rules: s.custom_rules.clone(),
+            drinks: s.drinks.clone(),
+            held_items: s.held_items.clone(),
+            signature_item_upgraded: s.signature_item_upgraded,
+            triggers: s.triggers,
+            support: s.support.clone(),
+            challenge: s.challenge.clone(),
+            textbook_lesson_effects: s.textbook_lesson_effects.clone(),
+            item_triggers: s.item_triggers.clone(),
+            trig_counts,
+            item_counts,
+            midterm,
+            projecting: s.projecting,
+            activity_validation: s.activity_validation,
+            exam_rollouts: s.exam_rollouts,
+            lesson_rollouts: s.lesson_rollouts,
+            deals: s.deals,
+            use_battle_utility: s.use_battle_utility,
+            legacy_mechanics: s.legacy_mechanics,
+            rank_by_evaluation: s.rank_by_evaluation,
+            event_weeks,
+            p_points,
+            custom_picks,
+            rests_used,
+            upgrade_count,
+            delete_count,
+            custom_count,
+            rerolls_left,
+            support_events,
+            activity_sp,
+            deck_sp,
+            reward_policy,
+            lesson_pp_base,
+            lesson_stat,
+        }
+    }
+}
+
+pub(super) fn pre_exam_stamina(s: &SimState<'_>) -> i32 {
+    let pre_rec_permil = s
+        .env
+        .master
+        .scenario
+        .settings
+        .before_audition_refresh_stamina_recovery_permil;
+    let rec_ratio = if pre_rec_permil > 0 {
+        pre_rec_permil as f64 / 1000.0
+    } else {
+        0.70
+    };
+    let amt = ((s.max_stamina as f64) * rec_ratio).floor() as i32;
+    (s.stamina + amt).clamp(0, s.max_stamina)
+}
+
+impl PartialEq for WeekKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.week == other.week
+            && self.seed == other.seed
+            && self.base_sp_rate == other.base_sp_rate
+            && self.final_exam_week == other.final_exam_week
+            && self.stats == other.stats
+            && self.stamina == other.stamina
+            && self.max_stamina == other.max_stamina
+            && self.midterm == other.midterm
+            && self.p_points == other.p_points
+            && self.rests_used == other.rests_used
+            && self.upgrade_count == other.upgrade_count
+            && self.delete_count == other.delete_count
+            && self.custom_count == other.custom_count
+            && self.rerolls_left == other.rerolls_left
+            && self.signature_item_upgraded == other.signature_item_upgraded
+            && self.triggers == other.triggers
+            && self.projecting == other.projecting
+            && self.activity_validation == other.activity_validation
+            && self.exam_rollouts == other.exam_rollouts
+            && self.lesson_rollouts == other.lesson_rollouts
+            && self.deals == other.deals
+            && self.use_battle_utility == other.use_battle_utility
+            && self.legacy_mechanics == other.legacy_mechanics
+            && self.rank_by_evaluation == other.rank_by_evaluation
+            && self.activity_sp == other.activity_sp
+            && self.deck_sp == other.deck_sp
+            && self.reward_policy == other.reward_policy
+            && self.lesson_pp_base == other.lesson_pp_base
+            && self.lesson_stat == other.lesson_stat
+            && self.decision_counter == other.decision_counter
+            && self.rng == other.rng
+            && self.world_rng == other.world_rng
+            && self.proc_rng == other.proc_rng
+            && self.reward == other.reward
+            && self.deck == other.deck
+            && self.drinks == other.drinks
+            && self.held_items == other.held_items
+            && self.trig_counts == other.trig_counts
+            && self.item_counts == other.item_counts
+            && self.trained == other.trained
+            && self.custom_rules == other.custom_rules
+            && self.custom_picks == other.custom_picks
+            && self.event_weeks == other.event_weeks
+            && self.support_events == other.support_events
+            && self.item_triggers == other.item_triggers
+            && self.support == other.support
+            && self.challenge == other.challenge
+            && self.textbook_lesson_effects == other.textbook_lesson_effects
+    }
+}
+impl Eq for WeekKey {}
+impl Hash for WeekKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.week.hash(state);
+        self.seed.hash(state);
+        self.base_sp_rate.hash(state);
+        self.reward.hash(state);
+        self.final_exam_week.hash(state);
+        self.rng.hash(state);
+        self.world_rng.hash(state);
+        self.proc_rng.hash(state);
+        self.decision_counter.hash(state);
+        self.stats.hash(state);
+        self.stamina.hash(state);
+        self.max_stamina.hash(state);
+        self.deck.hash(state);
+        hash_trained(&self.trained, state);
+        hash_custom_rules(&self.custom_rules, state);
+        self.drinks.hash(state);
+        self.held_items.hash(state);
+        self.signature_item_upgraded.hash(state);
+        hash_challenge_triggers(self.triggers, state);
+        hash_support_loadout(&self.support, state);
+        hash_challenge_loadout(&self.challenge, state);
+        hash_effects(&self.textbook_lesson_effects, state);
+        self.item_triggers.len().hash(state);
+        for t in &self.item_triggers {
+            hash_map_trigger(t, state);
+        }
+        self.trig_counts.hash(state);
+        self.item_counts.hash(state);
+        self.midterm.hash(state);
+        self.projecting.hash(state);
+        self.activity_validation.hash(state);
+        self.exam_rollouts.hash(state);
+        self.lesson_rollouts.hash(state);
+        self.deals.hash(state);
+        self.use_battle_utility.hash(state);
+        self.legacy_mechanics.hash(state);
+        self.rank_by_evaluation.hash(state);
+        self.event_weeks.hash(state);
+        self.p_points.hash(state);
+        self.custom_picks.hash(state);
+        self.rests_used.hash(state);
+        self.upgrade_count.hash(state);
+        self.delete_count.hash(state);
+        self.custom_count.hash(state);
+        self.rerolls_left.hash(state);
+        self.support_events.len().hash(state);
+        for e in &self.support_events {
+            hash_support_event_fired(e, state);
+        }
+        self.activity_sp.hash(state);
+        self.deck_sp.hash(state);
+        hash_reward_policy(self.reward_policy, state);
+        self.lesson_pp_base.hash(state);
+        self.lesson_stat.hash(state);
+    }
+}
+
+// ───────────────────────────── per-seed memo namespace ─────────────────────────────
+
 #[derive(Default)]
 pub(crate) struct Memo {
-    pub(super) roots: Table<Result<(i32, bool), ProduceError>>,
-    pub(super) prepared: Table<Arc<battle_pool::Prepared>>,
-    pub(super) battles: Table<((i64, i32, i32), Vec<String>)>,
-    rows: Table<DeckEvalRow>,
-    pools: Mutex<HashMap<String, Arc<Compiled>>>,
+    pub(super) roots: Table<ContinuationKey, Result<(i32, bool), ProduceError>>,
+    pub(super) weeks: Table<WeekKey, Result<(i32, bool), ProduceError>>,
+    pub(super) prepared: Table<PreparedKey, Arc<battle_pool::Prepared>>,
+    pub(super) battles: Table<BattleKey, ((i64, i32, i32), Vec<String>)>,
+    rows: Table<RowKey, DeckEvalRow>,
+    pools: Table<PoolKey, Arc<Compiled>>,
+    next_pool_id: AtomicUsize,
 }
 
 thread_local! {
     static ACTIVE: std::cell::RefCell<Option<Arc<Memo>>> = const { std::cell::RefCell::new(None) };
 }
 
+struct ActiveGuard(Option<Arc<Memo>>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        ACTIVE.set(self.0.take());
+    }
+}
+
 pub(super) fn enter<T>(memo: Arc<Memo>, run: impl FnOnce() -> T) -> T {
-    ACTIVE.set(Some(memo));
-    let result = run();
-    ACTIVE.set(None);
-    result
+    let _guard = ActiveGuard(ACTIVE.replace(Some(memo)));
+    run()
 }
 
 pub(crate) fn active() -> Option<Arc<Memo>> {
@@ -89,24 +1532,25 @@ impl Memo {
             .filter(|c| exceptional(c))
             .cloned()
             .collect();
-        let key = format!("{:?}", (model.is_some(), custom, &exceptions));
-        let compiled = {
-            let mut pools = self.pools.lock().unwrap();
-            let id = pools.len();
-            pools
-                .entry(key)
-                .or_insert_with(|| {
-                    let (pool, exceptions) = CardPool::build(&exceptions, lib);
-                    let map = model.map(|m| m.map_pool(&pool));
-                    Arc::new(Compiled {
-                        pool: Arc::new(pool),
-                        map,
-                        exceptions,
-                        id,
-                    })
-                })
-                .clone()
+        let key = PoolKey {
+            has_model: model.is_some(),
+            custom: custom.clone(),
+            exceptions: exceptions.clone(),
         };
+        let slot = self.pools.slot(key);
+        let compiled = slot
+            .get_or_init(|| {
+                let id = self.next_pool_id.fetch_add(1, Ordering::Relaxed) + 1;
+                let (pool, exception_ids) = CardPool::build(&exceptions, lib);
+                let map = model.map(|m| m.map_pool(&pool));
+                Arc::new(Compiled {
+                    pool: Arc::new(pool),
+                    map,
+                    exceptions: exception_ids,
+                    id,
+                })
+            })
+            .clone();
         let mut extra = compiled.exceptions.iter();
         let ids = decks
             .iter()
@@ -133,10 +1577,15 @@ impl Memo {
         deals: usize,
         run: impl FnOnce() -> DeckEvalRow,
     ) -> DeckEvalRow {
-        let key = format!(
-            "{:?}",
-            (compiled.id, ids, stage, drinks, lesson, seed, deals)
-        );
+        let key = RowKey {
+            compiled_id: compiled.id,
+            ids: ids.to_vec(),
+            stage: stage.clone(),
+            drinks: drinks.to_vec(),
+            lesson,
+            seed,
+            deals,
+        };
         self.rows.slot(key).get_or_init(run).clone()
     }
 }
@@ -174,21 +1623,69 @@ mod tests {
 
     #[test]
     fn concurrent_hits_compute_once() {
-        let table = Table::default();
-        let count = std::sync::atomic::AtomicUsize::new(0);
+        let table: Table<String, usize> = Table::default();
+        let count = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..12 {
                 scope.spawn(|| {
                     let slot = table.slot("same".into());
                     assert_eq!(
-                        *slot.get_or_init(
-                            || count.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                        ),
+                        *slot.get_or_init(|| count.fetch_add(1, Ordering::Relaxed)),
                         0
                     );
                 });
             }
         });
         assert_eq!(count.into_inner(), 1);
+    }
+
+    #[test]
+    fn enter_restores_previous_memo_even_on_panic() {
+        assert!(active().is_none());
+        let outer = Arc::new(Memo::default());
+        let inner = Arc::new(Memo::default());
+        enter(outer.clone(), || {
+            assert!(Arc::ptr_eq(&active().unwrap(), &outer));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                enter(inner.clone(), || {
+                    assert!(Arc::ptr_eq(&active().unwrap(), &inner));
+                    panic!("simulated failure");
+                });
+            }));
+            assert!(res.is_err());
+            assert!(Arc::ptr_eq(&active().unwrap(), &outer));
+        });
+        assert!(active().is_none());
+    }
+
+    #[test]
+    fn week_key_canonicalizes_pre_exam_stamina_and_final_week_noise() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let mut a = initial_state(&env, &ProduceSimConfig::default(), None, 77).unwrap();
+        a.begin_week(env.master.final_week());
+        a.stamina = 17;
+        a.max_stamina = 36;
+        a.p_points = 550;
+        a.rests_used = 1;
+        a.min_hp_reached = 5;
+
+        let mut b = a.clone();
+        b.stamina = 36;
+        b.p_points = 0;
+        b.rests_used = 2;
+        b.min_hp_reached = 36;
+        assert_eq!(
+            WeekKey::from_state(&a, 0.25, None),
+            WeekKey::from_state(&b, 0.25, None)
+        );
+
+        // If pre-exam recovery does not saturate both to the same HP, keys must differ.
+        b.stamina = 1;
+        assert_ne!(
+            WeekKey::from_state(&a, 0.25, None),
+            WeekKey::from_state(&b, 0.25, None)
+        );
     }
 }

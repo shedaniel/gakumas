@@ -37,6 +37,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("--workers", type=int)
+    parser.add_argument("--race-choices", action="store_true")
+    parser.add_argument("--value-model", type=Path)
     args = parser.parse_args()
     base = json.loads(args.baseline.read_text())
     request = base["request"]
@@ -44,6 +46,10 @@ def main():
     if not 1 <= workers <= len(request["choices"]) * len(request["seeds"]):
         parser.error("workers must be between 1 and the job count")
     request["workers"] = workers
+    if args.race_choices:
+        request["race_choices"] = True
+    if args.value_model is not None:
+        request["value_model_path"] = str(args.value_model)
     spec = importlib.util.spec_from_file_location("gk_py", os.environ["GK_PY_SO"])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -58,14 +64,33 @@ def main():
     )
     elapsed = time.perf_counter() - start
     cpu = time.process_time() - cpu_start
-    count = verify(base, result)
-    print(json.dumps(dict(
-        baseline=args.baseline.name, workers=workers, grades=count, mismatches=0,
-        elapsed_seconds=elapsed, cpu_seconds=cpu,
-        baseline_workers=base["workers"], baseline_seconds=base["elapsed_seconds"],
-        baseline_cpu_seconds=base["cpu_seconds"],
-        speedup=base["elapsed_seconds"] / elapsed, cpu_speedup=base["cpu_seconds"] / cpu,
-    )))
+    if args.race_choices:
+        if result["best_index"] != base["best_index"]:
+            raise AssertionError(
+                f"race_choices best_index {result['best_index']} != baseline {base['best_index']}"
+            )
+        total_possible = len(request["seeds"]) * len(request["choices"])
+        seeds_eval = sum(row.get("seeds_evaluated", len(row["grades"])) for row in result["ranked"])
+        eliminated = [row["index"] for row in result["ranked"] if row.get("eliminated")]
+        print(json.dumps(dict(
+            baseline=args.baseline.name, workers=workers, race_choices=True,
+            best_index=result["best_index"],
+            ranked_order=[row["index"] for row in result["ranked"]],
+            total_possible=total_possible, seeds_evaluated=seeds_eval, eliminated=eliminated,
+            elapsed_seconds=elapsed, cpu_seconds=cpu,
+            baseline_workers=base["workers"], baseline_seconds=base["elapsed_seconds"],
+            baseline_cpu_seconds=base["cpu_seconds"],
+            speedup=base["elapsed_seconds"] / elapsed, cpu_speedup=base["cpu_seconds"] / cpu,
+        )))
+    else:
+        count = verify(base, result)
+        print(json.dumps(dict(
+            baseline=args.baseline.name, workers=workers, grades=count, mismatches=0,
+            elapsed_seconds=elapsed, cpu_seconds=cpu,
+            baseline_workers=base["workers"], baseline_seconds=base["elapsed_seconds"],
+            baseline_cpu_seconds=base["cpu_seconds"],
+            speedup=base["elapsed_seconds"] / elapsed, cpu_speedup=base["cpu_seconds"] / cpu,
+        )))
 
 
 if __name__ == "__main__":
