@@ -204,6 +204,73 @@ def test_shop_visit_cache_falls_back_when_eliminated_option_beats_remaining_surv
         assert calls == 2 and best2[0]["kind"] == "buy_card" and best2[0]["target"] == "存在感"
 
 
+def test_shop_visit_cache_falls_back_on_stage1_positive_delta_below_stage2_mean():
+    st = ProduceState(
+        "visit-elim-delta",
+        week=13,
+        p_points=250,
+        deck=["ステップの基本", "視線の基本", "タイミングの基本", "思考の基本+", "ひと呼吸+", "ハイタッチ+", "覚醒"],
+        terminal_version=1,
+    )
+    cs, cards = _make_shop_fixtures()
+    calls = 0
+
+    def fake_evaluate(state, choices, deals):
+        nonlocal calls
+        calls += 1
+        ranked = []
+        for idx, ch in enumerate(choices):
+            if ch["kind"] == "save":
+                ranked.append({
+                    "index": idx,
+                    "mean_grade": 14000.0,
+                    "delta_vs_base": 0.0,
+                    "paired_se_vs_base": 0.0,
+                    "seeds_evaluated": 16,
+                    "eliminated": False,
+                })
+            elif ch["kind"] == "delete":
+                ranked.append({
+                    "index": idx,
+                    "mean_grade": 15000.0,
+                    "delta_vs_base": 1000.0,
+                    "paired_se_vs_base": 80.0,
+                    "seeds_evaluated": 16,
+                    "eliminated": False,
+                })
+            elif ch["kind"] == "card" and ch["name"] == "存在感":
+                # Stage-1 greedy eval has lower raw mean_grade than Stage-2 save (13700 < 14000)
+                # yet positive paired delta_vs_base (+700 vs Stage-1 save) on call 1.
+                ranked.append({
+                    "index": idx,
+                    "mean_grade": 13700.0 if calls == 1 else 14700.0,
+                    "delta_vs_base": 700.0,
+                    "paired_se_vs_base": 100.0,
+                    "seeds_evaluated": 6 if calls == 1 else 16,
+                    "eliminated": calls == 1,
+                })
+            else:
+                ranked.append({
+                    "index": idx,
+                    "mean_grade": 12800.0,
+                    "delta_vs_base": -200.0,
+                    "paired_se_vs_base": 50.0,
+                    "seeds_evaluated": 6,
+                    "eliminated": True,
+                })
+        ranked.sort(key=lambda r: (r["eliminated"], -r["seeds_evaluated"], -r["mean_grade"]))
+        return {"best_index": ranked[0]["index"], "ranked": ranked}
+
+    with patch.object(terminal, "evaluate", fake_evaluate):
+        best1, _, _ = terminal.shop(st, cs, cards, [], 16, list)
+        assert calls == 1 and best1[0]["kind"] == "delete"
+
+        st.consult_skip_actions.add("delete")
+        st.consult_skip_actions.add("upgrade")
+        best2, _, _ = terminal.shop(st, cs, cards, [], 16, list)
+        assert calls == 2 and best2[0]["kind"] == "buy_card" and best2[0]["target"] == "存在感"
+
+
 def test_terminal_scout_shop_visit_cache_and_changed_balance_guard():
     rust_calls = []
 

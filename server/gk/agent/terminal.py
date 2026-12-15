@@ -216,7 +216,21 @@ def _project_shop_report(cached_choices, cached_report, active_choices):
     if not non_elim:
         return None
     best_non_elim = max(float(r["mean_grade"]) for r in non_elim)
-    if any(r.get("eliminated") and float(r["mean_grade"]) > best_non_elim for r in projected_rows):
+    base_mean = float(old_rows[mapped[0]]["mean_grade"])
+    best_non_elim_delta = max(
+        float(r["delta_vs_base"]) if "delta_vs_base" in r else float(r["mean_grade"]) - base_mean
+        for r in non_elim
+    )
+    if any(
+        r.get("eliminated") and (
+            float(r["mean_grade"]) > best_non_elim
+            or (
+                "delta_vs_base" in r
+                and float(r["delta_vs_base"]) + 2.0 * max(0.0, float(r.get("paired_se_vs_base") or 0.0)) > best_non_elim_delta
+            )
+        )
+        for r in projected_rows
+    ):
         return None
     projected_rows.sort(
         key=lambda r: (bool(r.get("eliminated", False)), -int(r.get("seeds_evaluated", 0)), -float(r["mean_grade"]))

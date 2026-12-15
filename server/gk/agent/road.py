@@ -641,14 +641,16 @@ def aligned_hand_labels(view: View, frame_width: int, row: tuple, bands: list[fl
     # The rack read is biased toward the pre-lesson deck and can lose upgrades.
     # Full-frame labels can recover a + but must agree on all base identities.
     found = Counter(n for n, _ in ordered)
-    if found == Counter(resolve.card_key(n) for n, _ in labels):
-        return ordered
     separate = Counter()
     for e in raw_labels:
         exact = _canonical_hand_card(e["text"], candidates=base_cands)
         if exact:
             separate[exact] += 1
     bases = Counter(resolve.card_key(n).rstrip("+") for n, _ in labels)
+    if separate and Counter(n.rstrip("+") for n in separate.elements()) == bases and separate != found:
+        return []
+    if found == Counter(resolve.card_key(n) for n, _ in labels):
+        return ordered
     return ordered if found == separate and Counter(n.rstrip("+") for n, _ in ordered) == bases else []
 
 
@@ -715,7 +717,10 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                             == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
                         aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
                 aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4])
-                if not aligned:
+                if not aligned or not exam_observation.isolated_labels(hand, aligned, regions["hand"]):
+                    prev_aligned = aligned
+                    aligned = []
+                    disagreed = False
                     enlarged = await ocr_regions(r, f, {str(k): (*regions["hand"][:4], k) for k in (3, 2)})
                     for readings in enlarged.values():
                         cand = aligned_hand_labels(view, f.shape[1], (*regions["hand"][:4], f.shape[0]),
@@ -727,6 +732,13 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                                 hand = title_els
                                 break
                             continue
+                        if prev_aligned:
+                            base_cands = {n.rstrip("+") for n, _ in prev_aligned} | {f"{n.rstrip('+')}+" for n, _ in prev_aligned}
+                            seen = Counter(c for e in readings if (c := _canonical_hand_card(e["text"], candidates=base_cands)))
+                            prev_counts = Counter(n for n, _ in prev_aligned)
+                            if (seen and Counter(n.rstrip("+") for n in seen.elements()) == Counter(n.rstrip("+") for n in prev_counts.elements())
+                                    and seen != prev_counts):
+                                disagreed = True
                         if not aligned:
                             printed = [(_canonical_hand_card(word, candidates=names), e["box"][0]+e["box"][2]/2)
                                        for e in readings for word in e["text"].split() if not word.isdigit()]
@@ -735,6 +747,8 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                                 aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
                                 if aligned:
                                     break
+                    if not aligned and prev_aligned and not disagreed:
+                        aligned = prev_aligned
                 labels = aligned
         else:
             # A dark 眠気 label can be invisible to the band detector.

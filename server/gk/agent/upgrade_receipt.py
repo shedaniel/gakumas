@@ -22,7 +22,7 @@ def _preview_prices(view, confirm_el):
         if norm(e.text) and not ocr_norm.strip_icon_glyphs(e.text)
     ]
     for e in view.elements:
-        raw = norm(e.text)
+        raw = "".join(norm(e.text).split())
         stripped = ocr_norm.strip_icon_glyphs(e.text)
         if stripped and stripped != raw and stripped.isdigit() and raw.endswith(stripped):
             prices.append(int(stripped))
