@@ -293,10 +293,11 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     # Long cards print their last effect below the artwork but above the restriction line.
     bottom = tile.box[1] + tile.box[3]
     limit = previews[1].box[1] if len(previews) > 1 else header.box[1]
-    restrictions = [e for e in v.all("text") if norm(e.text) == "重複不可レッスン中1回"
+    restrictions = [e for e in v.all("text")
+                    if norm(e.text) in ("重複不可", "レッスン中1回", "重複不可レッスン中1回")
                     and bottom < e.centre[1] < min(limit, bottom + tile.box[3])]
-    if len(restrictions) == 1:
-        bottom = restrictions[0].centre[1]
+    if restrictions:
+        bottom = max(e.centre[1] for e in restrictions)
     if not current or not _verified_current(v,frame,tile,name,current["lines"],bottom):
         return wait("training original level changed")
     rows = [e for e in v.elements if e.kind in ("text", "button") and header.centre[1] < e.centre[1] < execute[0].box[1]]
