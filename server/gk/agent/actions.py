@@ -158,6 +158,8 @@ class Run:
                 recorder.sent(kind, self.tapped_at, el)
             else:
                 recorder.dropped += 1
+        if delivered is False:
+            raise Failed(f"{kind} input was not delivered (gateway disconnected)")
 
     async def drag(
         self,

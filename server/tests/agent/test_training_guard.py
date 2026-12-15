@@ -631,3 +631,157 @@ def test_hitokoku_grouped_debit_drink_belt_and_resume_chain(tmp_path, monkeypatc
     ]})
     reply = training_debit.collect(done_view, st)
     assert reply["planned_tap"] and st.p_points == 300 and st.custom_receipts["ひと呼吸+"]["slot"] == [4, 7]
+
+
+def test_authorize_async_offloads_to_thread_and_inits_cache(monkeypatch):
+    import asyncio
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    seen = {}
+    ticks = []
+    loop_thread = None
+
+    def fake_authorize(state, first, later, frame, deals, *, first_frame=None, cache=None):
+        seen["thread"] = threading.current_thread()
+        seen["cache"] = cache
+        time.sleep(0.05)
+
+    monkeypatch.setattr(training_debit, "authorize", fake_authorize)
+    st = produce.ProduceState("async-auth", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False, week=9, terminal_version=1)
+    run = SimpleNamespace(step=None)
+
+    async def driver():
+        nonlocal loop_thread
+        loop_thread = threading.current_thread()
+
+        async def ticker():
+            for i in range(4):
+                ticks.append(i)
+                await asyncio.sleep(0.01)
+
+        t = asyncio.create_task(ticker())
+        await training_debit.authorize_async(run, st, SimpleNamespace(ts=1.0), SimpleNamespace(ts=2.0), None, 32)
+        await t
+
+    asyncio.run(driver())
+    assert seen["thread"] is not loop_thread
+    assert isinstance(run.campaign_estimates, dict) and seen["cache"] is run.campaign_estimates
+    assert len(ticks) == 4
+
+
+def test_rollback_dropped_confirm_customize_segment(tmp_path):
+    import hashlib
+
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    origin_id = "20261215-rollback-origin"
+    parent_id = "20261215-rollback-parent"
+    seg_id = "20261215-rollback-seg"
+    variant = {"effects": [{"kind": "add", "to": "元気+9", "after": "集中+5"}], "source": "master", "picks": ["元気追加"], "pick_counts": [0, 1, 0]}
+
+    prior_hist = [
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "special_guidance"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "confirm_selected"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "select_custom_card", "target": "ひと呼吸+", "option": "集中+", "cost": 40, "slot": [4, 7]}},
+         "planned_tap": {"label": "ひと呼吸", "point": [0.39, 0.678]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "tap_customize", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "slot": [4, 7]}},
+         "planned_tap": {"label": "カスタマイズ", "point": [0.5, 0.85]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "select_custom_option", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+         "planned_tap": {"label": "元気追加", "point": [0.5, 0.6646]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "tap_customize_confirm", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+         "planned_tap": {"label": "実行する", "point": [0.69, 0.85]}},
+    ]
+
+    origin = produce.ProduceState(run_id=origin_id, scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False, week=1, p_points=100, deck=["無自覚チャーム+", "ひと呼吸+"]).to_dict()
+    origin["status"] = "stopped"
+    origin["campaign_origin"] = origin_id
+    origin["started_at"] = 100.0
+    origin["updated_at"] = 110.0
+    origin["history"] = [{"screen": "week_schedule", "week": 1, "dry_run": False}]
+    (runs_dir / f"{origin_id}.json").write_text(json.dumps(origin, ensure_ascii=False))
+
+    parent = produce.ProduceState(run_id=parent_id, scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False, week=9, p_points=370, deck=["無自覚チャーム+", "ひと呼吸+"]).to_dict()
+    parent["status"] = "stopped"
+    parent["campaign_origin"] = origin_id
+    parent["campaign_parent"] = origin_id
+    parent["campaign_sources"] = [origin_id]
+    parent["started_at"] = 200.0
+    parent["updated_at"] = 210.0
+    parent["history"] = prior_hist
+    (runs_dir / f"{parent_id}.json").write_text(json.dumps(parent, ensure_ascii=False))
+
+    seg_hist = [
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "confirm_customize", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+         "planned_tap": {"label": "実行する", "point": [0.697, 0.907]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 300,
+         "recommendation": {"best": {"kind": "wait_training_grid", "reason": "fresh training receipt required"}},
+         "planned_tap": None},
+    ]
+    seg = produce.ProduceState(run_id=seg_id, scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False, week=9, p_points=300, deck=["無自覚チャーム+", "ひと呼吸+"], custom_cards={"ひと呼吸+": variant}, custom_card_slots={"ひと呼吸+": [4, 7]}, tokubetsu_customize_count=1).to_dict()
+    seg["status"] = "stopped"
+    seg["campaign_origin"] = origin_id
+    seg["campaign_parent"] = parent_id
+    seg["campaign_sources"] = [origin_id, parent_id]
+    seg["started_at"] = 300.0
+    seg["updated_at"] = 310.0
+    seg["history"] = seg_hist
+    seg_bytes = json.dumps(seg, ensure_ascii=False).encode("utf-8")
+    seg_path = runs_dir / f"{seg_id}.json"
+    seg_path.write_bytes(seg_bytes)
+    seg_sha = hashlib.sha256(seg_bytes).hexdigest()
+
+    ev_dir = tmp_path / "produce" / "evidence" / seg_id
+    ev_dir.mkdir(parents=True)
+
+    def write_ev(rows):
+        (ev_dir / "events.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+
+    def modal_view(ts):
+        return produce._as_view({"ts": ts, "elements": [
+            {"kind": "button", "state": "secondary", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70 P"},
+            {"kind": "button", "state": "secondary", "box": [0.037, 0.1417, 0.7685, 0.05], "text": "カスタマイズ実行確認"},
+            {"kind": "text", "state": "", "box": [0.4259, 0.2781, 0.15, 0.0281], "text": "元気追加"},
+            {"kind": "button", "state": "secondary", "box": [0.0741, 0.6615, 0.4148, 0.075], "text": "370"},
+            {"kind": "button", "state": "secondary", "box": [0.4889, 0.6615, 0.1463, 0.075], "text": "→"},
+            {"kind": "button", "state": "secondary", "box": [0.6352, 0.6615, 0.2926, 0.075], "text": "300"},
+            {"kind": "button", "state": "primary", "box": [0.5204, 0.8781, 0.3537, 0.0583], "text": "実行する"},
+        ]})
+
+    base_rows = [
+        {"seq": 1, "event": "start", "ts": 300.0, "run_id": seg_id, "version": 1, "mode": "full"},
+        {"seq": 2, "event": "end", "ts": 310.0, "run_id": seg_id, "status": "stopped", "run_sha256": seg_sha, "dropped": 1, "omitted": {}},
+    ]
+    write_ev(base_rows)
+    st = produce.ProduceState("resumed-ok", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    produce._restore_training_menu(tmp_path, st, seg_id, (modal_view(400.0), modal_view(401.0)))
+    assert st.p_points == 370 and st.custom_cards == {} and st.tokubetsu_customize_count == 0
+    assert st.tokubetsu_target_card == "ひと呼吸+" and st.tokubetsu_target_option == "元気追加" and st.tokubetsu_pending_cost == 70
+
+    # Refuse rollback on any sent input, dropped != 1, or sha mismatch.
+    bad_cases = [
+        [
+            {"seq": 1, "event": "start", "ts": 300.0, "run_id": seg_id, "version": 1, "mode": "full"},
+            {"seq": 2, "event": "sent", "ts": 301.0, "kind": "tap"},
+            {"seq": 3, "event": "end", "ts": 310.0, "run_id": seg_id, "status": "stopped", "run_sha256": seg_sha, "dropped": 1, "omitted": {}},
+        ],
+        [
+            {"seq": 1, "event": "start", "ts": 300.0, "run_id": seg_id, "version": 1, "mode": "full"},
+            {"seq": 2, "event": "end", "ts": 310.0, "run_id": seg_id, "status": "stopped", "run_sha256": seg_sha, "dropped": 0, "omitted": {}},
+        ],
+        [
+            {"seq": 1, "event": "start", "ts": 300.0, "run_id": seg_id, "version": 1, "mode": "full"},
+            {"seq": 2, "event": "end", "ts": 310.0, "run_id": seg_id, "status": "stopped", "run_sha256": "0" * 64, "dropped": 1, "omitted": {}},
+        ],
+    ]
+    for rows in bad_cases:
+        write_ev(rows)
+        st_bad = produce.ProduceState("resumed-bad", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+        with pytest.raises(ValueError):
+            produce._restore_training_menu(tmp_path, st_bad, seg_id, (modal_view(400.0), modal_view(401.0)))

@@ -261,6 +261,42 @@ def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None
     state.training_authorization = (later.ts, two.centre, measured) if measured else (later.ts, two.centre)
 
 
+async def authorize_async(run, state, first, later, frame, deals, *, first_frame=None):
+    """Run training debit authorization off the asyncio event loop with heartbeat logs."""
+    import asyncio
+    import time
+
+    cache = getattr(run, "campaign_estimates", None)
+    if cache is None and state.terminal_version:
+        cache = {}
+        run.campaign_estimates = cache
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            authorize,
+            state,
+            first,
+            later,
+            frame,
+            deals,
+            first_frame=first_frame,
+            cache=cache,
+        )
+    )
+    started = time.monotonic()
+    step_fn = getattr(run, "step", None)
+    try:
+        while not (await asyncio.wait([task], timeout=10))[0]:
+            if callable(step_fn):
+                await step_fn(
+                    f"training debit verification W{state.week} to W{state.total_weeks} "
+                    f"({time.monotonic() - started:.0f}s)"
+                )
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 def last_training_action(state):
     """The last actual control input. Ignore polling frames, never look past an unrelated action."""
     for rows in (state.history, state.prior_history):
@@ -319,8 +355,7 @@ async def continue_review(run, state, first, deals):
             if verify(first, state, quoted_step(state), first_frame):
                 state.tokubetsu_pending_confirm = proof
             return later
-        authorize(state, first, later, await run.frame(), deals, first_frame=first_frame,
-                  cache=getattr(run, "campaign_estimates", None))
+        await authorize_async(run, state, first, later, await run.frame(), deals, first_frame=first_frame)
     except (KeyError, ValueError, TypeError):
         return first
     return later

@@ -233,3 +233,13 @@ def test_game_abort_preserves_queue_without_draining(tmp_path: Path, monkeypatch
         assert [item["args"]["name"] for item in svc.queue] == ["second"]
 
     asyncio.run(_run())
+
+
+def test_actions_run_sent_raises_only_on_explicit_false():
+    from types import SimpleNamespace
+
+    dummy = SimpleNamespace(tapped_at=123.0, produce_evidence=None)
+    act.Run._sent(dummy, "tap", True)
+    act.Run._sent(dummy, "tap", None)
+    with pytest.raises(act.Failed, match="not delivered"):
+        act.Run._sent(dummy, "tap", False)

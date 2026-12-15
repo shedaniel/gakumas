@@ -8312,6 +8312,78 @@ async def _slot20_hook(
     return "slot20_written"
 
 
+def _rollback_dropped_training_tap(data_dir: Path, state: ProduceState, source: str, views: Sequence[View]) -> bool:
+    """Undo in-memory debit mutation when evidence proves a sole confirm_customize tap was dropped."""
+    from copy import deepcopy
+    import hashlib
+    from gk.agent import training_debit
+
+    run_path = data_dir / "produce" / "runs" / f"{source}.json"
+    ev_path = data_dir / "produce" / "evidence" / source / "events.jsonl"
+    if not run_path.is_file() or not ev_path.is_file():
+        return False
+    raw_bytes = run_path.read_bytes()
+    seg = json.loads(raw_bytes)
+    seg_hist = seg.get("history") or []
+    taps = [ev for ev in seg_hist if ev.get("planned_tap")]
+    if len(taps) != 1 or seg_hist[0] is not taps[0]:
+        return False
+    best = (seg_hist[0].get("recommendation") or {}).get("best") or {}
+    name = best.get("target")
+    variant = best.get("variant")
+    cost = best.get("cost")
+    before = seg_hist[0].get("p_points")
+    if (best.get("kind") != "confirm_customize" or not name or not isinstance(variant, Mapping)
+            or type(cost) is not int or cost <= 0 or type(before) is not int or before != state.p_points + cost
+            or state.custom_cards.get(name) != dict(variant) or name in state.custom_receipts
+            or any(ev.get("screen") != "consult" or ev.get("week") != state.week or ev.get("planned_tap") is not None
+                   for ev in seg_hist[1:])):
+        return False
+    parent_id = seg.get("campaign_parent")
+    if not parent_id or Path(parent_id).name != parent_id:
+        return False
+    parent_path = data_dir / "produce" / "runs" / f"{parent_id}.json"
+    if not parent_path.is_file():
+        return False
+    parent = json.loads(parent_path.read_text())
+    if parent.get("p_points") != before:
+        return False
+    lines = [ln for ln in ev_path.read_text().splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+    rows = [json.loads(ln) for ln in lines]
+    if (any(r.get("seq") != i + 1 for i, r in enumerate(rows))
+            or rows[0].get("event") != "start" or rows[0].get("run_id") != source
+            or rows[0].get("mode") != "full" or rows[0].get("version") != 1
+            or any(r.get("event") == "sent" for r in rows)
+            or rows[-1].get("event") != "end" or rows[-1].get("run_id") != source
+            or rows[-1].get("dropped") != 1
+            or rows[-1].get("run_sha256") != hashlib.sha256(raw_bytes).hexdigest()):
+        return False
+    for view in views:
+        if not training_debit.present(view):
+            return False
+        arrows = [e for e in view.elements if _clean(e.text) == "→"]
+        if len(arrows) != 1:
+            return False
+        arrow = arrows[0]
+        amounts = sorted(
+            (e for e in view.elements if _clean(e.text).isdigit() and abs(e.centre[1] - arrow.centre[1]) < arrow.box[3] / 2),
+            key=lambda e: e.centre[0],
+        )
+        if [_clean(e.text) for e in amounts] != [str(before), str(before - cost)]:
+            return False
+    if len(state.prior_history) < len(seg_hist) or state.prior_history[-len(seg_hist):] != seg_hist:
+        return False
+    state.p_points = before
+    state.custom_cards = deepcopy(parent.get("custom_cards") or {})
+    state.custom_card_slots = deepcopy(parent.get("custom_card_slots") or {})
+    state.custom_receipts = deepcopy(parent.get("custom_receipts") or {})
+    state.tokubetsu_customize_count = int(parent.get("tokubetsu_customize_count") or 0)
+    state.prior_history = state.prior_history[:-len(seg_hist)]
+    return True
+
+
 def _restore_training_menu(data_dir, state, source, views):
     """Restore only the selected training card. Payment authority never survives a restart."""
     campaign_state.restore(data_dir, state, expected_id=source)
@@ -8319,6 +8391,7 @@ def _restore_training_menu(data_dir, state, source, views):
     if (not training_debit.confirmed_visit(state)
             or not state.campaign_origin or views[1].ts <= views[0].ts):
         raise ValueError("expected independent training menu reads")
+    _rollback_dropped_training_tap(data_dir, state, source, views)
     actions = [e for e in state.prior_history if e.get("planned_tap")]
     if not state.tokubetsu_customize_count and not any(
         e.get("screen") == "consult" and e.get("week") == state.week for e in actions
@@ -8664,8 +8737,7 @@ async def produce_play(r: Run) -> str:
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
                 _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
                 if training_debit.present(later):
-                    training_debit.authorize(state, first_view, later, await r.frame(), deals, first_frame=first_frame,
-                                             cache=getattr(r, "campaign_estimates", None))
+                    await training_debit.authorize_async(r, state, first_view, later, await r.frame(), deals, first_frame=first_frame)
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
