@@ -4402,14 +4402,12 @@ def _consult_exit_button(v: View) -> El | None:
     )
 
 
-def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str] | None:
-    """Acknowledge a confirmed 相談 drink reveal overlay over a dimmed shop shelf."""
+def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str, str] | None:
+    """Acknowledge a confirmed 相談 drink or card reveal overlay over the shop."""
     if cs is None:
         cs = parse_consult_screen(v)
     exit_btn = _consult_exit_button(v)
-    if (v.dialog or any(e.state == "primary" for e in v.all("button"))
-            or (exit_btn is not None and exit_btn.state != "dim")
-            or cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_custom_picker or cs.is_customize_confirm
+    if (v.dialog or cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_custom_picker or cs.is_customize_confirm
             or any(any(word in _clean(e.text) for word in ("交換しますか", "決定", "キャンセル", "受け取", "捨てる"))
                    for e in v.elements)):
         return None
@@ -4419,22 +4417,58 @@ def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) 
     if not last.get("ts") or v.ts <= last["ts"]:
         return None
     best = (last.get("recommendation") or {}).get("best") or {}
-    if best.get("kind") != "confirm_exchange" or best.get("item_kind") != "buy_drink":
-        return None
-    name = resolve.rules_canonical("drink", str(best.get("target") or ""))
-    if not name or name not in state.drinks:
+    item_kind = best.get("item_kind")
+    if best.get("kind") != "confirm_exchange" or item_kind not in ("buy_drink", "buy_card"):
         return None
     from gk.agent import supply
 
-    body_texts = [e for e in v.all("text") if 0.45 <= e.centre[1] <= 0.85]
-    titles = list(supply.drink_titles([e for e in body_texts if e.centre[1] <= 0.78], body_texts))
-    if len(titles) != 1 or titles[0][1] != name:
+    if item_kind == "buy_drink":
+        if any(e.state == "primary" for e in v.all("button")) or (exit_btn is not None and exit_btn.state != "dim"):
+            return None
+        name = resolve.rules_canonical("drink", str(best.get("target") or ""))
+        if not name or name not in state.drinks:
+            return None
+        body_texts = [e for e in v.all("text") if 0.45 <= e.centre[1] <= 0.85]
+        titles = list(supply.drink_titles([e for e in body_texts if e.centre[1] <= 0.78], body_texts))
+        if len(titles) != 1 or titles[0][1] != name:
+            return None
+        title, _ = titles[0]
+        effect = rulelang.drink_db()[name].get("source_text", [])
+        if not supply.drink_effects(body_texts, title, effect):
+            return None
+        return title, name, "buy_drink"
+
+    if cs.upgrade_el is not None or cs.delete_el is not None or cs.confirm_el is not None:
         return None
-    title, _ = titles[0]
-    effect = rulelang.drink_db()[name].get("source_text", [])
-    if not supply.drink_effects(body_texts, title, effect):
+    name = resolve.rules_canonical("card", str(best.get("target") or ""))
+    if not name or name not in state.deck:
         return None
-    return title, name
+    reveal_tiles = [
+        t for t in v.all("tile")
+        if t.tile_class == "card" and 0.30 <= t.centre[0] <= 0.70 and 0.35 <= t.centre[1] <= 0.65
+        and t.box[2] >= 0.22 and resolve.rules_canonical("card", t.text) in (name, name.removesuffix("+"))
+    ]
+    banners = [
+        e for e in v.all("button")
+        if e.box[2] >= 0.45 and 0.55 <= e.centre[1] <= 0.75
+        and resolve.rules_canonical("card", e.text) in (name, name.removesuffix("+"))
+    ]
+    if (len(reveal_tiles) != 1 or len(banners) != 1
+            or any(e != banners[0] and e.state == "primary" for e in v.all("button"))):
+        return None
+    banner = banners[0]
+    effect = rulelang.card_db()[name].get("source_text", [])
+    below = [e for e in v.all("text") if banner.box[1] + banner.box[3] <= e.centre[1] <= 0.88]
+    if effect and sum(1 for line in effect if any(supply.effect_matches(e.text, line) for e in below)) < min(len(effect), 2):
+        return None
+    return banner, name, "buy_card"
+
+
+def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str] | None:
+    receipt = _consult_purchase_receipt(v, state, cs)
+    if receipt and receipt[2] == "buy_drink":
+        return receipt[0], receipt[1]
+    return None
 
 
 def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
@@ -5614,15 +5648,22 @@ def scout_scene(
             }
             return result
 
-        if receipt := _consult_drink_receipt(v, st, cs):
-            title, name = receipt
+        if receipt := _consult_purchase_receipt(v, st, cs):
+            title, name, item_kind = receipt
+            rec: dict[str, Any] = {"action": "dismiss_popup", "receipt_only": True}
+            if item_kind == "buy_drink":
+                rec["drink"] = name
+                why = f"acknowledge confirmed 相談 drink {name}"
+            else:
+                rec["acquired_card"] = name
+                why = f"acknowledge confirmed 相談 card {name}"
             result.update(
                 screen="popup_reward",
-                recommendation={"action": "dismiss_popup", "drink": name, "receipt_only": True},
+                recommendation=rec,
                 planned_tap={
                     "label": title.text,
                     "point": list(title.centre),
-                    "reason": f"acknowledge confirmed 相談 drink {name}",
+                    "reason": why,
                 },
             )
             return result
@@ -9168,14 +9209,15 @@ async def produce_play(r: Run) -> str:
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
-        elif campaign_id and opening == "consult" and (exchange_btn := first_view.find("交換する")):
-            if exchange_btn.state == "dim":
+        elif campaign_id and opening == "consult":
+            exchange_btn = first_view.find("交換する")
+            if exchange_btn is None or exchange_btn.state == "dim":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
                     later = await r.scene(lambda v: v.ts > first_view.ts, "second 相談 verification observation")
-                    if all(_consult_drink_receipt(v, state) for v in (first_view, later)):
+                    if all(_consult_purchase_receipt(v, state) for v in (first_view, later)):
                         first_view, opening = later, "recovered_shop"
-                    else:
+                    elif exchange_btn is not None:
                         for v in (first_view, later):
                             csd = parse_consult_screen(v).to_dict()
                             if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
@@ -9188,8 +9230,14 @@ async def produce_play(r: Run) -> str:
                                 or week_taps[-1]["planned_tap"].get("label") != "相談"):
                             raise ValueError("last tap was not entering 相談")
                         first_view, opening = later, "recovered_shop"
+                    else:
+                        raise ValueError("missing 相談 receipt")
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
-                    return f"stopped safely: untouched shop verification failed ({exc})"
+                    return (
+                        f"stopped safely: untouched shop verification failed ({exc})"
+                        if exchange_btn is not None
+                        else "stopped safely: an interrupted shop requires an explicit receipt"
+                    )
             else:
                 from gk.agent import shop_target
                 try:

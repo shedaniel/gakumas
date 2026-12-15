@@ -143,6 +143,11 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                 continue
             if resolve.rules_canonical(kind, offer.el.text) not in (offer.name, offer.name.removesuffix("+")):
                 raise ValueError("unverified shop offer")
+            if kind == "card":
+                base = offer.name.removesuffix("+")
+                card_info = rulelang.card_db().get(offer.name) or rulelang.card_db().get(base) or {}
+                if "unique" in (card_info.get("flags") or ()) and (base in state.deck or base + "+" in state.deck):
+                    continue
             choice = dict(kind=kind, name=offer.name, price=offer.price)
             option = dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
                           point=list(offer.el.centre), slot=slot_key(offer.el.centre))
