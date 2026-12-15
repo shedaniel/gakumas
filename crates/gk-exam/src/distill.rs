@@ -22,9 +22,13 @@ use crate::state::{PctKind, State, TURN_BUFF_COUNT, TurnBuff};
 
 static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Maximum card-pool size for which `PoolVocabMap` builds a packed, 64-byte-aligned
-/// local copy of `DistillModel::proj` (256 cards × 3 zones × 128 f32 ≈ 384 KB).
+/// Maximum card-pool size (or compact slot count) for which `PoolVocabMap` builds a packed,
+/// 64-byte-aligned local copy of `DistillModel::proj` (256 cards × 3 zones × 128 f32 ≈ 384 KB).
 const MAX_LOCAL_PROJ_CARDS: usize = 256;
+
+/// Sentinel entry in `PoolVocabMap::card_to_local` indicating that a `CardId` is not packed in
+/// the deck-compact `proj_local` table and should fall back to `DistillModel::proj[card_to_vocab]`.
+const COMPACT_UNMAPPED: u16 = u16::MAX;
 
 /// 64-byte-aligned 16-float cache-line block backing aligned weight/projection buffers.
 #[repr(C, align(64))]
@@ -202,59 +206,200 @@ pub struct DistillModel {
 /// Precomputed mapping from `CardPool`'s compact `CardId` to `DistillModel` vocab index.
 /// Build once per battle/search so rollouts do O(1) array lookups with zero string hashing.
 ///
-/// For `128×64` models with small card pools (`<= 256` cards), also holds an `Arc`-shared,
-/// 64-byte-aligned local copy of the pool's projected zone embeddings (`[pool.len() + 1, 3, 128]`),
-/// packing a typical 15-card deck into ~23 KB of contiguous L1/L2-hot memory indexed directly
-/// by `CardId` without vocab indirection.
+/// For `128×64` models:
+/// - Small pools (`<= 256` cards) hold an `Arc`-shared, 64-byte-aligned local copy of the
+///   pool's projected zone embeddings (`[pool.len() + 1, 3, 128]`), indexed directly by `CardId`.
+/// - Large pools (`> 256` cards, e.g. the 1,046-card library) built via
+///   [`PoolVocabMap::build_compact`] / [`PoolVocabMap::build_for_state`] /
+///   [`PoolVocabMap::with_compact_for_state`] pack only the active deck cards (plus `眠気` and
+///   upgrade targets) into an L2-hot contiguous `proj_local` table with a compact
+///   `CardId -> local_slot` indirection array, falling back cleanly to `DistillModel::proj`
+///   for any out-of-deck card while staying 100% bit-exact.
 #[derive(Debug, Clone)]
 pub struct PoolVocabMap {
-    card_to_vocab: Vec<u32>,
+    card_to_vocab: Arc<Vec<u32>>,
     model_id: u64,
     proj_local: Option<Arc<AlignedF32Vec>>,
+    card_to_local: Option<Arc<Vec<u16>>>,
     oov_slot: usize,
 }
 
 impl PoolVocabMap {
+    fn build_direct_proj_local(
+        card_to_vocab: &[u32],
+        model: &DistillModel,
+    ) -> Option<Arc<AlignedF32Vec>> {
+        if !model.fast_128_64 || model.nv == 0 || card_to_vocab.len() > MAX_LOCAL_PROJ_CARDS {
+            return None;
+        }
+        const CARD_STRIDE: usize = 3 * 128;
+        let src = model.proj.as_slice();
+        let mut local = AlignedF32Vec::zeroed((card_to_vocab.len() + 1) * CARD_STRIDE);
+        let dst = local.as_mut_slice();
+        for (idx, &v) in card_to_vocab.iter().enumerate() {
+            let v = if (v as usize) < model.nv { v as usize } else { 0 };
+            let s_off = v * CARD_STRIDE;
+            let d_off = idx * CARD_STRIDE;
+            dst[d_off..d_off + CARD_STRIDE].copy_from_slice(&src[s_off..s_off + CARD_STRIDE]);
+        }
+        // Final OOV slot mirrors vocab 0 ("?") for any CardId added after map construction.
+        let oov_off = card_to_vocab.len() * CARD_STRIDE;
+        dst[oov_off..oov_off + CARD_STRIDE].copy_from_slice(&src[0..CARD_STRIDE]);
+        Some(Arc::new(local))
+    }
+
+    fn build_compact_proj_local(
+        card_to_vocab: &[u32],
+        pool: &CardPool,
+        active_cards: &[CardId],
+        model: &DistillModel,
+    ) -> (Option<Arc<AlignedF32Vec>>, Option<Arc<Vec<u16>>>) {
+        if !model.fast_128_64 || model.nv == 0 || pool.is_empty() {
+            return (None, None);
+        }
+        const CARD_STRIDE: usize = 3 * 128;
+        let mut card_to_local = vec![COMPACT_UNMAPPED; card_to_vocab.len()];
+        let mut packed_vocabs: Vec<u32> = Vec::with_capacity(64);
+        let mut vocab_to_slot: HashMap<u32, u16> = HashMap::with_capacity(64);
+
+        let mut register = |cid: CardId| {
+            let idx = cid.0 as usize;
+            if idx >= card_to_local.len() || card_to_local[idx] != COMPACT_UNMAPPED {
+                return;
+            }
+            let raw_v = card_to_vocab[idx];
+            let v = if (raw_v as usize) < model.nv { raw_v } else { 0 };
+            if let Some(&slot) = vocab_to_slot.get(&v) {
+                card_to_local[idx] = slot;
+                return;
+            }
+            if packed_vocabs.len() >= MAX_LOCAL_PROJ_CARDS {
+                return;
+            }
+            let slot = packed_vocabs.len() as u16;
+            packed_vocabs.push(v);
+            vocab_to_slot.insert(v, slot);
+            card_to_local[idx] = slot;
+        };
+
+        register(pool.sleepy_id());
+        for &cid in active_cards {
+            register(cid);
+            if (cid.0 as usize) < pool.len() {
+                if let Some(upg) = pool.upgrade_of(cid) {
+                    register(upg);
+                }
+            }
+        }
+
+        if packed_vocabs.is_empty() {
+            return (None, None);
+        }
+
+        let src = model.proj.as_slice();
+        let mut local = AlignedF32Vec::zeroed(packed_vocabs.len() * CARD_STRIDE);
+        let dst = local.as_mut_slice();
+        for (slot, &v) in packed_vocabs.iter().enumerate() {
+            let s_off = (v as usize) * CARD_STRIDE;
+            let d_off = slot * CARD_STRIDE;
+            dst[d_off..d_off + CARD_STRIDE].copy_from_slice(&src[s_off..s_off + CARD_STRIDE]);
+        }
+
+        (Some(Arc::new(local)), Some(Arc::new(card_to_local)))
+    }
+
     pub fn build(pool: &CardPool, model: &DistillModel) -> Self {
         let mut card_to_vocab = Vec::with_capacity(pool.len());
-        for card in pool.cards() {
+        for card in pool.iter_cards() {
             card_to_vocab.push(model.vocab_idx(&card.name));
         }
-        let proj_local = if model.fast_128_64 && model.nv > 0 && pool.len() <= MAX_LOCAL_PROJ_CARDS
-        {
-            const CARD_STRIDE: usize = 3 * 128;
-            let src = model.proj.as_slice();
-            let mut local = AlignedF32Vec::zeroed((pool.len() + 1) * CARD_STRIDE);
-            let dst = local.as_mut_slice();
-            for (idx, &v) in card_to_vocab.iter().enumerate() {
-                let s_off = (v as usize) * CARD_STRIDE;
-                let d_off = idx * CARD_STRIDE;
-                dst[d_off..d_off + CARD_STRIDE].copy_from_slice(&src[s_off..s_off + CARD_STRIDE]);
-            }
-            // Final OOV slot mirrors vocab 0 ("?") for any CardId added after map construction.
-            let oov_off = pool.len() * CARD_STRIDE;
-            dst[oov_off..oov_off + CARD_STRIDE].copy_from_slice(&src[0..CARD_STRIDE]);
-            Some(Arc::new(local))
-        } else {
-            None
-        };
+        let proj_local = Self::build_direct_proj_local(&card_to_vocab, model);
         Self {
-            card_to_vocab,
+            card_to_vocab: Arc::new(card_to_vocab),
             model_id: model.model_id,
             proj_local,
+            card_to_local: None,
             oov_slot: pool.len(),
         }
     }
 
+    /// Build a `PoolVocabMap` with L2-hot `proj_local` even for large (`> 256`-card) pools by
+    /// packing only `active_cards` (plus `眠気` and their upgrade targets) into a compact local
+    /// projection table, falling back cleanly to `model.proj` for any out-of-deck card.
+    pub fn build_compact(pool: &CardPool, active_cards: &[CardId], model: &DistillModel) -> Self {
+        if pool.len() <= MAX_LOCAL_PROJ_CARDS {
+            return Self::build(pool, model);
+        }
+        let mut card_to_vocab = Vec::with_capacity(pool.len());
+        for card in pool.iter_cards() {
+            card_to_vocab.push(model.vocab_idx(&card.name));
+        }
+        let (proj_local, card_to_local) =
+            Self::build_compact_proj_local(&card_to_vocab, pool, active_cards, model);
+        Self {
+            card_to_vocab: Arc::new(card_to_vocab),
+            model_id: model.model_id,
+            proj_local,
+            card_to_local,
+            oov_slot: pool.len(),
+        }
+    }
+
+    /// Build a `PoolVocabMap` with a deck-compact L2-hot `proj_local` tailored to `s.cards`.
+    pub fn build_for_state(s: &State, model: &DistillModel) -> Self {
+        Self::build_compact(&s.pool, &s.cards, model)
+    }
+
+    /// Derive a deck-compact `PoolVocabMap` from an existing map, sharing `card_to_vocab` in O(1)
+    /// (zero full-pool string hashing) when `self` matches `model` and `pool`.
+    pub fn with_compact_for_cards(
+        &self,
+        pool: &CardPool,
+        active_cards: &[CardId],
+        model: &DistillModel,
+    ) -> Self {
+        if self.model_id != model.model_id || self.card_to_vocab.len() != pool.len() {
+            return Self::build_compact(pool, active_cards, model);
+        }
+        if pool.len() <= MAX_LOCAL_PROJ_CARDS {
+            if self.proj_local.is_some() && self.card_to_local.is_none() {
+                return self.clone();
+            }
+            let proj_local = Self::build_direct_proj_local(&self.card_to_vocab, model);
+            return Self {
+                card_to_vocab: Arc::clone(&self.card_to_vocab),
+                model_id: self.model_id,
+                proj_local,
+                card_to_local: None,
+                oov_slot: pool.len(),
+            };
+        }
+        let (proj_local, card_to_local) =
+            Self::build_compact_proj_local(&self.card_to_vocab, pool, active_cards, model);
+        Self {
+            card_to_vocab: Arc::clone(&self.card_to_vocab),
+            model_id: self.model_id,
+            proj_local,
+            card_to_local,
+            oov_slot: pool.len(),
+        }
+    }
+
+    /// Derive a deck-compact `PoolVocabMap` for `s` from an existing map without rehashing `pool`.
+    pub fn with_compact_for_state(&self, s: &State, model: &DistillModel) -> Self {
+        self.with_compact_for_cards(&s.pool, &s.cards, model)
+    }
+
     fn build_vocab_only(pool: &CardPool, model: &DistillModel) -> Self {
         let mut card_to_vocab = Vec::with_capacity(pool.len());
-        for card in pool.cards() {
+        for card in pool.iter_cards() {
             card_to_vocab.push(model.vocab_idx(&card.name));
         }
         Self {
-            card_to_vocab,
+            card_to_vocab: Arc::new(card_to_vocab),
             model_id: model.model_id,
             proj_local: None,
+            card_to_local: None,
             oov_slot: pool.len(),
         }
     }
@@ -266,6 +411,41 @@ impl PoolVocabMap {
             .copied()
             .unwrap_or(0) as usize
     }
+
+    /// True if this map carries a packed local projection table (either direct or deck-compact).
+    #[inline]
+    pub fn has_proj_local(&self) -> bool {
+        self.proj_local.is_some()
+    }
+
+    /// Number of packed card projection slots in `proj_local` (`0` if uncached).
+    #[inline]
+    pub fn local_proj_slots(&self) -> usize {
+        self.proj_local
+            .as_ref()
+            .map_or(0, |local| local.len / (3 * 128))
+    }
+
+    #[inline]
+    pub(crate) fn matches_model_and_pool(&self, model: &DistillModel, pool: &CardPool) -> bool {
+        self.model_id == model.model_id && self.card_to_vocab.len() == pool.len()
+    }
+}
+
+/// Active projection table strategy for `128`-wide `DistillModel` lookups.
+enum ProjTable128<'a> {
+    /// Small pool (`<= 256`): direct `CardId -> proj_local[id.min(oov_slot)]`.
+    Direct { base: *const f32, oov_slot: usize },
+    /// Large pool (`> 256`): deck-compact `CardId -> card_to_local[id] -> proj_local[slot]`,
+    /// falling back to `fallback_base` (`DistillModel::proj`) for any unmapped out-of-deck card.
+    Compact {
+        local_base: *const f32,
+        card_to_local: &'a [u16],
+        fallback_base: *const f32,
+        nv: usize,
+    },
+    /// Uncached fallback: `CardId -> card_to_vocab[id] -> DistillModel::proj[v]`.
+    Vocab { base: *const f32, nv: usize },
 }
 
 /// Reusable scratch buffers for zero-allocation forward passes and parent-sibling
@@ -1207,42 +1387,81 @@ impl DistillModel {
         PoolVocabMap::build(pool, self)
     }
 
+    /// Build a `PoolVocabMap` with an L2-hot deck-compact `proj_local` covering `active_cards`
+    /// (plus `眠気` and their upgrades), even when `pool.len() > 256`.
+    pub fn map_pool_compact(&self, pool: &CardPool, active_cards: &[CardId]) -> PoolVocabMap {
+        PoolVocabMap::build_compact(pool, active_cards, self)
+    }
+
+    /// Build a `PoolVocabMap` with an L2-hot deck-compact `proj_local` tailored to `s.cards`.
+    pub fn map_pool_for_state(&self, s: &State) -> PoolVocabMap {
+        PoolVocabMap::build_for_state(s, self)
+    }
+
     #[inline]
     fn proj_offset(&self, v: usize, z: usize) -> usize {
         let v = if v < self.nv { v } else { 0 };
         (v * 3 + z) * self.h1
     }
 
-    /// Return `(proj_base_ptr, Some(oov_slot))` if `map` carries a matching packed local
-    /// projection table for this `128×64` model, or `(self.proj.as_ptr(), None)` otherwise.
+    /// Select the fastest bit-exact `128`-wide projection table available for `map`.
     #[inline]
-    fn proj_table_128<'a>(&'a self, map: &'a PoolVocabMap) -> (*const f32, Option<usize>) {
+    fn proj_table_128<'a>(&'a self, map: &'a PoolVocabMap) -> ProjTable128<'a> {
         if map.model_id == self.model_id {
             if let Some(local) = map.proj_local.as_deref() {
-                return (local.as_ptr(), Some(map.oov_slot));
+                if let Some(c2l) = map.card_to_local.as_deref() {
+                    return ProjTable128::Compact {
+                        local_base: local.as_ptr(),
+                        card_to_local: c2l.as_slice(),
+                        fallback_base: self.proj.as_ptr(),
+                        nv: self.nv,
+                    };
+                }
+                return ProjTable128::Direct {
+                    base: local.as_ptr(),
+                    oov_slot: map.oov_slot,
+                };
             }
         }
-        (self.proj.as_ptr(), None)
+        ProjTable128::Vocab {
+            base: self.proj.as_ptr(),
+            nv: self.nv,
+        }
     }
 
     #[inline]
     unsafe fn proj_row_128(
         &self,
-        proj_base: *const f32,
-        oov_slot: Option<usize>,
+        table: &ProjTable128<'_>,
         map: &PoolVocabMap,
         card_id: CardId,
         zone: usize,
     ) -> *const f32 {
-        match oov_slot {
-            Some(oov) => {
-                let slot = (card_id.0 as usize).min(oov);
-                proj_base.add((slot * 3 + zone) * 128)
+        match *table {
+            ProjTable128::Direct { base, oov_slot } => {
+                let slot = (card_id.0 as usize).min(oov_slot);
+                base.add((slot * 3 + zone) * 128)
             }
-            None => {
+            ProjTable128::Compact {
+                local_base,
+                card_to_local,
+                fallback_base,
+                nv,
+            } => {
+                let idx = card_id.0 as usize;
+                if let Some(&slot) = card_to_local.get(idx) {
+                    if slot != COMPACT_UNMAPPED {
+                        return local_base.add((slot as usize * 3 + zone) * 128);
+                    }
+                }
                 let v = map.get(card_id);
-                let v = if v < self.nv { v } else { 0 };
-                proj_base.add((v * 3 + zone) * 128)
+                let v = if v < nv { v } else { 0 };
+                fallback_base.add((v * 3 + zone) * 128)
+            }
+            ProjTable128::Vocab { base, nv } => {
+                let v = map.get(card_id);
+                let v = if v < nv { v } else { 0 };
+                base.add((v * 3 + zone) * 128)
             }
         }
     }
@@ -1257,61 +1476,94 @@ impl DistillModel {
         f: impl FnOnce(&[*const f32]) -> R,
     ) -> R {
         let total = s.deck.len() + s.hand.len() + s.discard.len() + s.held.len();
-        let (proj_base, oov_slot) = self.proj_table_128(map);
+        let table = self.proj_table_128(map);
         let cards = s.cards.as_slice();
-        let nv = self.nv;
         if total <= 64 {
             let mut buf = std::mem::MaybeUninit::<[*const f32; 64]>::uninit();
             let dst = buf.as_mut_ptr() as *mut *const f32;
             let mut n = 0usize;
-            // SAFETY: `total <= 64`, `nv > 0`, and `proj_base` covers `[0..=oov_slot, 3, 128]` or `[0..nv, 3, 128]`.
+            // SAFETY: `total <= 64`, `nv > 0`, and `table` addresses valid `[*, 3, 128]` slices.
             unsafe {
-                match oov_slot {
-                    Some(oov) => {
+                match table {
+                    ProjTable128::Direct { base, oov_slot } => {
                         for &inst in &s.deck {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            dst.add(n).write(proj_base.add((slot * 3) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            dst.add(n).write(base.add((slot * 3) * 128));
                             n += 1;
                         }
                         for &inst in &s.hand {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            dst.add(n).write(proj_base.add((slot * 3 + 1) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            dst.add(n).write(base.add((slot * 3 + 1) * 128));
                             n += 1;
                         }
                         for &inst in &s.discard {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            dst.add(n).write(proj_base.add((slot * 3 + 2) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            dst.add(n).write(base.add((slot * 3 + 2) * 128));
                             n += 1;
                         }
                         for &inst in &s.held {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            dst.add(n).write(proj_base.add((slot * 3 + 2) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            dst.add(n).write(base.add((slot * 3 + 2) * 128));
                             n += 1;
                         }
                     }
-                    None => {
+                    ProjTable128::Compact {
+                        local_base,
+                        card_to_local,
+                        fallback_base,
+                        nv,
+                    } => {
+                        let ptr_for = |cid: CardId, z: usize| -> *const f32 {
+                            let idx = cid.0 as usize;
+                            if let Some(&slot) = card_to_local.get(idx) {
+                                if slot != COMPACT_UNMAPPED {
+                                    return local_base.add((slot as usize * 3 + z) * 128);
+                                }
+                            }
+                            let v = map.get(cid);
+                            let v = if v < nv { v } else { 0 };
+                            fallback_base.add((v * 3 + z) * 128)
+                        };
+                        for &inst in &s.deck {
+                            dst.add(n).write(ptr_for(cards[inst], 0));
+                            n += 1;
+                        }
+                        for &inst in &s.hand {
+                            dst.add(n).write(ptr_for(cards[inst], 1));
+                            n += 1;
+                        }
+                        for &inst in &s.discard {
+                            dst.add(n).write(ptr_for(cards[inst], 2));
+                            n += 1;
+                        }
+                        for &inst in &s.held {
+                            dst.add(n).write(ptr_for(cards[inst], 2));
+                            n += 1;
+                        }
+                    }
+                    ProjTable128::Vocab { base, nv } => {
                         for &inst in &s.deck {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            dst.add(n).write(proj_base.add((v * 3) * 128));
+                            dst.add(n).write(base.add((v * 3) * 128));
                             n += 1;
                         }
                         for &inst in &s.hand {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            dst.add(n).write(proj_base.add((v * 3 + 1) * 128));
+                            dst.add(n).write(base.add((v * 3 + 1) * 128));
                             n += 1;
                         }
                         for &inst in &s.discard {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            dst.add(n).write(proj_base.add((v * 3 + 2) * 128));
+                            dst.add(n).write(base.add((v * 3 + 2) * 128));
                             n += 1;
                         }
                         for &inst in &s.held {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            dst.add(n).write(proj_base.add((v * 3 + 2) * 128));
+                            dst.add(n).write(base.add((v * 3 + 2) * 128));
                             n += 1;
                         }
                     }
@@ -1321,36 +1573,63 @@ impl DistillModel {
         } else {
             let mut vec = Vec::with_capacity(total);
             unsafe {
-                match oov_slot {
-                    Some(oov) => {
+                match table {
+                    ProjTable128::Direct { base, oov_slot } => {
                         for &inst in &s.deck {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            vec.push(proj_base.add((slot * 3) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            vec.push(base.add((slot * 3) * 128));
                         }
                         for &inst in &s.hand {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            vec.push(proj_base.add((slot * 3 + 1) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            vec.push(base.add((slot * 3 + 1) * 128));
                         }
                         for &inst in s.discard.iter().chain(s.held.iter()) {
-                            let slot = (cards[inst].0 as usize).min(oov);
-                            vec.push(proj_base.add((slot * 3 + 2) * 128));
+                            let slot = (cards[inst].0 as usize).min(oov_slot);
+                            vec.push(base.add((slot * 3 + 2) * 128));
                         }
                     }
-                    None => {
+                    ProjTable128::Compact {
+                        local_base,
+                        card_to_local,
+                        fallback_base,
+                        nv,
+                    } => {
+                        let ptr_for = |cid: CardId, z: usize| -> *const f32 {
+                            let idx = cid.0 as usize;
+                            if let Some(&slot) = card_to_local.get(idx) {
+                                if slot != COMPACT_UNMAPPED {
+                                    return local_base.add((slot as usize * 3 + z) * 128);
+                                }
+                            }
+                            let v = map.get(cid);
+                            let v = if v < nv { v } else { 0 };
+                            fallback_base.add((v * 3 + z) * 128)
+                        };
+                        for &inst in &s.deck {
+                            vec.push(ptr_for(cards[inst], 0));
+                        }
+                        for &inst in &s.hand {
+                            vec.push(ptr_for(cards[inst], 1));
+                        }
+                        for &inst in s.discard.iter().chain(s.held.iter()) {
+                            vec.push(ptr_for(cards[inst], 2));
+                        }
+                    }
+                    ProjTable128::Vocab { base, nv } => {
                         for &inst in &s.deck {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            vec.push(proj_base.add((v * 3) * 128));
+                            vec.push(base.add((v * 3) * 128));
                         }
                         for &inst in &s.hand {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            vec.push(proj_base.add((v * 3 + 1) * 128));
+                            vec.push(base.add((v * 3 + 1) * 128));
                         }
                         for &inst in s.discard.iter().chain(s.held.iter()) {
                             let v = map.get(cards[inst]);
                             let v = if v < nv { v } else { 0 };
-                            vec.push(proj_base.add((v * 3 + 2) * 128));
+                            vec.push(base.add((v * 3 + 2) * 128));
                         }
                     }
                 }
@@ -1773,7 +2052,7 @@ impl DistillModel {
         add_ptrs: &mut SmallVec<[*const f32; 32]>,
         sub_ptrs: &mut SmallVec<[*const f32; 32]>,
     ) {
-        let (proj_base, oov_slot) = self.proj_table_128(map);
+        let table = self.proj_table_128(map);
         let pcards = parent.cards.as_slice();
         let ccards = child.cards.as_slice();
         // SAFETY: `proj_row_128` clamps/maps into valid `[*, 3, 128]` projection table;
@@ -1785,18 +2064,18 @@ impl DistillModel {
             if cd != pd {
                 if cd.len() < pd.len() && &pd[..cd.len()] == cd {
                     for &inst in &pd[cd.len()..] {
-                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 0));
+                        sub_ptrs.push(self.proj_row_128(&table, map, pcards[inst], 0));
                     }
                 } else if cd.len() > pd.len() && &cd[..pd.len()] == pd {
                     for &inst in &cd[pd.len()..] {
-                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 0));
+                        add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 0));
                     }
                 } else {
                     for &inst in pd {
-                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 0));
+                        sub_ptrs.push(self.proj_row_128(&table, map, pcards[inst], 0));
                     }
                     for &inst in cd {
-                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 0));
+                        add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 0));
                     }
                 }
             }
@@ -1815,23 +2094,23 @@ impl DistillModel {
                     }
                     if pos == pl {
                         for &inst in &ch[pl..] {
-                            add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
+                            add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 1));
                         }
                         handled = true;
                     } else if &ph[pos + 1..] == &ch[pos..pl - 1] {
-                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[ph[pos]], 1));
+                        sub_ptrs.push(self.proj_row_128(&table, map, pcards[ph[pos]], 1));
                         for &inst in &ch[pl - 1..] {
-                            add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
+                            add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 1));
                         }
                         handled = true;
                     }
                 }
                 if !handled {
                     for &inst in ph {
-                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 1));
+                        sub_ptrs.push(self.proj_row_128(&table, map, pcards[inst], 1));
                     }
                     for &inst in ch {
-                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 1));
+                        add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 1));
                     }
                 }
             }
@@ -1842,18 +2121,18 @@ impl DistillModel {
             if cdis != pdis {
                 if cdis.len() > pdis.len() && &cdis[..pdis.len()] == pdis {
                     for &inst in &cdis[pdis.len()..] {
-                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
+                        add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 2));
                     }
                 } else if cdis.len() < pdis.len() && &pdis[..cdis.len()] == cdis {
                     for &inst in &pdis[cdis.len()..] {
-                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
+                        sub_ptrs.push(self.proj_row_128(&table, map, pcards[inst], 2));
                     }
                 } else {
                     for &inst in pdis {
-                        sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
+                        sub_ptrs.push(self.proj_row_128(&table, map, pcards[inst], 2));
                     }
                     for &inst in cdis {
-                        add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
+                        add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 2));
                     }
                 }
             }
@@ -1861,10 +2140,10 @@ impl DistillModel {
             let cheld = child.held.as_slice();
             if cheld != pheld {
                 for &inst in pheld {
-                    sub_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, pcards[inst], 2));
+                    sub_ptrs.push(self.proj_row_128(&table, map, pcards[inst], 2));
                 }
                 for &inst in cheld {
-                    add_ptrs.push(self.proj_row_128(proj_base, oov_slot, map, ccards[inst], 2));
+                    add_ptrs.push(self.proj_row_128(&table, map, ccards[inst], 2));
                 }
             }
         }
@@ -4075,5 +4354,193 @@ mod tests {
             ns_avx_full / ns_avx_inc.max(1e-9),
             ns_avx_batch,
         );
+    }
+
+    #[test]
+    fn large_pool_compact_proj_local_is_bit_exact_including_out_of_deck_and_oov_cards() {
+        use std::collections::BTreeMap;
+
+        // Build a synthetic 1,050-card library (> MAX_LOCAL_PROJ_CARDS = 256)
+        // with matching 128×64 model vocab covering most names and leaving some OOV.
+        let mut lib: BTreeMap<String, Card> = BTreeMap::new();
+        let mut vocab_names = vec!["?".to_string()];
+        for i in 0..1050 {
+            let name = format!("card_{i:04}");
+            let card = make_card(&name, 1, vec![score_eff((i % 20 + 1) as i32)]);
+            lib.insert(name.clone(), card);
+            if i % 3 != 0 {
+                vocab_names.push(name);
+            }
+        }
+        // Add an upgrade target for card_0001 to verify upgrades are packed too.
+        let upg_card = make_card("card_0001+", 1, vec![score_eff(30)]);
+        lib.insert(upg_card.name.clone(), upg_card);
+        vocab_names.push("card_0001+".to_string());
+
+        let model = make_synthetic_model_with_names(vocab_names, 128, 64, 16, true);
+        let deck_names = [
+            "card_0001",
+            "card_0002",
+            "card_0003", // OOV in vocab -> maps to 0
+            "card_0010",
+            "card_0050",
+            "card_0250",
+            "card_0777",
+            "card_1040",
+        ];
+        let deck: Vec<Card> = deck_names.iter().map(|n| lib[*n].clone()).collect();
+        let mut rng = Rng::seed_from_u64(42);
+        let mut parent = crate::engine::new_state(
+            &deck,
+            &[1.0, 1.2, 1.5, 2.0, 2.5],
+            30,
+            &mut rng,
+            Some(30),
+            Some(&lib),
+            true,
+        );
+        assert!(
+            parent.pool.len() > MAX_LOCAL_PROJ_CARDS,
+            "expected large pool > {}, got {}",
+            MAX_LOCAL_PROJ_CARDS,
+            parent.pool.len()
+        );
+
+        let map_default = model.map_pool(&parent.pool);
+        assert!(!map_default.has_proj_local(), "default map_pool stays uncached for >256 pools");
+
+        let map_compact = model.map_pool_for_state(&parent);
+        assert!(map_compact.has_proj_local(), "deck-compact map should populate proj_local");
+        assert!(
+            map_compact.local_proj_slots() <= 16,
+            "expected compact slot count <= 16, got {}",
+            map_compact.local_proj_slots()
+        );
+
+        // Derived compact map from base_map shares card_to_vocab without rehashing.
+        let map_derived = map_default.with_compact_for_state(&parent, &model);
+        assert!(map_derived.has_proj_local());
+        assert!(Arc::ptr_eq(&map_default.card_to_vocab, &map_derived.card_to_vocab));
+        assert_eq!(map_compact.local_proj_slots(), map_derived.local_proj_slots());
+
+        let map_uncached = PoolVocabMap::build_vocab_only(&parent.pool, &model);
+
+        // Build children exercising: normal legal plays, upgraded deck card, out-of-deck card
+        // generated mid-battle (present in pool, NOT in compact proj_local -> fallback to model.proj),
+        // and out-of-pool CardId (clamped to OOV vocab 0).
+        let mut children = Vec::new();
+        for a in crate::engine::legal_actions(&parent) {
+            let mut c = parent.clone();
+            let mut r = Rng::seed_from_u64(123);
+            crate::engine::apply(&mut c, a, &mut r);
+            children.push(c);
+        }
+
+        // Inject an out-of-deck card (exists in pool & vocab, NOT in compact table) into hand/discard/deck
+        let out_of_deck_id = parent.pool.id_by_name("card_0998").unwrap();
+        let mut c_out_of_deck = parent.clone();
+        let new_inst = c_out_of_deck.cards.len();
+        c_out_of_deck.cards.push(out_of_deck_id);
+        c_out_of_deck.mods.push(crate::state::CardMods::default());
+        c_out_of_deck.hand.push(new_inst);
+        children.push(c_out_of_deck.clone());
+
+        // Also test when parent itself already has an out-of-deck card and an out-of-pool OOV CardId
+        let oov_cid = CardId((parent.pool.len() + 5) as u16);
+        let oov_inst = parent.cards.len();
+        parent.cards.push(out_of_deck_id);
+        parent.mods.push(crate::state::CardMods::default());
+        parent.discard.push(oov_inst);
+        let oov_inst2 = parent.cards.len();
+        parent.cards.push(oov_cid);
+        parent.mods.push(crate::state::CardMods::default());
+        parent.held.push(oov_inst2);
+
+        let mut c_zone_delta = parent.clone();
+        c_zone_delta.discard.pop();
+        c_zone_delta.deck.push(oov_inst);
+        children.push(c_zone_delta);
+
+        let mut sc_cmp = DistillScratch::new(&model);
+        let mut sc_drv = DistillScratch::new(&model);
+        let mut sc_unc = DistillScratch::new(&model);
+        let mut sc_sca = DistillScratch::new(&model);
+
+        model.prepare_base(&parent, &map_compact, &mut sc_cmp);
+        model.prepare_base(&parent, &map_derived, &mut sc_drv);
+        model.prepare_base(&parent, &map_uncached, &mut sc_unc);
+        model.prepare_base_128_scalar(&parent, &map_compact, &mut sc_sca);
+
+        for (i, c) in children.iter().enumerate() {
+            let s_cmp = model.raw_single(c, &map_compact, &mut sc_cmp);
+            let s_drv = model.raw_single(c, &map_derived, &mut sc_drv);
+            let s_unc = model.raw_single(c, &map_uncached, &mut sc_unc);
+            let s_sca = model.raw_single_128_64_scalar(c, &map_compact, &mut sc_sca);
+            assert_eq!(s_cmp.to_bits(), s_unc.to_bits(), "raw_single compact vs uncached mismatch at {i}");
+            assert_eq!(s_drv.to_bits(), s_unc.to_bits(), "raw_single derived vs uncached mismatch at {i}");
+            assert_eq!(s_sca.to_bits(), s_unc.to_bits(), "raw_single scalar compact vs uncached mismatch at {i}");
+
+            let i_cmp = model.raw_from_base(&parent, c, &map_compact, &mut sc_cmp);
+            let i_drv = model.raw_from_base(&parent, c, &map_derived, &mut sc_drv);
+            let i_unc = model.raw_from_base(&parent, c, &map_uncached, &mut sc_unc);
+            let i_sca = model.raw_from_base_128_64_scalar(&parent, c, &map_compact, &mut sc_sca);
+            assert_eq!(i_cmp.to_bits(), i_unc.to_bits(), "raw_from_base compact vs uncached mismatch at {i}");
+            assert_eq!(i_drv.to_bits(), i_unc.to_bits(), "raw_from_base derived vs uncached mismatch at {i}");
+            assert_eq!(i_sca.to_bits(), i_unc.to_bits(), "raw_from_base scalar compact vs uncached mismatch at {i}");
+        }
+
+        // Also test with real 1,045-card rules + real q_v2.npz if available
+        let Some(qv2) = find_qv2_path() else {
+            return;
+        };
+        let real_model = DistillModel::load(&qv2).expect("load q_v2.npz");
+        let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+        let real_lib = load_cards(&rules_dir).expect("load real rules");
+        let real_deck: Vec<Card> = [
+            "国民的アイドル+",
+            "魅惑の視線+",
+            "存在感+",
+            "シュプレヒコール+",
+            "ハイタッチ+",
+            "アピールの基本",
+            "ポーズの基本",
+            "表現の基本",
+        ]
+        .iter()
+        .filter_map(|n| real_lib.get(*n).cloned())
+        .collect();
+        let mut rrng = Rng::seed_from_u64(77);
+        let st = crate::engine::new_state(
+            &real_deck,
+            &[1.0, 1.0, 1.5, 2.0, 2.5, 3.0],
+            35,
+            &mut rrng,
+            Some(35),
+            Some(&real_lib),
+            true,
+        );
+        assert!(st.pool.len() > MAX_LOCAL_PROJ_CARDS);
+        let rmap_cmp = real_model.map_pool_for_state(&st);
+        let rmap_unc = PoolVocabMap::build_vocab_only(&st.pool, &real_model);
+        assert!(rmap_cmp.has_proj_local());
+        assert!(rmap_cmp.local_proj_slots() <= 32);
+
+        let mut sc1 = DistillScratch::new(&real_model);
+        let mut sc2 = DistillScratch::new(&real_model);
+        real_model.prepare_base(&st, &rmap_cmp, &mut sc1);
+        real_model.prepare_base(&st, &rmap_unc, &mut sc2);
+        for a in crate::engine::legal_actions(&st) {
+            let mut c = st.clone();
+            let mut r = Rng::seed_from_u64(99);
+            crate::engine::apply(&mut c, a, &mut r);
+            assert_eq!(
+                real_model.raw_single(&c, &rmap_cmp, &mut sc1).to_bits(),
+                real_model.raw_single(&c, &rmap_unc, &mut sc2).to_bits(),
+            );
+            assert_eq!(
+                real_model.value_from_base(&st, &c, &rmap_cmp, &mut sc1).to_bits(),
+                real_model.value_from_base(&st, &c, &rmap_unc, &mut sc2).to_bits(),
+            );
+        }
     }
 }

@@ -1850,6 +1850,223 @@ impl Default for SearchConfig {
     }
 }
 
+/// Opt-in tuning for non-lossless (`Balanced`/`Fast`) CRN racing.
+///
+/// Both flags default to `false` so default / `Lossless` search stays 100% bit-exact.
+/// Kept separate from [`SearchConfig`] so existing struct-literal callers remain
+/// source-compatible without modification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AdaptiveRaceConfig {
+    /// When `true` and the effective `max_rollouts` is `Some(cap)` with `cap <= 48`, clamp
+    /// the elimination warmup from `cfg.elim0` down to `cfg.elim0.min(4)` (fixing the dead
+    /// default `elim0 = 8` where `5 * 7 = 35 >= 32` prevented early elimination at `cap = 32`).
+    pub auto_elim0: bool,
+    /// When `true` and `cfg.max_rollouts` is `Some(base)`, adapt the per-decision rollout cap
+    /// to `(base * acts.len() / 5).clamp(12.min(base), base)`, halved (`>= 1`) when
+    /// `s.turns_left() <= 2`.
+    pub adaptive_rollouts: bool,
+}
+
+impl AdaptiveRaceConfig {
+    /// Preset enabling both small-budget `elim0 = 4` and adaptive per-decision rollout scaling.
+    pub const fn enabled() -> Self {
+        Self {
+            auto_elim0: true,
+            adaptive_rollouts: true,
+        }
+    }
+
+    /// Compute effective `(max_rollouts, elim0)` for a decision with `n_acts` legal actions
+    /// and `turns_left` remaining turns.
+    #[inline]
+    pub fn resolve(
+        self,
+        base_max_rollouts: Option<usize>,
+        base_elim0: usize,
+        n_acts: usize,
+        turns_left: usize,
+    ) -> (Option<usize>, usize) {
+        let max_rollouts = match (self.adaptive_rollouts, base_max_rollouts) {
+            (true, Some(base)) => {
+                let lo = 12usize.min(base);
+                let mut scaled = (base.saturating_mul(n_acts) / 5).clamp(lo, base);
+                if turns_left <= 2 {
+                    scaled = (scaled / 2).max(1);
+                }
+                Some(scaled)
+            }
+            _ => base_max_rollouts,
+        };
+        let elim0 = if self.auto_elim0 && max_rollouts.is_some_and(|cap| cap <= 48) {
+            base_elim0.min(4)
+        } else {
+            base_elim0
+        };
+        (max_rollouts, elim0)
+    }
+}
+
+/// Reusable per-battle search workspace that hoists `PoolVocabMap` and reuses
+/// `DistillScratch` + working `State` buffers across sequential `evaluate` calls
+/// (e.g. the ~22 decisions per battle) without per-decision vocab hashing or scratch churn.
+#[derive(Debug, Clone, Default)]
+pub struct SearchWorkspace {
+    pool_map: Option<PoolVocabMap>,
+    scratch: Option<DistillScratch>,
+    work_state: Option<State>,
+    adaptive: AdaptiveRaceConfig,
+}
+
+impl SearchWorkspace {
+    /// Create a workspace with an optional pre-allocated `DistillScratch` (no `PoolVocabMap` yet;
+    /// lazily built on first `evaluate` call).
+    pub fn new(model: Option<&DistillModel>) -> Self {
+        Self {
+            pool_map: None,
+            scratch: model.map(DistillScratch::new),
+            work_state: None,
+            adaptive: AdaptiveRaceConfig::default(),
+        }
+    }
+
+    /// Create a workspace pre-populated with an L2-hot deck-compact `PoolVocabMap` for `s`
+    /// and a reusable `DistillScratch` for `model`.
+    pub fn for_state(s: &State, model: Option<&DistillModel>) -> Self {
+        Self {
+            pool_map: model.map(|m| m.map_pool_for_state(s)),
+            scratch: model.map(DistillScratch::new),
+            work_state: None,
+            adaptive: AdaptiveRaceConfig::default(),
+        }
+    }
+
+    /// Create a workspace reusing an externally supplied `PoolVocabMap`.
+    pub fn with_pool_map(pool_map: Option<PoolVocabMap>, model: Option<&DistillModel>) -> Self {
+        Self {
+            pool_map,
+            scratch: model.map(DistillScratch::new),
+            work_state: None,
+            adaptive: AdaptiveRaceConfig::default(),
+        }
+    }
+
+    /// Create a workspace deriving a deck-compact `PoolVocabMap` from an existing `base_map`
+    /// (sharing `card_to_vocab` in O(1) without rehashing the full pool).
+    pub fn from_base_map_for_state(
+        base_map: &PoolVocabMap,
+        s: &State,
+        model: &DistillModel,
+    ) -> Self {
+        Self {
+            pool_map: Some(base_map.with_compact_for_state(s, model)),
+            scratch: Some(DistillScratch::new(model)),
+            work_state: None,
+            adaptive: AdaptiveRaceConfig::default(),
+        }
+    }
+
+    /// Configure opt-in [`AdaptiveRaceConfig`] on this workspace (builder style).
+    pub fn with_adaptive(mut self, adaptive: AdaptiveRaceConfig) -> Self {
+        self.adaptive = adaptive;
+        self
+    }
+
+    /// Update opt-in [`AdaptiveRaceConfig`] on this workspace.
+    pub fn set_adaptive(&mut self, adaptive: AdaptiveRaceConfig) {
+        self.adaptive = adaptive;
+    }
+
+    #[inline]
+    pub fn adaptive(&self) -> AdaptiveRaceConfig {
+        self.adaptive
+    }
+
+    /// Refresh the deck-compact `PoolVocabMap` for a new battle state while keeping the
+    /// allocated `DistillScratch` and `work_state` buffers warm.
+    pub fn prepare_for_state(&mut self, s: &State, model: Option<&DistillModel>) {
+        if let Some(m) = model {
+            self.pool_map = Some(match self.pool_map.as_ref() {
+                Some(prev) if prev.matches_model_and_pool(m, &s.pool) => {
+                    prev.with_compact_for_state(s, m)
+                }
+                _ => m.map_pool_for_state(s),
+            });
+            let (h1, h2) = m.hidden_dims();
+            if self
+                .scratch
+                .as_ref()
+                .is_none_or(|sc| sc.a1.len() != h1 || sc.a2.len() != h2)
+            {
+                self.scratch = Some(DistillScratch::new(m));
+            }
+        } else {
+            self.pool_map = None;
+        }
+    }
+
+    #[inline]
+    pub fn pool_map(&self) -> Option<&PoolVocabMap> {
+        self.pool_map.as_ref()
+    }
+
+    pub fn set_pool_map(&mut self, pool_map: Option<PoolVocabMap>) {
+        self.pool_map = pool_map;
+    }
+
+    #[inline]
+    pub fn scratch_mut(&mut self) -> Option<&mut DistillScratch> {
+        self.scratch.as_mut()
+    }
+
+    /// Evaluate all legal actions from `s`, reusing this workspace's hoisted `PoolVocabMap`,
+    /// `DistillScratch`, working `State`, and configured [`AdaptiveRaceConfig`].
+    pub fn evaluate(
+        &mut self,
+        s: &State,
+        cfg: &SearchConfig,
+        model: Option<&DistillModel>,
+    ) -> SearchResult {
+        let adaptive = self.adaptive;
+        self.evaluate_with_adaptive(s, cfg, model, adaptive)
+    }
+
+    /// Like [`SearchWorkspace::evaluate`], with an explicit per-call [`AdaptiveRaceConfig`].
+    pub fn evaluate_with_adaptive(
+        &mut self,
+        s: &State,
+        cfg: &SearchConfig,
+        model: Option<&DistillModel>,
+        adaptive: AdaptiveRaceConfig,
+    ) -> SearchResult {
+        if let Some(m) = model {
+            let need_map = self
+                .pool_map
+                .as_ref()
+                .is_none_or(|pm| !pm.matches_model_and_pool(m, &s.pool));
+            if need_map {
+                self.pool_map = Some(m.map_pool_for_state(s));
+            }
+            let (h1, h2) = m.hidden_dims();
+            let need_scratch = self
+                .scratch
+                .as_ref()
+                .is_none_or(|sc| sc.a1.len() != h1 || sc.a2.len() != h2);
+            if need_scratch {
+                self.scratch = Some(DistillScratch::new(m));
+            }
+        }
+        evaluate_inner(
+            s,
+            cfg,
+            model,
+            self.pool_map.as_ref(),
+            self.scratch.as_mut(),
+            &mut self.work_state,
+            adaptive,
+        )
+    }
+}
+
 // ───────────────────────────── search results & stats ─────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -2888,7 +3105,7 @@ fn prune_root_leaves(
     w: &PlanWeights,
     model: Option<&DistillModel>,
     pool_map: Option<&PoolVocabMap>,
-    scratch: &mut Option<DistillScratch>,
+    mut scratch: Option<&mut DistillScratch>,
 ) -> Vec<(State, Candidate)> {
     if leaves.len() <= cap {
         return leaves;
@@ -2903,7 +3120,7 @@ fn prune_root_leaves(
             value(st, w)
         };
         heur_scores.push(hs);
-        let ms = match (model, pool_map, scratch.as_mut()) {
+        let ms = match (model, pool_map, scratch.as_deref_mut()) {
             (Some(m), Some(map), Some(sc)) => {
                 if st.is_lesson && (st.done || st.is_lesson_perfect()) {
                     lesson_outcome(st)
@@ -2996,8 +3213,17 @@ fn expand_intra_turn_candidates(
     w: &PlanWeights,
     model: Option<&DistillModel>,
     pool_map: Option<&PoolVocabMap>,
+    ext_scratch: Option<&mut DistillScratch>,
 ) -> Vec<Candidate> {
-    let mut scratch = model.map(DistillScratch::new);
+    let mut owned_scratch = if ext_scratch.is_some() {
+        None
+    } else {
+        model.map(DistillScratch::new)
+    };
+    let mut scratch_ref = match ext_scratch {
+        Some(sc) => Some(sc),
+        None => owned_scratch.as_mut(),
+    };
     let mut buckets: Vec<Vec<(State, Candidate)>> = Vec::new();
 
     for &a in acts {
@@ -3112,7 +3338,7 @@ fn expand_intra_turn_candidates(
                 w,
                 model,
                 pool_map,
-                &mut scratch,
+                scratch_ref.as_deref_mut(),
             );
             if !pruned.is_empty() {
                 buckets.push(pruned);
@@ -3128,7 +3354,14 @@ fn expand_intra_turn_candidates(
         for bucket in &mut buckets {
             if bucket.len() > per_bucket {
                 let taken = std::mem::take(bucket);
-                *bucket = prune_root_leaves(taken, per_bucket, w, model, pool_map, &mut scratch);
+                *bucket = prune_root_leaves(
+                    taken,
+                    per_bucket,
+                    w,
+                    model,
+                    pool_map,
+                    scratch_ref.as_deref_mut(),
+                );
             }
         }
     }
@@ -3148,6 +3381,61 @@ struct WorkerPart {
     total_rollouts: usize,
 }
 
+/// Conservative check: true if `effects` contain any `Draw` or `Zone` operation that could
+/// read the hidden shuffled deck prefix in an order-sensitive way.
+fn effects_may_read_deck(effects: &[Effect]) -> bool {
+    for e in effects {
+        match e {
+            Effect::Draw { n } if *n > 0 => return true,
+            Effect::Zone { .. } => return true,
+            Effect::If { then, .. }
+            | Effect::StageStart { then }
+            | Effect::Delayed { then, .. } => {
+                if effects_may_read_deck(then) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Conservative check: true if executing `cand` from `s` (including any active triggers or
+/// same-turn delayed effects) could read the hidden shuffled deck prefix order-sensitively.
+fn action_may_read_hidden_deck(s: &State, cand: &Candidate) -> bool {
+    let action_reads = match cand.action {
+        Action::Play(inst) => effects_may_read_deck(&s.card(inst).effects),
+        Action::Drink(slot) => s
+            .drinks
+            .get(slot)
+            .and_then(|d| d.as_ref())
+            .is_some_and(|d| effects_may_read_deck(&d.effects)),
+        Action::Rest => false,
+    };
+    if action_reads || !cand.follow_ups.is_empty() {
+        return true;
+    }
+    for t in s.triggers.iter() {
+        if effects_may_read_deck(&t.trigger.then) {
+            return true;
+        }
+        if t.replay_self {
+            if let Some(own) = t.owner {
+                if effects_may_read_deck(&s.card(own).effects) {
+                    return true;
+                }
+            }
+        }
+    }
+    for d in &s.delayed {
+        if d.at_turn == s.turn && effects_may_read_deck(&d.effects) {
+            return true;
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 fn race_worker(
     s: &State,
@@ -3165,6 +3453,8 @@ fn race_worker(
     elim0: usize,
     collect_traces: bool,
     seed: u64,
+    ext_scratch: Option<&mut DistillScratch>,
+    ext_work_state: Option<&mut State>,
 ) -> WorkerPart {
     let nc = cands.len();
     let mut vals: Vec<Vec<f64>> = vec![Vec::new(); nc];
@@ -3172,15 +3462,37 @@ fn race_worker(
     let mut util: Vec<Vec<f64>> = vec![Vec::new(); nc];
     let mut alive: Vec<usize> = (0..nc).collect();
     let mut rng = Rng::seed_from_u64(seed);
-    let mut scratch = match policy {
-        RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. } => {
-            Some(DistillScratch::new(model))
+    let mut owned_scratch = if ext_scratch.is_some() {
+        None
+    } else {
+        match policy {
+            RolloutPolicy::Distilled { model, .. } | RolloutPolicy::Leaf { model, .. } => {
+                Some(DistillScratch::new(model))
+            }
+            RolloutPolicy::Heuristic { .. } => None,
         }
-        RolloutPolicy::Heuristic { .. } => None,
+    };
+    let mut scratch: Option<&mut DistillScratch> = match ext_scratch {
+        Some(sc) => Some(sc),
+        None => owned_scratch.as_mut(),
     };
 
     let pool = Arc::clone(&s.pool);
-    let mut c = s.clone();
+    let mut owned_work_state: Option<State> = None;
+    let c: &mut State = match ext_work_state {
+        Some(ws) => ws,
+        None => owned_work_state.get_or_insert_with(|| s.clone()),
+    };
+
+    // Lossless-safe deterministic terminal-action cache: if a candidate immediately finishes
+    // the battle on round 0 with zero RNG consumption and zero hidden-deck dependence, replay
+    // its exact `(v, u, trace)` in O(1) on subsequent rounds while preserving bit-exact RNG
+    // consumption, sample counts, and scores.
+    let mut det_terminal: Vec<Option<(f64, f64, SmallVec<[i64; 2]>)>> = vec![None; nc];
+    let hidden_n = s.deck.len().saturating_sub(s.known);
+    let mut deck_after_shuffle: SmallVec<[usize; 32]> = SmallVec::new();
+    let first_elim_round = if elim0 % 2 == 0 { elim0 } else { elim0 + 1 };
+
     let mut done_n = 0usize;
     let mut rounds = 0usize;
     while alive.len() > 1 {
@@ -3191,18 +3503,37 @@ fn race_worker(
                 }
             } else if Instant::now() >= deadline {
                 break;
+            } else if rounds >= first_elim_round
+                && alive.iter().all(|&ci| det_terminal[ci].is_some())
+            {
+                // All surviving candidates are deterministic terminal ties after elimination
+                // has already run; stop instead of spinning until `deadline`.
+                break;
             }
         }
         let world_seed = rng.next_u64();
         for &ci in &alive {
+            if let Some((v, u, ref cached_tr)) = det_terminal[ci] {
+                vals[ci].push(v);
+                if collect_traces && !cached_tr.is_empty() {
+                    traces[ci].push(cached_tr.to_vec());
+                }
+                util[ci].push(u);
+                continue;
+            }
             let cand = &cands[ci];
             let mut r = Rng::seed_from_u64(world_seed);
             c.clone_from_state(s);
-            shuffle_pile(&mut c, &mut r);
+            shuffle_pile(c, &mut r);
+            let rng_after_shuffle = r;
+            if rounds == 0 && hidden_n > 1 {
+                deck_after_shuffle.clear();
+                deck_after_shuffle.extend_from_slice(&c.deck);
+            }
             if !cand.forced_choices.is_empty() {
                 c.forced.clone_from(&cand.forced_choices);
             }
-            apply_with_pool(&mut c, &pool, cand.action, &mut r);
+            apply_with_pool(c, &pool, cand.action, &mut r);
             if !c.forced.is_empty() {
                 c.forced.clear();
             }
@@ -3214,39 +3545,55 @@ fn race_worker(
                     if c.turn_over || c.done {
                         break;
                     }
-                    replay_followup_step(&mut c, step, &mut r);
+                    replay_followup_step(c, step, &mut r);
                 }
                 if !c.turn_over && !c.done {
                     let _ = cand.ended_at_chance;
-                    finish_current_turn_lookahead(&mut c, &mut r, policy, scratch.as_mut());
+                    finish_current_turn_lookahead(c, &mut r, policy, scratch.as_deref_mut());
                 }
             }
+            let ended_here = c.done || (c.turn_over && c.turn >= c.max_turns);
             let mut tr = if collect_traces {
                 Vec::with_capacity(s.turns_left())
             } else {
                 Vec::new()
             };
             let v = playout_with_policy_with_pool(
-                &mut c,
+                c,
                 &pool,
                 &mut r,
                 policy,
-                scratch.as_mut(),
+                scratch.as_deref_mut(),
                 if collect_traces { Some(&mut tr) } else { None },
             );
-            vals[ci].push(v);
-            if collect_traces && !tr.is_empty() {
-                traces[ci].push(tr);
-            }
             let u = match solver_target {
                 Some(t) => {
                     let hit = if v >= t { 1.0 } else { 0.0 };
                     // POLICY[BATTLE-10] Nudge target utility toward higher scores.
                     hit + 1e-4 * v / t.max(1.0)
                 }
-                None if lesson_mode => lesson_outcome(&c),
+                None if lesson_mode => lesson_outcome(c),
                 None => v,
             };
+            if rounds == 0
+                && ended_here
+                && c.done
+                && c.max_turns == s.max_turns
+                && r == rng_after_shuffle
+                && (hidden_n <= 1
+                    || (c.deck.as_slice() == deck_after_shuffle.as_slice()
+                        && !action_may_read_hidden_deck(s, cand)))
+            {
+                let mut cached_tr = SmallVec::<[i64; 2]>::new();
+                if collect_traces && !tr.is_empty() {
+                    cached_tr.extend_from_slice(&tr);
+                }
+                det_terminal[ci] = Some((v, u, cached_tr));
+            }
+            vals[ci].push(v);
+            if collect_traces && !tr.is_empty() {
+                traces[ci].push(tr);
+            }
             util[ci].push(u);
         }
         done_n += alive.len();
@@ -3473,6 +3820,62 @@ fn race_worker(
 /// Evaluate all legal actions from `s` with CRN racing (`search.evaluate`).
 /// Pass `model = Some(&distill_model)` to use the distilled policy inside the rollout loop.
 pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> SearchResult {
+    let mut work_state = None;
+    evaluate_inner(
+        s,
+        cfg,
+        model,
+        None,
+        None,
+        &mut work_state,
+        AdaptiveRaceConfig::default(),
+    )
+}
+
+/// Evaluate all legal actions from `s` with CRN racing, reusing a hoisted `PoolVocabMap` and
+/// optional `DistillScratch` across sequential decisions (bit-exact with [`evaluate`]).
+pub fn evaluate_with_pool_map(
+    s: &State,
+    cfg: &SearchConfig,
+    model: Option<&DistillModel>,
+    pool_map: Option<&PoolVocabMap>,
+    scratch: Option<&mut DistillScratch>,
+) -> SearchResult {
+    let mut work_state = None;
+    evaluate_inner(
+        s,
+        cfg,
+        model,
+        pool_map,
+        scratch,
+        &mut work_state,
+        AdaptiveRaceConfig::default(),
+    )
+}
+
+/// Evaluate all legal actions from `s` with CRN racing, optional hoisted `PoolVocabMap` /
+/// `DistillScratch`, and opt-in [`AdaptiveRaceConfig`] (`Balanced`/`Fast` tuning; OFF by default).
+pub fn evaluate_with_options(
+    s: &State,
+    cfg: &SearchConfig,
+    model: Option<&DistillModel>,
+    pool_map: Option<&PoolVocabMap>,
+    scratch: Option<&mut DistillScratch>,
+    adaptive: AdaptiveRaceConfig,
+) -> SearchResult {
+    let mut work_state = None;
+    evaluate_inner(s, cfg, model, pool_map, scratch, &mut work_state, adaptive)
+}
+
+fn evaluate_inner(
+    s: &State,
+    cfg: &SearchConfig,
+    model: Option<&DistillModel>,
+    ext_pool_map: Option<&PoolVocabMap>,
+    mut ext_scratch: Option<&mut DistillScratch>,
+    work_state: &mut Option<State>,
+    adaptive: AdaptiveRaceConfig,
+) -> SearchResult {
     let acts = legal_actions(s);
     let report_target = cfg.target.or(match cfg.objective {
         Objective::Target(t) => Some(t),
@@ -3522,10 +3925,22 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
     }
 
     let w = cfg.weights.unwrap_or_else(|| weights_for(s));
-    let pool_map = model.map(|m| m.map_pool(&s.pool));
+    let owned_pool_map = match (model, ext_pool_map) {
+        (Some(m), None) => Some(m.map_pool_for_state(s)),
+        _ => None,
+    };
+    let pool_map = ext_pool_map.or(owned_pool_map.as_ref());
 
     let cands = if cfg.intra_turn_expand {
-        expand_intra_turn_candidates(s, &acts, cfg, &w, model, pool_map.as_ref())
+        expand_intra_turn_candidates(
+            s,
+            &acts,
+            cfg,
+            &w,
+            model,
+            pool_map,
+            ext_scratch.as_deref_mut(),
+        )
     } else {
         let mut cands = Vec::new();
         for &a in &acts {
@@ -3590,7 +4005,7 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
         };
     }
 
-    let policy = match (model, pool_map.as_ref()) {
+    let policy = match (model, pool_map) {
         (Some(m), Some(map)) => RolloutPolicy::Distilled {
             model: m,
             map,
@@ -3615,10 +4030,14 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
     };
     let lesson_mode = cfg.objective == Objective::Lesson || (s.is_lesson && solver_target.is_none());
 
+    let (eff_max_rollouts, eff_elim0) =
+        adaptive.resolve(cfg.max_rollouts, cfg.elim0, acts.len(), s.turns_left());
+
     let workers = cfg.workers.max(1);
     let deadline = Instant::now() + Duration::from_secs_f64(cfg.budget_s.max(0.0));
 
     let parts: Vec<WorkerPart> = if workers == 1 {
+        let ws_ref = work_state.get_or_insert_with(|| s.clone());
         vec![race_worker(
             s,
             &acts,
@@ -3626,20 +4045,22 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
             policy,
             cfg.intra_turn_expand,
             deadline,
-            cfg.max_rollouts,
+            eff_max_rollouts,
             solver_target,
             lesson_mode,
             z_eff,
             cfg.zf,
             cfg.min_rounds,
-            cfg.elim0,
+            eff_elim0,
             cfg.collect_traces,
             cfg.seed,
+            ext_scratch,
+            Some(ws_ref),
         )]
     } else {
         let mut master = Rng::seed_from_u64(cfg.seed);
         let worker_seeds: Vec<u64> = (0..workers).map(|_| master.next_u64()).collect();
-        let per_worker_cap = cfg.max_rollouts.map(|cap| cap.div_ceil(workers));
+        let per_worker_cap = eff_max_rollouts.map(|cap| cap.div_ceil(workers));
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
             for wseed in worker_seeds {
@@ -3659,9 +4080,11 @@ pub fn evaluate(s: &State, cfg: &SearchConfig, model: Option<&DistillModel>) -> 
                         z_eff,
                         cfg.zf,
                         cfg.min_rounds,
-                        cfg.elim0,
+                        eff_elim0,
                         cfg.collect_traces,
                         wseed,
+                        None,
+                        None,
                     )
                 }));
             }
@@ -3991,7 +4414,7 @@ pub fn evaluate_spread(
     if acts.len() == 1 {
         let a = acts[0];
         let w = cfg.weights.unwrap_or_else(|| weights_for(s));
-        let pool_map = model.map(|m| m.map_pool(&s.pool));
+        let pool_map = model.map(|m| m.map_pool_for_state(s));
         let policy = match (model, pool_map.as_ref()) {
             (Some(m), Some(map)) => RolloutPolicy::Distilled {
                 model: m,
@@ -6051,7 +6474,7 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
     }
 
     let w = cfg.weights.unwrap_or_else(|| weights_for(s));
-    let pool_map = model.map(|m| m.map_pool(&s.pool));
+    let pool_map = model.map(|m| m.map_pool_for_state(s));
     let policy = match (model, pool_map.as_ref()) {
         (Some(m), Some(map)) => RolloutPolicy::Distilled {
             model: m,
@@ -6670,7 +7093,7 @@ pub fn rollout_decks_with_utility(
     }
     let (pool, all_ids) = CardPool::build(&all_deck_cards, lib);
     let pool = Arc::new(pool);
-    let pool_map = model.map(|m| m.map_pool(&pool));
+    let pool_map = model.map(|m| m.map_pool_compact(&pool, &all_ids));
     let shared_util = utility.cloned().map(Arc::new);
 
     let mut deck_id_slices: Vec<&[crate::pool::CardId]> = Vec::with_capacity(decks.len());
@@ -6903,7 +7326,7 @@ mod intra_turn_unit_tests {
             ..Default::default()
         };
         let w = weights_for(&s);
-        let cands = expand_intra_turn_candidates(&s, &acts, &cfg, &w, None, None);
+        let cands = expand_intra_turn_candidates(&s, &acts, &cfg, &w, None, None, None);
 
         // Chance-boundary root actions must produce exactly 1 unexpanded candidate with ended_at_chance=true
         for chance_act in [Action::Drink(2), Action::Drink(3), Action::Play(2)] {
@@ -6982,7 +7405,7 @@ mod intra_turn_unit_tests {
             drinks["烏龍茶"].clone(),
         ]);
         let big_acts = legal_actions(&s_big);
-        let big_cands = expand_intra_turn_candidates(&s_big, &big_acts, &cfg, &w, None, None);
+        let big_cands = expand_intra_turn_candidates(&s_big, &big_acts, &cfg, &w, None, None, None);
         assert!(
             big_cands.len() <= INTRA_TURN_MAX_CANDS,
             "expanded candidates {} exceeded cap {}",

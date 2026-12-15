@@ -1885,3 +1885,432 @@ fn coupled_draws_do_not_depend_on_support_upgrades() {
     let never_then = first(&[sup(0, 11), sup(1000, 22)]);
     assert_eq!(only, never_then);
 }
+
+// ───────────── Wave 10A: hoisted workspace, terminal shortcut & adaptive race ─────────────
+
+fn assert_search_result_bit_exact(expected: &gk_exam::SearchResult, actual: &gk_exam::SearchResult) {
+    assert_eq!(expected.objective, actual.objective);
+    assert_eq!(expected.best_action, actual.best_action);
+    assert_eq!(expected.total_rollouts, actual.total_rollouts);
+    assert_eq!(expected.actions.len(), actual.actions.len());
+    for (ea, aa) in expected.actions.iter().zip(&actual.actions) {
+        assert_eq!(ea.action, aa.action);
+        assert_eq!(ea.mean.to_bits(), aa.mean.to_bits(), "mean mismatch on {:?}", ea.action);
+        assert_eq!(ea.rollouts, aa.rollouts);
+        assert_eq!(
+            ea.p_reach.map(f64::to_bits),
+            aa.p_reach.map(f64::to_bits),
+            "p_reach mismatch on {:?}",
+            ea.action
+        );
+        assert_eq!(
+            ea.objective_value.to_bits(),
+            aa.objective_value.to_bits(),
+            "objective_value mismatch on {:?}",
+            ea.action
+        );
+        assert_eq!(ea.best_choices, aa.best_choices);
+        assert_eq!(ea.samples.len(), aa.samples.len());
+        for (es, as_) in ea.samples.iter().zip(&aa.samples) {
+            assert_eq!(es.to_bits(), as_.to_bits());
+        }
+        assert_eq!(ea.traces, aa.traces);
+    }
+    assert_eq!(expected.variants.len(), actual.variants.len());
+    for (ev, av) in expected.variants.iter().zip(&actual.variants) {
+        assert_eq!(ev.action, av.action);
+        assert_eq!(ev.forced, av.forced);
+        assert_eq!(ev.mean.to_bits(), av.mean.to_bits());
+        assert_eq!(ev.rollouts, av.rollouts);
+        assert_eq!(ev.objective_value.to_bits(), av.objective_value.to_bits());
+        assert_eq!(ev.samples.len(), av.samples.len());
+        for (es, as_) in ev.samples.iter().zip(&av.samples) {
+            assert_eq!(es.to_bits(), as_.to_bits());
+        }
+    }
+}
+
+#[test]
+fn search_workspace_and_evaluate_with_pool_map_are_bit_exact_across_battle() {
+    use gk_exam::{
+        AdaptiveRaceConfig, DistillScratch, ExamRng, SearchWorkspace, evaluate_with_options,
+        evaluate_with_pool_map,
+    };
+
+    // Build a >256-card library so deck-compact proj_local is exercised end-to-end.
+    let mut lib = BTreeMap::new();
+    for i in 0..320 {
+        let c = mk_card(&format!("filler_{i:03}"), "センス", 1, vec![score_eff(5 + (i % 7))]);
+        lib.insert(c.name.clone(), c);
+    }
+    let deck_cards = vec![
+        mk_card("strike_a", "センス", 2, vec![score_eff(28)]),
+        mk_card("strike_b", "センス", 1, vec![score_eff(16)]),
+        mk_card("focus_up", "センス", 1, vec![gain_eff(Resource::Focus, 3.0)]),
+        mk_card("good_up", "センス", 1, vec![gain_eff(Resource::Good, 3.0)]),
+        mk_card("draw_one", "センス", 1, vec![Effect::Draw { n: 1 }, score_eff(8)]),
+        mk_card("strike_c", "センス", 2, vec![score_eff(22)]),
+        mk_card("genki_up", "センス", 0, vec![gain_eff(Resource::Genki, 6.0)]),
+        mk_card("strike_d", "センス", 1, vec![score_eff(14)]),
+    ];
+    for c in &deck_cards {
+        lib.insert(c.name.clone(), c.clone());
+    }
+
+    let mut vocab_names = vec!["?".to_string()];
+    for c in &deck_cards {
+        vocab_names.push(c.name.clone());
+    }
+    let nv = vocab_names.len();
+    let emb_dim = 16usize;
+    let h1 = 128usize;
+    let h2 = 64usize;
+    let nin = N_DENSE + 3 * emb_dim;
+    let mut prng = Rng::seed_from_u64(0x10a_5eed);
+    let mut next_w = || ((prng.next_u64() % 1000) as f32 / 1000.0 - 0.5) * 0.2;
+    let model = DistillModel::from_raw_arrays(
+        vocab_names,
+        &(0..nv * emb_dim).map(|_| next_w()).collect::<Vec<_>>(),
+        nv,
+        emb_dim,
+        &(0..nin * h1).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h1).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h1 * h2).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h2).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h2).map(|_| next_w()).collect::<Vec<_>>(),
+        0.05,
+        &vec![0.0; N_DENSE],
+        &vec![1.0; N_DENSE],
+        0.0,
+        100.0,
+        N_DENSE,
+        h1,
+        h2,
+        true,
+    )
+    .expect("build synthetic 128x64 model");
+    let mut rng = Rng::seed_from_u64(1337);
+    let mut s = new_state(
+        &deck_cards,
+        &[1.0, 1.2, 1.5, 2.0, 2.5, 3.0],
+        30,
+        &mut rng,
+        Some(30),
+        Some(&lib),
+        true,
+    );
+    assert!(s.pool.len() > 256);
+
+    let mut ws = SearchWorkspace::for_state(&s, Some(&model));
+    assert!(ws.pool_map().is_some_and(|m| m.has_proj_local()));
+    let hoisted_map = model.map_pool_for_state(&s);
+    let mut hoisted_scratch = DistillScratch::new(&model);
+
+    let mut step_rng = Rng::seed_from_u64(9001);
+    let mut decisions = 0usize;
+    while !s.done {
+        let cfg = SearchConfig {
+            budget_s: 0.0,
+            max_rollouts: Some(32),
+            objective: Objective::Mean,
+            workers: 1,
+            seed: 500 + decisions as u64,
+            collect_traces: true,
+            ..Default::default()
+        };
+        let r_base = evaluate(&s, &cfg, Some(&model));
+        let r_ws = ws.evaluate(&s, &cfg, Some(&model));
+        let r_map = evaluate_with_pool_map(
+            &s,
+            &cfg,
+            Some(&model),
+            Some(&hoisted_map),
+            Some(&mut hoisted_scratch),
+        );
+        let r_opt_off = evaluate_with_options(
+            &s,
+            &cfg,
+            Some(&model),
+            Some(&hoisted_map),
+            Some(&mut hoisted_scratch),
+            AdaptiveRaceConfig::default(),
+        );
+        assert_search_result_bit_exact(&r_base, &r_ws);
+        assert_search_result_bit_exact(&r_base, &r_map);
+        assert_search_result_bit_exact(&r_base, &r_opt_off);
+
+        // Also check heuristic mode via SearchWorkspace
+        let mut ws_heur = SearchWorkspace::new(None);
+        let h_base = evaluate(&s, &cfg, None);
+        let h_ws = ws_heur.evaluate(&s, &cfg, None);
+        assert_search_result_bit_exact(&h_base, &h_ws);
+
+        gk_exam::step(&mut s, r_base.best_action, &mut step_rng);
+        decisions += 1;
+    }
+    assert!(decisions >= 4, "expected multi-turn battle, got {decisions} decisions");
+}
+
+#[test]
+fn deterministic_terminal_shortcut_is_bit_exact_and_skips_stochastic_actions() {
+    use gk_exam::apply;
+
+    // 1. Last turn of exam: all deterministic scoring cards + Rest finish immediately.
+    let deck = vec![
+        mk_card("big_hit", "センス", 2, vec![score_eff(60)]),
+        mk_card("mid_hit", "センス", 1, vec![score_eff(30)]),
+        mk_card("low_hit", "センス", 0, vec![score_eff(10)]),
+        mk_card("filler_1", "センス", 1, vec![score_eff(5)]),
+        mk_card("filler_2", "センス", 1, vec![score_eff(5)]),
+    ];
+    let mut rng = Rng::seed_from_u64(11);
+    let mut s_last = new_state(&deck, &[2.0], 20, &mut rng, Some(20), None, false);
+    // Pin big_hit, mid_hit, low_hit in hand with filler_1, filler_2 in hidden deck.
+    s_last.hand.clear();
+    s_last.deck.clear();
+    for i in 0..3 {
+        s_last.hand.push(i);
+    }
+    for i in 3..5 {
+        s_last.deck.push(i);
+    }
+    s_last.turn = 1;
+    s_last.plays_left = 1;
+    assert_eq!(s_last.turn, 1);
+    assert_eq!(s_last.max_turns, 1);
+    let cfg = SearchConfig {
+        budget_s: 0.0,
+        max_rollouts: Some(32),
+        objective: Objective::Mean,
+        workers: 1,
+        seed: 77,
+        collect_traces: true,
+        ..Default::default()
+    };
+    let res = evaluate(&s_last, &cfg, None);
+    // Verify exact action score matches direct single-world apply + end_turn for every action
+    for astat in &res.actions {
+        let mut c = s_last.clone();
+        let mut r = Rng::seed_from_u64(999);
+        apply(&mut c, astat.action, &mut r);
+        gk_exam::end_turn(&mut c, &mut r);
+        assert!(c.done);
+        let exact = c.score as f64;
+        assert!(astat.rollouts > 0);
+        for &sm in &astat.samples {
+            assert_eq!(sm.to_bits(), exact.to_bits());
+        }
+        assert_eq!(astat.traces.len(), astat.rollouts);
+        for tr in &astat.traces {
+            assert_eq!(tr, &vec![c.score]);
+        }
+    }
+    let best_card_name = match res.best_action {
+        Action::Play(i) => s_last.card(i).name.clone(),
+        other => panic!("expected Play, got {other:?}"),
+    };
+    assert_eq!(best_card_name, "big_hit");
+
+    // 2. Time-budgeted tied deterministic terminal state exits immediately without spinning.
+    let tied_deck = vec![
+        mk_card("tie_a", "センス", 1, vec![score_eff(25)]),
+        mk_card("tie_b", "センス", 1, vec![score_eff(25)]),
+        mk_card("tie_c", "センス", 1, vec![score_eff(25)]),
+    ];
+    let mut trng = Rng::seed_from_u64(5);
+    let s_tied = new_state(&tied_deck, &[1.0], 20, &mut trng, Some(20), None, true);
+    let t0 = std::time::Instant::now();
+    let res_tied = evaluate(
+        &s_tied,
+        &SearchConfig {
+            budget_s: 0.5,
+            max_rollouts: None,
+            workers: 1,
+            seed: 1,
+            collect_traces: false,
+            ..Default::default()
+        },
+        None,
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_millis() < 200,
+        "tied deterministic terminal state should exit early, took {elapsed:?}"
+    );
+    assert!(res_tied.total_rollouts <= 64);
+
+    // 3. Lesson state: one card hits perfect immediately (c.done = true mid-battle), others continue.
+    let lesson_deck = vec![
+        mk_card("finisher", "センス", 1, vec![score_eff(100)]),
+        mk_card("weak", "センス", 1, vec![score_eff(5)]),
+        mk_card("weak2", "センス", 1, vec![score_eff(5)]),
+        mk_card("weak3", "センス", 1, vec![score_eff(5)]),
+    ];
+    let mut lrng = Rng::seed_from_u64(3);
+    let mut s_lesson = new_state(&lesson_deck, &[1.0; 5], 20, &mut lrng, Some(25), None, true);
+    s_lesson.set_lesson(Some(50), Some(100));
+    let lres = evaluate(&s_lesson, &cfg, None);
+    if let Some(&fin_inst) = s_lesson.hand.iter().find(|&&i| s_lesson.card(i).name == "finisher") {
+        assert_eq!(lres.best_action, Action::Play(fin_inst));
+        let fstat = lres.action(Action::Play(fin_inst)).unwrap();
+        assert!(fstat.rollouts > 0);
+        // Immediate lesson perfect finishes during apply so playout records 0 end-of-turn traces.
+        assert!(fstat.traces.is_empty());
+        assert!(fstat.samples.iter().all(|&v| v == 100.0));
+    }
+
+    // 4. Stochastic terminal action on last turn (play_gen_upgraded consumes RNG):
+    // must NOT be falsely cached to round-0's value!
+    let mut lib = BTreeMap::new();
+    for score_v in [10, 40, 80, 120, 200] {
+        let c = mk_card(&format!("gen_{score_v}+"), "センス", 0, vec![score_eff(score_v)]);
+        lib.insert(c.name.clone(), c);
+    }
+    let stoch_card = mk_card(
+        "random_finisher",
+        "センス",
+        0,
+        vec![Effect::Zone {
+            op: "play_gen_upgraded".to_string(),
+            n: 1,
+            src: String::new(),
+            where_: String::new(),
+            name: String::new(),
+        }],
+    );
+    let fixed_card = mk_card("fixed_hit", "センス", 0, vec![score_eff(50)]);
+    let stoch_deck = vec![stoch_card.clone(), fixed_card.clone()];
+    lib.insert(stoch_card.name.clone(), stoch_card);
+    lib.insert(fixed_card.name.clone(), fixed_card);
+    let mut srng = Rng::seed_from_u64(21);
+    let s_stoch = new_state(&stoch_deck, &[1.0], 20, &mut srng, Some(20), Some(&lib), true);
+    let sres = evaluate(
+        &s_stoch,
+        &SearchConfig {
+            budget_s: 0.0,
+            max_rollouts: Some(48),
+            elim0: 100, // keep all candidates alive so stochastic card gets many samples
+            workers: 1,
+            seed: 42,
+            collect_traces: false,
+            ..Default::default()
+        },
+        None,
+    );
+    let stoch_inst = *s_stoch
+        .hand
+        .iter()
+        .find(|&&i| s_stoch.card(i).name == "random_finisher")
+        .unwrap();
+    let stoch_samples = &sres.action(Action::Play(stoch_inst)).unwrap().samples;
+    assert!(stoch_samples.len() >= 10);
+    let first_sample = stoch_samples[0];
+    assert!(
+        stoch_samples.iter().any(|&v| v != first_sample),
+        "stochastic terminal action must vary across worlds (not cached): {stoch_samples:?}"
+    );
+}
+
+#[test]
+fn adaptive_race_config_formula_and_early_elimination() {
+    use gk_exam::{AdaptiveRaceConfig, SearchWorkspace};
+
+    // 1. Default is OFF -> exact passthrough.
+    let off = AdaptiveRaceConfig::default();
+    assert!(!off.auto_elim0);
+    assert!(!off.adaptive_rollouts);
+    assert_eq!(off.resolve(Some(32), 8, 2, 1), (Some(32), 8));
+    assert_eq!(off.resolve(None, 8, 2, 1), (None, 8));
+
+    // 2. auto_elim0 clamps elim0 to 4 iff effective max_rollouts <= 48.
+    let elim_only = AdaptiveRaceConfig {
+        auto_elim0: true,
+        adaptive_rollouts: false,
+    };
+    assert_eq!(elim_only.resolve(Some(32), 8, 5, 6), (Some(32), 4));
+    assert_eq!(elim_only.resolve(Some(48), 8, 5, 6), (Some(48), 4));
+    assert_eq!(elim_only.resolve(Some(49), 8, 5, 6), (Some(49), 8));
+    assert_eq!(elim_only.resolve(Some(32), 2, 5, 6), (Some(32), 2));
+    assert_eq!(elim_only.resolve(None, 8, 5, 6), (None, 8));
+
+    // 3. adaptive_rollouts formula: (base * acts / 5).clamp(12.min(base), base), halved on turns_left <= 2.
+    let both = AdaptiveRaceConfig::enabled();
+    assert_eq!(both.resolve(Some(32), 8, 5, 6), (Some(32), 4));
+    assert_eq!(both.resolve(Some(32), 8, 8, 6), (Some(32), 4));
+    assert_eq!(both.resolve(Some(32), 8, 3, 6), (Some(19), 4)); // 32 * 3 / 5 = 19
+    assert_eq!(both.resolve(Some(32), 8, 2, 6), (Some(12), 4)); // clamp(12, 32)
+    assert_eq!(both.resolve(Some(32), 8, 5, 2), (Some(16), 4)); // halved at turns_left <= 2
+    assert_eq!(both.resolve(Some(32), 8, 2, 1), (Some(6), 4));  // 12 / 2 = 6
+    assert_eq!(both.resolve(Some(8), 8, 2, 5), (Some(8), 4));   // base < 12 does not panic
+    assert_eq!(both.resolve(Some(8), 8, 2, 2), (Some(4), 4));
+    assert_eq!(both.resolve(Some(100), 8, 2, 5), (Some(40), 4)); // 40 <= 48 triggers auto_elim0
+
+    // 4. Live search at max_rollouts = 32 with 5 legal actions (4 cards + Rest):
+    // default elim0 = 8 never eliminates (5 * 7 = 35 >= 32, stops at 7 rounds < 8),
+    // whereas auto_elim0 = true (elim0 = 4) eliminates dominated actions at round 4!
+    let deck = vec![
+        mk_card("best_card", "センス", 1, vec![score_eff(80)]),
+        mk_card("weak_a", "センス", 1, vec![score_eff(5)]),
+        mk_card("weak_b", "センス", 1, vec![score_eff(5)]),
+        mk_card("weak_c", "センス", 1, vec![score_eff(5)]),
+        mk_card("deck_fill_1", "センス", 1, vec![score_eff(10)]),
+        mk_card("deck_fill_2", "センス", 1, vec![score_eff(10)]),
+    ];
+    let mut rng = Rng::seed_from_u64(19);
+    let mut s = new_state(&deck, &[1.0; 6], 30, &mut rng, Some(30), None, false);
+    // Pin a 4-card hand so acts.len() == 5 (4 plays + Rest)
+    s.hand.clear();
+    s.deck.clear();
+    for i in 0..4 {
+        s.hand.push(i);
+    }
+    for i in 4..6 {
+        s.deck.push(i);
+    }
+    s.turn = 1;
+    s.plays_left = 1;
+    assert_eq!(legal_actions(&s).len(), 5);
+
+    let cfg = SearchConfig {
+        budget_s: 0.0,
+        max_rollouts: Some(32),
+        workers: 1,
+        seed: 123,
+        collect_traces: false,
+        ..Default::default()
+    };
+    let r_default = evaluate(&s, &cfg, None);
+    let mut ws_auto = SearchWorkspace::new(None).with_adaptive(elim_only);
+    let r_auto = ws_auto.evaluate(&s, &cfg, None);
+
+    assert_eq!(r_default.best_action, r_auto.best_action);
+    // Under default elim0=8, all 5 actions run all 7 rounds (35 rollouts total, 7 each).
+    assert_eq!(r_default.total_rollouts, 35);
+    assert!(r_default.actions.iter().all(|a| a.rollouts == 7));
+    // Under auto_elim0 (elim0=4), dominated actions are eliminated at round 4 -> strictly fewer rollouts!
+    assert!(
+        r_auto.total_rollouts < r_default.total_rollouts,
+        "auto_elim0 should eliminate early at max_rollouts=32: auto={} vs default={}",
+        r_auto.total_rollouts,
+        r_default.total_rollouts
+    );
+    assert!(
+        r_auto.actions.iter().any(|a| a.rollouts == 4),
+        "expected dominated actions pruned at round 4, got {:?}",
+        r_auto.actions.iter().map(|a| a.rollouts).collect::<Vec<_>>()
+    );
+
+    // 5. Adaptive rollout cap halves budget on turns_left <= 2
+    let mut s_late = s.clone();
+    s_late.turn = 5; // turns_left = 6 - 5 + 1 = 2
+    assert_eq!(s_late.turns_left(), 2);
+    let mut ws_adapt = SearchWorkspace::new(None).with_adaptive(both);
+    let r_late_base = evaluate(&s_late, &cfg, None);
+    let r_late_adapt = ws_adapt.evaluate(&s_late, &cfg, None);
+    assert!(
+        r_late_adapt.total_rollouts < r_late_base.total_rollouts,
+        "adaptive_rollouts should halve cap on turns_left <= 2: adapt={} vs base={}",
+        r_late_adapt.total_rollouts,
+        r_late_base.total_rollouts
+    );
+}
