@@ -37,13 +37,13 @@ def tile_evidence(frame: np.ndarray, tile: El) -> tuple[bool, bool] | None:
 
 
 def _strip_option_icon(text: str) -> str:
-    """Strip P-coin icon glyphs (`P`, `?`, `℗`, `©`, `®`) OCR'd onto option labels."""
-    return re.sub(r"^[P?℗©®]+", "", norm(text))
+    """Strip P-coin icon glyphs (`P`, `?`, `℗`, `©`, `®`) OCR'd anywhere onto option labels."""
+    return re.sub(r"[P?℗©®]+", "", norm(text))
 
 
 def option_label(text: str) -> str:
-    """Drop the price and leading P-coin glyph. Keep the effect, sign and any explicit level."""
-    return re.sub(r"P(?:ポイント)?\d+$", "", _strip_option_icon(text), flags=re.I)
+    """Drop the price and P-coin glyph. Keep the effect, sign and any explicit level."""
+    return re.sub(r"(?:ポイント)?\d+$", "", _strip_option_icon(text), flags=re.I)
 
 
 def price_matches(v: View, control: El, cost: int, *, below: bool = False) -> bool:
@@ -55,7 +55,7 @@ def price_matches(v: View, control: El, cost: int, *, below: bool = False) -> bo
             continue
         cx, cy = e.centre
         if e is control:
-            m = re.search(r"P(?:ポイント)?(\d+)$", norm(e.text))
+            m = re.search(r"(?:P(?:ポイント)?)?(\d+)$", norm(e.text))
         elif ((below and x <= cx <= x+w and y <= cy <= y+2*h)
               or (not below and y <= cy <= y+h and cx > control.centre[0])):
             m = re.fullmatch(r"(?:P(?:ポイント)?)?(\d+)", norm(e.text))
@@ -177,7 +177,7 @@ def plan_menu(v, cs, st, result, frame, deals):
     for step in steps:
         expected = re.escape(norm(step["option_label"]))
         controls = [e for e in menu if e.kind=="button" and e.state in ("primary","dim")
-                    and re.fullmatch(rf"{expected}P?{step['cost']}", _strip_option_icon(e.text))]
+                    and re.fullmatch(rf"{expected}{step['cost']}", _strip_option_icon(e.text))]
         if not controls:
             controls = [e for e in menu if e.kind=="text" and _strip_option_icon(e.text)==norm(step["option_label"])
                         and [norm(x.text) for x in menu if x.centre[1]>e.centre[1] and norm(x.text).isdigit()
@@ -206,14 +206,15 @@ def plan_menu(v, cs, st, result, frame, deals):
 
 
 def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bool:
-    """True for a tiny adjacent stat-icon glyph (e.g. '😂' or 'M') left of a Japanese effect row."""
+    """True for a tiny adjacent stat-icon glyph (e.g. '😂', 'C', or 'M') left of a Japanese effect row."""
+    _ = cost_icon
     if (el.kind != "text" or el.state or el.box[0] < tile.box[0] + tile.box[2]
-            or el.box[2] >= 0.35 * tile.box[2] or el.box[3] >= 0.30 * tile.box[3]):
+            or el.box[2] >= 0.38 * tile.box[2] or el.box[3] >= 0.36 * tile.box[3]):
         return False
     t = norm(el.text)
     if not (1 <= len(t) <= 2):
         return False
-    if cost_icon and t == "M":
+    if t == "M":
         return any(peer is not el and norm(peer.text).startswith("集中+")
                    and abs(peer.centre[1] - el.centre[1]) < peer.box[3] / 2
                    and 0 < peer.box[0] - el.centre[0] < el.box[2] for peer in peers)
@@ -318,7 +319,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
-        options = [e for e in column if _strip_option_icon(e.text) in (norm(step["option_label"]), norm(step["option_label"])+"P") and e.state not in ("dim", "disabled")]
+        options = [e for e in column if _strip_option_icon(e.text) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
