@@ -1882,6 +1882,42 @@ def _custom_option_from_rust(v: View, raw: Mapping[str, Any]) -> CustomOptionRow
     )
 
 
+def _normalize_consult_prices(v: View) -> View:
+    """Normalize P-icon price prefixes (`? 100`, `P 110`) and icon/text price pills under shop tiles."""
+    changed = False
+    els: list[El] = []
+    tiles = [e for e in v.elements if e.kind == "tile" and e.tile_class in ("card", "drink") and 0.33 <= e.box[1] <= 0.62]
+    for e in v.elements:
+        if e.kind == "button" and 0.45 <= e.centre[1] <= 0.67:
+            t = _clean(e.text)
+            if m := re.fullmatch(r"[P?℗©®$¥]+(\d{2,3})", t):
+                els.append(El(e.kind, e.box, m.group(1), e.state, e.badge, e.tile_class))
+                changed = True
+                continue
+        els.append(e)
+    for tile in tiles:
+        tx, ty, tw, th = tile.box
+        has_btn = any(
+            e.kind == "button" and tx - 0.02 <= e.centre[0] <= tx + tw + 0.02
+            and ty + th - 0.01 <= e.centre[1] <= ty + 1.55 * th
+            for e in els
+        )
+        if not has_btn:
+            cands = [
+                e for e in els
+                if e.kind in ("icon", "text") and tx - 0.02 <= e.centre[0] <= tx + tw + 0.02
+                and ty + th - 0.01 <= e.centre[1] <= ty + 1.55 * th
+                and re.fullmatch(r"[P?℗©®$¥]*(\d{2,3})", _clean(e.text))
+            ]
+            if len(cands) == 1:
+                e = cands[0]
+                m = re.fullmatch(r"[P?℗©®$¥]*(\d{2,3})", _clean(e.text))
+                if m:
+                    els.append(El("button", e.box, m.group(1), "secondary", False, ""))
+                    changed = True
+    return View(els, v.ts) if changed else v
+
+
 def parse_consult_screen(
     scene: Any,
     *,
@@ -1892,7 +1928,7 @@ def parse_consult_screen(
 ) -> ConsultScreen:
     """Parse the in-produce 相談 / 特別指導 shop via Rust `gk-produce::screen::parse_consult_shop`."""
     v = _as_view(scene)
-    aug = _split_hud_stamina_pp(v)
+    aug = _normalize_consult_prices(_split_hud_stamina_pp(v))
     raw = _rust.load().parse_consult_shop(
         aug,
         lib=_rust.library(),
@@ -5682,7 +5718,10 @@ def scout_scene(
 
         budget = st.p_points
         bought_set = {tuple(s) for s in st.consult_bought_slots}
-        avail_drinks = [d for d in cs.drinks if tuple(_slot_key(d.point)) not in bought_set]
+        drinks_full = len(st.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS or any(
+            "Pドリンク所持上限" in _clean(e.text) for e in v.elements
+        )
+        avail_drinks = [] if drinks_full else [d for d in cs.drinks if tuple(_slot_key(d.point)) not in bought_set]
         from gk.agent import shop_target
         avail_cards = shop_target.with_badges(v, [c for c in cs.cards if tuple(_slot_key(c.point)) not in bought_set])
         reviewed = None
@@ -9218,18 +9257,47 @@ async def produce_play(r: Run) -> str:
                     if all(_consult_purchase_receipt(v, state) for v in (first_view, later)):
                         first_view, opening = later, "recovered_shop"
                     elif exchange_btn is not None:
-                        for v in (first_view, later):
-                            csd = parse_consult_screen(v).to_dict()
-                            if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
-                                    or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
-                                    or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
-                                raise ValueError("shop state is not an untouched entry")
-                        week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
-                        if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
-                                or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
-                                or week_taps[-1]["planned_tap"].get("label") != "相談"):
-                            raise ValueError("last tap was not entering 相談")
-                        first_view, opening = later, "recovered_shop"
+                        actions = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+                        last_pick = ((actions[-1].get("recommendation") or {}).get("best") or {}) if actions else {}
+                        full_drink_preview = (
+                            actions
+                            and actions[-1].get("screen") == "consult"
+                            and actions[-1].get("p_points") == state.p_points
+                            and last_pick.get("kind") == "buy_drink"
+                            and len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS
+                            and all(
+                                not (c := parse_consult_screen(v)).is_exchange_confirm
+                                and not c.is_customize_confirm
+                                and not c.is_exit_confirm
+                                and not c.is_custom_picker
+                                and not c.is_tokubetsu_shido
+                                and c.confirm_el is not None and c.confirm_el.state == "dim"
+                                and c.exit_el is not None
+                                and c.p_points == state.p_points
+                                and c.selected_name == resolve.rules_canonical("drink", str(last_pick.get("target") or ""))
+                                and any("Pドリンク所持上限" in _clean(e.text) for e in v.elements)
+                                for v in (first_view, later)
+                            )
+                        )
+                        if full_drink_preview:
+                            for row in actions:
+                                rec = row.get("recommendation") or {}
+                                if rec.get("action") in ("cancel_upgrade", "cancel_delete"):
+                                    state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+                            first_view, opening = later, "recovered_shop"
+                        else:
+                            for v in (first_view, later):
+                                csd = parse_consult_screen(v).to_dict()
+                                if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
+                                        or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
+                                        or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
+                                    raise ValueError("shop state is not an untouched entry")
+                            week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+                            if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
+                                    or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
+                                    or week_taps[-1]["planned_tap"].get("label") != "相談"):
+                                raise ValueError("last tap was not entering 相談")
+                            first_view, opening = later, "recovered_shop"
                     else:
                         raise ValueError("missing 相談 receipt")
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:

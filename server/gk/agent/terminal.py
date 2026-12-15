@@ -151,15 +151,10 @@ def shop(state, cs, cards, drinks, deals, slot_key):
             choice = dict(kind=kind, name=offer.name, price=offer.price)
             option = dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
                           point=list(offer.el.centre), slot=slot_key(offer.el.centre))
-            if kind == "drink" and len(state.drinks) == produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-                for i, held in enumerate(state.drinks):
-                    result = list(state.drinks)
-                    result[i] = offer.name
-                    choices.append(dict(choice, index=i))
-                    options.append(dict(option, replace_slot=i, replaced=held, resulting_drinks=result))
-            else:
-                choices.append(choice)
-                options.append(option)
+            if kind == "drink" and len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                continue
+            choices.append(choice)
+            options.append(option)
     for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
                                  ("delete", cs.delete_el, cs.delete_cost)):
         if (kind in state.consult_skip_actions or not control or control.state in ("disabled", "dim")
