@@ -37,15 +37,16 @@ def corroborated_stats(view, st, ws):
     if len(rates) != 3:
         return False
     for key, rate in zip(AXES, rates):
-        if norm(rate.text) != str(st.growth_reading["growth_pct"][key]) + "%":
+        m = re.fullmatch(r"(?:[^\d\s])?(\d{1,2}\.\d)%", norm(rate.text))
+        if not m or float(m[1]) != st.growth_reading["growth_pct"][key]:
             return False
         if ws.stats.get(key) is not None:
             if ws.stats[key] != st.stats[key]:
                 return False
             continue
-        hits = [e for e in view.all("text") if norm(e.text).isdigit()
-                and rate.box[0] <= e.centre[0] <= rate.box[0]+rate.box[2]
-                and 0 < rate.centre[1]-e.centre[1] < 3*e.box[3]]
+        hits = [e for e in view.elements if e.kind in ("text", "icon") and norm(e.text).isdigit()
+                and rate.box[0] - 0.02 <= e.centre[0] <= rate.box[0] + rate.box[2] + 0.02
+                and 0 < rate.centre[1] - e.centre[1] < max(0.09, 3 * e.box[3])]
         if len(hits) != 1 or norm(hits[0].text) != str(st.stats.get(key)):
             return False
     return True

@@ -1404,6 +1404,29 @@ def _split_hud_stamina_pp(v: View) -> View:
     return View([*v.elements, *extra], v.ts) if extra else v
 
 
+_HUD_STAT_RING_RE = re.compile(r"^(?:(\d{1,4})\s*)?(/\d{3,4})$")
+
+
+def _split_hud_stat_ring_denoms(v: View) -> View:
+    """Split `/cap` icon detections on stat rings into text elements so Rust parses standalone stat numbers."""
+    out: list[El] = []
+    changed = False
+    for e in v.elements:
+        if (e.kind == "icon" and 0.15 <= e.box[0] <= 0.78 and 0.15 <= e.box[1] <= 0.65
+                and e.box[2] >= 0.08 and e.box[3] >= 0.06):
+            txt = unicodedata.normalize("NFKC", e.text or "").replace(",", "").strip()
+            if m := _HUD_STAT_RING_RE.fullmatch(txt):
+                x, y, w, h = e.box
+                bottom = y + h
+                if m.group(1):
+                    out.append(El("text", (x + w * 0.15, bottom - 0.056, w * 0.70, 0.028), m.group(1)))
+                out.append(El("text", (x + 0.02, bottom - 0.028, max(0.08, w - 0.02), 0.026), m.group(2)))
+                changed = True
+                continue
+        out.append(e)
+    return View(out, v.ts) if changed else v
+
+
 def parse_week_status(
     scene: Any,
     *,
@@ -1412,7 +1435,7 @@ def parse_week_status(
 ) -> WeekStatus:
     """Parse weekly HUD counters and schedule buttons via Rust `gk-produce::screen::parse_week_status`."""
     v = _as_view(scene)
-    aug = _split_hud_stamina_pp(v)
+    aug = _split_hud_stat_ring_denoms(_split_hud_stamina_pp(v))
     raw = _rust.load().parse_week_status(aug, total_weeks=int(total_weeks), midterm_week=int(midterm_week))
     raw_stats = raw.get("stats") or {}
     return WeekStatus(
