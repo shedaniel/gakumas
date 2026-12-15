@@ -8436,12 +8436,36 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
             or name in state.custom_receipts or state.custom_cards.get(name) != dict(variant)
             or cs.p_points != state.p_points + cost):
         return False
-    parent_id = state.campaign_parent
-    if not parent_id or Path(parent_id).name != parent_id:
-        return False
-    run_path = data_dir / "produce" / "runs" / f"{parent_id}.json"
-    ev_path = data_dir / "produce" / "evidence" / parent_id / "events.jsonl"
-    if not run_path.is_file() or not ev_path.is_file():
+    candidates = (
+        list(reversed(state.campaign_sources))
+        if state.campaign_sources
+        else ([state.campaign_parent] if state.campaign_parent else [])
+    )
+    parent_id = None
+    run_path = ev_path = None
+    for seg_id in candidates:
+        if not seg_id or Path(seg_id).name != seg_id:
+            return False
+        cand_run = data_dir / "produce" / "runs" / f"{seg_id}.json"
+        if not cand_run.is_file():
+            return False
+        cand_doc = json.loads(cand_run.read_text())
+        cand_hist = cand_doc.get("history") or []
+        cand_taps = [ev for ev in cand_hist if ev.get("planned_tap")]
+        if not cand_taps or all(_is_reopen_label((ev["planned_tap"] or {}).get("label") or "") for ev in cand_taps):
+            if (cand_doc.get("p_points") != state.p_points
+                    or cand_doc.get("custom_cards") != state.custom_cards
+                    or cand_doc.get("custom_receipts") != state.custom_receipts
+                    or int(cand_doc.get("tokubetsu_customize_count") or 0) != state.tokubetsu_customize_count):
+                return False
+            continue
+        if cand_taps[-1] != last_ev:
+            return False
+        parent_id = seg_id
+        run_path = cand_run
+        ev_path = data_dir / "produce" / "evidence" / seg_id / "events.jsonl"
+        break
+    if not parent_id or run_path is None or ev_path is None or not ev_path.is_file():
         return False
     raw_bytes = run_path.read_bytes()
     lines = [ln for ln in ev_path.read_text().splitlines() if ln.strip()]
@@ -8477,7 +8501,11 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
     state.tokubetsu_pending_cost = None
     while state.prior_history:
         tail = state.prior_history[-1]
-        if tail.get("week") == state.week and tail.get("screen") == "consult":
+        if tail.get("week") == state.week and (
+            tail.get("screen") == "consult"
+            or _is_reopen_label((tail.get("planned_tap") or {}).get("label") or "")
+            or (not tail.get("planned_tap") and tail.get("screen") in ("lobby", "reopen", "scenario_select", "setup_modal"))
+        ):
             state.prior_history.pop()
         else:
             break

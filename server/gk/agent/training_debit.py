@@ -325,8 +325,20 @@ def last_training_action(state):
 
 def transition_wait(state, view):
     """Never spend twice or progress past a missing completion overlay."""
+    from gk.agent import produce as p
+
+    if p._campaign_reopen(view) or p.inspect_produce_screen(view).kind in (
+        "lobby", "scenario_select", "setup_modal", "setup_wizard",
+    ):
+        return None
     previous = last_training_action(state)
     if not previous:
+        return None
+    in_consult_ui = (
+        p.parse_consult_screen(view).is_tokubetsu_shido
+        or any(norm(e.text) in ("カスタマイズメニュー", "実行する") for e in view.elements)
+    )
+    if not any(e.get("planned_tap") for e in state.history) and not in_consult_ui:
         return None
     if previous.get("kind") == "select_custom_card" and _only(view, "実行する"):
         # A picker cannot establish which copy the grid actually selected.
