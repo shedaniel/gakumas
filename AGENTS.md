@@ -2,9 +2,9 @@
 
 An ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version) on this headless Arch box. The game runs under DW-Proton on a GPU-backed virtual display. A game host captures and drives it, and a gateway serves a web console on `:7000`.
 
-## Publishing changes
+## Orchestration and publishing
 
-The main agent should push every few coherent commits once verified. Subagents and delegated tasks must not push.
+The main agent (the one talking to the human) must not do anything other than trivial jobs — it must orchestrate, delegate non-trivial implementation, investigation, and supervision to subagents or delegated tasks, integrate verified results, and push every few coherent commits once verified. Subagents and delegated tasks must not push.
 
 ## Document everything
 
