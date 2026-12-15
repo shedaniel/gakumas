@@ -93,7 +93,7 @@ def _return_to_grid(v, st, result, name, reason):
     buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
     if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
             or any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements)
-            or any(re.fullmatch(r"[-−]\d+",norm(e.text)) for e in v.elements)):
+            or any(re.fullmatch(r"[-−]\d+P?",norm(e.text)) for e in v.elements)):
         return produce._training_wait(result, "await verified return to training list")
     result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
                                 "options": result["parsed"]["training"]["ranked"]}
@@ -335,7 +335,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
         return wait("training ranking changed")
     el = hits[step["option_label"]]
-    fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)", norm(e.text)))]
+    fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))]
     automatic = False
     if execute[0].state == "primary":
         from gk.agent import vision

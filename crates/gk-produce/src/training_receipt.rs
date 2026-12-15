@@ -83,22 +83,29 @@ impl TrainingDebit {
             let result = matches.next()?;
             matches.next().is_none().then_some(result)
         };
+        let next_var = variant(&self.next)?;
         let prev = if total == 1 {
             &entry.lines
         } else {
             &variant(&self.previous)?.lines
         };
-        let lines = &variant(&self.next)?.lines;
+        let lines = &next_var.lines;
         // Cost-only or flag-only transitions require separate proof of those
         // fields. Identical rendered lines cannot establish the new levels.
         if lines.is_empty()
             || lines == prev
             || lines == &entry.lines
             || lines.iter().any(|s| norm(s).is_empty())
-            || entry
-                .variants
-                .iter()
-                .any(|v| v.picks != self.next && &v.lines == lines)
+            || entry.variants.iter().any(|v| {
+                v.picks != self.next
+                    && &v.lines == lines
+                    && (v.picks[index] != self.next[index]
+                        || v.picks.iter().sum::<usize>() == total
+                        || (v.stamina == next_var.stamina
+                            && v.force_stamina == next_var.force_stamina
+                            && v.cost == next_var.cost
+                            && v.flags == next_var.flags))
+            })
         {
             return None;
         }
@@ -144,6 +151,7 @@ pub(crate) fn verified(
         visible = &lines[1..];
     }
     let debit = format!("-{}", quote.cost);
+    let debit_p = format!("{debit}P");
     let title = norm(&quote.name);
     let Some(base) = title.strip_suffix('+') else {
         return false;
@@ -163,8 +171,10 @@ pub(crate) fn verified(
     let mut fields = required.map(|_| None);
     let mut nums = Vec::new();
     let mut effects = Vec::new();
+    let mut drink_tiles = Vec::new();
     let mut currency = None;
     let mut projection = None;
+    let mut projection_has_p = false;
     let mut glyph = None;
     let mut unique = None;
     let mut once = None;
@@ -194,6 +204,7 @@ pub(crate) fn verified(
         }
         if let Some(i) = required.iter().position(|&(kind, label)| {
             label == text
+                && (kind != "tile" || item.tile_class != "drink")
                 && (kind == item.kind
                     || kind == "option" && matches!(item.kind.as_str(), "button" | "text"))
         }) {
@@ -203,9 +214,13 @@ pub(crate) fn verified(
             continue;
         }
         match (item.kind.as_str(), text.as_str()) {
-            ("text" | "button", label) if label == debit && projection.is_none() => {
-                projection = Some(item)
+            ("text" | "button", label)
+                if (label == debit || label == debit_p) && projection.is_none() =>
+            {
+                projection_has_p = label == debit_p;
+                projection = Some(item);
             }
+            ("tile", _) if item.tile_class == "drink" => drink_tiles.push(item),
             ("text" | "button", "P") if currency.is_none() => currency = Some(item),
             ("text", "重複不可") if unique.is_none() => unique = Some(item),
             ("text", "レッスン中1回") if once.is_none() => once = Some(item),
@@ -250,9 +265,26 @@ pub(crate) fn verified(
         cancel,
         confirm,
     ] = fields.map(Option::unwrap);
+    // Filter card-artwork stat badges inside the upper half of the card tile
+    // while keeping the bottom-right cost zone strictly validated as zero_tile.
+    let [tx, ty, tw, th] = tile.box_or_default();
+    let in_tile_stat_badge = |item: &SceneItem| {
+        if item.kind != "text" {
+            return false;
+        }
+        let [x, y, w, h] = item.box_or_default();
+        x >= tx
+            && x + w <= tx + tw
+            && y >= ty
+            && y + h <= ty + th * 0.60
+            && w < tw * 0.30
+            && h < th * 0.30
+    };
     // Locate the transaction row by its arrow, independently of OCR widget tags.
-    let (mut balances, mut other): (Vec<_>, Vec<_>) =
-        nums.into_iter().partition(|(item, _)| aligned(arrow, item));
+    let (mut balances, mut other): (Vec<_>, Vec<_>) = nums
+        .into_iter()
+        .filter(|(item, _)| !in_tile_stat_badge(item))
+        .partition(|(item, _)| aligned(arrow, item));
     balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
     other.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
     let [(hud, balance), (fee, cost)] = other[..] else {
@@ -277,10 +309,11 @@ pub(crate) fn verified(
             // A segmented HUD background can group the P glyph with the HP row.
             // It must sit between the signed projection and the actual balance.
             let [x, y, w, h] = p.box_or_default();
-            projection.is_some_and(|fee| {
-                let [fx, _, fw, _] = fee.box_or_default();
-                (fx + fw - x).abs() < w * 0.1 && aligned(fee, p)
-            }) && x + w < hud.box_or_default()[0]
+            !projection_has_p
+                && projection.is_some_and(|fee| {
+                    let [fx, _, fw, _] = fee.box_or_default();
+                    (fx + fw - x).abs() < w * 0.1 && aligned(fee, p)
+                }) && x + w < hud.box_or_default()[0]
                 && w < hud.box_or_default()[2]
                 && (f64::from(y)..=f64::from(y + h)).contains(&hud.centre()[1])
                 && y + h < header.box_or_default()[1]
@@ -301,7 +334,14 @@ pub(crate) fn verified(
         && balance == quote.balance
         && from == balance
         && cost == quote.cost
-        && from.checked_sub(to) == Some(cost))
+        && from.checked_sub(to) == Some(cost)
+        && drink_tiles.len() <= 3
+        && drink_tiles.iter().all(|d| {
+            let [_, dy, _, dh] = d.box_or_default();
+            dy >= confirm.box_or_default()[1]
+                && d.centre()[1] > confirm.centre()[1]
+                && dh < tile.box_or_default()[3]
+        }))
     {
         return false;
     }

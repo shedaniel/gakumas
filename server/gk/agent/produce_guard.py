@@ -411,7 +411,7 @@ class ProduceGuard:
                     block("training cost glyph unavailable")
                 quote["zero_tile"] = list(token[3])
             path = data_dir / "master" / "customs.json"
-            raw = _rust.load().guard_check_training(_scene_to_items(training_debit.receipt_lines(view)), label, reason, str(path),
+            raw = _rust.load().guard_check_training(training_debit.receipt_lines(view), label, reason, str(path),
                                                      json.dumps(quote, ensure_ascii=False))
         except (AttributeError, KeyError, IndexError, OSError, TypeError, ValueError) as exc:
             block(f"cannot verify training transition: {exc}")

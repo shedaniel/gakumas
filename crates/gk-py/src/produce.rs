@@ -1463,7 +1463,7 @@ pub fn guard_check_tap<'py>(
 #[pyfunction]
 pub fn guard_check_training<'py>(
     py: Python<'py>,
-    items: Vec<PySceneItem>,
+    items: &Bound<'py, PyAny>,
     label: &str,
     reason: &str,
     catalog_path: &str,
@@ -1473,7 +1473,7 @@ pub fn guard_check_training<'py>(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let catalog = gk_produce::CustomCatalog::from_file(catalog_path)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let scene = py_items_to_scene(items);
+    let scene = py_any_to_scene(items)?;
     let dec = gk_produce::guard::check_training_tap(&scene, label, reason, &catalog, &quote);
     guard_decision_to_py(py, &dec)
 }

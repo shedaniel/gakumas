@@ -531,3 +531,103 @@ def test_training_debit_authorize_uses_terminal_state_and_cache(monkeypatch):
     assert all(c <= 50 for c in seen[0][1]) and 70 not in seen[0][1]
     assert seen[0][2] is True
     assert st.training_authorization == (11.0, (0.7, 0.8))
+
+
+def test_hitokoku_grouped_debit_drink_belt_and_resume_chain(tmp_path, monkeypatch):
+    if not (DATA / "master/customs.json").is_file() or not training_debit.typed_guard():
+        pytest.skip("requires local training master and typed release")
+    raw_els = [
+        {"kind": "button", "state": "secondary", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70 P"},
+        {"kind": "button", "state": "secondary", "box": [0.037, 0.1417, 0.7685, 0.05], "text": "カスタマイズ実行確認"},
+        {"kind": "text", "state": "", "box": [0.4259, 0.2781, 0.15, 0.0281], "text": "元気追加"},
+        {"kind": "text", "state": "", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "70"},
+        {"kind": "button", "state": "secondary", "box": [0.0741, 0.6615, 0.4148, 0.075], "text": "370"},
+        {"kind": "button", "state": "secondary", "box": [0.4889, 0.6615, 0.1463, 0.075], "text": "→"},
+        {"kind": "button", "state": "secondary", "box": [0.6352, 0.6615, 0.2926, 0.075], "text": "300"},
+        {"kind": "button", "state": "secondary", "box": [0.1259, 0.876, 0.3556, 0.0625], "text": "×キャンセル"},
+        {"kind": "button", "state": "primary", "box": [0.5204, 0.8781, 0.3537, 0.0583], "text": "実行する"},
+        {"kind": "text", "state": "", "box": [0.4574, 0.0531, 0.137, 0.0271], "text": "45/45"},
+        {"kind": "text", "state": "", "box": [0.5, 0.0844, 0.1074, 0.0302], "text": "370"},
+        {"kind": "text", "state": "", "box": [0.0852, 0.2188, 0.8241, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "state": "", "box": [0.0759, 0.3573, 0.1204, 0.0292], "text": "実行後"},
+        {"kind": "text", "state": "", "box": [0.2926, 0.4021, 0.1944, 0.0292], "text": "ひと呼吸+"},
+        {"kind": "text", "state": "", "box": [0.2296, 0.4135, 0.0259, 0.0125], "text": "9"},
+        {"kind": "text", "state": "", "box": [0.3222, 0.4313, 0.0407, 0.0219], "text": "↓"},
+        {"kind": "text", "state": "", "box": [0.4148, 0.4281, 0.2074, 0.0281], "text": "好調4ターン"},
+        {"kind": "text", "state": "", "box": [0.4185, 0.4542, 0.1315, 0.0292], "text": "集中+5"},
+        {"kind": "text", "state": "", "box": [0.3722, 0.4844, 0.1778, 0.0281], "text": "元気+9"},
+        {"kind": "text", "state": "", "box": [0.2944, 0.5146, 0.3704, 0.024], "text": "重複不可レッスン中1回"},
+        {"kind": "text", "state": "", "box": [0.3593, 0.7719, 0.3148, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "state": "", "box": [0.187, 0.8104, 0.6278, 0.025], "text": "「メニュ>設定」からいつでも変更できます。"},
+        {"kind": "badge", "state": "", "box": [0.237, 0.45, 0.0222, 0.0115], "text": ""},
+        {"kind": "tile", "state": "", "class": "card", "box": [0.0778, 0.4042, 0.2, 0.1125], "text": "ひと呼吸"},
+        {"kind": "tile", "state": "", "class": "drink", "box": [0.0519, 0.9094, 0.087, 0.0521], "text": "フレッシュビネガー"},
+    ]
+    view = produce._as_view({"ts": 100.0, "elements": raw_els})
+    later = produce._as_view({"ts": 101.0, "elements": raw_els})
+    run_id = "20261215-011346-test"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    variant = {"effects": [{"kind": "add", "to": "元気+9", "after": "集中+5"}], "source": "master", "picks": ["元気追加"], "pick_counts": [0, 1, 0]}
+    hist = [
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "special_guidance"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "confirm_selected"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "select_custom_card", "target": "ひと呼吸+", "option": "集中+", "cost": 40, "slot": [4, 7]}},
+         "planned_tap": {"label": "ひと呼吸", "point": [0.39, 0.678]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "tap_customize", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "slot": [4, 7]}},
+         "planned_tap": {"label": "カスタマイズ", "point": [0.5, 0.85]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "select_custom_option", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+         "planned_tap": {"label": "元気追加", "point": [0.5, 0.6646]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "recommendation": {"best": {"kind": "tap_customize_confirm", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+         "planned_tap": {"label": "実行する", "point": [0.69, 0.85]}},
+    ]
+    saved = produce.ProduceState(run_id=run_id, scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False, week=9, p_points=370, deck=["無自覚チャーム+", "ひと呼吸+"]).to_dict()
+    saved["status"] = "stopped"
+    saved["campaign_origin"] = run_id
+    saved["history"] = list(hist)
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    st = produce.ProduceState("r-hitokoku", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    produce._restore_training_menu(tmp_path, st, run_id, (view, later))
+    assert st.tokubetsu_target_card == "ひと呼吸+"
+    assert st.tokubetsu_target_option == "元気追加"
+    assert st.tokubetsu_pending_cost == 70
+    assert st.tokubetsu_pending_variant == variant
+
+    # Inconsistent option across the active picker/confirm steps still fails.
+    bad_hist = [dict(e) for e in hist]
+    bad_hist[-1] = {**hist[-1], "recommendation": {"best": {**hist[-1]["recommendation"]["best"], "option": "集中+"}}}
+    saved["history"] = bad_hist
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with pytest.raises(ValueError, match="missing proven training selection"):
+        produce._restore_training_menu(tmp_path, produce.ProduceState("r-bad", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False), run_id, (view, later))
+
+    # Receipt verification & typed Rust check pass on the live layout.
+    monkeypatch.setattr(training_debit.training, "tile_evidence", lambda *_: (True, False))
+    step = training_debit.quoted_step(st)
+    btn = training_debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+    split_els = [e.text for e in training_debit.receipt_lines(view).elements]
+    assert "重複不可" in split_els and "レッスン中1回" in split_els
+    reason = "confirm verified training at 70P ひと呼吸+ 元気追加 0,1,0"
+    st.training_execution = (later.ts, btn.centre, reason)
+    audit = produce_guard.ProduceGuard().check_training(later, "実行する", reason, btn.centre, st, DATA)
+    assert audit["decision"] == "allow"
+
+    # Completion popup with underlying '-70 P' still settles balance cleanly.
+    st.custom_cards["ひと呼吸+"] = dict(variant)
+    st.custom_card_slots["ひと呼吸+"] = [4, 7]
+    st.history = [{"screen": "consult",
+                   "recommendation": {"best": {"kind": "confirm_customize", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+                   "week": 9, "p_points": 370, "planned_tap": {"label": "実行する"}}]
+    done_view = produce._as_view({"elements": [
+        {"kind": "button", "state": "secondary", "text": "-70 P", "box": [0.0556, 0.025, 0.3963, 0.099]},
+        {"kind": "text", "state": "", "text": "370", "box": [0.5, 0.0844, 0.1074, 0.0302]},
+        {"kind": "text", "state": "", "text": "ひと呼吸+をカスタマイズしました", "box": [0.2, 0.65, 0.6, 0.04]},
+    ]})
+    reply = training_debit.collect(done_view, st)
+    assert reply["planned_tap"] and st.p_points == 300 and st.custom_receipts["ひと呼吸+"]["slot"] == [4, 7]

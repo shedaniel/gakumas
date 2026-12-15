@@ -8414,8 +8414,7 @@ def _restore_training_menu(data_dir, state, source, views):
             or _slot_key(chain[0]["planned_tap"]["point"]) != slot
             or any(ev.get("screen") != "consult" or ev.get("week") != state.week
                    or ev.get("p_points") != state.p_points for ev in chain)
-            or any(step.get("target") != name or step.get("cost") != choice["cost"]
-                   or step.get("option") != choice["option"] for step in steps)):
+            or any(step.get("target") != name for step in steps)):
         raise ValueError("missing proven training selection")
     if any(step.get("slot") != slot for step in steps if step["kind"] == "tap_customize"):
         raise ValueError("changed training slot")
@@ -8431,6 +8430,14 @@ def _restore_training_menu(data_dir, state, source, views):
                    and not e.get("planned_tap") for e in state.prior_history[state.prior_history.index(chain[-1])+1:]):
             raise ValueError("intervening training action")
         chosen = 0
+    active = steps[1] if chosen >= 1 else choice
+    if chosen >= 1 and (
+        not active.get("option")
+        or type(active.get("cost")) is not int
+        or active["cost"] <= 0
+        or any(step.get("option") != active["option"] or step.get("cost") != active["cost"] for step in steps[1:])
+    ):
+        raise ValueError("missing proven training selection")
     for view in views:
         if chosen == 3:
             from gk.agent.training_debit import present
@@ -8452,14 +8459,14 @@ def _restore_training_menu(data_dir, state, source, views):
     state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
     state.tokubetsu_target_card = name
     state.tokubetsu_selected_slot = list(slot)
-    state.tokubetsu_target_option = choice["option"] if chosen >= 1 else None
+    state.tokubetsu_target_option = active["option"] if chosen >= 1 else None
     if chosen >= 2:
-        variants = [s for s in _training_steps(name, state) if s["option_label"] == choice["option"]
-                    and s["record"] == steps[2].get("variant") and s["cost"] == choice["cost"]]
+        variants = [s for s in _training_steps(name, state) if s["option_label"] == active["option"]
+                    and s["record"] == steps[2].get("variant") and s["cost"] == active["cost"]]
         if len(variants) != 1:
             raise ValueError("training option changed")
         state.tokubetsu_pending_variant = dict(variants[0]["record"])
-        state.tokubetsu_pending_cost = choice["cost"]
+        state.tokubetsu_pending_cost = active["cost"]
 
 
 def _interrupted_inventory_close(v: View) -> El | None:
@@ -8657,7 +8664,8 @@ async def produce_play(r: Run) -> str:
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
                 _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
                 if training_debit.present(later):
-                    training_debit.authorize(state, first_view, later, await r.frame(), deals, first_frame=first_frame)
+                    training_debit.authorize(state, first_view, later, await r.frame(), deals, first_frame=first_frame,
+                                             cache=getattr(r, "campaign_estimates", None))
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"

@@ -108,8 +108,8 @@ def receipt_lines(view):
     from dataclasses import replace
     from gk.exam import customs
 
-    tiles = view.all("tile")
-    if len(tiles) != 1 or tiles[0].tile_class != "card":
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    if len(tiles) != 1:
         return view
     tile = tiles[0]
     right = tile.box[0] + tile.box[2]
@@ -197,7 +197,8 @@ def verify(view, state, option, frame):
     amounts = sorted((e for e in view.elements if norm(e.text).isdigit()
                       and abs(e.centre[1]-arrow.centre[1]) < arrow.box[3]/2), key=lambda e:e.centre[0])
     signed = [e for e in view.elements if norm(e.text).startswith(("-", "−"))]
-    debit = _only(view, f"-{cost}")
+    debit_matches = [e for e in view.elements if norm(e.text) in (f"-{cost}", f"-{cost}P")]
+    debit = debit_matches[0] if len(debit_matches) == 1 else None
     retained = (not signed and automatic_preview(state))
     if (fees != [str(cost)] or not (debit or retained) or len(amounts) != 2
             or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
@@ -388,7 +389,7 @@ def collect(view, state):
                 and actions[-2]["recommendation"]["best"].get("automatic_preview")
                 and actions[-2]["recommendation"]["best"].get("variant") == decision["variant"]
                 and actions[-2]["recommendation"]["best"].get("target") == name)
-    if (not line or line.kind != "text" or not (retained or signed == [f"-{cost}"])
+    if (not line or line.kind != "text" or not (retained or signed in ([f"-{cost}"], [f"-{cost}P"]))
             or not (_only(view, str(before)) or (retained and _only(view, str(before-cost))))
             or not decision.get("option")
             or any(e.kind=="button" and e.state=="primary" and norm(e.text)=="実行する" for e in view.elements)):

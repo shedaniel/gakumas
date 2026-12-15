@@ -612,3 +612,121 @@ fn live_short_training_label_requires_exact_levels_and_verified_balance() {
     assert!(allow(&items, next));
     assert!(!allow(&items, first));
 }
+
+#[test]
+fn grouped_debit_bottom_drink_belt_and_in_tile_badge_on_hitokoku() {
+    let cat = catalog();
+    let entry = cat.get("ひと呼吸+").unwrap();
+    let quote = TrainingDebit {
+        name: "ひと呼吸+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![0, 1, 0],
+        option: "元気追加".into(),
+        cost: 70,
+        balance: 370,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let items = vec![
+        SceneItem::with_box("button", "-70 P", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ実行確認", [0.037, 0.1417, 0.7685, 0.05])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "元気追加", [0.4259, 0.2781, 0.15, 0.0281]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "370", [0.0741, 0.6615, 0.4148, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4889, 0.6615, 0.1463, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "300", [0.6352, 0.6615, 0.2926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.876, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5204, 0.8781, 0.3537, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4574, 0.0531, 0.137, 0.0271]),
+        SceneItem::with_box("text", "370", [0.5, 0.0844, 0.1074, 0.0302]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8241, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0292]),
+        SceneItem::with_box("text", "ひと呼吸+", [0.2926, 0.4021, 0.1944, 0.0292]),
+        SceneItem::with_box("text", "9", [0.2296, 0.4135, 0.0259, 0.0125]),
+        SceneItem::with_box("text", "好調4ターン", [0.4148, 0.4281, 0.2074, 0.0281]),
+        SceneItem::with_box("text", "集中+5", [0.4185, 0.4542, 0.1315, 0.0292]),
+        SceneItem::with_box("text", "元気+9", [0.3722, 0.4844, 0.1778, 0.0281]),
+        SceneItem::with_box("text", "重複不可", [0.2944, 0.5146, 0.14, 0.024]),
+        SceneItem::with_box("text", "レッスン中1回", [0.45, 0.5146, 0.21, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "次回以降表示しない",
+            [0.3593, 0.7719, 0.3148, 0.024],
+        ),
+        SceneItem::with_box(
+            "text",
+            "「メニュ>設定」からいつでも変更できます。",
+            [0.187, 0.8104, 0.6278, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0222, 0.0115]),
+        SceneItem::with_box("tile", "ひと呼吸", [0.0778, 0.4042, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("tile", "フレッシュビネガー", [0.0519, 0.9094, 0.087, 0.0521])
+            .with_tile_class("drink"),
+    ];
+    let allow = |v: &[SceneItem], q: &TrainingDebit| {
+        check_training_tap(v, "実行する", &reason(q), &cat, q).allowed
+    };
+    assert!(allow(&items, &quote));
+
+    // Cost-only transition must still be rejected.
+    let cost_only = TrainingDebit {
+        option: "コスト値-".into(),
+        previous: vec![0, 0, 0],
+        next: vec![1, 0, 0],
+        cost: 20,
+        ..quote.clone()
+    };
+    assert!(!allow(&items, &cost_only));
+
+    // Moving the '9' badge outside the tile must be rejected.
+    let mut badge_outside = items.clone();
+    badge_outside
+        .iter_mut()
+        .find(|i| i.text == "9")
+        .unwrap()
+        .box_xywh = Some([0.30, 0.4135, 0.0259, 0.0125]);
+    assert!(!allow(&badge_outside, &quote));
+
+    // Moving the '9' badge into the lower-right cost zone (y > ty + 0.65 * th) must be rejected.
+    let mut badge_bottom_right = items.clone();
+    badge_bottom_right
+        .iter_mut()
+        .find(|i| i.text == "9")
+        .unwrap()
+        .box_xywh = Some([0.23, 0.48, 0.0259, 0.015]);
+    assert!(!allow(&badge_bottom_right, &quote));
+
+    // Placing a drink tile inside the modal (above 実行する) must be rejected.
+    let mut drink_in_modal = items.clone();
+    drink_in_modal.last_mut().unwrap().box_xywh = Some([0.0519, 0.72, 0.087, 0.0521]);
+    assert!(!allow(&drink_in_modal, &quote));
+
+    // Changing the bottom tile from drink to card or empty class must be rejected.
+    for cls in ["card", ""] {
+        let mut wrong_tile = items.clone();
+        wrong_tile.last_mut().unwrap().tile_class = cls.into();
+        assert!(!allow(&wrong_tile, &quote), "tile_class={cls}");
+    }
+
+    // Wrong grouped debit or duplicate unsigned debit alongside '-70 P' must be rejected.
+    let mut wrong_debit = items.clone();
+    wrong_debit[0].text = "-80 P".into();
+    assert!(!allow(&wrong_debit, &quote));
+
+    let mut dup_debit = items.clone();
+    dup_debit.push(SceneItem::with_box("text", "-70", [0.36, 0.05, 0.05, 0.02]));
+    assert!(!allow(&dup_debit, &quote));
+}
