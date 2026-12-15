@@ -2169,6 +2169,154 @@ pub fn check_training_tap(
     check_tap_inner(items, label, reason, GuardPolicy::strict(), Some((catalog, quote)))
 }
 
+fn horiz_overlap_ratio(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let min_w = a[2].min(b[2]);
+    if min_w <= 0.0 {
+        return 0.0;
+    }
+    let overlap = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    if overlap <= 0.0 { 0.0 } else { overlap / min_w }
+}
+
+/// Returns `true` only when `it` is the Ver.3.7.1 `相談` left-panel card preview toggle
+/// (`button` or `text` `'カスタマイズ確認'`) anchored relative to detected `相談` elements
+/// (selected preview tile, sibling `強化確認` toggle, `相談` header / shelf tiles /
+/// `交換する` / `リフレッシュ` controls), with strict rejection of all customization modals.
+fn is_consult_card_preview_toggle(
+    it: &NormItem<'_>,
+    norm_items: &[NormItem<'_>],
+    in_consult_shop: bool,
+) -> bool {
+    if !in_consult_shop
+        || !matches!(it.kind, "button" | "text")
+        || it.norm_text != "カスタマイズ確認"
+    {
+        return false;
+    }
+    if norm_items.iter().any(|other| {
+        let o = &other.norm_text;
+        (other.kind == "dialog" && (o.contains("カスタマイズ確認") || o.contains("カスタマイズ")))
+            || o.contains("カスタマイズ実行確認")
+            || o.contains("カスタマイズしますか")
+            || (o.contains("カスタマイズ") && o.contains("消費"))
+            || o == "実行する"
+            || o == "カスタマイズする"
+    }) {
+        return false;
+    }
+    if norm_items.iter().any(|other| {
+        let o = &other.norm_text;
+        o == "決定" || o == "決定する" || o.contains("キャンセル")
+    }) {
+        return false;
+    }
+
+    let has_shop_control = norm_items.iter().any(|other| {
+        let o = &other.norm_text;
+        o == "交換する" || o.contains("リフレッシ")
+    });
+
+    let Some(ib @ [_, iy, iw, ih]) = it.box_xywh else {
+        let has_sibling_upgrade = norm_items.iter().any(|other| {
+            other.norm_text == "強化確認" && matches!(other.kind, "button" | "text")
+        });
+        return it.kind == "button" && (has_sibling_upgrade || has_shop_control);
+    };
+
+    if iw <= 0.0 || ih <= 0.0 {
+        return false;
+    }
+    let ibot = iy + ih;
+
+    // Anchor 1: Sibling `強化確認` toggle directly above `カスタマイズ確認` in the same column.
+    let anchored_to_upgrade_toggle = norm_items.iter().any(|other| {
+        if other.norm_text != "強化確認" || !matches!(other.kind, "button" | "text") {
+            return false;
+        }
+        match other.box_xywh {
+            Some(ob @ [_, oy, ow, oh]) if ow > 0.0 && oh > 0.0 => {
+                horiz_overlap_ratio(ib, ob) >= 0.5
+                    && iw <= ow * 1.6
+                    && ow <= iw * 1.6
+                    && iy >= oy
+                    && iy - (oy + oh) <= oh.max(ih) * 1.5
+            }
+            _ => it.kind == "button",
+        }
+    });
+
+    // Anchor 2: Selected preview `tile` directly above `カスタマイズ確認`, with shelf tiles
+    // or bottom `相談` shop controls strictly below it.
+    let has_lower_shop_element = norm_items.iter().any(|other| {
+        let Some([_, oy, _, oh]) = other.box_xywh else {
+            return false;
+        };
+        oh > 0.0
+            && oy >= ibot
+            && (other.kind == "tile"
+                || other.norm_text == "交換する"
+                || other.norm_text.contains("リフレッシ"))
+    });
+    let anchored_under_preview_tile = has_lower_shop_element
+        && norm_items.iter().any(|other| {
+            if other.kind != "tile" {
+                return false;
+            }
+            let Some(tb @ [_, ty, tw, th]) = other.box_xywh else {
+                return false;
+            };
+            tw > 0.0
+                && th > 0.0
+                && horiz_overlap_ratio(ib, tb) >= 0.5
+                && iw <= tw * 1.5
+                && iy >= ty + th * 0.85
+                && iy <= ty + th * 2.2
+        });
+
+    // Anchor 3: Aligned with top-left `相談` header column above and `交換する`/`リフレッシュ`
+    // controls below (covers frames where the detector drops the selected preview tile).
+    let anchored_in_consult_column = has_shop_control
+        && norm_items.iter().any(|hdr| {
+            if hdr.norm_text != "相談" {
+                return false;
+            }
+            let Some(hb @ [_, hy, hw, hh]) = hdr.box_xywh else {
+                return false;
+            };
+            if hw <= 0.0 || hh <= 0.0 {
+                return false;
+            }
+            let hbot = hy + hh;
+            if horiz_overlap_ratio(ib, hb) < 0.5 || iw > hw * 1.5 || iy <= hbot {
+                return false;
+            }
+            let shop_bottom_y = norm_items
+                .iter()
+                .filter_map(|other| {
+                    let o = &other.norm_text;
+                    if o == "交換する" || o.contains("リフレッシ") {
+                        other.box_xywh.map(|b| b[1])
+                    } else {
+                        None
+                    }
+                })
+                .fold(f32::INFINITY, f32::min);
+            if !shop_bottom_y.is_finite() || shop_bottom_y <= hbot {
+                return false;
+            }
+            let span = shop_bottom_y - hbot;
+            let in_upper_preview_band = ibot < shop_bottom_y && (iy - hbot) <= span * 0.45;
+            let not_overlapping_tile = !norm_items.iter().any(|t| {
+                t.kind == "tile"
+                    && t.box_xywh
+                        .is_some_and(|[_, ty, _, th]| th > 0.0 && ty < iy && iy <= ty + th)
+            });
+            in_upper_preview_band && not_overlapping_tile
+        });
+
+    anchored_to_upgrade_toggle || anchored_under_preview_tile || anchored_in_consult_column
+}
+
 fn check_tap_inner(
     items: &[SceneItem],
     label: &str,
@@ -2201,45 +2349,11 @@ fn check_tap_inner(
                 o == "SELECT" || o == "SELEC" || o == "P手帳" || o.contains("特別指導")
             })
     };
-    let is_consult_card_preview_toggle = |it: &NormItem<'_>| {
-        let is_preview_pill_box = match it.box_xywh {
-            Some([x, y, w, h]) => {
-                let m = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
-                if m <= 1.5 {
-                    x < 0.35 && (0.24..=0.36).contains(&y)
-                } else {
-                    x < 190.0 && (230.0..=350.0).contains(&y)
-                }
-            }
-            None => false,
-        };
-        report.in_consult_shop
-            && (it.kind == "button" || (it.kind == "text" && is_preview_pill_box))
-            && it.norm_text == "カスタマイズ確認"
-            && !norm_items.iter().any(|other| {
-                let o = &other.norm_text;
-                (other.kind == "dialog" && o.contains("カスタマイズ確認"))
-                    || o.contains("カスタマイズ実行確認")
-                    || o.contains("カスタマイズしますか")
-                    || (o.contains("カスタマイズ") && o.contains("消費"))
-                    || o == "実行する"
-                    || o == "カスタマイズする"
-            })
-            && (norm_items.iter().any(|other| {
-                other.norm_text == "強化確認" && (other.kind == "button" || other.kind == "text")
-            }) || is_preview_pill_box
-                || (!norm_items.iter().any(|other| {
-                    other.norm_text == "決定"
-                        || other.norm_text == "決定する"
-                        || other.norm_text.contains("キャンセル")
-                }) && norm_items.iter().any(|other| {
-                    other.norm_text == "交換する" || other.norm_text.contains("リフレッシ")
-                })))
-    };
     let training = norm_items.iter().any(|it| {
         let text = &it.norm_text;
         text.contains("カスタマイズ実行確認")
-            || (text.contains("カスタマイズ確認") && !is_consult_card_preview_toggle(it))
+            || (text.contains("カスタマイズ確認")
+                && !is_consult_card_preview_toggle(it, &norm_items, report.in_consult_shop))
             || (it.kind == "dialog" && text == "カスタマイズする")
             || (text.contains("カスタマイズ")
                 && text.contains("消費")

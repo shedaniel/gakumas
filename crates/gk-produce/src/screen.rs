@@ -1955,6 +1955,195 @@ fn find_ppoint_short_re(s: &str) -> Option<i32> {
     None
 }
 
+/// Normalize fullwidth ASCII/currency symbols to ASCII while preserving whitespace boundaries.
+fn nfkc_preserve_spaces(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        let mapped = match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
+            '\u{3000}' | '\u{00A0}' => ' ',
+            '\u{FFE5}' => '¥',
+            _ => c,
+        };
+        out.push(mapped);
+    }
+    out.trim().to_string()
+}
+
+/// Parses a merged top-HUD stamina + P-point pill (e.g. `'45/45 370'`).
+fn parse_merged_hud_stamina_pp(raw: &str) -> Option<(i32, i32, i32)> {
+    let norm = nfkc_preserve_spaces(raw);
+    let toks: Vec<&str> = norm.split_whitespace().collect();
+    let (stam_tok, pp_tok) = match toks.as_slice() {
+        [a, b] => (*a, *b),
+        [a, mid, b] if matches!(*mid, "P" | "℗" | "©" | "®") => (*a, *b),
+        _ => return None,
+    };
+    let (cur_s, mx_s) = stam_tok.split_once('/')?;
+    if !is_pure_int(cur_s, 1, 3) || !is_pure_int(mx_s, 1, 3) {
+        return None;
+    }
+    let cur: i32 = cur_s.parse().ok()?;
+    let mx: i32 = mx_s.parse().ok()?;
+    if !(0 <= cur && cur <= mx && (10..=250).contains(&mx)) {
+        return None;
+    }
+    let pp_stem = pp_tok
+        .strip_prefix("Pポイント")
+        .or_else(|| pp_tok.strip_prefix("Ppt"))
+        .or_else(|| pp_tok.strip_prefix('P'))
+        .or_else(|| pp_tok.strip_suffix("Pポイント"))
+        .or_else(|| pp_tok.strip_suffix("Ppt"))
+        .or_else(|| pp_tok.strip_suffix('P'))
+        .unwrap_or(pp_tok);
+    if !is_pure_int(pp_stem, 1, 4) {
+        return None;
+    }
+    let pp: i32 = pp_stem.parse().ok()?;
+    Some((cur, mx, pp))
+}
+
+/// Recovers top-HUD stamina when OCR misreads `/` as `1`/`7`/`I`/`l`/`|` (e.g. `'33745'` -> `33/45`).
+fn parse_slash_misread_stamina(raw: &str) -> Option<(i32, i32)> {
+    let norm = nfkc_preserve_spaces(raw);
+    if norm.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let chars: Vec<char> = norm.chars().collect();
+    if !(4..=5).contains(&chars.len()) {
+        return None;
+    }
+    let sep = chars.len() - 3;
+    if !matches!(chars[sep], '1' | '7' | 'I' | 'l' | '|') {
+        return None;
+    }
+    if !chars[..sep].iter().all(char::is_ascii_digit)
+        || !chars[sep + 1..].iter().all(char::is_ascii_digit)
+    {
+        return None;
+    }
+    let cur: i32 = chars[..sep].iter().collect::<String>().parse().ok()?;
+    let cap: i32 = chars[sep + 1..].iter().collect::<String>().parse().ok()?;
+    if (30..=85).contains(&cap) && (0..=cap).contains(&cur) {
+        Some((cur, cap))
+    } else {
+        None
+    }
+}
+
+/// Anchor-relative top-HUD bar check (zero hardcoded coordinates).
+///
+/// When `upper_half_only` is true, requires `item` to lie in the upper stamina row
+/// of the top HUD bar (above the P-point row directly underneath it).
+fn is_top_hud_bar_item(item: &SceneItem, items: &[SceneItem], upper_half_only: bool) -> bool {
+    let Some([ix, iy, iw, ih]) = item.box_xywh.map(|b| b.map(f64::from)) else {
+        return !upper_half_only;
+    };
+    if iw <= 0.0 || ih <= 0.0 {
+        return false;
+    }
+    let icx = ix + iw / 2.0;
+    let icy = iy + ih / 2.0;
+
+    let mut hud_top = f64::INFINITY;
+    let mut hud_bot = f64::NEG_INFINITY;
+    let mut left_anchor_right: Option<f64> = None;
+    let mut right_anchor_left: Option<f64> = None;
+
+    for other in items {
+        let Some([ox, oy, ow, oh]) = other.box_xywh.map(|b| b.map(f64::from)) else {
+            continue;
+        };
+        if ow <= 0.0 || oh <= 0.0 {
+            continue;
+        }
+        let ct = clean_text(&other.text);
+        let is_criteria = ct.contains("審査基準")
+            || ct.contains("審查基準")
+            || ct.contains("審査基准")
+            || ct.contains("審查基准");
+        let is_left_hdr = other.kind == "button"
+            && (ct == "相談"
+                || ct.contains("特別指導")
+                || ct.contains("中間まで")
+                || ct.contains("最終まで")
+                || ct == "授業"
+                || ct == "お出かけ"
+                || ct == "おでかけ"
+                || ct == "活動支給"
+                || ct.contains("レッスン"));
+        if is_criteria {
+            hud_top = hud_top.min(oy);
+            hud_bot = hud_bot.max(oy + oh);
+            right_anchor_left = Some(right_anchor_left.map_or(ox, |r| r.min(ox)));
+        } else if is_left_hdr {
+            // Only consider a header button aligned near the top of the scene, not lower schedule cards.
+            let is_top_btn = !items.iter().any(|above| {
+                above.box_xywh.is_some_and(|ab| {
+                    let ay = f64::from(ab[1]);
+                    let ah = f64::from(ab[3]);
+                    ah > 0.0 && ay + ah < oy - oh * 0.5
+                })
+            });
+            if is_top_btn {
+                hud_top = hud_top.min(oy);
+                hud_bot = hud_bot.max(oy + oh);
+                left_anchor_right = Some(left_anchor_right.map_or(ox + ow, |l| l.max(ox + ow)));
+            }
+        }
+    }
+
+    if hud_top.is_finite() && hud_bot > hud_top {
+        let hud_h = hud_bot - hud_top;
+        let horiz_ok = right_anchor_left.is_none_or(|rx| icx < rx)
+            && left_anchor_right.is_none_or(|lx| icx > lx - iw * 0.25);
+        if !horiz_ok {
+            return false;
+        }
+        if upper_half_only {
+            return icy >= hud_top && icy <= hud_top + hud_h * 0.68;
+        }
+        return iy <= hud_bot && icy >= hud_top && icy <= hud_bot + hud_h * 0.25;
+    }
+
+    // Fallback without flanking header anchors: must sit at the top of the scene
+    // (no non-HUD element strictly above it).
+    let has_element_strictly_above = items.iter().any(|other| {
+        other.box_xywh.is_some_and(|ob| {
+            let oy = f64::from(ob[1]);
+            let oh = f64::from(ob[3]);
+            oh > 0.0 && oy + oh < iy - ih * 0.25
+        })
+    });
+    if has_element_strictly_above {
+        return false;
+    }
+    if !upper_half_only {
+        return true;
+    }
+    // For slash-misread stamina without flanking HUD anchors, corroborate with an adjacent
+    // P-point integer directly underneath or a multi-row scene where `item` is at the top.
+    let has_pp_below = items.iter().any(|other| {
+        if std::ptr::eq(item, other) {
+            return false;
+        }
+        let Some([ox, oy, ow, oh]) = other.box_xywh.map(|b| b.map(f64::from)) else {
+            return false;
+        };
+        if ow <= 0.0 || oh <= 0.0 {
+            return false;
+        }
+        let oct = clean_text(&other.text);
+        let ocx = ox + ow / 2.0;
+        let ocy = oy + oh / 2.0;
+        is_pure_int(&oct, 1, 4)
+            && (ocx - icx).abs() <= iw.max(ow) * 0.75
+            && ocy > icy
+            && ocy - icy <= ih.max(oh) * 3.0
+    });
+    has_pp_below
+}
+
 /// Matches `(?:体力\s*[:：]?\s*)?(\d{1,3})\s*[/／]\s*(\d{1,3})`.
 fn find_stamina_re(s: &str) -> Option<(i32, i32)> {
     let chars: Vec<char> = s.chars().collect();
@@ -2434,9 +2623,9 @@ fn is_standalone_score_re(s: &str) -> bool {
 }
 
 /// Returns true when the parsed integer ending at `end` is immediately followed by
-/// a fraction slash (`/` / `／`), a percentage sign (`%` / `％`), or a decimal percentage
-/// (e.g. `31.4%`), so stamina fractions like `36/36` / `31/36` and rates like `31.4%`
-/// are never mistaken for a lesson clear/perfect target score.
+/// a fraction slash (`/` / `／`), a percentage sign (`%` / `％`), a decimal percentage
+/// (e.g. `31.4%`), or a turn/week/count unit (e.g. `3ターン後`, `3週`), so stamina
+/// fractions, percentages, and turn timers are never mistaken for a lesson target score.
 fn is_rejected_lesson_target_suffix(chars: &[char], end: usize) -> bool {
     let n = chars.len();
     if end >= n {
@@ -2455,7 +2644,92 @@ fn is_rejected_lesson_target_suffix(chars: &[char], end: usize) -> bool {
             return true;
         }
     }
+    let mut k = end;
+    while k < n && chars[k].is_whitespace() {
+        k += 1;
+    }
+    if k < n
+        && (starts_with_str(chars, k, "ターン").is_some()
+            || starts_with_str(chars, k, "夕ーン").is_some()
+            || matches!(chars[k], '週' | '回' | '枚' | '位'))
+    {
+        return true;
+    }
     false
+}
+
+/// Anchor-relative recovery for a pure multi-digit (`>= 20`) `CLEARまで` / `PERFECTまで`
+/// dial target aligned with or enclosing the label element (zero hardcoded coordinates).
+fn find_lesson_dial_target(items: &[SceneItem], is_perfect: bool) -> Option<f64> {
+    let en_kw = if is_perfect { "PERFECT" } else { "CLEAR" };
+    let is_target_label = |e: &SceneItem| {
+        let ct = clean_text(&e.text);
+        let chars: Vec<char> = ct.chars().collect();
+        let n = chars.len();
+        for i in 0..n {
+            if starts_with_ascii_ci(&chars, i, en_kw) {
+                let j = i + en_kw.len();
+                for skip in 0..=2 {
+                    if j + skip < n && chars[j + skip] == 'で' {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    let labels: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| is_target_label(e).then_some(idx))
+        .collect();
+    if labels.len() != 1 {
+        return None;
+    }
+    let lbl_idx = labels[0];
+    let Some([lx, ly, lw, lh]) = items[lbl_idx].box_xywh.map(|b| b.map(f64::from)) else {
+        return None;
+    };
+    if lw <= 0.0 || lh <= 0.0 {
+        return None;
+    }
+    let lcx = lx + lw / 2.0;
+    let lbot = ly + lh;
+
+    let mut best: Option<(f64, i32)> = None;
+    for (idx, e) in items.iter().enumerate() {
+        if idx == lbl_idx {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if !is_pure_int(&ct, 2, 4) {
+            continue;
+        }
+        let Ok(val) = ct.parse::<i32>() else {
+            continue;
+        };
+        if val < 20 {
+            continue;
+        }
+        let Some([ex, ey, ew, eh]) = e.box_xywh.map(|b| b.map(f64::from)) else {
+            continue;
+        };
+        if ew <= 0.0 || eh <= 0.0 {
+            continue;
+        }
+        let ecx = ex + ew / 2.0;
+        let ecy = ey + eh / 2.0;
+        let horiz_aligned = (ecx - lcx).abs() <= lw.max(ew) * 0.75;
+        let encloses_label = ey <= ly && ey + eh >= lbot;
+        let below_label = ey <= lbot + lw.max(eh) * 0.75;
+        if horiz_aligned && ecy > ly && (encloses_label || below_label) {
+            let dist = (ecx - lcx).abs() + (ecy - lbot).abs();
+            if best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, val));
+            }
+        }
+    }
+    best.map(|(_, val)| val as f64)
 }
 
 /// Matches `(?:クリア(?:目標)?|CLEAR.{0,2}で)\s*[:：]?\s*(\d[\d,]*)` (case-insensitive)
@@ -2585,7 +2859,13 @@ fn find_battle_turns_left_re(s: &str) -> Option<i32> {
             while j < n && chars[j].is_whitespace() {
                 j += 1;
             }
-            if j < n && matches!(chars[j], 'ン' | '数') {
+            if j < n && chars[j] == 'ン' {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && chars[j] == '数' {
                 j += 1;
             }
             while j < n && chars[j].is_whitespace() {
@@ -3752,14 +4032,221 @@ fn is_change_confirm_text(clean: &str) -> bool {
             || clean.contains("チエン")))
 }
 
+/// Returns `true` when the scene is a post-selection SSR card reveal overlay showing a dimmed
+/// background `獲得ガイド` button and a single prominent card tile with zero pick controls
+/// (`受け取る`/`再抽選`/`選択`/`決定`/`キャンセル`/`カード除去`/`スキップ`).
+fn is_dimmed_card_reveal_overlay(items: &[SceneItem], joined: &str) -> bool {
+    if items.iter().any(|e| e.kind == "dialog") {
+        return false;
+    }
+    let mut saw_guide = false;
+    for e in items {
+        let ct = clean_text(&e.text);
+        if ct.contains("獲得ガイド") {
+            if e.state != "dim" {
+                return false;
+            }
+            saw_guide = true;
+        }
+        if e.kind == "button" && (is_acquire_confirm_text(&ct) || is_change_confirm_text(&ct)) {
+            return false;
+        }
+    }
+    if !saw_guide {
+        return false;
+    }
+    const PICK_CONTROL_WORDS: &[&str] = &[
+        "受け取る",
+        "受け取らない",
+        "再抽選",
+        "カード除去",
+        "力ード除去",
+        "選択",
+        "決定",
+        "キャンセル",
+        "スキップ",
+        "SKIP",
+        "交換",
+        "購入",
+        "スキルカード選択",
+        "スキルカード獲得",
+        "獲得するスキルカード",
+        "スキルカードチェンジ",
+        "カード獲得",
+    ];
+    if PICK_CONTROL_WORDS
+        .iter()
+        .any(|&w| joined.contains(&clean_text(w)))
+    {
+        return false;
+    }
+
+    let card_tiles: Vec<[f64; 4]> = items
+        .iter()
+        .filter(|e| e.kind == "tile" && e.tile_class != "drink")
+        .filter_map(|e| e.box_xywh.map(|b| b.map(f64::from)))
+        .filter(|b| b[2] > 0.0 && b[3] > 0.0)
+        .collect();
+    if card_tiles.is_empty() {
+        return false;
+    }
+    let max_w = card_tiles.iter().map(|b| b[2]).fold(0.0_f64, f64::max);
+    let max_h = card_tiles.iter().map(|b| b[3]).fold(0.0_f64, f64::max);
+    let major_tiles = card_tiles
+        .iter()
+        .filter(|b| b[2] >= max_w * 0.5 || b[3] >= max_h * 0.5)
+        .count();
+    major_tiles == 1
+}
+
+fn is_home_produce_button_label(ct: &str) -> bool {
+    if ct == "プロデュース" {
+        return true;
+    }
+    let Some(rest) = ct.strip_prefix("プロデュース中") else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(num) = rest.strip_suffix("週目") else {
+        return false;
+    };
+    is_pure_int(num, 1, 2)
+}
+
+/// Returns `true` when the Home screen carries a promotional banner (e.g. `H.I.F応援ミッション`)
+/// alongside `>= 3` Home markers and the lower `プロデュース` / `プロデュース中 <N>週目` button,
+/// with zero scenario-carousel chrome and no top-left `プロデュース` header (anchor-relative,
+/// zero hardcoded coordinates).
+fn is_home_banner_lobby(items: &[SceneItem], joined: &str) -> bool {
+    if items.iter().any(|e| e.kind == "dialog") || is_oshigoto_subscreen_view(items) {
+        return false;
+    }
+    let joined_upper = joined.to_uppercase();
+    const SCENARIO_CHROME_WORDS: &[&str] = &[
+        "遊び方",
+        "イベントモード",
+        "シナリオ選択",
+        "難易度選択",
+        "プロデュース開始",
+        "プロデュース再開",
+        "サポートカード編成",
+        "メモリー編成",
+        "フレンド選択",
+        "レジェンド",
+        "LEGEND",
+        "定期公演",
+        "『初』",
+        "HAJIME",
+        "N.I.A",
+        "選抜試験",
+        "P評価ランク",
+    ];
+    if SCENARIO_CHROME_WORDS.iter().any(|&tok| {
+        if tok.is_ascii() {
+            joined_upper.contains(&tok.to_uppercase())
+        } else {
+            joined.contains(tok)
+        }
+    }) {
+        return false;
+    }
+
+    const HOME_MARKERS: &[&str] = &[
+        "プレゼント",
+        "ミッション",
+        "活動費",
+        "お仕事",
+        "ショップ",
+        "コンテスト",
+        "ホーム",
+    ];
+    let home_marker_count = HOME_MARKERS
+        .iter()
+        .filter(|&&w| items.iter().any(|e| clean_text(&e.text).contains(w)))
+        .count();
+    if home_marker_count < 3 {
+        return false;
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut side_widget_ys: Vec<f64> = Vec::new();
+    for e in items {
+        if let Some(b) = e.box_xywh {
+            let x = f64::from(b[0]);
+            let y = f64::from(b[1]);
+            let w = f64::from(b[2]);
+            let h = f64::from(b[3]);
+            if w > 0.0 && h > 0.0 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x + w);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y + h);
+                let ct = clean_text(&e.text);
+                if ["プレゼント", "ミッション", "活動費", "お仕事"]
+                    .iter()
+                    .any(|&w| ct.contains(w))
+                {
+                    side_widget_ys.push(y + h / 2.0);
+                }
+            }
+        }
+    }
+    let span_x = if max_x > min_x { max_x - min_x } else { 0.0 };
+    let span_y = if max_y > min_y { max_y - min_y } else { 0.0 };
+
+    // Reject if a bare `プロデュース` header sits in the top-left corner of the scene.
+    let has_top_left_header = items.iter().any(|e| {
+        if clean_text(&e.text) != "プロデュース" {
+            return false;
+        }
+        let Some(b) = e.box_xywh else {
+            return false;
+        };
+        if span_x <= 0.0 || span_y <= 0.0 {
+            return false;
+        }
+        let cx = f64::from(b[0]) + f64::from(b[2]) / 2.0;
+        let cy = f64::from(b[1]) + f64::from(b[3]) / 2.0;
+        cy < min_y + 0.25 * span_y && cx < min_x + 0.50 * span_x
+    });
+    if has_top_left_header {
+        return false;
+    }
+
+    items.iter().any(|e| {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            return false;
+        }
+        let ct = clean_text(&e.text);
+        if !is_home_produce_button_label(&ct) {
+            return false;
+        }
+        match e.box_xywh {
+            Some(b) if span_y > 0.0 => {
+                let cy = f64::from(b[1]) + f64::from(b[3]) / 2.0;
+                cy >= min_y + 0.50 * span_y || side_widget_ys.iter().any(|&wy| cy > wy)
+            }
+            _ => true,
+        }
+    })
+}
+
 fn is_picker_modal_chrome(items: &[SceneItem], joined: &str) -> bool {
     if is_drink_overflow_screen(items, joined) {
         return true;
     }
-    if ["再抽選", "カード除去", "力ード除去", "獲得ガイド"]
+    if ["再抽選", "カード除去", "力ード除去"]
         .iter()
         .any(|&w| joined.contains(w))
     {
+        return true;
+    }
+    if joined.contains("獲得ガイド") && !is_dimmed_card_reveal_overlay(items, joined) {
         return true;
     }
     let has_deck_tiles = items
@@ -3865,8 +4352,8 @@ pub fn parse_battle_hud(items: &[SceneItem]) -> BattleHud {
         .collect::<Vec<_>>()
         .join(" ");
 
-    let clear_score = find_lesson_target_score(&joined, &texts, false);
-    let perfect_score = find_lesson_target_score(&joined, &texts, true);
+    let mut clear_score = find_lesson_target_score(&joined, &texts, false);
+    let mut perfect_score = find_lesson_target_score(&joined, &texts, true);
 
     let mut turns_left = find_battle_turns_left_re(&joined);
     if turns_left.is_none() {
@@ -3931,6 +4418,21 @@ pub fn parse_battle_hud(items: &[SceneItem]) -> BattleHud {
         }
     }
 
+    let is_exam_cue = joined.contains("中間試験")
+        || joined.contains("最終試験")
+        || has_battle_rank_re(&joined);
+    if !is_exam_cue {
+        if clear_score.is_none_or(|v| v < 20.0) {
+            if let Some(recovered) = find_lesson_dial_target(items, false) {
+                clear_score = Some(recovered);
+            }
+        }
+        if perfect_score.is_none_or(|v| v < 20.0) {
+            if let Some(recovered) = find_lesson_dial_target(items, true) {
+                perfect_score = Some(recovered);
+            }
+        }
+    }
     let is_lesson_cue = clear_score.is_some()
         || perfect_score.is_some()
         || [
@@ -3944,9 +4446,6 @@ pub fn parse_battle_hud(items: &[SceneItem]) -> BattleHud {
         .iter()
         .any(|&w| joined.contains(w))
         || has_top_hud_lesson_target_re(&top_hud_joined);
-    let is_exam_cue = joined.contains("中間試験")
-        || joined.contains("最終試験")
-        || has_battle_rank_re(&joined);
     let joined_up = joined.to_uppercase();
     let is_sp = joined_up.contains("SPレッスン") || has_ascii_word(&joined.to_lowercase(), "sp");
 
@@ -4516,7 +5015,8 @@ pub fn inspect_produce_screen(
     let has_criteria_hud = ["審査基準", "審查基準", "審査基准", "審查基准"]
         .iter()
         .any(|&w| joined.contains(w));
-    let has_stamina_hud = find_stamina_re(&joined).is_some();
+    let has_stamina_hud =
+        find_stamina_re(&joined).is_some() || parse_stamina_from_elements(items).0.is_some();
     let has_produce_hud_bar = has_criteria_hud && has_stamina_hud;
     let has_pitem_reveal_context = popup_hits.is_empty()
         && !has_schedule_prompt
@@ -4543,7 +5043,7 @@ pub fn inspect_produce_screen(
         }
     }
     let has_in_produce_hud = has_produce_hud_bar
-        || (find_stamina_re(&joined).is_some()
+        || (has_stamina_hud
             && items.iter().any(|e| {
                 e.centre()[1] < 0.15 && {
                     let ct = clean_text(&e.text);
@@ -4726,6 +5226,8 @@ pub fn inspect_produce_screen(
         }
     }
 
+    let dimmed_card_reveal = is_dimmed_card_reveal_overlay(items, &joined);
+
     let has_card_reveal_context = popup_hits.is_empty()
         && has_in_produce_hud
         && !has_schedule_prompt
@@ -4737,7 +5239,7 @@ pub fn inspect_produce_screen(
         && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
         && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
         && !has_picker_or_battle_chrome
-        && !matches_event_delta_re(&joined);
+        && (dimmed_card_reveal || !matches_event_delta_re(&joined));
 
     if has_card_reveal_context {
         if let Some(card_popup_name) = extract_card_popup_name(items, catalog) {
@@ -4780,6 +5282,24 @@ pub fn inspect_produce_screen(
                     extracted_card = Some(card_popup_name);
                     popup_hits.push("card_popup".to_string());
                 }
+            }
+        } else if dimmed_card_reveal {
+            // Even when the revealed card name is absent from `catalog`, a dimmed `獲得ガイド`
+            // single-tile SSR reveal with card effect cues below the tile is `popup_reward`,
+            // never `card_pick` or `event_choice`.
+            let tile_y = items
+                .iter()
+                .filter(|e| e.kind == "tile" && e.tile_class != "drink")
+                .filter_map(|e| e.box_xywh.map(|b| f64::from(b[1]) + f64::from(b[3])))
+                .fold(0.0_f64, f64::max);
+            let has_effect_below_tile = items.iter().any(|e| {
+                e.centre()[1] >= tile_y && {
+                    let ct = clean_text(&e.text);
+                    CARD_POPUP_EFFECT_PHRASES.iter().any(|&p| ct.contains(p))
+                }
+            });
+            if has_effect_below_tile {
+                popup_hits.push("card_popup".to_string());
             }
         }
     }
@@ -5200,9 +5720,10 @@ pub fn inspect_produce_screen(
         );
     }
 
-    let has_card_chrome = ["獲得ガイド", "カード除去", "力ード除去", "再抽選"]
+    let has_card_chrome = ["カード除去", "力ード除去", "再抽選"]
         .iter()
-        .any(|&w| joined.contains(w));
+        .any(|&w| joined.contains(w))
+        || (joined.contains("獲得ガイド") && !dimmed_card_reveal);
 
     const PITEM_PICK_WORDS: &[&str] = &["受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得"];
     let mut pitem_hits: Vec<String> = PITEM_PICK_WORDS
@@ -5267,6 +5788,7 @@ pub fn inspect_produce_screen(
     ];
     let mut card_hits: Vec<String> = CARD_PICK_WORDS
         .iter()
+        .filter(|&&w| !(dimmed_card_reveal && w == "獲得ガイド"))
         .filter(|&&w| joined.contains(&clean_text(w)))
         .map(|&w| w.to_string())
         .collect();
@@ -5390,9 +5912,10 @@ pub fn inspect_produce_screen(
     }
 
     // Fallback check for unlabelled card/drink pick modals.
-    if ["スキップ", "再抽選", "獲得", "受け取らない", "受け取る", "決定"]
-        .iter()
-        .any(|&w| joined.contains(w))
+    if !dimmed_card_reveal
+        && ["スキップ", "再抽選", "獲得", "受け取らない", "受け取る", "決定"]
+            .iter()
+            .any(|&w| joined.contains(w))
     {
         let card_matches = parse_card_offers(items, catalog).candidates;
         if card_matches.len() >= 2 {
@@ -5422,7 +5945,19 @@ pub fn inspect_produce_screen(
         }
     }
 
-    // 12. Scenario selection / difficulty (レジェンド) / produce setup screens.
+    // 12. Home with promotional banner (e.g. H.I.F mission banner) must resolve to `Lobby`
+    //     before ScenarioSelect matches the banner text.
+    if is_home_banner_lobby(items, &joined) {
+        return make_screen_info(
+            ScreenKind::Lobby,
+            danger,
+            opts.in_consult,
+            vec!["プロデュース".to_string()],
+            "home / produce lobby".to_string(),
+        );
+    }
+
+    // 12b. Scenario selection / difficulty (レジェンド) / produce setup screens.
     let joined_upper_scen = joined.to_uppercase();
     let has_top_left_produce_header = items.iter().any(|e| {
         if clean_text(&e.text) != "プロデュース" {
@@ -5656,11 +6191,19 @@ fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
         }
     }
 
-    // 3. Top-center P-coin HUD counter directly under stamina bar.
+    // 3. Top-center P-coin HUD counter directly under stamina bar (or merged `'45/45 370'` pill).
+    for e in items {
+        if is_top_hud_bar_item(e, items, false) {
+            if let Some((_, _, pp)) = parse_merged_hud_stamina_pp(&e.text) {
+                return Some(pp);
+            }
+        }
+    }
+
     // On DMM PC this sits around cy ≈ 0.0875; on Android ADB (cutout_top ≈ 135px)
     // the top HUD shifts down so P-points sit around cy ≈ 0.122..0.145.
     // Widening to 0.06..=0.165 covers both while staying safely above body stats (y > 0.17).
-    let stamina_anchor: Option<(f64, i32, i32)> = items
+    let mut stamina_anchor: Option<(f64, i32, i32)> = items
         .iter()
         .filter_map(|e| {
             let cy = e.centre()[1];
@@ -5675,6 +6218,18 @@ fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
             }
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
+    if stamina_anchor.is_none() {
+        stamina_anchor = items
+            .iter()
+            .filter_map(|e| {
+                if !is_top_hud_bar_item(e, items, true) {
+                    return None;
+                }
+                let (cur, mx) = parse_slash_misread_stamina(&e.text)?;
+                Some((e.centre()[1], cur, mx))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+    }
 
     let mut hud_p_cands: Vec<(u8, f64, i32)> = Vec::new();
     for e in items {
@@ -5735,6 +6290,12 @@ fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
 fn parse_stamina_from_elements(items: &[SceneItem]) -> (Option<i32>, Option<i32>) {
     let mut candidates: Vec<(i32, i32, i32)> = Vec::new();
     for e in items {
+        if is_top_hud_bar_item(e, items, false) {
+            if let Some((cur, mx, _)) = parse_merged_hud_stamina_pp(&e.text) {
+                candidates.push((2, cur, mx));
+                continue;
+            }
+        }
         let ct = clean_text(&e.text);
         let Some((cur, mx)) = find_stamina_re(&ct) else {
             continue;
@@ -5769,6 +6330,16 @@ fn parse_stamina_from_elements(items: &[SceneItem]) -> (Option<i32>, Option<i32>
                         return (Some(cur), Some(mx));
                     }
                 }
+            }
+        }
+    }
+
+    // Fallback: top-HUD stamina slash misread (e.g. `'33745'` -> `33/45`) when no `/`
+    // stamina token was read in the top HUD.
+    for e in items {
+        if is_top_hud_bar_item(e, items, true) {
+            if let Some((cur, mx)) = parse_slash_misread_stamina(&e.text) {
+                return (Some(cur), Some(mx));
             }
         }
     }
@@ -5846,34 +6417,93 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
         }
     }
 
-    // Pass 3: 3-column Vo/Da/Vi stat rings above `/3000` or `13000` cap.
+    // Pass 3: 3-column Vo/Da/Vi stat rings above `/3000` or `13000` cap
+    // (including tall circular ring `icon` detections such as `icon '/3000'` or `icon '734/3000'`).
     if stats.iter().any(|s| s.is_none()) {
-        let cap_ys: Vec<f64> = items
-            .iter()
-            .filter_map(|e| {
-                let cy = e.centre()[1];
-                if !(0.24..=0.68).contains(&cy) {
-                    return None;
+        let parse_stat_cap = |raw: &str| -> Option<(Option<i32>, i32)> {
+            let norm = nfkc_preserve_spaces(raw).replace(',', "");
+            let compact: String = norm.chars().filter(|c| !c.is_whitespace()).collect();
+            if let Some((lhs, rhs)) = compact.split_once('/') {
+                if is_pure_int(rhs, 3, 4) {
+                    if let Ok(cap) = rhs.parse::<i32>() {
+                        if (1000..=3500).contains(&cap) {
+                            let inline_stat = if lhs.is_empty() {
+                                None
+                            } else if is_pure_int(lhs, 1, 4)
+                                && !(lhs.len() >= 2 && lhs.starts_with('0'))
+                            {
+                                lhs.parse::<i32>().ok().filter(|&v| (0..=3500).contains(&v))
+                            } else {
+                                return None;
+                            };
+                            return Some((inline_stat, cap));
+                        }
+                    }
                 }
-                let ct = clean_text(&e.text);
-                if ["/3000", "13000", "3000", "/1500", "/1800"]
-                    .iter()
-                    .any(|&tok| ct.contains(tok))
-                {
-                    Some(cy)
-                } else {
-                    None
+            }
+            let ct = clean_text(raw);
+            if ["/3000", "13000", "3000", "/1500", "/1800"]
+                .iter()
+                .any(|&tok| ct.contains(tok))
+            {
+                return Some((None, 3000));
+            }
+            None
+        };
+
+        let mut cap_anchors: Vec<(f64, f64, Option<i32>)> = Vec::new();
+        for e in items {
+            let [cx, cy] = e.centre();
+            if !(0.24..=0.68).contains(&cy) {
+                continue;
+            }
+            let Some((inline_stat, _cap)) = parse_stat_cap(&e.text) else {
+                continue;
+            };
+            // A full stat-ring `icon` spans the circular ring (`h > 0.45 * w`), so its `/cap`
+            // footer sits near the bottom edge (`y + 0.88 * h`) rather than the ring midpoint.
+            let eff_y = if e.kind == "icon" {
+                match e.box_xywh {
+                    Some([_, y, w, h]) if w > 0.0 && h > w * 0.45 => {
+                        f64::from(y) + 0.88 * f64::from(h)
+                    }
+                    _ => cy,
                 }
-            })
-            .collect();
-        if !cap_ys.is_empty() {
-            let cap_y = cap_ys.iter().sum::<f64>() / cap_ys.len() as f64;
-            let col_bounds = [(0usize, 0.15, 0.39), (1, 0.39, 0.60), (2, 0.60, 0.85)];
+            } else {
+                cy
+            };
+            cap_anchors.push((cx, eff_y, inline_stat));
+        }
+        if !cap_anchors.is_empty() {
+            let cap_y =
+                cap_anchors.iter().map(|a| a.1).sum::<f64>() / cap_anchors.len() as f64;
+            let mut distinct_xs: Vec<f64> = cap_anchors.iter().map(|a| a.0).collect();
+            distinct_xs.sort_by(|a, b| a.total_cmp(b));
+            distinct_xs.dedup_by(|a, b| (*a - *b).abs() < 0.06);
+            let col_bounds: [(usize, f64, f64); 3] = if distinct_xs.len() == 3 {
+                let m01 = (distinct_xs[0] + distinct_xs[1]) / 2.0;
+                let m12 = (distinct_xs[1] + distinct_xs[2]) / 2.0;
+                let half = (m12 - m01) / 2.0;
+                [
+                    (0, distinct_xs[0] - half, m01),
+                    (1, m01, m12),
+                    (2, m12, distinct_xs[2] + half),
+                ]
+            } else {
+                [(0usize, 0.15, 0.39), (1, 0.39, 0.60), (2, 0.60, 0.85)]
+            };
             for (k, x_lo, x_hi) in col_bounds {
                 if stats[k].is_some() {
                     continue;
                 }
                 let mut cands: Vec<(f64, i32)> = Vec::new();
+                for &(cx, _, inline_stat) in &cap_anchors {
+                    if cx >= x_lo && cx < x_hi {
+                        if let Some(val) = inline_stat {
+                            cands.push((0.0, val));
+                        }
+                    }
+                }
                 for e in items {
                     let [cx, cy] = e.centre();
                     if !(cx >= x_lo && cx < x_hi && cy >= cap_y - 0.14 && cy <= cap_y - 0.01) {
@@ -5908,7 +6538,7 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
                         if dlen >= 2 && tok.starts_with('0') {
                             continue;
                         }
-                        if ct.starts_with('/') && start == 1 {
+                        if start > 0 && matches!(chars[start - 1], '/' | '／') {
                             continue;
                         }
                         // `+16` is a gain preview, not the stat (live run 20261211-115758 read Vi 938 -> 16).
@@ -6156,11 +6786,22 @@ fn classify_week_button(
 fn visit_budget(items: &[SceneItem], stamina: Option<(i32, i32)>) -> Option<i32> {
     let mut values = std::collections::BTreeSet::new();
     for e in items {
+        if is_top_hud_bar_item(e, items, false) {
+            if let Some((cur, mx, pp)) = parse_merged_hud_stamina_pp(&e.text) {
+                if stamina == Some((cur, mx)) {
+                    values.insert(pp);
+                    continue;
+                }
+            }
+        }
         let text = clean_text(&e.text);
         if let Some(n) = find_ppoint_label_re(&text).or_else(|| find_ppoint_trailing_re(&text)) {
             values.insert(n);
         }
-        let hp = stamina.is_some() && find_stamina_re(&text) == stamina;
+        let hp = stamina.is_some()
+            && (find_stamina_re(&text) == stamina
+                || (is_top_hud_bar_item(e, items, true)
+                    && parse_slash_misread_stamina(&e.text) == stamina));
         if !hp && !matches!(text.as_str(), "Pポイント" | "所持Pポイント" | "Ppt") {
             continue;
         }
@@ -6453,31 +7094,126 @@ pub fn parse_week_status(
 
 // ───────────────────────────── card / drink / deck / consult / event / result parsers ─────────────────────────────
 
-fn inline_price(target: &SceneItem) -> Option<i32> {
-    let ct = clean_text(&target.text);
-    if let Some((v, _, _)) = find_price_p_re(&ct) {
-        return Some(v);
+/// P-coin icon glyphs emitted by OCR before `相談` tile and service prices.
+const CONSULT_COIN_PREFIXES: &[char] = &['P', '?', '℗', '©', '®', '$', '¥', '☃', '○', '●', '◎'];
+
+fn strip_consult_coin_prefix(s: &str) -> &str {
+    let s = s.trim_start();
+    if let Some(rest) = s
+        .strip_prefix("Pポイント")
+        .or_else(|| s.strip_prefix("Ppt"))
+    {
+        return rest.trim_start();
     }
-    let chars: Vec<char> = ct.chars().collect();
-    let mut nums: Vec<i32> = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            if (2..=4).contains(&(i - start)) {
-                let n: i32 = chars[start..i]
-                    .iter()
-                    .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
-                nums.push(n);
-            }
-        } else {
-            i += 1;
+    let mut chars = s.chars();
+    if let Some(first) = chars.next() {
+        if CONSULT_COIN_PREFIXES.contains(&first) {
+            return chars.as_str().trim_start();
         }
     }
-    nums.into_iter().rev().find(|&n| (10..=500).contains(&n))
+    s
+}
+
+/// Parses a single unambiguous consult P-point price (`10..=500`), stripping an optional
+/// leading coin-icon glyph (`[P?℗©®$¥☃○●◎]`) and/or trailing `P`/`Ppt`/`Pポイント`.
+fn parse_single_consult_price(raw_tok: &str) -> Option<i32> {
+    let s = strip_consult_coin_prefix(raw_tok).trim();
+    let stem = s
+        .strip_suffix("Pポイント")
+        .or_else(|| s.strip_suffix("Ppt"))
+        .or_else(|| s.strip_suffix('P'))
+        .unwrap_or(s)
+        .trim();
+    if !is_pure_int(stem, 2, 3) || stem.starts_with('0') {
+        return None;
+    }
+    stem.parse::<i32>().ok().filter(|&n| (10..=500).contains(&n))
+}
+
+/// Parses a `相談` tile price pill (single price like `'©100'` / `'P 110'` / `'50P'` or a
+/// two-token SALE pill `'P 75 52'` / `'? 100 70'` where `sale < orig`), rejecting ambiguous
+/// or malformed numbers (`'P 10070'`, `'© 100 200'`, `'12.5'`, `'50%'`, `'©100abc'`).
+fn parse_consult_price_pill(raw: &str) -> Option<i32> {
+    let norm = nfkc_preserve_spaces(raw);
+    if norm.is_empty() {
+        return None;
+    }
+    let stripped = strip_consult_coin_prefix(&norm);
+    let toks: Vec<&str> = stripped.split_whitespace().collect();
+    match toks.as_slice() {
+        [only] => parse_single_consult_price(only),
+        [num, unit] if matches!(*unit, "P" | "Ppt" | "Pポイント") => {
+            parse_single_consult_price(num)
+        }
+        [orig_s, sale_s] => {
+            let orig = parse_single_consult_price(orig_s)?;
+            let sale = parse_single_consult_price(sale_s)?;
+            (sale < orig).then_some(sale)
+        }
+        _ => None,
+    }
+}
+
+/// Parses an inline price from a `相談` service button (`'強化 100'`, `'削除 ©100'`,
+/// `'☃ 強化 100'`, `'強化 ℗ 50'`, `'削除 100P'`) while rejecting ambiguous or malformed
+/// numbers (`'削除 10070'`, `'削除 100 200'`, `'強化 50%'`, `'削除 12.5'`).
+fn inline_price(target: &SceneItem) -> Option<i32> {
+    let norm = nfkc_preserve_spaces(&target.text);
+    if norm.is_empty() {
+        return None;
+    }
+    if let Some(v) = parse_consult_price_pill(&norm) {
+        return Some(v);
+    }
+    let toks: Vec<&str> = norm.split_whitespace().collect();
+    if toks.len() >= 2 {
+        // Two-token trailing price: `... © 100` or `... 100 P`.
+        if toks.len() >= 3 {
+            let prefix_has_digit = toks[..toks.len() - 2]
+                .iter()
+                .any(|t| t.chars().any(|c| c.is_ascii_digit()));
+            if !prefix_has_digit {
+                let a = toks[toks.len() - 2];
+                let b = toks[toks.len() - 1];
+                let is_coin_tok = {
+                    let mut cs = a.chars();
+                    matches!((cs.next(), cs.next()), (Some(c), None) if CONSULT_COIN_PREFIXES.contains(&c))
+                };
+                if is_coin_tok {
+                    if let Some(v) = parse_single_consult_price(b) {
+                        return Some(v);
+                    }
+                }
+                if matches!(b, "P" | "Ppt" | "Pポイント") {
+                    if let Some(v) = parse_single_consult_price(a) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        // Single-token trailing price: `... ©100`, `... 100`, `... 100P`.
+        let prefix_has_digit = toks[..toks.len() - 1]
+            .iter()
+            .any(|t| t.chars().any(|c| c.is_ascii_digit()));
+        if !prefix_has_digit {
+            if let Some(v) = parse_single_consult_price(toks[toks.len() - 1]) {
+                return Some(v);
+            }
+        }
+        return None;
+    }
+
+    // Single unspaced token such as `強化©100` or `削除100P`.
+    let only = toks[0];
+    let first_digit_byte = only.find(|c: char| c.is_ascii_digit())?;
+    let tail = &only[first_digit_byte..];
+    // Reject if a malformed non-coin punctuation char (e.g. `.` or `/`) immediately precedes digits.
+    if let Some(prev) = only[..first_digit_byte].chars().next_back() {
+        if matches!(prev, '.' | '/' | '%' | '％' | '-' | '+') {
+            return None;
+        }
+    }
+    parse_single_consult_price(tail)
 }
 
 fn nearby_price(items: &[SceneItem], target_idx: usize) -> Option<i32> {
@@ -6486,49 +7222,30 @@ fn nearby_price(items: &[SceneItem], target_idx: usize) -> Option<i32> {
         return Some(p);
     }
     let [tx, ty] = target.centre();
+    let tbox = target.box_xywh.map(|b| b.map(f64::from));
     let mut best: Option<(f64, f64, i32)> = None;
     for (j, other) in items.iter().enumerate() {
         if j == target_idx {
             continue;
         }
-        let ct = clean_text(&other.text);
-        let val: Option<i32> = if let Some((v, _, _)) = find_price_p_re(&ct) {
-            Some(v)
-        } else if is_pure_int(&ct, 1, 4) {
-            ct.parse::<i32>().ok().filter(|&n| (10..=500).contains(&n))
-        } else if ct.starts_with('P') {
-            let chars: Vec<char> = ct.chars().collect();
-            let mut last = None;
-            let mut i = 0;
-            while i < chars.len() {
-                if chars[i].is_ascii_digit() {
-                    let start = i;
-                    while i < chars.len() && chars[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                    if (2..=4).contains(&(i - start)) {
-                        let n: i32 = chars[start..i]
-                            .iter()
-                            .fold(0, |acc, &c| acc * 10 + (c as u8 - b'0') as i32);
-                        if (10..=500).contains(&n) {
-                            last = Some(n);
-                        }
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            last
-        } else {
-            None
-        };
-        let Some(val) = val else {
+        let Some(val) = parse_consult_price_pill(&other.text) else {
             continue;
         };
         let [ox, oy] = other.centre();
         let dx = (ox - tx).abs();
         let dy = oy - ty;
-        if dx <= 0.16 && (-0.04..=0.14).contains(&dy) {
+        let same_row_adjacent = match (tbox, other.box_xywh.map(|b| b.map(f64::from))) {
+            (Some([tbx, tby, tbw, tbh]), Some([obx, oby, obw, obh]))
+                if tbw > 0.0 && tbh > 0.0 && obw > 0.0 && obh > 0.0 =>
+            {
+                let horiz_gap = obx - (tbx + tbw);
+                (oby - tby).abs() <= tbh.max(obh) * 0.6
+                    && horiz_gap >= -tbh * 0.5
+                    && horiz_gap <= tbh.max(obh) * 1.5
+            }
+            _ => false,
+        };
+        if (dx <= 0.16 && (-0.04..=0.14).contains(&dy)) || same_row_adjacent {
             let k0 = round2(dy.abs());
             let k1 = if dx <= 0.12 { -ox } else { dx };
             let better = match best {
@@ -8587,10 +9304,18 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         .map(|e| e.centre()[1])
         .collect();
 
-    let centered_reveal_tile_base: Option<String> = items.iter().find_map(|e| {
+    let centered_reveal_tile: Option<([f64; 4], String)> = items.iter().find_map(|e| {
         let [cx, cy] = e.centre();
-        (e.kind == "tile" && (0.25..=0.75).contains(&cx) && (0.32..=0.66).contains(&cy))
-            .then(|| base_card_name(&clean_text(&e.text)).to_string())
+        (e.kind == "tile"
+            && e.tile_class != "drink"
+            && (0.25..=0.75).contains(&cx)
+            && (0.32..=0.66).contains(&cy))
+        .then(|| {
+            (
+                e.box_or_default().map(f64::from),
+                base_card_name(&clean_text(&e.text)).to_string(),
+            )
+        })
     });
 
     let mut raw_choices: Vec<usize> = Vec::new();
@@ -8615,7 +9340,7 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
             continue;
         }
         let cy = e.centre()[1];
-        if let Some(ref tile_base) = centered_reveal_tile_base {
+        if let Some((tile_box, ref tile_base)) = centered_reveal_tile {
             if (0.56..=0.78).contains(&cy) {
                 let stripped = strip_trailing_badge_suffix(
                     ct.trim_matches(is_pitem_title_trim_char).trim(),
@@ -8625,7 +9350,13 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
                     && (matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
                         || match_trouble_card_name(stripped).is_some());
                 let matches_tile_card = !tile_base.is_empty() && base_card_name(stripped) == tile_base;
-                if is_non_primary_reveal || matches_tile_card {
+                let matches_reveal_title_text = items.iter().any(|t| {
+                    t.kind == "text"
+                        && clean_text(&t.text) == ct
+                        && t.centre()[1] >= tile_box[1] + tile_box[3] * 0.5
+                        && t.centre()[1] < cy
+                });
+                if is_non_primary_reveal || matches_tile_card || matches_reveal_title_text {
                     continue;
                 }
             }

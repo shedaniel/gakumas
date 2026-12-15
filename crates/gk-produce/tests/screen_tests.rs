@@ -3044,3 +3044,371 @@ fn class_card_receipt_accepts_text_and_secondary_button_banners() {
     assert!(info_single.cues.iter().any(|c| c == "class_card_receipt"));
     assert_eq!(info_single.acquired_card, None);
 }
+
+#[test]
+fn home_hif_banner_classifies_as_lobby_not_scenario_select() {
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+
+    // Live Home screen (`20261215-031625`) with `H.I.F応摆尔` mission banner,
+    // `プロデュース中 9週目`, Home side/bottom widgets, and OCR-clipped `ホ一` / `ガシ`.
+    let live_home_hif = vec![
+        el_state("button", "B 100/100", 0.415, 0.023, 0.267, 0.029, "dim"),
+        el("icon", "親爱度", 0.046, 0.326, 0.098, 0.075),
+        el("icon", "プレゼント", 0.830, 0.323, 0.141, 0.078),
+        el("icon", "活動费", 0.044, 0.417, 0.100, 0.077),
+        el("icon", "ミッション", 0.837, 0.418, 0.133, 0.076),
+        el("text", "お仕事", 0.044, 0.560, 0.104, 0.025),
+        el("text", "H.I.F応摆尔", 0.057, 0.735, 0.120, 0.015),
+        el("text", "ミッション", 0.070, 0.716, 0.113, 0.021),
+        el_state("button", "プロデュース中 9週目", 0.252, 0.740, 0.380, 0.104, "secondary"),
+        el("icon", "ショップ", 0.807, 0.689, 0.146, 0.101),
+        el("text", "アイドル", 0.248, 0.899, 0.124, 0.040),
+        el("text", "ホ一", 0.456, 0.925, 0.043, 0.016),
+        el("text", "コンテスト", 0.615, 0.897, 0.150, 0.043),
+        el("text", "ガシ", 0.820, 0.865, 0.076, 0.034),
+    ];
+    let info = inspect_produce_screen(&live_home_hif, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::Lobby);
+    assert!(!info.dangerous);
+
+    // Same layout with bare `プロデュース` button and 540x960 pixel coordinates (scale-invariant).
+    let pixel_home_hif: Vec<SceneItem> = live_home_hif
+        .iter()
+        .map(|it| {
+            let mut c = it.clone();
+            if c.text == "プロデュース中 9週目" {
+                c.text = "プロデュース".to_string();
+            }
+            if let Some([x, y, w, h]) = c.box_xywh {
+                c.box_xywh = Some([x * 540.0, y * 960.0, w * 540.0, h * 960.0]);
+            }
+            c
+        })
+        .collect();
+    assert_eq!(
+        inspect_produce_screen(&pixel_home_hif, &cat, opts).kind,
+        ScreenKind::Lobby
+    );
+
+    // Real H.I.F scenario carousel with top-left `プロデュース` header & scenario chrome MUST stay ScenarioSelect.
+    let real_hif_scenario = vec![
+        el("text", "プロデュース", 0.05, 0.03, 0.24, 0.04),
+        el("button", "遊び方", 0.75, 0.03, 0.18, 0.04),
+        el("text", "H.I.F", 0.30, 0.35, 0.40, 0.08),
+        el("text", "初星アイドルフェス選抜試験", 0.20, 0.45, 0.60, 0.04),
+    ];
+    assert_eq!(
+        inspect_produce_screen(&real_hif_scenario, &cat, opts).kind,
+        ScreenKind::ScenarioSelect
+    );
+}
+
+#[test]
+fn ssr_card_reveal_with_dimmed_guide_never_misclassifies_as_card_pick() {
+    let cat = ScreenCatalog::from_names(
+        &["スタンドプレー".to_string(), "スタンドプレー+".to_string()],
+        &[],
+        &[],
+    );
+    let opts = InspectOptions::default();
+
+    // Exact live SSR card reveal overlay (`20261215-055733` Step 25..28) after `confirm_card`.
+    let live_ssr_reveal = vec![
+        el_state("button", "Da.レッスン asP", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基準", 0.733, 0.019, 0.222, 0.092, "secondary"),
+        el_state("button", "獲得ガイド", 0.744, 0.326, 0.178, 0.031, "dim"),
+        el_state("button", "スタンドプレー+", 0.106, 0.659, 0.789, 0.045, "primary"),
+        el_state("button", "+", 0.719, 0.917, 0.111, 0.062, "dim"),
+        el("text", "22/45", 0.457, 0.042, 0.139, 0.025),
+        el("text", "240", 0.513, 0.075, 0.096, 0.026),
+        el("text", "スタンドプレー+", 0.380, 0.605, 0.243, 0.030),
+        el("text", "パラメータ+12", 0.144, 0.714, 0.278, 0.025),
+        el("text", "元気+7", 0.191, 0.740, 0.181, 0.029),
+        el("text", "集中+7", 0.244, 0.768, 0.128, 0.029),
+        el("text", "消費体力増加2ターン", 0.244, 0.798, 0.333, 0.027),
+        el("text", "重複不可", 0.120, 0.828, 0.137, 0.022),
+        el("tile", "", 0.363, 0.435, 0.274, 0.172),
+    ];
+
+    assert!(parse_event_choices(&live_ssr_reveal).choices.is_empty());
+    let info = inspect_produce_screen(&live_ssr_reveal, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert_eq!(info.acquired_card.as_deref(), Some("スタンドプレー+"));
+    assert!(info.cues.iter().any(|c| c == "card_popup"));
+
+    // Even with an empty catalog, the dimmed-guide SSR reveal must NOT classify as CardPick or EventChoice.
+    let info_empty = inspect_produce_screen(&live_ssr_reveal, &ScreenCatalog::default(), opts);
+    assert_ne!(info_empty.kind, ScreenKind::CardPick);
+    assert_ne!(info_empty.kind, ScreenKind::EventChoice);
+    assert_eq!(info_empty.kind, ScreenKind::PopupReward);
+
+    // Real card_pick screens MUST STILL classify as CardPick when `獲得ガイド` is active,
+    // or when pick controls (`受け取る`/`再抽選`/`選択`) or multiple offer tiles are present.
+    let mut active_guide = live_ssr_reveal.clone();
+    active_guide[2].state = "secondary".to_string();
+    assert_eq!(inspect_produce_screen(&active_guide, &cat, opts).kind, ScreenKind::CardPick);
+
+    for ctrl in ["受け取る", "再抽選", "受け取るスキルカードを選んでください"] {
+        let mut with_ctrl = live_ssr_reveal.clone();
+        with_ctrl.push(el_state("button", ctrl, 0.32, 0.83, 0.35, 0.06, "dim"));
+        assert_eq!(
+            inspect_produce_screen(&with_ctrl, &cat, opts).kind,
+            ScreenKind::CardPick,
+            "pick control `{ctrl}` must keep CardPick"
+        );
+    }
+
+    let mut two_tiles = live_ssr_reveal;
+    two_tiles.push(el("tile", "深呼吸", 0.65, 0.435, 0.274, 0.172));
+    assert_eq!(inspect_produce_screen(&two_tiles, &cat, opts).kind, ScreenKind::CardPick);
+}
+
+#[test]
+fn hud_parsers_handle_merged_pill_slash_misread_stat_ring_icons_and_lesson_dial() {
+    let cat = sample_catalog();
+
+    // 1. Merged top-HUD `'45/45 370'` pill (`20261215-032140` Step 2).
+    let merged_pill_scene = vec![
+        el_state("button", "特别指導", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "300 審查基准", 0.733, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "45/45 370", 0.254, 0.041, 0.494, 0.082, "secondary"),
+        el_state("button", "×終了", 0.785, 0.732, 0.215, 0.062, "secondary"),
+    ];
+    let ws_merged = parse_week_status(&merged_pill_scene, 18, 10);
+    assert_eq!(ws_merged.stamina, Some(45));
+    assert_eq!(ws_merged.max_stamina, Some(45));
+    assert_eq!(ws_merged.p_points, Some(370));
+    let cs_merged = parse_consult_shop(&merged_pill_scene, &cat, None, 0, 0);
+    assert_eq!(cs_merged.p_points, Some(370));
+
+    // Week 17 `visit_budget` also reads merged `'45/45 370'` cleanly.
+    let w17_merged = vec![
+        el_state("button", "最終まで 1 週", 0.044, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基准", 0.733, 0.029, 0.222, 0.092, "secondary"),
+        el_state("button", "45/45 370", 0.254, 0.041, 0.494, 0.082, "secondary"),
+    ];
+    let ws_w17 = parse_week_status(&w17_merged, 18, 10);
+    assert_eq!(ws_w17.week, Some(17));
+    assert_eq!(ws_w17.stamina, Some(45));
+    assert_eq!(ws_w17.max_stamina, Some(45));
+    assert_eq!(ws_w17.p_points, Some(370));
+
+    // 2. Stamina slash misread `'33745'` -> `33/45` (`20261215-060651` Step 33).
+    for (raw_stamina, exp_cur, exp_max) in [
+        ("33745", 33, 45),
+        ("39145", 39, 45),
+        ("33I45", 33, 45),
+        ("33l45", 33, 45),
+        ("33|45", 33, 45),
+        ("9745", 9, 45),
+    ] {
+        let slash_misread = vec![
+            el_state("button", "Vo.レッスン 日", 0.044, 0.019, 0.222, 0.092, "secondary"),
+            el_state("button", "950 審查基準", 0.733, 0.019, 0.222, 0.092, "secondary"),
+            el("text", raw_stamina, 0.446, 0.036, 0.159, 0.035),
+            el("text", "320", 0.509, 0.073, 0.102, 0.030),
+        ];
+        let ws = parse_week_status(&slash_misread, 18, 10);
+        assert_eq!(ws.stamina, Some(exp_cur), "raw={raw_stamina}");
+        assert_eq!(ws.max_stamina, Some(exp_max), "raw={raw_stamina}");
+        assert_eq!(ws.p_points, Some(320), "raw={raw_stamina}");
+    }
+
+    // When a real `/` stamina exists in the top HUD, slash-misread fallback must not override it.
+    let with_real_slash = vec![
+        el_state("button", "Vo.レッスン 日", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基準", 0.733, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "34/45", 0.446, 0.036, 0.159, 0.035),
+        el("text", "33745", 0.446, 0.450, 0.159, 0.035),
+    ];
+    let ws_real = parse_week_status(&with_real_slash, 18, 10);
+    assert_eq!(ws_real.stamina, Some(34));
+    assert_eq!(ws_real.max_stamina, Some(45));
+
+    // Body-positioned `'33745'` (below HUD bar) or out-of-range cap must NOT parse as stamina.
+    let body_only = vec![
+        el_state("button", "Vo.レッスン 日", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基準", 0.733, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "33745", 0.446, 0.500, 0.159, 0.035),
+    ];
+    assert_eq!(parse_week_status(&body_only, 18, 10).stamina, None);
+
+    // 3. `/3000` (`/cap`) stat-ring icon splits (`20261215-045509` Step 33).
+    let ring_split = vec![
+        el_state("button", "最終まで 7 週", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el_state("button", "950 審查基准", 0.733, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "37/45", 0.456, 0.040, 0.143, 0.029),
+        el_state("button", "150", 0.480, 0.073, 0.132, 0.033, "dim"),
+        el("icon", "373", 0.232, 0.458, 0.144, 0.106),
+        el("icon", "/3000", 0.424, 0.464, 0.135, 0.122),
+        el("text", "734", 0.478, 0.531, 0.100, 0.031),
+        el("icon", "902", 0.633, 0.459, 0.139, 0.104),
+        el("text", "/3000", 0.256, 0.560, 0.102, 0.023),
+        el("text", "/3000", 0.639, 0.560, 0.115, 0.022),
+        el("text", "六20.1%", 0.230, 0.588, 0.128, 0.018),
+        el("text", "人28.9%", 0.428, 0.587, 0.128, 0.018),
+    ];
+    let ws_ring = parse_week_status(&ring_split, 18, 10);
+    assert_eq!(ws_ring.stats.vo, Some(373));
+    assert_eq!(ws_ring.stats.da, Some(734));
+    assert_eq!(ws_ring.stats.vi, Some(902));
+
+    // Inline stat + `/cap` inside a single ring icon (`'734 /3000'`).
+    let ring_inline = vec![
+        el("icon", "373 /3000", 0.232, 0.458, 0.144, 0.122),
+        el("icon", "734/3000", 0.424, 0.464, 0.135, 0.122),
+        el("icon", "902 /3000", 0.633, 0.459, 0.139, 0.122),
+    ];
+    let ws_inline = parse_week_status(&ring_inline, 18, 10);
+    assert_eq!(ws_inline.stats.vo, Some(373));
+    assert_eq!(ws_inline.stats.da, Some(734));
+    assert_eq!(ws_inline.stats.vi, Some(902));
+
+    // 4. Lesson `CLEARまで`/`PERFECTまで` dial target (`20261215-050544` Step 18, avoiding `'3ターン後'`).
+    let live_lesson_dial = vec![
+        el_state("button", "残りターン数 8", 0.028, 0.022, 0.222, 0.073, "dim"),
+        el_state("button", "373", 0.754, 0.023, 0.218, 0.052, "primary"),
+        el_state("button", "155", 0.382, 0.033, 0.235, 0.128, "secondary"),
+        el_state("button", "SKIP", 0.870, 0.581, 0.104, 0.058, "secondary"),
+        el("text", "CLEARまで", 0.422, 0.073, 0.159, 0.021),
+        el("text", "3ターン後", 0.143, 0.120, 0.139, 0.022),
+        el("text", "45", 0.798, 0.132, 0.065, 0.029),
+    ];
+    let hud_clear = parse_battle_hud(&live_lesson_dial);
+    assert_eq!(hud_clear.clear_score, Some(155.0));
+    assert_eq!(hud_clear.turns_left, Some(8));
+    assert!(hud_clear.is_lesson_cue);
+    assert!(!hud_clear.is_exam_cue);
+
+    // Separate multi-digit target under `PERFECTまで` also recovers cleanly while ignoring `'2ターン後'`.
+    let live_perfect_dial = vec![
+        el_state("button", "残りターン数 5", 0.028, 0.022, 0.222, 0.073, "dim"),
+        el("text", "PERFECTまで", 0.400, 0.065, 0.200, 0.022),
+        el("text", "2ターン後", 0.140, 0.120, 0.140, 0.022),
+        el("text", "240", 0.450, 0.095, 0.100, 0.032),
+        el_state("button", "SKIP", 0.870, 0.581, 0.104, 0.058, "secondary"),
+    ];
+    let hud_perf = parse_battle_hud(&live_perfect_dial);
+    assert_eq!(hud_perf.perfect_score, Some(240.0));
+
+    // `'3ターン後'` alone after `CLEARまで` with no dial number must return `None` (never `3.0`).
+    let turn_only = vec![
+        el_state("button", "残りターン数 8", 0.028, 0.022, 0.222, 0.073, "dim"),
+        el("text", "CLEARまで", 0.422, 0.073, 0.159, 0.021),
+        el("text", "3ターン後", 0.143, 0.120, 0.139, 0.022),
+        el_state("button", "SKIP", 0.870, 0.581, 0.104, 0.058, "secondary"),
+    ];
+    assert_eq!(parse_battle_hud(&turn_only).clear_score, None);
+}
+
+#[test]
+fn consult_shop_strips_coin_icon_prefixes_and_rejects_malformed_prices() {
+    let cat = sample_catalog();
+
+    // Every coin-icon prefix `[P?℗©®$¥☃○●◎]` on tile price pills & service buttons.
+    for (prefix, expected) in [
+        ("P", 110),
+        ("?", 100),
+        ("℗", 90),
+        ("©", 100),
+        ("®", 75),
+        ("$", 80),
+        ("¥", 120),
+        ("☃", 100),
+        ("○", 60),
+        ("●", 70),
+        ("◎", 50),
+    ] {
+        let items = vec![
+            el_state("button", "相談", 0.044, 0.019, 0.222, 0.092, "secondary"),
+            el_state("button", "230", 0.389, 0.073, 0.222, 0.033, "dim"),
+            el("tile", "静かな意志", 0.091, 0.376, 0.178, 0.100),
+            el_state("button", &format!("{prefix} {expected}"), 0.082, 0.482, 0.193, 0.025, "secondary"),
+            el("tile", "初星水", 0.518, 0.521, 0.178, 0.100),
+            el_state("button", &format!("{prefix}{expected}"), 0.511, 0.627, 0.193, 0.025, "secondary"),
+            el_state("button", &format!("{prefix} 強化 100"), 0.074, 0.729, 0.413, 0.056, "primary"),
+            el_state("button", &format!("削除 {prefix}75"), 0.513, 0.729, 0.413, 0.056, "secondary"),
+            el_state("button", "交換する", 0.335, 0.819, 0.332, 0.058, "primary"),
+            el_state("button", "×終了", 0.785, 0.817, 0.215, 0.062, "secondary"),
+        ];
+        let cs = parse_consult_shop(&items, &cat, None, 0, 0);
+        assert_eq!(cs.cards.len(), 1, "prefix={prefix}");
+        assert_eq!(cs.cards[0].price, Some(expected), "card pill prefix={prefix}");
+        assert_eq!(cs.drinks.len(), 1, "prefix={prefix}");
+        assert_eq!(cs.drinks[0].price, Some(expected), "drink pill prefix={prefix}");
+        assert_eq!(cs.upgrade_cost, Some(100), "upgrade button prefix={prefix}");
+        assert_eq!(cs.delete_cost, Some(75), "delete button prefix={prefix}");
+    }
+
+    // Two-token SALE tile pills (`'P 75 52'` -> `52`, `'? 100 70'` -> `70`) and split adjacent `'強化'` + `'©100'`.
+    let sale_and_split = vec![
+        el_state("button", "相談", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("tile", "魅惑の視線", 0.091, 0.376, 0.178, 0.100),
+        el_state("button", "P 75 52", 0.082, 0.482, 0.193, 0.025, "secondary"),
+        el("tile", "初星水", 0.518, 0.521, 0.178, 0.100),
+        el_state("button", "? 100 70", 0.511, 0.627, 0.193, 0.025, "secondary"),
+        el_state("button", "強化", 0.074, 0.729, 0.233, 0.056, "primary"),
+        el_state("button", "©100", 0.307, 0.729, 0.180, 0.056, "primary"),
+        el_state("button", "区 削除 © 80", 0.513, 0.729, 0.413, 0.056, "secondary"),
+        el_state("button", "交換する", 0.335, 0.819, 0.332, 0.058, "primary"),
+        el_state("button", "終了", 0.785, 0.817, 0.215, 0.062, "secondary"),
+    ];
+    let cs_sale = parse_consult_shop(&sale_and_split, &cat, None, 0, 0);
+    assert_eq!(cs_sale.cards[0].price, Some(52));
+    assert_eq!(cs_sale.drinks[0].price, Some(70));
+    assert_eq!(cs_sale.upgrade_cost, Some(100));
+    assert_eq!(cs_sale.delete_cost, Some(80));
+
+    // Malformed or ambiguous numbers MUST be rejected (`None` when no master fallback is supplied).
+    for bad_pill in [
+        "P 10070",
+        "? 10070",
+        "© 50 100",
+        "© 100 70 50",
+        "© 12.5",
+        "© 50%",
+        "© 100abc",
+        "© 5",
+        "© 900",
+        "P $7 52",
+    ] {
+        let items = vec![
+            el_state("button", "相談", 0.044, 0.019, 0.222, 0.092, "secondary"),
+            el("tile", "静かな意志", 0.091, 0.376, 0.178, 0.100),
+            el_state("button", bad_pill, 0.082, 0.482, 0.193, 0.025, "secondary"),
+            el_state("button", "交換する", 0.335, 0.819, 0.332, 0.058, "primary"),
+            el_state("button", "終了", 0.785, 0.817, 0.215, 0.062, "secondary"),
+        ];
+        let cs = parse_consult_shop(&items, &cat, None, 0, 0);
+        assert_eq!(
+            cs.cards[0].price, None,
+            "malformed tile pill `{bad_pill}` must be rejected"
+        );
+    }
+
+    for bad_svc in [
+        "削除 10070",
+        "削除 ©10070",
+        "削除 100 200",
+        "強化 ©50%",
+        "強化 12.5",
+        "削除 100/200",
+        "強化 5",
+        "強化 900",
+        "削除 ©100abc",
+    ] {
+        let items = vec![
+            el_state("button", "相談", 0.044, 0.019, 0.222, 0.092, "secondary"),
+            el_state("button", bad_svc, 0.074, 0.729, 0.413, 0.056, "primary"),
+            el_state("button", "交換する", 0.335, 0.819, 0.332, 0.058, "primary"),
+            el_state("button", "終了", 0.785, 0.817, 0.215, 0.062, "secondary"),
+        ];
+        let cs = parse_consult_shop(&items, &cat, None, 0, 0);
+        assert_eq!(
+            cs.upgrade_cost.or(cs.delete_cost),
+            None,
+            "malformed service button `{bad_svc}` must be rejected"
+        );
+    }
+}

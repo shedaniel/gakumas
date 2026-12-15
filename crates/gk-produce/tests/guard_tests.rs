@@ -2355,3 +2355,143 @@ fn training_debit_never_accepts_reason_alone() {
         }
     }
 }
+
+#[test]
+fn consult_card_preview_toggle_uses_anchor_layout_and_blocks_real_modals() {
+    let scale_shift = |items: &[SceneItem], sx: f32, sy: f32, dy: f32| -> Vec<SceneItem> {
+        items
+            .iter()
+            .map(|it| {
+                let mut cloned = it.clone();
+                if let Some([x, y, w, h]) = cloned.box_xywh {
+                    cloned.box_xywh = Some([x * sx, (y + dy) * sy, w * sx, h * sy]);
+                }
+                cloned
+            })
+            .collect()
+    };
+
+    // 1. Live Ver.3.7.1 `相談` scene (`20261215-063126`) with `button '強化確認'` + `button 'カスタマイズ確認'`.
+    let consult_with_button_toggle = vec![
+        SceneItem::with_box("dialog", "", [0.0, 0.89, 1.0, 0.11]),
+        SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]).with_state("secondary"),
+        SceneItem::with_box("button", "950 審查基准", [0.733, 0.019, 0.222, 0.092]).with_state("secondary"),
+        SceneItem::with_box("button", "320", [0.389, 0.073, 0.222, 0.033]).with_state("dim"),
+        SceneItem::with_box("tile", "魅惑の視線", [0.067, 0.139, 0.204, 0.115]),
+        SceneItem::with_box("button", "強化確認", [0.074, 0.263, 0.196, 0.031]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.067, 0.303, 0.207, 0.038]).with_state("secondary"),
+        SceneItem::with_box("tile", "深呼吸", [0.304, 0.376, 0.178, 0.100]),
+        SceneItem::with_box("tile", "魅惑の視線", [0.518, 0.376, 0.178, 0.099]),
+        SceneItem::with_box("button", "☃ 強化 100", [0.074, 0.729, 0.413, 0.056]).with_state("primary"),
+        SceneItem::with_box("button", "削除 100", [0.513, 0.729, 0.413, 0.056]).with_state("secondary"),
+        SceneItem::with_box("button", "リフレッシュ", [0.028, 0.831, 0.252, 0.031]).with_state("secondary"),
+        SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]).with_state("primary"),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]).with_state("secondary"),
+    ];
+    for (sx, sy, dy) in [(1.0, 1.0, 0.0), (540.0, 960.0, 0.0), (1080.0, 1920.0, 0.06)] {
+        let scene = scale_shift(&consult_with_button_toggle, sx, sy, dy);
+        let dec = check_tap(&scene, "交換する", "buy card on consult", GuardPolicy::strict());
+        assert!(
+            dec.allowed,
+            "Ver.3.7.1 button カスタマイズ確認 should allow 交換する at scale ({sx},{sy},{dy}), got {:?}",
+            dec.block_reason
+        );
+    }
+
+    // 2. Live Ver.3.7.1 `相談` scene (`20261215-065826`) on already-upgraded `+` card:
+    //    lone `text 'カスタマイズ確認'` below selected preview tile, NO `強化確認`.
+    let consult_with_lone_text_toggle = vec![
+        SceneItem::with_box("dialog", "", [0.0, 0.89, 1.0, 0.11]),
+        SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]).with_state("secondary"),
+        SceneItem::with_box("button", "950 審查基準", [0.733, 0.019, 0.222, 0.092]).with_state("secondary"),
+        SceneItem::with_box("button", "120", [0.389, 0.073, 0.222, 0.033]).with_state("dim"),
+        SceneItem::with_box("tile", "発勝負", [0.067, 0.139, 0.204, 0.115]),
+        SceneItem::with_box("text", "発勝負+", [0.320, 0.135, 0.154, 0.029]),
+        SceneItem::with_box("text", "カスタマイズ確認", [0.074, 0.266, 0.193, 0.026]),
+        SceneItem::with_box("tile", "発勝負", [0.091, 0.376, 0.176, 0.098]),
+        SceneItem::with_box("tile", "深呼吸", [0.304, 0.376, 0.178, 0.100]),
+        SceneItem::with_box("button", "リフレッシュ", [0.028, 0.831, 0.252, 0.031]).with_state("secondary"),
+        SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]).with_state("primary"),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]).with_state("secondary"),
+    ];
+    for (sx, sy, dy) in [(1.0, 1.0, 0.0), (540.0, 960.0, 0.0), (1080.0, 1920.0, 0.08)] {
+        let scene = scale_shift(&consult_with_lone_text_toggle, sx, sy, dy);
+        let dec = check_tap(&scene, "交換する", "buy upgraded card on consult", GuardPolicy::strict());
+        assert!(
+            dec.allowed,
+            "lone text カスタマイズ確認 on + card should allow 交換する at scale ({sx},{sy},{dy}), got {:?}",
+            dec.block_reason
+        );
+    }
+
+    // Even if detector drops the top-left preview tile, `相談` header + `交換する` column anchor allows it.
+    let no_preview_tile: Vec<SceneItem> = consult_with_lone_text_toggle
+        .iter()
+        .filter(|it| !(it.kind == "tile" && it.box_xywh.is_some_and(|b| b[1] < 0.20)))
+        .cloned()
+        .collect();
+    assert!(
+        check_tap(&no_preview_tile, "交換する", "buy card without preview tile", GuardPolicy::strict()).allowed
+    );
+
+    // 3. Real customization confirmation modals MUST STRICTLY BLOCK even if `相談` elements exist behind.
+    let modal_variants: Vec<(&str, Vec<SceneItem>)> = vec![
+        ("dialog_title", {
+            let mut s = consult_with_button_toggle.clone();
+            s.push(SceneItem::with_box("dialog", "カスタマイズ確認", [0.05, 0.30, 0.90, 0.45]));
+            s
+        }),
+        ("exec_confirm_title", {
+            let mut s = consult_with_lone_text_toggle.clone();
+            s.push(SceneItem::with_box("text", "カスタマイズ実行確認", [0.10, 0.32, 0.80, 0.05]));
+            s
+        }),
+        ("consume_copy", {
+            let mut s = consult_with_lone_text_toggle.clone();
+            s.push(SceneItem::with_box(
+                "text",
+                "Pポイントを70消費してカスタマイズしますか？",
+                [0.10, 0.45, 0.80, 0.04],
+            ));
+            s
+        }),
+        ("exec_button", {
+            let mut s = consult_with_lone_text_toggle.clone();
+            s.push(SceneItem::with_box("button", "実行する", [0.52, 0.82, 0.34, 0.06]).with_state("primary"));
+            s
+        }),
+        ("customize_action_button", {
+            let mut s = consult_with_button_toggle.clone();
+            s.push(SceneItem::with_box("button", "カスタマイズする", [0.52, 0.82, 0.34, 0.06]).with_state("primary"));
+            s
+        }),
+        ("cancel_and_confirm_buttons", {
+            let mut s = consult_with_lone_text_toggle.clone();
+            s.push(SceneItem::with_box("button", "キャンセル", [0.12, 0.82, 0.34, 0.06]));
+            s.push(SceneItem::with_box("button", "決定", [0.52, 0.82, 0.34, 0.06]).with_state("primary"));
+            s
+        }),
+        ("wide_centered_modal_header", vec![
+            SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]),
+            SceneItem::with_box("text", "カスタマイズ確認", [0.05, 0.35, 0.90, 0.05]),
+            SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]).with_state("primary"),
+            SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+        ]),
+        ("boxless_lone_text", vec![
+            SceneItem::text("相談"),
+            SceneItem::text("カスタマイズ確認"),
+            SceneItem::text("交換する"),
+            SceneItem::text("終了"),
+        ]),
+    ];
+
+    for (name, scene) in modal_variants {
+        for tap_label in ["決定", "実行する", "カスタマイズする", "交換する"] {
+            let dec = check_tap(&scene, tap_label, "must block real customization modal", GuardPolicy::strict());
+            assert!(
+                !dec.allowed,
+                "modal variant `{name}` must block `{tap_label}`"
+            );
+        }
+    }
+}
