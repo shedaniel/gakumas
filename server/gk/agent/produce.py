@@ -2042,10 +2042,42 @@ def extract_bottom_bar_drinks(scene: Any, *, drink_names: Sequence[str] | None =
     )
 
 
+def _lesson_dial_target(v: View, prefix: str) -> float | None:
+    """Recover a pure multi-digit `CLEARまで` / `PERFECTまで` dial target when Rust grabs turn text."""
+    labels = [e for e in v.elements if prefix in _clean(e.text)]
+    if len(labels) != 1:
+        return None
+    lbl = labels[0]
+    best: tuple[float, int] | None = None
+    for e in v.elements:
+        if e is lbl:
+            continue
+        t = _clean(e.text)
+        if not re.fullmatch(r"\d{2,4}", t):
+            continue
+        if (abs(e.centre[0] - lbl.centre[0]) <= max(lbl.box[2], 0.14)
+                and e.centre[1] > lbl.box[1]
+                and e.box[1] <= lbl.box[1] + 0.12):
+            dist = abs(e.centre[0] - lbl.centre[0]) + abs(e.centre[1] - (lbl.centre[1] + 0.03))
+            if best is None or dist < best[0]:
+                best = (dist, int(t))
+    return float(best[1]) if best is not None else None
+
+
 def parse_battle_hud(scene: Any) -> dict[str, Any]:
     """Parse battle HUD targets, remaining turns, rival score, and cues via Rust `gk-produce::screen`."""
     v = _as_view(scene) if scene is not None else View([], 0.0)
-    return dict(_rust.load().parse_battle_hud(v))
+    out = dict(_rust.load().parse_battle_hud(v))
+    if out.get("is_lesson_cue") and not out.get("is_exam_cue"):
+        if (out.get("clear_score") is None or float(out["clear_score"]) < 20) and (
+            recovered := _lesson_dial_target(v, "CLEARまで")
+        ) is not None and recovered >= 20:
+            out["clear_score"] = recovered
+        if (out.get("perfect_score") is None or float(out["perfect_score"]) < 20) and (
+            recovered := _lesson_dial_target(v, "PERFECTまで")
+        ) is not None and recovered >= 20:
+            out["perfect_score"] = recovered
+    return out
 
 
 def sync_bottom_bar_drinks(state: ProduceState, scene: Any) -> list[str]:
@@ -7480,6 +7512,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     # A failed verification on entry creates a segment with just the handoff.
     # Follow only consecutive matching segments back to an actual confirmed lesson.
     windows = []
+    segment_week = previous.week
     for i, row in enumerate(recent):
         segment = previous if not i else ProduceState.from_dict(row)
         if i:
@@ -7488,11 +7521,15 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             if (link and link != segment.run_id) or previous.campaign_origin != segment.campaign_origin:
                 return False
         battle = segment.last_battle_spec or {}
+        eff_week, seg_pending = _effective_lesson_week(segment)
         in_lesson = (
             bool(segment.history)
             and segment.history[-1].get("screen") == "lesson_or_exam"
             and battle.get("kind") == "lesson"
-            and battle.get("week") == segment.week
+            and (
+                battle.get("week") == segment.week
+                or (eff_week != segment.week and battle.get("week") in (eff_week, None))
+            )
             and (not battle.get("turn_type") or not spec.get("turn_type")
                  or battle.get("turn_type") == spec.get("turn_type"))
         )
@@ -7500,17 +7537,19 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             i > 0
             and not battle
             and bool(segment.history)
-            and _pre_lesson_transition(segment.history[-1], segment.week)
+            and _pre_lesson_transition(segment.history[-1], eff_week)
         )
         if (segment.status not in ("stopped", "failed") or segment.dry_run
                 or not (in_lesson or pre_lesson_stop)
                 or any(getattr(state, k) != getattr(segment, k) for k in ("idol", "plan", "difficulty", "scenario"))
                 or segment.week != previous.week
-                or not produce_master.lesson_spec(segment.week)):
+                or not produce_master.lesson_spec(eff_week)):
             return False
+        if not i:
+            segment_week = eff_week
         if previous.campaign_origin and previous.campaign_origin == segment.campaign_origin:
             windows.append((segment.started_at, segment.updated_at))
-        pending = _confirmed_lesson(segment)
+        pending = seg_pending
         if pending:
             if (spec.get("turn_type") and pending[1].get("stat")
                     and pending[1].get("stat") != spec.get("turn_type")):
@@ -7521,7 +7560,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             and segment.history[-1].get("screen") == "lesson_or_exam"
             and not segment.history[-1].get("planned_tap")
             and (segment.history[-1].get("recommendation") or {}).get("action") == "handoff_battle"
-            and all(_pre_lesson_transition(ev, segment.week) for ev in segment.history[:-1])
+            and all(_pre_lesson_transition(ev, eff_week) for ev in segment.history[:-1])
         )
         if not only_handoff_after_transitions:
             return False
@@ -7531,13 +7570,20 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
         campaign_state.restore(data_dir, state, expected_id=run_id, interrupted_battle=reward is None)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
+    if segment_week > state.week:
+        state.week = segment_week
+        state.weeks_remaining = max(0, state.total_weeks - state.week)
+        state.weeks_to_exam = (
+            state.weeks_remaining if state.week > state.midterm_week else state.midterm_week - state.week
+        )
     if reward is not None:
         return True
     state.resume_lesson = {**pending[1], "trace_windows": windows, "lesson_limit_up": spec.get("lesson_limit_up", 0),
                            "sp": bool(spec.get("sp") or pending[1].get("sp"))}
     # A later verification-only handoff may have misclassified the icon. Recover the
     # original selected subject's intro, never the current remaining/preview number.
-    intro, cap = _intro_lesson_targets(segment, segment.family or segment.specialty or None)
+    intro_state = segment if segment_week == segment.week else ProduceState.from_dict({**segment.to_dict(), "week": segment_week})
+    intro, cap = _intro_lesson_targets(intro_state, segment.family or segment.specialty or None)
     if (intro and pending[1].get("stat") == battle.get("turn_type") and battle.get("turn_type")
             and (cap or (intro.clear_score == battle.get("clear_score")
                          and intro.clear_score not in segment.stats.values()
@@ -7548,30 +7594,45 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     return True
 
 
+def _effective_lesson_week(state: ProduceState) -> tuple[int, tuple[int, Mapping[str, Any]] | None]:
+    """Return `(effective_week, confirmed_lesson)` advancing 1 stale week when prior schedule corroborated it."""
+    current = _confirmed_lesson(state)
+    if current and produce_master.lesson_spec(state.week) is None and produce_master.lesson_spec(state.week + 1):
+        index, _ = current
+        steps = (produce_master.week_schedule(state.week) or {}).get("steps") or []
+        before = state.history[:index]
+        prior = [i for i, e in enumerate(before) if e.get("screen") == "week_schedule"]
+        if len(prior) >= 2:
+            pick, confirm = (before[i] for i in prior[-2:])
+            if (pick.get("week") == confirm.get("week") == state.week
+                    and pick.get("planned_tap") and confirm.get("planned_tap")
+                    and (pick.get("recommendation") or {}).get("kind") in steps
+                    and (confirm.get("recommendation") or {}).get("kind") == "confirm_selected"
+                    and any(e.get("screen") == "popup_reward" for e in before[prior[-1] + 1:])):
+                return state.week + 1, current
+        if prior:
+            pick = before[prior[-1]]
+            if (pick.get("week") == state.week
+                    and pick.get("planned_tap")
+                    and (pick.get("recommendation") or {}).get("kind") in [*steps, "rest"]
+                    and any(e.get("screen") == "setup_modal" and e.get("planned_tap")
+                            for e in before[prior[-1] + 1:])):
+                return state.week + 1, current
+    return state.week, current
+
+
 def _lesson_context(r: Run, state: ProduceState) -> Mapping[str, Any]:
     """Recover a missing lesson week only from corroborated schedule history."""
     if state.dry_run or state.difficulty != "legend":
         return {}
-    current = _confirmed_lesson(state)
+    eff_week, current = _effective_lesson_week(state)
     if current:
-        index, action = current
-        # After receiving W13 allowance the next schedule can still show the old week.
-        # Require the matching prior action, SELECT, a reward, and a lesson next on the calendar.
-        steps = (produce_master.week_schedule(state.week) or {}).get("steps") or []
-        if produce_master.lesson_spec(state.week) is None and produce_master.lesson_spec(state.week + 1):
-            before = state.history[:index]
-            prior = [i for i, e in enumerate(before) if e.get("screen") == "week_schedule"]
-            if len(prior) >= 2:
-                pick, confirm = (before[i] for i in prior[-2:])
-                if (pick.get("week") == confirm.get("week") == state.week
-                        and pick.get("planned_tap") and confirm.get("planned_tap")
-                        and (pick.get("recommendation") or {}).get("kind") in steps
-                        and (confirm.get("recommendation") or {}).get("kind") == "confirm_selected"
-                        and any(e.get("screen") == "popup_reward" for e in before[prior[-1] + 1:])):
-                    state.week += 1
-                    if state.weeks_to_exam is not None:
-                        state.weeks_to_exam = max(0, state.weeks_to_exam - 1)
-        return action
+        if eff_week > state.week:
+            state.week = eff_week
+            state.weeks_remaining = max(0, state.total_weeks - state.week)
+            if state.weeks_to_exam is not None:
+                state.weeks_to_exam = max(0, state.weeks_to_exam - 1)
+        return current[1]
     # A new live run may begin directly on the lesson after a stopped transition.
     if ((state.week != 1 and not state.campaign_parent) or not exact_idol(state.idol) or not state.history
             or state.history[-1].get("screen") != "lesson_or_exam"
