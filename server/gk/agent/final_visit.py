@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gk.agent.growth import corroborated_stats
@@ -82,6 +83,38 @@ def forecast(st: ProduceState, rest_available: bool, deals: int, *, seed: int = 
     )
 
 
+def _recover_prior_pick(st: ProduceState) -> str | None:
+    """Restore a single unconfirmed W17 first-tap pick from the paused run chain."""
+    if not st.campaign_parent or st.final_visit_confirmed:
+        return None
+    data = st.run_data_dir or master.master_dir().parent
+    seen: set[str] = set()
+    for src in (st.campaign_parent, *reversed(st.campaign_sources)):
+        if not src or src in seen or Path(src).name != src:
+            continue
+        seen.add(src)
+        path = data / "produce" / "runs" / f"{src}.json"
+        if not path.is_file():
+            continue
+        raw = json.loads(path.read_text())
+        if (raw.get("idol") != st.idol or raw.get("dry_run")
+                or (raw.get("campaign_origin") or raw.get("run_id")) != st.campaign_origin):
+            continue
+        for h in reversed(raw.get("history") or ()):
+            tap = h.get("planned_tap")
+            if not tap:
+                continue
+            rec = h.get("recommendation") or {}
+            kind = rec.get("kind")
+            if (h.get("week") == st.week and h.get("screen") == "week_schedule"
+                    and not h.get("dry_run") and kind in (VENUES | {"rest"})
+                    and (rec.get("action") or {}).get("kind") == kind
+                    and LABELS.get(norm(tap.get("label") or "").replace("别", "別")) == kind):
+                return kind
+            return None
+    return None
+
+
 def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deals: int) -> None:
     """Bind a forecast only to today's visible tile. Never reselect on a settling frame."""
     def hold(reason: str) -> None:
@@ -109,16 +142,29 @@ def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deal
     active = {k: o for k, o in tiles.items() if o.el.state != "dim"}
     if not st.rests_left() or (ws.stamina is not None and ws.stamina == ws.max_stamina):
         active.pop("rest", None)
-    badges = [e for e in v.elements if norm(e.text) in ("SELECT", "SELEC", "選択中")]
+    badges = []
+    for e in v.elements:
+        if norm(e.text) not in ("SELECT", "SELEC", "SELEC1", "選択中"):
+            continue
+        if not any(abs(e.centre[0] - b.centre[0]) <= 0.04 and abs(e.centre[1] - b.centre[1]) <= 0.04 for b in badges):
+            badges.append(e)
     selected = {k for k, o in tiles.items() if o.el.state == "selected"}
     if badges:
         badge = badges[0]
-        matches = {k for k, o in active.items() if o.box[0] <= badge.centre[0] <= o.box[0] + o.box[2]
-                   and 0 <= badge.centre[1] - o.point[1] <= 4 * max(o.box[3], badge.box[3])}
-        if len(badges) != 1 or badge.state == "dim" or len(matches) != 1 or (selected and selected != matches):
+        matches = {
+            k for k, o in active.items()
+            if (
+                (o.box[0] < badge.box[0] + badge.box[2] and badge.box[0] < o.box[0] + o.box[2])
+                or abs(badge.centre[0] - o.point[0]) <= max(o.box[2], badge.box[2]) / 2 + 0.02
+            )
+            and 0 <= badge.centre[1] - o.point[1] <= max(0.14, 4 * max(o.box[3], badge.box[3]))
+        }
+        if len(badges) != 1 or len(matches) != 1 or (selected and selected != matches):
             return hold("unverified schedule badge")
         selected = matches
 
+    if selected and len(selected) == 1 and not st.final_visit_pick and not st.final_visit_confirmed:
+        st.final_visit_pick = _recover_prior_pick(st)
     if st.final_visit_pick or selected:
         if not st.final_visit_pick or selected != {st.final_visit_pick} or st.final_visit_pick not in active:
             return hold("waiting for matching venue selection")
