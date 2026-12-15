@@ -69,37 +69,48 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
     def calculate(master, rules, request, setup, model):
         calls.append(request)
         return {"ranked":[]}
-    async def read(want, what):
-        view = NS(ts=time.time()+1, x=.7)
-        assert want(view)
-        return view
+    def make_reader(x, label="削除 100"):
+        async def read(want, what):
+            view = NS(ts=time.time()+1, x=x, label=label)
+            assert want(view)
+            return view
+        return read
     async def step(text):
         pass
     async def scout(run, view, state, deals, guard):
-        if view.x == .7 and run.change:
+        if getattr(run, "change", False) and view.ts > 1:
             state.p_points -= 1
         await asyncio.to_thread(terminal.evaluate, state, [{"kind":"save"}], deals)
-        return {"screen":"consult", "planned_tap":{"label":"exit", "point":[view.x,.5]}}
+        return {"screen":"consult", "planned_tap":{"label":view.label, "point":[view.x,.5]}}
     state = ProduceState("test", terminal_version=1, p_points=150,
                          growth_reading={"growth_pct":{"vo":20,"da":21,"vi":22}})
     guard = NS(classify=lambda v: NS(dangerous=False))
-    old = NS(ts=1, x=.2)
+    old = NS(ts=1, x=.2, label="削除 ©100")
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust, "load", return_value=NS(produce_terminal=calculate)), patch.object(
             produce, "_scout_live_scene", scout):
-        run = NS(scene=read, step=step, change=False)
+        # Minor box shift (<=0.03) and P-coin glyph jitter (`©100` vs `100`) rebind the fresh target.
+        run = NS(scene=make_reader(.22, "削除 100"), step=step, change=False)
         fresh, report = asyncio.run(terminal.scout(run, old, state, 32, guard))
-        assert fresh.ts > 1 and report["planned_tap"]["point"][0] == .7 and len(calls) == 1
+        assert fresh.ts > 1 and report["planned_tap"]["point"][0] == .22 and len(calls) == 1
         asyncio.run(terminal.scout(run, fresh, state, 32, guard))
         assert len(calls) == 1
+        # A large shift (>0.03) rejects the fresh target as a moved/changed offer.
         try:
-            asyncio.run(terminal.scout(NS(scene=read,step=step,change=True), old, state, 32, guard))
+            asyncio.run(terminal.scout(NS(scene=make_reader(.7, "削除 100"), step=step, change=False), old, state, 32, guard))
+        except Failed:
+            pass
+        else:
+            raise AssertionError("shifted offer accepted")
+        # A changed balance on the fresh read fails without recalculating.
+        try:
+            asyncio.run(terminal.scout(NS(scene=make_reader(.22, "削除 100"), step=step, change=True), old, state, 32, guard))
         except Failed:
             pass
         else:
             raise AssertionError("changed balance accepted")
-        assert state.p_points == 150 and len(calls) == 2
+        assert state.p_points == 150 and len(calls) == 3
 
 
 def test_weekly_forecast_worker_survives_activity_confirmation():
@@ -145,17 +156,33 @@ def test_full_shop_drink_prices_three_slots_and_preserves_intent():
     name = "ブーストエキス"
     drink = NS(name=name, price=50, el=NS(state="", kind="tile", text=name, centre=(.2,.3)))
 
-    def run(state, choices, deals):
-        assert choices == [dict(kind="save")] + [
-            dict(kind="drink", name=name, price=50, index=i) for i in range(3)]
-        return dict(best_index=2, ranked=[dict(index=i, mean_grade=v) for i,v in enumerate([50,30,60,60])])
+    # 相談 enforces the live 3/3 P-drink limit (`Pドリンク所持上限`) and never buys shop drinks when full.
+    def run_shop(state, choices, deals):
+        assert choices == [dict(kind="save")]
+        return dict(best_index=0, ranked=[dict(index=0, mean_grade=50)])
 
-    with patch.object(terminal, "evaluate", run):
+    with patch.object(terminal, "evaluate", run_shop):
         ranked, _, options = terminal.shop(st, cs, [], [drink], 4, list)
-    assert [r["replace_slot"] for r in options[1:]] == [0, 1, 2]
-    best, = ranked
-    assert best["resulting_drinks"] == [held[0], name, held[2]]
-    p._remember_replacement(st, best)
+    assert ranked == [] and len(options) == 1
+
+    # Reward drink pickers with 3 held drinks still price all 3 replacement slots and preserve intent.
+    def run_reward(state, choices, deals):
+        assert choices == [dict(kind="save")] + [dict(kind="drink", name=name, index=i) for i in range(3)]
+        return dict(best_index=2, ranked=[
+            dict(index=i, mean_grade=v, delta_vs_base=v - 50, win_rate_vs_base=0.5, paired_se_vs_base=1.0)
+            for i, v in ((2, 60), (3, 60), (0, 50), (1, 30))
+        ])
+
+    with patch.object(terminal, "evaluate", run_reward):
+        reward_rows, _ = terminal.rewards(st, [name], 4, "drink", True)
+    best_row = reward_rows[0]
+    assert best_row.replace_slot == 1 and list(best_row.resulting_drinks) == [held[0], name, held[2]]
+    p._remember_replacement(st, dict(
+        pick=best_row.candidate,
+        replace_slot=best_row.replace_slot,
+        replaced=best_row.replaced,
+        resulting_drinks=list(best_row.resulting_drinks),
+    ))
     st = ProduceState.from_dict(st.to_dict())
     rows = [p.OverflowDrinkRow(i, "held" if i else "received", n, (.7, .1*i), i > 0, n)
             for i, n in enumerate([name, *held])]
@@ -382,20 +409,38 @@ def test_weekly_terminal_stamina_reread_and_hud_guard():
             ],
         }
 
-    # Offline scout_scene on '35145' must hold rather than running terminal with stale stamina=40.
+    # 1. Slash-misread '35145' is decoded cleanly by `_split_hud_stamina_pp` without using stale stamina=40.
+    st_slash = make_state()
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust.load(), "produce_terminal", side_effect=fake_terminal, create=True) if hasattr(
+            terminal._rust.load(), "produce_terminal") else patch.object(terminal, "evaluate", side_effect=AssertionError("unexpected evaluate")):
+        slash_rep = produce.scout_scene(scene_104, st_slash, deals=32, guard=produce.ProduceGuard())
+    assert slash_rep["screen"] == "week_schedule"
+    assert slash_rep["parsed"]["stamina"] == 35 and slash_rep["parsed"]["max_stamina"] == 45
+    assert calls and calls[-1]["stamina"] == 35 and calls[-1]["max_stamina"] == 45
+    calls.clear()
+
+    # 2. When stamina OCR is truly unreadable ('3545', no slash or slash-glyph), offline scout_scene
+    # must hold rather than running terminal with stale stamina=40.
+    scene_unreadable = View(
+        [El(e.kind, e.box, "3545" if e.text == "35145" else e.text, e.state, e.badge, e.tile_class)
+         for e in scene_104.elements],
+        scene_104.ts,
+    )
     st_off = make_state()
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust.load(), "produce_terminal", side_effect=fake_terminal, create=True) if hasattr(
             terminal._rust.load(), "produce_terminal") else patch.object(terminal, "evaluate", side_effect=AssertionError("offline must hold")):
-        off_rep = produce.scout_scene(scene_104, st_off, deals=32, guard=produce.ProduceGuard())
+        off_rep = produce.scout_scene(scene_unreadable, st_off, deals=32, guard=produce.ProduceGuard())
     assert off_rep["screen"] == "week_schedule"
     assert off_rep["recommendation"]["kind"] == "wait_activity"
     assert off_rep["recommendation"]["reason"] == "incomplete week_schedule HUD"
     assert off_rep["planned_tap"] is None
     assert calls == []
 
-    # Live terminal.scout recovers '35/45' via 2x padded crop, evaluates once with stamina=35, and confirms fresh post-sim scene.
+    # 3. Live terminal.scout recovers '35/45' via 2x padded crop, evaluates once with stamina=35, and confirms fresh post-sim scene.
     real_rust = terminal._rust.load()
     fake_rust = type("FakeRust", (), {
         "__getattr__": lambda self, name: getattr(real_rust, name),
@@ -430,7 +475,7 @@ def test_weekly_terminal_stamina_reread_and_hud_guard():
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust, "load", return_value=fake_rust):
-        out_view, live_rep = asyncio.run(terminal.scout(stub_run, scene_104, st_live, 32, produce.ProduceGuard()))
+        out_view, live_rep = asyncio.run(terminal.scout(stub_run, scene_unreadable, st_live, 32, produce.ProduceGuard()))
     assert len(crops) == 1
     assert out_view is scene_105_fresh
     assert len(calls) == 1

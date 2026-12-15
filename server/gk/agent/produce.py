@@ -2205,6 +2205,7 @@ class ProduceState:
     consult_unupgradeable_slots: list[list[int]] = field(default_factory=list)
     consult_last_upgrade_slot: list[int] | None = None
     consult_skip_actions: set[str] = field(default_factory=set)
+    consult_skip_targets: dict[str, set[str]] = field(default_factory=dict)
     tokubetsu_customize_count: int = 0
     tokubetsu_tried_slots: list[list[int]] = field(default_factory=list)
     tokubetsu_target_card: str | None = None
@@ -2395,6 +2396,7 @@ class ProduceState:
         self.consult_unupgradeable_slots.clear()
         self.consult_last_upgrade_slot = None
         self.consult_skip_actions.clear()
+        self.consult_skip_targets.clear()
         self.tokubetsu_customize_count = 0
         self.tokubetsu_tried_slots.clear()
         self.tokubetsu_target_card = None
@@ -2410,6 +2412,12 @@ class ProduceState:
         key = [int(slot[0]), int(slot[1])]
         if key not in self.consult_bought_slots:
             self.consult_bought_slots.append(key)
+
+    def mark_consult_target_unavailable(self, action: str, target: str | None) -> None:
+        if target:
+            self.consult_skip_targets.setdefault(action, set()).add(str(target))
+        else:
+            self.consult_skip_actions.add(action)
 
     def update_from_week(self, ws: WeekStatus) -> None:
         if self.campaign_parent and ws.week is not None and ws.week < self.week:
@@ -3856,24 +3864,131 @@ def _schedule_tile_centre(frame: Any, badge: El) -> list[float] | None:
     if bw <= 0 or bh <= 0:
         return None
     # Look for the enclosed illustration in the tile's white frame. Its width and gap
-    # to the badge scale with that badge, even when the OCR misses the tile's title.
+    # to the badge scale with that badge, even when the OCR misses or truncates the label.
     white = cv2.inRange(frame, (220, 220, 220), (255, 255, 255))
     matches = []
+    max_w = max(2.25 * bw, 0.25)
+    max_gap = max(3 * bh, 0.06)
     for contour in cv2.findContours(white, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
-        if not (1.0 <= w / h <= 1.3 and bw <= w / width <= 2.25 * bw):
+        if not (1.0 <= w / h <= 1.3 and bw <= w / width <= max_w):
             continue
-        if not (x <= bx * width <= x + w and 0 <= by - (y + h) / height <= 3 * bh):
+        if not (x <= bx * width <= x + w and 0 <= by - (y + h) / height <= max_gap):
             continue
         if cv2.contourArea(contour) >= 0.9 * w * h:
             matches.append([(x + w / 2) / width, (y + h / 2) / height])
     return matches[0] if len(matches) == 1 else None
 
 
+_SCHEDULE_BADGE_LABELS = frozenset(("SELECT", "SELEC", "SELECI", "SELEC1", "SELEC!", "選択中"))
+_SCHEDULE_PARTIAL_BADGE_LABELS = _SCHEDULE_BADGE_LABELS | frozenset(("SEL", "SEI", "SELE", "ELECT"))
+_TERMINAL_WEEK_KINDS = frozenset(("outing", "allowance", "consult", "rest", "class", "lesson"))
+
+
+def _is_unsupported_terminal_choice(exc: BaseException) -> bool:
+    """True only when an older gk-py binary rejects class/lesson choices."""
+    if not isinstance(exc, ValueError):
+        return False
+    msg = str(exc)
+    low = msg.lower()
+    return (
+        "unknown variant `lesson`" in msg
+        or "activity menu: unexpected schedule step" in msg
+        or "unsupported choice" in low
+        or "invalidconfig" in low
+    )
+
+
 def _schedule_badge(v: View) -> El | None:
-    badges = [e for e in v.elements if _clean(e.text) in ("SELECT", "SELEC", "選択中")
+    badges = [e for e in v.elements if _clean(e.text).upper() in _SCHEDULE_BADGE_LABELS
               and e.centre[1] >= 0.72]
     return badges[0] if len(badges) == 1 else None
+
+
+def _schedule_partial_badge(v: View, pick: Mapping[str, Any] | None) -> El | None:
+    """Find a truncated `SELECT` badge directly below a saved `last_week_pick` anchor."""
+    if not pick or not pick.get("point"):
+        return None
+    px, py = float(pick["point"][0]), float(pick["point"][1])
+    hits = [
+        e for e in v.elements
+        if _clean(e.text).upper() in _SCHEDULE_PARTIAL_BADGE_LABELS
+        and abs(e.centre[0] - px) <= 0.09
+        and -0.02 <= e.centre[1] - py <= 0.07
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _boxes_overlap(a: Sequence[float], b: Sequence[float]) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def _week_pick_selection_evidence(
+    v: View,
+    ws: WeekStatus,
+    pick: Mapping[str, Any],
+) -> tuple[El | None, El | None, bool]:
+    """Detect selection evidence around a saved `last_week_pick` when its tile label is occluded.
+
+    Returns `(confirm_el, partial_badge, has_tooltip)`.
+    """
+    has_prompt = any("行動を選択" in _clean(e.text) for e in v.elements)
+    has_tooltip = (not has_prompt) and any(
+        e.kind == "button"
+        and e.state != "dim"
+        and e.box[2] >= 0.40
+        and 0.55 <= e.centre[1] <= 0.72
+        and "。" in (e.text or "")
+        for e in v.elements
+    )
+    partial_badge = _schedule_partial_badge(v, pick)
+    pt = pick.get("point")
+    if not pt or len(pt) < 2:
+        return None, partial_badge, has_tooltip
+    px, py = float(pt[0]), float(pt[1])
+    saved_box = pick.get("box")
+    other_boxes = [o.box for o in ws.options]
+
+    # 1. Active `primary` tile/slot directly above the saved anchor (e.g. expanded SP Da.レッスン).
+    primary_hits = [
+        e for e in v.elements
+        if e.kind in ("button", "tile", "icon")
+        and e.state == "primary"
+        and e.text
+        and abs(e.centre[0] - px) <= max(e.box[2] / 2, 0.08)
+        and -0.03 <= py - e.centre[1] <= max(0.14, 1.5 * e.box[3])
+        and not any(_boxes_overlap(e.box, ob) for ob in other_boxes)
+    ]
+    if len(primary_hits) == 1 and (has_tooltip or partial_badge is not None):
+        return primary_hits[0], partial_badge, has_tooltip
+
+    # 2. Partial/truncated label fragment of the saved tile directly at the saved anchor (e.g. `Da.`).
+    prev_label = _clean(str(pick.get("label") or ""))
+    prev_stat = str(pick.get("stat") or "").lower()
+    if has_tooltip and len(prev_label) >= 2:
+        frag_hits = []
+        for e in v.elements:
+            if e.state == "dim" or not e.text or any(_boxes_overlap(e.box, ob) for ob in other_boxes):
+                continue
+            ct = _clean(e.text)
+            if len(ct) < 2:
+                continue
+            matches_prefix = prev_label.startswith(ct) or (
+                bool(prev_stat) and ct.lower().startswith(prev_stat + ".")
+            )
+            if not matches_prefix:
+                continue
+            near_x = (
+                saved_box is not None
+                and len(saved_box) == 4
+                and saved_box[0] - 0.03 <= e.centre[0] <= saved_box[0] + saved_box[2] + 0.03
+            ) or abs(e.centre[0] - px) <= 0.10
+            if near_x and abs(e.centre[1] - py) <= 0.05:
+                frag_hits.append(e)
+        if len(frag_hits) == 1:
+            return frag_hits[0], partial_badge, has_tooltip
+
+    return None, partial_badge, has_tooltip
 
 
 def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
@@ -3923,11 +4038,37 @@ def _matches_banner_title(observed: str, canonical: str) -> bool:
 
 
 def _popup_tiles(v: View) -> list[El]:
-    return [
-        e for e in v.all("tile")
-        if not (e.box[1] >= 0.88 and e.box[2] < 0.14 and e.box[3] < 0.10)
-        and not (e.box[2] < 0.06 or e.box[3] < 0.04)
+    tiles = list(v.all("tile"))
+    if not tiles:
+        return []
+    # Anchor-derived bottom-strip exclusion (aligned with bottom inventory controls or below
+    # popup text content) and relative-area noise filtering so tiny artifacts and bottom-bar
+    # drink slots never mask a real centered reward tile.
+    max_area = max(t.box[2] * t.box[3] for t in tiles)
+    strip_anchors = [
+        e for e in v.elements
+        if e.kind == "button" and e.box[1] > 0.85 and _clean(e.text) in ("+", "＋", "国", "")
     ]
+    content_bottom = max(
+        (e.box[1] + e.box[3] for e in v.elements if e.kind in ("text", "button") and e.box[1] < 0.85),
+        default=0.0,
+    )
+    out: list[El] = []
+    for e in tiles:
+        area = e.box[2] * e.box[3]
+        in_bottom_strip = any(
+            abs(e.centre[1] - a.centre[1]) <= max(e.box[3], a.box[3])
+            for a in strip_anchors
+        )
+        below_content_edge = e.box[1] >= max(content_bottom, 0.88) and area < 0.015
+        if in_bottom_strip and (area < 0.015 or area < 0.35 * max_area):
+            continue
+        if below_content_edge and (e.tile_class == "drink" or area < 0.25 * max_area or area < 0.004):
+            continue
+        if max_area >= 0.01 and area < 0.12 * max_area:
+            continue
+        out.append(e)
+    return out
 
 
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
@@ -4791,10 +4932,13 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                     rec["action"] == "confirm_card" or (same_label and same_receipt and not gift)):
                 report.update(planned_tap=None, recommendation={"action": "wait_reward_transition"})
         return report
-    badge = _schedule_badge(v)
+    badge = _schedule_badge(v) or _schedule_partial_badge(v, state.last_week_pick)
     if badge is not None and hasattr(r, "frame"):
         centre = _schedule_tile_centre(await r.frame(), badge)
         if centre is not None:
+            if state.last_week_pick is not None and state.last_week_pick.get("week") == state.week:
+                state.note_rest(state.last_week_pick.get("kind"))
+                state.last_week_pick = None
             report["recommendation"]["kind"] = "confirm_selected"
             report["planned_tap"] = {"label": badge.text, "point": centre,
                                      "reason": "confirm schedule action on detected tile above SELECT"}
@@ -5008,16 +5152,18 @@ def scout_scene(
             }
             result["planned_tap"] = {"label": exam_opt.label, "point": list(exam_opt.point), "reason": "enter exam"}
             return result
-        # If a schedule tile is already highlighted (`SELECT`/`SELEC`/`選択中` badge below it or
-        # `state == "selected"`), confirm with 2nd tap without re-ranking against flickered stats.
+        # If a schedule tile is already highlighted (`SELECT`/`SELEC`/`SELECI`/`選択中` badge below
+        # it or `state == "selected"`), confirm with 2nd tap without re-ranking against flickered stats.
         selec_el = _schedule_badge(v)
         if selec_el is not None:
-            if st.last_week_pick is not None and st.last_week_pick.get("week") == st.week:
-                st.note_rest(st.last_week_pick.get("kind"))
-            st.last_week_pick = None
             selected = [o for o in ws.options if o.el.box[0] <= selec_el.centre[0] <= o.el.box[0] + o.el.box[2]
                         and o.el.centre[1] <= selec_el.centre[1]]
             if len(selected) == 1:
+                if st.last_week_pick is not None and st.last_week_pick.get("week") == st.week:
+                    st.note_rest(st.last_week_pick.get("kind"))
+                else:
+                    st.note_rest(selected[0].kind)
+                st.last_week_pick = None
                 result["recommendation"] = {"kind": "confirm_selected", "reason": "confirm already-selected schedule tile"}
                 result["planned_tap"] = {"label": selected[0].label, "point": list(selected[0].point),
                                          "reason": "confirm schedule action (2nd tap)"}
@@ -5042,7 +5188,7 @@ def scout_scene(
             }
             return result
         # If tap 1 already picked a schedule tile on this same week, stabilize the 2nd confirmation
-        # tap against minor stat OCR flicker between tap 1 and tap 2.
+        # tap against minor stat OCR flicker or tile-label occlusion between tap 1 and tap 2.
         if (
             state is not None
             and st.last_week_pick is not None
@@ -5064,8 +5210,8 @@ def scout_scene(
                 ),
                 None,
             )
-            st.last_week_pick = None
             if matched_opt is not None:
+                st.last_week_pick = None
                 st.note_rest(matched_opt.kind)
                 result["recommendation"] = {
                     "kind": "confirm_selected",
@@ -5080,9 +5226,51 @@ def scout_scene(
                     "reason": f"confirm schedule action ({matched_opt.label}, 2nd tap)",
                 }
                 return result
+            confirm_el, partial_badge, has_tooltip = _week_pick_selection_evidence(v, ws, st.last_week_pick)
+            if confirm_el is not None:
+                st.last_week_pick = None
+                st.note_rest(prev_kind)
+                result["recommendation"] = {
+                    "kind": "confirm_selected",
+                    "stat": prev_stat,
+                    "label": prev_label or prev_kind,
+                    "reason": f"confirm occluded selected schedule tile ({prev_label or prev_kind})",
+                }
+                result["planned_tap"] = {
+                    "label": confirm_el.text,
+                    "point": list(confirm_el.centre),
+                    "reason": f"confirm schedule action ({prev_label or prev_kind}, 2nd tap)",
+                }
+                return result
+            if partial_badge is not None:
+                st.last_week_pick["waits"] = int(st.last_week_pick.get("waits") or 0) + 1
+                result["recommendation"] = {
+                    "kind": "locate_selected",
+                    "stat": prev_stat,
+                    "label": prev_label or prev_kind,
+                    "reason": f"locate tile above SELECT ({prev_label or prev_kind})",
+                }
+                return result
+            waits = int(st.last_week_pick.get("waits") or 0)
+            if waits < 3:
+                st.last_week_pick["waits"] = waits + 1
+                result["recommendation"] = {
+                    "kind": "wait_week_confirm",
+                    "stat": prev_stat,
+                    "label": prev_label or prev_kind,
+                    "waits": waits + 1,
+                    "reason": (
+                        "selected schedule tile label occluded; waiting for confirmation anchor"
+                        if has_tooltip
+                        else "waiting for previous week_schedule selection confirmation"
+                    ),
+                }
+                return result
+            st.last_week_pick = None
         pick_opts = ws.to_pick_options()
         if pick_opts:
-            if st.terminal_version and kinds <= {"outing", "allowance", "consult", "rest"}:
+            rec = None
+            if st.terminal_version and kinds <= _TERMINAL_WEEK_KINDS:
                 if growth.incomplete_schedule_hud(v, st, ws):
                     result["recommendation"] = {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
                     return result
@@ -5092,9 +5280,12 @@ def scout_scene(
                 try:
                     rec, result["parsed"]["terminal"] = terminal.activity(st, options, deals)
                 except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
-                    result["recommendation"] = {"kind": "wait_activity", "reason": str(exc)}
-                    return result
-            else:
+                    if (kinds & {"class", "lesson"}) and _is_unsupported_terminal_choice(exc):
+                        rec = None
+                    else:
+                        result["recommendation"] = {"kind": "wait_activity", "reason": str(exc)}
+                        return result
+            if rec is None:
                 rec = produce_pick.recommend_week_action(
                     ws.to_status_dict(st),
                     pick_opts,
@@ -5117,12 +5308,15 @@ def scout_scene(
                 lbl = str(rec.action.get("label") or rec.kind)
                 pt = list(rec.action["point"])
                 if state is not None:
+                    box = rec.action.get("box")
                     st.last_week_pick = {
                         "week": st.week,
                         "kind": rec.kind,
                         "stat": rec.stat,
                         "label": lbl,
                         "point": pt,
+                        **({"box": list(box)} if isinstance(box, (list, tuple)) and len(box) == 4 else {}),
+                        "waits": 0,
                     }
                 result["planned_tap"] = {
                     "label": lbl,
@@ -5812,13 +6006,15 @@ def scout_scene(
                 else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
             )
             if "upgrade" not in st.consult_skip_actions and cs.upgrade_el is not None and budget >= up_cost:
+                skip_up = st.consult_skip_targets.get("upgrade") or ()
                 ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
-                if ur and ur[0].delta_vs_base > 0:
-                    option_details["upgrade"] = produce_pick.forecast_fields(ur[0])
+                top_up = next((x for x in ur if x.candidate is not None and x.candidate not in skip_up), None)
+                if top_up is not None and top_up.delta_vs_base > 0:
+                    option_details["upgrade"] = produce_pick.forecast_fields(top_up)
                     actions_ranked.append({
                         "kind": "upgrade",
-                        "target": ur[0].candidate,
-                        "delta_vs_base": round(ur[0].delta_vs_base, 2),
+                        "target": top_up.candidate,
+                        "delta_vs_base": round(top_up.delta_vs_base, 2),
                         "price": up_cost,
                         "label": cs.upgrade_el.text,
                         "point": list(cs.upgrade_el.centre),
@@ -5831,8 +6027,9 @@ def scout_scene(
             )
             # POLICY[DESKTOP-07] Exclude decks at or below six before ranking deletion.
             if "delete" not in st.consult_skip_actions and cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
+                skip_del = st.consult_skip_targets.get("delete") or ()
                 dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
-                top_del = next((x for x in dlr if x.candidate is not None), None)
+                top_del = next((x for x in dlr if x.candidate is not None and x.candidate not in skip_del), None)
                 if top_del is not None and top_del.delta_vs_base > 0:
                     option_details["delete"] = produce_pick.forecast_fields(top_del)
                     actions_ranked.append({
@@ -10202,8 +10399,13 @@ async def produce_play(r: Run) -> str:
                             phase = "modal" if rec.get("action") == "confirm_delete" else "preview"
                             state.pending_delete = (str(rec["delete"]), phase, v.ts)
                         elif rec.get("action") == "cancel_delete":
+                            target = rec.get("target") or (state.consult_delete_request or {}).get("target")
+                            had_request = state.consult_delete_request is not None
                             state.consult_delete_request = None
-                            state.consult_skip_actions.add("delete")
+                            if had_request and target and rec.get("missing_target"):
+                                state.mark_consult_target_unavailable("delete", target)
+                            else:
+                                state.consult_skip_actions.add("delete")
                     elif screen == "setup_modal" and rec.get("modal") == "スキルカード削除確認" and rec.get("delete"):
                         state.consult_delete_request = None
                         if state.delete_card(str(rec["delete"])):

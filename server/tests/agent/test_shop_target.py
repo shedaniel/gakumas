@@ -30,8 +30,12 @@ def test_w13_missing_target_returns_to_shop_without_substituting(monkeypatch):
     monkeypatch.setattr(produce.produce_pick, "rank_deletions", lambda *a, **kw: pytest.fail("repriced partial grid"))
     before = deepcopy(st.deck)
     view = grid()
+    first = produce.scout_scene(view, st)
+    assert first["recommendation"]["action"] == "wait_delete"
+    assert first["planned_tap"] is None
     result = produce.scout_scene(view, st)
     assert result["recommendation"]["action"] == "cancel_delete"
+    assert result["recommendation"]["missing_target"] is True
     assert result["planned_tap"]["point"] == list(view.find("キャンセル").centre)
     assert result["planned_tap"]["missing_delete_target"]
     assert "delete" not in result["recommendation"]
@@ -54,6 +58,7 @@ def test_no_downgrade_when_grid_omits_upgrade_badges(monkeypatch):
     assert produce.scout_scene(grid(), st)["recommendation"]["action"] == "cancel_delete"
     st.consult_delete_request = {"target": "楽観的+", "delta_vs_base": 10, "price": 100}
     view = grid()
+    assert produce.scout_scene(view, st)["recommendation"]["action"] == "wait_delete"
     assert produce.scout_scene(view, st)["recommendation"]["action"] == "cancel_delete"
     view.elements.append(_el("badge", "", *view.find("楽観的", ("tile",)).box))
     assert produce.scout_scene(view, st)["recommendation"]["delete"] == "楽観的+"

@@ -26,6 +26,8 @@ def test_candidate_guard_and_disposable_camera(monkeypatch):
         with pytest.raises(ValueError, match="unexpected native library"):
             APP["safety"]()
         monkeypatch.setitem(APP["safety"].__globals__, "SO", Path(override).resolve())
+    elif not override and APP["SO"].is_symlink():
+        monkeypatch.setitem(APP["safety"].__globals__, "SO", APP["SO"].resolve())
     assert APP["candidate"]()["memories"] == [174,4,172,81]
     assert APP["safety"]()["blocked_probes"] == 5
     assert "verified" in APP["capture_smoke"]()

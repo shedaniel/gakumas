@@ -41,23 +41,36 @@ def plan_delete(view, state, picker, selectable, result):
         if observed == resolve.card_key(target):
             options.append(c.el)
     if options and state._deck_index(target) is not None:
+        request["missing_waits"] = 0
         choice = options[0]
         result["recommendation"] = {"action": "select_delete", "delete": target,
                                     "delta_vs_base": request["delta_vs_base"], "price": request["price"]}
         result["planned_tap"] = {"label": choice.text, "point": list(choice.centre),
                                  "reason": f"preview ranked shop deletion {target}"}
         return
-    cancel(view, result, target)
+    missing_waits = int(request.get("missing_waits") or 0)
+    if missing_waits < 1:
+        request["missing_waits"] = missing_waits + 1
+        result["recommendation"] = {
+            "action": "wait_delete",
+            "target": target,
+            "reason": "ranked target missing in picker, waiting 1 frame",
+        }
+        return
+    cancel(view, result, target, missing_target=True)
 
 
-def cancel(view, result, target):
+def cancel(view, result, target, *, missing_target: bool = False):
     # No tap based on a partial replacement ranking. Return to the shop to
-    # compare the remaining actions without this unavailable service.
+    # compare the remaining actions without this unavailable service/target.
     cancels = [e for e in view.all("button") if norm(e.text) in ("キャンセル", "Xキャンセル", "×キャンセル")
                and e.state == "secondary"]
     if len(cancels) == 1:
-        result["recommendation"] = {"action": "cancel_delete", "target": target,
-                                    "reason": "ranked target unavailable in picker"}
+        rec = {"action": "cancel_delete", "target": target,
+               "reason": "ranked target unavailable in picker"}
+        if missing_target:
+            rec["missing_target"] = True
+        result["recommendation"] = rec
         result["planned_tap"] = {"label": cancels[0].text, "point": list(cancels[0].centre),
                                  "reason": f"cancel because {target} was not verified",
                                  "missing_delete_target": True}

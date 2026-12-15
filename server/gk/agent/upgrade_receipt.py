@@ -12,6 +12,45 @@ def debit_prompt(view):
     return [e for e in view.elements if norm(e.text) == "Pポイントを使用してスキルカードを強化しますか?"]
 
 
+_PREVIEW_PRICE_RE = re.compile(r"[P℗©®?？☃$¥]+(\d+)")
+_COIN_GLYPH_RE = re.compile(r"[P℗©®?？☃$¥]+")
+
+
+def _preview_prices(view, confirm_el):
+    """Read coin-prefixed or confirm-aligned preview price pills without hardcoded coordinates."""
+    prices: list[int] = []
+    seen_boxes: set[tuple[float, float, float, float]] = set()
+    coin_pills = [e for e in view.elements if _COIN_GLYPH_RE.fullmatch(norm(e.text))]
+    for e in view.elements:
+        if m := _PREVIEW_PRICE_RE.fullmatch(norm(e.text)):
+            prices.append(int(m[1]))
+            seen_boxes.add(tuple(e.box))
+    if prices:
+        return prices
+    # Handle split OCR (`button 'P'` + `text '100'`) or bare price pill aligned under `強化`.
+    for e in view.elements:
+        if tuple(e.box) in seen_boxes:
+            continue
+        t = norm(e.text)
+        if not re.fullmatch(r"\d{2,4}", t):
+            continue
+        cx, cy = e.centre
+        near_coin = any(
+            p.box[0] - 0.03 <= cx <= p.box[0] + p.box[2] + 0.03
+            and abs(cy - p.centre[1]) <= max(e.box[3], p.box[3])
+            for p in coin_pills
+        )
+        near_confirm = bool(
+            confirm_el
+            and confirm_el.box[0] - 0.05 <= cx <= confirm_el.box[0] + confirm_el.box[2] + 0.05
+            and confirm_el.box[1] <= cy <= confirm_el.box[1] + max(confirm_el.box[3] * 1.8, 0.10)
+        )
+        if near_coin or near_confirm:
+            prices.append(int(t))
+            seen_boxes.add(tuple(e.box))
+    return prices
+
+
 def plan(view, state, picker, result):
     req = state.consult_upgrade_request
     target = req["target"] if req else None
@@ -23,12 +62,14 @@ def plan(view, state, picker, result):
     if not 0 < view.ts - req["ts"] <= 30:
         return
 
-    def cancel():
+    def cancel(*, missing_target: bool = False):
         control = cancel_button(view)
         if not control:
             return
-        result["recommendation"] = {"action": "cancel_upgrade", "target": target,
-                                    "payment_layer": bool(prompts)}
+        rec = {"action": "cancel_upgrade", "target": target, "payment_layer": bool(prompts)}
+        if missing_target:
+            rec["missing_target"] = True
+        result["recommendation"] = rec
         result["planned_tap"] = {"label": control.text, "point": list(control.centre),
                                  "reason": "cancel unverified upgrade", "missing_upgrade_target": True}
 
@@ -37,10 +78,46 @@ def plan(view, state, picker, result):
         if not prompts and not view.dialog and picker and picker.confirm_el:
             cancel()
         return
-    prices = [int(m[1]) for e in view.elements if (m := re.fullmatch(r"P(\d+)", norm(e.text)))]
+    prices = _preview_prices(view, picker.confirm_el if picker else None) if not prompts else []
     if not prompts and prices != [req["price"]]:
-        cancel()
-        return
+        if prices:
+            cancel()
+            return
+        # On a single frame where OCR drops or garbles the preview price pill (`☃`), do not
+        # immediately abort a verified preview; wait 1 frame or proceed to open the strictly
+        # verified `prompts` payment confirmation modal.
+        verified_preview = bool(
+            phase == "preview"
+            and picker
+            and picker.confirm_enabled
+            and picker.confirm_el
+            and norm(picker.confirm_el.text) == "強化"
+            and resolve.rules_canonical("card", picker.selected_name or "") == target
+            and any(resolve.rules_canonical("card", e.text) == target for e in view.all("text"))
+            and req["price"] == produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
+        )
+        if verified_preview:
+            waits = int(req.get("price_waits") or 0)
+            if waits < 1:
+                req["price_waits"] = waits + 1
+                result["recommendation"] = {
+                    "action": "wait_upgrade",
+                    "target": target,
+                    "reason": "preview price pill dropped, waiting 1 frame",
+                }
+                return
+        else:
+            waits = int(req.get("price_waits") or 0)
+            if phase == "tile" and waits < 1 and picker and not picker.confirm_enabled:
+                req["price_waits"] = waits + 1
+                result["recommendation"] = {
+                    "action": "wait_upgrade",
+                    "target": target,
+                    "reason": "tile price pill dropped, waiting 1 frame",
+                }
+                return
+            cancel()
+            return
     if prompts:
         if len(prompts) != 1 or phase != "payment":
             return
@@ -80,9 +157,22 @@ def plan(view, state, picker, result):
             x, y, w, h = e.box
             if not any(x <= b.centre[0] <= x+w and y <= b.centre[1] <= y+h for b in view.all("badge")):
                 tiles.append(e)
+        if not tiles:
+            missing_waits = int(req.get("missing_waits") or 0)
+            if missing_waits < 1:
+                req["missing_waits"] = missing_waits + 1
+                result["recommendation"] = {
+                    "action": "wait_upgrade",
+                    "target": target,
+                    "reason": "ranked upgrade target missing in picker, waiting 1 frame",
+                }
+                return
+            cancel(missing_target=True)
+            return
         if len(tiles) != 1:
             cancel()
             return
+        req["missing_waits"] = 0
         button, action = tiles[0], "select_upgrade"
     else:
         if not picker.confirm_enabled:
@@ -92,6 +182,7 @@ def plan(view, state, picker, result):
                 or not any(resolve.rules_canonical("card", e.text) == target for e in view.all("text"))):
             cancel()
             return
+        req["price_waits"] = 0
         button, action = picker.confirm_el, "preview_upgrade"
     result["recommendation"] = {"upgrade": target, "action": action, "price": req["price"]}
     result["planned_tap"] = {"label": button.text, "point": list(button.centre),
@@ -101,7 +192,12 @@ def plan(view, state, picker, result):
 def record(state, rec, ts):
     action = rec.get("action")
     if action in ("select_upgrade", "preview_upgrade"):
-        state.consult_upgrade_request.update(ts=ts, phase="preview" if action == "select_upgrade" else "payment")
+        state.consult_upgrade_request.update(
+            ts=ts,
+            phase="preview" if action == "select_upgrade" else "payment",
+            price_waits=0,
+            missing_waits=0,
+        )
     elif action == "pay_upgrade":
         state.consult_upgrade_request = None
         if state.upgrade_card(rec["upgrade"]):
@@ -111,5 +207,9 @@ def record(state, rec, ts):
         if rec.get("payment_layer"):
             state.consult_upgrade_request.update(ts=ts, phase="backout")
         else:
+            target = rec.get("target") or (state.consult_upgrade_request or {}).get("target")
             state.consult_upgrade_request = None
-            state.consult_skip_actions.add("upgrade")
+            if target and rec.get("missing_target"):
+                state.mark_consult_target_unavailable("upgrade", target)
+            else:
+                state.consult_skip_actions.add("upgrade")

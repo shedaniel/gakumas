@@ -109,6 +109,7 @@ def comparison_inputs(state, choices, deals):
 def evaluate(state, choices, deals):
     setup, request, key = comparison_inputs(state, choices, deals)
     session = _session.get()
+    prev_miss = session["miss"] if session is not None else False
     if session is not None:
         session["keys"].append(key)
         if key in session["cache"]:
@@ -117,11 +118,18 @@ def evaluate(state, choices, deals):
             from gk.agent.actions import Failed
             raise Failed("campaign inputs changed during calculation")
         session["miss"] = True
-    model = _rust.resolve_policy_model(None, all_plans=True)
-    if model is None:
-        raise ValueError("missing rollout model")
-    report = _rust.load().produce_terminal(str(master.master_dir()), str(rulelang.rules_dir()),
-                                           json.dumps(request), json.dumps(setup), model)
+    try:
+        model = _rust.resolve_policy_model(None, all_plans=True)
+        if model is None:
+            raise ValueError("missing rollout model")
+        report = _rust.load().produce_terminal(str(master.master_dir()), str(rulelang.rules_dir()),
+                                               json.dumps(request), json.dumps(setup), model)
+    except Exception:
+        if session is not None:
+            if session["keys"] and session["keys"][-1] == key:
+                session["keys"].pop()
+            session["miss"] = prev_miss
+        raise
     report.update(choices=choices, seeds=request["seeds"], horizon=state.total_weeks,
                   assumptions=["prior support events and passive counts unavailable",
                                "five initial redraws less recorded uses", "inventory memory inference"])
@@ -155,6 +163,8 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                 continue
             choices.append(choice)
             options.append(option)
+    skip_targets = getattr(state, "consult_skip_targets", None) or {}
+    card_db = rulelang.card_db()
     for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
                                  ("delete", cs.delete_el, cs.delete_cost)):
         if (kind in state.consult_skip_actions or not control or control.state in ("disabled", "dim")
@@ -164,11 +174,18 @@ def shop(state, cs, cards, drinks, deals, slot_key):
             raise ValueError("unverified service price")
         if price > state.p_points:
             continue
+        skipped = skip_targets.get(kind) or ()
         for name in dict.fromkeys(state.deck):
+            if name in skipped:
+                continue
             if name in state.custom_cards and state.deck.count(name) > 1:
                 continue
-            if kind == "upgrade" and (name.endswith("+") or name+"+" not in rulelang.card_db()):
+            if kind == "upgrade" and (name.endswith("+") or name+"+" not in card_db):
                 continue
+            if kind == "delete":
+                card_info = card_db.get(name) or card_db.get(name.removesuffix("+")) or {}
+                if card_info.get("type") == "trouble":
+                    continue
             choices.append(dict(kind=kind, index=state.deck.index(name), price=price))
             options.append(dict(kind=kind, target=name, price=price, label=control.text, point=list(control.centre)))
     report = evaluate(state, choices, deals)
@@ -235,8 +252,20 @@ def deck_actions(state, actions, deals, skip):
             r["win_rate_vs_base"], r["paired_se_vs_base"]) for r in report["ranked"]], report
 
 
+def _activity_choice(option: dict) -> dict:
+    kind = option["kind"]
+    if kind == "lesson":
+        stat = option.get("stat")
+        if not stat:
+            raise ValueError("lesson choice missing stat")
+        return {"kind": "lesson", "stat": stat, "sp": bool(option.get("sp"))}
+    if kind == "class":
+        return {"kind": "activity", "name": "class"}
+    return {"kind": "activity", "name": kind}
+
+
 def activity(state, options, deals):
-    report = evaluate(state, [dict(kind="activity", name=o["kind"]) for o in options], deals)
+    report = evaluate(state, [_activity_choice(o) for o in options], deals)
     ranked = []
     for row in report["ranked"]:
         option = options[row["index"]]

@@ -41,7 +41,11 @@ def indexed_forecast(st, rest_available, deals):
     # The unchanged reference is a measurement, not a selectable venue.
     ranked = sorted(
         (row for row in rows if row["index"] != 0),
-        key=lambda row: (bool(row.get("eliminated")), -row["mean_grade"], -len(row["grades"])),
+        key=lambda row: (
+            bool(row.get("eliminated")),
+            -float(row["mean_grade"] if "mean_grade" in row else statistics.mean(row["grades"])),
+            -len(row["grades"]),
+        ),
     )
     winner, *others = ranked
     if winner.get("eliminated"):
