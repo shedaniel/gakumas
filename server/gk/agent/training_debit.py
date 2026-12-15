@@ -1,6 +1,8 @@
 """Exact P-point confirmation for a controller-selected training enhancement."""
 from __future__ import annotations
 
+import re
+
 from gk.agent import training
 from gk.agent.scene import norm
 from gk.exam import resolve, _rust
@@ -38,8 +40,11 @@ def confirmed_visit(state):
         if not confirming and (
             event.get("screen") == "consult"
             or (
-                event.get("screen") in ("reopen", "setup_modal", "setup_wizard")
-                and norm((event["planned_tap"] or {}).get("label", "")) in ("プロデュース中", "プロデュース再開", "再開する")
+                event.get("screen") in ("lobby", "reopen", "scenario_select", "setup_modal", "setup_wizard")
+                and bool(re.fullmatch(
+                    r"プロデュース中(?:\d+週目)?|プロデュース再開|再開する",
+                    norm((event["planned_tap"] or {}).get("label", "")),
+                ))
             )
         ):
             continue

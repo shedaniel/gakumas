@@ -6881,7 +6881,17 @@ def scout_scene(
                 "memory_generated": st.memory_generated,
             }
             return result
-        btn = _find_exact_or_contains(v, ("プロデュース中", "プロデュース"), ("button", "text"))
+        btn = next(
+            (
+                e
+                for kind in ("button", "text")
+                for e in v.elements
+                if e.kind == kind and re.fullmatch(r"プロデュース中(?:\d+週目)?", _clean(e.text))
+            ),
+            None,
+        )
+        if btn is None and not st.campaign_parent:
+            btn = _find_exact_or_contains(v, ("プロデュース",), ("button", "text"))
         if btn is not None:
             prior = next((event for event in reversed(st.history) if event.get("planned_tap")), {})
             if (prior.get("screen") == "lobby" and (prior.get("recommendation") or {}).get("action") == "enter_produce"
@@ -7317,15 +7327,23 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
 _REOPEN_LABELS = {"プロデュース中", "プロデュース再開", "再開する"}
 
 
+def _is_reopen_label(label: str) -> bool:
+    c = _clean(label)
+    return c in _REOPEN_LABELS or bool(re.fullmatch(r"プロデュース中(?:\d+週目)?", c))
+
+
 def _campaign_reopen(view: View) -> bool:
-    labels = {_clean(e.text) for e in view.elements}
-    return bool(labels & {"プロデュース中", "プロデュース再開"})
+    for e in view.elements:
+        c = _clean(e.text)
+        if c == "プロデュース再開" or re.fullmatch(r"プロデュース中(?:\d+週目)?", c):
+            return True
+    return False
 
 
 def _campaign_week_matches(view: View, opening: str, state: ProduceState) -> bool:
     if opening not in ("reopen", "week_schedule"):
         return True
-    visible = {int(m[1]) for el in view.elements if (m := re.fullmatch(r"(\d+)週目", _clean(el.text)))}
+    visible = {int(m[1]) for el in view.elements if (m := re.fullmatch(r"(?:プロデュース中)?(\d+)週目", _clean(el.text)))}
     return not visible or visible in ({state.week}, {state.week + 1})
 
 
@@ -8392,7 +8410,7 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
 
     reopened = bool(
         getattr(state, "_reopened_from_title", False)
-        or any(_clean((ev.get("planned_tap") or {}).get("label") or "") in _REOPEN_LABELS for ev in state.history)
+        or any(_is_reopen_label((ev.get("planned_tap") or {}).get("label") or "") for ev in state.history)
     )
     if not reopened:
         return False
@@ -8401,7 +8419,7 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
             or cs.customize_el is None or cs.customize_el.state != "dim" or cs.p_points is None):
         return False
     if any(
-        ev.get("planned_tap") and _clean((ev["planned_tap"] or {}).get("label") or "") not in _REOPEN_LABELS
+        ev.get("planned_tap") and not _is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
         for ev in state.history
     ):
         return False
@@ -9013,12 +9031,20 @@ async def produce_play(r: Run) -> str:
             if _campaign_reopen(v) and not dry_run:
                 if not state.campaign_parent:
                     return "stopped safely: missing matching campaign checkpoint"
-                if _clean(str((report.get("planned_tap") or {}).get("label") or "")) not in _REOPEN_LABELS:
+                planned_label = str((report.get("planned_tap") or {}).get("label") or "")
+                prior_tap = next((ev for ev in reversed(state.history) if ev.get("planned_tap")), {})
+                waiting_reopen = (
+                    report.get("planned_tap") is None
+                    and (report.get("recommendation") or {}).get("action") == "wait_start"
+                    and _is_reopen_label(str((prior_tap.get("planned_tap") or {}).get("label") or ""))
+                )
+                if not _is_reopen_label(planned_label) and not waiting_reopen:
                     return "stopped safely: ambiguous resume control"
             elif (resume_id or state.campaign_parent) and not state.post_produce and screen in (
                     "lobby", "scenario_select", "setup_wizard"):
-                # A transient title during the fade out of PERFECT can look like scenario selection.
-                if screen == "scenario_select" and no_tap_streak < 2:
+                # A transient title during the fade out of PERFECT can look like scenario selection,
+                # and Home can flicker briefly before reopening settles.
+                if screen in ("lobby", "scenario_select") and no_tap_streak < 2:
                     no_tap_streak += 1
                     _align_poll_ts(r, v)
                     await asyncio.sleep(SETTLE_FAST_S)
