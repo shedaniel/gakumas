@@ -219,6 +219,7 @@ pub struct DistillModel {
 pub struct PoolVocabMap {
     card_to_vocab: Arc<Vec<u32>>,
     model_id: u64,
+    pool_id: u64,
     proj_local: Option<Arc<AlignedF32Vec>>,
     card_to_local: Option<Arc<Vec<u16>>>,
     oov_slot: usize,
@@ -317,6 +318,7 @@ impl PoolVocabMap {
         Self {
             card_to_vocab: Arc::new(card_to_vocab),
             model_id: model.model_id,
+            pool_id: pool.pool_id(),
             proj_local,
             card_to_local: None,
             oov_slot: pool.len(),
@@ -339,6 +341,7 @@ impl PoolVocabMap {
         Self {
             card_to_vocab: Arc::new(card_to_vocab),
             model_id: model.model_id,
+            pool_id: pool.pool_id(),
             proj_local,
             card_to_local,
             oov_slot: pool.len(),
@@ -358,7 +361,10 @@ impl PoolVocabMap {
         active_cards: &[CardId],
         model: &DistillModel,
     ) -> Self {
-        if self.model_id != model.model_id || self.card_to_vocab.len() != pool.len() {
+        if self.model_id != model.model_id
+            || self.pool_id != pool.pool_id()
+            || self.card_to_vocab.len() != pool.len()
+        {
             return Self::build_compact(pool, active_cards, model);
         }
         if pool.len() <= MAX_LOCAL_PROJ_CARDS {
@@ -369,6 +375,7 @@ impl PoolVocabMap {
             return Self {
                 card_to_vocab: Arc::clone(&self.card_to_vocab),
                 model_id: self.model_id,
+                pool_id: self.pool_id,
                 proj_local,
                 card_to_local: None,
                 oov_slot: pool.len(),
@@ -379,6 +386,7 @@ impl PoolVocabMap {
         Self {
             card_to_vocab: Arc::clone(&self.card_to_vocab),
             model_id: self.model_id,
+            pool_id: self.pool_id,
             proj_local,
             card_to_local,
             oov_slot: pool.len(),
@@ -398,6 +406,7 @@ impl PoolVocabMap {
         Self {
             card_to_vocab: Arc::new(card_to_vocab),
             model_id: model.model_id,
+            pool_id: pool.pool_id(),
             proj_local: None,
             card_to_local: None,
             oov_slot: pool.len(),
@@ -428,7 +437,9 @@ impl PoolVocabMap {
 
     #[inline]
     pub(crate) fn matches_model_and_pool(&self, model: &DistillModel, pool: &CardPool) -> bool {
-        self.model_id == model.model_id && self.card_to_vocab.len() == pool.len()
+        self.model_id == model.model_id
+            && self.pool_id == pool.pool_id()
+            && self.card_to_vocab.len() == pool.len()
     }
 }
 

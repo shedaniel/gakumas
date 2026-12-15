@@ -2314,3 +2314,132 @@ fn adaptive_race_config_formula_and_early_elimination() {
         r_late_base.total_rollouts
     );
 }
+
+#[test]
+fn search_workspace_rejects_stale_cache_across_equal_length_distinct_pools() {
+    use std::sync::Arc;
+    use gk_exam::{CardPool, ExamRng, SearchWorkspace};
+
+    let vocab_names = vec![
+        "card_a".to_string(),
+        "card_b".to_string(),
+        "card_c".to_string(),
+        "card_d".to_string(),
+        "card_e".to_string(),
+        "card_f".to_string(),
+    ];
+    let mut full_vocab = vec!["?".to_string()];
+    full_vocab.extend(vocab_names.iter().cloned());
+    let nv = full_vocab.len();
+    let emb_dim = 16usize;
+    let h1 = 128usize;
+    let h2 = 64usize;
+    let nin = N_DENSE + 3 * emb_dim;
+    let mut prng = Rng::seed_from_u64(0x57a1e_cace);
+    let mut next_w = || ((prng.next_u64() % 1000) as f32 / 1000.0 - 0.5) * 0.2;
+    let model = DistillModel::from_raw_arrays(
+        full_vocab,
+        &(0..nv * emb_dim).map(|_| next_w()).collect::<Vec<_>>(),
+        nv,
+        emb_dim,
+        &(0..nin * h1).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h1).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h1 * h2).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h2).map(|_| next_w()).collect::<Vec<_>>(),
+        &(0..h2).map(|_| next_w()).collect::<Vec<_>>(),
+        0.05,
+        &vec![0.0; N_DENSE],
+        &vec![1.0; N_DENSE],
+        0.0,
+        100.0,
+        N_DENSE,
+        h1,
+        h2,
+        true,
+    )
+    .expect("build synthetic 128x64 model");
+
+    let cfg = SearchConfig {
+        budget_s: 0.0,
+        max_rollouts: Some(12),
+        workers: 1,
+        seed: 77,
+        collect_traces: false,
+        ..Default::default()
+    };
+
+    // 1. Small distinct pools of equal length (<= 256 cards)
+    let deck1 = vec![
+        mk_card(&vocab_names[0], "センス", 1, vec![score_eff(25)]),
+        mk_card(&vocab_names[1], "センス", 1, vec![score_eff(10)]),
+        mk_card(&vocab_names[2], "センス", 1, vec![score_eff(15)]),
+    ];
+    let deck2 = vec![
+        mk_card(&vocab_names[3], "センス", 1, vec![score_eff(10)]),
+        mk_card(&vocab_names[4], "センス", 1, vec![score_eff(45)]),
+        mk_card(&vocab_names[5], "センス", 1, vec![score_eff(15)]),
+    ];
+    let mut rng1 = Rng::seed_from_u64(901);
+    let mut rng2 = Rng::seed_from_u64(902);
+    let mut s1 = new_state(&deck1, &[1.0; 6], 30, &mut rng1, Some(30), None, true);
+    let mut s2 = new_state(&deck2, &[1.0; 6], 30, &mut rng2, Some(30), None, true);
+    assert_eq!(s1.pool.len(), s2.pool.len());
+    assert_ne!(s1.pool.pool_id(), s2.pool.pool_id());
+
+    let mut ws = SearchWorkspace::new(Some(&model));
+    let ws1 = ws.evaluate(&s1, &cfg, Some(&model));
+    let ws2 = ws.evaluate(&s2, &cfg, Some(&model));
+    let fresh1 = evaluate(&s1, &cfg, Some(&model));
+    let fresh2 = evaluate(&s2, &cfg, Some(&model));
+    assert_ne!(fresh1.actions[0].mean.to_bits(), fresh2.actions[0].mean.to_bits());
+    assert_eq!(ws1.best_action, fresh1.best_action);
+    assert_eq!(ws1.actions.len(), fresh1.actions.len());
+    for (a, b) in ws1.actions.iter().zip(&fresh1.actions) {
+        assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+    }
+    assert_eq!(ws2.best_action, fresh2.best_action);
+    for (a, b) in ws2.actions.iter().zip(&fresh2.actions) {
+        assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+    }
+
+    // 2. Large (> 256) extended pools of equal length with distinct custom cards
+    let mut lib = BTreeMap::new();
+    for i in 0..270 {
+        let name = if i < vocab_names.len() {
+            vocab_names[i].clone()
+        } else {
+            format!("大域カード_{i}")
+        };
+        lib.insert(name.clone(), mk_card(&name, "センス", 1, vec![score_eff(10)]));
+    }
+    let base_pool = CardPool::from_lib(&lib);
+    let c1 = mk_card(&vocab_names[0], "センス", 0, vec![score_eff(60)]);
+    let c2 = mk_card(&vocab_names[4], "センス", 0, vec![score_eff(75)]);
+    let (p1, ids1) = base_pool.extend_from_base_with_ids(&[c1, lib[&vocab_names[1]].clone(), lib[&vocab_names[2]].clone()]);
+    let (p2, ids2) = base_pool.extend_from_base_with_ids(&[c2, lib[&vocab_names[3]].clone(), lib[&vocab_names[5]].clone()]);
+    assert_eq!(p1.len(), p2.len());
+    assert_ne!(p1.pool_id(), p2.pool_id());
+    s1.pool = Arc::new(p1);
+    s1.cards = ids1.iter().copied().collect();
+    s2.pool = Arc::new(p2);
+    s2.cards = ids2.iter().copied().collect();
+    s1.hand = vec![0, 1].into();
+    s1.deck = vec![2].into();
+    s1.discard.clear();
+    s2.hand = vec![0, 1].into();
+    s2.deck = vec![2].into();
+    s2.discard.clear();
+
+    let mut ws_large = SearchWorkspace::new(Some(&model));
+    let wsl1 = ws_large.evaluate(&s1, &cfg, Some(&model));
+    let wsl2 = ws_large.evaluate(&s2, &cfg, Some(&model));
+    let fl1 = evaluate(&s1, &cfg, Some(&model));
+    let fl2 = evaluate(&s2, &cfg, Some(&model));
+    assert_ne!(fl1.actions[0].mean.to_bits(), fl2.actions[0].mean.to_bits());
+    for (a, b) in wsl1.actions.iter().zip(&fl1.actions) {
+        assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+    }
+    for (a, b) in wsl2.actions.iter().zip(&fl2.actions) {
+        assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+    }
+}

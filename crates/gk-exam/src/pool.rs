@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use gk_rules::{Card, CardType, Effect, Resource, ValueSource};
+
+static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Precomputed per-card summary used by the search heuristic (`search::value_timed`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -104,6 +107,7 @@ struct BasePool {
 #[derive(Debug)]
 pub struct CardPool {
     base: Arc<BasePool>,
+    pool_id: u64,
     extra_cards: Vec<Card>,
     extra_first_genki_idx: Vec<Option<usize>>,
     extra_eval_info: Vec<CardEvalInfo>,
@@ -117,6 +121,7 @@ impl Clone for CardPool {
     fn clone(&self) -> Self {
         Self {
             base: Arc::clone(&self.base),
+            pool_id: self.pool_id,
             extra_cards: self.extra_cards.clone(),
             extra_first_genki_idx: self.extra_first_genki_idx.clone(),
             extra_eval_info: self.extra_eval_info.clone(),
@@ -206,6 +211,7 @@ impl CardPool {
                 all_upgraded,
                 basic_cards,
             }),
+            pool_id: NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed),
             extra_cards: Vec::new(),
             extra_first_genki_idx: Vec::new(),
             extra_eval_info: Vec::new(),
@@ -267,19 +273,25 @@ impl CardPool {
             out.extra_upgrade_of[idx - base_len] = upg;
         }
 
+        let mut override_changed = false;
         if any_new_plus_name {
             for idx in 0..newly_added_start {
                 let cid = CardId(idx as u16);
-                if out.upgrade_of(cid).is_none() {
-                    if let Some(upg) = resolve_upgrade(out.get(cid), |name| out.id_by_name(name)) {
+                let cur_upg = out.upgrade_of(cid);
+                if let Some(upg) = resolve_upgrade(out.get(cid), |name| out.id_by_name(name)) {
+                    if Some(upg) != cur_upg {
                         if idx < base_len {
                             out.base_upgrade_overrides.insert(cid, upg);
                         } else {
                             out.extra_upgrade_of[idx - base_len] = Some(upg);
                         }
+                        override_changed = true;
                     }
                 }
             }
+        }
+        if total_len > newly_added_start || override_changed {
+            out.pool_id = NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed);
         }
 
         (out, ids)
@@ -312,8 +324,14 @@ impl CardPool {
         self.extra_first_genki_idx.push(first_genki);
         self.extra_eval_info.push(info);
         self.extra_upgrade_of.push(upg);
+        self.pool_id = NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed);
         self.flat_cards = OnceLock::new();
         id
+    }
+
+    #[inline]
+    pub fn pool_id(&self) -> u64 {
+        self.pool_id
     }
 
     #[inline]
@@ -354,12 +372,12 @@ impl CardPool {
         let idx = id.0 as usize;
         let base_len = self.base.upgrade_of.len();
         if idx < base_len {
-            let base_upg = self.base.upgrade_of[idx];
-            if base_upg.is_some() || self.base_upgrade_overrides.is_empty() {
-                base_upg
-            } else {
-                self.base_upgrade_overrides.get(&id).copied()
+            if !self.base_upgrade_overrides.is_empty() {
+                if let Some(&upg) = self.base_upgrade_overrides.get(&id) {
+                    return Some(upg);
+                }
             }
+            self.base.upgrade_of[idx]
         } else {
             self.extra_upgrade_of[idx - base_len]
         }
@@ -635,5 +653,41 @@ mod tests {
             &actual_pool,
             &["眠気", &sample.name, "テスト固有カード"],
         );
+    }
+
+    #[test]
+    fn pool_id_tracks_structural_distinctness_and_direct_upgrade_precedence() {
+        let mut lib = BTreeMap::new();
+        let kata_base = make_card("スト一リ", false, 1, vec![]);
+        let kata_alt_plus = make_card("ストーリ+", true, 1, vec![]);
+        let card_a = make_card("カードA", false, 1, vec![]);
+        lib.insert(kata_base.name.clone(), kata_base.clone());
+        lib.insert(kata_alt_plus.name.clone(), kata_alt_plus);
+        lib.insert(card_a.name.clone(), card_a.clone());
+
+        let base_pool = CardPool::from_lib(&lib);
+        assert_eq!(base_pool.pool_id(), base_pool.clone().pool_id());
+        // Extending solely with an already-present base card preserves pool_id.
+        let noop_extend = base_pool.extend_from_base(&[card_a]);
+        assert_eq!(noop_extend.pool_id(), base_pool.pool_id());
+
+        // Adding direct "スト一リ+" overrides base's alt "ストーリ+" fallback identically to CardPool::build.
+        let direct_plus = make_card("スト一リ+", true, 1, vec![]);
+        let (built, built_ids) = CardPool::build(&[direct_plus.clone()], &lib);
+        let (extended, ext_ids) = base_pool.extend_from_base_with_ids(&[direct_plus]);
+        assert_ne!(extended.pool_id(), base_pool.pool_id());
+        assert_eq!(built_ids, ext_ids);
+        assert_pools_bit_exact(&built, &extended, &["スト一リ", "ストーリ+", "スト一リ+"]);
+
+        // Two distinct custom pools of identical length get distinct pool_ids.
+        let custom_b1 = make_card("固有カード", false, 1, vec![]);
+        let custom_b2 = make_card("固有カード", false, 2, vec![]);
+        let p1 = base_pool.extend_from_base(&[custom_b1]);
+        let mut p2 = base_pool.extend_from_base(&[custom_b2]);
+        assert_eq!(p1.len(), p2.len());
+        assert_ne!(p1.pool_id(), p2.pool_id());
+        let before_mut = p2.pool_id();
+        p2.add_card(make_card("さらにもう一枚", false, 1, vec![]));
+        assert_ne!(p2.pool_id(), before_mut);
     }
 }

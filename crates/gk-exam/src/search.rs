@@ -3395,6 +3395,16 @@ fn effects_may_read_deck(effects: &[Effect]) -> bool {
                     return true;
                 }
             }
+            Effect::Trigger(td) => {
+                if effects_may_read_deck(&td.then) {
+                    return true;
+                }
+            }
+            Effect::Replay { event, .. } => {
+                if effects_may_read_deck(&event.data().then) {
+                    return true;
+                }
+            }
             _ => {}
         }
     }
@@ -3491,7 +3501,12 @@ fn race_worker(
     let mut det_terminal: Vec<Option<(f64, f64, SmallVec<[i64; 2]>)>> = vec![None; nc];
     let hidden_n = s.deck.len().saturating_sub(s.known);
     let mut deck_after_shuffle: SmallVec<[usize; 32]> = SmallVec::new();
-    let first_elim_round = if elim0 % 2 == 0 { elim0 } else { elim0 + 1 };
+    let min_elim = elim0.max(2);
+    let first_elim_round = if min_elim % 2 == 0 {
+        min_elim
+    } else {
+        min_elim + 1
+    };
 
     let mut done_n = 0usize;
     let mut rounds = 0usize;
