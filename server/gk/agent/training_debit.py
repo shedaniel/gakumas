@@ -117,6 +117,7 @@ def _measured_cost(view, state, step, frame):
 def receipt_lines(view):
     """Build a separate guard view from adjacent fragments of a catalogued card effect."""
     from dataclasses import replace
+    from gk.agent import supply
     from gk.exam import customs
 
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
@@ -136,6 +137,8 @@ def receipt_lines(view):
     # A leading horizontal stroke may disappear at the tile boundary. Require
     # the complete independent title and reject a different recognised card.
     edits = {}
+    entry = catalog[customs.fold(name)]
+    option_labels = {norm(opt["label"]) for opt in entry.get("options") or () if opt.get("label")}
     prompt_el = _only(view, PROMPT)
     after_el = _only(view, "実行後")
     if prompt_el is not None and after_el is not None:
@@ -152,6 +155,28 @@ def receipt_lines(view):
                         and abs(e.centre[1] - fee_el.centre[1]) < fee_el.box[3]
                         and 0 <= fee_el.box[0] - (e.box[0] + e.box[2]) <= 0.10):
                     edits[id(e)] = []
+            opt_frags = sorted(
+                (
+                    e for e in view.elements
+                    if e.kind == "text" and not e.state
+                    and prompt_el.centre[1] < e.centre[1] < fee_el.box[1]
+                    and abs(e.centre[0] - fee_el.centre[0]) < 0.25
+                    and not norm(e.text).isdigit() and norm(e.text) != "P"
+                ),
+                key=lambda e: (e.centre[1], e.centre[0]),
+            )
+            if len(opt_frags) >= 2:
+                joined_opt = "".join(norm(f.text) for f in opt_frags)
+                if joined_opt in option_labels:
+                    ux0 = min(f.box[0] for f in opt_frags)
+                    uy0 = min(f.box[1] for f in opt_frags)
+                    ux1 = max(f.box[0] + f.box[2] for f in opt_frags)
+                    uy1 = max(f.box[1] + f.box[3] for f in opt_frags)
+                    edits[id(opt_frags[0])] = [
+                        replace(opt_frags[0], text=joined_opt, box=(ux0, uy0, ux1 - ux0, uy1 - uy0))
+                    ]
+                    for part in opt_frags[1:]:
+                        edits[id(part)] = []
     for e in view.elements:
         if norm(e.text) == "「メ二ュー>設定」からいつでも変更できます。":
             edits[id(e)] = [replace(e, text="「メニュー>設定」からいつでも変更できます。")]
@@ -166,7 +191,6 @@ def receipt_lines(view):
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
-    entry = catalog[customs.fold(name)]
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
     fragments = text[text.index(title)+1:]
     for i, first in enumerate(fragments):
@@ -181,6 +205,7 @@ def receipt_lines(view):
             continue
         if joined in effects:
             continue
+        matched = False
         prev = first
         for j, nxt in enumerate(fragments[i+1:], i+1):
             if not 0 < nxt.centre[1]-prev.centre[1] <= 1.5 * max(prev.box[3], nxt.box[3]):
@@ -190,10 +215,15 @@ def receipt_lines(view):
                 edits[id(first)] = [replace(first, text=joined)]
                 for part in fragments[i+1:j+1]:
                     edits[id(part)] = []
+                matched = True
                 break
             if not any(line.startswith(joined) for line in effects):
                 break
             prev = nxt
+        if not matched:
+            fuzzy = [target for target in effects if supply.effect_matches(norm(first.text), target)]
+            if len(fuzzy) == 1:
+                edits[id(first)] = [replace(first, text=fuzzy[0])]
     elements = [part for e in view.elements for part in edits.get(id(e), [e])]
     return replace(view, elements=elements)
 
