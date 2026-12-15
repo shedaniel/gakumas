@@ -8063,6 +8063,18 @@ def _is_download_progress(v: View) -> bool:
     )
 
 
+def _is_produce_loading_stepper(v: View) -> bool:
+    """Return True for the in-game `<Step1> <Step2> <Step3>` Produce loading splash."""
+    if any(e.kind in ("tile", "dialog") for e in v.elements):
+        return False
+    steps = {
+        m.group(1)
+        for e in v.elements
+        if (m := re.search(r"(?:^|[^A-Z0-9])STEP\s*([1-3])(?:$|[^A-Z0-9])", _clean(e.text).upper()))
+    }
+    return len(steps) >= 2
+
+
 def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = True) -> bool:
     """Return True when `v` is an empty/black-fade loading screen or non-interactive transition frame.
 
@@ -8079,7 +8091,7 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
     remaining = [e for e in v.elements if not _is_android_status_bar_element(e)]
     if not remaining:
         return True
-    if _is_download_progress(v):
+    if _is_download_progress(v) or _is_produce_loading_stepper(v):
         return True
     if any(e.kind in ("button", "dialog", "tile") for e in remaining):
         return False
@@ -8444,8 +8456,20 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
     import hashlib
     from gk.agent import training_debit
 
+    trailing_reopen = False
+    last_ev = None
+    for ev in reversed(state.prior_history):
+        if not ev.get("planned_tap"):
+            continue
+        label = (ev["planned_tap"] or {}).get("label") or ""
+        if ev.get("week") == state.week and _is_reopen_label(label):
+            trailing_reopen = True
+            continue
+        last_ev = ev
+        break
     reopened = bool(
         getattr(state, "_reopened_from_title", False)
+        or trailing_reopen
         or any(_is_reopen_label((ev.get("planned_tap") or {}).get("label") or "") for ev in state.history)
     )
     if not reopened:
@@ -8459,7 +8483,6 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
         for ev in state.history
     ):
         return False
-    last_ev = next((ev for ev in reversed(state.prior_history) if ev.get("planned_tap")), None)
     if not last_ev or last_ev.get("week") != state.week or last_ev.get("screen") != "consult":
         return False
     last = (last_ev.get("recommendation") or {}).get("best") or {}
@@ -8540,7 +8563,7 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
         if tail.get("week") == state.week and (
             tail.get("screen") == "consult"
             or _is_reopen_label((tail.get("planned_tap") or {}).get("label") or "")
-            or (not tail.get("planned_tap") and tail.get("screen") in ("lobby", "reopen", "scenario_select", "setup_modal"))
+            or not tail.get("planned_tap")
         ):
             state.prior_history.pop()
         else:
@@ -8557,6 +8580,12 @@ def _restore_training_menu(data_dir, state, source, views):
             or not state.campaign_origin or views[1].ts <= views[0].ts):
         raise ValueError("expected independent training menu reads")
     _rollback_dropped_training_tap(data_dir, state, source, views)
+    if (
+        len(views) >= 2
+        and all(not view.dialog for view in views)
+        and parse_consult_screen(views[0]).p_points == parse_consult_screen(views[1]).p_points
+    ):
+        _reconcile_unreceipted_training_after_reopen(data_dir, state, views[1])
     actions = [e for e in state.prior_history if e.get("planned_tap")]
     if not state.tokubetsu_customize_count and not any(
         e.get("screen") == "consult" and e.get("week") == state.week for e in actions
