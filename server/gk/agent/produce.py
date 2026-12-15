@@ -1176,11 +1176,43 @@ def inspect_produce_screen(
         in_consult=bool(in_consult),
     )
     danger = _report_from_rust(raw["danger"])
+    kind = str(raw["kind"])
+    cues = tuple(str(c) for c in (raw.get("cues") or ()))
+    summary = str(raw.get("summary") or "")
+    if kind in ("scenario_select", "unknown") and not danger.dangerous:
+        joined = " ".join(_clean(e.text) for e in v.elements if _clean(e.text))
+        joined_upper = joined.upper()
+        has_top_left_produce_header = any(
+            _clean(e.text) == "プロデュース" and e.box[1] < 0.15 and e.centre[1] < 0.15 and e.centre[0] < 0.45
+            for e in v.elements
+        )
+        has_scenario_chrome = any(
+            tok in joined_upper
+            for tok in (
+                "遊び方", "イベントモード", "シナリオ選択", "難易度選択",
+                "プロデュース開始", "プロデュース再開", "サポートカード編成",
+                "メモリー編成", "フレンド選択", "レジェンド", "LEGEND",
+            )
+        )
+        has_home_produce_btn = any(
+            e.kind in ("button", "text")
+            and e.centre[1] >= 0.65
+            and (_clean(e.text) == "プロデュース" or re.fullmatch(r"プロデュース中(?:\d+週目)?", _clean(e.text)))
+            for e in v.elements
+        )
+        home_markers = sum(
+            any(w in _clean(e.text) for e in v.elements)
+            for w in ("プレゼント", "ミッション", "活動費", "お仕事", "ショップ", "コンテスト", "ホーム")
+        )
+        if not has_top_left_produce_header and not has_scenario_chrome and has_home_produce_btn and home_markers >= 3:
+            kind = "lobby"
+            cues = ("プロデュース",)
+            summary = "home / produce lobby"
     return ScreenInfo(
-        kind=str(raw["kind"]),
+        kind=kind,
         danger=danger,
-        cues=tuple(str(c) for c in (raw.get("cues") or ())),
-        summary=str(raw.get("summary") or ""),
+        cues=cues,
+        summary=summary,
         setup_step=raw.get("setup_step"),
         modal_title=raw.get("modal_title"),
         acquired_item=raw.get("acquired_item"),
@@ -7343,7 +7375,11 @@ def _campaign_reopen(view: View) -> bool:
 def _campaign_week_matches(view: View, opening: str, state: ProduceState) -> bool:
     if opening not in ("reopen", "week_schedule"):
         return True
-    visible = {int(m[1]) for el in view.elements if (m := re.fullmatch(r"(?:プロデュース中)?(\d+)週目", _clean(el.text)))}
+    visible = {
+        int(m[1])
+        for el in view.elements
+        if (m := re.fullmatch(r"(?:プロデュース中)?(\d+)(?:/\d+)?週目", _clean(el.text)))
+    }
     return not visible or visible in ({state.week}, {state.week + 1})
 
 
