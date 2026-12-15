@@ -35,20 +35,25 @@ def indexed_forecast(st, rest_available, deals):
     report = terminal.evaluate(st, choices, count)
     rows = report["ranked"]
     if (sorted(r["index"] for r in rows) != list(range(len(kinds))) or
-            any(len(r["grades"]) != count for r in rows)):
+            any(len(r.get("grades") or ()) < 2 for r in rows)):
         raise ValueError("incomplete venue comparison")
     # The unchanged reference is a measurement, not a selectable venue.
-    ranked = sorted((row for row in rows if row["index"] != 0),
-                    key=lambda row: -sum(row["grades"]))
+    ranked = sorted(
+        (row for row in rows if row["index"] != 0),
+        key=lambda row: (bool(row.get("eliminated")), -row["mean_grade"], -len(row["grades"])),
+    )
     winner, *others = ranked
+    if winner.get("eliminated"):
+        raise ValueError("incomplete venue comparison")
     margins = []
     for row in others:
-        differences = [a-b for a,b in zip(winner["grades"], row["grades"], strict=True)]
-        margins.append((statistics.mean(differences), statistics.stdev(differences) / math.sqrt(count)))
+        paired = min(len(winner["grades"]), len(row["grades"]))
+        differences = [a - b for a, b in zip(winner["grades"][:paired], row["grades"][:paired], strict=True)]
+        margins.append((statistics.mean(differences), statistics.stdev(differences) / math.sqrt(paired)))
     return {"winner": kinds[winner["index"]],
-            "margin": margins[0][0], "margin_se": margins[0][1], "deals": count,
+            "margin": margins[0][0], "margin_se": margins[0][1], "deals": len(winner["grades"]),
             "ranked": [dict(row, kind=kinds[row["index"]]) for row in rows],
-            "seeds": report["seeds"]}
+            "seeds": report["seeds"][:len(winner["grades"])]}
 
 
 def forecast(st: ProduceState, rest_available: bool, deals: int, *, seed: int = 12180000) -> dict:
