@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from gk.agent import training
-from gk.agent.scene import norm
+from gk.agent.scene import El, norm
 from gk.exam import resolve, _rust
 
 
@@ -136,6 +136,25 @@ def receipt_lines(view):
     # A leading horizontal stroke may disappear at the tile boundary. Require
     # the complete independent title and reject a different recognised card.
     edits = {}
+    prompt_el = _only(view, PROMPT)
+    after_el = _only(view, "実行後")
+    if prompt_el is not None and after_el is not None:
+        fee_cands = [
+            e for e in view.elements
+            if e.kind == "text" and norm(e.text).isdigit()
+            and prompt_el.centre[1] < e.centre[1] < after_el.centre[1]
+        ]
+        if len(fee_cands) == 1:
+            fee_el = fee_cands[0]
+            for e in view.elements:
+                if (e.kind == "text" and not e.state and norm(e.text) == "P"
+                        and prompt_el.centre[1] < e.centre[1] < after_el.centre[1]
+                        and abs(e.centre[1] - fee_el.centre[1]) < fee_el.box[3]
+                        and 0 <= fee_el.box[0] - (e.box[0] + e.box[2]) <= 0.10):
+                    edits[id(e)] = []
+    for e in view.elements:
+        if norm(e.text) == "「メ二ュー>設定」からいつでも変更できます。":
+            edits[id(e)] = [replace(e, text="「メニュー>設定」からいつでも変更できます。")]
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
@@ -360,25 +379,87 @@ def _incomplete_debit(view):
     return not view.dialog and HEADER in labels and not {PROMPT, "実行後", "→"} <= labels
 
 
+async def enrich_view(run, view, frame):
+    """Recover a 1x-dropped transaction arrow `→` via 2x OCR on the aligned balance row."""
+    import asyncio
+    from dataclasses import replace
+    import cv2
+
+    if (not present(view) or view.dialog or _only(view, "→") or frame is None
+            or not hasattr(frame, "shape")):
+        return view
+    reader = getattr(getattr(run, "service", None), "reader", None)
+    if reader is None:
+        return view
+    nums = sorted(
+        (e for e in view.elements if norm(e.text).isdigit() and 0.55 <= e.centre[1] <= 0.78),
+        key=lambda e: e.centre[0],
+    )
+    if len(nums) != 2:
+        return view
+    left, right = nums
+    row_h = max(left.box[3], right.box[3])
+    if left.box[0] >= right.box[0] or abs(left.centre[1] - right.centre[1]) >= row_h / 2:
+        return view
+    H, W = frame.shape[:2]
+    rx0 = max(0, int(min(left.box[0], right.box[0]) * W))
+    rx1 = min(W, int(max(left.box[0] + left.box[2], right.box[0] + right.box[2]) * W))
+    ry0 = max(0, int(min(left.box[1], right.box[1]) * H))
+    ry1 = min(H, int(max(left.box[1] + left.box[3], right.box[1] + right.box[3]) * H))
+    if rx1 - rx0 < 10 or ry1 - ry0 < 4:
+        return view
+    scale = 2.0
+    pad = 16
+    up = cv2.resize(frame[ry0:ry1, rx0:rx1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(up, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    out = await asyncio.to_thread(reader, padded)
+    els = out.get("elements") or []
+    left_hits = [e for e in els if norm(e.get("text") or "") == norm(left.text)]
+    right_hits = [e for e in els if norm(e.get("text") or "") == norm(right.text)]
+    arrows = [e for e in els if norm(e.get("text") or "") == "→"]
+    if len(left_hits) != 1 or len(right_hits) != 1 or len(arrows) != 1:
+        return view
+    lbox, rbox, abox = left_hits[0]["box"], right_hits[0]["box"], arrows[0]["box"]
+    lcx = lbox[0] + lbox[2] / 2
+    rcx = rbox[0] + rbox[2] / 2
+    acx = abox[0] + abox[2] / 2
+    if not (lcx < acx < rcx):
+        return view
+    ph, pw = padded.shape[:2]
+    fx = (rx0 + (abox[0] * pw - pad) / scale) / W
+    fw = (abox[2] * pw / scale) / W
+    fcy = (ry0 + ((abox[1] + abox[3] / 2) * ph - pad) / scale) / H
+    fh = max((abox[3] * ph / scale) / H, row_h)
+    fx = max(0.0, min(1.0 - max(fw, 0.01), fx))
+    fy = max(0.0, min(1.0 - fh, fcy - fh / 2))
+    if not (left.centre[0] < fx + fw / 2 < right.centre[0]):
+        return view
+    arrow_el = El("button", (fx, fy, fw, fh), "→", state="secondary")
+    return replace(view, elements=[*view.elements, arrow_el])
+
+
 async def continue_review(run, state, first, deals):
     """A pending selection can open a debit review once, never repeat a payment."""
     proof, state.tokubetsu_pending_confirm = state.tokubetsu_pending_confirm, None
     if (not proof or proof[0] != "tap_customize_confirm" or not 0 < first.ts - proof[1] <= 30
             or state.p_points != proof[2]):
         return first
+    first_frame = await run.frame()
+    first = await enrich_view(run, first, first_frame)
     if _incomplete_debit(first):
         state.tokubetsu_pending_confirm = proof
         return first
-    first_frame = await run.frame()
     later = await run.scene(lambda v: v.ts > first.ts, "verify selected training debit")
     if not first.ts < later.ts <= proof[1] + 30:
         return first
+    later_frame = await run.frame()
+    later = await enrich_view(run, later, later_frame)
     try:
         if _incomplete_debit(later):
             if verify(first, state, quoted_step(state), first_frame):
                 state.tokubetsu_pending_confirm = proof
             return later
-        await authorize_async(run, state, first, later, await run.frame(), deals, first_frame=first_frame)
+        await authorize_async(run, state, first, later, later_frame, deals, first_frame=first_frame)
     except (KeyError, ValueError, TypeError):
         return first
     return later

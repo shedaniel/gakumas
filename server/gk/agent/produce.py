@@ -8957,9 +8957,14 @@ async def produce_play(r: Run) -> str:
             try:
                 first_frame = await r.frame() if training_debit.present(first_view) else None
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
+                later_frame = await r.frame() if training_debit.present(later) else None
+                if first_frame is not None:
+                    first_view = await training_debit.enrich_view(r, first_view, first_frame)
+                if later_frame is not None:
+                    later = await training_debit.enrich_view(r, later, later_frame)
                 _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
                 if training_debit.present(later):
-                    await training_debit.authorize_async(r, state, first_view, later, await r.frame(), deals, first_frame=first_frame)
+                    await training_debit.authorize_async(r, state, first_view, later, later_frame, deals, first_frame=first_frame)
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
@@ -9087,6 +9092,10 @@ async def produce_play(r: Run) -> str:
                 from gk.agent import training_debit
                 if training_debit.present(v):
                     v = await training_debit.continue_review(r, state, v, deals)
+            if not dry_run:
+                from gk.agent import training_debit
+                if training_debit.present(v) and training_debit._incomplete_debit(v) and hasattr(r, "frame"):
+                    v = await training_debit.enrich_view(r, v, await r.frame())
             sig = _scene_signature(v)
             if dry_run and prev_sig is not None and sig == prev_sig:
                 state.status = "dry_run_done"

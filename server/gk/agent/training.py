@@ -217,7 +217,8 @@ def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bo
         return any(peer is not el and norm(peer.text).startswith("集中+")
                    and abs(peer.centre[1] - el.centre[1]) < peer.box[3] / 2
                    and 0 < peer.box[0] - el.centre[0] < el.box[2] for peer in peers)
-    if re.search(r"[0-9A-Za-z+\-%\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]", t):
+    is_shield_glyph = len(t) == 1 and t in ("C", "O", "Q", "G", "D", "U")
+    if not is_shield_glyph and re.search(r"[0-9A-Za-z+\-%\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]", t):
         return False
     return any(peer is not el and peer.kind in ("text", "button")
                and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", norm(peer.text))
