@@ -2599,6 +2599,133 @@ fn check_tap_inner(
     make_decision(true, None, None, None, report)
 }
 
+/// Anchor-derived bounds of the `スキルカード再抽選確認` modal dialog (scale- and
+/// translation-invariant; zero hardcoded screen or pixel coordinates).
+#[derive(Debug, Clone, Copy)]
+struct RerollModalBounds {
+    left: f32,
+    right: f32,
+    top: f32,
+    body_bottom: f32,
+    btn_left: f32,
+    btn_right: f32,
+    btn_top: f32,
+    btn_bottom: f32,
+    buttons_aligned: bool,
+}
+
+fn valid_box_xywh(b: [f32; 4]) -> bool {
+    b.iter().all(|v| v.is_finite()) && b[2] > 0.0 && b[3] > 0.0
+}
+
+fn derive_reroll_modal_bounds(
+    title_box: Option<[f32; 4]>,
+    cancel_box: Option<[f32; 4]>,
+    confirm_box: Option<[f32; 4]>,
+) -> Option<RerollModalBounds> {
+    let tb = title_box.filter(|&b| valid_box_xywh(b))?;
+    let cb = cancel_box.filter(|&b| valid_box_xywh(b))?;
+    let fb = confirm_box.filter(|&b| valid_box_xywh(b))?;
+
+    let title_top = tb[1];
+    let title_h = tb[3];
+    let btn_left = cb[0].min(fb[0]);
+    let btn_right = (cb[0] + cb[2]).max(fb[0] + fb[2]);
+    let btn_top = cb[1].min(fb[1]);
+    let btn_bottom = (cb[1] + cb[3]).max(fb[1] + fb[3]);
+    let span = btn_bottom - title_top;
+    if btn_top <= title_top || span <= 0.0 {
+        return None;
+    }
+
+    let cancel_cy = cb[1] + 0.5 * cb[3];
+    let confirm_cy = fb[1] + 0.5 * fb[3];
+    let buttons_aligned = (cancel_cy - confirm_cy).abs() <= cb[3].max(fb[3]);
+    let body_bottom = if buttons_aligned {
+        0.5 * (btn_top + btn_bottom)
+    } else {
+        btn_bottom
+    };
+
+    let anchor_left = tb[0].min(btn_left);
+    let anchor_right = (tb[0] + tb[2]).max(btn_right);
+    let btn_center_x = 0.5 * (btn_left + btn_right);
+    let half_w = (btn_center_x - anchor_left).max(anchor_right - btn_center_x);
+    let pad_x = 0.02 * half_w;
+    let top = title_top - (0.05 * title_h).min(0.03 * span);
+
+    Some(RerollModalBounds {
+        left: btn_center_x - half_w - pad_x,
+        right: btn_center_x + half_w + pad_x,
+        top,
+        body_bottom,
+        btn_left,
+        btn_right,
+        btn_top,
+        btn_bottom,
+        buttons_aligned,
+    })
+}
+
+fn is_clearly_outside_modal(bounds: &RerollModalBounds, b: [f32; 4]) -> bool {
+    if !valid_box_xywh(b) {
+        return false;
+    }
+    let ix0 = b[0];
+    let ix1 = b[0] + b[2];
+    let icx = b[0] + 0.5 * b[2];
+    let iy0 = b[1];
+    let iy1 = b[1] + b[3];
+    let icy = b[1] + 0.5 * b[3];
+
+    if iy1 <= bounds.top || iy0 >= bounds.btn_bottom || ix1 <= bounds.left || ix0 >= bounds.right {
+        return true;
+    }
+    if bounds.buttons_aligned {
+        let btn_h = bounds.btn_bottom - bounds.btn_top;
+        // Below the white modal panel's bottom edge (`body_bottom = btn_mid_y`) and to the left
+        // or right of the straddling action button pair (e.g. bottom-left P-drink strip).
+        if iy0 >= bounds.body_bottom && (icx < bounds.btn_left || icx > bounds.btn_right) {
+            return true;
+        }
+        // Bottom HUD icons/drinks peeking out below the straddling action buttons while clearly
+        // protruding below `btn_bottom` (never matches text/badges contained within the buttons).
+        if iy0 > bounds.btn_top && icy > bounds.body_bottom && iy1 > bounds.btn_bottom + 0.10 * btn_h {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fold common CJK/katakana visual OCR confusions ONLY for matching optional static
+/// explanatory prose inside a verified reroll confirmation modal. Never used for danger cues,
+/// cost cues, titles, controls, or remaining-count verification.
+fn norm_reroll_detail_prose(norm: &str) -> String {
+    norm.trim_end_matches('。')
+        .chars()
+        .map(|c| match c {
+            '二' => 'ニ',
+            '口' => 'ロ',
+            '力' => 'カ',
+            '夕' => 'タ',
+            '工' => 'エ',
+            '一' => 'ー',
+            'ヘ' => 'へ',
+            _ => c,
+        })
+        .collect()
+}
+
+fn matches_reroll_cost_cue(norm: &str) -> Option<&'static str> {
+    REROLL_COST_CUES.iter().copied().find(|&cue| {
+        if cue == "AP" {
+            matches_standalone_ap_re(norm)
+        } else {
+            norm.contains(cue)
+        }
+    })
+}
+
 /// Authorize only the exact skill-card confirmation for a known free allowance.
 /// The controller supplies the positive, observed count from the immediately
 /// preceding guarded offer tap. Bare HUD numbers are never a second proof.
@@ -2612,6 +2739,9 @@ pub fn check_card_reroll_confirm(
     let mut confirms = 0;
     let mut cancels = 0;
     let mut counts = 0;
+    let mut title_idx = None;
+    let mut confirm_idx = None;
+    let mut cancel_idx = None;
     let mut unexpected = None;
     let left = format!("あと{prior_count}回");
     let rest = format!("残り{prior_count}回");
@@ -2623,37 +2753,101 @@ pub fn check_card_reroll_confirm(
         "再抽選可能回数",
         "次回以降表示しない",
         "「メニュー>設定」からいつでも変更できます",
+        "「メニュ>設定」からいつでも変更できます",
     ];
-    for item in items {
+
+    // Pass 1: Whole-screen safety scan (danger cues, unexpected dialogs, cost/currency cues)
+    // and modal anchor discovery. Cost/currency cues and unexpected dialogs block anywhere on
+    // screen, both inside and outside the modal bounds.
+    for (idx, item) in items.iter().enumerate() {
         let norm = norm_guard_text(&item.text);
+        if item.kind == "dialog" && norm != "スキルカード再抽選確認" && unexpected.is_none() {
+            unexpected = Some(item.text.clone());
+        }
+        if norm != "スキルカード再抽選確認"
+            && matches_reroll_cost_cue(&norm).is_some()
+            && unexpected.is_none()
+        {
+            unexpected = Some(item.text.clone());
+        }
         match norm.as_str() {
-            "スキルカード再抽選確認" => titles += 1,
-            _ if item.kind == "dialog" => unexpected = Some(item.text.clone()),
-            "再抽選する" if item.kind == "button" && item.state == "primary" => confirms += 1,
+            "スキルカード再抽選確認" => {
+                titles += 1;
+                title_idx = Some(idx);
+            }
+            "再抽選する" if item.kind == "button" && item.state == "primary" => {
+                confirms += 1;
+                confirm_idx = Some(idx);
+            }
             "キャンセル" | "Xキャンセル" | "×キャンセル" | "メキャンセル"
-                if item.kind == "button" && item.state != "dim" => cancels += 1,
-            t if t == left || t == rest => counts += 1,
-            t if t == expanded_count && item.kind == "text" => counts += 1,
-            "無料" | "再抽選しますか?" | "スキルカードを再抽選しますか?"
-            | "獲得可能なスキルカードの候補を再抽選しますか?" if item.kind == "text" => (),
-            t if item.kind == "text" && details.contains(&t.trim_end_matches('。')) => (),
-            "" if item.kind != "button" => (),
-            t if item.box_xywh.is_some_and(|b| b[1] + b[3] <= 0.15)
-                && t.chars().all(|c| c.is_ascii_digit() || c == '/') => (),
-            _ => unexpected = Some(item.text.clone()),
+                if item.kind == "button" && item.state != "dim" =>
+            {
+                cancels += 1;
+                cancel_idx = Some(idx);
+            }
+            _ => {}
         }
     }
+
+    let modal_bounds = if (titles, confirms, cancels) == (1, 1, 1) {
+        derive_reroll_modal_bounds(
+            title_idx.and_then(|i| items[i].box_xywh),
+            cancel_idx.and_then(|i| items[i].box_xywh),
+            confirm_idx.and_then(|i| items[i].box_xywh),
+        )
+    } else {
+        None
+    };
+
+    // Pass 2: Strict modal-interior verification. Items without `box_xywh` (or when modal anchor
+    // bounds are unavailable) are conservatively treated as inside the modal.
+    for (idx, item) in items.iter().enumerate() {
+        if Some(idx) == title_idx || Some(idx) == confirm_idx || Some(idx) == cancel_idx {
+            continue;
+        }
+        let outside_modal = modal_bounds.is_some_and(|bounds| {
+            item.box_xywh
+                .is_some_and(|b| is_clearly_outside_modal(&bounds, b))
+        });
+        if outside_modal {
+            continue;
+        }
+        let norm = norm_guard_text(&item.text);
+        match norm.as_str() {
+            t if t == left || t == rest => counts += 1,
+            t if t == expanded_count && item.kind == "text" => counts += 1,
+            "無料"
+            | "再抽選しますか?"
+            | "スキルカードを再抽選しますか?"
+            | "獲得可能なスキルカードの候補を再抽選しますか?"
+                if item.kind == "text" => {}
+            "" if item.kind != "button" => {}
+            t if item.kind == "text"
+                && details.contains(&norm_reroll_detail_prose(t).as_str()) => {}
+            _ => {
+                if unexpected.is_none() {
+                    unexpected = Some(item.text.clone());
+                }
+            }
+        }
+    }
+
     let allowed = !report.dangerous
         && prior_count > 0
         && (titles, confirms, cancels, counts) == (1, 1, 1, 1)
         && unexpected.is_none();
+    let matched_text = if allowed {
+        None
+    } else {
+        unexpected.or_else(|| report.matches.first().map(|m| m.matched_text.clone()))
+    };
     GuardDecision {
         allowed,
         decision: if allowed { "allow" } else { "block" }.to_string(),
         label: "再抽選する".to_string(),
         reason: reason.to_string(),
         category: (!allowed).then(|| "reroll_unverified".to_string()),
-        matched_text: unexpected,
+        matched_text,
         block_reason: (!allowed).then(|| "unverified reroll dialog or remaining count".to_string()),
         in_consult_shop: report.in_consult_shop,
         screen_summary: report.screen_summary.clone(),
@@ -2670,9 +2864,9 @@ const REROLL_COST_CUES: &[&str] = &[
 
 /// Strict, scene-verified gate for the in-produce skill-card `再抽選` button.
 ///
-/// `再抽選` is only a caution keyword for the generic [`check_tap`] (it blocks blind confirm taps
-/// while `再抽選` is on screen) and is not a forbidden label, so a plain tap would pass. The reroll
-/// path must nevertheless prove the reroll is free, so it uses this gate. It allows only when ALL hold: no danger on the scene; the
+/// `再抽選` is only a caution keyword for the generic [`check_tap`] (it blocks blind confirms next to it)
+/// and is not a forbidden label, so a plain tap would pass. The reroll path must nevertheless prove the
+/// reroll is free, so it uses this gate. It allows only when ALL hold: no danger on the scene; the
 /// screen is the skill-card offer (`獲得ガイド` or `カード除去` chrome plus the button); the button
 /// text is just `再抽選` (optionally with an `あとN回` count); no currency/purchase cue and no
 /// dialog other than the `スキルカード獲得` header. Anything else is blocked with category `reroll_unverified`.
@@ -2737,7 +2931,7 @@ pub fn check_card_reroll_tap(items: &[SceneItem], reason: &str) -> GuardDecision
         );
     }
     for it in &norm_items {
-        if let Some(cue) = REROLL_COST_CUES.iter().find(|c| it.norm_text.contains(**c)) {
+        if let Some(cue) = matches_reroll_cost_cue(&it.norm_text) {
             return block(
                 "reroll_unverified",
                 it.raw.to_string(),

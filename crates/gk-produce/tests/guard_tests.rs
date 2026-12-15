@@ -2344,6 +2344,208 @@ fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
 }
 
 #[test]
+fn reroll_confirm_live_w5_w7_modal_bounds_and_safety_invariants() {
+    use gk_produce::guard::check_card_reroll_confirm;
+
+    let scale_shift = |items: &[SceneItem], sx: f32, sy: f32, dy: f32| -> Vec<SceneItem> {
+        items
+            .iter()
+            .map(|it| {
+                let mut cloned = it.clone();
+                if let Some([x, y, w, h]) = cloned.box_xywh {
+                    cloned.box_xywh = Some([x * sx, (y + dy) * sy, w * sx, h * sy]);
+                }
+                cloned
+            })
+            .collect()
+    };
+
+    // Exact live W5 scene (`20261214-211836` seq 107): top-bar stray glyph `m` + CJK `二` in `メ二ュー`.
+    let w5_seq107 = vec![
+        SceneItem::with_box("button", "スキルカード再抽選確認", [0.037, 0.4938, 0.7685, 0.05]).with_state("dim"),
+        SceneItem::with_box("button", "X キャンセル", [0.1278, 0.876, 0.3537, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "再抽選する", [0.5204, 0.8781, 0.3556, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "m", [0.1278, 0.0646, 0.0741, 0.0448]),
+        SceneItem::with_box("text", "獲得可能なスキルカードの候補を再抽選しますか？", [0.0852, 0.5719, 0.7685, 0.0208]),
+        SceneItem::with_box("text", "プロデュース中の再抽選可能回数には制限があります", [0.0852, 0.599, 0.8352, 0.024]),
+        SceneItem::with_box("text", "レアリティも再抽選になります", [0.0852, 0.6271, 0.5019, 0.0229]),
+        SceneItem::with_box("text", "再抽選可能回数", [0.087, 0.6927, 0.2093, 0.024]),
+        SceneItem::with_box("text", "プロデュース中にあと3回", [0.413, 0.6937, 0.3889, 0.0208]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3556, 0.7698, 0.3167, 0.026]),
+        SceneItem::with_box("text", "「メ二ュー>設定」からいつでも変更できます。", [0.1889, 0.8115, 0.6241, 0.0229]),
+    ];
+
+    // Exact live W7 scene (`20261214-225554` seq 358): top HUD + blurred `州イ` + bottom-bar drink `フレッシュビネガー`.
+    let w7_seq358 = vec![
+        SceneItem::with_box("button", "スキルカード再抽選確認", [0.037, 0.4938, 0.7685, 0.05]).with_state("secondary"),
+        SceneItem::with_box("button", "X キャンセル", [0.1259, 0.876, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "再抽選する", [0.5204, 0.8781, 0.3556, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "33/45", [0.4519, 0.051, 0.1463, 0.0312]),
+        SceneItem::with_box("text", "370", [0.5111, 0.0844, 0.0981, 0.0312]),
+        SceneItem::with_box("text", "州イ", [0.7926, 0.3375, 0.0852, 0.0187]),
+        SceneItem::with_box("text", "獲得可能なスキルカードの候補を再抽選しますか？", [0.0852, 0.5719, 0.7685, 0.0208]),
+        SceneItem::with_box("text", "プロデュース中の再抽選可能回数には制限があります", [0.0815, 0.5979, 0.8389, 0.025]),
+        SceneItem::with_box("text", "レアリティも再抽選になります", [0.0815, 0.626, 0.5074, 0.025]),
+        SceneItem::with_box("text", "再抽選可能回数", [0.0852, 0.6927, 0.213, 0.024]),
+        SceneItem::with_box("text", "プロデュース中にあと3回", [0.413, 0.6937, 0.3907, 0.0208]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3556, 0.7698, 0.3185, 0.026]),
+        SceneItem::with_box("text", "「メニュー>設定」からいつでも変更できます。", [0.187, 0.8115, 0.6259, 0.0229]),
+        SceneItem::with_box("tile", "フレッシュビネガー", [0.0593, 0.9104, 0.0759, 0.049]).with_tile_class("drink"),
+    ];
+
+    // Both live scenes allow across normalized, 540x960, and shifted 1080x1920 coordinates.
+    for (name, scene) in [("w5_seq107", &w5_seq107), ("w7_seq358", &w7_seq358)] {
+        for (sx, sy, dy) in [(1.0, 1.0, 0.0), (540.0, 960.0, 0.0), (1080.0, 1920.0, 0.04)] {
+            let scaled = scale_shift(scene, sx, sy, dy);
+            let dec = check_card_reroll_confirm(&scaled, "reroll confirm", 3);
+            assert!(
+                dec.allowed,
+                "{name} should allow at ({sx},{sy},{dy}), got matched={:?} reason={:?}",
+                dec.matched_text, dec.block_reason
+            );
+        }
+    }
+
+    // Multiple bottom-bar drinks (slots 1..3) and `メ二ュ` / `プ口デュ一ス` static-prose OCR slips also allow.
+    let mut prose_and_drinks = w7_seq358.clone();
+    prose_and_drinks[7].text = "プ口デュ一ス中の再抽選可能回数には制限があります".into();
+    prose_and_drinks[12].text = "「メ二ュ>設定」からいつでも変更できます。".into();
+    prose_and_drinks.push(
+        SceneItem::with_box("tile", "初星ホエイプロテイン", [0.165, 0.9104, 0.0759, 0.049])
+            .with_tile_class("drink"),
+    );
+    prose_and_drinks.push(
+        SceneItem::with_box("tile", "初星スペシャル青汁", [0.270, 0.9104, 0.0759, 0.049])
+            .with_tile_class("drink"),
+    );
+    assert!(check_card_reroll_confirm(&prose_and_drinks, "reroll confirm", 3).allowed);
+
+    // A unique `dialog` element with the verified title `スキルカード再抽選確認` allows.
+    let mut dialog_title = w7_seq358.clone();
+    dialog_title[0].kind = "dialog".into();
+    dialog_title[0].box_xywh = Some([0.037, 0.4938, 0.926, 0.445]);
+    assert!(check_card_reroll_confirm(&dialog_title, "reroll confirm", 3).allowed);
+
+    // Harmless background word containing `AP` substring (e.g. `TAP`) outside modal does not false-block.
+    let mut benign_word = w7_seq358.clone();
+    benign_word.push(SceneItem::with_box("text", "TAP", [0.10, 0.10, 0.12, 0.03]));
+    assert!(check_card_reroll_confirm(&benign_word, "reroll confirm", 3).allowed);
+
+    // 1. Negative safety: ANY currency/cost/AP/jewel/confirm cue ANYWHERE on screen (inside OR outside) MUST block.
+    let cost_cues = [
+        "ジュエル50",
+        "有償ジュエル",
+        "無償",
+        "課金",
+        "マニー",
+        "コイン",
+        "チケット",
+        "購入",
+        "AP",
+        "AP15",
+        "10AP",
+        "500円",
+        "¥100",
+        "消費して",
+        "不足",
+        "確認",
+        "購入確認",
+        "はい",
+        "いいえ",
+    ];
+    let positions = [
+        ("top_hud_outside", [0.10, 0.05, 0.25, 0.03]),
+        ("mid_outside", [0.70, 0.30, 0.22, 0.03]),
+        ("bottom_outside", [0.05, 0.95, 0.20, 0.03]),
+        ("inside_modal", [0.30, 0.65, 0.25, 0.03]),
+    ];
+    for cue in cost_cues {
+        for (pos_name, rect) in positions {
+            let mut s = w7_seq358.clone();
+            s.push(SceneItem::with_box("text", cue, rect));
+            let dec = check_card_reroll_confirm(&s, "reroll confirm", 3);
+            assert!(
+                !dec.allowed,
+                "cost cue `{cue}` at `{pos_name}` must block reroll confirm"
+            );
+        }
+    }
+
+    // Whole-screen danger cues (e.g. gacha/shop/memory delete) outside modal MUST block.
+    for danger in ["プラチナガシャ", "ジュエルショップ", "メモリー削除"] {
+        let mut s = w7_seq358.clone();
+        s.push(SceneItem::with_box("text", danger, [0.10, 0.05, 0.30, 0.03]));
+        assert!(
+            !check_card_reroll_confirm(&s, "reroll confirm", 3).allowed,
+            "danger cue `{danger}` outside modal must block"
+        );
+    }
+
+    // 2. Negative safety: ANY unexpected `dialog` ANYWHERE on screen (inside OR outside) MUST block.
+    for (dlg_text, rect) in [
+        ("購入確認", [0.05, 0.05, 0.40, 0.10]),
+        ("スキルカード獲得", [0.05, 0.05, 0.40, 0.10]),
+        ("", [0.0, 0.94, 1.0, 0.06]),
+        ("確認", [0.10, 0.55, 0.80, 0.20]),
+        ("スキルカード再抽選確認", [0.037, 0.4938, 0.7685, 0.05]), // duplicate title dialog
+    ] {
+        let mut s = w7_seq358.clone();
+        s.push(SceneItem::with_box("dialog", dlg_text, rect));
+        assert!(
+            !check_card_reroll_confirm(&s, "reroll confirm", 3).allowed,
+            "unexpected/duplicate dialog `{dlg_text}` at {rect:?} must block"
+        );
+    }
+
+    // 3. Negative safety: unexpected text/button/tile INSIDE the modal, inside the confirm button, or without `box_xywh` MUST block.
+    for (kind, text, box_xywh) in [
+        ("text", "不明な注意文", Some([0.20, 0.65, 0.40, 0.03])),
+        ("button", "別ボタン", Some([0.30, 0.73, 0.30, 0.04])),
+        ("text", "50", Some([0.55, 0.89, 0.20, 0.04])), // badge inside `再抽選する` button
+        ("tile", "フレッシュビネガー", Some([0.20, 0.60, 0.15, 0.08])), // tile inside modal body
+        ("text", "不明", None),                         // boxless text conservatively inside
+        ("button", "不明", None),                       // boxless button conservatively inside
+    ] {
+        let mut s = w7_seq358.clone();
+        let mut item = SceneItem::new(kind, text);
+        item.box_xywh = box_xywh;
+        s.push(item);
+        assert!(
+            !check_card_reroll_confirm(&s, "reroll confirm", 3).allowed,
+            "unexpected modal/boxless item ({kind}, `{text}`, {box_xywh:?}) must block"
+        );
+    }
+
+    // Missing `box_xywh` on a modal anchor conservatively treats background HUD (`州イ`) as inside and blocks.
+    let mut boxless_anchor = w7_seq358.clone();
+    boxless_anchor[0].box_xywh = None;
+    assert!(!check_card_reroll_confirm(&boxless_anchor, "reroll confirm", 3).allowed);
+
+    // OCR folding must NEVER relax title, controls, or count proof.
+    let mut bad_count = w7_seq358.clone();
+    bad_count[10].text = "プ口デュース中にあと3回".into();
+    assert!(!check_card_reroll_confirm(&bad_count, "reroll confirm", 3).allowed);
+
+    let mut bad_title = w7_seq358.clone();
+    bad_title[0].text = "スキル力ード再抽選確認".into();
+    assert!(!check_card_reroll_confirm(&bad_title, "reroll confirm", 3).allowed);
+
+    // 4. Negative safety: wrong `prior_count`, `prior_count == 0`, missing count, or count ONLY outside modal MUST block.
+    assert!(!check_card_reroll_confirm(&w7_seq358, "reroll confirm", 0).allowed);
+    assert!(!check_card_reroll_confirm(&w7_seq358, "reroll confirm", 2).allowed);
+    assert!(!check_card_reroll_confirm(&w7_seq358, "reroll confirm", 4).allowed);
+
+    let mut missing_count = w7_seq358.clone();
+    missing_count.remove(10); // remove `プロデュース中にあと3回`
+    assert!(!check_card_reroll_confirm(&missing_count, "reroll confirm", 3).allowed);
+
+    // Placing `あと3回` ONLY outside the modal must NOT satisfy the modal allowance proof.
+    let mut count_outside_only = missing_count.clone();
+    count_outside_only.push(SceneItem::with_box("text", "あと3回", [0.40, 0.12, 0.20, 0.03]));
+    assert!(!check_card_reroll_confirm(&count_outside_only, "reroll confirm", 3).allowed);
+}
+
+#[test]
 fn training_debit_never_accepts_reason_alone() {
     for (source, reason) in [
         (include_str!("fixtures/training-debit.json"), "confirm verified training at 70P"),
