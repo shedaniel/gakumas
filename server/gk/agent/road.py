@@ -28,6 +28,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -223,36 +224,54 @@ def _whole_labels(names: tuple[str, ...]):
     return exact
 
 
+def _dakuten_base(text: str) -> str:
+    """Fold Japanese dakuten/handakuten combining marks while preserving card-upgrade `+`."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if ch not in ("\u3099", "\u309a"))
+
+
+def _norm_card_key(text: str) -> str:
+    """Resolve `card_key` while collapsing battle-OCR double-plus (`アドリブ++`) to `+`."""
+    return re.sub(r"\+{2,}$", "+", resolve.card_key(text))
+
+
 def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
     """split_names with each label's length in the box. A crowded hand cuts each label off at the next card
     (「シプレヒリクションスリリン花萌季…」), so a name's prefix (4+ characters, or 3 for a short name) counts
     too; the lengths then give the labels' widths."""
-    t = name_key(text)
+    t = re.sub(r"\+{2,}", "+", name_key(text))
     out = []
     while len(t) >= 2:
         if found := _whole_labels(tuple(names)).get(t):
             out.append((found, len(t)))
             break
         best, score, used = None, 0.0, 0
-        chars = set(t)
+        chars = set(_dakuten_base(t))
         for k, n in _catalogue_keys(tuple(names)).items():
-            if chars.isdisjoint(k):
+            k_base = _dakuten_base(k)
+            if chars.isdisjoint(k_base):
                 continue
-            # A candidate must share enough characters even with perfect
+            # A candidate must share enough base characters even with perfect
             # ordering. The denominator increases with each longer cut.
-            common = sum(c in chars for c in k)
+            common = sum(c in chars for c in k_base)
             for cut in range(max(2, len(k) - 2), min(len(t), len(k) + 2) + 1):
-                if 2 * common / (cut + len(k)) < max(0.6, score):
+                if 2 * common / (cut + len(k_base)) < max(0.6, score):
                     break
-                s = SequenceMatcher(None, t[:cut], k).ratio()
+                raw_s = SequenceMatcher(None, t[:cut], k).ratio()
+                base_s = SequenceMatcher(None, _dakuten_base(t[:cut]), k_base).ratio()
+                s = 0.95 * base_s + 0.05 * raw_s if base_s > raw_s else raw_s
                 if s > score or (s == score and cut > used):
                     best, score, used = n, s, cut
             for size in range(max(3, min(4, len(k) - 1)), len(k)):
+                sub = k[:size]
+                sub_base = _dakuten_base(sub)
                 for cut in range(max(2, size - 2), min(len(t), size + 1) + 1):
-                    if 2 * common / (cut + size) < max(0.75, score):
+                    if 2 * common / (cut + len(sub_base)) < max(0.75, score):
                         break
-                    s = SequenceMatcher(None, t[:cut], k[:size]).ratio()
-                    if s >= 0.75 and (s > score or (s == score and cut > used)):
+                    raw_s = SequenceMatcher(None, t[:cut], sub).ratio()
+                    base_s = SequenceMatcher(None, _dakuten_base(t[:cut]), sub_base).ratio()
+                    cand_s = 0.95 * base_s + 0.05 * raw_s if base_s > raw_s else raw_s
+                    s = cand_s - 0.02
+                    if cand_s >= 0.75 and (s > score or (s == score and cut > used)):
                         best, score, used = n, s, cut
         if score < 0.6:
             break
@@ -3089,7 +3108,7 @@ def selected_label(frame, view: View, x: float, meant: str) -> tuple[int, int] |
         return None
     left, top, width, height = panel
     h, w = frame.shape[:2]
-    titles = [e for e in view.elements if resolve.card_key(e.text) == resolve.card_key(meant)
+    titles = [e for e in view.elements if _norm_card_key(e.text) == _norm_card_key(meant)
               and left < e.centre[0]*w < left + width and top < e.centre[1]*h < top + .10*width]
     labels = [e for e in view.elements if norm(e.text) == "SELECT"]
     if len(titles) != 1 or len(labels) != 1:
@@ -3177,7 +3196,7 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
         return "unknown"
     # OCR may drop a leading stroke in the short hand label. Only use explicit
     # master aliases, keeping upgrade levels distinct and no fuzzy fallback here.
-    if resolve.card_key(title) == resolve.card_key(meant):
+    if _norm_card_key(title) == _norm_card_key(meant):
         return "ok"
     got, score = best_name(title, names)
     if got is None:
@@ -3192,7 +3211,7 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
 
 def verified_variant(meant, title, deck):
     """Only an exact title for the same base and an owned variant permits a replan."""
-    found = resolve.rules_canonical("card", title or "")
+    found = resolve.rules_canonical("card", re.sub(r"\+{2,}$", "+", name_key(title or "")))
     expected = resolve.card_key(meant)
     if (found and found != expected and found.removesuffix("+") == expected.removesuffix("+")
             and found in {resolve.card_key(n) for n in deck}):
@@ -3342,13 +3361,13 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
             raise Failed("a dialog interrupted card verification")
         evidence = preview(frame, view, deck)
         if not evidence and title and (panel := battle_targets.tooltip(frame)):
-            title_key = resolve.card_key(title)
+            title_key = _norm_card_key(title)
             if (title_key and title_key in tooltip_titles(frame, view, panel)
                     and battle_targets.selected_card(frame, x)
                     and (title_key in {resolve.card_key(n) for n in deck}
                          or resolve.card_key(meant) == title_key.removesuffix("+"))):
                 evidence = (title_key, x)
-        if evidence and (not title or resolve.card_key(title) == evidence[0]):
+        if evidence and (not title or _norm_card_key(title) == evidence[0]):
             variant = verified_variant(meant, evidence[0], [*deck, evidence[0]])
             if variant:
                 tolerance = .06 * frame.shape[1]
