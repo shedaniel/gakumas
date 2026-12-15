@@ -72,6 +72,10 @@ def drink_titles(titles, fragments):
                     continue
                 joined = label + _clean(e.text)
                 matches.update(names[s] for s in (joined, joined + "ー") if s in names)
+        if not matches and len(label) >= 4:
+            prefix_matches = {canon for key, canon in names.items() if key.startswith(label)}
+            if len(prefix_matches) == 1:
+                matches = prefix_matches
         if len(matches) == 1:
             yield title, matches.pop()
 

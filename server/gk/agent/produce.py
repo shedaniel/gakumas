@@ -3951,17 +3951,21 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                    and _clean(e.text).startswith("レッスン中1回")]
         if len(markers) == 1 and any(_clean(e.text) == "NEW" for e in v.all("text")):
             return markers[0]
-    for e in v.elements:
-        if e.kind not in ("text", "button") or e.state == "dim":
-            continue
-        text = _clean(e.text)
-        if (any(word in text for word in ("獲得しました", "にチェンジ", "を強化しました", "獲得Pポイント",
-                                          "が強化されました", "を削除しました", "が削除されました",
-                                          "が上昇しました", "上昇した!"))
-                or any(c in _POST_PRODUCE_BANNER_MARKERS and _clean(c) in text for c in cues)
-                or any(name and (name == text or (len(text) == len(name)+1 and text[1:] == name
-                        and any(c in cues for c in ("card_popup", "pitem_popup")))) for name in labels)):
-            return e
+    passive_words = ("獲得しました", "にチェンジ", "を強化しました", "獲得Pポイント",
+                     "が強化されました", "を削除しました", "が削除されました",
+                     "が上昇しました", "上昇した!")
+    for allow_dim in (False, True):
+        for e in v.elements:
+            if e.kind not in ("text", "button") or (e.state == "dim" and not allow_dim):
+                continue
+            text = _clean(e.text)
+            if (any(word in text for word in passive_words)
+                    or (not allow_dim and (
+                        any(c in _POST_PRODUCE_BANNER_MARKERS and _clean(c) in text for c in cues)
+                        or any(name and (name == text or (len(text) == len(name)+1 and text[1:] == name
+                                and any(c in cues for c in ("card_popup", "pitem_popup")))) for name in labels)
+                    ))):
+                return e
     return None
 
 
@@ -4331,9 +4335,14 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     if not supply.drink_effects(v.all("text"), title, effect[:1]):
         return None
     prior = _last_reward_input(state)
+    rec = (prior.get("recommendation") or {}) if prior else {}
+    label_ok = bool(prior and (
+        _clean(prior["planned_tap"].get("label", "")) == "獲得Pポイント"
+        or (prior.get("week") == state.week and "stat_gain" in (rec.get("cues") or ()))
+    ))
     if (not prior or prior["screen"] != "popup_reward" or not prior.get("ts")
-            or not v.ts > prior["ts"] or _clean(prior["planned_tap"].get("label", "")) != "獲得Pポイント"
-            or (prior.get("recommendation") or {}).get("action") != "dismiss_popup"):
+            or not v.ts > prior["ts"] or not label_ok
+            or rec.get("action") != "dismiss_popup" or rec.get("drink") == name):
         return None
     return title, name
 
