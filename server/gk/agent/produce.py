@@ -3823,9 +3823,17 @@ def _matches_banner_title(observed: str, canonical: str) -> bool:
     )
 
 
+def _popup_tiles(v: View) -> list[El]:
+    return [
+        e for e in v.all("tile")
+        if not (e.tile_class == "drink" and e.box[1] >= 0.88 and e.box[2] < 0.14 and e.box[3] < 0.10)
+    ]
+
+
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """A passive receipt needs an observed anchor, even when its name is unreadable."""
-    if v.dialog or len(v.all("tile")) > 1:
+    popup_tiles = _popup_tiles(v)
+    if v.dialog or len(popup_tiles) > 1:
         return None
     primary = [e for e in v.all("button") if e.state == "primary"]
     cues = (report.get("recommendation") or {}).get("cues", ())
@@ -3836,7 +3844,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
         return None
     if "判定" in cues and not primary:
         return next((e for e in v.elements if e.state != "dim" and _clean(e.text) == "判定"), None)
-    if "メモリー効果" in cues and not v.all("tile") and len(primary) == 2:
+    if "メモリー効果" in cues and not popup_tiles and len(primary) == 2:
         return next((e for e in primary if _clean(e.text) == "メモリー効果"
                      and any(resolve.rules_canonical("card", b.text) for b in primary if b != e)), None)
     if primary:
@@ -3846,8 +3854,8 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                 and resolve.rules_canonical("item", item)
                 and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
             return primary[0]
-    if any(c in cues for c in ("card_popup", "pitem_popup")) and len(v.all("tile")) == 1:
-        tile = v.all("tile")[0]
+    if any(c in cues for c in ("card_popup", "pitem_popup")) and len(popup_tiles) == 1:
+        tile = popup_tiles[0]
         tile_name = resolve.rules_canonical("card", tile.text) if tile.text else None
         raw_acquired = report["parsed"].get("acquired_card") or ""
         acquired = resolve.rules_canonical("card", raw_acquired) if raw_acquired else None
@@ -3883,7 +3891,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                 and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル") for e in v.elements)):
             return conditions[0]
     labels = [_clean(report["parsed"].get(k) or "") for k in ("item", "acquired_card")]
-    if "card_popup" in cues and len(v.all("tile")) == 1:
+    if "card_popup" in cues and len(popup_tiles) == 1:
         markers = [e for e in v.elements if e.kind in ("text", "button") and e.state != "dim"
                    and _clean(e.text).startswith("レッスン中1回")]
         if len(markers) == 1 and any(_clean(e.text) == "NEW" for e in v.all("text")):
