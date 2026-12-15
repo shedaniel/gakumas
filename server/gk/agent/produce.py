@@ -3881,7 +3881,8 @@ def _matches_banner_title(observed: str, canonical: str) -> bool:
 def _popup_tiles(v: View) -> list[El]:
     return [
         e for e in v.all("tile")
-        if not (e.tile_class == "drink" and e.box[1] >= 0.88 and e.box[2] < 0.14 and e.box[3] < 0.10)
+        if not (e.box[1] >= 0.88 and e.box[2] < 0.14 and e.box[3] < 0.10)
+        and not (e.box[2] < 0.06 or e.box[3] < 0.04)
     ]
 
 
