@@ -222,6 +222,11 @@ impl CustomCatalog {
         if picks.len() != entry.options.len() {
             return None;
         }
+        if let Some(variant) = entry.variants.iter().find(|v| v.picks == picks) {
+            if let Some(rule) = training::compile(base_rule, entry, variant) {
+                return Some(rule);
+            }
+        }
         let mut cur = vec![0usize; picks.len()];
         let mut rule = base_rule.clone();
         while cur != picks {

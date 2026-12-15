@@ -563,3 +563,36 @@ def test_week_schedule_confirm_holds_closing_animation_frame():
     assert w4["screen"] == "week_schedule"
     assert w4["recommendation"]["reason"] == "w4 reached terminal"
     assert st.week_confirm_pending is None
+
+
+def test_terminal_training_adlib_accepts_lesson_add_and_focus_add(monkeypatch):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    setup = json.loads((root / "tools/exam/agitato_dance_early.json").read_text())
+    st = ProduceState(
+        "adlib-case",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        specialty="ダンス",
+        week=9,
+        stamina=45,
+        max_stamina=45,
+        p_points=370,
+        stats={"vo": 353, "da": 690, "vi": 784},
+        deck=["アドリブ+"],
+        growth_reading={"growth_pct": {"vo": 20.1, "da": 28.9, "vi": 20.1}},
+        terminal_version=1,
+    )
+    actions = [
+        ("アドリブ+", "パラメータ+ Lv1", dict(kind="training", picks=[1, 0, 0], price=40)),
+        ("アドリブ+", "好調+ Lv1", dict(kind="training", picks=[0, 1, 0], price=40)),
+        ("アドリブ+", "集中追加", dict(kind="training", picks=[0, 0, 1], price=70)),
+    ]
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "fast")
+    with patch.object(terminal, "setup_for", return_value=setup):
+        rows, report = terminal.deck_actions(st, actions, 2, True)
+    assert len(rows) == 4
+    assert {r.candidate for r in rows} == {None, "パラメータ+ Lv1", "好調+ Lv1", "集中追加"}
+    assert all(r.mean_score > 0 for r in rows)
+    assert len(report["choices"]) == 4

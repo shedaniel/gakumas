@@ -8317,6 +8317,27 @@ def _restore_training_menu(data_dir, state, source, views):
             or not state.campaign_origin or views[1].ts <= views[0].ts):
         raise ValueError("expected independent training menu reads")
     actions = [e for e in state.prior_history if e.get("planned_tap")]
+    if not state.tokubetsu_customize_count and not any(
+        e.get("screen") == "consult" and e.get("week") == state.week for e in actions
+    ):
+        if all(
+            not view.dialog
+            and not inspect_produce_screen(view).danger.dangerous
+            and not training_debit.present(view)
+            and not training_debit.success(view)
+            and not any(_clean(e.text) in ("カスタマイズメニュー", "実行する") for e in view.elements)
+            and (cs := parse_consult_screen(view)).is_tokubetsu_shido
+            and not cs.is_custom_picker
+            and not cs.is_customize_confirm
+            and cs.p_points == state.p_points
+            and cs.cards
+            and cs.customize_el is not None
+            and cs.customize_el.state == "dim"
+            and {int(m[1]) for e in view.elements
+                 if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {TOKUBETSU_MAX_PER_VISIT}
+            for view in views
+        ):
+            return
     recent = list(reversed(actions))
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
         if not all(training.completed_grid(v,parse_consult_screen(v),state) or training.exhausted_grid(v,parse_consult_screen(v),state) for v in views):
@@ -8621,7 +8642,13 @@ async def produce_play(r: Run) -> str:
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training result verification failed ({exc})"
-        elif campaign_id and (training_debit.present(first_view) or (opening == "consult" and first_view.find("カスタマイズメニュー"))):
+        elif campaign_id and (
+            training_debit.present(first_view)
+            or (opening == "consult" and (
+                any(_clean(e.text) == "カスタマイズメニュー" for e in first_view.elements)
+                or parse_consult_screen(first_view).is_tokubetsu_shido
+            ))
+        ):
             try:
                 first_frame = await r.frame() if training_debit.present(first_view) else None
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")

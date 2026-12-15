@@ -29,16 +29,24 @@ def confirmed_visit(state):
         return state.week == state.total_weeks - 1
     if state.week != state.midterm_week - 1 or not state.campaign_origin or not typed_guard():
         return False
+    confirming = False
     for event in reversed(state.prior_history + state.history):
         if event.get("week") != state.week or event.get("dry_run"):
             return False
         if not event.get("planned_tap"):
             continue
-        if event.get("screen") == "consult":
+        if not confirming and event.get("screen") == "consult":
             continue
-        return (event.get("screen") == "week_schedule"
-                and (event.get("recommendation") or {}).get("kind") == "special_guidance"
-                and norm(event["planned_tap"].get("label", "")) in ("特別指導", "特别指導"))
+        if (event.get("screen") != "week_schedule"
+                or norm(event["planned_tap"].get("label", "")) not in ("特別指導", "特别指導")):
+            return False
+        kind = (event.get("recommendation") or {}).get("kind")
+        if kind == "special_guidance":
+            return True
+        if not confirming and kind == "confirm_selected":
+            confirming = True
+            continue
+        return False
     return False
 
 

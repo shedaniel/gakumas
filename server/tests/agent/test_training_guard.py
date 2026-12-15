@@ -224,3 +224,82 @@ def test_w9_settings_hint_does_not_change_the_guarded_debit(segment, after):
     view.find(after).text = "279"
     with pytest.raises(produce_guard.GuardBlocked):
         attempt()
+
+
+def test_midterm_confirmed_visit_and_unselected_grid_resume(tmp_path):
+    from gk.agent import campaign_state, training_debit
+
+    run_id = "20261214-232212-synthetic"
+    st = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        p_points=370,
+        deck=["アドリブ+"],
+    )
+    st.campaign_origin = run_id
+    st.final_visit_confirmed = False
+    two_tap = [
+        {
+            "screen": "week_schedule",
+            "week": 9,
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.8]},
+        },
+        {
+            "screen": "week_schedule",
+            "week": 9,
+            "dry_run": False,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+    ]
+    st.prior_history = list(two_tap)
+    assert training_debit.confirmed_visit(st)
+    st.prior_history = [*two_tap, {"screen": "consult", "week": 9, "dry_run": False, "planned_tap": {"label": "×終了"}}]
+    assert training_debit.confirmed_visit(st)
+    for bad in (
+        two_tap[1:],
+        [{"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "consult"}, "planned_tap": {"label": "特別指導"}}, two_tap[1]],
+        [{"screen": "week_schedule", "week": 8, "dry_run": False, "recommendation": {"kind": "special_guidance"}, "planned_tap": {"label": "特別指導"}}, two_tap[1]],
+        [{**two_tap[0], "dry_run": True}, two_tap[1]],
+    ):
+        st.prior_history = bad
+        assert not training_debit.confirmed_visit(st)
+
+    st.prior_history = list(two_tap)
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    saved = st.to_dict()
+    saved["status"] = "stopped"
+    saved["history"] = list(two_tap)
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    def grid_view(ts):
+        return produce._as_view({
+            "ts": ts,
+            "elements": [
+                {"kind": "button", "box": [0.04, 0.02, 0.22, 0.09], "text": "特别指導", "state": "secondary"},
+                {"kind": "text", "box": [0.40, 0.07, 0.19, 0.03], "text": "370"},
+                {"kind": "text", "box": [0.30, 0.25, 0.40, 0.03], "text": "カスタマイズ可能スキルカード あと2枚"},
+                {"kind": "tile", "box": [0.10, 0.35, 0.20, 0.14], "text": "アドリブ+", "tile_class": "card", "state": "primary"},
+                {"kind": "button", "box": [0.32, 0.82, 0.35, 0.06], "text": "カスタマイズ", "state": "dim"},
+                {"kind": "button", "box": [0.72, 0.90, 0.20, 0.06], "text": "×終了", "state": "secondary"},
+            ],
+        })
+
+    resumed = produce.ProduceState("resumed", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    produce._restore_training_menu(tmp_path, resumed, run_id, (grid_view(10.0), grid_view(11.0)))
+    assert resumed.tokubetsu_customize_count == 0
+    assert resumed.tokubetsu_target_card is None
+
+    # A mid-selection grid or a custom menu header cannot use the initial-grid shortcut.
+    bad_view = grid_view(11.0)
+    bad_view.find("カスタマイズ").state = "primary"
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(tmp_path, produce.ProduceState("resumed2", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False), run_id, (grid_view(10.0), bad_view))

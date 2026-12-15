@@ -64,21 +64,151 @@ fn invalid(reason: &str) -> ProduceError {
     ProduceError::InvalidConfig(format!("training: {reason}"))
 }
 
-// An option level replaces its previous grow value. Traverse conditional
-// effects in place so that e.g. 楽観的+ retains its 好調 condition.
-fn grow(rules: &mut [Effect], target: Resource, delta: i32) -> usize {
+// An option level replaces its previous grow value. Traverse nested
+// effect bodies in place so multi-clause cards grow uniformly.
+fn visit_effects(rules: &mut [Effect], apply: &mut impl FnMut(&mut Effect) -> usize) -> usize {
     let mut count = 0;
     for effect in rules {
+        count += apply(effect);
         match effect {
-            Effect::Gain { res, amount, .. } if *res == target => {
-                *amount += f64::from(delta);
-                count += 1;
-            }
-            Effect::If { then, .. } => count += grow(then, target, delta),
+            Effect::If { then, .. }
+            | Effect::Delayed { then, .. }
+            | Effect::StageStart { then } => count += visit_effects(then, apply),
+            Effect::Trigger(data) => count += visit_effects(&mut data.then, apply),
             _ => {}
         }
     }
     count
+}
+
+fn grow_gain(rules: &mut [Effect], target: Resource, delta: i32) -> usize {
+    visit_effects(rules, &mut |effect| match effect {
+        Effect::Gain { res, amount, .. } if *res == target => {
+            *amount += f64::from(delta);
+            1
+        }
+        _ => 0,
+    })
+}
+
+fn grow_score(rules: &mut [Effect], delta: i32) -> usize {
+    visit_effects(rules, &mut |effect| match effect {
+        Effect::Score { value, .. } => {
+            *value += delta;
+            1
+        }
+        _ => 0,
+    })
+}
+
+fn grow_score_times(rules: &mut [Effect], delta: i32) -> usize {
+    visit_effects(rules, &mut |effect| match effect {
+        Effect::Score { times, .. } => {
+            *times += delta;
+            1
+        }
+        _ => 0,
+    })
+}
+
+fn grow_score_pct(rules: &mut [Effect], src: ValueSource, delta_tenth: i32) -> usize {
+    visit_effects(rules, &mut |effect| match effect {
+        Effect::ScorePct { res, pct, .. } if *res == src => {
+            *pct += f64::from(delta_tenth) / 10.0;
+            1
+        }
+        _ => 0,
+    })
+}
+
+fn grow_half_cost(rules: &mut [Effect], delta: i32) -> usize {
+    visit_effects(rules, &mut |effect| match effect {
+        Effect::Buff {
+            kind,
+            turns: Some(turns),
+            ..
+        } if kind == "half_cost" => {
+            *turns += delta;
+            1
+        }
+        _ => 0,
+    })
+}
+
+fn parse_exact_added_line(line: &str) -> Option<Effect> {
+    let t = line.trim();
+    match t {
+        "手札をすべてレッスン中強化" => {
+            return Some(Effect::Zone {
+                op: "upgrade_hand".into(),
+                n: 1,
+                src: String::new(),
+                where_: String::new(),
+                name: String::new(),
+            })
+        }
+        "強気に変更" => {
+            return Some(Effect::Stance {
+                kind: StanceKind::Strength,
+                level: 1,
+            })
+        }
+        "温存に変更" => {
+            return Some(Effect::Stance {
+                kind: StanceKind::Preserve,
+                level: 1,
+            })
+        }
+        "次のターン、温存に変更" => {
+            return Some(Effect::Delayed {
+                turns: 1,
+                then: vec![Effect::Stance {
+                    kind: StanceKind::Preserve,
+                    level: 1,
+                }],
+                at_end: false,
+            })
+        }
+        _ => {}
+    }
+    if let Some(rest) = t.strip_suffix("%分パラメータ上昇") {
+        if let Some((src, number)) = rest
+            .strip_prefix("好印象の")
+            .map(|n| (ValueSource::Impression, n))
+            .or_else(|| rest.strip_prefix("元気の").map(|n| (ValueSource::Genki, n)))
+            .or_else(|| {
+                rest.strip_prefix("やる気の")
+                    .map(|n| (ValueSource::Motivation, n))
+            })
+        {
+            if let Ok(pct) = number.parse::<u32>() {
+                return Some(Effect::ScorePct {
+                    res: src,
+                    pct: f64::from(pct),
+                    per: String::new(),
+                });
+            }
+        }
+        return None;
+    }
+    let exact_u32 = [
+        "パラメータ+",
+        "元気+",
+        "集中+",
+        "好印象+",
+        "やる気+",
+        "全力値+",
+        "スキルカード使用数追加+",
+    ]
+    .iter()
+    .find_map(|prefix| t.strip_prefix(prefix))
+    .or_else(|| {
+        ["好調", "絶好調", "消費体力減少"]
+            .iter()
+            .find_map(|prefix| t.strip_prefix(prefix)?.strip_suffix("ターン"))
+    })?;
+    exact_u32.parse::<u32>().ok()?;
+    parse_added_custom_line(t)
 }
 
 /// Only support grow commands whose complete effects we can reconstruct.
@@ -90,6 +220,7 @@ pub(super) fn compile(
 ) -> Option<CardRule> {
     let mut out = base.clone();
     let mut additions = 0;
+    let mut has_initial_add = false;
     for (opt, &level) in entry.options.iter().zip(&variant.picks) {
         if level == 0 {
             continue;
@@ -99,43 +230,75 @@ pub(super) fn compile(
             return None;
         }
         for (command, delta) in commands {
-            let target = match command.as_str() {
-                "LessonBuffAdd" => Resource::Focus,
-                "ParameterBuffTurnAdd" => Resource::Good,
-                "BlockAdd" => Resource::Genki,
+            let count = match command.as_str() {
+                "LessonAdd" => grow_score(&mut out.rules, *delta),
+                "LessonCountAdd" => grow_score_times(&mut out.rules, *delta),
+                "LessonBuffAdd" => grow_gain(&mut out.rules, Resource::Focus, *delta),
+                "ParameterBuffTurnAdd" => grow_gain(&mut out.rules, Resource::Good, *delta),
+                "ParameterBuffMultiplePerTurnAdd" => {
+                    grow_gain(&mut out.rules, Resource::Perfect, *delta)
+                }
+                "BlockAdd" => grow_gain(&mut out.rules, Resource::Genki, *delta),
+                "ReviewAdd" => grow_gain(&mut out.rules, Resource::Impression, *delta),
+                "AggressiveAdd" => grow_gain(&mut out.rules, Resource::Motivation, *delta),
+                "FullPowerPointAdd" => grow_gain(&mut out.rules, Resource::Fullpower, *delta),
+                "StaminaConsumptionDownTurnAdd" => grow_half_cost(&mut out.rules, *delta),
+                "LessonDependBlockAdd" => {
+                    grow_score_pct(&mut out.rules, ValueSource::Genki, *delta)
+                }
+                "LessonDependExamReviewAdd" => {
+                    grow_score_pct(&mut out.rules, ValueSource::Impression, *delta)
+                }
+                "LessonDependExamCardPlayAggressiveAdd" => {
+                    grow_score_pct(&mut out.rules, ValueSource::Motivation, *delta)
+                }
+                "InitialAdd" => {
+                    has_initial_add = true;
+                    continue;
+                }
                 "EffectAdd" => {
                     additions += 1;
                     continue;
                 }
-                // Take the final master costs once, below.
-                "CostReduce" | "CostLessonBuffReduce" | "CostParameterBuffReduce" => continue,
+                // Flag and cost changes are taken from the final master variant below.
+                "PlayMovePositionTypeChange"
+                | "CostReduce"
+                | "CostPenetrateReduce"
+                | "CostLessonBuffReduce"
+                | "CostParameterBuffReduce"
+                | "CostParameterBuffMultiplePerTurnReduce"
+                | "CostAggressiveReduce"
+                | "CostReviewReduce"
+                | "CostFullPowerPointReduce" => continue,
                 _ => return None,
             };
-            if grow(&mut out.rules, target, *delta) != 1 {
+            if count == 0 {
                 return None;
             }
         }
     }
-    if variant.lines.len() != entry.lines.len() + additions {
+    let base_start = if has_initial_add {
+        if variant.lines.first().map(String::as_str) != Some("レッスン開始時手札に入る") {
+            return None;
+        }
+        1
+    } else {
+        0
+    };
+    if variant.lines.len() != base_start + entry.lines.len() + additions {
         return None;
     }
-    for line in &variant.lines[entry.lines.len()..] {
-        let effect = if line == "手札をすべてレッスン中強化" {
-            Effect::Zone {
-                op: "upgrade_hand".into(),
-                n: 1,
-                src: String::new(),
-                where_: String::new(),
-                name: String::new(),
-            }
-        } else {
-            let number = line
-                .strip_prefix("パラメータ+")
-                .or_else(|| line.strip_prefix("元気+"))?;
-            number.parse::<u32>().ok()?;
-            parse_added_custom_line(line)?
-        };
-        out.rules.push(effect);
+    for line in &variant.lines[base_start + entry.lines.len()..] {
+        out.rules.push(parse_exact_added_line(line)?);
+    }
+    out.flags.clear();
+    for flag in &variant.flags {
+        out.flags.push(match flag.as_str() {
+            "once" => CardFlag::Once,
+            "unique" => CardFlag::Unique,
+            "start_in_hand" => CardFlag::StartInHand,
+            _ => return None,
+        });
     }
     let direct = variant.force_stamina?;
     out.cost.direct = direct > 0;
@@ -565,5 +728,112 @@ mod tests {
         req.shortlist = None;
         req.menus[1].index = 0;
         assert!(run(&req).is_err());
+    }
+
+    #[test]
+    fn real_catalog_adlib_multi_effect_flags_and_strict_rejects() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let data = std::env::var_os("GK_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.join("data"));
+        let Some(env) = data
+            .join("master/customs.json")
+            .is_file()
+            .then(|| ProduceSimEnv::load(data.join("master"), root.join("server/gk/exam/rules")).ok())
+            .flatten()
+        else {
+            panic!("masterdata extract missing: set GK_DATA");
+        };
+        let catalog = env.customs.as_ref().unwrap();
+        let compile_picks = |name: &str, picks: &[usize]| -> CardRule {
+            let entry = catalog.get(name).unwrap();
+            let v = entry.variants.iter().find(|v| v.picks == picks).unwrap();
+            compile(&env.card_rules[name], entry, v).unwrap()
+        };
+
+        // アドリブ+: Lv1 (+6), Lv2 (+22), 好調+, 集中+2 added line, paired [1,0,1], and priced_edits.
+        assert!(matches!(
+            compile_picks("アドリブ+", &[1, 0, 0]).rules.as_slice(),
+            [Effect::Score { value: 15, .. }, Effect::Gain { res: Resource::Good, amount: 4.0, .. }]
+        ));
+        let lv2 = compile_picks("アドリブ+", &[2, 0, 0]);
+        assert!(matches!(lv2.rules.as_slice(), [Effect::Score { value: 31, .. }, ..]));
+        assert_eq!(catalog.rule_for_picks("アドリブ+", &env.card_rules["アドリブ+"], &[2, 0, 0]), Some(lv2));
+        assert!(matches!(
+            compile_picks("アドリブ+", &[0, 1, 0]).rules.as_slice(),
+            [Effect::Score { value: 9, .. }, Effect::Gain { res: Resource::Good, amount: 5.0, .. }]
+        ));
+        assert!(matches!(
+            compile_picks("アドリブ+", &[0, 0, 1]).rules.as_slice(),
+            [
+                Effect::Score { value: 9, .. },
+                Effect::Gain { res: Resource::Good, amount: 4.0, .. },
+                Effect::Gain { res: Resource::Focus, amount: 2.0, .. }
+            ]
+        ));
+        assert!(matches!(
+            compile_picks("アドリブ+", &[1, 0, 1]).rules.as_slice(),
+            [
+                Effect::Score { value: 15, .. },
+                Effect::Gain { res: Resource::Good, amount: 4.0, .. },
+                Effect::Gain { res: Resource::Focus, amount: 2.0, .. }
+            ]
+        ));
+
+        let mut st = initial_state(&env, &ProduceSimConfig::default(), None, 0).unwrap();
+        st.deck = vec!["アドリブ+".into()];
+        st.p_points = 370;
+        let edits = st.priced_edits(0);
+        for (picks, cost) in [([1, 0, 0], 40), ([0, 1, 0], 40), ([0, 0, 1], 70)] {
+            assert!(edits.iter().any(|(e, _)| e.picks == picks && e.cost == cost), "missing ({picks:?}, {cost})");
+        }
+
+        // Multi-effect grow: 飛躍+ (2x Score), 衝動+ (2x Focus), ワクワクが止まらない+ (top + Trigger).
+        let leap = compile_picks("飛躍+", &[1, 0, 0]);
+        assert!(matches!(leap.rules[0], Effect::Score { value: 16, .. }));
+        if let Effect::If { then, .. } = &leap.rules[1] {
+            assert!(matches!(then.as_slice(), [Effect::Score { value: 18, .. }]));
+        } else {
+            panic!("expected conditional score on 飛躍+");
+        }
+        let impulse = compile_picks("衝動+", &[0, 1, 0]);
+        assert!(matches!(impulse.rules[1], Effect::Gain { res: Resource::Focus, amount: 5.0, .. }));
+        if let Effect::If { then, .. } = &impulse.rules[2] {
+            assert!(matches!(then.as_slice(), [Effect::Gain { res: Resource::Focus, amount: 3.0, .. }]));
+        } else {
+            panic!("expected conditional focus on 衝動+");
+        }
+        let waku = compile_picks("ワクワクが止まらない+", &[0, 0, 1]);
+        assert!(matches!(waku.rules[0], Effect::Gain { res: Resource::Motivation, amount: 6.0, .. }));
+        if let Effect::Trigger(data) = &waku.rules[1] {
+            assert!(matches!(data.then.as_slice(), [Effect::Gain { res: Resource::Motivation, amount: 2.0, .. }]));
+        } else {
+            panic!("expected trigger motivation on ワクワクが止まらない+");
+        }
+
+        // InitialAdd / PlayMovePositionTypeChange / LessonCountAdd / StaminaConsumptionDownTurnAdd / LessonDependBlockAdd.
+        let first_step = compile_picks("ファーストステップ+", &[0, 1, 0]);
+        assert!(first_step.flags.contains(&CardFlag::StartInHand));
+        assert!(!compile_picks("飛躍+", &[0, 0, 1]).flags.contains(&CardFlag::Once));
+        assert!(matches!(
+            compile_picks("前途洋々+", &[0, 1, 0]).rules[0],
+            Effect::Score { value: 12, times: 2, .. }
+        ));
+        assert!(matches!(
+            compile_picks("アイドル宣言+", &[1, 0]).rules[2],
+            Effect::Buff { turns: Some(3), .. }
+        ));
+        let aisatsu = compile_picks("元気な挨拶+", &[1, 0, 0]);
+        if let Effect::ScorePct { res: ValueSource::Genki, pct, .. } = aisatsu.rules[0] {
+            assert!((pct - 140.0).abs() < 1e-6);
+        } else {
+            panic!("expected ScorePct on 元気な挨拶+");
+        }
+
+        // Unsupported EffectChange and suffixed added lines remain rejected.
+        let seiso = catalog.get("盛装の華形+").unwrap();
+        let seiso_change = seiso.variants.iter().find(|v| v.picks == [1, 0]).unwrap();
+        assert!(compile(&env.card_rules["盛装の華形+"], seiso, seiso_change).is_none());
+        assert!(parse_exact_added_line("元気+3（やる気効果を1.5倍適用）").is_none());
     }
 }
