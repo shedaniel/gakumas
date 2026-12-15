@@ -324,7 +324,7 @@ def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
         whole = exam_observation.canonical_card(e["text"], candidates=names) if names else None
         if whole and whole in by_key:
             parts = [(by_key[whole], len(name_key(e["text"])))]
-        elif whole and name_key(e["text"]).endswith("++") and resolve.card_key(whole.rstrip("+")) in by_key:
+        elif whole and (whole.endswith("+") or name_key(e["text"]).endswith("++")) and resolve.card_key(whole.rstrip("+")) in by_key:
             parts = [(whole, len(name_key(e["text"])))]
         else:
             parts = split_labels(e["text"], names)
@@ -3317,7 +3317,7 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
     and ask the caller to rank again. A battle enhancement is not inventory.
     """
     from gk.agent.actions import Failed
-    from gk.agent.exam_resume import preview
+    from gk.agent.exam_resume import preview, tooltip_titles
 
     for attempt in range(2):
         verdict, title = await select_card(r, x, meant, catalogue)
@@ -3332,6 +3332,13 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
         if view.dialog or is_turn_end_modal(view):
             raise Failed("a dialog interrupted card verification")
         evidence = preview(frame, view, deck)
+        if not evidence and title and (panel := battle_targets.tooltip(frame)):
+            title_key = resolve.card_key(title)
+            if (title_key and title_key in tooltip_titles(frame, view, panel)
+                    and battle_targets.selected_card(frame, x)
+                    and (title_key in {resolve.card_key(n) for n in deck}
+                         or resolve.card_key(meant) == title_key.removesuffix("+"))):
+                evidence = (title_key, x)
         if evidence and (not title or resolve.card_key(title) == evidence[0]):
             variant = verified_variant(meant, evidence[0], [*deck, evidence[0]])
             if variant:

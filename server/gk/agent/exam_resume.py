@@ -91,15 +91,26 @@ async def steady_exam(r, names, previous=None):
     raise ValueError(f"unresolved exam HUD: expected vs observed {reads}")
 
 
+def tooltip_titles(frame, view, panel):
+    """Card titles overlapping the tooltip header band, including vertically merged OCR boxes."""
+    left, top, w, _ = panel
+    h_img, w_img = frame.shape[:2]
+    return {
+        resolve.card_key(e.text) for e in view.elements
+        if left < e.centre[0] * w_img < left + w
+        and ((top < e.centre[1] * h_img < top + .10 * w)
+             or (e.box[1] * h_img < top + .10 * w
+                 and top < (e.box[1] + e.box[3]) * h_img < top + .12 * w))
+    } - {""}
+
+
 def preview(frame, view, deck):
     """Recognize a lifted card using its tooltip, actual slot marker and the saved deck."""
     panel = battle_targets.tooltip(frame)
     if not panel or view.dialog or not road.battle_skip_button(view):
         return None
     left, top, w, _ = panel
-    candidates = {resolve.card_key(e.text) for e in view.elements
-                  if left < e.centre[0]*frame.shape[1] < left+w
-                  and top < e.centre[1]*frame.shape[0] < top+.10*w}
+    candidates = tooltip_titles(frame, view, panel)
     owned = {resolve.card_key(n) for n in deck}
     matches = candidates & owned
     marker = battle_targets.selected_card(frame, None)
