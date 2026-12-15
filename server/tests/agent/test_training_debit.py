@@ -291,3 +291,56 @@ def test_catalog_wrap_preserves_observations(payment):
     assert line.text == "パラメータ" and suffix in view.elements
     suffix.text = "+999"
     assert suffix in debit.receipt_lines(view).elements
+
+
+def test_receipt_lines_filters_above_header_chrome_and_preserves_safety(payment):
+    from gk.agent.scene import El
+
+    st, view = payment
+    header = view.find(debit.HEADER)
+    above_y = max(0.0, header.box[1] - 0.05)
+
+    # Non-numeric, non-danger secondary background chrome above header is dropped regardless of x.
+    for bg_text, x_pos in (("基", 0.72), ("審査基準", 0.73), ("特別指導", 0.04), ("メニュー", 0.50)):
+        bg = El("button", (x_pos, above_y, 0.12, 0.03), bg_text, "secondary")
+        cleaned = debit.receipt_lines(replace(view, elements=[*view.elements, bg]))
+        assert all(e.text != bg_text for e in cleaned.elements)
+        assert debit.verify(replace(view, elements=[*view.elements, bg]), st, debit.quoted_step(st), object()) is not None
+
+    # Currency 'P', numeric buttons, modal action labels, and danger buttons are NEVER dropped.
+    for kept_text in ("P", "-40", "950 審査基準", "実行する", "ジュエル購入", "リタイア"):
+        el = El("button", (0.72, above_y, 0.15, 0.03), kept_text, "secondary")
+        cleaned = debit.receipt_lines(replace(view, elements=[*view.elements, el]))
+        assert any(e.text == kept_text for e in cleaned.elements)
+
+    # Settings note OCR drift normalizes via ocr_norm.match_canonical.
+    for note in ("「メ二ュー>設定」からいつでも変更できます。", "「メニュ>設定」からいつでも変更できます。"):
+        note_el = El("text", (0.18, 0.81, 0.62, 0.025), note)
+        cleaned = debit.receipt_lines(replace(view, elements=[*view.elements, note_el]))
+        assert any(e.text == debit.SETTINGS_NOTE for e in cleaned.elements)
+
+
+def test_receipt_lines_normalizes_effect_kana_drop_but_blocks_digit_change():
+    from gk.agent.scene import El, View
+
+    base = View(
+        [
+            El("tile", (0.078, 0.403, 0.200, 0.113), "存在感", tile_class="card"),
+            El("text", (0.289, 0.400, 0.157, 0.032), "存在感+"),
+            El("text", (0.352, 0.428, 0.269, 0.028), "好調消費1タン"),
+            El("text", (0.363, 0.451, 0.067, 0.037), "M"),
+            El("text", (0.420, 0.456, 0.128, 0.026), "集中+5"),
+            El("text", (0.365, 0.484, 0.480, 0.026), "スキルカード使用数追加+1"),
+            El("text", (0.320, 0.513, 0.550, 0.027), "手札をすべてレッスン中強化"),
+        ],
+        ts=10.0,
+    )
+    cleaned = debit.receipt_lines(base)
+    texts = [e.text for e in cleaned.elements if e.kind == "text"]
+    assert "好調消費1ターン" in texts
+    assert "M" not in texts
+
+    # Digit mismatch ('0タン' vs '1ターン') must never rewrite across digits.
+    bad_digit = replace(base, elements=[replace(e, text="好調消費0タン") if e.text == "好調消費1タン" else e for e in base.elements])
+    cleaned_bad = debit.receipt_lines(bad_digit)
+    assert "好調消費1ターン" not in [e.text for e in cleaned_bad.elements]

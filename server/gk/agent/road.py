@@ -28,7 +28,6 @@ import os
 import random
 import re
 import time
-import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -38,7 +37,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
-from gk.agent import battle_targets, doom, exam_observation, pile_scan
+from gk.agent import battle_targets, doom, exam_observation, ocr_norm, pile_scan
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.lesson_hud import lesson_boxes, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -224,30 +223,26 @@ def _whole_labels(names: tuple[str, ...]):
     return exact
 
 
-def _dakuten_base(text: str) -> str:
-    """Fold Japanese dakuten/handakuten combining marks while preserving card-upgrade `+`."""
-    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if ch not in ("\u3099", "\u309a"))
-
-
 def _norm_card_key(text: str) -> str:
     """Resolve `card_key` while collapsing battle-OCR double-plus (`アドリブ++`) to `+`."""
-    return re.sub(r"\+{2,}$", "+", resolve.card_key(text))
+    return ocr_norm.collapse_double_plus(resolve.card_key(text))
 
 
 def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
     """split_names with each label's length in the box. A crowded hand cuts each label off at the next card
     (「シプレヒリクションスリリン花萌季…」), so a name's prefix (4+ characters, or 3 for a short name) counts
     too; the lengths then give the labels' widths."""
-    t = re.sub(r"\+{2,}", "+", name_key(text))
+    t = re.sub(r"(?<!\+)\+\+(?!\+)", "+", name_key(text))
     out = []
     while len(t) >= 2:
         if found := _whole_labels(tuple(names)).get(t):
             out.append((found, len(t)))
             break
         best, score, used = None, 0.0, 0
-        chars = set(_dakuten_base(t))
+        t_folded = ocr_norm.fold_jp_ocr(t).upper()
+        chars = set(t_folded)
         for k, n in _catalogue_keys(tuple(names)).items():
-            k_base = _dakuten_base(k)
+            k_base = ocr_norm.fold_jp_ocr(k).upper()
             if chars.isdisjoint(k_base):
                 continue
             # A candidate must share enough base characters even with perfect
@@ -257,18 +252,18 @@ def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
                 if 2 * common / (cut + len(k_base)) < max(0.6, score):
                     break
                 raw_s = SequenceMatcher(None, t[:cut], k).ratio()
-                base_s = SequenceMatcher(None, _dakuten_base(t[:cut]), k_base).ratio()
+                base_s = SequenceMatcher(None, t_folded[:cut], k_base).ratio()
                 s = 0.95 * base_s + 0.05 * raw_s if base_s > raw_s else raw_s
                 if s > score or (s == score and cut > used):
                     best, score, used = n, s, cut
             for size in range(max(3, min(4, len(k) - 1)), len(k)):
                 sub = k[:size]
-                sub_base = _dakuten_base(sub)
+                sub_base = k_base[:size]
                 for cut in range(max(2, size - 2), min(len(t), size + 1) + 1):
                     if 2 * common / (cut + len(sub_base)) < max(0.75, score):
                         break
                     raw_s = SequenceMatcher(None, t[:cut], sub).ratio()
-                    base_s = SequenceMatcher(None, _dakuten_base(t[:cut]), sub_base).ratio()
+                    base_s = SequenceMatcher(None, t_folded[:cut], sub_base).ratio()
                     cand_s = 0.95 * base_s + 0.05 * raw_s if base_s > raw_s else raw_s
                     s = cand_s - 0.02
                     if cand_s >= 0.75 and (s > score or (s == score and cut > used)):
@@ -578,10 +573,10 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
                 return possible[0]
         if label not in keys and deck and label not in deck and label+"+" in deck and label+"+" in keys:
             return label+"+"
-        if (label.endswith("++") and not label.endswith("+++")
-                and not resolve.rules_canonical("card", label)
-                and resolve.rules_canonical("card", label[:-1])):
-            label = label[:-1]
+        collapsed = ocr_norm.collapse_double_plus(label)
+        if (collapsed != label and not resolve.rules_canonical("card", label)
+                and resolve.rules_canonical("card", collapsed)):
+            label = collapsed
         matched = exam_observation.canonical_card(label, candidates=keys)
         return matched if matched is not None else resolve.card_key(label)
 
@@ -3211,7 +3206,7 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
 
 def verified_variant(meant, title, deck):
     """Only an exact title for the same base and an owned variant permits a replan."""
-    found = resolve.rules_canonical("card", re.sub(r"\+{2,}$", "+", name_key(title or "")))
+    found = resolve.rules_canonical("card", ocr_norm.collapse_double_plus(name_key(title or "")))
     expected = resolve.card_key(meant)
     if (found and found != expected and found.removesuffix("+") == expected.removesuffix("+")
             and found in {resolve.card_key(n) for n in deck}):

@@ -131,3 +131,22 @@ def test_selected_preview_matches_one_effect_and_debit_before_review(change):
         assert report["recommendation"]["best"]["kind"] == "tap_customize_confirm"
         assert report["planned_tap"]["label"] == "実行する" and produce._anchored_tap(v, report["planned_tap"])
     assert not st.custom_cards and st.p_points == 270
+
+
+def test_training_option_label_and_stat_pictogram_via_ocr_norm():
+    from gk.agent import training
+
+    assert training.option_label("? 元気追加 70") == "元気追加"
+    assert training.option_label("スキルカード強化 P 追加 70") == "スキルカード強化追加"
+    assert training.option_label("☃ 集中+ 40") == "集中+"
+    assert training.option_label("℗ パラメータ+ 40") == "パラメータ+"
+
+    tile = El("tile", (0.078, 0.403, 0.200, 0.113), "ひと呼吸", tile_class="card")
+    genki = El("text", (0.413, 0.485, 0.133, 0.026), "元気+9")
+    shield = El("text", (0.376, 0.488, 0.054, 0.020), "C")
+    focus = El("text", (0.420, 0.456, 0.128, 0.026), "集中+5")
+    icon_m = El("text", (0.363, 0.451, 0.067, 0.037), "M")
+    currency_p = El("text", (0.376, 0.488, 0.054, 0.020), "P")
+    assert training.is_stat_pictogram(shield, [shield, genki], tile)
+    assert training.is_stat_pictogram(icon_m, [icon_m, focus], tile)
+    assert not training.is_stat_pictogram(currency_p, [currency_p, genki], tile)

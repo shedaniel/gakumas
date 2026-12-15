@@ -3,13 +3,18 @@ from __future__ import annotations
 
 import re
 
-from gk.agent import training
-from gk.agent.scene import El, norm
+from gk.agent import ocr_norm, training
+from gk.agent.scene import El, View, norm
 from gk.exam import resolve, _rust
 
 
 HEADER = "カスタマイズ実行確認"
 PROMPT = "Pポイントを消費して以下のカスタマイズを実行します"
+SETTINGS_NOTE = "「メニュー>設定」からいつでも変更できます。"
+_MODAL_CONTROL_TOKENS = (
+    "カスタマイズ", "確認", "実行", "キャンセル", "決定",
+    "消費", "購入", "削除", "交換", "リタイア", "あきらめる",
+)
 
 
 def present(view):
@@ -49,7 +54,7 @@ def confirmed_visit(state):
         ):
             continue
         if (event.get("screen") != "week_schedule"
-                or norm(event["planned_tap"].get("label", "")) not in ("特別指導", "特别指導")):
+                or ocr_norm.fold_jp_ocr(event["planned_tap"].get("label", "")) != ocr_norm.fold_jp_ocr("特別指導")):
             return False
         kind = (event.get("recommendation") or {}).get("kind")
         if kind == "special_guidance":
@@ -114,6 +119,23 @@ def _measured_cost(view, state, step, frame):
     return training.zero_cost_glyph(frame,tiles[0])
 
 
+def _is_above_header_bg_chrome(el: El, header_el: El, ts: float) -> bool:
+    """True for dimmed non-numeric, non-currency, non-danger secondary chrome above `header_el`."""
+    from gk.agent import produce as p
+
+    if el.kind != "button" or el.state != "secondary" or el.box[1] + el.box[3] > header_el.box[1]:
+        return False
+    t = norm(el.text)
+    if not t or t.upper() == "P" or not ocr_norm.strip_icon_glyphs(t):
+        return False
+    if re.search(r"[0-9+\-−/]", t):
+        return False
+    folded = ocr_norm.fold_jp_ocr(t)
+    if any(token in folded for token in _MODAL_CONTROL_TOKENS):
+        return False
+    return not p.inspect_produce_screen(View([el], ts)).danger.dangerous
+
+
 def receipt_lines(view):
     """Build a separate guard view from adjacent fragments of a catalogued card effect."""
     from dataclasses import replace
@@ -150,7 +172,7 @@ def receipt_lines(view):
         if len(fee_cands) == 1:
             fee_el = fee_cands[0]
             for e in view.elements:
-                if (e.kind == "text" and not e.state and norm(e.text) == "P"
+                if (e.kind == "text" and not e.state and norm(e.text) and not ocr_norm.strip_icon_glyphs(e.text)
                         and prompt_el.centre[1] < e.centre[1] < after_el.centre[1]
                         and abs(e.centre[1] - fee_el.centre[1]) < fee_el.box[3]
                         and 0 <= fee_el.box[0] - (e.box[0] + e.box[2]) <= 0.10):
@@ -161,12 +183,12 @@ def receipt_lines(view):
                     if e.kind == "text" and not e.state
                     and prompt_el.centre[1] < e.centre[1] < fee_el.box[1]
                     and abs(e.centre[0] - fee_el.centre[0]) < 0.25
-                    and not norm(e.text).isdigit() and norm(e.text) != "P"
+                    and not norm(e.text).isdigit() and bool(ocr_norm.strip_icon_glyphs(e.text))
                 ),
                 key=lambda e: (e.centre[1], e.centre[0]),
             )
             if len(opt_frags) >= 2:
-                joined_opt = "".join(norm(f.text) for f in opt_frags)
+                joined_opt = "".join(ocr_norm.strip_icon_glyphs(f.text) for f in opt_frags)
                 if joined_opt in option_labels:
                     ux0 = min(f.box[0] for f in opt_frags)
                     uy0 = min(f.box[1] for f in opt_frags)
@@ -178,15 +200,13 @@ def receipt_lines(view):
                     for part in opt_frags[1:]:
                         edits[id(part)] = []
     for e in view.elements:
-        if norm(e.text) == "「メ二ュー>設定」からいつでも変更できます。":
-            edits[id(e)] = [replace(e, text="「メニュー>設定」からいつでも変更できます。")]
+        if (e.kind == "text" and not e.state and norm(e.text) != SETTINGS_NOTE
+                and ocr_norm.match_canonical(e.text, (SETTINGS_NOTE,)) == SETTINGS_NOTE):
+            edits[id(e)] = [replace(e, text=SETTINGS_NOTE)]
     header_el = _only(view, HEADER)
     if header_el is not None:
         for e in view.elements:
-            t = norm(e.text)
-            if (e.kind == "button" and e.state == "secondary"
-                    and e.box[0] >= 0.70 and e.box[1] + e.box[3] <= header_el.box[1]
-                    and 1 <= len(t) <= 4 and all(ch in "審査基準審查" for ch in t)):
+            if _is_above_header_bg_chrome(e, header_el, view.ts):
                 edits[id(e)] = []
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
@@ -221,9 +241,9 @@ def receipt_lines(view):
                 break
             prev = nxt
         if not matched:
-            fuzzy = [target for target in effects if supply.effect_matches(norm(first.text), target)]
-            if len(fuzzy) == 1:
-                edits[id(first)] = [replace(first, text=fuzzy[0])]
+            target = ocr_norm.match_canonical(first.text, effects)
+            if target and supply.effect_matches(first.text, target):
+                edits[id(first)] = [replace(first, text=target)]
     elements = [part for e in view.elements for part in edits.get(id(e), [e])]
     return replace(view, elements=elements)
 

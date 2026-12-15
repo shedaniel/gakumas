@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from gk.agent import ocr_norm
 from gk.agent.scene import El, View, norm
 from gk.exam import produce_master
 
@@ -37,8 +38,8 @@ def corroborated_stats(view, st, ws):
     if len(rates) != 3:
         return False
     for key, rate in zip(AXES, rates):
-        m = re.fullmatch(r"(?:[^\d\s])?(\d{1,2}\.\d)%", norm(rate.text))
-        if not m or float(m[1]) != st.growth_reading["growth_pct"][key]:
+        pct = ocr_norm.parse_pct_with_icon(rate.text)
+        if pct is None or pct != st.growth_reading["growth_pct"][key]:
             return False
         if ws.stats.get(key) is not None:
             if ws.stats[key] != st.stats[key]:
@@ -75,7 +76,7 @@ def observation(v: View, idol: str) -> dict | None:
             and (card_label in labels or f"[{card_label}]" in labels)
             and any(s.startswith("プロデュース開始") for s in labels)):
         source = "step4_confirm"
-    elif ("P手帳" in labels and any("審査基準" in s or "審查基準" in s for s in labels)
+    elif ("P手帳" in labels and any("審査基準" in ocr_norm.fold_jp_ocr(s) for s in labels)
           and any("中間まで" in s or "最終まで" in s for s in labels)):
         source = "week_schedule"
     else:
@@ -85,9 +86,9 @@ def observation(v: View, idol: str) -> dict | None:
     value_row = []
     right = 0.0
     for key, (e, text) in zip(AXES, percentages, strict=True):
-        match = re.fullmatch(r"(?:[^\d\s])?(\d{1,2}\.\d)%", text)
+        pct = ocr_norm.parse_pct_with_icon(text)
         x, y, width, height = e.box
-        if not match or x < right or width <= 0 or height <= 0:
+        if pct is None or x < right or width <= 0 or height <= 0:
             return None
         # Require a unique number immediately above each percentage. Exclude cap labels.
         anchors = [a for s, a in texts if re.fullmatch(rf"\d{{2,4}}(?:/{cap})?", s)
@@ -97,7 +98,7 @@ def observation(v: View, idol: str) -> dict | None:
             return None
         value_row.append(anchors[0])
         right = x + width
-        rates[key] = float(match[1])
+        rates[key] = pct
     # Icon detections include more of the background than tightly boxed text.
     # Require a common horizontal line through all three boxes in each row.
     for row in (value_row, [e for e, _ in percentages]):
@@ -115,8 +116,7 @@ async def missing_map_stats(run, view, state):
     if (view.dialog or not hasattr(run, "frame") or not view.find("行動を選択")
             or not view.find("P手帳") or not validated(state.growth_reading, state.idol)):
         return {}
-    rate_re = re.compile(r"(?:[^\d\s])?(\d{1,2}\.\d)%")
-    rates = sorted([e for e in view.elements if rate_re.fullmatch(norm(e.text))],
+    rates = sorted([e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
                    key=lambda e: e.centre[0])
     cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
     caps = [e for e in view.all("text")
@@ -125,7 +125,7 @@ async def missing_map_stats(run, view, state):
     if len(rates) != 3 or len(caps) not in (2, 3):
         return {}
     readings = state.growth_reading["growth_pct"]
-    if any(float(rate_re.fullmatch(norm(e.text))[1]) != readings[k] for e, k in zip(rates, AXES)):
+    if any(ocr_norm.parse_pct_with_icon(e.text) != readings[k] for e, k in zip(rates, AXES)):
         return {}
     parsed = produce.parse_week_status(view)
     absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None
@@ -165,8 +165,7 @@ def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
     """Replace clipped or misread stat-column entries with verified multi-scale reads."""
     if not recovered:
         return view
-    rate_re = re.compile(r"(?:[^\d\s])?(\d{1,2}\.\d)%")
-    rates = sorted([e for e in view.elements if rate_re.fullmatch(norm(e.text))],
+    rates = sorted([e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
                    key=lambda e: e.centre[0])
     cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
     caps = [e for e in view.all("text")

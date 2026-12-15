@@ -7,7 +7,7 @@ import re
 import asyncio
 from pathlib import Path
 
-from gk.agent import battle_targets, pile_scan, road
+from gk.agent import battle_targets, ocr_norm, pile_scan, road
 from gk.agent.scene import View, norm
 from gk.exam import produce_master, resolve
 
@@ -96,7 +96,7 @@ def tooltip_titles(frame, view, panel):
     left, top, w, _ = panel
     h_img, w_img = frame.shape[:2]
     return {
-        re.sub(r"\+{2,}$", "+", resolve.card_key(e.text)) for e in view.elements
+        ocr_norm.collapse_double_plus(resolve.card_key(e.text)) for e in view.elements
         if left < e.centre[0] * w_img < left + w
         and ((top < e.centre[1] * h_img < top + .10 * w)
              or (e.box[1] * h_img < top + .10 * w

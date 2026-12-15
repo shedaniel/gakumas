@@ -1,5 +1,4 @@
 """Visually locate unlabelled rewards in a verified 活動支給 or 差し入れ sequence."""
-from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -7,6 +6,7 @@ import re
 import cv2
 import numpy as np
 
+from gk.agent import ocr_norm
 from gk.agent.scene import El, View, fix_ocr, norm
 
 
@@ -14,7 +14,7 @@ def supply_screen(v: View, cue: str) -> bool:
     texts = [norm(e.text) for e in v.elements if e.text]
     return (cue in ("活動支給", "差し入れ") and texts.count(cue) == 1 and not v.dialog
             and any(re.fullmatch(r"\d{1,2}/\d{1,2}", t) for t in texts)
-            and any("審査基準" in t or "審查基準" in t or "審查基准" in t for t in texts)
+            and any("審査基準" in ocr_norm.fold_jp_ocr(t) for t in texts)
             and not any(e.state == "primary" or e.tile_class == "card" for e in v.elements)
             and not any(w in t for w in ("選択", "選ん", "決定", "受け取", "キャンセル", "獲得", "確認",
                                           "購入", "消費", "交換", "削除", "チェンジ") for t in texts))
@@ -54,30 +54,40 @@ def _clean(text):
 
 
 def drink_titles(titles, fragments):
-    """Match a full master name, allowing one icon prefix or a split final syllable."""
-    from gk.exam import rulelang
+    """Match a full master name via ocr_norm, joining a split trailing fragment if needed."""
+    from gk.exam import resolve, rulelang
 
-    from gk.exam import resolve
-    names = {_clean(name): resolve.rules_canonical("drink", name) or name for name in rulelang.drink_db()}
+    canonical = sorted({resolve.rules_canonical("drink", name) or name for name in rulelang.drink_db()})
+    by_folded = {ocr_norm.fold_jp_ocr(name): name for name in canonical}
+
+    def resolve_drink(text: str) -> str | None:
+        label = ocr_norm.strip_icon_glyphs(fix_ocr(text))
+        if not label:
+            return None
+        for candidate in (label, label[1:]):
+            if candidate and (hit := by_folded.get(ocr_norm.fold_jp_ocr(candidate))):
+                return hit
+        return ocr_norm.match_canonical(label, canonical)
+
     for title in titles:
-        label = _clean(title.text)
+        label = ocr_norm.strip_icon_glyphs(fix_ocr(title.text))
         if not label:
             continue
-        matches = {names[s] for s in (label, label[1:]) if s in names}
-        if not matches:
+        matched = resolve_drink(title.text)
+        if not matched:
             x, y, width, height = title.box
+            joined_hits = set()
             for e in fragments:
                 if (e is title or not y < e.centre[1] < y + height
                         or e.centre[0] <= title.centre[0] or abs(e.centre[0] - x - width) >= height):
                     continue
-                joined = label + _clean(e.text)
-                matches.update(names[s] for s in (joined, joined + "ー") if s in names)
-        if not matches and len(label) >= 4:
-            prefix_matches = {canon for key, canon in names.items() if key.startswith(label)}
-            if len(prefix_matches) == 1:
-                matches = prefix_matches
-        if len(matches) == 1:
-            yield title, matches.pop()
+                hit = resolve_drink(label + ocr_norm.strip_icon_glyphs(fix_ocr(e.text)))
+                if hit:
+                    joined_hits.add(hit)
+            if len(joined_hits) == 1:
+                matched = joined_hits.pop()
+        if matched:
+            yield title, matched
 
 
 def _edit_distance(a: str, b: str) -> int:
@@ -98,26 +108,36 @@ def effect_matches(observed, expected):
         return False
     if obs == exp:
         return True
+    obs_folded = ocr_norm.fold_jp_ocr(obs)
+    exp_folded = ocr_norm.fold_jp_ocr(exp)
     if (
         re.findall(r"[0-9+\-%]", obs) != re.findall(r"[0-9+\-%]", exp)
         or re.findall(r"[A-Z]", obs) != re.findall(r"[A-Z]", exp)
-        or re.findall(r"[\u4e00-\u9fff]", obs) != re.findall(r"[\u4e00-\u9fff]", exp)
+        or re.findall(r"[\u4e00-\u9fff]", obs_folded) != re.findall(r"[\u4e00-\u9fff]", exp_folded)
     ):
         return False
-    max_len = max(len(obs), len(exp))
-    min_len = min(len(obs), len(exp))
+    if obs_folded == exp_folded:
+        return True
+    max_len = max(len(obs_folded), len(exp_folded))
+    min_len = min(len(obs_folded), len(exp_folded))
     if max_len < 6 or min_len < 4:
         return False
     limit = 1 if max_len <= 8 else 2
-    return _edit_distance(obs, exp) <= limit and SequenceMatcher(None, obs, exp).ratio() >= 0.80
+    return (
+        _edit_distance(obs_folded, exp_folded) <= limit
+        and ocr_norm.match_canonical(obs, (exp,), min_similarity=0.80) == exp
+    )
 
 
 def drink_effects(elements, title, lines):
-    below = sorted(
-        (e for e in elements if e.centre[1] > title.centre[1]
-         and not (len(norm(e.text)) == 1 and norm(e.text).isascii() and norm(e.text).isalpha())),
+    raw_below = sorted(
+        (e for e in elements if e.centre[1] > title.centre[1]),
         key=lambda e: (e.centre[1], e.centre[0]),
     )
+    below = [
+        e for e in raw_below
+        if not ocr_norm.is_aligned_icon_glyph(e, raw_below, allow_after=True, max_gap_ratio=2.0)
+    ]
     readings = [e.text for e in below]
     readings.extend(a.text + b.text for a, b in zip(below, below[1:])
                     if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3]))

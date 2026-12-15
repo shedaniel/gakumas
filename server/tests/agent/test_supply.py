@@ -43,3 +43,31 @@ def test_title_without_chest_cannot_advance_or_accept_an_overlay():
     for el in (El("button", (.4, .5, .3, .1), "受け取る", "primary"),
                El("text", (.4, .5, .3, .1), "Pドリンク獲得"), El("dialog", (.1, .2, .7, .5), "")):
         assert not supply.chest(f, View(v.elements+[el], 2), "活動支給")
+
+
+def test_drink_titles_and_effects_use_ocr_norm():
+    title_coffee = El("text", (0.30, 0.66, 0.35, 0.03), "アイスコー")
+    title_alias = El("text", (0.30, 0.66, 0.35, 0.03), "アイスコーヒ一")
+    title_prefixed = El("text", (0.30, 0.66, 0.35, 0.03), "近リカバリドリンク")
+    title_icon = El("text", (0.30, 0.66, 0.35, 0.03), "©リカバリドリンク")
+    title_aojiru = El("text", (0.30, 0.66, 0.35, 0.03), "硚初星スペシャル青汁")
+    title_aojiru_x = El("text", (0.30, 0.66, 0.35, 0.03), "硚初星スペシャル青汁X")
+    title_ambiguous = El("text", (0.30, 0.66, 0.20, 0.03), "初星")
+
+    assert [name for _, name in supply.drink_titles([title_coffee], [])] == ["アイスコーヒー"]
+    assert [name for _, name in supply.drink_titles([title_alias], [])] == ["アイスコーヒー"]
+    assert [name for _, name in supply.drink_titles([title_prefixed], [])] == ["リカバリドリンク"]
+    assert [name for _, name in supply.drink_titles([title_icon], [])] == ["リカバリドリンク"]
+    assert [name for _, name in supply.drink_titles([title_aojiru], [])] == ["初星スペシャル青汁"]
+    assert [name for _, name in supply.drink_titles([title_aojiru_x], [])] == ["初星スペシャル青汁X"]
+    assert list(supply.drink_titles([title_ambiguous], [])) == []
+
+    # Inline stat-icon glyphs ('M', '😂') are ignored between drink effect fragments.
+    title = El("text", (0.32, 0.66, 0.36, 0.04), "厳選初星マキアート")
+    els = [
+        El("text", (0.115, 0.712, 0.324, 0.027), "以降、ターン終了時、"),
+        El("text", (0.450, 0.712, 0.055, 0.027), "M"),
+        El("text", (0.509, 0.713, 0.124, 0.026), "集中+1"),
+    ]
+    assert supply.drink_effects(els, title, ["以降、ターン終了時、集中+1"])
+    assert not supply.drink_effects(els, title, ["以降、ターン終了時、集中+2"])

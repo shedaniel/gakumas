@@ -6,6 +6,7 @@ import re
 import cv2
 import numpy as np
 
+from gk.agent import ocr_norm
 from gk.agent.scene import El, View, norm
 
 
@@ -36,14 +37,9 @@ def tile_evidence(frame: np.ndarray, tile: El) -> tuple[bool, bool] | None:
     return plus, dim
 
 
-def _strip_option_icon(text: str) -> str:
-    """Strip P-coin icon glyphs (`P`, `?`, `℗`, `©`, `®`) OCR'd anywhere onto option labels."""
-    return re.sub(r"[P?℗©®]+", "", norm(text))
-
-
 def option_label(text: str) -> str:
     """Drop the price and P-coin glyph. Keep the effect, sign and any explicit level."""
-    return re.sub(r"(?:ポイント)?\d+$", "", _strip_option_icon(text), flags=re.I)
+    return re.sub(r"(?:ポイント)?\d+$", "", ocr_norm.strip_icon_glyphs(text), flags=re.I)
 
 
 def price_matches(v: View, control: El, cost: int, *, below: bool = False) -> bool:
@@ -177,9 +173,9 @@ def plan_menu(v, cs, st, result, frame, deals):
     for step in steps:
         expected = re.escape(norm(step["option_label"]))
         controls = [e for e in menu if e.kind=="button" and e.state in ("primary","dim")
-                    and re.fullmatch(rf"{expected}{step['cost']}", _strip_option_icon(e.text))]
+                    and re.fullmatch(rf"{expected}{step['cost']}", ocr_norm.strip_icon_glyphs(e.text))]
         if not controls:
-            controls = [e for e in menu if e.kind=="text" and _strip_option_icon(e.text)==norm(step["option_label"])
+            controls = [e for e in menu if e.kind=="text" and ocr_norm.strip_icon_glyphs(e.text)==norm(step["option_label"])
                         and [norm(x.text) for x in menu if x.centre[1]>e.centre[1] and norm(x.text).isdigit()
                              and e.box[0] <= x.centre[0] <= e.box[0]+e.box[2]] == [str(step["cost"])]]
         if len(controls)!=1 or controls[0].state=="dim" and step["cost"]<=st.p_points:
@@ -208,23 +204,13 @@ def plan_menu(v, cs, st, result, frame, deals):
 def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bool:
     """True for a tiny adjacent stat-icon glyph (e.g. '😂', 'C', or 'M') left of a Japanese effect row."""
     _ = cost_icon
-    if (el.kind != "text" or el.state or el.box[0] < tile.box[0] + tile.box[2]
-            or el.box[2] >= 0.38 * tile.box[2] or el.box[3] >= 0.36 * tile.box[3]):
-        return False
-    t = norm(el.text)
-    if not (1 <= len(t) <= 2):
-        return False
-    if t == "M":
-        return any(peer is not el and norm(peer.text).startswith("集中+")
-                   and abs(peer.centre[1] - el.centre[1]) < peer.box[3] / 2
-                   and 0 < peer.box[0] - el.centre[0] < el.box[2] for peer in peers)
-    is_shield_glyph = len(t) == 1 and t in ("C", "O", "Q", "G", "D", "U")
-    if not is_shield_glyph and re.search(r"[0-9A-Za-z+\-%\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]", t):
-        return False
-    return any(peer is not el and peer.kind in ("text", "button")
-               and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", norm(peer.text))
-               and abs(peer.centre[1] - el.centre[1]) < peer.box[3] / 2
-               and 0 <= peer.box[0] - el.centre[0] < 1.2 * el.box[2] for peer in peers)
+    return ocr_norm.is_aligned_icon_glyph(
+        el,
+        peers,
+        min_x=tile.box[0] + tile.box[2],
+        max_width=0.38 * tile.box[2],
+        max_height=0.36 * tile.box[3],
+    )
 
 
 def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
@@ -320,13 +306,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
-        options = [e for e in column if _strip_option_icon(e.text) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
+        options = [e for e in column if ocr_norm.strip_icon_glyphs(e.text) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
             merged = [e for e in column if e.kind == "button" and e.state == "primary"
                       and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
-                      and re.sub(r"\d+", "", _strip_option_icon(e.text)) == norm(step["option_label"])]
+                      and re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text)) == norm(step["option_label"])]
             if len(merged) == 1:
                 options, values = merged, [str(step["cost"])]
         if len(options) != 1 or values != [str(step["cost"])]:
