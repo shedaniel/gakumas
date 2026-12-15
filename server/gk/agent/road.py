@@ -1245,8 +1245,17 @@ async def corroborate_statuses(r, frame, found):
 
 
 async def _read_statuses(r: Run) -> dict[str, dict] | None:
-    frame = await r.frame()
-    button = battle_targets.status(frame)
+    from gk.agent.lesson_hud import lesson_boxes
+
+    frame = button = None
+    for attempt in range(3):
+        frame = await r.frame()
+        button = battle_targets.status(frame)
+        if button is not None:
+            break
+        if lesson_boxes(frame) or battle_targets.dial(frame) is not None or attempt == 2:
+            return None
+        await nap(r, 0.2)
     if button is None:  # no visible status to inspect
         return None
     await r.poke(*button)
@@ -4746,17 +4755,27 @@ async def reconcile_drink(r, before, trial, names, hud, name):
     changed = {title: key for title, (key, _) in traces.STATUS.items()
                if traces.status_value(before.s, key) != traces.status_value(trial.s, key)}
     if changed:
-        observed = await read_statuses(r) or {}
-        for title, key in changed.items():
-            info = observed.get(title, {})
-            if key.startswith("pct:") and info.get("stacks"):
-                value = sum(p for p, _ in info["stacks"])
-            elif key in ("focus", "good", "perfect", "impression", "motivation"):
-                value = traces.observed_buff(trial.s, key, info)
-            else:
-                value = traces.read_value(info, traces.STATUS[title][1])
-            if info.get("ambiguous") or value != traces.status_value(trial.s, key):
-                raise Failed(f"{name}: unresolved {title} after 使う")
+        unresolved = next(iter(changed))
+        for attempt in range(3):
+            observed = await read_statuses(r) or {}
+            unresolved = None
+            for title, key in changed.items():
+                info = observed.get(title, {})
+                if key.startswith("pct:") and info.get("stacks"):
+                    value = sum(p for p, _ in info["stacks"])
+                elif key in ("focus", "good", "perfect", "impression", "motivation"):
+                    value = traces.observed_buff(trial.s, key, info)
+                else:
+                    value = traces.read_value(info, traces.STATUS[title][1])
+                if info.get("ambiguous") or value != traces.status_value(trial.s, key):
+                    unresolved = title
+                    break
+            if unresolved is None:
+                break
+            if attempt < 2:
+                await nap(r, 0.25)
+        else:
+            raise Failed(f"{name}: unresolved {unresolved} after 使う")
 
 
 async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, names: list[str],

@@ -12,25 +12,35 @@ def dial(frame: np.ndarray) -> tuple[int, int, int] | None:
     """Dark circular dial with a white numeral. It sits left of the ranking columns."""
     width = frame.shape[1]
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    dark = cv2.inRange(hsv, (100, 60, 0), (135, 255, 130))
-    _, _, stats, _ = cv2.connectedComponentsWithStats(dark)
-    matches = []
     ink = (frame.min(axis=2) > 210).astype(np.uint8)
     glyphs = cv2.connectedComponentsWithStats(ink)[2][1:]
-    for x, y, w, h, area in stats[1:]:
-        if not (.09 * width < w < .18 * width and .8 * w < h < 1.25 * w
-                and .35 * w * h < area < .86 * w * h and x < w):
-            continue
-        # A dark animation can join the dial to its heading. Centre on
-        # the white remaining-count glyphs inside the detected dark disc.
-        numbers = [(a + c/2, b + d/2) for a,b,c,d,fill in glyphs
-                   if .20*w < d < .42*w and .08*w < c < .37*w and fill > .15*c*d
-                   and abs(a+c/2 - (x+w/2)) < .23*w and abs(b+d/2 - (y+h/2)) < .20*w]
-        if 1 <= len(numbers) <= 2:
-            cx, cy = map(lambda group: round(sum(group)/len(group)), zip(*numbers))
-            if abs(cx-(x+w/2)) < .1*w:
-                matches.append((int(x+w//2), int(y+h//2) if abs(w-h) < .08*w else cy, int(w)))
-    return matches[0] if len(matches) == 1 else None
+
+    def find_in(mask: np.ndarray) -> tuple[int, int, int] | None:
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+        matches = []
+        for x, y, w, h, area in stats[1:]:
+            if not (.09 * width < w < .18 * width and .8 * w < h < 1.25 * w
+                    and .35 * w * h < area < .86 * w * h and x < w):
+                continue
+            # A dark animation can join the dial to its heading. Centre on
+            # the white remaining-count glyphs inside the detected dark disc.
+            numbers = [(a + c/2, b + d/2) for a,b,c,d,fill in glyphs
+                       if .20*w < d < .42*w and .08*w < c < .37*w and fill > .15*c*d
+                       and abs(a+c/2 - (x+w/2)) < .23*w and abs(b+d/2 - (y+h/2)) < .20*w]
+            if 1 <= len(numbers) <= 2:
+                cx, cy = map(lambda group: round(sum(group)/len(group)), zip(*numbers))
+                if abs(cx-(x+w/2)) < .1*w:
+                    matches.append((int(x+w//2), int(y+h//2) if abs(w-h) < .08*w else cy, int(w)))
+        return matches[0] if len(matches) == 1 else None
+
+    strict = cv2.inRange(hsv, (100, 60, 0), (135, 255, 130))
+    if found := find_in(strict):
+        return found
+    kernel = np.ones((7, 7), np.uint8)
+    if found := find_in(cv2.morphologyEx(strict, cv2.MORPH_CLOSE, kernel)):
+        return found
+    shimmer = cv2.inRange(hsv, (95, 35, 0), (140, 255, 165))
+    return find_in(cv2.morphologyEx(shimmer, cv2.MORPH_CLOSE, kernel))
 
 
 def status(frame: np.ndarray) -> tuple[int, int] | None:
