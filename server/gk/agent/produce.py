@@ -5084,6 +5084,31 @@ def scout_scene(
             return result
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
+        if (not v.dialog and cp.confirm_el is None and cp.reroll_el is None and cp.skip_el is None
+                and not any(any(w in _clean(e.text) for w in ("選択", "決定", "受け取", "キャンセル", "再抽選", "交換", "購入"))
+                            for e in v.elements)):
+            prior = _last_reward_input(st) or {}
+            pick = prior.get("recommendation") or {}
+            name = pick.get("pick")
+            before = prior.get("offer_deck")
+            tiles = [e for e in _popup_tiles(v) if e.tile_class == "card"]
+            if (name and len(tiles) == 1 and prior.get("screen") == "card_pick"
+                    and pick.get("action") == "confirm_card" and before
+                    and st.deck.count(name) == before.count(name) + 1
+                    and prior.get("ts") and v.ts > prior["ts"]
+                    and (not tiles[0].text
+                         or resolve.card_key(tiles[0].text).removesuffix("+") == resolve.card_key(name).removesuffix("+"))):
+                titles, bars = legend_reward.overlay_roles(v, tiles[0], lambda text: _clean(text) == _clean(name))
+                if (len(titles) == 1 and titles[0].centre[1] > tiles[0].centre[1]
+                        and abs(titles[0].centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
+                        and not any(e.state == "primary" and e not in bars and e not in titles for e in v.all("button"))):
+                    result.update(
+                        screen="popup_reward",
+                        recommendation={"action": "dismiss_popup", "receipt_only": True, "acquired_card": name},
+                        planned_tap={"label": titles[0].text, "point": list(titles[0].centre),
+                                     "reason": "advance confirmed card reveal"},
+                    )
+                    return result
         if legend := legend_reward.card_grid(v, st, cp, result, deals):
             return legend
         if cp.confirm_el and _clean(cp.confirm_el.text) == "受け取る":
