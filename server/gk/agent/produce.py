@@ -5993,7 +5993,10 @@ def scout_scene(
                     exit_btn is None
                     or (exit_btn.state == "dim" and (
                         st.terminal_version or st.campaign_origin or st.campaign_parent
-                        or not any(e.state == "secondary" for e in v.all("button") if e.centre[1] >= 0.75)
+                        or not any(
+                            e.state == "secondary" and abs(e.centre[1] - exit_btn.centre[1]) <= exit_btn.box[3]
+                            for e in v.all("button")
+                        )
                     ))
                 )):
             result["recommendation"] = {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
