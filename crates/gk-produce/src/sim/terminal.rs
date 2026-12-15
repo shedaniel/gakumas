@@ -1372,7 +1372,7 @@ fn evaluate_inner(
     observed.prepare_battle_pool();
     let (rep_of, unique_reps) = r.equivalence_classes(&observed);
     let plan = tier_plan(&r, env.master.final_week());
-    let shared = Arc::new(memo::Memo::default()).shared();
+    let shared = Arc::new(memo::SharedCaches::default());
 
     let n = r.choices.len();
     let total_seeds = r.seeds.len();
@@ -1671,7 +1671,9 @@ fn evaluate_inner(
         a.eliminated
             .cmp(&b.eliminated)
             .then_with(|| b_s2.cmp(&a_s2))
+            .then_with(|| b.seeds_evaluated.cmp(&a.seeds_evaluated))
             .then_with(|| b.mean_grade.total_cmp(&a.mean_grade))
+            .then_with(|| a.index.cmp(&b.index))
     });
     Ok(Report {
         best_index: ranked[0].index,

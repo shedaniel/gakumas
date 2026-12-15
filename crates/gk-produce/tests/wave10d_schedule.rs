@@ -641,11 +641,13 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
         let mut n_s1b = 0usize;
         let mut n_s2_elim = 0usize;
         let mut n_s2_final = 0usize;
+        let mut seen_s1a = false;
 
         // Recall `ranked` sorts non-eliminated first, then Stage-2 eliminated (`rep_stage2`),
-        // then Stage-1 eliminated (`!rep_stage2`). So the first `s1_surv` rows in `rep.ranked`
-        // are the exact Stage-2 entrants, and the remaining `20 - s1_surv` rows are the Stage-1
-        // eliminations (`S1a` with `s1a_seeds`, `S1b` with `s1b_seeds`).
+        // then Stage-1 eliminated (`!rep_stage2`, ordered by `seeds_evaluated` desc so S1b
+        // precedes S1a). So the first `s1_surv` rows in `rep.ranked` are the exact Stage-2
+        // entrants, and the remaining `total_choices - s1_surv` rows are the Stage-1
+        // eliminations (`S1b` with `s1b_seeds`, then `S1a` with `s1a_seeds`).
         for (rank_i, row) in rep.ranked.iter().enumerate() {
             assert!(row.delta_vs_base.is_finite(), "{label}: non-finite delta");
             assert!(
@@ -679,7 +681,13 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
                 );
                 if row.seeds_evaluated == s1a_seeds {
                     n_s1a += 1;
+                    seen_s1a = true;
                 } else if row.seeds_evaluated == s1b_seeds {
+                    assert!(
+                        !seen_s1a,
+                        "{label}: S1b-eliminated row {} appeared after an S1a-eliminated row",
+                        row.index
+                    );
                     n_s1b += 1;
                 } else {
                     panic!(
