@@ -438,8 +438,8 @@ def test_training_grid_uses_reconciled_deck_and_chosen0_clears_option(tmp_path):
     assert seen_decks == [["無自覚チャーム+", "ひと呼吸+"]]
     assert st.deck == ["無自覚チャーム", "ひと呼吸+"]
 
-    # 2. _restore_training_menu leaves tokubetsu_target_option unset when chosen == 0,
-    #    while locking it when chosen == 1 (picker already opened).
+    # 2. _restore_training_menu leaves tokubetsu_target_option unset when chosen <= 1
+    #    (no option row selected yet), matching live tap_customize behavior.
     run_id = "20261215-chosen-test"
     runs_dir = tmp_path / "produce" / "runs"
     runs_dir.mkdir(parents=True)
@@ -485,7 +485,7 @@ def test_training_grid_uses_reconciled_deck_and_chosen0_clears_option(tmp_path):
     write_seg([*prior_two_tap, select_tap, open_tap])
     r1 = produce.ProduceState("r1", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
     produce._restore_training_menu(tmp_path, r1, run_id, (menu_view(10.0, picker=True), menu_view(11.0, picker=True)))
-    assert r1.tokubetsu_target_option == "集中+"
+    assert r1.tokubetsu_target_card == "ひと呼吸+" and r1.tokubetsu_target_option is None
 
 
 def test_training_debit_authorize_uses_terminal_state_and_cache(monkeypatch):

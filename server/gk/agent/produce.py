@@ -8725,12 +8725,12 @@ def _restore_training_menu(data_dir, state, source, views):
                    and not e.get("planned_tap") for e in state.prior_history[state.prior_history.index(chain[-1])+1:]):
             raise ValueError("intervening training action")
         chosen = 0
-    active = steps[1] if chosen >= 1 else choice
+    active = steps[2] if chosen >= 2 else (steps[1] if chosen == 1 else choice)
     if chosen >= 1 and (
         not active.get("option")
         or type(active.get("cost")) is not int
         or active["cost"] <= 0
-        or any(step.get("option") != active["option"] or step.get("cost") != active["cost"] for step in steps[1:])
+        or (chosen >= 2 and any(step.get("option") != active["option"] or step.get("cost") != active["cost"] for step in steps[2:]))
     ):
         raise ValueError("missing proven training selection")
     for view in views:
@@ -8754,7 +8754,7 @@ def _restore_training_menu(data_dir, state, source, views):
     state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
     state.tokubetsu_target_card = name
     state.tokubetsu_selected_slot = list(slot)
-    state.tokubetsu_target_option = active["option"] if chosen >= 1 else None
+    state.tokubetsu_target_option = active["option"] if chosen >= 2 else None
     if chosen >= 2:
         variants = [s for s in _training_steps(name, state) if s["option_label"] == active["option"]
                     and s["record"] == steps[2].get("variant") and s["cost"] == active["cost"]]
