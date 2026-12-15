@@ -2022,6 +2022,9 @@ fn parse_slash_misread_stamina(raw: &str) -> Option<(i32, i32)> {
     {
         return None;
     }
+    if sep == 2 && chars[0] == '0' {
+        return None;
+    }
     let cur: i32 = chars[..sep].iter().collect::<String>().parse().ok()?;
     let cap: i32 = chars[sep + 1..].iter().collect::<String>().parse().ok()?;
     if (30..=85).contains(&cap) && (0..=cap).contains(&cur) {
@@ -6246,7 +6249,9 @@ fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
         };
         if let Some((scy, cur, mx)) = stamina_anchor {
             // Never confuse a duplicate/split stamina readout on the stamina row with P-points.
-            if (cy - scy).abs() < 0.015 && (val == cur || val == mx) {
+            if (cy - scy).abs() < 0.015
+                && (val == cur || val == mx || parse_slash_misread_stamina(&ct) == Some((cur, mx)))
+            {
                 continue;
             }
             let dy = cy - scy;

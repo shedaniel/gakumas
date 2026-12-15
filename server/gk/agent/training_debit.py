@@ -11,9 +11,12 @@ from gk.exam import resolve, _rust
 HEADER = "カスタマイズ実行確認"
 PROMPT = "Pポイントを消費して以下のカスタマイズを実行します"
 SETTINGS_NOTE = "「メニュー>設定」からいつでも変更できます。"
-_MODAL_CONTROL_TOKENS = (
-    "カスタマイズ", "確認", "実行", "キャンセル", "決定",
-    "消費", "購入", "削除", "交換", "リタイア", "あきらめる",
+_MODAL_CONTROL_TOKENS = tuple(
+    ocr_norm.fold_jp_ocr(tok)
+    for tok in (
+        "カスタマイズ", "確認", "実行", "キャンセル", "決定",
+        "消費", "購入", "削除", "交換", "リタイア", "あきらめる",
+    )
 )
 
 

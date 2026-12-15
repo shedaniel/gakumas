@@ -308,7 +308,7 @@ def test_receipt_lines_filters_above_header_chrome_and_preserves_safety(payment)
         assert debit.verify(replace(view, elements=[*view.elements, bg]), st, debit.quoted_step(st), object()) is not None
 
     # Currency 'P', numeric buttons, modal action labels, and danger buttons are NEVER dropped.
-    for kept_text in ("P", "-40", "950 審査基準", "実行する", "ジュエル購入", "リタイア"):
+    for kept_text in ("P", "-40", "950 審査基準", "カスタマイズ", "実行する", "ジュエル購入", "リタイア"):
         el = El("button", (0.72, above_y, 0.15, 0.03), kept_text, "secondary")
         cleaned = debit.receipt_lines(replace(view, elements=[*view.elements, el]))
         assert any(e.text == kept_text for e in cleaned.elements)

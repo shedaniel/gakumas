@@ -433,3 +433,27 @@ def test_popup_tiles_excludes_bottom_strip_and_tiny_edge_artifacts():
         El("tile", (0.605, 0.640, 0.178, 0.100), "軽い足取り", "", False, "card"),
     ]
     assert produce._popup_tiles(View([content_text, *offers, plus_btn], 1.0)) == offers
+
+
+def test_partial_badge_branch_honors_3_frame_wait_cap():
+    from dataclasses import replace
+
+    st = ProduceState(run_id="partial-cap", idol="葛城リーリヤ【Agitato】", plan="センス", week=8, p_points=370)
+    st.last_week_pick = {"week": 8, "kind": "consult", "stat": None, "label": "相談", "point": [0.50, 0.84], "waits": 0}
+    partial = View(
+        [
+            El("button", (0.38, 0.06, 0.18, 0.04), "中間まで 2週", "secondary"),
+            El("text", (0.46, 0.08, 0.08, 0.02), "33/45"),
+            El("text", (0.48, 0.11, 0.05, 0.02), "370"),
+            El("text", (0.45, 0.89, 0.08, 0.02), "SEL"),
+            El("text", (0.86, 0.66, 0.08, 0.04), "休む"),
+        ],
+        ts=10.0,
+    )
+    for i in range(3):
+        r = produce.scout_scene(replace(partial, ts=10.0 + i), st)
+        assert r["recommendation"]["kind"] == "locate_selected"
+        assert st.last_week_pick["waits"] == i + 1
+    r4 = produce.scout_scene(replace(partial, ts=14.0), st)
+    assert r4["recommendation"]["kind"] != "locate_selected"
+    assert st.last_week_pick is None or st.last_week_pick.get("kind") != "consult" or st.last_week_pick.get("waits") is None

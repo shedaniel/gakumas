@@ -3895,7 +3895,6 @@ def _is_unsupported_terminal_choice(exc: BaseException) -> bool:
         "unknown variant `lesson`" in msg
         or "activity menu: unexpected schedule step" in msg
         or "unsupported choice" in low
-        or "invalidconfig" in low
     )
 
 
@@ -5242,8 +5241,9 @@ def scout_scene(
                     "reason": f"confirm schedule action ({prev_label or prev_kind}, 2nd tap)",
                 }
                 return result
-            if partial_badge is not None:
-                st.last_week_pick["waits"] = int(st.last_week_pick.get("waits") or 0) + 1
+            waits = int(st.last_week_pick.get("waits") or 0)
+            if partial_badge is not None and waits < 3:
+                st.last_week_pick["waits"] = waits + 1
                 result["recommendation"] = {
                     "kind": "locate_selected",
                     "stat": prev_stat,
@@ -5251,7 +5251,6 @@ def scout_scene(
                     "reason": f"locate tile above SELECT ({prev_label or prev_kind})",
                 }
                 return result
-            waits = int(st.last_week_pick.get("waits") or 0)
             if waits < 3:
                 st.last_week_pick["waits"] = waits + 1
                 result["recommendation"] = {
