@@ -64,7 +64,7 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Road Agent](road-agent.md) | アイドルへの道 automation (`road-play`, `road-clear`), memory-set ranking, fixed-deal exploitation, battle timing optimizations, and live Stage-24 performance. |
 | [Next Legend run](next-run-readiness.md) | What changed after Lilja’s second campaign, the 512-run results and what remains unverified. |
 | [Produce readiness](produce-readiness.md) | Interruptions in the second Agitato campaign, what the offline replays prove and where unattended play remains unverified. |
-| [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal Rust decision scoring (`produce_pick.py`), and hard safety guardrails (`produce_guard.py`). |
+| [Produce Agent](produce-agent.md) | 定期公演『初』 レジェンド automation (`produce.py`), coupled-deal & full-campaign terminal Rust scoring (`gk-produce`, Wave 10 multi-tier screening & visit caching), unified OCR normalization, and anchor-scoped hard safety guardrails (`guard.rs`). |
 | [Agitato campaign validation](agitato-validation.md) | Passes, grades and medal qualification across independent slot 20 campaigns and matched policy tests. |
 | [Weekly activity comparison](agitato-activities.md) | Which activities compete and how supplies, rest and an outing fared in 24 matched low-budget futures. |
 | [Agitato redraw study](agitato-rerolls.md) | Matched full runs with zero or five redraws and a fresh replication. |
