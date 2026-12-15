@@ -155,6 +155,14 @@ def receipt_lines(view):
     for e in view.elements:
         if norm(e.text) == "「メ二ュー>設定」からいつでも変更できます。":
             edits[id(e)] = [replace(e, text="「メニュー>設定」からいつでも変更できます。")]
+    header_el = _only(view, HEADER)
+    if header_el is not None:
+        for e in view.elements:
+            t = norm(e.text)
+            if (e.kind == "button" and e.state == "secondary"
+                    and e.box[0] >= 0.70 and e.box[1] + e.box[3] <= header_el.box[1]
+                    and 1 <= len(t) <= 4 and all(ch in "審査基準審查" for ch in t)):
+                edits[id(e)] = []
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
