@@ -151,12 +151,9 @@ def plan_menu(v, cs, st, result, frame, deals):
             or tile_evidence(frame, preview[0]) != (True, False)):
         return wait("training menu preview lacks a unique upgraded title")
     entry = produce._custom_entry_for_card(name, customs.master_customs())
-    lines = sorted((e for e in v.all("text") if titles[0].centre[1] < e.centre[1] < header.box[1]
-                    and e.centre[0]>preview[0].box[0]+preview[0].box[2] and norm(e.text) not in ("重複不可","↓","レッスン中1回", "重複不可レッスン中1回")),
-                   key=lambda e: (e.box[1], e.box[0]))
     # An unchanged 40P price can also describe the second level. Check the
     # displayed card text against the original effects before assuming level zero.
-    if not entry or not lines or "".join(norm(e.text) for e in lines) != "".join(norm(t) for t in entry["lines"]):
+    if not entry or not _preview_matches(v, preview[0], name, entry["lines"], header.box[1]):
         return wait("training menu effect level unverified")
     height, width = frame.shape[:2]
     selected = []
@@ -203,17 +200,33 @@ def plan_menu(v, cs, st, result, frame, deals):
     return result
 
 
+def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bool:
+    """True for a tiny adjacent stat-icon glyph (e.g. '😂' or 'M') left of a Japanese effect row."""
+    if (el.kind != "text" or el.state or el.box[0] < tile.box[0] + tile.box[2]
+            or el.box[2] >= 0.35 * tile.box[2] or el.box[3] >= 0.30 * tile.box[3]):
+        return False
+    t = norm(el.text)
+    if not (1 <= len(t) <= 2):
+        return False
+    if cost_icon and t == "M":
+        return any(peer is not el and norm(peer.text).startswith("集中+")
+                   and abs(peer.centre[1] - el.centre[1]) < peer.box[3] / 2
+                   and 0 < peer.box[0] - el.centre[0] < el.box[2] for peer in peers)
+    if re.search(r"[0-9A-Za-z+\-%\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]", t):
+        return False
+    return any(peer is not el and peer.kind in ("text", "button")
+               and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", norm(peer.text))
+               and abs(peer.centre[1] - el.centre[1]) < peer.box[3] / 2
+               and 0 <= peer.box[0] - el.centre[0] < 1.2 * el.box[2] for peer in peers)
+
+
 def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     """Verify the exact card and ordered effect lines, joining fragments on one baseline."""
     from gk.exam import resolve
 
     lines = [e for e in v.elements if e.kind in ("text", "button") and e.centre[0] > tile.box[0]+tile.box[2]
              and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`", "重複不可", "レッスン中1回", "重複不可レッスン中1回")]
-    if cost_icon:
-        # A blue stat pictogram alongside its effect can be read as M.
-        lines = [e for e in lines if not (norm(e.text)=="M" and any(
-            norm(peer.text).startswith("集中+") and abs(peer.centre[1]-e.centre[1])<peer.box[3]/2
-            and 0 < peer.box[0]-e.centre[0] < e.box[2] for peer in lines))]
+    lines = [e for e in lines if not is_stat_pictogram(e, lines, tile, cost_icon=cost_icon)]
     titles = [e for e in lines if card_title(e.text)]
     if len(titles) != 1 or card_title(titles[0].text) != name:
         return False

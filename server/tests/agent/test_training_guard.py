@@ -303,3 +303,85 @@ def test_midterm_confirmed_visit_and_unselected_grid_resume(tmp_path):
     bad_view.find("カスタマイズ").state = "primary"
     with pytest.raises(ValueError, match="unmatched training selection"):
         produce._restore_training_menu(tmp_path, produce.ProduceState("resumed2", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False), run_id, (grid_view(10.0), bad_view))
+
+
+def test_training_stat_pictogram_preview_and_receipt(monkeypatch):
+    from unittest.mock import patch
+    import numpy as np
+    from gk.agent import training, training_debit, vision
+
+    elements = [
+        {"kind": "button", "box": [0.044, 0.019, 0.222, 0.092], "text": "特別指導", "state": "secondary"},
+        {"kind": "button", "box": [0.387, 0.072, 0.226, 0.034], "text": "370", "state": "secondary"},
+        {"kind": "tile", "box": [0.050, 0.143, 0.204, 0.115], "text": "ひと呼吸", "class": "card", "state": ""},
+        {"kind": "text", "box": [0.265, 0.138, 0.191, 0.028], "text": "ひと呼吸+"},
+        {"kind": "text", "box": [0.343, 0.176, 0.059, 0.024], "text": "😂"},
+        {"kind": "text", "box": [0.389, 0.176, 0.204, 0.025], "text": "好調4ターン"},
+        {"kind": "text", "box": [0.393, 0.202, 0.130, 0.029], "text": "集中+5"},
+        {"kind": "text", "box": [0.265, 0.233, 0.372, 0.024], "text": "重複不可レッスン中1回"},
+        {"kind": "text", "box": [0.354, 0.355, 0.296, 0.021], "text": "カスタマイズメニュー"},
+        {"kind": "text", "box": [0.115, 0.400, 0.161, 0.025], "text": "コスト値-"},
+        {"kind": "text", "box": [0.187, 0.438, 0.057, 0.024], "text": "20"},
+        {"kind": "text", "box": [0.428, 0.400, 0.148, 0.025], "text": "元気追加"},
+        {"kind": "text", "box": [0.489, 0.438, 0.059, 0.024], "text": "70"},
+        {"kind": "button", "box": [0.668, 0.388, 0.274, 0.071], "text": "集中+ 40", "state": "primary"},
+        {"kind": "tile", "box": [0.289, 0.622, 0.202, 0.113], "text": "ひと呼吸", "class": "card", "state": ""},
+        {"kind": "text", "box": [0.244, 0.785, 0.515, 0.018], "text": "カスタマイズ可能スキルカードあと2枚"},
+        {"kind": "button", "box": [0.324, 0.820, 0.354, 0.060], "text": "カスタマイズ", "state": "primary"},
+    ]
+    view = produce._as_view({"ts": 100.0, "elements": elements})
+    preview = view.all("tile")[0]
+    assert training._preview_matches(view, preview, "ひと呼吸+", ["好調4ターン", "集中+5"], 0.355)
+    # Digit drift, ASCII letters like P, and standalone non-effect symbols remain rejected.
+    bad_digit = produce._as_view({"ts": 100.0, "elements": [
+        {**e, "text": "好調5ターン"} if e["text"] == "好調4ターン" else e for e in elements
+    ]})
+    assert not training._preview_matches(bad_digit, bad_digit.all("tile")[0], "ひと呼吸+", ["好調4ターン", "集中+5"], 0.355)
+    bad_ascii = produce._as_view({"ts": 100.0, "elements": [
+        {**e, "text": "P"} if e["text"] == "😂" else e for e in elements
+    ]})
+    assert not training._preview_matches(bad_ascii, bad_ascii.all("tile")[0], "ひと呼吸+", ["好調4ターン", "集中+5"], 0.355)
+    standalone = produce._as_view({"ts": 100.0, "elements": [
+        {**e, "box": [0.27, 0.210, 0.059, 0.024]} if e["text"] == "😂" else e for e in elements
+    ]})
+    assert not training.is_stat_pictogram(
+        next(e for e in standalone.elements if e.text == "😂"), standalone.elements, standalone.all("tile")[0]
+    )
+
+    st = produce.ProduceState(
+        run_id="menu-emoji",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        p_points=370,
+        deck=["ひと呼吸+"],
+    )
+    st.tokubetsu_target_card = "ひと呼吸+"
+    st.tokubetsu_selected_slot = [4, 7]
+    st.tokubetsu_target_option = "集中+"
+    cs = produce.parse_consult_screen(view)
+    result = {"parsed": {"training": {"ranked": []}}}
+    step = next(s for s in produce._training_steps("ひと呼吸+", st) if s["option_label"] == "集中+")
+    with (
+        patch.object(training, "tile_evidence", return_value=(True, False)),
+        patch.object(vision, "tile_selected", side_effect=lambda frame, box, margin=0: abs(box[1] - 0.622 * 960) < 20),
+        patch.object(produce, "_rank_training", return_value=(step, 852.14)),
+    ):
+        planned = training.plan_menu(view, cs, st, result, np.zeros((960, 540, 3), np.uint8), 32)
+    assert planned["recommendation"]["best"]["kind"] == "tap_customize"
+    assert planned["planned_tap"]["label"] == "カスタマイズ"
+
+    # receipt_lines strips adjacent stat pictogram before rust guard verification.
+    receipt_view = produce._as_view({"ts": 101.0, "elements": [
+        {"kind": "tile", "box": [0.050, 0.143, 0.204, 0.115], "text": "ひと呼吸", "class": "card", "state": ""},
+        {"kind": "text", "box": [0.265, 0.138, 0.191, 0.028], "text": "ひと呼吸+"},
+        {"kind": "text", "box": [0.343, 0.176, 0.059, 0.024], "text": "😂"},
+        {"kind": "text", "box": [0.389, 0.176, 0.204, 0.025], "text": "好調4ターン"},
+        {"kind": "text", "box": [0.393, 0.202, 0.130, 0.029], "text": "集中+6"},
+    ]})
+    cleaned = training_debit.receipt_lines(receipt_view)
+    assert not any(e.text == "😂" for e in cleaned.elements)
+    assert [e.text for e in cleaned.elements if e.kind == "text"] == ["ひと呼吸+", "好調4ターン", "集中+6"]

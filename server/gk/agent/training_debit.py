@@ -134,6 +134,9 @@ def receipt_lines(view):
     for i, first in enumerate(fragments):
         if id(first) in edits:
             continue
+        if training.is_stat_pictogram(first, fragments, tile):
+            edits[id(first)] = []
+            continue
         joined = norm(first.text)
         if joined == "重複不可レッスン中1回":
             edits[id(first)] = [replace(first, text=w) for w in ("重複不可", "レッスン中1回")]
