@@ -4383,6 +4383,50 @@ def _single_card_reveal(v: View, state: ProduceState) -> tuple[El, str] | None:
     return None
 
 
+def _consult_exit_button(v: View) -> El | None:
+    """Bottom-right `相談` exit button only, never card/drink text like `以降、ターン終了時、`."""
+    return next(
+        (e for e in v.all("button")
+         if _clean(e.text).lstrip("×Xメ") in ("終了", "相談を終了") and e.centre[1] >= 0.75),
+        None,
+    )
+
+
+def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str] | None:
+    """Acknowledge a confirmed 相談 drink reveal overlay over a dimmed shop shelf."""
+    if cs is None:
+        cs = parse_consult_screen(v)
+    exit_btn = _consult_exit_button(v)
+    if (v.dialog or any(e.state == "primary" for e in v.all("button"))
+            or (exit_btn is not None and exit_btn.state != "dim")
+            or cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_custom_picker or cs.is_customize_confirm
+            or any(any(word in _clean(e.text) for word in ("交換しますか", "決定", "キャンセル", "受け取", "捨てる"))
+                   for e in v.elements)):
+        return None
+    last = next((e for e in reversed([*state.prior_history, *state.history]) if e.get("planned_tap")), None)
+    if not last or last.get("screen") != "consult" or last.get("week") != state.week:
+        return None
+    if not last.get("ts") or v.ts <= last["ts"]:
+        return None
+    best = (last.get("recommendation") or {}).get("best") or {}
+    if best.get("kind") != "confirm_exchange" or best.get("item_kind") != "buy_drink":
+        return None
+    name = resolve.rules_canonical("drink", str(best.get("target") or ""))
+    if not name or name not in state.drinks:
+        return None
+    from gk.agent import supply
+
+    body_texts = [e for e in v.all("text") if 0.45 <= e.centre[1] <= 0.85]
+    titles = list(supply.drink_titles([e for e in body_texts if e.centre[1] <= 0.78], body_texts))
+    if len(titles) != 1 or titles[0][1] != name:
+        return None
+    title, _ = titles[0]
+    effect = rulelang.drink_db()[name].get("source_text", [])
+    if not supply.drink_effects(body_texts, title, effect):
+        return None
+    return title, name
+
+
 def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
     """A just-confirmed drink can cover dialogue before the map opens."""
     if (v.dialog or not state.campaign_origin or
@@ -5533,6 +5577,24 @@ def scout_scene(
                 "point": list(cs.confirm_el.centre),
                 "reason": f"confirm 相談 P-point exchange ({pending.get('target') or cs.selected_name or 'item'})",
             }
+            return result
+
+        if receipt := _consult_drink_receipt(v, st, cs):
+            title, name = receipt
+            result.update(
+                screen="popup_reward",
+                recommendation={"action": "dismiss_popup", "drink": name, "receipt_only": True},
+                planned_tap={
+                    "label": title.text,
+                    "point": list(title.centre),
+                    "reason": f"acknowledge confirmed 相談 drink {name}",
+                },
+            )
+            return result
+        exit_btn = _consult_exit_button(v)
+        if (not cs.is_exchange_confirm and not cs.is_exit_confirm and not cs.is_custom_picker
+                and not cs.is_customize_confirm and (exit_btn is None or exit_btn.state == "dim")):
+            result["recommendation"] = {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
             return result
 
         # 2. If we previously tapped a shop tile to select it, and `交換する` is STILL not primary,
@@ -9075,19 +9137,22 @@ async def produce_play(r: Run) -> str:
             if exchange_btn.state == "dim":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
-                    later = await r.scene(lambda v: v.ts > first_view.ts, "second untouched 相談 observation")
-                    for v in (first_view, later):
-                        csd = parse_consult_screen(v).to_dict()
-                        if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
-                                or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
-                                or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
-                            raise ValueError("shop state is not an untouched entry")
-                    week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
-                    if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
-                            or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
-                            or week_taps[-1]["planned_tap"].get("label") != "相談"):
-                        raise ValueError("last tap was not entering 相談")
-                    first_view, opening = later, "recovered_shop"
+                    later = await r.scene(lambda v: v.ts > first_view.ts, "second 相談 verification observation")
+                    if all(_consult_drink_receipt(v, state) for v in (first_view, later)):
+                        first_view, opening = later, "recovered_shop"
+                    else:
+                        for v in (first_view, later):
+                            csd = parse_consult_screen(v).to_dict()
+                            if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
+                                    or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
+                                    or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
+                                raise ValueError("shop state is not an untouched entry")
+                        week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+                        if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
+                                or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
+                                or week_taps[-1]["planned_tap"].get("label") != "相談"):
+                            raise ValueError("last tap was not entering 相談")
+                        first_view, opening = later, "recovered_shop"
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
                     return f"stopped safely: untouched shop verification failed ({exc})"
             else:

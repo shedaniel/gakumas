@@ -113,11 +113,14 @@ def effect_matches(observed, expected):
 
 
 def drink_effects(elements, title, lines):
-    below = sorted((e for e in elements if e.centre[1] > title.centre[1]),
-                   key=lambda e: (e.centre[1], e.centre[0]))
+    below = sorted(
+        (e for e in elements if e.centre[1] > title.centre[1]
+         and not (len(norm(e.text)) == 1 and norm(e.text).isascii() and norm(e.text).isalpha())),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
     readings = [e.text for e in below]
     readings.extend(a.text + b.text for a, b in zip(below, below[1:])
-                    if b.centre[1] - a.centre[1] < 2 * max(a.box[3], b.box[3]))
+                    if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3]))
     return bool(lines) and all(any(effect_matches(text, line) for text in readings) for line in lines)
 
 
