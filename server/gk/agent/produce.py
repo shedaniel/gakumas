@@ -3566,29 +3566,32 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     if not eligible and not upgrade:
         return wait("no verified available training cards")
     cfg = _picker_eval_state_cfg(st, cs.cards, filtered=True)
+    from copy import copy as _copy
+    eval_state = _copy(st)
+    eval_state.deck = list(cfg["deck"])
     audit.update(deck=cfg["deck"], deck_size=len(cfg["deck"]), candidates=list(eligible))
     if (cfg.get("custom_unresolved") or any(cfg["deck"].count(k) > 1
             and not training.confirmed_copy(st, k) for k in st.custom_cards)):
         return wait("customized duplicate needs per-copy evidence")
     actions = []
     for name, card in eligible.items():
-        steps = _training_steps(name, st)
+        steps = _training_steps(name, eval_state)
         if not steps:
             return wait(f"active card has no verified next step for {name}")
         minimum = min(s["cost"] for s in steps)
         audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
-        best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals, state=st)
+        best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals, state=eval_state)
         if best:
             step, delta = best
             actions.append(dict(kind="customize", target=name, option=step["option_label"],
                                 step_label=step["step_label"], cost=step["cost"], delta_vs_base=delta,
                                 slot=_slot_key(card.point)))
     if upgrade and budget >= cs.upgrade_cost:
-        if st.terminal_version:
+        if eval_state.terminal_version:
             from gk.agent import terminal
-            actions_up = [(n, n, dict(kind="upgrade", price=cs.upgrade_cost)) for n in dict.fromkeys(st.deck)
+            actions_up = [(n, n, dict(kind="upgrade", price=cs.upgrade_cost)) for n in dict.fromkeys(eval_state.deck)
                           if not n.endswith("+") and n+"+" in rulelang.card_db()]
-            ranked, audit["terminal_upgrades"] = terminal.deck_actions(st, actions_up, deals, True)
+            ranked, audit["terminal_upgrades"] = terminal.deck_actions(eval_state, actions_up, deals, True)
         else:
             ranked = produce_pick.rank_upgrades(cfg, deals=deals)
         if not ranked or not math.isfinite(ranked[0].delta_vs_base):
@@ -8449,7 +8452,7 @@ def _restore_training_menu(data_dir, state, source, views):
     state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
     state.tokubetsu_target_card = name
     state.tokubetsu_selected_slot = list(slot)
-    state.tokubetsu_target_option = choice["option"]
+    state.tokubetsu_target_option = choice["option"] if chosen >= 1 else None
     if chosen >= 2:
         variants = [s for s in _training_steps(name, state) if s["option_label"] == choice["option"]
                     and s["record"] == steps[2].get("variant") and s["cost"] == choice["cost"]]

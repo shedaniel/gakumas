@@ -385,3 +385,149 @@ def test_training_stat_pictogram_preview_and_receipt(monkeypatch):
     cleaned = training_debit.receipt_lines(receipt_view)
     assert not any(e.text == "😂" for e in cleaned.elements)
     assert [e.text for e in cleaned.elements if e.kind == "text"] == ["ひと呼吸+", "好調4ターン", "集中+6"]
+
+
+def test_training_grid_uses_reconciled_deck_and_chosen0_clears_option(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import numpy as np
+    from gk.agent import training
+
+    # 1. _plan_tokubetsu_shido passes cfg['deck'] (with upgraded tile) inside eval_state to _rank_training.
+    st = produce.ProduceState(
+        run_id="sync-grid",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        p_points=370,
+        deck=["無自覚チャーム", "ひと呼吸+"],
+        terminal_version=1,
+    )
+    grid_el = [
+        {"kind": "button", "box": [0.044, 0.019, 0.222, 0.092], "text": "特別指導", "state": "secondary"},
+        {"kind": "button", "box": [0.387, 0.072, 0.226, 0.034], "text": "370", "state": "secondary"},
+        {"kind": "tile", "box": [0.067, 0.497, 0.200, 0.113], "text": "無自覚チャーム", "class": "card", "state": ""},
+        {"kind": "tile", "box": [0.289, 0.622, 0.202, 0.113], "text": "ひと呼吸", "class": "card", "state": ""},
+        {"kind": "text", "box": [0.244, 0.785, 0.515, 0.018], "text": "カスタマイズ可能スキルカードあと2枚"},
+        {"kind": "button", "box": [0.324, 0.820, 0.354, 0.060], "text": "カスタマイズ", "state": "dim"},
+    ]
+    v_grid = produce._as_view({"ts": 100.0, "elements": grid_el})
+    seen_decks = []
+    step = next(s for s in produce._training_steps("ひと呼吸+", st) if s["option_label"] == "元気追加")
+
+    def fake_rank(cfg, name, steps, audit, deals, state=None):
+        seen_decks.append(list(state.deck) if state is not None else None)
+        return (step, 415.8)
+
+    def fake_tile_evidence(frame, el):
+        return (True, "無自覚" in el.text)
+
+    with (
+        patch.object(training, "missing_peer", return_value=False),
+        patch.object(training, "tile_evidence", side_effect=fake_tile_evidence),
+        patch.object(produce, "_rank_training", side_effect=fake_rank),
+    ):
+        res = produce._plan_tokubetsu_shido(
+            v_grid, produce.parse_consult_screen(v_grid), st, {"parsed": {}},
+            deals=32, frame=np.zeros((960, 540, 3), np.uint8), pending=None,
+        )
+    assert res["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert seen_decks == [["無自覚チャーム+", "ひと呼吸+"]]
+    assert st.deck == ["無自覚チャーム", "ひと呼吸+"]
+
+    # 2. _restore_training_menu leaves tokubetsu_target_option unset when chosen == 0,
+    #    while locking it when chosen == 1 (picker already opened).
+    run_id = "20261215-chosen-test"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    prior_two_tap = [
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "special_guidance"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "confirm_selected"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+    ]
+    select_tap = {
+        "screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+        "recommendation": {"best": {"kind": "select_custom_card", "target": "ひと呼吸+", "option": "集中+", "cost": 40, "slot": [4, 7]}},
+        "planned_tap": {"label": "ひと呼吸", "point": [0.39, 0.678]},
+    }
+    def write_seg(hist):
+        saved = produce.ProduceState(run_id=run_id, scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False, week=9, p_points=370, deck=["無自覚チャーム+", "ひと呼吸+"]).to_dict()
+        saved["status"] = "stopped"
+        saved["campaign_origin"] = run_id
+        saved["history"] = list(hist)
+        (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    def menu_view(ts, *, picker=False):
+        els = [
+            {"kind": "button", "box": [0.044, 0.019, 0.222, 0.092], "text": "特別指導", "state": "secondary"},
+            {"kind": "button", "box": [0.387, 0.072, 0.226, 0.034], "text": "370", "state": "secondary"},
+            {"kind": "text", "box": [0.265, 0.138, 0.191, 0.028], "text": "ひと呼吸+"},
+            {"kind": "text", "box": [0.354, 0.355, 0.296, 0.021], "text": "カスタマイズメニュー"},
+        ]
+        if picker:
+            els.append({"kind": "button", "box": [0.55, 0.88, 0.30, 0.06], "text": "実行する", "state": "dim"})
+        else:
+            els.append({"kind": "button", "box": [0.324, 0.820, 0.354, 0.060], "text": "カスタマイズ", "state": "primary"})
+        return produce._as_view({"ts": ts, "elements": els})
+
+    write_seg([*prior_two_tap, select_tap])
+    r0 = produce.ProduceState("r0", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    produce._restore_training_menu(tmp_path, r0, run_id, (menu_view(10.0), menu_view(11.0)))
+    assert r0.tokubetsu_target_card == "ひと呼吸+" and r0.tokubetsu_target_option is None
+
+    open_tap = {
+        "screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+        "recommendation": {"best": {"kind": "tap_customize", "target": "ひと呼吸+", "option": "集中+", "cost": 40, "slot": [4, 7]}},
+        "planned_tap": {"label": "カスタマイズ", "point": [0.50, 0.85]},
+    }
+    write_seg([*prior_two_tap, select_tap, open_tap])
+    r1 = produce.ProduceState("r1", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    produce._restore_training_menu(tmp_path, r1, run_id, (menu_view(10.0, picker=True), menu_view(11.0, picker=True)))
+    assert r1.tokubetsu_target_option == "集中+"
+
+
+def test_training_debit_authorize_uses_terminal_state_and_cache(monkeypatch):
+    from types import SimpleNamespace
+    from gk.agent import terminal, training_debit
+
+    st = produce.ProduceState(
+        run_id="auth-term",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        p_points=50,
+        deck=["アドリブ+"],
+        terminal_version=1,
+    )
+    st.tokubetsu_target_card = "アドリブ+"
+    st.tokubetsu_target_option = "パラメータ+"
+    st.tokubetsu_selected_slot = [1, 7]
+    step = next(s for s in produce._training_steps("アドリブ+", st) if s["option_label"] == "パラメータ+")
+    st.tokubetsu_pending_cost = step["cost"]
+    st.tokubetsu_pending_variant = step["record"]
+
+    btn = SimpleNamespace(centre=(0.7, 0.8), box=(0.6, 0.77, 0.2, 0.06))
+    cache = {"existing": True}
+    seen = []
+    monkeypatch.setattr(training_debit, "verify", lambda *a, **kw: btn)
+    monkeypatch.setattr(training_debit, "_measured_cost", lambda *a, **kw: None)
+
+    def fake_rank(cfg, name, steps, audit, deals, *, state=None):
+        sess = terminal._session.get()
+        seen.append((state, [s["cost"] for s in steps], sess["cache"] is cache if sess else False))
+        return (step, 500.0)
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+    assert terminal._session.get() is None
+    training_debit.authorize(st, SimpleNamespace(ts=10.0), SimpleNamespace(ts=11.0), object(), 32, cache=cache)
+    assert terminal._session.get() is None
+    assert len(seen) == 1
+    assert seen[0][0] is st
+    assert all(c <= 50 for c in seen[0][1]) and 70 not in seen[0][1]
+    assert seen[0][2] is True
+    assert st.training_authorization == (11.0, (0.7, 0.8))

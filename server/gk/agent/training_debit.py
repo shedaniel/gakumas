@@ -220,7 +220,7 @@ def quoted_step(state):
     return hits[0]
 
 
-def authorize(state, first, later, frame, deals, *, first_frame=None):
+def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None):
     """Bind a newly ranked training choice to two independent views of this debit."""
     from gk.agent import produce as p
 
@@ -238,9 +238,23 @@ def authorize(state, first, later, frame, deals, *, first_frame=None):
     if not one or not two or any(abs(one.centre[i]-two.centre[i]) > two.box[i+2]/10 for i in (0,1)):
         raise ValueError("unverified training debit or effect")
     # POLICY[DESKTOP-05] Recheck with the same minimum sample budget as the training grid.
-    quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
-                             p._training_steps(state.tokubetsu_target_card, state),
-                             {"ranked": []}, max(deals, 128))
+    affordable = [s for s in p._training_steps(state.tokubetsu_target_card, state) if s["cost"] <= state.p_points]
+    if state.terminal_version:
+        from gk.agent import terminal
+
+        token = (
+            terminal._session.set({"cache": cache, "keys": [], "fresh": False, "miss": False})
+            if cache is not None else None
+        )
+        try:
+            quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
+                                     affordable, {"ranked": []}, max(deals, 128), state=state)
+        finally:
+            if token is not None:
+                terminal._session.reset(token)
+    else:
+        quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
+                                 affordable, {"ranked": []}, max(deals, 128))
     if not quote or quote[0]["record"] != step["record"]:
         raise ValueError("training choice no longer leads")
     state.training_authorization = (later.ts, two.centre, measured) if measured else (later.ts, two.centre)
@@ -304,7 +318,8 @@ async def continue_review(run, state, first, deals):
             if verify(first, state, quoted_step(state), first_frame):
                 state.tokubetsu_pending_confirm = proof
             return later
-        authorize(state, first, later, await run.frame(), deals, first_frame=first_frame)
+        authorize(state, first, later, await run.frame(), deals, first_frame=first_frame,
+                  cache=getattr(run, "campaign_estimates", None))
     except (KeyError, ValueError, TypeError):
         return first
     return later
