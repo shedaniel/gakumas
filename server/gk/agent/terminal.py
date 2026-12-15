@@ -6,10 +6,10 @@ from contextvars import ContextVar
 from copy import copy, deepcopy
 import json
 import os
-import re
 import time
 from pathlib import Path
 
+from gk.agent import ocr_norm
 from gk.exam import _rust, instances, master, produce_pick, resolve, rulelang
 
 
@@ -138,6 +138,97 @@ def evaluate(state, choices, deals):
     return report
 
 
+def _choice_key(choice: dict) -> str:
+    return json.dumps(choice, sort_keys=True, allow_nan=False)
+
+
+def _shop_visit_key(state, cs, cards, drinks, deals: int) -> str:
+    """Fingerprint campaign state + visible shop shelf independent of consult skip sets."""
+    state_fp = dict(
+        campaign_origin=getattr(state, "campaign_origin", None),
+        idol=getattr(state, "idol", ""),
+        week=getattr(state, "week", None),
+        total_weeks=getattr(state, "total_weeks", None),
+        deals=deals,
+        effort=terminal_effort(),
+        stats=[state.stats.get(k) for k in produce_pick.TYPES] if getattr(state, "stats", None) else None,
+        stamina=getattr(state, "stamina", None),
+        max_stamina=getattr(state, "max_stamina", None),
+        p_points=getattr(state, "p_points", None),
+        deck=list(getattr(state, "deck", ())),
+        drinks=list(getattr(state, "drinks", ())),
+        items=list(getattr(state, "items", ())),
+        custom_cards=getattr(state, "custom_cards", None),
+        custom_card_slots=getattr(state, "custom_card_slots", None),
+        custom_receipts=getattr(state, "custom_receipts", None),
+        rests_used=len(getattr(state, "rest_weeks", ())),
+        upgrade_count=getattr(state, "consult_upgrade_count", 0),
+        delete_count=getattr(state, "consult_delete_count", 0),
+        custom_count=getattr(state, "tokubetsu_customize_count", 0),
+        triggers=getattr(state, "challenge_triggers", None),
+        rerolls_left=max(0, 5 - getattr(state, "offer_rerolls_used", 0)),
+        growth_reading=getattr(state, "growth_reading", None),
+        midterm_result=getattr(state, "midterm_result", None),
+        terminal_setup=getattr(state, "terminal_setup", None),
+    )
+    visible_cards = [
+        [offer.name, offer.price]
+        for offer in cards
+        if offer.el.state not in ("disabled", "dim") and offer.el.kind == "tile"
+    ]
+    visible_drinks = [
+        [offer.name, offer.price]
+        for offer in drinks
+        if offer.el.state not in ("disabled", "dim") and offer.el.kind == "tile"
+    ]
+    services = []
+    for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
+                                 ("delete", cs.delete_el, cs.delete_cost)):
+        active = bool(control and control.state not in ("disabled", "dim"))
+        services.append([kind, active, price if active else None])
+    shelf_fp = dict(cards=visible_cards, drinks=visible_drinks, services=services)
+    return json.dumps([state_fp["week"], state_fp, shelf_fp], sort_keys=True, allow_nan=False)
+
+
+def _project_shop_report(cached_choices, cached_report, active_choices):
+    """Filter a cached visit Report to remaining non-skipped choices, or None if uncovered."""
+    if (not active_choices or not cached_choices
+            or active_choices[0] != {"kind": "save"} or cached_choices[0] != {"kind": "save"}):
+        return None
+    old_by_choice: dict[str, int] = {}
+    for idx, choice in enumerate(cached_choices):
+        old_by_choice.setdefault(_choice_key(choice), idx)
+    mapped: list[int] = []
+    for choice in active_choices:
+        old_idx = old_by_choice.get(_choice_key(choice))
+        if old_idx is None:
+            return None
+        mapped.append(old_idx)
+    old_rows = {row["index"]: row for row in (cached_report.get("ranked") or ())}
+    if any(old_idx not in old_rows for old_idx in mapped):
+        return None
+    projected_rows = []
+    for new_idx, old_idx in enumerate(mapped):
+        row = deepcopy(old_rows[old_idx])
+        row["index"] = new_idx
+        projected_rows.append(row)
+    non_elim = [r for r in projected_rows if not r.get("eliminated")]
+    if not non_elim:
+        return None
+    best_non_elim = max(float(r["mean_grade"]) for r in non_elim)
+    if any(r.get("eliminated") and float(r["mean_grade"]) > best_non_elim for r in projected_rows):
+        return None
+    projected_rows.sort(
+        key=lambda r: (bool(r.get("eliminated", False)), -int(r.get("seeds_evaluated", 0)), -float(r["mean_grade"]))
+    )
+    projected = deepcopy(cached_report)
+    projected["ranked"] = projected_rows
+    projected["best_index"] = projected_rows[0]["index"]
+    if "choices" in projected:
+        projected["choices"] = deepcopy(active_choices)
+    return projected
+
+
 def shop(state, cs, cards, drinks, deals, slot_key):
     options = [{"kind": "exit"}]
     choices = [{"kind": "save"}]
@@ -188,7 +279,26 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                     continue
             choices.append(dict(kind=kind, index=state.deck.index(name), price=price))
             options.append(dict(kind=kind, target=name, price=price, label=control.text, point=list(control.centre)))
-    report = evaluate(state, choices, deals)
+    visit_key = _shop_visit_key(state, cs, cards, drinks, deals)
+    visit_cache = getattr(state, "_consult_shop_cache", None)
+    if visit_cache is None:
+        try:
+            visit_cache = {}
+            state._consult_shop_cache = visit_cache
+        except AttributeError:
+            visit_cache = None
+    session = _session.get()
+    report = None
+    if visit_cache is not None and not (session is not None and session["fresh"]):
+        cached = visit_cache.get(visit_key)
+        if cached is not None:
+            report = _project_shop_report(cached["choices"], cached["report"], choices)
+    if report is None:
+        report = evaluate(state, choices, deals)
+        if visit_cache is not None:
+            if len(visit_cache) >= 16:
+                visit_cache.clear()
+            visit_cache[visit_key] = {"choices": deepcopy(choices), "report": deepcopy(report)}
     rows = {row["index"]: row for row in report["ranked"]}
     for i, option in enumerate(options):
         option.update(delta_vs_base=rows[i]["mean_grade"] - rows[0]["mean_grade"], forecast=True, terminal=True)
@@ -287,7 +397,7 @@ def _trial_state(state):
 
 def _norm_tap_label(label: str) -> str:
     """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`) and dash variants for post-sim matching."""
-    return re.sub(r"[\s©®℗?？]", "", label).replace("一", "ー").upper()
+    return ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label)).upper()
 
 
 async def scout(run, view, state, deals, guard):

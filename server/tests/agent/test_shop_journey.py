@@ -143,9 +143,10 @@ def test_partial_delete_grid_returns_to_shop_once(play, case):
         assert "楽観的" in ranking and "楽観的+" in _deck(case)
     grid = _picker(case, names=[name for name in ranking if name])
     returned = _capture("reopen-shop_after_cancel") if case == W5 else _shop(case)
-    taps, before, final = play(case, _shop(case), grid, returned)
+    # Wave 9C waits 1 frame when a ranked target is missing before cancelling.
+    taps, before, final = play(case, _shop(case), grid, grid, returned)
     assert taps == ["削除 100", "キャンセル", "×終了"]
-    assert before == [final] * 3 and final == (_deck(case), _start(case)["p_points"], 0, 0)
+    assert before == [final] * 4 and final == (_deck(case), _start(case)["p_points"], 0, 0)
 
 
 @pytest.mark.parametrize("case", [W5, DELETE, UPGRADE])
@@ -283,9 +284,10 @@ def test_upgrade_badge_disqualifies_the_base_tile(play):
     target = _start(UPGRADE)["best"]["target"]
     tile = picker.find(target, ("tile",))
     picker.elements.append(_el("badge", "", *tile.box))
-    taps, before, final = play(UPGRADE, _shop(UPGRADE), picker, _shop(UPGRADE))
+    # Wave 9C waits 1 frame when a ranked upgrade target is missing before cancelling.
+    taps, before, final = play(UPGRADE, _shop(UPGRADE), picker, picker, _shop(UPGRADE))
     assert taps == ["強化 100", "キャンセル", "×終了"]
-    assert before == [final] * 3 and final == (_deck(UPGRADE), 320, 0, 0)
+    assert before == [final] * 4 and final == (_deck(UPGRADE), 320, 0, 0)
 
 
 def test_w5_changed_level_in_preview_cannot_remove_base_copy(play):
@@ -478,6 +480,7 @@ def test_newly_verified_preview_can_change_shop_action(monkeypatch, winner):
     state = p.ProduceState.from_dict(json.loads(source.read_text()))
     state.week = 13
     state.final_visit_confirmed = False
+    state.drinks = state.drinks[:2]  # leave an open slot under the live 3/3 P-drink limit
     state.consult_selected_target = next(row["recommendation"]["best"] for row in reversed(state.history)
                                          if row.get("planned_tap"))
     folder = CONFIG.data / "produce/evidence" / source.stem

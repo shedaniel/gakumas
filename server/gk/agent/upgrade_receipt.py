@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from gk.agent import ocr_norm
 from gk.agent.scene import norm
 from gk.agent.shop_cancel import cancel_button
 from gk.exam import produce_master, resolve
@@ -12,18 +13,19 @@ def debit_prompt(view):
     return [e for e in view.elements if norm(e.text) == "Pポイントを使用してスキルカードを強化しますか?"]
 
 
-_PREVIEW_PRICE_RE = re.compile(r"[P℗©®?？☃$¥]+(\d+)")
-_COIN_GLYPH_RE = re.compile(r"[P℗©®?？☃$¥]+")
-
-
 def _preview_prices(view, confirm_el):
     """Read coin-prefixed or confirm-aligned preview price pills without hardcoded coordinates."""
     prices: list[int] = []
     seen_boxes: set[tuple[float, float, float, float]] = set()
-    coin_pills = [e for e in view.elements if _COIN_GLYPH_RE.fullmatch(norm(e.text))]
+    coin_pills = [
+        e for e in view.elements
+        if norm(e.text) and not ocr_norm.strip_icon_glyphs(e.text)
+    ]
     for e in view.elements:
-        if m := _PREVIEW_PRICE_RE.fullmatch(norm(e.text)):
-            prices.append(int(m[1]))
+        raw = norm(e.text)
+        stripped = ocr_norm.strip_icon_glyphs(e.text)
+        if stripped and stripped != raw and stripped.isdigit() and raw.endswith(stripped):
+            prices.append(int(stripped))
             seen_boxes.add(tuple(e.box))
     if prices:
         return prices

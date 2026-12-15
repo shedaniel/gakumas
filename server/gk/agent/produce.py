@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import activity_schedule, campaign_state, final_retry, growth, road, slot20, weekly
+from gk.agent import activity_schedule, campaign_state, final_retry, growth, ocr_norm, road, slot20, weekly
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -1887,11 +1887,20 @@ def _normalize_consult_prices(v: View) -> View:
     changed = False
     els: list[El] = []
     tiles = [e for e in v.elements if e.kind == "tile" and e.tile_class in ("card", "drink") and 0.33 <= e.box[1] <= 0.62]
+
+    def _pill_price(text: str) -> str | None:
+        t = _clean(text)
+        stripped = ocr_norm.strip_icon_glyphs(t)
+        if stripped.isdigit() and 2 <= len(stripped) <= 3 and t.endswith(stripped):
+            return stripped
+        return None
+
     for e in v.elements:
         if e.kind == "button" and 0.45 <= e.centre[1] <= 0.67:
             t = _clean(e.text)
-            if m := re.fullmatch(r"[P?℗©®$¥]+(\d{2,3})", t):
-                els.append(El(e.kind, e.box, m.group(1), e.state, e.badge, e.tile_class))
+            price = _pill_price(e.text)
+            if price is not None and price != t:
+                els.append(El(e.kind, e.box, price, e.state, e.badge, e.tile_class))
                 changed = True
                 continue
         els.append(e)
@@ -1904,17 +1913,15 @@ def _normalize_consult_prices(v: View) -> View:
         )
         if not has_btn:
             cands = [
-                e for e in els
+                (e, price) for e in els
                 if e.kind in ("icon", "text") and tx - 0.02 <= e.centre[0] <= tx + tw + 0.02
                 and ty + th - 0.01 <= e.centre[1] <= ty + 1.55 * th
-                and re.fullmatch(r"[P?℗©®$¥]*(\d{2,3})", _clean(e.text))
+                and (price := _pill_price(e.text)) is not None
             ]
             if len(cands) == 1:
-                e = cands[0]
-                m = re.fullmatch(r"[P?℗©®$¥]*(\d{2,3})", _clean(e.text))
-                if m:
-                    els.append(El("button", e.box, m.group(1), "secondary", False, ""))
-                    changed = True
+                e, price = cands[0]
+                els.append(El("button", e.box, price, "secondary", False, ""))
+                changed = True
     return View(els, v.ts) if changed else v
 
 
@@ -2206,6 +2213,7 @@ class ProduceState:
     consult_last_upgrade_slot: list[int] | None = None
     consult_skip_actions: set[str] = field(default_factory=set)
     consult_skip_targets: dict[str, set[str]] = field(default_factory=dict)
+    _consult_shop_cache: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False, compare=False)
     tokubetsu_customize_count: int = 0
     tokubetsu_tried_slots: list[list[int]] = field(default_factory=list)
     tokubetsu_target_card: str | None = None
@@ -2397,6 +2405,7 @@ class ProduceState:
         self.consult_last_upgrade_slot = None
         self.consult_skip_actions.clear()
         self.consult_skip_targets.clear()
+        self._consult_shop_cache.clear()
         self.tokubetsu_customize_count = 0
         self.tokubetsu_tried_slots.clear()
         self.tokubetsu_target_card = None
@@ -3581,6 +3590,9 @@ def _rank_training(cfg, name, steps, audit, deals, state=None):
     return (by_label[top.candidate], top.delta_vs_base) if top.delta_vs_base > 0 else None
 
 
+_DEFAULT_RANK_TRAINING = _rank_training
+
+
 def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     """Bind each training action to the grid, option rows or a single guarded transaction."""
     budget = st.p_points
@@ -3741,32 +3753,111 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             and not training.confirmed_copy(st, k) for k in st.custom_cards)):
         return wait("customized duplicate needs per-copy evidence")
     actions = []
-    for name, card in eligible.items():
-        steps = _training_steps(name, eval_state)
-        if not steps:
-            return wait(f"active card has no verified next step for {name}")
-        minimum = min(s["cost"] for s in steps)
-        audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
-        best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals, state=eval_state)
-        if best:
-            step, delta = best
-            actions.append(dict(kind="customize", target=name, option=step["option_label"],
-                                step_label=step["step_label"], cost=step["cost"], delta_vs_base=delta,
-                                slot=_slot_key(card.point)))
-    if upgrade and budget >= cs.upgrade_cost:
-        if eval_state.terminal_version:
-            from gk.agent import terminal
-            actions_up = [(n, n, dict(kind="upgrade", price=cs.upgrade_cost)) for n in dict.fromkeys(eval_state.deck)
-                          if not n.endswith("+") and n+"+" in rulelang.card_db()]
-            ranked, audit["terminal_upgrades"] = terminal.deck_actions(eval_state, actions_up, deals, True)
-        else:
-            ranked = produce_pick.rank_upgrades(cfg, deals=deals)
-        if not ranked or not math.isfinite(ranked[0].delta_vs_base):
-            return wait("missing upgrade evaluation")
-        audit["ranked"].extend({"cost": cs.upgrade_cost, **_pick_eval_dict(r)} for r in ranked)
-        if ranked[0].delta_vs_base > 0:
-            actions.append(dict(kind="upgrade", target=ranked[0].candidate, cost=cs.upgrade_cost,
-                                price=cs.upgrade_cost, delta_vs_base=ranked[0].delta_vs_base))
+    if eval_state.terminal_version and _rank_training is _DEFAULT_RANK_TRAINING:
+        from gk.agent import terminal
+        batch_actions = []
+        steps_by_card: dict[str, dict[str, dict[str, Any]]] = {}
+        for name, card in eligible.items():
+            steps = _training_steps(name, eval_state)
+            if not steps:
+                return wait(f"active card has no verified next step for {name}")
+            minimum = min(s["cost"] for s in steps)
+            audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
+            affordable = [s for s in steps if s["cost"] <= budget]
+            if affordable:
+                by_label = {s["step_label"]: s for s in affordable}
+                steps_by_card[name] = by_label
+                for label, step in by_label.items():
+                    batch_actions.append((
+                        name,
+                        ("customize", name, label),
+                        dict(kind="training", picks=step["next_picks"], price=step["cost"]),
+                    ))
+        upgrade_wanted = bool(upgrade and budget >= cs.upgrade_cost)
+        actions_up = (
+            [(n, ("upgrade", n), dict(kind="upgrade", price=cs.upgrade_cost))
+             for n in dict.fromkeys(eval_state.deck)
+             if not n.endswith("+") and n + "+" in rulelang.card_db()]
+            if upgrade_wanted else []
+        )
+        batch_actions.extend(actions_up)
+        if batch_actions:
+            rows, report = terminal.deck_actions(eval_state, batch_actions, deals, True)
+            raw_ranked = report.get("ranked") or []
+            if (len(rows) != len(raw_ranked) or len(rows) != 1 + len(batch_actions)
+                    or any(not math.isfinite(r.delta_vs_base) for r in rows)):
+                return wait("missing training evaluation")
+            audit["terminal"] = report
+            best_by_card: dict[str, dict[str, Any]] = {}
+            best_upgrade = None
+            upgrade_rows_seen = 0
+            for row, raw in zip(rows, raw_ranked):
+                cand = row.candidate
+                if cand is None:
+                    if upgrade_wanted:
+                        audit["ranked"].append({"cost": cs.upgrade_cost, **_pick_eval_dict(row)})
+                    continue
+                kind_tag = cand[0]
+                eliminated = bool(raw.get("eliminated", False))
+                if kind_tag == "customize":
+                    _, name, step_label = cand
+                    step = steps_by_card[name][step_label]
+                    ev = row._replace(candidate=step_label)
+                    audit["ranked"].append({
+                        "target": name, **_pick_eval_dict(ev),
+                        "cost": step["cost"], "effects": step["record"]["effects"],
+                    })
+                    if not eliminated and row.delta_vs_base > 0:
+                        cand_act = dict(
+                            kind="customize", target=name, option=step["option_label"],
+                            step_label=step["step_label"], cost=step["cost"],
+                            delta_vs_base=row.delta_vs_base, slot=_slot_key(eligible[name].point),
+                        )
+                        prev = best_by_card.get(name)
+                        if prev is None or (-cand_act["delta_vs_base"], cand_act["cost"]) < (-prev["delta_vs_base"], prev["cost"]):
+                            best_by_card[name] = cand_act
+                elif kind_tag == "upgrade":
+                    _, up_name = cand
+                    upgrade_rows_seen += 1
+                    ev = row._replace(candidate=up_name)
+                    audit["ranked"].append({"cost": cs.upgrade_cost, **_pick_eval_dict(ev)})
+                    if not eliminated and row.delta_vs_base > 0 and best_upgrade is None:
+                        best_upgrade = dict(
+                            kind="upgrade", target=up_name, cost=cs.upgrade_cost,
+                            price=cs.upgrade_cost, delta_vs_base=row.delta_vs_base,
+                        )
+            if actions_up and upgrade_rows_seen != len(actions_up):
+                return wait("missing upgrade evaluation")
+            actions.extend(best_by_card.values())
+            if best_upgrade is not None:
+                actions.append(best_upgrade)
+    else:
+        for name, card in eligible.items():
+            steps = _training_steps(name, eval_state)
+            if not steps:
+                return wait(f"active card has no verified next step for {name}")
+            minimum = min(s["cost"] for s in steps)
+            audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
+            best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals, state=eval_state)
+            if best:
+                step, delta = best
+                actions.append(dict(kind="customize", target=name, option=step["option_label"],
+                                    step_label=step["step_label"], cost=step["cost"], delta_vs_base=delta,
+                                    slot=_slot_key(card.point)))
+        if upgrade and budget >= cs.upgrade_cost:
+            if eval_state.terminal_version:
+                from gk.agent import terminal
+                actions_up = [(n, n, dict(kind="upgrade", price=cs.upgrade_cost)) for n in dict.fromkeys(eval_state.deck)
+                              if not n.endswith("+") and n+"+" in rulelang.card_db()]
+                ranked, audit["terminal_upgrades"] = terminal.deck_actions(eval_state, actions_up, deals, True)
+            else:
+                ranked = produce_pick.rank_upgrades(cfg, deals=deals)
+            if not ranked or not math.isfinite(ranked[0].delta_vs_base):
+                return wait("missing upgrade evaluation")
+            audit["ranked"].extend({"cost": cs.upgrade_cost, **_pick_eval_dict(r)} for r in ranked)
+            if ranked[0].delta_vs_base > 0:
+                actions.append(dict(kind="upgrade", target=ranked[0].candidate, cost=cs.upgrade_cost,
+                                    price=cs.upgrade_cost, delta_vs_base=ranked[0].delta_vs_base))
     if not actions:
         if target:
             return wait("unsettled training selection")
