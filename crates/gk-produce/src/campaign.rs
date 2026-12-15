@@ -147,14 +147,56 @@ impl SimState<'_> {
         else {
             return (label, "missing training limit".into());
         };
+        const SCREEN_TRAINING_MAX_VARIANTS: usize = 12;
+        const SCREEN_TRAINING_PRESCREEN_KEEP: usize = 8;
+
         let mut receipt = Vec::new();
         for _ in used.len()..limit as usize {
-            let candidates: Vec<_> = (0..self.deck.len())
+            let mut seen_copies: HashSet<(&str, Option<&[usize]>)> = HashSet::new();
+            let mut candidates: Vec<_> = (0..self.deck.len())
                 .filter(|i| !used.contains(i))
+                .filter(|&i| {
+                    if self.inner_policy == InnerPolicy::Full {
+                        true
+                    } else {
+                        let slots = self.trained.get(&i).map(|(p, _)| p.as_slice());
+                        seen_copies.insert((self.deck[i].as_str(), slots))
+                    }
+                })
                 .flat_map(|i| self.priced_edits(i))
                 .collect();
             if candidates.is_empty() {
                 break;
+            }
+            if self.inner_policy == InnerPolicy::Screen
+                && candidates.len() > SCREEN_TRAINING_MAX_VARIANTS
+            {
+                let maximal: Vec<_> = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, (e, _))| {
+                        !candidates.iter().enumerate().any(|(other_idx, (o, _))| {
+                            other_idx != *idx
+                                && o.index == e.index
+                                && o.steps > e.steps
+                                && o.picks.len() == e.picks.len()
+                                && o.picks.iter().zip(&e.picks).all(|(a, b)| a >= b)
+                        })
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                if !maximal.is_empty() && maximal.len() < candidates.len() {
+                    let mut keep = vec![false; candidates.len()];
+                    for idx in maximal {
+                        keep[idx] = true;
+                    }
+                    let mut i = 0usize;
+                    candidates.retain(|_| {
+                        let k = keep[i];
+                        i += 1;
+                        k
+                    });
+                }
             }
             let opts = self.rollout_opts();
             let spec = self.eval_stage_spec(week);
@@ -172,6 +214,58 @@ impl SimState<'_> {
             let Ok(base) = norm.resolve_deck(&norm.deck, &self.env.cards) else {
                 break;
             };
+            // Only run a 1-deal pre-screen when it strictly reduces total deck-deal rollouts
+            // even without memo hits: (N + 1) * 1 + (K + 1) * deals < (N + 1) * deals.
+            if self.inner_policy == InnerPolicy::Screen
+                && opts.deals > 1
+                && (candidates.len() + 1) * (opts.deals - 1)
+                    > (SCREEN_TRAINING_PRESCREEN_KEEP + 1) * opts.deals
+            {
+                let mut pre_decks = Vec::with_capacity(candidates.len() + 1);
+                pre_decks.push(base.clone());
+                for (edit, rule) in &candidates {
+                    let mut deck = base.clone();
+                    deck[edit.index] = rule.to_card(edit.name.clone());
+                    pre_decks.push(deck);
+                }
+                let pre_opts = RolloutOptions { deals: 1, ..opts };
+                if let Ok(mut pre_scores) = rollout_resolved_decks_coupled(
+                    &norm,
+                    &pre_decks,
+                    &self.env.cards,
+                    &self.env.drinks,
+                    pre_opts,
+                    self.model,
+                ) {
+                    if crate::pick::forecast::grade_rows(
+                        projection.as_ref(),
+                        &mut pre_scores,
+                        |_| false,
+                    )
+                    .is_ok()
+                    {
+                        let mut order: Vec<usize> = (0..candidates.len()).collect();
+                        order.sort_by(|&a, &b| {
+                            pre_scores[b + 1]
+                                .mean
+                                .total_cmp(&pre_scores[a + 1].mean)
+                                .then_with(|| a.cmp(&b))
+                        });
+                        order.truncate(SCREEN_TRAINING_PRESCREEN_KEEP);
+                        order.sort_unstable();
+                        let mut keep = vec![false; candidates.len()];
+                        for idx in order {
+                            keep[idx] = true;
+                        }
+                        let mut i = 0usize;
+                        candidates.retain(|_| {
+                            let k = keep[i];
+                            i += 1;
+                            k
+                        });
+                    }
+                }
+            }
             let mut decks = vec![base.clone()];
             for (edit, rule) in &candidates {
                 let mut deck = base.clone();

@@ -725,12 +725,14 @@ impl Request {
         s.week = self.week;
         s.stats = self.stats;
         if let Some(growth) = self.growth_pct {
+            let support = s.support.make_mut();
             for (key, value) in ["vo", "da", "vi"].into_iter().zip(growth) {
-                s.support
+                support
                     .para_bonus_pct
                     .set(key, value - s.info.growth_rate_permil.get(key) as f64 / 10.);
             }
         }
+        s.inner_policy = InnerPolicy::Full;
         s.stamina = self.stamina;
         s.min_hp_reached = self.stamina;
         s.max_stamina = self.max_stamina;
@@ -757,7 +759,7 @@ impl Request {
             s.trained.insert(i, (levels.clone(), rule));
         }
         s.signature_item_upgraded = self.items.contains(&s.info.signature_item_upgraded_name);
-        s.support.support_items.clear();
+        s.support.make_mut().support_items.clear();
         s.held_items.clear();
         s.item_triggers.clear();
         s.item_counts.clear();
@@ -1259,6 +1261,16 @@ pub fn evaluate_with_model(
     r: Request,
     model: Option<&DistillModel>,
 ) -> Result<Report, ProduceError> {
+    evaluate_with_inner_policy(env, r, model, InnerPolicy::Full)
+}
+
+#[doc(hidden)]
+pub fn evaluate_with_inner_policy(
+    env: &ProduceSimEnv,
+    r: Request,
+    model: Option<&DistillModel>,
+    inner_policy: InnerPolicy,
+) -> Result<Report, ProduceError> {
     if r.seeds.is_empty() || r.choices.is_empty() {
         return Err(invalid("empty comparison"));
     }
@@ -1267,6 +1279,7 @@ pub fn evaluate_with_model(
         None => None,
     };
     let mut observed = r.observed(env, model)?;
+    observed.inner_policy = inner_policy;
     observed.prepare_battle_pool();
     let (rep_of, unique_reps) = r.equivalence_classes(&observed);
     let plan = tier_plan(&r, env.master.final_week());

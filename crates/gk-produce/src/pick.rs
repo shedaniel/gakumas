@@ -10,7 +10,7 @@ pub mod forecast;
 pub mod instances;
 pub mod weekly;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use gk_exam::{
@@ -735,6 +735,10 @@ pub(crate) fn rollout_resolved_decks_coupled(
             .unwrap_or(setup);
         let compute = || {
             let mut scratch = model.map(DistillScratch::new);
+            let deck_map = match (model, pool_map) {
+                (Some(m), Some(map)) => Some(map.with_compact_for_cards(&pool, deck_ids, m)),
+                _ => None,
+            };
             let mut scores = Vec::with_capacity(deals);
             for k in 0..deals {
                 let (mut s, mut rng) =
@@ -745,7 +749,7 @@ pub(crate) fn rollout_resolved_decks_coupled(
                 if is_lesson {
                     s.set_lesson(clear_score, perfect_score);
                 }
-                let policy = match (model, pool_map) {
+                let policy = match (model, deck_map.as_ref()) {
                     (Some(m), Some(map)) => RolloutPolicy::Distilled {
                         model: m,
                         map,
@@ -902,18 +906,37 @@ pub fn drink_reserve(
             offers.push(world);
         }
     }
-    let mut bags = vec![norm.drinks.clone()];
-    for i in 0..norm.drinks.len() {
-        let mut other = norm.drinks.clone();
-        other.remove(i);
-        bags.push(other);
-    }
-    let empty = bags.len();
-    if !candidates.is_empty() {
-        bags.push(Vec::new());
-        bags.extend(candidates.iter().map(|name| vec![name.clone()]));
-    }
-    let rows = rollout_drinks_coupled(&norm, &bags, cards, drinks, opts, model)?;
+    let mut unique_bags: Vec<Vec<String>> = Vec::new();
+    let mut bag_index: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut intern_bag = |bag: Vec<String>| -> usize {
+        if let Some(&idx) = bag_index.get(&bag) {
+            idx
+        } else {
+            let idx = unique_bags.len();
+            bag_index.insert(bag.clone(), idx);
+            unique_bags.push(bag);
+            idx
+        }
+    };
+    let full_idx = intern_bag(norm.drinks.clone());
+    let without_idx: Vec<usize> = (0..norm.drinks.len())
+        .map(|i| {
+            let mut other = norm.drinks.clone();
+            other.remove(i);
+            intern_bag(other)
+        })
+        .collect();
+    let (empty_idx, cand_idx) = if !candidates.is_empty() {
+        let empty_idx = intern_bag(Vec::new());
+        let cand_idx: Vec<usize> = candidates
+            .iter()
+            .map(|name| intern_bag(vec![name.clone()]))
+            .collect();
+        (Some(empty_idx), cand_idx)
+    } else {
+        (None, Vec::new())
+    };
+    let rows = rollout_drinks_coupled(&norm, &unique_bags, cards, drinks, opts, model)?;
     let delta = |with: usize, without: usize| {
         let sum: f64 = rows[with].scores.iter().zip(&rows[without].scores)
             .map(|(&a, &b)| curve.eval(a as i64) - curve.eval(b as i64)).sum();
@@ -921,9 +944,14 @@ pub fn drink_reserve(
         // can simply be left unused at the exam.
         (sum / opts.deals.max(1) as f64 / 2.1).max(0.0)
     };
-    let exam_values: Vec<_> = (1..empty).map(|i| delta(0, i)).collect();
-    let prices: BTreeMap<_, _> = candidates.iter().enumerate()
-        .map(|(i, key)| (key, delta(empty + 1 + i, empty))).collect();
+    let exam_values: Vec<_> = without_idx.iter().map(|&idx| delta(full_idx, idx)).collect();
+    let prices: BTreeMap<_, _> = empty_idx.map_or_else(BTreeMap::new, |empty| {
+        candidates
+            .iter()
+            .zip(&cand_idx)
+            .map(|(key, &idx)| (key, delta(idx, empty)))
+            .collect()
+    });
     let worlds: Vec<Vec<f64>> = offers.iter().map(|world| world.iter().map(|offer| {
         offer.iter().map(|key| prices[key]).fold(0.0, f64::max)
     }).collect()).collect();
@@ -990,6 +1018,10 @@ fn rollout_drinks_coupled(
     let setup = &norm.setup;
     let seed0 = opts.seed0;
     let deck_ids_ref = deck_ids.as_slice();
+    let compact_map = match (model, pool_map) {
+        (Some(m), Some(map)) => Some(map.with_compact_for_cards(&pool, deck_ids_ref, m)),
+        _ => None,
+    };
 
     let eval_loadout = |slots: &[Option<Arc<Drink>>]| -> DeckEvalRow {
         let compute = || {
@@ -1004,7 +1036,7 @@ fn rollout_drinks_coupled(
                 if is_lesson {
                     s.set_lesson(clear_score, perfect_score);
                 }
-                let policy = match (model, pool_map) {
+                let policy = match (model, compact_map.as_ref()) {
                     (Some(m), Some(map)) => RolloutPolicy::Distilled {
                         model: m,
                         map,

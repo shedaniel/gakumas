@@ -989,11 +989,13 @@ pub(super) struct BattleKey {
     pub lesson_rollouts: Option<usize>,
     pub deals: usize,
     pub has_model: bool,
+    pub inner_policy: u8,
 }
 
 impl PartialEq for BattleKey {
     fn eq(&self, other: &Self) -> bool {
         self.battle_seed == other.battle_seed
+            && self.inner_policy == other.inner_policy
             && self.clear_score == other.clear_score
             && self.perfect_score == other.perfect_score
             && self.projecting == other.projecting
@@ -1036,6 +1038,7 @@ impl Hash for BattleKey {
         self.lesson_rollouts.hash(state);
         self.deals.hash(state);
         self.has_model.hash(state);
+        self.inner_policy.hash(state);
     }
 }
 
@@ -1047,9 +1050,9 @@ pub(super) struct ContinuationKey {
     world_rng: KeyRng,
     proc_rng: KeyRng,
     decision_counter: u64,
-    event_weeks: BTreeMap<u32, Vec<usize>>,
+    event_weeks: Shared<BTreeMap<u32, Vec<usize>>>,
     stats: [i32; 3],
-    support: SupportLoadout,
+    support: Shared<SupportLoadout>,
     stamina: i32,
     max_stamina: i32,
     min_hp_reached: i32,
@@ -1082,8 +1085,9 @@ pub(super) struct ContinuationKey {
     deck_decisions: u32,
     deck_overrides: u32,
     deck_failures: u32,
-    challenge: ChallengeLoadout,
-    textbook_lesson_effects: Vec<Effect>,
+    inner_policy: u8,
+    challenge: Arc<ChallengeLoadout>,
+    textbook_lesson_effects: Arc<Vec<Effect>>,
 }
 
 impl ContinuationKey {
@@ -1130,8 +1134,9 @@ impl ContinuationKey {
             deck_decisions: s.deck_decisions,
             deck_overrides: s.deck_overrides,
             deck_failures: s.deck_failures,
-            challenge: s.challenge.clone(),
-            textbook_lesson_effects: s.textbook_lesson_effects.clone(),
+            inner_policy: s.inner_policy.as_u8(),
+            challenge: Arc::clone(&s.challenge),
+            textbook_lesson_effects: Arc::clone(&s.textbook_lesson_effects),
         }
     }
 }
@@ -1140,6 +1145,7 @@ impl PartialEq for ContinuationKey {
     fn eq(&self, other: &Self) -> bool {
         self.seed == other.seed
             && self.week == other.week
+            && self.inner_policy == other.inner_policy
             && self.rng == other.rng
             && self.world_rng == other.world_rng
             && self.proc_rng == other.proc_rng
@@ -1179,8 +1185,9 @@ impl PartialEq for ContinuationKey {
             && self.exam_log == other.exam_log
             && self.activity_decision == other.activity_decision
             && self.support == other.support
-            && self.challenge == other.challenge
-            && self.textbook_lesson_effects == other.textbook_lesson_effects
+            && (Arc::ptr_eq(&self.challenge, &other.challenge) || self.challenge == other.challenge)
+            && (Arc::ptr_eq(&self.textbook_lesson_effects, &other.textbook_lesson_effects)
+                || self.textbook_lesson_effects == other.textbook_lesson_effects)
     }
 }
 impl Eq for ContinuationKey {}
@@ -1188,11 +1195,12 @@ impl Hash for ContinuationKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.seed.hash(state);
         self.week.hash(state);
+        self.inner_policy.hash(state);
         self.rng.hash(state);
         self.world_rng.hash(state);
         self.proc_rng.hash(state);
         self.decision_counter.hash(state);
-        self.event_weeks.hash(state);
+        (*self.event_weeks).hash(state);
         self.stats.hash(state);
         hash_support_loadout(&self.support, state);
         self.stamina.hash(state);
@@ -1274,9 +1282,9 @@ pub(super) struct WeekKey {
     held_items: Vec<String>,
     signature_item_upgraded: bool,
     triggers: ChallengeTriggers,
-    support: SupportLoadout,
-    challenge: ChallengeLoadout,
-    textbook_lesson_effects: Vec<Effect>,
+    support: Shared<SupportLoadout>,
+    challenge: Arc<ChallengeLoadout>,
+    textbook_lesson_effects: Arc<Vec<Effect>>,
     item_triggers: Vec<MapTrigger>,
     trig_counts: Vec<u32>,
     item_counts: Vec<u32>,
@@ -1286,6 +1294,7 @@ pub(super) struct WeekKey {
     exam_rollouts: Option<usize>,
     lesson_rollouts: Option<usize>,
     deals: usize,
+    inner_policy: u8,
     use_battle_utility: bool,
     legacy_mechanics: bool,
     rank_by_evaluation: bool,
@@ -1442,8 +1451,8 @@ impl WeekKey {
             signature_item_upgraded: s.signature_item_upgraded,
             triggers: s.triggers,
             support: s.support.clone(),
-            challenge: s.challenge.clone(),
-            textbook_lesson_effects: s.textbook_lesson_effects.clone(),
+            challenge: Arc::clone(&s.challenge),
+            textbook_lesson_effects: Arc::clone(&s.textbook_lesson_effects),
             item_triggers: s.item_triggers.clone(),
             trig_counts,
             item_counts,
@@ -1453,6 +1462,7 @@ impl WeekKey {
             exam_rollouts: s.exam_rollouts,
             lesson_rollouts: s.lesson_rollouts,
             deals: s.deals,
+            inner_policy: s.inner_policy.as_u8(),
             use_battle_utility: s.use_battle_utility,
             legacy_mechanics: s.legacy_mechanics,
             rank_by_evaluation: s.rank_by_evaluation,
@@ -1513,6 +1523,7 @@ impl PartialEq for WeekKey {
             && self.exam_rollouts == other.exam_rollouts
             && self.lesson_rollouts == other.lesson_rollouts
             && self.deals == other.deals
+            && self.inner_policy == other.inner_policy
             && self.use_battle_utility == other.use_battle_utility
             && self.legacy_mechanics == other.legacy_mechanics
             && self.rank_by_evaluation == other.rank_by_evaluation
@@ -1538,8 +1549,9 @@ impl PartialEq for WeekKey {
             && self.support_events == other.support_events
             && self.item_triggers == other.item_triggers
             && self.support == other.support
-            && self.challenge == other.challenge
-            && self.textbook_lesson_effects == other.textbook_lesson_effects
+            && (Arc::ptr_eq(&self.challenge, &other.challenge) || self.challenge == other.challenge)
+            && (Arc::ptr_eq(&self.textbook_lesson_effects, &other.textbook_lesson_effects)
+                || self.textbook_lesson_effects == other.textbook_lesson_effects)
     }
 }
 impl Eq for WeekKey {}
@@ -1579,6 +1591,7 @@ impl Hash for WeekKey {
         self.exam_rollouts.hash(state);
         self.lesson_rollouts.hash(state);
         self.deals.hash(state);
+        self.inner_policy.hash(state);
         self.use_battle_utility.hash(state);
         self.legacy_mechanics.hash(state);
         self.rank_by_evaluation.hash(state);
@@ -1830,21 +1843,46 @@ impl Memo {
         let compiled = slot
             .get_or_init(|| {
                 let (pool, exception_ids) = if custom.is_empty() {
-                    let pslot = self
-                        .shared
-                        .prepared
-                        .slot(PreparedKey(exceptions.clone()));
-                    let prepared = pslot
-                        .get_or_init(|| {
-                            let (pool, exception_ids) = CardPool::build(&exceptions, lib);
-                            Arc::new(battle_pool::Prepared::new(
-                                exceptions.clone(),
-                                exception_ids,
-                                Arc::new(pool),
-                            ))
-                        })
-                        .clone();
-                    (prepared.pool(), prepared.exception_ids().to_vec())
+                    if exceptions.is_empty() {
+                        let base_slot = self.shared.prepared.slot(PreparedKey(Vec::new()));
+                        let prepared = base_slot
+                            .get_or_init(|| {
+                                Arc::new(battle_pool::Prepared::new(
+                                    Vec::new(),
+                                    Vec::new(),
+                                    Arc::new(CardPool::from_lib(lib)),
+                                ))
+                            })
+                            .clone();
+                        (prepared.pool(), Vec::new())
+                    } else {
+                        let pslot = self
+                            .shared
+                            .prepared
+                            .slot(PreparedKey(exceptions.clone()));
+                        let prepared = pslot
+                            .get_or_init(|| {
+                                let base_slot = self.shared.prepared.slot(PreparedKey(Vec::new()));
+                                let base = base_slot
+                                    .get_or_init(|| {
+                                        Arc::new(battle_pool::Prepared::new(
+                                            Vec::new(),
+                                            Vec::new(),
+                                            Arc::new(CardPool::from_lib(lib)),
+                                        ))
+                                    })
+                                    .clone();
+                                let (pool, exception_ids) =
+                                    base.pool().extend_from_base_with_ids(&exceptions);
+                                Arc::new(battle_pool::Prepared::new(
+                                    exceptions.clone(),
+                                    exception_ids,
+                                    Arc::new(pool),
+                                ))
+                            })
+                            .clone();
+                        (prepared.pool(), prepared.exception_ids().to_vec())
+                    }
                 } else {
                     let (pool, exception_ids) = CardPool::build(&exceptions, lib);
                     (Arc::new(pool), exception_ids)
@@ -1853,9 +1891,8 @@ impl Memo {
                     .get("眠気")
                     .is_some_and(|c| c.card_type == CardType::Trouble);
                 let lib_len = 1 + lib.len() - usize::from(has_sleepy_trouble);
-                let exc_canon = pool.cards()[lib_len..]
-                    .iter()
-                    .map(|c| self.shared.intern_card(c))
+                let exc_canon = (lib_len..pool.len())
+                    .map(|idx| self.shared.intern_card(pool.get(CardId(idx as u16))))
                     .collect();
                 let map = model.map(|m| m.map_pool(&pool));
                 Arc::new(Compiled {
@@ -2140,5 +2177,78 @@ mod tests {
             WeekKey::from_state(&a, 0.25, None),
             WeekKey::from_state(&b, 0.25, None)
         );
+    }
+
+    #[test]
+    fn inner_policy_isolates_week_continuation_and_battle_keys() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let mut full = initial_state(&env, &ProduceSimConfig::default(), None, 91).unwrap();
+        full.begin_week(8);
+        let mut screen = full.clone();
+        screen.inner_policy = InnerPolicy::Screen;
+        let mut fast = full.clone();
+        fast.inner_policy = InnerPolicy::FastInner;
+
+        assert_ne!(
+            WeekKey::from_state(&full, 0.25, None),
+            WeekKey::from_state(&screen, 0.25, None)
+        );
+        assert_ne!(
+            WeekKey::from_state(&full, 0.25, None),
+            WeekKey::from_state(&fast, 0.25, None)
+        );
+        assert_ne!(
+            WeekKey::from_state(&screen, 0.25, None),
+            WeekKey::from_state(&fast, 0.25, None)
+        );
+
+        assert_ne!(
+            ContinuationKey::from_state(&full),
+            ContinuationKey::from_state(&screen)
+        );
+        assert_ne!(
+            ContinuationKey::from_state(&full),
+            ContinuationKey::from_state(&fast)
+        );
+        assert_ne!(
+            ContinuationKey::from_state(&screen),
+            ContinuationKey::from_state(&fast)
+        );
+
+        let setup = Arc::new(StageSetup {
+            mults: vec![1.0; 6],
+            turn_types: vec![],
+            stamina: 25,
+            max_stamina: Some(36),
+            extra_draw: 0,
+            events: BTreeMap::new(),
+            items: Vec::new(),
+            type_counts: None,
+            mult_by_type: [1.0, 1.0, 1.0],
+        });
+        let mk_battle = |policy: InnerPolicy| BattleKey {
+            deck: full.deck.clone(),
+            trained: BTreeMap::new(),
+            custom_rules: BTreeMap::new(),
+            drinks: Vec::new(),
+            setup: Arc::clone(&setup),
+            battle_seed: 1234,
+            ups: Vec::new(),
+            clear_score: None,
+            perfect_score: None,
+            utility: None,
+            projecting: false,
+            activity_validation: false,
+            exam_rollouts: Some(16),
+            lesson_rollouts: Some(8),
+            deals: 4,
+            has_model: false,
+            inner_policy: policy.as_u8(),
+        };
+        assert_ne!(mk_battle(InnerPolicy::Full), mk_battle(InnerPolicy::Screen));
+        assert_ne!(mk_battle(InnerPolicy::Full), mk_battle(InnerPolicy::FastInner));
+        assert_ne!(mk_battle(InnerPolicy::Screen), mk_battle(InnerPolicy::FastInner));
     }
 }

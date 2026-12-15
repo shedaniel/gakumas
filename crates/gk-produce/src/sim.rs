@@ -34,11 +34,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gk_exam::{
-    Action as ExamAction, BattleUtility, CardPool, DistillModel, DistillScratch, ExamRng,
-    ForcedChoice, Objective, OptionKey, Rng, SearchConfig, StageSetup, SupportUpgrade,
-    apply as exam_apply, build_keyed_state_with, evaluate, legal_actions, lesson_effective_end_hp,
-    lesson_outcome, quantile_sorted, shuffle_pile, step, value as exam_value,
-    weights_for as exam_weights_for,
+    Action as ExamAction, AdaptiveRaceConfig, BattleUtility, CardPool, DistillModel,
+    DistillScratch, ExamRng, ForcedChoice, Objective, OptionKey, Rng, SearchConfig,
+    SearchWorkspace, StageSetup, SupportUpgrade, apply as exam_apply, build_keyed_state_with,
+    legal_actions, lesson_effective_end_hp, lesson_outcome, quantile_sorted, shuffle_pile, step,
+    value as exam_value, weights_for as exam_weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardModData, CardRule, CardType, CmpOp, Cond, Drink, Effect, ItemRule,
@@ -2108,6 +2108,79 @@ impl ProduceSimEnv {
 
 // ───────────────────────────── internal run state ─────────────────────────────
 
+/// Copy-on-write `Arc<T>` wrapper for large, mostly-immutable `SimState` fields.
+/// Clones in O(1) via `Arc::clone` and clones the inner `T` only on rare setup-time
+/// or probe-time mutation (`Arc::make_mut`).
+#[derive(Debug)]
+pub(super) struct Shared<T>(Arc<T>);
+
+impl<T> Shared<T> {
+    #[inline]
+    pub(super) fn new(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+
+    #[inline]
+    pub(super) fn make_mut(&mut self) -> &mut T
+    where
+        T: Clone,
+    {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl<T: Eq> Eq for Shared<T> {}
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+/// Controls inner-simulation approximation budget during produce trajectories.
+/// `Full` (default) is 100% bit-exact with `Effort::Lossless`.
+// POLICY[TERM-01] Configurable inner-simulation speed tiers for screening and evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum InnerPolicy {
+    #[default]
+    Full = 0,
+    Screen = 1,
+    FastInner = 2,
+}
+
+impl InnerPolicy {
+    #[inline]
+    pub(crate) fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
 #[derive(Clone)]
 struct SimState<'a> {
     battle_probe: Option<Arc<battle_terminal::Probe>>,
@@ -2119,11 +2192,11 @@ struct SimState<'a> {
     trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
     env: &'a ProduceSimEnv,
     info: &'a IdolPlanInfo,
-    support: SupportLoadout,
-    challenge: ChallengeLoadout,
-    textbook_lesson_effects: Vec<Effect>,
-    card_pools: CardPools,
-    drink_pools: DrinkPools,
+    support: Shared<SupportLoadout>,
+    challenge: Arc<ChallengeLoadout>,
+    textbook_lesson_effects: Arc<Vec<Effect>>,
+    card_pools: Arc<CardPools>,
+    drink_pools: Shared<DrinkPools>,
     model: Option<&'a DistillModel>,
     stat_weights: StatMap,
     stat_cap: i32,
@@ -2140,6 +2213,7 @@ struct SimState<'a> {
     activity_decision: Option<activity::Decision>,
     exam_rollouts: Option<usize>,
     lesson_rollouts: Option<usize>,
+    pub(super) inner_policy: InnerPolicy,
 
     stats: [i32; 3],
     stamina: i32,
@@ -2180,7 +2254,7 @@ struct SimState<'a> {
     /// P-items gained during the produce (support events).
     held_items: Vec<String>,
     /// Week → indices into `support.events`.
-    event_weeks: BTreeMap<u32, Vec<usize>>,
+    event_weeks: Shared<BTreeMap<u32, Vec<usize>>>,
     /// P-point gain of the lesson being closed (base for `p_point_pct` triggers).
     lesson_pp_base: i32,
     decision_counter: u64,
@@ -2750,7 +2824,7 @@ impl<'a> SimState<'a> {
                 .map(|e| compile_gimmicks(&e.gimmicks))
                 .unwrap_or_default(),
             items: self.battle_item_effects(false),
-            challenge: Some(self.challenge.clone()),
+            challenge: Some((*self.challenge).clone()),
             challenge_triggers: self.triggers,
             custom: self.custom_rules.clone(),
             custom_instances: self.trained.iter().map(|(&index, (_, rule))| {
@@ -2867,48 +2941,60 @@ impl<'a> SimState<'a> {
         let Some(best) = ranked.first() else { return };
         if let Some(pool) = source.filter(|_| self.rerolls_left > 0 && cands.len() == 3) {
             let params = crate::reroll::RerollParams::default();
-            // The page sampler enforces PLv, family, uniqueness, rarity and
-            // upgrades. Do not condition on just the current page's rarities.
-            // Each page ranks on the same deals and its own mature projection.
-            let draw = |rng: &mut Rng| self.card_pools.sample_3(rng, pool, &self.deck, &env.cards);
-            let mut estimate_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 101));
-            let sample: Vec<_> = (0..params.pool_sample / params.draws)
-                .filter_map(|_| rank(&draw(&mut estimate_rng))?.first().map(|r| r.delta_vs_base))
-                .collect();
-            let future_pages = self.future_reward_pages(week, first_page);
-            if let Some(quote) = crate::reroll_budget::quote(
-                best.delta_vs_base,
-                best.se,
-                &sample,
-                self.rerolls_left,
-                future_pages,
-                params.se_k,
-            ) {
-                let mut trace = OfferRerollTrace {
-                    week,
-                    offers: cands.to_vec(),
-                    budget_before: self.rerolls_left,
+            let reroll_sample_pages = match self.inner_policy {
+                InnerPolicy::Full => params.pool_sample / params.draws,
+                InnerPolicy::Screen => 0,
+                InnerPolicy::FastInner => (params.pool_sample / params.draws).min(2),
+            };
+            if reroll_sample_pages > 0 {
+                // The page sampler enforces PLv, family, uniqueness, rarity and
+                // upgrades. Do not condition on just the current page's rarities.
+                // Each page ranks on the same deals and its own mature projection.
+                let draw =
+                    |rng: &mut Rng| self.card_pools.sample_3(rng, pool, &self.deck, &env.cards);
+                let mut estimate_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 101));
+                let sample: Vec<_> = (0..reroll_sample_pages)
+                    .filter_map(|_| {
+                        rank(&draw(&mut estimate_rng))?
+                            .first()
+                            .map(|r| r.delta_vs_base)
+                    })
+                    .collect();
+                let future_pages = self.future_reward_pages(week, first_page);
+                if let Some(quote) = crate::reroll_budget::quote(
+                    best.delta_vs_base,
+                    best.se,
+                    &sample,
+                    self.rerolls_left,
                     future_pages,
-                    current_best: best.delta_vs_base,
-                    expected_best: quote.expected,
-                    reserve_cost: quote.reserve,
-                    uncertainty_margin: quote.margin,
-                    replacement: None,
-                };
-                if quote.spend {
-                    // Independent from the estimate and the ordinary world
-                    // stream. Never choose between the original and new page.
-                    let mut actual_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 102));
-                    let replacement = draw(&mut actual_rng);
-                    self.rerolls_left -= 1;
-                    self.log_offers(&replacement);
-                    let replacement_rows = rank(&replacement);
-                    trace.replacement = Some(replacement);
-                    self.reroll_log.push(trace);
-                    let Some(rows) = replacement_rows else { return };
-                    ranked = rows;
-                } else {
-                    self.reroll_log.push(trace);
+                    params.se_k,
+                ) {
+                    let mut trace = OfferRerollTrace {
+                        week,
+                        offers: cands.to_vec(),
+                        budget_before: self.rerolls_left,
+                        future_pages,
+                        current_best: best.delta_vs_base,
+                        expected_best: quote.expected,
+                        reserve_cost: quote.reserve,
+                        uncertainty_margin: quote.margin,
+                        replacement: None,
+                    };
+                    if quote.spend {
+                        // Independent from the estimate and the ordinary world
+                        // stream. Never choose between the original and new page.
+                        let mut actual_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 102));
+                        let replacement = draw(&mut actual_rng);
+                        self.rerolls_left -= 1;
+                        self.log_offers(&replacement);
+                        let replacement_rows = rank(&replacement);
+                        trace.replacement = Some(replacement);
+                        self.reroll_log.push(trace);
+                        let Some(rows) = replacement_rows else { return };
+                        ranked = rows;
+                    } else {
+                        self.reroll_log.push(trace);
+                    }
                 }
             }
         }
@@ -3090,6 +3176,7 @@ impl<'a> SimState<'a> {
                     lesson_rollouts: self.lesson_rollouts,
                     deals: self.deals,
                     has_model: self.model.is_some(),
+                    inner_policy: self.inner_policy.as_u8(),
                 })
             });
         let play = || {
@@ -3143,6 +3230,10 @@ impl<'a> SimState<'a> {
                 if rollouts_per_decision == 0 {
                     play_greedy_battle(s, brng, battle_seed, self.model, probe)
                 } else {
+                    let adaptive = match self.inner_policy {
+                        InnerPolicy::FastInner => AdaptiveRaceConfig::enabled(),
+                        InnerPolicy::Full | InnerPolicy::Screen => AdaptiveRaceConfig::default(),
+                    };
                     play_with_probe(
                         s,
                         brng,
@@ -3151,6 +3242,7 @@ impl<'a> SimState<'a> {
                         rollouts_per_decision,
                         self.model,
                         probe,
+                        adaptive,
                     )
                 }
             };
@@ -3319,7 +3411,7 @@ impl<'a> SimState<'a> {
         let events = compile_gimmicks(&ls.gimmicks);
         let mut items = self.battle_item_effects(false);
         if !self.textbook_lesson_effects.is_empty() {
-            items.push(self.textbook_lesson_effects.clone());
+            items.push((*self.textbook_lesson_effects).clone());
         }
         let enchants = self.enchant_effects(Some((chosen_idx, is_sp)), None);
         if !enchants.is_empty() {
@@ -3342,9 +3434,13 @@ impl<'a> SimState<'a> {
             if !self.projecting && !self.drinks.is_empty() && self.lesson_rollouts != Some(0) {
                 // Separate seed stream so forecasting never changes the actual
                 // rewards or the coupled draws for subsequent picker decisions.
+                let reserve_deals = match self.inner_policy {
+                    InnerPolicy::Full => self.deals.max(1),
+                    InnerPolicy::Screen | InnerPolicy::FastInner => self.deals.min(2).max(1),
+                };
                 let opts = RolloutOptions {
                     seed0: mix_seed(self.seed, week as u64, 9),
-                    deals: self.deals.max(1),
+                    deals: reserve_deals,
                     workers: self.inner_workers.max(1),
                 };
                 if let Ok(reserve) = crate::pick::drink_reserve(
@@ -3506,7 +3602,13 @@ impl<'a> SimState<'a> {
                 .collect();
             if let Some(stock) = shelf {
                 if !afford_drinks.is_empty() {
-                    let quotes = shop_replay::price_drinks(self, &afford_drinks, opts, stock.mode)?;
+                    let quotes = shop_replay::price_drinks_with_options(
+                        self,
+                        &afford_drinks,
+                        opts,
+                        stock.mode,
+                        false,
+                    )?;
                     if let Some(top) = quotes
                         .iter()
                         .filter(|q| q.delta - q.se > 0.0)
@@ -3893,8 +3995,12 @@ impl<'a> SimState<'a> {
             });
         }
         let before = self.p_points;
+        let visit_deals = match self.inner_policy {
+            InnerPolicy::Full => self.deals.max(8),
+            InnerPolicy::Screen | InnerPolicy::FastInner => self.deals.max(1),
+        };
         let opts = RolloutOptions {
-            deals: self.deals.max(8),
+            deals: visit_deals,
             seed0: mix_seed(self.seed, week as u64, 111),
             workers: self.inner_workers,
         };
@@ -4140,7 +4246,16 @@ pub(crate) fn play_searched_battle(
     rollouts_per_decision: usize,
     model: Option<&DistillModel>,
 ) -> gk_exam::State {
-    play_with_probe(s, brng, battle_seed, obj, rollouts_per_decision, model, None)
+    play_with_probe(
+        s,
+        brng,
+        battle_seed,
+        obj,
+        rollouts_per_decision,
+        model,
+        None,
+        AdaptiveRaceConfig::default(),
+    )
 }
 
 /// Zero-rollout greedy battle mode (`exam_rollouts == 0` / `lesson_rollouts == 0`).
@@ -4156,7 +4271,7 @@ fn play_greedy_battle(
 ) -> gk_exam::State {
     let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
     let mut eval_rng_stream = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
-    let map = model.map(|m| m.map_pool(&s.pool));
+    let map = model.map(|m| m.map_pool_for_state(&s));
     let mut scratch = model.map(DistillScratch::new);
     let weights = exam_weights_for(&s);
     let mut view = s.clone();
@@ -4246,9 +4361,12 @@ fn play_with_probe(
     rollouts_per_decision: usize,
     model: Option<&DistillModel>,
     probe: Option<&battle_terminal::Probe>,
+    adaptive: AdaptiveRaceConfig,
 ) -> gk_exam::State {
     let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
     let mut search_rng = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
+    let mut ws = SearchWorkspace::for_state(&s, model).with_adaptive(adaptive);
+    let mut view = s.clone();
 
     let mut index = 0;
     while !s.done {
@@ -4259,7 +4377,7 @@ fn play_with_probe(
         let (chosen_action, forced_choices) = if acts.len() == 1 {
             (acts[0], Vec::new())
         } else {
-            let mut view = s.clone();
+            view.clone_from_state(&s);
             shuffle_pile(&mut view, &mut hide_rng);
             let cfg = SearchConfig {
                 budget_s: 0.0,
@@ -4270,7 +4388,7 @@ fn play_with_probe(
                 collect_traces: false,
                 ..Default::default()
             };
-            let res = evaluate(&view, &cfg, model);
+            let res = ws.evaluate(&view, &cfg, model);
             let best = probe.filter(|p| p.index == index)
                 .map_or(res.best_action, |p| p.choose(&s, &acts, res.best_action));
             index += 1;
@@ -4466,6 +4584,14 @@ fn initial_state<'a>(
     let mut week_params = config.week_params.for_replay(config.legacy_mechanics);
     week_params.use_hp_opt = config.use_battle_utility;
 
+    let signature_item_upgraded = support.signature_item_upgraded;
+    let trig_counts = vec![0; support.triggers.len()];
+    let support = Shared::new(support);
+    let challenge = Arc::new(challenge);
+    let textbook_lesson_effects = Arc::new(textbook_lesson_effects);
+    let card_pools = Arc::new(card_pools);
+    let drink_pools = Shared::new(drink_pools);
+
     let mut sim = SimState {
         battle_probe: None,
         battle_pool: None,
@@ -4496,6 +4622,7 @@ fn initial_state<'a>(
         activity_decision: None,
         exam_rollouts: config.exam_rollouts,
         lesson_rollouts: config.lesson_rollouts,
+        inner_policy: InnerPolicy::Full,
         stats: initial_stats,
         stamina: max_stamina,
         max_stamina,
@@ -4505,7 +4632,7 @@ fn initial_state<'a>(
         drinks: Vec::new(),
         custom_rules,
         custom_picks,
-        signature_item_upgraded: support.signature_item_upgraded,
+        signature_item_upgraded,
         rests_used: 0,
         upgrade_count: 0,
         delete_count: 0,
@@ -4522,11 +4649,11 @@ fn initial_state<'a>(
         world_rng: Rng::seed_from_u64(mix_seed(seed, 0, 1)),
         proc_rng: Rng::seed_from_u64(mix_seed(seed, 0, 4)),
         week: 0,
-        trig_counts: vec![0; support.triggers.len()],
+        trig_counts,
         item_triggers: Vec::new(),
         item_counts: Vec::new(),
         held_items: Vec::new(),
-        event_weeks: BTreeMap::new(),
+        event_weeks: Shared::new(BTreeMap::new()),
         lesson_pp_base: 0,
         decision_counter: 0,
         lesson_stat: None,
@@ -4613,8 +4740,63 @@ pub fn simulate_produce_run(
     model: Option<&DistillModel>,
     seed: u64,
 ) -> Result<ProduceRunResult, ProduceError> {
-    let sim = initial_state(env, config, model, seed)?;
+    simulate_produce_run_with_inner_policy(env, config, model, seed, InnerPolicy::Full)
+}
+
+/// Simulate one full 18-week **定期公演『初』 レジェンド** produce run with an explicit [`InnerPolicy`].
+pub fn simulate_produce_run_with_inner_policy(
+    env: &ProduceSimEnv,
+    config: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    seed: u64,
+    inner_policy: InnerPolicy,
+) -> Result<ProduceRunResult, ProduceError> {
+    let mut sim = initial_state(env, config, model, seed)?;
+    sim.inner_policy = inner_policy;
     finish_campaign(sim, config)
+}
+
+/// Run multiple [`InnerPolicy`] modes inside one shared `Memo` to verify key isolation in tests.
+#[doc(hidden)]
+pub fn run_in_shared_memo_with_inner_policy(
+    env: &ProduceSimEnv,
+    config: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    seed: u64,
+    policies: &[InnerPolicy],
+) -> Result<(Vec<ProduceRunResult>, Vec<(usize, usize, usize)>), ProduceError> {
+    let shared_memo = Arc::new(memo::Memo::default());
+    let mut results = Vec::with_capacity(policies.len());
+    let mut counts = Vec::with_capacity(policies.len());
+    for &policy in policies {
+        let res = memo::enter(Arc::clone(&shared_memo), || {
+            simulate_produce_run_with_inner_policy(env, config, model, seed, policy)
+        })?;
+        results.push(res);
+        counts.push((
+            shared_memo.weeks.len(),
+            shared_memo.battles.len(),
+            shared_memo.rows_len(),
+        ));
+    }
+    Ok((results, counts))
+}
+
+/// Run a single produce trajectory inside a fresh `Memo` and return `(result, memo_rows_len)`
+/// so tests can deterministically verify inner rollout work reduction across [`InnerPolicy`] modes.
+#[doc(hidden)]
+pub fn measure_inner_policy_run_rows(
+    env: &ProduceSimEnv,
+    config: &ProduceSimConfig,
+    model: Option<&DistillModel>,
+    seed: u64,
+    policy: InnerPolicy,
+) -> Result<(ProduceRunResult, usize), ProduceError> {
+    let fresh_memo = Arc::new(memo::Memo::default());
+    let res = memo::enter(Arc::clone(&fresh_memo), || {
+        simulate_produce_run_with_inner_policy(env, config, model, seed, policy)
+    })?;
+    Ok((res, fresh_memo.rows_len()))
 }
 
 fn finish_campaign(sim: SimState<'_>, config: &ProduceSimConfig) -> Result<ProduceRunResult, ProduceError> {
