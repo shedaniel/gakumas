@@ -289,14 +289,19 @@ async def scout(run, view, state, deals, guard):
             after = max(view.ts, time.time())
             await run.step("campaign simulation complete, checking fresh offers and balance")
             fresh = checked = None
-            for _ in range(6):
+            for attempt in range(6):
                 fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
                 if fresh.ts <= after or guard.classify(fresh).dangerous:
                     raise Failed("unsafe or stale post-simulation screen")
                 after = fresh.ts
                 session.update(fresh=True, keys=[])
                 trial = _trial_state(state)
-                checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+                try:
+                    checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+                except Failed as exc:
+                    if str(exc) == "campaign inputs changed during calculation" and attempt < 5:
+                        continue
+                    raise
                 rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
                 if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
                         and rec_kind.startswith("wait")):

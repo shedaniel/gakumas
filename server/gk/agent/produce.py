@@ -1380,27 +1380,35 @@ def _week_option_from_rust(v: View, raw: Mapping[str, Any]) -> WeekOption | None
 
 
 _HUD_STAMINA_PP_RE = re.compile(r"\s*(\d{1,3}/\d{1,3})\s+(\d{1,4})\s*")
+_HUD_STAMINA_SLASH_FIX_RE = re.compile(r"\s*(\d{1,2})[17Il|](\d{2})\s*")
 
 
 def _split_hud_stamina_pp(v: View) -> View:
-    """Append synthetic top-HUD stamina and P-point elements when OCR merges `'45/45 370'` into one button.
+    """Split merged `'45/45 370'` or slash-misread `'33745'`/`'39145'` top-HUD stamina elements.
 
     Appending after `v.elements` preserves every original element index (`0..len(v.elements)-1`)
     so Rust `UiTarget.element_index` lookups against `v` remain exact.
     """
     extra: list[El] = []
+    has_slash_stamina = any("/" in _clean(o.text) and o.box[1] < 0.07 for o in v.elements)
     for e in v.elements:
         if e.box[1] >= 0.14 or not (0.20 <= e.centre[0] <= 0.80):
             continue
-        m = _HUD_STAMINA_PP_RE.fullmatch(unicodedata.normalize("NFKC", e.text or ""))
-        if not m:
+        txt = unicodedata.normalize("NFKC", e.text or "")
+        m = _HUD_STAMINA_PP_RE.fullmatch(txt)
+        if m:
+            x, y, w, h = e.box
+            stamina_txt, pp_txt = m.group(1), m.group(2)
+            cx_w = max(w * 0.30, 0.10)
+            cx_x = e.centre[0] - cx_w / 2.0
+            extra.append(El("text", (cx_x, y, cx_w, max(h * 0.42, 0.02)), stamina_txt))
+            extra.append(El("text", (cx_x, y + max(h * 0.50, 0.03), cx_w, max(h * 0.45, 0.02)), pp_txt))
             continue
-        x, y, w, h = e.box
-        stamina_txt, pp_txt = m.group(1), m.group(2)
-        cx_w = max(w * 0.30, 0.10)
-        cx_x = e.centre[0] - cx_w / 2.0
-        extra.append(El("text", (cx_x, y, cx_w, max(h * 0.42, 0.02)), stamina_txt))
-        extra.append(El("text", (cx_x, y + max(h * 0.50, 0.03), cx_w, max(h * 0.45, 0.02)), pp_txt))
+        if (not has_slash_stamina and 0.40 <= e.box[0] <= 0.56 and e.box[1] < 0.065
+                and e.box[1] + e.box[3] <= 0.085 and (sm := _HUD_STAMINA_SLASH_FIX_RE.fullmatch(txt))):
+            cur, cap = int(sm.group(1)), int(sm.group(2))
+            if 30 <= cap <= 85 and 0 <= cur <= cap:
+                extra.append(El("text", e.box, f"{cur}/{cap}"))
     return View([*v.elements, *extra], v.ts) if extra else v
 
 
@@ -4124,9 +4132,10 @@ async def _reread_event_tooltip(
 
 
 async def _reread_week_stamina(r: Run, v: View) -> View:
-    """Re-read top-bar stamina with 2x/3x padded crops when week_schedule OCR drops or misreads `/`."""
+    """Re-read top-bar stamina with 2x/3x padded crops when map or picker OCR drops or misreads `/`."""
     reader = getattr(getattr(r, "service", None), "reader", None)
-    if v.dialog or not hasattr(r, "frame") or not reader or not any("行動を選択" in e.text for e in v.elements):
+    if (v.dialog or not hasattr(r, "frame") or not reader
+            or not any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください", "受け取る"))):
         return v
     ws = parse_week_status(v)
     if ws.stamina is not None and ws.max_stamina is not None:
