@@ -5,26 +5,122 @@ use crate::loadout::{CardFilter, TriggerKind};
 use gk_exam::{CardId, DeckEvalRow, PoolVocabMap, ScoreCurve};
 use gk_rules::{CardModData, Cond, Cost, TriggerData};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{BuildHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-pub(crate) struct Table<K, V>(Mutex<HashMap<K, Arc<OnceLock<V>>>>);
+const TABLE_SHARDS: usize = 64;
+const EXC_CANON_BIT: u32 = 0x8000_0000;
+
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58476d1ce4e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn hash_key<K: Hash>(key: &K) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[derive(Default)]
+struct PrehashedHasher(u64);
+
+impl Hasher for PrehashedHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("HashedKey hashes via write_u64")
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+#[derive(Clone, Default)]
+struct PrehashedBuildHasher;
+
+impl BuildHasher for PrehashedBuildHasher {
+    type Hasher = PrehashedHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> PrehashedHasher {
+        PrehashedHasher(0)
+    }
+}
+
+struct HashedKey<K> {
+    hash: u64,
+    key: K,
+}
+
+impl<K: PartialEq> PartialEq for HashedKey<K> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.key == other.key
+    }
+}
+
+impl<K: Eq> Eq for HashedKey<K> {}
+
+impl<K> Hash for HashedKey<K> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Mix so the 6 low shard-selection bits do not reduce HashMap bucket/tag entropy.
+        state.write_u64(mix64(self.hash));
+    }
+}
+
+#[repr(align(64))]
+struct TableShard<K, V>(Mutex<HashMap<HashedKey<K>, Arc<OnceLock<V>>, PrehashedBuildHasher>>);
+
+impl<K, V> Default for TableShard<K, V> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::with_hasher(PrehashedBuildHasher)))
+    }
+}
+
+pub(crate) struct Table<K, V> {
+    shards: Box<[TableShard<K, V>; TABLE_SHARDS]>,
+}
 
 impl<K, V> Default for Table<K, V> {
     fn default() -> Self {
-        Self(Mutex::default())
+        let shards: Vec<TableShard<K, V>> = (0..TABLE_SHARDS)
+            .map(|_| TableShard::default())
+            .collect();
+        let shards: Box<[TableShard<K, V>; TABLE_SHARDS]> = shards
+            .into_boxed_slice()
+            .try_into()
+            .ok()
+            .expect("shard count matches TABLE_SHARDS");
+        Self { shards }
     }
 }
 
 impl<K: Eq + Hash, V> Table<K, V> {
     pub(super) fn slot(&self, key: K) -> Arc<OnceLock<V>> {
-        self.0.lock().unwrap().entry(key).or_default().clone()
+        // Hash outside the mutex so key traversal never holds a shard lock.
+        let hash = hash_key(&key);
+        let shard = &self.shards[(hash as usize) & (TABLE_SHARDS - 1)];
+        let hkey = HashedKey { hash, key };
+        shard.0.lock().unwrap().entry(hkey).or_default().clone()
     }
 
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.0.lock().unwrap().len()
+    pub(crate) fn len(&self) -> usize {
+        self.shards.iter().map(|s| s.0.lock().unwrap().len()).sum()
     }
 }
 
@@ -748,16 +844,65 @@ impl Hash for PreparedKey {
 }
 
 #[derive(Clone, Debug)]
+struct CardKey(Card);
+
+impl PartialEq for CardKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for CardKey {}
+impl Hash for CardKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_card(&self.0, state);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CardKeyRef<'a>(&'a Card);
+
+impl PartialEq for CardKeyRef<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for CardKeyRef<'_> {}
+impl Hash for CardKeyRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        hash_card(self.0, state);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CustomKey(BTreeMap<String, Card>);
+
+impl PartialEq for CustomKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for CustomKey {}
+impl Hash for CustomKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for (k, v) in &self.0 {
+            k.hash(state);
+            hash_card(v, state);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 struct PoolKey {
     has_model: bool,
-    custom: BTreeMap<String, Card>,
+    custom_id: u32,
     exceptions: Vec<Card>,
 }
 
 impl PartialEq for PoolKey {
     fn eq(&self, other: &Self) -> bool {
         self.has_model == other.has_model
-            && self.custom == other.custom
+            && self.custom_id == other.custom_id
             && self.exceptions == other.exceptions
     }
 }
@@ -765,11 +910,7 @@ impl Eq for PoolKey {}
 impl Hash for PoolKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.has_model.hash(state);
-        self.custom.len().hash(state);
-        for (k, v) in &self.custom {
-            k.hash(state);
-            hash_card(v, state);
-        }
+        self.custom_id.hash(state);
         self.exceptions.len().hash(state);
         for c in &self.exceptions {
             hash_card(c, state);
@@ -779,8 +920,9 @@ impl Hash for PoolKey {
 
 #[derive(Clone, Debug)]
 struct RowKey {
-    compiled_id: usize,
-    ids: Vec<CardId>,
+    has_model: bool,
+    custom_id: u32,
+    canon_ids: Vec<u32>,
     stage: StageSetup,
     drinks: Vec<Option<Arc<Drink>>>,
     lesson: (bool, Option<i64>, Option<i64>),
@@ -790,11 +932,12 @@ struct RowKey {
 
 impl PartialEq for RowKey {
     fn eq(&self, other: &Self) -> bool {
-        self.compiled_id == other.compiled_id
+        self.has_model == other.has_model
+            && self.custom_id == other.custom_id
             && self.seed == other.seed
             && self.deals == other.deals
             && self.lesson == other.lesson
-            && self.ids == other.ids
+            && self.canon_ids == other.canon_ids
             && eq_stage_setup(&self.stage, &other.stage)
             && self.drinks.len() == other.drinks.len()
             && self
@@ -811,8 +954,9 @@ impl PartialEq for RowKey {
 impl Eq for RowKey {}
 impl Hash for RowKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.compiled_id.hash(state);
-        self.ids.hash(state);
+        self.has_model.hash(state);
+        self.custom_id.hash(state);
+        self.canon_ids.hash(state);
         hash_stage_setup(&self.stage, state);
         self.drinks.len().hash(state);
         for slot in &self.drinks {
@@ -1460,15 +1604,63 @@ impl Hash for WeekKey {
 
 // ───────────────────────────── per-seed memo namespace ─────────────────────────────
 
+/// Stage- and seed-independent caches (`prepared`, `pools`, `rows`, and their
+/// canonical interning maps) that can be shared across Stage 1 → Stage 2 (and
+/// across seeds) for the same immutable card library and optional policy model.
+#[derive(Default)]
+pub(crate) struct SharedCaches {
+    prepared: Table<PreparedKey, Arc<battle_pool::Prepared>>,
+    rows: Table<RowKey, DeckEvalRow>,
+    pools: Table<PoolKey, Arc<Compiled>>,
+    card_intern: Table<CardKey, u32>,
+    next_card_id: AtomicU32,
+    custom_intern: Table<CustomKey, u32>,
+    next_custom_id: AtomicU32,
+}
+
+impl SharedCaches {
+    fn intern_card(&self, card: &Card) -> u32 {
+        *self
+            .card_intern
+            .slot(CardKey(card.clone()))
+            .get_or_init(|| {
+                let id = self.next_card_id.fetch_add(1, Ordering::Relaxed);
+                EXC_CANON_BIT | id
+            })
+    }
+
+    fn intern_custom(&self, custom: &BTreeMap<String, Card>) -> u32 {
+        if custom.is_empty() {
+            return 0;
+        }
+        *self
+            .custom_intern
+            .slot(CustomKey(custom.clone()))
+            .get_or_init(|| self.next_custom_id.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn pools_len(&self) -> usize {
+        self.pools.len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn rows_len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn prepared_len(&self) -> usize {
+        self.prepared.len()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Memo {
     pub(super) roots: Table<ContinuationKey, Result<(i32, bool), ProduceError>>,
     pub(super) weeks: Table<WeekKey, Result<(i32, bool), ProduceError>>,
-    pub(super) prepared: Table<PreparedKey, Arc<battle_pool::Prepared>>,
     pub(super) battles: Table<BattleKey, ((i64, i32, i32), Vec<String>)>,
-    rows: Table<RowKey, DeckEvalRow>,
-    pools: Table<PoolKey, Arc<Compiled>>,
-    next_pool_id: AtomicUsize,
+    shared: Arc<SharedCaches>,
 }
 
 thread_local! {
@@ -1496,7 +1688,22 @@ pub(crate) struct Compiled {
     pub pool: Arc<CardPool>,
     pub map: Option<PoolVocabMap>,
     exceptions: Vec<CardId>,
-    id: usize,
+    lib_len: usize,
+    exc_canon: Vec<u32>,
+    custom_id: u32,
+    has_model: bool,
+}
+
+impl Compiled {
+    #[inline]
+    fn canonical_card_id(&self, id: CardId) -> u32 {
+        let idx = id.0 as usize;
+        if idx < self.lib_len {
+            idx as u32
+        } else {
+            self.exc_canon[idx - self.lib_len]
+        }
+    }
 }
 
 pub(crate) fn prepare(
@@ -1511,21 +1718,71 @@ pub(crate) fn prepare(
     }
     let all: Vec<_> = decks.iter().flatten().cloned().collect();
     let (pool, ids) = CardPool::build(&all, lib);
+    let lib_len = pool.len();
     let map = model.map(|m| m.map_pool(&pool));
     (
         Arc::new(Compiled {
             pool: Arc::new(pool),
             map,
             exceptions: Vec::new(),
-            id: 0,
+            lib_len,
+            exc_canon: Vec::new(),
+            custom_id: 0,
+            has_model: model.is_some(),
         }),
         ids,
     )
 }
 
 impl Memo {
-    // CardPool::build inserts library cards first. Preserve every exceptional
-    // occurrence in batch order, including the special slot-zero sleepy card.
+    /// Construct a fresh per-stage `Memo` (empty `roots`/`weeks`/`battles`) backed by
+    /// shared `pools`, `prepared`, and `rows` tables.
+    #[allow(dead_code)]
+    pub(crate) fn with_shared(shared: Arc<SharedCaches>) -> Self {
+        Self {
+            roots: Table::default(),
+            weeks: Table::default(),
+            battles: Table::default(),
+            shared,
+        }
+    }
+
+    /// Return the shareable `pools`/`prepared`/`rows` tables so a subsequent stage
+    /// (e.g. Stage 2 after Stage 1) can reuse compiled pools and rollout rows.
+    #[allow(dead_code)]
+    pub(crate) fn shared(&self) -> Arc<SharedCaches> {
+        Arc::clone(&self.shared)
+    }
+
+    /// Derive a fresh per-stage `Memo` (empty `roots`/`weeks`/`battles`) that shares
+    /// this `Memo`'s `pools`, `prepared`, and `rows` tables.
+    #[allow(dead_code)]
+    pub(crate) fn fork_stage(&self) -> Self {
+        Self::with_shared(self.shared())
+    }
+
+    pub(super) fn prepared_slot(&self, key: PreparedKey) -> Arc<OnceLock<Arc<battle_pool::Prepared>>> {
+        self.shared.prepared.slot(key)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn pools_len(&self) -> usize {
+        self.shared.pools_len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn rows_len(&self) -> usize {
+        self.shared.rows_len()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn prepared_len(&self) -> usize {
+        self.shared.prepared_len()
+    }
+
+    // CardPool::build inserts library cards first. Deduplicate exceptional cards
+    // across decks by `(Card, intra_deck_occ)` so every deck sees distinct IDs for
+    // its own repeated copies while batches of different sizes share one `Compiled`.
     pub(crate) fn compile(
         &self,
         decks: &[Vec<Card>],
@@ -1534,43 +1791,96 @@ impl Memo {
         model: Option<&DistillModel>,
     ) -> (Arc<Compiled>, Vec<CardId>) {
         let exceptional = |c: &Card| c.name == "眠気" || lib.get(&c.name) != Some(c);
-        let exceptions: Vec<_> = decks
-            .iter()
-            .flatten()
-            .filter(|c| exceptional(c))
-            .cloned()
-            .collect();
+        let mut exceptions: Vec<Card> = Vec::new();
+        let mut exc_slots: Vec<usize> = Vec::new();
+        let mut exc_index: HashMap<(CardKeyRef<'_>, usize), usize> = HashMap::new();
+        let mut deck_occ: HashMap<CardKeyRef<'_>, usize> = HashMap::new();
+
+        for deck in decks {
+            if !deck_occ.is_empty() {
+                deck_occ.clear();
+            }
+            for c in deck {
+                if exceptional(c) {
+                    let cref = CardKeyRef(c);
+                    let occ = {
+                        let entry = deck_occ.entry(cref).or_insert(0);
+                        let cur = *entry;
+                        *entry += 1;
+                        cur
+                    };
+                    let slot_idx = *exc_index.entry((cref, occ)).or_insert_with(|| {
+                        let idx = exceptions.len();
+                        exceptions.push(c.clone());
+                        idx
+                    });
+                    exc_slots.push(slot_idx);
+                }
+            }
+        }
+
+        let custom_id = self.shared.intern_custom(custom);
+        let has_model = model.is_some();
         let key = PoolKey {
-            has_model: model.is_some(),
-            custom: custom.clone(),
+            has_model,
+            custom_id,
             exceptions: exceptions.clone(),
         };
-        let slot = self.pools.slot(key);
+        let slot = self.shared.pools.slot(key);
         let compiled = slot
             .get_or_init(|| {
-                let id = self.next_pool_id.fetch_add(1, Ordering::Relaxed) + 1;
-                let (pool, exception_ids) = CardPool::build(&exceptions, lib);
+                let (pool, exception_ids) = if custom.is_empty() {
+                    let pslot = self
+                        .shared
+                        .prepared
+                        .slot(PreparedKey(exceptions.clone()));
+                    let prepared = pslot
+                        .get_or_init(|| {
+                            let (pool, exception_ids) = CardPool::build(&exceptions, lib);
+                            Arc::new(battle_pool::Prepared::new(
+                                exceptions.clone(),
+                                exception_ids,
+                                Arc::new(pool),
+                            ))
+                        })
+                        .clone();
+                    (prepared.pool(), prepared.exception_ids().to_vec())
+                } else {
+                    let (pool, exception_ids) = CardPool::build(&exceptions, lib);
+                    (Arc::new(pool), exception_ids)
+                };
+                let has_sleepy_trouble = lib
+                    .get("眠気")
+                    .is_some_and(|c| c.card_type == CardType::Trouble);
+                let lib_len = 1 + lib.len() - usize::from(has_sleepy_trouble);
+                let exc_canon = pool.cards()[lib_len..]
+                    .iter()
+                    .map(|c| self.shared.intern_card(c))
+                    .collect();
                 let map = model.map(|m| m.map_pool(&pool));
                 Arc::new(Compiled {
-                    pool: Arc::new(pool),
+                    pool,
                     map,
                     exceptions: exception_ids,
-                    id,
+                    lib_len,
+                    exc_canon,
+                    custom_id,
+                    has_model,
                 })
             })
             .clone();
-        let mut extra = compiled.exceptions.iter();
-        let ids = decks
-            .iter()
-            .flatten()
-            .map(|c| {
-                if exceptional(c) {
-                    *extra.next().unwrap()
-                } else {
-                    compiled.pool.id_by_name(&c.name).unwrap()
-                }
-            })
-            .collect();
+
+        let total_cards: usize = decks.iter().map(Vec::len).sum();
+        let mut ids = Vec::with_capacity(total_cards);
+        let mut exc_iter = exc_slots.into_iter();
+        for c in decks.iter().flatten() {
+            if exceptional(c) {
+                let slot_idx = exc_iter.next().unwrap();
+                ids.push(compiled.exceptions[slot_idx]);
+            } else {
+                ids.push(compiled.pool.id_by_name(&c.name).unwrap());
+            }
+        }
         (compiled, ids)
     }
 
@@ -1585,25 +1895,31 @@ impl Memo {
         deals: usize,
         run: impl FnOnce() -> DeckEvalRow,
     ) -> DeckEvalRow {
+        let canon_ids: Vec<u32> = ids
+            .iter()
+            .map(|&id| compiled.canonical_card_id(id))
+            .collect();
         let key = RowKey {
-            compiled_id: compiled.id,
-            ids: ids.to_vec(),
+            has_model: compiled.has_model,
+            custom_id: compiled.custom_id,
+            canon_ids,
             stage: stage.clone(),
             drinks: drinks.to_vec(),
             lesson,
             seed,
             deals,
         };
-        self.rows.slot(key).get_or_init(run).clone()
+        self.shared.rows.slot(key).get_or_init(run).clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
-    fn compiled_batch_matches_full_build_and_reuses_only_equal_exceptions() {
+    fn compiled_batch_dedups_exceptions_across_decks_and_preserves_intra_deck_copies() {
         let Some(env) = offer_tests::load_env() else {
             return;
         };
@@ -1611,22 +1927,151 @@ mod tests {
         let card = env.cards["視線の基本"].clone();
         let mut edited = card.clone();
         edited.cost += 1;
+        let sleepy = env.cards["眠気"].clone();
         let decks = vec![
             vec![card.clone(), edited.clone()],
-            vec![env.cards["眠気"].clone(), edited],
+            vec![sleepy.clone(), edited.clone()],
         ];
-        let all: Vec<_> = decks.iter().flatten().cloned().collect();
-        let (pool, expected) = CardPool::build(&all, &env.cards);
         let (first, ids) = memo.compile(&decks, &env.cards, &BTreeMap::new(), None);
-        assert_eq!(expected, ids);
-        assert_eq!(pool.cards(), first.pool.cards());
+        // Every mapped CardId points to the exact card definition.
+        for (expected, &id) in decks.iter().flatten().zip(&ids) {
+            assert_eq!(first.pool.get(id), expected);
+        }
+        // `(edited, 0)` is deduplicated across decks 0 and 1.
+        assert_eq!(ids[1], ids[3]);
+
+        // Adding another library card does not change exceptions -> reuses exact Compiled Arc.
         let mut other = decks.clone();
-        other[0].push(card);
+        other[0].push(card.clone());
         let (second, _) = memo.compile(&other, &env.cards, &BTreeMap::new(), None);
         assert!(Arc::ptr_eq(&first, &second));
+
+        // A single-deck batch with `[card, edited]` and a 4-deck batch all containing
+        // `(edited, 0)` once share the exact same Compiled Arc!
+        let one_deck = vec![vec![card.clone(), edited.clone()]];
+        let four_decks = vec![
+            vec![card.clone(), edited.clone()],
+            vec![card.clone(), edited.clone(), card.clone()],
+            vec![edited.clone()],
+            vec![card.clone(), edited.clone()],
+        ];
+        let (c1, _) = memo.compile(&one_deck, &env.cards, &BTreeMap::new(), None);
+        let (c4, _) = memo.compile(&four_decks, &env.cards, &BTreeMap::new(), None);
+        assert!(Arc::ptr_eq(&c1, &c4));
+
+        // Intra-deck duplicates `[edited, edited]` receive distinct `(edited, 0)` and `(edited, 1)` IDs.
+        let dup_deck = vec![vec![edited.clone(), edited.clone()]];
+        let (c_dup, dup_ids) = memo.compile(&dup_deck, &env.cards, &BTreeMap::new(), None);
+        assert_eq!(dup_ids.len(), 2);
+        assert_ne!(dup_ids[0], dup_ids[1]);
+        assert_eq!(c_dup.pool.get(dup_ids[0]), &edited);
+        assert_eq!(c_dup.pool.get(dup_ids[1]), &edited);
+
+        // Mutating an exception produces a distinct Compiled Arc.
         other[0][1].cost += 1;
         let (third, _) = memo.compile(&other, &env.cards, &BTreeMap::new(), None);
         assert!(!Arc::ptr_eq(&first, &third));
+    }
+
+    #[test]
+    fn canonical_row_key_hits_across_different_compiled_batches_and_forked_stages() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let memo_s1 = Memo::default();
+        let base_card = env.cards["視線の基本"].clone();
+        let mut trained = base_card.clone();
+        trained.cost += 1;
+        let mut custom_variant = base_card.clone();
+        custom_variant.cost += 2;
+
+        // Batch A (like price_drinks): 1 deck with trained card.
+        let batch_a = vec![vec![base_card.clone(), trained.clone()]];
+        let (comp_a, ids_a) = memo_s1.compile(&batch_a, &env.cards, &BTreeMap::new(), None);
+
+        // Batch B (like rank_customs): base deck + variant deck -> DIFFERENT Compiled pool!
+        let batch_b = vec![
+            vec![base_card.clone(), custom_variant.clone()],
+            vec![base_card.clone(), trained.clone()],
+        ];
+        let (comp_b, ids_b) = memo_s1.compile(&batch_b, &env.cards, &BTreeMap::new(), None);
+        assert!(!Arc::ptr_eq(&comp_a, &comp_b));
+        // Notice trained has a different raw CardId in comp_a vs comp_b!
+        assert_ne!(ids_a[1], ids_b[3]);
+
+        let stage = StageSetup {
+            mults: vec![1.0],
+            turn_types: vec![TurnType::Vo],
+            stamina: 30,
+            max_stamina: Some(30),
+            extra_draw: 0,
+            events: BTreeMap::new(),
+            items: Vec::new(),
+            type_counts: None,
+            mult_by_type: [1.0, 1.0, 1.0],
+        };
+        let calls = AtomicUsize::new(0);
+        let make_row = || {
+            let n = calls.fetch_add(1, Ordering::Relaxed) + 1;
+            DeckEvalRow {
+                mean: n as f64,
+                p10: n as f64,
+                p50: n as f64,
+                p90: n as f64,
+                sd: 0.0,
+                scores: vec![n as f64],
+            }
+        };
+
+        let row_a = memo_s1.row(&comp_a, &ids_a, &stage, &[], (false, None, None), 7, 4, make_row);
+        let row_b = memo_s1.row(
+            &comp_b,
+            &ids_b[2..4],
+            &stage,
+            &[],
+            (false, None, None),
+            7,
+            4,
+            make_row,
+        );
+        assert_eq!(row_a.scores, row_b.scores);
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "cross-batch RowKey must hit");
+
+        // Stage 2 forked from Stage 1 reuses pools, prepared, and rows while resetting roots/weeks.
+        let memo_s2 = memo_s1.fork_stage();
+        let (comp_s2, ids_s2) = memo_s2.compile(&batch_a, &env.cards, &BTreeMap::new(), None);
+        assert!(Arc::ptr_eq(&comp_a, &comp_s2));
+        let row_s2 = memo_s2.row(&comp_s2, &ids_s2, &stage, &[], (false, None, None), 7, 4, make_row);
+        assert_eq!(row_a.scores, row_s2.scores);
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "fork_stage must share rows");
+    }
+
+    #[test]
+    fn sharded_table_concurrent_hits_and_many_keys() {
+        let table: Table<usize, usize> = Table::default();
+        let total_inits = AtomicUsize::new(0);
+        let n_keys = 512usize;
+        std::thread::scope(|scope| {
+            let table_ref = &table;
+            let inits_ref = &total_inits;
+            for t in 0..12 {
+                scope.spawn(move || {
+                    for round in 0..4 {
+                        for i in 0..n_keys {
+                            let k = (i + t * 17 + round * 31) % n_keys;
+                            let slot = table_ref.slot(k);
+                            let v = *slot.get_or_init(|| {
+                                inits_ref.fetch_add(1, Ordering::Relaxed);
+                                k * 3 + 1
+                            });
+                            assert_eq!(v, k * 3 + 1);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(table.len(), n_keys);
+        assert_eq!(total_inits.into_inner(), n_keys);
     }
 
     #[test]

@@ -9,28 +9,53 @@ pub(super) struct Prepared {
     pool: Arc<CardPool>,
 }
 
+impl Prepared {
+    pub(super) fn new(
+        exceptions: Vec<Card>,
+        exception_ids: Vec<CardId>,
+        pool: Arc<CardPool>,
+    ) -> Self {
+        Self {
+            exceptions,
+            exception_ids,
+            pool,
+        }
+    }
+
+    pub(super) fn pool(&self) -> Arc<CardPool> {
+        Arc::clone(&self.pool)
+    }
+
+    pub(super) fn exception_ids(&self) -> &[CardId] {
+        &self.exception_ids
+    }
+}
+
 impl SimState<'_> {
     fn rebuild_battle_pool(&self) -> (Arc<CardPool>, Vec<CardId>) {
         let mut deck_cards: Vec<Card> = Vec::with_capacity(self.deck.len());
-        let mut custom_cards: BTreeMap<String, Card> = BTreeMap::new();
-        for (name, rule) in &self.custom_rules {
-            custom_cards.insert(name.clone(), rule.to_card(name.clone()));
-        }
-        let mut merged_lib = self.env.cards.clone();
-        for (k, v) in &custom_cards {
-            merged_lib.insert(k.clone(), v.clone());
-        }
+        let merged_owned;
+        let effective_lib = if self.custom_rules.is_empty() {
+            &self.env.cards
+        } else {
+            merged_owned = {
+                let mut merged = self.env.cards.clone();
+                for (name, rule) in &self.custom_rules {
+                    merged.insert(name.clone(), rule.to_card(name.clone()));
+                }
+                merged
+            };
+            &merged_owned
+        };
         for (index, name) in self.deck.iter().enumerate() {
             if let Some((_, rule)) = self.trained.get(&index) {
                 deck_cards.push(rule.to_card(name.clone()));
-            } else if let Some(c) = merged_lib.get(name) {
+            } else if let Some(c) = effective_lib.get(name) {
                 deck_cards.push(c.clone());
             }
         }
-        let (pool, deck_ids) = CardPool::build(&deck_cards, &merged_lib);
-        let pool = Arc::new(pool);
-
-        (pool, deck_ids)
+        let (pool, deck_ids) = CardPool::build(&deck_cards, effective_lib);
+        (Arc::new(pool), deck_ids)
     }
 
     pub(super) fn prepare_battle_pool(&mut self) -> (Arc<CardPool>, Vec<CardId>) {
@@ -62,14 +87,10 @@ impl SimState<'_> {
             .is_none_or(|p| p.exceptions != exceptions)
         {
             let slot =
-                memo::active().map(|m| m.prepared.slot(memo::PreparedKey(exceptions.clone())));
+                memo::active().map(|m| m.prepared_slot(memo::PreparedKey(exceptions.clone())));
             let build = || {
                 let (pool, exception_ids) = CardPool::build(&exceptions, &self.env.cards);
-                Arc::new(Prepared {
-                    exceptions,
-                    exception_ids,
-                    pool: Arc::new(pool),
-                })
+                Arc::new(Prepared::new(exceptions, exception_ids, Arc::new(pool)))
             };
             self.battle_pool = Some(match slot {
                 Some(slot) => slot.get_or_init(build).clone(),
@@ -78,23 +99,21 @@ impl SimState<'_> {
         }
         let prepared = self.battle_pool.as_ref().unwrap();
         let mut exceptional = prepared.exception_ids.iter();
-        let ids = self
-            .deck
-            .iter()
-            .enumerate()
-            .filter_map(|(index, name)| {
-                if self.trained.contains_key(&index)
-                    || (name == "眠気" && self.env.cards.contains_key(name))
-                {
-                    exceptional.next().copied()
-                } else if self.env.cards.contains_key(name) {
-                    prepared.pool.id_by_name(name)
-                } else {
-                    None
+        let mut ids = Vec::with_capacity(self.deck.len());
+        for (index, name) in self.deck.iter().enumerate() {
+            if self.trained.contains_key(&index)
+                || (name == "眠気" && self.env.cards.contains_key(name))
+            {
+                if let Some(&id) = exceptional.next() {
+                    ids.push(id);
                 }
-            })
-            .collect();
-        (prepared.pool.clone(), ids)
+            } else if self.env.cards.contains_key(name) {
+                if let Some(id) = prepared.pool.id_by_name(name) {
+                    ids.push(id);
+                }
+            }
+        }
+        (Arc::clone(&prepared.pool), ids)
     }
 }
 
