@@ -2202,8 +2202,19 @@ fn check_tap_inner(
             })
     };
     let is_consult_card_preview_toggle = |it: &NormItem<'_>| {
+        let is_preview_pill_box = match it.box_xywh {
+            Some([x, y, w, h]) => {
+                let m = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+                if m <= 1.5 {
+                    x < 0.35 && (0.24..=0.36).contains(&y)
+                } else {
+                    x < 190.0 && (230.0..=350.0).contains(&y)
+                }
+            }
+            None => false,
+        };
         report.in_consult_shop
-            && it.kind == "button"
+            && (it.kind == "button" || (it.kind == "text" && is_preview_pill_box))
             && it.norm_text == "カスタマイズ確認"
             && !norm_items.iter().any(|other| {
                 let o = &other.norm_text;
@@ -2216,13 +2227,14 @@ fn check_tap_inner(
             })
             && (norm_items.iter().any(|other| {
                 other.norm_text == "強化確認" && (other.kind == "button" || other.kind == "text")
-            }) || (!norm_items.iter().any(|other| {
-                other.norm_text == "決定"
-                    || other.norm_text == "決定する"
-                    || other.norm_text.contains("キャンセル")
-            }) && norm_items.iter().any(|other| {
-                other.norm_text == "交換する" || other.norm_text.contains("リフレッシ")
-            })))
+            }) || is_preview_pill_box
+                || (!norm_items.iter().any(|other| {
+                    other.norm_text == "決定"
+                        || other.norm_text == "決定する"
+                        || other.norm_text.contains("キャンセル")
+                }) && norm_items.iter().any(|other| {
+                    other.norm_text == "交換する" || other.norm_text.contains("リフレッシ")
+                })))
     };
     let training = norm_items.iter().any(|it| {
         let text = &it.norm_text;
