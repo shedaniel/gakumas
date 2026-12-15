@@ -2201,10 +2201,33 @@ fn check_tap_inner(
                 o == "SELECT" || o == "SELEC" || o == "P手帳" || o.contains("特別指導")
             })
     };
+    let is_consult_card_preview_toggle = |it: &NormItem<'_>| {
+        report.in_consult_shop
+            && it.kind == "button"
+            && it.norm_text == "カスタマイズ確認"
+            && !norm_items.iter().any(|other| {
+                let o = &other.norm_text;
+                (other.kind == "dialog" && o.contains("カスタマイズ確認"))
+                    || o.contains("カスタマイズ実行確認")
+                    || o.contains("カスタマイズしますか")
+                    || (o.contains("カスタマイズ") && o.contains("消費"))
+                    || o == "実行する"
+                    || o == "カスタマイズする"
+            })
+            && (norm_items.iter().any(|other| {
+                other.norm_text == "強化確認" && (other.kind == "button" || other.kind == "text")
+            }) || (!norm_items.iter().any(|other| {
+                other.norm_text == "決定"
+                    || other.norm_text == "決定する"
+                    || other.norm_text.contains("キャンセル")
+            }) && norm_items.iter().any(|other| {
+                other.norm_text == "交換する" || other.norm_text.contains("リフレッシ")
+            })))
+    };
     let training = norm_items.iter().any(|it| {
         let text = &it.norm_text;
         text.contains("カスタマイズ実行確認")
-            || text.contains("カスタマイズ確認")
+            || (text.contains("カスタマイズ確認") && !is_consult_card_preview_toggle(it))
             || (it.kind == "dialog" && text == "カスタマイズする")
             || (text.contains("カスタマイズ")
                 && text.contains("消費")
