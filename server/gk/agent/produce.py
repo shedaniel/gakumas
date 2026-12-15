@@ -26,6 +26,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1378,6 +1379,31 @@ def _week_option_from_rust(v: View, raw: Mapping[str, Any]) -> WeekOption | None
     )
 
 
+_HUD_STAMINA_PP_RE = re.compile(r"\s*(\d{1,3}/\d{1,3})\s+(\d{1,4})\s*")
+
+
+def _split_hud_stamina_pp(v: View) -> View:
+    """Append synthetic top-HUD stamina and P-point elements when OCR merges `'45/45 370'` into one button.
+
+    Appending after `v.elements` preserves every original element index (`0..len(v.elements)-1`)
+    so Rust `UiTarget.element_index` lookups against `v` remain exact.
+    """
+    extra: list[El] = []
+    for e in v.elements:
+        if e.box[1] >= 0.14 or not (0.20 <= e.centre[0] <= 0.80):
+            continue
+        m = _HUD_STAMINA_PP_RE.fullmatch(unicodedata.normalize("NFKC", e.text or ""))
+        if not m:
+            continue
+        x, y, w, h = e.box
+        stamina_txt, pp_txt = m.group(1), m.group(2)
+        cx_w = max(w * 0.30, 0.10)
+        cx_x = e.centre[0] - cx_w / 2.0
+        extra.append(El("text", (cx_x, y, cx_w, max(h * 0.42, 0.02)), stamina_txt))
+        extra.append(El("text", (cx_x, y + max(h * 0.50, 0.03), cx_w, max(h * 0.45, 0.02)), pp_txt))
+    return View([*v.elements, *extra], v.ts) if extra else v
+
+
 def parse_week_status(
     scene: Any,
     *,
@@ -1386,7 +1412,8 @@ def parse_week_status(
 ) -> WeekStatus:
     """Parse weekly HUD counters and schedule buttons via Rust `gk-produce::screen::parse_week_status`."""
     v = _as_view(scene)
-    raw = _rust.load().parse_week_status(v, total_weeks=int(total_weeks), midterm_week=int(midterm_week))
+    aug = _split_hud_stamina_pp(v)
+    raw = _rust.load().parse_week_status(aug, total_weeks=int(total_weeks), midterm_week=int(midterm_week))
     raw_stats = raw.get("stats") or {}
     return WeekStatus(
         week=int(raw["week"]) if raw.get("week") is not None else None,
@@ -1834,8 +1861,9 @@ def parse_consult_screen(
 ) -> ConsultScreen:
     """Parse the in-produce 相談 / 特別指導 shop via Rust `gk-produce::screen::parse_consult_shop`."""
     v = _as_view(scene)
+    aug = _split_hud_stamina_pp(v)
     raw = _rust.load().parse_consult_shop(
-        v,
+        aug,
         lib=_rust.library(),
         master=produce_master._rust_master(),
         card_names=list(card_names) if card_names is not None else None,
