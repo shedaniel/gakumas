@@ -338,6 +338,12 @@ def test_canonical_card_similarity_preserves_upgrades_and_rejects_ambiguity():
         deck,
     )
     assert [n for n, _ in hand] == ["アドリブ+", "ステージングの基本"]
+    merged = road.read_hand(
+        [{"text": "楽観的魅惑のパフォアドリプ++", "box": (10.0, 822.0, 520.0, 29.0)}],
+        ["楽観的", "魅惑のパフォーマンス", "アドリブ", "アドリブ+"],
+    )
+    assert [n for n, _ in merged] == ["楽観的", "魅惑のパフォーマンス", "アドリブ+"]
+    assert road._split_hand_labels("ステップの基本", ["ステップの基本+", "ステップの基本"]) == [("ステップの基本", 7)]
 
 
 def test_read_lesson_hud_recovers_t6_dakuten_slip_with_3x_priority(monkeypatch):

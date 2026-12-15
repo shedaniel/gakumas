@@ -235,6 +235,10 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
             if choice["kind"] == "activity":
                 expected = route[state.week]["recommendation"]["action"]["kind"]
                 score = int(choice["name"] == expected)
+            elif choice["kind"] == "lesson":
+                expected = route[state.week]["recommendation"]["action"]
+                assert isinstance(choice["sp"], bool)
+                score = int(expected["kind"] == "lesson" and choice["stat"] == expected["stat"])
             elif choice["kind"] == "save":
                 score = 0
             else:

@@ -232,21 +232,57 @@ def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
     """split_names with each label's length in the box. A crowded hand cuts each label off at the next card
     (「シプレヒリクションスリリン花萌季…」), so a name's prefix (4+ characters, or 3 for a short name) counts
     too; the lengths then give the labels' widths."""
-    t = re.sub(r"(?<!\+)\+\+(?!\+)", "+", name_key(text))
+    t = name_key(text)
     out = []
     while len(t) >= 2:
         if found := _whole_labels(tuple(names)).get(t):
             out.append((found, len(t)))
             break
         best, score, used = None, 0.0, 0
+        chars = set(t)
+        for k, n in _catalogue_keys(tuple(names)).items():
+            if chars.isdisjoint(k):
+                continue
+            # A candidate must share enough characters even with perfect
+            # ordering. The denominator increases with each longer cut.
+            common = sum(c in chars for c in k)
+            for cut in range(max(2, len(k) - 2), min(len(t), len(k) + 2) + 1):
+                if 2 * common / (cut + len(k)) < max(0.6, score):
+                    break
+                s = SequenceMatcher(None, t[:cut], k).ratio()
+                if s > score or (s == score and cut > used):
+                    best, score, used = n, s, cut
+            for size in range(max(3, min(4, len(k) - 1)), len(k)):
+                for cut in range(max(2, size - 2), min(len(t), size + 1) + 1):
+                    if 2 * common / (cut + size) < max(0.75, score):
+                        break
+                    s = SequenceMatcher(None, t[:cut], k[:size]).ratio()
+                    if s >= 0.75 and (s > score or (s == score and cut > used)):
+                        best, score, used = n, s, cut
+        if score < 0.6:
+            break
+        out.append((best, used))
+        t = t[used:]
+    return out
+
+
+def _split_hand_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
+    """Merged hand-strip splitter tolerating battle OCR `++` and dakuten/handakuten slips
+    while preferring full matches over clipped prefixes."""
+    t = re.sub(r"(?<!\+)\+\+(?!\+)", "+", name_key(text))
+    keys = _catalogue_keys(tuple(names))
+    out = []
+    while len(t) >= 2:
+        if found := keys.get(t):
+            out.append((found, len(t)))
+            break
+        best, score, used = None, 0.0, 0
         t_folded = ocr_norm.fold_jp_ocr(t).upper()
         chars = set(t_folded)
-        for k, n in _catalogue_keys(tuple(names)).items():
+        for k, n in keys.items():
             k_base = ocr_norm.fold_jp_ocr(k).upper()
             if chars.isdisjoint(k_base):
                 continue
-            # A candidate must share enough base characters even with perfect
-            # ordering. The denominator increases with each longer cut.
             common = sum(c in chars for c in k_base)
             for cut in range(max(2, len(k) - 2), min(len(t), len(k) + 2) + 1):
                 if 2 * common / (cut + len(k_base)) < max(0.6, score):
@@ -341,7 +377,7 @@ def read_hand(els: list[dict], names: list[str]) -> list[tuple[str, float]]:
         elif whole and (whole.endswith("+") or name_key(e["text"]).endswith("++")) and resolve.card_key(whole.rstrip("+")) in by_key:
             parts = [(whole, len(name_key(e["text"])))]
         else:
-            parts = split_labels(e["text"], names)
+            parts = _split_hand_labels(e["text"], names)
             if not parts and CATALOGUE:
                 n, _ = best_name(e["text"], CATALOGUE, 0.75)
                 parts = [(n, len(n))] if n else []

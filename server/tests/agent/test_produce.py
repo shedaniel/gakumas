@@ -6063,19 +6063,34 @@ def test_drinks_preserved_without_bottom_bar_and_recorded_on_confirm(tmp_path: P
     assert len(saved["drinks"]) == produce.produce_pick.DEFAULT_MAX_DRINK_SLOTS
 
 
-    # At capacity the exchange charges once and leaves inventory unchanged until overflow.
+    # At capacity, 相談 cannot purchase drinks (所持数上限のため交換できません), so the shop skips
+    # buy_drink and exits without spending points; a reward drink_pick at capacity still records
+    # pending_drink_replace while leaving held drinks unchanged until overflow resolves.
     from dataclasses import replace
     held = ["センブリソーダ", "初星水", "烏龍茶"]
     resulting = [held[0], "ブーストエキス", held[2]]
     choice = produce.produce_pick.DrinkPickEval(resulting[1], 2, 1, 1, 0, 1, held[1], tuple(resulting))
     monkeypatch.setattr(produce.produce_pick, "rank_drink_picks", lambda *_a, **_kw: [choice])
+    drink_pick_overflow_select = _view(
+        _el("text", "受け取るPドリンクを選択してください", 0.15, 0.12, 0.70, 0.04),
+        El("tile", (0.20, 0.56, 0.18, 0.10), "ブーストエキス", "", False, "drink"),
+        _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="dim"),
+        ts=204.0,
+    )
+    drink_pick_overflow_confirm = _view(
+        _el("text", "受け取るPドリンクを選択してください", 0.15, 0.12, 0.70, 0.04),
+        _el("text", "ブーストエキス", 0.20, 0.42, 0.40, 0.04),
+        _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"),
+        ts=205.0,
+    )
     views = [drink_confirm_view, drink_confirm_3, drink_confirm_4_cap, consult_select_view,
-             consult_tap_exchange_view, consult_confirm_modal]
+             drink_pick_overflow_select, drink_pick_overflow_confirm]
     full = FakeProduceRun([replace(v, ts=200+i) for i, v in enumerate(views)],
                           args={"dry_run": "0", "max_steps": "6"}, data_dir=tmp_path / "full")
     asyncio.run(produce.produce_play(full))
     saved = json.loads(next((tmp_path / "full/produce/runs").glob("*.json")).read_text())
-    assert [row[0] for row in full.taps][-3:] == ["ブーストエキス", "交換する", "交換"]
+    assert [row[0] for row in full.taps][-3:] == ["終了", "ブーストエキス", "受け取る"]
+    assert saved["p_points"] == 300
     assert saved["drinks"] == held
     assert saved["pending_drink_replace"] == dict(pick=resulting[1], replace_slot=1, replaced=held[1],
                                                   resulting_drinks=resulting)

@@ -533,15 +533,15 @@ def _segments(el: Element, texts: list[Element]) -> list[Element]:
     """One element per group of labels, splitting where labels sit far apart side by side (a segmented
     control such as スキルカード ✦ Pアイテム ✦ Pドリンク); multi-line labels join in row-major reading
     order instead of column-splitting. Separator glyphs between single-row segments are dropped."""
-    texts = order_reading_rows(texts)
     # Nested button candidates can overlap completely yet enclose different labels.
     # Keep the measured text, never clip or extrapolate a control from those bounds.
     def raw_texts() -> list[Element]:
         return [Element("timer" if TIMER.match(t.text) else "text", t.box, t.text, t.score)
-                for t in texts if t.box[2] > 0 and t.box[3] > 0]
+                for t in sorted(texts, key=lambda t: t.box[0]) if t.box[2] > 0 and t.box[3] > 0]
 
     if not texts or any(t.box[2] <= 0 or t.box[3] <= 0 or not _inside(t.box, el.box) for t in texts):
         return raw_texts()
+    texts = order_reading_rows(texts)
     height = max(t.box[3] for t in texts)
     centres_y = [t.box[1] + t.box[3] / 2.0 for t in texts]
     if len(texts) >= 2 and max(centres_y) - min(centres_y) > 0.6 * height:
