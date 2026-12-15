@@ -9071,14 +9071,33 @@ async def produce_play(r: Run) -> str:
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
-        elif campaign_id and opening == "consult" and first_view.find("交換する"):
-            from gk.agent import shop_target
-            try:
-                campaign_state.restore(data_dir, state, expected_id=campaign_id)
-                first_view = await shop_target.resume_preview(r, first_view, state)
-                opening = "recovered_shop"
-            except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
-                return f"stopped safely: shop preview verification failed ({exc})"
+        elif campaign_id and opening == "consult" and (exchange_btn := first_view.find("交換する")):
+            if exchange_btn.state == "dim":
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    later = await r.scene(lambda v: v.ts > first_view.ts, "second untouched 相談 observation")
+                    for v in (first_view, later):
+                        csd = parse_consult_screen(v).to_dict()
+                        if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
+                                or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
+                                or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
+                            raise ValueError("shop state is not an untouched entry")
+                    week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+                    if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
+                            or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
+                            or week_taps[-1]["planned_tap"].get("label") != "相談"):
+                        raise ValueError("last tap was not entering 相談")
+                    first_view, opening = later, "recovered_shop"
+                except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                    return f"stopped safely: untouched shop verification failed ({exc})"
+            else:
+                from gk.agent import shop_target
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    first_view = await shop_target.resume_preview(r, first_view, state)
+                    opening = "recovered_shop"
+                except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                    return f"stopped safely: shop preview verification failed ({exc})"
         elif opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
         if campaign_id:

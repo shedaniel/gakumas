@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from copy import copy, deepcopy
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -255,6 +256,11 @@ def _trial_state(state):
     return trial
 
 
+def _norm_tap_label(label: str) -> str:
+    """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`) and dash variants for post-sim matching."""
+    return re.sub(r"[\s©®℗?？]", "", label).replace("一", "ー").upper()
+
+
 async def scout(run, view, state, deals, guard):
     """No coordinates or debit authorizations enter the cache. Reparse after slow work."""
     from gk.agent import produce
@@ -296,9 +302,14 @@ async def scout(run, view, state, deals, guard):
                         and rec_kind.startswith("wait")):
                     continue
                 break
-            if (not checked or session["keys"] != before or checked["screen"] != report["screen"]
-                    or not checked.get("planned_tap")
-                    or checked["planned_tap"]["label"] != report["planned_tap"]["label"]):
+            same_tap = (
+                checked
+                and checked.get("planned_tap")
+                and report.get("planned_tap")
+                and _norm_tap_label(checked["planned_tap"]["label"]) == _norm_tap_label(report["planned_tap"]["label"])
+                and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
+            )
+            if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
                 raise Failed("campaign offer changed during calculation")
             view, report = fresh, checked
         state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
