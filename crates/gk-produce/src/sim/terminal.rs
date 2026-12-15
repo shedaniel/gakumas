@@ -170,6 +170,28 @@ fn invalid(reason: &str) -> ProduceError {
 }
 
 impl Choice {
+    /// Lower value = higher expected remaining work (more remaining P-points / follow-up
+    /// shop/training branching), used for Longest-Processing-Time-First (LPT) scheduling.
+    fn lpt_key(&self) -> i32 {
+        match self {
+            Self::Activity { name } => match name.as_str() {
+                "consult" | "training" => -2,
+                "allowance" => -1,
+                "rest" => 1,
+                _ => 0,
+            },
+            Self::Reroll { .. } => -1,
+            Self::Event { points, .. } => -*points,
+            Self::Save | Self::Change { .. } | Self::Lesson { .. } => 0,
+            Self::Card { price, .. }
+            | Self::Upgrade { price, .. }
+            | Self::Delete { price, .. }
+            | Self::Training { price, .. }
+            | Self::Item { price, .. }
+            | Self::Drink { price, .. } => *price,
+        }
+    }
+
     fn is_fast_root(&self) -> bool {
         match self {
             Self::Save | Self::Change { .. } | Self::Item { .. } | Self::Event { .. } => true,
@@ -838,6 +860,7 @@ fn run_batch<'a>(
     seed_range: std::ops::Range<usize>,
     active_reps: &[usize],
     workers_limit: Option<usize>,
+    shared: &Arc<memo::SharedCaches>,
 ) -> Result<Vec<Vec<(i32, bool)>>, ProduceError> {
     use std::sync::{
         Mutex, OnceLock,
@@ -853,14 +876,19 @@ fn run_batch<'a>(
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .clamp(1, jobs);
     let seed_offset = seed_range.start;
-    // Drop each seed's memo as soon as all its active jobs have claimed a reference.
+    // Order choices by Longest-Processing-Time-First (LPT): lowest spend / highest
+    // remaining-P branches start first so workers avoid single-worker tail stalls.
+    let mut ordered: Vec<(usize, usize)> = active_reps.iter().copied().enumerate().collect();
+    ordered.sort_by_key(|&(_orig_pos, choice_idx)| (r.choices[choice_idx].lpt_key(), choice_idx));
+    // Drop each seed's per-seed memo (`roots`/`weeks`/`battles`) as soon as all its active
+    // jobs have claimed a reference, while sharing `SharedCaches` (`prepared`/`pools`/`rows`)
+    // across all seeds, stages, and racing batches.
     let caches: Vec<_> = (0..batch_seeds)
-        .map(|_| Mutex::new((m, Some(Arc::new(memo::Memo::default())))))
+        .map(|_| Mutex::new((m, Some(Arc::new(memo::Memo::with_shared(shared.clone()))))))
         .collect();
     let run = |job: usize| {
         let local_seed = job / m;
-        let choice_pos = job % m;
-        let choice_idx = active_reps[choice_pos];
+        let (_orig_pos, choice_idx) = ordered[job % m];
         let (s, reward) = &worlds[seed_offset + local_seed];
         let cache = {
             let mut c = caches[local_seed].lock().unwrap();
@@ -904,9 +932,20 @@ fn run_batch<'a>(
 
     let mut out = vec![vec![(0i32, false); batch_seeds]; m];
     for (job, slot) in slots.into_iter().enumerate() {
-        out[job % m][job / m] = slot.into_inner().unwrap()?;
+        let local_seed = job / m;
+        let (orig_pos, _choice_idx) = ordered[job % m];
+        out[orig_pos][local_seed] = slot.into_inner().unwrap()?;
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Stage1CoarseSpec {
+    min_unique_choices: usize,
+    max_seeds: usize,
+    keep_top: usize,
+    se_margin: f64,
+    max_survivors: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -916,10 +955,12 @@ struct Stage1Spec {
     exam_rollouts: usize,
     lesson_rollouts: usize,
     inner_deals: usize,
+    inner_policy: InnerPolicy,
     disable_future_rerolls: bool,
     keep_top: usize,
     se_margin: f64,
     max_survivors: usize,
+    coarse: Option<Stage1CoarseSpec>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -937,6 +978,7 @@ struct TierPlan {
     stage2_exam_rollouts: Option<usize>,
     stage2_lesson_rollouts: Option<usize>,
     stage2_deals: usize,
+    stage2_inner_policy: InnerPolicy,
     race: Option<RaceSpec>,
 }
 
@@ -954,7 +996,7 @@ fn effective_lesson_rollouts(cfg: &ProduceSimConfig) -> usize {
         .max(1)
 }
 
-// POLICY[TERM-01] Stage-1 CRN proxy screening, Stage-2 rollout scaling, and paired racing schedules.
+// POLICY[TERM-01] Stage-1 CRN proxy screening (two-step S1a->S1b halving), InnerPolicy wiring, Stage-2 rollout scaling, and paired racing schedules.
 fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
     let base_exam = effective_exam_rollouts(&r.config);
     let base_lesson = effective_lesson_rollouts(&r.config);
@@ -967,6 +1009,7 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
             stage2_exam_rollouts: r.config.exam_rollouts,
             stage2_lesson_rollouts: r.config.lesson_rollouts,
             stage2_deals: base_deals,
+            stage2_inner_policy: InnerPolicy::Full,
             race: r.race_choices.then_some(RaceSpec {
                 batch: RACE_BATCH,
                 min_seeds: RACE_MIN_SEEDS,
@@ -982,14 +1025,17 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
                 exam_rollouts: base_exam.min(16),
                 lesson_rollouts: base_lesson.min(8),
                 inner_deals: base_deals.min(4),
+                inner_policy: InnerPolicy::Full,
                 disable_future_rerolls: false,
                 keep_top: 10,
                 se_margin: 2.5,
                 max_survivors: 16,
+                coarse: None,
             }),
             stage2_exam_rollouts: r.config.exam_rollouts,
             stage2_lesson_rollouts: r.config.lesson_rollouts,
             stage2_deals: base_deals,
+            stage2_inner_policy: InnerPolicy::Full,
             race: Some(RaceSpec {
                 batch: 4,
                 min_seeds: 8,
@@ -999,64 +1045,80 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
             }),
         },
         Effort::Balanced => {
-            // Keep total inner-picker Monte Carlo budget ~192-256 deals across the seed panel
-            // (6 inner deals for <=32 outer seeds, 4 inner deals for 64+ outer seeds).
-            let s2_deals = base_deals.min((192 / r.seeds.len().max(1)).clamp(4, 6));
+            let s2_deals = base_deals.min(3);
             let s2_exam = if base_exam == 0 {
                 0
             } else {
-                (base_exam / 4).clamp(16, 32).min(base_exam)
+                (base_exam / 4).clamp(16, 24).min(base_exam)
             };
-            let s2_lesson = (base_lesson / 2).clamp(8, 24).min(base_lesson);
-            TierPlan {
-                stage1: Some(Stage1Spec {
-                    min_unique_choices: 6,
-                    max_seeds: if mid_campaign { 8 } else { 16 },
-                    exam_rollouts: 0,
-                    lesson_rollouts: 0,
-                    inner_deals: base_deals.min(if mid_campaign { 2 } else { 4 }),
-                    disable_future_rerolls: mid_campaign,
-                    keep_top: 6,
-                    se_margin: 1.5,
-                    max_survivors: 8,
-                }),
-                stage2_exam_rollouts: Some(s2_exam),
-                stage2_lesson_rollouts: Some(s2_lesson),
-                stage2_deals: s2_deals,
-                race: Some(RaceSpec {
-                    batch: 4,
-                    min_seeds: 8,
-                    elim_z: 2.0,
-                    early_stop_min_seeds: Some(16),
-                    early_stop_z: 2.58,
-                }),
-            }
-        }
-        Effort::Fast => {
-            let s2_deals = base_deals.min(2);
-            let s2_exam = base_exam.min(16);
-            let s2_lesson = base_lesson.min(8);
+            let s2_lesson = (base_lesson / 2).clamp(8, 16).min(base_lesson);
             TierPlan {
                 stage1: Some(Stage1Spec {
                     min_unique_choices: 6,
                     max_seeds: if mid_campaign { 8 } else { 12 },
                     exam_rollouts: 0,
                     lesson_rollouts: 0,
-                    inner_deals: base_deals.min(if mid_campaign { 2 } else { 3 }),
+                    inner_deals: base_deals.min(if mid_campaign { 1 } else { 2 }),
+                    inner_policy: InnerPolicy::Screen,
                     disable_future_rerolls: mid_campaign,
-                    keep_top: 4,
-                    se_margin: 0.0,
-                    max_survivors: 5,
+                    keep_top: 5,
+                    se_margin: 1.5,
+                    max_survivors: 7,
+                    coarse: Some(Stage1CoarseSpec {
+                        min_unique_choices: 14,
+                        max_seeds: if mid_campaign { 4 } else { 6 },
+                        keep_top: 10,
+                        se_margin: 1.5,
+                        max_survivors: 14,
+                    }),
                 }),
                 stage2_exam_rollouts: Some(s2_exam),
                 stage2_lesson_rollouts: Some(s2_lesson),
                 stage2_deals: s2_deals,
+                stage2_inner_policy: InnerPolicy::FastInner,
                 race: Some(RaceSpec {
                     batch: 4,
-                    min_seeds: 8,
-                    elim_z: 1.65,
+                    min_seeds: 6,
+                    elim_z: 2.0,
                     early_stop_min_seeds: Some(12),
-                    early_stop_z: 2.0,
+                    early_stop_z: 2.33,
+                }),
+            }
+        }
+        Effort::Fast => {
+            let s2_deals = base_deals.min(2);
+            let s2_exam = base_exam.min(12);
+            let s2_lesson = base_lesson.min(8);
+            TierPlan {
+                stage1: Some(Stage1Spec {
+                    min_unique_choices: 6,
+                    max_seeds: 8,
+                    exam_rollouts: 0,
+                    lesson_rollouts: 0,
+                    inner_deals: base_deals.min(1),
+                    inner_policy: InnerPolicy::Screen,
+                    disable_future_rerolls: mid_campaign,
+                    keep_top: 4,
+                    se_margin: 0.0,
+                    max_survivors: 5,
+                    coarse: Some(Stage1CoarseSpec {
+                        min_unique_choices: 14,
+                        max_seeds: 4,
+                        keep_top: 8,
+                        se_margin: 0.0,
+                        max_survivors: 10,
+                    }),
+                }),
+                stage2_exam_rollouts: Some(s2_exam),
+                stage2_lesson_rollouts: Some(s2_lesson),
+                stage2_deals: s2_deals,
+                stage2_inner_policy: InnerPolicy::FastInner,
+                race: Some(RaceSpec {
+                    batch: 4,
+                    min_seeds: 6,
+                    elim_z: 1.65,
+                    early_stop_min_seeds: Some(10),
+                    early_stop_z: 1.96,
                 }),
             }
         }
@@ -1066,16 +1128,18 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
 /// Pure Stage-1 CRN proxy selection helper (unit-testable).
 /// Always retains baseline `base_rep` plus top finalists (and any within `se_margin` paired SE
 /// of the Stage-1 leader), capped at `max_survivors` while preserving original `unique_reps` order.
-fn select_stage1_survivors(
-    unique_reps: &[usize],
+fn select_survivors_with(
+    candidates: &[usize],
     base_rep: usize,
     stage1_grades: &[Vec<i32>],
-    spec: Stage1Spec,
+    keep_top: usize,
+    se_margin: f64,
+    max_survivors: usize,
 ) -> Vec<usize> {
-    if unique_reps.len() <= spec.keep_top {
-        return unique_reps.to_vec();
+    if candidates.len() <= keep_top {
+        return candidates.to_vec();
     }
-    let mut ranked: Vec<(usize, f64)> = unique_reps
+    let mut ranked: Vec<(usize, f64)> = candidates
         .iter()
         .map(|&rep| {
             let g = &stage1_grades[rep];
@@ -1090,12 +1154,12 @@ fn select_stage1_survivors(
 
     let mut chosen: Vec<usize> = Vec::new();
     for (rank_pos, &(rep, _)) in ranked.iter().enumerate() {
-        if rank_pos < spec.keep_top {
+        if rank_pos < keep_top {
             chosen.push(rep);
-        } else if spec.se_margin > 0.0 {
+        } else if se_margin > 0.0 {
             let cand_scores: Vec<f64> = stage1_grades[rep].iter().map(|&v| f64::from(v)).collect();
             let (_, mean_diff, _, paired_se) = crate::pick::paired_stats(&leader_scores, &cand_scores);
-            if (mean_diff - spec.se_margin * paired_se) <= 0.0 {
+            if (mean_diff - se_margin * paired_se) <= 0.0 {
                 chosen.push(rep);
             }
         }
@@ -1105,13 +1169,13 @@ fn select_stage1_survivors(
         chosen.push(base_rep);
     }
 
-    if chosen.len() > spec.max_survivors && spec.max_survivors > 0 {
-        let mut trimmed: Vec<usize> = Vec::with_capacity(spec.max_survivors);
-        let reserve_base = !chosen[..spec.max_survivors].contains(&base_rep);
+    if chosen.len() > max_survivors && max_survivors > 0 {
+        let mut trimmed: Vec<usize> = Vec::with_capacity(max_survivors);
+        let reserve_base = !chosen[..max_survivors].contains(&base_rep);
         let non_base_slots = if reserve_base {
-            spec.max_survivors.saturating_sub(1)
+            max_survivors.saturating_sub(1)
         } else {
-            spec.max_survivors
+            max_survivors
         };
         for &rep in &chosen {
             if trimmed.len() >= non_base_slots {
@@ -1126,11 +1190,27 @@ fn select_stage1_survivors(
     }
 
     let keep_set: HashSet<usize> = chosen.into_iter().collect();
-    unique_reps
+    candidates
         .iter()
         .copied()
         .filter(|rep| keep_set.contains(rep))
         .collect()
+}
+
+fn select_stage1_survivors(
+    unique_reps: &[usize],
+    base_rep: usize,
+    stage1_grades: &[Vec<i32>],
+    spec: Stage1Spec,
+) -> Vec<usize> {
+    select_survivors_with(
+        unique_reps,
+        base_rep,
+        stage1_grades,
+        spec.keep_top,
+        spec.se_margin,
+        spec.max_survivors,
+    )
 }
 
 /// Pure racing elimination helper (also directly unit-testable).
@@ -1261,7 +1341,7 @@ pub fn evaluate_with_model(
     r: Request,
     model: Option<&DistillModel>,
 ) -> Result<Report, ProduceError> {
-    evaluate_with_inner_policy(env, r, model, InnerPolicy::Full)
+    evaluate_inner(env, r, model, None)
 }
 
 #[doc(hidden)]
@@ -1271,6 +1351,15 @@ pub fn evaluate_with_inner_policy(
     model: Option<&DistillModel>,
     inner_policy: InnerPolicy,
 ) -> Result<Report, ProduceError> {
+    evaluate_inner(env, r, model, Some(inner_policy))
+}
+
+fn evaluate_inner(
+    env: &ProduceSimEnv,
+    r: Request,
+    model: Option<&DistillModel>,
+    inner_policy_override: Option<InnerPolicy>,
+) -> Result<Report, ProduceError> {
     if r.seeds.is_empty() || r.choices.is_empty() {
         return Err(invalid("empty comparison"));
     }
@@ -1279,10 +1368,11 @@ pub fn evaluate_with_inner_policy(
         None => None,
     };
     let mut observed = r.observed(env, model)?;
-    observed.inner_policy = inner_policy;
+    observed.inner_policy = inner_policy_override.unwrap_or(InnerPolicy::Full);
     observed.prepare_battle_pool();
     let (rep_of, unique_reps) = r.equivalence_classes(&observed);
     let plan = tier_plan(&r, env.master.final_week());
+    let shared = Arc::new(memo::Memo::default()).shared();
 
     let n = r.choices.len();
     let total_seeds = r.seeds.len();
@@ -1305,26 +1395,73 @@ pub fn evaluate_with_inner_policy(
             s1_obs.exam_rollouts = Some(s1.exam_rollouts);
             s1_obs.lesson_rollouts = Some(s1.lesson_rollouts);
             s1_obs.deals = s1.inner_deals;
+            s1_obs.inner_policy = inner_policy_override.unwrap_or(s1.inner_policy);
             if s1.disable_future_rerolls
                 && !r.choices.iter().any(|c| matches!(c, Choice::Reroll { .. }))
             {
                 s1_obs.rerolls_left = 0;
             }
             let s1_worlds = build_worlds(env, &r, &s1_obs, s1_seeds)?;
-            let s1_out = run_batch(&r, &s1_worlds, 0..s1_seeds, &unique_reps, r.workers)?;
             let mut s1_grades: Vec<Vec<i32>> = vec![Vec::new(); n];
             let mut s1_passes: Vec<usize> = vec![0; n];
-            for (pos, &rep) in unique_reps.iter().enumerate() {
-                let mut grades = Vec::with_capacity(s1_seeds);
-                let mut passes = 0usize;
-                for &(grade, passed) in &s1_out[pos] {
-                    grades.push(grade);
-                    passes += usize::from(passed);
+            let use_coarse = s1
+                .coarse
+                .filter(|c| unique_reps.len() > c.min_unique_choices && c.max_seeds < s1_seeds);
+            let survivors = if let Some(coarse) = use_coarse {
+                // S1a (coarse): evaluate all unique choices on seeds 0..s1a_seeds.
+                let s1a_seeds = coarse.max_seeds;
+                let s1a_out =
+                    run_batch(&r, &s1_worlds, 0..s1a_seeds, &unique_reps, r.workers, &shared)?;
+                for (pos, &rep) in unique_reps.iter().enumerate() {
+                    let mut grades = Vec::with_capacity(s1_seeds);
+                    let mut passes = 0usize;
+                    for &(grade, passed) in &s1a_out[pos] {
+                        grades.push(grade);
+                        passes += usize::from(passed);
+                    }
+                    s1_grades[rep] = grades;
+                    s1_passes[rep] = passes;
                 }
-                s1_grades[rep] = grades;
-                s1_passes[rep] = passes;
-            }
-            let survivors = select_stage1_survivors(&unique_reps, base_rep, &s1_grades, s1);
+                let s1a_survivors = select_survivors_with(
+                    &unique_reps,
+                    base_rep,
+                    &s1_grades,
+                    coarse.keep_top,
+                    coarse.se_margin,
+                    coarse.max_survivors,
+                );
+                // S1b (refine): evaluate S1a survivors on additional seeds s1a_seeds..s1_seeds
+                // and append to their 0..s1a_seeds grades without recomputation.
+                let s1b_out = run_batch(
+                    &r,
+                    &s1_worlds,
+                    s1a_seeds..s1_seeds,
+                    &s1a_survivors,
+                    r.workers,
+                    &shared,
+                )?;
+                for (pos, &rep) in s1a_survivors.iter().enumerate() {
+                    for &(grade, passed) in &s1b_out[pos] {
+                        s1_grades[rep].push(grade);
+                        s1_passes[rep] += usize::from(passed);
+                    }
+                }
+                select_stage1_survivors(&s1a_survivors, base_rep, &s1_grades, s1)
+            } else {
+                let s1_out =
+                    run_batch(&r, &s1_worlds, 0..s1_seeds, &unique_reps, r.workers, &shared)?;
+                for (pos, &rep) in unique_reps.iter().enumerate() {
+                    let mut grades = Vec::with_capacity(s1_seeds);
+                    let mut passes = 0usize;
+                    for &(grade, passed) in &s1_out[pos] {
+                        grades.push(grade);
+                        passes += usize::from(passed);
+                    }
+                    s1_grades[rep] = grades;
+                    s1_passes[rep] = passes;
+                }
+                select_stage1_survivors(&unique_reps, base_rep, &s1_grades, s1)
+            };
             let survivor_set: HashSet<usize> = survivors.iter().copied().collect();
             for &rep in &unique_reps {
                 if !survivor_set.contains(&rep) {
@@ -1347,6 +1484,7 @@ pub fn evaluate_with_inner_policy(
         s2_obs.exam_rollouts = plan.stage2_exam_rollouts;
         s2_obs.lesson_rollouts = plan.stage2_lesson_rollouts;
         s2_obs.deals = plan.stage2_deals;
+        s2_obs.inner_policy = inner_policy_override.unwrap_or(plan.stage2_inner_policy);
     }
     let exam_rollouts_used = s2_obs.exam_rollouts.unwrap_or_else(|| {
         s2_obs
@@ -1362,7 +1500,7 @@ pub fn evaluate_with_inner_policy(
 
     match plan.race {
         None => {
-            let batch_out = run_batch(&r, &worlds, 0..total_seeds, &stage2_reps, r.workers)?;
+            let batch_out = run_batch(&r, &worlds, 0..total_seeds, &stage2_reps, r.workers, &shared)?;
             for (pos, &rep) in stage2_reps.iter().enumerate() {
                 let mut grades = Vec::with_capacity(total_seeds);
                 let mut passes = 0usize;
@@ -1392,7 +1530,8 @@ pub fn evaluate_with_inner_policy(
                 } else {
                     (batch_start + race.batch).min(total_seeds)
                 };
-                let batch_out = run_batch(&r, &worlds, batch_start..batch_end, &active, r.workers)?;
+                let batch_out =
+                    run_batch(&r, &worlds, batch_start..batch_end, &active, r.workers, &shared)?;
                 for (pos, &rep) in active.iter().enumerate() {
                     for &(grade, passed) in &batch_out[pos] {
                         rep_grades[rep].push(grade);
@@ -1517,12 +1656,14 @@ pub fn evaluate_with_inner_policy(
         } else {
             stage1_baseline.as_deref().unwrap_or(baseline.as_slice())
         };
+        let scores = to_f64(&e.grades);
+        let pair_len = scores.len().min(ref_base.len());
         (
             e.mean_grade,
             e.delta_vs_base,
             e.win_rate_vs_base,
             e.paired_se_vs_base,
-        ) = crate::pick::paired_stats(&to_f64(&e.grades), ref_base);
+        ) = crate::pick::paired_stats(&scores[..pair_len], &ref_base[..pair_len]);
     }
     ranked.sort_by(|a, b| {
         let a_s2 = rep_stage2[rep_of[a.index]];
@@ -1950,10 +2091,12 @@ mod tests {
             exam_rollouts: 0,
             lesson_rollouts: 0,
             inner_deals: 4,
+            inner_policy: InnerPolicy::Screen,
             disable_future_rerolls: false,
             keep_top: 4,
             se_margin: 1.5,
             max_survivors: 6,
+            coarse: None,
         };
         let surv = select_stage1_survivors(&unique, 0, &s1_grades, spec);
         assert!(surv.contains(&0), "baseline 0 must always survive Stage 1");
@@ -2105,22 +2248,76 @@ mod tests {
         let w13_bal = tier_plan(&make(13, "balanced"), 18);
         let s1_w13 = w13_bal.stage1.expect("Balanced has Stage 1");
         assert_eq!(s1_w13.max_seeds, 8);
-        assert_eq!(s1_w13.inner_deals, 2);
+        assert_eq!(s1_w13.inner_deals, 1);
+        assert_eq!(s1_w13.inner_policy, InnerPolicy::Screen);
         assert!(s1_w13.disable_future_rerolls);
         assert_eq!(s1_w13.exam_rollouts, 0);
         assert_eq!(s1_w13.lesson_rollouts, 0);
-        assert_eq!(w13_bal.stage2_deals, 6);
-        assert_eq!(w13_bal.stage2_exam_rollouts, Some(32));
+        assert_eq!(s1_w13.keep_top, 5);
+        assert_eq!(s1_w13.max_survivors, 7);
+        let c_w13 = s1_w13.coarse.expect("Balanced has S1a coarse pass");
+        assert_eq!(c_w13.min_unique_choices, 14);
+        assert_eq!(c_w13.max_seeds, 4);
+        assert_eq!(c_w13.keep_top, 10);
+        assert_eq!(c_w13.max_survivors, 14);
+        assert_eq!(w13_bal.stage2_deals, 3);
+        assert_eq!(w13_bal.stage2_exam_rollouts, Some(24));
+        assert_eq!(w13_bal.stage2_lesson_rollouts, Some(16));
+        assert_eq!(w13_bal.stage2_inner_policy, InnerPolicy::FastInner);
+        let r_bal = w13_bal.race.expect("Balanced races Stage 2");
+        assert_eq!(r_bal.batch, 4);
+        assert_eq!(r_bal.min_seeds, 6);
+        assert_eq!(r_bal.early_stop_min_seeds, Some(12));
 
         let w17_bal = tier_plan(&make(17, "balanced"), 18);
         let s1_w17 = w17_bal.stage1.expect("W17 Balanced has Stage 1");
-        assert_eq!(s1_w17.max_seeds, 16);
-        assert_eq!(s1_w17.inner_deals, 4);
+        assert_eq!(s1_w17.max_seeds, 12);
+        assert_eq!(s1_w17.inner_deals, 2);
+        assert_eq!(s1_w17.inner_policy, InnerPolicy::Screen);
         assert!(!s1_w17.disable_future_rerolls);
+        let c_w17 = s1_w17.coarse.expect("W17 Balanced has S1a coarse pass");
+        assert_eq!(c_w17.max_seeds, 6);
+
+        let w13_fast = tier_plan(&make(13, "fast"), 18);
+        let s1_fast = w13_fast.stage1.expect("Fast has Stage 1");
+        assert_eq!(s1_fast.max_seeds, 8);
+        assert_eq!(s1_fast.inner_deals, 1);
+        assert!(s1_fast.inner_deals <= w13_fast.stage2_deals);
+        assert_eq!(s1_fast.inner_policy, InnerPolicy::Screen);
+        assert_eq!(s1_fast.keep_top, 4);
+        assert_eq!(s1_fast.max_survivors, 5);
+        let c_fast = s1_fast.coarse.expect("Fast has S1a coarse pass");
+        assert_eq!(c_fast.min_unique_choices, 14);
+        assert_eq!(c_fast.max_seeds, 4);
+        assert_eq!(c_fast.keep_top, 8);
+        assert_eq!(c_fast.max_survivors, 10);
+        assert_eq!(w13_fast.stage2_deals, 2);
+        assert_eq!(w13_fast.stage2_exam_rollouts, Some(12));
+        assert_eq!(w13_fast.stage2_lesson_rollouts, Some(8));
+        assert_eq!(w13_fast.stage2_inner_policy, InnerPolicy::FastInner);
+        let r_fast = w13_fast.race.expect("Fast races Stage 2");
+        assert_eq!(r_fast.batch, 4);
+        assert_eq!(r_fast.min_seeds, 6);
+        assert_eq!(r_fast.early_stop_min_seeds, Some(10));
+
+        let w17_fast = tier_plan(&make(17, "fast"), 18);
+        let s1_w17_fast = w17_fast.stage1.expect("W17 Fast has Stage 1");
+        assert_eq!(s1_w17_fast.max_seeds, 8);
+        assert_eq!(s1_w17_fast.inner_deals, 1);
+        assert!(s1_w17_fast.inner_deals <= w17_fast.stage2_deals);
+
+        let w13_high = tier_plan(&make(13, "high"), 18);
+        let s1_high = w13_high.stage1.expect("High has Stage 1");
+        assert_eq!(s1_high.inner_policy, InnerPolicy::Full);
+        assert!(s1_high.coarse.is_none());
+        assert_eq!(w13_high.stage2_deals, 32);
+        assert_eq!(w13_high.stage2_exam_rollouts, Some(128));
+        assert_eq!(w13_high.stage2_inner_policy, InnerPolicy::Full);
 
         let w13_loss = tier_plan(&make(13, "lossless"), 18);
         assert!(w13_loss.stage1.is_none());
         assert_eq!(w13_loss.stage2_deals, 32);
         assert_eq!(w13_loss.stage2_exam_rollouts, Some(128));
+        assert_eq!(w13_loss.stage2_inner_policy, InnerPolicy::Full);
     }
 }

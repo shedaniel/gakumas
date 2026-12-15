@@ -1,0 +1,1039 @@
+//! Wave 10D integration tests:
+//! - 100% bit-exact `Effort::Lossless` parity with cross-seed/stage `SharedCaches` + LPT ordering
+//!   against pre-Wave-10D goldens across 1-worker and multi-worker runs
+//! - Two-step Stage-1 successive halving (`S1a -> S1b`) on wide menus (`> 14` unique choices):
+//!   S1a-eliminated rows have `s1a_seeds` grades and exact paired `delta_vs_base` against the
+//!   Stage-1 baseline prefix, S1b-eliminated rows have `s1b_seeds` grades, Stage-2 survivors run
+//!   with `InnerPolicy::FastInner`, and multi-worker determinism holds across all 4 effort tiers
+//!   (`Lossless`, `High`, `Balanced`, `Fast`) and all 3 plans (Sense / Logic / Anomaly)
+//! - Release-mode matched benchmark (`--ignored`) measuring `Lossless` vs `Balanced` vs `Fast`
+//!   wall time, Stage-1/Stage-2 breakdown, and true EV regret vs `Lossless`
+
+use gk_exam::DistillModel;
+use gk_produce::loadout::{InvSupport, LoadoutSpec, build_loadout, resolve_support};
+use gk_produce::pick::paired_stats;
+use gk_produce::sim::terminal::{self, Effort, Report, Request};
+use gk_produce::sim::{InnerPolicy, ProduceSimEnv};
+use gk_rules::CardType;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::Instant;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn data_dir() -> PathBuf {
+    std::env::var_os("GK_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("data"))
+}
+
+fn load_env() -> Option<ProduceSimEnv> {
+    let data = data_dir();
+    if !data.join("master/produce_hajime_legend.json").is_file() {
+        return None;
+    }
+    Some(ProduceSimEnv::load(data.join("master"), repo_root().join("server/gk/exam/rules")).unwrap())
+}
+
+fn load_model() -> Option<DistillModel> {
+    let p = data_dir().join("models/q_v2.npz");
+    p.is_file().then(|| DistillModel::load(p).unwrap())
+}
+
+fn first_idol_for_plan(env: &ProduceSimEnv, plan: &str) -> String {
+    env.master
+        .idols
+        .iter()
+        .filter(|(_, info)| info.plan == plan && !info.signature_card_name.is_empty())
+        .map(|(id, _)| id.clone())
+        .min()
+        .unwrap()
+}
+
+fn assert_report_sig(
+    label: &str,
+    rep: &Report,
+    expected_best: usize,
+    expected_ranked: &[(usize, &[i32], usize, u64)],
+) {
+    assert_eq!(rep.best_index, expected_best, "{label}: best_index mismatch");
+    assert_eq!(
+        rep.ranked.len(),
+        expected_ranked.len(),
+        "{label}: ranked len mismatch"
+    );
+    for (got, &(idx, grades, passes, mean_bits)) in rep.ranked.iter().zip(expected_ranked) {
+        assert_eq!(got.index, idx, "{label}: rank index mismatch");
+        assert_eq!(got.grades.as_slice(), grades, "{label}: grades mismatch");
+        assert_eq!(got.passes, passes, "{label}: passes mismatch");
+        assert_eq!(
+            got.mean_grade.to_bits(),
+            mean_bits,
+            "{label}: mean_grade bits mismatch"
+        );
+    }
+}
+
+fn assert_reports_bit_exact(label: &str, a: &Report, b: &Report) {
+    assert_eq!(a.best_index, b.best_index, "{label}: best_index");
+    assert_eq!(a.effort, b.effort, "{label}: effort");
+    assert_eq!(
+        a.exam_rollouts_used, b.exam_rollouts_used,
+        "{label}: exam_rollouts_used"
+    );
+    assert_eq!(
+        a.stage1_survivors, b.stage1_survivors,
+        "{label}: stage1_survivors"
+    );
+    assert_eq!(a.ranked.len(), b.ranked.len(), "{label}: ranked.len()");
+    for (x, y) in a.ranked.iter().zip(&b.ranked) {
+        assert_eq!(x.index, y.index, "{label}: index");
+        assert_eq!(x.grades, y.grades, "{label}: grades");
+        assert_eq!(x.passes, y.passes, "{label}: passes");
+        assert_eq!(x.seeds_evaluated, y.seeds_evaluated, "{label}: seeds_evaluated");
+        assert_eq!(x.eliminated, y.eliminated, "{label}: eliminated");
+        assert_eq!(
+            x.mean_grade.to_bits(),
+            y.mean_grade.to_bits(),
+            "{label}: mean_grade"
+        );
+        assert_eq!(
+            x.delta_vs_base.to_bits(),
+            y.delta_vs_base.to_bits(),
+            "{label}: delta_vs_base"
+        );
+        assert_eq!(
+            x.paired_se_vs_base.to_bits(),
+            y.paired_se_vs_base.to_bits(),
+            "{label}: paired_se_vs_base"
+        );
+        assert_eq!(
+            x.win_rate_vs_base.to_bits(),
+            y.win_rate_vs_base.to_bits(),
+            "{label}: win_rate_vs_base"
+        );
+    }
+}
+
+fn w8_request(workers: usize) -> Value {
+    json!({
+        "config": {
+            "idol": "葛城リーリヤ【Agitato】",
+            "deals": 2,
+            "exam_rollouts": 4,
+            "lesson_rollouts": 4,
+            "offer_rerolls": 2
+        },
+        "week": 8,
+        "stats": [620, 410, 710],
+        "stamina": 24,
+        "max_stamina": 38,
+        "p_points": 180,
+        "deck": [
+            "ステップの基本", "思考の基本", "視線の基本",
+            "エキサイト", "トークタイム", "無自覚チャーム", "眠気"
+        ],
+        "drinks": ["初星水", "初星水"],
+        "items": [],
+        "rerolls_left": 2,
+        "seeds": [11, 22],
+        "workers": workers,
+        "effort": "lossless",
+        "choices": [
+            { "kind": "save" },
+            { "kind": "card", "name": "情熱ターン+", "price": 0 },
+            { "kind": "card", "name": "ハイタッチ+", "price": 0 },
+            { "kind": "reroll", "allow_skip": true, "family": null }
+        ]
+    })
+}
+
+fn w13_shop_request(env: &ProduceSimEnv, workers: usize, reversed_prices: bool) -> Value {
+    let cats = env.catalogs.as_ref().unwrap();
+    let trig_support = build_loadout(
+        cats,
+        &LoadoutSpec {
+            supports: vec![
+                resolve_support(
+                    cats,
+                    &InvSupport {
+                        id: Some("s_card-3-0070".into()),
+                        level: Some(40),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+            ],
+            memories: vec![],
+        },
+        "センス",
+    )
+    .unwrap();
+    let choices = if reversed_prices {
+        json!([
+            { "kind": "card", "name": "静かな意志+", "price": 110 },
+            { "kind": "delete", "index": 1, "price": 100 },
+            { "kind": "upgrade", "index": 0, "price": 100 },
+            { "kind": "drink", "name": "フレッシュビネガー", "index": 0, "price": 75 },
+            { "kind": "drink", "name": "ブーストエキス", "index": 0, "price": 75 },
+            { "kind": "save" }
+        ])
+    } else {
+        json!([
+            { "kind": "save" },
+            { "kind": "drink", "name": "ブーストエキス", "index": 0, "price": 75 },
+            { "kind": "drink", "name": "フレッシュビネガー", "index": 0, "price": 75 },
+            { "kind": "card", "name": "静かな意志+", "price": 110 },
+            { "kind": "upgrade", "index": 0, "price": 100 },
+            { "kind": "delete", "index": 1, "price": 100 }
+        ])
+    };
+    json!({
+        "config": {
+            "idol": "葛城リーリヤ【Agitato】",
+            "support": trig_support,
+            "deals": 2,
+            "exam_rollouts": 4,
+            "lesson_rollouts": 4,
+            "offer_rerolls": 2
+        },
+        "week": 13,
+        "stats": [980, 720, 1120],
+        "stamina": 28,
+        "max_stamina": 38,
+        "p_points": 240,
+        "deck": [
+            "ステップの基本", "思考の基本", "視線の基本",
+            "エキサイト+", "エキサイト+", "無自覚チャーム+",
+            "情熱ターン+", "ハイタッチ+", "眠気"
+        ],
+        "drinks": ["初星水", "初星水", "アイスコーヒー"],
+        "items": [],
+        "rerolls_left": 2,
+        "midterm_score": 42000,
+        "midterm_rank": 1,
+        "seeds": [31, 32],
+        "workers": workers,
+        "effort": "lossless",
+        "choices": choices
+    })
+}
+
+fn w17_visit_request(workers: usize) -> Value {
+    json!({
+        "config": {
+            "idol": "葛城リーリヤ【Agitato】",
+            "deals": 2,
+            "exam_rollouts": 4,
+            "lesson_rollouts": 4
+        },
+        "week": 17,
+        "stats": [1450, 920, 1520],
+        "stamina": 32,
+        "max_stamina": 38,
+        "p_points": 260,
+        "deck": [
+            "ステップの基本", "思考の基本", "視線の基本",
+            "エキサイト+", "エキサイト+", "無自覚チャーム+",
+            "情熱ターン+", "ハイタッチ+", "眠気"
+        ],
+        "drinks": ["初星水", "初星水"],
+        "items": [],
+        "custom_slots": { "3": [1, 0, 1] },
+        "midterm_score": 45000,
+        "midterm_rank": 1,
+        "seeds": [51, 52],
+        "workers": workers,
+        "effort": "lossless",
+        "choices": [
+            { "kind": "activity", "name": "consult" },
+            { "kind": "activity", "name": "training" }
+        ]
+    })
+}
+
+fn w17_greedy_request(workers: usize) -> Value {
+    json!({
+        "config": {
+            "idol": "葛城リーリヤ【Agitato】",
+            "deals": 2,
+            "exam_rollouts": 0,
+            "lesson_rollouts": 0
+        },
+        "week": 17,
+        "stats": [1450, 920, 1520],
+        "stamina": 32,
+        "max_stamina": 38,
+        "p_points": 220,
+        "deck": [
+            "ステップの基本", "思考の基本", "視線の基本",
+            "エキサイト+", "無自覚チャーム+", "情熱ターン+", "ハイタッチ+", "眠気"
+        ],
+        "drinks": ["初星水", "アイスコーヒー"],
+        "items": [],
+        "midterm_score": 45000,
+        "midterm_rank": 1,
+        "seeds": [71, 72],
+        "workers": workers,
+        "effort": "lossless",
+        "choices": [
+            { "kind": "save" },
+            { "kind": "card", "name": "静かな意志+", "price": 110 },
+            { "kind": "upgrade", "index": 0, "price": 100 }
+        ]
+    })
+}
+
+fn wide_event_choices() -> Vec<Value> {
+    // 16 distinct choices (> 14) with a clear performance gradient plus baseline Save at index 0.
+    // Mixes stat deltas, HP changes, and P changes so every choice is provably unique at both
+    // W13 and W17 and exercises LPT ordering (`Save` < `points < 0`).
+    let mut choices = vec![json!({ "kind": "save" })];
+    let specs: &[([i32; 3], i32, i32)] = &[
+        ([360, 360, 360], 0, 0),
+        ([300, 300, 300], 0, 0),
+        ([250, 250, 250], 0, 0),
+        ([200, 200, 200], 0, 0),
+        ([160, 160, 160], 0, 0),
+        ([120, 120, 120], 0, 0),
+        ([85, 85, 85], 0, 0),
+        ([50, 50, 50], 0, 0),
+        ([25, 25, 25], 0, 0),
+        ([0, 0, 0], -17, 0),
+        ([0, 0, 0], -19, 0),
+        ([0, 0, 0], -21, 0),
+        ([0, 0, 0], -23, 0),
+        ([0, 0, 0], -25, 0),
+        ([0, 0, 0], -26, -50),
+    ];
+    for &(stats, hp, points) in specs {
+        choices.push(json!({
+            "kind": "event",
+            "stats": stats,
+            "hp": hp,
+            "points": points
+        }));
+    }
+    choices
+}
+
+fn wide_w17_request(
+    idol: &str,
+    effort: &str,
+    workers: usize,
+    seed_count: usize,
+    exam_rollouts: usize,
+) -> Value {
+    let seeds: Vec<u64> = (1001..1001 + seed_count as u64).collect();
+    json!({
+        "config": {
+            "idol": idol,
+            "deals": 2,
+            "exam_rollouts": exam_rollouts,
+            "lesson_rollouts": exam_rollouts
+        },
+        "week": 17,
+        "stats": [1000, 1150, 1100],
+        "stamina": 28,
+        "max_stamina": 38,
+        "p_points": 200,
+        "deck": [
+            "ステップの基本", "思考の基本", "視線の基本",
+            "眠気", "楽観的+", "情熱ターン+", "存在感+"
+        ],
+        "drinks": ["センブリソーダ"],
+        "items": [],
+        "midterm_score": 28000,
+        "midterm_rank": 1,
+        "seeds": seeds,
+        "workers": workers,
+        "effort": effort,
+        "choices": wide_event_choices()
+    })
+}
+
+fn wide_w13_request(idol: &str, effort: &str, workers: usize, seed_count: usize) -> Value {
+    let seeds: Vec<u64> = (2001..2001 + seed_count as u64).collect();
+    json!({
+        "config": {
+            "idol": idol,
+            "deals": 1,
+            "exam_rollouts": 2,
+            "lesson_rollouts": 2,
+            "offer_rerolls": 2
+        },
+        "week": 13,
+        "stats": [780, 740, 820],
+        "stamina": 28,
+        "max_stamina": 38,
+        "p_points": 220,
+        "deck": [
+            "ステップの基本", "思考の基本", "視線の基本",
+            "眠気", "楽観的+", "情熱ターン+", "存在感+"
+        ],
+        "drinks": ["センブリソーダ"],
+        "items": [],
+        "rerolls_left": 2,
+        "midterm_score": 25000,
+        "midterm_rank": 2,
+        "seeds": seeds,
+        "workers": workers,
+        "effort": effort,
+        "choices": wide_event_choices()
+    })
+}
+
+/// 100% bit-exact `Effort::Lossless` parity with `SharedCaches` + LPT ordering against
+/// pre-Wave-10D goldens across 1-worker and 4-worker runs, including deliberately reversed
+/// choice price order so LPT actively reorders `active_reps`.
+#[test]
+fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
+    let Some(env) = load_env() else {
+        return;
+    };
+    let model = load_model();
+
+    let w8_4 = terminal::evaluate_with_model(
+        &env,
+        serde_json::from_value(w8_request(4)).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_report_sig(
+        "W8 none",
+        &w8_4,
+        3,
+        &[
+            (3, &[11961, 9404], 0, 4667098380810321920),
+            (1, &[8679, 10892], 0, 4666605249845264384),
+            (2, &[4425, 4497], 0, 4661626936072601600),
+            (0, &[4052, 4123], 0, 4661206922630791168),
+        ],
+    );
+
+    let w13_1 = terminal::evaluate_with_model(
+        &env,
+        serde_json::from_value(w13_shop_request(&env, 1, false)).unwrap(),
+        None,
+    )
+    .unwrap();
+    let w13_4 = terminal::evaluate_with_model(
+        &env,
+        serde_json::from_value(w13_shop_request(&env, 4, false)).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_reports_bit_exact("W13 shop lossless 1w vs 4w", &w13_1, &w13_4);
+    assert_report_sig(
+        "W13 none",
+        &w13_4,
+        3,
+        &[
+            (3, &[11719, 10517], 0, 4667337799467270144),
+            (1, &[11475, 10635], 0, 4667303164850995200),
+            (4, &[11158, 10882], 0, 4667283923397509120),
+            (5, &[9755, 10857], 0, 4666891397746393088),
+            (2, &[10215, 10327], 0, 4666872156292907008),
+            (0, &[10090, 10437], 0, 4666868033124302848),
+        ],
+    );
+
+    // Reversed prices (110, 100, 100, 75, 75, 0) forces LPT to completely invert `active_reps`
+    // and map results back to `out[orig_pos][local_seed]`.
+    let w13_rev_4 = terminal::evaluate_with_model(
+        &env,
+        serde_json::from_value(w13_shop_request(&env, 4, true)).unwrap(),
+        None,
+    )
+    .unwrap();
+    // Index mapping between forward and reversed choices:
+    // rev[0] == fwd[3] (card 110), rev[1] == fwd[5] (delete 100), rev[2] == fwd[4] (upgrade 100),
+    // rev[3] == fwd[2] (drink 75), rev[4] == fwd[1] (drink 75), rev[5] == fwd[0] (save 0).
+    for (rev_idx, fwd_idx) in [(0, 3), (1, 5), (2, 4), (3, 2), (4, 1), (5, 0)] {
+        let r_row = w13_rev_4.ranked.iter().find(|e| e.index == rev_idx).unwrap();
+        let f_row = w13_4.ranked.iter().find(|e| e.index == fwd_idx).unwrap();
+        assert_eq!(r_row.grades, f_row.grades, "LPT grade mismatch rev={rev_idx} fwd={fwd_idx}");
+        assert_eq!(r_row.passes, f_row.passes, "LPT passes mismatch rev={rev_idx} fwd={fwd_idx}");
+    }
+
+    let w17_4 = terminal::evaluate_with_model(
+        &env,
+        serde_json::from_value(w17_visit_request(4)).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_report_sig(
+        "W17 none",
+        &w17_4,
+        0,
+        &[
+            (0, &[10991, 10986], 0, 4667266606089371648),
+            (1, &[10831, 10817], 0, 4667176171257987072),
+        ],
+    );
+
+    let w17g_4 = terminal::evaluate_with_model(
+        &env,
+        serde_json::from_value(w17_greedy_request(4)).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_report_sig(
+        "W17_GREEDY none",
+        &w17g_4,
+        1,
+        &[
+            (1, &[11113, 10744], 0, 4667233620740538368),
+            (2, &[10764, 10746], 0, 4667138238106828800),
+            (0, &[10737, 10726], 0, 4667125318845202432),
+        ],
+    );
+
+    if let Some(m) = model.as_ref() {
+        let w8_m4 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(w8_request(4)).unwrap(),
+            Some(m),
+        )
+        .unwrap();
+        assert_report_sig(
+            "W8 model",
+            &w8_m4,
+            3,
+            &[
+                (3, &[9579, 9373], 0, 4666435100420866048),
+                (1, &[8754, 8735], 0, 4666032954043006976),
+                (2, &[4457, 4588], 0, 4661694556037709824),
+                (0, &[4090, 4187], 0, 4661272343572643840),
+            ],
+        );
+
+        let w13_m4 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(w13_shop_request(&env, 4, false)).unwrap(),
+            Some(m),
+        )
+        .unwrap();
+        assert_report_sig(
+            "W13 model",
+            &w13_m4,
+            4,
+            &[
+                (4, &[12153, 10861], 0, 4667551654478872576),
+                (1, &[12785, 10004], 0, 4667489806949810176),
+                (2, &[12002, 10776], 0, 4667486783292833792),
+                (5, &[11863, 10904], 0, 4667483759635857408),
+                (3, &[11863, 10763], 0, 4667445001850978304),
+                (0, &[9967, 10530], 0, 4666859786787094528),
+            ],
+        );
+
+        let w17_m1 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(w17_visit_request(1)).unwrap(),
+            Some(m),
+        )
+        .unwrap();
+        let w17_m4 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(w17_visit_request(4)).unwrap(),
+            Some(m),
+        )
+        .unwrap();
+        assert_reports_bit_exact("W17 model lossless 1w vs 4w", &w17_m1, &w17_m4);
+        assert_report_sig(
+            "W17 model",
+            &w17_m4,
+            0,
+            &[
+                (0, &[11014, 11005], 0, 4667278150961463296),
+                (1, &[10834, 10793], 0, 4667170398821941248),
+            ],
+        );
+
+        let w17g_m4 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(w17_greedy_request(4)).unwrap(),
+            Some(m),
+        )
+        .unwrap();
+        assert_report_sig(
+            "W17_GREEDY model",
+            &w17g_m4,
+            1,
+            &[
+                (1, &[11189, 11182], 0, 4667374907984707584),
+                (2, &[10737, 11185], 0, 4667251487804489728),
+                (0, &[10742, 10730], 0, 4667127792746364928),
+            ],
+        );
+    }
+}
+
+/// Verify `S1a -> S1b` two-step halving on wide (`> 14` choice) final-week and mid-campaign menus:
+/// - S1a-eliminated rows have `s1a_seeds` grades and exact paired stats vs Stage-1 baseline prefix
+/// - S1b-eliminated rows have `s1b_seeds` grades and exact paired stats vs full Stage-1 baseline
+/// - `stage1_survivors` matches Stage-2 entry count (`<= max_survivors`) and always keeps baseline 0
+/// - Stage 2 runs with `InnerPolicy::FastInner` for `Balanced`/`Fast` and `Full` for `High`/`Lossless`
+#[test]
+fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
+    let Some(env) = load_env() else {
+        return;
+    };
+    let idol = "葛城リーリヤ【Agitato】";
+
+    // Helper: run Stage-1 baseline choice alone under Screen policy to verify exact paired stats.
+    let run_s1_base = |mut base_val: Value, s1_seeds: usize, s1_deals: usize, mid: bool| -> Vec<f64> {
+        let obj = base_val.as_object_mut().unwrap();
+        obj.insert("effort".into(), json!("lossless"));
+        obj.insert("choices".into(), json!([{ "kind": "save" }]));
+        let seeds = obj.get("seeds").unwrap().as_array().unwrap()[..s1_seeds].to_vec();
+        obj.insert("seeds".into(), Value::Array(seeds));
+        if mid {
+            obj.insert("rerolls_left".into(), json!(0));
+        }
+        let cfg = obj.get_mut("config").unwrap().as_object_mut().unwrap();
+        cfg.insert("exam_rollouts".into(), json!(0));
+        cfg.insert("lesson_rollouts".into(), json!(0));
+        cfg.insert("deals".into(), json!(s1_deals));
+        let req: Request = serde_json::from_value(base_val).unwrap();
+        let rep = terminal::evaluate_with_inner_policy(&env, req, None, InnerPolicy::Screen).unwrap();
+        rep.ranked[0].grades.iter().map(|&g| f64::from(g)).collect()
+    };
+
+    // Helper: check exact bit-level paired_stats match against a reference baseline.
+    let matches_base = |row: &terminal::Estimate, ref_base: &[f64]| -> bool {
+        let scores: Vec<f64> = row.grades.iter().map(|&g| f64::from(g)).collect();
+        let k = scores.len().min(ref_base.len());
+        let (exp_mean, exp_delta, exp_wr, exp_se) = paired_stats(&scores[..k], &ref_base[..k]);
+        row.mean_grade.to_bits() == exp_mean.to_bits()
+            && row.delta_vs_base.to_bits() == exp_delta.to_bits()
+            && row.win_rate_vs_base.to_bits() == exp_wr.to_bits()
+            && row.paired_se_vs_base.to_bits() == exp_se.to_bits()
+    };
+
+    // Helper: verify S1a / S1b / Stage-2 elimination accounting and exact paired stats.
+    let verify_two_step = |label: &str,
+                           rep: &Report,
+                           s1_base: &[f64],
+                           s1a_seeds: usize,
+                           s1b_seeds: usize,
+                           s1a_max: usize,
+                           s1b_max: usize| {
+        let s1_surv = rep.stage1_survivors.expect("wide menu must trigger Stage 1");
+        assert!(
+            s1_surv <= s1b_max && s1_surv >= 2,
+            "{label}: stage1_survivors={s1_surv} out of expected 2..={s1b_max}"
+        );
+
+        let base_row = rep.ranked.iter().find(|e| e.index == 0).unwrap();
+        assert!(!base_row.eliminated, "{label}: baseline 0 must never be eliminated");
+        let s2_base: Vec<f64> = base_row.grades.iter().map(|&g| f64::from(g)).collect();
+
+        let mut n_s1a = 0usize;
+        let mut n_s1b = 0usize;
+        let mut n_s2_elim = 0usize;
+        let mut n_s2_final = 0usize;
+
+        // Recall `ranked` sorts non-eliminated first, then Stage-2 eliminated (`rep_stage2`),
+        // then Stage-1 eliminated (`!rep_stage2`). So the first `s1_surv` rows in `rep.ranked`
+        // are the exact Stage-2 entrants, and the remaining `20 - s1_surv` rows are the Stage-1
+        // eliminations (`S1a` with `s1a_seeds`, `S1b` with `s1b_seeds`).
+        for (rank_i, row) in rep.ranked.iter().enumerate() {
+            assert!(row.delta_vs_base.is_finite(), "{label}: non-finite delta");
+            assert!(
+                row.paired_se_vs_base >= 0.0 && row.paired_se_vs_base.is_finite(),
+                "{label}: invalid paired_se"
+            );
+            assert!(
+                (0.0..=1.0).contains(&row.win_rate_vs_base),
+                "{label}: invalid win_rate"
+            );
+            if rank_i < s1_surv {
+                assert!(
+                    matches_base(row, &s2_base),
+                    "{label}: Stage-2 row {} (seeds={}, elim={}) paired stats mismatch vs S2 baseline",
+                    row.index,
+                    row.seeds_evaluated,
+                    row.eliminated
+                );
+                if row.eliminated {
+                    n_s2_elim += 1;
+                } else {
+                    n_s2_final += 1;
+                }
+            } else {
+                assert!(row.eliminated, "{label}: Stage-1 cut row must be eliminated");
+                assert!(
+                    matches_base(row, s1_base),
+                    "{label}: Stage-1 row {} (seeds={}) paired stats mismatch vs S1 baseline prefix",
+                    row.index,
+                    row.seeds_evaluated
+                );
+                if row.seeds_evaluated == s1a_seeds {
+                    n_s1a += 1;
+                } else if row.seeds_evaluated == s1b_seeds {
+                    n_s1b += 1;
+                } else {
+                    panic!(
+                        "{label}: Stage-1 row {} has unexpected seeds_evaluated={} (expected {} or {})",
+                        row.index, row.seeds_evaluated, s1a_seeds, s1b_seeds
+                    );
+                }
+            }
+        }
+
+        let total_choices = rep.ranked.len();
+        assert!(
+            n_s1a >= total_choices - s1a_max,
+            "{label}: expected at least {} S1a eliminations (len={s1a_seeds}), got {n_s1a}",
+            total_choices - s1a_max
+        );
+        assert!(
+            n_s1b > 0,
+            "{label}: expected S1b eliminations (len={s1b_seeds}), got 0"
+        );
+        assert_eq!(
+            n_s2_elim + n_s2_final,
+            s1_surv,
+            "{label}: Stage-2 row count must equal stage1_survivors"
+        );
+        assert_eq!(
+            n_s1a + n_s1b + s1_surv,
+            total_choices,
+            "{label}: total choice accounting"
+        );
+    };
+
+    // 1. Final-week (W17) wide menu (16 choices, 14 seeds)
+    for (effort_str, expected_effort, s1a_seeds, s1b_seeds, s1_deals, s1a_max, s1b_max) in [
+        ("balanced", Effort::Balanced, 6usize, 12usize, 2usize, 14usize, 7usize),
+        ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize),
+    ] {
+        let req_val = wide_w17_request(idol, effort_str, 4, 14, 2);
+        let s1_base = run_s1_base(req_val.clone(), s1b_seeds, s1_deals, false);
+        assert_eq!(s1_base.len(), s1b_seeds);
+
+        let req: Request = serde_json::from_value(req_val).unwrap();
+        let rep = terminal::evaluate_with_model(&env, req, None).unwrap();
+        assert_eq!(rep.effort, expected_effort);
+        assert_eq!(rep.ranked.len(), 16);
+        assert!(rep.stage1_seconds >= 0.0 && rep.stage2_seconds >= 0.0);
+
+        verify_two_step(
+            &format!("W17 {effort_str}"),
+            &rep,
+            &s1_base,
+            s1a_seeds,
+            s1b_seeds,
+            s1a_max,
+            s1b_max,
+        );
+
+        // Top choice (index 1, +360 all stats) should win cleanly.
+        assert_eq!(rep.best_index, 1, "W17 {effort_str} should pick best choice");
+    }
+
+    // 2. Mid-campaign (W13) wide menu (16 choices, 8 seeds)
+    for (effort_str, expected_effort, s1a_seeds, s1b_seeds, s1_deals, s1a_max, s1b_max) in [
+        ("balanced", Effort::Balanced, 4usize, 8usize, 1usize, 14usize, 7usize),
+        ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize),
+    ] {
+        let req_val = wide_w13_request(idol, effort_str, 4, 8);
+        let s1_base = run_s1_base(req_val.clone(), s1b_seeds, s1_deals, true);
+        assert_eq!(s1_base.len(), s1b_seeds);
+
+        let req: Request = serde_json::from_value(req_val).unwrap();
+        let rep = terminal::evaluate_with_model(&env, req, None).unwrap();
+        assert_eq!(rep.effort, expected_effort);
+
+        verify_two_step(
+            &format!("W13 {effort_str}"),
+            &rep,
+            &s1_base,
+            s1a_seeds,
+            s1b_seeds,
+            s1a_max,
+            s1b_max,
+        );
+    }
+
+    // 3. Verify Stage-2 InnerPolicy wiring: Balanced/Fast -> FastInner, High/Lossless -> Full.
+    //    Use 3 choices (<= 6 so Stage 1 does not run) with offer_rerolls=2 on W8 so FastInner
+    //    (reroll pool_sample/draws <= 2, drink_reserve deals <= 2) is cleanly exercised in Stage 2.
+    for (effort_str, expected_s2_policy) in [
+        ("lossless", InnerPolicy::Full),
+        ("high", InnerPolicy::Full),
+        ("balanced", InnerPolicy::FastInner),
+        ("fast", InnerPolicy::FastInner),
+    ] {
+        let mut req_val = w8_request(2);
+        req_val.as_object_mut().unwrap().insert("effort".into(), json!(effort_str));
+        let rep_wired = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(req_val.clone()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let rep_explicit = terminal::evaluate_with_inner_policy(
+            &env,
+            serde_json::from_value(req_val).unwrap(),
+            None,
+            expected_s2_policy,
+        )
+        .unwrap();
+        assert_reports_bit_exact(
+            &format!("W8 {effort_str} Stage-2 InnerPolicy == {expected_s2_policy:?}"),
+            &rep_wired,
+            &rep_explicit,
+        );
+    }
+}
+
+/// Multi-worker determinism (`workers = 1` vs `workers = 4`) across ALL 4 effort tiers
+/// (`Lossless`, `High`, `Balanced`, `Fast`) and idol-/plan-agnostic execution across
+/// Sense (`センス`), Logic (`ロジック`), and Anomaly (`アノマリー`).
+#[test]
+fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
+    let Some(env) = load_env() else {
+        return;
+    };
+    let idol = "葛城リーリヤ【Agitato】";
+
+    // 1. All 4 effort tiers on a wide W17 menu (16 choices): 1w == 4w bit-exact.
+    for (effort, seeds) in [
+        ("lossless", 2usize),
+        ("high", 4usize),
+        ("balanced", 8usize),
+        ("fast", 8usize),
+    ] {
+        let r1 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(wide_w17_request(idol, effort, 1, seeds, 1)).unwrap(),
+            None,
+        )
+        .unwrap();
+        let r4 = terminal::evaluate_with_model(
+            &env,
+            serde_json::from_value(wide_w17_request(idol, effort, 4, seeds, 1)).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_reports_bit_exact(&format!("W17 wide {effort} 1w vs 4w"), &r1, &r4);
+    }
+
+    // 2. Plan-agnostic wide-menu S1a -> S1b -> S2 execution across Sense, Logic, and Anomaly.
+    for plan in ["センス", "ロジック", "アノマリー"] {
+        let plan_idol = first_idol_for_plan(&env, plan);
+        for effort in ["balanced", "fast"] {
+            let r4 = terminal::evaluate_with_model(
+                &env,
+                serde_json::from_value(wide_w17_request(&plan_idol, effort, 4, 8, 1)).unwrap(),
+                None,
+            )
+            .unwrap();
+            assert!(r4.stage1_survivors.is_some());
+            assert!(r4.ranked.iter().all(|e| e.mean_grade > 0.0));
+            assert!(!r4.ranked.iter().find(|e| e.index == 0).unwrap().eliminated);
+        }
+    }
+}
+
+fn build_realistic_wide_shop_choices(
+    env: &ProduceSimEnv,
+    plan: &str,
+    deck: &[&str],
+    drinks_held: &[&str],
+    max_choices: usize,
+) -> Vec<Value> {
+    let mut choices = vec![json!({ "kind": "save" })];
+
+    // Add realistic paid drinks from the plan / free pool
+    let mut shop_drinks: Vec<&String> = env
+        .drinks
+        .iter()
+        .filter(|(_, d)| d.plan == "free" || d.plan == plan)
+        .map(|(name, _)| name)
+        .collect();
+    shop_drinks.sort();
+    for (i, name) in shop_drinks.into_iter().take(4).enumerate() {
+        let price = 40 + (i as i32) * 15;
+        for slot in 0..drinks_held.len() {
+            if choices.len() >= max_choices {
+                break;
+            }
+            choices.push(json!({
+                "kind": "drink",
+                "name": name,
+                "index": slot,
+                "price": price
+            }));
+        }
+    }
+
+    // Add realistic paid shop cards from the plan
+    let mut shop_cards: Vec<&String> = env
+        .cards
+        .iter()
+        .filter(|(name, c)| {
+            c.plan == plan
+                && c.card_type != CardType::Trouble
+                && !name.ends_with("の基本")
+                && name.ends_with('+')
+        })
+        .map(|(name, _)| name)
+        .collect();
+    shop_cards.sort();
+    for (i, name) in shop_cards.into_iter().take(8).enumerate() {
+        if choices.len() >= max_choices {
+            break;
+        }
+        let price = 70 + ((i % 4) as i32) * 20;
+        choices.push(json!({
+            "kind": "card",
+            "name": name,
+            "price": price
+        }));
+    }
+
+    // Add paid upgrades and deletes for every eligible deck slot
+    for (idx, &card_name) in deck.iter().enumerate() {
+        if choices.len() < max_choices && terminal::can_upgrade(env, card_name) {
+            choices.push(json!({
+                "kind": "upgrade",
+                "index": idx,
+                "price": 100
+            }));
+        }
+    }
+    for (idx, &card_name) in deck.iter().enumerate() {
+        if choices.len() < max_choices
+            && env
+                .cards
+                .get(card_name)
+                .is_some_and(|c| c.card_type != CardType::Trouble)
+        {
+            choices.push(json!({
+                "kind": "delete",
+                "index": idx,
+                "price": 100
+            }));
+        }
+    }
+
+    choices
+}
+
+/// Matched release-mode benchmark (`Lossless` vs `Balanced` vs `Fast`) on realistic wide
+/// W13 and W17 `相談` shop menus with `q_v2.npz`, reporting wall time, Stage-1/Stage-2 breakdown,
+/// speedup, and true lossless EV regret.
+/// Run with:
+/// `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_wave10d_matched_lossless_balanced_fast -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_wave10d_matched_lossless_balanced_fast() {
+    let Some(env) = load_env() else {
+        eprintln!("missing GK_DATA");
+        return;
+    };
+    let model = load_model();
+    let deck = [
+        "ステップの基本",
+        "思考の基本",
+        "視線の基本",
+        "表現の基本",
+        "エキサイト",
+        "トークタイム",
+        "無自覚チャーム+",
+        "情熱ターン+",
+        "ハイタッチ+",
+        "眠気",
+    ];
+    let drinks = ["初星水", "アイスコーヒー", "ブーストエキス"];
+    let choices = build_realistic_wide_shop_choices(&env, "センス", &deck, &drinks, 32);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .min(16);
+
+    for (label, week, stats, deals, exam_r, lesson_r, n_seeds) in [
+        ("W13 wide shop", 13u32, [960, 740, 1080], 8usize, 64usize, 16usize, 16usize),
+        ("W17 wide shop", 17u32, [1420, 960, 1500], 8usize, 64usize, 16usize, 16usize),
+    ] {
+        let seeds: Vec<u64> = (5000..5000 + n_seeds as u64).collect();
+        let mk = |effort: &str| -> Request {
+            serde_json::from_value(json!({
+                "config": {
+                    "idol": "葛城リーリヤ【Agitato】",
+                    "deals": deals,
+                    "exam_rollouts": exam_r,
+                    "lesson_rollouts": lesson_r,
+                    "offer_rerolls": 2
+                },
+                "week": week,
+                "stats": stats,
+                "stamina": 28,
+                "max_stamina": 38,
+                "p_points": 220,
+                "deck": deck,
+                "drinks": drinks,
+                "items": [],
+                "rerolls_left": 2,
+                "midterm_score": 42000,
+                "midterm_rank": 1,
+                "seeds": seeds,
+                "workers": workers,
+                "effort": effort,
+                "choices": choices
+            }))
+            .unwrap()
+        };
+
+        let t0 = Instant::now();
+        let lossless = terminal::evaluate_with_model(&env, mk("lossless"), model.as_ref()).unwrap();
+        let loss_s = t0.elapsed().as_secs_f64();
+        let true_means: std::collections::HashMap<usize, f64> = lossless
+            .ranked
+            .iter()
+            .map(|e| (e.index, e.mean_grade))
+            .collect();
+        let loss_best_mean = true_means[&lossless.best_index];
+
+        eprintln!(
+            "\n=== {label} ({} choices, {} seeds, deals={}, exam={}, lesson={}, workers={}, model={}) ===",
+            choices.len(),
+            n_seeds,
+            deals,
+            exam_r,
+            lesson_r,
+            workers,
+            model.is_some()
+        );
+        eprintln!(
+            "  lossless : wall={loss_s:.3}s s1={:.3}s s2={:.3}s best={} true_ev={loss_best_mean:.1}",
+            lossless.stage1_seconds, lossless.stage2_seconds, lossless.best_index
+        );
+
+        for effort in ["balanced", "fast"] {
+            let t = Instant::now();
+            let rep = terminal::evaluate_with_model(&env, mk(effort), model.as_ref()).unwrap();
+            let wall = t.elapsed().as_secs_f64();
+            let pick_true = true_means[&rep.best_index];
+            let regret = loss_best_mean - pick_true;
+            eprintln!(
+                "  {effort:<8} : wall={wall:.3}s ({:.2}x) s1={:.3}s s2={:.3}s s1_surv={:?} best={} true_ev={pick_true:.1} regret={regret:+.1}",
+                loss_s / wall,
+                rep.stage1_seconds,
+                rep.stage2_seconds,
+                rep.stage1_survivors,
+                rep.best_index
+            );
+        }
+    }
+}
