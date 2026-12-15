@@ -36,9 +36,14 @@ def tile_evidence(frame: np.ndarray, tile: El) -> tuple[bool, bool] | None:
     return plus, dim
 
 
+def _strip_option_icon(text: str) -> str:
+    """Strip P-coin icon glyphs (`P`, `?`, `℗`, `©`, `®`) OCR'd onto option labels."""
+    return re.sub(r"^[P?℗©®]+", "", norm(text))
+
+
 def option_label(text: str) -> str:
-    """Drop the price. Keep the effect, sign and any explicit level for exact matching."""
-    return re.sub(r"P(?:ポイント)?\d+$", "", norm(text), flags=re.I)
+    """Drop the price and leading P-coin glyph. Keep the effect, sign and any explicit level."""
+    return re.sub(r"P(?:ポイント)?\d+$", "", _strip_option_icon(text), flags=re.I)
 
 
 def price_matches(v: View, control: El, cost: int, *, below: bool = False) -> bool:
@@ -172,9 +177,9 @@ def plan_menu(v, cs, st, result, frame, deals):
     for step in steps:
         expected = re.escape(norm(step["option_label"]))
         controls = [e for e in menu if e.kind=="button" and e.state in ("primary","dim")
-                    and re.fullmatch(rf"P?{expected}P?{step['cost']}", norm(e.text))]
+                    and re.fullmatch(rf"{expected}P?{step['cost']}", _strip_option_icon(e.text))]
         if not controls:
-            controls = [e for e in menu if e.kind=="text" and norm(e.text)==norm(step["option_label"])
+            controls = [e for e in menu if e.kind=="text" and _strip_option_icon(e.text)==norm(step["option_label"])
                         and [norm(x.text) for x in menu if x.centre[1]>e.centre[1] and norm(x.text).isdigit()
                              and e.box[0] <= x.centre[0] <= e.box[0]+e.box[2]] == [str(step["cost"])]]
         if len(controls)!=1 or controls[0].state=="dim" and step["cost"]<=st.p_points:
@@ -312,13 +317,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
-        options = [e for e in column if norm(e.text) in (norm(step["option_label"]), norm(step["option_label"])+"P") and e.state not in ("dim", "disabled")]
+        options = [e for e in column if _strip_option_icon(e.text) in (norm(step["option_label"]), norm(step["option_label"])+"P") and e.state not in ("dim", "disabled")]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
             merged = [e for e in column if e.kind == "button" and e.state == "primary"
                       and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
-                      and re.sub(r"\d+", "", norm(e.text)) == norm(step["option_label"])]
+                      and re.sub(r"\d+", "", _strip_option_icon(e.text)) == norm(step["option_label"])]
             if len(merged) == 1:
                 options, values = merged, [str(step["cost"])]
         if len(options) != 1 or values != [str(step["cost"])]:
