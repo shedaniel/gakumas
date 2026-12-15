@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from gk.agent.scene import View, norm
+from gk.agent.scene import El, View, norm
 from gk.exam import produce_master
 
 AXES = ("vo", "da", "vi")
@@ -108,20 +108,24 @@ def observation(v: View, idol: str) -> dict | None:
 
 async def missing_map_stats(run, view, state):
     """Read missing weekly values directly above aligned cap labels and growth percentages."""
+    from collections import Counter
     from statistics import median
     from gk.agent import produce, road
 
     if (view.dialog or not hasattr(run, "frame") or not view.find("行動を選択")
             or not view.find("P手帳") or not validated(state.growth_reading, state.idol)):
         return {}
-    rates = sorted([e for e in view.elements if re.fullmatch(r"\d{1,2}\.\d%", norm(e.text))],
+    rate_re = re.compile(r"(?:[^\d\s])?(\d{1,2}\.\d)%")
+    rates = sorted([e for e in view.elements if rate_re.fullmatch(norm(e.text))],
                    key=lambda e: e.centre[0])
     cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
-    caps = [e for e in view.all("text") if norm(e.text) in (str(cap), f"/{cap}")]
+    caps = [e for e in view.all("text")
+            if norm(e.text) in (str(cap), f"/{cap}")
+            or (len(norm(e.text)) == len(str(cap)) + 1 and norm(e.text).endswith(str(cap)))]
     if len(rates) != 3 or len(caps) not in (2, 3):
         return {}
     readings = state.growth_reading["growth_pct"]
-    if any(float(norm(e.text)[:-1]) != readings[k] for e, k in zip(rates, AXES)):
+    if any(float(rate_re.fullmatch(norm(e.text))[1]) != readings[k] for e, k in zip(rates, AXES)):
         return {}
     parsed = produce.parse_week_status(view)
     absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None
@@ -137,8 +141,8 @@ async def missing_map_stats(run, view, state):
             or any(abs(e.box[1] * height - top) > gap * .08 for e in caps)
             or any(min(abs(e.centre[0]*width - x) for x in xs) > gap * .25 for e in caps)):
         return {}
-    regions = {f"{i}-{scale}-{mask}": (round(xs[i]-gap*.21), round(top-gap*.30),
-               round(.69*gap), round(.31*gap), scale, mask)
+    regions = {f"{i}-{scale}-{mask}": (max(0, round(xs[i]-gap*.26)), round(top-gap*.30),
+               round(.74*gap), round(.31*gap), scale, mask)
                for i in absent for scale in (3, 4) for mask in (0, 1)}
     raw = await road.ocr_regions(run, frame, regions)
     result = {}
@@ -146,6 +150,48 @@ async def missing_map_stats(run, view, state):
         values = [int(norm(row[0]["text"])) for key, row in raw.items() if key.startswith(f"{i}-")
                   and len(row) == 1 and re.fullmatch(r"\d{2,4}", norm(row[0]["text"]))
                   and 0 < int(norm(row[0]["text"])) <= cap]
-        if len(values) >= 2 and len(set(values)) == 1:
+        cur = state.stats.get(AXES[i])
+        plausible = [v for v in values if cur is None or v >= cur]
+        if len(plausible) >= 2 and len(set(plausible)) == 1:
+            result[AXES[i]] = plausible[0]
+        elif len(values) >= 2 and len(set(values)) == 1:
             result[AXES[i]] = values[0]
+        elif values and Counter(values).most_common(1)[0][1] >= 3:
+            result[AXES[i]] = Counter(values).most_common(1)[0][0]
     return result
+
+
+def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
+    """Replace clipped or misread stat-column entries with verified multi-scale reads."""
+    if not recovered:
+        return view
+    rate_re = re.compile(r"(?:[^\d\s])?(\d{1,2}\.\d)%")
+    rates = sorted([e for e in view.elements if rate_re.fullmatch(norm(e.text))],
+                   key=lambda e: e.centre[0])
+    cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
+    caps = [e for e in view.all("text")
+            if norm(e.text) in (str(cap), f"/{cap}")
+            or (len(norm(e.text)) == len(str(cap)) + 1 and norm(e.text).endswith(str(cap)))]
+    if len(rates) != 3 or not caps:
+        return view
+    top = min(e.box[1] for e in caps)
+    drop: set[int] = set()
+    extra: list[El] = []
+    for i, key in enumerate(AXES):
+        if key not in recovered:
+            continue
+        rate = rates[i]
+        rx0, rx1 = rate.box[0] - 0.02, rate.box[0] + rate.box[2] + 0.05
+        for idx, e in enumerate(view.elements):
+            if not (rx0 <= e.centre[0] <= rx1 and top - 0.14 <= e.centre[1] <= top + 0.04):
+                continue
+            t = norm(e.text)
+            if t.isdigit() and int(t) != recovered[key] and e.centre[1] < top + 0.01:
+                drop.add(idx)
+            elif len(t) == len(str(cap)) + 1 and t.endswith(str(cap)) and t != f"/{cap}":
+                drop.add(idx)
+        cx = rate.centre[0]
+        extra.append(El("text", (cx - 0.04, top - 0.032, 0.08, 0.03), str(recovered[key])))
+        extra.append(El("text", (cx - 0.045, top, 0.09, 0.024), f"/{cap}"))
+    kept = [e for idx, e in enumerate(view.elements) if idx not in drop]
+    return View([*kept, *extra], view.ts)

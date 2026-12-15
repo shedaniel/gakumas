@@ -4424,8 +4424,10 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
     if state.terminal_version:
-        for axis, value in (await growth.missing_map_stats(r, v, state)).items():
+        recovered_stats = await growth.missing_map_stats(r, v, state)
+        for axis, value in recovered_stats.items():
             state._accept_stat(axis, value)
+        v = growth.apply_map_stats(v, recovered_stats)
     frame = None
     if hasattr(r, "frame") and v.all("tile") and any(
         "カスタマイズ" in e.text or "特別指導" in e.text.replace("别", "別") for e in v.elements

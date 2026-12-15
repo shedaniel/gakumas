@@ -282,13 +282,21 @@ async def scout(run, view, state, deals, guard):
             before = list(session["keys"])
             after = max(view.ts, time.time())
             await run.step("campaign simulation complete, checking fresh offers and balance")
-            fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
-            if fresh.ts <= after or guard.classify(fresh).dangerous:
-                raise Failed("unsafe or stale post-simulation screen")
-            session.update(fresh=True, keys=[])
-            trial = _trial_state(state)
-            checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
-            if (session["keys"] != before or checked["screen"] != report["screen"]
+            fresh = checked = None
+            for _ in range(6):
+                fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
+                if fresh.ts <= after or guard.classify(fresh).dangerous:
+                    raise Failed("unsafe or stale post-simulation screen")
+                after = fresh.ts
+                session.update(fresh=True, keys=[])
+                trial = _trial_state(state)
+                checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+                rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
+                if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
+                        and rec_kind.startswith("wait")):
+                    continue
+                break
+            if (not checked or session["keys"] != before or checked["screen"] != report["screen"]
                     or not checked.get("planned_tap")
                     or checked["planned_tap"]["label"] != report["planned_tap"]["label"]):
                 raise Failed("campaign offer changed during calculation")
