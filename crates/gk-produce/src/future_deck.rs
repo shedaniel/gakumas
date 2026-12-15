@@ -137,13 +137,21 @@ pub(super) fn shelf(s: &SimState, cards: &[String]) -> Vec<Action> {
         }) {
             continue;
         }
-        if let Some(price) = s
-            .env
-            .master
-            .consult_cost("delete", s.delete_count, None)
-            .filter(|p| *p > 0)
+        // Live W5/W8/W13/W17 相談 delete pickers exclude CardType::Trouble (e.g. 眠気);
+        // EventEffect::DeleteTrouble handles trouble deletion separately.
+        if s.env
+            .cards
+            .get(s.deck[index].as_str())
+            .is_some_and(|c| c.card_type != CardType::Trouble)
         {
-            out.push(Action::Remove { index, price });
+            if let Some(price) = s
+                .env
+                .master
+                .consult_cost("delete", s.delete_count, None)
+                .filter(|p| *p > 0)
+            {
+                out.push(Action::Remove { index, price });
+            }
         }
         if let Some(price) = s
             .env
@@ -582,4 +590,36 @@ pub(in crate::sim) fn train(s: &mut SimState, week: u32) -> (String, String) {
         edits.push(s.apply_edit(edit, rule));
     }
     ("特別指導".into(), edits.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shelf_excludes_trouble_cards_from_consult_remove() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let mut s = initial_state(&env, &ProduceSimConfig::default(), None, 7).unwrap();
+        s.p_points = 300;
+        let sleep_idx = s
+            .deck
+            .iter()
+            .position(|c| c == "眠気")
+            .expect("starter deck contains 眠気");
+        let actions = shelf(&s, &[]);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Remove { index, .. } if *index != sleep_idx)),
+            "non-trouble cards must remain removable on consult shelf"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, Action::Remove { index, .. } if *index == sleep_idx)),
+            "CardType::Trouble (眠気) must be excluded from consult shelf Action::Remove"
+        );
+    }
 }

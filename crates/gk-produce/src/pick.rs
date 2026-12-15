@@ -3332,13 +3332,58 @@ pub fn recommend_week_action(
             }
             // POLICY[WEEK-08] See docs/decision-policy.md.
             "class" => {
-                let s_key = stat.as_deref().unwrap_or_else(|| best_weighted_stat(weights));
-                let exp_gain = gain.unwrap_or(55.0);
-                let (mut val, eff_g, _) =
-                    stat_marginal_value(s_key, stats, caps, weights, exp_gain, hp_opt);
-                if let Some(v) = plan_value(single(s_key, exp_gain)) {
-                    val = v;
-                }
+                let exp_gain = gain.unwrap_or_else(|| {
+                    if is_legend {
+                        let phase = master
+                            .and_then(|m| m.week_schedule(week))
+                            .and_then(|s| s.event_phase.as_deref())
+                            .unwrap_or_else(|| {
+                                if week > midterm_week {
+                                    "final"
+                                } else if week >= 6 {
+                                    "middle"
+                                } else {
+                                    "early"
+                                }
+                            });
+                        STAT_PLAN_CLASS_GAIN
+                            .iter()
+                            .find(|(p, _)| *p == phase)
+                            .map(|&(_, g)| g)
+                            .unwrap_or(100.0)
+                    } else {
+                        55.0
+                    }
+                });
+                let eval_class_stat = |k: &str| {
+                    let (mut v, eff_g, _) =
+                        stat_marginal_value(k, stats, caps, weights, exp_gain, hp_opt);
+                    if let Some(pv) = plan_value(single(k, exp_gain)) {
+                        v = pv;
+                    }
+                    (v, eff_g)
+                };
+                let (s_key, val, eff_g) = if let Some(explicit) = stat.as_deref() {
+                    let (v, eg) = eval_class_stat(explicit);
+                    (explicit, v, eg)
+                } else if is_legend {
+                    // Legend 授業 presents all three stats (Vo/Da/Vi); price the best subject.
+                    let mut best_k = TYPES[0];
+                    let (mut best_v, mut best_eg) = eval_class_stat(best_k);
+                    for &k in &TYPES[1..] {
+                        let (v, eg) = eval_class_stat(k);
+                        if v > best_v {
+                            best_k = k;
+                            best_v = v;
+                            best_eg = eg;
+                        }
+                    }
+                    (best_k, best_v, best_eg)
+                } else {
+                    let k = best_weighted_stat(weights);
+                    let (v, eg) = eval_class_stat(k);
+                    (k, v, eg)
+                };
                 let mut sc = 80.0 + val;
                 reasons.push(format!("授業 {} (+{:.0})", s_key.to_uppercase(), eff_g));
                 if eff_cost > stamina {

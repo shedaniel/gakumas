@@ -99,6 +99,11 @@ enum Choice {
     Activity {
         name: String,
     },
+    Lesson {
+        stat: String,
+        #[serde(default)]
+        sp: bool,
+    },
     Training {
         index: usize,
         picks: Vec<usize>,
@@ -173,7 +178,7 @@ impl Choice {
             | Self::Delete { price, .. }
             | Self::Drink { price, .. } => *price == 0,
             Self::Activity { name } => name == "rest",
-            Self::Reroll { .. } | Self::Training { .. } => false,
+            Self::Reroll { .. } | Self::Training { .. } | Self::Lesson { .. } => false,
         }
     }
 
@@ -218,6 +223,16 @@ impl Choice {
                 .apply(s)?;
             }
             Self::Delete { index, price } => {
+                if *price > 0
+                    && s.deck.get(*index).is_some_and(|name| {
+                        s.env
+                            .cards
+                            .get(name.as_str())
+                            .is_some_and(|c| c.card_type == CardType::Trouble)
+                    })
+                {
+                    return Err(invalid("trouble card is non-deletable in consult"));
+                }
                 Action::Remove {
                     index: *index,
                     price: *price,
@@ -241,6 +256,23 @@ impl Choice {
                         }
                         _ => return Err(invalid("unavailable final venue")),
                     }
+                } else if steps.iter().any(|x| x == "school") {
+                    match name.as_str() {
+                        "class" => {
+                            s.execute_school_week(week);
+                        }
+                        "rest" if s.stamina < s.max_stamina && s.rests_left() > 0 => {
+                            s.execute_activity(week, activity::Venue::Rest, None)?;
+                        }
+                        _ => return Err(invalid("unavailable school venue")),
+                    }
+                } else if steps.iter().any(|x| x == "legend_lesson") {
+                    match name.as_str() {
+                        "rest" if s.stamina < s.max_stamina && s.rests_left() > 0 => {
+                            s.execute_activity(week, activity::Venue::Rest, None)?;
+                        }
+                        _ => return Err(invalid("unavailable lesson venue")),
+                    }
                 } else {
                     let venue = activity::menu(s, steps, false)?
                         .into_iter()
@@ -248,6 +280,18 @@ impl Choice {
                         .ok_or_else(|| invalid("unavailable venue"))?;
                     s.execute_activity(week, venue, None)?;
                 }
+            }
+            Self::Lesson { stat, sp } => {
+                let steps = &s
+                    .env
+                    .master
+                    .week_schedule(week)
+                    .ok_or_else(|| invalid("missing schedule"))?
+                    .steps;
+                if !steps.iter().any(|x| x == "legend_lesson") {
+                    return Err(invalid("unavailable lesson week"));
+                }
+                s.execute_observed_lesson(week, stat, *sp)?;
             }
             Self::Training {
                 index,
@@ -323,6 +367,10 @@ enum CanonicalChoice {
     },
     Activity {
         name: String,
+    },
+    Lesson {
+        stat: String,
+        sp: bool,
     },
     Training {
         index: usize,
@@ -464,7 +512,14 @@ impl Request {
                 }
             }
             Choice::Delete { index: idx, price } => {
-                if *idx >= observed.deck.len() || !(0..=observed.p_points).contains(price) {
+                if *idx >= observed.deck.len()
+                    || !(0..=observed.p_points).contains(price)
+                    || (*price > 0
+                        && env
+                            .cards
+                            .get(observed.deck[*idx].as_str())
+                            .is_some_and(|c| c.card_type == CardType::Trouble))
+                {
                     return None;
                 }
                 CanonicalChoice::Delete {
@@ -473,6 +528,19 @@ impl Request {
                 }
             }
             Choice::Activity { name } => CanonicalChoice::Activity { name: name.clone() },
+            Choice::Lesson { stat, sp } => {
+                let is_lesson_week = env
+                    .master
+                    .week_schedule(observed.week)
+                    .is_some_and(|sc| sc.steps.iter().any(|x| x == "legend_lesson"));
+                if !is_lesson_week || !matches!(stat.as_str(), "vo" | "da" | "vi") {
+                    return None;
+                }
+                CanonicalChoice::Lesson {
+                    stat: stat.clone(),
+                    sp: *sp,
+                }
+            }
             Choice::Training {
                 index: idx,
                 picks,
@@ -846,6 +914,7 @@ struct Stage1Spec {
     exam_rollouts: usize,
     lesson_rollouts: usize,
     inner_deals: usize,
+    disable_future_rerolls: bool,
     keep_top: usize,
     se_margin: f64,
     max_survivors: usize,
@@ -884,10 +953,11 @@ fn effective_lesson_rollouts(cfg: &ProduceSimConfig) -> usize {
 }
 
 // POLICY[TERM-01] Stage-1 CRN proxy screening, Stage-2 rollout scaling, and paired racing schedules.
-fn tier_plan(r: &Request) -> TierPlan {
+fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
     let base_exam = effective_exam_rollouts(&r.config);
     let base_lesson = effective_lesson_rollouts(&r.config);
     let base_deals = r.config.deals.max(1);
+    let mid_campaign = r.week + 1 < final_week;
 
     match r.effort {
         Effort::Lossless => TierPlan {
@@ -910,6 +980,7 @@ fn tier_plan(r: &Request) -> TierPlan {
                 exam_rollouts: base_exam.min(16),
                 lesson_rollouts: base_lesson.min(8),
                 inner_deals: base_deals.min(4),
+                disable_future_rerolls: false,
                 keep_top: 10,
                 se_margin: 2.5,
                 max_survivors: 16,
@@ -938,10 +1009,11 @@ fn tier_plan(r: &Request) -> TierPlan {
             TierPlan {
                 stage1: Some(Stage1Spec {
                     min_unique_choices: 6,
-                    max_seeds: 16,
+                    max_seeds: if mid_campaign { 8 } else { 16 },
                     exam_rollouts: 0,
                     lesson_rollouts: 0,
-                    inner_deals: base_deals.min(4),
+                    inner_deals: base_deals.min(if mid_campaign { 2 } else { 4 }),
+                    disable_future_rerolls: mid_campaign,
                     keep_top: 6,
                     se_margin: 1.5,
                     max_survivors: 8,
@@ -965,10 +1037,11 @@ fn tier_plan(r: &Request) -> TierPlan {
             TierPlan {
                 stage1: Some(Stage1Spec {
                     min_unique_choices: 6,
-                    max_seeds: 12,
+                    max_seeds: if mid_campaign { 8 } else { 12 },
                     exam_rollouts: 0,
                     lesson_rollouts: 0,
-                    inner_deals: base_deals.min(3),
+                    inner_deals: base_deals.min(if mid_campaign { 2 } else { 3 }),
+                    disable_future_rerolls: mid_campaign,
                     keep_top: 4,
                     se_margin: 0.0,
                     max_survivors: 5,
@@ -1196,7 +1269,7 @@ pub fn evaluate_with_model(
     let mut observed = r.observed(env, model)?;
     observed.prepare_battle_pool();
     let (rep_of, unique_reps) = r.equivalence_classes(&observed);
-    let plan = tier_plan(&r);
+    let plan = tier_plan(&r, env.master.final_week());
 
     let n = r.choices.len();
     let total_seeds = r.seeds.len();
@@ -1219,6 +1292,11 @@ pub fn evaluate_with_model(
             s1_obs.exam_rollouts = Some(s1.exam_rollouts);
             s1_obs.lesson_rollouts = Some(s1.lesson_rollouts);
             s1_obs.deals = s1.inner_deals;
+            if s1.disable_future_rerolls
+                && !r.choices.iter().any(|c| matches!(c, Choice::Reroll { .. }))
+            {
+                s1_obs.rerolls_left = 0;
+            }
             let s1_worlds = build_worlds(env, &r, &s1_obs, s1_seeds)?;
             let s1_out = run_batch(&r, &s1_worlds, 0..s1_seeds, &unique_reps, r.workers)?;
             let mut s1_grades: Vec<Vec<i32>> = vec![Vec::new(); n];
@@ -1859,6 +1937,7 @@ mod tests {
             exam_rollouts: 0,
             lesson_rollouts: 0,
             inner_deals: 4,
+            disable_future_rerolls: false,
             keep_top: 4,
             se_margin: 1.5,
             max_survivors: 6,
@@ -1986,5 +2065,49 @@ mod tests {
             assert!(non_elim.windows(2).all(|w| w[0].mean_grade >= w[1].mean_grade));
             assert_eq!(rep.ranked[0].index, rep.best_index);
         }
+    }
+
+    #[test]
+    fn mid_campaign_tier_plan_scales_stage1_while_preserving_w17_and_lossless() {
+        let make = |week: u32, effort: &str| -> Request {
+            serde_json::from_value(json!({
+                "config": {"deals": 32, "exam_rollouts": 128},
+                "week": week,
+                "stats": [630, 832, 973],
+                "max_stamina": 45,
+                "stamina": 40,
+                "p_points": 200,
+                "deck": ["ステップの基本", "視線の基本", "眠気", "楽観的+", "情熱ターン+", "存在感+"],
+                "items": [],
+                "drinks": [],
+                "midterm_score": 14442,
+                "midterm_rank": 3,
+                "seeds": (5000..5032).collect::<Vec<u64>>(),
+                "effort": effort,
+                "choices": [{"kind": "save"}]
+            }))
+            .unwrap()
+        };
+
+        let w13_bal = tier_plan(&make(13, "balanced"), 18);
+        let s1_w13 = w13_bal.stage1.expect("Balanced has Stage 1");
+        assert_eq!(s1_w13.max_seeds, 8);
+        assert_eq!(s1_w13.inner_deals, 2);
+        assert!(s1_w13.disable_future_rerolls);
+        assert_eq!(s1_w13.exam_rollouts, 0);
+        assert_eq!(s1_w13.lesson_rollouts, 0);
+        assert_eq!(w13_bal.stage2_deals, 6);
+        assert_eq!(w13_bal.stage2_exam_rollouts, Some(32));
+
+        let w17_bal = tier_plan(&make(17, "balanced"), 18);
+        let s1_w17 = w17_bal.stage1.expect("W17 Balanced has Stage 1");
+        assert_eq!(s1_w17.max_seeds, 16);
+        assert_eq!(s1_w17.inner_deals, 4);
+        assert!(!s1_w17.disable_future_rerolls);
+
+        let w13_loss = tier_plan(&make(13, "lossless"), 18);
+        assert!(w13_loss.stage1.is_none());
+        assert_eq!(w13_loss.stage2_deals, 32);
+        assert_eq!(w13_loss.stage2_exam_rollouts, Some(128));
     }
 }

@@ -3279,7 +3279,41 @@ impl<'a> SimState<'a> {
         let chosen_idx = stat_idx(&chosen_stat);
         let is_sp = sp_flags[chosen_idx];
         let ls = specs[chosen_idx].clone().expect("checked");
+        self.execute_lesson(week, &chosen_stat, chosen_idx, is_sp, ls)
+    }
 
+    fn execute_observed_lesson(
+        &mut self,
+        week: u32,
+        stat: &str,
+        sp: bool,
+    ) -> Result<(String, String), ProduceError> {
+        if !matches!(stat, "vo" | "da" | "vi") {
+            return Err(ProduceError::InvalidConfig(format!(
+                "terminal: invalid lesson stat `{stat}`"
+            )));
+        }
+        let ls = self
+            .env
+            .master
+            .lesson_spec(Some(week), sp, Some(&self.info.family), None)
+            .or_else(|| self.env.master.lesson_spec(Some(week), sp, None, None))
+            .ok_or_else(|| {
+                ProduceError::InvalidConfig(format!(
+                    "terminal: missing lesson spec for week {week} sp={sp}"
+                ))
+            })?;
+        Ok(self.execute_lesson(week, stat, stat_idx(stat), sp, ls))
+    }
+
+    fn execute_lesson(
+        &mut self,
+        week: u32,
+        chosen_stat: &str,
+        chosen_idx: usize,
+        is_sp: bool,
+        ls: crate::master::LessonSpec,
+    ) -> (String, String) {
         let eff_perfect = (ls.perfect_score + self.challenge.lesson_limit_up) as i64;
         let eff_clear = ls.clear_score as i64;
         let events = compile_gimmicks(&ls.gimmicks);
@@ -3305,7 +3339,7 @@ impl<'a> SimState<'a> {
                 0,
                 None,
             );
-            if !self.projecting && !self.drinks.is_empty() {
+            if !self.projecting && !self.drinks.is_empty() && self.lesson_rollouts != Some(0) {
                 // Separate seed stream so forecasting never changes the actual
                 // rewards or the coupled draws for subsequent picker decisions.
                 let opts = RolloutOptions {
@@ -3473,8 +3507,10 @@ impl<'a> SimState<'a> {
             if let Some(stock) = shelf {
                 if !afford_drinks.is_empty() {
                     let quotes = shop_replay::price_drinks(self, &afford_drinks, opts, stock.mode)?;
-                    if let Some(top) = quotes.iter().filter(|q| q.delta > 0.0)
-                        .max_by(|a, b| a.delta.total_cmp(&b.delta))
+                    if let Some(top) = quotes
+                        .iter()
+                        .filter(|q| q.delta - q.se > 0.0)
+                        .max_by(|a, b| (a.delta - a.se).total_cmp(&(b.delta - b.se)))
                     {
                         let mut held = self.drinks.clone();
                         if let Some(i) = top.replace_slot {
@@ -3483,7 +3519,12 @@ impl<'a> SimState<'a> {
                             held.push(top.name.clone());
                         }
                         drink_result = Some(held);
-                        best_kind = Some(("drink", top.name.clone(), stock.drinks[&top.name], top.delta));
+                        best_kind = Some((
+                            "drink",
+                            top.name.clone(),
+                            stock.drinks[&top.name],
+                            top.delta - top.se,
+                        ));
                     }
                 }
             } else if !afford_drinks.is_empty() {
@@ -3498,14 +3539,24 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
-                    if let Some(top) = dr.into_iter().find(|x| x.candidate.is_some()) {
-                        if top.delta_vs_base > 0.0 {
-                            let name = top.candidate.unwrap();
-                            let r = self.env.drinks.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
-                            let price = self.drink_price(r);
-                            drink_result = Some(top.resulting_drinks);
-                            best_kind = Some(("drink", name, price, top.delta_vs_base));
-                        }
+                    if let Some(top) = dr
+                        .into_iter()
+                        .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                        .max_by(|a, b| {
+                            (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                        })
+                    {
+                        let lcb = top.delta_vs_base - top.se;
+                        let name = top.candidate.unwrap();
+                        let r = self
+                            .env
+                            .drinks
+                            .get(&name)
+                            .map(|x| x.rarity.as_str())
+                            .unwrap_or("SR");
+                        let price = self.drink_price(r);
+                        drink_result = Some(top.resulting_drinks);
+                        best_kind = Some(("drink", name, price, lcb));
                     }
                 }
             }
@@ -3535,15 +3586,25 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
-                    if let Some(top) = cr.into_iter().find(|x| x.candidate.is_some()) {
-                        if top.delta_vs_base > 0.0
-                            && best_kind.as_ref().is_none_or(|b| top.delta_vs_base > b.3)
-                        {
+                    if let Some(top) = cr
+                        .into_iter()
+                        .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                        .max_by(|a, b| {
+                            (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                        })
+                    {
+                        let lcb = top.delta_vs_base - top.se;
+                        if best_kind.as_ref().is_none_or(|b| lcb > b.3) {
                             let name = top.candidate.unwrap();
-                            let r = self.env.cards.get(&name).map(|x| x.rarity.as_str()).unwrap_or("SR");
+                            let r = self
+                                .env
+                                .cards
+                                .get(&name)
+                                .map(|x| x.rarity.as_str())
+                                .unwrap_or("SR");
                             let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
                             let price = shelf.map_or(price, |s| s.cards[&name]);
-                            best_kind = Some(("card", name, price, top.delta_vs_base));
+                            best_kind = Some(("card", name, price, lcb));
                         }
                     }
                 }
@@ -3566,19 +3627,24 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
-                    if let Some(top) = ur.first() {
-                        if top.delta_vs_base > 0.0
-                            && best_kind.as_ref().is_none_or(|b| top.delta_vs_base > b.3)
-                        {
-                            if let Some(ref name) = top.candidate {
-                                best_kind = Some(("upgrade", name.clone(), up_cost, top.delta_vs_base));
+                    if let Some(top) = ur
+                        .into_iter()
+                        .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                        .max_by(|a, b| {
+                            (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                        })
+                    {
+                        let lcb = top.delta_vs_base - top.se;
+                        if best_kind.as_ref().is_none_or(|b| lcb > b.3) {
+                            if let Some(name) = top.candidate {
+                                best_kind = Some(("upgrade", name, up_cost, lcb));
                             }
                         }
                     }
                 }
             }
 
-            // 4. Delete (max 1 per visit, keep deck > 6)
+            // 4. Delete (max 1 per visit, keep deck > 6; CardType::Trouble is non-deletable in 相談)
             let del_cost = self
                 .env
                 .master
@@ -3586,22 +3652,40 @@ impl<'a> SimState<'a> {
                 .unwrap_or(100 + 25 * self.delete_count);
             let del_cost = shelf.map_or(del_cost, |s| s.delete);
             if !used_delete && self.p_points >= del_cost && self.deck.len() > 6 {
-                if let Ok(dlr) = rank_deletes(
-                    &spec,
-                    None,
-                    true,
-                    &self.env.cards,
-                    &self.env.drinks,
-                    Some(&self.env.master),
-                    opts,
-                    self.model,
-                ) {
-                    if let Some(top) = dlr.into_iter().find(|x| x.candidate.is_some()) {
-                        if top.delta_vs_base > 0.0
-                            && best_kind.as_ref().is_none_or(|b| top.delta_vs_base > b.3)
+                let removable: Vec<String> = self
+                    .deck
+                    .iter()
+                    .filter(|c| {
+                        self.env
+                            .cards
+                            .get(c.as_str())
+                            .is_some_and(|card| card.card_type != CardType::Trouble)
+                    })
+                    .cloned()
+                    .collect();
+                if !removable.is_empty() {
+                    if let Ok(dlr) = rank_deletes(
+                        &spec,
+                        Some(&removable),
+                        true,
+                        &self.env.cards,
+                        &self.env.drinks,
+                        Some(&self.env.master),
+                        opts,
+                        self.model,
+                    ) {
+                        if let Some(top) = dlr
+                            .into_iter()
+                            .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                            .max_by(|a, b| {
+                                (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                            })
                         {
-                            let name = top.candidate.unwrap();
-                            best_kind = Some(("delete", name, del_cost, top.delta_vs_base));
+                            let lcb = top.delta_vs_base - top.se;
+                            if best_kind.as_ref().is_none_or(|b| lcb > b.3) {
+                                let name = top.candidate.unwrap();
+                                best_kind = Some(("delete", name, del_cost, lcb));
+                            }
                         }
                     }
                 }
