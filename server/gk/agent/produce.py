@@ -8384,6 +8384,89 @@ def _rollback_dropped_training_tap(data_dir: Path, state: ProduceState, source: 
     return True
 
 
+def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceState, v: View) -> bool:
+    """Roll back an unreceipted confirm_customize after Title/reopen if step-0 evidence & live grid agree."""
+    from copy import deepcopy
+    import hashlib
+    from gk.agent import training_debit
+
+    reopened = bool(
+        getattr(state, "_reopened_from_title", False)
+        or any(_clean((ev.get("planned_tap") or {}).get("label") or "") in _REOPEN_LABELS for ev in state.history)
+    )
+    if not reopened:
+        return False
+    cs = parse_consult_screen(v)
+    if (not cs.is_tokubetsu_shido or cs.is_custom_picker or cs.is_customize_confirm
+            or cs.customize_el is None or cs.customize_el.state != "dim" or cs.p_points is None):
+        return False
+    if any(
+        ev.get("planned_tap") and _clean((ev["planned_tap"] or {}).get("label") or "") not in _REOPEN_LABELS
+        for ev in state.history
+    ):
+        return False
+    last_ev = next((ev for ev in reversed(state.prior_history) if ev.get("planned_tap")), None)
+    if not last_ev or last_ev.get("week") != state.week or last_ev.get("screen") != "consult":
+        return False
+    last = (last_ev.get("recommendation") or {}).get("best") or {}
+    if not last_ev.get("training") or last.get("kind") != "confirm_customize":
+        return False
+    name = last.get("target")
+    variant = last.get("variant")
+    cost = last.get("cost")
+    if (not name or not isinstance(variant, Mapping) or type(cost) is not int or cost <= 0
+            or name in state.custom_receipts or state.custom_cards.get(name) != dict(variant)
+            or cs.p_points != state.p_points + cost):
+        return False
+    parent_id = state.campaign_parent
+    if not parent_id or Path(parent_id).name != parent_id:
+        return False
+    run_path = data_dir / "produce" / "runs" / f"{parent_id}.json"
+    ev_path = data_dir / "produce" / "evidence" / parent_id / "events.jsonl"
+    if not run_path.is_file() or not ev_path.is_file():
+        return False
+    raw_bytes = run_path.read_bytes()
+    lines = [ln for ln in ev_path.read_text().splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+    rows = [json.loads(ln) for ln in lines]
+    if (any(r.get("seq") != i + 1 for i, r in enumerate(rows))
+            or rows[0].get("event") != "start" or rows[0].get("run_id") != parent_id
+            or rows[0].get("mode") != "full" or rows[0].get("version") != 1
+            or rows[-1].get("event") != "end" or rows[-1].get("run_id") != parent_id
+            or rows[-1].get("run_sha256") != hashlib.sha256(raw_bytes).hexdigest()):
+        return False
+    ckpt = next((r for r in rows if r.get("event") == "checkpoint" and r.get("step") == 0), None)
+    if not ckpt:
+        return False
+    snap = ckpt.get("snapshot") or {}
+    if snap.get("p_points") != cs.p_points:
+        return False
+    prev_count = int(snap.get("tokubetsu_customize_count") or 0)
+    remaining = {int(m[1]) for e in v.elements
+                 if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))}
+    if remaining != {TOKUBETSU_MAX_PER_VISIT - prev_count}:
+        return False
+    state.p_points = cs.p_points
+    state.custom_cards = deepcopy(snap.get("custom_cards") or {})
+    state.custom_card_slots = deepcopy(snap.get("custom_card_slots") or {})
+    state.custom_receipts = deepcopy(snap.get("custom_receipts") or {})
+    state.tokubetsu_customize_count = prev_count
+    state.tokubetsu_target_card = None
+    state.tokubetsu_selected_slot = None
+    state.tokubetsu_target_option = None
+    state.tokubetsu_pending_variant = None
+    state.tokubetsu_pending_cost = None
+    while state.prior_history:
+        tail = state.prior_history[-1]
+        if tail.get("week") == state.week and tail.get("screen") == "consult":
+            state.prior_history.pop()
+        else:
+            break
+    state._reopened_from_title = False
+    return True
+
+
 def _restore_training_menu(data_dir, state, source, views):
     """Restore only the selected training card. Payment authority never survives a restart."""
     campaign_state.restore(data_dir, state, expected_id=source)
@@ -8700,7 +8783,7 @@ async def produce_play(r: Run) -> str:
                 opening="recovered_shop"
             except (ValueError,KeyError,TypeError) as exc:
                 return f"stopped safely: incomplete result receipt ({exc})"
-        elif campaign_id and (day_reset.interruption(first_view) or (
+        elif campaign_id and (day_reset.interruption(first_view) or day_reset.is_title(first_view) or (
                 Path(campaign_id).name==campaign_id and
                 (data_dir/"produce"/"reviews"/(campaign_id+".rollover.json")).exists())):
             try:
@@ -8888,6 +8971,9 @@ async def produce_play(r: Run) -> str:
                     state=state,
                     data_dir=data_dir,
                 )
+
+            if not dry_run and not v.dialog:
+                _reconcile_unreceipted_training_after_reopen(data_dir, state, v)
 
             if state.retry_entry and (any(_clean(e.text)=="再挑戦確認" for e in v.elements)
                     or inspect_produce_screen(v,guard=guard).kind=="exam_ranking") and not (

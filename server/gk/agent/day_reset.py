@@ -76,7 +76,7 @@ def step(v):
         return "login",bonuses[0]
     if v.dialog:
         return None
-    choices=[e for e in v.elements if norm(e.text).upper().strip("+◇✦◆・⋆*") in
+    choices=[e for e in v.elements if norm(e.text).upper().strip("+◇✦◆・⋆*/") in
              ("タップしてスタート","TAPTOSTART","タップでスタート")]
     if len(choices)==1 and is_title(v):
         return "title",choices[0]
@@ -103,8 +103,9 @@ async def recover(r,root,st,guard,source,view):
     if mark.exists():
         if json.loads(mark.read_text())!=info:
             raise ValueError("day-change checkpoint differs")
-    elif not interruption(view):
+    elif not (interruption(view) or (not is_final and is_title(view))):
         raise ValueError("expected exact day-change screen")
+    st._reopened_from_title = True
     sent=set()
     login_taps=0
     blank=0
@@ -147,22 +148,31 @@ async def recover(r,root,st,guard,source,view):
                 or kind in ("result","exam_ranking")
                 or (
                     not is_final
-                    and kind in ("week_schedule","event_choice","card_pick","drink_pick",
+                    and (
+                        kind in ("week_schedule","event_choice","card_pick","drink_pick",
                                  "popup_reward","upgrade_pick","change_pick")
+                        or (kind == "consult" and p.parse_consult_screen(view).is_tokubetsu_shido)
+                    )
                     and not p._has_system_interrupt_text(view)
                 )
             ):
                 return view
+            downloading = p._has_loading_text(view) or any(
+                t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ")
+            )
             if (
                 view.elements
-                and not p._has_loading_text(view)
+                and not downloading
                 and not p._is_loading_or_transition_scene(view)
                 and not is_title(view)
             ):
                 blank+=1
                 if blank>=10:
                     raise ValueError("unrecognized daily transition")
-        view=await r.scene(lambda v:v.ts>view.ts,"wait for same final after daily change",timeout=18)
+        wait_s = 30 if p._has_loading_text(view) or any(
+            t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ")
+        ) else 18
+        view=await r.scene(lambda v:v.ts>view.ts,"wait for same final after daily change",timeout=wait_s)
     raise ValueError("daily transition unresolved")
 
 

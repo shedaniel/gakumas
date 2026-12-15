@@ -718,6 +718,7 @@ def test_rollback_dropped_confirm_customize_segment(tmp_path):
 
     seg_hist = [
         {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "training": {"budget": 370, "deck_size": 21},
          "recommendation": {"best": {"kind": "confirm_customize", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
          "planned_tap": {"label": "実行する", "point": [0.697, 0.907]}},
         {"screen": "consult", "week": 9, "dry_run": False, "p_points": 300,
@@ -785,3 +786,85 @@ def test_rollback_dropped_confirm_customize_segment(tmp_path):
         st_bad = produce.ProduceState("resumed-bad", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
         with pytest.raises(ValueError):
             produce._restore_training_menu(tmp_path, st_bad, seg_id, (modal_view(400.0), modal_view(401.0)))
+
+
+def test_reconcile_unreceipted_training_after_reopen(tmp_path):
+    import hashlib
+
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    parent_id = "20261215-reopen-parent"
+    variant = {"effects": [{"kind": "add", "to": "元気+9", "after": "集中+5"}], "source": "master", "picks": ["元気追加"], "pick_counts": [0, 1, 0]}
+
+    prior_hist = [
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "special_guidance"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "week_schedule", "week": 9, "dry_run": False, "recommendation": {"kind": "confirm_selected"}, "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]}},
+        {"screen": "consult", "week": 9, "dry_run": False, "p_points": 370,
+         "training": {"budget": 370, "deck_size": 21},
+         "recommendation": {"best": {"kind": "confirm_customize", "target": "ひと呼吸+", "option": "元気追加", "cost": 70, "variant": variant}},
+         "planned_tap": {"label": "実行する", "point": [0.697, 0.907]}},
+    ]
+    parent_doc = produce.ProduceState(
+        run_id=parent_id, scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス",
+        dry_run=False, week=9, p_points=300, deck=["無自覚チャーム+", "ひと呼吸+"],
+        custom_cards={"ひと呼吸+": variant}, custom_card_slots={"ひと呼吸+": [4, 7]}, tokubetsu_customize_count=1,
+    ).to_dict()
+    parent_doc["status"] = "stopped"
+    parent_doc["history"] = prior_hist
+    raw_bytes = json.dumps(parent_doc, ensure_ascii=False).encode("utf-8")
+    (runs_dir / f"{parent_id}.json").write_bytes(raw_bytes)
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+
+    ev_dir = tmp_path / "produce" / "evidence" / parent_id
+    ev_dir.mkdir(parents=True)
+
+    def write_ev(end_sha=sha):
+        rows = [
+            {"seq": 1, "event": "start", "run_id": parent_id, "mode": "full", "version": 1},
+            {"seq": 2, "event": "checkpoint", "step": 0, "snapshot": {"p_points": 370, "custom_cards": {}, "custom_card_slots": {}, "custom_receipts": {}, "tokubetsu_customize_count": 0}},
+            {"seq": 3, "event": "end", "run_id": parent_id, "status": "stopped", "run_sha256": end_sha, "dropped": 0},
+        ]
+        (ev_dir / "events.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+
+    write_ev()
+
+    def make_state(*, reopened=True, receipted=False):
+        st = produce.ProduceState(
+            run_id="cur", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス",
+            dry_run=False, week=9, p_points=300, deck=["無自覚チャーム+", "ひと呼吸+"],
+            custom_cards={"ひと呼吸+": dict(variant)}, custom_card_slots={"ひと呼吸+": [4, 7]}, tokubetsu_customize_count=1,
+        )
+        st.campaign_origin = "orig-1"
+        st.campaign_parent = parent_id
+        st.prior_history = [dict(h) for h in prior_hist]
+        st.custom_receipts = {"ひと呼吸+": {"variant": dict(variant), "slot": [4, 7], "copies": 1}} if receipted else {}
+        st._reopened_from_title = reopened
+        return st
+
+    def grid_view(pts=370, rem=2):
+        return produce._as_view({"ts": 100.0, "elements": [
+            {"kind": "button", "state": "secondary", "text": "特別指導", "box": [0.04, 0.02, 0.2, 0.08]},
+            {"kind": "button", "state": "secondary", "text": str(pts), "box": [0.39, 0.07, 0.22, 0.03]},
+            {"kind": "text", "state": "", "text": f"カスタマイズ可能スキルカードあと{rem}枚", "box": [0.2, 0.3, 0.6, 0.03]},
+            {"kind": "button", "state": "dim", "text": "カスタマイズ", "box": [0.32, 0.82, 0.35, 0.06]},
+        ]})
+
+    st_ok = make_state()
+    st_ok.history.append({"screen": "reopen", "week": 9, "planned_tap": {"label": "プロデュース再開"}})
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, st_ok, grid_view(370, 2)) is True
+    assert st_ok.p_points == 370 and st_ok.custom_cards == {} and st_ok.tokubetsu_customize_count == 0
+    assert training_debit.confirmed_visit(st_ok) is True and training_debit.last_training_action(st_ok) is None
+    st_modal = make_state()
+    st_modal.history.append({"screen": "setup_modal", "week": 9, "planned_tap": {"label": "再開する"}})
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, st_modal, grid_view(370, 2)) is True
+    assert training_debit.confirmed_visit(st_modal) is True
+    assert getattr(st_ok, "_reopened_from_title", False) is False
+
+    # Rejects when live HUD shows 300P, あと1枚, already receipted, or sha mismatches.
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, make_state(), grid_view(300, 2)) is False
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, make_state(), grid_view(370, 1)) is False
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, make_state(receipted=True), grid_view(370, 2)) is False
+    write_ev("0" * 64)
+    st_bad_sha = make_state()
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, st_bad_sha, grid_view(370, 2)) is False
+    assert st_bad_sha.p_points == 300

@@ -191,6 +191,67 @@ def test_midrun_day_reset_katakana_title_he_and_recovery(tmp_path, monkeypatch):
     assert mark_data["week"] == 3
     assert reset.completed_trace(tmp_path, "any.jsonl") is False
 
+    # Title screen with Ver.3.7.1 slash/plus noise ('TAP TO START/ +') recovers mid-run stopped state.
+    title_slash = make_title_view(10.0)
+    for e in title_slash.elements:
+        if e.text == "TAP TO START":
+            e.text = "TAP TO START/ +"
+        elif e.text == "Ver.2.9.0":
+            e.text = "Ver.3.7.1"
+    assert reset.is_title(title_slash) and reset.step(title_slash)[0] == "title"
+    title_slash2 = make_title_view(10.5)
+    for e in title_slash2.elements:
+        if e.text == "TAP TO START":
+            e.text = "TAP TO START/ +"
+        elif e.text == "Ver.2.9.0":
+            e.text = "Ver.3.7.1"
+    reopen_view2 = View(
+        [El("button", (0.65, 0.78, 0.28, 0.08), "プロデュース再開", "primary")],
+        ts=13.0,
+    )
+    title_run = _RunStub([title_slash2, make_login_view(11.0), make_login_view(12.0), reopen_view2])
+    title_state = produce.ProduceState(
+        run_id="resumed-title",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    source2 = "20261215-015744-初-legend-葛城リーリヤ_Agitato_"
+    (runs_dir / f"{source2}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source2,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 9,
+                "total_weeks": 18,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 370,
+                "stats": {"vo": 353, "da": 690, "vi": 784},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["フレッシュビネガー"],
+                "campaign_origin": "origin-title",
+                "started_at": 150.0,
+                "updated_at": 250.0,
+                "history": [{"screen": "consult", "week": 9}],
+            },
+            ensure_ascii=False,
+        )
+    )
+    got_view = asyncio.run(reset.recover(title_run, tmp_path, title_state, produce.ProduceGuard(), source2, title_slash))
+    assert got_view is reopen_view2
+    assert getattr(title_state, "_reopened_from_title", False) is True
+    assert [label for label, _ in title_run.taps] == ["TAP TO START/ +", "ログインボーナス"]
+
     # Safety negative check: stopped checkpoint ending in lesson_or_exam must raise without tapping.
     bad_source = "20261214-200158-初-legend-葛城リーリヤ_Agitato_"
     (runs_dir / f"{bad_source}.json").write_text(

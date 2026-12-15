@@ -35,7 +35,13 @@ def confirmed_visit(state):
             return False
         if not event.get("planned_tap"):
             continue
-        if not confirming and event.get("screen") == "consult":
+        if not confirming and (
+            event.get("screen") == "consult"
+            or (
+                event.get("screen") in ("reopen", "setup_modal", "setup_wizard")
+                and norm((event["planned_tap"] or {}).get("label", "")) in ("プロデュース中", "プロデュース再開", "再開する")
+            )
+        ):
             continue
         if (event.get("screen") != "week_schedule"
                 or norm(event["planned_tap"].get("label", "")) not in ("特別指導", "特别指導")):
