@@ -18,6 +18,8 @@ pub enum Effort {
     Lossless,
     High,
     Balanced,
+    #[serde(rename = "semifast")]
+    SemiFast,
     Fast,
 }
 
@@ -64,7 +66,7 @@ pub struct Request {
     /// Optional path to a `produce_value.json` MLP for unbiased control-variate diagnostics.
     #[serde(default)]
     value_model_path: Option<String>,
-    /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "fast"`, default `"lossless"`).
+    /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "semifast" | "fast"`, default `"lossless"`).
     #[serde(default)]
     pub effort: Effort,
 }
@@ -1085,6 +1087,47 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
                 }),
             }
         }
+        Effort::SemiFast => {
+            let s2_deals = base_deals.min(2);
+            let s2_exam = if base_exam == 0 {
+                0
+            } else {
+                base_exam.min(16)
+            };
+            let s2_lesson = base_lesson.min(8);
+            TierPlan {
+                stage1: Some(Stage1Spec {
+                    min_unique_choices: 6,
+                    max_seeds: if mid_campaign { 8 } else { 10 },
+                    exam_rollouts: 0,
+                    lesson_rollouts: 0,
+                    inner_deals: base_deals.min(if mid_campaign { 1 } else { 2 }),
+                    inner_policy: InnerPolicy::Screen,
+                    disable_future_rerolls: mid_campaign,
+                    keep_top: 4,
+                    se_margin: 1.0,
+                    max_survivors: 6,
+                    coarse: Some(Stage1CoarseSpec {
+                        min_unique_choices: 14,
+                        max_seeds: if mid_campaign { 4 } else { 5 },
+                        keep_top: 9,
+                        se_margin: 1.0,
+                        max_survivors: 12,
+                    }),
+                }),
+                stage2_exam_rollouts: Some(s2_exam),
+                stage2_lesson_rollouts: Some(s2_lesson),
+                stage2_deals: s2_deals,
+                stage2_inner_policy: InnerPolicy::FastInner,
+                race: Some(RaceSpec {
+                    batch: 4,
+                    min_seeds: 6,
+                    elim_z: 1.85,
+                    early_stop_min_seeds: Some(12),
+                    early_stop_z: 2.15,
+                }),
+            }
+        }
         Effort::Fast => {
             let s2_deals = base_deals.min(2);
             let s2_exam = base_exam.min(12);
@@ -2062,6 +2105,7 @@ mod tests {
             ("lossless", Effort::Lossless),
             ("high", Effort::High),
             ("balanced", Effort::Balanced),
+            ("semifast", Effort::SemiFast),
             ("fast", Effort::Fast),
         ] {
             let parsed: Effort = serde_json::from_value(json!(raw)).unwrap();
@@ -2195,6 +2239,7 @@ mod tests {
 
         let lossless = evaluate(&env, make_req("lossless")).unwrap();
         let balanced = evaluate(&env, make_req("balanced")).unwrap();
+        let semifast = evaluate(&env, make_req("semifast")).unwrap();
         let fast = evaluate(&env, make_req("fast")).unwrap();
 
         assert_eq!(lossless.effort, Effort::Lossless);
@@ -2202,7 +2247,11 @@ mod tests {
         assert_eq!(lossless.exam_rollouts_used, 4);
         assert_eq!(lossless.best_index, 1);
 
-        for (rep, expected_effort) in [(&balanced, Effort::Balanced), (&fast, Effort::Fast)] {
+        for (rep, expected_effort) in [
+            (&balanced, Effort::Balanced),
+            (&semifast, Effort::SemiFast),
+            (&fast, Effort::Fast),
+        ] {
             assert_eq!(rep.effort, expected_effort);
             assert!(rep.stage1_survivors.is_some(), "8 unique choices should trigger Stage 1");
             assert_eq!(rep.best_index, 1, "clear winner should still win in {expected_effort:?}");
@@ -2279,6 +2328,44 @@ mod tests {
         assert!(!s1_w17.disable_future_rerolls);
         let c_w17 = s1_w17.coarse.expect("W17 Balanced has S1a coarse pass");
         assert_eq!(c_w17.max_seeds, 6);
+
+        let w13_semi = tier_plan(&make(13, "semifast"), 18);
+        let s1_w13_semi = w13_semi.stage1.expect("SemiFast has Stage 1");
+        assert_eq!(s1_w13_semi.min_unique_choices, 6);
+        assert_eq!(s1_w13_semi.max_seeds, 8);
+        assert_eq!(s1_w13_semi.inner_deals, 1);
+        assert_eq!(s1_w13_semi.inner_policy, InnerPolicy::Screen);
+        assert!(s1_w13_semi.disable_future_rerolls);
+        assert_eq!(s1_w13_semi.exam_rollouts, 0);
+        assert_eq!(s1_w13_semi.lesson_rollouts, 0);
+        assert_eq!(s1_w13_semi.keep_top, 4);
+        assert_eq!(s1_w13_semi.se_margin, 1.0);
+        assert_eq!(s1_w13_semi.max_survivors, 6);
+        let c_w13_semi = s1_w13_semi.coarse.expect("SemiFast has S1a coarse pass");
+        assert_eq!(c_w13_semi.min_unique_choices, 14);
+        assert_eq!(c_w13_semi.max_seeds, 4);
+        assert_eq!(c_w13_semi.keep_top, 9);
+        assert_eq!(c_w13_semi.se_margin, 1.0);
+        assert_eq!(c_w13_semi.max_survivors, 12);
+        assert_eq!(w13_semi.stage2_deals, 2);
+        assert_eq!(w13_semi.stage2_exam_rollouts, Some(16));
+        assert_eq!(w13_semi.stage2_lesson_rollouts, Some(8));
+        assert_eq!(w13_semi.stage2_inner_policy, InnerPolicy::FastInner);
+        let r_semi = w13_semi.race.expect("SemiFast races Stage 2");
+        assert_eq!(r_semi.batch, 4);
+        assert_eq!(r_semi.min_seeds, 6);
+        assert_eq!(r_semi.elim_z, 1.85);
+        assert_eq!(r_semi.early_stop_min_seeds, Some(12));
+        assert_eq!(r_semi.early_stop_z, 2.15);
+
+        let w17_semi = tier_plan(&make(17, "semifast"), 18);
+        let s1_w17_semi = w17_semi.stage1.expect("W17 SemiFast has Stage 1");
+        assert_eq!(s1_w17_semi.max_seeds, 10);
+        assert_eq!(s1_w17_semi.inner_deals, 2);
+        assert_eq!(s1_w17_semi.inner_policy, InnerPolicy::Screen);
+        assert!(!s1_w17_semi.disable_future_rerolls);
+        let c_w17_semi = s1_w17_semi.coarse.expect("W17 SemiFast has S1a coarse pass");
+        assert_eq!(c_w17_semi.max_seeds, 5);
 
         let w13_fast = tier_plan(&make(13, "fast"), 18);
         let s1_fast = w13_fast.stage1.expect("Fast has Stage 1");

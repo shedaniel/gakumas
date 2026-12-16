@@ -14,7 +14,7 @@ from gk.exam import _rust, instances, master, produce_pick, resolve, rulelang
 
 
 _session = ContextVar("campaign_evaluation", default=None)
-VALID_EFFORTS = frozenset(("lossless", "high", "balanced", "fast"))
+VALID_EFFORTS = frozenset(("lossless", "high", "balanced", "semifast", "fast"))
 
 
 def terminal_effort() -> str:

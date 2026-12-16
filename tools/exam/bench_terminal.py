@@ -38,7 +38,7 @@ def main():
     parser.add_argument("baseline", type=Path)
     parser.add_argument("--workers", type=int)
     parser.add_argument("--race-choices", action="store_true")
-    parser.add_argument("--effort", choices=("lossless", "high", "balanced", "fast"), default="lossless")
+    parser.add_argument("--effort", choices=("lossless", "high", "balanced", "semifast", "fast"), default="lossless")
     parser.add_argument("--value-model", type=Path)
     args = parser.parse_args()
     base = json.loads(args.baseline.read_text())

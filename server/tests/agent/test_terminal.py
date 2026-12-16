@@ -232,13 +232,15 @@ def test_terminal_effort_env_and_cache_key_separation(monkeypatch):
         assert key_lossless == key_default
 
         seen_keys = {key_default}
-        for tier in ("high", "balanced", "fast"):
+        for tier in ("high", "balanced", "semifast", "fast"):
             monkeypatch.setenv("GK_TERMINAL_EFFORT", tier.upper())
             assert terminal.terminal_effort() == tier
             _, req_tier, key_tier = terminal.comparison_inputs(st, choices, 16)
             assert req_tier["effort"] == tier
             assert key_tier not in seen_keys
             seen_keys.add(key_tier)
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+        assert terminal.terminal_effort() == "semifast"
 
         monkeypatch.setenv("GK_TERMINAL_EFFORT", "invalid_tier")
         with pytest.raises(ValueError, match="unsupported GK_TERMINAL_EFFORT"):

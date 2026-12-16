@@ -4,10 +4,10 @@
 //! - Two-step Stage-1 successive halving (`S1a -> S1b`) on wide menus (`> 14` unique choices):
 //!   S1a-eliminated rows have `s1a_seeds` grades and exact paired `delta_vs_base` against the
 //!   Stage-1 baseline prefix, S1b-eliminated rows have `s1b_seeds` grades, Stage-2 survivors run
-//!   with `InnerPolicy::FastInner`, and multi-worker determinism holds across all 4 effort tiers
-//!   (`Lossless`, `High`, `Balanced`, `Fast`) and all 3 plans (Sense / Logic / Anomaly)
-//! - Release-mode matched benchmark (`--ignored`) measuring `Lossless` vs `Balanced` vs `Fast`
-//!   wall time, Stage-1/Stage-2 breakdown, and true EV regret vs `Lossless`
+//!   with `InnerPolicy::FastInner`, and multi-worker determinism holds across all 5 effort tiers
+//!   (`Lossless`, `High`, `Balanced`, `SemiFast`, `Fast`) and all 3 plans (Sense / Logic / Anomaly)
+//! - Release-mode matched benchmarks (`--ignored`) measuring `Lossless` vs `Balanced` vs `SemiFast`
+//!   vs `Fast` wall/CPU time, Stage-1/Stage-2 breakdown, and true EV regret
 
 use gk_exam::DistillModel;
 use gk_produce::loadout::{InvSupport, LoadoutSpec, build_loadout, resolve_support};
@@ -723,6 +723,7 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
     // 1. Final-week (W17) wide menu (16 choices, 14 seeds)
     for (effort_str, expected_effort, s1a_seeds, s1b_seeds, s1_deals, s1a_max, s1b_max) in [
         ("balanced", Effort::Balanced, 6usize, 12usize, 2usize, 14usize, 7usize),
+        ("semifast", Effort::SemiFast, 5usize, 10usize, 2usize, 12usize, 6usize),
         ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize),
     ] {
         let req_val = wide_w17_request(idol, effort_str, 4, 14, 2);
@@ -752,6 +753,7 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
     // 2. Mid-campaign (W13) wide menu (16 choices, 8 seeds)
     for (effort_str, expected_effort, s1a_seeds, s1b_seeds, s1_deals, s1a_max, s1b_max) in [
         ("balanced", Effort::Balanced, 4usize, 8usize, 1usize, 14usize, 7usize),
+        ("semifast", Effort::SemiFast, 4usize, 8usize, 1usize, 12usize, 6usize),
         ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize),
     ] {
         let req_val = wide_w13_request(idol, effort_str, 4, 8);
@@ -773,13 +775,14 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
         );
     }
 
-    // 3. Verify Stage-2 InnerPolicy wiring: Balanced/Fast -> FastInner, High/Lossless -> Full.
+    // 3. Verify Stage-2 InnerPolicy wiring: Balanced/SemiFast/Fast -> FastInner, High/Lossless -> Full.
     //    Use 3 choices (<= 6 so Stage 1 does not run) with offer_rerolls=2 on W8 so FastInner
     //    (reroll pool_sample/draws <= 2, drink_reserve deals <= 2) is cleanly exercised in Stage 2.
     for (effort_str, expected_s2_policy) in [
         ("lossless", InnerPolicy::Full),
         ("high", InnerPolicy::Full),
         ("balanced", InnerPolicy::FastInner),
+        ("semifast", InnerPolicy::FastInner),
         ("fast", InnerPolicy::FastInner),
     ] {
         let mut req_val = w8_request(2);
@@ -805,8 +808,8 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
     }
 }
 
-/// Multi-worker determinism (`workers = 1` vs `workers = 4`) across ALL 4 effort tiers
-/// (`Lossless`, `High`, `Balanced`, `Fast`) and idol-/plan-agnostic execution across
+/// Multi-worker determinism (`workers = 1` vs `workers = 4`) across ALL 5 effort tiers
+/// (`Lossless`, `High`, `Balanced`, `SemiFast`, `Fast`) and idol-/plan-agnostic execution across
 /// Sense (`センス`), Logic (`ロジック`), and Anomaly (`アノマリー`).
 #[test]
 fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
@@ -815,11 +818,12 @@ fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
     };
     let idol = "葛城リーリヤ【Agitato】";
 
-    // 1. All 4 effort tiers on a wide W17 menu (16 choices): 1w == 4w bit-exact.
+    // 1. All 5 effort tiers on a wide W17 menu (16 choices): 1w == 4w bit-exact.
     for (effort, seeds) in [
         ("lossless", 2usize),
         ("high", 4usize),
         ("balanced", 8usize),
+        ("semifast", 8usize),
         ("fast", 8usize),
     ] {
         let r1 = terminal::evaluate_with_model(
@@ -840,7 +844,7 @@ fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
     // 2. Plan-agnostic wide-menu S1a -> S1b -> S2 execution across Sense, Logic, and Anomaly.
     for plan in ["センス", "ロジック", "アノマリー"] {
         let plan_idol = first_idol_for_plan(&env, plan);
-        for effort in ["balanced", "fast"] {
+        for effort in ["balanced", "semifast", "fast"] {
             let r4 = terminal::evaluate_with_model(
                 &env,
                 serde_json::from_value(wide_w17_request(&plan_idol, effort, 4, 8, 1)).unwrap(),
@@ -939,9 +943,185 @@ fn build_realistic_wide_shop_choices(
     choices
 }
 
-/// Matched release-mode benchmark (`Lossless` vs `Balanced` vs `Fast`) on realistic wide
-/// W13 and W17 `相談` shop menus with `q_v2.npz`, reporting wall time, Stage-1/Stage-2 breakdown,
-/// speedup, and true lossless EV regret.
+fn process_cpu_seconds() -> f64 {
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        return 0.0;
+    };
+    let Some((_, rest)) = stat.rsplit_once(") ") else {
+        return 0.0;
+    };
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // Fields after ') ': state is 0, utime is 11, stime is 12 (100 ticks/sec on Linux).
+    let utime: f64 = fields.get(11).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let stime: f64 = fields.get(12).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    (utime + stime) / 100.0
+}
+
+fn filter_trouble_deletes(env: &ProduceSimEnv, req: &mut Value) {
+    let deck: Vec<String> = req["deck"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let choices = req["choices"].as_array_mut().unwrap();
+    choices.retain(|c| {
+        if c.get("kind").and_then(|k| k.as_str()) == Some("delete") {
+            let price = c.get("price").and_then(|p| p.as_i64()).unwrap_or(0);
+            if price > 0 {
+                if let Some(idx) = c.get("index").and_then(|i| i.as_u64()) {
+                    if let Some(name) = deck.get(idx as usize) {
+                        if env
+                            .cards
+                            .get(name.as_str())
+                            .is_some_and(|card| card.card_type == CardType::Trouble)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    });
+}
+
+fn describe_choice(req: &Value, idx: usize) -> String {
+    let Some(c) = req["choices"].as_array().and_then(|a| a.get(idx)) else {
+        return format!("#{idx}");
+    };
+    let kind = c["kind"].as_str().unwrap_or("?");
+    match kind {
+        "save" => "save".into(),
+        "card" | "drink" | "item" => format!("{kind} {}", c["name"].as_str().unwrap_or("?")),
+        "activity" => format!("activity {}", c["name"].as_str().unwrap_or("?")),
+        "delete" | "upgrade" => {
+            let di = c["index"].as_u64().unwrap_or(0) as usize;
+            let name = req["deck"]
+                .as_array()
+                .and_then(|d| d.get(di))
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            format!("{kind} [{di}] {name}")
+        }
+        _ => c.to_string(),
+    }
+}
+
+fn load_wave4_case(env: &ProduceSimEnv, path: &str) -> Option<(Value, String)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    let mut req = doc["request"].clone();
+    filter_trouble_deletes(env, &mut req);
+    let setup_json = serde_json::to_string(&doc["setup"]).unwrap();
+    Some((req, setup_json))
+}
+
+fn load_live_dec15_case(
+    env: &ProduceSimEnv,
+    data: &std::path::Path,
+    run_id: &str,
+    step_num: usize,
+) -> Option<(Value, String)> {
+    let ev_path = data
+        .join("produce/evidence")
+        .join(run_id)
+        .join("events.jsonl");
+    let ev_raw = std::fs::read_to_string(ev_path).ok()?;
+    let mut cp: Option<Value> = None;
+    for line in ev_raw.lines() {
+        let row: Value = serde_json::from_str(line).ok()?;
+        if row.get("event").and_then(|v| v.as_str()) == Some("checkpoint")
+            && row.get("step").and_then(|v| v.as_u64()) == Some((step_num - 1) as u64)
+        {
+            cp = Some(row["snapshot"].clone());
+            break;
+        }
+    }
+    let cp = cp?;
+    let run_raw =
+        std::fs::read_to_string(data.join("produce/runs").join(format!("{run_id}.json"))).ok()?;
+    let run: Value = serde_json::from_str(&run_raw).ok()?;
+    let hist = &run["history"][step_num - 1];
+    let sf = hist
+        .get("parsed")
+        .and_then(|p| p.get("shop_forecast"))
+        .or_else(|| {
+            hist.get("recommendation")
+                .and_then(|r| r.get("shop_forecast"))
+        })?;
+    let origin_id = cp["campaign_origin"].as_str()?;
+    let origin_raw =
+        std::fs::read_to_string(data.join("produce/runs").join(format!("{origin_id}.json")))
+            .ok()?;
+    let origin: Value = serde_json::from_str(&origin_raw).ok()?;
+    let setup_json = serde_json::to_string(&origin["terminal_setup"]).unwrap();
+
+    let deck: Vec<String> = cp["deck"]
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let mut custom_slots = serde_json::Map::new();
+    if let Some(cc) = cp.get("custom_cards").and_then(|v| v.as_object()) {
+        for (name, rec) in cc {
+            if let Some(pos) = deck.iter().position(|c| c == name) {
+                if let Some(pc) = rec.get("pick_counts") {
+                    custom_slots.insert(pos.to_string(), pc.clone());
+                }
+            }
+        }
+    }
+    let seeds = sf["seeds"].clone();
+    let deals = seeds.as_array().map_or(32, Vec::len);
+    let stats = &cp["stats"];
+    let rerolls_used = cp["offer_rerolls_used"].as_u64().unwrap_or(0);
+    let mut req = json!({
+        "config": {
+            "idol": cp["idol"],
+            "deals": deals,
+            "exam_rollouts": 128,
+            "rank_by_evaluation": true
+        },
+        "week": cp["week"],
+        "stats": [stats["vo"], stats["da"], stats["vi"]],
+        "stamina": cp["stamina"],
+        "max_stamina": cp["max_stamina"],
+        "p_points": cp["p_points"],
+        "deck": cp["deck"],
+        "drinks": cp["drinks"],
+        "items": cp["items"],
+        "custom_slots": Value::Object(custom_slots),
+        "rests_used": cp["rest_weeks"].as_array().map_or(0, Vec::len),
+        "upgrade_count": cp["consult_upgrade_count"],
+        "delete_count": cp["consult_delete_count"],
+        "custom_count": cp["tokubetsu_customize_count"],
+        "triggers": cp["challenge_triggers"],
+        "rerolls_left": 5u64.saturating_sub(rerolls_used),
+        "seeds": seeds,
+        "choices": sf["choices"]
+    });
+    if let Some(gr) = cp
+        .get("growth_reading")
+        .and_then(|g| g.get("growth_pct"))
+    {
+        req["growth_pct"] = json!([gr["vo"], gr["da"], gr["vi"]]);
+    }
+    if let Some(mr) = cp.get("midterm_result").and_then(|m| m.as_object()) {
+        if let Some(rank) = mr.get("midterm_rank") {
+            req["midterm_rank"] = rank.clone();
+        }
+        if let Some(score) = mr.get("midterm_score") {
+            req["midterm_score"] = score.clone();
+        }
+    }
+    filter_trouble_deletes(env, &mut req);
+    Some((req, setup_json))
+}
+
+/// Matched release-mode benchmark (`Lossless` vs `Balanced` vs `SemiFast` vs `Fast`) on realistic
+/// wide W13 and W17 `相談` shop menus with `q_v2.npz`, reporting wall/CPU time, Stage-1/Stage-2
+/// breakdown, speedup, and true lossless EV regret.
 /// Run with:
 /// `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_wave10d_matched_lossless_balanced_fast -- --ignored --nocapture`
 #[test]
@@ -968,7 +1148,7 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
     let choices = build_realistic_wide_shop_choices(&env, "センス", &deck, &drinks, 32);
     let workers = std::thread::available_parallelism()
         .map_or(4, usize::from)
-        .min(16);
+        .min(12);
 
     for (label, week, stats, deals, exam_r, lesson_r, n_seeds) in [
         ("W13 wide shop", 13u32, [960, 740, 1080], 8usize, 64usize, 16usize, 16usize),
@@ -1004,8 +1184,10 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
         };
 
         let t0 = Instant::now();
+        let c0 = process_cpu_seconds();
         let lossless = terminal::evaluate_with_model(&env, mk("lossless"), model.as_ref()).unwrap();
         let loss_s = t0.elapsed().as_secs_f64();
+        let loss_cpu = process_cpu_seconds() - c0;
         let true_means: std::collections::HashMap<usize, f64> = lossless
             .ranked
             .iter()
@@ -1024,23 +1206,203 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
             model.is_some()
         );
         eprintln!(
-            "  lossless : wall={loss_s:.3}s s1={:.3}s s2={:.3}s best={} true_ev={loss_best_mean:.1}",
+            "  lossless : wall={loss_s:.3}s cpu={loss_cpu:.2}s s1={:.3}s s2={:.3}s best={} true_ev={loss_best_mean:.1}",
             lossless.stage1_seconds, lossless.stage2_seconds, lossless.best_index
         );
 
-        for effort in ["balanced", "fast"] {
+        for effort in ["balanced", "semifast", "fast"] {
             let t = Instant::now();
+            let c = process_cpu_seconds();
             let rep = terminal::evaluate_with_model(&env, mk(effort), model.as_ref()).unwrap();
             let wall = t.elapsed().as_secs_f64();
+            let cpu = process_cpu_seconds() - c;
             let pick_true = true_means[&rep.best_index];
             let regret = loss_best_mean - pick_true;
             eprintln!(
-                "  {effort:<8} : wall={wall:.3}s ({:.2}x) s1={:.3}s s2={:.3}s s1_surv={:?} best={} true_ev={pick_true:.1} regret={regret:+.1}",
+                "  {effort:<8} : wall={wall:.3}s ({:.2}x) cpu={cpu:.2}s ({:.2}x) s1={:.3}s s2={:.3}s s1_surv={:?} best={} true_ev={pick_true:.1} regret={regret:+.1}",
                 loss_s / wall,
+                loss_cpu / cpu.max(1e-6),
                 rep.stage1_seconds,
                 rep.stage2_seconds,
                 rep.stage1_survivors,
                 rep.best_index
+            );
+        }
+    }
+}
+
+/// Full matched release benchmark suite comparing `balanced` vs `semifast` vs `fast` (12 workers,
+/// `q_v2.npz`) across Wave 4 baselines (`w17_venue`, `w8_shop`, `w17_shop`) and reconstructed
+/// live Dec 15 `相談` wide-shop snapshots.
+/// Set `GK_BENCH_FILTER=<substr>` to subset cases, or `GK_BENCH_REF=high|lossless` to also run
+/// an exact reference tier on matching cases.
+/// Run with:
+/// `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_semifast_matched_suite -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_semifast_matched_suite() {
+    let Some(env) = load_env() else {
+        eprintln!("missing GK_DATA");
+        return;
+    };
+    let model = load_model();
+    let data = data_dir();
+    let inv_dir = data.join("inventory");
+    let workers = 12usize;
+    let filter = std::env::var("GK_BENCH_FILTER").ok();
+    let ref_tier = std::env::var("GK_BENCH_REF").ok();
+
+    let mut cases: Vec<(&str, Option<(Value, String)>)> = vec![
+        (
+            "w17_venue",
+            load_wave4_case(
+                &env,
+                "/home/shedaniel/.t3/projects/gakumas/tmp/wave4-baseline/w17_venue.json",
+            ),
+        ),
+        (
+            "w8_shop",
+            load_wave4_case(
+                &env,
+                "/home/shedaniel/.t3/projects/gakumas/tmp/wave4-baseline/w8_shop.json",
+            ),
+        ),
+        (
+            "w17_shop",
+            load_wave4_case(
+                &env,
+                "/home/shedaniel/.t3/projects/gakumas/tmp/wave4-baseline/w17_shop.json",
+            ),
+        ),
+        (
+            "live_w13_shop",
+            load_live_dec15_case(
+                &env,
+                &data,
+                "20261215-053530-初-legend-葛城リーリヤ_Agitato_",
+                1,
+            ),
+        ),
+        (
+            "live_w17_highp",
+            load_live_dec15_case(
+                &env,
+                &data,
+                "20261215-065826-初-legend-葛城リーリヤ_Agitato_",
+                3,
+            ),
+        ),
+        (
+            "live_w17_postbuy",
+            load_live_dec15_case(
+                &env,
+                &data,
+                "20261215-065826-初-legend-葛城リーリヤ_Agitato_",
+                12,
+            ),
+        ),
+    ];
+
+    for (name, loaded) in cases.drain(..) {
+        if let Some(ref f) = filter {
+            if !name.contains(f.as_str()) {
+                continue;
+            }
+        }
+        let Some((base_req, setup_json)) = loaded else {
+            eprintln!("\n=== {name}: SKIPPED (source missing) ===");
+            continue;
+        };
+        let n_choices = base_req["choices"].as_array().map_or(0, Vec::len);
+        let n_seeds = base_req["seeds"].as_array().map_or(0, Vec::len);
+        let p_pts = base_req["p_points"].as_i64().unwrap_or(0);
+        let week = base_req["week"].as_u64().unwrap_or(0);
+        eprintln!(
+            "\n=== {name} (W{week}, {n_choices} choices x {n_seeds} seeds, {p_pts} P, workers={workers}, model={}) ===",
+            model.is_some()
+        );
+
+        let build_req = |effort: &str| -> Request {
+            let mut v = base_req.clone();
+            v["workers"] = json!(workers);
+            v["effort"] = json!(effort);
+            let mut req: Request = serde_json::from_value(v).unwrap();
+            gk_produce::formation::restore_setup(&env, &inv_dir, &mut req.config, &setup_json)
+                .unwrap();
+            req
+        };
+
+        let mut ref_means: Option<(usize, std::collections::HashMap<usize, f64>)> = None;
+        if let Some(ref rt) = ref_tier {
+            let t = Instant::now();
+            let c = process_cpu_seconds();
+            let rep = terminal::evaluate_with_model(&env, build_req(rt), model.as_ref()).unwrap();
+            let wall = t.elapsed().as_secs_f64();
+            let cpu = process_cpu_seconds() - c;
+            let map: std::collections::HashMap<usize, f64> =
+                rep.ranked.iter().map(|e| (e.index, e.mean_grade)).collect();
+            let best_ev = map[&rep.best_index];
+            eprintln!(
+                "  {rt:<8} : wall={wall:.2}s cpu={cpu:.2}s s1={:.2}s s2={:.2}s s1_surv={:?} best={} ({}) ev={best_ev:.2}",
+                rep.stage1_seconds,
+                rep.stage2_seconds,
+                rep.stage1_survivors,
+                rep.best_index,
+                describe_choice(&base_req, rep.best_index)
+            );
+            for row in rep.ranked.iter().take(16) {
+                if !row.eliminated || row.seeds_evaluated >= 16 {
+                    eprintln!(
+                        "    ref row {:>2} ({:<24}): mean={:.2} delta={:+.2} se={:.2} seeds={} elim={}",
+                        row.index,
+                        describe_choice(&base_req, row.index),
+                        row.mean_grade,
+                        row.delta_vs_base,
+                        row.paired_se_vs_base,
+                        row.seeds_evaluated,
+                        row.eliminated
+                    );
+                }
+            }
+            ref_means = Some((rep.best_index, map));
+        }
+
+        let mut bal_wall = 0.0f64;
+        let mut bal_cpu = 0.0f64;
+        for effort in ["balanced", "semifast", "fast"] {
+            let t = Instant::now();
+            let c = process_cpu_seconds();
+            let rep =
+                terminal::evaluate_with_model(&env, build_req(effort), model.as_ref()).unwrap();
+            let wall = t.elapsed().as_secs_f64();
+            let cpu = process_cpu_seconds() - c;
+            if effort == "balanced" {
+                bal_wall = wall;
+                bal_cpu = cpu;
+            }
+            let seeds_eval: usize = rep.ranked.iter().map(|e| e.seeds_evaluated).sum();
+            let regret_str = if let Some((ref_best, ref map)) = ref_means {
+                let reg = map[&ref_best] - map[&rep.best_index];
+                format!(" regret_vs_ref={reg:+.2}")
+            } else {
+                String::new()
+            };
+            let top3: Vec<String> = rep
+                .ranked
+                .iter()
+                .take(3)
+                .map(|r| format!("{}:{:.1}(n={})", r.index, r.mean_grade, r.seeds_evaluated))
+                .collect();
+            eprintln!(
+                "  {effort:<8} : wall={wall:.2}s ({:.2}x vs bal) cpu={cpu:.2}s ({:.2}x vs bal) s1={:.2}s s2={:.2}s s1_surv={:?} seeds={seeds_eval} best={} ({}){regret_str} | top3=[{}]",
+                bal_wall / wall.max(1e-6),
+                bal_cpu / cpu.max(1e-6),
+                rep.stage1_seconds,
+                rep.stage2_seconds,
+                rep.stage1_survivors,
+                rep.best_index,
+                describe_choice(&base_req, rep.best_index),
+                top3.join(", ")
             );
         }
     }
