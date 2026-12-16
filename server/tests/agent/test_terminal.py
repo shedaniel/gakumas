@@ -232,7 +232,7 @@ def test_terminal_effort_env_and_cache_key_separation(monkeypatch):
         assert key_lossless == key_default
 
         seen_keys = {key_default}
-        for tier in ("high", "balanced", "semifast", "fast"):
+        for tier in ("high", "balanced", "semifast", "fast", "turbofast"):
             monkeypatch.setenv("GK_TERMINAL_EFFORT", tier.upper())
             assert terminal.terminal_effort() == tier
             _, req_tier, key_tier = terminal.comparison_inputs(st, choices, 16)
@@ -241,10 +241,13 @@ def test_terminal_effort_env_and_cache_key_separation(monkeypatch):
             seen_keys.add(key_tier)
         monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
         assert terminal.terminal_effort() == "semifast"
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "turbofast")
+        assert terminal.terminal_effort() == "turbofast"
 
-        monkeypatch.setenv("GK_TERMINAL_EFFORT", "invalid_tier")
-        with pytest.raises(ValueError, match="unsupported GK_TERMINAL_EFFORT"):
-            terminal.comparison_inputs(st, choices, 16)
+        for bad in ("turbo_fast", "invalid_tier"):
+            monkeypatch.setenv("GK_TERMINAL_EFFORT", bad)
+            with pytest.raises(ValueError, match="unsupported GK_TERMINAL_EFFORT"):
+                terminal.comparison_inputs(st, choices, 16)
 
 
 def test_setup_for_validates_prebattle_and_observed_challenge_items(tmp_path):

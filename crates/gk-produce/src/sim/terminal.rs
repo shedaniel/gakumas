@@ -21,6 +21,8 @@ pub enum Effort {
     #[serde(rename = "semifast")]
     SemiFast,
     Fast,
+    #[serde(rename = "turbofast")]
+    TurboFast,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +68,7 @@ pub struct Request {
     /// Optional path to a `produce_value.json` MLP for unbiased control-variate diagnostics.
     #[serde(default)]
     value_model_path: Option<String>,
-    /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "semifast" | "fast"`, default `"lossless"`).
+    /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "semifast" | "fast" | "turbofast"`, default `"lossless"`).
     #[serde(default)]
     pub effort: Effort,
 }
@@ -1165,6 +1167,38 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
                 }),
             }
         }
+        Effort::TurboFast => TierPlan {
+            stage1: Some(Stage1Spec {
+                min_unique_choices: 4,
+                max_seeds: 4,
+                exam_rollouts: 0,
+                lesson_rollouts: 0,
+                inner_deals: base_deals.min(1),
+                inner_policy: InnerPolicy::Screen,
+                disable_future_rerolls: true,
+                keep_top: 2,
+                se_margin: 0.0,
+                max_survivors: 3,
+                coarse: Some(Stage1CoarseSpec {
+                    min_unique_choices: 12,
+                    max_seeds: 2,
+                    keep_top: 5,
+                    se_margin: 0.0,
+                    max_survivors: 6,
+                }),
+            }),
+            stage2_exam_rollouts: Some(0),
+            stage2_lesson_rollouts: Some(0),
+            stage2_deals: base_deals.min(1),
+            stage2_inner_policy: InnerPolicy::Screen,
+            race: Some(RaceSpec {
+                batch: 4,
+                min_seeds: 4,
+                elim_z: 1.28,
+                early_stop_min_seeds: Some(6),
+                early_stop_z: 1.5,
+            }),
+        },
     }
 }
 
@@ -2107,11 +2141,13 @@ mod tests {
             ("balanced", Effort::Balanced),
             ("semifast", Effort::SemiFast),
             ("fast", Effort::Fast),
+            ("turbofast", Effort::TurboFast),
         ] {
             let parsed: Effort = serde_json::from_value(json!(raw)).unwrap();
             assert_eq!(parsed, expected);
             assert_eq!(serde_json::to_value(parsed).unwrap(), json!(raw));
         }
+        assert!(serde_json::from_value::<Effort>(json!("turbo_fast")).is_err());
     }
 
     #[test]
@@ -2241,21 +2277,33 @@ mod tests {
         let balanced = evaluate(&env, make_req("balanced")).unwrap();
         let semifast = evaluate(&env, make_req("semifast")).unwrap();
         let fast = evaluate(&env, make_req("fast")).unwrap();
+        let turbofast = evaluate(&env, make_req("turbofast")).unwrap();
 
         assert_eq!(lossless.effort, Effort::Lossless);
         assert_eq!(lossless.stage1_survivors, None);
         assert_eq!(lossless.exam_rollouts_used, 4);
         assert_eq!(lossless.best_index, 1);
 
+        assert_eq!(turbofast.exam_rollouts_used, 0);
+
         for (rep, expected_effort) in [
             (&balanced, Effort::Balanced),
             (&semifast, Effort::SemiFast),
             (&fast, Effort::Fast),
+            (&turbofast, Effort::TurboFast),
         ] {
             assert_eq!(rep.effort, expected_effort);
             assert!(rep.stage1_survivors.is_some(), "8 unique choices should trigger Stage 1");
             assert_eq!(rep.best_index, 1, "clear winner should still win in {expected_effort:?}");
             assert_eq!(rep.ranked.len(), 8);
+            assert!(
+                rep.ranked.iter().all(|e| e.grades.len() >= 2
+                    && e.mean_grade.is_finite()
+                    && e.delta_vs_base.is_finite()
+                    && e.paired_se_vs_base.is_finite()
+                    && e.paired_se_vs_base >= 0.0),
+                "all rows in {expected_effort:?} must have >=2 grades and finite paired stats"
+            );
             // Baseline 0 and winner 1 must never be marked eliminated.
             let base_row = rep.ranked.iter().find(|e| e.index == 0).unwrap();
             let win_row = rep.ranked.iter().find(|e| e.index == 1).unwrap();
@@ -2395,6 +2443,37 @@ mod tests {
         assert_eq!(s1_w17_fast.inner_deals, 1);
         assert!(s1_w17_fast.inner_deals <= w17_fast.stage2_deals);
 
+        for week in [13u32, 17u32] {
+            let tf = tier_plan(&make(week, "turbofast"), 18);
+            let s1_tf = tf.stage1.expect("TurboFast has Stage 1");
+            assert_eq!(s1_tf.min_unique_choices, 4);
+            assert_eq!(s1_tf.max_seeds, 4);
+            assert_eq!(s1_tf.exam_rollouts, 0);
+            assert_eq!(s1_tf.lesson_rollouts, 0);
+            assert_eq!(s1_tf.inner_deals, 1);
+            assert_eq!(s1_tf.inner_policy, InnerPolicy::Screen);
+            assert!(s1_tf.disable_future_rerolls);
+            assert_eq!(s1_tf.keep_top, 2);
+            assert_eq!(s1_tf.se_margin, 0.0);
+            assert_eq!(s1_tf.max_survivors, 3);
+            let c_tf = s1_tf.coarse.expect("TurboFast has S1a coarse pass");
+            assert_eq!(c_tf.min_unique_choices, 12);
+            assert_eq!(c_tf.max_seeds, 2);
+            assert_eq!(c_tf.keep_top, 5);
+            assert_eq!(c_tf.se_margin, 0.0);
+            assert_eq!(c_tf.max_survivors, 6);
+            assert_eq!(tf.stage2_exam_rollouts, Some(0));
+            assert_eq!(tf.stage2_lesson_rollouts, Some(0));
+            assert_eq!(tf.stage2_deals, 1);
+            assert_eq!(tf.stage2_inner_policy, InnerPolicy::Screen);
+            let r_tf = tf.race.expect("TurboFast races Stage 2");
+            assert_eq!(r_tf.batch, 4);
+            assert_eq!(r_tf.min_seeds, 4);
+            assert_eq!(r_tf.elim_z, 1.28);
+            assert_eq!(r_tf.early_stop_min_seeds, Some(6));
+            assert_eq!(r_tf.early_stop_z, 1.5);
+        }
+
         let w13_high = tier_plan(&make(13, "high"), 18);
         let s1_high = w13_high.stage1.expect("High has Stage 1");
         assert_eq!(s1_high.inner_policy, InnerPolicy::Full);
@@ -2408,5 +2487,78 @@ mod tests {
         assert_eq!(w13_loss.stage2_deals, 32);
         assert_eq!(w13_loss.stage2_exam_rollouts, Some(128));
         assert_eq!(w13_loss.stage2_inner_policy, InnerPolicy::Full);
+    }
+
+    #[test]
+    fn turbofast_small_menu_threshold_and_stage2_racing() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let make = |choices: serde_json::Value| -> Request {
+            serde_json::from_value(json!({
+                "config": {"exam_rollouts": 16, "lesson_rollouts": 8, "deals": 4},
+                "week": 17,
+                "stats": [1000, 1500, 1500],
+                "max_stamina": 36,
+                "stamina": 17,
+                "p_points": 300,
+                "deck": ["ステップの基本", "視線の基本", "眠気", "楽観的+", "情熱ターン+", "存在感+"],
+                "items": [],
+                "drinks": ["センブリソーダ"],
+                "midterm_score": 25000,
+                "midterm_rank": 1,
+                "seeds": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                "workers": 4,
+                "effort": "turbofast",
+                "choices": choices
+            }))
+            .unwrap()
+        };
+
+        // 4 unique choices (<= min_unique_choices: 4): skips Stage 1, races in Stage 2 (min_seeds=4).
+        let rep4 = evaluate(
+            &env,
+            make(json!([
+                {"kind": "save"},
+                {"kind": "event", "stats": [600, 600, 600]},
+                {"kind": "event", "stats": [150, 150, 150]},
+                {"kind": "event", "stats": [0, 0, 0], "hp": -16}
+            ])),
+        )
+        .unwrap();
+        assert_eq!(rep4.effort, Effort::TurboFast);
+        assert_eq!(rep4.exam_rollouts_used, 0);
+        assert_eq!(rep4.stage1_survivors, None);
+        assert_eq!(rep4.best_index, 1);
+        assert!(rep4.ranked.iter().all(|e| e.grades.len() >= 4
+            && e.mean_grade.is_finite()
+            && e.delta_vs_base.is_finite()
+            && e.paired_se_vs_base.is_finite()));
+
+        // 5 unique choices (> min_unique_choices: 4, <= coarse 12): single-pass Stage 1 (4 seeds -> <=3 survivors).
+        let rep5 = evaluate(
+            &env,
+            make(json!([
+                {"kind": "save"},
+                {"kind": "event", "stats": [600, 600, 600]},
+                {"kind": "event", "stats": [200, 200, 200]},
+                {"kind": "event", "stats": [100, 100, 100]},
+                {"kind": "event", "stats": [0, 0, 0], "hp": -16}
+            ])),
+        )
+        .unwrap();
+        assert_eq!(rep5.effort, Effort::TurboFast);
+        assert_eq!(rep5.exam_rollouts_used, 0);
+        let surv = rep5.stage1_survivors.expect("5 unique choices must trigger TurboFast Stage 1");
+        assert!((2..=3).contains(&surv), "expected 2..=3 Stage-1 survivors, got {surv}");
+        assert_eq!(rep5.best_index, 1);
+        let s1_elim: Vec<_> = rep5.ranked.iter().filter(|e| e.eliminated).collect();
+        assert_eq!(s1_elim.len(), 5 - surv);
+        assert!(s1_elim.iter().all(|e| e.seeds_evaluated == 4));
+        assert!(rep5.ranked.iter().all(|e| e.grades.len() >= 2
+            && e.mean_grade.is_finite()
+            && e.delta_vs_base.is_finite()
+            && e.paired_se_vs_base.is_finite()
+            && e.paired_se_vs_base >= 0.0));
     }
 }

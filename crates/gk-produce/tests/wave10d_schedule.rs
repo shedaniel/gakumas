@@ -4,10 +4,11 @@
 //! - Two-step Stage-1 successive halving (`S1a -> S1b`) on wide menus (`> 14` unique choices):
 //!   S1a-eliminated rows have `s1a_seeds` grades and exact paired `delta_vs_base` against the
 //!   Stage-1 baseline prefix, S1b-eliminated rows have `s1b_seeds` grades, Stage-2 survivors run
-//!   with `InnerPolicy::FastInner`, and multi-worker determinism holds across all 5 effort tiers
-//!   (`Lossless`, `High`, `Balanced`, `SemiFast`, `Fast`) and all 3 plans (Sense / Logic / Anomaly)
+//!   with `InnerPolicy::FastInner` (`Screen` for `TurboFast`), and multi-worker determinism holds
+//!   across all 6 effort tiers (`Lossless`, `High`, `Balanced`, `SemiFast`, `Fast`, `TurboFast`)
+//!   and all 3 plans (Sense / Logic / Anomaly)
 //! - Release-mode matched benchmarks (`--ignored`) measuring `Lossless` vs `Balanced` vs `SemiFast`
-//!   vs `Fast` wall/CPU time, Stage-1/Stage-2 breakdown, and true EV regret
+//!   vs `Fast` vs `TurboFast` wall/CPU time, Stage-1/Stage-2 breakdown, and true EV regret
 
 use gk_exam::DistillModel;
 use gk_produce::loadout::{InvSupport, LoadoutSpec, build_loadout, resolve_support};
@@ -721,18 +722,31 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
     };
 
     // 1. Final-week (W17) wide menu (16 choices, 14 seeds)
-    for (effort_str, expected_effort, s1a_seeds, s1b_seeds, s1_deals, s1a_max, s1b_max) in [
-        ("balanced", Effort::Balanced, 6usize, 12usize, 2usize, 14usize, 7usize),
-        ("semifast", Effort::SemiFast, 5usize, 10usize, 2usize, 12usize, 6usize),
-        ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize),
+    for (
+        effort_str,
+        expected_effort,
+        s1a_seeds,
+        s1b_seeds,
+        s1_deals,
+        s1a_max,
+        s1b_max,
+        disable_rerolls,
+    ) in [
+        ("balanced", Effort::Balanced, 6usize, 12usize, 2usize, 14usize, 7usize, false),
+        ("semifast", Effort::SemiFast, 5usize, 10usize, 2usize, 12usize, 6usize, false),
+        ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize, false),
+        ("turbofast", Effort::TurboFast, 2usize, 4usize, 1usize, 6usize, 3usize, true),
     ] {
         let req_val = wide_w17_request(idol, effort_str, 4, 14, 2);
-        let s1_base = run_s1_base(req_val.clone(), s1b_seeds, s1_deals, false);
+        let s1_base = run_s1_base(req_val.clone(), s1b_seeds, s1_deals, disable_rerolls);
         assert_eq!(s1_base.len(), s1b_seeds);
 
         let req: Request = serde_json::from_value(req_val).unwrap();
         let rep = terminal::evaluate_with_model(&env, req, None).unwrap();
         assert_eq!(rep.effort, expected_effort);
+        if expected_effort == Effort::TurboFast {
+            assert_eq!(rep.exam_rollouts_used, 0);
+        }
         assert_eq!(rep.ranked.len(), 16);
         assert!(rep.stage1_seconds >= 0.0 && rep.stage2_seconds >= 0.0);
 
@@ -755,6 +769,7 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
         ("balanced", Effort::Balanced, 4usize, 8usize, 1usize, 14usize, 7usize),
         ("semifast", Effort::SemiFast, 4usize, 8usize, 1usize, 12usize, 6usize),
         ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize),
+        ("turbofast", Effort::TurboFast, 2usize, 4usize, 1usize, 6usize, 3usize),
     ] {
         let req_val = wide_w13_request(idol, effort_str, 4, 8);
         let s1_base = run_s1_base(req_val.clone(), s1b_seeds, s1_deals, true);
@@ -763,6 +778,9 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
         let req: Request = serde_json::from_value(req_val).unwrap();
         let rep = terminal::evaluate_with_model(&env, req, None).unwrap();
         assert_eq!(rep.effort, expected_effort);
+        if expected_effort == Effort::TurboFast {
+            assert_eq!(rep.exam_rollouts_used, 0);
+        }
 
         verify_two_step(
             &format!("W13 {effort_str}"),
@@ -775,15 +793,16 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
         );
     }
 
-    // 3. Verify Stage-2 InnerPolicy wiring: Balanced/SemiFast/Fast -> FastInner, High/Lossless -> Full.
-    //    Use 3 choices (<= 6 so Stage 1 does not run) with offer_rerolls=2 on W8 so FastInner
-    //    (reroll pool_sample/draws <= 2, drink_reserve deals <= 2) is cleanly exercised in Stage 2.
+    // 3. Verify Stage-2 InnerPolicy wiring: TurboFast -> Screen, Balanced/SemiFast/Fast -> FastInner, High/Lossless -> Full.
+    //    Use 4 choices (<= 4 so Stage 1 does not run even in TurboFast) with offer_rerolls=2 on W8 so
+    //    FastInner / Screen are cleanly exercised in Stage 2.
     for (effort_str, expected_s2_policy) in [
         ("lossless", InnerPolicy::Full),
         ("high", InnerPolicy::Full),
         ("balanced", InnerPolicy::FastInner),
         ("semifast", InnerPolicy::FastInner),
         ("fast", InnerPolicy::FastInner),
+        ("turbofast", InnerPolicy::Screen),
     ] {
         let mut req_val = w8_request(2);
         req_val.as_object_mut().unwrap().insert("effort".into(), json!(effort_str));
@@ -793,6 +812,10 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
             None,
         )
         .unwrap();
+        if effort_str == "turbofast" {
+            assert_eq!(rep_wired.stage1_survivors, None);
+            assert_eq!(rep_wired.exam_rollouts_used, 0);
+        }
         let rep_explicit = terminal::evaluate_with_inner_policy(
             &env,
             serde_json::from_value(req_val).unwrap(),
@@ -808,9 +831,9 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
     }
 }
 
-/// Multi-worker determinism (`workers = 1` vs `workers = 4`) across ALL 5 effort tiers
-/// (`Lossless`, `High`, `Balanced`, `SemiFast`, `Fast`) and idol-/plan-agnostic execution across
-/// Sense (`センス`), Logic (`ロジック`), and Anomaly (`アノマリー`).
+/// Multi-worker determinism (`workers = 1` vs `workers = 4`) across ALL 6 effort tiers
+/// (`Lossless`, `High`, `Balanced`, `SemiFast`, `Fast`, `TurboFast`) and idol-/plan-agnostic
+/// execution across Sense (`センス`), Logic (`ロジック`), and Anomaly (`アノマリー`).
 #[test]
 fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
     let Some(env) = load_env() else {
@@ -818,13 +841,14 @@ fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
     };
     let idol = "葛城リーリヤ【Agitato】";
 
-    // 1. All 5 effort tiers on a wide W17 menu (16 choices): 1w == 4w bit-exact.
+    // 1. All 6 effort tiers on a wide W17 menu (16 choices): 1w == 4w bit-exact.
     for (effort, seeds) in [
         ("lossless", 2usize),
         ("high", 4usize),
         ("balanced", 8usize),
         ("semifast", 8usize),
         ("fast", 8usize),
+        ("turbofast", 8usize),
     ] {
         let r1 = terminal::evaluate_with_model(
             &env,
@@ -841,10 +865,11 @@ fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
         assert_reports_bit_exact(&format!("W17 wide {effort} 1w vs 4w"), &r1, &r4);
     }
 
-    // 2. Plan-agnostic wide-menu S1a -> S1b -> S2 execution across Sense, Logic, and Anomaly.
+    // 2. Plan-agnostic wide-menu S1a -> S1b -> S2 execution across Sense, Logic, and Anomaly
+    //    (plus 1w vs 4w determinism for turbofast across all 3 plans).
     for plan in ["センス", "ロジック", "アノマリー"] {
         let plan_idol = first_idol_for_plan(&env, plan);
-        for effort in ["balanced", "semifast", "fast"] {
+        for effort in ["balanced", "semifast", "fast", "turbofast"] {
             let r4 = terminal::evaluate_with_model(
                 &env,
                 serde_json::from_value(wide_w17_request(&plan_idol, effort, 4, 8, 1)).unwrap(),
@@ -852,8 +877,18 @@ fn multi_worker_determinism_all_effort_tiers_and_all_plans() {
             )
             .unwrap();
             assert!(r4.stage1_survivors.is_some());
-            assert!(r4.ranked.iter().all(|e| e.mean_grade > 0.0));
+            assert!(r4.ranked.iter().all(|e| e.mean_grade > 0.0 && e.grades.len() >= 2));
             assert!(!r4.ranked.iter().find(|e| e.index == 0).unwrap().eliminated);
+            if effort == "turbofast" {
+                assert_eq!(r4.exam_rollouts_used, 0);
+                let r1 = terminal::evaluate_with_model(
+                    &env,
+                    serde_json::from_value(wide_w17_request(&plan_idol, effort, 1, 8, 1)).unwrap(),
+                    None,
+                )
+                .unwrap();
+                assert_reports_bit_exact(&format!("W17 {plan} turbofast 1w vs 4w"), &r1, &r4);
+            }
         }
     }
 }
@@ -1119,9 +1154,9 @@ fn load_live_dec15_case(
     Some((req, setup_json))
 }
 
-/// Matched release-mode benchmark (`Lossless` vs `Balanced` vs `SemiFast` vs `Fast`) on realistic
-/// wide W13 and W17 `相談` shop menus with `q_v2.npz`, reporting wall/CPU time, Stage-1/Stage-2
-/// breakdown, speedup, and true lossless EV regret.
+/// Matched release-mode benchmark (`Lossless` vs `Balanced` vs `SemiFast` vs `Fast` vs `TurboFast`)
+/// on realistic wide W13 and W17 `相談` shop menus with `q_v2.npz`, reporting wall/CPU time,
+/// Stage-1/Stage-2 breakdown, speedup, and true lossless EV regret.
 /// Run with:
 /// `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_wave10d_matched_lossless_balanced_fast -- --ignored --nocapture`
 #[test]
@@ -1210,7 +1245,7 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
             lossless.stage1_seconds, lossless.stage2_seconds, lossless.best_index
         );
 
-        for effort in ["balanced", "semifast", "fast"] {
+        for effort in ["balanced", "semifast", "fast", "turbofast"] {
             let t = Instant::now();
             let c = process_cpu_seconds();
             let rep = terminal::evaluate_with_model(&env, mk(effort), model.as_ref()).unwrap();
@@ -1219,7 +1254,7 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
             let pick_true = true_means[&rep.best_index];
             let regret = loss_best_mean - pick_true;
             eprintln!(
-                "  {effort:<8} : wall={wall:.3}s ({:.2}x) cpu={cpu:.2}s ({:.2}x) s1={:.3}s s2={:.3}s s1_surv={:?} best={} true_ev={pick_true:.1} regret={regret:+.1}",
+                "  {effort:<9} : wall={wall:.3}s ({:.2}x) cpu={cpu:.2}s ({:.2}x) s1={:.3}s s2={:.3}s s1_surv={:?} best={} true_ev={pick_true:.1} regret={regret:+.1}",
                 loss_s / wall,
                 loss_cpu / cpu.max(1e-6),
                 rep.stage1_seconds,
@@ -1231,9 +1266,9 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
     }
 }
 
-/// Full matched release benchmark suite comparing `balanced` vs `semifast` vs `fast` (12 workers,
-/// `q_v2.npz`) across Wave 4 baselines (`w17_venue`, `w8_shop`, `w17_shop`) and reconstructed
-/// live Dec 15 `相談` wide-shop snapshots.
+/// Full matched release benchmark suite comparing `balanced` vs `semifast` vs `fast` vs `turbofast`
+/// (12 workers, `q_v2.npz`) across Wave 4 baselines (`w17_venue`, `w8_shop`, `w17_shop`) and
+/// reconstructed live Dec 15 `相談` wide-shop snapshots.
 /// Set `GK_BENCH_FILTER=<substr>` to subset cases, or `GK_BENCH_REF=high|lossless` to also run
 /// an exact reference tier on matching cases.
 /// Run with:
@@ -1369,7 +1404,7 @@ fn bench_semifast_matched_suite() {
 
         let mut bal_wall = 0.0f64;
         let mut bal_cpu = 0.0f64;
-        for effort in ["balanced", "semifast", "fast"] {
+        for effort in ["balanced", "semifast", "fast", "turbofast"] {
             let t = Instant::now();
             let c = process_cpu_seconds();
             let rep =
@@ -1394,7 +1429,7 @@ fn bench_semifast_matched_suite() {
                 .map(|r| format!("{}:{:.1}(n={})", r.index, r.mean_grade, r.seeds_evaluated))
                 .collect();
             eprintln!(
-                "  {effort:<8} : wall={wall:.2}s ({:.2}x vs bal) cpu={cpu:.2}s ({:.2}x vs bal) s1={:.2}s s2={:.2}s s1_surv={:?} seeds={seeds_eval} best={} ({}){regret_str} | top3=[{}]",
+                "  {effort:<9} : wall={wall:.2}s ({:.2}x vs bal) cpu={cpu:.2}s ({:.2}x vs bal) s1={:.2}s s2={:.2}s s1_surv={:?} seeds={seeds_eval} best={} ({}){regret_str} | top3=[{}]",
                 bal_wall / wall.max(1e-6),
                 bal_cpu / cpu.max(1e-6),
                 rep.stage1_seconds,

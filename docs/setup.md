@@ -1498,10 +1498,10 @@ cargo build --release -p gk-py
 cargo test -p gk-produce
 ```
 
-The [verifier](../tools/exam/bench_terminal.py) defaults to the saved worker count and `--effort lossless`. In lossless mode it checks the model digest and fails on any changed winner, rank order, pass count or individual integer grade. Pass `--effort {high,balanced,semifast,fast}` to benchmark toggleable approximate speed tiers and report both wall/CPU speedups and exact true lossless EV regret (`baseline_best_mean - tier_pick_true_mean`, in Wave 4 評価値 points) alongside `stage1_survivors`, `seeds_evaluated`, and `exam_rollouts_used`. Pass `--race-choices` to measure lossless paired sequential racing or `--value-model <path>` to attach `produce_value.json` control-variate diagnostics without changing raw grades. The timed interval covers request serialization and the extension call. Wall and process CPU ratios use the saved timings, even for the single-worker run. Compare speed at matched worker counts and account for host load and profiling overhead in the originals.
+The [verifier](../tools/exam/bench_terminal.py) defaults to the saved worker count and `--effort lossless`. In lossless mode it checks the model digest and fails on any changed winner, rank order, pass count or individual integer grade. Pass `--effort {high,balanced,semifast,fast,turbofast}` to benchmark toggleable approximate speed tiers and report both wall/CPU speedups and exact true lossless EV regret (`baseline_best_mean - tier_pick_true_mean`, in Wave 4 評価値 points) alongside `stage1_survivors`, `seeds_evaluated`, and `exam_rollouts_used`. Pass `--race-choices` to measure lossless paired sequential racing or `--value-model <path>` to attach `produce_value.json` control-variate diagnostics without changing raw grades. The timed interval covers request serialization and the extension call. Wall and process CPU ratios use the saved timings, even for the single-worker run. Compare speed at matched worker counts and account for host load and profiling overhead in the originals.
 
 Runtime environment toggles (both default to lossless/off):
-- `GK_TERMINAL_EFFORT=lossless|high|balanced|semifast|fast` (default `lossless`): selects `sim::terminal::Request.effort` in `server/gk/agent/terminal.py` (included in session cache keys when non-default).
+- `GK_TERMINAL_EFFORT=lossless|high|balanced|semifast|fast|turbofast` (default `lossless`): selects `sim::terminal::Request.effort` in `server/gk/agent/terminal.py` (included in session cache keys when non-default).
 - `GK_INTRA_TURN_EXPAND=0|1` (default `0`): enables draw-safe intra-turn root expansion in `server/gk/exam/search.py` for `race` when `intra_turn_expand` is not explicitly overridden in the solver string (`solver="race:intra_turn_expand=1"`).
 
 Example effort-tier benchmark loop (or run the pure-Rust matched suite via `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_ -- --ignored --nocapture --test-threads=1`):
@@ -1511,7 +1511,7 @@ export GK_DATA=/media/gakumas/data
 export UV_PROJECT_ENVIRONMENT=/home/shedaniel/.t3/projects/gakumas/server/.venv
 export GK_PY_SO="$PWD/target/release/libgk_py.so"
 baseline=/home/shedaniel/.t3/projects/gakumas/tmp/wave4-baseline
-for effort in lossless high balanced semifast fast; do
+for effort in lossless high balanced semifast fast turbofast; do
   for b in w17_venue.json w8_shop.json w17_shop.json; do
     "$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/bench_terminal.py "$baseline/$b" --workers 12 --effort "$effort"
   done
