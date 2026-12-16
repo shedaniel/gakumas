@@ -102,10 +102,22 @@ def _return_to_grid(v, st, result, name, reason):
     return result
 
 
+_SMALL_KANA = str.maketrans("ァィゥェォャュョッ", "アイウエオヤユヨツ")
+
+
 def card_title(text):
-    from gk.exam import resolve
+    from gk.exam import resolve, rulelang
     # OCR sometimes reads the first horizontal stroke as a minus sign.
-    return resolve.rules_canonical("card", "一" + norm(text)[1:] if norm(text).startswith("-") else text)
+    fixed = "一" + norm(text)[1:] if norm(text).startswith("-") else text
+    canon = resolve.rules_canonical("card", fixed)
+    if canon is not None:
+        return canon
+    cleaned = norm(fixed)
+    if not cleaned:
+        return None
+    folded = ocr_norm.fold_jp_ocr(cleaned).translate(_SMALL_KANA)
+    matches = [k for k in rulelang.card_db() if ocr_norm.fold_jp_ocr(norm(k)).translate(_SMALL_KANA) == folded]
+    return matches[0] if len(matches) == 1 else None
 
 
 def plan_menu(v, cs, st, result, frame, deals):
@@ -175,9 +187,23 @@ def plan_menu(v, cs, st, result, frame, deals):
         controls = [e for e in menu if e.kind=="button" and e.state in ("primary","dim")
                     and re.fullmatch(rf"{expected}{step['cost']}", ocr_norm.strip_icon_glyphs(e.text))]
         if not controls:
-            controls = [e for e in menu if e.kind=="text" and ocr_norm.strip_icon_glyphs(e.text)==norm(step["option_label"])
+            controls = [e for e in menu if e.kind=="text" and norm(ocr_norm.strip_icon_glyphs(e.text))==norm(step["option_label"])
                         and [norm(x.text) for x in menu if x.centre[1]>e.centre[1] and norm(x.text).isdigit()
                              and e.box[0] <= x.centre[0] <= e.box[0]+e.box[2]] == [str(step["cost"])]]
+        if not controls:
+            # A long option name like パラメータ上昇回数+ can wrap across two stacked text lines.
+            texts = sorted((e for e in menu if e.kind == "text" and not norm(e.text).isdigit()), key=lambda e: e.centre[1])
+            controls = [
+                a for a in texts for b in texts
+                if a is not b and a.centre[1] < b.centre[1]
+                and abs(a.centre[0] - b.centre[0]) < max(a.box[2], b.box[2]) * 0.6
+                and norm(ocr_norm.strip_icon_glyphs(a.text) + ocr_norm.strip_icon_glyphs(b.text)) == norm(step["option_label"])
+                and [
+                    norm(x.text) for x in menu
+                    if x.centre[1] > b.centre[1] and norm(x.text).isdigit()
+                    and min(a.box[0], b.box[0]) <= x.centre[0] <= max(a.box[0] + a.box[2], b.box[0] + b.box[2])
+                ] == [str(step["cost"])]
+            ]
         if len(controls)!=1 or controls[0].state=="dim" and step["cost"]<=st.p_points:
             return wait("training menu effect or price differs from master")
         hits.append(controls[0])
@@ -185,8 +211,10 @@ def plan_menu(v, cs, st, result, frame, deals):
             or any(e.kind=="button" and e not in hits for e in menu)):
         return wait("incomplete training menu prices")
     audit = result["parsed"]["training"]
+    from gk.agent import training_debit
+    provable = [s for s in steps if training_debit.provable_step(name, st, s)]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
-    affordable = [s for s in steps if s["cost"] <= st.p_points]
+    affordable = [s for s in provable if s["cost"] <= st.p_points]
     best = produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
     if not best:
         return wait("no verified positive training option")
@@ -213,6 +241,60 @@ def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bo
     )
 
 
+def group_preview_rows(elements: list[El]) -> list[list[El]]:
+    """Group preview text elements into top-to-bottom visual rows, sorted left-to-right."""
+    if not elements:
+        return []
+    heights = sorted(e.box[3] for e in elements)
+    typ_h = heights[(len(heights) - 1) // 2]
+    normal = [e for e in elements if e.box[3] <= 1.6 * typ_h]
+    tall = [e for e in elements if e.box[3] > 1.6 * typ_h]
+    if not normal:
+        normal, tall = elements, []
+
+    def _x_overlaps(row: list[El], el: El) -> bool:
+        ex0, ex1 = el.box[0], el.box[0] + el.box[2]
+        return any(
+            min(p.box[0] + p.box[2], ex1) - max(p.box[0], ex0) > 0.15 * min(p.box[2], el.box[2])
+            for p in row
+        )
+
+    rows: list[list[El]] = []
+    for e in sorted(normal, key=lambda x: (x.centre[1], x.centre[0])):
+        if (
+            not rows
+            or abs(e.centre[1] - rows[-1][0].centre[1]) > max(rows[-1][0].box[3], e.box[3]) / 2
+            or _x_overlaps(rows[-1], e)
+        ):
+            rows.append([])
+        rows[-1].append(e)
+
+    for el in sorted(tall, key=lambda x: (x.centre[1], x.centre[0])):
+        etop, ebot, ecy = el.box[1], el.box[1] + el.box[3], el.centre[1]
+        best_idx: int | None = None
+        best_score: tuple[float, float] | None = None
+        for idx, row in enumerate(rows):
+            if _x_overlaps(row, el):
+                continue
+            rtop = min(p.box[1] for p in row)
+            rbot = max(p.box[1] + p.box[3] for p in row)
+            v_ov = min(ebot, rbot) - max(etop, rtop)
+            if v_ov <= 0:
+                continue
+            rcy = sum(p.centre[1] for p in row) / len(row)
+            align_err = min(abs(ebot - rbot), abs(etop - rtop), abs(ecy - rcy))
+            score = (v_ov / max(rbot - rtop, 1e-6), -align_err)
+            if best_score is None or score > best_score:
+                best_idx, best_score = idx, score
+        if best_idx is not None:
+            rows[best_idx].append(el)
+        else:
+            rows.append([el])
+
+    rows.sort(key=lambda r: sorted(p.centre[1] for p in r)[len(r) // 2])
+    return [sorted(row, key=lambda e: e.centre[0]) for row in rows]
+
+
 def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     """Verify the exact card and ordered effect lines, joining fragments on one baseline."""
     from gk.exam import resolve
@@ -223,15 +305,36 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     titles = [e for e in lines if card_title(e.text)]
     if len(titles) != 1 or card_title(titles[0].text) != name:
         return False
-    groups = []
-    for e in sorted((e for e in lines if e not in titles), key=lambda e: e.centre[1]):
-        if not groups or e.centre[1]-groups[-1][0].centre[1] > e.box[3]/2:
-            groups.append([])
-        groups[-1].append(e)
-    observed = ["".join(norm(e.text) for e in sorted(row, key=lambda e: e.centre[0])) for row in groups]
+    groups = group_preview_rows([e for e in lines if e not in titles])
+    observed = ["".join(norm(e.text) for e in row) for row in groups]
     from gk.agent.supply import effect_matches
-    return len(observed) == len(expected) and all(
-        effect_matches(line.removeprefix("←"), target) for line, target in zip(observed, expected))
+    if len(observed) == len(expected) and all(
+        effect_matches(line.removeprefix("←"), target) for line, target in zip(observed, expected)
+    ):
+        return True
+    if len(observed) <= len(expected):
+        return False
+    # A long parenthetical effect line can wrap across multiple visual lines.
+    memo: dict[tuple[int, int], bool] = {}
+
+    def _match_wrapped(i: int, j: int) -> bool:
+        if i == len(observed) and j == len(expected):
+            return True
+        if i >= len(observed) or j >= len(expected):
+            return False
+        key = (i, j)
+        if key in memo:
+            return memo[key]
+        ok = False
+        for span in range(1, min(4, len(observed) - i + 1)):
+            joined = "".join(observed[i:i + span]).removeprefix("←")
+            if effect_matches(joined, expected[j]) and _match_wrapped(i + span, j + 1):
+                ok = True
+                break
+        memo[key] = ok
+        return ok
+
+    return _match_wrapped(0, 0)
 
 
 def _changed_preview(v, tile, name, old_lines, new_lines, bottom):
@@ -306,24 +409,48 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
-        options = [e for e in column if ocr_norm.strip_icon_glyphs(e.text) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
+        options = [e for e in column if norm(ocr_norm.strip_icon_glyphs(e.text)) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
             merged = [e for e in column if e.kind == "button" and e.state == "primary"
                       and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
-                      and re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text)) == norm(step["option_label"])]
+                      and norm(re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text))) == norm(step["option_label"])]
             if len(merged) == 1:
                 options, values = merged, [str(step["cost"])]
+        if not options and values == [str(step["cost"])]:
+            parts = sorted(
+                (e for e in column if e.kind == "text" and not re.fullmatch(r"\d+", norm(e.text))
+                 and norm(ocr_norm.strip_icon_glyphs(e.text))),
+                key=lambda e: e.centre[1],
+            )
+            if parts and "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts) == norm(step["option_label"]):
+                x0 = min(e.box[0] for e in parts)
+                y0 = min(e.box[1] for e in parts)
+                x1 = max(e.box[0] + e.box[2] for e in parts)
+                y1 = max(e.box[1] + e.box[3] for e in parts)
+                options = [El("text", (x0, y0, x1 - x0, y1 - y0), step["option_label"])]
         if len(options) != 1 or values != [str(step["cost"])]:
             return wait("training price or label not corroborated")
         hits[step["option_label"]] = options[0]
+    from gk.agent import training_debit
+    provable = [s for s in steps if training_debit.provable_step(name, st, s)]
     audit = result["parsed"]["training"]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
-    best = produce._rank_training(st.to_state_cfg(), name, [s for s in steps if s["cost"] <= st.p_points], audit, deals, state=st)
+    best = produce._rank_training(st.to_state_cfg(), name, [s for s in provable if s["cost"] <= st.p_points], audit, deals, state=st)
     if not best:
         if repeated and len(previews) == 1 and execute[0].state == "dim":
             return _return_to_grid(v, st, result, name, "no further positive training effect")
+        if not repeated and st.tokubetsu_pending_variant is None and not v.dialog:
+            back = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
+            if len(back) == 1:
+                reason = "no provable positive training option"
+                result["recommendation"] = {
+                    "best": {"kind": "cancel_custom_picker", "target": name, "reason": reason},
+                    "options": audit["ranked"],
+                }
+                result["planned_tap"] = {"label": back[0].text, "point": list(back[0].centre), "reason": reason}
+                return result
         return wait("no verified positive training option")
     step, delta = best
     if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
@@ -335,6 +462,23 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         from gk.agent import vision
         last = next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")), {})
         ack = (last.get("recommendation") or {}).get("best") or {}
+        if (ack.get("kind") in ("cancel_unprovable_training", "ack_custom_receipt") and last.get("week") == st.week
+                and st.tokubetsu_target_option is None and st.tokubetsu_pending_variant is None
+                and st.tokubetsu_pending_cost is None and len(previews) == 2 and fees != [step["cost"]]):
+            h, w = frame.shape[:2]
+            box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
+            if el.kind == "button" and not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
+                kind, verb = "select_custom_option", "preview"
+                reason = f"{verb} {name} {step['option_label']} for {step['cost']}P"
+                result["recommendation"] = {
+                    "best": dict(kind=kind, reason=reason, target=name,
+                                 option=step["option_label"], step_label=step["step_label"],
+                                 cost=step["cost"], variant=step["record"],
+                                 delta_vs_base=round(delta, 2)),
+                    "options": audit["ranked"],
+                }
+                result["planned_tap"] = {"label": el.text, "point": list(el.centre), "reason": reason}
+                return result
         automatic = bool(repeated and confirmed_copy(st, name) and not fees and not st.tokubetsu_pending_cost
                          and not st.tokubetsu_pending_variant and not st.tokubetsu_target_option
                          and ack.get("kind")=="ack_custom_receipt" and ack.get("target")==name
@@ -352,7 +496,6 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
         if el.kind != "button" or not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
             return wait("training option bracket missing")
-        from gk.agent import training_debit
         if not training_debit.typed_guard():
             return wait("training requires typed verification")
         el, kind, verb = execute[0], "tap_customize_confirm", "review"
@@ -378,13 +521,30 @@ def _verified_current(view,frame,tile,name,expected,bottom):
                 and _preview_matches(view,tile,name,expected[1:],bottom,cost_icon=True))
 
 
+def visit_targets(state) -> set[str]:
+    """Distinct cards customized during the current week's 特別指導 visit."""
+    return {
+        best.get("target")
+        for ev in (*getattr(state, "prior_history", ()), *getattr(state, "history", ()))
+        if ev.get("week") == state.week and ev.get("planned_tap")
+        and (best := (ev.get("recommendation") or {}).get("best") or {}).get("kind")
+        in ("confirm_customize", "ack_custom_receipt")
+        and best.get("target")
+    }
+
+
+def visit_count(state) -> int:
+    """Distinct cards customized during the current week's 特別指導 visit."""
+    return max(int(getattr(state, "tokubetsu_customize_count", 0) or 0), len(visit_targets(state)))
+
+
 def exhausted_grid(view, cs, st):
     """Both slots paid and independently confirmed, no remaining customization or other service."""
     from gk.agent import produce
     if (view.dialog or not cs.is_tokubetsu_shido or cs.p_points!=st.p_points or cs.upgrade_el or
-            len(st.custom_receipts)!=produce.TOKUBETSU_MAX_PER_VISIT or not cs.exit_el
-            or any(not confirmed_copy(st,name) for name in st.custom_receipts)
-            or len({tuple(row["slot"]) for row in st.custom_receipts.values()})!=produce.TOKUBETSU_MAX_PER_VISIT):
+            visit_count(st) != produce.TOKUBETSU_MAX_PER_VISIT or not cs.exit_el
+            or len(st.custom_receipts) < produce.TOKUBETSU_MAX_PER_VISIT
+            or any(not confirmed_copy(st, name) for name in st.custom_receipts)):
         return False
     remaining=[int(m[1]) for e in view.elements if (m:=re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚",norm(e.text)))]
     return (remaining==[0] and cs.exit_el.state!="dim" and norm(cs.exit_el.text) in ("×終了","X終了","メ終了","終了")
@@ -415,7 +575,7 @@ def completed_grid(view, cs, st):
     previews=[e for e in view.all("tile") if e.tile_class=="card" and e.centre[1]<headers[0].box[1]]
     remaining=[int(m[1]) for e in view.elements if (m:=re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚",norm(e.text)))]
     return bool(expected and len(previews)==1 and _preview_matches(view,previews[0],name,expected,headers[0].box[1])
-                and remaining==[produce.TOKUBETSU_MAX_PER_VISIT-len(st.custom_card_slots)]
+                and remaining==[produce.TOKUBETSU_MAX_PER_VISIT-visit_count(st)]
                 and sum(norm(e.text).count("カスタマイズ上限") for e in view.elements)==len(entry["options"]))
 
 

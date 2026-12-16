@@ -130,7 +130,10 @@ async def missing_map_stats(run, view, state):
     parsed = produce.parse_week_status(view)
     absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None
               or parsed.stats[key] < (state.stats.get(key) or 0)]
-    if not absent or not parsed.week:
+    has_week_banner = parsed.week is not None or any(
+        any(tok in norm(e.text) for tok in ("中間まで", "最終まで")) for e in view.elements
+    )
+    if not absent or not has_week_banner:
         return {}
     frame = await run.frame()
     height, width = frame.shape[:2]

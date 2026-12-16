@@ -400,8 +400,16 @@ class ProduceGuard:
                         or state.custom_card_slots[name] != state.tokubetsu_selected_slot):
                     block("training slot changed")
                 previous = state.custom_receipts[name]["variant"]["pick_counts"]
-            elif (name in state.custom_receipts or name in state.custom_card_slots or
-                  state.tokubetsu_selected_slot in state.custom_card_slots.values()):
+            elif (
+                name in state.custom_receipts
+                or name in state.custom_card_slots
+                or tuple(state.tokubetsu_selected_slot) in (
+                    {tuple(state.custom_card_slots[k]) for k in targets if k in state.custom_card_slots}
+                    if len(targets := training.visit_targets(state))
+                    >= int(getattr(state, "tokubetsu_customize_count", 0) or 0)
+                    else {tuple(v) for v in state.custom_card_slots.values()}
+                )
+            ):
                 block("training receipt conflicts with slot")
             quote = dict(name=name, card_id=master["id"], previous=previous, option=step["option_label"],
                          next=step["record"]["pick_counts"], cost=step["cost"], balance=state.p_points,

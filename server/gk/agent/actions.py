@@ -89,7 +89,9 @@ def _is_completion_screen(v: View) -> bool:
         return False
     labels = "".join(norm(e.text) for e in v.elements if e.kind in ("text", "button"))
     has_history_btn = any(
-        e.kind in ("button", "text") and like(e.text, "プロデュース履歴")
+        e.kind in ("button", "text")
+        and any(c in norm(e.text) for c in ("履", "歴", "歷"))
+        and like(e.text, "プロデュース履歴")
         for e in v.elements
     )
     return bool(
@@ -536,7 +538,11 @@ class Run:
                 steps += 1
                 await self.tap(prompt, f"move on from {v.name}")
                 continue
-            if any(w in norm(e.text).upper() for e in v.elements for w in ("ログインボーナス", "LOGINBONUS", "開催期間")):
+            nav_tab = next((e for e in v.elements if norm(e.text) == norm("ホーム") and e.centre[1] > 0.85), None)
+            nav_target = v.find("home", ("icon",)) or nav_tab or v.find("back", ("icon",)) or v.find("close", ("icon",))
+            has_login_bonus = any(w in norm(e.text).upper() for e in v.elements for w in ("ログインボーナス", "LOGINBONUS"))
+            has_campaign_period = any("開催期間" in norm(e.text) for e in v.elements) and nav_target is None
+            if has_login_bonus or has_campaign_period:
                 # Login bonus or campaign bonus (e.g. 学マス水曜日): tap safe empty header space above banner.
                 steps += 1
                 await self.tap(El("icon", (0.4, 0.17, 0.2, 0.04), "empty space"), f"move on from {v.name}")
@@ -575,9 +581,7 @@ class Run:
                 await self.tap(c, f"close {v.name}")
                 continue
             # The bottom-bar tabs (コミュ, アイドル, コンテスト, ガシャ) have no home icon: tap the ホーム tab.
-            tab = next((e for e in v.elements if norm(e.text) == norm("ホーム") and e.centre[1] > 0.85), None)
-            target = (v.find("home", ("icon",)) or tab or v.find("back", ("icon",))
-                      or v.find("close", ("icon",)))
+            target = nav_target
             if not target and await self.round_close():
                 # An overlay (the event list) closed by a round × at the bottom centre.
                 target = El("icon", (0.455, 0.905, 0.09, 0.05), "×")

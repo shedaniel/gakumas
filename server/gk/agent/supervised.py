@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 import shutil
 
-from gk.agent.scene import norm
+from gk.agent.scene import like, norm
 
 ROOT = Path(__file__).resolve().parents[3]
 DANCE = ROOT / "tools/exam/agitato_dance_early.json"
@@ -158,7 +158,10 @@ def empty_rental_plus(view, frame):
     scene = produce._view_to_scene(view)
     grid = slot20.setup_slot_grid(scene, False)
     preset = slot20.preset_counter(scene)
-    cells = [e for e in view.elements if norm(e.text)=="レンタルのみ"]
+    cells = [
+        e for e in view.elements
+        if ("レンタルのみ" in norm(e.text) or like(e.text, "レンタルのみ"))
+    ]
     if view.dialog or not grid or not preset or preset[1:]!=(20,20) or len(cells)!=1:
         return None
     x0,y0,x1,y1=grid.cells[-1]

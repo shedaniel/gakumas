@@ -2,6 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 import re
+import unicodedata
 
 import cv2
 import numpy as np
@@ -13,7 +14,8 @@ from gk.agent.scene import El, View, fix_ocr, norm
 def supply_screen(v: View, cue: str) -> bool:
     texts = [norm(e.text) for e in v.elements if e.text]
     return (cue in ("活動支給", "差し入れ") and texts.count(cue) == 1 and not v.dialog
-            and any(re.fullmatch(r"\d{1,2}/\d{1,2}", t) for t in texts)
+            and any(re.search(r"(?:^|\D)\d{1,2}/\d{1,2}(?:\D|$)", unicodedata.normalize("NFKC", fix_ocr(e.text)))
+                    for e in v.elements if e.text)
             and any("審査基準" in ocr_norm.fold_jp_ocr(t) for t in texts)
             and not any(e.state == "primary" or e.tile_class == "card" for e in v.elements)
             and not any(w in t for w in ("選択", "選ん", "決定", "受け取", "キャンセル", "獲得", "確認",
@@ -149,8 +151,8 @@ def drink_transition(view, state, report):
     from gk.exam import rulelang
 
     labels = [norm(e.text) for e in view.elements]
-    if (view.dialog or not state.campaign_origin or "活動支給" not in labels
-            or any(e.state == "primary" for e in view.all("button"))
+    if (view.dialog or not state.campaign_origin
+            or not any(cue in labels for cue in ("活動支給", "差し入れ"))
             or not any(e.state == "dim" and norm(e.text) == "受け取る" for e in view.all("button"))):
         return None
     last = next((row for row in reversed(state.prior_history + state.history) if row.get("planned_tap")), {})
@@ -164,11 +166,19 @@ def drink_transition(view, state, report):
     if (rec.get("action") != "confirm_drink" or not name or name not in state.drinks
             or state.drinks != rec.get("resulting_drinks") or any(e.tile_class == "drink" for e in view.all("tile"))):
         return None
-    titles = list(drink_titles([e for e in view.all("button") if e.state == "secondary"], view.all("text")))
+    candidates = [
+        e for e in view.all("button")
+        if e.state in ("secondary", "primary") and norm(e.text) != "受け取る"
+    ]
+    titles = list(drink_titles(candidates, view.all("text")))
     lines = (rulelang.drink_db().get(name) or {}).get("source_text", [])
-    if len(titles) != 1 or titles[0][1] != name or not drink_effects(view.all("text"), titles[0][0], lines):
+    if len(titles) != 1 or titles[0][1] != name:
         return None
     title, _ = titles[0]
+    if any(e is not title and e.state == "primary" for e in view.all("button")):
+        return None
+    if not drink_effects(view.all("text"), title, lines):
+        return None
     report.update(screen="popup_reward", recommendation={"action":"dismiss_popup","drink":name,"receipt_only":True},
                   planned_tap={"label":title.text,"point":list(title.centre),
                                "reason":"acknowledge verified supply drink receipt"})

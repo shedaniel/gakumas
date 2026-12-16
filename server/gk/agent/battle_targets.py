@@ -112,11 +112,23 @@ def selected_card(frame: np.ndarray, intended_x: float | None) -> tuple[int, int
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     # The orange dance floor can join the marker and inflate its connected component.
     # Retry with the brighter core only on a miss. Never discard an ambiguous match.
-    for low, high in (((8, 115, 215), (28, 255, 255)), ((9, 140, 230), (24, 255, 255))):
+    passes = (
+        ((8, 115, 215), (28, 255, 255), False),
+        ((9, 140, 230), (24, 255, 255), False),
+        ((10, 165, 235), (23, 255, 255), False),
+        ((10, 165, 235), (23, 255, 255), True),
+    )
+    hits: list[tuple[int, int]] = []
+    for low, high, relaxed in passes:
         _, _, stats, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, low, high))
-        hits = [(int(x+a/2), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
-                if y+h < top < bag[1] and .10*w < a < .25*w and .065*w < b < .115*w
-                and 1.12 < a/b < 2.25 and .105*w < bag[1] - (top+b/2) < .20*w]
+        if relaxed:
+            hits = [(int(x+a/2), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
+                    if y+h < top < bag[1] and .095*w < a < .27*w and .060*w < b < .140*w
+                    and 1.10 < a/b < 2.35 and .090*w < bag[1] - (top+b/2) < .22*w]
+        else:
+            hits = [(int(x+a/2), int((y+h+top)/2)) for x, top, a, b, _ in stats[1:]
+                    if y+h < top < bag[1] and .10*w < a < .25*w and .065*w < b < .115*w
+                    and 1.12 < a/b < 2.25 and .105*w < bag[1] - (top+b/2) < .20*w]
         if hits:
             break
     if len(hits) != 1 or (intended_x is not None and abs(hits[0][0]-intended_x) >= .2*w):
@@ -153,6 +165,46 @@ def hand_and_skip(frame: np.ndarray) -> dict[str, tuple[int, int, int, int]]:
     return boxes
 
 
+def _has_interior_digit(frame: np.ndarray, x: int, y: int, a: int, d: int) -> bool:
+    """True when the cyan candidate box contains an enclosed bright glyph (white text/rim)."""
+    h, w = frame.shape[:2]
+    bx, by, bw, bh = x - round(.04*d), y - round(.03*d), a + round(.08*d), round(.38*d)
+    if bx < 0 or by < 0 or bx + bw > w or by + bh > h:
+        return False
+    bright = (frame[by:by + bh, bx:bx + bw, 2] > 195).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(bright)
+    border = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
+    return any(idx not in border and .35*bh < stats[idx][3] < .85*bh and stats[idx][4] > .02*bh*bw
+               for idx in range(1, len(stats)))
+
+
+def _recover_shield(frame: np.ndarray, w: int, d: int, hx: int, hy: int, hw: int,
+                    cyan: np.ndarray) -> list[tuple[int, int, int]]:
+    """Recover a single genki shield when stage bars or internal digits split/crowd raw blobs."""
+    whole = [(int(x), int(y), int(a)) for x, y, a, b, _ in cyan[1:]
+             if x > hx + hw and .16*d < hy - y < .55*d and .26*d < a < .48*d
+             and .20*d <= b < .44*d and x + a < w - 1 and _has_interior_digit(frame, int(x), int(y), int(a), d)]
+    if len(whole) == 1:
+        return whole
+    # Animated highlight / white digits ("17") can bisect the shield horizontally into two stacked parts.
+    frags = [(int(x), int(y), int(a), int(b)) for x, y, a, b, area in cyan[1:]
+             if x > hx + hw and .16*d < hy - y < .55*d and .15*d <= a < .50*d
+             and .06*d <= b < .44*d and area >= 20]
+    groups: list[tuple[int, int, int, int]] = []
+    for x, y, a, b in sorted(frags):
+        for gi, (gx, gy, ga, gb) in enumerate(groups):
+            x_ov = min(x + a, gx + ga) - max(x, gx)
+            y_gap = max(y - (gy + gb), gy - (y + b))
+            if x_ov >= .4*min(a, ga) and y_gap <= 2:
+                nx0, ny0 = min(x, gx), min(y, gy)
+                groups[gi] = (nx0, ny0, max(x + a, gx + ga) - nx0, max(y + b, gy + gb) - ny0)
+                break
+        else:
+            groups.append((x, y, a, b))
+    return [(x, y, a) for x, y, a, b in groups
+            if .26*d < a < .48*d and .20*d <= b < .44*d and x + a < w - 1 and _has_interior_digit(frame, x, y, a, d)]
+
+
 def exam_regions(frame: np.ndarray) -> tuple[dict, dict] | None:
     """Read the exam layout from the turn dial, stamina heart, ranking dividers and bag row."""
     clock = dial(frame)
@@ -176,6 +228,10 @@ def exam_regions(frame: np.ndarray) -> tuple[dict, dict] | None:
     _, _, cyan, _ = cv2.connectedComponentsWithStats(cv2.inRange(hsv, (80, 80, 170), (105, 255, 255)))
     shields = [(int(x), int(y), int(a)) for x, y, a, b, _ in cyan[1:]
                if x > hx+hw and .16*d < hy-y < .55*d and .26*d < a < .48*d and .05*d < b < .42*d]
+    if len(shields) != 1:
+        recovered = _recover_shield(frame, w, d, hx, hy, hw, cyan)
+        if len(recovered) == 1:
+            shields = recovered
     if len(shields) == 1:
         x, y, a = shields[0]
         box = (x-round(.04*d), y-round(.03*d), a+round(.08*d), round(.38*d), 3)

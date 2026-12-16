@@ -32,14 +32,14 @@ def training_suffix(name, title, record):
 
 
 def battle_score(name, record, text):
-    """Only one standalone score can vary. Costs, added clauses and durations stay literal."""
+    """Only one score parameter gain can vary. Costs, added clauses and durations stay literal."""
     expected = customs.card_lines(name, record)
-    scores = [line for line in expected if re.fullmatch(r"パラメータ[+]\d+", customs.key(line))]
-    if len(scores) != 1 or any(e["kind"] == "add" and customs.key(e["to"]) == customs.key(scores[0])
+    scores = [m.group(0) for line in expected for m in re.finditer(r"パラメータ[+]\d+", customs.key(line))]
+    if len(scores) != 1 or any(e["kind"] == "add" and scores[0] in customs.key(e["to"])
                                for e in record["effects"]):
         return None
     pattern = re.escape(customs.key("".join(expected))).replace(
-        re.escape(customs.key(scores[0])), r"パラメータ\+([1-9][0-9]{0,2})", 1)
+        re.escape(scores[0]), r"パラメータ\+([1-9][0-9]{0,3})", 1)
     match = re.fullmatch(pattern, customs.key(text))
     return int(match[1]) if match else None
 

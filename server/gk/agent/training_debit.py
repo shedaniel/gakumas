@@ -48,6 +48,14 @@ def confirmed_visit(state):
         if not confirming and (
             event.get("screen") == "consult"
             or (
+                event.get("screen") == "popup_reward"
+                and (event.get("recommendation") or {}).get("action") == "dismiss_popup"
+            )
+            or (
+                event.get("screen") == "event_choice"
+                and (event.get("recommendation") or {}).get("action") in ("skip", "fast_forward", "advance")
+            )
+            or (
                 event.get("screen") in ("lobby", "reopen", "scenario_select", "setup_modal", "setup_wizard")
                 and bool(re.fullmatch(
                     r"プロデュース中(?:\d+週目)?|プロデュース再開|再開する",
@@ -122,6 +130,22 @@ def _measured_cost(view, state, step, frame):
     return training.zero_cost_glyph(frame,tiles[0])
 
 
+def _above_header_balance_cands(view, header_el):
+    """Elements strictly above `header_el` representing the blurred HUD balance."""
+    cands = []
+    for e in view.elements:
+        if e.kind not in ("text", "button") or e.box[1] + e.box[3] > header_el.box[1]:
+            continue
+        if _is_above_header_bg_chrome(e, header_el, view.ts):
+            continue
+        t = norm(e.text)
+        if not t or t.upper() == "P" or t.startswith(("-", "−")) or re.fullmatch(r"\d+/\d+", t):
+            continue
+        if e.centre[0] >= 0.35:
+            cands.append(e)
+    return cands
+
+
 def _is_above_header_bg_chrome(el: El, header_el: El, ts: float) -> bool:
     """True for dimmed non-numeric, non-currency, non-danger secondary chrome above `header_el`."""
     from gk.agent import produce as p
@@ -162,10 +186,26 @@ def receipt_lines(view):
     # A leading horizontal stroke may disappear at the tile boundary. Require
     # the complete independent title and reject a different recognised card.
     edits = {}
+    if norm(title.text) != norm(name):
+        edits[id(title)] = [replace(title, text=name)]
     entry = catalog[customs.fold(name)]
     option_labels = {norm(opt["label"]) for opt in entry.get("options") or () if opt.get("label")}
     prompt_el = _only(view, PROMPT)
     after_el = _only(view, "実行後")
+    execute_el = _only(view, "実行する")
+    if after_el is not None and execute_el is not None:
+        for e in view.elements:
+            t = norm(e.text)
+            if (e.kind == "button" and t.isdigit() and t != "0" and len(t) <= 3
+                    and after_el.centre[1] < e.centre[1] < execute_el.box[1]):
+                ix = max(e.box[0], tile.box[0])
+                iy = max(e.box[1], tile.box[1])
+                ix2 = min(e.box[0] + e.box[2], tile.box[0] + tile.box[2])
+                iy2 = min(e.box[1] + e.box[3], tile.box[1] + tile.box[3])
+                inter = max(0.0, ix2 - ix) * max(0.0, iy2 - iy)
+                union = e.box[2] * e.box[3] + tile.box[2] * tile.box[3] - inter
+                if union > 0 and inter / union >= 0.85:
+                    edits[id(e)] = []
     if prompt_el is not None and after_el is not None:
         fee_cands = [
             e for e in view.elements
@@ -208,14 +248,32 @@ def receipt_lines(view):
             edits[id(e)] = [replace(e, text=SETTINGS_NOTE)]
     header_el = _only(view, HEADER)
     if header_el is not None:
+        hx, hy, _, hh = header_el.box
         for e in view.elements:
             if _is_above_header_bg_chrome(e, header_el, view.ts):
+                edits[id(e)] = []
+            elif (
+                e.kind == "text" and not e.state
+                and hy <= e.centre[1] <= hy + hh
+                and e.box[0] <= hx + 0.05 and e.box[2] < 0.06 and e.box[3] < 0.04
+                and norm(e.text) and not re.search(r"[0-9A-Za-z\u3040-\u30ff\u4e00-\u9fff]", norm(e.text))
+            ):
                 edits[id(e)] = []
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
-    fragments = text[text.index(title)+1:]
+    raw_fragments = [e for e in text[text.index(title)+1:] if id(e) not in edits]
+    rows = training.group_preview_rows(raw_fragments)
+    row_idx = {id(e): ri for ri, row in enumerate(rows) for e in row}
+    row_span = [
+        (
+            sorted(p.centre[1] for p in row)[len(row) // 2],
+            sorted(p.box[3] for p in row)[(len(row) - 1) // 2],
+        )
+        for row in rows
+    ]
+    fragments = [e for row in rows for e in row]
     for i, first in enumerate(fragments):
         if id(first) in edits:
             continue
@@ -228,27 +286,148 @@ def receipt_lines(view):
             continue
         if joined in effects:
             continue
-        matched = False
+        if (target := ocr_norm.match_canonical(first.text, effects)) and supply.effect_matches(first.text, target):
+            edits[id(first)] = [replace(first, text=target)]
+            continue
         prev = first
-        for j, nxt in enumerate(fragments[i+1:], i+1):
-            if not 0 < nxt.centre[1]-prev.centre[1] <= 1.5 * max(prev.box[3], nxt.box[3]):
+        best_match: tuple[int, str] | None = None
+        for j, nxt in enumerate(fragments[i+1:i+6], i+1):
+            if id(nxt) in edits or training.is_stat_pictogram(nxt, fragments, tile):
                 break
-            joined += norm(nxt.text)
-            if joined in effects:
-                edits[id(first)] = [replace(first, text=joined)]
-                for part in fragments[i+1:j+1]:
-                    edits[id(part)] = []
-                matched = True
+            nxt_norm = norm(nxt.text)
+            if nxt_norm in effects or nxt_norm in ("重複不可", "レッスン中1回", "重複不可レッスン中1回"):
                 break
-            if not any(line.startswith(joined) for line in effects):
+            pr, nr = row_idx[id(prev)], row_idx[id(nxt)]
+            if nr < pr or nr > pr + 1:
                 break
+            if nr == pr + 1 and row_span[nr][0] - row_span[pr][0] > 1.8 * max(row_span[pr][1], row_span[nr][1]):
+                break
+            joined += nxt_norm
+            target = (
+                joined
+                if joined in effects
+                else (cand if (cand := ocr_norm.match_canonical(joined, effects)) and supply.effect_matches(joined, cand) else None)
+            )
+            if target is not None:
+                best_match = (j, target)
             prev = nxt
-        if not matched:
-            target = ocr_norm.match_canonical(first.text, effects)
-            if target and supply.effect_matches(first.text, target):
-                edits[id(first)] = [replace(first, text=target)]
+        if best_match is not None:
+            end_j, target = best_match
+            edits[id(first)] = [replace(first, text=target)]
+            for part in fragments[i+1:end_j+1]:
+                edits[id(part)] = []
     elements = [part for e in view.elements for part in edits.get(id(e), [e])]
     return replace(view, elements=elements)
+
+
+def provable_option(entry, prev_counts, step_or_next):
+    """True when a 1-step training transition satisfies Rust guard_check_training."""
+    if not entry or entry.get("upgrade") != 1 or not entry.get("id"):
+        return False
+    opts = entry.get("options") or ()
+    next_picks = list(step_or_next["next_picks"]) if isinstance(step_or_next, dict) else list(step_or_next)
+    if len(prev_counts) != len(opts) or len(next_picks) != len(opts):
+        return False
+    diffs = [i for i, (a, b) in enumerate(zip(prev_counts, next_picks)) if b != a]
+    if len(diffs) != 1:
+        return False
+    index = diffs[0]
+    level = prev_counts[index]
+    if next_picks[index] != level + 1:
+        return False
+    opt = opts[index]
+    points = opt.get("points") or ()
+    grow = opt.get("grow") or ()
+    if not opt.get("label") or level >= len(points) or level >= len(grow) or not grow[level]:
+        return False
+    cost = points[level]
+    if type(cost) is not int or cost <= 0:
+        return False
+    total = sum(next_picks)
+    if total == 0 or total > entry["max"]:
+        return False
+    variants = entry.get("variants") or ()
+    prev_var = next((v for v in variants if list(v.get("picks") or ()) == list(prev_counts)), None)
+    if total > 1 and prev_var is None:
+        return False
+    next_vars = [v for v in variants if list(v.get("picks") or ()) == next_picks]
+    if len(next_vars) != 1:
+        return False
+    next_var = next_vars[0]
+    prev_lines = entry["lines"] if total == 1 else prev_var["lines"]
+    lines = next_var.get("lines") or ()
+    if (not lines or lines == prev_lines or lines == entry["lines"]
+            or any(not norm(str(s)) for s in lines)):
+        return False
+    if lines[:1] == ["好調消費0ターン"]:
+        if (not getattr(_rust.load(), "TRAINING_ZERO_TILE", False)
+                or len(lines) < 2
+                or prev_lines[:1] != ["好調消費1ターン"]
+                or lines[1:] != prev_lines[1:]
+                or list(next_var.get("cost") or ()) != ["ExamParameterBuff", 0]):
+            return False
+    for v in variants:
+        vp = list(v.get("picks") or ())
+        if vp != next_picks and v.get("lines") == lines:
+            if (vp[index] != next_picks[index]
+                    or sum(vp) == total
+                    or (v.get("stamina") == next_var.get("stamina")
+                        and v.get("force_stamina") == next_var.get("force_stamina")
+                        and v.get("cost") == next_var.get("cost")
+                        and v.get("flags") == next_var.get("flags"))):
+                return False
+    return True
+
+
+def provable_step(name, state, step):
+    """True when `step` on `name` can pass Rust `guard_check_training`."""
+    from gk.agent import produce as p
+    from gk.exam import customs
+
+    if not typed_guard():
+        return True
+    if not name or not step:
+        return False
+    entry = p._custom_entry_for_card(name, customs.master_customs())
+    if not entry:
+        return False
+    cur_picks = p._current_custom_pick_counts(entry, (state.custom_cards or {}).get(name))
+    return provable_option(entry, cur_picks, step)
+
+
+def cancel_control(view, state, option, frame=None):
+    """Return the verified secondary cancel button on an unprovable training modal."""
+    from gk.agent import produce as p
+
+    view = receipt_lines(view)
+    name = state.tokubetsu_target_card
+    cost = option.get("cost") if isinstance(option, dict) else None
+    if (not name or not confirmed_visit(state) or not state.campaign_origin
+            or not state.tokubetsu_selected_slot or not isinstance(cost, int) or cost <= 0
+            or view.dialog or p.inspect_produce_screen(view).danger.dangerous):
+        return None
+    header, prompt, effect, title, execute = (
+        _only(view, k) for k in (HEADER, PROMPT, norm(option["option_label"]), "実行後", "実行する")
+    )
+    if not all((header, prompt, effect, title, execute)):
+        return None
+    if (execute.kind != "button" or execute.state != "primary"
+            or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1] < execute.centre[1]):
+        return None
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    if (len(tiles) != 1 or resolve.card_key(tiles[0].text) != name.removesuffix("+")
+            or not title.centre[1] < tiles[0].centre[1] < execute.centre[1]):
+        return None
+    if frame is not None and training.tile_evidence(frame, tiles[0]) != (True, False):
+        return None
+    cancel = [
+        e for e in view.all("button")
+        if norm(e.text) in ("メキャンセル", "キャンセル", "Xキャンセル", "×キャンセル")
+        and e.state == "secondary"
+        and e.centre[0] < execute.centre[0]
+        and abs(e.centre[1] - execute.centre[1]) < execute.box[3] / 2
+    ]
+    return cancel[0] if len(cancel) == 1 else None
 
 
 def verify(view, state, option, frame):
@@ -260,11 +439,13 @@ def verify(view, state, option, frame):
     name, cost = state.tokubetsu_target_card, option["cost"]
     if (not state.campaign_origin or not confirmed_visit(state)
             or not name or name not in state.deck or not state.tokubetsu_selected_slot
+            or not provable_step(name, state, option)
             or state.tokubetsu_target_option != option["option_label"]
             or state.tokubetsu_pending_variant != option["record"] or state.tokubetsu_pending_cost != cost
             or cost <= 0 or cost > state.p_points or frame is None or view.dialog
             or p.inspect_produce_screen(view).danger.dangerous):
         return None
+    view = receipt_lines(view)
     header, prompt, effect, title, arrow, execute = (
         _only(view, k) for k in (HEADER, PROMPT, norm(option["option_label"]), "実行後", "→", "実行する"))
     if not all((header, prompt, effect, title, arrow, execute)):
@@ -291,7 +472,9 @@ def verify(view, state, option, frame):
     debit_matches = [e for e in view.elements if norm(e.text) in (f"-{cost}", f"-{cost}P")]
     debit = debit_matches[0] if len(debit_matches) == 1 else None
     retained = (not signed and automatic_preview(state))
+    hud_balances = [norm(e.text) for e in _above_header_balance_cands(view, header)]
     if (fees != [str(cost)] or not (debit or retained) or len(amounts) != 2
+            or hud_balances != [str(state.p_points)]
             or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
             or [norm(e.text) for e in amounts] != [str(state.p_points), str(state.p_points-cost)]):
         return None
@@ -330,7 +513,10 @@ def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None
     if not one or not two or any(abs(one.centre[i]-two.centre[i]) > two.box[i+2]/10 for i in (0,1)):
         raise ValueError("unverified training debit or effect")
     # POLICY[DESKTOP-05] Recheck with the same minimum sample budget as the training grid.
-    affordable = [s for s in p._training_steps(state.tokubetsu_target_card, state) if s["cost"] <= state.p_points]
+    affordable = [
+        s for s in p._training_steps(state.tokubetsu_target_card, state)
+        if s["cost"] <= state.p_points and provable_step(state.tokubetsu_target_card, state, s)
+    ]
     if state.terminal_version:
         from gk.agent import terminal
 
@@ -435,68 +621,172 @@ def transition_wait(state, view):
 
 
 def _incomplete_debit(view):
-    """Missing fixed layout labels require a completely new pair of observations."""
+    """Missing fixed layout labels or a blurred HUD balance require fresh/2x OCR."""
+    header_el = _only(view, HEADER)
     labels = {norm(e.text) for e in view.elements}
-    return not view.dialog and HEADER in labels and not {PROMPT, "実行後", "→"} <= labels
+    if view.dialog or header_el is None:
+        return False
+    if not {PROMPT, "実行後", "→"} <= labels:
+        return True
+    cands = _above_header_balance_cands(view, header_el)
+    return not (len(cands) == 1 and norm(cands[0].text).isdigit())
 
 
-async def enrich_view(run, view, frame):
-    """Recover a 1x-dropped transaction arrow `→` via 2x OCR on the aligned balance row."""
+def _preview_needs_2x(view, state=None, frame=None) -> bool:
+    """True only when 1x OCR preview text fails to verify or match a known card variant."""
+    if state is not None and frame is not None:
+        try:
+            step = quoted_step(state)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            step = None
+        if step is not None and verify(view, state, step, frame):
+            return False
+    cleaned = receipt_lines(view)
+    arrow = _only(cleaned, "→")
+    tiles = [e for e in cleaned.all("tile") if e.tile_class == "card"]
+    if arrow is None or len(tiles) != 1 or tiles[0].centre[1] >= arrow.box[1]:
+        return False
+    tile = tiles[0]
+    from gk.exam import customs
+
+    catalog = customs.master_customs()
+    right_texts = [
+        e for e in cleaned.elements
+        if e.kind == "text" and e.centre[0] > tile.box[0] + tile.box[2]
+        and tile.box[1] - 0.1 * tile.box[3] < e.centre[1] < arrow.box[1]
+    ]
+    titles = [e for e in right_texts if (n := training.card_title(e.text)) and customs.fold(n) in catalog]
+    if len(titles) != 1:
+        return True
+    name = training.card_title(titles[0].text)
+    entry = catalog[customs.fold(name)]
+    return not any(
+        training._preview_matches(cleaned, tile, name, variant["lines"], arrow.box[1])
+        for variant in entry.get("variants") or ()
+        if variant.get("lines")
+    )
+
+
+async def enrich_view(run, view, frame, state=None):
+    """Recover 1x-misread blurred HUD balance, 1x-dropped `→`, or unreadable preview lines via 2x cropped OCR."""
     import asyncio
     from dataclasses import replace
     import cv2
 
-    if (not present(view) or view.dialog or _only(view, "→") or frame is None
-            or not hasattr(frame, "shape")):
+    if not present(view) or view.dialog or frame is None or not hasattr(frame, "shape"):
         return view
     reader = getattr(getattr(run, "service", None), "reader", None)
     if reader is None:
         return view
-    nums = sorted(
-        (e for e in view.elements if norm(e.text).isdigit() and 0.55 <= e.centre[1] <= 0.78),
-        key=lambda e: e.centre[0],
-    )
-    if len(nums) != 2:
-        return view
-    left, right = nums
-    row_h = max(left.box[3], right.box[3])
-    if left.box[0] >= right.box[0] or abs(left.centre[1] - right.centre[1]) >= row_h / 2:
-        return view
     H, W = frame.shape[:2]
-    rx0 = max(0, int(min(left.box[0], right.box[0]) * W))
-    rx1 = min(W, int(max(left.box[0] + left.box[2], right.box[0] + right.box[2]) * W))
-    ry0 = max(0, int(min(left.box[1], right.box[1]) * H))
-    ry1 = min(H, int(max(left.box[1] + left.box[3], right.box[1] + right.box[3]) * H))
-    if rx1 - rx0 < 10 or ry1 - ry0 < 4:
-        return view
-    scale = 2.0
-    pad = 16
-    up = cv2.resize(frame[ry0:ry1, rx0:rx1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    padded = cv2.copyMakeBorder(up, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
-    out = await asyncio.to_thread(reader, padded)
-    els = out.get("elements") or []
-    left_hits = [e for e in els if norm(e.get("text") or "") == norm(left.text)]
-    right_hits = [e for e in els if norm(e.get("text") or "") == norm(right.text)]
-    arrows = [e for e in els if norm(e.get("text") or "") == "→"]
-    if len(left_hits) != 1 or len(right_hits) != 1 or len(arrows) != 1:
-        return view
-    lbox, rbox, abox = left_hits[0]["box"], right_hits[0]["box"], arrows[0]["box"]
-    lcx = lbox[0] + lbox[2] / 2
-    rcx = rbox[0] + rbox[2] / 2
-    acx = abox[0] + abox[2] / 2
-    if not (lcx < acx < rcx):
-        return view
-    ph, pw = padded.shape[:2]
-    fx = (rx0 + (abox[0] * pw - pad) / scale) / W
-    fw = (abox[2] * pw / scale) / W
-    fcy = (ry0 + ((abox[1] + abox[3] / 2) * ph - pad) / scale) / H
-    fh = max((abox[3] * ph / scale) / H, row_h)
-    fx = max(0.0, min(1.0 - max(fw, 0.01), fx))
-    fy = max(0.0, min(1.0 - fh, fcy - fh / 2))
-    if not (left.centre[0] < fx + fw / 2 < right.centre[0]):
-        return view
-    arrow_el = El("button", (fx, fy, fw, fh), "→", state="secondary")
-    return replace(view, elements=[*view.elements, arrow_el])
+    header_el = _only(view, HEADER)
+    if header_el is not None:
+        cands = _above_header_balance_cands(view, header_el)
+        if (len(cands) == 1 and cands[0].kind == "text" and not norm(cands[0].text).isdigit()
+                and re.search(r"\d", norm(cands[0].text)) and 1 <= len(norm(cands[0].text)) <= 6):
+            target = cands[0]
+            x, y, w, h = target.box
+            rx0 = max(0, int((x - w * 0.30) * W))
+            rx1 = min(W, int((x + w * 1.30) * W))
+            ry0 = max(0, int((y - h * 0.40) * H))
+            ry1 = min(H, int((y + h * 1.40) * H))
+            if rx1 - rx0 >= 8 and ry1 - ry0 >= 4:
+                import numpy as np
+
+                crop = frame[ry0:ry1, rx0:rx1]
+
+                def _deconv_rl(img, sigma: float, iters: int = 15):
+                    f = img.astype(np.float32) / 255.0 + 1e-4
+                    est = f.copy()
+                    k = max(3, int(round(sigma * 3)) | 1)
+                    for _ in range(iters):
+                        conv = cv2.GaussianBlur(est, (k, k), sigma) + 1e-4
+                        est = np.clip(est * cv2.GaussianBlur(f / conv, (k, k), sigma), 1e-4, 1.0)
+                    return (est * 255.0).astype(np.uint8)
+
+                for cand_crop in (crop, _deconv_rl(crop, 3.0), _deconv_rl(crop, 2.0)):
+                    up = cv2.resize(cand_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                    padded = cv2.copyMakeBorder(up, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
+                    out = await asyncio.to_thread(reader, padded)
+                    hits = [
+                        norm(e.get("text") or "")
+                        for e in (out.get("elements") or [])
+                        if norm(e.get("text") or "").isdigit()
+                    ]
+                    if len(hits) == 1:
+                        view = replace(
+                            view,
+                            elements=[replace(e, text=hits[0]) if e is target else e for e in view.elements],
+                        )
+                        break
+    if not _only(view, "→"):
+        nums = sorted(
+            (e for e in view.elements if norm(e.text).isdigit() and 0.55 <= e.centre[1] <= 0.78),
+            key=lambda e: e.centre[0],
+        )
+        if len(nums) == 2:
+            left, right = nums
+            row_h = max(left.box[3], right.box[3])
+            if left.box[0] < right.box[0] and abs(left.centre[1] - right.centre[1]) < row_h / 2:
+                rx0 = max(0, int(min(left.box[0], right.box[0]) * W))
+                rx1 = min(W, int(max(left.box[0] + left.box[2], right.box[0] + right.box[2]) * W))
+                ry0 = max(0, int(min(left.box[1], right.box[1]) * H))
+                ry1 = min(H, int(max(left.box[1] + left.box[3], right.box[1] + right.box[3]) * H))
+                if rx1 - rx0 >= 10 and ry1 - ry0 >= 4:
+                    scale = 2.0
+                    pad = 16
+                    up = cv2.resize(frame[ry0:ry1, rx0:rx1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                    padded = cv2.copyMakeBorder(up, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+                    out = await asyncio.to_thread(reader, padded)
+                    els = out.get("elements") or []
+                    left_hits = [e for e in els if norm(e.get("text") or "") == norm(left.text)]
+                    right_hits = [e for e in els if norm(e.get("text") or "") == norm(right.text)]
+                    arrows = [e for e in els if norm(e.get("text") or "") == "→"]
+                    if len(left_hits) == 1 and len(right_hits) == 1 and len(arrows) == 1:
+                        lbox, rbox, abox = left_hits[0]["box"], right_hits[0]["box"], arrows[0]["box"]
+                        lcx = lbox[0] + lbox[2] / 2
+                        rcx = rbox[0] + rbox[2] / 2
+                        acx = abox[0] + abox[2] / 2
+                        if lcx < acx < rcx:
+                            ph, pw = padded.shape[:2]
+                            fx = (rx0 + (abox[0] * pw - pad) / scale) / W
+                            fw = (abox[2] * pw / scale) / W
+                            fcy = (ry0 + ((abox[1] + abox[3] / 2) * ph - pad) / scale) / H
+                            fh = max((abox[3] * ph / scale) / H, row_h)
+                            fx = max(0.0, min(1.0 - max(fw, 0.01), fx))
+                            fy = max(0.0, min(1.0 - fh, fcy - fh / 2))
+                            if left.centre[0] < fx + fw / 2 < right.centre[0]:
+                                arrow_el = El("button", (fx, fy, fw, fh), "→", state="secondary")
+                                view = replace(view, elements=[*view.elements, arrow_el])
+    arrow = _only(view, "→")
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    if (arrow is not None and len(tiles) == 1 and tiles[0].centre[1] < arrow.box[1]
+            and _preview_needs_2x(view, state, frame)):
+        from gk.agent import road
+        tile = tiles[0]
+        tile_right = tile.box[0] + tile.box[2]
+        preview_top = max(0.0, tile.box[1] - 0.1 * tile.box[3])
+        rx = max(0, int(tile_right * W))
+        ry = max(0, int(preview_top * H))
+        rw = W - rx
+        rh = min(H, int(arrow.box[1] * H)) - ry
+        if rw >= 16 and rh >= 16:
+            ocr_out = await road.ocr_regions(run, frame, {"preview": (rx, ry, rw, rh, 2)})
+            preview_texts = [
+                El("text", (bx / W, by / H, bw / W, bh / H), item["text"])
+                for item in ocr_out.get("preview") or ()
+                for bx, by, bw, bh in [item["box"]]
+                if item.get("text") and bw > 0 and bh > 0
+            ]
+            if preview_texts:
+                kept = [
+                    e for e in view.elements
+                    if not (e.kind in ("text", "icon") and e.centre[0] > tile_right and preview_top < e.centre[1] < arrow.box[1])
+                ]
+                candidate = replace(view, elements=[*kept, *preview_texts])
+                if not _preview_needs_2x(candidate, state, frame):
+                    view = candidate
+    return view
 
 
 async def continue_review(run, state, first, deals):
@@ -506,7 +796,7 @@ async def continue_review(run, state, first, deals):
             or state.p_points != proof[2]):
         return first
     first_frame = await run.frame()
-    first = await enrich_view(run, first, first_frame)
+    first = await enrich_view(run, first, first_frame, state=state)
     if _incomplete_debit(first):
         state.tokubetsu_pending_confirm = proof
         return first
@@ -514,7 +804,7 @@ async def continue_review(run, state, first, deals):
     if not first.ts < later.ts <= proof[1] + 30:
         return first
     later_frame = await run.frame()
-    later = await enrich_view(run, later, later_frame)
+    later = await enrich_view(run, later, later_frame, state=state)
     try:
         if _incomplete_debit(later):
             if verify(first, state, quoted_step(state), first_frame):
@@ -532,6 +822,34 @@ async def plan(run, view, state, report):
     authorization, state.training_authorization = state.training_authorization, None
     report.update(screen="consult", screen_info={"cues":[HEADER], "summary":HEADER}, planned_tap=None)
     if not authorization or authorization[0] != view.ts or not present(view):
+        if (not authorization and present(view) and state.tokubetsu_target_card
+                and state.tokubetsu_pending_variant):
+            try:
+                step = quoted_step(state)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                step = None
+            if step is not None and not provable_step(state.tokubetsu_target_card, state, step):
+                frame = await run.frame() if hasattr(run, "frame") else None
+                cancel = cancel_control(view, state, step, frame)
+                if cancel is not None:
+                    reason = f"cancel unprovable training {state.tokubetsu_target_card} {step['option_label']}"
+                    report["parsed"]["training"] = {"budget": state.p_points, "deck_size": len(state.deck)}
+                    report["recommendation"] = {
+                        "best": {
+                            "kind": "cancel_unprovable_training",
+                            "target": state.tokubetsu_target_card,
+                            "option": step["option_label"],
+                            "reason": reason,
+                        },
+                        "options": [],
+                    }
+                    report["planned_tap"] = {
+                        "label": cancel.text,
+                        "point": list(cancel.centre),
+                        "reason": reason,
+                        "allow_cancel": True,
+                    }
+                    return report
         return p._training_wait(report, "fresh training receipt required")
     step = quoted_step(state)
     frame = await run.frame()
@@ -558,8 +876,27 @@ async def plan(run, view, state, report):
 SUCCESS_SUFFIX = "をカスタマイズしました"
 
 
+def _success_lines(view):
+    from dataclasses import replace
+
+    hits = [e for e in view.elements if norm(e.text).endswith(SUCCESS_SUFFIX)]
+    if hits:
+        return hits
+    texts = sorted(
+        (e for e in view.elements if e.kind == "text" and 0.68 <= e.centre[1] <= 0.88 and norm(e.text)),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    out = []
+    for a, b in zip(texts, texts[1:]):
+        if 0 < b.centre[1] - a.centre[1] <= 0.06 and abs(a.box[0] - b.box[0]) <= 0.12:
+            joined = norm(a.text) + norm(b.text)
+            if joined.endswith(SUCCESS_SUFFIX):
+                out.append(replace(a, text=joined))
+    return out
+
+
 def success(view):
-    return any(norm(e.text).endswith(SUCCESS_SUFFIX) for e in view.elements)
+    return bool(_success_lines(view))
 
 
 def collect(view, state):
@@ -583,7 +920,8 @@ def collect(view, state):
             or type(cost) is not int or type(before) is not int or not 0 < cost <= before
             or state.p_points not in (before, before-cost)):
         return wait()
-    line = _only(view, norm(name + SUCCESS_SUFFIX))
+    matches = [e for e in _success_lines(view) if norm(e.text) == norm(name + SUCCESS_SUFFIX)]
+    line = matches[0] if len(matches) == 1 else None
     signed = [norm(e.text) for e in view.elements if norm(e.text).startswith(("-", "−"))]
     retained = (not signed and decision.get("automatic_preview") and len(actions) >= 2
                 and actions[-2]["recommendation"]["best"].get("automatic_preview")
@@ -597,7 +935,7 @@ def collect(view, state):
     state.custom_receipts[name] = {"variant":dict(decision["variant"]), "slot":list(state.custom_card_slots[name]),
                                    "copies":state.deck.count(name)}
     state.p_points = before-cost
-    state.tokubetsu_customize_count = len({tuple(s) for s in state.custom_card_slots.values()})
+    state.tokubetsu_customize_count = training.visit_count(state)
     report.update(recommendation={"best":{"kind":"ack_custom_receipt","target":name,
                   "cost":cost,"balance":state.p_points,"reason":"training completed"}, "options":[]},
                   planned_tap={"label":line.text, "point":list(line.centre), "reason":"advance verified training result"})

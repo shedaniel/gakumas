@@ -51,11 +51,15 @@ def setup_for(state):
     if expected_challenge:
         from gk.agent import slot20
 
-        observed_challenge = {n for n in state.items if n in slot20.CHALLENGE_ITEMS}
-        if not observed_challenge:
-            observed_challenge = {n for n in state.setup_challenge_equipped if n in slot20.CHALLENGE_ITEMS}
-        if observed_challenge:
-            if not expected_challenge.issubset(observed_challenge):
+        items_challenge = {n for n in state.items if n in slot20.CHALLENGE_ITEMS}
+        equipped_challenge = {n for n in state.setup_challenge_equipped if n in slot20.CHALLENGE_ITEMS}
+        if not items_challenge.issubset(expected_challenge):
+            raise ValueError("campaign challenge items disagree")
+        if equipped_challenge:
+            if not expected_challenge.issubset(equipped_challenge):
+                raise ValueError("campaign challenge items disagree")
+        elif items_challenge:
+            if not expected_challenge.issubset(items_challenge):
                 raise ValueError("campaign challenge items disagree")
         elif not any(
             (h.get("recommendation") or {}).get("action") == "start_produce"

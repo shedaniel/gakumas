@@ -176,14 +176,17 @@ def reveal(view, state, report):
         return None
     tile = tiles[0]
     titles, bars = overlay_roles(view, tile, lambda text: _legend(text) == name)
-    if (len(titles) != 1 or len(bars) != 1
-            or (tiles[0].text and _legend(tiles[0].text) != name)
-            or not tiles[0].centre[1] < titles[0].centre[1] < bars[0].centre[1]
-            or not any(norm(e.text) == "重複不可" and e.centre[1] > bars[0].centre[1]
+    has_title = len(titles) == 1 and tile.centre[1] < titles[0].centre[1] < bars[0].centre[1] if len(bars) == 1 else False
+    tile_matches = bool(tile.text) and _legend(tile.text) == name
+    if (len(bars) != 1 or len(titles) > 1
+            or (tile.text and not tile_matches)
+            or not (has_title or (not titles and tile_matches and tile.centre[1] < bars[0].centre[1]))
+            or not any("重複不可" in norm(e.text) and e.centre[1] > bars[0].centre[1]
                        for e in view.all("text"))):
         return None
+    target = titles[0] if titles else tile
     report.update(screen="popup_reward", recommendation={"action": "dismiss_popup",
                   "acquired_card": name, "receipt_only": True},
-                  planned_tap={"label": titles[0].text, "point": list(titles[0].centre),
+                  planned_tap={"label": target.text or name, "point": list(target.centre),
                                "reason": "acknowledge confirmed Legend card reveal"})
     return report

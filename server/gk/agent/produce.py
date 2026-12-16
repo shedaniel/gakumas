@@ -14,6 +14,8 @@ Registered procedures (`actions.py`):
   structured `produce_pick` recommendation (zero taps).
 - `produce-play`: guarded state-machine loop driving a 定期公演『初』 レジェンド run
   (`dry_run=1` default for zero-click verification; `dry_run=0` for live guarded taps).
+- `produce-abandon`: opt-in (`confirm=1`) guarded procedure to abandon an active produce
+  campaign from Home, a resume modal, or an in-produce screen and return to Home.
 """
 from __future__ import annotations
 
@@ -3218,15 +3220,27 @@ def _picker_eval_state_cfg(
             remaining[key] -= 1
         else:
             missing.append(name)
+    locked_instances = set((cfg.get("custom_instances") or {}).keys())
     for name in missing:
         base = resolve.card_key(_base_card_name(name))
-        replace = next((i for i, c in enumerate(eval_deck)
-                        if remaining[resolve.card_key(c)] and resolve.card_key(_base_card_name(c)) == base), None)
+        replace = next(
+            (
+                i for i, c in enumerate(eval_deck)
+                if remaining[resolve.card_key(c)]
+                and resolve.card_key(_base_card_name(c)) == base
+                and str(i) not in locked_instances
+            ),
+            None,
+        )
         if replace is None:
-            eval_deck.append(name)
+            if not any(remaining[resolve.card_key(c)] and resolve.card_key(_base_card_name(c)) == base
+                       for c in eval_deck):
+                eval_deck.append(name)
         else:
             remaining[resolve.card_key(eval_deck[replace])] -= 1
-            eval_deck[replace] = name
+            # A missing + on a tile icon must never downgrade a known upgrade in persistent state.
+            if name.endswith("+") or not eval_deck[replace].endswith("+"):
+                eval_deck[replace] = name
     cfg["deck"] = eval_deck
     return cfg
 
@@ -3284,14 +3298,42 @@ def _plan_deck_removal_pick(
         from gk.agent.shop_target import plan_delete
         plan_delete(v, st, dp, selectable, result)
         return
-    if not is_change and locked_deck:
+    tile_deck_names: dict[int, str] = {}
+    if locked_deck:
         # Seeing a base icon is not evidence that a tracked upgrade disappeared.
-        # Keep the complete campaign model, and price only exact known copies.
+        # Keep the complete campaign model, and map each visible tile to its deck entry.
         eval_cfg = st.to_state_cfg()
-        selectable = [c for c in selectable if c.name in st.deck]
+        badges = v.all("badge") if is_change else []
+        mapped_selectable = []
+        for c in selectable:
+            if is_change:
+                base = resolve.card_key(c.name).removesuffix("+")
+                plus = f"{base}+"
+                has_badge = any(
+                    c.el.box[0] < b.centre[0] <= c.el.box[0] + c.el.box[2] * 1.15
+                    and c.el.box[1] <= b.centre[1] <= c.el.box[1] + c.el.box[3]
+                    for b in badges
+                )
+                if c.name in st.deck and (plus not in st.deck or not has_badge):
+                    mapped = c.name
+                elif plus in st.deck:
+                    mapped = plus
+                elif base in st.deck:
+                    mapped = base
+                else:
+                    mapped = None
+                if mapped is not None:
+                    tile_deck_names[id(c)] = mapped
+                    mapped_selectable.append(c)
+            elif c.name in st.deck:
+                tile_deck_names[id(c)] = c.name
+                mapped_selectable.append(c)
+        selectable = mapped_selectable
     else:
-        eval_cfg = _picker_eval_state_cfg(st, visible, filtered=is_change and locked_deck)
-    cand_names = list(dict.fromkeys(c.name for c in selectable))
+        eval_cfg = _picker_eval_state_cfg(st, visible, filtered=False)
+        for c in selectable:
+            tile_deck_names[id(c)] = c.name
+    cand_names = list(dict.fromkeys(tile_deck_names[id(c)] for c in selectable))
     confirm_ready = dp.confirm_enabled
 
     ranked: list[produce_pick.PickEval] | None = None
@@ -3351,7 +3393,10 @@ def _plan_deck_removal_pick(
                     # protected, confirm instead of looping on the same tile.
                     if wrong_selected and st.last_change_pick_point is not None and not sel_protected:
                         target_tile = next(
-                            (c for c in dp.selectable_candidates if c.name == ranked[0].candidate),
+                            (
+                                c for c in selectable
+                                if tile_deck_names.get(id(c), c.name) == ranked[0].candidate
+                            ),
                             None,
                         )
                         if (
@@ -3408,15 +3453,19 @@ def _plan_deck_removal_pick(
                 "reason": "skip card change" if is_change else "skip card deletion",
             }
         else:
-            chosen = next((c for c in selectable if c.name == best.candidate), None)
+            chosen = next(
+                (c for c in selectable if tile_deck_names.get(id(c), c.name) == best.candidate),
+                None,
+            )
             if chosen is not None:
+                chosen_name = tile_deck_names.get(id(chosen), chosen.name)
                 if is_change:
-                    st.last_change_pick_base = _base_card_name(chosen.name)
+                    st.last_change_pick_base = _base_card_name(chosen_name)
                     st.last_change_pick_point = (float(chosen.point[0]), float(chosen.point[1]))
                 result["planned_tap"] = {
                     "label": chosen.el.text,
                     "point": list(chosen.point),
-                    "reason": f"{mode} {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                    "reason": f"{mode} {chosen_name} (delta={best.delta_vs_base:+.1f})",
                 }
     elif cancel_el is not None:
         if is_change:
@@ -3663,7 +3712,9 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             rows[label] = row
         if not steps or len(rows) != len(steps):
             return wait("incomplete training picker")
-        available = [s for s in steps if s["cost"] <= budget and not rows[_clean(s["option_label"])].dimmed]
+        from gk.agent import training_debit
+        provable = [s for s in steps if training_debit.provable_step(name, st, s)]
+        available = [s for s in provable if s["cost"] <= budget and not rows[_clean(s["option_label"])].dimmed]
         audit["candidates"] = [name]
         audit["min_cost"] = min(s["cost"] for s in steps)
         best = _rank_training(st.to_state_cfg(), name, available, audit, deals, state=st)
@@ -3754,7 +3805,7 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         return wait("customized duplicate needs per-copy evidence")
     actions = []
     if eval_state.terminal_version and _rank_training is _DEFAULT_RANK_TRAINING:
-        from gk.agent import terminal
+        from gk.agent import terminal, training_debit
         batch_actions = []
         steps_by_card: dict[str, dict[str, dict[str, Any]]] = {}
         for name, card in eligible.items():
@@ -3763,7 +3814,10 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                 return wait(f"active card has no verified next step for {name}")
             minimum = min(s["cost"] for s in steps)
             audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
-            affordable = [s for s in steps if s["cost"] <= budget]
+            provable = [s for s in steps if training_debit.provable_step(name, eval_state, s)]
+            if not provable:
+                continue
+            affordable = [s for s in provable if s["cost"] <= budget]
             if affordable:
                 by_label = {s["step_label"]: s for s in affordable}
                 steps_by_card[name] = by_label
@@ -3832,13 +3886,17 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             if best_upgrade is not None:
                 actions.append(best_upgrade)
     else:
+        from gk.agent import training_debit
         for name, card in eligible.items():
             steps = _training_steps(name, eval_state)
             if not steps:
                 return wait(f"active card has no verified next step for {name}")
             minimum = min(s["cost"] for s in steps)
             audit["min_cost"] = min(audit["min_cost"] or minimum, minimum)
-            best = _rank_training(cfg, name, [s for s in steps if s["cost"] <= budget], audit, deals, state=eval_state)
+            provable = [s for s in steps if training_debit.provable_step(name, eval_state, s)]
+            if not provable:
+                continue
+            best = _rank_training(cfg, name, [s for s in provable if s["cost"] <= budget], audit, deals, state=eval_state)
             if best:
                 step, delta = best
                 actions.append(dict(kind="customize", target=name, option=step["option_label"],
@@ -4164,10 +4222,11 @@ def _popup_tiles(v: View) -> list[El]:
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """A passive receipt needs an observed anchor, even when its name is unreadable."""
     popup_tiles = _popup_tiles(v)
-    if v.dialog or len(popup_tiles) > 1:
+    cues = (report.get("recommendation") or {}).get("cues", ())
+    is_reward_summary = "獲得Pポイント" in cues and any("獲得アイテム" in _clean(e.text) for e in v.elements)
+    if v.dialog or (len(popup_tiles) > 1 and not is_reward_summary):
         return None
     primary = [e for e in v.all("button") if e.state == "primary"]
-    cues = (report.get("recommendation") or {}).get("cues", ())
     blocked = ("選択", "決定", "受け取", "購入", "交換", "キャンセル", "使う", "捨てる",
                "削除する", "除去", "更新", "支払", "確認", "ジュエル", "再挑戦", "SELECT")
     if any(any(word in _clean(e.text).replace("選択時", "").upper() for word in blocked)
@@ -4445,6 +4504,61 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
         )
         updated_ws = parse_week_status(updated)
         if updated_ws.stamina is not None and updated_ws.max_stamina is not None:
+            return updated
+    return v
+
+
+async def _reread_week_banner(r: Run, v: View, state: ProduceState) -> View:
+    """Re-read the top-left week countdown box (`中間まで N週` / `最終まで N週`) when OCR drops the digit."""
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if (v.dialog or not hasattr(r, "frame") or not reader
+            or not any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください"))):
+        return v
+    ws = parse_week_status(v, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
+    if ws.week is not None:
+        return v
+    hdr = next(
+        (e for e in v.elements
+         if e.kind in ("text", "button") and e.centre[0] < 0.35 and e.centre[1] < 0.15
+         and any(k in norm(e.text) for k in ("中間まで", "最終まで"))),
+        None,
+    )
+    shu = next(
+        (e for e in v.elements
+         if e.kind in ("text", "button") and e.centre[0] < 0.35 and e.centre[1] < 0.15
+         and norm(e.text) == "週"),
+        None,
+    )
+    if hdr is None or shu is None or shu.box[1] < hdr.box[1]:
+        return v
+    x0 = max(0.0, hdr.box[0] - 0.02)
+    y0 = max(0.0, hdr.box[1] + hdr.box[3] - 0.004)
+    x1 = min(0.45, max(hdr.box[0] + hdr.box[2], shu.box[0] + shu.box[2]) + 0.02)
+    y1 = min(0.20, shu.box[1] + shu.box[3] + 0.012)
+    if x1 <= x0 or y1 <= y0:
+        return v
+    from gk.agent.actions import Failed
+    try:
+        frame = await r.frame()
+    except (Failed, OSError, TimeoutError):
+        return v
+    box = (x0, y0, x1 - x0, y1 - y0)
+    for scale in (1, 2):
+        joined = await _reread_crop_text(frame, box, reader, scale=scale)
+        if not joined:
+            continue
+        m = re.search(r"(\d{1,2})\s*週", norm(joined))
+        if not m:
+            continue
+        n = int(m.group(1))
+        if not (1 <= n <= state.total_weeks):
+            continue
+        updated = View(
+            [El("text", box, f"{n}週") if e is shu else e for e in v.elements],
+            v.ts,
+        )
+        updated_ws = parse_week_status(updated, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
+        if updated_ws.week is not None:
             return updated
     return v
 
@@ -4768,6 +4882,42 @@ def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | No
     return title, name
 
 
+async def _enrich_training_preview_view(r, view: View, frame) -> View:
+    """Re-OCR a single-tile training menu preview above カスタマイズメニュー to recover icon-swallowed lines."""
+    if frame is None or not hasattr(frame, "shape") or getattr(getattr(r, "service", None), "reader", None) is None:
+        return view
+    headers = [e for e in view.elements if _clean(e.text) == "カスタマイズメニュー"]
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    previews = [e for e in tiles if len(headers) == 1 and e.centre[1] < headers[0].box[1]]
+    if len(headers) != 1 or len(previews) != 1:
+        return view
+    from gk.agent import road
+    H, W = frame.shape[:2]
+    header_y = headers[0].box[1]
+    tile_right = previews[0].box[0] + previews[0].box[2]
+    preview_top = max(0.0, previews[0].box[1] - 0.1 * previews[0].box[3])
+    rx = max(0, int(tile_right * W))
+    ry = max(0, int(preview_top * H))
+    rw = W - rx
+    rh = min(H, int(header_y * H)) - ry
+    if rw < 16 or rh < 16:
+        return view
+    ocr_out = await road.ocr_regions(r, frame, {"preview": (rx, ry, rw, rh, 2)})
+    preview_texts = [
+        El("text", (bx / W, by / H, bw / W, bh / H), item["text"])
+        for item in ocr_out.get("preview") or ()
+        for bx, by, bw, bh in [item["box"]]
+        if item.get("text") and bw > 0 and bh > 0
+    ]
+    if not preview_texts:
+        return view
+    kept = [
+        e for e in view.elements
+        if not (e.kind in ("text", "icon") and e.centre[0] > tile_right and preview_top < e.centre[1] < header_y)
+    ]
+    return View([*kept, *preview_texts], view.ts)
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     from gk.agent import training_debit
     if training_debit.success(v):
@@ -4778,6 +4928,7 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         return _training_wait({"screen": "consult", "parsed": {}, "screen_info": {"cues": []}}, reason)
     await _recover_visible_drinks(r, state, v)
     await _verify_growth(r, v, state)
+    v = await _reread_week_banner(r, v, state)
     if state.terminal_version:
         recovered_stats = await growth.missing_map_stats(r, v, state)
         for axis, value in recovered_stats.items():
@@ -4804,6 +4955,22 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         return scout_scene(view, state, deals=deals, guard=guard, training_frame=frame)
 
     report = await _run_scout(prepared)
+    if (
+        report["screen"] == "consult"
+        and frame is not None
+        and not report.get("planned_tap")
+        and (best := (report.get("recommendation") or {}).get("best") or {}).get("kind") == "wait_training_grid"
+        and best.get("reason") in (
+            "unverified training menu context",
+            "training menu effect level unverified",
+            "training original level changed",
+            "training changed card does not match selection",
+        )
+        and getattr(getattr(r, "service", None), "reader", None) is not None
+    ):
+        enriched = await _enrich_training_preview_view(r, prepared, frame)
+        if enriched is not prepared:
+            report = await _run_scout(enriched)
     if (
         report["screen"] == "event_choice"
         and (report.get("recommendation") or {}).get("action") == "wait_event_effects"
@@ -5119,6 +5286,43 @@ def _overflow_plan(dp, st, deals, result):
     return result
 
 
+def _confirmed_card_reveal_result(
+    v: View,
+    st: ProduceState,
+    result: dict[str, Any],
+    cp: CardPickInfo | None = None,
+) -> dict[str, Any] | None:
+    """Advance a standalone post-card_pick card-reveal overlay (even if classified as event_choice/unknown)."""
+    if (v.dialog or (cp is not None and (cp.confirm_el is not None or cp.reroll_el is not None or cp.skip_el is not None))
+            or any(any(w in _clean(e.text) for w in ("選択", "決定", "受け取", "キャンセル", "再抽選", "交換", "購入"))
+                   for e in v.elements)):
+        return None
+    prior = _last_reward_input(st) or {}
+    pick = prior.get("recommendation") or {}
+    name = pick.get("pick")
+    before = prior.get("offer_deck")
+    tiles = [e for e in _popup_tiles(v) if e.tile_class == "card"]
+    if not (name and len(tiles) == 1 and prior.get("screen") == "card_pick"
+            and pick.get("action") == "confirm_card" and before
+            and st.deck.count(name) == before.count(name) + 1
+            and prior.get("ts") and v.ts > prior["ts"]
+            and (not tiles[0].text
+                 or resolve.card_key(tiles[0].text).removesuffix("+") == resolve.card_key(name).removesuffix("+"))):
+        return None
+    titles, bars = legend_reward.overlay_roles(v, tiles[0], lambda text: _clean(text) == _clean(name))
+    if (len(titles) == 1 and titles[0].centre[1] > tiles[0].centre[1]
+            and abs(titles[0].centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
+            and not any(e.state == "primary" and e not in bars and e not in titles for e in v.all("button"))):
+        result.update(
+            screen="popup_reward",
+            recommendation={"action": "dismiss_popup", "receipt_only": True, "acquired_card": name},
+            planned_tap={"label": titles[0].text, "point": list(titles[0].centre),
+                         "reason": "advance confirmed card reveal"},
+        )
+        return result
+    return None
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -5181,8 +5385,11 @@ def scout_scene(
         }
         return result
 
-    if info.kind in ("event_choice", "unknown", "popup_reward") and legend_reward.reveal(v, st, result):
-        return result
+    if info.kind in ("event_choice", "unknown", "popup_reward"):
+        if legend_reward.reveal(v, st, result):
+            return result
+        if info.kind in ("event_choice", "unknown") and (reveal_res := _confirmed_card_reveal_result(v, st, result)):
+            return reveal_res
 
     if info.kind == "week_schedule":
         prev_week = st.week
@@ -5447,31 +5654,8 @@ def scout_scene(
             return result
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
-        if (not v.dialog and cp.confirm_el is None and cp.reroll_el is None and cp.skip_el is None
-                and not any(any(w in _clean(e.text) for w in ("選択", "決定", "受け取", "キャンセル", "再抽選", "交換", "購入"))
-                            for e in v.elements)):
-            prior = _last_reward_input(st) or {}
-            pick = prior.get("recommendation") or {}
-            name = pick.get("pick")
-            before = prior.get("offer_deck")
-            tiles = [e for e in _popup_tiles(v) if e.tile_class == "card"]
-            if (name and len(tiles) == 1 and prior.get("screen") == "card_pick"
-                    and pick.get("action") == "confirm_card" and before
-                    and st.deck.count(name) == before.count(name) + 1
-                    and prior.get("ts") and v.ts > prior["ts"]
-                    and (not tiles[0].text
-                         or resolve.card_key(tiles[0].text).removesuffix("+") == resolve.card_key(name).removesuffix("+"))):
-                titles, bars = legend_reward.overlay_roles(v, tiles[0], lambda text: _clean(text) == _clean(name))
-                if (len(titles) == 1 and titles[0].centre[1] > tiles[0].centre[1]
-                        and abs(titles[0].centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
-                        and not any(e.state == "primary" and e not in bars and e not in titles for e in v.all("button"))):
-                    result.update(
-                        screen="popup_reward",
-                        recommendation={"action": "dismiss_popup", "receipt_only": True, "acquired_card": name},
-                        planned_tap={"label": titles[0].text, "point": list(titles[0].centre),
-                                     "reason": "advance confirmed card reveal"},
-                    )
-                    return result
+        if reveal_res := _confirmed_card_reveal_result(v, st, result, cp):
+            return reveal_res
         if legend := legend_reward.card_grid(v, st, cp, result, deals):
             return legend
         if cp.confirm_el and _clean(cp.confirm_el.text) == "受け取る":
@@ -6384,16 +6568,18 @@ def scout_scene(
                 result["planned_tap"] = {"label": titles[0].text, "point": list(titles[0].centre),
                                          "reason": "advance confirmed class card receipt"}
             return result
-        if "にチェンジ" in info.cues and st.pending_change:
+        if "にチェンジ" in info.cues:
             from gk.agent import card_change
-            evidence = card_change.receipt(st, v)
+            evidence = card_change.receipt(st, v) if st.pending_change else card_change.passive_receipt(st, v)
             if evidence:
                 line, result["recommendation"] = evidence
-                result["planned_tap"] = {"label": line.text, "point": list(line.centre),
-                                         "reason": "advance verified card replacement"}
-            else:
+                if line is not None:
+                    result["planned_tap"] = {"label": line.text, "point": list(line.centre),
+                                             "reason": "advance verified card replacement"}
+                return result
+            if st.pending_change:
                 result["recommendation"] = {"action": "wait_change", "reason": "change receipt incomplete"}
-            return result
+                return result
         if "メモリー効果" in info.cues and not v.dialog:
             headers = [e for e in v.elements if _clean(e.text) == "メモリー効果"]
             cards = [e for e in v.all("tile") if e.tile_class == "card"]
@@ -6446,8 +6632,28 @@ def scout_scene(
             or any(c in _POST_PRODUCE_BANNER_MARKERS for c in info.cues)
             or any(sub in _clean(c).upper() for c in info.cues for sub in _TAP_TO_NEXT_SUBSTRINGS)
         )
+        def _earned_upgrade_name(raw: str) -> str | None:
+            canon = resolve.rules_canonical("card", raw)
+            if canon:
+                return canon
+            if state is None or not raw:
+                return None
+            # Single-vowel OCR drops (e.g. パフォマンス vs パフォーマンス) can miss exact lookup;
+            # recover against unambiguous un-upgraded deck cards corroborated by `<card>+` on screen.
+            bases = {c for c in st.deck if not c.endswith("+") and st.deck.count(c) == 1 and f"{c}+" not in st.deck}
+            screen_titles = {_clean(e.text) for e in v.elements if e.kind in ("text", "button")}
+            hits = [c for c in bases if like(raw, c) >= 0.85 and _clean(f"{c}+") in screen_titles]
+            if len(hits) == 1:
+                return hits[0]
+            ranked = sorted(((like(raw, c), c) for c in bases), reverse=True)
+            if len(ranked) == 1 and ranked[0][0] >= 0.85:
+                return ranked[0][1]
+            if len(ranked) >= 2 and ranked[0][0] >= 0.85 and ranked[0][0] - ranked[1][0] >= 0.15:
+                return ranked[0][1]
+            return None
+
         rec_popup: dict[str, Any] = {"action": "dismiss_popup", "cues": list(info.cues)}
-        earned = [resolve.rules_canonical("card", text.removesuffix("を強化しました"))
+        earned = [_earned_upgrade_name(text.removesuffix("を強化しました"))
                   for el in v.elements if (text := _clean(el.text)).endswith("を強化しました")]
         if state is not None and len(earned) == 1 and earned[0] and not v.dialog:
             name = earned[0]
@@ -7877,6 +8083,8 @@ def _pre_lesson_transition(event: Mapping[str, Any], week: int) -> bool:
     if screen == "popup_reward":
         rec = event.get("recommendation") or {}
         return not event.get("planned_tap") or rec.get("action") == "dismiss_popup"
+    if screen in ("card_pick", "drink_pick") and not event.get("planned_tap") and not event.get("recommendation"):
+        return True
     return False
 
 
@@ -7888,8 +8096,14 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
         end -= 1
     while end and _pre_lesson_transition(history[end - 1], state.week):
         end -= 1
-    # Low stamina can insert a start confirmation before the fading schedule.
-    if end >= 4 and history[end-2].get("screen") == "setup_modal":
+    # Low stamina can insert a start confirmation after confirm_selected (with or without a fading repeat).
+    if end >= 3 and history[end - 1].get("screen") == "setup_modal":
+        modal = history[end - 1]
+        if (modal.get("week") == state.week and not modal.get("dry_run")
+                and modal.get("recommendation") == {"action": "dismiss_setup_modal", "modal": "confirm_dialog"}
+                and (modal.get("planned_tap") or {}).get("label") == "開始する"):
+            end -= 1
+    elif end >= 4 and history[end-2].get("screen") == "setup_modal":
         confirm, modal, repeat = history[end-3:end]
         if (modal.get("week") != state.week or modal.get("dry_run")
                 or modal.get("recommendation") != {"action": "dismiss_setup_modal", "modal": "confirm_dialog"}
@@ -7920,7 +8134,14 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
             end -= 1
     if end < 2:
         return None
-    pick, confirm = history[end - 2:end]
+    confirm_idx = end - 1
+    pick_idx = end - 2
+    while (pick_idx >= 0 and history[pick_idx].get("screen") == "week_schedule"
+           and not history[pick_idx].get("planned_tap")):
+        pick_idx -= 1
+    if pick_idx < 0:
+        return None
+    pick, confirm = history[pick_idx], history[confirm_idx]
     if any(e.get("screen") != "week_schedule" or not e.get("planned_tap") for e in (pick, confirm)):
         return None
     action = (pick.get("recommendation") or {}).get("action")
@@ -7928,7 +8149,7 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
         return None
     if (confirm.get("recommendation") or {}).get("kind") != "confirm_selected":
         return None
-    return end - 2, action
+    return pick_idx, action
 
 
 _REOPEN_LABELS = {"プロデュース中", "プロデュース再開", "再開する"}
@@ -9216,7 +9437,7 @@ def _restore_training_menu(data_dir, state, source, views):
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
         if not all(training.completed_grid(v,parse_consult_screen(v),state) or training.exhausted_grid(v,parse_consult_screen(v),state) for v in views):
             raise ValueError("unverified completed training grid")
-        state.tokubetsu_customize_count=len(state.custom_card_slots)
+        state.tokubetsu_customize_count = training.visit_count(state)
         return
     for idx, event in enumerate(recent[:3]):
         receipt = (event.get("recommendation") or {}).get("best") or {}
@@ -9252,7 +9473,7 @@ def _restore_training_menu(data_dir, state, source, views):
                                        "slot":list(state.custom_card_slots[name]),"copies":state.deck.count(name)}
         state.tokubetsu_selected_slot = list(state.custom_card_slots[name])
         state.tokubetsu_target_card = name
-        state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
+        state.tokubetsu_customize_count = training.visit_count(state)
         if pending:
             step = pending[0]
             if any(any(d.get(k) != step.get(k) for k in ("cost","option","variant")) for d in pending):
@@ -9271,12 +9492,25 @@ def _restore_training_menu(data_dir, state, source, views):
         return
     chosen = next((i for i, ev in enumerate(recent)
                    if (ev.get("recommendation") or {}).get("best", {}).get("kind") == "select_custom_card"), None)
-    if chosen is None or chosen > 6:
+    if chosen is None or chosen > 9:
         raise ValueError("unmatched training selection")
     chain = list(reversed(recent[:chosen+1]))
-    steps = [(ev.get("recommendation") or {}).get("best") or {} for ev in chain]
+    raw_steps = [(ev.get("recommendation") or {}).get("best") or {} for ev in chain]
+    steps = []
+    idx = 0
+    while idx < len(raw_steps):
+        if (idx + 2 < len(raw_steps)
+                and [raw_steps[idx + k].get("kind") for k in range(3)]
+                == ["select_custom_option", "tap_customize_confirm", "cancel_unprovable_training"]
+                and raw_steps[idx].get("option") == raw_steps[idx + 1].get("option") == raw_steps[idx + 2].get("option")
+                and raw_steps[idx + 1].get("variant") == raw_steps[idx].get("variant")):
+            idx += 3
+            continue
+        steps.append(raw_steps[idx])
+        idx += 1
+    chosen = len(steps) - 1
     sequence = ["select_custom_card", "tap_customize", "select_custom_option", "tap_customize_confirm"]
-    if [step.get("kind") for step in steps] != (sequence + sequence[1:])[:len(chain)]:
+    if chosen < 0 or [step.get("kind") for step in steps] != (sequence + sequence[1:])[:len(steps)]:
         raise ValueError("interrupted training sequence")
     choice = steps[0]
     name, slot = choice.get("target"), choice.get("slot")
@@ -9285,7 +9519,7 @@ def _restore_training_menu(data_dir, state, source, views):
             or _slot_key(chain[0]["planned_tap"]["point"]) != slot
             or any(ev.get("screen") != "consult" or ev.get("week") != state.week
                    or ev.get("p_points") != state.p_points for ev in chain)
-            or any(step.get("target") != name for step in steps)):
+            or any(step.get("target") != name for step in raw_steps)):
         raise ValueError("missing proven training selection")
     if any(step.get("slot") != slot for step in steps if step["kind"] == "tap_customize"):
         raise ValueError("changed training slot")
@@ -9327,7 +9561,7 @@ def _restore_training_menu(data_dir, state, source, views):
                 raise ValueError("unexpected training execution state")
         elif not cs.customize_el or cs.customize_el.state != "primary" or cs.is_custom_picker:
             raise ValueError("unverified customize control")
-    state.tokubetsu_customize_count = len({tuple(x) for x in state.custom_card_slots.values()})
+    state.tokubetsu_customize_count = training.visit_count(state)
     state.tokubetsu_target_card = name
     state.tokubetsu_selected_slot = list(slot)
     state.tokubetsu_target_option = active["option"] if chosen >= 2 else None
@@ -9531,16 +9765,37 @@ async def produce_play(r: Run) -> str:
             ))
         ):
             try:
-                first_frame = await r.frame() if training_debit.present(first_view) else None
+                has_reader = getattr(getattr(r, "service", None), "reader", None) is not None and hasattr(r, "frame")
+                needs_menu_preview = lambda vw: bool(has_reader and any(_clean(e.text) == "カスタマイズメニュー" for e in vw.elements))
+                first_frame = await r.frame() if (training_debit.present(first_view) or needs_menu_preview(first_view)) else None
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
-                later_frame = await r.frame() if training_debit.present(later) else None
-                if first_frame is not None:
+                later_frame = await r.frame() if (training_debit.present(later) or needs_menu_preview(later)) else None
+                if first_frame is not None and training_debit.present(first_view):
                     first_view = await training_debit.enrich_view(r, first_view, first_frame)
-                if later_frame is not None:
+                if later_frame is not None and training_debit.present(later):
                     later = await training_debit.enrich_view(r, later, later_frame)
-                _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
+                try:
+                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
+                except ValueError:
+                    if not (
+                        (first_frame is not None and not training_debit.present(first_view) and needs_menu_preview(first_view))
+                        or (later_frame is not None and not training_debit.present(later) and needs_menu_preview(later))
+                    ):
+                        raise
+                    if first_frame is not None and not training_debit.present(first_view) and needs_menu_preview(first_view):
+                        first_view = await _enrich_training_preview_view(r, first_view, first_frame)
+                    if later_frame is not None and not training_debit.present(later) and needs_menu_preview(later):
+                        later = await _enrich_training_preview_view(r, later, later_frame)
+                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
                 if training_debit.present(later):
-                    await training_debit.authorize_async(r, state, first_view, later, later_frame, deals, first_frame=first_frame)
+                    step = training_debit.quoted_step(state)
+                    if training_debit.provable_step(state.tokubetsu_target_card, state, step):
+                        await training_debit.authorize_async(r, state, first_view, later, later_frame, deals, first_frame=first_frame)
+                    elif not (
+                        training_debit.cancel_control(first_view, state, step, first_frame)
+                        and training_debit.cancel_control(later, state, step, later_frame)
+                    ):
+                        raise ValueError("unverified unprovable training modal")
                 first_view, opening = later, "recovered_shop"
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
@@ -10286,7 +10541,7 @@ async def produce_play(r: Run) -> str:
                     drag_to=drag_to,
                     state=state,
                     data_dir=data_dir,
-                    allow_cancel=bool(planned.get("missing_delete_target") or planned.get("missing_upgrade_target")),
+                    allow_cancel=bool(planned.get("missing_delete_target") or planned.get("missing_upgrade_target") or planned.get("allow_cancel")),
                     card_reroll=bool(planned.get("card_reroll")),
                     prior_count=planned.get("prior_count"),
                     verified_retry=bool(planned.get("final_retry")),
@@ -10439,6 +10694,13 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_cost = (
                                 int(cost) if isinstance(cost, int) else None
                             )
+                        elif bkind == "cancel_unprovable_training":
+                            state.tokubetsu_target_option = None
+                            state.tokubetsu_pending_variant = None
+                            state.tokubetsu_pending_cost = None
+                            state.tokubetsu_pending_confirm = None
+                            state.training_authorization = None
+                            state.training_execution = None
                         elif bkind == "cancel_custom_picker":
                             if (
                                 state.tokubetsu_selected_slot is not None
@@ -10565,7 +10827,15 @@ async def produce_play(r: Run) -> str:
                     # A submitted action that is still settling is not a new
                     # decision. Re-read without reissuing its input.
                     settling = rec_action in ("wait_reward_transition", "wait_exam_transition", "wait_start")
-                    limit = UNKNOWN_HUD_MAX_RETRIES if activity_wait or settling else NO_PLANNED_TAP_MAX_STREAK
+                    supply_entry_wait = (
+                        screen == "popup_reward"
+                        and any(c in _SUPPLY_GIFT_CUES for c in (report["screen_info"].get("cues") or ()))
+                    )
+                    limit = (
+                        UNKNOWN_HUD_MAX_RETRIES
+                        if activity_wait or settling or supply_entry_wait
+                        else NO_PLANNED_TAP_MAX_STREAK
+                    )
                     await r.step(
                         f"step {step_idx}: screen={screen} has no planned tap "
                         f"({no_tap_streak}/{limit})"
@@ -10638,8 +10908,490 @@ async def produce_play(r: Run) -> str:
             pass
 
 
+_ABANDON_NON_ABANDON_DESTRUCTIVE: tuple[str, ...] = (
+    "メモリー削除",
+    "メモリー変換",
+    "メモリー売却",
+    "メモリーを変換",
+    "メモリーを削除",
+    "サポート変換",
+    "サポートカード変換",
+    "ピース変換",
+    "アイテム売却",
+    "一括変換",
+    "一括削除",
+    "アカウント削除",
+    "データ削除",
+    "データ初期化",
+    "引き継ぎ解除",
+    "おまかせ編成",
+    "お仕事短縮",
+)
+_ABANDON_DISALLOWED_VERBS: tuple[str, ...] = ("削除", "変換", "売却", "初期化")
+_ABANDON_SPEND_OR_CURRENCY_TERMS: tuple[str, ...] = (
+    "ジュエル",
+    "無償",
+    "有償",
+    "課金",
+    "DMMポイント",
+    "DMMPOINT",
+    "決済",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "購入",
+    "交換所",
+    "AP回復",
+    "APドリンク",
+    "AP不足",
+    "APが不足",
+    "回復薬",
+    "スタミナ回復",
+    "行動力回復",
+    "ガシャ",
+    "ガチャ",
+    "マニー",
+    "コイン",
+    "獲得量上昇",
+    "短縮",
+    "石消費",
+    "石を消費",
+    "石を使用",
+    "石で",
+    "￥",
+    "¥",
+)
+_ABANDON_ACTIVE_SPEND_PHRASES: tuple[str, ...] = (
+    "を消費",
+    "消費して",
+    "消費数",
+    "消費量",
+    "消費します",
+    "チケット消費",
+)
+_ABANDON_PRICE_RE = re.compile(r"(?:\d[\d,]*\s*円|[¥￥]\s*\d)")
+_ABANDON_STANDALONE_STONE_RE = re.compile(r"(?<![原宝])石(?![0-9])")
+
+
+@lru_cache(maxsize=1)
+def _menu_template_gray() -> Any:
+    import cv2
+
+    ref_path = Path(__file__).with_name("refs") / "menu.png"
+    img = cv2.imread(str(ref_path), cv2.IMREAD_GRAYSCALE)
+    return img
+
+
+def _find_menu_icon_in_frame(frame: Any) -> El | None:
+    """Locate the `menu` (`≡`) icon anywhere on `frame` via grayscale scaled template match."""
+    import cv2
+
+    tmpl = _menu_template_gray()
+    if frame is None or tmpl is None or getattr(frame, "size", 0) == 0:
+        return None
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    h, w = gray.shape[:2]
+    base_scale = w / 540.0
+    best_score = 0.0
+    best_box: tuple[float, float, float, float] | None = None
+    for s in (0.95, 1.0, 1.05, 1.1, 1.15, 1.2):
+        scale = base_scale * s
+        mw = max(8, int(round(tmpl.shape[1] * scale)))
+        mh = max(8, int(round(tmpl.shape[0] * scale)))
+        if mw >= w or mh >= h:
+            continue
+        scaled = cv2.resize(tmpl, (mw, mh), interpolation=cv2.INTER_AREA)
+        res = cv2.matchTemplate(gray, scaled, cv2.TM_CCOEFF_NORMED)
+        _, score, _, loc = cv2.minMaxLoc(res)
+        if score > best_score:
+            best_score = float(score)
+            best_box = (loc[0] / w, loc[1] / h, mw / w, mh / h)
+    if best_score < 0.80 or best_box is None:
+        return None
+    return El("icon", best_box, "menu", score=round(best_score, 3)) if "score" in El.__dataclass_fields__ else El(
+        "icon", best_box, "menu"
+    )
+
+
+def _joined_clean_text(v: View) -> str:
+    return " ".join(_clean(e.text) for e in v.elements if _clean(e.text))
+
+
+def _joined_compact_text(v: View) -> str:
+    return re.sub(r"\s+", "", _joined_clean_text(v))
+
+
+def _has_abandon_wording(v: View) -> bool:
+    compact = _joined_compact_text(v)
+    has_abandon = any(tok in compact for tok in ("あきらめ", "プロデュース中断", "リタイア")) or bool(
+        re.search(r"中断しますか|中断する$", compact)
+    )
+    has_produce = ("プロデュース" in compact) or ("プロデュス" in compact) or ("進行中" in compact) or ("あきらめ" in compact)
+    return has_abandon and has_produce
+
+
+def _has_other_device_discard_confirm(v: View) -> El | None:
+    """Match the cross-device active campaign discard dialog (`プロデュースデータの破棄` -> `開始する`)."""
+    compact = _joined_compact_text(v)
+    if (
+        "プロデュースデータの破棄" not in compact
+        or "他の端末でプレイ中のプロデュースデータ" not in compact
+        or "破棄してプロデュースを開始しますか" not in compact
+    ):
+        return None
+    if _has_spend_or_currency_terms(v) is not None:
+        return None
+    has_cancel = any(
+        e.kind == "button" and any(c in _clean(e.text) for c in ("キャンセル", "いいえ"))
+        for e in v.elements
+    )
+    if not has_cancel:
+        return None
+    return next(
+        (
+            e
+            for e in v.elements
+            if e.kind == "button" and e.state != "dim" and _clean(e.text) == "開始する"
+        ),
+        None,
+    )
+
+
+def _has_spend_or_currency_terms(v: View) -> str | None:
+    """Return the matched spend/currency/non-abandon-destructive token on `v`, or None when clean."""
+    for e in v.elements:
+        raw = e.text or ""
+        ct = _clean(raw)
+        if not ct:
+            continue
+        for tok in _ABANDON_SPEND_OR_CURRENCY_TERMS:
+            if tok in ct:
+                return f"{tok} ({raw!r})"
+        if _ABANDON_PRICE_RE.search(raw):
+            return f"price ({raw!r})"
+        for tok in _ABANDON_ACTIVE_SPEND_PHRASES:
+            if tok in ct:
+                return f"{tok} ({raw!r})"
+        if _ABANDON_STANDALONE_STONE_RE.search(ct):
+            return f"石 ({raw!r})"
+        for tok in _ABANDON_NON_ABANDON_DESTRUCTIVE:
+            if tok in ct:
+                return f"{tok} ({raw!r})"
+        for verb in _ABANDON_DISALLOWED_VERBS:
+            if verb in ct:
+                return f"{verb} ({raw!r})"
+    return None
+
+
+def _check_abandon_frame_safety(v: View) -> DangerReport:
+    """Run `produce_guard.classify_danger(v)` and abort on any non-abandon danger."""
+    from gk.agent import produce_guard
+    from gk.agent.actions import Failed
+
+    joined = _joined_clean_text(v)
+    if "獲得量上昇" in joined:
+        raise Failed("produce-abandon aborted: boost_item (獲得量上昇) detected on screen")
+
+    report = produce_guard.classify_danger(v)
+    if not report.dangerous:
+        return report
+
+    non_abandon_cats = [c for c in report.categories if c != "destructive_action"]
+    if non_abandon_cats:
+        raise Failed(
+            f"produce-abandon aborted on dangerous screen ({', '.join(report.categories)}): "
+            f"{report.screen_summary}"
+        )
+
+    for m in report.matches:
+        combined = _clean(f"{m.pattern} {m.matched_text}")
+        if any(bad in combined for bad in (*_ABANDON_NON_ABANDON_DESTRUCTIVE, *_ABANDON_DISALLOWED_VERBS)):
+            raise Failed(
+                f"produce-abandon aborted on non-abandon destructive action "
+                f"({m.pattern}: {m.matched_text!r})"
+            )
+        if any(subj in combined for subj in ("サポート", "ピース", "アカウント")):
+            raise Failed(
+                f"produce-abandon aborted on destructive account/inventory match "
+                f"({m.pattern}: {m.matched_text!r})"
+            )
+
+    if not (_has_abandon_wording(v) or _has_other_device_discard_confirm(v) is not None):
+        raise Failed(
+            f"produce-abandon aborted on destructive_action without explicit abandon wording: "
+            f"{report.screen_summary}"
+        )
+    if bad := _has_spend_or_currency_terms(v):
+        raise Failed(f"produce-abandon aborted due to spend/currency term {bad} on abandon screen")
+    return report
+
+
+def _find_home_produce_controls(v: View) -> tuple[El | None, El | None]:
+    """Return `(active_produce_el, plain_produce_el)` on Home without hardcoded tap coordinates."""
+    candidates = [
+        e
+        for e in v.elements
+        if e.kind in ("button", "text")
+        and 0.20 <= e.centre[0] <= 0.80
+        and 0.65 <= e.centre[1] <= 0.90
+        and like(e.text, "プロデュース")
+    ]
+    if not candidates:
+        return None, None
+    # Prefer button over text if both match at the same spot.
+    candidates.sort(key=lambda e: (e.kind != "button", -len(_clean(e.text))))
+    main_el = candidates[0]
+    mc = _clean(main_el.text)
+    week_nearby = any(
+        (re.search(r"\d+(?:/\d+)?週目", _clean(el.text)) or "プロデュース中" in _clean(el.text) or "プロデュス中" in _clean(el.text))
+        and abs(el.centre[0] - main_el.centre[0]) < 0.28
+        and abs(el.centre[1] - main_el.centre[1]) < 0.16
+        for el in v.elements
+        if el.kind in ("button", "text")
+    )
+    if "中" in mc or week_nearby:
+        return main_el, None
+    return None, main_el
+
+
+def _is_bare_home_for_abandon(v: View) -> bool:
+    if not v.is_home:
+        return False
+    return not any(
+        _clean(e.text) in ("再開する", "あきらめる", "プロデュースをあきらめる", "プロデュース再開")
+        for e in v.elements
+        if e.kind == "button"
+    )
+
+
+def _find_abandon_action_button(v: View) -> El | None:
+    """Find an explicit abandon button (`あきらめる` / `プロデュースをあきらめる` / `中断する` / `リタイア`)."""
+    exact_labels = ("プロデュースをあきらめる", "あきらめる", "中断する", "リタイア")
+    for el in v.elements:
+        if el.kind != "button" or el.state == "dim":
+            continue
+        ct = _clean(el.text)
+        if not ct or "ますか" in ct or "?" in el.text or "？" in el.text:
+            continue
+        if any(lbl in ct for lbl in exact_labels):
+            return el
+    for el in v.elements:
+        if el.kind != "button" or el.state == "dim":
+            continue
+        ct = _clean(el.text)
+        if not ct or "ますか" in ct or "?" in el.text or "？" in el.text:
+            continue
+        if like(el.text, "あきらめる"):
+            return el
+    for el in v.elements:
+        if el.kind != "text":
+            continue
+        ct = _clean(el.text)
+        if ct in exact_labels:
+            return el
+    return None
+
+
+def _find_resume_button(v: View) -> El | None:
+    for el in v.elements:
+        if el.kind != "button" or el.state == "dim":
+            continue
+        ct = _clean(el.text)
+        if ct in ("再開する", "再開") or ("再開" in ct and "プロデュース再開" not in ct):
+            return el
+    return None
+
+
+def _find_abandon_confirm_button(v: View) -> El | None:
+    """Return the confirm button ONLY when an explicit abandon confirmation dialog is open and clean."""
+    if _find_resume_button(v) is not None:
+        return None
+    if _has_spend_or_currency_terms(v) is not None:
+        return None
+    if discard_start := _has_other_device_discard_confirm(v):
+        return discard_start
+    compact = _joined_compact_text(v)
+    has_abandon = any(tok in compact for tok in ("あきらめ", "プロデュース中断", "リタイア")) or bool(
+        re.search(r"中断しますか|中断する$", compact)
+    )
+    has_produce = ("プロデュース" in compact) or ("プロデュス" in compact) or ("進行中" in compact)
+    if not (has_abandon and has_produce):
+        return None
+    has_cancel = any(
+        e.kind == "button" and any(c in _clean(e.text) for c in ("キャンセル", "いいえ"))
+        for e in v.elements
+    )
+    dlg_title = _clean(v.dialog.text) if v.dialog else ""
+    if v.dialog and ("メニュー" in dlg_title or "MENU" in dlg_title.upper()):
+        return None
+    is_non_menu_dialog = bool(v.dialog)
+    has_prompt = is_non_menu_dialog or has_cancel or any(
+        tok in compact for tok in ("ますか", "よろしいですか", "中断確認", "あきらめる確認", "破棄確認")
+    )
+    if not has_prompt:
+        return None
+
+    # Explicit abandon confirm buttons first, then OK/はい/決定 ONLY under all checks above.
+    if btn := _find_abandon_action_button(v):
+        if v.dialog and btn.box[1] < v.dialog.box[1]:
+            pass
+        elif has_cancel or is_non_menu_dialog or any(tok in compact for tok in ("ますか", "よろしいですか", "破棄")):
+            return btn
+    if btn := next(
+        (
+            e
+            for e in v.elements
+            if e.kind == "button"
+            and e.state != "dim"
+            and _clean(e.text) == "破棄する"
+        ),
+        None,
+    ):
+        return btn
+    for target in ("OK", "はい", "決定する", "決定"):
+        for el in v.elements:
+            if el.kind != "button" or el.state == "dim":
+                continue
+            ct = _clean(el.text)
+            if ct.upper() == target:
+                if v.dialog and el.box[1] < v.dialog.box[1]:
+                    continue
+                return el
+    return None
+
+
+async def produce_abandon(r: Run) -> str:
+    """Opt-in (`confirm=1`) guarded flow to abandon an active produce campaign and return to Home."""
+    from gk.agent.actions import Failed, _is_completion_screen, _is_waiting_screen
+
+    confirm = str(r.args.get("confirm", "0"))
+    if confirm != "1":
+        await r.step("refused produce-abandon: confirm!=1 (no taps sent)", "error")
+        raise Failed("produce-abandon refused: pass confirm=1 to abandon an active produce campaign")
+
+    confirmed_abandon = False
+    confirm_retries = 0
+    no_action_streak = 0
+    wait_streak = 0
+
+    for step_idx in range(1, 35):
+        v = await r.scene(what="screen for produce-abandon")
+        if _is_loading_or_transition_scene(v) or _is_waiting_screen(v):
+            wait_streak += 1
+            if wait_streak > 25:
+                raise Failed(f"produce-abandon timed out waiting on transition/loading ({v.name})")
+            _align_poll_ts(r, v)
+            await asyncio.sleep(0.8)
+            continue
+        wait_streak = 0
+
+        _check_abandon_frame_safety(v)
+
+        if confirm_btn := _find_abandon_confirm_button(v):
+            if confirmed_abandon and confirm_retries >= 2:
+                raise Failed(f"produce-abandon confirmation did not leave dialog ({v.name})")
+            if bad := _has_spend_or_currency_terms(v):
+                raise Failed(f"produce-abandon refused confirmation due to spend/currency term {bad}")
+            no_action_streak = 0
+            if confirmed_abandon:
+                confirm_retries += 1
+            confirmed_abandon = True
+            await r.step(f"step {step_idx}: verified explicit abandon confirmation dialog ({v.name})")
+            await r.tap(confirm_btn, "confirm abandoning active produce campaign")
+            continue
+
+        if confirmed_abandon:
+            if not _is_bare_home_for_abandon(v):
+                await r.step(f"step {step_idx}: clearing post-abandon screen via home() ({v.name})")
+                v = await r.home()
+                _check_abandon_frame_safety(v)
+            active_btn, plain_btn = _find_home_produce_controls(v)
+            if active_btn is not None or any(
+                re.search(r"\d+(?:/\d+)?週目", _clean(el.text))
+                or "プロデュース中" in _clean(el.text)
+                or "プロデュス中" in _clean(el.text)
+                for el in v.elements
+            ):
+                raise Failed(f"produce-abandon returned to Home, but active produce still appears ({v.name})")
+            if not v.is_home or plain_btn is None:
+                raise Failed(f"produce-abandon could not verify plain プロデュース on Home ({v.name})")
+            return f"abandoned active produce; verified Home shows {plain_btn.text!r}"
+
+        if resume_btn := _find_resume_button(v):
+            no_action_streak = 0
+            if abandon_btn := _find_abandon_action_button(v):
+                if bad := _has_spend_or_currency_terms(v):
+                    raise Failed(f"produce-abandon aborted on resume modal due to {bad}")
+                await r.tap(abandon_btn, "abandon active produce from resume modal")
+            else:
+                await r.tap(resume_btn, "resume active produce to access in-produce menu")
+            continue
+
+        if abandon_btn := _find_abandon_action_button(v):
+            no_action_streak = 0
+            if bad := _has_spend_or_currency_terms(v):
+                raise Failed(f"produce-abandon aborted on menu due to {bad}")
+            await r.tap(abandon_btn, "select abandon in produce menu")
+            continue
+
+        if _is_bare_home_for_abandon(v):
+            no_action_streak = 0
+            active_btn, plain_btn = _find_home_produce_controls(v)
+            if active_btn is not None:
+                await r.tap(active_btn, "open active produce campaign on Home")
+                await asyncio.sleep(0.8)
+                continue
+            if plain_btn is not None and not any(
+                re.search(r"\d+(?:/\d+)?週目", _clean(el.text)) for el in v.elements
+            ):
+                return f"no active produce on Home (plain {plain_btn.text!r})"
+            raise Failed("on Home, but could not find プロデュース or プロデュース中 control")
+
+        if _is_completion_screen(v) or (
+            not v.dialog and inspect_produce_screen(v).kind in ("scenario_select", "setup_wizard")
+        ):
+            await r.step(f"step {step_idx}: returning to Home via home() ({v.name})")
+            v = await r.home()
+            _check_abandon_frame_safety(v)
+            active_btn, plain_btn = _find_home_produce_controls(v)
+            if active_btn is None and plain_btn is not None:
+                return f"returned to Home; verified Home shows {plain_btn.text!r}"
+            continue
+
+        menu_el = v.find("menu", ("icon",))
+        if menu_el is None and hasattr(r, "frame"):
+            menu_el = _find_menu_icon_in_frame(await r.frame())
+        if menu_el is not None:
+            no_action_streak = 0
+            await r.tap(menu_el, "open in-produce menu")
+            continue
+
+        if tap_next := _find_tap_to_next_el(v):
+            no_action_streak = 0
+            await r.tap(tap_next, "advance produce prompt toward schedule/menu")
+            continue
+
+        if v.dialog and not (_has_abandon_wording(v) or _has_other_device_discard_confirm(v) is not None):
+            close_btn = next(
+                (b for b in v.dialog_buttons() if like(b.text, "閉じる") or like(b.text, "キャンセル")),
+                None,
+            )
+            if close_btn is not None:
+                no_action_streak = 0
+                await r.tap(close_btn, f"close non-abandon dialog 「{v.dialog.text}」")
+                continue
+
+        no_action_streak += 1
+        if no_action_streak >= 4:
+            raise Failed(f"produce-abandon stopped: no recognized abandon/menu/home control on {v.name}")
+        _align_poll_ts(r, v)
+        await asyncio.sleep(0.8)
+
+    raise Failed("produce-abandon exceeded maximum steps without reaching Home")
+
+
 def procedures(make, param) -> list:
-    """Register `produce-scout` and `produce-play` with `gk-actions`."""
+    """Register `produce-scout`, `produce-play`, and `produce-abandon` with `gk-actions`."""
     return [
         make(
             "produce-scout",
@@ -10671,6 +11423,14 @@ def procedures(make, param) -> list:
                 param("target_preset", "The one formation it edits", "20", ("20",)),
                 param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",
                       "auto"),
+            ),
+        ),
+        make(
+            "produce-abandon",
+            "Abandon an active produce campaign (opt-in confirm=1)",
+            produce_abandon,
+            (
+                param("confirm", "1: confirm abandoning active produce; 0: refuse without tapping", "0", ("0", "1")),
             ),
         ),
     ]

@@ -43,7 +43,8 @@ def test_training_real_image_and_controller_recheck(monkeypatch):
     assert audit["disabled"] == ["無自覚チャーム+", "ステージングの基本"]
     assert audit["candidates"] == ["存在感+", "楽観的+", "大胆不敵+", "大声援+", "スリリング+"]
     assert audit["deck"].count("楽観的+") == 2 and audit["deck_size"] == 14
-    assert len(audit["ranked"]) == 12 and all(r["effects"] and 0 < r["cost"] <= 410 for r in audit["ranked"])
+    # 11 of 12 raw master options are guard-provable (大胆不敵+ コスト値- is stamina-only and filtered out).
+    assert len(audit["ranked"]) == 11 and all(r["effects"] and 0 < r["cost"] <= 410 for r in audit["ranked"])
     best = report["recommendation"]["best"]
     assert best["kind"] == "select_custom_card" and best["delta_vs_base"] > 0
     assert p._anchored_tap(v, report["planned_tap"])
@@ -61,7 +62,7 @@ def test_training_real_image_and_controller_recheck(monkeypatch):
     monkeypatch.setattr(p.produce_pick, "rank_customs", negative)
     report = p.scout_scene(v, st, training_frame=cv2.resize(frame, None, fx=2, fy=2))
     assert report["recommendation"]["best"]["kind"] == "exit"
-    assert len(report["parsed"]["training"]["ranked"]) == 12
+    assert len(report["parsed"]["training"]["ranked"]) == 11
 
 
 def _picker(price="P 70", *, selected=False):

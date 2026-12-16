@@ -427,7 +427,7 @@ def test_tokubetsu_shido_batches_all_cards_and_upgrades_in_one_evaluate_call(win
                     if card_name == "アドリブ+":
                         grade = 15200.0
                         eliminated = True
-                    elif card_name == "ひと呼吸+" and ch["picks"] == [1, 0, 0]:
+                    elif card_name == "ひと呼吸+" and ch["picks"] == [0, 1, 0]:
                         grade = 14500.0
                     else:
                         grade = 13950.0

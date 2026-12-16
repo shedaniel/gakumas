@@ -61,14 +61,19 @@ def receipt(state, view):
         return None
     replacement = set()
     lines = []
-    for e in view.elements:
-        if e.kind not in ("text", "button"):
-            continue
-        text = norm(e.text)
+    dialogue = sorted(
+        (e for e in view.elements if e.kind in ("text", "button") and norm(e.text)),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    candidates: list[tuple[str, object]] = [(norm(e.text), e) for e in dialogue]
+    for a, b in zip(dialogue, dialogue[1:]):
+        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
+            candidates.append((norm(a.text) + norm(b.text), b))
+    for text, el in candidates:
         m = re.fullmatch(r"(.*?)にチェンジ(?:しました|した)?[!。]?", text)
         if not m:
             continue
-        lines.append(e)
+        lines.append(el)
         prefix = m[1]
         for particle in ("が", "を"):
             if prefix.startswith(old + particle):
@@ -78,6 +83,7 @@ def receipt(state, view):
             if not name:
                 return None
             replacement.add(name)
+        break
     if len(lines) != 1 or lines[0].state in ("dim", "disabled"):
         return None
     for e in view.elements:
@@ -98,4 +104,80 @@ def receipt(state, view):
     state.deck[i] = new
     state.pending_change = None
     return lines[0], {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
+                      "replacement": new, "deck_count": len(state.deck)}
+
+
+def passive_receipt(state, view):
+    """Handle an unprompted support-event card change (`XをYにチェンジしました`) and sync `state.deck`."""
+    if view.dialog or state.pending_change or any(e.state == "primary" for e in view.all("button")):
+        return None
+    if any(any(w in norm(e.text) for w in ("選択", "決定", "キャンセル", "受け取", "交換", "捨てる", "ますか"))
+           for e in view.elements if e.text):
+        return None
+
+    tiles = [e for e in view.elements if e.kind == "tile" and e.tile_class == "card"]
+    if len(tiles) != 1:
+        return None
+    tile = tiles[0]
+    tile_bottom = tile.box[1] + tile.box[3]
+
+    dialogue = sorted(
+        (
+            e for e in view.elements
+            if e.kind in ("text", "button") and e.centre[1] > tile_bottom and norm(e.text)
+        ),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    if not dialogue:
+        return None
+
+    candidates: list[tuple[str, object]] = [(norm(e.text), e) for e in dialogue]
+    for a, b in zip(dialogue, dialogue[1:]):
+        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
+            candidates.append((norm(a.text) + norm(b.text), b))
+
+    matched = None
+    for text, tap_el in candidates:
+        m = re.fullmatch(r"(.+?)[をが](.+?)にチェンジ(?:しました|した)?[!。]?", text)
+        if not m:
+            continue
+        old = resolve.rules_canonical("card", m[1].strip("「」"))
+        new = resolve.rules_canonical("card", m[2].strip("「」"))
+        if old and new and tap_el.state not in ("dim", "disabled"):
+            matched = (old, new, tap_el)
+            break
+    if not matched:
+        return None
+
+    old, new, tap_el = matched
+    db = rulelang.card_db()
+    if (old == new or new not in db or not slot20.plan_allows(state.plan, db[new].get("plan"))
+            or any(resolve.card_key(k).removesuffix("+") == old.removesuffix("+") for k in state.custom_cards)):
+        return None
+
+    last = next((row for row in reversed([*state.prior_history, *state.history]) if row.get("planned_tap")), None)
+    last_rec = (last or {}).get("recommendation") or {}
+    if (last and last.get("screen") == "popup_reward" and last.get("week") == state.week
+            and last_rec.get("action") == "dismiss_popup" and last_rec.get("outgoing") == old
+            and last_rec.get("replacement") == new and 0 < view.ts - float(last.get("ts") or 0) <= 15):
+        return None, {"action": "wait_reward_transition", "cues": ["にチェンジ"]}
+
+    has_card_label = any(
+        e.kind in ("text", "button")
+        and tile.centre[1] < e.centre[1] < tap_el.centre[1]
+        and abs(e.centre[0] - tile.centre[0]) <= max(tile.box[2], 0.15)
+        and resolve.rules_canonical("card", e.text) == new
+        for e in view.elements
+    )
+    if not has_card_label:
+        return None
+
+    idx = state._deck_index(old)
+    if idx is None:
+        return None
+    other = state.deck[:idx] + state.deck[idx + 1:]
+    if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
+        return None
+    state.deck[idx] = new
+    return tap_el, {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}

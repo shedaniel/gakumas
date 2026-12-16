@@ -174,18 +174,29 @@ def passing_review(root, state, saved):
     from collections import Counter
 
     source = saved["run_id"]
-    parent = saved["campaign_parent"]
-    if (not parent or parent != saved["history"][0].get("resume_exam")
-            or saved["status"] != "stopped" or saved["campaign_origin"] != state.campaign_origin
+    parent = saved.get("campaign_parent")
+    resume_exam = (saved.get("history") or [{}])[0].get("resume_exam")
+    if (saved["status"] != "stopped" or saved["campaign_origin"] != state.campaign_origin
             or saved["last_battle_spec"]["kind"] != "final" or saved["week"] != state.total_weeks
-            or saved["history"][-1].get("planned_tap") or retry._claim_path(root,state.campaign_origin).exists()):
+            or saved["history"][-1].get("planned_tap") or retry._claim_path(root, state.campaign_origin).exists()):
         raise ValueError("not a linked unspent final")
-    before = json.loads((root/"produce/runs"/(parent+".json")).read_text())
-    if (before["campaign_origin"] != state.campaign_origin or before["status"] != "failed"
-            or before["last_battle_spec"]["kind"] != "final" or before["idol"] != state.idol):
-        raise ValueError("unlinked original final")
-    cfg, plays, events = _final_archive(root, parent)
-    current, rows, _ = _final_archive(root, source)
+    if resume_exam:
+        if not parent or parent != resume_exam:
+            raise ValueError("not a linked unspent final")
+        before = json.loads((root / "produce/runs" / (parent + ".json")).read_text())
+        if (before["campaign_origin"] != state.campaign_origin or before["status"] != "failed"
+                or before["last_battle_spec"]["kind"] != "final" or before["idol"] != state.idol):
+            raise ValueError("unlinked original final")
+        cfg, plays, events = _final_archive(root, parent)
+        current, rows, _ = _final_archive(root, source)
+        combined = plays + rows[:-1]
+    else:
+        before = saved
+        cfg, archive_rows, events = _final_archive(root, source)
+        if len(archive_rows) < 2:
+            raise ValueError("unverified final trace")
+        current, plays, rows = cfg, archive_rows[:-1], [archive_rows[-1]]
+        combined = plays
     terminal = rows[-1]
     for i, row in enumerate(rows[:-1]):
         if (i and row.get("mult") is None and rows[i-1].get("mult") == rows[i+1].get("mult")
@@ -197,7 +208,7 @@ def passing_review(root, state, saved):
             or not saved["started_at"] <= terminal["t"] <= saved["updated_at"]
             or cfg["idol"] != current["idol"] or cfg["mults"] != current["mults"]
             or cfg["challenge"] != current["challenge"] or cfg["turns"] != current["turns"]
-            or not retry._verified_final_schedule(cfg, current, plays + rows[:-1])):
+            or not retry._verified_final_schedule(cfg, current, combined)):
         raise ValueError("unverified final trace")
     read = cfg["deck_read"]
     hand = plays[0]["hand"]

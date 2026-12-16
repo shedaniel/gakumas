@@ -66,6 +66,50 @@ GAME = re.compile(
     r"体力|再挑戦|ドリンク|特別指導|初星|アイドル|ミッション|プレゼント|獲得P|授業|週目|活動支給")
 
 
+def _element_fields(el) -> tuple[str, str, tuple | list | None]:
+    if isinstance(el, dict):
+        return str(el.get("kind") or ""), str(el.get("text") or ""), el.get("box")
+    return str(getattr(el, "kind", "") or ""), str(getattr(el, "text", "") or ""), getattr(el, "box", None)
+
+
+def has_sensitive(elements) -> bool:
+    """True when `elements` contain sensitive auth/PII text, while ignoring adjacent 5-digit exam
+    rival scores (`21808` + `14951` fused into one top scoreboard box) on verified battle HUDs."""
+    items = [_element_fields(el) for el in elements]
+    norm_texts = [unicodedata.normalize("NFKC", txt) for _, txt, _ in items]
+    compact = re.sub(r"(?<![0-9])\s+|\s+(?![0-9])", "", " ".join(t for t in norm_texts if t))
+    if not SENSITIVE.search(compact):
+        return False
+    # Adjacent 5-6 digit player/rival scores in the top exam scoreboard strip (anchored to the
+    # rank badges above SKIP) can fuse into one long digit string (`698802180814951`, `630415939`).
+    # Only exempt pure-digit scoreboard rows aligned with detected rank badges on battle HUDs.
+    skip_ys = [
+        float(box[1]) for kind, txt, box in items
+        if kind == "button" and "SKIP" in txt.upper() and box is not None and len(box) >= 4
+    ]
+    has_skip = any(kind == "button" and "SKIP" in txt.upper() for kind, txt, _ in items)
+    has_battle = bool(has_skip and re.search(r"残り[夕タ]|ビジュアル|ダンス|ボーカル", compact)
+                      and re.search(r"(?:1st|3rd|4th|6th)", compact))
+    if not has_battle:
+        return True
+    rank_ys = [
+        float(box[1]) for (_, _, box), ntxt in zip(items, norm_texts)
+        if box is not None and len(box) >= 4 and re.search(r"(?:1st|2nd|3rd|4th|5th|6th)", ntxt)
+    ]
+    if not rank_ys or not skip_ys:
+        return True
+    skip_top = min(skip_ys)
+    kept = [
+        ntxt for (_, _, box), ntxt in zip(items, norm_texts)
+        if ntxt and not (box is not None and len(box) >= 4
+                         and float(box[1]) < skip_top and float(box[3]) <= 0.06
+                         and any(abs(float(box[1]) - ry) <= 0.08 for ry in rank_ys)
+                         and re.fullmatch(r"[0-9]{9,}", ntxt.strip()))
+    ]
+    cleaned = re.sub(r"(?<![0-9])\s+|\s+(?![0-9])", "", " ".join(kept))
+    return bool(SENSITIVE.search(cleaned))
+
+
 def _allowed(elements, *, full=False):
     text = unicodedata.normalize("NFKC", " ".join(str(e.get("text", "")) for e in elements))
     # An authentication label can be split across OCR boxes. Keep numeric
@@ -73,7 +117,7 @@ def _allowed(elements, *, full=False):
     text = re.sub(r"(?<![0-9])\s+|\s+(?![0-9])", "", text)
     battle = full and "SKIP" in text and re.search(r"残り[夕タ]|ビジュアル|ダンス|ボーカル|好調|集中|の基本", text)
     setup = full and re.search(r"サポートカード|編成確認|チャレンジP|P手帳|プロデュース準備|編成する", text)
-    return (bool(GAME.search(text) or battle or setup) and not SENSITIVE.search(text)
+    return (bool(GAME.search(text) or battle or setup) and not has_sensitive(elements)
             and not any(e.get("kind") in ("input", "password", "textbox") for e in elements))
 
 
