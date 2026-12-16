@@ -265,20 +265,31 @@ pub(crate) fn verified(
         cancel,
         confirm,
     ] = fields.map(Option::unwrap);
-    // Filter card-artwork stat badges inside the upper half of the card tile
-    // while keeping the bottom-right cost zone strictly validated as zero_tile.
+    // Filter card-artwork stat badges anchored inside the upper half (or overlapping
+    // the top-left corner) of the card tile while keeping the bottom-right cost zone
+    // strictly validated as zero_tile.
     let [tx, ty, tw, th] = tile.box_or_default();
     let in_tile_stat_badge = |item: &SceneItem| {
-        if item.kind != "text" {
+        if item.kind != "text" || item.text == "0" {
             return false;
         }
         let [x, y, w, h] = item.box_or_default();
-        x >= tx
+        let inside = x >= tx
             && x + w <= tx + tw
             && y >= ty
             && y + h <= ty + th * 0.60
             && w < tw * 0.30
-            && h < th * 0.30
+            && h < th * 0.30;
+        let top_left_corner = x >= tx - tw * 0.15
+            && x < tx + tw * 0.20
+            && x + w <= tx + tw * 0.65
+            && x + w > tx
+            && y >= ty - th * 0.12
+            && y + h > ty
+            && y + h <= ty + th * 0.60
+            && w < tw * 0.55
+            && h < th * 0.45;
+        inside || top_left_corner
     };
     // Locate the transaction row by its arrow, independently of OCR widget tags.
     let (mut balances, mut other): (Vec<_>, Vec<_>) = nums

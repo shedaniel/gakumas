@@ -30,18 +30,50 @@ fn label(text: &str) -> String {
     clean_text(text)
 }
 
+fn strip_leading_icon_punct(s: &str) -> &str {
+    s.trim_start_matches(|c: char| {
+        matches!(
+            c,
+            '」' | '「'
+                | '』'
+                | '『'
+                | '|'
+                | '｜'
+                | '§'
+                | 'ß'
+                | '•'
+                | '・'
+                | '●'
+                | '○'
+                | '◆'
+                | '◇'
+                | '■'
+                | '□'
+                | '△'
+                | '▲'
+                | '▼'
+                | '▽'
+                | '☆'
+                | '★'
+                | '♪'
+                | '♫'
+        )
+    })
+}
+
+fn is_non_jp_icon_prefix(c: char) -> bool {
+    c.is_ascii() || !('\u{3040}'..='\u{30FF}').contains(&c) && !('\u{4E00}'..='\u{9FFF}').contains(&c) || matches!(c, '县')
+}
+
 /// Match two normalized event choice labels via shared digit-strict OCR similarity,
-/// converging to any shared icon-free trailing suffix of length >= 4 when <= 2 leading
-/// glyphs differ, otherwise keeping `prev` to prevent mid-label OCR drift.
+/// converging to any shared icon-free trailing suffix of length >= 4 (or >= 3 when
+/// icon-prefix punctuation/noise was dropped on one side) when <= 2 leading glyphs
+/// differ, otherwise keeping `prev` to prevent mid-label OCR drift.
 fn merge_label(prev: &str, cur: &str) -> Option<String> {
-    if !ocr_similar(prev, cur) {
-        return None;
-    }
-    if prev == cur {
-        return Some(prev.to_owned());
-    }
-    let ac: Vec<char> = prev.chars().collect();
-    let bc: Vec<char> = cur.chars().collect();
+    let pa = strip_leading_icon_punct(prev);
+    let pb = strip_leading_icon_punct(cur);
+    let ac: Vec<char> = pa.chars().collect();
+    let bc: Vec<char> = pb.chars().collect();
     let suf = ac
         .iter()
         .rev()
@@ -51,7 +83,25 @@ fn merge_label(prev: &str, cur: &str) -> Option<String> {
     let rem_a = ac.len() - suf;
     let rem_b = bc.len() - suf;
     let max_len = ac.len().max(bc.len());
+
+    let digits_eq = prev.chars().filter(char::is_ascii_digit).eq(cur.chars().filter(char::is_ascii_digit));
+    let short_icon_prefix_match = digits_eq
+        && suf >= 3
+        && ((rem_a == 0 && rem_b <= 2)
+            || (rem_b == 0 && rem_a <= 2)
+            || (rem_a == 1
+                && rem_b == 1
+                && (is_non_jp_icon_prefix(ac[0]) || is_non_jp_icon_prefix(bc[0]))));
+
+    if !ocr_similar(prev, cur) && !ocr_similar(pa, pb) && !short_icon_prefix_match {
+        return None;
+    }
+    if pa == pb {
+        return Some(pa.to_owned());
+    }
     if rem_a <= 2 && rem_b <= 2 && suf >= 4 && suf * 2 >= max_len {
+        Some(ac[ac.len() - suf..].iter().collect())
+    } else if short_icon_prefix_match {
         Some(ac[ac.len() - suf..].iter().collect())
     } else {
         Some(prev.to_owned())
@@ -59,7 +109,9 @@ fn merge_label(prev: &str, cur: &str) -> Option<String> {
 }
 
 fn same_label(a: &str, b: &str) -> bool {
-    ocr_similar(a, b)
+    let sa = strip_leading_icon_punct(a);
+    let sb = strip_leading_icon_punct(b);
+    ocr_similar(a, b) || (!sa.is_empty() && sa == sb)
 }
 
 pub fn decide(
@@ -322,6 +374,32 @@ mod tests {
         );
         assert_eq!(d1.action, "wait_event_effects");
         assert_eq!(d1.reason, "Event or selection changed unexpectedly");
+    }
+
+    #[test]
+    fn short_choice_leading_icon_noise_converges() {
+        let state = EventEvalState {
+            week: 1,
+            plan: Some("センス".into()),
+            ..EventEvalState::default()
+        };
+        let mut s0 = event_scene(None, None, "ßストレス解消に付き合う");
+        s0[1] = btn("」見守る", 0.516, "secondary");
+        s0[2] = btn("ßストレス解消に付き合う", 0.596, "secondary");
+        let d0 = decide(&s0, &state, None, None, true);
+        assert_eq!(d0.action, "preview_choice");
+        assert_eq!(d0.choice_index, Some(0));
+
+        let mut s1 = event_scene(Some(0), Some("特定のPドリンクを選択して獲得"), "ストレス解消に付き合う");
+        s1[1] = btn("县見守る", 0.516, "primary");
+        s1[2] = btn("ストレス解消に付き合う", 0.596, "secondary");
+        s1[3].box_xywh = Some([0.178, 0.407, 0.744, 0.092]);
+        let d1 = decide(&s1, &state, None, d0.review, true);
+        assert_eq!(d1.action, "preview_choice");
+        assert_eq!(d1.choice_index, Some(1));
+        let rev = d1.review.expect("review");
+        assert_eq!(rev.labels[0], "見守る");
+        assert_eq!(rev.labels[1], "ストレス解消に付き合う");
     }
 
     #[test]

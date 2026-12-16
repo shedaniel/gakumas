@@ -1953,6 +1953,15 @@ fn is_escape_label(label_norm: &str) -> bool {
     !label_norm.is_empty() && ESCAPE_LABELS.contains(&label_norm)
 }
 
+fn is_training_cancel_button(items: &[SceneItem], label_norm: &str) -> bool {
+    matches!(
+        label_norm,
+        "キャンセル" | "Xキャンセル" | "×キャンセル" | "メキャンセル"
+    ) && items.iter().any(|it| {
+        it.kind == "button" && it.state == "secondary" && norm_guard_text(&it.text) == label_norm
+    })
+}
+
 fn match_forbidden_label(label_norm: &str, in_consult_shop: bool) -> Option<(&'static str, &'static str)> {
     for &pat in ALWAYS_FORBIDDEN_LABELS {
         if label_norm.contains(pat) {
@@ -2462,7 +2471,11 @@ fn check_tap_inner(
     }
 
     if transition.is_some()
-        || (training && !is_escape_label(&label_norm))
+        || (training
+            && !(is_escape_label(&label_norm)
+                || (policy.allow_cancel
+                    && !reason.starts_with("confirm verified training at ")
+                    && is_training_cancel_button(items, &label_norm))))
         || (reason.starts_with("confirm verified training at ") && is_confirm_label(&label_norm))
     {
         if training && label_norm == "実行する" && match transition {

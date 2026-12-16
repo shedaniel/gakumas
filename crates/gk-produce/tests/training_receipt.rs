@@ -730,3 +730,75 @@ fn grouped_debit_bottom_drink_belt_and_in_tile_badge_on_hitokoku() {
     dup_debit.push(SceneItem::with_box("text", "-70", [0.36, 0.05, 0.05, 0.02]));
     assert!(!allow(&dup_debit, &quote));
 }
+
+#[test]
+fn top_left_two_digit_artwork_badge_on_talk_time_is_filtered_strictly() {
+    let cat = catalog();
+    let Some(entry) = cat.get("トークタイム+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "トークタイム+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![0, 0, 1],
+        option: "集中追加".into(),
+        cost: 70,
+        balance: 630,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let items = vec![
+        SceneItem::with_box("button", "-70", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ実行確認", [0.037, 0.1417, 0.7667, 0.049])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "集中追加", [0.4222, 0.276, 0.1519, 0.0302]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "630", [0.0741, 0.6604, 0.4852, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.53887, 0.66041, 0.04169, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "560", [0.5593, 0.6604, 0.3667, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "25/36", [0.463, 0.0531, 0.1315, 0.026]),
+        SceneItem::with_box("text", "630", [0.5074, 0.0844, 0.1, 0.0302]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8222, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "38", [0.0648, 0.3969, 0.0926, 0.0406]),
+        SceneItem::with_box("text", "トークタイム+", [0.2981, 0.4, 0.263, 0.0312]),
+        SceneItem::with_box("text", "好調状態の場合、使用可", [0.3537, 0.4271, 0.3833, 0.0281]),
+        SceneItem::with_box("text", "パラメータ+38", [0.3167, 0.4531, 0.287, 0.0302]),
+        SceneItem::with_box("text", "集中+2", [0.3667, 0.4844, 0.1815, 0.0292]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2963, 0.5135, 0.2278, 0.025]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メ二ュ>設定」からいつでも変更できます。",
+            [0.1852, 0.8094, 0.6296, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "トークタイム", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+    let r = reason(&quote);
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Moving '38' outside the tile or into the bottom-right zone must still reject.
+    for bad_box in [
+        [0.30, 0.3969, 0.0926, 0.0406],
+        [0.21, 0.48, 0.06, 0.03],
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == "38").unwrap().box_xywh = Some(bad_box);
+        assert!(!check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed);
+    }
+}

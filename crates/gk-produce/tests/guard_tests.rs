@@ -2697,3 +2697,38 @@ fn consult_card_preview_toggle_uses_anchor_layout_and_blocks_real_modals() {
         }
     }
 }
+
+#[test]
+fn training_cancel_button_allows_only_secondary_escape_with_allow_cancel() {
+    let scene = vec![
+        SceneItem::with_box("button", "-20", [0.0556, 0.025, 0.3963, 0.099]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ実行確認", [0.037, 0.1417, 0.7667, 0.049]).with_state("secondary"),
+        SceneItem::with_box("text", "Pポイントを消費して以下のカスタマイズを実行します", [0.0852, 0.2188, 0.8222, 0.0208]),
+        SceneItem::with_box("text", "コスト値-", [0.4185, 0.2781, 0.1611, 0.0281]),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583]).with_state("primary"),
+    ];
+
+    // Strict default blocks ×キャンセル on training confirmation.
+    let strict = check_tap(&scene, "×キャンセル", "cancel training modal", GuardPolicy::strict());
+    assert!(!strict.allowed);
+
+    let allow_cancel = GuardPolicy {
+        allow_cancel: true,
+        allow_unknown_dialog: false,
+    };
+    let esc = check_tap(&scene, "×キャンセル", "cancel unprovable training", allow_cancel);
+    assert!(esc.allowed, "expected allow, got {:?}", esc.block_reason);
+
+    // 実行する remains strictly blocked even with allow_cancel=true.
+    let exec_blk = check_tap(&scene, "実行する", "cancel unprovable training", allow_cancel);
+    assert!(!exec_blk.allowed);
+    assert_eq!(exec_blk.category.as_deref(), Some("blind_confirm"));
+
+    // Dangerous screens remain blocked for ×キャンセル even with allow_cancel=true.
+    let mut jewel_scene = scene;
+    jewel_scene.push(SceneItem::text("無償ジュエル"));
+    let danger_blk = check_tap(&jewel_scene, "×キャンセル", "cancel danger", allow_cancel);
+    assert!(!danger_blk.allowed);
+    assert_eq!(danger_blk.category.as_deref(), Some("jewel_spend"));
+}
