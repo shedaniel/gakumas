@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import contest, inventory, memories, produce, produce_guard, road, zukan
+from gk.agent import contest, day_reset, inventory, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.produce_evidence import Recorder, mode as evidence_mode
 from gk.agent.reader import Reader
@@ -60,6 +60,56 @@ class Procedure:
     label: str
     run: Callable[[Run], Awaitable[str]]
     params: tuple[Param, ...] = ()
+
+
+def _is_waiting_screen(v: View) -> bool:
+    """Whether the screen is loading or downloading data (not an interactive dialog)."""
+    texts = [norm(e.text).upper() for e in v.elements]
+    if any(w in t for t in texts for w in ("LOADING", "CONNECTING")):
+        # a loading screen between screens (its comic panel can read as a dialog): wait for the next one
+        return True
+    if v.dialog:
+        return False
+    has_action = any(
+        norm(b.text) in ("閉じる", "OK", "キャンセル")
+        or "タイトルへ" in norm(b.text).replace("ヘ", "へ")
+        for b in v.all("button")
+    )
+    if has_action:
+        return False
+    return any(
+        w in t for t in texts
+        for w in ("データダウンロード中", "データダウロード中", "ダウンロード中", "セットアップ", "移動中", "通信中")
+    )
+
+
+def _is_completion_screen(v: View) -> bool:
+    """Whether `v` is a post-produce completion summary screen (プロデュース完了 / プロデュース履歴)."""
+    if v.dialog:
+        return False
+    labels = "".join(norm(e.text) for e in v.elements if e.kind in ("text", "button"))
+    has_history_btn = any(
+        e.kind in ("button", "text") and like(e.text, "プロデュース履歴")
+        for e in v.elements
+    )
+    return bool(
+        day_reset.completed(v)
+        or "プロデュース完了" in labels
+        or has_history_btn
+        or ("ファン数" in labels and "アチーブメント" in labels)
+    )
+
+
+async def _completion_target(run: Run, v: View) -> El | None:
+    """Find 次へ / 終了 on a completion screen via OCR or the bottom vivid-orange pill."""
+    for e in v.all("button"):
+        t = norm(e.text).lstrip("→>＞ ")
+        if e.state != "dim" and t in ("次へ", "終了", "次") and "履歴" not in norm(e.text):
+            return e
+    if hasattr(run, "frame"):
+        if box := contest.orange_button(await run.frame()):
+            return El("button", box, "次へ/終了")
+    return None
 
 
 class Run:
@@ -372,18 +422,31 @@ class Run:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
         interrupt_kinds = ("dialog", "icon", "button", "text")
+        title = v.find("タイトルへ", ("button", "text")) or next(
+            (e for e in v.elements if e.kind in ("button", "text")
+             and "タイトルへ" in norm(e.text).replace("ヘ", "へ")),
+            None,
+        )
         if (
             v.find("日付変更", interrupt_kinds)
+            or v.find("日付が変わりました", interrupt_kinds)
             or v.find("通信エラー", interrupt_kinds)
             or v.find("データ更新", interrupt_kinds)
             or v.find("デタ更新", interrupt_kinds)
-        ) and (title := v.find("タイトルへ", ("button",))):
-            # 通信エラー: a login on another device (the user playing elsewhere) or an expired token.
-            # データ更新: a server data push requiring a return to the title screen.
-            # The daily reset (05:00) interrupts whatever is on screen; the only way on is the title.
-            await self.tap(title, "return to title (reset/network/data update)")
-            await asyncio.sleep(4)  # the popup lingers a moment; a re-read would find it again
-            return True
+        ):
+            if title:
+                # 通信エラー: a login on another device (the user playing elsewhere) or an expired token.
+                # データ更新: a server data push requiring a return to the title screen.
+                # The daily reset (05:00) interrupts whatever is on screen; the only way on is the title.
+                await self.tap(title, "return to title (reset/network/data update)")
+                await asyncio.sleep(4)  # the popup lingers a moment; a re-read would find it again
+                return True
+            if v.find("通信エラー", interrupt_kinds) and (
+                retry := v.find("リトライ", ("button", "text")) or v.find("再試行", ("button", "text"))
+            ):
+                await self.tap(retry, "retry after network error")
+                await asyncio.sleep(2)
+                return True
         if not d:
             # Overlays without a recognised dialog frame (a card's art, a detail sheet) still close with 閉じる.
             close = road.close_button(v)
@@ -394,6 +457,8 @@ class Run:
         close = next((b for b in buttons if like(b.text, "閉じる")), None)
         if not close and not any(like(b.text, "キャンセル") for b in buttons):
             close = next((b for b in buttons if norm(b.text).upper() == "OK"), None)
+        if not close and like(d.text, "ダウンロード") and not any(like(b.text, "キャンセル") for b in buttons):
+            close = next((b for b in buttons if like(b.text, "ダウンロード")), None)
         if not close:  # a confirm left open (リセット確認…): backing out with キャンセル changes nothing
             close = next((b for b in buttons if like(b.text, "キャンセル") or like(b.text, "いいえ")), None)
         if not close:
@@ -413,36 +478,100 @@ class Run:
         return bool((vals > 235).mean() > 0.6 and (vals < 120).mean() > 0.08)
 
     async def home(self) -> View:
+        steps = 0
+        waits = 0
         bare = 0
-        for _ in range(24):  # a fresh launch: title, download check, login bonus, news can take 15+
+        dialog_waits = 0
+        last_name = "?"
+        while steps < 24 and waits < 90:  # a fresh launch: title, download check, login bonus, news can take 15+
             v = await self.scene()
+            last_name = v.name
             if v.is_home:
                 return v
-            if any("LOADING" in norm(e.text).upper() for e in v.elements):
-                # a loading screen between screens (its comic panel reads as a dialog): wait for the next one
+            if _is_waiting_screen(v):
+                waits += 1
+                dialog_waits = 0
                 self.tapped_at = v.ts
+                if any("ダウンロード" in norm(e.text) or "セットアップ" in norm(e.text) for e in v.elements):
+                    await asyncio.sleep(1.5)
                 continue
             if road.main_only(v):
+                steps += 1
+                dialog_waits = 0
                 await road.close_main_only(self, v)
                 continue
-            if await self.close_dialog(v):
+            if v.dialog and not v.dialog_buttons() and dialog_waits < 4:
+                # A dialog fading in/out may briefly lack readable buttons; re-read before failing.
+                dialog_waits += 1
+                waits += 1
+                self.tapped_at = v.ts
+                await asyncio.sleep(0.6)
                 continue
-            if any(w in norm(e.text) for e in v.elements for w in ("タップで表示", "ログインボーナス", "LOGINBONUS",
-                                                                     "開催期間")):  # 開催期間: a campaign bonus (学マス水曜日)
-                # The title screen (after a restart or the daily reset) and the login bonus: a tap moves on.
+            dialog_waits = 0
+            if await self.close_dialog(v):
+                steps += 1
+                continue
+            if _is_completion_screen(v):
+                target = await _completion_target(self, v)
+                if target:
+                    steps += 1
+                    await self.tap(target, f"leave {v.name}")
+                else:
+                    waits += 1
+                    self.tapped_at = v.ts
+                continue
+            if start := next(
+                (e for e in v.elements
+                 if any(w in norm(e.text).upper() for w in ("タップしてスタート", "TAPTOSTART", "タップでスタート"))),
+                None,
+            ):
+                steps += 1
+                await self.tap(start, f"start from {v.name}")
+                continue
+            if prompt := next(
+                (e for e in v.elements
+                 if any(w in norm(e.text).upper() for w in ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT"))),
+                None,
+            ):
+                steps += 1
+                await self.tap(prompt, f"move on from {v.name}")
+                continue
+            if any(w in norm(e.text).upper() for e in v.elements for w in ("ログインボーナス", "LOGINBONUS", "開催期間")):
+                # Login bonus or campaign bonus (e.g. 学マス水曜日): tap safe empty header space above banner.
+                steps += 1
                 await self.tap(El("icon", (0.4, 0.17, 0.2, 0.04), "empty space"), f"move on from {v.name}")
+                continue
+            if day_reset.is_title(v):
+                # Title screen without TAP TO START read yet: wait briefly for initialization, then tap logo.
+                if waits < 5:
+                    waits += 1
+                    self.tapped_at = v.ts
+                    await asyncio.sleep(1.0)
+                    continue
+                skip = ("プロデューサーID", "タップで表示", "メニュー", "データ引き継ぎ", "キャッシュ", "VER", "UID")
+                logo = next(
+                    (e for e in v.elements if e.kind == "text" and not any(w in norm(e.text).upper() for w in skip)),
+                    None,
+                )
+                if logo is None:
+                    raise Failed(f"no start target on {v.name}")
+                steps += 1
+                await self.tap(logo, f"start from {v.name}")
                 continue
             if not any(e.kind != "badge" for e in v.elements):
                 # Nothing readable: mid-transition, or home with its UI hidden. Wait once, then tap
                 # empty space above the character, which brings the UI back.
                 bare += 1
                 if bare == 1:
+                    waits += 1
                     self.tapped_at = v.ts
                     continue
+                steps += 1
                 await self.tap(El("icon", (0.45, 0.12, 0.1, 0.06), "empty space"), "show the hidden UI")
                 continue
             # A notice sheet the dialog read misses (「使用期限確認」: an item about to expire): キャンセル leaves it
             if (c := v.find("キャンセル", ("button",))) and any("確認" in norm(e.text) for e in v.elements):
+                steps += 1
                 await self.tap(c, f"close {v.name}")
                 continue
             # The bottom-bar tabs (コミュ, アイドル, コンテスト, ガシャ) have no home icon: tap the ホーム tab.
@@ -458,8 +587,9 @@ class Run:
                 target = El("icon", (0.08, 0.925, 0.08, 0.046), "home (by position)")
             if not target:
                 raise Failed(f"no way home from {v.name}")
+            steps += 1
             await self.tap(target, f"leave {v.name}")
-        raise Failed("could not reach home in 24 steps")
+        raise Failed(f"could not reach home ({steps} steps, {waits} waits; saw {last_name})")
 
     async def open_from_home(self, key: str, word: str, title: str) -> View:
         v = await self.home()
