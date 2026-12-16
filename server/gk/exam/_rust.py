@@ -1,7 +1,10 @@
 """Dynamic loader and `sim.State` bridge for the Rust exam engine & search extension (`gk_py`).
 
 Controlled by environment variables:
-- `GK_PY_SO=/path/to/libgk_py.so` overrides the default `<repo>/target/release/libgk_py.so`.
+- `GK_PY_SO=/path/to/libgk_py.so` overrides library discovery directly (highest precedence).
+- `GK_PY_PROFILE=release|dev-release` selects `target/<profile>/` when `GK_PY_SO` is unset.
+  When both are unset, `target/release/` is checked first and `target/dev-release/` is used
+  only as a fallback if `target/release/libgk_py.so` does not exist.
 - `GK_RUST_WORKERS=N` sets the default worker thread count for Rust search (default: 2).
 - `GK_DISTILL_POLICY=/path/to/q_v2.npz` overrides the distilled rollout policy path (`none`/`0` disables it).
 - `GK_DISTILL_PLANS=アノマリー,センス|all|none` overrides which plans use the distilled policy in timed search.
@@ -25,6 +28,7 @@ log = logging.getLogger("gk.exam._rust")
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SO_CANDIDATES = ("libgk_py.so", "gk_py.so", "libgk_py.dylib")
+_VALID_PROFILES = frozenset(("release", "dev-release"))
 _DEFAULT_POLICY_NAME = "q_v2.npz"
 # POLICY[BATTLE-12] Switch rollout policy by time budget and plan.
 _HYBRID_BUDGET_THRESHOLD = 0.5
@@ -48,7 +52,7 @@ _PLAN_ALIASES = {
 }
 
 _LOCK = threading.Lock()
-_MOD_CACHE: tuple[str, Any] | None = None
+_MOD_CACHE: tuple[tuple[str, str], Any] | None = None
 _LIB_CACHE: tuple[tuple[str, tuple[float, float, float]], Any] | None = None
 _MODEL_CACHE: dict[tuple[str, float], Any] = {}
 
@@ -80,21 +84,33 @@ def _load_so(path: Path) -> Any:
     return mod
 
 
-def _find_so() -> Path | None:
-    rel_dir = _REPO_ROOT / "target" / "release"
+def _find_in_dir(target_dir: Path) -> Path | None:
     for name in _SO_CANDIDATES:
-        cand = rel_dir / name
+        cand = target_dir / name
         if cand.is_file():
             return cand
     return None
 
 
+def _find_so(profile: str = "") -> Path | None:
+    target_root = _REPO_ROOT / "target"
+    if profile == "dev-release":
+        return _find_in_dir(target_root / "dev-release")
+    if profile == "release":
+        return _find_in_dir(target_root / "release")
+    if profile:
+        return None
+    return _find_in_dir(target_root / "release") or _find_in_dir(target_root / "dev-release")
+
+
 def load() -> Any:
     """Return the loaded `gk_py` module, raising `RuntimeError` if not built."""
     override = os.environ.get("GK_PY_SO", "").strip()
+    profile = os.environ.get("GK_PY_PROFILE", "").strip().lower()
+    cache_key = (override, "" if override else profile)
     with _LOCK:
         global _MOD_CACHE
-        if _MOD_CACHE is not None and _MOD_CACHE[0] == override:
+        if _MOD_CACHE is not None and _MOD_CACHE[0] == cache_key:
             return _MOD_CACHE[1]
 
         mod = None
@@ -109,14 +125,18 @@ def load() -> Any:
                     err = f"failed loading GK_PY_SO={p}: {exc}"
             else:
                 err = f"GK_PY_SO={p} does not exist"
+        elif profile and profile not in _VALID_PROFILES:
+            err = f"unsupported GK_PY_PROFILE={profile!r} (expected 'release' or 'dev-release')"
         else:
-            p = _find_so()
+            p = _find_so(profile)
             if p is not None:
                 try:
                     mod = _load_so(p)
                     log.debug("loaded gk_py v%s from %s", mod.version(), p)
                 except Exception as exc:  # noqa: BLE001
                     err = f"failed loading {p}: {exc}"
+            elif profile:
+                err = f"no gk_py library found in {_REPO_ROOT / 'target' / profile} for GK_PY_PROFILE={profile}"
             else:
                 try:
                     mod = importlib.import_module("gk_py")
@@ -125,11 +145,11 @@ def load() -> Any:
                     err = None
 
         if mod is None:
-            msg = "gk_py extension not built; run: cargo build --release -p gk-py"
+            msg = "gk_py extension not built; run: cargo build --release -p gk-py (or tools/exam/build_rust.py --fast)"
             if err:
                 msg = f"{msg} ({err})"
             raise RuntimeError(msg)
-        _MOD_CACHE = (override, mod)
+        _MOD_CACHE = (cache_key, mod)
         return mod
 
 
