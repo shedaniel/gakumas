@@ -54,7 +54,7 @@ def test_direct_battle_capture_uses_the_recognized_frame_once(monkeypatch,key):
     started=time.time()
     hud=asyncio.run(road.read_hud(r, [n for n,_ in recorded["hand"]]))
     assert len(timestamps)==1 and len(snapshots)==1
-    assert len(reads)==(1 if recorded["lesson_dial"] else 2)
+    assert len(reads) == 1
     turn,hp,observed,stamp=snapshots[0]
     assert (turn,hp)==(recorded["turns_left"],recorded["hp"])
     assert started<=stamp<=timestamps[0]<=min(reads)
