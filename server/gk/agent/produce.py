@@ -5121,34 +5121,56 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
 
 def _single_card_reveal(v: View, state: ProduceState) -> tuple[El, str] | None:
     """Acknowledge a confirmed card only after the deck has gained exactly one copy."""
-    if (not state.campaign_origin or v.dialog or not any("中間まで" in e.text or "最終まで" in e.text or norm(e.text) in ("授業","おでかけ","特別指導","相談") for e in v.elements)
-            or _has_blocked_reward_controls(v, extra_words=("チェンジ",))):
+    if (
+        not state.campaign_origin
+        or v.dialog
+        or not any(
+            "中間まで" in e.text
+            or "最終まで" in e.text
+            or norm(e.text) in ("授業", "おでかけ", "特別指導", "相談")
+            or (e.centre[1] < 0.15 and "レッスン" in norm(e.text))
+            for e in v.elements
+        )
+        or _has_blocked_reward_controls(v, extra_words=("チェンジ",))
+    ):
         return None
-    cards=[e for e in v.all("tile") if e.tile_class=="card"]
-    if len(cards)!=1:
+    cards = [e for e in v.all("tile") if e.tile_class == "card"]
+    if len(cards) != 1:
         return None
-    card=cards[0]
-    labels, titles = legend_reward.overlay_roles(v, card, lambda text: norm(text).removesuffix("+") == norm(card.text))
+    card = cards[0]
+    base = norm(card.text).removesuffix("+")
+    if not base:
+        return None
+    labels, titles = legend_reward.overlay_roles(
+        v, card, lambda text: _matches_banner_title(text, base) or _matches_banner_title(text, base + "+")
+    )
     if len(titles) != 1 or titles[0].box[1] <= card.box[1] + card.box[3]:
         return None
-    if len(titles)!=1 or any(e!=titles[0] and e.state=="primary" for e in v.all("button")):
+    if any(e != titles[0] and e.state == "primary" for e in v.all("button")):
         return None
-    title=titles[0]
-    name=resolve.rules_canonical("card",title.text)
-    if not name or card.text!=name.removesuffix("+") or norm(title.text)!=name:
+    exact_labels = [e for e in labels if norm(e.text).removesuffix("+") == base]
+    if len(exact_labels) != 1:
         return None
-    labels = [e for e in labels if norm(e.text) == name]
-    if (len(labels)!=1 or not card.centre[1]<labels[0].centre[1]<title.centre[1]
-            or abs(card.centre[0]-title.centre[0])>card.box[2]/3
-            or not _card_reveal_effects_match(v, title, name, require_below_banner=True)):
+    label, title = exact_labels[0], titles[0]
+    name = resolve.rules_canonical("card", label.text)
+    if (
+        not name
+        or norm(card.text).removesuffix("+") != norm(name).removesuffix("+")
+        or norm(label.text) != name
+        or not _matches_banner_title(title.text, name)
+        or norm(title.text).endswith("+") != name.endswith("+")
+        or not card.centre[1] < label.centre[1] < title.centre[1]
+        or abs(card.centre[0] - title.centre[0]) > card.box[2] / 3
+        or not _card_reveal_effects_match(v, title, name, require_below_banner=True)
+    ):
         return None
     prior = _last_reward_input(state)
     if not prior or not prior.get("ts") or v.ts <= prior["ts"]:
         return None
-    decision=prior.get("recommendation") or {}
-    before=prior.get("offer_deck")
-    if (prior.get("screen")=="card_pick" and decision.get("action")=="confirm_card"
-            and decision.get("pick")==name and before and state.deck.count(name)==before.count(name)+1):
+    decision = prior.get("recommendation") or {}
+    before = prior.get("offer_deck")
+    if (prior.get("screen") == "card_pick" and decision.get("action") == "confirm_card"
+            and decision.get("pick") == name and before and state.deck.count(name) == before.count(name) + 1):
         return title, name
     return None
 

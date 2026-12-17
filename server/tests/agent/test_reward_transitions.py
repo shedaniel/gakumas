@@ -3398,3 +3398,148 @@ def test_200741_rollover_consult_delete_after_reopen_and_parked_recovery(tmp_pat
     out4 = asyncio.run(p.produce_play(run4))
     assert out4.startswith("stopped safely: untouched shop verification failed")
     assert run4.taps == []
+
+
+def test_single_card_reveal_thrilling_post_lesson_and_banner_icon_matching():
+    """Week 14 20261217-223846 seq 1702: post-lesson スリリング reveal + banner icon glyph (`因...`) + upgrade checks."""
+    # a) Exact Week 14 スリリング reveal over `Vo.レッスン SP` (`event_choice` -> `popup_reward`).
+    thrilling_view = p.View(
+        [
+            _el("button", "Vo.レッスン SP", (0.044, 0.029, 0.250, 0.092), "secondary"),
+            _el("button", "700 審査基準", (0.735, 0.029, 0.222, 0.092), "secondary"),
+            _el("text", "22/36", (0.444, 0.050, 0.140, 0.029)),
+            _el("tile", "スリリング", (0.367, 0.438, 0.269, 0.170), tile_class="card"),
+            _el("button", "スリリング", (0.380, 0.612, 0.240, 0.036), "secondary"),
+            _el("button", "因スリリング", (0.106, 0.659, 0.789, 0.045), "primary"),
+            _el("text", "好調5ターン", (0.300, 0.715, 0.400, 0.028)),
+            _el("text", "スキルカード使用数追加+1", (0.250, 0.745, 0.500, 0.028)),
+            _el("text", "スキルカードを引く", (0.300, 0.775, 0.400, 0.028)),
+            _el("text", "眠気を山札のランダムな位置に生成", (0.200, 0.805, 0.600, 0.025)),
+            _el("text", "レッスン中1回", (0.350, 0.832, 0.300, 0.025)),
+        ],
+        ts=10.0,
+    )
+    assert p.inspect_produce_screen(thrilling_view).kind == "event_choice"
+    st = p.ProduceState(
+        "w14-thrilling",
+        campaign_origin="origin",
+        week=14,
+        deck=["眠気", "スリリング"],
+        history=[
+            {
+                "week": 14,
+                "ts": 5.0,
+                "screen": "card_pick",
+                "recommendation": {"action": "confirm_card", "pick": "スリリング"},
+                "planned_tap": {"label": "受け取る"},
+                "offer_deck": ["眠気"],
+            }
+        ],
+    )
+    hit = p._single_card_reveal(thrilling_view, st)
+    assert hit == (thrilling_view.find("因スリリング", ("button",)), "スリリング")
+
+    guard = p.ProduceGuard()
+    report = asyncio.run(p._scout_live_scene(SimpleNamespace(), thrilling_view, st, 8, guard))
+    assert report["screen"] == "popup_reward"
+    assert report["recommendation"] == {
+        "action": "dismiss_popup",
+        "acquired_card": "スリリング",
+        "receipt_only": True,
+    }
+    tap = report["planned_tap"]
+    assert tap is not None and tap["label"] == "因スリリング"
+    assert p._anchored_tap(thrilling_view, tap)
+    assert guard.check_tap(thrilling_view, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # b) Upgraded card reveal with leading icon glyph (`card='楽観的'`, `label='楽観的+'`, `title='因楽観的+'`) accepted;
+    # mismatched upgrade suffix (`label='楽観的'`, `title='因楽観的+'`) rejected.
+    upgraded_els = [
+        _el("button", "Da.レッスン", (0.044, 0.029, 0.222, 0.092), "secondary"),
+        _el("tile", "楽観的", (0.367, 0.438, 0.269, 0.170), tile_class="card"),
+        _el("text", "楽観的+", (0.413, 0.612, 0.172, 0.025)),
+        _el("button", "因楽観的+", (0.106, 0.659, 0.789, 0.045), "primary"),
+        _el("text", "好調4ターン", (0.350, 0.720, 0.300, 0.028)),
+        _el("text", "好調状態の場合、集中+1", (0.250, 0.752, 0.500, 0.028)),
+    ]
+    st_up = p.ProduceState(
+        "w14-up",
+        campaign_origin="origin",
+        week=14,
+        deck=["眠気", "楽観的+"],
+        history=[
+            {
+                "week": 14,
+                "ts": 5.0,
+                "screen": "card_pick",
+                "recommendation": {"action": "confirm_card", "pick": "楽観的+"},
+                "planned_tap": {"label": "受け取る"},
+                "offer_deck": ["眠気"],
+            }
+        ],
+    )
+    up_hit = p._single_card_reveal(p.View(upgraded_els, ts=10.0), st_up)
+    assert up_hit is not None and up_hit[1] == "楽観的+" and up_hit[0].text == "因楽観的+"
+
+    mismatched_els = [
+        _el("text", "楽観的", e.box) if e.text == "楽観的+" else e
+        for e in upgraded_els
+    ]
+    st_base = p.ProduceState(
+        "w14-mismatch",
+        campaign_origin="origin",
+        week=14,
+        deck=["眠気", "楽観的"],
+        history=[
+            {
+                "week": 14,
+                "ts": 5.0,
+                "screen": "card_pick",
+                "recommendation": {"action": "confirm_card", "pick": "楽観的"},
+                "planned_tap": {"label": "受け取る"},
+                "offer_deck": ["眠気"],
+            }
+        ],
+    )
+    assert p._single_card_reveal(p.View(mismatched_els, ts=10.0), st_base) is None
+
+
+def test_single_card_reveal_rejects_missing_header_blocked_controls_or_missing_receipt():
+    base_els = [
+        _el("tile", "スリリング", (0.367, 0.438, 0.269, 0.170), tile_class="card"),
+        _el("button", "スリリング", (0.380, 0.612, 0.240, 0.036), "secondary"),
+        _el("button", "因スリリング", (0.106, 0.659, 0.789, 0.045), "primary"),
+        _el("text", "レッスン中1回", (0.350, 0.830, 0.300, 0.025)),
+    ]
+
+    def _state(*, with_receipt: bool = True):
+        history = (
+            [
+                {
+                    "week": 14,
+                    "ts": 5.0,
+                    "screen": "card_pick",
+                    "recommendation": {"action": "confirm_card", "pick": "スリリング"},
+                    "planned_tap": {"label": "受け取る"},
+                    "offer_deck": ["眠気"],
+                }
+            ]
+            if with_receipt
+            else []
+        )
+        return p.ProduceState("w14-neg", campaign_origin="origin", week=14, deck=["眠気", "スリリング"], history=history)
+
+    # 1. Missing top-left produce header (`レッスン中1回` at y=0.83 alone must NOT count).
+    assert p._single_card_reveal(p.View(base_els, ts=10.0), _state()) is None
+
+    # 2. Blocked controls (`選択` / `交換`) with valid top-left header.
+    with_header = [_el("button", "Vo.レッスン SP", (0.044, 0.029, 0.250, 0.092), "secondary"), *base_els]
+    assert p._single_card_reveal(p.View(with_header, ts=10.0), _state()) is not None
+    for blocker in (
+        _el("button", "選択", (0.350, 0.880, 0.300, 0.050), "secondary"),
+        _el("button", "交換", (0.350, 0.880, 0.300, 0.050), "secondary"),
+    ):
+        assert p._single_card_reveal(p.View([*with_header, blocker], ts=10.0), _state()) is None
+
+    # 3. Missing prior `confirm_card` receipt.
+    assert p._single_card_reveal(p.View(with_header, ts=10.0), _state(with_receipt=False)) is None
