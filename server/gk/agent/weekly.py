@@ -108,15 +108,108 @@ def write_saved(data, snapshot, rows):
     Path(tmp.name).replace(path)
 
 
+def _deck_context(source, *, fallback=None):
+    """Extract optional point-in-time deck/item/drink/custom context for dynamic K calibration."""
+    if source is None and fallback is None:
+        return None
+    def _get(obj, key, default=None):
+        if obj is None:
+            return default
+        return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+    deck = _get(source, "deck") or _get(fallback, "deck")
+    if not isinstance(deck, (list, tuple)) or not deck:
+        return None
+    clean_deck = [str(c) for c in deck if isinstance(c, str) and c]
+    if not clean_deck:
+        return None
+    ctx = {"deck": clean_deck}
+    drinks = _get(source, "drinks")
+    if drinks is None:
+        drinks = _get(fallback, "drinks")
+    if isinstance(drinks, (list, tuple)):
+        ctx["drinks"] = [str(d) for d in drinks if isinstance(d, str) and d]
+    items = _get(source, "items")
+    if items is None:
+        items = _get(fallback, "items")
+    if isinstance(items, (list, tuple)):
+        ctx["items"] = [str(it) for it in items if isinstance(it, str) and it]
+    for hp_key in ("stamina", "max_stamina"):
+        val = _get(source, hp_key)
+        if val is None:
+            val = _get(fallback, hp_key)
+        if type(val) is int and val > 0:
+            ctx[hp_key] = val
+    for map_key in ("custom_cards", "custom_card_slots", "custom_receipts"):
+        val = _get(source, map_key)
+        if not val:
+            val = _get(fallback, map_key)
+        if isinstance(val, dict) and val:
+            ctx[map_key] = dict(val)
+    return ctx
+
+
+def _compile_deck_payload(inputs):
+    """Compile optional custom_cards/custom_instances into Rust Observation JSON fields."""
+    payload = dict(inputs)
+    deck = payload.get("deck")
+    if not isinstance(deck, list) or not deck:
+        return payload
+    custom_cards = payload.pop("custom_cards", None)
+    custom_slots = payload.pop("custom_card_slots", None)
+    custom_receipts = payload.pop("custom_receipts", None)
+    if custom_cards or custom_receipts:
+        try:
+            from gk.exam import instances, produce_pick
+            inst_cfg = instances.config(
+                deck,
+                custom_cards or {},
+                custom_receipts or {},
+                slots=custom_slots or {},
+            )
+            stage_cfg = {
+                "idol": payload.get("idol"),
+                "week": payload.get("week"),
+                "stats": payload.get("stats"),
+                "deck": deck,
+                "drinks": payload.get("drinks") or [],
+                "items": payload.get("items") or [],
+                "stamina": payload.get("stamina") or 30,
+                "max_stamina": payload.get("max_stamina") or payload.get("stamina") or 30,
+                **inst_cfg,
+            }
+            norm = produce_pick.normalize_state_cfg(stage_cfg)
+            rules = norm.get("rules") or {}
+            if rules.get("custom"):
+                payload["custom_rules"] = rules["custom"]
+            if rules.get("custom_instances"):
+                payload["custom_instances"] = rules["custom_instances"]
+        except Exception:
+            log.debug("weekly forecast custom card compile skipped for W%s", payload.get("week"), exc_info=True)
+    return payload
+
+
 def estimate(inputs, source):
-    from gk.exam import _rust, produce_master
+    from gk.exam import _rust, produce_master, rulelang
     master = produce_master._rust_master()
     if master is None:
         raise ValueError("missing Legend master")
     backend = _rust.load()
     if not hasattr(backend, "produce_weekly_forecast"):
         raise RuntimeError("weekly projection requires a matching release extension")
-    result = backend.produce_weekly_forecast(master, json.dumps(inputs, ensure_ascii=False))
+    payload = _compile_deck_payload(inputs)
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    if payload.get("deck"):
+        rules_dir = str(rulelang.rules_dir()) if hasattr(rulelang, "rules_dir") else str(rulelang.RULES_DIR)
+        try:
+            model = _rust.resolve_policy_model(all_plans=True)
+        except Exception:
+            model = None
+        try:
+            result = backend.produce_weekly_forecast(master, payload_json, rules_dir, model)
+        except TypeError:
+            result = backend.produce_weekly_forecast(master, payload_json)
+    else:
+        result = backend.produce_weekly_forecast(master, payload_json)
     if result is None:
         return None
     point = dict(result, source=source, model=MODEL, as_of=inputs["as_of"],
@@ -126,7 +219,8 @@ def estimate(inputs, source):
     return point if _valid_row(point) else None
 
 
-def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(), triggers=None, battle=None):
+def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(), triggers=None,
+                battle=None, deck_state=None):
     """Only map decisions and verified exam entries, before rewards or results."""
     if (snapshot.get("scenario") != "初" or snapshot.get("difficulty") != "legend" or not snapshot.get("idol")
             or snapshot.get("dry_run") or not _valid_id(snapshot.get("run_id"))):
@@ -191,6 +285,9 @@ def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(
         opening = next((p for p in prior if p["week"] == 10), None)
         if opening:
             entry["before_midterm"] = opening["stats"]
+    deck_ctx = _deck_context(battle if screen == "lesson_or_exam" else None, fallback=deck_state)
+    if deck_ctx:
+        entry.update(deck_ctx)
     return entry
 
 
@@ -202,7 +299,7 @@ def _context(snapshot):
 
 def reconstruct(segments):
     """Yield only prefixes of history. Segment-end fields become usable on the next segment."""
-    history, midterm, growth, equipped, triggers = [], None, None, [], None
+    history, midterm, growth, equipped, triggers, deck_state = [], None, None, [], None, None
     for record in segments:
         events = record.get("history") or []
         for i, event in enumerate(events):
@@ -213,7 +310,8 @@ def reconstruct(segments):
                     h.get("screen") == "lesson_or_exam" for h in events[i+1:]):
                 battle = record.get("last_battle_spec")
             point = observation(event, record, history, midterm=midterm, growth=growth,
-                                equipped=equipped, triggers=triggers, battle=battle)
+                                equipped=equipped, triggers=triggers, battle=battle,
+                                deck_state=deck_state)
             if point:
                 if history and history[-1]["week"] == point["week"]:
                     history.pop()
@@ -224,6 +322,9 @@ def reconstruct(segments):
         triggers = record.get("challenge_triggers") or triggers
         seen_growth, seen_gear = _context(record)
         growth, equipped = seen_growth or growth, seen_gear or equipped
+        seen_deck = _deck_context(record)
+        if seen_deck:
+            deck_state = seen_deck
 
 
 def load_segments(data, run_id):
@@ -263,7 +364,8 @@ def queue(r, state, data, event, *, battle=None):
         previous = getattr(state, "_weekly_inputs", state.weekly_forecasts)
         point = observation(event, identity, previous, midterm=state.midterm_result,
                             growth=(state.growth_reading or {}).get("growth_pct"),
-                            equipped=state.setup_challenge_equipped, triggers=state.challenge_triggers, battle=battle)
+                            equipped=state.setup_challenge_equipped, triggers=state.challenge_triggers,
+                            battle=battle, deck_state=_deck_context(state))
         if not point:
             return
         state._weekly_inputs = [p for p in previous if p["week"] != point["week"]] + [point]

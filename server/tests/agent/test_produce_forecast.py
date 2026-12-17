@@ -139,3 +139,17 @@ def test_explicit_evaluation_cannot_fall_back_to_raw_scores(state):
                   {"forecast": dict(cfg["forecast"], rank_by_evaluation="true")}):
         with pytest.raises(ValueError, match="evaluation ranking"):
             produce_pick.rank_card_picks({**cfg, **patch}, ["スタンドプレー"], deals=8)
+
+
+def test_optional_calibrated_final_k_in_forecast_input(state):
+    state.week = 14
+    cfg = state.to_state_cfg()
+    base = produce_pick.rank_upgrades(cfg, ["アピールの基本"], deals=8)
+    with_k = produce_pick.rank_upgrades(
+        dict(cfg, forecast=dict(cfg["forecast"], final_k=1750.0)),
+        ["アピールの基本"],
+        deals=8,
+    )
+    assert len(base) == len(with_k) == 1
+    assert with_k[0].produce_forecast["n"] == 8
+    assert with_k[0].produce_forecast["p10"] <= with_k[0].produce_forecast["p90"]

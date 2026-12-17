@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use gk_exam::{
-    BattleUtility, DeckEvalRow, DistillModel, DistillScratch, RolloutPolicy, ScoreCurve,
+    BattleUtility, DeckEvalRow, DistillModel, DistillScratch, Objective, RolloutPolicy, ScoreCurve,
     StageSetup, build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks,
     weights_for,
 };
@@ -2022,6 +2022,11 @@ pub struct WeekHeuristicParams {
     pub stat_plan_final_k: f64,
     #[serde(default = "default_score_spread")]
     pub stat_plan_score_spread: f64,
+    /// Dynamically calibrate `StatPlanner` exam `K` from a lightweight rollout probe on the
+    /// idol's active deck/loadout (cached in `ProduceSimEnv`). Disabled by default to preserve
+    /// bit-exact historical replay goldens until promoted on matched CRN evidence.
+    #[serde(default)]
+    pub dynamic_stat_plan_k: bool,
 }
 
 fn default_midterm_k() -> f64 {
@@ -2052,6 +2057,7 @@ impl Default for WeekHeuristicParams {
             stat_plan_midterm_k: STAT_PLAN_MIDTERM_K,
             stat_plan_final_k: STAT_PLAN_FINAL_K,
             stat_plan_score_spread: 1.0,
+            dynamic_stat_plan_k: false,
         }
     }
 }
@@ -2895,6 +2901,325 @@ fn lesson_gain_vector(ls: &crate::master::LessonSpec, stat: usize, score: f64) -
         v[stat] = score;
     }
     v
+}
+
+/// Inputs for dynamically calibrating `StatPlanner` exam power `K` from a real deck & loadout.
+#[derive(Debug, Clone)]
+pub(crate) struct ExamCalibrationInput<'a> {
+    pub idol: &'a str,
+    pub exam_kind: &'a str,
+    pub week: u32,
+    pub stats: [f64; 3],
+    pub deck: &'a [String],
+    pub drinks: &'a [String],
+    pub items: Vec<Vec<Effect>>,
+    pub custom_rules: BTreeMap<String, CardRule>,
+    pub custom_instances: BTreeMap<usize, instances::InstanceRule>,
+    pub stamina: i32,
+    pub max_stamina: i32,
+    pub deals: usize,
+    pub seed0: u64,
+    /// Per-decision battle search rollouts (`0` = fast 0-rollout `rollout_decks_coupled`,
+    /// `>0` = real `play_searched_battle` with drinks and `BattleUtility`).
+    pub search_rollouts: usize,
+    /// Worker threads for `search_rollouts > 0` (clamped to `1..=deals`).
+    pub workers: usize,
+}
+
+/// Result of probing a deck on an exam (`midterm` or `final`) to calibrate [`StatPlanner`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CalibratedExamK {
+    /// Multiplier-normalized median exam score (`median_score / Σ_t mult_t`).
+    pub k: f64,
+    /// Empirical deal-to-deal log-spread relative to `STAT_PLAN_*_RESIDUALS` (clamped to `[0.25, 1.0]`).
+    pub deal_spread: f64,
+}
+
+/// Calibrate multiplier-normalized deck exam power `K = median_score / Σ_t mult_t` directly from
+/// a fast coupled-deal `gk-exam` rollout on the idol's actual deck, drinks, items, and custom cards.
+///
+/// Works identically across all idols and plans (`センス`, `ロジック`, `アノマリー`) with no
+/// idol-specific constants. When probing an early thin deck (`week < exam.week`), blends with
+/// `build_projected_mature_stage` using `mature_blend_weight` so early starter decks reflect
+/// future plan engine growth while still preserving loadout/memory strength differences.
+pub(crate) fn calibrate_exam_k(
+    master: &ProduceMaster,
+    input: ExamCalibrationInput<'_>,
+    cards: &BTreeMap<String, Card>,
+    drink_db: &BTreeMap<String, Drink>,
+    model: Option<&DistillModel>,
+) -> Option<CalibratedExamK> {
+    let info = master.idol_plan(input.idol)?;
+    let exam = master.exam_spec(input.exam_kind, Some(input.idol), None, None)?;
+    if exam.curve.is_empty() || exam.turns == 0 {
+        return None;
+    }
+
+    // Filter out any unrecognized card names (e.g. OCR noise) while remapping custom_instances.
+    let mut deck = Vec::with_capacity(input.deck.len());
+    let mut custom_instances = BTreeMap::new();
+    for (orig_idx, name) in input.deck.iter().enumerate() {
+        if cards.contains_key(name) || input.custom_rules.contains_key(name) {
+            let new_idx = deck.len();
+            deck.push(name.clone());
+            if let Some(inst) = input.custom_instances.get(&orig_idx) {
+                if inst.name == *name {
+                    custom_instances.insert(new_idx, inst.clone());
+                }
+            }
+        }
+    }
+    if deck.len() < 6 {
+        return None;
+    }
+
+    let drinks: Vec<String> = input
+        .drinks
+        .iter()
+        .filter(|d| drink_db.contains_key(d.as_str()))
+        .take(DEFAULT_MAX_DRINK_SLOTS)
+        .cloned()
+        .collect();
+
+    let cap = master.stat_cap() as f64;
+    let probe_stats = if input.week >= exam.week {
+        StatMap::new(
+            input.stats[0].clamp(1.0, cap),
+            input.stats[1].clamp(1.0, cap),
+            input.stats[2].clamp(1.0, cap),
+        )
+    } else {
+        // Avoid early-week shortfall distortion below exam criteria when isolating deck power K.
+        StatMap::new(
+            input.stats[0].max(exam.criteria.vo as f64).clamp(1.0, cap),
+            input.stats[1].max(exam.criteria.da as f64).clamp(1.0, cap),
+            input.stats[2].max(exam.criteria.vi as f64).clamp(1.0, cap),
+        )
+    };
+
+    let max_hp = input.max_stamina.max(input.stamina).max(15);
+    let exam_hp = (input.stamina.max(0) + (max_hp * 7) / 10)
+        .min(max_hp)
+        .max(15);
+
+    let spec = ProduceStageSpec {
+        deck,
+        stamina: exam_hp,
+        max_stamina: Some(max_hp),
+        extra_draw: 0,
+        mults: None,
+        stats: Some(probe_stats),
+        turns: Vec::new(),
+        turn_mults: Vec::new(),
+        type_counts: None,
+        turn_count: Some(exam.turns as usize),
+        events: crate::sim::compile_gimmicks(&exam.gimmicks),
+        items: input.items,
+        challenge: None,
+        challenge_triggers: ChallengeTriggers::default(),
+        custom: input.custom_rules,
+        custom_instances,
+        drinks,
+        is_lesson: false,
+        clear_score: None,
+        perfect_score: None,
+        idol: Some(info.id.clone()),
+        plan: Some(info.plan.clone()),
+        week: Some(exam.week),
+        midterm_week: Some(master.midterm_week()),
+        exam_kind: Some(input.exam_kind.to_string()),
+        forecast: None,
+    };
+
+    let norm = normalize_stage_spec(&spec, Some(master)).ok()?;
+    let mult_sum = norm.setup.mults.iter().sum::<f64>();
+    if !mult_sum.is_finite() || mult_sum <= 1e-6 {
+        return None;
+    }
+
+    let deals = input.deals.max(4);
+    let search_rollouts = input.search_rollouts;
+    let workers = input.workers.clamp(1, deals);
+    let total_weeks = master.total_weeks() as i32;
+    let midterm_week = master.midterm_week() as i32;
+    let exam_week_i = exam.week as i32;
+    let fail_score = exam
+        .rivals
+        .get(exam.rank_threshold.saturating_sub(1) as usize)
+        .map(|r| r.max as i64)
+        .unwrap_or(0);
+    let exam_utility = battle_utility_for_week(
+        exam_week_i,
+        total_weeks,
+        midterm_week,
+        false,
+        exam_hp,
+        max_hp,
+        0,
+        fail_score,
+        None,
+    );
+    let opts = RolloutOptions {
+        deals,
+        seed0: input.seed0,
+        workers: 1,
+    };
+    let eval_one = |stage: &NormalizedStage, seed_offset: u64| -> Option<Vec<f64>> {
+        let base_seed = opts.seed0.wrapping_add(seed_offset);
+        let mut scores: Vec<f64> = if search_rollouts > 0 {
+            let deck_cards = stage.resolve_deck(&stage.deck, cards).ok()?;
+            let merged_lib;
+            let effective_lib = if stage.custom_cards.is_empty() {
+                cards
+            } else {
+                merged_lib = {
+                    let mut m = cards.clone();
+                    for (k, v) in &stage.custom_cards {
+                        m.insert(k.clone(), v.clone());
+                    }
+                    m
+                };
+                &merged_lib
+            };
+            let drink_slots = resolve_drink_slots(&stage.drinks, drink_db).ok()?;
+            let cache = crate::sim::memo::active();
+            let (compiled, deck_ids) = crate::sim::memo::prepare(
+                cache.as_deref(),
+                std::slice::from_ref(&deck_cards),
+                effective_lib,
+                &stage.custom_cards,
+                model,
+            );
+            let pool = compiled.pool.clone();
+            let setup = &stage.setup;
+            let eval_deal = |k: usize| -> f64 {
+                let deal_seed = base_seed.wrapping_add(k as u64);
+                let (mut s, brng) =
+                    build_keyed_state(Arc::clone(&pool), &deck_ids, setup, deal_seed, true);
+                if !drink_slots.is_empty() {
+                    s.set_drink_slots(drink_slots.clone());
+                }
+                s.set_utility(Some(exam_utility.clone()));
+                let done = crate::sim::play_searched_battle(
+                    s,
+                    brng,
+                    deal_seed ^ 0x4B43_414C_5352_4348,
+                    Objective::Mean,
+                    search_rollouts,
+                    model,
+                );
+                done.score.max(0) as f64
+            };
+            if workers <= 1 {
+                (0..deals).map(eval_deal).collect()
+            } else {
+                let chunk = deals.div_ceil(workers);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for start in (0..deals).step_by(chunk) {
+                        let end = (start + chunk).min(deals);
+                        let eval_ref = &eval_deal;
+                        handles.push(scope.spawn(move || {
+                            (start..end).map(eval_ref).collect::<Vec<f64>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(|h| h.join().unwrap_or_default())
+                        .collect()
+                })
+            }
+        } else {
+            let mut o = opts;
+            o.seed0 = base_seed;
+            let row = rollout_decks_coupled(stage, &[stage.deck.clone()], cards, drink_db, o, model)
+                .ok()?
+                .into_iter()
+                .next()?;
+            row.scores
+        };
+        scores.retain(|v| v.is_finite() && *v >= 0.0);
+        if scores.is_empty() {
+            return None;
+        }
+        scores.sort_unstable_by(f64::total_cmp);
+        Some(scores)
+    };
+
+    let geom_mean = |xs: &[f64]| -> f64 {
+        let mut sum_ln = 0.0;
+        let mut cnt = 0usize;
+        for &v in xs {
+            if v > 0.0 && v.is_finite() {
+                sum_ln += v.ln();
+                cnt += 1;
+            }
+        }
+        if cnt == 0 {
+            0.0
+        } else {
+            (sum_ln / cnt as f64).exp()
+        }
+    };
+
+    let (center_score, ref_scores) = if input.week < exam.week {
+        let plan = infer_plan(&norm, &[], cards);
+        let w = mature_blend_weight(&norm, plan, cards);
+        if search_rollouts > 0 {
+            // Single-pass probe for searched rollouts: use mature projection when deck is thin.
+            if w >= 0.25 {
+                if let Some(mature) = plan.and_then(|p| build_projected_mature_stage(&norm, p, &[], cards)) {
+                    if let Some(mat_scores) = eval_one(&mature, 0x1000) {
+                        (geom_mean(&mat_scores), mat_scores)
+                    } else {
+                        let raw_scores = eval_one(&norm, 0)?;
+                        (geom_mean(&raw_scores), raw_scores)
+                    }
+                } else {
+                    let raw_scores = eval_one(&norm, 0)?;
+                    (geom_mean(&raw_scores), raw_scores)
+                }
+            } else {
+                let raw_scores = eval_one(&norm, 0)?;
+                (geom_mean(&raw_scores), raw_scores)
+            }
+        } else {
+            let raw_scores = eval_one(&norm, 0)?;
+            let raw_c = geom_mean(&raw_scores);
+            if w > 0.0 {
+                if let Some(mature) = plan.and_then(|p| build_projected_mature_stage(&norm, p, &[], cards)) {
+                    if let Some(mat_scores) = eval_one(&mature, 0x1000) {
+                        let mat_c = geom_mean(&mat_scores);
+                        ((1.0 - w) * raw_c + w * mat_c, mat_scores)
+                    } else {
+                        (raw_c, raw_scores)
+                    }
+                } else {
+                    (raw_c, raw_scores)
+                }
+            } else {
+                (raw_c, raw_scores)
+            }
+        }
+    } else {
+        let raw_scores = eval_one(&norm, 0)?;
+        (geom_mean(&raw_scores), raw_scores)
+    };
+
+    if !center_score.is_finite() || center_score <= 0.0 {
+        return None;
+    }
+    let k = (center_score / mult_sum).clamp(80.0, 10_000.0);
+    let p10 = quantile_sorted(&ref_scores, 0.1).max(1.0);
+    let p90 = quantile_sorted(&ref_scores, 0.9).max(p10);
+    let emp_span = (p90 / p10).ln().max(0.0);
+    let ref_span = if input.exam_kind == "midterm" { 1.257 } else { 1.064 };
+    let deal_spread = (emp_span / ref_span).clamp(0.25, 1.0);
+
+    Some(CalibratedExamK {
+        k,
+        deal_spread,
+    })
 }
 
 // POLICY[WEEK-03] See docs/decision-policy.md.

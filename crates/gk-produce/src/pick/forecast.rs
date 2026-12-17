@@ -22,6 +22,9 @@ pub struct ForecastInput {
     /// Use evaluation points instead of exam points for all rank_* comparisons.
     #[serde(default)]
     pub rank_by_evaluation: bool,
+    /// Optional pre-calibrated Final Exam `K` (`median_score / Σ_t mult_t`) for [`StatPlanner`].
+    #[serde(default)]
+    pub final_k: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -182,6 +185,12 @@ impl Projection {
             return None;
         }
         // POLICY[OFFER-05] Use the default SP assumption for every stat.
+        // Callers may supply a calibrated `final_k`; otherwise fall back to `STAT_PLAN_FINAL_K`
+        // (matched CRN evidence showed `K=800` protects criteria shortfalls without latency cost).
+        let final_k = input
+            .final_k
+            .filter(|k| k.is_finite() && *k > 0.0)
+            .unwrap_or(STAT_PLAN_FINAL_K);
         let planner = StatPlanner::new(
             master,
             Some(idol),
@@ -194,7 +203,7 @@ impl Projection {
                 rival_mult_midterm: 1.0,
                 rival_mult_final: rival_mult[0],
                 midterm_k: STAT_PLAN_MIDTERM_K,
-                final_k: STAT_PLAN_FINAL_K,
+                final_k,
                 score_spread: 1.0,
             },
         )?;
@@ -319,6 +328,7 @@ mod tests {
                 midterm_rank: 1,
                 growth_pct: None,
                 rank_by_evaluation: false,
+                final_k: None,
             },
             exam,
             seed: 7,

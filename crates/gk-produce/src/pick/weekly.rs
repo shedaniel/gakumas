@@ -1,16 +1,27 @@
 //! Week-entry estimate of the final Legend evaluation. Unlike a card-specific
 //! forecast, this must work before any reliable deck or exam result exists.
 use super::{
-    STAT_PLAN_DEFAULT_SP_RATE, STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K, STAT_PLAN_RIVAL_MULT_FINAL,
-    STAT_PLAN_RIVAL_MULT_MIDTERM, StatPlanInputs, StatPlanner,
+    ExamCalibrationInput, STAT_PLAN_DEFAULT_SP_RATE, STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K,
+    STAT_PLAN_RIVAL_MULT_FINAL, STAT_PLAN_RIVAL_MULT_MIDTERM, StatPlanInputs, StatPlanner,
+    calibrate_exam_k,
 };
 use crate::{
     master::{LEGEND_FINAL_WEEK, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, ProduceMaster, StatMap},
     rating::{apply_exam_rank_stat_bonus, eval_legend, midterm_rank_stat_bonus},
     sim::{ChallengeLoadout, ChallengeTriggers, rank_against_rivals},
 };
-use gk_exam::{Rng, quantile_sorted};
+use gk_exam::{DistillModel, Rng, quantile_sorted};
+use gk_rules::{Card, CardRule, Drink, Effect, ItemRule};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+
+/// Optional rules & distilled policy context for deck-calibrated weekly forecasts.
+pub struct DeckContext<'a> {
+    pub cards: &'a BTreeMap<String, Card>,
+    pub drinks: &'a BTreeMap<String, Drink>,
+    pub items: &'a BTreeMap<String, ItemRule>,
+    pub model: Option<&'a DistillModel>,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Midterm {
@@ -30,6 +41,23 @@ pub struct Observation {
     pub challenge_items: Vec<String>,
     #[serde(default)]
     pub challenge_triggers: ChallengeTriggers,
+    /// Optional point-in-time deck for dynamic `K` calibration (backward-compatible).
+    #[serde(default)]
+    pub deck: Vec<String>,
+    #[serde(default)]
+    pub drinks: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub stamina: Option<i32>,
+    #[serde(default)]
+    pub max_stamina: Option<i32>,
+    #[serde(default)]
+    pub custom_rules: BTreeMap<String, CardRule>,
+    #[serde(default)]
+    pub custom_instances: BTreeMap<usize, crate::pick::instances::InstanceRule>,
+    #[serde(default)]
+    pub item_effects: Vec<Vec<Effect>>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -41,6 +69,10 @@ pub struct Distribution {
     pub midterm_failures: usize,
     pub effective_stats: [i32; 3],
     pub assumptions: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibrated_final_k: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibrated_midterm_k: Option<f64>,
 }
 
 fn valid(stats: StatMap) -> bool {
@@ -63,7 +95,60 @@ fn allocation(planner: &StatPlanner, start: [f64; 3]) -> [f64; 3] {
         .map_or(start, |p| p.0)
 }
 
+fn resolve_item_effects(
+    obs: &Observation,
+    idol: &crate::master::IdolPlanInfo,
+    gear: &ChallengeLoadout,
+    item_db: &BTreeMap<String, ItemRule>,
+) -> Vec<Vec<Effect>> {
+    let mut out = if !obs.item_effects.is_empty() {
+        obs.item_effects.clone()
+    } else {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut effs_list = Vec::new();
+        let has_sig = obs.items.iter().any(|n| {
+            n == &idol.signature_item_name || n == &idol.signature_item_upgraded_name
+        });
+        let sig_iter = (!has_sig && !idol.signature_item_name.is_empty())
+            .then_some(idol.signature_item_name.as_str());
+        for name in sig_iter
+            .into_iter()
+            .chain(obs.items.iter().map(String::as_str))
+            .chain(obs.challenge_items.iter().map(String::as_str))
+        {
+            if name.is_empty() || !seen.insert(name) {
+                continue;
+            }
+            if let Some(rule) = item_db.get(name) {
+                let effs: Vec<Effect> = rule
+                    .rules
+                    .iter()
+                    .filter(|e| !matches!(e, Effect::Unknown { .. }))
+                    .cloned()
+                    .collect();
+                if !effs.is_empty() {
+                    effs_list.push(effs);
+                }
+            }
+        }
+        effs_list
+    };
+    let exam_buffs = obs.challenge_triggers.exam_effects(gear);
+    if !exam_buffs.is_empty() {
+        out.push(exam_buffs);
+    }
+    out
+}
+
 pub fn project(master: &ProduceMaster, obs: &Observation) -> Option<Distribution> {
+    project_with_context(master, obs, None)
+}
+
+pub fn project_with_context(
+    master: &ProduceMaster,
+    obs: &Observation,
+    ctx: Option<&DeckContext<'_>>,
+) -> Option<Distribution> {
     if master.midterm_week() != LEGEND_MIDTERM_WEEK
         || master.final_week() != LEGEND_FINAL_WEEK
         || !(1..=master.final_week()).contains(&obs.week)
@@ -116,6 +201,106 @@ pub fn project(master: &ProduceMaster, obs: &Observation) -> Option<Distribution
         notes.push("planner_rival_prior");
         STAT_PLAN_RIVAL_MULT_FINAL.max(confirmed)
     };
+    let mut midterm_k = STAT_PLAN_MIDTERM_K;
+    let mut final_k = STAT_PLAN_FINAL_K;
+    let mut score_spread = 1.0;
+    let mut calibrated_final_k = None;
+    let mut calibrated_midterm_k = None;
+
+    if let Some(ctx) = ctx.filter(|_| !obs.deck.is_empty()) {
+        let item_effects = resolve_item_effects(obs, idol, &gear, ctx.items);
+        let max_hp = obs.max_stamina.unwrap_or(idol.stamina.max(30));
+        let hp = obs.stamina.unwrap_or(max_hp);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .clamp(1, 6);
+        let late_week = obs.week + 1 >= master.final_week();
+        let blend_unfinished = |k_deck: f64, k_prior: f64, week: u32, exam_week: u32| -> f64 {
+            if week >= exam_week || k_deck >= k_prior {
+                k_deck
+            } else {
+                let maturity = (week.saturating_sub(1) as f64
+                    / exam_week.saturating_sub(1).max(1) as f64)
+                    .clamp(0.0, 1.0);
+                k_prior * (1.0 - maturity) + k_deck * maturity
+            }
+        };
+        if let Some(fin_cal) = calibrate_exam_k(
+            master,
+            ExamCalibrationInput {
+                idol: &obs.idol,
+                exam_kind: "final",
+                week: obs.week,
+                stats: current,
+                deck: &obs.deck,
+                drinks: &obs.drinks,
+                items: item_effects.clone(),
+                custom_rules: obs.custom_rules.clone(),
+                custom_instances: obs.custom_instances.clone(),
+                stamina: hp,
+                max_stamina: max_hp,
+                deals: if late_week { 12 } else { 8 },
+                seed0: 0x574B_4649_4E4B_0001,
+                search_rollouts: if late_week { 128 } else { 32 },
+                workers,
+            },
+            ctx.cards,
+            ctx.drinks,
+            ctx.model,
+        ) {
+            final_k = blend_unfinished(
+                fin_cal.k,
+                STAT_PLAN_FINAL_K,
+                obs.week,
+                master.final_week(),
+            );
+            calibrated_final_k = Some(final_k);
+            let rem_frac = master.final_week().saturating_sub(obs.week) as f64
+                / master.final_week().saturating_sub(1).max(1) as f64;
+            let ds = fin_cal.deal_spread;
+            score_spread = (ds * ds + (1.0 - ds * ds).max(0.0) * rem_frac)
+                .sqrt()
+                .clamp(0.25, 1.0);
+            notes.push("deck_calibrated_k");
+            if obs.week == master.final_week() {
+                notes.push("empirical_deal_spread");
+            }
+        }
+        if obs.midterm.is_none() {
+            if let Some(mid_cal) = calibrate_exam_k(
+                master,
+                ExamCalibrationInput {
+                    idol: &obs.idol,
+                    exam_kind: "midterm",
+                    week: obs.week,
+                    stats: current,
+                    deck: &obs.deck,
+                    drinks: &obs.drinks,
+                    items: item_effects,
+                    custom_rules: obs.custom_rules.clone(),
+                    custom_instances: obs.custom_instances.clone(),
+                    stamina: hp,
+                    max_stamina: max_hp,
+                    deals: 8,
+                    seed0: 0x574B_4D49_444B_0001,
+                    search_rollouts: 32,
+                    workers,
+                },
+                ctx.cards,
+                ctx.drinks,
+                ctx.model,
+            ) {
+                midterm_k = blend_unfinished(
+                    mid_cal.k,
+                    STAT_PLAN_MIDTERM_K,
+                    obs.week,
+                    master.midterm_week(),
+                );
+                calibrated_midterm_k = Some(midterm_k);
+            }
+        }
+    }
+
     let planner = StatPlanner::new(
         master,
         Some(&obs.idol),
@@ -128,9 +313,9 @@ pub fn project(master: &ProduceMaster, obs: &Observation) -> Option<Distribution
             lesson_limit_up: gear.lesson_limit_up as f64,
             rival_mult_midterm: mid_scale,
             rival_mult_final: final_scale,
-            midterm_k: STAT_PLAN_MIDTERM_K,
-            final_k: STAT_PLAN_FINAL_K,
-            score_spread: 1.,
+            midterm_k,
+            final_k,
+            score_spread,
         },
     )?;
     let mid = master.exam_spec("midterm", Some(&obs.idol), None, None)?;
@@ -206,5 +391,148 @@ pub fn project(master: &ProduceMaster, obs: &Observation) -> Option<Distribution
         midterm_failures: failures,
         effective_stats: current.map(|s| s.floor() as i32),
         assumptions: notes,
+        calibrated_final_k,
+        calibrated_midterm_k,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::ProduceSimEnv;
+    use std::path::Path;
+
+    fn load_test_env() -> Option<ProduceSimEnv> {
+        let data = std::env::var_os("GK_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let master_dir = data.join("master");
+        if !master_dir.join("produce_hajime_legend.json").is_file() {
+            return None;
+        }
+        let rules_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+        ProduceSimEnv::load(master_dir, rules_dir).ok()
+    }
+
+    #[test]
+    fn stat_only_observation_deserializes_and_omits_calibrated_k() {
+        let Some(env) = load_test_env() else { return };
+        let json = r#"{
+            "idol": "葛城リーリヤ【Agitato】",
+            "week": 18,
+            "stats": {"vo": 874, "da": 2246, "vi": 1841},
+            "midterm": {"midterm_score": 97030, "midterm_rank": 1}
+        }"#;
+        let obs: Observation = serde_json::from_str(json).unwrap();
+        assert!(obs.deck.is_empty());
+        let dist = project(&env.master, &obs).unwrap();
+        assert_eq!(dist.n, 1024);
+        assert!(dist.calibrated_final_k.is_none());
+        assert!(dist.calibrated_midterm_k.is_none());
+        assert!(!dist.assumptions.contains(&"deck_calibrated_k"));
+    }
+
+    #[test]
+    fn calibrate_exam_k_is_deterministic_and_idol_agnostic() {
+        let Some(env) = load_test_env() else { return };
+        let cases = [
+            (
+                "葛城リーリヤ【Agitato】",
+                vec![
+                    "アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+                    "表現の基本", "表現の基本", "深呼吸", "軽い足取り",
+                ],
+                vec![
+                    "魅惑のパフォーマンス+", "天真爛漫+", "存在感+", "シュプレヒコール+",
+                    "大胆不敵+", "エキサイト+", "トークタイム+", "ひと呼吸+",
+                    "成就+", "一発勝負+", "立ち位置チェック+", "国民的アイドル+",
+                    "至高のエンタメ+", "スタンドプレー+", "なりきりデビル+", "覚醒+",
+                ],
+            ),
+            (
+                "有村麻央【Feel Jewel Dream】",
+                vec![
+                    "アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+                    "表現の基本", "表現の基本", "可愛い仕草", "イメトレ",
+                ],
+                vec![
+                    "可愛い仕草+", "可愛い仕草+", "手拍子+", "手拍子+",
+                    "今日もおはよう+", "天使の微笑み+", "ラブリーウインク+", "ラブリーウインク+",
+                    "キラメキ+", "みんな大好き+", "みんな大好き+", "200%スマイル+",
+                    "200%スマイル+", "輝くキミへ+", "届いて！+", "ハートの合図+",
+                ],
+            ),
+            (
+                "有村麻央【Campus mode!!】",
+                vec![
+                    "アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+                    "表現の基本", "表現の基本", "カウントダウン", "せーのっ！",
+                ],
+                vec![
+                    "オープニングアクト+", "せーのっ！+", "アッチェレランド+", "カウントダウン+",
+                    "トレンドリーダー+", "オーバードライブ+", "ラッシュ+", "ブースト+",
+                    "輝け！+", "総合芸術+", "クライマックス+", "心・技・体+",
+                    "翔び立て！+", "全身全霊+", "エンターテイナー+", "羽ばたけ！+",
+                ],
+            ),
+        ];
+
+        let strong_drinks: Vec<String> = ["初星ホエイプロテイン", "ミックススムージー"]
+            .into_iter()
+            .filter(|d| env.drinks.contains_key(*d))
+            .map(String::from)
+            .collect();
+
+        for (idol, weak_raw, strong_raw) in cases {
+            let weak: Vec<String> = weak_raw
+                .into_iter()
+                .filter(|c| env.cards.contains_key(*c))
+                .map(String::from)
+                .collect();
+            let strong: Vec<String> = strong_raw
+                .into_iter()
+                .filter(|c| env.cards.contains_key(*c))
+                .map(String::from)
+                .collect();
+            if weak.len() < 6 || strong.len() < 6 {
+                continue;
+            }
+            let probe = |deck: &[String], drinks: &[String]| {
+                calibrate_exam_k(
+                    &env.master,
+                    ExamCalibrationInput {
+                        idol,
+                        exam_kind: "final",
+                        week: 18,
+                        stats: [1400.0, 1400.0, 1400.0],
+                        deck,
+                        drinks,
+                        items: Vec::new(),
+                        custom_rules: BTreeMap::new(),
+                        custom_instances: BTreeMap::new(),
+                        stamina: 32,
+                        max_stamina: 36,
+                        deals: 4,
+                        seed0: 0x574B_5445_5354_0001,
+                        search_rollouts: 16,
+                        workers: 1,
+                    },
+                    &env.cards,
+                    &env.drinks,
+                    None,
+                )
+                .unwrap()
+            };
+            let w1 = probe(&weak, &[]);
+            let w2 = probe(&weak, &[]);
+            let s1 = probe(&strong, &strong_drinks);
+            assert_eq!(w1.k.to_bits(), w2.k.to_bits(), "{idol}: calibration must be deterministic");
+            assert!(
+                s1.k > w1.k,
+                "{idol}: strong upgraded deck (K={:.1}) should beat bare starter (K={:.1})",
+                s1.k,
+                w1.k
+            );
+        }
+    }
 }

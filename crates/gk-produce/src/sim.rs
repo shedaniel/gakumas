@@ -27,10 +27,10 @@ pub mod battle_terminal;
 pub mod value_cv;
 use campaign::env_reward_required;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gk_exam::{
@@ -51,9 +51,10 @@ use crate::master::{
     recommend_challenge_p_items, specialty_to_family,
 };
 use crate::pick::{
-    DEFAULT_MAX_DRINK_SLOTS, EventChoiceInput, EventEvalState, ProduceError, ProduceStageSpec,
-    RolloutOptions, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    battle_utility_for_week, default_turns, exam_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
+    DEFAULT_MAX_DRINK_SLOTS, EventChoiceInput, EventEvalState, ExamCalibrationInput, ProduceError,
+    ProduceStageSpec, RolloutOptions, STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K, WeekHeuristicParams,
+    WeekOptionInput, WeekStatus, add_card_to_deck, battle_utility_for_week, calibrate_exam_k,
+    default_turns, exam_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
     rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
 };
 use crate::loadout::{
@@ -2054,6 +2055,9 @@ pub struct ProduceSimEnv {
     pub catalogs: Option<LoadoutCatalogs>,
     /// Base names the random rewards can offer (from `card_index`).
     pub offer_pool: Option<HashSet<String>>,
+    /// Thread-safe cache of dynamically calibrated `(midterm_k, final_k)` keyed by deterministic
+    /// `(idol, phase, deck, custom, items, drinks, model)` fingerprint.
+    k_cache: Mutex<HashMap<u64, (f64, f64)>>,
 }
 
 impl ProduceSimEnv {
@@ -2102,6 +2106,7 @@ impl ProduceSimEnv {
             card_index,
             catalogs,
             offer_pool,
+            k_cache: Mutex::new(HashMap::new()),
         })
     }
 }
@@ -2850,6 +2855,10 @@ impl<'a> SimState<'a> {
                     midterm_rank: e.rank,
                     growth_pct: None,
                     rank_by_evaluation: true,
+                    final_k: self
+                        .week_params
+                        .dynamic_stat_plan_k
+                        .then(|| self.calibrated_week_params(week).stat_plan_final_k),
                 }),
         }
     }
@@ -3359,11 +3368,12 @@ impl<'a> SimState<'a> {
             })
             .collect();
         let wstatus = self.week_status(week);
+        let wparams = self.calibrated_week_params(week);
         let chosen_stat = recommend_week_action(
             &wstatus,
             &opts,
             Some(&self.env.master),
-            self.week_params,
+            wparams,
         )
         .ok()
         .and_then(|r| r.stat)
@@ -4180,6 +4190,175 @@ impl<'a> SimState<'a> {
         }
     }
 
+    /// Deterministic 64-bit fingerprint of the current idol, phase, deck, trained/custom cards,
+    /// drinks, battle items, and policy model for caching dynamically calibrated `StatPlanner` `K`.
+    fn k_calibration_fingerprint(&self, week: u32) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        mix(self.info.id.as_bytes());
+        let post_mid = week > self.env.master.midterm_week();
+        mix(&[
+            post_mid as u8,
+            self.model.is_some() as u8,
+            self.signature_item_upgraded as u8,
+            self.triggers.slot1 as u8,
+            self.triggers.school_end as u8,
+            self.triggers.every3 as u8,
+        ]);
+        let mut deck_sorted: Vec<&str> = self.deck.iter().map(String::as_str).collect();
+        deck_sorted.sort_unstable();
+        for c in deck_sorted {
+            mix(c.as_bytes());
+        }
+        for (&idx, (picks, _)) in &self.trained {
+            if let Some(name) = self.deck.get(idx) {
+                mix(name.as_bytes());
+            }
+            for &p in picks {
+                mix(&(p as u32).to_le_bytes());
+            }
+        }
+        for (name, picks) in &self.custom_picks {
+            mix(name.as_bytes());
+            for &p in picks {
+                mix(&(p as u32).to_le_bytes());
+            }
+        }
+        let mut drinks_sorted: Vec<&str> = self.drinks.iter().map(String::as_str).collect();
+        drinks_sorted.sort_unstable();
+        for d in drinks_sorted {
+            mix(d.as_bytes());
+        }
+        let mut items_sorted: Vec<&str> = self
+            .held_items
+            .iter()
+            .chain(self.support.support_items.iter())
+            .chain(self.challenge.items.iter())
+            .map(String::as_str)
+            .collect();
+        items_sorted.sort_unstable();
+        for it in items_sorted {
+            mix(it.as_bytes());
+        }
+        h
+    }
+
+    /// Return `week_params` with deck-/loadout-calibrated `(stat_plan_midterm_k, stat_plan_final_k)`
+    /// when `dynamic_stat_plan_k` is enabled and no explicit `K` override was supplied.
+    fn calibrated_week_params(&self, week: u32) -> WeekHeuristicParams {
+        let mut params = self.week_params;
+        if !params.dynamic_stat_plan_k || !params.use_stat_plan {
+            return params;
+        }
+        let mid_default = (params.stat_plan_midterm_k - STAT_PLAN_MIDTERM_K).abs() < 1e-6;
+        let fin_default = (params.stat_plan_final_k - STAT_PLAN_FINAL_K).abs() < 1e-6;
+        if !mid_default && !fin_default {
+            return params;
+        }
+        let key = self.k_calibration_fingerprint(week);
+        if let Ok(guard) = self.env.k_cache.lock() {
+            if let Some(&(mk, fk)) = guard.get(&key) {
+                if mid_default {
+                    params.stat_plan_midterm_k = mk;
+                }
+                if fin_default {
+                    params.stat_plan_final_k = fk;
+                }
+                return params;
+            }
+        }
+        let items = self.battle_item_effects(true);
+        let custom_instances: BTreeMap<usize, crate::pick::instances::InstanceRule> = self
+            .trained
+            .iter()
+            .filter_map(|(&index, (_, rule))| {
+                Some((
+                    index,
+                    crate::pick::instances::InstanceRule {
+                        name: self.deck.get(index)?.clone(),
+                        rule: rule.clone(),
+                    },
+                ))
+            })
+            .collect();
+        let stats_arr = [self.stats[0] as f64, self.stats[1] as f64, self.stats[2] as f64];
+        let post_mid = week > self.env.master.midterm_week();
+        let fk = calibrate_exam_k(
+            &self.env.master,
+            ExamCalibrationInput {
+                idol: &self.info.id,
+                exam_kind: "final",
+                week,
+                stats: stats_arr,
+                deck: &self.deck,
+                drinks: &self.drinks,
+                items: items.clone(),
+                custom_rules: self.custom_rules.clone(),
+                custom_instances: custom_instances.clone(),
+                stamina: self.stamina,
+                max_stamina: self.max_stamina,
+                deals: 4,
+                seed0: 0x5349_4D4B_4649_4E01,
+                search_rollouts: 16,
+                workers: 1,
+            },
+            &self.env.cards,
+            &self.env.drinks,
+            self.model,
+        )
+        .map(|c| c.k)
+        .unwrap_or(STAT_PLAN_FINAL_K);
+        let mk = if post_mid {
+            STAT_PLAN_MIDTERM_K
+        } else {
+            calibrate_exam_k(
+                &self.env.master,
+                ExamCalibrationInput {
+                    idol: &self.info.id,
+                    exam_kind: "midterm",
+                    week,
+                    stats: stats_arr,
+                    deck: &self.deck,
+                    drinks: &self.drinks,
+                    items,
+                    custom_rules: self.custom_rules.clone(),
+                    custom_instances,
+                    stamina: self.stamina,
+                    max_stamina: self.max_stamina,
+                    deals: 4,
+                    seed0: 0x5349_4D4B_4D49_4401,
+                    search_rollouts: 16,
+                    workers: 1,
+                },
+                &self.env.cards,
+                &self.env.drinks,
+                self.model,
+            )
+            .map(|c| c.k)
+            .unwrap_or(STAT_PLAN_MIDTERM_K)
+        };
+        if let Ok(mut guard) = self.env.k_cache.lock() {
+            if guard.len() > 8192 {
+                guard.clear();
+            }
+            guard.insert(key, (mk, fk));
+        }
+        if mid_default {
+            params.stat_plan_midterm_k = mk;
+        }
+        if fin_default {
+            params.stat_plan_final_k = fk;
+        }
+        params
+    }
+
     // POLICY[WEEK-10] See docs/decision-policy.md.
     fn execute_choice_week(
         &mut self,
@@ -4191,7 +4370,8 @@ impl<'a> SimState<'a> {
             return Err(ProduceError::InvalidConfig("stale or mismatched activity menu".into()));
         }
         let options = activity::menu(self, steps, self.legacy_mechanics)?;
-        let (best, _) = activity::recommend(self, &options, self.week_params)?;
+        let wparams = self.calibrated_week_params(week);
+        let (best, _) = activity::recommend(self, &options, wparams)?;
         if let Some(sp) = self.activity_sp.filter(|_| {
             !self.projecting && options.len() > 1 && week > self.env.master.midterm_week()
         }) {
@@ -5732,5 +5912,231 @@ mod offer_tests {
         let r = simulate_produce_run(&env, &cfg, None, 3).unwrap();
         assert!(!r.offers.is_empty());
         assert!(r.offers.iter().all(|o| ix.unlock_plv_of(&o.card) <= 60), "{:?}", r.offers);
+    }
+
+    #[test]
+    fn dynamic_stat_plan_k_is_opt_in_and_cached_deterministically() {
+        let Some(env) = load_env() else { return };
+        assert!(!WeekHeuristicParams::default().dynamic_stat_plan_k);
+        assert!(!WeekHeuristicParams::legend().dynamic_stat_plan_k);
+
+        let cfg = ProduceSimConfig {
+            idol: "葛城リーリヤ【Agitato】".into(),
+            deals: 1,
+            week_params: WeekHeuristicParams {
+                dynamic_stat_plan_k: true,
+                ..WeekHeuristicParams::legend()
+            },
+            ..ProduceSimConfig::default()
+        };
+        let sim = initial_state(&env, &cfg, None, 42).unwrap();
+        let p1 = sim.calibrated_week_params(4);
+        let p2 = sim.calibrated_week_params(4);
+        assert_eq!(p1.stat_plan_midterm_k.to_bits(), p2.stat_plan_midterm_k.to_bits());
+        assert_eq!(p1.stat_plan_final_k.to_bits(), p2.stat_plan_final_k.to_bits());
+        assert!(p1.stat_plan_final_k >= 80.0 && p1.stat_plan_final_k <= 10_000.0);
+        assert!(env.k_cache.lock().unwrap().len() >= 1);
+
+        // Explicit K override is preserved without overwriting.
+        let mut custom_sim = sim.clone();
+        custom_sim.week_params.stat_plan_final_k = 1234.5;
+        let p3 = custom_sim.calibrated_week_params(12);
+        assert_eq!(p3.stat_plan_final_k, 1234.5);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_crn_ab_dynamic_stat_plan_k() {
+        let Some(env) = load_env() else {
+            eprintln!("skipping: no masterdata");
+            return;
+        };
+        let data_dir = std::env::var_os("GK_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let model_path = data_dir.join("models/q_v2.npz");
+        let model = model_path.is_file().then(|| DistillModel::load(&model_path).unwrap());
+
+        let runs: usize = std::env::var("CRN_RUNS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(24);
+        let workers: usize = std::env::var("CRN_WORKERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(6);
+        let seed0: u64 = 10_000;
+
+        // Build profiles:
+        // 1) Agitato (agitato-live preset: strong Sense SSR)
+        // 2) Agitato (default bare Sense starter)
+        // 3) Logic idol (有村麻央【Feel Jewel Dream】, bare + mid support)
+        // 4) Anomaly idol (有村麻央【Campus mode!!】, bare + mid support)
+        let mut logic_loaded = SupportLoadout::default();
+        logic_loaded.initial_stats = StatInts { vo: 150, da: 150, vi: 150 };
+        logic_loaded.bonus_max_stamina = 6;
+        logic_loaded.para_bonus_pct = StatMap::new(10.0, 10.0, 10.0);
+        logic_loaded.sp_rate_bonus_pct = 30.0;
+        logic_loaded.memory_cards = vec![
+            "可愛い仕草+".into(),
+            "イメトレ+".into(),
+            "きらきら紙吹雪+".into(),
+        ];
+
+        let mut anomaly_loaded = SupportLoadout::default();
+        anomaly_loaded.initial_stats = StatInts { vo: 150, da: 150, vi: 150 };
+        anomaly_loaded.bonus_max_stamina = 6;
+        anomaly_loaded.para_bonus_pct = StatMap::new(10.0, 10.0, 10.0);
+        anomaly_loaded.sp_rate_bonus_pct = 30.0;
+        anomaly_loaded.memory_cards = vec![
+            "カウントダウン+".into(),
+            "アッチェレランド+".into(),
+            "総合芸術+".into(),
+        ];
+
+        let profiles: Vec<(&str, &str, SupportLoadout)> = vec![
+            ("Agitato-live (Sense SSR)", "葛城リーリヤ【Agitato】", SupportLoadout::agitato_live_preset()),
+            ("Agitato-bare (Sense starter)", "葛城リーリヤ【Agitato】", SupportLoadout::default()),
+            ("Mao-FJD-loaded (Logic)", "有村麻央【Feel Jewel Dream】", logic_loaded),
+            ("Mao-FJD-bare (Logic starter)", "有村麻央【Feel Jewel Dream】", SupportLoadout::default()),
+            ("Mao-CM-loaded (Anomaly)", "有村麻央【Campus mode!!】", anomaly_loaded),
+        ];
+
+        for (label, idol, support) in profiles {
+            let base_cfg = ProduceSimConfig {
+                idol: idol.into(),
+                deals: 4,
+                exam_rollouts: Some(64),
+                lesson_rollouts: Some(16),
+                support: Some(support.clone()),
+                week_params: WeekHeuristicParams {
+                    dynamic_stat_plan_k: false,
+                    ..WeekHeuristicParams::legend()
+                },
+                ..ProduceSimConfig::default()
+            };
+            let dyn_cfg = ProduceSimConfig {
+                week_params: WeekHeuristicParams {
+                    dynamic_stat_plan_k: true,
+                    ..WeekHeuristicParams::legend()
+                },
+                ..base_cfg.clone()
+            };
+
+            let t0 = Instant::now();
+            let (base_res, _) = run_batch(&env, &base_cfg, model.as_ref(), runs, seed0, workers).unwrap();
+            let base_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let t1 = Instant::now();
+            let (dyn_res, _) = run_batch(&env, &dyn_cfg, model.as_ref(), runs, seed0, workers).unwrap();
+            let dyn_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+            // Compute paired diffs, realized K, SS+, SSS, 1st place rates
+            let diffs: Vec<f64> = base_res
+                .iter()
+                .zip(&dyn_res)
+                .map(|(a, b)| (b.eval_score - a.eval_score) as f64)
+                .collect();
+            let n = diffs.len() as f64;
+            let mean_d = diffs.iter().sum::<f64>() / n;
+            let var_d = if diffs.len() > 1 {
+                diffs.iter().map(|d| (d - mean_d).powi(2)).sum::<f64>() / (n - 1.0)
+            } else {
+                0.0
+            };
+            let se_d = (var_d / n).sqrt();
+            let t_stat = if se_d > 1e-9 { mean_d / se_d } else { 0.0 };
+
+            let realized_k = |res: &[ProduceRunResult], kind: &str| -> f64 {
+                let mut ks: Vec<f64> = res
+                    .iter()
+                    .filter_map(|r| r.exams.iter().find(|e| e.kind == kind && e.score > 0))
+                    .filter_map(|e| {
+                        let msum: f64 = e
+                            .turn_types
+                            .iter()
+                            .map(|t| match t.as_str() {
+                                "vo" => e.mults[0],
+                                "da" => e.mults[1],
+                                _ => e.mults[2],
+                            })
+                            .sum();
+                        (msum > 1e-6).then_some(e.score as f64 / msum)
+                    })
+                    .collect();
+                if ks.is_empty() {
+                    return 0.0;
+                }
+                ks.sort_unstable_by(f64::total_cmp);
+                quantile_sorted(&ks, 0.5)
+            };
+
+            let stats_of = |res: &[ProduceRunResult]| {
+                let m = res.iter().map(|r| r.eval_score as f64).sum::<f64>() / res.len() as f64;
+                let ssp = res.iter().filter(|r| r.eval_score >= 18_000).count();
+                let sss = res.iter().filter(|r| r.eval_score >= 20_000).count();
+                let f1 = res.iter().filter(|r| r.final_rank == 1).count();
+                let pass = res.iter().filter(|r| r.failed_week.is_none()).count();
+                let vo = res.iter().map(|r| r.stats[0] as f64).sum::<f64>() / res.len() as f64;
+                let da = res.iter().map(|r| r.stats[1] as f64).sum::<f64>() / res.len() as f64;
+                let vi = res.iter().map(|r| r.stats[2] as f64).sum::<f64>() / res.len() as f64;
+                let fsc: Vec<f64> = res
+                    .iter()
+                    .filter(|r| r.final_score > 0)
+                    .map(|r| r.final_score as f64)
+                    .collect();
+                let mean_fsc = if fsc.is_empty() {
+                    0.0
+                } else {
+                    fsc.iter().sum::<f64>() / fsc.len() as f64
+                };
+                (m, ssp, sss, f1, pass, [vo, da, vi], mean_fsc)
+            };
+            let (bm, bssp, bsss, bf1, bpass, bstat, bfsc) = stats_of(&base_res);
+            let (dm, dssp, dsss, df1, dpass, dstat, dfsc) = stats_of(&dyn_res);
+            let b_mk = realized_k(&base_res, "midterm");
+            let b_fk = realized_k(&base_res, "final");
+
+            // Also test Oracle K (= realized median K of this profile) to measure the upper bound!
+            let oracle_cfg = ProduceSimConfig {
+                week_params: WeekHeuristicParams {
+                    dynamic_stat_plan_k: false,
+                    stat_plan_midterm_k: b_mk.max(100.0),
+                    stat_plan_final_k: b_fk.max(100.0),
+                    ..WeekHeuristicParams::legend()
+                },
+                ..base_cfg.clone()
+            };
+            let t2 = Instant::now();
+            let (ora_res, _) = run_batch(&env, &oracle_cfg, model.as_ref(), runs, seed0, workers).unwrap();
+            let ora_ms = t2.elapsed().as_secs_f64() * 1000.0;
+            let (om, ossp, osss, of1, opass, ostat, ofsc) = stats_of(&ora_res);
+            let odiffs: Vec<f64> = base_res
+                .iter()
+                .zip(&ora_res)
+                .map(|(a, b)| (b.eval_score - a.eval_score) as f64)
+                .collect();
+            let omean_d = odiffs.iter().sum::<f64>() / n;
+            let ovar_d = if odiffs.len() > 1 {
+                odiffs.iter().map(|d| (d - omean_d).powi(2)).sum::<f64>() / (n - 1.0)
+            } else {
+                0.0
+            };
+            let ose_d = (ovar_d / n).sqrt();
+            let ot_stat = if ose_d > 1e-9 { omean_d / ose_d } else { 0.0 };
+
+            eprintln!(
+                "\n=== {label} (N={runs}, workers={workers}, realized K_mid={b_mk:.0}, K_fin={b_fk:.0}) ===\n  \
+                 BASE(K=280/800): mean={bm:.1} SS+={bssp}/{runs} SSS={bsss}/{runs} 1st={bf1}/{runs} pass={bpass}/{runs} \
+                 fscore={bfsc:.0} stats=[{:.0},{:.0},{:.0}] wall={base_ms:.0}ms ({:.0}ms/run)\n  \
+                 DYN (cal K):     mean={dm:.1} SS+={dssp}/{runs} SSS={dsss}/{runs} 1st={df1}/{runs} pass={dpass}/{runs} \
+                 fscore={dfsc:.0} stats=[{:.0},{:.0},{:.0}] wall={dyn_ms:.0}ms ({:.0}ms/run) diff={mean_d:+.1}±{se_d:.1} (t={t_stat:+.2})\n  \
+                 ORA (true K):    mean={om:.1} SS+={ossp}/{runs} SSS={osss}/{runs} 1st={of1}/{runs} pass={opass}/{runs} \
+                 fscore={ofsc:.0} stats=[{:.0},{:.0},{:.0}] wall={ora_ms:.0}ms ({:.0}ms/run) diff={omean_d:+.1}±{ose_d:.1} (t={ot_stat:+.2})",
+                bstat[0], bstat[1], bstat[2], base_ms / n,
+                dstat[0], dstat[1], dstat[2], dyn_ms / n,
+                ostat[0], ostat[1], ostat[2], ora_ms / n,
+            );
+        }
     }
 }

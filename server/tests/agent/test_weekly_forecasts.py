@@ -180,3 +180,99 @@ def test_legacy_archive_keeps_gaps_and_excludes_final_result():
     assert snapshot["final_score"] == 15893 and all("final_score" not in p for p in observed)
     with pytest.raises(ValueError):
         legacy(CONFIG.data, "unrelated", estimate=capture)
+
+
+def test_deck_context_in_reconstruct_does_not_leak_same_segment_end():
+    first = segment(
+        history=[event(1), event(3)],
+        deck=["アピールの基本", "深呼吸", "存在感+"],
+        drinks=["初星ホエイプロテイン"],
+    )
+    second = segment("second", history=[event(4, "lesson")])
+    (_, early), (_, later) = list(weekly.reconstruct([first, second]))
+    # Segment-end deck of `first` never leaks into `first`'s own events, only subsequent segments.
+    assert all("deck" not in p for p in early)
+    assert later[-1]["week"] == 4
+    assert later[-1]["deck"] == ["アピールの基本", "深呼吸", "存在感+"]
+    assert later[-1]["drinks"] == ["初星ホエイプロテイン"]
+
+
+def test_deck_calibrated_weekly_forecast_tracks_dec16_and_stays_conservative_on_starters():
+    from gk.exam import _rust, produce_master
+
+    backend = _rust.load()
+    if not hasattr(backend, "produce_weekly_forecast") or produce_master._rust_master() is None:
+        pytest.skip("requires built gk-py extension and Legend master")
+
+    # 1. Backward-compatible stat-only 2-arg call still works with no calibrated_final_k.
+    stat_only_obs = {
+        "week": 18,
+        "as_of": 1.0,
+        "source_run": "stat_only",
+        "idol": IDOL,
+        "stats": {"vo": 874, "da": 2246, "vi": 1841},
+        "midterm": {"midterm_score": 97030, "midterm_rank": 1},
+        "challenge_items": ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"],
+        "challenge_triggers": {"slot1": 5, "school_end": 3, "every3": 5},
+        "assumptions": [],
+    }
+    stat_res = weekly.estimate(stat_only_obs, "live")
+    assert stat_res is not None
+    assert "deck_calibrated_k" not in stat_res["assumptions"]
+    assert "calibrated_final_k" not in stat_res
+
+    # 2. Weak basic starter decks across Sense, Logic, and Anomaly stay conservative (< 15,000).
+    for idol, deck in (
+        (IDOL, ["アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+                "表現の基本", "表現の基本", "深呼吸", "軽い足取り"]),
+        ("有村麻央【Feel Jewel Dream】", ["アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+                                          "表現の基本", "表現の基本", "可愛い仕草", "イメトレ"]),
+        ("有村麻央【Campus mode!!】", ["アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+                                        "表現の基本", "表現の基本", "カウントダウン", "せーのっ！"]),
+    ):
+        weak_obs = {
+            "week": 18,
+            "as_of": 1.0,
+            "source_run": "starter",
+            "idol": idol,
+            "stats": {"vo": 1200, "da": 1200, "vi": 1200},
+            "midterm": {"midterm_score": 35000, "midterm_rank": 1},
+            "challenge_items": [],
+            "assumptions": [],
+            "deck": deck,
+            "drinks": [],
+            "items": [],
+        }
+        weak_res = weekly.estimate(weak_obs, "live")
+        assert weak_res is not None
+        assert "deck_calibrated_k" in weak_res["assumptions"]
+        assert weak_res["mean"] < 15000.0
+        assert weak_res["p10"] <= weak_res["mean"] <= weak_res["p90"]
+
+    # 3. Saved Dec 16 W18 state (actual SS+ 19,305) moves from ~15.6k up into realistic SS+ range.
+    r18_path = CONFIG.data / "produce/runs/20261216-180231-初-legend-葛城リーリヤ_Agitato_.json"
+    r17_path = CONFIG.data / "produce/runs/20261216-174046-初-legend-葛城リーリヤ_Agitato_.json"
+    if not (r18_path.is_file() and r17_path.is_file()):
+        pytest.skip("requires saved Dec 16 W18 run archive")
+    r18 = json.loads(r18_path.read_text())
+    r17 = json.loads(r17_path.read_text())
+    dec16_obs = {
+        **stat_only_obs,
+        "growth_pct": r18["growth_reading"]["growth_pct"],
+        "deck": r18["deck"],
+        "drinks": r17["drinks"],
+        "items": r18["items"],
+        "stamina": r17["stamina"],
+        "max_stamina": r17["max_stamina"],
+        "custom_cards": r18["custom_cards"],
+        "custom_card_slots": r18["custom_card_slots"],
+        "custom_receipts": r18["custom_receipts"],
+    }
+    dec16_res = weekly.estimate(dec16_obs, "live")
+    assert dec16_res is not None
+    assert "deck_calibrated_k" in dec16_res["assumptions"]
+    assert "empirical_deal_spread" in dec16_res["assumptions"]
+    assert dec16_res["calibrated_final_k"] > 1200.0
+    assert dec16_res["mean"] > stat_res["mean"] + 2000.0
+    assert 18000.0 <= dec16_res["mean"] <= 20500.0
+    assert dec16_res == weekly.estimate(dec16_obs, "live")

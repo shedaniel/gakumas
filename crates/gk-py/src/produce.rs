@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gk_exam::ScoreCurve;
 use gk_produce::pick::rank_customs;
@@ -1046,14 +1047,70 @@ pub fn produce_rank_deletes(
     pick_rows(py, ranked)
 }
 
+struct WeeklyRules {
+    cards: BTreeMap<String, Card>,
+    drinks: BTreeMap<String, gk_rules::Drink>,
+    items: BTreeMap<String, gk_rules::ItemRule>,
+}
+
+fn load_weekly_rules(rules_dir: &str) -> Result<Arc<WeeklyRules>, String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<WeeklyRules>>>> = OnceLock::new();
+    let path = PathBuf::from(rules_dir);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&path) {
+            return Ok(Arc::clone(hit));
+        }
+    }
+    let card_rules = gk_rules::load_card_db(&path).map_err(|e| e.to_string())?;
+    let cards: BTreeMap<String, Card> = card_rules
+        .iter()
+        .map(|(n, r)| (n.clone(), r.to_card(n.clone())))
+        .collect();
+    let drinks = gk_rules::load_drinks(&path).map_err(|e| e.to_string())?;
+    let items = gk_rules::load_item_db(&path).map_err(|e| e.to_string())?;
+    let loaded = Arc::new(WeeklyRules {
+        cards,
+        drinks,
+        items,
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(path, Arc::clone(&loaded));
+    }
+    Ok(loaded)
+}
+
 #[pyfunction]
+#[pyo3(signature = (master, observation, rules_dir=None, model=None))]
 pub fn produce_weekly_forecast<'py>(
-    py: Python<'py>, master: &PyProduceMaster, observation: &str,
+    py: Python<'py>,
+    master: &PyProduceMaster,
+    observation: &str,
+    rules_dir: Option<&str>,
+    model: Option<&PyDistillModel>,
 ) -> PyResult<Py<PyAny>> {
     let input: gk_produce::pick::weekly::Observation = serde_json::from_str(observation)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let master = Arc::clone(&master.inner);
-    let result = py.allow_threads(move || gk_produce::pick::weekly::project(&master, &input));
+    let rules = if let Some(dir) = rules_dir.filter(|d| !d.is_empty() && !input.deck.is_empty()) {
+        Some(load_weekly_rules(dir).map_err(PyValueError::new_err)?)
+    } else {
+        None
+    };
+    let model_arc = model.map(|m| Arc::clone(&m.inner));
+    let result = py.allow_threads(move || {
+        if let Some(rules) = rules.as_ref() {
+            let ctx = gk_produce::pick::weekly::DeckContext {
+                cards: &rules.cards,
+                drinks: &rules.drinks,
+                items: &rules.items,
+                model: model_arc.as_deref(),
+            };
+            gk_produce::pick::weekly::project_with_context(&master, &input, Some(&ctx))
+        } else {
+            gk_produce::pick::weekly::project(&master, &input)
+        }
+    });
     to_py_json(py, &result)
 }
 
