@@ -3635,6 +3635,10 @@ def _next_custom_steps(
 
 def _training_wait(result: dict[str, Any], reason: str) -> dict[str, Any]:
     """Normal no-tap handling polls for fresh evidence, then stops if it stays unreadable."""
+    info = dict(result.get("screen_info") or {})
+    info.setdefault("cues", [])
+    info.setdefault("summary", reason)
+    result["screen_info"] = info
     result["recommendation"] = {"best": {"kind": "wait_training_grid", "reason": reason}, "options": []}
     result["planned_tap"] = None
     return result
@@ -11744,10 +11748,10 @@ async def produce_play(r: Run) -> str:
                     or inspect_produce_screen(v,guard=guard).kind=="exam_ranking") and not (
                     (state.retry_context or {}).get("pending_ticket")
                     and any(_clean(e.text)=="再挑戦確認" for e in v.elements)):
-                report = {"screen":"exam_ranking", "screen_info":{"cues":["retry transition"]}, "parsed":{},
+                report = {"screen":"exam_ranking", "screen_info":{"cues":["retry transition"], "summary":"retry transition"}, "parsed":{},
                           "recommendation":{"action":"wait_exam_transition"}, "planned_tap":None}
             elif (state.retry_context or {}).get("pending_ticket") and any(_clean(e.text) == "再挑戦確認" for e in v.elements):
-                report = {"screen": "setup_modal", "screen_info": {"cues": ["再挑戦確認"]},
+                report = {"screen": "setup_modal", "screen_info": {"cues": ["再挑戦確認"], "summary": "再挑戦確認"},
                           "parsed": {}, "recommendation": None, "planned_tap": None}
             elif state.terminal_version:
                 from gk.agent import terminal
@@ -11910,7 +11914,7 @@ async def produce_play(r: Run) -> str:
                     wait_kind = "unknown screen"
 
                 event["wait_kind"] = wait_kind
-                summary = report["screen_info"]["summary"]
+                summary = str((report.get("screen_info") or {}).get("summary") or ((report.get("recommendation") or {}).get("best") or {}).get("reason") or screen)
                 if attempts >= limit:
                     state.status = "stopped"
                     state.guard_audit = list(guard.audit_log)
@@ -12139,10 +12143,11 @@ async def produce_play(r: Run) -> str:
                             if state.post_produce
                             else UNKNOWN_LOADING_MAX_RETRIES
                         )
+                        summary = str((report.get("screen_info") or {}).get("summary") or ((report.get("recommendation") or {}).get("best") or {}).get("reason") or screen)
                         await r.step(
                             f"step {step_idx}: waiting for post-produce result transition "
                             f"({result_wait_streak}/{result_wait_limit}): "
-                            f"{report['screen_info']['summary']}"
+                            f"{summary}"
                         )
                         if result_wait_streak >= result_wait_limit:
                             state.status = "stopped"
@@ -12176,7 +12181,7 @@ async def produce_play(r: Run) -> str:
                         label_raw = str(planned.get("label") or "")
                         label_clean = _clean(label_raw)
                         coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
-                        cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
+                        cues = tuple(str(c) for c in ((report.get("screen_info") or {}).get("cues") or ()))
                         res_tag = _result_advance_progress_tag(v)
                         cues_with_progress = (*cues, f"res:{res_tag}")
                         coarse_label = f"{label_clean}@{res_tag}"
@@ -12291,7 +12296,7 @@ async def produce_play(r: Run) -> str:
                     label_raw = str(planned.get("label") or "")
                     label_clean = _clean(label_raw)
                     coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
-                    cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
+                    cues = tuple(str(c) for c in ((report.get("screen_info") or {}).get("cues") or ()))
                     rec_action = str((report.get("recommendation") or {}).get("action") or "")
                     preset_tag = str((report.get("parsed") or {}).get("preset") or "")
                     idol_tag = str(
@@ -12619,7 +12624,7 @@ async def produce_play(r: Run) -> str:
                     loading_streak += 1
                     limit = UNKNOWN_LOADING_MAX_RETRIES
                     event["wait_kind"] = "loading_overlay"
-                    summary = report["screen_info"]["summary"]
+                    summary = str((report.get("screen_info") or {}).get("summary") or ((report.get("recommendation") or {}).get("best") or {}).get("reason") or screen)
                     if loading_streak >= limit:
                         state.status = "stopped"
                         state.guard_audit = list(guard.audit_log)
@@ -12703,7 +12708,7 @@ async def produce_play(r: Run) -> str:
                     )
                     supply_entry_wait = (
                         screen == "popup_reward"
-                        and any(c in _SUPPLY_GIFT_CUES for c in (report["screen_info"].get("cues") or ()))
+                        and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))
                     )
                     limit = (
                         UNKNOWN_HUD_MAX_RETRIES

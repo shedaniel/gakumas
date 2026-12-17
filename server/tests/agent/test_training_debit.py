@@ -488,3 +488,110 @@ def test_success_lines_uses_anchor_geometry_without_vertical_band():
     assert reply["planned_tap"]["label"] == f"{name}をカスタマイズしました"
     assert st.p_points == 200
     assert st.custom_receipts[name]["copies"] == 2
+
+
+def test_training_wait_and_loading_overlay_summary_safe(tmp_path, monkeypatch):
+    import shutil
+    from gk.agent.scene import El, View
+    from test_produce import FakeProduceRun
+
+    w1 = p._training_wait(
+        {"screen": "consult", "parsed": {}, "screen_info": {"cues": []}},
+        "await matching training completion after payment",
+    )
+    assert w1["screen_info"] == {
+        "cues": [],
+        "summary": "await matching training completion after payment",
+    }
+    assert w1["recommendation"]["best"] == {
+        "kind": "wait_training_grid",
+        "reason": "await matching training completion after payment",
+    }
+    assert w1["planned_tap"] is None
+
+    w2 = p._training_wait({"screen": "consult", "parsed": {}}, "await training frame")
+    assert w2["screen_info"] == {"cues": [], "summary": "await training frame"}
+    assert w2["recommendation"]["best"] == {"kind": "wait_training_grid", "reason": "await training frame"}
+    assert w2["planned_tap"] is None
+
+    class _Run(FakeProduceRun):
+        tapped_at = 0.0
+
+        async def frame(self):
+            return object()
+
+    (tmp_path / "master").mkdir()
+    shutil.copyfile(CONFIG.data / "master/customs.json", tmp_path / "master/customs.json")
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+    monkeypatch.setattr(p, "SETTLE_FAST_S", 0)
+    monkeypatch.setattr(p, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0)
+
+    rows = json.loads((ROOT / "crates/gk-produce/tests/fixtures/training-debit.json").read_text())
+    debit_view = p._as_view({"elements": [dict(row, box=row["box_xywh"], **{"class": "card"}) for row in rows], "ts": 120.0})
+    st = context()
+    match = debit.verify(debit_view, st, debit.quoted_step(st), object())
+    assert match is not None
+    st.training_authorization = (debit_view.ts, match.centre)
+    name = st.tokubetsu_target_card
+
+    loading_view = View([
+        El("button", (0.04, 0.02, 0.22, 0.09), "特別指導", "secondary"),
+        El("text", (0.35, 0.59, 0.30, 0.03), "カスタマイズメニュー"),
+        El("text", (0.30, 0.45, 0.40, 0.04), "NOW LOADING"),
+    ], ts=121.0)
+    receipt_view = View([
+        El("text", (0.18, 0.22, 0.44, 0.03), f"{name}を"),
+        El("text", (0.26, 0.26, 0.30, 0.03), "カスタマイズしました"),
+        El("text", (0.50, 0.08, 0.10, 0.03), "270"),
+        El("text", (0.08, 0.05, 0.10, 0.03), "-70"),
+    ], ts=122.0)
+
+    original_scout = p._scout_live_scene
+    seeded = False
+    observed_state: list[p.ProduceState] = []
+
+    async def observe(r, view, state, deals, guard):
+        nonlocal seeded
+        if not seeded:
+            seeded = True
+            for attr in (
+                "week", "idol", "plan", "p_points", "deck", "campaign_origin",
+                "final_visit_confirmed", "tokubetsu_target_card", "tokubetsu_target_option",
+                "tokubetsu_selected_slot", "tokubetsu_pending_cost", "tokubetsu_pending_variant",
+                "training_authorization",
+            ):
+                setattr(state, attr, getattr(st, attr))
+        observed_state.append(state)
+        return await original_scout(r, view, state, deals, guard)
+
+    monkeypatch.setattr(p, "_scout_live_scene", observe)
+    run = _Run([debit_view, loading_view, receipt_view], args={"dry_run": "0", "max_steps": "3"}, data_dir=tmp_path)
+    asyncio.run(p.produce_play(run))
+
+    step_logs = [text for _kind, text in run.steps]
+    assert any(
+        "waiting for loading overlay on consult" in msg
+        and "await matching training completion after payment" in msg
+        for msg in step_logs
+    ), step_logs
+    assert [tap[0] for tap in run.taps] == ["実行する", f"{name}をカスタマイズしました"]
+    assert observed_state[-1].p_points == 200
+    assert observed_state[-1].custom_receipts[name]["copies"] == 2
+
+    async def missing_summary_scout(r, view, state, deals, guard):
+        return {
+            "screen": "consult",
+            "screen_info": {"cues": []},
+            "parsed": {},
+            "recommendation": {"best": {"kind": "wait_training_grid", "reason": "missing summary fallback"}},
+            "planned_tap": None,
+        }
+
+    fallback_dir = tmp_path / "fallback"
+    monkeypatch.setattr(p, "_scout_live_scene", missing_summary_scout)
+    run2 = _Run([loading_view], args={"dry_run": "0", "max_steps": "1"}, data_dir=fallback_dir)
+    asyncio.run(p.produce_play(run2))
+    assert any(
+        "waiting for loading overlay on consult" in msg and "missing summary fallback" in msg
+        for _kind, msg in run2.steps
+    ), run2.steps
