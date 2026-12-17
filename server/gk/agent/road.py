@@ -150,7 +150,7 @@ def _build_ocr_canvas(
     """Pack region crops into a compact 2D white canvas, keeping both sides <= 960 px whenever possible."""
     items = [
         (name, c, x, y0, k)
-        for idx, (name, (c, x, y0, k)) in enumerate(crops.items())
+        for name, (c, x, y0, k) in crops.items()
         if isinstance(c, np.ndarray) and c.size > 0
     ]
     if not items:
@@ -3862,7 +3862,11 @@ async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
     hand_changed_streak = 0
     while time.time() < end:
         if local:
-            if await skip_changes(r, 0.6, shown=False) and hasattr(r, "frame"):
+            if (
+                await skip_changes(r, 0.6, shown=False)
+                and getattr(r, "_skip_local_trusted", False) is True
+                and hasattr(r, "frame")
+            ):
                 await nap(r, 0.08)
                 follow = await r.frame()
                 if isinstance(follow, np.ndarray) and follow.ndim == 3 and not _skip_visible(r, follow):
@@ -4421,7 +4425,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         checks = Counter()
     if prior is None and hasattr(r, "frame") and time.time() < end:
         f0 = await r.frame()
-        if isinstance(f0, np.ndarray) and f0.ndim == 3:
+        if isinstance(f0, np.ndarray) and f0.ndim == 3 and getattr(r, "_skip_local_trusted", None) is not False:
             if not _skip_visible(r, f0):
                 if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
                     await _wait_hand_still(r)

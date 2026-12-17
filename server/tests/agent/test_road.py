@@ -4635,6 +4635,12 @@ def test_landed_skips_ocr_on_confirmed_skip_disappearance_and_guards_flicker(mon
     assert asyncio.run(road._landed(r_untrusted, ["眠気"], sig)) is True
     assert ocr_calls == 1
 
+    # Unset _skip_local_trusted (uncalibrated local detector): must NOT return OCR-free!
+    ocr_calls = 0
+    r_unset = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f_gone))
+    assert asyncio.run(road._landed(r_unset, ["眠気"], sig)) is True
+    assert ocr_calls == 1
+
 
 def test_needs_selection_scene_and_lesson_opening_reuse(tmp_path, monkeypatch):
     """`_needs_selection_scene` skips full `_scene` on clean `labels`/`exact_slots` hands, falls back on
