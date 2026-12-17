@@ -9568,3 +9568,211 @@ def test_resume_unexpected_lobby_streak_decoupled_from_no_tap_streak_and_resets(
     assert seen_views == [stat_entry, setup_wiz]
     assert sleeps == [0.12]
     assert not run_wiz.taps
+
+
+def test_pdrink_overflow_week16_split_dim_kana_fold_and_terminal_plans(monkeypatch):
+    """Week 16 `20261217-233517` Step 6 `Pドリンク所持上限` (21 elements):
+    split `dim` row buttons (`以降、ターン終了時、` + `集中+1`), katakana `すベて`,
+    and 4 drink tiles with `terminal_version=1` keep-held and swap-in plans."""
+    from gk.agent import terminal
+
+    guard = ProduceGuard()
+    held = ["初星ホエイプロテイン", "厳選初星マキアート", "アイスコーヒー"]
+    received = "フレッシュビネガー"
+    st = produce.ProduceState(
+        run_id="t-w16-overflow",
+        plan="センス",
+        week=16,
+        stamina=24,
+        max_stamina=36,
+        drinks=list(held),
+        terminal_version=1,
+    )
+
+    v = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("icon", "?", 0.818, 0.098, 0.055, 0.032),
+        _el("text", "Pドリンク所持数が上限に達しています。", 0.067, 0.170, 0.611, 0.027),
+        _el("text", "保持しておくドリンクを選んでください。", 0.072, 0.200, 0.617, 0.024),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        El("tile", (0.096, 0.318, 0.112, 0.080), received, tile_class="drink"),
+        _el("text", "手札をすベてレッスン中強化", 0.226, 0.333, 0.440, 0.024),
+        _el("text", "体力回復3", 0.226, 0.362, 0.180, 0.024),
+        _el("badge", "", 0.875, 0.350, 0.040, 0.024),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        El("tile", (0.096, 0.498, 0.112, 0.080), held[0], tile_class="drink"),
+        _el("button", "スキルカード使用数追加+1", 0.076, 0.495, 0.850, 0.088, state="dim"),
+        _el("badge", "", 0.875, 0.530, 0.040, 0.024),
+        El("tile", (0.096, 0.608, 0.112, 0.080), held[1], tile_class="drink"),
+        _el("button", "以降、ターン終了時、", 0.076, 0.605, 0.430, 0.088, state="dim"),
+        _el("button", "集中+1", 0.500, 0.605, 0.426, 0.088, state="dim"),
+        _el("badge", "", 0.875, 0.640, 0.040, 0.024),
+        El("tile", (0.096, 0.718, 0.112, 0.080), held[2], tile_class="drink"),
+        _el("button", "集中+3", 0.076, 0.715, 0.850, 0.088, state="dim"),
+        _el("badge", "", 0.875, 0.750, 0.040, 0.024),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="primary"),
+        ts=233.5,
+    )
+    assert len(v.elements) == 21
+
+    # Rust alone misses Row 2's split dim buttons (`box[0] < 0.15` dropped and width < 0.65).
+    raw_dp = produce.parse_drink_offers(v)
+    assert [r.selected for r in raw_dp.overflow_rows] == [False, True, False, True]
+    produce._bind_overflow_rows(v, raw_dp)
+    produce._resolve_overflow_names(raw_dp.overflow_rows)
+    assert [r.selected for r in raw_dp.overflow_rows] == [False, True, True, True]
+    assert [r.drink_name for r in raw_dp.overflow_rows] == [received, *held]
+
+    # 1. Terminal ranks keep-held -> immediate `confirm_overflow` on `残す`.
+    monkeypatch.setattr(
+        terminal,
+        "rewards",
+        lambda trial, new, deals, kind, skip: (
+            [SimpleNamespace(resulting_drinks=tuple(held))],
+            {"mode": "keep-held"},
+        ),
+    )
+    rep_keep = produce.scout_scene(v, st, deals=8, guard=guard)
+    assert rep_keep["screen"] == "drink_pick"
+    assert rep_keep["recommendation"]["action"] == "confirm_overflow"
+    assert rep_keep["planned_tap"] is not None
+    assert rep_keep["planned_tap"]["label"] == "残す"
+    assert produce._anchored_tap(v, rep_keep["planned_tap"]) is True
+    assert guard.check_tap(v, rep_keep["planned_tap"]["label"], rep_keep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Terminal ranks swapping `厳選初星マキアート` out for `フレッシュビネガー`:
+    #    first deselect Row 2 (`厳選初星マキアート`), then select Row 0 (`フレッシュビネガー`).
+    desired_swap = [received, held[0], held[2]]
+    monkeypatch.setattr(
+        terminal,
+        "rewards",
+        lambda trial, new, deals, kind, skip: (
+            [SimpleNamespace(resulting_drinks=tuple(desired_swap))],
+            {"mode": "swap-in"},
+        ),
+    )
+    rep_desel = produce.scout_scene(v, st, deals=8, guard=guard)
+    assert rep_desel["recommendation"]["action"] == "select_overflow_drink"
+    assert rep_desel["recommendation"]["pick"] == held[1]
+    assert rep_desel["recommendation"]["deselect"] is True
+    assert rep_desel["planned_tap"]["overflow_row"] == 2
+    assert rep_desel["planned_tap"]["label"] == held[1]
+    assert produce._anchored_tap(v, rep_desel["planned_tap"]) is True
+    assert guard.check_tap(v, rep_desel["planned_tap"]["label"], rep_desel["planned_tap"]["reason"])["decision"] == "allow"
+
+    v_select_recv = _view(
+        *[
+            e for e in v.elements
+            if e.text not in ("以降、ターン終了時、", "集中+1", "残す")
+        ],
+        _el("text", "以降、ターン終了時、", 0.226, 0.625, 0.280, 0.024),
+        _el("text", "集中+1", 0.226, 0.652, 0.140, 0.024),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "あと1個選択", 0.383, 0.902, 0.567, 0.070),
+        ts=234.0,
+    )
+    rep_sel = produce.scout_scene(v_select_recv, st, deals=8, guard=guard)
+    assert rep_sel["recommendation"]["action"] == "select_overflow_drink"
+    assert rep_sel["recommendation"]["pick"] == received
+    assert rep_sel["recommendation"]["deselect"] is False
+    assert rep_sel["planned_tap"]["overflow_row"] == 0
+    assert rep_sel["planned_tap"]["label"] == received
+    assert produce._anchored_tap(v_select_recv, rep_sel["planned_tap"]) is True
+    assert guard.check_tap(v_select_recv, rep_sel["planned_tap"]["label"], rep_sel["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_pdrink_overflow_tile_fallback_and_negative_isolation():
+    """Garbled row effect text falls back to 1-to-1 vertically aligned modal drink tiles,
+    while bottom HUD tiles (`y > footer.box[1]`) and ambiguous/overlapping tiles are rejected."""
+    # Positive: garbled effect text on Row 0 and Row 2 resolved purely by unique aligned drink tiles.
+    v_ok = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        El("tile", (0.096, 0.318, 0.112, 0.080), "フレッシュビネガー", tile_class="drink"),
+        _el("text", "読取不能な効果テキスト0", 0.226, 0.340, 0.440, 0.026),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        El("tile", (0.096, 0.498, 0.112, 0.080), "初星ホエイプロテイン", tile_class="drink"),
+        _el("text", "スキルカード使用数追加+1", 0.226, 0.525, 0.440, 0.026),
+        El("tile", (0.096, 0.608, 0.112, 0.080), "厳選初星マキアート", tile_class="drink"),
+        _el("text", "読取不能な効果テキスト2", 0.226, 0.635, 0.440, 0.026),
+        _el("button", "集中+3", 0.076, 0.715, 0.850, 0.088, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "あと2個選択", 0.383, 0.902, 0.567, 0.070),
+    )
+    dp_ok = produce.parse_drink_offers(v_ok)
+    produce._bind_overflow_rows(v_ok, dp_ok)
+    produce._resolve_overflow_names(dp_ok.overflow_rows)
+    assert [r.drink_name for r in dp_ok.overflow_rows] == [
+        "フレッシュビネガー",
+        "初星ホエイプロテイン",
+        "厳選初星マキアート",
+        "アイスコーヒー",
+    ]
+
+    # Negative 1: bottom HUD drink tile (`y > footer.box[1]`) must NOT bind to Row 0.
+    v_hud = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        _el("text", "読取不能な効果テキスト0", 0.226, 0.340, 0.440, 0.026),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        _el("text", "スキルカード使用数追加+1", 0.226, 0.525, 0.440, 0.026),
+        _el("text", "集中+3", 0.226, 0.635, 0.440, 0.026),
+        _el("button", "絶好調2ターン 手札をすべてレッスン中強化", 0.076, 0.715, 0.850, 0.088, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        El("tile", (0.060, 0.900, 0.080, 0.050), "烏龍茶", tile_class="drink"),
+    )
+    dp_hud = produce.parse_drink_offers(v_hud)
+    produce._bind_overflow_rows(v_hud, dp_hud)
+    produce._resolve_overflow_names(dp_hud.overflow_rows)
+    assert dp_hud.overflow_rows[0].drink_name is None
+
+    # Negative 2: ambiguous tiles (2 tiles matching Row 0, and 1 tall tile spanning Row 1 + Row 2) must NOT bind.
+    v_ambig = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        El("tile", (0.096, 0.318, 0.090, 0.080), "フレッシュビネガー", tile_class="drink"),
+        El("tile", (0.120, 0.318, 0.090, 0.080), "烏龍茶", tile_class="drink"),
+        _el("text", "読取不能な効果テキスト0", 0.226, 0.340, 0.440, 0.026),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        El("tile", (0.096, 0.500, 0.112, 0.180), "厳選初星マキアート", tile_class="drink"),
+        _el("text", "読取不能な効果テキスト1", 0.226, 0.525, 0.440, 0.026),
+        _el("text", "読取不能な効果テキスト2", 0.226, 0.635, 0.440, 0.026),
+        _el("button", "集中+3", 0.076, 0.715, 0.850, 0.088, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+    )
+    dp_ambig = produce.parse_drink_offers(v_ambig)
+    produce._bind_overflow_rows(v_ambig, dp_ambig)
+    produce._resolve_overflow_names(dp_ambig.overflow_rows)
+    assert dp_ambig.overflow_rows[0].drink_name is None
+    assert dp_ambig.overflow_rows[1].drink_name is None
+    assert dp_ambig.overflow_rows[2].drink_name is None
+
+
+def test_pdrink_overflow_disconnected_buttons_and_kana_fold_without_tiles():
+    """Small disconnected buttons on unselected rows must not set `selected=True`,
+    and katakana `すベて` resolves cleanly without drink tiles."""
+    v = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.096, 0.767, 0.049, state="secondary"),
+        _el("text", "受け取ったドリンク", 0.082, 0.267, 0.393, 0.028),
+        _el("text", "手札をすベてレッスン中強化 体力回復3", 0.226, 0.340, 0.550, 0.026),
+        _el("text", "手持ちのドリンク", 0.082, 0.445, 0.348, 0.028),
+        # Narrow pair (`span_w = 0.46 < 0.65`) on Row 1 -> must remain unselected.
+        _el("button", "スキルカード使用数", 0.220, 0.505, 0.200, 0.055, state="secondary"),
+        _el("button", "追加+1", 0.480, 0.505, 0.200, 0.055, state="secondary"),
+        # Wide-gap sparse pair (`span_w = 0.74`, `covered_w = 0.32 < 0.80 * 0.74`) on Row 2 -> must remain unselected.
+        _el("button", "以降、ターン", 0.080, 0.615, 0.160, 0.055, state="secondary"),
+        _el("button", "終了時、集中+1", 0.660, 0.615, 0.160, 0.055, state="secondary"),
+        _el("button", "集中+3", 0.076, 0.715, 0.850, 0.088, state="dim"),
+        _el("button", "残す", 0.324, 0.876, 0.354, 0.062, state="dim"),
+        _el("text", "あと2個選択", 0.383, 0.902, 0.567, 0.070),
+    )
+    dp = produce.parse_drink_offers(v)
+    produce._bind_overflow_rows(v, dp)
+    produce._resolve_overflow_names(dp.overflow_rows)
+    assert [r.selected for r in dp.overflow_rows] == [False, False, False, True]
+    assert dp.overflow_rows[0].drink_name == "フレッシュビネガー"
+
+    # Direct `_resolve_overflow_names` unit check with katakana `ベ` and no tiles.
+    row = produce.OverflowDrinkRow(0, "received", "手札をすベてレッスン中強化 体力回復3", (0.875, 0.36), False, None)
+    produce._resolve_overflow_names([row])
+    assert row.drink_name == "フレッシュビネガー"

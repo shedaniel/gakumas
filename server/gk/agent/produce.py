@@ -1906,14 +1906,52 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
     overflow_rows = dp.overflow_rows
     # The Rust parser also returns placeholder rows for OCR gaps. Only
     # observed rows can supply Y. Derive the checkbox column from this
-    # frame's selected row bounds or the aligned headers and footer.
-    bands = [e for e in v.all("button") if any(
-        row.selected and abs(e.centre[1] - row.point[1]) < e.box[3] / 4 for row in overflow_rows)]
+    # frame's selected row bounds (including horizontally split row buttons)
+    # or the aligned headers and footer.
     footer = dp.confirm_el
     headers = [e for e in v.all("text") if _clean(e.text) in ("受け取ったドリンク", "手持ちのドリンク")]
-    if bands:
-        anchor = max(bands, key=lambda e: e.box[2])
-        left, width = anchor.box[0], anchor.box[2]
+    min_row_y = min((h.box[1] + h.box[3] for h in headers), default=0.0)
+    max_row_y = footer.box[1] if footer else 1.0
+    row_buttons = [
+        e for e in v.all("button")
+        if e is not footer
+        and e.box[1] >= min_row_y - 0.01
+        and e.box[1] + e.box[3] <= max_row_y + 0.02
+    ]
+    band_spans: list[tuple[float, float]] = []
+    for row in overflow_rows:
+        matched = [
+            e for e in row_buttons
+            if e.box[1] <= row.point[1] <= e.box[1] + e.box[3]
+            and abs(e.centre[1] - row.point[1]) < max(e.box[3] * 0.4, 0.03)
+        ]
+        if not matched:
+            continue
+        intervals = sorted((e.box[0], e.box[0] + e.box[2]) for e in matched)
+        merged: list[list[float]] = []
+        for a, b in intervals:
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        span_left = merged[0][0]
+        span_right = merged[-1][1]
+        span_w = span_right - span_left
+        covered_w = sum(b - a for a, b in merged)
+        heights = [e.box[3] for e in matched]
+        uniform_h = len(matched) < 2 or (min(heights) > 0 and max(heights) / min(heights) <= 1.35)
+        if row.selected:
+            band_spans.append((span_left, span_w))
+        elif len(matched) >= 2 and span_w >= 0.65 and covered_w >= 0.80 * span_w and uniform_h:
+            row.selected = True
+            band_spans.append((span_left, span_w))
+            merged_text = " ".join(
+                _clean(b.text) for b in sorted(matched, key=lambda b: b.box[0]) if _clean(b.text)
+            )
+            if merged_text and len(_clean(merged_text)) > len(_clean(row.text)):
+                row.text = merged_text
+    if band_spans:
+        left, width = max(band_spans, key=lambda s: s[1])
     elif footer and len(headers) == 2:
         left = min(e.box[0] for e in headers)
         width = 2 * (footer.centre[0] - left)
@@ -1927,16 +1965,59 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
     for row in overflow_rows:
         row.point = (left + width * .94, row.point[1])
 
+    # Strict 1-to-1 vertically aligned drink tile identity fallback.
+    drink_db = rulelang.drink_db()
+    modal_tiles = [
+        (e, canon)
+        for e in v.all("tile")
+        if (e.tile_class == "drink" or getattr(e, "cls", "") == "drink")
+        and e.text
+        and e.box[1] >= min_row_y - 0.01
+        and e.box[1] + e.box[3] <= max_row_y + 0.01
+        and (canon := resolve.rules_canonical("drink", e.text))
+        and canon in drink_db
+    ]
+    if modal_tiles:
+        row_matches: list[list[int]] = [[] for _ in overflow_rows]
+        tile_matches: list[list[int]] = [[] for _ in modal_tiles]
+        for r_idx, row in enumerate(overflow_rows):
+            ry = row.point[1]
+            for t_idx, (tile, _) in enumerate(modal_tiles):
+                if tile.box[1] - 0.01 <= ry <= tile.box[1] + tile.box[3] + 0.01:
+                    row_matches[r_idx].append(t_idx)
+                    tile_matches[t_idx].append(r_idx)
+        for r_idx, row in enumerate(overflow_rows):
+            if not row.drink_name and len(row_matches[r_idx]) == 1:
+                t_idx = row_matches[r_idx][0]
+                if len(tile_matches[t_idx]) == 1:
+                    row.drink_name = modal_tiles[t_idx][1]
+
+
+def _fold_overflow_effect(text: str) -> str:
+    """Fold OCR confusables and katakana/hiragana distinctions for P-drink effect matching."""
+    return "".join(
+        chr(ord(ch) - 0x60) if 0x30A1 <= ord(ch) <= 0x30F6 else ch
+        for ch in ocr_norm.fold_jp_ocr(text)
+    )
+
 
 def _resolve_overflow_names(overflow_rows: list[OverflowDrinkRow]) -> None:
     """Only a unique effect match can supply a missing drink identity."""
-    effects = {}
+    effects: dict[str, set[str]] = {}
+    folded_effects: dict[str, set[str]] = {}
     for name, rule in rulelang.drink_db().items():
-        key = _clean("".join(rule.get("source_text") or []))
+        source = "".join(rule.get("source_text") or [])
+        key = _clean(source)
         if key:
-            effects.setdefault(key, set()).add(resolve.rules_canonical("drink", name) or name)
+            canon = resolve.rules_canonical("drink", name) or name
+            effects.setdefault(key, set()).add(canon)
+            folded_key = _fold_overflow_effect(source)
+            if folded_key:
+                folded_effects.setdefault(folded_key, set()).add(canon)
     for row in overflow_rows:
         matches = effects.get(_clean(row.text), set())
+        if len(matches) != 1:
+            matches = folded_effects.get(_fold_overflow_effect(row.text), set())
         if len(matches) == 1:
             row.drink_name, = matches
         elif row.drink_name:
