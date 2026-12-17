@@ -18,6 +18,7 @@ pub mod event;
 pub mod formation;
 pub mod guard;
 pub mod master;
+pub mod ocr_norm;
 pub mod pick;
 pub mod shop_forecast;
 pub mod rating;
@@ -87,4 +88,12 @@ pub use sim::{
     BatchSummary, ChallengeExamBuff, ChallengeLoadout, ChallengeTriggers, CustomCatalog, ProduceRunResult,
     ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout, WeekTrace, compile_gimmicks,
     run_batch, simulate_produce_run, summarize_batch,
+};
+pub use ocr_norm::{
+    IconGlyphOptions, MatchCanonicalOptions, collapse_double_plus, fold_dakuten, fold_jp_ocr,
+    is_aligned_icon_glyph, match_canonical, parse_pct_with_icon, strip_icon_glyphs,
+};
+pub use training_receipt::{
+    TRAINING_SUCCESS_SUFFIX, extract_training_success_lines, group_preview_rows,
+    tokubetsu_card_title, tokubetsu_match_card_title, tokubetsu_option_label,
 };

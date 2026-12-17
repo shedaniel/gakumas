@@ -169,3 +169,212 @@ def test_parse_pct_with_icon():
     assert ocr_norm.parse_pct_with_icon("AB28.9%") is None
     assert ocr_norm.parse_pct_with_icon("128.9%") is None
     assert ocr_norm.parse_pct_with_icon("28.9") is None
+
+
+def test_rust_and_python_ocr_norm_equivalence(monkeypatch):
+    """Rust `gk_py` bindings and pure-Python fallbacks must agree across every helper."""
+    from gk.exam import _rust
+
+    mod = _rust.load()
+    for sym in (
+        "rust_strip_icon_glyphs",
+        "rust_fold_dakuten",
+        "rust_collapse_double_plus",
+        "rust_fold_jp_ocr",
+        "rust_match_canonical",
+        "rust_is_aligned_icon_glyph",
+        "rust_parse_pct_with_icon",
+        "rust_tokubetsu_option_label",
+        "rust_tokubetsu_card_title",
+        "rust_tokubetsu_match_card_title",
+        "rust_group_preview_rows",
+        "rust_extract_training_success_lines",
+    ):
+        assert hasattr(mod, sym), f"missing PyO3 symbol {sym}"
+
+    strip_inputs = [
+        "? 元気追加",
+        "？ 元気追加",
+        "P 集中+ 40",
+        "スキルカード強化 P 追加 70",
+        "削除 ©100",
+        "℗ パラメータ+ 40",
+        "® 集中+",
+        "☃ 強化 100",
+        "○元気+9",
+        "●集中+5",
+        "◎集中+5",
+        "$100",
+        "¥200",
+        "￥200",
+        "😂 好調4ターン",
+        "Ⓟ 70",
+        "PERFECT",
+        "SPレッスン",
+        "UP!",
+        "小悪魔になっちゃえ♪",
+        "♡ハートの合図",
+        "Pドリンク",
+        "© Pドリンク",
+        "P28.9%",
+        "",
+    ]
+    for raw in strip_inputs:
+        for strip_p in (True, False):
+            assert mod.rust_strip_icon_glyphs(raw, strip_p) == ocr_norm._py_strip_icon_glyphs(raw, strip_p=strip_p)
+            assert ocr_norm.strip_icon_glyphs(raw, strip_p=strip_p) == ocr_norm._py_strip_icon_glyphs(raw, strip_p=strip_p)
+
+    # Full kana block U+3040..U+30FF equivalence for fold_dakuten.
+    all_kana = "".join(chr(cp) for cp in range(0x3040, 0x3100))
+    assert mod.rust_fold_dakuten(all_kana) == ocr_norm._py_fold_dakuten(all_kana)
+
+    fold_inputs = [
+        "アドリプ+",
+        "アドリプ++",
+        "アドリプ+++",
+        "スタンドプレ一",
+        "スタンドプレ―",
+        "スタンドプレ—",
+        "「メ二ュー>設定」からいつでも変更できます。",
+        "スキル力ード",
+        "プ口デューサー",
+        "ス夕ミナ",
+        "審查基准",
+        "特别指導",
+        "１ターン",
+        "（SSR）",
+        "ｱﾄﾞﾘﾌﾞ+",
+        "++",
+        "+++",
+        "",
+    ]
+    for raw in fold_inputs:
+        assert mod.rust_collapse_double_plus(raw) == ocr_norm._py_collapse_double_plus(raw)
+        assert mod.rust_fold_jp_ocr(raw) == ocr_norm._py_fold_jp_ocr(raw)
+
+    match_cases = [
+        ("アドリプ++", ["アドリブ", "アドリブ+", "静かな意志+"], {}),
+        ("好調消費1タン", ["好調消費1ターン", "好調消費0ターン", "集中+5"], {}),
+        ("好調消費1タン", ["好調消費0ターン"], {}),
+        ("好調消費1ターン", ["好調消費0ターン"], {"exact_digits": False}),
+        ("アドリブ", ["アドリブ+"], {}),
+        ("アドリブ", ["アドリブ+"], {"preserve_plus": False}),
+        ("ハグ", ["バグ", "パグ"], {}),
+        ("バグ", ["バグ", "パグ"], {}),
+        ("パラメータ-10", ["パラメータ+10"], {}),
+        ("元気の180%", ["元気の180"], {}),
+        ("コスト値-", ["コスト値", "コスト値+"], {}),
+        ("", ["初星水"], {}),
+        ("初星水", [], {}),
+    ]
+    for obs, cands, kw in match_cases:
+        assert mod.rust_match_canonical(obs, cands, **kw) == ocr_norm._py_match_canonical(obs, cands, **kw)
+
+    pct_inputs = ["20.1%", "公28.9%", "A20.1%", "六20.1%", "▲28.9%", "☃28.9%", "P28.9%", "AB28.9%", "128.9%", "28.9", ""]
+    for raw in pct_inputs:
+        assert mod.rust_parse_pct_with_icon(raw) == ocr_norm._py_parse_pct_with_icon(raw)
+
+    # Verify Python fallback path when Rust extension is unavailable.
+    monkeypatch.setattr(ocr_norm, "_rust_fn", lambda _name: None)
+    assert ocr_norm.strip_icon_glyphs("削除 ©100") == "削除100"
+    assert ocr_norm.fold_dakuten("バパハ") == "ハハハ"
+    assert ocr_norm.collapse_double_plus("アドリブ++") == "アドリブ+"
+    assert ocr_norm.fold_jp_ocr("特别指導") == ocr_norm.fold_jp_ocr("特別指導")
+    assert ocr_norm.match_canonical("アドリプ++", ["アドリブ", "アドリブ+"]) == "アドリブ+"
+    assert ocr_norm.parse_pct_with_icon("公28.9%") == 28.9
+    jp_row = El("text", (0.413, 0.485, 0.133, 0.026), "元気+9")
+    shield = El("text", (0.376, 0.488, 0.054, 0.020), "C")
+    assert ocr_norm.is_aligned_icon_glyph(shield, [shield, jp_row])
+
+
+def test_rust_tokubetsu_box_parsers_match_python_and_dec16_golden():
+    """Pure Rust `特別指導` parsers match `training.py` and `training_debit.py` on Dec 16 fixtures."""
+    from gk.agent import training, training_debit
+    from gk.agent.scene import View
+    from gk.exam import _rust
+
+    mod = _rust.load()
+
+    # 1. Option labels with P-coin / icon prefixes and prices.
+    for raw, expected in (
+        ("削除 ©100", "削除"),
+        ("? 元気追加 70", "元気追加"),
+        ("スキルカード強化 P 追加 70", "スキルカード強化追加"),
+        ("☃ 集中+ 40", "集中+"),
+        ("℗ パラメータ+ 40", "パラメータ+"),
+        ("パラメータ上昇回数+ 70", "パラメータ上昇回数+"),
+        ("パラメータ+ ポイント40", "パラメータ+"),
+    ):
+        assert mod.rust_tokubetsu_option_label(raw) == expected
+        assert mod.rust_tokubetsu_option_label(raw) == training.option_label(raw)
+
+    # 2. Card title normalization & catalog matching (dash/arrow/double-plus/small-kana variants).
+    assert mod.rust_tokubetsu_card_title("-呼吸+") == "一呼吸+"
+    assert mod.rust_tokubetsu_card_title("アドリブ++") == "アドリブ+"
+    for noise in ("", "-70", "-70P", "270", "→", "↓", "M", "P"):
+        assert mod.rust_tokubetsu_card_title(noise) is None
+    catalog = ["アドリブ+", "スタンドプレー+", "一呼吸+", "ショット+", "楽観的+"]
+    assert mod.rust_tokubetsu_match_card_title("アドリプ++", catalog) == "アドリブ+"
+    assert mod.rust_tokubetsu_match_card_title("スタンドプレ一+", catalog) == "スタンドプレー+"
+    assert mod.rust_tokubetsu_match_card_title("スタンドプレ―+", catalog) == "スタンドプレー+"
+    assert mod.rust_tokubetsu_match_card_title("-呼吸+", catalog) == "一呼吸+"
+    assert mod.rust_tokubetsu_match_card_title("シヨット+", catalog) == "ショット+"
+    assert mod.rust_tokubetsu_match_card_title("→", catalog) is None
+
+    # 3. Preview row grouping (wrapped 2-line preview text + tall box attachment).
+    wrapped_els = [
+        El("text", (0.35, 0.455, 0.20, 0.025), "上昇回数+"),
+        El("text", (0.35, 0.425, 0.22, 0.025), "パラメータ"),
+        El("text", (0.58, 0.426, 0.06, 0.024), "+6"),
+        El("text", (0.35, 0.488, 0.25, 0.025), "好調4ターン"),
+    ]
+    rust_rows = [[wrapped_els[i].text for i in row] for row in mod.rust_group_preview_rows(wrapped_els)]
+    py_rows = [[e.text for e in row] for row in training.group_preview_rows(wrapped_els)]
+    assert rust_rows == py_rows == [["パラメータ", "+6"], ["上昇回数+"], ["好調4ターン"]]
+
+    tall_els = [
+        El("text", (0.32, 0.420, 0.20, 0.024), "パラメータ"),
+        El("text", (0.53, 0.408, 0.09, 0.048), "+12"),
+        El("text", (0.32, 0.465, 0.26, 0.024), "好調4ターン"),
+        El("text", (0.32, 0.505, 0.16, 0.024), "集中+3"),
+    ]
+    assert [[tall_els[i].text for i in row] for row in mod.rust_group_preview_rows(tall_els)] == [
+        [e.text for e in row] for row in training.group_preview_rows(tall_els)
+    ]
+
+    # 4. Single-line and two-line completion messages (13C suffix-anchored geometry).
+    completion_cases = [
+        [
+            El("text", (0.15, 0.72, 0.70, 0.03), "楽観的+をカスタマイズしました"),
+            El("text", (0.50, 0.08, 0.10, 0.03), "270"),
+        ],
+        [
+            El("text", (0.18, 0.22, 0.44, 0.03), "楽観的+を"),
+            El("text", (0.26, 0.26, 0.30, 0.03), "カスタマイズしました"),
+        ],
+        [
+            El("text", (0.12, 0.20, 0.76, 0.03), "楽観的+"),
+            El("text", (0.30, 0.24, 0.40, 0.03), "をカスタマイズしました"),
+        ],
+        [
+            El("text", (0.15, 0.30, 0.45, 0.03), "楽観的+を"),
+            El("text", (0.78, 0.32, 0.12, 0.03), "270"),
+            El("text", (0.20, 0.34, 0.36, 0.03), "カスタマイズしました"),
+        ],
+        [
+            El("text", (0.18, 0.15, 0.44, 0.03), "楽観的+を"),
+            El("text", (0.20, 0.40, 0.36, 0.03), "カスタマイズしました"),
+        ],
+        [
+            El("text", (0.05, 0.30, 0.20, 0.03), "楽観的+を"),
+            El("text", (0.60, 0.34, 0.35, 0.03), "カスタマイズしました"),
+        ],
+        [
+            El("text", (0.25, 0.74, 0.50, 0.03), "をカスタマイズしました"),
+        ],
+    ]
+    for els in completion_cases:
+        view = View(els, ts=10.0)
+        py_lines = [e.text for e in training_debit._success_lines(view)]
+        assert mod.rust_extract_training_success_lines(view) == py_lines
+        assert mod.rust_extract_training_success_lines(els) == py_lines

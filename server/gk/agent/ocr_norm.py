@@ -1,5 +1,8 @@
 """Unified Japanese OCR normalization, icon-glyph stripping, and bounded canonical matching.
 
+Delegates to the shared Rust implementation in `gk-produce::ocr_norm` via `gk_py` when built,
+falling back to an equivalent pure-Python implementation when the extension is absent.
+
 Never use fuzzy matching (`match_canonical`) for payment totals, balances, or danger dialogs.
 """
 from __future__ import annotations
@@ -36,8 +39,17 @@ _JP_OCR_CONFUSABLES = str.maketrans({
 })
 
 
-def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:
-    """Strip P-coin, currency, stat-badge, and pictogram OCR artifacts while keeping semantic text."""
+def _rust_fn(name: str):
+    """Return a Rust `gk_py` symbol when built and available, else None."""
+    try:
+        from gk.exam import _rust
+
+        return getattr(_rust.load(), name, None)
+    except Exception:  # noqa: BLE001 - pure-Python fallback when extension is absent
+        return None
+
+
+def _py_strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:
     s = unicodedata.normalize("NFKC", text or "").translate(OCR_FIXES)
     s = "".join(
         ch for ch in s
@@ -49,8 +61,15 @@ def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:
     return "".join(s.split())
 
 
-def fold_dakuten(text: str) -> str:
-    """Fold Japanese dakuten/handakuten combining marks (e.g. `プ`/`ブ` -> `フ`) while preserving `+`."""
+def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:
+    """Strip P-coin, currency, stat-badge, and pictogram OCR artifacts while keeping semantic text."""
+    fn = _rust_fn("rust_strip_icon_glyphs")
+    if fn is not None:
+        return fn(text or "", strip_p)
+    return _py_strip_icon_glyphs(text, strip_p=strip_p)
+
+
+def _py_fold_dakuten(text: str) -> str:
     out: list[str] = []
     for ch in text:
         if "\u3040" <= ch <= "\u30ff":
@@ -60,24 +79,46 @@ def fold_dakuten(text: str) -> str:
     return "".join(out)
 
 
+def fold_dakuten(text: str) -> str:
+    """Fold Japanese dakuten/handakuten combining marks (e.g. `プ`/`ブ` -> `フ`) while preserving `+`."""
+    fn = _rust_fn("rust_fold_dakuten")
+    if fn is not None:
+        return fn(text or "")
+    return _py_fold_dakuten(text or "")
+
+
+def _py_collapse_double_plus(text: str) -> str:
+    return _TRAILING_DOUBLE_PLUS_RE.sub("+", text)
+
+
 def collapse_double_plus(text: str) -> str:
     """Collapse battle-OCR trailing `++` to `+`, leaving `+++` intact as invalid."""
-    return _TRAILING_DOUBLE_PLUS_RE.sub("+", text)
+    fn = _rust_fn("rust_collapse_double_plus")
+    if fn is not None:
+        return fn(text or "")
+    return _py_collapse_double_plus(text or "")
+
+
+def _py_fold_jp_ocr(text: str) -> str:
+    s = norm(text or "")
+    s = _py_fold_dakuten(s)
+    s = s.translate(_JP_OCR_CONFUSABLES)
+    return _py_collapse_double_plus(s)
 
 
 def fold_jp_ocr(text: str) -> str:
     """NFKC + OCR kanji fixes + dakuten/handakuten folding + JP confusables + trailing `++` -> `+`."""
-    s = norm(text or "")
-    s = fold_dakuten(s)
-    s = s.translate(_JP_OCR_CONFUSABLES)
-    return collapse_double_plus(s)
+    fn = _rust_fn("rust_fold_jp_ocr")
+    if fn is not None:
+        return fn(text or "")
+    return _py_fold_jp_ocr(text)
 
 
 def _trailing_plus(text: str) -> int:
     return len(text) - len(text.rstrip("+"))
 
 
-def match_canonical(
+def _py_match_canonical(
     observed: str,
     candidates: Iterable[str],
     *,
@@ -86,12 +127,8 @@ def match_canonical(
     exact_digits: bool = True,
     preserve_plus: bool = True,
 ) -> str | None:
-    """Resolve `observed` against canonical `candidates` with digit-strict unique-margin matching.
-
-    Never call on payment totals, balances, or danger dialogs.
-    """
-    obs_raw = collapse_double_plus(norm(observed or ""))
-    obs_folded = fold_jp_ocr(observed or "")
+    obs_raw = _py_collapse_double_plus(norm(observed or ""))
+    obs_folded = _py_fold_jp_ocr(observed or "")
     if not obs_raw or not obs_folded:
         return None
     unique: list[str] = []
@@ -104,7 +141,7 @@ def match_canonical(
     if not unique:
         return None
 
-    exact_raw = [c for c in unique if collapse_double_plus(norm(c)) == obs_raw]
+    exact_raw = [c for c in unique if _py_collapse_double_plus(norm(c)) == obs_raw]
     if len(exact_raw) == 1:
         return exact_raw[0]
     if len(exact_raw) > 1:
@@ -120,8 +157,8 @@ def match_canonical(
 
     scored: list[tuple[float, str]] = []
     for cand in unique:
-        c_raw = collapse_double_plus(norm(cand))
-        c_folded = fold_jp_ocr(cand)
+        c_raw = _py_collapse_double_plus(norm(cand))
+        c_folded = _py_fold_jp_ocr(cand)
         if not c_folded:
             continue
         if preserve_plus and _trailing_plus(c_folded) != obs_plus:
@@ -151,7 +188,41 @@ def match_canonical(
     return best_cand
 
 
-def is_aligned_icon_glyph(
+def match_canonical(
+    observed: str,
+    candidates: Iterable[str],
+    *,
+    min_similarity: float = 0.80,
+    min_margin: float = 0.08,
+    exact_digits: bool = True,
+    preserve_plus: bool = True,
+) -> str | None:
+    """Resolve `observed` against canonical `candidates` with digit-strict unique-margin matching.
+
+    Never call on payment totals, balances, or danger dialogs.
+    """
+    fn = _rust_fn("rust_match_canonical")
+    if fn is not None:
+        cand_list = [c for c in candidates if isinstance(c, str)]
+        return fn(
+            observed or "",
+            cand_list,
+            min_similarity=min_similarity,
+            min_margin=min_margin,
+            exact_digits=exact_digits,
+            preserve_plus=preserve_plus,
+        )
+    return _py_match_canonical(
+        observed,
+        candidates,
+        min_similarity=min_similarity,
+        min_margin=min_margin,
+        exact_digits=exact_digits,
+        preserve_plus=preserve_plus,
+    )
+
+
+def _py_is_aligned_icon_glyph(
     el,
     peers,
     *,
@@ -162,10 +233,6 @@ def is_aligned_icon_glyph(
     allow_after: bool = False,
     max_gap_ratio: float = 1.2,
 ) -> bool:
-    """True for a tiny stateless icon glyph (e.g. '😂', 'C', 'M') aligned next to Japanese text.
-
-    Rejects currency `'P'` by default, digits, signs, Japanese text, and unaligned standalone tokens.
-    """
     if el.kind != "text" or el.state:
         return False
     if min_x is not None and el.box[0] < min_x:
@@ -196,8 +263,54 @@ def is_aligned_icon_glyph(
     return False
 
 
-def parse_pct_with_icon(text: str) -> float | None:
-    """Parse a `DD.D%` rate allowing at most one leading icon glyph (`公28.9%`, `A20.1%`, `▲28.9%`)."""
-    cleaned = strip_icon_glyphs(text, strip_p=False)
+def is_aligned_icon_glyph(
+    el,
+    peers,
+    *,
+    min_x: float | None = None,
+    max_width: float | None = None,
+    max_height: float | None = None,
+    exclude: frozenset[str] = frozenset("Pp"),
+    allow_after: bool = False,
+    max_gap_ratio: float = 1.2,
+) -> bool:
+    """True for a tiny stateless icon glyph (e.g. '😂', 'C', 'M') aligned next to Japanese text.
+
+    Rejects currency `'P'` by default, digits, signs, Japanese text, and unaligned standalone tokens.
+    """
+    fn = _rust_fn("rust_is_aligned_icon_glyph")
+    if fn is not None:
+        return fn(
+            el,
+            peers,
+            min_x=min_x,
+            max_width=max_width,
+            max_height=max_height,
+            exclude=exclude,
+            allow_after=allow_after,
+            max_gap_ratio=max_gap_ratio,
+        )
+    return _py_is_aligned_icon_glyph(
+        el,
+        peers,
+        min_x=min_x,
+        max_width=max_width,
+        max_height=max_height,
+        exclude=exclude,
+        allow_after=allow_after,
+        max_gap_ratio=max_gap_ratio,
+    )
+
+
+def _py_parse_pct_with_icon(text: str) -> float | None:
+    cleaned = _py_strip_icon_glyphs(text, strip_p=False)
     m = _PCT_RATE_RE.fullmatch(cleaned)
     return float(m[1]) if m else None
+
+
+def parse_pct_with_icon(text: str) -> float | None:
+    """Parse a `DD.D%` rate allowing at most one leading icon glyph (`公28.9%`, `A20.1%`, `▲28.9%`)."""
+    fn = _rust_fn("rust_parse_pct_with_icon")
+    if fn is not None:
+        return fn(text or "")
+    return _py_parse_pct_with_icon(text)

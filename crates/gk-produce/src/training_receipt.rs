@@ -1,9 +1,13 @@
 //! A quoted transition is an expectation, never proof that an edit succeeded.
 //! The desktop controller separately binds the campaign, tile, previous receipt,
 //! before/after frames and a single-use execution token.
-use crate::guard::{SceneItem, norm_guard_text as norm};
+use crate::guard::{ElementInput, SceneItem, norm_guard_text as norm};
+use crate::ocr_norm::{collapse_double_plus, fold_jp_ocr, norm_ocr, strip_icon_glyphs};
 use crate::sim::CustomCatalog;
 use serde::Deserialize;
+
+/// Suffix of the `特別指導` customization completion popup message.
+pub const TRAINING_SUCCESS_SUFFIX: &str = "をカスタマイズしました";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -436,4 +440,497 @@ pub(crate) fn verified(
             .all(|p| p[0].0.centre()[0] < p[1].0.centre()[0])
             && row.iter().map(|(_, t)| t.as_str()).collect::<String>() == norm(line)
     })
+}
+
+// ───────────────────────────── pure 特別指導 box parsers ─────────────────────────────
+
+/// Drop the price and P-coin/icon glyph from a `特別指導` option label while keeping
+/// the effect text, sign, and any explicit level.
+///
+/// Mirrors `server/gk/agent/training.py:option_label`.
+pub fn tokubetsu_option_label(text: &str) -> String {
+    let cleaned = strip_icon_glyphs(text, true);
+    let without_digits = cleaned.trim_end_matches(|c: char| c.is_ascii_digit());
+    if without_digits.len() < cleaned.len() {
+        without_digits
+            .strip_suffix("ポイント")
+            .unwrap_or(without_digits)
+            .to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn is_jp_char(c: char) -> bool {
+    ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+}
+
+fn fold_small_kana(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'ァ' => 'ア',
+            'ィ' => 'イ',
+            'ゥ' => 'ウ',
+            'ェ' => 'エ',
+            'ォ' => 'オ',
+            'ャ' => 'ヤ',
+            'ュ' => 'ユ',
+            'ョ' => 'ヨ',
+            'ッ' => 'ツ',
+            _ => c,
+        })
+        .collect()
+}
+
+/// Normalize a candidate `特別指導` card title read from OCR without a catalog.
+///
+/// Repairs a leading horizontal stroke misread as `'-'`/`'−'` before Japanese text
+/// (e.g. `"-呼吸+"` -> `"一呼吸+"`), collapses trailing `++` -> `+`, and rejects empty
+/// strings, prices/debits, ratios, arrows, and single-letter stat icons.
+pub fn tokubetsu_card_title(text: &str) -> Option<String> {
+    let cleaned = norm_ocr(text);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let fixed = if let Some(rest) = cleaned
+        .strip_prefix('-')
+        .or_else(|| cleaned.strip_prefix('−'))
+    {
+        if rest.chars().next().is_some_and(is_jp_char) {
+            format!("一{rest}")
+        } else {
+            cleaned
+        }
+    } else {
+        cleaned
+    };
+    let collapsed = collapse_double_plus(&fixed);
+    if collapsed.is_empty() {
+        return None;
+    }
+    // Reject pure numbers, signed debits (`-70`, `-70P`), and `N/M` ratios.
+    let debit_body = collapsed
+        .strip_prefix('-')
+        .or_else(|| collapsed.strip_prefix('−'))
+        .unwrap_or(&collapsed);
+    let debit_num = debit_body.strip_suffix('P').unwrap_or(debit_body);
+    if !debit_num.is_empty() && debit_num.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if let Some((a, b)) = collapsed.split_once('/') {
+        if !a.is_empty()
+            && !b.is_empty()
+            && a.bytes().all(|x| x.is_ascii_digit())
+            && b.bytes().all(|x| x.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+    let has_jp = collapsed.chars().any(is_jp_char);
+    let ascii_alpha_count = collapsed
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .count();
+    if !has_jp && ascii_alpha_count < 2 {
+        return None;
+    }
+    Some(collapsed)
+}
+
+/// Resolve an OCR'd `特別指導` card title against a candidate card catalog.
+///
+/// Mirrors `server/gk/agent/training.py:card_title` (leading `'-'` -> `'一'`,
+/// exact normalized match first, then unique `fold_jp_ocr` + small-kana folded match).
+pub fn tokubetsu_match_card_title<S: AsRef<str>>(
+    text: &str,
+    candidates: &[S],
+) -> Option<String> {
+    let cleaned = tokubetsu_card_title(text)?;
+    let exact: Vec<&str> = candidates
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|c| collapse_double_plus(&norm_ocr(c)) == cleaned)
+        .collect();
+    if exact.len() == 1 {
+        return Some(exact[0].to_string());
+    }
+    if exact.len() > 1 {
+        return None;
+    }
+    let folded = fold_small_kana(&fold_jp_ocr(&cleaned));
+    let matches: Vec<&str> = candidates
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|c| fold_small_kana(&fold_jp_ocr(&norm_ocr(c))) == folded)
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0].to_string())
+    } else {
+        None
+    }
+}
+
+/// Group preview text boxes into top-to-bottom visual rows, sorted left-to-right,
+/// returning indices into `boxes`.
+///
+/// Mirrors `server/gk/agent/training.py:group_preview_rows` (median line height `typ_h`,
+/// `<= 1.6 * typ_h` normal row pass with horizontal overlap splitting, tall-box vertical
+/// overlap attachment, final row sort by median `cy` and element sort by `cx`).
+pub fn group_preview_rows(boxes: &[ElementInput]) -> Vec<Vec<usize>> {
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let rects: Vec<[f64; 4]> = boxes
+        .iter()
+        .map(|el| el.box_or_default().map(f64::from))
+        .collect();
+    let centres: Vec<[f64; 2]> = rects
+        .iter()
+        .map(|&[x, y, w, h]| [x + w / 2.0, y + h / 2.0])
+        .collect();
+
+    let mut heights: Vec<f64> = rects.iter().map(|r| r[3]).collect();
+    heights.sort_by(f64::total_cmp);
+    let typ_h = heights[(heights.len() - 1) / 2];
+
+    let mut normal: Vec<usize> = Vec::new();
+    let mut tall: Vec<usize> = Vec::new();
+    for (idx, r) in rects.iter().enumerate() {
+        if r[3] <= 1.6 * typ_h {
+            normal.push(idx);
+        } else {
+            tall.push(idx);
+        }
+    }
+    if normal.is_empty() {
+        normal = (0..boxes.len()).collect();
+        tall.clear();
+    }
+
+    let x_overlaps = |row: &[usize], el: usize| -> bool {
+        let ex0 = rects[el][0];
+        let ew = rects[el][2];
+        let ex1 = ex0 + ew;
+        row.iter().any(|&p| {
+            let px0 = rects[p][0];
+            let pw = rects[p][2];
+            let px1 = px0 + pw;
+            px1.min(ex1) - px0.max(ex0) > 0.15 * pw.min(ew)
+        })
+    };
+
+    normal.sort_by(|&a, &b| {
+        centres[a][1]
+            .total_cmp(&centres[b][1])
+            .then_with(|| centres[a][0].total_cmp(&centres[b][0]))
+    });
+
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for e in normal {
+        let start_new = match rows.last() {
+            None => true,
+            Some(last) => {
+                let first = last[0];
+                (centres[e][1] - centres[first][1]).abs() > rects[first][3].max(rects[e][3]) / 2.0
+                    || x_overlaps(last, e)
+            }
+        };
+        if start_new {
+            rows.push(Vec::new());
+        }
+        rows.last_mut().unwrap().push(e);
+    }
+
+    tall.sort_by(|&a, &b| {
+        centres[a][1]
+            .total_cmp(&centres[b][1])
+            .then_with(|| centres[a][0].total_cmp(&centres[b][0]))
+    });
+
+    for el in tall {
+        let etop = rects[el][1];
+        let ebot = etop + rects[el][3];
+        let ecy = centres[el][1];
+        let mut best_idx: Option<usize> = None;
+        let mut best_score: Option<(f64, f64)> = None;
+        for (idx, row) in rows.iter().enumerate() {
+            if x_overlaps(row, el) {
+                continue;
+            }
+            let rtop = row.iter().map(|&p| rects[p][1]).fold(f64::INFINITY, f64::min);
+            let rbot = row
+                .iter()
+                .map(|&p| rects[p][1] + rects[p][3])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let v_ov = ebot.min(rbot) - etop.max(rtop);
+            if v_ov <= 0.0 {
+                continue;
+            }
+            let rcy = row.iter().map(|&p| centres[p][1]).sum::<f64>() / (row.len() as f64);
+            let align_err = (ebot - rbot)
+                .abs()
+                .min((etop - rtop).abs())
+                .min((ecy - rcy).abs());
+            let score = (v_ov / (rbot - rtop).max(1e-6), -align_err);
+            let better = match best_score {
+                None => true,
+                Some(cur) => score
+                    .0
+                    .total_cmp(&cur.0)
+                    .then_with(|| score.1.total_cmp(&cur.1))
+                    .is_gt(),
+            };
+            if better {
+                best_idx = Some(idx);
+                best_score = Some(score);
+            }
+        }
+        if let Some(idx) = best_idx {
+            rows[idx].push(el);
+        } else {
+            rows.push(vec![el]);
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        let mut a_ys: Vec<f64> = a.iter().map(|&p| centres[p][1]).collect();
+        let mut b_ys: Vec<f64> = b.iter().map(|&p| centres[p][1]).collect();
+        a_ys.sort_by(f64::total_cmp);
+        b_ys.sort_by(f64::total_cmp);
+        a_ys[a_ys.len() / 2].total_cmp(&b_ys[b_ys.len() / 2])
+    });
+
+    for row in &mut rows {
+        row.sort_by(|&a, &b| centres[a][0].total_cmp(&centres[b][0]));
+    }
+    rows
+}
+
+/// Extract single-line or vertically wrapped `…をカスタマイズしました` completion messages
+/// using suffix-anchored adjacent-line geometry without hardcoded vertical bands.
+///
+/// Mirrors `server/gk/agent/training_debit.py:_success_lines`.
+pub fn extract_training_success_lines(elements: &[ElementInput]) -> Vec<String> {
+    let single_hits: Vec<String> = elements
+        .iter()
+        .map(|e| norm_ocr(&e.text))
+        .filter(|t| t.ends_with(TRAINING_SUCCESS_SUFFIX) && t != TRAINING_SUCCESS_SUFFIX)
+        .collect();
+    if !single_hits.is_empty() {
+        return single_hits;
+    }
+
+    let mut texts: Vec<(&ElementInput, String)> = elements
+        .iter()
+        .filter(|e| e.kind == "text")
+        .filter_map(|e| {
+            let t = norm_ocr(&e.text);
+            (!t.is_empty()).then_some((e, t))
+        })
+        .collect();
+    texts.sort_by(|(a, _), (b, _)| {
+        let [acx, acy] = a.centre();
+        let [bcx, bcy] = b.centre();
+        acy.total_cmp(&bcy).then_with(|| acx.total_cmp(&bcx))
+    });
+
+    let mut out: Vec<String> = Vec::new();
+    for (i, (b, tb)) in texts.iter().enumerate() {
+        if !TRAINING_SUCCESS_SUFFIX.ends_with(tb.as_str()) {
+            continue;
+        }
+        let [bx, _by, bw, bh] = b.box_or_default().map(f64::from);
+        let b_left = bx;
+        let b_right = bx + bw;
+        let b_cy = b.centre()[1];
+        for (a, ta) in texts[..i].iter().rev() {
+            let [ax, _ay, aw, ah] = a.box_or_default().map(f64::from);
+            let dy = b_cy - a.centre()[1];
+            let line_h = ah.max(bh);
+            if line_h <= 0.0 || !(dy > 0.0 && dy <= line_h * 2.5) {
+                continue;
+            }
+            let a_left = ax;
+            let a_right = ax + aw;
+            if a_right.min(b_right) < a_left.max(b_left) {
+                continue;
+            }
+            let joined = format!("{ta}{tb}");
+            if joined.ends_with(TRAINING_SUCCESS_SUFFIX) && joined != TRAINING_SUCCESS_SUFFIX {
+                out.push(joined);
+                break;
+            }
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+
+    elements
+        .iter()
+        .map(|e| norm_ocr(&e.text))
+        .filter(|t| t == TRAINING_SUCCESS_SUFFIX)
+        .collect()
+}
+
+#[cfg(test)]
+mod parser_tests {
+    use super::*;
+
+    #[test]
+    fn tokubetsu_option_label_strips_p_coin_and_price_suffixes() {
+        assert_eq!(tokubetsu_option_label("? 元気追加 70"), "元気追加");
+        assert_eq!(
+            tokubetsu_option_label("スキルカード強化 P 追加 70"),
+            "スキルカード強化追加"
+        );
+        assert_eq!(tokubetsu_option_label("削除 ©100"), "削除");
+        assert_eq!(tokubetsu_option_label("☃ 集中+ 40"), "集中+");
+        assert_eq!(tokubetsu_option_label("℗ パラメータ+ 40"), "パラメータ+");
+        assert_eq!(
+            tokubetsu_option_label("パラメータ上昇回数+ 70"),
+            "パラメータ上昇回数+"
+        );
+        assert_eq!(tokubetsu_option_label("パラメータ+ ポイント40"), "パラメータ+");
+        assert_eq!(tokubetsu_option_label("® 集中+"), "集中+");
+        assert_eq!(tokubetsu_option_label("Ⓟ 好調+ 40"), "好調+");
+    }
+
+    #[test]
+    fn tokubetsu_card_title_normalizes_dec16_variants_and_rejects_noise() {
+        // Leading horizontal stroke misread as '-' or '−' before JP text
+        assert_eq!(tokubetsu_card_title("-呼吸+").as_deref(), Some("一呼吸+"));
+        assert_eq!(tokubetsu_card_title("−生懸命+").as_deref(), Some("一生懸命+"));
+        // Trailing '++' collapsed to '+'
+        assert_eq!(tokubetsu_card_title("アドリブ++").as_deref(), Some("アドリブ+"));
+        // Non-title UI tokens rejected
+        for noise in ["", "   ", "-70", "-70P", "−40", "270", "1/3", "→", "↓", "M", "C", "P", "©"] {
+            assert_eq!(tokubetsu_card_title(noise), None, "noise={noise:?}");
+        }
+        // English card titles still accepted
+        assert_eq!(tokubetsu_card_title("POW!+").as_deref(), Some("POW!+"));
+
+        // Catalog resolution handles dakuten, dash variants ('ー'/'―'/'一'), small kana, and '++'
+        let catalog = ["アドリブ+", "スタンドプレー+", "一呼吸+", "ショット+", "楽観的+"];
+        assert_eq!(
+            tokubetsu_match_card_title("アドリプ++", &catalog).as_deref(),
+            Some("アドリブ+")
+        );
+        assert_eq!(
+            tokubetsu_match_card_title("スタンドプレ一+", &catalog).as_deref(),
+            Some("スタンドプレー+")
+        );
+        assert_eq!(
+            tokubetsu_match_card_title("スタンドプレ―+", &catalog).as_deref(),
+            Some("スタンドプレー+")
+        );
+        assert_eq!(
+            tokubetsu_match_card_title("-呼吸+", &catalog).as_deref(),
+            Some("一呼吸+")
+        );
+        assert_eq!(
+            tokubetsu_match_card_title("シヨット+", &catalog).as_deref(),
+            Some("ショット+")
+        );
+        assert_eq!(tokubetsu_match_card_title("→", &catalog), None);
+    }
+
+    #[test]
+    fn group_preview_rows_handles_wrapped_two_line_preview_and_tall_fragments() {
+        // Dec 16 wrapped 2-line preview text (`パラメータ上昇回数+` / effect fragments)
+        let elems = vec![
+            ElementInput::with_box("text", "上昇回数+", [0.35, 0.455, 0.20, 0.025]),
+            ElementInput::with_box("text", "パラメータ", [0.35, 0.425, 0.22, 0.025]),
+            ElementInput::with_box("text", "+6", [0.58, 0.426, 0.06, 0.024]),
+            ElementInput::with_box("text", "好調4ターン", [0.35, 0.488, 0.25, 0.025]),
+        ];
+        let rows = group_preview_rows(&elems);
+        assert_eq!(rows, vec![vec![1, 2], vec![0], vec![3]]);
+        let joined: Vec<String> = rows
+            .iter()
+            .map(|r| r.iter().map(|&i| elems[i].text.as_str()).collect())
+            .collect();
+        assert_eq!(joined, vec!["パラメータ+6", "上昇回数+", "好調4ターン"]);
+
+        // Tall bounding box (> 1.6 * typ_h) attaches to its vertically aligned non-overlapping row
+        let with_tall = vec![
+            ElementInput::with_box("text", "パラメータ", [0.32, 0.420, 0.20, 0.024]),
+            ElementInput::with_box("text", "+12", [0.53, 0.408, 0.09, 0.048]), // tall = 2.0 * typ_h
+            ElementInput::with_box("text", "好調4ターン", [0.32, 0.465, 0.26, 0.024]),
+            ElementInput::with_box("text", "集中+3", [0.32, 0.505, 0.16, 0.024]),
+        ];
+        let tall_rows = group_preview_rows(&with_tall);
+        assert_eq!(tall_rows, vec![vec![0, 1], vec![2], vec![3]]);
+
+        assert!(group_preview_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn extract_training_success_lines_single_and_two_line_dec16_fixtures() {
+        // 1. Single-line completion message
+        let single = vec![
+            ElementInput::with_box("text", "楽観的+をカスタマイズしました", [0.15, 0.72, 0.70, 0.03]),
+            ElementInput::with_box("text", "270", [0.50, 0.08, 0.10, 0.03]),
+            ElementInput::with_box("text", "-70", [0.08, 0.05, 0.10, 0.03]),
+        ];
+        assert_eq!(
+            extract_training_success_lines(&single),
+            vec!["楽観的+をカスタマイズしました"]
+        );
+
+        // 2. High-Y shifted two-line split inside suffix ("を" + "カスタマイズしました")
+        let shifted_split = vec![
+            ElementInput::with_box("text", "楽観的+を", [0.18, 0.22, 0.44, 0.03]),
+            ElementInput::with_box("text", "カスタマイズしました", [0.26, 0.26, 0.30, 0.03]),
+        ];
+        assert_eq!(
+            extract_training_success_lines(&shifted_split),
+            vec!["楽観的+をカスタマイズしました"]
+        );
+
+        // 3. High-Y shifted two-line split right before suffix ("楽観的+" + "をカスタマイズしました")
+        let shifted_exact = vec![
+            ElementInput::with_box("text", "楽観的+", [0.12, 0.20, 0.76, 0.03]),
+            ElementInput::with_box("text", "をカスタマイズしました", [0.30, 0.24, 0.40, 0.03]),
+        ];
+        assert_eq!(
+            extract_training_success_lines(&shifted_exact),
+            vec!["楽観的+をカスタマイズしました"]
+        );
+
+        // 4. Interleaved unrelated element in another column does not break pairing
+        let interleaved = vec![
+            ElementInput::with_box("text", "楽観的+を", [0.15, 0.30, 0.45, 0.03]),
+            ElementInput::with_box("text", "270", [0.78, 0.32, 0.12, 0.03]),
+            ElementInput::with_box("text", "カスタマイズしました", [0.20, 0.34, 0.36, 0.03]),
+        ];
+        assert_eq!(
+            extract_training_success_lines(&interleaved),
+            vec!["楽観的+をカスタマイズしました"]
+        );
+
+        // 5. Distant lines (> 2.5 * line_h) or non-overlapping columns must NOT pair
+        let too_far = vec![
+            ElementInput::with_box("text", "楽観的+を", [0.18, 0.15, 0.44, 0.03]),
+            ElementInput::with_box("text", "カスタマイズしました", [0.20, 0.40, 0.36, 0.03]),
+        ];
+        assert!(extract_training_success_lines(&too_far).is_empty());
+
+        let other_col = vec![
+            ElementInput::with_box("text", "楽観的+を", [0.05, 0.30, 0.20, 0.03]),
+            ElementInput::with_box("text", "カスタマイズしました", [0.60, 0.34, 0.35, 0.03]),
+        ];
+        assert!(extract_training_success_lines(&other_col).is_empty());
+
+        // 6. Bare suffix fallback when card title was not read
+        let bare = vec![ElementInput::with_box(
+            "text",
+            "をカスタマイズしました",
+            [0.25, 0.74, 0.50, 0.03],
+        )];
+        assert_eq!(
+            extract_training_success_lines(&bare),
+            vec!["をカスタマイズしました"]
+        );
+    }
 }
