@@ -139,7 +139,7 @@ def _allowed(elements, *, full=False):
 def _image(path, frame, *, full=False, fmt=None):
     if frame is None or frame.ndim != 3 or frame.shape[2] != 3 or frame.nbytes > 4 * IMAGE_CAP:
         return None
-    chosen = fmt or image_format(full=full)
+    chosen = fmt or ("jpeg" if path.suffix.lower() in (".jpg", ".jpeg") else "png")
     if chosen == "jpeg":
         ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
     else:
@@ -170,7 +170,7 @@ def perception_image(data, request, scene, frame):
             return None
         fmt = image_format(full=full)
         ext = "jpg" if fmt == "jpeg" else "png"
-        result = _image(folder / f"scene-{slot:03}.{ext}", frame, full=full, fmt=fmt)
+        result = _image(folder / f"scene-{slot:03}.{ext}", frame, **({"full": True} if full else {}))
         if result:
             return dict(result, ts=scene["ts"], run_id=name)
     except Exception:
@@ -439,10 +439,10 @@ class Recorder:
 
     def _save_hud(self, index, frame, captured):
         try:
-            fmt = image_format(full=self.full)
-            ext = "jpg" if fmt == "jpeg" else "png"
+            raw = (os.getenv("GK_PRODUCE_EVIDENCE_FORMAT") or "auto").strip().lower()
+            ext = "jpg" if raw in ("jpeg", "jpg") else "png"
             path = self.folder / f"hud-{index:03}.{ext}"
-            image = _image(path, frame, full=self.full, fmt=fmt)
+            image = _image(path, frame, full=True) if self.full else _image(path, frame)
             if not image:
                 self.omitted["hud_encode"] += 1
             self._emit("hud_image", captured=captured, image=image)
