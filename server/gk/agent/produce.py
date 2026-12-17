@@ -1248,6 +1248,10 @@ def inspect_produce_screen(
             kind = "lobby"
             cues = ("プロデュース",)
             summary = "home / produce lobby"
+    if not danger.dangerous and _has_system_interrupt_text(v) and (kind == "event_choice" or v.dialog is not None):
+        kind = "unknown"
+        cues = ("system_interrupt",)
+        summary = "system interruption modal"
     return ScreenInfo(
         kind=kind,
         danger=danger,
@@ -8976,12 +8980,27 @@ def _has_loading_text(v: View) -> bool:
     )
 
 
+_INTERRUPT_DASH_TRANS = str.maketrans({
+    "-": "ー",
+    "−": "ー",
+    "―": "ー",
+    "ｰ": "ー",
+    "─": "ー",
+    "—": "ー",
+})
+
+
+def _fold_interrupt_dashes(text: str) -> str:
+    """Normalize prolonged-sound-mark OCR lookalikes (`-`, `−`, `―`, `ｰ`, `─`, `—`) to `ー`."""
+    return text.translate(_INTERRUPT_DASH_TRANS)
+
+
 def _has_system_interrupt_text(v: View) -> bool:
     """Return True when `v` shows a server/date interruption (`データ更新`, `通信エラー`, `日付変更`)."""
     if not v.elements:
         return False
     return any(
-        any(tok in _clean(e.text) for tok in _SYSTEM_INTERRUPT_MARKERS)
+        any(tok in _fold_interrupt_dashes(_clean(e.text)) for tok in _SYSTEM_INTERRUPT_MARKERS)
         for e in v.elements
     )
 

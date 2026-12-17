@@ -6375,6 +6375,30 @@ def test_actions_close_dialog_handles_data_update_to_title(monkeypatch):
         assert "タイトルへ" in r.taps[0][0]
 
 
+def test_system_interrupt_comm_error_hyphen_never_misclassifies_as_event_choice():
+    """Live regression (`20261217-105937`): `通信エラ-` (hyphen lookalike) with `× タイトルヘ`
+    must be recognized as a system interrupt and classify as `unknown` with no planned tap, never `event_choice`.
+    """
+    v = _view(
+        _el("dialog", "通信エラ-", 0.037, 0.7073, 0.9259, 0.199),
+        _el("button", "通信エラ-", 0.037, 0.7073, 0.7667, 0.049, state="secondary"),
+        _el("button", "× タイトルヘ", 0.3222, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("text", "別の端末でログインされたか、アクセストークンの有効", 0.0759, 0.7812, 0.8426, 0.0271),
+        _el("text", "期限が切れたため、タイトルへ戻ります。", 0.0741, 0.8104, 0.6278, 0.0271),
+        ts=100.0,
+    )
+    assert produce._has_system_interrupt_text(v) is True
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "unknown"
+    assert info.cues == ("system_interrupt",)
+    assert info.summary == "system interruption modal"
+    rep = produce.scout_scene(v)
+    assert rep["screen"] == "unknown"
+    assert rep["planned_tap"] is None
+    for dash in ("-", "−", "―", "ｰ", "─", "—"):
+        assert produce._has_system_interrupt_text(_view(_el("text", f"通信エラ{dash}", 0.2, 0.4))) is True
+
+
 def test_hif_and_nia_scenario_carousel_switches_toward_hajime_never_taps_header():
     """Live ADB regression: H.I.F (`初星アイドルフェスティバル`) and N.I.A scenario carousel
     screens with top-left `プロデュース` header must classify as `scenario_select` (never `lobby`)
