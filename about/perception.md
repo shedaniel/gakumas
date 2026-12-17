@@ -6,17 +6,18 @@ The agent never reads game memory or intercepts network traffic. Everything it k
 
 ## Frame grabbing & settle detection
 
-`gk-perception` grabs lossless BGR frames straight from the X11 game window (~9–28 ms per grab, synchronized with `gk-gamehost`'s live `capture.region` updates so window resizes never leave stale crops). It samples every 0.25 s and triggers a full scene read once the image settles and differs from the previous read, or every 15 s on a still screen so timers and red notification badges stay fresh.
+`gk-perception` grabs lossless BGR frames straight from the Android ADB frame socket (~5 ms median) or X11 game window (~9–28 ms per grab, synchronized with `gk-gamehost`'s live `capture.region` updates so window resizes never leave stale crops). It samples every 0.10 s (`GRAB_EVERY = 0.10`), wakes immediately on `perceive` requests via an `asyncio.Event`, and triggers a scene read once the image settles and differs from the previous read—or every 15 s on a still screen so timers and red notification badges stay fresh.
 
-Because 3D idol animations keep the background moving even when the UI is idle, settle detection uses tiered thresholds—and in battles, where the stage and glowing HUD **never** hold still, the battle loop relies on targeted HUD reads plus two proven pixel invariants (the white `SKIP` text row and a selected card's detail-panel left margin).
+Because 3D idol animations keep the background moving even when the UI is idle, settle detection uses tiered thresholds (`1.5 s` calm / `3.0 s` restless for idle background watches, tightened to `0.40 s` calm / `1.5 s` restless when an action explicitly requests `perceive`)—and in battles, where the stage and glowing HUD **never** hold still, the battle loop relies on targeted HUD reads plus two proven pixel invariants (the white `SKIP` text row and a selected card's detail-panel left margin). When a forced `perceive` sees a frame with bit-exact pixel parity and unchanged P図鑑 catalogue state, perception reuses a deep-copied cached scene (skipping OCR, YOLO detection, and tile naming while still writing any requested `produce_evidence` frame receipt). Blank/black transition frames also skip the ~380 ms local CPU YOLO pass.
 
 ## OCR & optional Mac helper
 
 Text reading is the heaviest part of perception:
 
-- **Engine:** PP-OCRv5 mobile via RapidOCR on OpenVINO (CPU) locally, or ONNX Runtime on an optional Apple Silicon Mac helper (`gk-ocr` on `:7001`, enabled via `GK_OCR_URL`).
-- **Pixel-exact crop cache:** Because the game renders UI labels pixel-for-pixel identically, each recogniser caches up to 5,000 text crops by exact pixel bytes. A known screen reads in **~90 ms** on an M2 Pro (~0.5 s locally); an uncached screen takes ~450 ms on the Mac (1.5–4 s locally).
-- **Graceful fallback:** If the Mac helper fails or takes more than 8 s, `Reader` transparently falls back to local OCR for 60 s and then probes the Mac again.
+- **Engine:** PP-OCRv5 mobile via RapidOCR on OpenVINO (CPU) locally, or ONNX Runtime on an optional Apple Silicon Mac helper (`gk-ocr` on `:7001`, enabled via `GK_OCR_URL`, with optional per-session thread tuning via `GK_OCR_THREADS`).
+- **Lossless BMP + HTTP Keep-Alive transport:** `Reader` sends lossless BMP frames by default (`GK_OCR_FORMAT=bmp`, ~50× faster CPU encode than PNG-c1 with 100% bit-exact OCR & cache parity; `png` is optional and lossy JPEG is rejected) over thread-local persistent HTTP/1.1 Keep-Alive connections (`GK_OCR_KEEPALIVE=60` s on `gk-ocr`), transparently reconnecting once if an idle socket drops. Callers that only need text can pass `ocr_only=True` (`/recognise?ocr_only=1`) to skip UI chrome vision on both remote and local reads.
+- **Shared pixel-exact crop cache:** Because the game renders UI labels pixel-for-pixel identically, `gk-ocr` workers share one lock-protected 5,000-entry text crop cache keyed by exact pixel bytes (locking only cache metadata, never inference). A known screen reads in **~90 ms** on an M2 Pro (~0.5 s locally); an uncached screen takes ~450 ms on the Mac (1.5–4 s locally).
+- **Graceful fallback:** If the Mac helper fails (after a single stale-socket retry) or takes more than 8 s, `Reader` transparently falls back to local OCR for 60 s and then probes the Mac again.
 - **OCR cleanup:** `scene.py` and `effects.py` normalize common Japanese/Chinese OCR confusions (e.g., `費`/`値`/`増`/`強` simplified variants, `夕` for `タ`, dropped decimal points, stray inline icon glyphs).
 
 ## Generic UI elements, tiles & YOLO11s icons

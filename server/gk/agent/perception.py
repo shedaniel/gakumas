@@ -6,6 +6,8 @@ differs from the last one read or that one is getting old, it runs the recognise
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
 import json
 import logging
 import time
@@ -24,12 +26,14 @@ from gk.proto import envelope
 
 log = logging.getLogger("gk.perception")
 
-GRAB_EVERY = 0.25
+GRAB_EVERY = 0.10
 SETTLED = 1.5  # mean grey-level change between grabs below which the screen counts as still
 CALM = 5.0  # below this for CALM_FOR seconds also counts: screens with a moving 3D idol or effects never
 CALM_FOR = 1.5  # get under SETTLED (the gacha and contest tabs sit around 2.5); a transition is far above
+FORCE_CALM_FOR = 0.40  # shorter calm settle when an action explicitly requested `perceive`
 RESTLESS = 3.0  # seconds a screen may stay unreadable before it is read anyway: the contest battle screen
 # has a 3D stage and crowd behind its buttons and never calms down
+FORCE_RESTLESS = 1.5  # shorter restless cap when an action explicitly requested `perceive`
 CHANGED = 2.5  # change from the last read frame that makes it worth reading again
 REREAD_AFTER = 15.0  # seconds; timers and badges change without the picture moving much
 
@@ -42,6 +46,16 @@ def diff(a: np.ndarray | None, b: np.ndarray) -> float:
     return 255.0 if a is None else float(np.abs(a - b).mean())
 
 
+def frame_digest(bgr: np.ndarray) -> tuple[tuple[int, ...], str, bytes]:
+    h = hashlib.blake2b(digest_size=16)
+    h.update(memoryview(np.ascontiguousarray(bgr)))
+    return bgr.shape, str(bgr.dtype), h.digest()
+
+
+def is_blank_frame(bgr: np.ndarray) -> bool:
+    return float(bgr.mean()) < 10.0 and float(bgr.std()) < 8.0
+
+
 class Perception:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -52,6 +66,35 @@ class Perception:
         self.ws: websockets.ClientConnection | None = None
         self.evidence_request = None
         self.force = False  # read the next settled frame even if it looks unchanged
+        self._wake = asyncio.Event()
+        self._last_frame_cache: tuple[
+            tuple[tuple[int, ...], str, bytes],
+            tuple[float, int | None, int | None],
+            dict,
+            list,
+        ] | None = None
+
+    def _wake_event(self) -> asyncio.Event:
+        wake = getattr(self, "_wake", None)
+        if wake is None:
+            wake = asyncio.Event()
+            self._wake = wake
+        return wake
+
+    def _catalogue_stamp(self) -> tuple[float, int | None, int | None]:
+        cat = getattr(self, "catalogue", None)
+        if cat is None:
+            return (0.0, None, None)
+        root = getattr(cat, "root", None)
+        mtime_ns: int | None = None
+        size: int | None = None
+        if root is not None:
+            try:
+                st = (root / "zukan.json").stat()
+                mtime_ns, size = st.st_mtime_ns, st.st_size
+            except OSError:
+                pass
+        return (getattr(cat, "mtime", 0.0), mtime_ns, size)
 
     async def run(self) -> None:
         asyncio.create_task(self._watch())
@@ -75,15 +118,21 @@ class Perception:
             self.force = True
             payload = env.get("payload")
             self.evidence_request = payload.get("produce_evidence") if isinstance(payload, dict) else None
+            self._wake_event().set()
         elif topic == "status":
             self.grabber.apply_status(env.get("payload"))
 
     async def _watch(self) -> None:
+        wake = self._wake_event()
         prev = read = None
         read_at = calm_since = 0.0
         moving_since: float | None = None
         while True:
-            await asyncio.sleep(GRAB_EVERY)
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=GRAB_EVERY)
+            except TimeoutError:
+                pass
+            wake.clear()
             now = time.time()
             try:
                 frame = await asyncio.to_thread(self.grabber.grab)
@@ -97,30 +146,51 @@ class Perception:
             change = diff(prev, t)
             if change >= CALM:
                 calm_since = now
-            settled = change < SETTLED or now - calm_since >= CALM_FOR
+            calm_for = FORCE_CALM_FOR if self.force else CALM_FOR
+            restless = FORCE_RESTLESS if self.force else RESTLESS
+            settled = change < SETTLED or now - calm_since >= calm_for
             if settled:
                 moving_since = None
             else:
                 moving_since = moving_since or now
-                if now - moving_since >= RESTLESS and diff(read, t) >= CHANGED:
+                if now - moving_since >= restless and (self.force or diff(read, t) >= CHANGED):
                     settled, moving_since = True, None
             prev = t
             if not settled or (not self.force and diff(read, t) < CHANGED and now - read_at < REREAD_AFTER):
                 continue
+            forced = self.force
             read, read_at, self.force = t, now, False
             request, self.evidence_request = self.evidence_request, None
-            # The read is usually remote, so detect icons here meanwhile.
-            try:
-                scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
-                                                    asyncio.to_thread(self.detector, frame))
-            except Exception:  # one bad frame must not stop the reads for good
-                log.exception("reading a frame")
-                cv2.imwrite(str(self.cfg.logs / "perception-failed.png"), frame)
-                continue
-            try:
-                await asyncio.to_thread(self.name_tiles, frame, scene, found)
-            except Exception:  # naming is extra: a bug in it must not stop the reads
-                log.exception("naming tiles")
+            digest = frame_digest(frame)
+            cat_stamp = self._catalogue_stamp()
+            cached = getattr(self, "_last_frame_cache", None)
+            if forced and cached is not None and cached[0] == digest and cached[1] == cat_stamp:
+                scene = copy.deepcopy(cached[2])
+                scene["ms"] = 0
+                scene["cached"] = True
+            else:
+                # The read is usually remote, so detect icons here meanwhile.
+                try:
+                    if is_blank_frame(frame):
+                        scene = await asyncio.to_thread(self.reader, frame)
+                        found = []
+                    else:
+                        scene, found = await asyncio.gather(asyncio.to_thread(self.reader, frame),
+                                                            asyncio.to_thread(self.detector, frame))
+                except Exception:  # one bad frame must not stop the reads for good
+                    log.exception("reading a frame")
+                    cv2.imwrite(str(self.cfg.logs / "perception-failed.png"), frame)
+                    continue
+                named_ok = True
+                try:
+                    await asyncio.to_thread(self.name_tiles, frame, scene, found)
+                except Exception:  # naming is extra: a bug in it must not stop the reads
+                    named_ok = False
+                    log.exception("naming tiles")
+                if named_ok:
+                    cat_stamp = self._catalogue_stamp()
+                    snapshot = {k: copy.deepcopy(v) for k, v in scene.items() if k not in ("ts", "produce_frame")}
+                    self._last_frame_cache = (digest, cat_stamp, snapshot, copy.deepcopy(found))
             scene["ts"] = now
             if request:
                 # A timed-out thread can still leave a valid but unlinked file.

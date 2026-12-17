@@ -413,7 +413,7 @@ The game's first run downloads assets on the title screen ("セットアップ�
 
 ## 8. Mac OCR helper (optional)
 
-OCR is almost all of a perception read, and this box's CPU is shared with the game. An Apple Silicon Mac on the tailnet can do the reads instead. The game, the display, frame grabs and actions all stay on this box. Only a lossless PNG of each frame to read goes over the tailnet, and the elements come back.
+OCR is almost all of a perception read, and this box's CPU is shared with the game. An Apple Silicon Mac on the tailnet can do the reads instead. The game, the display, frame grabs and actions all stay on this box. Only a lossless BMP of each frame to read goes over the tailnet by default (`GK_OCR_FORMAT=bmp`, ~50× faster CPU encode than PNG-c1 with 100% bit-exact cache and OCR parity; `GK_OCR_FORMAT=png` is also accepted, while lossy JPEG is rejected because it degrades OCR text and breaks exact-byte crop caching), sent over thread-local persistent HTTP/1.1 Keep-Alive connections, and the elements come back.
 
 On the Mac (needs Homebrew's `uv` and `git`, and `gh` logged in for the private repo):
 
@@ -422,13 +422,15 @@ gh repo clone shedaniel/gakumas ~/gakumas
 ~/gakumas/tools/setup/mac-ocr.sh          # uv sync, launchd agent com.gakumas.ocr on :7001, waits for /health
 ```
 
-- `gk-ocr` (`server/gk/agent/ocrserver.py`) loads the same recogniser as `gk-perception`. On a non-x86 machine it uses ONNX Runtime, since OpenVINO is only installed on x86 (`GK_OCR_ENGINE` overrides).
-- Keep `server/gk/agent/vision.py` in sync on the host and any OCR helper. An older remote process can still emit malformed control segments. Run `cd server && uv run --with pytest -- python -m pytest -q tests/agent/test_vision_segments.py tests/agent/test_ocr_cache.py tests/agent/test_view_toggle.py` to check grouping, recognition caching and the 所持スキルカード view toggle offline. Use the helper update procedure below when idle.
+- `gk-ocr` (`server/gk/agent/ocrserver.py`) loads the same recogniser as `gk-perception`, sharing one lock-protected 5,000-entry text crop cache across all pooled workers so alternating worker requests reuse warm crops. On a non-x86 machine it uses ONNX Runtime, since OpenVINO is only installed on x86 (`GK_OCR_ENGINE` overrides).
+- `POST /recognise` accepts BMP or PNG frames; `POST /recognise?ocr_only=1` skips UI chrome vision (`bilateralFilter`, `Canny`/outlines, `find_button`, `find_icon`, `KnownIcons`, badges, tiles, dialogs) and returns raw OCR `text` elements only (backward-compatible with older helpers that ignore the query parameter).
+- Keep `server/gk/agent/vision.py` in sync on the host and any OCR helper. An older remote process can still emit malformed control segments. Run `cd server && uv run --with pytest -- python -m pytest -q tests/agent/test_reader.py tests/agent/test_perception.py tests/agent/test_vision_segments.py tests/agent/test_ocr_cache.py tests/agent/test_view_toggle.py` to check transport, perception fast-settle/caching, grouping, shared recognition caching and the 所持スキルカード view toggle offline. Use the helper update procedure below when idle.
 - It runs from the user's launchd domain, so the Mac must have that user logged in. Logs go to `~/Library/Logs/gakumas/ocr.log`. Port: `GK_OCR_PORT` (default 7001).
 - `mac-ocr.sh remove` uninstalls it. After a `git pull`, run `mac-ocr.sh` again to restart it.
 - If 7001 is taken (AirServer listens on 7001; check `lsof -nP -iTCP:7001 -sTCP:LISTEN`), install with `GK_OCR_PORT=7002 mac-ocr.sh`. Later runs keep the installed port, and `GK_OCR_URL` must use it.
+- Keep-alive: `gk-ocr` passes `timeout_keep_alive=GK_OCR_KEEPALIVE` (default `60` s, replacing uvicorn's 5 s default) to uvicorn so `Reader`'s persistent HTTP/1.1 connections stay open across battle turns and perception cycles.
 - Engine: plain ONNX Runtime CPU. On an M2 Pro an uncached read of a home screen (~45 text lines) takes ~450 ms, a fully cached one ~90 ms. The first read after a start takes ~5 s while ONNX Runtime warms up. The CoreML execution provider (`EngineConfig.onnxruntime.use_coreml`) was tried and is ~5x slower (~2.3 s), because CoreML rejects the models' unbounded dimensions and splits the graph.
-- Workers: `mac-ocr.sh` sets `GK_OCR_WORKERS=2` (override with `GK_OCR_WORKERS=n mac-ocr.sh`). Each recogniser's ONNX Runtime uses every core, so more workers oversubscribe the CPU. On an M2 Pro, 8 distinct uncached frames took 2.4 s sequentially with any worker count, and 8 sent at once took 2.3 s with 1 worker, 1.9 s with 2, 3.1 s with 4 and 6. Capping each worker's threads (`intra_op_num_threads` = cores / workers) brought 3–4 workers to ~1.6 s in parallel, but made single reads 10–50% slower, so it is not used.
+- Workers & threads: `mac-ocr.sh` sets `GK_OCR_WORKERS=2` (override with `GK_OCR_WORKERS=n mac-ocr.sh`). Each recogniser's ONNX Runtime uses every core by default, so more workers oversubscribe the CPU (2 concurrent cold reads on 2 uncapped workers measured 0.96× negative speedup). Optional `GK_OCR_THREADS` (positive integer, forwarded and preserved in the LaunchAgent plist by `mac-ocr.sh`, clear with `GK_OCR_THREADS="" mac-ocr.sh`) caps per-session threads (`EngineConfig.onnxruntime.intra_op_num_threads` with `inter_op_num_threads=1`, or `EngineConfig.openvino.inference_num_threads` on OpenVINO). On an M2 Pro, 8 distinct uncached frames took 2.4 s sequentially with any worker count, and 8 sent at once took 2.3 s with 1 worker, 1.9 s with 2, 3.1 s with 4 and 6; capping `intra_op_num_threads` = cores / workers brought 3–4 workers to ~1.6 s in parallel while slowing single reads 10–50%, so `GK_OCR_THREADS` stays unset by default unless tuning concurrent helper workloads.
 - No auth, like the gateway. Keep the port off the public internet (macOS's firewall may ask once to allow incoming connections for Python).
 
 On this box, point perception and actions at it and restart them (safe; neither touches the game):
@@ -439,7 +441,7 @@ echo 'GK_OCR_URL=http://<mac-tailscale-ip>:<port>' > ~/.config/gk/gk.env
 systemctl --user restart gk-perception gk-actions
 ```
 
-Both units read `~/.config/gk/gk.env` (`EnvironmentFile=-`, so it is optional). The reference box uses `http://100.104.135.48:7002`. If the Mac does not answer within 8 s, the reader logs it, loads the local recogniser and reads locally for 60 s before trying the Mac again. Delete `gk.env` to go back to local reads.
+Both units read `~/.config/gk/gk.env` (`EnvironmentFile=-`, so it is optional; `GK_OCR_FORMAT=png` can also be set there to revert wire encoding from BMP to PNG). The reference box uses `http://100.104.135.48:7002`. `Reader` transparently reconnects and retries once if a persistent socket went stale; if the Mac still fails or does not answer within 8 s, the reader logs it, loads the local recogniser and reads locally for 60 s before trying the Mac again. Delete `gk.env` to go back to local reads.
 
 ## 9. Icon detector (optional)
 

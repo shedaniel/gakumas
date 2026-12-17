@@ -9,6 +9,16 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 LOGS="$HOME/Library/Logs/gakumas"
 # Port: GK_OCR_PORT, else the one the installed agent already uses, else 7001.
 PORT="${GK_OCR_PORT:-$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:GK_OCR_PORT" "$PLIST" 2>/dev/null || echo 7001)}"
+# Threads: GK_OCR_THREADS if set (empty clears), else preserve any installed value.
+if [ "${GK_OCR_THREADS+set}" = set ]; then
+  THREADS="$GK_OCR_THREADS"
+else
+  THREADS="$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:GK_OCR_THREADS" "$PLIST" 2>/dev/null || true)"
+fi
+THREADS_XML=""
+if [ -n "$THREADS" ]; then
+  THREADS_XML=$'\n    <key>GK_OCR_THREADS</key><string>'"$THREADS"'</string>'
+fi
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 # bootout returns before the old agent is gone, and bootstrapping over it fails.
@@ -25,7 +35,7 @@ cat > "$PLIST" <<PL
   <key>ProgramArguments</key><array><string>$REPO/server/.venv/bin/gk-ocr</string></array>
   <key>WorkingDirectory</key><string>$REPO/server</string>
   <key>EnvironmentVariables</key><dict><key>GK_OCR_PORT</key><string>$PORT</string>
-    <key>GK_OCR_WORKERS</key><string>${GK_OCR_WORKERS:-2}</string></dict>
+    <key>GK_OCR_WORKERS</key><string>${GK_OCR_WORKERS:-2}</string>$THREADS_XML</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>

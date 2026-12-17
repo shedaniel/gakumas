@@ -1,0 +1,361 @@
+"""Tests for gk-perception fast settle, immediate wake, exact-frame cache, and blank-frame YOLO skip."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from gk.agent import perception, produce, produce_evidence as evidence
+from gk.agent.scene import View
+
+
+def _make_watcher(tmp_path, grab_fn, reader_fn, detector_fn=None, name_tiles_fn=None, catalogue=None):
+    watcher = object.__new__(perception.Perception)
+    watcher.cfg = SimpleNamespace(data=tmp_path, logs=tmp_path)
+    watcher.grabber = SimpleNamespace(grab=grab_fn, region=None, apply_status=lambda p: None)
+    watcher.reader = reader_fn
+    watcher.detector = detector_fn or (lambda f: [])
+    watcher.name_tiles = name_tiles_fn or (lambda f, s, found: None)
+    watcher.catalogue = catalogue
+    watcher.ws = None
+    watcher.evidence_request = None
+    watcher.force = False
+    watcher._wake = asyncio.Event()
+    watcher._last_frame_cache = None
+    return watcher
+
+
+def test_perception_constants():
+    assert perception.GRAB_EVERY == pytest.approx(0.10)
+    assert perception.FORCE_CALM_FOR == pytest.approx(0.40)
+    assert perception.FORCE_RESTLESS == pytest.approx(1.5)
+    assert perception.CALM_FOR == pytest.approx(1.5)
+    assert perception.RESTLESS == pytest.approx(3.0)
+
+
+def test_perceive_wakes_watch_immediately(tmp_path, monkeypatch):
+    """A `perceive` message wakes `_watch()` immediately instead of waiting a full GRAB_EVERY interval."""
+    frame = np.full((60, 45, 3), 80, np.uint8)
+    published: list[dict] = []
+    ready = asyncio.Event()
+
+    async def exercise():
+        grabs = 0
+
+        def grab():
+            nonlocal grabs
+            grabs += 1
+            if grabs == 2:
+                ready.set()
+            return frame
+
+        watcher = _make_watcher(
+            tmp_path,
+            grab_fn=grab,
+            reader_fn=lambda f: {"size": [45, 60], "ms": 5, "by": "remote", "elements": [{"kind": "text", "box": [0, 0, 0.1, 0.1], "text": "ok"}]},
+        )
+
+        async def send(raw):
+            published.append(json.loads(raw)["payload"])
+
+        watcher.ws = SimpleNamespace(send=send)
+
+        # Initial watch runs fast enough to settle once, then enters a long GRAB_EVERY sleep.
+        monkeypatch.setattr(perception, "GRAB_EVERY", 0.01)
+        task = asyncio.create_task(watcher._watch())
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=2.0)
+            while not published:
+                await asyncio.sleep(0.01)
+            # Switch GRAB_EVERY to a huge value and verify `_on("perceive")` wakes immediately.
+            monkeypatch.setattr(perception, "GRAB_EVERY", 5.0)
+            await asyncio.sleep(0.03)
+            t0 = time.perf_counter()
+            watcher._on({"topic": "perceive"})
+            while len(published) < 2:
+                await asyncio.sleep(0.005)
+                assert time.perf_counter() - t0 < 1.0, "perceive did not wake _watch promptly"
+            elapsed = time.perf_counter() - t0
+            assert elapsed < 0.5
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+
+
+def test_fast_forced_calm_and_restless_settle(tmp_path, monkeypatch):
+    """Forced `perceive` uses FORCE_CALM_FOR and FORCE_RESTLESS; idle watch retains CALM_FOR and RESTLESS."""
+    clock = [100.0]
+    monkeypatch.setattr(perception.time, "time", lambda: clock[0])
+    monkeypatch.setattr(perception, "GRAB_EVERY", 0.001)
+
+    # Gently oscillating frames: diff ~3.0 (above SETTLED=1.5, below CALM=5.0).
+    calm_a = np.full((60, 45, 3), 100, np.uint8)
+    calm_b = np.full((60, 45, 3), 103, np.uint8)
+
+    async def run_calm(forced: bool) -> float:
+        clock[0] = 100.0
+        idx = [0]
+        published = []
+
+        def grab():
+            clock[0] += 0.10
+            idx[0] += 1
+            return calm_a if idx[0] % 2 else calm_b
+
+        watcher = _make_watcher(
+            tmp_path,
+            grab_fn=grab,
+            reader_fn=lambda f: {"size": [45, 60], "ms": 1, "by": "remote", "elements": []},
+        )
+
+        class Done(Exception):
+            pass
+
+        async def send(raw):
+            published.append(json.loads(raw)["payload"])
+            raise Done
+
+        watcher.ws = SimpleNamespace(send=send)
+        if forced:
+            watcher._on({"topic": "perceive"})
+        with pytest.raises(Done):
+            await asyncio.wait_for(watcher._watch(), timeout=2.0)
+        return published[0]["ts"] - 100.10
+
+    forced_calm_dt = asyncio.run(run_calm(forced=True))
+    idle_calm_dt = asyncio.run(run_calm(forced=False))
+    assert forced_calm_dt == pytest.approx(perception.FORCE_CALM_FOR, abs=0.11)
+    assert idle_calm_dt == pytest.approx(perception.CALM_FOR, abs=0.11)
+    assert forced_calm_dt < idle_calm_dt
+
+    # Rapidly oscillating frames: diff = 20.0 (above CALM=5.0 -> never calms, hits RESTLESS/FORCE_RESTLESS).
+    rest_a = np.full((60, 45, 3), 80, np.uint8)
+    rest_b = np.full((60, 45, 3), 100, np.uint8)
+
+    async def run_restless(forced: bool) -> float:
+        clock[0] = 200.0
+        idx = [0]
+        published = []
+
+        def grab():
+            clock[0] += 0.10
+            idx[0] += 1
+            return rest_a if idx[0] % 2 else rest_b
+
+        watcher = _make_watcher(
+            tmp_path,
+            grab_fn=grab,
+            reader_fn=lambda f: {"size": [45, 60], "ms": 1, "by": "remote", "elements": []},
+        )
+
+        class Done(Exception):
+            pass
+
+        async def send(raw):
+            published.append(json.loads(raw)["payload"])
+            raise Done
+
+        watcher.ws = SimpleNamespace(send=send)
+        if forced:
+            watcher._on({"topic": "perceive"})
+        with pytest.raises(Done):
+            await asyncio.wait_for(watcher._watch(), timeout=2.0)
+        return published[0]["ts"] - 200.10
+
+    forced_rest_dt = asyncio.run(run_restless(forced=True))
+    idle_rest_dt = asyncio.run(run_restless(forced=False))
+    assert forced_rest_dt == pytest.approx(perception.FORCE_RESTLESS, abs=0.11)
+    assert idle_rest_dt == pytest.approx(perception.RESTLESS, abs=0.11)
+    assert forced_rest_dt < idle_rest_dt
+
+
+def test_exact_frame_cache_deep_copies_preserves_evidence_and_invalidates_on_catalogue_or_pixel_change(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(perception, "GRAB_EVERY", 0.005)
+    zukan_dir = tmp_path / "zukan"
+    zukan_dir.mkdir()
+    zukan_json = zukan_dir / "zukan.json"
+    zukan_json.write_text('{"kinds":{}}')
+
+    cat = SimpleNamespace(root=zukan_dir, mtime=0.0)
+    frame1 = np.full((60, 45, 3), 64, np.uint8)
+    frame2 = frame1.copy()
+    frame2[0, 0, 0] = 65  # 1-pixel difference -> must miss cache
+    current_frame = [frame1]
+
+    counts = {"reader": 0, "detector": 0, "name_tiles": 0}
+
+    def reader(f):
+        counts["reader"] += 1
+        return {
+            "size": [45, 60],
+            "ms": 33,
+            "by": "remote",
+            "elements": [
+                {"kind": "button", "box": [0.1, 0.2, 0.3, 0.1], "text": "プロデュース"},
+                {"kind": "tile", "box": [0.1, 0.4, 0.2, 0.2]},
+            ],
+        }
+
+    def detector(f):
+        counts["detector"] += 1
+        return [("card", (1, 2, 10, 10), 0.9)]
+
+    def name_tiles(f, scene, found):
+        counts["name_tiles"] += 1
+        cat.mtime = zukan_json.stat().st_mtime
+        scene["elements"][1]["text"] = f"tile-{counts['name_tiles']}"
+
+    st = produce.ProduceState("cachetest", dry_run=False)
+    rec = evidence.Recorder.start(tmp_path, st)
+    assert rec is not None
+
+    published: list[dict] = []
+    got = asyncio.Event()
+
+    async def exercise():
+        watcher = _make_watcher(
+            tmp_path,
+            grab_fn=lambda: current_frame[0],
+            reader_fn=reader,
+            detector_fn=detector,
+            name_tiles_fn=name_tiles,
+            catalogue=cat,
+        )
+
+        async def send(raw):
+            published.append(json.loads(raw)["payload"])
+            got.set()
+
+        watcher.ws = SimpleNamespace(send=send)
+        task = asyncio.create_task(watcher._watch())
+        try:
+            async def wait_next():
+                got.clear()
+                await asyncio.wait_for(got.wait(), timeout=2.0)
+                return published[-1]
+
+            # 1. First forced read -> full pipeline runs.
+            watcher._on({"topic": "perceive"})
+            s1 = await wait_next()
+            assert counts == {"reader": 1, "detector": 1, "name_tiles": 1}
+            assert s1["elements"][1]["text"] == "tile-1"
+
+            # Mutate s1 elements to prove cached snapshot is deep-copied and isolated.
+            s1["elements"][0]["text"] = "MUTATED"
+
+            # 2. Second forced read on exact same frame with produce_evidence -> cache HIT + fresh receipt!
+            req = rec.request()
+            watcher._on({"topic": "perceive", "payload": {"produce_evidence": req}})
+            s2 = await wait_next()
+            assert counts == {"reader": 1, "detector": 1, "name_tiles": 1}
+            assert s2["cached"] is True
+            assert s2["ms"] == 0
+            assert s2["ts"] >= s1["ts"]
+            assert s2["elements"][0]["text"] == "プロデュース"
+            assert s2["elements"][1]["text"] == "tile-1"
+            assert "produce_frame" in s2
+            assert s2["produce_frame"]["ts"] == s2["ts"]
+            assert (rec.folder / s2["produce_frame"]["file"]).is_file()
+            rec.scene(View.parse(s2), s2)
+
+            # 3. Updating zukan.json invalidates the exact-frame cache.
+            zukan_json.write_text('{"kinds":{"card":[]}}')
+            os.utime(zukan_json, (time.time() + 2, time.time() + 2))
+            watcher._on({"topic": "perceive"})
+            s3 = await wait_next()
+            assert counts == {"reader": 2, "detector": 2, "name_tiles": 2}
+            assert s3["elements"][1]["text"] == "tile-2"
+
+            # 4. Changing even a single pixel invalidates the exact-frame cache.
+            current_frame[0] = frame2
+            watcher._on({"topic": "perceive"})
+            s4 = await wait_next()
+            assert counts == {"reader": 3, "detector": 3, "name_tiles": 3}
+            assert s4["elements"][1]["text"] == "tile-3"
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        rec.close()
+
+
+def test_blank_frame_skips_yolo_detector(tmp_path, monkeypatch):
+    monkeypatch.setattr(perception, "GRAB_EVERY", 0.005)
+    blank = np.full((60, 45, 3), 4, np.uint8)
+    non_blank = np.full((60, 45, 3), 40, np.uint8)
+    assert perception.is_blank_frame(blank)
+    assert not perception.is_blank_frame(non_blank)
+
+    # Dark background with bright text (mean < 10 but std >= 8) must NOT be treated as blank.
+    dark_with_text = np.zeros((60, 45, 3), np.uint8)
+    dark_with_text[10:20, 10:20] = 255
+    assert dark_with_text.mean() < 10.0 and dark_with_text.std() >= 8.0
+    assert not perception.is_blank_frame(dark_with_text)
+
+    current = [blank]
+    reader_calls = 0
+    detector_calls = 0
+    seen_found = []
+    got = asyncio.Event()
+
+    def reader(f):
+        nonlocal reader_calls
+        reader_calls += 1
+        return {"size": [45, 60], "ms": 3, "by": "remote", "elements": []}
+
+    def detector(f):
+        nonlocal detector_calls
+        detector_calls += 1
+        return [("card", (0, 0, 10, 10), 0.9)]
+
+    def name_tiles(f, s, found):
+        seen_found.append(list(found))
+
+    async def exercise():
+        watcher = _make_watcher(
+            tmp_path,
+            grab_fn=lambda: current[0],
+            reader_fn=reader,
+            detector_fn=detector,
+            name_tiles_fn=name_tiles,
+        )
+
+        async def send(raw):
+            got.set()
+
+        watcher.ws = SimpleNamespace(send=send)
+        task = asyncio.create_task(watcher._watch())
+        try:
+            watcher._on({"topic": "perceive"})
+            await asyncio.wait_for(got.wait(), timeout=2.0)
+            assert reader_calls == 1
+            assert detector_calls == 0
+            assert seen_found == [[]]
+
+            got.clear()
+            current[0] = non_blank
+            watcher._on({"topic": "perceive"})
+            await asyncio.wait_for(got.wait(), timeout=2.0)
+            assert reader_calls == 2
+            assert detector_calls == 1
+            assert len(seen_found[1]) == 1
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())

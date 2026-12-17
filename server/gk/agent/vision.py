@@ -13,8 +13,10 @@ import hashlib
 import os
 import platform
 import re
+import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -62,6 +64,19 @@ def _overlap(a: Box, b: Box) -> float:
     return ix * iy / max(1, min(aw * ah, bw * bh))
 
 
+def _parse_ocr_threads() -> int | None:
+    raw = os.environ.get("GK_OCR_THREADS")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        threads = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"GK_OCR_THREADS must be a positive integer, got {raw!r}") from None
+    if threads <= 0:
+        raise ValueError(f"GK_OCR_THREADS must be a positive integer, got {raw!r}")
+    return threads
+
+
 class Ocr:
     """PP-OCRv5 mobile: reads the game's Japanese, digits and Latin.
 
@@ -72,21 +87,46 @@ class Ocr:
     CACHE_SIZE = 5000
     MIN_SCORE = 0.5
 
-    def __init__(self):
+    def __init__(
+        self,
+        cache: OrderedDict[bytes, tuple[str, float]] | None = None,
+        cache_lock: threading.Lock | None = None,
+    ):
         from rapidocr import EngineType, ModelType, OCRVersion, RapidOCR
 
+        threads = _parse_ocr_threads()
         # OpenVINO is fastest on the x86 box; elsewhere (the Mac helper) plain ONNX Runtime. GK_OCR_ENGINE overrides.
         default = "openvino" if platform.machine() in ("x86_64", "AMD64") else "onnxruntime"
         engine = EngineType(os.environ.get("GK_OCR_ENGINE", default))
         common = {"engine_type": engine, "ocr_version": OCRVersion.PPOCRV5, "model_type": ModelType.MOBILE}
-        params = {"Global.log_level": "error", "Global.use_cls": False, "Rec.lang_type": "ch",
-                  # The frame is already 540x960: detect at that size instead of upscaling it.
-                  "Det.limit_type": "max", "Det.limit_side_len": 960, "Rec.rec_batch_num": 16}
+        params: dict[str, Any] = {"Global.log_level": "error", "Global.use_cls": False, "Rec.lang_type": "ch",
+                                  # The frame is already 540x960: detect at that size instead of upscaling it.
+                                  "Det.limit_type": "max", "Det.limit_side_len": 960, "Rec.rec_batch_num": 16}
+        if threads is not None:
+            if engine == EngineType.ONNXRUNTIME:
+                params["EngineConfig.onnxruntime.intra_op_num_threads"] = threads
+                params["EngineConfig.onnxruntime.inter_op_num_threads"] = 1
+            elif engine == EngineType.OPENVINO:
+                params["EngineConfig.openvino.inference_num_threads"] = threads
         for stage in ("Det", "Rec"):
             params.update({f"{stage}.{k}": v for k, v in common.items()})
         self.engine = RapidOCR(params=params)
-        self.cache: OrderedDict[bytes, tuple[str, float]] = OrderedDict()
+        self.cache: OrderedDict[bytes, tuple[str, float]] = cache if cache is not None else OrderedDict()
+        self.cache_lock: threading.Lock | None = cache_lock
         self.last_misses = 0
+
+    @property
+    def last_misses(self) -> int:
+        tls = self.__dict__.get("_last_misses_tls")
+        return getattr(tls, "value", 0) if tls is not None else 0
+
+    @last_misses.setter
+    def last_misses(self, value: int) -> None:
+        tls = self.__dict__.get("_last_misses_tls")
+        if tls is None:
+            tls = threading.local()
+            self.__dict__["_last_misses_tls"] = tls
+        tls.value = value
 
     @staticmethod
     def _key(crop: np.ndarray) -> bytes:
@@ -98,23 +138,31 @@ class Ocr:
 
         det = self.engine._load_det_model()(bgr)
         if det.boxes is None:
+            self.last_misses = 0
             return []
         crops = self.engine.crop_text_regions(bgr, det.boxes)
         keys = [self._key(c) for c in crops]
         # Resolve this frame's texts locally: trimming a full cache below can evict this frame's own hits.
         found: dict[bytes, tuple[str, float]] = {}
-        for k in keys:
-            if k in self.cache:
-                self.cache.move_to_end(k)
-                found[k] = self.cache[k]
+        lock = getattr(self, "cache_lock", None)
+        with (lock if lock is not None else nullcontext()):
+            for k in keys:
+                if k in self.cache:
+                    self.cache.move_to_end(k)
+                    found[k] = self.cache[k]
         misses = [i for i, k in enumerate(keys) if k not in found]
         self.last_misses = len(misses)
         if misses:
             rec = self.engine._load_rec_model()(TextRecInput(img=[crops[i] for i in misses]))
-            for i, text, score in zip(misses, rec.txts, rec.scores):
-                found[keys[i]] = self.cache[keys[i]] = (text, float(score))
-            while len(self.cache) > self.CACHE_SIZE:
-                self.cache.popitem(last=False)
+            new_entries = [(keys[i], (text, float(score))) for i, text, score in zip(misses, rec.txts, rec.scores)]
+            for key, val in new_entries:
+                found[key] = val
+            with (lock if lock is not None else nullcontext()):
+                for key, val in new_entries:
+                    self.cache[key] = val
+                    self.cache.move_to_end(key)
+                while len(self.cache) > self.CACHE_SIZE:
+                    self.cache.popitem(last=False)
         out = []
         for quad, key in zip(det.boxes, keys):
             text, score = found[key]
@@ -650,8 +698,12 @@ def find_view_toggle(f: Frame, elements: list[Element]) -> Element | None:
 
 
 class Recogniser:
-    def __init__(self):
-        self.ocr = Ocr()
+    def __init__(
+        self,
+        cache: OrderedDict[bytes, tuple[str, float]] | None = None,
+        cache_lock: threading.Lock | None = None,
+    ):
+        self.ocr = Ocr(cache=cache, cache_lock=cache_lock)
         self.icons = KnownIcons()
 
     def __call__(self, bgr: np.ndarray) -> list[Element]:
