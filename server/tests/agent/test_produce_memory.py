@@ -434,3 +434,115 @@ def test_produce_play_auto_chains_memory_reroll_finish_and_pause(tmp_path, monke
     assert "produce complete" in msg_finish
     assert [lbl for lbl, _, _ in run_finish.taps] == ["次へ"]
     assert run_finish.home_calls == 1
+
+
+def test_run_auto_memory_safety_modal_guards_and_carousel_side_tracking(monkeypatch):
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    # 1. Unexpected cost/confirm modal with OK must cancel and abort — never tap OK.
+    unverified_modal = _view(
+        _el("dialog", "確認", 0.05, 0.35, 0.90, 0.55),
+        _el("text", "消費: 100", 0.10, 0.50, 0.40, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "OK", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=100.0,
+    )
+    run_modal = FakeMemoryRun([unverified_modal])
+    with pytest.raises(actions.Failed, match="unexpected modal"):
+        asyncio.run(memory_finish.run_auto_memory(run_modal, mode="reroll"))
+    assert [lbl for lbl, _, _ in run_modal.taps] == ["キャンセル"]
+
+    # 2. mode="finish" (want_reroll=False) encountering an open 再生成確認 modal cancels and never confirms.
+    reroll_modal = _view(
+        _el("dialog", "メモリー再生成確認", 0.05, 0.35, 0.90, 0.55),
+        _el("text", "無料でメモリーを再生成しますか？", 0.10, 0.50, 0.80, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "再生成する", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=100.0,
+    )
+    detail_a = _view(
+        _el("text", "獲得可能スキルカード", 0.06, 0.52, 0.33, 0.02),
+        _el("button", "次へ", 0.34, 0.88, 0.33, 0.06, state="primary"),
+        ts=101.0,
+    )
+    done = _view(_el("text", "獲得アイテム", 0.30, 0.20, 0.40, 0.04), ts=102.0)
+    run_disallowed = FakeMemoryRun([reroll_modal, detail_a, done])
+    asyncio.run(memory_finish.run_auto_memory(run_disallowed, mode="finish"))
+    assert [lbl for lbl, _, _ in run_disallowed.taps] == ["キャンセル", "次へ"]
+
+    # 3. Lingering 再生成確認 modal after reroll_confirmed=True waits instead of double-confirming.
+    detail_reroll = _view(
+        _el("text", "獲得可能スキルカード", 0.06, 0.52, 0.33, 0.02),
+        _el("text", "成功への道筋", 0.27, 0.56, 0.25, 0.03),
+        _el("text", "アビリティ", 0.06, 0.71, 0.17, 0.03),
+        _el("text", "あと1回可能", 0.03, 0.86, 0.17, 0.02),
+        _el("icon", "再生成", 0.11, 0.83, 0.13, 0.09),
+        _el("button", "次へ", 0.34, 0.88, 0.33, 0.06, state="primary"),
+        ts=100.0,
+    )
+    modal_1 = _view(*reroll_modal.elements, ts=101.0)
+    modal_2 = _view(*reroll_modal.elements, ts=102.0)
+    comp_after_wait = _view(
+        _el("button", "再生成前", 0.12, 0.46, 0.36, 0.04, state="secondary"),
+        _el("button", "再生成後", 0.52, 0.46, 0.36, 0.04, state="selected"),
+        _el("text", "獲得可能スキルカード", 0.06, 0.52, 0.33, 0.02),
+        _el("text", "魅惑のパフォーマンス+", 0.27, 0.56, 0.35, 0.03),
+        _el("text", "アビリティ", 0.06, 0.71, 0.17, 0.03),
+        _el("text", "初期Pポイント+40", 0.10, 0.76, 0.35, 0.03),
+        _el("button", "決定", 0.34, 0.88, 0.33, 0.06, state="primary"),
+        ts=103.0,
+    )
+    run_double = FakeMemoryRun([detail_reroll, modal_1, modal_2, comp_after_wait, done])
+    asyncio.run(memory_finish.run_auto_memory(run_double, mode="reroll"))
+    taps_double = [lbl for lbl, _, _ in run_double.taps]
+    assert taps_double.count("再生成する") == 1
+
+    # 4. Carousel side fallback when _carousel_selected_side returns None flips back to 'after' when B wins.
+    carousel_base = [
+        _el("button", "獲得するメモリーを選択してください", 0.0, 0.0, 1.0, 0.10, state="secondary"),
+        _el("text", "再生成1回目", 0.40, 0.78, 0.20, 0.025),
+        _el("button", "<", 0.03, 0.45, 0.05, 0.08, state="secondary"),
+        _el("button", ">", 0.92, 0.45, 0.05, 0.08, state="secondary"),
+        _el("button", "決定", 0.34, 0.88, 0.33, 0.06, state="primary"),
+    ]
+    car_b = _view(
+        *carousel_base,
+        _el("text", "獲得可能スキルカード", 0.06, 0.18, 0.34, 0.025),
+        _el("text", "魅惑のパフォーマンス+", 0.27, 0.22, 0.35, 0.03),
+        _el("text", "アビリティ", 0.06, 0.40, 0.18, 0.03),
+        _el("text", "初期Pポイント+40", 0.10, 0.45, 0.50, 0.03),
+        ts=200.0,
+    )
+    car_a = _view(
+        *carousel_base,
+        _el("text", "獲得可能スキルカード", 0.06, 0.18, 0.34, 0.025),
+        _el("text", "アピールの基本", 0.27, 0.22, 0.30, 0.03),
+        _el("text", "アビリティ", 0.06, 0.40, 0.18, 0.03),
+        _el("text", "ボーカルパラメータボーナス+1.4%", 0.10, 0.45, 0.65, 0.03),
+        ts=201.0,
+    )
+    car_b_back = _view(*car_b.elements, ts=202.0)
+
+    class _NoFrameCarouselRun(FakeMemoryRun):
+        pass
+
+    run_car = _NoFrameCarouselRun([detail_reroll, free_modal_safe(), car_b, car_a, car_b_back, done])
+    res_car = asyncio.run(memory_finish.run_auto_memory(run_car, mode="reroll"))
+    assert res_car["picked"] == "after"
+    # Taps: 再生成 -> 再生成する -> <(inspect A) -> >(flip back to B!) -> 決定
+    assert [lbl for lbl, _, _ in run_car.taps] == ["再生成", "再生成する", "<", ">", "決定"]
+
+
+def free_modal_safe() -> View:
+    return _view(
+        _el("button", "メモリー再生成確認", 0.04, 0.40, 0.77, 0.05, state="secondary"),
+        _el("text", "再生成アイテムを消費し、メモリーを再生成しますか？", 0.07, 0.47, 0.83, 0.02),
+        _el("text", "メモリー再生成チケット", 0.37, 0.62, 0.30, 0.03),
+        _el("button", "×キャンセル", 0.13, 0.88, 0.36, 0.06, state="secondary"),
+        _el("button", "再生成する", 0.52, 0.88, 0.35, 0.06, state="primary"),
+        ts=101.0,
+    )

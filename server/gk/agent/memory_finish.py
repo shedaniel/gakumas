@@ -406,6 +406,17 @@ def _is_reroll_confirm_modal(v: View) -> bool:
     return has_reroll and has_prompt and has_cancel and has_confirm
 
 
+_MODAL_CUE_TOKENS = ("確認", "ますか", "消費", "ジュエル", "破棄", "削除", "購入", "不足")
+
+
+def _has_unverified_modal_cues(v: View) -> bool:
+    """True when `v` shows a dialog, cancel control, or unverified confirmation/spend prompt."""
+    if v.dialog or _find_cancel_button(v) is not None:
+        return True
+    comp = _compact(v)
+    return any(tok in comp for tok in _MODAL_CUE_TOKENS)
+
+
 def _find_cancel_button(v: View) -> El | None:
     for e in v.elements:
         if e.kind != "button" or e.state == "dim":
@@ -1792,12 +1803,14 @@ async def _ensure_comparison_bundles(
     bundle_b: dict[str, dict[str, Any]],
     *,
     guard: produce_guard.ProduceGuard | None = None,
-) -> tuple[View, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Ensure both Memory A and Memory B (with `ステージ` tabs when available) are captured on comparison."""
+) -> tuple[View, dict[str, dict[str, Any]], dict[str, dict[str, Any]], str | None]:
+    """Ensure both Memory A and Memory B (with `ステージ` tabs when available) are captured on comparison,
+    returning `(view, bundle_a, bundle_b, known_carousel_side)`."""
     anchor = _reroll_carousel_anchor(v)
     cur_side: str | None = None
     if anchor is not None and hasattr(r, "frame"):
         cur_side = _carousel_selected_side(await r.frame(), anchor)
+    known_side: str | None = cur_side
 
     if cur_side == "before":
         if not bundle_a or "stage" not in bundle_a:
@@ -1812,6 +1825,7 @@ async def _ensure_comparison_bundles(
             await asyncio.sleep(0.4)
             v = await r.scene(what="Memory B comparison view")
             if has_reroll_comparison(v):
+                known_side = "after"
                 v = await _capture_memory_bundle(r, v, "memory_b", guard=guard, bundle_out=bundle_b)
     else:
         if not bundle_b or "stage" not in bundle_b:
@@ -1826,8 +1840,9 @@ async def _ensure_comparison_bundles(
             await asyncio.sleep(0.4)
             v = await r.scene(what="Memory A comparison view")
             if has_reroll_comparison(v):
+                known_side = "before"
                 v = await _capture_memory_bundle(r, v, "memory_a", guard=guard, bundle_out=bundle_a)
-    return v, bundle_a, bundle_b
+    return v, bundle_a, bundle_b, known_side
 
 
 async def run_auto_memory(
@@ -1874,9 +1889,11 @@ async def run_auto_memory(
     comparison: dict[str, Any] | None = None
     chosen_pick: str | None = None
     chosen_tab_tapped = False
+    carousel_known_side: str | None = None
     confirmed_choice = False
     left_memory_detail = False
     pending_view: View | None = initial_view
+    reroll_confirm_wait_streak = 0
 
     def _result(summary: str) -> dict[str, Any]:
         return {
@@ -1928,6 +1945,27 @@ async def run_auto_memory(
         # triggers `premium_shop:マニー` in Rust classify_danger while still safe for 再生成.
         if _is_reroll_confirm_modal(v):
             wait_streak = 0
+            if not want_reroll or skip_reroll_reason is not None or not reroll_opened:
+                reason = skip_reroll_reason or (
+                    "mode=finish" if not want_reroll else "unexpected_reroll_confirm_modal"
+                )
+                await r.step(f"SKIPPED unexpected/disallowed 再生成 modal ({reason}); cancelling")
+                skip_reroll_reason = reason
+                reroll_opened = False
+                if cancel_btn := _find_cancel_button(v):
+                    await _guarded_tap(
+                        r, v, cancel_btn, "cancel disallowed 再生成 modal", guard=guard, allow_cancel=True
+                    )
+                    continue
+                raise Failed(f"disallowed 再生成 modal without cancel control: {_joined(v)[:140]!r}")
+            if reroll_confirmed:
+                reroll_confirm_wait_streak += 1
+                if reroll_confirm_wait_streak >= 8:
+                    raise Failed("再生成 confirmation modal persisted after confirm")
+                await r.step(f"waiting for confirmed 再生成 modal to dismiss ({reroll_confirm_wait_streak}/8)")
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
             await _dump_scene_and_frame(r, v, "reroll_confirm")
             allowed, cost_txt, reason = assess_reroll_confirm_safety(v)
             if not allowed:
@@ -1942,6 +1980,7 @@ async def run_auto_memory(
             assert confirm_btn is not None
             await r.step(f"verified 再生成 modal safe: cost={cost_observed!r} ({reason})")
             reroll_confirmed = True
+            reroll_confirm_wait_streak = 0
             await r.tap(confirm_btn, f"confirm guarded 再生成 ({cost_observed})")
             continue
 
@@ -1959,7 +1998,9 @@ async def run_auto_memory(
             reroll_confirmed = True
             if comparison is None:
                 await _dump_scene_and_frame(r, v, "memory_compare", extra={"cost": cost_observed})
-                v, bundle_a, bundle_b = await _ensure_comparison_bundles(r, v, bundle_a, bundle_b, guard=guard)
+                v, bundle_a, bundle_b, carousel_known_side = await _ensure_comparison_bundles(
+                    r, v, bundle_a, bundle_b, guard=guard
+                )
                 comparison = compare_memories(bundle_a, bundle_b, plan=plan, idol=idol)
                 chosen_pick = str(comparison["pick"])
                 await r.step(f"auto memory compare picked {chosen_pick}: {comparison['reason']}")
@@ -1971,17 +2012,22 @@ async def run_auto_memory(
                 if confirm_btn is None and hasattr(r, "frame") and not v.dialog:
                     if box := contest.orange_button(await r.frame()):
                         confirm_btn = El("button", box, "決定", "primary")
-                if anchor is not None and hasattr(r, "frame"):
-                    side = _carousel_selected_side(await r.frame(), anchor)
-                    if side is not None and side != pick:
+                if anchor is not None and (hasattr(r, "frame") or carousel_known_side is not None):
+                    side = _carousel_selected_side(await r.frame(), anchor) if hasattr(r, "frame") else None
+                    effective_side = side if side is not None else carousel_known_side
+                    if effective_side is not None and effective_side != pick:
                         arrow = _carousel_arrow_target(v, anchor, pick)
-                        await _guarded_tap(r, v, arrow, f"switch memory carousel from {side} to {pick}", guard=guard)
+                        await _guarded_tap(
+                            r, v, arrow, f"switch memory carousel from {effective_side} to {pick}", guard=guard
+                        )
+                        carousel_known_side = pick
                         chosen_tab_tapped = True
                         await asyncio.sleep(0.4)
                         continue
-                    if side is None and not chosen_tab_tapped and pick == "before":
+                    if effective_side is None and not chosen_tab_tapped and pick == "before":
                         arrow = _carousel_arrow_target(v, anchor, "before")
                         await _guarded_tap(r, v, arrow, "switch memory carousel to before", guard=guard)
+                        carousel_known_side = "before"
                         chosen_tab_tapped = True
                         await asyncio.sleep(0.4)
                         continue
@@ -2134,12 +2180,26 @@ async def run_auto_memory(
             await _guarded_tap(r, v, tap_el, "advance memory reveal", guard=guard)
             continue
 
-        if tap_el := _find_tap_advance(v):
+        if not v.dialog and (tap_el := _find_tap_advance(v)):
             wait_streak = 0
             await _guarded_tap(r, v, tap_el, "advance post-memory screen", guard=guard)
             continue
 
-        if ok_btn := _find_button(v, ("完了", "OK", "終了", "次へ")):
+        ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
+        if v.dialog or (ok_btn is not None and _has_unverified_modal_cues(v)):
+            wait_streak = 0
+            if cancel_btn := _find_cancel_button(v):
+                await _guarded_tap(
+                    r,
+                    v,
+                    cancel_btn,
+                    "cancel unexpected modal during auto memory",
+                    guard=guard,
+                    allow_cancel=True,
+                )
+            raise Failed(f"aborted auto produce-memory on unexpected modal: {_joined(v)[:140]!r}")
+
+        if ok_btn is not None and not _has_unverified_modal_cues(v):
             if "履歴" not in _clean(ok_btn.text):
                 wait_streak = 0
                 is_terminal_btn = _clean(ok_btn.text) in ("完了", "終了")
@@ -2180,6 +2240,7 @@ async def _run_choose(r: Run, pick: str) -> str:
     from gk.agent.actions import Failed
 
     chosen_tab_tapped = False
+    carousel_known_side: str | None = None
     confirmed_choice = False
     left_memory_detail = False
     auto_comparison: dict[str, Any] | None = None
@@ -2224,7 +2285,7 @@ async def _run_choose(r: Run, pick: str) -> str:
                 raise Failed("on memory selection comparison screen; pass pick=before, pick=after, or pick=auto")
             if pick == "auto":
                 if auto_comparison is None:
-                    v, bundle_a, bundle_b = await _ensure_comparison_bundles(r, v, bundle_a, bundle_b)
+                    v, bundle_a, bundle_b, carousel_known_side = await _ensure_comparison_bundles(r, v, bundle_a, bundle_b)
                     auto_comparison = compare_memories(bundle_a, bundle_b)
                     pick = str(auto_comparison["pick"])
                     await r.step(f"auto memory compare picked {pick}: {auto_comparison['reason']}")
@@ -2235,17 +2296,20 @@ async def _run_choose(r: Run, pick: str) -> str:
                 if confirm_btn is None and hasattr(r, "frame") and not v.dialog:
                     if box := contest.orange_button(await r.frame()):
                         confirm_btn = El("button", box, "決定", "primary")
-                if anchor is not None and hasattr(r, "frame"):
-                    side = _carousel_selected_side(await r.frame(), anchor)
-                    if side is not None and side != pick:
+                if anchor is not None and (hasattr(r, "frame") or carousel_known_side is not None):
+                    side = _carousel_selected_side(await r.frame(), anchor) if hasattr(r, "frame") else None
+                    effective_side = side if side is not None else carousel_known_side
+                    if effective_side is not None and effective_side != pick:
                         arrow = _carousel_arrow_target(v, anchor, pick)
-                        await _guarded_tap(r, v, arrow, f"switch memory carousel from {side} to {pick}")
+                        await _guarded_tap(r, v, arrow, f"switch memory carousel from {effective_side} to {pick}")
+                        carousel_known_side = pick
                         chosen_tab_tapped = True
                         await asyncio.sleep(0.5)
                         continue
-                    if side is None and not chosen_tab_tapped and pick == "before":
+                    if effective_side is None and not chosen_tab_tapped and pick == "before":
                         arrow = _carousel_arrow_target(v, anchor, "before")
                         await _guarded_tap(r, v, arrow, "switch memory carousel to before")
+                        carousel_known_side = "before"
                         chosen_tab_tapped = True
                         await asyncio.sleep(0.5)
                         continue
