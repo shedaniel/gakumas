@@ -10,6 +10,7 @@ Battle timing).
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections import defaultdict
 from contextlib import contextmanager
@@ -20,24 +21,47 @@ class Clock:
         self.kinds: dict[str, float] = defaultdict(float)
         self.counts: dict[str, int] = defaultdict(int)
         self.phases: dict[str, float] = defaultdict(float)
+        self._stack: list[tuple[int, str]] = []
+        self._next_id = 0
+        self._lock = threading.Lock()
         self.cur = "other"
         self.mark = self.start = time.perf_counter()
 
-    def _switch(self, kind: str) -> None:
-        now = time.perf_counter()
+    def _flush_locked(self, now: float) -> None:
         self.kinds[self.cur] += now - self.mark
-        self.cur, self.mark = kind, now
+        self.mark = now
+
+    def _switch(self, kind: str) -> None:
+        with self._lock:
+            self._flush_locked(time.perf_counter())
+            self.cur = kind
 
     @contextmanager
     def span(self, kind: str):
-        """Exclusive time of `kind` until the block ends (time in a nested span goes to that span's kind)."""
-        prev = self.cur
-        self._switch(kind)
-        self.counts[kind] += 1
+        """Exclusive time of `kind` until the block ends (time in a nested span goes to that span's kind).
+
+        Active spans are tracked by unique token on an ordered stack so concurrent `asyncio.gather` or
+        background tasks exiting out of order never corrupt `self.cur` or leave it stuck on an ended span.
+        """
+        with self._lock:
+            now = time.perf_counter()
+            self._flush_locked(now)
+            tok = self._next_id
+            self._next_id += 1
+            self._stack.append((tok, kind))
+            self.cur = kind
+            self.counts[kind] += 1
         try:
             yield
         finally:
-            self._switch(prev)
+            with self._lock:
+                now = time.perf_counter()
+                self._flush_locked(now)
+                for i in range(len(self._stack) - 1, -1, -1):
+                    if self._stack[i][0] == tok:
+                        self._stack.pop(i)
+                        break
+                self.cur = self._stack[-1][1] if self._stack else "other"
 
     @contextmanager
     def phase(self, name: str):
@@ -46,21 +70,25 @@ class Clock:
         try:
             yield
         finally:
-            self.phases[name] += time.perf_counter() - t0
+            dt = time.perf_counter() - t0
+            with self._lock:
+                self.phases[name] += dt
 
     def line(self) -> str:
         """`total 7.12 ocr 1.20/6 sleep 2.50/4 … | statuses 3.10`, then starts over."""
-        self._switch(self.cur)
-        total = time.perf_counter() - self.start
-        parts = [f"total {total:.2f}"] + [
-            f"{k} {v:.2f}" + (f"/{self.counts[k]}" if self.counts.get(k) else "")
-            for k, v in sorted(self.kinds.items(), key=lambda kv: -kv[1]) if v >= 0.005]
-        ph = [f"{k} {v:.2f}" for k, v in self.phases.items() if v >= 0.005]
-        self.kinds.clear()
-        self.counts.clear()
-        self.phases.clear()
-        self.start = self.mark = time.perf_counter()
-        return " ".join(parts) + (" | " + " ".join(ph) if ph else "")
+        with self._lock:
+            now = time.perf_counter()
+            self._flush_locked(now)
+            total = now - self.start
+            parts = [f"total {total:.2f}"] + [
+                f"{k} {v:.2f}" + (f"/{self.counts[k]}" if self.counts.get(k) else "")
+                for k, v in sorted(self.kinds.items(), key=lambda kv: -kv[1]) if v >= 0.005]
+            ph = [f"{k} {v:.2f}" for k, v in self.phases.items() if v >= 0.005]
+            self.kinds.clear()
+            self.counts.clear()
+            self.phases.clear()
+            self.start = self.mark = now
+            return " ".join(parts) + (" | " + " ".join(ph) if ph else "")
 
 
 def clock(r) -> Clock:

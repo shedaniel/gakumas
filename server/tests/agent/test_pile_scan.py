@@ -119,3 +119,48 @@ def test_battle_handoff_rejects_mismatched_multiset_even_with_equal_counts():
         ["A", "B", "C", "C"], _battle_report(deck), [],
     )
     assert handoff is None and evidence["reason"] == "inconsistent_opening"
+
+
+def test_read_piles_skips_retry_when_unrepeated_pass_matches_tracked_deck(monkeypatch):
+    """When pass 1 hits the scroll limit (no footer repeat) but `observed_count == tab_count`,
+    zone counts agree, and the multiset matches `battle_spec["deck"]`, skip the redundant 2nd full scroll."""
+    panel = View([El("text", (.1, .02, .45, .06), "所持スキルカード"),
+                  El("button", (.08, .8, .4, .06), "スキルカード(4)")], 0)
+    names = ["表情の基本", "目線の基本", "表現の基本", "アピールの基本"]
+
+    def line(text, y):
+        return {"text": text, "box": (135, round(y * 960), 162, 29)}
+
+    unrepeated_pages = [
+        [line("手札(2)", .2), line(names[0], .3), line(names[1], .5)],
+        [line("山札(2)", .2), line(names[2], .3), line(names[3], .5)],
+    ]
+    calls = []
+
+    async def fake_popups(r, scrolls, at, **kw):
+        calls.append(scrolls)
+        return list(unrepeated_pages)
+
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda f: (110, 800))
+    monkeypatch.setattr(road, "nap", lambda *args: asyncio.sleep(0))
+    monkeypatch.setattr(road, "read_popup_texts", fake_popups)
+
+    def make_run():
+        return SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=np.zeros((960, 540, 3), np.uint8)),
+            scene=lambda *args, **kw: asyncio.sleep(0, result=panel),
+            tap=lambda *args: asyncio.sleep(0), poke=lambda *args: asyncio.sleep(0),
+            wheel=lambda *args: asyncio.sleep(0),
+        )
+
+    # Exact multiset match -> accepts after 1 pass without retrying.
+    piles = asyncio.run(road.read_piles(make_run(), names, [], expected_deck=list(reversed(names))))
+    assert len(calls) == 1 and len(piles["deck_read"]["passes"]) == 1
+    assert piles["deck_read"]["observed_count"] == 4
+
+    # Mismatched multiset (e.g. upgraded card) -> must still retry!
+    calls.clear()
+    piles_mismatch = asyncio.run(road.read_piles(
+        make_run(), names, [], expected_deck=["表情の基本+", *names[1:]],
+    ))
+    assert len(calls) == 2 and len(piles_mismatch["deck_read"]["passes"]) == 2

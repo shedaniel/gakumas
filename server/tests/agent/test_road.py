@@ -327,8 +327,14 @@ def test_status_check_due():
     assert status_check_due(s, hud, 6, set(), 4, None) == ""
     assert status_check_due(s, hud, 6, {6}, 4, None) == "stage event"
     assert status_check_due(s, hud, 7, {6}, 4, None) == "stage event"
-    assert status_check_due(s, hud, 8, set(), 4, None) == "periodic check"
+    assert status_check_due(s, hud, 8, set(), 4, None) == ""
+    assert status_check_due(s, hud, 9, set(), 4, None) == ""
+    assert status_check_due(s, hud, 10, set(), 4, None) == "periodic check"
+    assert status_check_due(s, hud, 8, set(), 4, None, partial=True) == "periodic check"
+    assert status_check_due(s, {**hud, "score": None}, 8, set(), 4, None) == "periodic check"
     assert status_check_due(s, {**hud, "hp": 28}, 6, set(), 4, None).startswith("体力")
+    assert status_check_due(s, {**hud, "genki": 7}, 6, set(), 4, None).startswith("元気")
+    assert status_check_due(s, {**hud, "score": 1200}, 6, set(), 4, None).startswith("score")
     assert status_check_due(s, hud, 6, set(), 4, {"meant": "a"}) == "misplay"
 
 
@@ -2760,21 +2766,21 @@ def test_read_hud_exam_genki_inv_fallback(monkeypatch):
     cv2.rectangle(f, (477, 147), (501, 168), (255, 240, 60), -1)  # Android shifted cyan shield
     cv2.rectangle(f, (399, 176), (420, 192), (40, 230, 60), -1)   # Android shifted green heart
 
+    calls = []
+
     async def fake_ocr_regions(r, frame, regions):
-        if "skip" in regions:
-            return {
-                "mult": [],
-                "score": [],
-                "hand": [el("静かな意志", 60, 836, 90, 20)],
-                "skip": [el("SKIP", 480, 614, 40, 14)],
-                **{k: [] for k in regions if k.startswith("rival")},
-            }
-        assert "lesson_turn" not in regions and "genki_inv" in regions
+        calls.append(dict(regions))
+        assert "skip" in regions and "lesson_turn" not in regions and "genki_inv" in regions
         return {
+            "mult": [],
+            "score": [],
+            "hand": [el("静かな意志", 60, 836, 90, 20)],
+            "skip": [el("SKIP", 480, 614, 40, 14)],
             "turn": [el("残口", 40, 76, 30, 19)],
             "hp": [el("28", 425, 172, 30, 22)],
             "genki": [],
             "genki_inv": [el("0", 476, 147, 22, 22)],
+            **{k: [] for k in regions if k.startswith("rival")},
         }
 
     monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
@@ -2784,6 +2790,7 @@ def test_read_hud_exam_genki_inv_fallback(monkeypatch):
 
     r = SimpleNamespace(frame=get_frame)
     hud = asyncio.run(road.read_hud(r, ["静かな意志"]))
+    assert len(calls) == 1
     assert hud["turns_left"] is None
     assert hud["hp"] == 28
     assert hud["genki"] == 0
@@ -3040,25 +3047,23 @@ def test_android_exam_hud_detectors_find_shifted_column_dial_hp_and_shield(monke
     hb = road.hp_box(f)
     assert hb is not None and 196 <= hb[1] <= 204
 
-    seen_digit_regions: dict = {}
-    seen_main_regions: dict = {}
+    seen_regions: dict = {}
+    calls = 0
 
     async def fake_ocr_regions(r, frame, regions):
-        if "skip" in regions:
-            seen_main_regions.update(regions)
-            return {
-                "mult": [el("ビジュアル696%", 92, 88, 76, 36)],
-                "score": [el("0", 442, 140, 20, 22)],
-                "hand": [el("軌道修正", 390, 838, 72, 18)],
-                "skip": [el("SKIP", 480, 610, 40, 16)],
-                **{k: [] for k in regions if k.startswith("rival")},
-            }
-        seen_digit_regions.update(regions)
+        nonlocal calls
+        calls += 1
+        seen_regions.update(regions)
         return {
+            "mult": [el("ビジュアル696%", 92, 88, 76, 36)],
+            "score": [el("0", 442, 140, 20, 22)],
+            "hand": [el("軌道修正", 390, 838, 72, 18)],
+            "skip": [el("SKIP", 480, 610, 40, 16)],
             "turn": [el("4", 46, 90, 24, 30)],
             "hp": [el("36", 425, 200, 28, 22)],
             "genki": [el("0", 480, 176, 18, 20)],
             "genki_inv": [el("0", 480, 176, 18, 20)],
+            **{k: [] for k in regions if k.startswith("rival")},
         }
 
     monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
@@ -3067,9 +3072,10 @@ def test_android_exam_hud_detectors_find_shifted_column_dial_hp_and_shield(monke
         return f
 
     hud = asyncio.run(road.read_hud(SimpleNamespace(frame=get_frame), ["軌道修正"]))
-    assert "lesson_turn" not in seen_digit_regions
-    assert seen_digit_regions["turn"][:4] == tb
-    assert seen_main_regions["score"][1] == 136
+    assert calls == 1
+    assert "lesson_turn" not in seen_regions
+    assert seen_regions["turn"][:4] == tb
+    assert seen_regions["score"][1] == 136
     assert hud["turns_left"] == 4
     assert hud["hp"] == 36
     assert hud["genki"] == 0
@@ -4403,3 +4409,369 @@ def test_lesson_drink_reserve_uses_live_slots_and_preserves_holes(monkeypatch):
     assert spec["battle_utility"]["drink_values"] == [10.5, 0., 0.]
     assert spec["drink_reserve"] == cfg["drink_reserve"] == result
     assert s.drinks[0].name == names[0] and s.drinks[2].name == names[1]
+
+
+def test_ocr_regions_2d_packs_compact_canvas_and_maps_boxes_with_ocr_only():
+    """`ocr_regions` 2D-packs HUD + digit crops into a compact <=540x<960 canvas, passes `ocr_only=True`
+    when supported (falling back on legacy reader signatures), and maps 2D boxes accurately back to frame pixels."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    regions = {
+        "hand": (0, 818, 540, 42),
+        "skip": (468, 584, 64, 50),
+        "mult": (84, 38, 92, 70),
+        "score": (443, 96, 88, 30),
+        "rival0": (166, 98, 51, 28, 2),
+        "rival1": (219, 98, 51, 28, 2),
+        "rival2": (272, 98, 51, 28, 2),
+        "rival3": (332, 98, 51, 28, 2),
+        "rival4": (386, 98, 51, 28, 2),
+        "turn": (18, 42, 46, 49, 3, 1),
+        "hp": (431, 156, 35, 27, 3),
+        "genki": (490, 133, 30, 27, 3),
+        "genki_inv": (490, 133, 30, 27, 3, 2),
+        "genki_alt": (490, 133, 30, 27, 4, 2),
+        "leading": (440, 96, 28, 30, 3),
+    }
+
+    # Stamp a distinct color into each crop so the mock reader can verify exact 2D placement without overlap.
+    for idx, (name, reg) in enumerate(regions.items(), start=1):
+        x, y, w, h = reg[:4]
+        if len(reg) <= 5 or not reg[5]:
+            frame[y:y + h, x:x + w] = (idx * 10 % 250, idx * 30 % 250, idx * 50 % 250)
+
+    seen_canvases = []
+    ocr_only_flags = []
+
+    # Build expected placement map via _build_ocr_canvas to emit synthetic detections at exact cells.
+    crops_preview = {}
+    for name, reg in regions.items():
+        x, y0, w, h = reg[:4]
+        k = reg[4] if len(reg) > 4 else 1
+        crops_preview[name] = (np.zeros((h * k, w * k, 3), np.uint8), x, y0, k)
+    _, placed = road._build_ocr_canvas(crops_preview)
+
+    def reader_with_ocr_only(canvas, *, ocr_only=False):
+        seen_canvases.append(canvas.shape)
+        ocr_only_flags.append(ocr_only)
+        ch, cw = canvas.shape[:2]
+        els = []
+        for name, (px, py, rw, rh, x, y0, k) in placed.items():
+            # Place a box slightly overhanging left edge on `hand` to test clamping to [0, 540].
+            bx = px - 2 if name == "hand" else px + 4
+            by = py + 3
+            bw = 82 if name == "hand" else max(4, rw - 8)
+            bh = max(4, rh - 6)
+            els.append({"text": name, "box": (bx / cw, by / ch, bw / cw, bh / ch)})
+        return {"elements": els}
+
+    r = SimpleNamespace(service=SimpleNamespace(reader=reader_with_ocr_only))
+    got = asyncio.run(road.ocr_regions(r, frame, regions))
+    assert ocr_only_flags == [True]
+    ch, cw, _ = seen_canvases[0]
+    assert cw <= 540 and ch < 500
+    assert set(got) == set(regions)
+    for name, reg in regions.items():
+        x, y0, w, h = reg[:4]
+        k = reg[4] if len(reg) > 4 else 1
+        assert len(got[name]) == 1 and got[name][0]["text"] == name
+        gx, gy, gw, gh = got[name][0]["box"]
+        if name == "hand":
+            assert gx == pytest.approx(0.0) and gw == pytest.approx(80.0)
+        else:
+            assert gx == pytest.approx(x + 4 / k)
+            assert gy == pytest.approx(y0 + 3 / k)
+            assert gw == pytest.approx((w * k - 8) / k)
+
+    # Legacy reader without `ocr_only` parameter must fall back cleanly, and single-crop canvas shrinks tightly.
+    legacy_shapes = []
+
+    def legacy_reader(canvas):
+        legacy_shapes.append(canvas.shape)
+        return {"elements": [{"text": "title", "box": (0.2, 0.2, 0.6, 0.6)}]}
+
+    r2 = SimpleNamespace(service=SimpleNamespace(reader=legacy_reader))
+    got2 = asyncio.run(road.ocr_regions(r2, frame, {"title": (40, 420, 300, 40)}))
+    assert got2["title"][0]["text"] == "title"
+    assert legacy_shapes[0][1] <= 340 and legacy_shapes[0][0] <= 80
+
+
+def test_wait_ready_pixel_gates_initial_wait_and_skips_duplicate_ocr_when_stable(monkeypatch):
+    """`_wait_ready` waits locally for SKIP + hand stillness before firing OCR, and accepts stability
+    without a second `read_hud` OCR pass when all dynamic HUD+hand ROI pixels stay unchanged (< 0.5 diff)."""
+    import asyncio
+    from collections import Counter
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    f_anim = np.full((960, 540, 3), 20, np.uint8)
+    f_still = np.full((960, 540, 3), 80, np.uint8)
+    f_moved = f_still.copy()
+    f_moved[818:860, 100:200] = 240  # hand pixels changed
+
+    rois = {
+        "hand": (0, 818, 540, 42),
+        "skip": (468, 584, 64, 50),
+        "turn": (18, 42, 46, 49),
+        "hp": (431, 156, 35, 27),
+        "score": (443, 96, 88, 30),
+    }
+
+    def mk_hud(frame, **extra):
+        base = dict(
+            turns_left=6, type="da", mult=1209, hp=22, genki=0, score=2169, skip=True,
+            hand=[("無自覚チャーム+", 108.0), ("眠気", 270.0)],
+            exact_slots=True, slot_source="labels", select=False, rivals=[6593], frame=frame,
+        )
+        base.update(extra)
+        return base
+
+    # Case 1: Initial frame has no SKIP -> skip_changes + _wait_hand_still run before read_hud;
+    # follow-up frame after 0.18s matches pixels -> settles in 1 read_hud call!
+    events = []
+    frames = iter([f_anim, f_still])
+
+    async def fake_frame():
+        return next(frames, f_still)
+
+    async def fake_skip_changes(r, limit, shown):
+        events.append(("skip_changes", shown))
+        return True
+
+    async def fake_hand_still(r, **kw):
+        events.append(("hand_still", kw.get("initial") is not None))
+
+    read_calls = 0
+
+    async def fake_read_hud(r, names):
+        nonlocal read_calls
+        read_calls += 1
+        events.append("read_hud")
+        r._hud_rois = (id(f_still), rois)
+        return mk_hud(f_still)
+
+    monkeypatch.setattr(road, "_skip_visible", lambda r, f: f is f_still or f is f_moved)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "_wait_hand_still", fake_hand_still)
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road, "nap", lambda *_: asyncio.sleep(0))
+
+    checks = Counter()
+    r = SimpleNamespace(road_produce=True, frame=fake_frame)
+    got = asyncio.run(road._wait_ready(r, [], checks=checks))
+    assert events == [("skip_changes", True), ("hand_still", False), "read_hud"]
+    assert read_calls == 1 and got["double_checked"] and checks["pixel_stable"] == 1
+
+    # Case 2: Follow-up frame pixels changed in hand ROI -> MUST fire a 2nd read_hud call!
+    read_calls = 0
+    frames2 = iter([f_still, f_moved, f_still])
+
+    async def fake_frame2():
+        return next(frames2, f_still)
+
+    r2 = SimpleNamespace(road_produce=True, frame=fake_frame2)
+    checks2 = Counter()
+    got2 = asyncio.run(road._wait_ready(r2, [], checks=checks2))
+    assert read_calls == 2 and got2["double_checked"] and checks2["pixel_stable"] == 0
+
+    # Case 3: First read missing exact_slots -> MUST NOT shortcut on pixel match!
+    read_calls = 0
+
+    async def fake_read_hud_inexact(r, names):
+        nonlocal read_calls
+        read_calls += 1
+        r._hud_rois = (id(f_still), rois)
+        return mk_hud(f_still, exact_slots=False, slot_source="strips")
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud_inexact)
+    r3 = SimpleNamespace(road_produce=True, frame=lambda: asyncio.sleep(0, result=f_still))
+    checks3 = Counter()
+    asyncio.run(road._wait_ready(r3, [], checks=checks3))
+    assert read_calls == 2 and checks3["pixel_stable"] == 0
+
+
+def test_landed_skips_ocr_on_confirmed_skip_disappearance_and_guards_flicker(monkeypatch):
+    """`_landed` returns True with 0 OCR calls when local SKIP disappears and stays absent 0.08 s later,
+    and falls back to `read_hud` on a 1-frame flicker or untrusted local detector."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    f_gone = np.zeros((960, 540, 3), np.uint8)
+    f_back = np.full((960, 540, 3), 255, np.uint8)
+    sig = (["眠気"], 5)
+
+    ocr_calls = 0
+
+    async def fake_read_hud(r, names):
+        nonlocal ocr_calls
+        ocr_calls += 1
+        return {"turns_left": 4, "hand": [], "skip": False, "select": False, "frame": f_gone}
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road, "nap", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(road, "skip_changes", lambda *a, **kw: asyncio.sleep(0, result=True))
+    monkeypatch.setattr(road, "_skip_visible", lambda r, f: f is f_back)
+
+    # Confirmed absence: 0 OCR calls!
+    r = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f_gone), _skip_local_trusted=True)
+    assert asyncio.run(road._landed(r, ["眠気"], sig)) is True
+    assert ocr_calls == 0
+
+    # 1-frame flicker (SKIP reappears on 0.08 s check): must fall back to read_hud!
+    r_flicker = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f_back), _skip_local_trusted=True)
+    assert asyncio.run(road._landed(r_flicker, ["眠気"], sig)) is True
+    assert ocr_calls == 1
+
+    # Untrusted local detector: must fall back to read_hud without trusting skip_changes!
+    ocr_calls = 0
+    r_untrusted = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f_gone), _skip_local_trusted=False)
+    assert asyncio.run(road._landed(r_untrusted, ["眠気"], sig)) is True
+    assert ocr_calls == 1
+
+
+def test_needs_selection_scene_and_lesson_opening_reuse(tmp_path, monkeypatch):
+    """`_needs_selection_scene` skips full `_scene` on clean `labels`/`exact_slots` hands, falls back on
+    ambiguous hands or post-refusal recovery; Lesson T1 reuses the settled HUD when `read_statuses` is None."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent.scene import El, View
+
+    clean_labels = {"skip": True, "select": False, "hand_partial": False, "exact_slots": True, "slot_source": "labels"}
+    assert not road._needs_selection_scene(clean_labels, {})
+    assert road._needs_selection_scene(clean_labels, {"眠気": "refused"})
+    assert road._needs_selection_scene({**clean_labels, "exact_slots": False, "slot_source": "strips"}, {})
+    assert road._needs_selection_scene({**clean_labels, "hand_partial": True}, {})
+    assert not road._needs_selection_scene({**clean_labels, "select": True}, {})
+
+    # End-to-end lesson opening: read_statuses returns None -> wait_ready runs only 2x (opening + post-piles),
+    # NOT 3x, and _scene is NOT spawned during search because HUD has exact_slots=True, slot_source="labels".
+    (tmp_path / "zukan").mkdir()
+    (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"item": []}}))
+    deck = ["表現の基本", "アピールの基本", "ポーズの基本", "表情の基本", "ステップの基本", "視線の基本"]
+    h1 = {
+        "turns_left": 8, "mult": 100, "type": "vo", "hp": 28, "genki": 0, "score": 0,
+        "hand": [("表現の基本", 115.5), ("アピールの基本", 269.5), ("ポーズの基本", 423.5)],
+        "exact_slots": True, "slot_source": "labels", "double_checked": True,
+        "select": False, "skip": True, "rivals": [], "frame": None,
+    }
+    wait_calls = 0
+    selection_calls = 0
+    scene_descs = []
+    huds = iter([h1, h1, None])
+
+    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
+        nonlocal wait_calls
+        wait_calls += 1
+        return next(huds, None)
+
+    async def fake__scene(pred, desc="", timeout=12.0):
+        scene_descs.append(desc)
+        return View([], 1.0)
+
+    async def spy_selection_scene(r, hud):
+        nonlocal selection_calls
+        selection_calls += 1
+        return await orig_selection_scene(r, hud)
+
+    orig_selection_scene = road._selection_scene
+    monkeypatch.setattr(road, "_selection_scene", spy_selection_scene)
+    monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(road, "read_piles", lambda r, c, it: asyncio.sleep(
+        0, result={"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}))
+    monkeypatch.setattr(road, "read_customs", lambda *a: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(road, "read_statuses", lambda r: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(road, "master_check", lambda r, cfg: asyncio.sleep(0, result=cfg))
+    monkeypatch.setattr(road, "select_card", lambda r, x, m, c: asyncio.sleep(0, result=("ok", m)))
+    monkeypatch.setattr(road, "landed", lambda *a: asyncio.sleep(0, result=True))
+    monkeypatch.setattr(road, "skip_changes", lambda *a, **kw: asyncio.sleep(0, result=True))
+    monkeypatch.setattr(road, "nap", lambda *a: asyncio.sleep(0))
+    mock_card_transport(monkeypatch)
+
+    clear_view = View([El("text", (0.2, 0.25, 0.6, 0.08), "CLEAR")], 10.0)
+    r = SimpleNamespace(
+        args={"idol": "藤田ことね", "fast": "1"},
+        road_stage=None,
+        road_trace="test-lesson-opening-reuse.jsonl",
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=lambda m: asyncio.sleep(0), reader=None),
+        step=lambda *a: asyncio.sleep(0),
+        poke=lambda *a, **kw: asyncio.sleep(0),
+        scene=lambda *a, **kw: asyncio.sleep(0, result=clear_view),
+        _scene=fake__scene,
+    )
+    res = asyncio.run(road.play_battle(
+        r, budget=0.05, drinks=None, is_lesson=True, clear_score=80, perfect_score=160,
+        battle_spec={"kind": "lesson", "turns": 8, "clear_score": 80, "perfect_score": 160},
+    ))
+    assert res.startswith("CLEAR:")
+    # 1 opening + 1 post-read_piles + 1 after T1 play (battle over -> None); NO redundant T1 wait_ready!
+    assert wait_calls == 3
+    assert selection_calls == 0
+    assert scene_descs == []
+
+
+def test_clock_span_concurrent_gather_never_corrupts_cur():
+    """Concurrent `asyncio.gather` spans exiting out of order must restore `cur == 'other'` and keep
+    disjoint wall-clock attribution accurate."""
+    import asyncio
+    import time
+
+    from gk.agent.timing import Clock
+
+    c = Clock()
+
+    async def worker(delay_start: float, hold: float):
+        await asyncio.sleep(delay_start)
+        with c.span("ocr"):
+            await asyncio.sleep(hold)
+
+    async def main():
+        # Task 1 starts first and finishes FIRST (0.00 -> 0.03); Task 2 starts second and finishes SECOND (0.01 -> 0.06).
+        # The old `prev = self.cur` bug saved prev="ocr" for Task 2 and left `c.cur == "ocr"` forever!
+        await asyncio.gather(worker(0.0, 0.03), worker(0.01, 0.05))
+        assert c.cur == "other"
+        await asyncio.sleep(0.04)  # must be billed to "other", NOT "ocr"
+        return c.line()
+
+    t0 = time.perf_counter()
+    line = asyncio.run(main())
+    elapsed = time.perf_counter() - t0
+    assert c.cur == "other"
+    tokens = line.split()
+    fields = dict(zip(tokens[::2], tokens[1::2]))
+    assert fields["ocr"].endswith("/2")
+    ocr_s = float(fields["ocr"].split("/")[0])
+    other_s = float(fields["other"].split("/")[0])
+    total_s = float(fields["total"])
+    assert 0.04 <= ocr_s <= 0.09
+    assert other_s >= 0.03
+    assert abs((ocr_s + other_s) - total_s) < 0.02
+    assert abs(total_s - elapsed) < 0.05
+
+
+def test_road_direct_reader_calls_are_instrumented_on_clock():
+    """Direct `r.service.reader` calls in `road.py` (`empty_hand`, `read_refusal`) record `ocr` spans."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from gk.agent.timing import clock
+
+    blank = np.zeros((960, 540, 3), np.uint8)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=blank),
+        service=SimpleNamespace(reader=lambda f, *, ocr_only=False: {"elements": [{"text": "手札0枚"}]}),
+    )
+    assert asyncio.run(road.empty_hand(r)) is True
+    assert asyncio.run(road.read_refusal(r)) is None
+    assert clock(r).counts["ocr"] == 2
+    assert clock(r).cur == "other"
