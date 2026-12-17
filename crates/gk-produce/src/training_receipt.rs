@@ -1,8 +1,12 @@
 //! A quoted transition is an expectation, never proof that an edit succeeded.
 //! The desktop controller separately binds the campaign, tile, previous receipt,
 //! before/after frames and a single-use execution token.
+use std::collections::HashSet;
+
 use crate::guard::{ElementInput, SceneItem, norm_guard_text as norm};
-use crate::ocr_norm::{collapse_double_plus, fold_jp_ocr, norm_ocr, strip_icon_glyphs};
+use crate::ocr_norm::{
+    collapse_double_plus, fold_jp_ocr, is_jp_char, norm_ocr, strip_icon_glyphs,
+};
 use crate::sim::CustomCatalog;
 use serde::Deserialize;
 
@@ -461,10 +465,6 @@ pub fn tokubetsu_option_label(text: &str) -> String {
     }
 }
 
-fn is_jp_char(c: char) -> bool {
-    ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c)
-}
-
 fn fold_small_kana(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -540,15 +540,28 @@ pub fn tokubetsu_card_title(text: &str) -> Option<String> {
 /// Resolve an OCR'd `特別指導` card title against a candidate card catalog.
 ///
 /// Mirrors `server/gk/agent/training.py:card_title` (leading `'-'` -> `'一'`,
-/// exact normalized match first, then unique `fold_jp_ocr` + small-kana folded match).
+/// deduplicated candidates, exact normalized match first, then unique `fold_jp_ocr`
+/// + small-kana folded match).
 pub fn tokubetsu_match_card_title<S: AsRef<str>>(
     text: &str,
     candidates: &[S],
 ) -> Option<String> {
     let cleaned = tokubetsu_card_title(text)?;
-    let exact: Vec<&str> = candidates
+    let mut unique: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for cand in candidates {
+        let c = cand.as_ref();
+        if c.is_empty() || !seen.insert(c) {
+            continue;
+        }
+        unique.push(c);
+    }
+    if unique.is_empty() {
+        return None;
+    }
+    let exact: Vec<&str> = unique
         .iter()
-        .map(AsRef::as_ref)
+        .copied()
         .filter(|c| collapse_double_plus(&norm_ocr(c)) == cleaned)
         .collect();
     if exact.len() == 1 {
@@ -558,9 +571,9 @@ pub fn tokubetsu_match_card_title<S: AsRef<str>>(
         return None;
     }
     let folded = fold_small_kana(&fold_jp_ocr(&cleaned));
-    let matches: Vec<&str> = candidates
+    let matches: Vec<&str> = unique
         .iter()
-        .map(AsRef::as_ref)
+        .copied()
         .filter(|c| fold_small_kana(&fold_jp_ocr(&norm_ocr(c))) == folded)
         .collect();
     if matches.len() == 1 {
@@ -832,6 +845,16 @@ mod parser_tests {
             tokubetsu_match_card_title("シヨット+", &catalog).as_deref(),
             Some("ショット+")
         );
+        // Duplicate entries in deck/catalog must still resolve uniquely
+        let dup_deck = ["アドリブ+", "アドリブ+", "楽観的+"];
+        assert_eq!(
+            tokubetsu_match_card_title("アドリブ+", &dup_deck).as_deref(),
+            Some("アドリブ+")
+        );
+        assert_eq!(
+            tokubetsu_match_card_title("アドリプ++", &dup_deck).as_deref(),
+            Some("アドリブ+")
+        );
         assert_eq!(tokubetsu_match_card_title("→", &catalog), None);
     }
 
@@ -867,9 +890,9 @@ mod parser_tests {
 
     #[test]
     fn extract_training_success_lines_single_and_two_line_dec16_fixtures() {
-        // 1. Single-line completion message
+        // 1. Single-line completion message (including fullwidth `＋` / spacing normalization)
         let single = vec![
-            ElementInput::with_box("text", "楽観的+をカスタマイズしました", [0.15, 0.72, 0.70, 0.03]),
+            ElementInput::with_box("text", "楽観的＋ をカスタマイズしました", [0.15, 0.72, 0.70, 0.03]),
             ElementInput::with_box("text", "270", [0.50, 0.08, 0.10, 0.03]),
             ElementInput::with_box("text", "-70", [0.08, 0.05, 0.10, 0.03]),
         ];

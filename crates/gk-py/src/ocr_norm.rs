@@ -1,8 +1,9 @@
 //! PyO3 bindings exposing `gk-produce::ocr_norm` and pure `特別指導` OCR-box parsers to Python.
 
 use gk_produce::ocr_norm::{
-    IconGlyphOptions, MatchCanonicalOptions, collapse_double_plus, fold_dakuten, fold_jp_ocr,
-    is_aligned_icon_glyph, match_canonical, parse_pct_with_icon, strip_icon_glyphs,
+    IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, fold_dakuten,
+    fold_jp_ocr, is_aligned_icon_glyph_f64, match_canonical, parse_pct_with_icon,
+    strip_icon_glyphs,
 };
 use gk_produce::training_receipt::{
     extract_training_success_lines, group_preview_rows, tokubetsu_card_title,
@@ -11,21 +12,130 @@ use gk_produce::training_receipt::{
 use gk_produce::ElementInput;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyString};
 
-fn extract_box_opt(obj: &Bound<'_, PyAny>) -> Option<[f32; 4]> {
+const DEFAULT_BOX_F64: [f64; 4] = [0.1, 0.1, 0.3, 0.04];
+
+fn extract_box_opt_f64(obj: &Bound<'_, PyAny>) -> Option<[f64; 4]> {
     if obj.is_none() {
         return None;
     }
-    if let Ok(arr) = obj.extract::<[f32; 4]>() {
+    if let Ok(arr) = obj.extract::<[f64; 4]>() {
         return Some(arr);
     }
-    if let Ok(v) = obj.extract::<Vec<f32>>() {
+    if let Ok(v) = obj.extract::<Vec<f64>>() {
         if v.len() >= 4 {
             return Some([v[0], v[1], v[2], v[3]]);
         }
     }
     None
+}
+
+fn extract_box_opt_f32(obj: &Bound<'_, PyAny>) -> Option<[f32; 4]> {
+    extract_box_opt_f64(obj).map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32])
+}
+
+struct OwnedOcrBox {
+    kind: String,
+    state: String,
+    text: String,
+    box_xywh: [f64; 4],
+}
+
+impl OwnedOcrBox {
+    fn as_ref(&self) -> OcrBox<'_> {
+        OcrBox {
+            kind: &self.kind,
+            state: &self.state,
+            text: &self.text,
+            box_xywh: self.box_xywh,
+        }
+    }
+}
+
+fn py_elem_to_ocr_box(obj: &Bound<'_, PyAny>) -> PyResult<OwnedOcrBox> {
+    if let Ok((text, kind, state, box_xywh, _tile_class)) =
+        obj.extract::<(String, String, String, Option<[f64; 4]>, String)>()
+    {
+        return Ok(OwnedOcrBox {
+            kind,
+            state,
+            text,
+            box_xywh: box_xywh.unwrap_or(DEFAULT_BOX_F64),
+        });
+    }
+    if let Ok((text, kind, state, box_xywh)) =
+        obj.extract::<(String, String, String, Option<[f64; 4]>)>()
+    {
+        return Ok(OwnedOcrBox {
+            kind,
+            state,
+            text,
+            box_xywh: box_xywh.unwrap_or(DEFAULT_BOX_F64),
+        });
+    }
+    if let Ok(d) = obj.downcast::<PyDict>() {
+        let text = d
+            .get_item("text")?
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        let kind = d
+            .get_item("kind")?
+            .and_then(|v| v.extract::<String>().ok())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "text".to_string());
+        let state = d
+            .get_item("state")?
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        let box_xywh = d
+            .get_item("box")?
+            .and_then(|v| extract_box_opt_f64(&v))
+            .or_else(|| {
+                d.get_item("box_xywh")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| extract_box_opt_f64(&v))
+            })
+            .unwrap_or(DEFAULT_BOX_F64);
+        return Ok(OwnedOcrBox {
+            kind,
+            state,
+            text,
+            box_xywh,
+        });
+    }
+    if obj.hasattr("kind")? && obj.hasattr("text")? {
+        let kind = obj
+            .getattr("kind")?
+            .extract::<String>()
+            .unwrap_or_else(|_| "text".to_string());
+        let text = obj.getattr("text")?.extract::<String>().unwrap_or_default();
+        let state = obj
+            .getattr("state")
+            .ok()
+            .and_then(|v| v.extract::<String>().ok())
+            .unwrap_or_default();
+        let box_xywh = obj
+            .getattr("box")
+            .ok()
+            .and_then(|v| extract_box_opt_f64(&v))
+            .or_else(|| {
+                obj.getattr("box_xywh")
+                    .ok()
+                    .and_then(|v| extract_box_opt_f64(&v))
+            })
+            .unwrap_or(DEFAULT_BOX_F64);
+        return Ok(OwnedOcrBox {
+            kind,
+            state,
+            text,
+            box_xywh,
+        });
+    }
+    Err(PyValueError::new_err(
+        "element must be an El object, dict, or (text, kind, state, box[, tile_class]) tuple",
+    ))
 }
 
 fn py_elem_to_item(obj: &Bound<'_, PyAny>) -> PyResult<ElementInput> {
@@ -67,12 +177,12 @@ fn py_elem_to_item(obj: &Bound<'_, PyAny>) -> PyResult<ElementInput> {
             .unwrap_or_default();
         let box_xywh = d
             .get_item("box")?
-            .and_then(|v| extract_box_opt(&v))
+            .and_then(|v| extract_box_opt_f32(&v))
             .or_else(|| {
                 d.get_item("box_xywh")
                     .ok()
                     .flatten()
-                    .and_then(|v| extract_box_opt(&v))
+                    .and_then(|v| extract_box_opt_f32(&v))
             });
         let tile_class = d
             .get_item("tile_class")?
@@ -106,11 +216,11 @@ fn py_elem_to_item(obj: &Bound<'_, PyAny>) -> PyResult<ElementInput> {
         let box_xywh = obj
             .getattr("box")
             .ok()
-            .and_then(|v| extract_box_opt(&v))
+            .and_then(|v| extract_box_opt_f32(&v))
             .or_else(|| {
                 obj.getattr("box_xywh")
                     .ok()
-                    .and_then(|v| extract_box_opt(&v))
+                    .and_then(|v| extract_box_opt_f32(&v))
             });
         let tile_class = obj
             .getattr("tile_class")
@@ -199,7 +309,7 @@ pub(crate) fn rust_is_aligned_icon_glyph(
     allow_after: bool,
     max_gap_ratio: f64,
 ) -> PyResult<bool> {
-    let target = py_elem_to_item(el)?;
+    let target = py_elem_to_ocr_box(el)?;
     let mut peer_items = Vec::new();
     let mut self_idx = None;
     for (idx, item) in peers.try_iter()?.enumerate() {
@@ -207,20 +317,26 @@ pub(crate) fn rust_is_aligned_icon_glyph(
         if bound.as_ptr() == el.as_ptr() {
             self_idx = Some(idx);
         }
-        peer_items.push(py_elem_to_item(&bound)?);
+        peer_items.push(py_elem_to_ocr_box(&bound)?);
     }
-    let exclude_str = match exclude {
-        None => "Pp".to_string(),
+    let exclude_list: Vec<String> = match exclude {
+        None => vec!["P".to_string(), "p".to_string()],
         Some(obj) => {
-            if let Ok(s) = obj.extract::<String>() {
-                s
+            if let Ok(py_str) = obj.downcast::<PyString>() {
+                // Python `t in "Pp"` checks substring (char) membership on str.
+                py_str
+                    .to_str()?
+                    .chars()
+                    .map(|c| c.to_string())
+                    .collect()
             } else {
-                let mut buf = String::new();
-                for ch_obj in obj.try_iter()? {
-                    let s: String = ch_obj?.extract()?;
-                    buf.push_str(&s);
+                // Python `t in frozenset({"CC"})` checks exact element membership.
+                let mut items = Vec::new();
+                for entry in obj.try_iter()? {
+                    let s: String = entry?.extract()?;
+                    items.push(s);
                 }
-                buf
+                items
             }
         }
     };
@@ -228,11 +344,17 @@ pub(crate) fn rust_is_aligned_icon_glyph(
         min_x,
         max_width,
         max_height,
-        exclude: exclude_str,
+        exclude: exclude_list,
         allow_after,
         max_gap_ratio,
     };
-    Ok(is_aligned_icon_glyph(&target, &peer_items, self_idx, &opts))
+    let peer_refs: Vec<OcrBox<'_>> = peer_items.iter().map(OwnedOcrBox::as_ref).collect();
+    Ok(is_aligned_icon_glyph_f64(
+        &target.as_ref(),
+        &peer_refs,
+        self_idx,
+        &opts,
+    ))
 }
 
 #[pyfunction]

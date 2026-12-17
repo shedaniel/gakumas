@@ -61,13 +61,30 @@ impl Default for MatchCanonicalOptions {
     }
 }
 
-/// Options controlling [`is_aligned_icon_glyph`].
+/// Full-precision `f64` OCR element box for geometry-sensitive checks such as
+/// [`is_aligned_icon_glyph_f64`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrBox<'a> {
+    pub kind: &'a str,
+    pub state: &'a str,
+    pub text: &'a str,
+    pub box_xywh: [f64; 4],
+}
+
+impl<'a> OcrBox<'a> {
+    pub fn centre(&self) -> [f64; 2] {
+        let [x, y, w, h] = self.box_xywh;
+        [x + w / 2.0, y + h / 2.0]
+    }
+}
+
+/// Options controlling [`is_aligned_icon_glyph`] and [`is_aligned_icon_glyph_f64`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconGlyphOptions {
     pub min_x: Option<f64>,
     pub max_width: Option<f64>,
     pub max_height: Option<f64>,
-    pub exclude: String,
+    pub exclude: Vec<String>,
     pub allow_after: bool,
     pub max_gap_ratio: f64,
 }
@@ -78,7 +95,7 @@ impl Default for IconGlyphOptions {
             min_x: None,
             max_width: None,
             max_height: None,
-            exclude: "Pp".to_string(),
+            exclude: vec!["P".to_string(), "p".to_string()],
             allow_after: false,
             max_gap_ratio: 1.2,
         }
@@ -108,7 +125,7 @@ fn is_preserved_symbol(c: char) -> bool {
     matches!(c, '♪' | '♡')
 }
 
-fn is_jp_char(c: char) -> bool {
+pub(crate) fn is_jp_char(c: char) -> bool {
     ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
@@ -241,6 +258,19 @@ fn nfkc_and_ocr_fixes(text: &str) -> String {
             '\u{2167}' => out.push_str("VIII"),
             '\u{2168}' => out.push_str("IX"),
             '\u{2169}' => out.push('X'),
+            // Dots, ellipsis, double punctuation, and degree symbols under NFKC
+            '\u{2024}' => out.push('.'),
+            '\u{2025}' => out.push_str(".."),
+            '\u{2026}' => out.push_str("..."),
+            '\u{203C}' => out.push_str("!!"),
+            '\u{2047}' => out.push_str("??"),
+            '\u{2048}' => out.push_str("?!"),
+            '\u{2049}' => out.push_str("!?"),
+            '\u{2103}' => out.push_str("°C"),
+            '\u{2109}' => out.push_str("°F"),
+            // Standalone katakana-hiragana voiced/semi-voiced marks under NFKC
+            '\u{309B}' => out.push_str(" \u{3099}"),
+            '\u{309C}' => out.push_str(" \u{309A}"),
             // Half-width / combining dakuten
             '\u{FF9E}' | '\u{3099}' => {
                 if let Some(prev) = out.chars().next_back() {
@@ -618,20 +648,21 @@ pub fn match_canonical<S: AsRef<str>>(
     Some(best_cand.to_string())
 }
 
-/// True for a tiny stateless icon glyph (e.g. `'😂'`, `'C'`, `'M'`) aligned next to Japanese text.
+/// True for a tiny stateless icon glyph (e.g. `'😂'`, `'C'`, `'M'`) aligned next to Japanese text,
+/// evaluated in full `f64` box precision.
 ///
 /// Mirrors `server/gk/agent/ocr_norm.py:is_aligned_icon_glyph`.
 /// Rejects currency `'P'` by default, digits, signs, Japanese text, and unaligned standalone tokens.
-pub fn is_aligned_icon_glyph(
-    el: &ElementInput,
-    peers: &[ElementInput],
+pub fn is_aligned_icon_glyph_f64(
+    el: &OcrBox<'_>,
+    peers: &[OcrBox<'_>],
     self_idx: Option<usize>,
     opts: &IconGlyphOptions,
 ) -> bool {
     if el.kind != "text" || !el.state.is_empty() {
         return false;
     }
-    let [ex, _ey, ew, eh] = el.box_or_default().map(f64::from);
+    let [ex, _ey, ew, eh] = el.box_xywh;
     if let Some(min_x) = opts.min_x {
         if ex < min_x {
             return false;
@@ -647,15 +678,14 @@ pub fn is_aligned_icon_glyph(
             return false;
         }
     }
-    let t = norm_ocr(&el.text);
+    let t = norm_ocr(el.text);
     let char_count = t.chars().count();
     if !(1..=2).contains(&char_count) {
         return false;
     }
-    let is_single_letter = char_count == 1 && {
-        let ch = t.chars().next().unwrap();
-        ch.is_ascii_alphabetic() && !opts.exclude.contains(ch)
-    };
+    let is_single_letter = char_count == 1
+        && t.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic())
+        && !opts.exclude.iter().any(|ex_tok| ex_tok == &t);
     let is_symbol_glyph = !t.chars().any(is_non_pictogram_char);
     if !(is_single_letter || is_symbol_glyph) {
         return false;
@@ -670,10 +700,10 @@ pub fn is_aligned_icon_glyph(
         if peer.kind != "text" && peer.kind != "button" {
             continue;
         }
-        if !norm_ocr(&peer.text).chars().any(is_jp_char) {
+        if !norm_ocr(peer.text).chars().any(is_jp_char) {
             continue;
         }
-        let [px, _py, pw, ph] = peer.box_or_default().map(f64::from);
+        let [px, _py, pw, ph] = peer.box_xywh;
         let [_pcx, pcy] = peer.centre();
         if (pcy - ecy).abs() >= ph / 2.0 {
             continue;
@@ -690,6 +720,40 @@ pub fn is_aligned_icon_glyph(
         }
     }
     false
+}
+
+/// True for a tiny stateless icon glyph (e.g. `'😂'`, `'C'`, `'M'`) aligned next to Japanese text.
+///
+/// Convenience wrapper over [`is_aligned_icon_glyph_f64`] for [`ElementInput`] scenes.
+pub fn is_aligned_icon_glyph(
+    el: &ElementInput,
+    peers: &[ElementInput],
+    self_idx: Option<usize>,
+    opts: &IconGlyphOptions,
+) -> bool {
+    let target = OcrBox {
+        kind: &el.kind,
+        state: &el.state,
+        text: &el.text,
+        box_xywh: el.box_or_default().map(f64::from),
+    };
+    let mut resolved_self = self_idx;
+    let peer_boxes: Vec<OcrBox<'_>> = peers
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if std::ptr::eq(p, el) {
+                resolved_self = Some(i);
+            }
+            OcrBox {
+                kind: &p.kind,
+                state: &p.state,
+                text: &p.text,
+                box_xywh: p.box_or_default().map(f64::from),
+            }
+        })
+        .collect();
+    is_aligned_icon_glyph_f64(&target, &peer_boxes, resolved_self, opts)
 }
 
 fn is_one_or_two_digits_dot_one_digit(s: &str) -> bool {
@@ -958,5 +1022,55 @@ mod tests {
         assert_eq!(parse_pct_with_icon("AB28.9%"), None);
         assert_eq!(parse_pct_with_icon("128.9%"), None);
         assert_eq!(parse_pct_with_icon("28.9"), None);
+    }
+
+    #[test]
+    fn nfkc_ellipsis_celsius_voiced_marks_and_f64_boundary_and_exclude() {
+        // Ellipsis, degree Celsius, double punctuation, and standalone voiced marks
+        assert_eq!(strip_icon_glyphs("こうかい……？+", true), "こうかい......+");
+        assert_eq!(fold_jp_ocr("こうかい……？+"), "こうかい......?+");
+        assert_eq!(fold_jp_ocr("気になる……"), "気になる......");
+        assert_eq!(strip_icon_glyphs("37℃", true), "37C");
+        assert_eq!(fold_jp_ocr("37℃"), "37°C");
+        assert_eq!(fold_jp_ocr("か゛"), "か");
+        assert_eq!(fold_jp_ocr("カ゜"), "カ");
+        assert_eq!(fold_jp_ocr("゛"), "");
+        assert_eq!(fold_jp_ocr("゜"), "");
+        assert_eq!(strip_icon_glyphs("か゛", true), "か\u{3099}");
+        assert_eq!(strip_icon_glyphs("‼", true), "!!");
+        assert_eq!(strip_icon_glyphs("⁇", true), "");
+        assert_eq!(strip_icon_glyphs("⁈", true), "!");
+        assert_eq!(strip_icon_glyphs("⁉", true), "!");
+        assert_eq!(fold_jp_ocr("‼"), "!!");
+        assert_eq!(fold_jp_ocr("⁇"), "??");
+        assert_eq!(fold_jp_ocr("⁈"), "?!");
+        assert_eq!(fold_jp_ocr("⁉"), "!?");
+
+        // Exact f64 boundary check: 0.376 must NOT fail min_x=0.376 due to f32 truncation
+        let icon = OcrBox {
+            kind: "text",
+            state: "",
+            text: "C",
+            box_xywh: [0.376, 0.488, 0.054, 0.020],
+        };
+        let peer = OcrBox {
+            kind: "text",
+            state: "",
+            text: "元気+9",
+            box_xywh: [0.413, 0.485, 0.133, 0.026],
+        };
+        let peers = [icon, peer];
+        let exact_min_x = IconGlyphOptions {
+            min_x: Some(0.376),
+            ..IconGlyphOptions::default()
+        };
+        assert!(is_aligned_icon_glyph_f64(&peers[0], &peers, Some(0), &exact_min_x));
+
+        // Exact string membership in `exclude`: {"CC"} must NOT exclude single-char "C"
+        let exclude_cc = IconGlyphOptions {
+            exclude: vec!["CC".to_string()],
+            ..IconGlyphOptions::default()
+        };
+        assert!(is_aligned_icon_glyph_f64(&peers[0], &peers, Some(0), &exclude_cc));
     }
 }

@@ -90,8 +90,9 @@ pub use sim::{
     run_batch, simulate_produce_run, summarize_batch,
 };
 pub use ocr_norm::{
-    IconGlyphOptions, MatchCanonicalOptions, collapse_double_plus, fold_dakuten, fold_jp_ocr,
-    is_aligned_icon_glyph, match_canonical, parse_pct_with_icon, strip_icon_glyphs,
+    IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, fold_dakuten,
+    fold_jp_ocr, is_aligned_icon_glyph, is_aligned_icon_glyph_f64, match_canonical,
+    parse_pct_with_icon, strip_icon_glyphs,
 };
 pub use training_receipt::{
     TRAINING_SUCCESS_SUFFIX, extract_training_success_lines, group_preview_rows,

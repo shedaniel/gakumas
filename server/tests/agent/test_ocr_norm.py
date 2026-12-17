@@ -320,6 +320,10 @@ def test_rust_tokubetsu_box_parsers_match_python_and_dec16_golden():
     assert mod.rust_tokubetsu_match_card_title("-呼吸+", catalog) == "一呼吸+"
     assert mod.rust_tokubetsu_match_card_title("シヨット+", catalog) == "ショット+"
     assert mod.rust_tokubetsu_match_card_title("→", catalog) is None
+    # Duplicate candidates (e.g. two copies in deck) must still resolve uniquely.
+    dup_deck = ["アドリブ+", "アドリブ+", "楽観的+"]
+    assert mod.rust_tokubetsu_match_card_title("アドリブ+", dup_deck) == "アドリブ+"
+    assert mod.rust_tokubetsu_match_card_title("アドリプ++", dup_deck) == "アドリブ+"
 
     # 3. Preview row grouping (wrapped 2-line preview text + tall box attachment).
     wrapped_els = [
@@ -378,3 +382,87 @@ def test_rust_tokubetsu_box_parsers_match_python_and_dec16_golden():
         py_lines = [e.text for e in training_debit._success_lines(view)]
         assert mod.rust_extract_training_success_lines(view) == py_lines
         assert mod.rust_extract_training_success_lines(els) == py_lines
+
+
+def test_nfkc_edge_cases_f64_boundary_and_exclude_set_parity():
+    """Verify NFKC ellipsis/celsius/voiced marks, exact f64 min_x, and set exclude membership."""
+    from gk.exam import _rust
+
+    mod = _rust.load()
+    nfkc_samples = [
+        "こうかい……？+",
+        "気になる……",
+        "37℃",
+        "℃",
+        "か゛",
+        "カ゜",
+        "゛",
+        "゜",
+        "‼",
+        "⁇",
+        "⁈",
+        "⁉",
+    ]
+    for raw in nfkc_samples:
+        for strip_p in (True, False):
+            assert mod.rust_strip_icon_glyphs(raw, strip_p) == ocr_norm._py_strip_icon_glyphs(raw, strip_p=strip_p)
+        assert mod.rust_fold_jp_ocr(raw) == ocr_norm._py_fold_jp_ocr(raw)
+    assert mod.rust_fold_jp_ocr("か゛") == "か"
+    assert mod.rust_fold_jp_ocr("゛") == ""
+    assert mod.rust_match_canonical("こうかい……？+", ["こうかい……？+", "気になる……"]) == "こうかい……？+"
+
+    # Exact f64 boundary: 0.376 must NOT suffer f32 truncation (0.375999987 < 0.376).
+    jp_row = El("text", (0.413, 0.485, 0.133, 0.026), "元気+9")
+    icon_c = El("text", (0.376, 0.488, 0.054, 0.020), "C")
+    assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], min_x=0.376) is True
+    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], min_x=0.376) is True
+    assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], max_width=0.054) is False
+    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], max_width=0.054) is False
+
+    # Set membership: frozenset({"CC"}) must NOT exclude "C", while str "CC" DOES.
+    assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude=frozenset({"CC"})) is True
+    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude=frozenset({"CC"})) is True
+    assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude="CC") is False
+    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude="CC") is False
+
+
+def test_rust_python_parity_over_masterdata_and_rule_catalog():
+    """Zero parity diffs between Rust and Python across all real card/item/drink catalog strings."""
+    import json
+    import os
+    from pathlib import Path
+    from gk.exam import _rust, rulelang
+
+    mod = _rust.load()
+    names: set[str] = set()
+    for db_fn in (rulelang.card_db, rulelang.item_db, rulelang.drink_db):
+        names.update(db_fn().keys())
+
+    gk_data = os.environ.get("GK_DATA")
+    if gk_data:
+        master_dir = Path(gk_data) / "master"
+        for fname in ("cards.json", "items.json", "drinks.json", "ProduceCard.json", "ProduceItem.json"):
+            p = master_dir / fname
+            if not p.is_file():
+                continue
+            payload = json.loads(p.read_text())
+            rows = payload.values() if isinstance(payload, dict) else payload
+            for row in rows:
+                if isinstance(row, dict):
+                    for key in ("name", "title", "description", "desc"):
+                        val = row.get(key)
+                        if isinstance(val, str) and val:
+                            names.add(val)
+
+    assert len(names) >= 500
+    diffs = []
+    for s in sorted(names):
+        if mod.rust_strip_icon_glyphs(s, True) != ocr_norm._py_strip_icon_glyphs(s, strip_p=True):
+            diffs.append(("strip_p=True", s))
+        if mod.rust_strip_icon_glyphs(s, False) != ocr_norm._py_strip_icon_glyphs(s, strip_p=False):
+            diffs.append(("strip_p=False", s))
+        if mod.rust_fold_jp_ocr(s) != ocr_norm._py_fold_jp_ocr(s):
+            diffs.append(("fold_jp_ocr", s))
+        if len(diffs) >= 10:
+            break
+    assert diffs == [], f"Rust/Python parity mismatches: {diffs}"
