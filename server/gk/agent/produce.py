@@ -8337,6 +8337,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     # Follow only consecutive matching segments back to an actual confirmed lesson.
     windows = []
     segment_week = previous.week
+    pre_lesson_entry = False
     for i, row in enumerate(recent):
         segment = previous if not i else ProduceState.from_dict(row)
         if i:
@@ -8357,12 +8358,24 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             and (not battle.get("turn_type") or not spec.get("turn_type")
                  or battle.get("turn_type") == spec.get("turn_type"))
         )
-        pre_lesson_stop = (
-            i > 0
-            and not battle
-            and bool(segment.history)
-            and _pre_lesson_transition(segment.history[-1], eff_week)
-        )
+        if i == 0:
+            pre_lesson_stop = (
+                reward is None
+                and segment.status == "stopped"
+                and not battle
+                and seg_pending is not None
+                and seg_pending[1].get("kind") == "lesson"
+                and segment.history[seg_pending[0]].get("week") in (eff_week, segment.week, None)
+                and bool(segment.history)
+                and segment.history[-1].get("screen") == "unknown"
+                and all(_pre_lesson_transition(ev, eff_week) for ev in segment.history[seg_pending[0] + 2:])
+            )
+        else:
+            pre_lesson_stop = (
+                not battle
+                and bool(segment.history)
+                and _pre_lesson_transition(segment.history[-1], eff_week)
+            )
         if (segment.status not in ("stopped", "failed") or segment.dry_run
                 or not (in_lesson or pre_lesson_stop)
                 or any(getattr(state, k) != getattr(segment, k) for k in ("idol", "plan", "difficulty", "scenario"))
@@ -8371,6 +8384,7 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             return False
         if not i:
             segment_week = eff_week
+            pre_lesson_entry = pre_lesson_stop
         if previous.campaign_origin and previous.campaign_origin == segment.campaign_origin:
             windows.append((segment.started_at, segment.updated_at))
         pending = seg_pending
@@ -8391,7 +8405,12 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
     else:
         return False
     try:
-        campaign_state.restore(data_dir, state, expected_id=run_id, interrupted_battle=reward is None)
+        campaign_state.restore(
+            data_dir,
+            state,
+            expected_id=run_id,
+            interrupted_battle=reward is None and not pre_lesson_entry,
+        )
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
     if segment_week > state.week:
@@ -8401,6 +8420,15 @@ def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, 
             state.weeks_remaining if state.week > state.midterm_week else state.midterm_week - state.week
         )
     if reward is not None:
+        return True
+    if pre_lesson_entry:
+        state.resume_lesson = {
+            **pending[1],
+            "trace_windows": [],
+            "lesson_limit_up": 0,
+            "sp": bool(pending[1].get("sp")),
+            "pre_lesson": True,
+        }
         return True
     state.resume_lesson = {**pending[1], "trace_windows": windows, "lesson_limit_up": spec.get("lesson_limit_up", 0),
                            "sp": bool(spec.get("sp") or pending[1].get("sp"))}
@@ -8570,8 +8598,9 @@ async def _run_battle_handoff(
 
     battle_spec: dict[str, Any] | None = None
     if eff_lesson:
-        resumed = state.resume_lesson is not None
         context = state.resume_lesson or _lesson_context(r, state)
+        pre_lesson = bool(context.get("pre_lesson"))
+        resumed = state.resume_lesson is not None and not pre_lesson
         state.resume_lesson = None
         verified_intro = resumed and context.get("verified_intro")
         is_sp = bool(context.get("sp")) or (not verified_intro and _infer_lesson_sp(view, state))
@@ -8887,8 +8916,10 @@ _DOWNLOAD_LABELS = ("データダウンロード中", "データダウロード�
 _DOWNLOAD_PROGRESS_RE = re.compile(r"(?:100|[0-9]{1,2})(?:[.][0-9]+)?%")
 _LOADING_OR_NETWORK_MARKERS: tuple[str, ...] = (
     "NOWLOADING",
+    "NOWLOAD",
     "LOADING",
     "CONNECTING",
+    "CONNECTI",
     *_DOWNLOAD_LABELS,
     "ダウンロード中",
     "移動中",
@@ -8995,14 +9026,15 @@ def _is_android_status_bar_element(e: El) -> bool:
     return bool(_ANDROID_STATUS_BAR_TEXT_RE.match(compact))
 
 
+def _is_transition_art_text(text: str) -> bool:
+    """Return True for non-interactive background-art text on between-week transitions (e.g. `notebook`/`rotebook`)."""
+    compact = re.sub(r"\s+", "", _clean(text))
+    return bool(compact) and bool(_TRANSITION_ART_TEXT_RE.match(compact))
+
+
 def _is_transition_art_element(e: El) -> bool:
     """Return True for non-interactive background-art text on between-week transitions (e.g. `notebook`/`rotebook`)."""
-    if e.kind != "text":
-        return False
-    compact = re.sub(r"\s+", "", _clean(e.text))
-    if not compact:
-        return False
-    return bool(_TRANSITION_ART_TEXT_RE.match(compact))
+    return e.kind == "text" and _is_transition_art_text(e.text)
 
 
 def _is_download_progress(v: View) -> bool:
@@ -9028,6 +9060,12 @@ def _is_produce_loading_stepper(v: View) -> bool:
     return len(steps) >= 2
 
 
+def _text_has_loading_marker(text: str) -> bool:
+    """Return True when `text` contains a loading/network marker (`NOW LOADING`, `CONNECTI`, `移動中`, etc.)."""
+    upper = _clean(text).upper()
+    return bool(upper) and any(tok in upper for tok in _LOADING_OR_NETWORK_MARKERS)
+
+
 def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = True) -> bool:
     """Return True when `v` is an empty/black-fade loading screen or non-interactive transition frame.
 
@@ -9046,21 +9084,25 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
         return True
     if _is_download_progress(v) or _is_produce_loading_stepper(v):
         return True
-    if any(e.kind in ("button", "dialog", "tile") for e in remaining):
+    if any(e.kind in ("dialog", "tile") for e in remaining):
         return False
     if include_loading_text and _has_loading_text(v):
-        return True
+        return all(
+            _text_has_loading_marker(e.text)
+            or not _clean(e.text)
+            or e.state == "dim"
+            or _is_transition_art_text(e.text)
+            for e in remaining
+            if e.kind == "button"
+        )
+    if any(e.kind == "button" for e in remaining):
+        return False
     return all(not _clean(e.text) or _is_transition_art_element(e) for e in remaining)
 
 
 def _has_loading_text(v: View) -> bool:
     """Return True when `v` shows loading/network markers (`NOW LOADING`, `CONNECTING`, `通信中`, etc.)."""
-    if not v.elements:
-        return False
-    return any(
-        any(tok in _clean(e.text).upper() for tok in _LOADING_OR_NETWORK_MARKERS)
-        for e in v.elements
-    )
+    return bool(v.elements) and any(_text_has_loading_marker(e.text) for e in v.elements)
 
 
 _INTERRUPT_DASH_TRANS = str.maketrans({

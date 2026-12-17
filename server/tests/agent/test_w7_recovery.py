@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from gk.agent import produce
-from test_produce import FakeProduceRun, _schedule_pair, _CHALLENGE_ITEMS
+from test_produce import FakeProduceRun, _el, _view, _schedule_pair, _CHALLENGE_ITEMS
 
 
 @pytest.mark.parametrize("original_sp,clear,perfect", [(False, 90, 250), (True, 120, 300)])
@@ -412,3 +412,234 @@ def test_read_lesson_hud_recovers_t6_dakuten_slip_with_3x_priority(monkeypatch):
     enlarged_mode["agree"] = False
     hud_bad = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score": 120, "perfect_score": 300}))
     assert hud_bad["hand"] == []
+
+
+def test_pre_lesson_stop_resume_and_turn1_handoff(tmp_path, monkeypatch):
+    """A Week 4 Vi.SP lesson confirmed before stopping on a loading screen must resume cleanly as Turn 1."""
+    drinks = ["初星ホエイプロテイン", "烏龍茶"]
+    prior = produce.ProduceState(
+        run_id="20261217-125643-syn",
+        week=4,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        status="stopped",
+        stamina=26,
+        max_stamina=36,
+        stats={"vo": 195, "da": 215, "vi": 515},
+        setup_challenge_equipped=["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"],
+        drinks=list(drinks),
+        last_battle_spec=None,
+        history=[
+            *_schedule_pair(4, "lesson", sp=True),
+            {"week": 4, "screen": "unknown", "planned_tap": None},
+            {
+                "week": 4,
+                "screen": "popup_reward",
+                "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"], "item": "とうちょーのきろく"},
+                "planned_tap": {"label": "とうちょーのきろく"},
+            },
+            {"week": 4, "screen": "unknown", "planned_tap": None},
+            {"week": 4, "screen": "unknown", "planned_tap": None, "reason": "Unknown screen limit reached (4/4)"},
+        ],
+    )
+    pos_dir = tmp_path / "pos"
+    produce.save_run(pos_dir, prior)
+
+    fresh = produce.ProduceState(run_id="resumed-turn1", idol=prior.idol, dry_run=False)
+    assert produce._resume_stopped_lesson(pos_dir, fresh, prior.run_id) is True
+    assert fresh.week == 4
+    assert fresh.drinks == drinks
+    assert fresh.resume_lesson is not None
+    assert fresh.resume_lesson["stat"] == "vi"
+    assert fresh.resume_lesson["sp"] is True
+    assert fresh.resume_lesson["pre_lesson"] is True
+    assert fresh.resume_lesson["trace_windows"] == []
+    assert fresh.resume_lesson["lesson_limit_up"] == 0
+
+    captured: list[dict] = []
+
+    async def fake_play_battle(run, think, **kw):
+        captured.append(kw)
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
+    monkeypatch.setattr("gk.agent.lesson_hud.lesson_sp_visible", lambda f: False)
+    r = FakeProduceRun([], data_dir=pos_dir)
+    r.frame = lambda: asyncio.sleep(0, result=object())
+    turn1_view = _view(
+        _el("text", "残りターン 8", 0.05, 0.05),
+        _el("text", "CLEARまで 85", 0.35, 0.15),
+        _el("text", "ビジュアルレッスン", 0.08, 0.02),
+        _el("button", "SKIP", 0.84, 0.58),
+    )
+    asyncio.run(produce._run_battle_handoff(r, fresh, view=turn1_view))
+    assert len(captured) == 1
+    call = captured[0]
+    assert call["drinks"] == drinks
+    assert call["is_lesson"] is True
+    assert call["clear_score"] == 85.0
+    assert call["perfect_score"] == 250.0
+    spec = call["battle_spec"]
+    assert (spec["week"], spec["sp"], spec["turns"], spec["turn_type"]) == (4, True, 8, "vi")
+    assert (spec["clear_score"], spec["perfect_score"]) == (85, 250)
+    assert r.lesson_trace_windows is None
+    assert fresh.resume_lesson is None
+
+    # Negative cases must all return False without resuming.
+    reward_view = _view(
+        _el("text", "Vo.が64上昇した!", 0.17, 0.74),
+        _el("text", "Da.が66上昇した!", 0.27, 0.81),
+        _el("text", "259", 0.17, 0.44),
+        _el("text", "281", 0.75, 0.44),
+    )
+    assert produce._resume_stopped_lesson(pos_dir, produce.ProduceState("neg-reward", idol=prior.idol, dry_run=False), prior.run_id, reward=reward_view) is False
+
+    bad_cases = {
+        "failed_status": {"status": "failed"},
+        "non_transition_after_confirm": {
+            "history": [
+                *_schedule_pair(4, "lesson", sp=True),
+                {"week": 4, "screen": "card_pick", "planned_tap": {"label": "受け取る"}},
+                {"week": 4, "screen": "unknown", "planned_tap": None},
+            ]
+        },
+        "setup_modal_after_confirm": {
+            "history": [
+                *_schedule_pair(4, "lesson", sp=True),
+                {
+                    "week": 4,
+                    "screen": "setup_modal",
+                    "dry_run": False,
+                    "recommendation": {"action": "dismiss_setup_modal", "modal": "confirm_dialog"},
+                    "planned_tap": {"label": "開始する"},
+                },
+                {"week": 4, "screen": "unknown", "planned_tap": None},
+            ]
+        },
+        "missing_confirmed_lesson": {
+            "history": [
+                prior.history[0],
+                {"week": 4, "screen": "unknown", "planned_tap": None},
+            ]
+        },
+        "not_unknown_tail": {"history": [*_schedule_pair(4, "lesson", sp=True)]},
+        "already_has_battle_spec": {
+            "last_battle_spec": {"kind": "lesson", "week": 4, "turn_type": "vi", "sp": True},
+        },
+    }
+    for name, patch_fields in bad_cases.items():
+        case_dir = tmp_path / name
+        bad = produce.ProduceState.from_dict({**prior.to_dict(), **patch_fields})
+        produce.save_run(case_dir, bad)
+        target = produce.ProduceState(f"neg-{name}", idol=prior.idol, dry_run=False)
+        assert produce._resume_stopped_lesson(case_dir, target, bad.run_id) is False
+
+
+def test_replay_archived_20261217_125643_pre_lesson_stop(tmp_path, monkeypatch):
+    """End-to-end replay against archived `20261217-125643-初-legend-葛城リーリヤ_Agitato_`."""
+    import shutil
+    from gk.config import CONFIG
+
+    src_dir = CONFIG.data / "produce" / "runs"
+    target_id = "20261217-125643-初-legend-葛城リーリヤ_Agitato_"
+    src_target = src_dir / f"{target_id}.json"
+    if not src_target.is_file():
+        pytest.skip("requires archived 20261217-125643 W4 stopped run")
+    raw_target = json.loads(src_target.read_text(encoding="utf-8"))
+    source_ids = [*raw_target.get("campaign_sources", []), target_id]
+    if not all((src_dir / f"{sid}.json").is_file() for sid in source_ids):
+        pytest.skip("requires full 20261217-125643 campaign lineage")
+
+    replay_dir = tmp_path / "replay"
+    runs_dir = produce.runs_dir(replay_dir)
+    for sid in source_ids:
+        shutil.copy2(src_dir / f"{sid}.json", runs_dir / f"{sid}.json")
+
+    fresh = produce.ProduceState(run_id="replay-w4", idol=raw_target["idol"], dry_run=False)
+    assert produce._resume_stopped_lesson(replay_dir, fresh, target_id) is True
+    assert fresh.week == 4
+    assert fresh.drinks == ["初星ホエイプロテイン", "烏龍茶"]
+    assert fresh.resume_lesson is not None
+    assert fresh.resume_lesson["stat"] == "vi"
+    assert fresh.resume_lesson["sp"] is True
+    assert fresh.resume_lesson["pre_lesson"] is True
+    assert fresh.resume_lesson["trace_windows"] == []
+    assert fresh.resume_lesson["lesson_limit_up"] == 0
+
+    captured: list[tuple[dict, object]] = []
+
+    async def fake_play_battle(run, think, **kw):
+        captured.append((kw, getattr(run, "lesson_trace_windows", "UNSET")))
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
+    monkeypatch.setattr("gk.agent.lesson_hud.lesson_sp_visible", lambda f: False)
+    turn1_view = _view(
+        _el("text", "残りターン 8", 0.05, 0.05),
+        _el("text", "CLEARまで 85", 0.35, 0.15),
+        _el("text", "ビジュアルレッスン", 0.08, 0.02),
+        _el("button", "SKIP", 0.84, 0.58),
+    )
+
+    r_play = FakeProduceRun(
+        [turn1_view],
+        args={
+            "dry_run": "0",
+            "idol": raw_target["idol"],
+            "scenario": raw_target["scenario"],
+            "difficulty": raw_target["difficulty"],
+            "resume_lesson": target_id,
+            "max_steps": "1",
+        },
+        data_dir=replay_dir,
+    )
+    r_play.frame = lambda: asyncio.sleep(0, result=object())
+    out = asyncio.run(produce.produce_play(r_play))
+    assert "reached max_steps=1" in out
+    assert not r_play.taps
+    assert len(captured) == 1
+    kw, trace_windows = captured[0]
+    assert trace_windows is None
+    assert kw["drinks"] == ["初星ホエイプロテイン", "烏龍茶"]
+    assert kw["is_lesson"] is True
+    assert kw["clear_score"] == 85.0
+    assert kw["perfect_score"] == 250.0
+    assert kw["battle_spec"]["week"] == 4
+    assert kw["battle_spec"]["sp"] is True
+    assert kw["battle_spec"]["turn_type"] == "vi"
+    assert kw["battle_spec"]["clear_score"] == 85
+    assert kw["battle_spec"]["perfect_score"] == 250
+
+    # Negative mutations on a separate copy of the archived run.
+    neg_dir = tmp_path / "neg_archive"
+    neg_runs = produce.runs_dir(neg_dir)
+    for sid in raw_target.get("campaign_sources", []):
+        shutil.copy2(src_dir / f"{sid}.json", neg_runs / f"{sid}.json")
+    reward_view = _view(
+        _el("text", "Vo.が64上昇した!", 0.17, 0.74),
+        _el("text", "Da.が66上昇した!", 0.27, 0.81),
+        _el("text", "259", 0.17, 0.44),
+        _el("text", "281", 0.75, 0.44),
+    )
+    (neg_runs / f"{target_id}.json").write_text(json.dumps(raw_target, ensure_ascii=False), encoding="utf-8")
+    assert produce._resume_stopped_lesson(neg_dir, produce.ProduceState("neg-r", idol=raw_target["idol"], dry_run=False), target_id, reward=reward_view) is False
+
+    mutations = [
+        {**raw_target, "status": "failed"},
+        {
+            **raw_target,
+            "history": [
+                *raw_target["history"][:-1],
+                {"week": 4, "screen": "card_pick", "planned_tap": {"label": "受け取る"}},
+                raw_target["history"][-1],
+            ],
+        },
+        {
+            **raw_target,
+            "history": [*raw_target["history"][:21], raw_target["history"][-1]],
+        },
+    ]
+    for mutated in mutations:
+        (neg_runs / f"{target_id}.json").write_text(json.dumps(mutated, ensure_ascii=False), encoding="utf-8")
+        neg_state = produce.ProduceState("neg", idol=raw_target["idol"], dry_run=False)
+        assert produce._resume_stopped_lesson(neg_dir, neg_state, target_id) is False

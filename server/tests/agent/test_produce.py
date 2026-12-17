@@ -6634,6 +6634,88 @@ def test_android_status_bar_pill_and_notebook_transition_do_not_trip_unknown_str
     assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * 3
 
 
+def test_loading_markers_handle_pill_buttons_and_comic_truncations(tmp_path: Path, monkeypatch):
+    """Regression (`20261217-125643` W4): `移動中` tagged as `button` and truncated `CONNECTI` /
+    `NOWLOAD` on comic tip cards must be recognized as loading/transition scenes, while active
+    non-loading buttons, dialogs, tiles, or system interrupts alongside loading text return False.
+    """
+    loading_views = [
+        _view(_el("button", "移動中", 0.35, 0.85, 0.30, 0.04)),
+        _view(
+            _el("text", "……ふふ、明日は筋肉痛で動けないね。", 0.15, 0.60, 0.70, 0.05),
+            _el("text", "CONNECTI", 0.78, 0.94, 0.18, 0.03),
+        ),
+        _view(
+            _el("button", "移動中", 0.35, 0.85, 0.30, 0.04),
+            _el("text", "NOWLOAD", 0.35, 0.90, 0.30, 0.03),
+        ),
+    ]
+    for lv in loading_views:
+        assert produce._is_loading_or_transition_scene(lv) is True
+
+    non_loading_views = [
+        _view(
+            _el("text", "CONNECTI", 0.78, 0.94, 0.18, 0.03),
+            _el("button", "次へ", 0.35, 0.85, 0.30, 0.05, state="primary"),
+        ),
+        _view(
+            _el("text", "NOWLOAD", 0.35, 0.90, 0.30, 0.03),
+            _el("button", "決定", 0.35, 0.85, 0.30, 0.05, state="primary"),
+        ),
+        _view(
+            _el("text", "CONNECTI", 0.78, 0.94, 0.18, 0.03),
+            _el("button", "スキップ", 0.75, 0.04, 0.20, 0.04, state="secondary"),
+        ),
+        _view(
+            _el("text", "NOWLOAD", 0.35, 0.90, 0.30, 0.03),
+            _el("button", "SKIP", 0.80, 0.58, 0.15, 0.05, state="primary"),
+        ),
+        _view(
+            _el("button", "移動中", 0.35, 0.85, 0.30, 0.04),
+            _el("dialog", "確認", 0.15, 0.30, 0.70, 0.06),
+        ),
+        _view(
+            _el("button", "移動中", 0.35, 0.85, 0.30, 0.04),
+            _el("text", "通信エラー", 0.25, 0.45, 0.50, 0.05),
+        ),
+        _view(
+            _el("text", "CONNECTI", 0.78, 0.94, 0.18, 0.03),
+            _el("tile", "アピールの基本", 0.20, 0.50, 0.20, 0.12),
+        ),
+    ]
+    for nlv in non_loading_views:
+        assert produce._is_loading_or_transition_scene(nlv) is False
+
+    # Five consecutive loading frames (4+ > UNKNOWN_STRICT_MAX_RETRIES) do not trip unknown limit.
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    result_view = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=110.0,
+    )
+    seq = [
+        _view(*loading_views[0].elements, ts=100.0),
+        _view(*loading_views[1].elements, ts=101.0),
+        _view(*loading_views[2].elements, ts=102.0),
+        _view(*loading_views[0].elements, ts=103.0),
+        _view(*loading_views[1].elements, ts=104.0),
+        result_view,
+    ]
+    run = FakeProduceRun(seq, args={"dry_run": "0", "max_steps": "10"}, data_dir=tmp_path / "loading_ok")
+    run.tapped_at = 0.0
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank S, score 16,000" in summary
+    assert [t[0] for t in run.taps] == ["完了"]
+    assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 5
+
+
 def test_katsudo_shikyu_and_sashiire_sequential_gifts_do_not_false_loop(tmp_path: Path):
     """Live ADB Week 3 regression (`20261211-042616`, `/tmp/adb_katsudo_shikyu.jpg`):
     sequential `活動支給` and `差し入れ` gift openings (Pポイント -> Pドリンク獲得 -> スキルカード獲得)
