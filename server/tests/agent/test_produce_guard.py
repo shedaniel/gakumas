@@ -903,7 +903,118 @@ def test_live_20261217_173200_step5_upgrade_pick_preview_toggles_and_adversarial
             check_tap(adv, "強化", f"adversarial {text} must block")
 
 
+def test_live_20261217_191600_step7_delete_pick_modal_and_free_pickers_with_adversarial_blocks():
+    """Real ProduceGuard allows `20261217-191600` Step 7 (`区削除` + `icon 'カスタマイズ確認'`),
+    `スキルカード削除` modal for `勢い任せ+` (with/without preview tile), and free `upgrade_pick`/
+    `change_pick` with customizable preview (`in_consult_shop=False`), while hard-blocking all modal/danger overlays.
+    """
+    adversarial_items = (
+        ("text", "カスタマイズ実行確認", (0.04, 0.20, 0.76, 0.05)),
+        ("button", "実行する", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "カスタマイズする", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "決定", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "決定する", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "はい", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "OK", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "特別指導", (0.04, 0.02, 0.22, 0.09)),
+        ("button", "カスタマイズメニュー", (0.04, 0.14, 0.60, 0.05)),
+        ("text", "無償ジュエル", (0.10, 0.40, 0.40, 0.03)),
+        ("text", "メモリー", (0.10, 0.40, 0.40, 0.03)),
+        ("dialog", "カスタマイズ確認", (0.05, 0.30, 0.90, 0.45)),
+    )
 
+    def _assert_adversarial(els, label, reason):
+        for kind, text, box in adversarial_items:
+            adv = View(list(els) + [El(kind=kind, box=box, text=text)], ts=1797535010.0)
+            with pytest.raises(GuardBlocked):
+                check_tap(adv, label, f"{reason}: adversarial {text}")
 
+    # 1. Exact live `20261217-191600` Step 7 (`scene-007.png`).
+    raw_step7 = [
+        ("button", "区削除", "secondary", [0.0, 0.0219, 0.3944, 0.0437]),
+        ("icon", "カスタマイズ確認", "", [0.0537, 0.1323, 0.1944, 0.1052]),
+        ("button", "キャンセル", "secondary", [0.1259, 0.875, 0.3556, 0.0625]),
+        ("button", "削除", "primary", [0.5222, 0.8771, 0.3519, 0.0583]),
+        ("button", "P 100", "dim", [0.6, 0.925, 0.1926, 0.025]),
+        ("text", "勢い任せ+", "", [0.263, 0.0813, 0.1981, 0.0292]),
+        ("text", "パラメータ+9", "", [0.2907, 0.1208, 0.2574, 0.025]),
+        ("text", "好調状態の場合、", "", [0.3852, 0.1458, 0.2722, 0.0302]),
+        ("text", "集中+4", "", [0.7259, 0.149, 0.1278, 0.026]),
+        ("text", "8", "", [0.2241, 0.5479, 0.0333, 0.0187]),
+        ("badge", "", "", [0.2093, 0.1313, 0.0204, 0.0115]),
+        ("tile", "勢い任せ", "", [0.05, 0.0854, 0.2, 0.1125], "card"),
+        ("tile", "大声援", "", [0.3167, 0.7698, 0.1648, 0.0927], "card"),
+        ("tile", "無自覚チャーム", "", [0.5204, 0.7698, 0.1648, 0.0927], "card"),
+        ("tile", "ステップの基本", "", [0.113, 0.3104, 0.1648, 0.0938], "card"),
+        ("tile", "ステップの基本", "", [0.3148, 0.3104, 0.1667, 0.0927], "card"),
+        ("tile", "勢い任せ", "", [0.7241, 0.3104, 0.1648, 0.0938], "card"),
+    ]
+    step7_els = [
+        El(kind=r[0], box=tuple(r[3]), text=r[1], state=r[2], tile_class=(r[4] if len(r) > 4 else ""))
+        for r in raw_step7
+    ]
+    step7 = View(step7_els, ts=1797535004.19)
+    rep7 = classify_danger(step7)
+    assert rep7.dangerous is False
+    assert rep7.in_consult_shop is True
+    audit7 = check_tap(step7, "削除", "confirm selected deletion preview 勢い任せ+")
+    assert audit7["decision"] == "allow"
+    assert audit7["in_consult_shop"] is True
+    _assert_adversarial(step7_els, "削除", "step7")
 
+    # 2. `スキルカード削除` modal for `勢い任せ+` with `icon`/`button` `カスタマイズ確認` (with/without tile).
+    modal_with_tile = [
+        El(kind="button", box=(0.0, 0.0219, 0.3944, 0.0437), text="削除", state="dim"),
+        El(kind="icon", box=(0.0537, 0.1323, 0.1944, 0.1052), text="カスタマイズ確認"),
+        El(kind="button", box=(0.037, 0.4562, 0.7685, 0.05), text="スキルカード削除", state="dim"),
+        El(kind="button", box=(0.0778, 0.6083, 0.8463, 0.1406), text="勢い任せ+ パラメータ+9 好調状態の場合、集中+4", state="secondary"),
+        El(kind="button", box=(0.1259, 0.875, 0.3556, 0.0625), text="キャンセル", state="secondary"),
+        El(kind="button", box=(0.5222, 0.8771, 0.3519, 0.0583), text="削除", state="primary"),
+        El(kind="text", box=(0.0685, 0.5312, 0.7926, 0.025), text="Pポイントを使用してスキルカードを削除しますか?"),
+        El(kind="text", box=(0.4315, 0.7833, 0.087, 0.026), text="480"),
+        El(kind="text", box=(0.5574, 0.7875, 0.0389, 0.0177), text="→"),
+        El(kind="text", box=(0.6463, 0.7854, 0.0796, 0.0229), text="380"),
+        El(kind="tile", box=(0.05, 0.0854, 0.2, 0.1125), text="勢い任せ", tile_class="card"),
+        El(kind="tile", box=(0.0944, 0.6177, 0.1796, 0.1), text="勢い任せ", tile_class="card"),
+    ]
+    modal_no_tile = [e for e in modal_with_tile if not (e.kind == "tile" and e.box[1] < 0.20)]
+    modal_dim_btn = list(modal_no_tile)
+    modal_dim_btn[1] = El(kind="button", box=(0.0463, 0.249, 0.2093, 0.0385), text="カスタマイズ確認", state="dim")
+    for els in (modal_with_tile, modal_no_tile, modal_dim_btn):
+        v_modal = View(els, ts=1797535006.0)
+        audit_m = check_tap(v_modal, "削除", "confirm delete payment")
+        assert audit_m["decision"] == "allow"
+        assert audit_m["in_consult_shop"] is True
+        _assert_adversarial(els, "削除", "delete_modal")
+
+    # 3. Free `upgrade_pick` and `change_pick` with customizable preview (`in_consult_shop=False`).
+    free_up_els = [
+        El(kind="button", box=(0.0, 0.0219, 0.3944, 0.0437), text="図強化", state="secondary"),
+        El(kind="icon", box=(0.0537, 0.1323, 0.1944, 0.1052), text="カスタマイズ確認"),
+        El(kind="button", box=(0.1259, 0.875, 0.3556, 0.0625), text="キャンセル", state="secondary"),
+        El(kind="button", box=(0.5222, 0.8771, 0.3519, 0.0583), text="強化", state="primary"),
+        El(kind="text", box=(0.263, 0.0813, 0.1981, 0.0292), text="勢い任せ"),
+        El(kind="tile", box=(0.05, 0.0854, 0.2, 0.1125), text="勢い任せ", tile_class="card"),
+        El(kind="tile", box=(0.7241, 0.3104, 0.1648, 0.0938), text="勢い任せ", tile_class="card"),
+        El(kind="tile", box=(0.113, 0.3104, 0.1648, 0.0938), text="ステップの基本", tile_class="card"),
+    ]
+    audit_free_up = check_tap(View(free_up_els, ts=1797535007.0), "強化", "confirm free upgrade")
+    assert audit_free_up["decision"] == "allow"
+    assert audit_free_up["in_consult_shop"] is False
+    _assert_adversarial(free_up_els, "強化", "free_upgrade_pick")
+
+    free_chg_els = [
+        El(kind="button", box=(0.0, 0.0219, 0.3944, 0.0437), text="口チェンジ", state="secondary"),
+        El(kind="icon", box=(0.0537, 0.1323, 0.1944, 0.1052), text="カスタマイズ確認"),
+        El(kind="button", box=(0.1259, 0.875, 0.3556, 0.0625), text="キャンセル", state="secondary"),
+        El(kind="button", box=(0.5222, 0.8771, 0.3519, 0.0583), text="チェンジ", state="primary"),
+        El(kind="text", box=(0.263, 0.0813, 0.1981, 0.0292), text="勢い任せ+"),
+        El(kind="tile", box=(0.05, 0.0854, 0.2, 0.1125), text="勢い任せ", tile_class="card"),
+        El(kind="tile", box=(0.7241, 0.3104, 0.1648, 0.0938), text="勢い任せ", tile_class="card"),
+        El(kind="tile", box=(0.113, 0.3104, 0.1648, 0.0938), text="ステップの基本", tile_class="card"),
+    ]
+    audit_free_chg = check_tap(View(free_chg_els, ts=1797535008.0), "チェンジ", "confirm free change")
+    assert audit_free_chg["decision"] == "allow"
+    assert audit_free_chg["in_consult_shop"] is False
+    _assert_adversarial(free_chg_els, "チェンジ", "free_change_pick")
 

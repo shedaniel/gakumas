@@ -4961,7 +4961,9 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
             x, y, w, h = panels[0].box
             cx, cy = icons[0].centre
             parts = panels[0].text.split()
-            if (len(parts) > 1 and parts[0] == icons[0].text == target
+            if (len(parts) > 1
+                    and resolve.rules_canonical("card", parts[0]) == resolve.card_key(target)
+                    and resolve.card_key(icons[0].text).removesuffix("+") == resolve.card_key(target).removesuffix("+")
                     and x < cx < x + w and y < cy < y + h):
                 names = [resolve.card_key(target)]
     if [n for n in names if n] != [resolve.card_key(target)]:
@@ -10782,6 +10784,93 @@ async def _recover_paid_upgrade_pick(
     return later
 
 
+async def _recover_paid_delete_pick(
+    r: Run,
+    guard: ProduceGuard,
+    state: ProduceState,
+    first_view: View,
+) -> View:
+    """Restore an interrupted paid `相談` `delete_pick` only from verified prior history and two matching frames."""
+    from gk.agent import upgrade_receipt
+    from gk.agent.actions import Failed
+
+    if any("スキルカードを削除しますか" in _clean(e.text) for e in first_view.elements):
+        raise ValueError("interrupted payment prompt")
+
+    expected_price = produce_master.consult_cost("delete", count=state.consult_delete_count)
+    week_taps = [
+        e for e in state.prior_history
+        if e.get("planned_tap") and e.get("week") == state.week
+    ]
+
+    def _valid_consult_event(ev: Mapping[str, Any]) -> tuple[dict[str, Any], str, int] | None:
+        if ev.get("screen") != "consult" or ev.get("p_points") != state.p_points:
+            return None
+        best = (ev.get("recommendation") or {}).get("best") or {}
+        target = best.get("target")
+        price = best.get("price")
+        if (best.get("kind") != "delete"
+                or not isinstance(target, str)
+                or target not in state.deck
+                or not isinstance(price, int) or isinstance(price, bool)
+                or price != expected_price
+                or price > state.p_points):
+            return None
+        return dict(best), target, price
+
+    phase: str | None = None
+    consult_best: dict[str, Any] | None = None
+    target = ""
+    price = 0
+    if len(week_taps) >= 2 and (parsed_consult := _valid_consult_event(week_taps[-2])) is not None:
+        c_best, c_target, c_price = parsed_consult
+        last_rec = week_taps[-1].get("recommendation") or {}
+        if (week_taps[-1].get("screen") == "delete_pick"
+                and week_taps[-1].get("p_points") == state.p_points
+                and last_rec.get("action") == "select_delete"
+                and last_rec.get("delete") == c_target
+                and last_rec.get("price") == c_price):
+            phase, consult_best, target, price = "preview", c_best, c_target, c_price
+    if phase is None and len(week_taps) >= 1 and (parsed_consult := _valid_consult_event(week_taps[-1])) is not None:
+        c_best, c_target, c_price = parsed_consult
+        phase, consult_best, target, price = "tile", c_best, c_target, c_price
+    if phase is None or consult_best is None:
+        raise ValueError("missing matching prior consult delete authorization")
+
+    try:
+        later = await r.scene(lambda v: v.ts > first_view.ts, "second paid delete_pick observation")
+    except (Failed, TimeoutError, StopAsyncIteration) as exc:
+        raise ValueError(f"missing second observation ({exc})") from exc
+    if not 0 < later.ts - first_view.ts <= 30:
+        raise ValueError("stale or expired second delete_pick observation")
+
+    for v in (first_view, later):
+        info = inspect_produce_screen(v, guard=guard)
+        dp = parse_delete_pick(v)
+        if (info.kind != "delete_pick"
+                or info.danger.dangerous
+                or v.dialog
+                or any("スキルカードを削除しますか" in _clean(e.text) for e in v.elements)
+                or dp.is_confirm_modal
+                or upgrade_receipt._preview_prices(v, dp.confirm_el) != [price]):
+            raise ValueError("inconsistent paid delete_pick observation")
+        if phase == "preview":
+            if (not dp.confirm_enabled
+                    or dp.confirm_el is None
+                    or norm(dp.confirm_el.text) not in ("削除", "削除する")
+                    or resolve.card_key(dp.selected_name or "") != resolve.card_key(target)
+                    or not any(resolve.card_key(e.text) == resolve.card_key(target) for e in v.all("text"))):
+                raise ValueError("unverified paid delete_pick preview")
+        elif dp.confirm_enabled:
+            raise ValueError("unexpected selection on tile-phase paid delete_pick")
+
+    _replay_consult_bookkeeping(state)
+    state.consult_delete_request = dict(consult_best)
+    if phase == "preview":
+        state.pending_delete = (target, "preview", first_view.ts)
+    return later
+
+
 # A full campaign includes many animation-only observations and can exceed
 # 200 steps before the midterm. Explicit shorter limits still take precedence.
 DEFAULT_PRODUCE_STEPS = 3000
@@ -11108,17 +11197,28 @@ async def produce_play(r: Run) -> str:
                     opening = "verified_receipt"
                 except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
                     return f"stopped safely: unverified receipt ({exc})"
+            campaign_restored = False
             if opening == "delete_pick":
-                from gk.agent import shop_cancel
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
-                    first_view = await shop_cancel.recover(r, guard, first_view, state)
                 except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
-                    return f"stopped safely: shop cancellation failed ({exc})"
-                if dry_run:
-                    return "dry_run: matching unverified deletion, no cancellation sent"
-                opening = "recovered_shop"
-            campaign_restored = False
+                    return f"stopped safely: campaign verification failed ({exc})"
+                campaign_restored = True
+                if any("スキルカードを削除しますか" in _clean(e.text) for e in first_view.elements):
+                    from gk.agent import shop_cancel
+                    try:
+                        first_view = await shop_cancel.recover(r, guard, first_view, state)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                        return f"stopped safely: shop cancellation failed ({exc})"
+                    if dry_run:
+                        return "dry_run: matching unverified deletion, no cancellation sent"
+                    opening = "recovered_shop"
+                else:
+                    try:
+                        first_view = await _recover_paid_delete_pick(r, guard, state, first_view)
+                    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                        return f"stopped safely: unverified paid delete_pick ({exc})"
+                    opening = "recovered_shop"
             if opening == "upgrade_pick":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)

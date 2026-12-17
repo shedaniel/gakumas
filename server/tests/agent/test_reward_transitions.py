@@ -2647,3 +2647,439 @@ def test_consult_post_payment_stale_hud_and_dimmed_shop_announcement_20261217_18
     neg_multi_center = deepcopy(syn_step6)
     neg_multi_center.elements.append(_el("tile", "立ち位置チェック", (0.35, 0.25, 0.28, 0.16), tile_class="card"))
     assert p._reward_line(neg_multi_center, {"parsed": {}, "recommendation": {"cues": ["を強化しました"]}}) is None
+
+
+def test_verified_delete_receipt_merged_panel_plus_card():
+    """`_verified_delete_receipt` accepts a merged `button` modal panel for a `+` target
+    when the panel text starts with `勢い任せ+` and the embedded tile icon reads `勢い任せ`.
+    """
+    target = "勢い任せ+"
+    state = p.ProduceState(
+        "merged-plus",
+        week=8,
+        p_points=480,
+        consult_delete_count=0,
+        deck=["ステップの基本", target],
+        consult_delete_request={"kind": "delete", "target": target, "price": 100},
+    )
+    modal = p.View(
+        [
+            _el("button", "削除", (0.0, 0.0219, 0.3944, 0.0437), "dim"),
+            _el("icon", "カスタマイズ確認", (0.0537, 0.1323, 0.1944, 0.1052)),
+            _el("button", "スキルカード削除", (0.037, 0.4562, 0.7685, 0.05), "dim"),
+            _el("button", "勢い任せ+ パラメータ+9 好調状態の場合、集中+4", (0.0778, 0.6083, 0.8463, 0.1406), "secondary"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "削除", (0.5222, 0.8771, 0.3519, 0.0583), "primary"),
+            _el("text", "Pポイントを使用してスキルカードを削除しますか?", (0.0685, 0.5312, 0.7926, 0.025)),
+            _el("text", "480", (0.4315, 0.7833, 0.087, 0.026)),
+            _el("text", "→", (0.5574, 0.7875, 0.0389, 0.0177)),
+            _el("text", "380", (0.6463, 0.7854, 0.0796, 0.0229)),
+            _el("tile", "勢い任せ", (0.0944, 0.6177, 0.1796, 0.1), tile_class="card"),
+        ],
+        ts=5000.0,
+    )
+    assert p._verified_delete_receipt(modal, target, state, "削除") == 100
+
+    # Negative guards: un-upgraded panel text, mismatched tile icon, or wrong balance MUST return None.
+    no_plus_panel = deepcopy(modal)
+    no_plus_panel.elements[3].text = "勢い任せ パラメータ+9"
+    assert p._verified_delete_receipt(no_plus_panel, target, state, "削除") is None
+
+    wrong_icon = deepcopy(modal)
+    wrong_icon.elements[-1].text = "視線の基本"
+    assert p._verified_delete_receipt(wrong_icon, target, state, "削除") is None
+
+    wrong_balance = deepcopy(modal)
+    wrong_balance.find("380").text = "350"
+    assert p._verified_delete_receipt(wrong_balance, target, state, "削除") is None
+
+
+def test_resume_campaign_20261217_191600_paid_delete_pick_preview_to_consult(tmp_path, monkeypatch):
+    """Full `resume_campaign` replay of `20261217-191600` parked paid `delete_pick` preview:
+    restores `consult_delete_request` + `pending_delete`, confirms `勢い任せ+` through live
+    `ProduceGuard` and merged `スキルカード削除` modal receipt, dismisses `勢い任せ+を削除しました`
+    without double-delete, and returns to `相談` with `p_points=380`, `consult_delete_count=1`,
+    and `勢い任せ+` removed from `deck`.
+    """
+    from gk.agent import terminal, upgrade_receipt
+
+    target_id = "20261217-191600-初-legend-葛城リーリヤ_Agitato_"
+    run_file = ARCHIVE / "runs" / f"{target_id}.json"
+    ev_file = ARCHIVE / "evidence" / target_id / "events.jsonl"
+    if not run_file.is_file() or not ev_file.is_file():
+        pytest.skip("requires archived 20261217-191600 run and evidence")
+
+    run_data = json.loads(run_file.read_text(encoding="utf-8"))
+    for key in [*run_data["campaign_sources"], target_id]:
+        src = ARCHIVE / "runs" / f"{key}.json"
+        if not src.is_file():
+            pytest.skip(f"missing lineage segment {key}")
+        (p.runs_dir(tmp_path) / src.name).write_bytes(src.read_bytes())
+
+    step7_row = next(
+        row for row in map(json.loads, ev_file.read_text(encoding="utf-8").splitlines())
+        if row.get("event") == "scene" and row.get("step") == 7
+    )
+    first_preview = p._as_view(step7_row["scene"])
+    assert upgrade_receipt._preview_prices(first_preview, p.parse_delete_pick(first_preview).confirm_el) == [100]
+    second_preview = deepcopy(first_preview)
+    second_preview.ts = first_preview.ts + 1.2
+
+    # Step 2: `スキルカード削除` modal with merged `button` card panel for `勢い任せ+` and tile `勢い任せ`.
+    delete_modal = p.View(
+        [
+            _el("button", "削除", (0.0, 0.0219, 0.3944, 0.0437), "dim"),
+            _el("icon", "カスタマイズ確認", (0.0537, 0.1323, 0.1944, 0.1052)),
+            _el("button", "スキルカード削除", (0.037, 0.4562, 0.7685, 0.05), "dim"),
+            _el("button", "勢い任せ+ パラメータ+9 好調状態の場合、集中+4", (0.0778, 0.6083, 0.8463, 0.1406), "secondary"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "削除", (0.5222, 0.8771, 0.3519, 0.0583), "primary"),
+            _el("text", "Pポイントを使用してスキルカードを削除しますか?", (0.0685, 0.5312, 0.7926, 0.025)),
+            _el("text", "480", (0.4315, 0.7833, 0.087, 0.026)),
+            _el("text", "→", (0.5574, 0.7875, 0.0389, 0.0177)),
+            _el("text", "380", (0.6463, 0.7854, 0.0796, 0.0229)),
+            _el("tile", "勢い任せ", (0.0944, 0.6177, 0.1796, 0.1), tile_class="card"),
+        ],
+        ts=second_preview.ts + 1.5,
+    )
+    # Step 3: `勢い任せ+を削除しました` popup over dimmed `相談` backdrop.
+    delete_popup = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "300 審查基準", (0.7352, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3352, 0.0625), "dim"),
+            _el("button", "削除", (0.513, 0.7292, 0.413, 0.0563), "dim"),
+            _el("text", "380", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.663, 0.024)),
+            _el("text", "勢い任せ+を削除しました", (0.163, 0.7604, 0.6333, 0.024)),
+            _el("tile", "", (0.3407, 0.4177, 0.3185, 0.2021), tile_class="card"),
+            _el("tile", "パンプアップ+", (0.0889, 0.376, 0.1778, 0.099), tile_class="card"),
+        ],
+        ts=delete_modal.ts + 1.5,
+    )
+    # Step 4: Returned `相談` hub at `p_points=380`.
+    returned_consult = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "300 審查基準", (0.7352, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "380", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1722, 0.2313, 0.6593, 0.0208)),
+            _el("tile", "パンプアップ+", (0.0889, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("button", "P 30", (0.0815, 0.4823, 0.1926, 0.025), "secondary"),
+            _el("button", "強化 150", (0.0741, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "削除 125", (0.513, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "交換する", (0.3352, 0.8187, 0.3315, 0.0583), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=delete_popup.ts + 1.5,
+    )
+
+    seen_snapshots = []
+    orig_scout = p.scout_scene
+
+    def spy_scout(view, state, **kwargs):
+        seen_snapshots.append((
+            state.p_points,
+            state.consult_delete_count,
+            deepcopy(state.consult_delete_request),
+            deepcopy(state.pending_delete),
+            list(state.deck),
+        ))
+        return orig_scout(view, state, **kwargs)
+
+    monkeypatch.setattr(p, "scout_scene", spy_scout)
+
+    run = FakeProduceRun(
+        [first_preview, second_preview, delete_modal, delete_popup, returned_consult],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": target_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "4",
+        },
+        data_dir=tmp_path,
+    )
+    monkeypatch.setattr(terminal, "shop", lambda *a, **kw: ([], {}, []))
+    out = asyncio.run(p.produce_play(run))
+    assert "reached max_steps=4" in out
+    assert [t[0] for t in run.taps[:3]] == ["削除", "削除", "勢い任せ+を削除しました"]
+
+    assert seen_snapshots[0][0] == 480
+    assert seen_snapshots[0][1] == 0
+    assert seen_snapshots[0][2]["target"] == "勢い任せ+"
+    assert seen_snapshots[0][3] == ("勢い任せ+", "preview", first_preview.ts)
+
+    assert seen_snapshots[3][0] == 380
+    assert seen_snapshots[3][1] == 1
+    assert seen_snapshots[3][2] is None
+    assert "勢い任せ+" not in seen_snapshots[3][4]
+
+    saved_runs = [
+        json.loads(f.read_text(encoding="utf-8"))
+        for f in p.runs_dir(tmp_path).glob("*.json")
+        if f.stem not in (*run_data["campaign_sources"], target_id)
+    ]
+    assert len(saved_runs) == 1
+    saved = saved_runs[0]
+    assert saved["p_points"] == 380
+    assert saved["consult_delete_count"] == 1
+    assert "勢い任せ+" not in saved["deck"]
+    assert saved["history"][0]["recommendation"] == {"action": "confirm_delete", "delete": "勢い任せ+"}
+    assert saved["history"][1]["recommendation"] == {
+        "action": "confirm_delete_payment",
+        "modal": "スキルカード削除確認",
+        "delete_cost": 100,
+        "delete": "勢い任せ+",
+    }
+    assert "earned_delete" not in saved["history"][2]["recommendation"]
+    assert saved["history"][2]["recommendation"].get("delete_receipt") == "勢い任せ+"
+    assert saved["history"][3]["screen"] == "consult"
+
+
+def test_resume_campaign_paid_delete_pick_mismatch_fails_closed_and_prompt_uses_shop_cancel(tmp_path):
+    """Mismatched/unverified paid `delete_pick` fails closed without tapping, while an interrupted
+    `スキルカードを削除しますか` payment prompt still routes to `shop_cancel.recover`.
+    """
+    from gk.agent import shop_cancel
+
+    origin_id = "20261217-191000-初-legend-葛城リーリヤ_Agitato_"
+    origin = p.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="guard_blocked",
+        week=8,
+        p_points=480,
+        deck=["ステップの基本", "勢い任せ+"],
+        campaign_origin=origin_id,
+        started_at=100.0,
+        updated_at=200.0,
+        history=[
+            {
+                "ts": 150.0,
+                "week": 8,
+                "p_points": 480,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "delete", "target": "勢い任せ+", "price": 100, "delta_vs_base": 478.875}},
+                "planned_tap": {"label": "区 削除 100"},
+            },
+            {
+                "ts": 160.0,
+                "week": 8,
+                "p_points": 480,
+                "screen": "delete_pick",
+                "recommendation": {"action": "select_delete", "delete": "勢い任せ+", "price": 100},
+                "planned_tap": {"label": "勢い任せ"},
+            },
+        ],
+    )
+    bad_dir = tmp_path / "bad"
+    (p.runs_dir(bad_dir) / f"{origin_id}.json").write_text(json.dumps(origin.to_dict()), encoding="utf-8")
+
+    # Wrong selected card (`ステップの基本` instead of `勢い任せ+`) -> fail closed cleanly!
+    mismatched_preview = p.View(
+        [
+            _el("button", "区削除", (0.0, 0.0219, 0.3944, 0.0437), "secondary"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "削除", (0.5222, 0.8771, 0.3519, 0.0583), "primary"),
+            _el("button", "P 100", (0.6, 0.925, 0.1926, 0.025), "dim"),
+            _el("text", "ステップの基本", (0.263, 0.0813, 0.1981, 0.0292)),
+            _el("tile", "ステップの基本", (0.05, 0.0854, 0.2, 0.1125), tile_class="card"),
+            _el("tile", "勢い任せ", (0.7241, 0.3104, 0.1648, 0.0938), tile_class="card"),
+        ],
+        ts=210.0,
+    )
+    run_bad = FakeProduceRun(
+        [mismatched_preview, p.View(list(mismatched_preview.elements), ts=211.0)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "0",
+            "max_steps": "2",
+        },
+        data_dir=bad_dir,
+    )
+    out_bad = asyncio.run(p.produce_play(run_bad))
+    assert out_bad.startswith("stopped safely: unverified paid delete_pick")
+    assert run_bad.taps == []
+
+    # Interrupted `スキルカードを削除しますか` payment prompt STILL routes to `shop_cancel.recover`.
+    cancel_id = "20261217-191100-初-legend-葛城リーリヤ_Agitato_"
+    cancel_origin = p.ProduceState(
+        run_id=cancel_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        p_points=480,
+        deck=["ステップの基本", "勢い任せ+"],
+        campaign_origin=cancel_id,
+        started_at=100.0,
+        updated_at=200.0,
+        history=[
+            {
+                "ts": 150.0,
+                "week": 8,
+                "p_points": 480,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "delete", "target": "ステップの基本", "price": 100}},
+                "planned_tap": {"label": "削除 100"},
+            },
+            {
+                "ts": 160.0,
+                "week": 8,
+                "p_points": 480,
+                "screen": "delete_pick",
+                "recommendation": {"action": "select_delete", "delete": "ステップの基本"},
+                "planned_tap": {"label": "ステップの基本"},
+            },
+            {
+                "ts": 170.0,
+                "week": 8,
+                "p_points": 480,
+                "screen": "delete_pick",
+                "recommendation": {"action": "confirm_delete", "delete": "ステップの基本"},
+                "planned_tap": {"label": "削除"},
+            },
+            {
+                "ts": 180.0,
+                "week": 8,
+                "p_points": 480,
+                "screen": "setup_modal",
+                "recommendation": {"action": "stop_unverified_delete"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    cancel_dir = tmp_path / "cancel"
+    (p.runs_dir(cancel_dir) / f"{cancel_id}.json").write_text(json.dumps(cancel_origin.to_dict()), encoding="utf-8")
+
+    prompt_modal = p.View(
+        [
+            _el("button", "削除", (0.0, 0.0219, 0.3944, 0.0437), "dim"),
+            _el("button", "スキルカード削除", (0.037, 0.4562, 0.7685, 0.05), "dim"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "削除", (0.5222, 0.8771, 0.3519, 0.0583), "primary"),
+            _el("text", "Pポイントを使用してスキルカードを削除しますか?", (0.0685, 0.5312, 0.7926, 0.025)),
+            _el("text", "480", (0.4315, 0.7833, 0.087, 0.026)),
+            _el("text", "→", (0.5574, 0.7875, 0.0389, 0.0177)),
+            _el("text", "380", (0.6463, 0.7854, 0.0796, 0.0229)),
+            _el("tile", "ステップの基本", (0.0944, 0.6177, 0.1796, 0.1), tile_class="card"),
+        ],
+        ts=210.0,
+    )
+    picker_return = p.View(
+        [
+            _el("button", "区削除", (0.0, 0.0219, 0.3944, 0.0437), "secondary"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "削除", (0.5222, 0.8771, 0.3519, 0.0583), "dim"),
+            _el("tile", "ステップの基本", (0.7241, 0.3104, 0.1648, 0.0938), tile_class="card"),
+        ],
+        ts=212.0,
+    )
+    shop_return = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "480", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1722, 0.2313, 0.6593, 0.0208)),
+            _el("button", "交換する", (0.3352, 0.8187, 0.3315, 0.0583), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=213.0,
+    )
+    # In dry_run=True, `shop_cancel.recover` runs without tapping and returns the dry_run cancellation message.
+    restored_check = deepcopy(cancel_origin)
+    restored_check.prior_history = list(cancel_origin.history)
+    assert shop_cancel.payment(prompt_modal, restored_check) is not None
+    second_prompt = deepcopy(prompt_modal)
+    second_prompt.ts = 211.0
+    run_cancel = FakeProduceRun(
+        [prompt_modal, second_prompt, picker_return, shop_return],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": cancel_id,
+            "dry_run": "1",
+            "max_steps": "1",
+        },
+        data_dir=cancel_dir,
+    )
+    out_cancel = asyncio.run(p.produce_play(run_cancel))
+    assert out_cancel == "dry_run: matching unverified deletion, no cancellation sent"
+    assert run_cancel.taps == []
+
+    # Unverified `スキルカードを削除しますか` prompt also routes to `shop_cancel.recover` (not `_recover_paid_delete_pick`)
+    # and fails closed safely without tapping.
+    run_unverified_prompt = FakeProduceRun(
+        [prompt_modal, second_prompt],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=bad_dir,
+    )
+    out_unverified_prompt = asyncio.run(p.produce_play(run_unverified_prompt))
+    assert out_unverified_prompt.startswith("stopped safely: shop cancellation failed")
+    assert run_unverified_prompt.taps == []
+
+    # Tile-phase paid `delete_pick` (last tap was `consult` `delete`) restores `consult_delete_request`
+    # and taps the target card tile on Step 1.
+    tile_id = "20261217-191200-初-legend-葛城リーリヤ_Agitato_"
+    tile_origin = p.ProduceState(
+        run_id=tile_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        p_points=480,
+        deck=["ステップの基本", "勢い任せ+"],
+        campaign_origin=tile_id,
+        started_at=100.0,
+        updated_at=200.0,
+        history=[origin.history[0]],
+    )
+    tile_dir = tmp_path / "tile"
+    (p.runs_dir(tile_dir) / f"{tile_id}.json").write_text(json.dumps(tile_origin.to_dict()), encoding="utf-8")
+    tile_pick_1 = p.View(
+        [
+            _el("button", "区削除", (0.0, 0.0219, 0.3944, 0.0437), "secondary"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "削除", (0.5185, 0.875, 0.3556, 0.0625), "dim"),
+            _el("button", "P 100", (0.6, 0.925, 0.1926, 0.025), "dim"),
+            _el("text", "スキルカードが選択されていません", (0.2296, 0.174, 0.5426, 0.026)),
+            _el("tile", "勢い任せ", (0.7241, 0.3104, 0.1648, 0.0938), tile_class="card"),
+            _el("tile", "ステップの基本", (0.113, 0.3104, 0.1648, 0.0938), tile_class="card"),
+            _el("badge", "", (0.8481, 0.3469, 0.0204, 0.0115)),
+        ],
+        ts=210.0,
+    )
+    tile_pick_2 = deepcopy(tile_pick_1)
+    tile_pick_2.ts = 211.0
+    run_tile = FakeProduceRun(
+        [tile_pick_1, tile_pick_2],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": tile_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tile_dir,
+    )
+    out_tile = asyncio.run(p.produce_play(run_tile))
+    assert "reached max_steps=1" in out_tile
+    assert [t[0] for t in run_tile.taps] == ["勢い任せ"]

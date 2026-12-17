@@ -1350,6 +1350,7 @@ struct NormItem<'a> {
     raw: &'a str,
     norm_text: String,
     kind: &'a str,
+    state: &'a str,
     box_xywh: Option<[f32; 4]>,
 }
 
@@ -1369,6 +1370,7 @@ fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
             raw: &item.text,
             norm_text: nt,
             kind: &item.kind,
+            state: &item.state,
             box_xywh: item.box_xywh,
         });
     }
@@ -1381,9 +1383,10 @@ fn strip_picker_header_prefix<'a>(nt: &'a str, verb: &'a str) -> &'a str {
     if nt == verb {
         return nt;
     }
-    if nt.ends_with(verb) && nt.chars().count() <= 3 {
-        if let Some(first) = nt.chars().next() {
-            if matches!(first, '区' | 'く' | 'レ')
+    if let Some(prefix) = nt.strip_suffix(verb) {
+        let mut chars = prefix.chars();
+        if let (Some(first), None) = (chars.next(), chars.next()) {
+            if matches!(first, '区' | '図' | '回' | '口' | 'く' | 'レ')
                 || (!first.is_alphanumeric() && !is_cjk_ideograph(first))
             {
                 return verb;
@@ -1434,6 +1437,25 @@ fn is_bottom_right_delete_confirm(it: &NormItem<'_>) -> bool {
 
 fn is_bottom_right_upgrade_confirm(it: &NormItem<'_>) -> bool {
     is_bottom_right_picker_confirm(it, &["強化", "強化する"])
+}
+
+fn is_bottom_right_change_confirm(it: &NormItem<'_>) -> bool {
+    is_bottom_right_picker_confirm(it, &["チェンジ", "チェンジする"])
+}
+
+fn is_bottom_center_change_confirm(it: &NormItem<'_>) -> bool {
+    if it.kind != "button" || !matches!(it.norm_text.as_str(), "チェンジ" | "チェンジする") {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.82 && x >= 0.25 && x + w <= 0.85
+    } else {
+        y >= 780.0 && x >= 135.0
+    }
 }
 
 fn is_bottom_left_cancel_button(it: &NormItem<'_>) -> bool {
@@ -2304,20 +2326,18 @@ fn horiz_overlap_ratio(a: [f32; 4], b: [f32; 4]) -> f32 {
     if overlap <= 0.0 { 0.0 } else { overlap / min_w }
 }
 
-/// Returns `true` only when `it` is the Ver.3.7.1 `相談` left-panel card preview toggle
-/// (`button` or `text` `'カスタマイズ確認'`) anchored relative to detected `相談` elements
-/// (selected preview tile, sibling `強化確認` toggle, `相談` header / shelf tiles /
-/// `交換する` / `リフレッシュ` controls, or positively verified `相談` `強化`/`削除` picker
-/// and `スキルカード強化`/`スキルカード削除` modal), with strict rejection of all customization modals.
+/// Returns `true` only when `it` is the Ver.3.7.1 left-panel card preview toggle
+/// (`'カスタマイズ確認'`) anchored relative to detected `相談` elements (selected preview tile,
+/// sibling `強化確認` toggle, `相談` header / shelf tiles / `交換する` / `リフレッシュ` controls,
+/// positively verified `相談` `強化`/`削除` picker and `スキルカード強化`/`スキルカード削除` modal)
+/// OR a positively verified non-modal free `upgrade_pick` / `change_pick`, with strict rejection
+/// of all customization modals.
 fn is_consult_card_preview_toggle(
     it: &NormItem<'_>,
     norm_items: &[NormItem<'_>],
     in_consult_shop: bool,
 ) -> bool {
-    if !in_consult_shop
-        || !matches!(it.kind, "button" | "text")
-        || it.norm_text != "カスタマイズ確認"
-    {
+    if !matches!(it.kind, "button" | "text" | "icon") || it.norm_text != "カスタマイズ確認" {
         return false;
     }
     if norm_items.iter().any(|other| {
@@ -2341,7 +2361,15 @@ fn is_consult_card_preview_toggle(
     let has_cancel = norm_items
         .iter()
         .any(|other| other.norm_text.contains("キャンセル"));
-    let is_upgrade_picker_or_modal = has_cancel
+    let no_dialogs = !norm_items.iter().any(|other| other.kind == "dialog");
+    let no_picker_disqualifiers = !norm_items.iter().any(|other| {
+        CONSULT_DELETE_PICKER_DISQUALIFIERS
+            .iter()
+            .any(|bad| other.norm_text.contains(bad))
+    });
+
+    let is_upgrade_picker_or_modal = in_consult_shop
+        && has_cancel
         && norm_items.iter().any(is_bottom_left_cancel_button)
         && norm_items.iter().any(is_bottom_right_upgrade_confirm)
         && (norm_items
@@ -2350,16 +2378,53 @@ fn is_consult_card_preview_toggle(
             || norm_items
                 .iter()
                 .any(|other| other.norm_text.contains("スキルカードを強化しますか")));
-    let is_delete_picker_or_modal = has_cancel
+    let is_delete_payment_modal = in_consult_shop
+        && has_cancel
         && norm_items.iter().any(is_bottom_left_cancel_button)
         && norm_items.iter().any(is_bottom_right_delete_confirm)
-        && (norm_items
+        && norm_items
             .iter()
-            .any(|other| is_top_left_picker_header(other, "削除"))
+            .any(|other| other.norm_text.contains("スキルカードを削除しますか"));
+    let is_delete_picker_or_modal = in_consult_shop
+        && has_cancel
+        && norm_items.iter().any(is_bottom_left_cancel_button)
+        && norm_items.iter().any(is_bottom_right_delete_confirm)
+        && (is_delete_payment_modal
             || norm_items
                 .iter()
-                .any(|other| other.norm_text.contains("スキルカードを削除しますか")));
-    let verified_picker_or_modal = is_upgrade_picker_or_modal || is_delete_picker_or_modal;
+                .any(|other| is_top_left_picker_header(other, "削除")));
+
+    let is_free_upgrade_picker = !in_consult_shop
+        && no_dialogs
+        && no_picker_disqualifiers
+        && has_cancel
+        && norm_items.iter().any(is_bottom_left_cancel_button)
+        && norm_items.iter().any(is_bottom_right_upgrade_confirm)
+        && norm_items
+            .iter()
+            .any(|other| is_top_left_picker_header(other, "強化"));
+    let has_change_header = norm_items.iter().any(|other| {
+        is_top_left_picker_header(other, "チェンジ")
+            || is_top_left_picker_header(other, "スキルカードチェンジ")
+    });
+    let is_free_change_picker = !in_consult_shop
+        && no_dialogs
+        && no_picker_disqualifiers
+        && has_change_header
+        && ((has_cancel
+            && norm_items.iter().any(is_bottom_left_cancel_button)
+            && norm_items.iter().any(is_bottom_right_change_confirm))
+            || (!has_cancel
+                && norm_items.iter().any(is_bottom_center_change_confirm)
+                && norm_items.iter().filter(|other| other.kind == "tile").count() >= 2));
+
+    let is_free_picker = is_free_upgrade_picker || is_free_change_picker;
+    if !in_consult_shop && !is_free_picker {
+        return false;
+    }
+
+    let verified_picker_or_modal =
+        is_upgrade_picker_or_modal || is_delete_picker_or_modal || is_free_picker;
     if has_cancel && !verified_picker_or_modal {
         return false;
     }
@@ -2370,7 +2435,7 @@ fn is_consult_card_preview_toggle(
     });
 
     let Some(ib @ [ix, iy, iw, ih]) = it.box_xywh else {
-        if has_cancel {
+        if !in_consult_shop || has_cancel || !matches!(it.kind, "button" | "text") {
             return false;
         }
         let has_sibling_upgrade = norm_items.iter().any(|other| {
@@ -2383,6 +2448,7 @@ fn is_consult_card_preview_toggle(
         return false;
     }
     let ibot = iy + ih;
+    let max_abs = ix.abs().max(iy.abs()).max(iw.abs()).max(ih.abs());
 
     let toggle_pair_matches = |lower: [f32; 4], upgrade: &NormItem<'_>| -> bool {
         let Some(ob @ [_, oy, ow, oh]) = upgrade.box_xywh else {
@@ -2398,20 +2464,6 @@ fn is_consult_card_preview_toggle(
             && lower[1] - (oy + oh) <= oh.max(lower[3]) * 1.5
     };
 
-    // Anchor 1: Sibling `強化確認` toggle directly above `カスタマイズ確認` in the same column.
-    let anchored_to_upgrade_toggle = norm_items.iter().any(|other| {
-        if other.norm_text != "強化確認" || !matches!(other.kind, "button" | "text") {
-            return false;
-        }
-        if other.box_xywh.is_some() {
-            toggle_pair_matches(ib, other)
-        } else {
-            !has_cancel && it.kind == "button"
-        }
-    });
-
-    // Anchor 2: Selected preview `tile` directly above `カスタマイズ確認`, with shelf/deck tiles
-    // or bottom `相談` / picker controls strictly below it.
     let has_lower_control = norm_items.iter().any(|other| {
         let Some([_, oy, _, oh]) = other.box_xywh else {
             return false;
@@ -2419,14 +2471,37 @@ fn is_consult_card_preview_toggle(
         oh > 0.0
             && oy >= ibot
             && (other.kind == "tile"
-                || (!has_cancel
+                || (in_consult_shop
+                    && !has_cancel
                     && (other.norm_text == "交換する" || other.norm_text.contains("リフレッシ")))
                 || (verified_picker_or_modal
                     && (is_bottom_left_cancel_button(other)
                         || is_bottom_right_upgrade_confirm(other)
-                        || is_bottom_right_delete_confirm(other))))
+                        || is_bottom_right_delete_confirm(other)
+                        || (is_free_change_picker
+                            && (is_bottom_right_change_confirm(other)
+                                || (!has_cancel && is_bottom_center_change_confirm(other)))))))
     });
+
+    // Anchor 1: Sibling `強化確認` toggle directly above `カスタマイズ確認` in the same column
+    // (restricted to `button | text`; never matches `icon`).
+    let anchored_to_upgrade_toggle = matches!(it.kind, "button" | "text")
+        && norm_items.iter().any(|other| {
+            if other.norm_text != "強化確認" || !matches!(other.kind, "button" | "text") {
+                return false;
+            }
+            if other.box_xywh.is_some() {
+                toggle_pair_matches(ib, other) && (in_consult_shop || has_lower_control)
+            } else {
+                in_consult_shop && !has_cancel && it.kind == "button"
+            }
+        });
+
+    // Anchor 2: Selected preview `tile` directly above (or merged with `icon`) `カスタマイズ確認`,
+    // with shelf/deck tiles or bottom `相談` / picker controls strictly below it.
+    let iw_bounded = if max_abs <= 1.5 { iw <= 0.30 } else { iw <= 324.0 };
     let anchored_under_preview_tile = has_lower_control
+        && iw_bounded
         && norm_items.iter().any(|other| {
             if other.kind != "tile" {
                 return false;
@@ -2438,13 +2513,17 @@ fn is_consult_card_preview_toggle(
                 && th > 0.0
                 && horiz_overlap_ratio(ib, tb) >= 0.5
                 && iw <= tw * 1.5
-                && iy >= ty + th * 0.85
-                && iy <= ty + th * 2.2
+                && ibot > ty + th
+                && ibot <= ty + th * 2.5
+                && (iy >= ty + th * 0.85
+                    || (it.kind == "icon" && iy >= ty && iy <= ty + th))
         });
 
     // Anchor 3: Aligned with top-left `相談` header column above and `交換する`/`リフレッシュ`
     // controls below (covers frames where the detector drops the selected preview tile).
-    let anchored_in_consult_column = !has_cancel
+    let anchored_in_consult_column = in_consult_shop
+        && matches!(it.kind, "button" | "text")
+        && !has_cancel
         && has_shop_control
         && norm_items.iter().any(|hdr| {
             if hdr.norm_text != "相談" {
@@ -2488,11 +2567,13 @@ fn is_consult_card_preview_toggle(
     // directly above `it` was dropped by the detector: `it` sits in the exact narrow preview column
     // aligned with both `強化確認` and the first `カスタマイズ確認`, strictly below the first
     // `カスタマイズ確認` and strictly above deck tiles and bottom picker controls.
-    let is_upgrade_picker_only = is_upgrade_picker_or_modal
+    let is_upgrade_picker_only = in_consult_shop
+        && is_upgrade_picker_or_modal
         && !norm_items
             .iter()
             .any(|other| other.norm_text.contains("スキルカードを強化しますか"));
     let anchored_second_upgrade_preview = is_upgrade_picker_only
+        && matches!(it.kind, "button" | "text")
         && norm_items.iter().any(|up_tog| {
             if up_tog.norm_text != "強化確認" || !matches!(up_tog.kind, "button" | "text") {
                 return false;
@@ -2556,10 +2637,25 @@ fn is_consult_card_preview_toggle(
             })
         });
 
-    anchored_to_upgrade_toggle
-        || anchored_under_preview_tile
-        || anchored_in_consult_column
-        || anchored_second_upgrade_preview
+    // Dimmed narrow top-left preview fallback on a positively verified `スキルカード削除` payment
+    // modal even when the dimmed preview tile behind the modal was dropped by the detector.
+    let delete_modal_top_left_preview = is_delete_payment_modal
+        && (it.state == "dim" || it.kind == "icon")
+        && if max_abs <= 1.5 {
+            ix < 0.30 && iw <= 0.30 && (0.08..=0.30).contains(&iy)
+        } else {
+            ix < 162.0 && iw <= 162.0 && (76.8..=288.0).contains(&iy)
+        };
+
+    if is_free_picker {
+        anchored_to_upgrade_toggle || anchored_under_preview_tile
+    } else {
+        anchored_to_upgrade_toggle
+            || anchored_under_preview_tile
+            || anchored_in_consult_column
+            || anchored_second_upgrade_preview
+            || delete_modal_top_left_preview
+    }
 }
 
 fn check_tap_inner(

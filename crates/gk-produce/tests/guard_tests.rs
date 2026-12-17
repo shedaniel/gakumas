@@ -2925,3 +2925,202 @@ fn consult_upgrade_and_delete_pickers_with_preview_customize_toggles_allow_and_p
         );
     }
 }
+
+#[test]
+fn live_20261217_191600_delete_pick_modal_and_free_pickers_with_customizable_preview() {
+    let assert_adversarial_blocks = |base: &[SceneItem], label: &str, site: &str| {
+        for (kind, text, box_xywh) in [
+            ("text", "カスタマイズ実行確認", Some([0.04, 0.20, 0.76, 0.05])),
+            ("button", "実行する", Some([0.52, 0.87, 0.35, 0.06])),
+            ("button", "カスタマイズする", Some([0.52, 0.87, 0.35, 0.06])),
+            ("button", "決定", Some([0.52, 0.87, 0.35, 0.06])),
+            ("button", "決定する", Some([0.52, 0.87, 0.35, 0.06])),
+            ("button", "はい", Some([0.52, 0.87, 0.35, 0.06])),
+            ("button", "OK", Some([0.52, 0.87, 0.35, 0.06])),
+            ("button", "特別指導", Some([0.04, 0.02, 0.22, 0.09])),
+            ("button", "カスタマイズメニュー", Some([0.04, 0.14, 0.60, 0.05])),
+            ("text", "無償ジュエル", Some([0.10, 0.40, 0.40, 0.03])),
+            ("text", "メモリー", Some([0.10, 0.40, 0.40, 0.03])),
+            ("dialog", "カスタマイズ確認", Some([0.05, 0.30, 0.90, 0.45])),
+        ] {
+            let mut adversarial = base.to_vec();
+            let mut item = SceneItem::new(kind, text);
+            item.box_xywh = box_xywh;
+            adversarial.push(item);
+            let dec = check_tap(&adversarial, label, "adversarial safety", GuardPolicy::strict());
+            assert!(
+                !dec.allowed,
+                "adding ({kind}, `{text}`) onto {site} MUST hard-block `{label}`, got allowed=true"
+            );
+        }
+    };
+
+    // 1. Exact live `20261217-191600` Step 7 (`scene-007.png`): `区削除`, merged `icon`
+    //    `カスタマイズ確認` overlapping preview tile `[19]`, `勢い任せ+`, `キャンセル`, `削除`, `P 100`.
+    let live_20261217_191600_step7 = vec![
+        SceneItem::with_box("button", "区削除", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]),
+        SceneItem::with_box("button", "キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "削除", [0.5222, 0.8771, 0.3519, 0.0583]).with_state("primary"),
+        SceneItem::with_box("button", "P 100", [0.6, 0.925, 0.1926, 0.025]).with_state("dim"),
+        SceneItem::with_box("text", "勢い任せ+", [0.263, 0.0813, 0.1981, 0.0292]),
+        SceneItem::with_box("text", "パラメータ+9", [0.2907, 0.1208, 0.2574, 0.025]),
+        SceneItem::with_box("text", "好調状態の場合、", [0.3852, 0.1458, 0.2722, 0.0302]),
+        SceneItem::with_box("text", "集中+4", [0.7259, 0.149, 0.1278, 0.026]),
+        SceneItem::with_box("text", "8", [0.2241, 0.5479, 0.0333, 0.0187]),
+        SceneItem::with_box("badge", "", [0.2093, 0.1313, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "勢い任せ", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "大声援", [0.3167, 0.7698, 0.1648, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "無自覚チャーム", [0.5204, 0.7698, 0.1648, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.113, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.3148, 0.3104, 0.1667, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.7241, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+    ];
+    let dec_step7 = check_tap(
+        &live_20261217_191600_step7,
+        "削除",
+        "confirm selected deletion preview 勢い任せ+",
+        GuardPolicy::strict(),
+    );
+    assert!(
+        dec_step7.allowed,
+        "20261217-191600 Step 7 should allow 削除: {:?}",
+        dec_step7.block_reason
+    );
+    assert!(dec_step7.in_consult_shop);
+    assert_adversarial_blocks(&live_20261217_191600_step7, "削除", "20261217-191600 Step 7");
+
+    // Broadened picker header 1-char OCR misread prefixes (`区`/`図`/`回`/`口`/`く`/`レ`/symbol).
+    for hdr in ["図削除", "回削除", "口削除", "く削除", "レ削除", "£削除"] {
+        let mut s = live_20261217_191600_step7.clone();
+        s[0].text = hdr.into();
+        let dec = check_tap(&s, "削除", "broadened header prefix", GuardPolicy::strict());
+        assert!(dec.allowed, "header `{hdr}` should allow: {:?}", dec.block_reason);
+        assert!(dec.in_consult_shop);
+    }
+
+    // Boxless / Anchor 3 / Anchor 1 `kind="icon"` `カスタマイズ確認` MUST NOT qualify.
+    let boxless_icon_consult = vec![
+        SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]),
+        SceneItem::new("icon", "カスタマイズ確認"),
+        SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]).with_state("primary"),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+    ];
+    assert!(!check_tap(&boxless_icon_consult, "交換する", "boxless icon must block", GuardPolicy::strict()).allowed);
+
+    let anchor3_icon_consult = vec![
+        SceneItem::with_box("button", "相談", [0.044, 0.019, 0.222, 0.092]),
+        SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]),
+        SceneItem::with_box("button", "交換する", [0.335, 0.819, 0.332, 0.058]).with_state("primary"),
+        SceneItem::with_box("button", "終了", [0.785, 0.817, 0.215, 0.062]),
+    ];
+    assert!(!check_tap(&anchor3_icon_consult, "交換する", "anchor3 icon without preview tile must block", GuardPolicy::strict()).allowed);
+
+    // 2. `スキルカード削除` modal for `+` customizable card (`勢い任せ+`) with `icon` and dimmed
+    //    `button` `カスタマイズ確認` at top-left, both WITH and WITHOUT dimmed preview tile.
+    let delete_modal_icon_with_tile = vec![
+        SceneItem::with_box("button", "削除", [0.0, 0.0219, 0.3944, 0.0437]).with_state("dim"),
+        SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]),
+        SceneItem::with_box("button", "スキルカード削除", [0.037, 0.4562, 0.7685, 0.05]).with_state("dim"),
+        SceneItem::with_box("button", "勢い任せ+ パラメータ+9 好調状態の場合、集中+4", [0.0778, 0.6083, 0.8463, 0.1406]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "削除", [0.5222, 0.8771, 0.3519, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "Pポイントを使用してスキルカードを削除しますか?", [0.0685, 0.5312, 0.7926, 0.025]),
+        SceneItem::with_box("text", "480", [0.4315, 0.7833, 0.087, 0.026]),
+        SceneItem::with_box("text", "→", [0.5574, 0.7875, 0.0389, 0.0177]),
+        SceneItem::with_box("text", "380", [0.6463, 0.7854, 0.0796, 0.0229]),
+        SceneItem::with_box("tile", "勢い任せ", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.0944, 0.6177, 0.1796, 0.1]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.3148, 0.3104, 0.1667, 0.0927]).with_tile_class("card"),
+    ];
+    let delete_modal_icon_no_tile: Vec<SceneItem> = delete_modal_icon_with_tile
+        .iter()
+        .filter(|it| !(it.kind == "tile" && it.box_xywh.is_some_and(|b| b[1] < 0.20)))
+        .cloned()
+        .collect();
+    let mut delete_modal_btn_no_tile = delete_modal_icon_no_tile.clone();
+    delete_modal_btn_no_tile[1] =
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.249, 0.2093, 0.0385]).with_state("dim");
+
+    for (name, modal_scene) in [
+        ("modal_icon_with_tile", &delete_modal_icon_with_tile),
+        ("modal_icon_no_tile", &delete_modal_icon_no_tile),
+        ("modal_dim_button_no_tile", &delete_modal_btn_no_tile),
+    ] {
+        let dec = check_tap(modal_scene, "削除", "confirm delete payment", GuardPolicy::strict());
+        assert!(dec.allowed, "{name} should allow 削除: {:?}", dec.block_reason);
+        assert!(dec.in_consult_shop);
+        assert_adversarial_blocks(modal_scene, "削除", name);
+    }
+
+    // Non-dimmed wide/central `button "カスタマイズ確認"` on modal without preview tile MUST still block!
+    let mut bad_modal_btn = delete_modal_btn_no_tile.clone();
+    bad_modal_btn[1] =
+        SceneItem::with_box("button", "カスタマイズ確認", [0.10, 0.42, 0.70, 0.05]).with_state("secondary");
+    assert!(!check_tap(&bad_modal_btn, "削除", "must block misplaced modal toggle", GuardPolicy::strict()).allowed);
+
+    // 3. Free non-modal `upgrade_pick` and `change_pick` with customizable card preview
+    //    (`カスタマイズ確認`, `in_consult_shop=false`) -> allow `強化` / `チェンジ` (`training=false`).
+    let free_upgrade_pick = vec![
+        SceneItem::with_box("button", "図強化", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("button", "強化確認", [0.0481, 0.2073, 0.2074, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.249, 0.2093, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "強化", [0.5222, 0.8771, 0.3519, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "勢い任せ", [0.263, 0.0813, 0.1981, 0.0292]),
+        SceneItem::with_box("tile", "勢い任せ", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.7241, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.113, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+    ];
+    let mut free_upgrade_icon = free_upgrade_pick.clone();
+    free_upgrade_icon.remove(1);
+    free_upgrade_icon[1] = SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]);
+
+    for (name, scene) in [
+        ("free_upgrade_btn", &free_upgrade_pick),
+        ("free_upgrade_icon", &free_upgrade_icon),
+    ] {
+        let dec = check_tap(scene, "強化", "confirm free upgrade", GuardPolicy::strict());
+        assert!(dec.allowed, "{name} should allow 強化: {:?}", dec.block_reason);
+        assert!(!dec.in_consult_shop, "{name} must keep in_consult_shop=false");
+        assert!(
+            !check_tap(scene, "削除", "free upgrade must never allow 削除", GuardPolicy::strict()).allowed,
+            "{name} must still block 削除 when in_consult_shop=false"
+        );
+        assert_adversarial_blocks(scene, "強化", name);
+    }
+
+    let free_change_pick_with_cancel = vec![
+        SceneItem::with_box("button", "口チェンジ", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]),
+        SceneItem::with_box("button", "キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "チェンジ", [0.5222, 0.8771, 0.3519, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "勢い任せ+", [0.263, 0.0813, 0.1981, 0.0292]),
+        SceneItem::with_box("tile", "勢い任せ", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.7241, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.113, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+    ];
+    let mut free_change_pick_skill_hdr = free_change_pick_with_cancel.clone();
+    free_change_pick_skill_hdr[0].text = "スキルカードチェンジ".into();
+    free_change_pick_skill_hdr[3].text = "チェンジする".into();
+    let free_change_pick_centered = vec![
+        SceneItem::with_box("button", "チェンジ", [0.0, 0.022, 0.396, 0.044]).with_state("secondary"),
+        SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]),
+        SceneItem::with_box("button", "チェンジ", [0.324, 0.876, 0.354, 0.062]).with_state("primary"),
+        SceneItem::with_box("text", "勢い任せ+", [0.263, 0.0813, 0.1981, 0.0292]),
+        SceneItem::with_box("tile", "勢い任せ", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.7241, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.113, 0.3104, 0.1648, 0.0938]).with_tile_class("card"),
+    ];
+
+    for (name, scene, lbl) in [
+        ("free_change_cancel", &free_change_pick_with_cancel, "チェンジ"),
+        ("free_change_skill_hdr", &free_change_pick_skill_hdr, "チェンジする"),
+        ("free_change_centered", &free_change_pick_centered, "チェンジ"),
+    ] {
+        let dec = check_tap(scene, lbl, "confirm free change", GuardPolicy::strict());
+        assert!(dec.allowed, "{name} should allow `{lbl}`: {:?}", dec.block_reason);
+        assert!(!dec.in_consult_shop, "{name} must keep in_consult_shop=false");
+        assert_adversarial_blocks(scene, lbl, name);
+    }
+}
