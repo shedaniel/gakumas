@@ -10,6 +10,7 @@ import pytest
 from gk.agent import road
 from gk.agent.actions import Failed
 from gk.agent.lesson_hud import lesson_boxes
+from gk.config import CONFIG
 
 
 def test_lesson_counter_rejects_invalid_jumps():
@@ -145,3 +146,159 @@ def test_counter_template_accepts_high_margin_sub_80_and_rejects_low_margin(monk
     scores.update({"6": 0.78, "3": 0.60})
     assert lesson_turn(frame, regions, None) is None
     assert lesson_turn(frame, regions, 3) == 3
+
+
+def test_lesson_meter_ignores_dial_arc_punctuation_on_live_w4_frame(monkeypatch):
+    """Wave 14C W4 Vi.SP Turn 1 regression: 4x5px dial-arc '-' element beside '85' must still read score=0."""
+    evidence_path = (
+        CONFIG.data
+        / "produce/evidence/20261217-133013-初-legend-葛城リーリヤ_Agitato_/hud-035.png"
+    )
+    fallback_path = CONFIG.data / "logs/road-wait.png"
+    frame_path = next((p for p in (evidence_path, fallback_path) if p.is_file()), None)
+    if frame_path is not None:
+        frame = cv2.imread(str(frame_path))
+    else:
+        frame = np.zeros((960, 540, 3), np.uint8)
+        cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+        cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+        cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+        monkeypatch.setattr(road, "card_bands", lambda *a: [107.0, 269.5, 432.0])
+
+    regions = lesson_boxes(frame)
+    assert regions and "meter" in regions
+
+    async def fake_ocr_regions(r, f, regs):
+        return {
+            "turn": [{"text": "8", "box": regs["turn"][:4]}],
+            "hp": [{"text": "26", "box": regs["hp"][:4]}],
+            "genki": [{"text": "0", "box": regs["genki"][:4]}],
+            "meter": [
+                {"text": "-", "box": (219.0, 125.33266666666667, 4.01, 4.667)},
+                {"text": "85", "box": (240.326, 89.0, 58.338, 40.995)},
+            ],
+            "goal": [{"text": "CLEARまで", "box": regs["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+            "hand": [
+                {"text": "スタンドプレー", "box": (45.0, 825.0, 124.0, 22.0)},
+                {"text": "勢い任せ+", "box": (219.0, 825.0, 101.0, 22.0)},
+                {"text": "存在感+", "box": (385.0, 825.0, 94.0, 22.0)},
+            ],
+        }
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("unexpected full-frame or remote OCR call")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, ["スタンドプレー", "勢い任せ+", "存在感+"]))
+    assert hud["score"] == 0
+    assert hud["turns_left"] == 8
+    assert hud["hp"] == 26
+    assert hud["genki"] == 0
+    assert [name for name, _ in hud["hand"]] == ["スタンドプレー", "勢い任せ+", "存在感+"]
+
+
+@pytest.mark.parametrize("meter_els,expected_left", [
+    ([{"text": "-"}, {"text": "85"}], 85),
+    ([{"text": "- 85"}], 85),
+    ([{"text": "85"}, {"text": "-"}], 85),
+    ([{"text": "-"}, {"text": "85"}, {"text": "."}], 85),
+    ([{"text": "."}, {"text": "85"}, {"text": "・"}], 85),
+    ([{"text": "-85"}], 85),
+    ([{"text": "85-"}], 85),
+    ([{"text": ".85."}], 85),
+    ([{"text": "'"}, {"text": "85"}, {"text": "'"}], 85),
+    ([{"text": "・85・"}], 85),
+    ([{"text": "・"}, {"text": "85"}], 85),
+    ([{"text": "|85|"}], 85),
+    ([{"text": "─85─"}], 85),
+    ([{"text": "─"}, {"text": "85"}], 85),
+    ([{"text": "0"}], 0),
+    ([{"text": "-12 34"}], None),
+    ([{"text": "-1 2"}], None),
+    ([{"text": "-12"}, {"text": "34"}], None),
+    ([{"text": "1"}, {"text": "2"}], None),
+    ([{"text": "1"}, {"text": "-"}, {"text": "2"}], None),
+    ([{"text": "CLEAR"}], None),
+    ([{"text": "85%"}], None),
+    ([{"text": "85"}, {"text": "%"}], None),
+    ([{"text": "Lv5"}], None),
+    ([{"text": "12-34"}], None),
+    ([{"text": "12"}, {"text": "-"}, {"text": "34"}], None),
+    ([{"text": "8.5"}], None),
+    ([{"text": "---"}], None),
+    ([{"text": "一85"}], None),
+    ([{"text": "ー85"}], None),
+    ([{"text": "+85"}], None),
+    ([{"text": "1234"}], None),
+    ([], None),
+])
+def test_lesson_scalar_dial_arc_noise_positive_and_negative(monkeypatch, meter_els, expected_left):
+    assert road._lesson_scalar(meter_els) == expected_left
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    monkeypatch.setattr(road, "lesson_boxes", lambda f: {"meter": (219, 89, 101, 41)})
+
+    async def ocr(r, f, regions):
+        return {
+            "turn": [{"text": "8", "box": (0, 0, 40, 19)}],
+            "hp": [{"text": "26", "box": (0, 0, 40, 19)}],
+            "genki": [{"text": "0", "box": (0, 0, 40, 19)}],
+            "before": [],
+            "meter": [dict(el, box=el.get("box", (0, 0, 40, 19))) for el in meter_els],
+            "skip": [{"text": "SKIP", "box": (0, 0, 40, 19)}],
+            "hand": [{"text": "眠気", "box": (0, 0, 40, 19)}],
+            "goal": [{"text": "CLEARまで", "box": (0, 0, 40, 19)}],
+            "cleared": [],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", ocr)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+    )
+    hud = asyncio.run(road.read_hud(r, ["眠気"]))
+    expected_score = None if expected_left is None else 85 - expected_left
+    assert hud["score"] == expected_score
+    assert hud["turns_left"] == 8
+    assert hud["hp"] == 26
+
+
+def test_lesson_scalar_noise_across_turn_hp_and_selected_before(monkeypatch):
+    frame = np.zeros((960, 540, 3), np.uint8)
+    monkeypatch.setattr(road, "lesson_boxes", lambda f: {"meter": (219, 89, 101, 41)})
+
+    async def ocr(r, f, regions):
+        return {
+            "turn": [{"text": "."}, {"text": "5"}],
+            "hp": [{"text": "|21"}],
+            "genki": [{"text": "0"}],
+            "before": [{"text": "・"}, {"text": "164"}],
+            "meter": [{"text": "-"}, {"text": "134"}],
+            "skip": [{"text": "SKIP"}],
+            "hand": [{"text": "SELECT", "box": (0, 0, 40, 19)}],
+            "goal": [{"text": ""}],
+            "cleared": [{"text": "CLEAR"}],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", ocr)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+    )
+    hud = asyncio.run(road.read_hud(r, ["眠気"]))
+    assert hud["select"] is True
+    assert hud["turns_left"] == 5
+    assert hud["before_left"] == 164
+    assert hud["preview_left"] == 134
+    assert hud["score"] == 86
+    assert hud["preview_hp"] == 21
+    assert hud["hp"] is None

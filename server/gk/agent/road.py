@@ -28,6 +28,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -256,6 +257,29 @@ async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, .
 def number(els: list[dict]) -> int | None:
     m = NUM.findall("".join(norm(e["text"]) for e in els))
     return int(m[0]) if m else None
+
+
+_LESSON_DIAL_NOISE = (
+    "-‐‑‒–—―−─━"
+    "_.·・‧•、。,"
+    "'\"`‘’“”′″"
+    "|¦│┃/\\~〜"
+)
+_LESSON_SCALAR_RE = re.compile(
+    rf"[{re.escape(_LESSON_DIAL_NOISE)}\s]*([0-9]{{1,3}})[{re.escape(_LESSON_DIAL_NOISE)}\s]*"
+)
+
+
+def _lesson_scalar(els: list[dict]) -> int | None:
+    """Parse a non-negative 1-3 digit lesson HUD scalar, ignoring leading/trailing dial-arc punctuation."""
+    parts = [
+        unicodedata.normalize("NFKC", e.get("text", "")).strip()
+        for e in els
+        if e.get("text")
+    ]
+    raw = " ".join(p for p in parts if p)
+    m = _LESSON_SCALAR_RE.fullmatch(raw)
+    return int(m.group(1)) if m else None
 
 
 # ───────────────────────────── card names ─────────────────────────────
@@ -861,8 +885,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
         return "".join(norm(e["text"]) for e in got[key]).upper()
 
     def scalar(key):
-        value = text(key)
-        return int(value) if re.fullmatch(r"\d{1,3}", value) else None
+        return _lesson_scalar(got[key])
 
     x, y, w, h = regions["meter"][:4]
     hand = [e for e in got["hand"] if not norm(e["text"]).isdigit()]
