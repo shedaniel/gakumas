@@ -10,6 +10,17 @@ from gk.agent import ocr_norm
 from gk.agent.scene import El, View, norm
 
 
+def training_deals(deals: int, *, terminal_version: int = 0) -> int:
+    """Return the paired deal budget for 特別指導 comparisons.
+
+    Under `terminal_version > 0`, honor caller `deals` (default 32 matched CRN deals
+    with Stage-1/Stage-2 racing in `produce_terminal`), matching every other terminal screen.
+    Legacy non-terminal exam-only `rank_customs` fallback keeps the 128-deal floor.
+    """
+    count = max(1, int(deals))
+    return count if int(terminal_version or 0) > 0 else max(128, count)
+
+
 def tile_evidence(frame: np.ndarray, tile: El) -> tuple[bool, bool] | None:
     """Return (upgraded, disabled) for a complete card square, or None if inconclusive."""
     height, width = frame.shape[:2]

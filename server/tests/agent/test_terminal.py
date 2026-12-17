@@ -646,3 +646,308 @@ def test_terminal_training_adlib_accepts_lesson_add_and_focus_add(monkeypatch):
     assert {r.candidate for r in rows} == {None, "パラメータ+ Lv1", "好調+ Lv1", "集中追加"}
     assert all(r.mean_score > 0 for r in rows)
     assert len(report["choices"]) == 4
+
+
+def test_subset_projection_cache_reuses_hub_report_and_respects_guards():
+    import pytest
+    from gk.agent.actions import Failed
+
+    st = ProduceState(
+        "subset-case",
+        week=9,
+        stamina=45,
+        max_stamina=45,
+        p_points=300,
+        deck=["楽観的+", "存在感+"],
+        growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}},
+        terminal_version=1,
+    )
+    hub_actions = [
+        ("楽観的+", "opt_a1", dict(kind="training", picks=[1, 0, 0], price=40)),
+        ("楽観的+", "opt_a2", dict(kind="training", picks=[0, 1, 0], price=70)),
+        ("存在感+", "opt_b1", dict(kind="training", picks=[1, 0], price=40)),
+        ("存在感+", "opt_b2", dict(kind="training", picks=[0, 1], price=70)),
+    ]
+    menu_a_actions = hub_actions[:2]
+    menu_b_actions = hub_actions[2:]
+    calls = []
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        calls.append(req)
+        ranked = []
+        for idx, ch in enumerate(req["choices"]):
+            if ch["kind"] == "save":
+                row = dict(index=idx, mean_grade=18000.0, delta_vs_base=0.0,
+                           win_rate_vs_base=0.5, paired_se_vs_base=0.0, seeds_evaluated=32, eliminated=False)
+            elif ch.get("index") == 0 and ch.get("picks") == [1, 0, 0]:
+                row = dict(index=idx, mean_grade=18600.0, delta_vs_base=600.0,
+                           win_rate_vs_base=0.9, paired_se_vs_base=20.0, seeds_evaluated=32, eliminated=False)
+            elif ch.get("index") == 0 and ch.get("picks") == [0, 1, 0]:
+                # Safely dominated by opt_a1 beyond 2*SE.
+                row = dict(index=idx, mean_grade=18200.0, delta_vs_base=200.0,
+                           win_rate_vs_base=0.6, paired_se_vs_base=40.0, seeds_evaluated=8, eliminated=True)
+            elif ch.get("index") == 1 and ch.get("picks") == [1, 0]:
+                # Eliminated in Hub against opt_a1, but positive vs save -> must NOT project for Card B alone!
+                elim = len(req["choices"]) > 3
+                row = dict(index=idx, mean_grade=18150.0, delta_vs_base=150.0,
+                           win_rate_vs_base=0.7, paired_se_vs_base=30.0,
+                           seeds_evaluated=8 if elim else 32, eliminated=elim)
+            else:
+                row = dict(index=idx, mean_grade=17900.0, delta_vs_base=-100.0,
+                           win_rate_vs_base=0.3, paired_se_vs_base=25.0, seeds_evaluated=8, eliminated=True)
+            ranked.append(row)
+        ranked.sort(key=lambda r: (r["eliminated"], -r["seeds_evaluated"], -r["mean_grade"], r["index"]))
+        return {"best_index": ranked[0]["index"], "ranked": ranked}
+
+    cache = {"unrelated-non-json-key": True}
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        # 1. Hub caches full multi-card report.
+        sess = {"cache": cache, "keys": [], "fresh": False, "miss": False}
+        tok = terminal._session.set(sess)
+        try:
+            hub_rows, _ = terminal.deck_actions(st, hub_actions, 32, True)
+            assert len(calls) == 1 and sess["miss"] is True
+            assert hub_rows[0].candidate == "opt_a1"
+        finally:
+            terminal._session.reset(tok)
+
+        # 2. Menu for Card A hits subset projection without calling Rust or setting miss!
+        sess = {"cache": cache, "keys": [], "fresh": False, "miss": False}
+        tok = terminal._session.set(sess)
+        try:
+            a_rows, a_rep = terminal.deck_actions(st, menu_a_actions, 32, True)
+            assert len(calls) == 1 and sess["miss"] is False
+            assert len(sess["keys"]) == 1
+            assert a_rows[0].candidate == "opt_a1" and a_rows[0].delta_vs_base == 600.0
+            assert len(a_rep["choices"]) == 3 and a_rep["best_index"] == 1
+        finally:
+            terminal._session.reset(tok)
+
+        # 3. fresh=True NEVER uses subset fallback for an uncached subset.
+        sess_fresh = {"cache": cache, "keys": [], "fresh": True, "miss": False}
+        tok = terminal._session.set(sess_fresh)
+        try:
+            with pytest.raises(Failed, match="campaign inputs changed during calculation"):
+                terminal.deck_actions(st, [hub_actions[0]], 32, True)
+            assert len(calls) == 1
+        finally:
+            terminal._session.reset(tok)
+
+        # 4. Card B had an eliminated contender beating save -> rejected by guard -> fresh Rust call!
+        sess_b = {"cache": cache, "keys": [], "fresh": False, "miss": False}
+        tok = terminal._session.set(sess_b)
+        try:
+            b_rows, _ = terminal.deck_actions(st, menu_b_actions, 32, True)
+            assert len(calls) == 2 and sess_b["miss"] is True
+            assert b_rows[0].candidate == "opt_b1"
+        finally:
+            terminal._session.reset(tok)
+
+        # 5. Changing p_points, tokubetsu_customize_count, custom_cards, or deals changes base_key -> miss.
+        for mutate in (
+            lambda s: setattr(s, "p_points", 260),
+            lambda s: setattr(s, "tokubetsu_customize_count", 1),
+            lambda s: s.custom_cards.update({"楽観的+": {"pick_counts": [1, 0, 0]}}),
+        ):
+            st_changed = terminal._trial_state(st)
+            mutate(st_changed)
+            before_n = len(calls)
+            sess_mut = {"cache": cache, "keys": [], "fresh": False, "miss": False}
+            tok = terminal._session.set(sess_mut)
+            try:
+                terminal.deck_actions(st_changed, menu_a_actions, 32, True)
+            finally:
+                terminal._session.reset(tok)
+            assert len(calls) == before_n + 1 and sess_mut["miss"] is True
+
+        before_n = len(calls)
+        sess_deals = {"cache": cache, "keys": [], "fresh": False, "miss": False}
+        tok = terminal._session.set(sess_deals)
+        try:
+            terminal.deck_actions(st, menu_a_actions, 16, True)
+        finally:
+            terminal._session.reset(tok)
+        assert len(calls) == before_n + 1 and sess_deals["miss"] is True
+
+
+def test_scout_fast_static_screen_check_and_fallbacks():
+    import asyncio
+    import time
+    import numpy as np
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+
+    def calculate(master, rules, request, setup, model):
+        return {"ranked": [{"index": 0, "mean_grade": 18000.0, "delta_vs_base": 0.0,
+                            "win_rate_vs_base": 0.5, "paired_se_vs_base": 0.0}]}
+
+    async def step(text):
+        pass
+
+    state = ProduceState("fast-recheck", terminal_version=1, p_points=150,
+                         growth_reading={"growth_pct": {"vo": 20, "da": 21, "vi": 22}})
+    guard = NS(classify=lambda v: NS(dangerous=getattr(v, "danger", False)))
+    img_a = np.full((960, 540, 3), 80, dtype=np.uint8)
+    img_b = np.full((960, 540, 3), 180, dtype=np.uint8)
+
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=calculate)),
+    ):
+        # 1. Static screen (thumb_diff < 1.2) + safe guard reuses view with zero run.scene or second parse!
+        frames = [img_a, img_a.copy()]
+        scout_calls = []
+        scene_calls = []
+
+        async def scout_fn(run, view, st, deals, gd):
+            scout_calls.append(view.ts)
+            await asyncio.to_thread(terminal.evaluate, st, [{"kind": "save"}], deals)
+            return {"screen": "consult", "planned_tap": {"label": "カスタマイズ", "point": [0.5, 0.85]}}
+
+        async def unexpected_scene(want, what):
+            scene_calls.append(what)
+            return NS(ts=time.time() + 1.0)
+
+        run_static = NS(
+            service=NS(grabber=NS(grab=lambda: frames.pop(0))),
+            scene=unexpected_scene,
+            step=step,
+        )
+        old_view = NS(ts=1.0, danger=False)
+        with patch.object(produce, "_scout_live_scene", scout_fn):
+            out_view, rep = asyncio.run(terminal.scout(run_static, old_view, state, 32, guard))
+        assert out_view is old_view
+        assert rep["planned_tap"]["label"] == "カスタマイズ"
+        assert len(scout_calls) == 1 and scene_calls == []
+
+        # 2. Changed screen (thumb_diff >= 1.2) falls back to full fresh run.scene + second parse.
+        frames_changed = [img_a, img_b]
+        scout_calls.clear()
+        scene_calls.clear()
+
+        async def read_fresh(want, what):
+            scene_calls.append(what)
+            v = NS(ts=time.time() + 1.0, danger=False)
+            assert want(v)
+            return v
+
+        run_changed = NS(
+            service=NS(grabber=NS(grab=lambda: frames_changed.pop(0))),
+            scene=read_fresh,
+            step=step,
+        )
+        with patch.object(produce, "_scout_live_scene", scout_fn):
+            out_view, _ = asyncio.run(terminal.scout(run_changed, old_view, state, 32, guard))
+        assert out_view is not old_view and out_view.ts > 1.0
+        assert len(scout_calls) == 2 and len(scene_calls) == 1
+
+        # 3. Grabber error falls back safely to full fresh run.scene.
+        scout_calls.clear()
+        scene_calls.clear()
+        def broken_grab():
+            raise RuntimeError("grab failed")
+        run_err = NS(service=NS(grabber=NS(grab=broken_grab)), scene=read_fresh, step=step)
+        with patch.object(produce, "_scout_live_scene", scout_fn):
+            out_view, _ = asyncio.run(terminal.scout(run_err, old_view, state, 32, guard))
+        assert out_view is not old_view and len(scout_calls) == 2 and len(scene_calls) == 1
+
+        # 4. Dangerous guard on static screen never takes the fast path (re-reads and raises Failed).
+        frames_danger = [img_a, img_a.copy()]
+        danger_view = NS(ts=1.0, danger=True)
+
+        async def read_danger(want, what):
+            v = NS(ts=time.time() + 1.0, danger=True)
+            assert want(v)
+            return v
+
+        run_danger = NS(
+            service=NS(grabber=NS(grab=lambda: frames_danger.pop(0))),
+            scene=read_danger,
+            step=step,
+        )
+        with patch.object(produce, "_scout_live_scene", scout_fn):
+            try:
+                asyncio.run(terminal.scout(run_danger, danger_view, state, 32, guard))
+            except Failed as exc:
+                assert "unsafe" in str(exc)
+            else:
+                raise AssertionError("dangerous static screen accepted")
+
+
+def test_project_cached_report_alias_and_scout_hub_to_menu_skips_recheck():
+    import asyncio
+    import time
+    from gk.agent import produce
+
+    base_choices = [
+        {"kind": "save"},
+        {"kind": "training", "index": 0, "picks": [1, 0], "price": 40},
+        {"kind": "training", "index": 1, "picks": [0, 1], "price": 70},
+    ]
+    report = {
+        "best_index": 1,
+        "choices": list(base_choices),
+        "ranked": [
+            {"index": 1, "mean_grade": 18500.0, "delta_vs_base": 500.0, "win_rate_vs_base": 0.9, "paired_se_vs_base": 15.0, "seeds_evaluated": 32, "eliminated": False},
+            {"index": 0, "mean_grade": 18000.0, "delta_vs_base": 0.0, "win_rate_vs_base": 0.5, "paired_se_vs_base": 0.0, "seeds_evaluated": 32, "eliminated": False},
+            {"index": 2, "mean_grade": 17900.0, "delta_vs_base": -100.0, "win_rate_vs_base": 0.2, "paired_se_vs_base": 15.0, "seeds_evaluated": 32, "eliminated": False},
+        ],
+    }
+    # _project_shop_report remains compatible as an alias for save-baselined reports.
+    proj_shop = terminal._project_shop_report(base_choices, report, base_choices[:2])
+    assert proj_shop is not None and proj_shop["best_index"] == 1 and len(proj_shop["ranked"]) == 2
+    # Different baseline is rejected.
+    assert terminal._project_cached_report(base_choices, report, base_choices[1:]) is None
+    assert terminal._project_shop_report(base_choices[1:], report, base_choices[1:]) is None
+
+    # End-to-end terminal.scout: Hub populates cache (1 miss -> recheck), Menu hits subset (0 miss -> no recheck!).
+    st = ProduceState("hub-menu-scout", terminal_version=1, p_points=200, deck=["楽観的+", "存在感+"],
+                      growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}})
+    rust_calls = []
+    scene_calls = []
+    mode = {"screen": "hub"}
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        rust_calls.append(req)
+        return report
+
+    async def fake_scout(run, view, trial, deals, guard):
+        actions = [
+            ("楽観的+", "a1", {"kind": "training", "picks": [1, 0], "price": 40}),
+            ("存在感+", "b1", {"kind": "training", "picks": [0, 1], "price": 70}),
+        ]
+        subset = actions if mode["screen"] == "hub" else actions[:1]
+        await asyncio.to_thread(terminal.deck_actions, trial, subset, deals, True)
+        return {"screen": "consult", "planned_tap": {"label": mode["screen"], "point": [0.5, 0.8]}}
+
+    async def read_fresh(want, what):
+        scene_calls.append((mode["screen"], what))
+        v = NS(ts=time.time() + 1.0)
+        assert want(v)
+        return v
+
+    async def step(text):
+        pass
+
+    run = NS(scene=read_fresh, step=step)
+    guard = NS(classify=lambda v: NS(dangerous=False))
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(produce, "_scout_live_scene", fake_scout),
+    ):
+        v1, _ = asyncio.run(terminal.scout(run, NS(ts=1.0), st, 32, guard))
+        assert len(rust_calls) == 1 and len(scene_calls) == 1
+        mode["screen"] = "menu"
+        v2 = NS(ts=v1.ts + 1.0)
+        out_v2, rep_v2 = asyncio.run(terminal.scout(run, v2, st, 32, guard))
+        assert out_v2 is v2 and rep_v2["planned_tap"]["label"] == "menu"
+        assert len(rust_calls) == 1 and len(scene_calls) == 1

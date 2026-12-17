@@ -122,16 +122,24 @@ def test_terminal_visit_compares_each_venue_with_exit_and_full_rest(monkeypatch)
     st.terminal_version = 1
     st.week = 17
     scores = [10, 40, 80, 20]
+    seen_counts = []
 
     def compare(state, choices, count):
-        assert count == 64 and choices == [{"kind":"save"}, {"kind":"activity","name":"consult"},
+        seen_counts.append(count)
+        assert choices == [{"kind":"save"}, {"kind":"activity","name":"consult"},
              {"kind":"activity","name":"training"}, {"kind":"event","hp":25}]
         return {"ranked":[{"index":i,"grades":[scores[i]] * count} for i in (2,1,3,0)], "seeds":list(range(count))}
 
     monkeypatch.setattr(terminal, "evaluate", compare)
     assert final_visit.forecast(st,True,32)["winner"] == "special_guidance"
+    assert seen_counts[-1] == 32
     scores[1] = 80
     assert final_visit.forecast(st,True,32)["margin"] == 0
+    assert seen_counts[-1] == 32
+    # Non-terminal fallback in indexed_forecast retains the 64-deal floor.
+    st.terminal_version = 0
+    assert final_visit.indexed_forecast(st, True, 32)["deals"] == 64
+    assert seen_counts[-1] == 64
 
 
 def test_w17_dance_confirmation_needs_the_actual_number():

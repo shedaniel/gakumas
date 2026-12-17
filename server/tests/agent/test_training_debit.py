@@ -344,3 +344,147 @@ def test_receipt_lines_normalizes_effect_kana_drop_but_blocks_digit_change():
     bad_digit = replace(base, elements=[replace(e, text="好調消費0タン") if e.text == "好調消費1タン" else e for e in base.elements])
     cleaned_bad = debit.receipt_lines(bad_digit)
     assert "好調消費1ターン" not in [e.text for e in cleaned_bad.elements]
+
+
+def test_authorize_honors_terminal_deals_and_reuses_hub_subset_cache(monkeypatch):
+    from unittest.mock import patch
+    from gk.agent import terminal
+
+    st = context()
+    st.terminal_version = 1
+    st.deck = ["楽観的+", "存在感+"]
+    st.p_points = 270
+    step = debit.quoted_step(st)
+    btn = SimpleNamespace(centre=(0.7, 0.8), box=(0.6, 0.77, 0.2, 0.06))
+    monkeypatch.setattr(debit, "verify", lambda *a, **kw: btn)
+    monkeypatch.setattr(debit, "_measured_cost", lambda *a, **kw: None)
+
+    # 1. Non-terminal fallback keeps the 128-deal floor; terminal_version=1 honors deals=32.
+    seen_deals = []
+    def fake_rank(cfg, name, steps, audit, deals, *, state=None):
+        seen_deals.append((getattr(state, "terminal_version", 0) if state else 0, deals))
+        return (step, 500.0)
+
+    with patch.object(p, "_rank_training", side_effect=fake_rank):
+        debit.authorize(st, SimpleNamespace(ts=10.0), SimpleNamespace(ts=11.0), object(), 32)
+        st_legacy = context()
+        st_legacy.terminal_version = 0
+        debit.authorize(st_legacy, SimpleNamespace(ts=10.0), SimpleNamespace(ts=11.0), object(), 32)
+    assert seen_deals == [(1, 32), (0, 128)]
+
+    # 2. With Hub multi-card report in cache, authorize() projects single-card subset with zero Rust calls.
+    steps_rakkan = [s for s in p._training_steps("楽観的+", st) if s["cost"] <= st.p_points and debit.provable_step("楽観的+", st, s)]
+    steps_sonzai = [s for s in p._training_steps("存在感+", st) if s["cost"] <= st.p_points and debit.provable_step("存在感+", st, s)]
+    hub_actions = [
+        ("楽観的+", ("customize", "楽観的+", s["step_label"]), dict(kind="training", picks=s["next_picks"], price=s["cost"]))
+        for s in steps_rakkan
+    ] + [
+        ("存在感+", ("customize", "存在感+", s["step_label"]), dict(kind="training", picks=s["next_picks"], price=s["cost"]))
+        for s in steps_sonzai
+    ]
+    rust_calls = []
+
+    def fake_produce_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        rust_calls.append(req)
+        ranked = []
+        for idx, ch in enumerate(req["choices"]):
+            is_winner = ch.get("kind") == "training" and ch.get("index") == 0 and ch.get("picks") == step["next_picks"]
+            delta = 400.0 if is_winner else (0.0 if idx == 0 else 50.0)
+            ranked.append({
+                "index": idx,
+                "mean_grade": 18000.0 + delta,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.9 if is_winner else 0.5,
+                "paired_se_vs_base": 10.0,
+                "seeds_evaluated": req["config"]["deals"],
+                "eliminated": False,
+            })
+        ranked.sort(key=lambda r: (-r["mean_grade"], r["index"]))
+        return {"best_index": ranked[0]["index"], "ranked": ranked}
+
+    real_rust = terminal._rust.load()
+    fake_rust = type("FakeRust", (), {
+        "__getattr__": lambda self, name: getattr(real_rust, name),
+        "produce_terminal": staticmethod(fake_produce_terminal),
+    })()
+    cache = {}
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=fake_rust),
+    ):
+        tok = terminal._session.set({"cache": cache, "keys": [], "fresh": False, "miss": False})
+        try:
+            terminal.deck_actions(st, hub_actions, 32, True)
+        finally:
+            terminal._session.reset(tok)
+        assert len(rust_calls) == 1 and rust_calls[0]["config"]["deals"] == 32
+        debit.authorize(st, SimpleNamespace(ts=12.0), SimpleNamespace(ts=13.0), object(), 32, cache=cache)
+        assert len(rust_calls) == 1
+        assert st.training_authorization == (13.0, (0.7, 0.8))
+
+
+def test_success_lines_uses_anchor_geometry_without_vertical_band():
+    from gk.agent.scene import El, View
+
+    # 1. High-Y shifted layout (above old 0.68..0.88 band): split inside suffix ("を" + "カスタマイズしました").
+    shifted_split = View([
+        El("text", (0.18, 0.22, 0.44, 0.03), "楽観的+を"),
+        El("text", (0.26, 0.26, 0.30, 0.03), "カスタマイズしました"),
+    ], ts=10.0)
+    lines = debit._success_lines(shifted_split)
+    assert [e.text for e in lines] == ["楽観的+をカスタマイズしました"]
+    assert debit.success(shifted_split)
+
+    # 2. High-Y shifted layout: split right before suffix ("楽観的+" + "をカスタマイズしました"), centered.
+    shifted_exact = View([
+        El("text", (0.12, 0.20, 0.76, 0.03), "楽観的+"),
+        El("text", (0.30, 0.24, 0.40, 0.03), "をカスタマイズしました"),
+    ], ts=10.0)
+    assert [e.text for e in debit._success_lines(shifted_exact)] == ["楽観的+をカスタマイズしました"]
+
+    # 3. Unrelated text in another column between lines does not break valid adjacent pairing.
+    interleaved = View([
+        El("text", (0.15, 0.30, 0.45, 0.03), "楽観的+を"),
+        El("text", (0.78, 0.32, 0.12, 0.03), "270"),
+        El("text", (0.20, 0.34, 0.36, 0.03), "カスタマイズしました"),
+    ], ts=10.0)
+    assert [e.text for e in debit._success_lines(interleaved)] == ["楽観的+をカスタマイズしました"]
+
+    # 4. Distant lines (> 2.5 * line height) or non-overlapping columns must NOT pair.
+    too_far = View([
+        El("text", (0.18, 0.15, 0.44, 0.03), "楽観的+を"),
+        El("text", (0.20, 0.40, 0.36, 0.03), "カスタマイズしました"),
+    ], ts=10.0)
+    assert debit._success_lines(too_far) == []
+    assert not debit.success(too_far)
+
+    other_col = View([
+        El("text", (0.05, 0.30, 0.20, 0.03), "楽観的+を"),
+        El("text", (0.60, 0.34, 0.35, 0.03), "カスタマイズしました"),
+    ], ts=10.0)
+    assert debit._success_lines(other_col) == []
+
+    # 5. collect() settles cleanly on a high-Y shifted wrapped completion screen.
+    st = level_one()
+    st.p_points = 270
+    st.custom_receipts.clear()
+    name = st.tokubetsu_target_card
+    decision = {
+        "kind": "confirm_customize", "target": name, "option": "パラメータ追加", "cost": 70,
+        "variant": st.custom_cards[name],
+    }
+    st.history = [{"recommendation": {"best": decision}, "week": 17, "p_points": 270,
+                   "planned_tap": {"label": "実行する"}}]
+    collect_view = View([
+        El("text", (0.18, 0.22, 0.44, 0.03), f"{name}を"),
+        El("text", (0.26, 0.26, 0.30, 0.03), "カスタマイズしました"),
+        El("text", (0.50, 0.08, 0.10, 0.03), "270"),
+        El("text", (0.08, 0.05, 0.10, 0.03), "-70"),
+    ], ts=12.0)
+    reply = debit.collect(collect_view, st)
+    assert reply["planned_tap"] is not None
+    assert reply["planned_tap"]["label"] == f"{name}をカスタマイズしました"
+    assert st.p_points == 200
+    assert st.custom_receipts[name]["copies"] == 2

@@ -110,6 +110,35 @@ def comparison_inputs(state, choices, deals):
     return setup, request, key
 
 
+def _base_request_key(origin, request: dict, setup) -> str:
+    """Fingerprint campaign evaluation inputs independent of the `choices` list."""
+    req_without_choices = {k: v for k, v in request.items() if k != "choices"}
+    return json.dumps([origin, req_without_choices, setup], sort_keys=True, allow_nan=False)
+
+
+def _find_projected_report(cache, base_key: str, choices: list[dict]):
+    """Project a compatible cached terminal Report onto `choices`, or return None."""
+    for cached_key, cached_report in reversed(list(cache.items())):
+        if not isinstance(cached_key, str) or not isinstance(cached_report, dict):
+            continue
+        try:
+            parsed = json.loads(cached_key)
+        except (ValueError, TypeError):
+            continue
+        if not (isinstance(parsed, list) and len(parsed) == 3 and isinstance(parsed[1], dict)):
+            continue
+        c_origin, c_req, c_setup = parsed
+        if _base_request_key(c_origin, c_req, c_setup) != base_key:
+            continue
+        c_choices = c_req.get("choices")
+        if not isinstance(c_choices, list):
+            continue
+        projected = _project_cached_report(c_choices, cached_report, choices)
+        if projected is not None:
+            return projected
+    return None
+
+
 def evaluate(state, choices, deals):
     setup, request, key = comparison_inputs(state, choices, deals)
     session = _session.get()
@@ -121,6 +150,11 @@ def evaluate(state, choices, deals):
         if session["fresh"]:
             from gk.agent.actions import Failed
             raise Failed("campaign inputs changed during calculation")
+        base_key = _base_request_key(state.campaign_origin, request, setup)
+        projected = _find_projected_report(session["cache"], base_key, choices)
+        if projected is not None:
+            session["cache"][key] = deepcopy(projected)
+            return deepcopy(projected)
         session["miss"] = True
     try:
         model = _rust.resolve_policy_model(None, all_plans=True)
@@ -194,10 +228,10 @@ def _shop_visit_key(state, cs, cards, drinks, deals: int) -> str:
     return json.dumps([state_fp["week"], state_fp, shelf_fp], sort_keys=True, allow_nan=False)
 
 
-def _project_shop_report(cached_choices, cached_report, active_choices):
-    """Filter a cached visit Report to remaining non-skipped choices, or None if uncovered."""
+def _project_cached_report(cached_choices, cached_report, active_choices):
+    """Filter a cached terminal Report to a subset of choices with the same baseline, or None if uncovered."""
     if (not active_choices or not cached_choices
-            or active_choices[0] != {"kind": "save"} or cached_choices[0] != {"kind": "save"}):
+            or _choice_key(active_choices[0]) != _choice_key(cached_choices[0])):
         return None
     old_by_choice: dict[str, int] = {}
     for idx, choice in enumerate(cached_choices):
@@ -214,6 +248,8 @@ def _project_shop_report(cached_choices, cached_report, active_choices):
     projected_rows = []
     for new_idx, old_idx in enumerate(mapped):
         row = deepcopy(old_rows[old_idx])
+        if "mean_grade" not in row:
+            return None
         row["index"] = new_idx
         projected_rows.append(row)
     non_elim = [r for r in projected_rows if not r.get("eliminated")]
@@ -237,7 +273,12 @@ def _project_shop_report(cached_choices, cached_report, active_choices):
     ):
         return None
     projected_rows.sort(
-        key=lambda r: (bool(r.get("eliminated", False)), -int(r.get("seeds_evaluated", 0)), -float(r["mean_grade"]))
+        key=lambda r: (
+            bool(r.get("eliminated", False)),
+            -int(r.get("seeds_evaluated", 0)),
+            -float(r["mean_grade"]),
+            int(r["index"]),
+        )
     )
     projected = deepcopy(cached_report)
     projected["ranked"] = projected_rows
@@ -245,6 +286,13 @@ def _project_shop_report(cached_choices, cached_report, active_choices):
     if "choices" in projected:
         projected["choices"] = deepcopy(active_choices)
     return projected
+
+
+def _project_shop_report(cached_choices, cached_report, active_choices):
+    """Filter a cached visit Report to remaining non-skipped choices, or None if uncovered."""
+    if not active_choices or active_choices[0] != {"kind": "save"}:
+        return None
+    return _project_cached_report(cached_choices, cached_report, active_choices)
 
 
 def shop(state, cs, cards, drinks, deals, slot_key):
@@ -418,6 +466,54 @@ def _norm_tap_label(label: str) -> str:
     return ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label)).upper()
 
 
+_STATIC_SCREEN_THUMB_DIFF = 1.2
+
+
+def _frame_thumb(bgr):
+    """Lightweight 54x96 grayscale thumbnail matching `perception.thumb`, or None."""
+    if bgr is None or getattr(bgr, "ndim", 0) < 2 or min(bgr.shape[:2]) <= 0:
+        return None
+    import cv2
+    import numpy as np
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    return cv2.resize(gray, (54, 96), interpolation=cv2.INTER_AREA).astype(np.int16)
+
+
+def _thumb_diff(a, b) -> float:
+    import numpy as np
+
+    if a is None or b is None or a.shape != b.shape:
+        return 255.0
+    return float(np.abs(a - b).mean())
+
+
+def _has_local_grabber(run) -> bool:
+    service = getattr(run, "service", None)
+    if service is None:
+        return False
+    return "grabber" in getattr(service, "__dict__", {}) or hasattr(type(service), "grabber")
+
+
+def _grab_local_frame(service):
+    grabber = getattr(service, "grabber", None)
+    grab = getattr(grabber, "grab", None)
+    if not callable(grab):
+        return None
+    return grab()
+
+
+async def _grab_thumb(run):
+    """Capture a lightweight local frame thumbnail if `run.service.grabber` is available."""
+    if not _has_local_grabber(run):
+        return None
+    try:
+        frame = await asyncio.wait_for(asyncio.to_thread(_grab_local_frame, run.service), 2.0)
+        return _frame_thumb(frame)
+    except Exception:
+        return None
+
+
 async def scout(run, view, state, deals, guard):
     """No coordinates or debit authorizations enter the cache. Reparse after slow work."""
     from gk.agent import produce
@@ -430,6 +526,7 @@ async def scout(run, view, state, deals, guard):
     session = dict(cache=cache, keys=[], fresh=False, miss=False)
     token = _session.set(session)
     try:
+        pre_thumb = await _grab_thumb(run)
         trial = _trial_state(state)
         task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
         started = time.monotonic()
@@ -442,38 +539,46 @@ async def scout(run, view, state, deals, guard):
             if not task.done():
                 task.cancel()
         if session["miss"] and report.get("planned_tap"):
-            before = list(session["keys"])
-            after = max(view.ts, time.time())
-            await run.step("campaign simulation complete, checking fresh offers and balance")
-            fresh = checked = None
-            for attempt in range(6):
-                fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
-                if fresh.ts <= after or guard.classify(fresh).dangerous:
-                    raise Failed("unsafe or stale post-simulation screen")
-                after = fresh.ts
-                session.update(fresh=True, keys=[])
-                trial = _trial_state(state)
-                try:
-                    checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
-                except Failed as exc:
-                    if str(exc) == "campaign inputs changed during calculation" and attempt < 5:
-                        continue
-                    raise
-                rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
-                if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
-                        and rec_kind.startswith("wait")):
-                    continue
-                break
-            same_tap = (
-                checked
-                and checked.get("planned_tap")
-                and report.get("planned_tap")
-                and _norm_tap_label(checked["planned_tap"]["label"]) == _norm_tap_label(report["planned_tap"]["label"])
-                and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
+            post_thumb = await _grab_thumb(run) if pre_thumb is not None else None
+            static_safe = (
+                pre_thumb is not None
+                and post_thumb is not None
+                and _thumb_diff(pre_thumb, post_thumb) < _STATIC_SCREEN_THUMB_DIFF
+                and not guard.classify(view).dangerous
             )
-            if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
-                raise Failed("campaign offer changed during calculation")
-            view, report = fresh, checked
+            if not static_safe:
+                before = list(session["keys"])
+                after = max(view.ts, time.time())
+                await run.step("campaign simulation complete, checking fresh offers and balance")
+                fresh = checked = None
+                for attempt in range(6):
+                    fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
+                    if fresh.ts <= after or guard.classify(fresh).dangerous:
+                        raise Failed("unsafe or stale post-simulation screen")
+                    after = fresh.ts
+                    session.update(fresh=True, keys=[])
+                    trial = _trial_state(state)
+                    try:
+                        checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+                    except Failed as exc:
+                        if str(exc) == "campaign inputs changed during calculation" and attempt < 5:
+                            continue
+                        raise
+                    rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
+                    if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
+                            and rec_kind.startswith("wait")):
+                        continue
+                    break
+                same_tap = (
+                    checked
+                    and checked.get("planned_tap")
+                    and report.get("planned_tap")
+                    and _norm_tap_label(checked["planned_tap"]["label"]) == _norm_tap_label(report["planned_tap"]["label"])
+                    and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
+                )
+                if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
+                    raise Failed("campaign offer changed during calculation")
+                view, report = fresh, checked
         state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
         return view, report
     finally:

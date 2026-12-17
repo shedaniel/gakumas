@@ -513,6 +513,7 @@ def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None
     if not one or not two or any(abs(one.centre[i]-two.centre[i]) > two.box[i+2]/10 for i in (0,1)):
         raise ValueError("unverified training debit or effect")
     # POLICY[DESKTOP-05] Recheck with the same minimum sample budget as the training grid.
+    budget_deals = training.training_deals(deals, terminal_version=getattr(state, "terminal_version", 0))
     affordable = [
         s for s in p._training_steps(state.tokubetsu_target_card, state)
         if s["cost"] <= state.p_points and provable_step(state.tokubetsu_target_card, state, s)
@@ -526,13 +527,13 @@ def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None
         )
         try:
             quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
-                                     affordable, {"ranked": []}, max(deals, 128), state=state)
+                                     affordable, {"ranked": []}, budget_deals, state=state)
         finally:
             if token is not None:
                 terminal._session.reset(token)
     else:
         quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
-                                 affordable, {"ranked": []}, max(deals, 128))
+                                 affordable, {"ranked": []}, budget_deals)
     if not quote or quote[0]["record"] != step["record"]:
         raise ValueError("training choice no longer leads")
     state.training_authorization = (later.ts, two.centre, measured) if measured else (later.ts, two.centre)
@@ -879,20 +880,34 @@ SUCCESS_SUFFIX = "をカスタマイズしました"
 def _success_lines(view):
     from dataclasses import replace
 
-    hits = [e for e in view.elements if norm(e.text).endswith(SUCCESS_SUFFIX)]
+    hits = [e for e in view.elements if norm(e.text).endswith(SUCCESS_SUFFIX) and norm(e.text) != SUCCESS_SUFFIX]
     if hits:
         return hits
     texts = sorted(
-        (e for e in view.elements if e.kind == "text" and 0.68 <= e.centre[1] <= 0.88 and norm(e.text)),
+        (e for e in view.elements if e.kind == "text" and norm(e.text)),
         key=lambda e: (e.centre[1], e.centre[0]),
     )
     out = []
-    for a, b in zip(texts, texts[1:]):
-        if 0 < b.centre[1] - a.centre[1] <= 0.06 and abs(a.box[0] - b.box[0]) <= 0.12:
-            joined = norm(a.text) + norm(b.text)
-            if joined.endswith(SUCCESS_SUFFIX):
+    for i, b in enumerate(texts):
+        tb = norm(b.text)
+        if not SUCCESS_SUFFIX.endswith(tb):
+            continue
+        b_left, b_right = b.box[0], b.box[0] + b.box[2]
+        for a in reversed(texts[:i]):
+            dy = b.centre[1] - a.centre[1]
+            line_h = max(a.box[3], b.box[3])
+            if line_h <= 0 or not (0 < dy <= line_h * 2.5):
+                continue
+            a_left, a_right = a.box[0], a.box[0] + a.box[2]
+            if min(a_right, b_right) < max(a_left, b_left):
+                continue
+            joined = norm(a.text) + tb
+            if joined.endswith(SUCCESS_SUFFIX) and joined != SUCCESS_SUFFIX:
                 out.append(replace(a, text=joined))
-    return out
+                break
+    if out:
+        return out
+    return [e for e in view.elements if norm(e.text) == SUCCESS_SUFFIX]
 
 
 def success(view):

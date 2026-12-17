@@ -150,3 +150,14 @@ def test_training_option_label_and_stat_pictogram_via_ocr_norm():
     assert training.is_stat_pictogram(shield, [shield, genki], tile)
     assert training.is_stat_pictogram(icon_m, [icon_m, focus], tile)
     assert not training.is_stat_pictogram(currency_p, [currency_p, genki], tile)
+
+
+def test_training_deals_honors_caller_under_terminal_version():
+    from gk.agent import training
+
+    assert training.training_deals(32, terminal_version=1) == 32
+    assert training.training_deals(16, terminal_version=1) == 16
+    assert training.training_deals(0, terminal_version=1) == 1
+    assert training.training_deals(32, terminal_version=0) == 128
+    assert training.training_deals(32) == 128
+    assert training.training_deals(256, terminal_version=0) == 256

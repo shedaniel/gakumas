@@ -32,7 +32,7 @@ def indexed_forecast(st, rest_available, deals):
             raise ValueError("unknown rest recovery")
         kinds.append("rest")
         choices.append({"kind": "event", "hp": st.max_stamina * recovery // 1000})
-    count = max(64, deals)
+    count = max(1, int(deals)) if getattr(st, "terminal_version", 0) > 0 else max(64, int(deals))
     report = terminal.evaluate(st, choices, count)
     rows = report["ranked"]
     if (sorted(r["index"] for r in rows) != list(range(len(kinds))) or
