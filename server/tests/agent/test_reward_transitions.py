@@ -2371,3 +2371,279 @@ def test_resume_campaign_paid_upgrade_pick_tile_phase_and_mismatch_fail_closed(t
     out_bad = asyncio.run(p.produce_play(run_bad))
     assert out_bad.startswith("stopped safely: unverified paid upgrade_pick")
     assert run_bad.taps == []
+
+
+def test_consult_post_payment_stale_hud_and_dimmed_shop_announcement_20261217_185707():
+    from unittest.mock import patch
+    from gk.agent import terminal
+
+    run_id = "20261217-185707-初-legend-葛城リーリヤ_Agitato_"
+    pay_ts = 1797533835.3303127
+    base_history = [
+        {
+            "step": 3,
+            "week": 8,
+            "ts": pay_ts,
+            "p_points": 580,
+            "screen": "upgrade_pick",
+            "recommendation": {"upgrade": "魅惑のパフォーマンス", "action": "pay_upgrade", "price": 100},
+            "planned_tap": {"label": "強化", "point": [0.69815, 0.90625]},
+        },
+        {
+            "step": 4,
+            "week": 8,
+            "ts": pay_ts + 1.1955,
+            "p_points": 480,
+            "screen": "upgrade_pick",
+            "recommendation": {"action": "wait_upgrade", "target": None},
+            "planned_tap": None,
+        },
+    ]
+
+    syn_step5 = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "強化 100", (0.0741, 0.7292, 0.413, 0.0563), "dim"),
+            _el("button", "削除 100", (0.513, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3352, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "dim"),
+            _el("text", "22/36", (0.4481, 0.0396, 0.1519, 0.0292)),
+            _el("text", "580", (0.5093, 0.0719, 0.1019, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.6648, 0.024)),
+            _el("tile", "パンプアップ", (0.0889, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "立ち位置チェック", (0.3037, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "気合十分！", (0.5185, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "意地", (0.7333, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "烏龍茶", (0.0907, 0.5208, 0.1759, 0.1), tile_class="drink"),
+            _el("tile", "初星ホエイプロテイン", (0.7333, 0.5208, 0.1778, 0.1), tile_class="drink"),
+        ],
+        ts=pay_ts + 2.72,
+    )
+    syn_step6 = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "-100", (0.2352, 0.075, 0.1519, 0.0292), "dim"),
+            _el("button", "P", (0.3907, 0.074, 0.2204, 0.0323), "dim"),
+            _el("button", "+", (0.7185, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("text", "22/36", (0.4481, 0.0396, 0.1519, 0.0292)),
+            _el("text", "480", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.663, 0.024)),
+            _el("text", "魅惑のパフォーマンス+", (0.3481, 0.625, 0.3056, 0.0208)),
+            _el("text", "持っているスキルカードの強化や削除ができます。", (0.1537, 0.6875, 0.6741, 0.025)),
+            _el("text", "魅惑のパフォーマンスを強化しました", (0.163, 0.7604, 0.6333, 0.024)),
+            _el("tile", "", (0.3407, 0.4177, 0.3185, 0.2021), tile_class="card"),
+            _el("tile", "パンプアップ", (0.0889, 0.3771, 0.1778, 0.1), tile_class="card"),
+            _el("tile", "らしさ", (0.7333, 0.3771, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "烏龍茶", (0.0907, 0.5229, 0.1704, 0.0979), tile_class="drink"),
+            _el("tile", "初星ホエイプロテイン", (0.7333, 0.5219, 0.1778, 0.099), tile_class="drink"),
+        ],
+        ts=pay_ts + 3.91,
+    )
+    syn_step7 = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "50 35", (0.0815, 0.6271, 0.1926, 0.025), "dim"),
+            _el("button", "持っているスキルカードの強化や削除ができます。", (0.1296, 0.6813, 0.7407, 0.0375), "dim"),
+            _el("text", "22/36", (0.4463, 0.0385, 0.1537, 0.0312)),
+            _el("text", "480", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.663, 0.024)),
+            _el("text", "魅惑のパフォーマンス+", (0.3481, 0.625, 0.3056, 0.0208)),
+            _el("text", "魅惑のパフォーマンスを強化しました", (0.163, 0.7604, 0.6333, 0.024)),
+            _el("tile", "", (0.3407, 0.4177, 0.3185, 0.2021), tile_class="card"),
+            _el("tile", "意地", (0.7333, 0.3771, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "パンプアップ", (0.0889, 0.376, 0.1778, 0.1), tile_class="card"),
+            _el("tile", "烏龍茶", (0.0907, 0.5219, 0.1704, 0.0979), tile_class="drink"),
+            _el("tile", "初星ホエイプロテイン", (0.7333, 0.5219, 0.1778, 0.099), tile_class="drink"),
+        ],
+        ts=pay_ts + 4.90,
+    )
+
+    step5_views = [syn_step5]
+    step6_views = [syn_step6]
+    step7_views = [syn_step7]
+    ev_path = ARCHIVE / "evidence" / run_id / "events.jsonl"
+    if ev_path.is_file():
+        by_step = {}
+        for ln in ev_path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(ln)
+            if row.get("event") == "scene" and row.get("step") in (5, 6, 7):
+                by_step[row["step"]] = p._as_view(row["scene"])
+        if 5 in by_step:
+            step5_views.append(by_step[5])
+        if 6 in by_step:
+            step6_views.append(by_step[6])
+        if 7 in by_step:
+            step7_views.append(by_step[7])
+
+    # 1. Step 5 (`consult` dimmed transition with pre-debit `580` within `6.0s` of `pay_upgrade`):
+    #    returns `wait_shop_transition` and preserves `st.p_points == 480`.
+    for v5 in step5_views:
+        st5 = p.ProduceState(
+            "replay-step5",
+            week=8,
+            p_points=480,
+            consult_upgrade_count=1,
+            campaign_origin="20261217-113652-初-legend-葛城リーリヤ_Agitato_",
+            deck=["ステップの基本", "魅惑のパフォーマンス+"],
+            history=deepcopy(base_history),
+        )
+        with patch.object(terminal, "shop", side_effect=AssertionError("must NOT re-simulate on post-payment transition")):
+            rep5 = p.scout_scene(v5, st5)
+        assert rep5["screen"] == "consult"
+        assert rep5["recommendation"] == {
+            "action": "wait_shop_transition",
+            "reason": "awaiting 相談 post-payment overlay",
+        }
+        assert rep5["planned_tap"] is None
+        assert st5.p_points == 480
+
+    # Also covers `confirm_delete_payment` (`delete_pick` and `setup_modal`) within `6.0s`, even if `exit_btn` is absent.
+    v5_no_exit = p.View([e for e in syn_step5.elements if e.text != "終了"], ts=pay_ts + 5.5)
+    for del_screen in ("delete_pick", "setup_modal"):
+        st_del_wait = p.ProduceState(
+            f"replay-del-{del_screen}",
+            week=8,
+            p_points=480,
+            campaign_origin="orig",
+            history=[
+                {
+                    "step": 3,
+                    "week": 8,
+                    "ts": pay_ts,
+                    "screen": del_screen,
+                    "recommendation": {"action": "confirm_delete_payment", "modal": "スキルカード削除確認", "delete": "視線の基本"},
+                    "planned_tap": {"label": "削除"},
+                }
+            ],
+        )
+        rep_del_wait = p.scout_scene(v5_no_exit, st_del_wait)
+        assert rep_del_wait["recommendation"] == {
+            "action": "wait_shop_transition",
+            "reason": "awaiting 相談 post-payment overlay",
+        }
+        assert rep_del_wait["planned_tap"] is None
+        assert st_del_wait.p_points == 480
+
+    # 2. Steps 6 & 7 (`魅惑のパフォーマンスを強化しました` over dimmed `相談` backdrop with 5 tiles):
+    #    dismisses announcement, passes `ProduceGuard`, attaches `upgrade_receipt`, never double-upgrades.
+    for v6 in step6_views:
+        guard = p.ProduceGuard()
+        st6 = p.ProduceState(
+            "replay-step6",
+            week=8,
+            p_points=480,
+            consult_upgrade_count=1,
+            campaign_origin="20261217-113652-初-legend-葛城リーリヤ_Agitato_",
+            deck=["ステップの基本", "魅惑のパフォーマンス", "魅惑のパフォーマンス+"],
+            history=deepcopy(base_history),
+        )
+        rep6 = p.scout_scene(v6, st6, guard=guard)
+        assert rep6["screen"] == "popup_reward"
+        assert rep6["recommendation"]["action"] == "dismiss_popup"
+        assert rep6["recommendation"].get("upgrade_receipt") == "魅惑のパフォーマンス"
+        assert "earned_upgrade" not in rep6["recommendation"]
+        assert st6.deck.count("魅惑のパフォーマンス+") == 1
+        assert st6.deck.count("魅惑のパフォーマンス") == 1
+        assert rep6["planned_tap"] is not None
+        assert rep6["planned_tap"]["label"] == "魅惑のパフォーマンスを強化しました"
+        assert guard.check_tap(v6, rep6["planned_tap"]["label"], rep6["planned_tap"]["reason"])["decision"] == "allow"
+
+        # Step 7 repeated announcement frame also dismisses without double-upgrading.
+        for v7 in step7_views:
+            st7 = deepcopy(st6)
+            st7.history.append({**rep6, "week": 8, "ts": v6.ts})
+            rep7 = p.scout_scene(v7, st7, guard=guard)
+            assert rep7["screen"] == "popup_reward"
+            assert rep7["recommendation"]["action"] == "dismiss_popup"
+            assert rep7["recommendation"].get("upgrade_receipt") == "魅惑のパフォーマンス"
+            assert "earned_upgrade" not in rep7["recommendation"]
+            assert st7.deck.count("魅惑のパフォーマンス+") == 1
+            assert rep7["planned_tap"] is not None
+            assert rep7["planned_tap"]["label"] == "魅惑のパフォーマンスを強化しました"
+            assert guard.check_tap(v7, rep7["planned_tap"]["label"], rep7["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. `を削除しました` over dimmed `相談` (dim `交換する` & `削除`, prompt, 4 shelf tiles flanking center card):
+    #    taps the delete announcement without blocking or double-deleting.
+    del_backdrop_v = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "dim"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3352, 0.0625), "dim"),
+            _el("button", "削除", (0.513, 0.7292, 0.413, 0.0563), "dim"),
+            _el("text", "480", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.663, 0.024)),
+            _el("text", "視線の基本を削除しました", (0.163, 0.7604, 0.6333, 0.024)),
+            _el("tile", "", (0.3407, 0.4177, 0.3185, 0.2021), tile_class="card"),
+            _el("tile", "パンプアップ", (0.0889, 0.3771, 0.1778, 0.1), tile_class="card"),
+            _el("tile", "らしさ", (0.7333, 0.3771, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "烏龍茶", (0.0907, 0.5229, 0.1704, 0.0979), tile_class="drink"),
+            _el("tile", "初星ホエイプロテイン", (0.7333, 0.5219, 0.1778, 0.099), tile_class="drink"),
+        ],
+        ts=pay_ts + 4.0,
+    )
+    assert p._is_dimmed_consult_announcement_backdrop(del_backdrop_v) is True
+    assert p._is_blocked_reward_view(del_backdrop_v) is False
+    st_del_popup = p.ProduceState(
+        "del-backdrop",
+        week=8,
+        p_points=480,
+        deck=["ステップの基本", "視線の基本"],
+        history=[
+            {
+                "step": 3,
+                "week": 8,
+                "ts": pay_ts,
+                "screen": "setup_modal",
+                "recommendation": {
+                    "action": "confirm_delete_payment",
+                    "modal": "スキルカード削除確認",
+                    "delete": "視線の基本",
+                    "delete_cost": 100,
+                },
+                "planned_tap": {"label": "削除"},
+            }
+        ],
+    )
+    del_guard = p.ProduceGuard()
+    rep_del = p.scout_scene(del_backdrop_v, st_del_popup, guard=del_guard)
+    assert rep_del["screen"] == "popup_reward"
+    assert rep_del["recommendation"]["action"] == "dismiss_popup"
+    assert rep_del["recommendation"].get("delete_receipt") == "視線の基本"
+    assert "earned_delete" not in rep_del["recommendation"]
+    assert st_del_popup.deck == ["ステップの基本", "視線の基本"]
+    assert rep_del["planned_tap"] is not None
+    assert rep_del["planned_tap"]["label"] == "視線の基本を削除しました"
+    assert del_guard.check_tap(del_backdrop_v, rep_del["planned_tap"]["label"], rep_del["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Negative tests: active `相談`, `primary` button, missing announcement, active `交換する`, or multi-card picker stay blocked.
+    neg_active_consult = deepcopy(syn_step6)
+    neg_active_consult.find("相談").state = "secondary"
+    assert p._is_dimmed_consult_announcement_backdrop(neg_active_consult) is False
+    assert p._is_blocked_reward_view(neg_active_consult) is True
+    assert p._reward_line(neg_active_consult, {"parsed": {}, "recommendation": {"cues": ["を強化しました"]}}) is None
+
+    neg_primary_btn = deepcopy(del_backdrop_v)
+    neg_primary_btn.find("交換する").state = "primary"
+    assert p._is_dimmed_consult_announcement_backdrop(neg_primary_btn) is False
+    assert p._is_blocked_reward_view(neg_primary_btn) is True
+    assert p._reward_line(neg_primary_btn, {"parsed": {}, "recommendation": {"cues": ["を削除しました"]}}) is None
+
+    neg_no_announce = p.View(
+        [e for e in del_backdrop_v.elements if "削除しました" not in e.text],
+        ts=pay_ts + 4.5,
+    )
+    assert p._is_dimmed_consult_announcement_backdrop(neg_no_announce) is False
+    assert p._is_blocked_reward_view(neg_no_announce) is True
+    assert p._reward_line(neg_no_announce, {"parsed": {}, "recommendation": {"cues": []}}) is None
+
+    neg_active_exchange = deepcopy(del_backdrop_v)
+    neg_active_exchange.find("交換する").state = "secondary"
+    assert p._is_blocked_reward_view(neg_active_exchange) is True
+    assert p._reward_line(neg_active_exchange, {"parsed": {}, "recommendation": {"cues": ["を削除しました"]}}) is None
+
+    neg_multi_center = deepcopy(syn_step6)
+    neg_multi_center.elements.append(_el("tile", "立ち位置チェック", (0.35, 0.25, 0.28, 0.16), tile_class="card"))
+    assert p._reward_line(neg_multi_center, {"parsed": {}, "recommendation": {"cues": ["を強化しました"]}}) is None

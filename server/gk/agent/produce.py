@@ -1252,6 +1252,32 @@ def inspect_produce_screen(
         kind = "unknown"
         cues = ("system_interrupt",)
         summary = "system interruption modal"
+    if (
+        not danger.dangerous
+        and kind == "consult"
+        and _is_dimmed_consult_announcement_backdrop(v)
+        and not _is_blocked_reward_view(v)
+    ):
+        kind = "popup_reward"
+        cue = next(
+            (
+                marker
+                for t in _announcement_texts(v)
+                for marker in (
+                    "を強化しました",
+                    "が強化されました",
+                    "を削除しました",
+                    "が削除されました",
+                    "を獲得しました",
+                    "にチェンジしました",
+                    "にチエンジしました",
+                )
+                if marker in t
+            ),
+            "popup_reward",
+        )
+        cues = (cue,)
+        summary = f"reward popup ({cue})"
     return ScreenInfo(
         kind=kind,
         danger=danger,
@@ -4351,9 +4377,31 @@ def _announcement_texts(v: View) -> list[str]:
     return texts
 
 
+def _is_dimmed_consult_announcement_backdrop(v: View) -> bool:
+    return (
+        not v.dialog
+        and not any(e.state == "primary" for e in v.all("button"))
+        and any(e.state == "dim" and _clean(e.text) == "相談" for e in v.all("button"))
+        and _has_card_action_announcement(v)
+    )
+
+
 def _has_blocked_reward_controls(v: View, *, extra_words: tuple[str, ...] = ()) -> bool:
     words = (*_REWARD_BLOCKED_WORDS, *extra_words)
+    consult_backdrop = _is_dimmed_consult_announcement_backdrop(v)
+
+    def _ignore_backdrop_el(e: El) -> bool:
+        if not consult_backdrop:
+            return False
+        clean_t = _clean(e.text)
+        return (
+            (e.kind == "text" and "Pポイントと交換するものを選んでください" in clean_t)
+            or (e.kind == "button" and e.state == "dim" and clean_t in ("交換する", "削除"))
+        )
+
     for e in v.elements:
+        if _ignore_backdrop_el(e):
+            continue
         t = _clean(e.text)
         if e.kind == "text":
             t = _PASSIVE_SELECT_DESC_RE.sub("", t)
@@ -4361,7 +4409,7 @@ def _has_blocked_reward_controls(v: View, *, extra_words: tuple[str, ...] = ()) 
         if any(word in t_up for word in words):
             return True
     text_els = sorted(
-        (e for e in v.elements if e.kind == "text" and _clean(e.text)),
+        (e for e in v.elements if e.kind == "text" and _clean(e.text) and not _ignore_backdrop_el(e)),
         key=lambda e: (e.centre[1], e.centre[0]),
     )
     for i, a in enumerate(text_els):
@@ -4517,7 +4565,11 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     popup_tiles = _popup_tiles(v)
     cues = (report.get("recommendation") or {}).get("cues", ())
     is_reward_summary = "獲得Pポイント" in cues and any("獲得アイテム" in _clean(e.text) for e in v.elements)
-    if v.dialog or (len(popup_tiles) > 1 and not is_reward_summary):
+    allow_consult_backdrop = (
+        _is_dimmed_consult_announcement_backdrop(v)
+        and len([t for t in popup_tiles if t.box[2] >= 0.25 and 0.30 <= t.centre[0] <= 0.70]) <= 1
+    )
+    if v.dialog or (len(popup_tiles) > 1 and not is_reward_summary and not allow_consult_backdrop):
         return None
     primary = [e for e in v.all("button") if e.state == "primary"]
     if _is_blocked_reward_view(v):
@@ -6560,15 +6612,48 @@ def scout_scene(
             )
             return result
         last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), None)
-        last_rec = ((last.get("recommendation") or {}).get("best") or {}) if last is not None else {}
-        if (last is not None and last.get("screen") == "consult" and last.get("week") == st.week
-                and last_rec.get("kind") == "confirm_exchange" and last_rec.get("price") and last.get("ts")
-                and 0.0 <= float(v.ts) - float(last["ts"]) <= 4.0
-                and cs.p_points is not None and cs.p_points > prior_p_points):
+        last_rec = (last.get("recommendation") or {}) if last is not None else {}
+        last_best = (last_rec.get("best") or {}) if last is not None else {}
+        recent_same_week_tap = bool(
+            last is not None
+            and last.get("week") == st.week
+            and last.get("ts")
+            and 0.0 <= float(v.ts) - float(last["ts"]) <= 6.0
+        )
+        is_paid_exchange = bool(
+            recent_same_week_tap
+            and last.get("screen") == "consult"
+            and last_best.get("kind") == "confirm_exchange"
+            and last_best.get("price")
+        )
+        is_paid_card_action = bool(
+            recent_same_week_tap
+            and (
+                (last.get("screen") == "upgrade_pick" and last_rec.get("action") == "pay_upgrade")
+                or (
+                    last.get("screen") in ("delete_pick", "setup_modal")
+                    and (
+                        last_rec.get("action") == "confirm_delete_payment"
+                        or (
+                            last.get("screen") == "setup_modal"
+                            and last_rec.get("modal") == "スキルカード削除確認"
+                            and last_rec.get("delete_cost")
+                        )
+                    )
+                )
+            )
+        )
+        is_recent_paid_debit = is_paid_exchange or is_paid_card_action
+        if (is_recent_paid_debit
+                and cs.p_points is not None and prior_p_points is not None and cs.p_points > prior_p_points):
             st.p_points = prior_p_points
             result["recommendation"] = {
                 "action": "wait_shop_transition",
-                "reason": "awaiting 相談 purchase reveal",
+                "reason": (
+                    "awaiting 相談 purchase reveal"
+                    if is_paid_exchange
+                    else "awaiting 相談 post-payment overlay"
+                ),
             }
             return result
         exit_btn = _consult_exit_button(v)
@@ -6583,16 +6668,24 @@ def scout_scene(
                         )
                     ))
                 )):
+            if (is_recent_paid_debit
+                    and prior_p_points is not None and cs.p_points is not None and cs.p_points > prior_p_points):
+                st.p_points = prior_p_points
+                result["recommendation"] = {
+                    "action": "wait_shop_transition",
+                    "reason": "awaiting 相談 post-payment overlay",
+                }
+                return result
             result["recommendation"] = {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
             return result
         if (last is not None and last.get("screen") == "consult" and last.get("week") == st.week
-                and last_rec.get("kind") in ("upgrade", "delete", "exit") and last.get("ts")
+                and last_best.get("kind") in ("upgrade", "delete", "exit") and last.get("ts")
                 and 0.0 <= float(v.ts) - float(last["ts"]) <= 2.5
                 and not cs.is_exit_confirm and not cs.is_exchange_confirm
                 and not cs.is_custom_picker and not cs.is_customize_confirm):
             result["recommendation"] = {
                 "action": "wait_shop_transition",
-                "reason": f"awaiting 相談 {last_rec['kind']} transition",
+                "reason": f"awaiting 相談 {last_best['kind']} transition",
             }
             return result
 
