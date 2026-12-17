@@ -10338,6 +10338,184 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
     return True
 
 
+def _find_reconcilable_consult_delete(
+    data_dir: Path,
+    state: ProduceState,
+    v: View,
+    *,
+    allow_parked: bool = False,
+) -> tuple[dict[str, Any], int] | None:
+    """Verify an unreceipted `confirm_delete_payment` against sealed parent checkpoint evidence."""
+    import hashlib
+
+    trailing_reopen = False
+    last_ev: dict[str, Any] | None = None
+    last_idx: int | None = None
+    for idx in range(len(state.prior_history) - 1, -1, -1):
+        ev = state.prior_history[idx]
+        if not ev.get("planned_tap"):
+            continue
+        label = (ev["planned_tap"] or {}).get("label") or ""
+        if ev.get("week") == state.week and _is_reopen_label(label):
+            trailing_reopen = True
+            continue
+        last_ev = ev
+        last_idx = idx
+        break
+    reopened = bool(
+        getattr(state, "_reopened_from_title", False)
+        or trailing_reopen
+        or any(_is_reopen_label((ev.get("planned_tap") or {}).get("label") or "") for ev in state.history)
+    )
+    if any(
+        ev.get("planned_tap") and not _is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
+        for ev in state.history
+    ):
+        return None
+    if not reopened and not allow_parked:
+        return None
+    if inspect_produce_screen(v).kind != "consult":
+        return None
+    cs = parse_consult_screen(v, delete_count=state.consult_delete_count)
+    if (
+        cs.is_tokubetsu_shido
+        or cs.is_custom_picker
+        or cs.is_exchange_confirm
+        or cs.is_customize_confirm
+        or cs.is_exit_confirm
+        or cs.p_points is None
+        or cs.delete_el is None
+        or cs.delete_el.state == "dim"
+    ):
+        return None
+    if last_ev is None or last_idx is None or last_ev.get("week") != state.week or last_ev.get("screen") != "setup_modal":
+        return None
+    rec = last_ev.get("recommendation") or {}
+    if rec.get("modal") != "スキルカード削除確認" and rec.get("action") != "confirm_delete_payment":
+        return None
+    card = rec.get("delete")
+    cost = rec.get("delete_cost")
+    last_step = last_ev.get("step")
+    if (
+        not isinstance(card, str)
+        or not card
+        or type(cost) is not int
+        or cost <= 0
+        or type(last_step) is not int
+    ):
+        return None
+    if state.consult_delete_count < 1:
+        return None
+    expected_cost = produce_master.consult_cost("delete", count=state.consult_delete_count - 1)
+    if (
+        cs.p_points != state.p_points + cost
+        or expected_cost != cost
+        or cs.delete_cost != cost
+    ):
+        return None
+
+    candidates = (
+        list(reversed(state.campaign_sources))
+        if state.campaign_sources
+        else ([state.campaign_parent] if state.campaign_parent else [])
+    )
+    parent_id = None
+    run_path = ev_path = None
+    for seg_id in candidates:
+        if not seg_id or Path(seg_id).name != seg_id:
+            return None
+        cand_run = data_dir / "produce" / "runs" / f"{seg_id}.json"
+        if not cand_run.is_file():
+            return None
+        cand_doc = json.loads(cand_run.read_text())
+        cand_hist = cand_doc.get("history") or []
+        cand_taps = [ev for ev in cand_hist if ev.get("planned_tap")]
+        cand_non_reopen = [
+            ev for ev in cand_taps
+            if not _is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
+        ]
+        if not cand_non_reopen:
+            if (
+                cand_doc.get("p_points") != state.p_points
+                or int(cand_doc.get("consult_delete_count") or 0) != state.consult_delete_count
+                or cand_doc.get("deck") != state.deck
+            ):
+                return None
+            continue
+        last_cand_idx = next(i for i in range(len(cand_taps) - 1, -1, -1) if cand_taps[i] is cand_non_reopen[-1])
+        if any(ev.get("week") != state.week for ev in cand_taps[last_cand_idx + 1:]):
+            return None
+        if cand_non_reopen[-1] != last_ev:
+            return None
+        parent_id = seg_id
+        run_path = cand_run
+        ev_path = data_dir / "produce" / "evidence" / seg_id / "events.jsonl"
+        break
+    if not parent_id or run_path is None or ev_path is None or not ev_path.is_file():
+        return None
+    raw_bytes = run_path.read_bytes()
+    lines = [ln for ln in ev_path.read_text().splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return None
+    rows = [json.loads(ln) for ln in lines]
+    if (
+        any(r.get("seq") != i + 1 for i, r in enumerate(rows))
+        or rows[0].get("event") != "start"
+        or rows[0].get("run_id") != parent_id
+        or rows[0].get("mode") != "full"
+        or rows[0].get("version") != 1
+        or rows[-1].get("event") != "end"
+        or rows[-1].get("run_id") != parent_id
+        or rows[-1].get("run_sha256") != hashlib.sha256(raw_bytes).hexdigest()
+    ):
+        return None
+    ckpts = [
+        r for r in rows
+        if r.get("event") == "checkpoint"
+        and type(r.get("step")) is int
+        and r["step"] < last_step
+    ]
+    if not ckpts:
+        return None
+    ckpt = max(ckpts, key=lambda r: r["step"])
+    snap = ckpt.get("snapshot") or {}
+    snap_deck = snap.get("deck")
+    if (
+        snap.get("p_points") != cs.p_points
+        or snap.get("consult_delete_count") is None
+        or int(snap["consult_delete_count"]) != state.consult_delete_count - 1
+        or not isinstance(snap_deck, list)
+        or Counter(snap_deck) - Counter(state.deck) != Counter({card: 1})
+        or Counter(state.deck) - Counter(snap_deck)
+    ):
+        return None
+    return snap, last_idx
+
+
+def _reconcile_unreceipted_consult_delete_after_reopen(
+    data_dir: Path,
+    state: ProduceState,
+    v: View,
+    *,
+    allow_parked: bool = False,
+) -> bool:
+    """Roll back an unreceipted `confirm_delete_payment` after Title/reopen if sealed checkpoint & live 相談 HUD agree."""
+    found = _find_reconcilable_consult_delete(data_dir, state, v, allow_parked=allow_parked)
+    if found is None:
+        return False
+    snap, last_idx = found
+    state.p_points = int(snap["p_points"])
+    state.consult_delete_count = int(snap["consult_delete_count"])
+    state.deck = list(snap["deck"])
+    state.consult_delete_request = None
+    state.consult_pending_confirm = None
+    state.pending_delete = None
+    state.prior_history = state.prior_history[:last_idx]
+    _replay_consult_bookkeeping(state)
+    state._reopened_from_title = False
+    return True
+
+
 def _restore_training_menu(data_dir, state, source, views):
     """Restore only the selected training card. Payment authority never survives a restart."""
     campaign_state.restore(data_dir, state, expected_id=source)
@@ -11026,6 +11204,9 @@ async def produce_play(r: Run) -> str:
             try:
                 first_view=await day_reset.recover(r,data_dir,state,guard,campaign_id,first_view)
                 opening="recovered_shop"
+                if inspect_produce_screen(first_view, guard=guard).kind == "consult" and not parse_consult_screen(first_view).is_tokubetsu_shido:
+                    if not _reconcile_unreceipted_consult_delete_after_reopen(data_dir, state, first_view):
+                        _replay_consult_bookkeeping(state)
             except (KeyError,TypeError,ValueError,OSError) as exc:
                 return f"stopped safely: linked reset recovery ({exc})"
         elif campaign_id and any(_clean(e.text)=="再挑戦確認" for e in first_view.elements):
@@ -11106,50 +11287,101 @@ async def produce_play(r: Run) -> str:
                         state.consult_pending_confirm = None
                         state.consult_upgrade_request = None
                         first_view, opening = later, "recovered_shop"
-                    elif exchange_btn is not None:
-                        actions = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
-                        last_pick = ((actions[-1].get("recommendation") or {}).get("best") or {}) if actions else {}
-                        full_drink_preview = (
-                            actions
-                            and actions[-1].get("screen") == "consult"
-                            and actions[-1].get("p_points") == state.p_points
-                            and last_pick.get("kind") == "buy_drink"
-                            and len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS
-                            and all(
-                                not (c := parse_consult_screen(v)).is_exchange_confirm
-                                and not c.is_customize_confirm
-                                and not c.is_exit_confirm
-                                and not c.is_custom_picker
-                                and not c.is_tokubetsu_shido
-                                and c.confirm_el is not None and c.confirm_el.state == "dim"
-                                and c.exit_el is not None
-                                and c.p_points == state.p_points
-                                and c.selected_name == resolve.rules_canonical("drink", str(last_pick.get("target") or ""))
-                                and any("Pドリンク所持上限" in _clean(e.text) for e in v.elements)
-                                for v in (first_view, later)
+                    else:
+                        def _clean_consult_hub(view: View) -> ConsultScreen | None:
+                            if inspect_produce_screen(view, guard=guard).kind != "consult":
+                                return None
+                            c = parse_consult_screen(view, delete_count=state.consult_delete_count)
+                            if (c.is_tokubetsu_shido or c.is_custom_picker or c.is_exchange_confirm
+                                    or c.is_customize_confirm or c.is_exit_confirm
+                                    or c.selected_name is not None
+                                    or (c.confirm_el is not None and c.confirm_el.state == "primary")
+                                    or c.exit_el is None or c.p_points is None):
+                                return None
+                            return c
+
+                        first_cs = _clean_consult_hub(first_view)
+                        later_cs = _clean_consult_hub(later)
+                        hub_ok = (
+                            first_cs is not None
+                            and later_cs is not None
+                            and (
+                                exchange_btn is not None
+                                or (
+                                    first_cs.delete_el is not None and first_cs.delete_el.state != "dim"
+                                    and later_cs.delete_el is not None and later_cs.delete_el.state != "dim"
+                                )
                             )
                         )
-                        if full_drink_preview:
-                            for row in actions:
-                                rec = row.get("recommendation") or {}
-                                if rec.get("action") in ("cancel_upgrade", "cancel_delete"):
-                                    state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+                        last_prior_tap = next(
+                            (ev for ev in reversed(state.prior_history) if ev.get("planned_tap")),
+                            None,
+                        )
+                        if (
+                            hub_ok
+                            and first_cs.p_points == later_cs.p_points
+                            and first_cs.delete_cost == later_cs.delete_cost
+                            and _find_reconcilable_consult_delete(data_dir, state, first_view, allow_parked=True) is not None
+                            and _reconcile_unreceipted_consult_delete_after_reopen(data_dir, state, later, allow_parked=True)
+                        ):
                             first_view, opening = later, "recovered_shop"
+                        elif (
+                            hub_ok
+                            and last_prior_tap is not None
+                            and last_prior_tap.get("week") == state.week
+                            and _is_reopen_label((last_prior_tap.get("planned_tap") or {}).get("label") or "")
+                            and first_cs.p_points == state.p_points == later_cs.p_points
+                            and (
+                                first_cs.delete_cost is None
+                                or first_cs.delete_cost == later_cs.delete_cost == produce_master.consult_cost("delete", count=state.consult_delete_count)
+                            )
+                        ):
+                            _replay_consult_bookkeeping(state)
+                            first_view, opening = later, "recovered_shop"
+                        elif exchange_btn is not None:
+                            actions = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+                            last_pick = ((actions[-1].get("recommendation") or {}).get("best") or {}) if actions else {}
+                            full_drink_preview = (
+                                actions
+                                and actions[-1].get("screen") == "consult"
+                                and actions[-1].get("p_points") == state.p_points
+                                and last_pick.get("kind") == "buy_drink"
+                                and len(state.drinks) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS
+                                and all(
+                                    not (c := parse_consult_screen(v)).is_exchange_confirm
+                                    and not c.is_customize_confirm
+                                    and not c.is_exit_confirm
+                                    and not c.is_custom_picker
+                                    and not c.is_tokubetsu_shido
+                                    and c.confirm_el is not None and c.confirm_el.state == "dim"
+                                    and c.exit_el is not None
+                                    and c.p_points == state.p_points
+                                    and c.selected_name == resolve.rules_canonical("drink", str(last_pick.get("target") or ""))
+                                    and any("Pドリンク所持上限" in _clean(e.text) for e in v.elements)
+                                    for v in (first_view, later)
+                                )
+                            )
+                            if full_drink_preview:
+                                for row in actions:
+                                    rec = row.get("recommendation") or {}
+                                    if rec.get("action") in ("cancel_upgrade", "cancel_delete"):
+                                        state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+                                first_view, opening = later, "recovered_shop"
+                            else:
+                                for v in (first_view, later):
+                                    csd = parse_consult_screen(v).to_dict()
+                                    if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
+                                            or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
+                                            or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
+                                        raise ValueError("shop state is not an untouched entry")
+                                week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
+                                if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
+                                        or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
+                                        or week_taps[-1]["planned_tap"].get("label") != "相談"):
+                                    raise ValueError("last tap was not entering 相談")
+                                first_view, opening = later, "recovered_shop"
                         else:
-                            for v in (first_view, later):
-                                csd = parse_consult_screen(v).to_dict()
-                                if (csd["confirm_enabled"] or csd["selected_name"] is not None or csd["is_exchange_confirm"]
-                                        or csd["is_customize_confirm"] or csd["is_exit_confirm"] or csd["is_custom_picker"]
-                                        or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
-                                    raise ValueError("shop state is not an untouched entry")
-                            week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
-                            if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
-                                    or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
-                                    or week_taps[-1]["planned_tap"].get("label") != "相談"):
-                                raise ValueError("last tap was not entering 相談")
-                            first_view, opening = later, "recovered_shop"
-                    else:
-                        raise ValueError("missing 相談 receipt")
+                            raise ValueError("missing 相談 receipt")
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
                     return (
                         f"stopped safely: untouched shop verification failed ({exc})"
@@ -11345,6 +11577,7 @@ async def produce_play(r: Run) -> str:
 
             if not dry_run and not v.dialog:
                 _reconcile_unreceipted_training_after_reopen(data_dir, state, v)
+                _reconcile_unreceipted_consult_delete_after_reopen(data_dir, state, v)
 
             if state.retry_entry and (any(_clean(e.text)=="再挑戦確認" for e in v.elements)
                     or inspect_produce_screen(v,guard=guard).kind=="exam_ranking") and not (

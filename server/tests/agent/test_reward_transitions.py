@@ -3083,3 +3083,318 @@ def test_resume_campaign_paid_delete_pick_mismatch_fails_closed_and_prompt_uses_
     out_tile = asyncio.run(p.produce_play(run_tile))
     assert "reached max_steps=1" in out_tile
     assert [t[0] for t in run_tile.taps] == ["勢い任せ"]
+
+
+def test_200741_rollover_consult_delete_after_reopen_and_parked_recovery(tmp_path, monkeypatch):
+    """Sealed-checkpoint rollback of unreceipted `20261217-200741` `confirm_delete_payment` after
+    `日付変更` title reopen (both via `day_reset.recover` and parked `opening == "consult"`),
+    preserving earlier bought consult slots, while failing closed on committed deletes or tampered hashes.
+    """
+    import hashlib
+    from gk.agent import terminal
+
+    def _build_fixture(base: Path, *, with_reopen_seg: bool = False, bad_sha: bool = False):
+        parent_id = "20261217-191600-初-legend-葛城リーリヤ_Agitato_"
+        seg_id = "20261217-200741-初-legend-葛城リーリヤ_Agitato_"
+        reopen_id = "20261217-201000-初-legend-葛城リーリヤ_Agitato_"
+        pre_deck = ["ステップの基本", "勢い任せ+", "トークタイム"]
+        post_deck = ["ステップの基本", "トークタイム"]
+
+        bought_ev = {
+            "step": 0,
+            "ts": 90.0,
+            "week": 8,
+            "screen": "consult",
+            "p_points": 510,
+            "recommendation": {"best": {"kind": "confirm_exchange", "slot": [2, 4], "price": 30}},
+            "planned_tap": {"label": "交換する", "point": [0.5, 0.84], "reason": "buy card"},
+        }
+        parent_doc = {
+            "run_id": parent_id,
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "plan": "センス",
+            "status": "stopped",
+            "dry_run": False,
+            "post_produce": False,
+            "week": 8,
+            "total_weeks": 18,
+            "stamina": 45,
+            "max_stamina": 45,
+            "p_points": 480,
+            "consult_delete_count": 0,
+            "stats": {"vo": 353, "da": 690, "vi": 784},
+            "deck": list(pre_deck),
+            "items": ["天性の才能"],
+            "drinks": ["初星ホエイプロテイン"],
+            "campaign_origin": parent_id,
+            "started_at": 80.0,
+            "updated_at": 95.0,
+            "history": [bought_ev],
+        }
+        step1_ev = {
+            "step": 1,
+            "ts": 101.0,
+            "week": 8,
+            "screen": "delete_pick",
+            "p_points": 480,
+            "recommendation": {"action": "confirm_delete", "delete": "勢い任せ+"},
+            "planned_tap": {"label": "削除", "point": [0.698, 0.906], "reason": "confirm selected deletion preview 勢い任せ+"},
+        }
+        step2_ev = {
+            "step": 2,
+            "ts": 102.0,
+            "week": 8,
+            "screen": "setup_modal",
+            "p_points": 480,
+            "recommendation": {
+                "action": "confirm_delete_payment",
+                "modal": "スキルカード削除確認",
+                "delete_cost": 100,
+                "delete": "勢い任せ+",
+            },
+            "planned_tap": {"label": "削除", "point": [0.698, 0.906], "reason": "confirm matched shop deletion 勢い任せ+"},
+        }
+        step3_ev = {
+            "step": 3,
+            "ts": 103.0,
+            "week": 8,
+            "screen": "consult",
+            "p_points": 380,
+            "recommendation": {"action": "wait_shop_transition"},
+            "planned_tap": None,
+        }
+        step4_ev = {
+            "step": 4,
+            "ts": 104.0,
+            "week": 8,
+            "screen": "unknown",
+            "p_points": 380,
+            "recommendation": None,
+            "planned_tap": None,
+        }
+        seg_doc = {
+            "run_id": seg_id,
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "plan": "センス",
+            "status": "stopped",
+            "dry_run": False,
+            "post_produce": False,
+            "week": 8,
+            "total_weeks": 18,
+            "stamina": 45,
+            "max_stamina": 45,
+            "p_points": 380,
+            "consult_delete_count": 1,
+            "stats": {"vo": 353, "da": 690, "vi": 784},
+            "deck": list(post_deck),
+            "items": ["天性の才能"],
+            "drinks": ["初星ホエイプロテイン"],
+            "campaign_origin": parent_id,
+            "campaign_parent": parent_id,
+            "campaign_sources": [parent_id],
+            "started_at": 100.0,
+            "updated_at": 110.0,
+            "history": [step1_ev, step2_ev, step3_ev, step4_ev],
+        }
+        runs = p.runs_dir(base)
+        (runs / f"{parent_id}.json").write_text(json.dumps(parent_doc, ensure_ascii=False), encoding="utf-8")
+        seg_bytes = json.dumps(seg_doc, ensure_ascii=False).encode("utf-8")
+        (runs / f"{seg_id}.json").write_bytes(seg_bytes)
+
+        ev_dir = base / "produce" / "evidence" / seg_id
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        run_sha = "0" * 64 if bad_sha else hashlib.sha256(seg_bytes).hexdigest()
+        snap_before = {"p_points": 480, "consult_delete_count": 0, "deck": list(pre_deck)}
+        snap_after = {"p_points": 380, "consult_delete_count": 1, "deck": list(post_deck)}
+        ev_rows = [
+            {"seq": 1, "event": "start", "run_id": seg_id, "mode": "full", "version": 1},
+            {"seq": 2, "event": "checkpoint", "step": 0, "snapshot": snap_before},
+            {"seq": 3, "event": "checkpoint", "step": 1, "snapshot": snap_before},
+            {"seq": 4, "event": "checkpoint", "step": 2, "snapshot": snap_after},
+            {"seq": 5, "event": "end", "run_id": seg_id, "run_sha256": run_sha},
+        ]
+        (ev_dir / "events.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in ev_rows) + "\n",
+            encoding="utf-8",
+        )
+
+        target = seg_id
+        if with_reopen_seg:
+            reopen_doc = dict(seg_doc)
+            reopen_doc["run_id"] = reopen_id
+            reopen_doc["campaign_parent"] = seg_id
+            reopen_doc["campaign_sources"] = [parent_id, seg_id]
+            reopen_doc["started_at"] = 120.0
+            reopen_doc["updated_at"] = 125.0
+            reopen_doc["history"] = [
+                {
+                    "step": 1,
+                    "ts": 121.0,
+                    "week": 8,
+                    "screen": "lobby",
+                    "p_points": 380,
+                    "recommendation": {"action": "reopen"},
+                    "planned_tap": {"label": "プロデュース再開", "point": [0.79, 0.82], "reason": "reopen"},
+                }
+            ]
+            (runs / f"{reopen_id}.json").write_text(json.dumps(reopen_doc, ensure_ascii=False), encoding="utf-8")
+            target = reopen_id
+        return target, seg_id
+
+    def _consult_hub_view(ts: float, p_points: int, delete_cost: int) -> p.View:
+        return p.View(
+            [
+                _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "300 審查基準", (0.7352, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("text", str(p_points), (0.5074, 0.0719, 0.1037, 0.0312)),
+                _el("text", "Pポイントと交換するものを選んでください", (0.1722, 0.2313, 0.6593, 0.0208)),
+                _el("tile", "パンプアップ+", (0.0889, 0.376, 0.1778, 0.099), tile_class="card"),
+                _el("button", "P 30", (0.0815, 0.4823, 0.1926, 0.025), "secondary"),
+                _el("button", "強化 100", (0.0741, 0.7292, 0.413, 0.0563), "secondary"),
+                _el("button", f"削除 {delete_cost}", (0.513, 0.7292, 0.413, 0.0563), "secondary"),
+                _el("button", "交換する", (0.3352, 0.8187, 0.3315, 0.0583), "dim"),
+                _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+            ],
+            ts=ts,
+        )
+
+    monkeypatch.setattr(terminal, "shop", lambda *a, **kw: ([], {}, []))
+    monkeypatch.setattr(asyncio, "sleep", lambda _: asyncio.sleep(0) if False else None)
+
+    async def _fast_sleep(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    # 1. Direct `day_reset.recover` flow: `日付変更` -> `title` -> `login` -> `お知らせ 閉じる` -> `相談` (`480 P`, `削除 100`).
+    d1 = tmp_path / "case1"
+    target1, _ = _build_fixture(d1)
+    reset_1 = p.View(
+        [
+            _el("dialog", "+", (0.037, 0.7365, 0.9278, 0.1708)),
+            _el("button", "日付変更", (0.037, 0.7365, 0.7667, 0.049), "dim"),
+            _el("button", "日付が変わりました。", (0.037, 0.7906, 0.9278, 0.1167), "secondary"),
+            _el("button", "×タイトルへ", (0.3241, 0.876, 0.3537, 0.0625), "secondary"),
+        ],
+        ts=200.0,
+    )
+    reset_2 = deepcopy(reset_1)
+    reset_2.ts = 201.0
+    title_1 = p.View(
+        [
+            _el("text", "VER.3.7.1", (0.1, 0.9, 0.3, 0.03)),
+            _el("text", "BANDAI NAMCO", (0.1, 0.94, 0.5, 0.03)),
+            _el("text", "TAP TO START", (0.25, 0.75, 0.5, 0.05)),
+        ],
+        ts=202.0,
+    )
+    title_2 = deepcopy(title_1)
+    title_2.ts = 203.0
+    login_1 = p.View(
+        [
+            _el("text", "LOGIN BONUS", (0.2, 0.12, 0.6, 0.05)),
+            _el("text", "ログインボーナス", (0.2, 0.18, 0.6, 0.05)),
+        ],
+        ts=204.0,
+    )
+    login_2 = deepcopy(login_1)
+    login_2.ts = 205.0
+    notice_1 = p.View(
+        [
+            _el("dialog", "+", (0.05, 0.2, 0.9, 0.6)),
+            _el("text", "お知らせ", (0.1, 0.22, 0.8, 0.05)),
+            _el("button", "閉じる", (0.3, 0.82, 0.4, 0.06), "secondary"),
+        ],
+        ts=206.0,
+    )
+    notice_2 = deepcopy(notice_1)
+    notice_2.ts = 207.0
+    consult_1 = _consult_hub_view(208.0, 480, 100)
+
+    seen_1 = []
+    orig_scout = p.scout_scene
+
+    def _spy(view, state, **kwargs):
+        seen_1.append((state.p_points, state.consult_delete_count, list(state.deck), list(state.consult_bought_slots)))
+        return orig_scout(view, state, **kwargs)
+
+    monkeypatch.setattr(p, "scout_scene", _spy)
+    run1 = FakeProduceRun(
+        [reset_1, reset_2, title_1, title_2, login_1, login_2, notice_1, notice_2, consult_1],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": target1,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=d1,
+    )
+    out1 = asyncio.run(p.produce_play(run1))
+    assert "reached max_steps=1" in out1
+    assert seen_1[0][0] == 480
+    assert seen_1[0][1] == 0
+    assert "勢い任せ+" in seen_1[0][2]
+    assert [2, 4] in seen_1[0][3]
+
+    # 2. Parked `opening == "consult"` when `prior_history` ends with reopen + unreceipted delete.
+    d2 = tmp_path / "case2"
+    target2, _ = _build_fixture(d2, with_reopen_seg=True)
+    seen_1.clear()
+    run2 = FakeProduceRun(
+        [_consult_hub_view(300.0, 480, 100), _consult_hub_view(301.0, 480, 100)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": target2,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=d2,
+    )
+    out2 = asyncio.run(p.produce_play(run2))
+    assert "reached max_steps=1" in out2
+    assert seen_1[0][0] == 480
+    assert seen_1[0][1] == 0
+    assert "勢い任せ+" in seen_1[0][2]
+    assert [2, 4] in seen_1[0][3]
+
+    # 3. Negative tests:
+    # (a) When live `相談` shows `p_points=380` / `削除 125` (delete DID commit), does NOT roll back.
+    d3 = tmp_path / "case3"
+    target3, _ = _build_fixture(d3, with_reopen_seg=True)
+    st3 = p.ProduceState(run_id="neg3", idol="葛城リーリヤ【Agitato】", plan="センス")
+    p.campaign_state.restore(d3, st3, expected_id=target3)
+    st3._reopened_from_title = True
+    assert p._reconcile_unreceipted_consult_delete_after_reopen(d3, st3, _consult_hub_view(400.0, 380, 125)) is False
+    assert st3.p_points == 380 and st3.consult_delete_count == 1 and "勢い任せ+" not in st3.deck
+
+    # (b) When `run_sha256` fails, does NOT roll back and parked `opening == "consult"` fails closed.
+    d4 = tmp_path / "case4"
+    target4, _ = _build_fixture(d4, with_reopen_seg=True, bad_sha=True)
+    st4 = p.ProduceState(run_id="neg4", idol="葛城リーリヤ【Agitato】", plan="センス")
+    p.campaign_state.restore(d4, st4, expected_id=target4)
+    st4._reopened_from_title = True
+    assert p._reconcile_unreceipted_consult_delete_after_reopen(d4, st4, _consult_hub_view(410.0, 480, 100)) is False
+    assert st4.p_points == 380 and st4.consult_delete_count == 1
+    run4 = FakeProduceRun(
+        [_consult_hub_view(420.0, 480, 100), _consult_hub_view(421.0, 480, 100)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": target4,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=d4,
+    )
+    out4 = asyncio.run(p.produce_play(run4))
+    assert out4.startswith("stopped safely: untouched shop verification failed")
+    assert run4.taps == []

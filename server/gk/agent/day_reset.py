@@ -66,6 +66,10 @@ def is_title(v):
         "CRIWARE" in t or "BANDAI" in t or "プロデューサーID" in t for t in labels)
 
 
+_POPUP_BLOCKED = ("購入", "消費", "交換", "ガシャ", "ジュエル", "課金", "決定", "削除", "破棄", "リタイア")
+_POPUP_NOTICE = ("お知らせ", "開催期間", "キャンペーン", "ログインボーナス", "イベント", "受け取りました", "獲得")
+
+
 def step(v):
     if (target:=interruption(v)):
         return "reset", target
@@ -74,12 +78,26 @@ def step(v):
     if (len(bonuses)==1 and any(t.upper()=="LOGINBONUS" for t in labels)
             and not v.dialog and not any("購入" in t or "消費" in t or "交換" in t for t in labels)):
         return "login",bonuses[0]
-    if v.dialog:
-        return None
-    choices=[e for e in v.elements if norm(e.text).upper().strip("+◇✦◆・⋆*/") in
-             ("タップしてスタート","TAPTOSTART","タップでスタート")]
-    if len(choices)==1 and is_title(v):
-        return "title",choices[0]
+    if not v.dialog:
+        choices=[e for e in v.elements if norm(e.text).upper().strip("+◇✦◆・⋆*/") in
+                 ("タップしてスタート","TAPTOSTART","タップでスタート")]
+        if len(choices)==1 and is_title(v):
+            return "title",choices[0]
+    if not any(w in t for t in labels for w in _POPUP_BLOCKED):
+        if not v.dialog:
+            nexts=[
+                e for e in v.elements
+                if e.state!="dim"
+                and norm(e.text).upper().strip("+◇✦◆・⋆*/") in ("タップで次へ","TAPで次へ","TAPTONEXT")
+            ]
+            if len(nexts)==1:
+                return "tap_next",nexts[0]
+        closes=[
+            e for e in v.all("button")
+            if e.state!="dim" and norm(e.text).upper() in ("閉じる","×閉じる","X閉じる")
+        ]
+        if len(closes)==1 and (v.dialog or any(w in t for t in labels for w in _POPUP_NOTICE)):
+            return "notice_close",closes[0]
     return None
 
 
@@ -108,12 +126,17 @@ async def recover(r,root,st,guard,source,view):
     st._reopened_from_title = True
     sent=set()
     login_taps=0
+    notice_taps=0
     blank=0
     for _ in range(90):
         if guard.classify(view).dangerous:
             raise ValueError("unsafe transition")
         event=step(view)
-        if event and (event[0] not in sent if event[0]!="login" else login_taps<4):
+        if event and (
+            login_taps < 8 if event[0] == "login"
+            else notice_taps < 8 if event[0] in ("tap_next", "notice_close")
+            else event[0] not in sent
+        ):
             label,target=event
             fresh=await r.scene(lambda v:v.ts>view.ts and (label!="title" or bool(step(v)) or not is_title(v)),"verify daily reset control",timeout=35)
             again=step(fresh)
@@ -137,6 +160,9 @@ async def recover(r,root,st,guard,source,view):
             if label=="login":
                 login_taps+=1
                 await asyncio.sleep(1.5)
+            elif label in ("tap_next","notice_close"):
+                notice_taps+=1
+                await asyncio.sleep(1.0)
             else:
                 sent.add(label)
             blank=0
@@ -148,11 +174,8 @@ async def recover(r,root,st,guard,source,view):
                 or kind in ("result","exam_ranking")
                 or (
                     not is_final
-                    and (
-                        kind in ("week_schedule","event_choice","card_pick","drink_pick",
-                                 "popup_reward","upgrade_pick","change_pick")
-                        or (kind == "consult" and p.parse_consult_screen(view).is_tokubetsu_shido)
-                    )
+                    and kind in ("week_schedule","event_choice","card_pick","drink_pick",
+                                 "popup_reward","upgrade_pick","change_pick","consult")
                     and not p._has_system_interrupt_text(view)
                 )
             ):

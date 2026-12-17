@@ -295,3 +295,195 @@ def test_midrun_day_reset_katakana_title_he_and_recovery(tmp_path, monkeypatch):
         asyncio.run(reset.recover(bad_run, tmp_path, bad_state, produce.ProduceGuard(), bad_source, first))
     assert bad_run.taps == []
     assert not (tmp_path / "produce" / "reviews" / f"{bad_source}.rollover.json").exists()
+
+
+def test_day_reset_200741_post_login_popups_and_consult_landing(tmp_path, monkeypatch):
+    import asyncio
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    # Negative tests: spend/confirm/gacha/jewel/destructive popups are NEVER dismissed by day_reset.step.
+    for word in ("購入", "消費", "交換", "ガシャ", "ジュエル", "課金", "決定", "削除", "破棄", "リタイア"):
+        blocked_close = View(
+            [
+                El("dialog", (0.05, 0.2, 0.9, 0.6), "+"),
+                El("text", (0.1, 0.25, 0.8, 0.05), f"お知らせ {word}"),
+                El("button", (0.3, 0.8, 0.4, 0.06), "閉じる", "secondary"),
+            ],
+            ts=1.0,
+        )
+        blocked_next = View(
+            [
+                El("text", (0.1, 0.25, 0.8, 0.05), word),
+                El("text", (0.25, 0.85, 0.5, 0.05), "TAP TO NEXT"),
+            ],
+            ts=1.0,
+        )
+        assert reset.step(blocked_close) is None
+        assert reset.step(blocked_next) is None
+
+    reset_view = View(
+        [
+            El("dialog", (0.037, 0.7365, 0.9278, 0.1708), "+"),
+            El("button", (0.037, 0.7365, 0.7667, 0.049), "日付変更", "dim"),
+            El("button", (0.037, 0.7906, 0.9278, 0.1167), "日付が変わりました。", "secondary"),
+            El("button", (0.3241, 0.876, 0.3537, 0.0625), "×タイトルへ", "secondary"),
+        ],
+        ts=1.0,
+    )
+    title_view = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+        ],
+        ts=3.0,
+    )
+    login_view = View(
+        [
+            El("text", (0.2, 0.12, 0.6, 0.05), "LOGIN BONUS"),
+            El("text", (0.2, 0.18, 0.6, 0.05), "ログインボーナス"),
+        ],
+        ts=5.0,
+    )
+    tap_next_view = View(
+        [
+            El("text", (0.2, 0.18, 0.6, 0.05), "獲得"),
+            El("text", (0.25, 0.85, 0.5, 0.05), "TAP TO NEXT+"),
+        ],
+        ts=7.0,
+    )
+    notice_view = View(
+        [
+            El("dialog", (0.05, 0.2, 0.9, 0.6), "+"),
+            El("text", (0.1, 0.22, 0.8, 0.05), "お知らせ"),
+            El("text", (0.1, 0.32, 0.8, 0.05), "開催期間"),
+            El("button", (0.3, 0.82, 0.4, 0.06), "閉じる", "secondary"),
+        ],
+        ts=9.0,
+    )
+    reopen_view = View(
+        [El("button", (0.65, 0.78, 0.28, 0.08), "プロデュース中", "primary")],
+        ts=11.0,
+    )
+    consult_view = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "相談", "secondary"),
+            El("text", (0.5074, 0.0719, 0.1037, 0.0312), "480"),
+            El("text", (0.1722, 0.2313, 0.6593, 0.0208), "Pポイントと交換するものを選んでください"),
+            El("button", (0.513, 0.7292, 0.413, 0.0563), "削除 100", "secondary"),
+            El("button", (0.3352, 0.8187, 0.3315, 0.0583), "交換する", "dim"),
+            El("button", (0.7852, 0.8167, 0.2148, 0.0625), "終了", "secondary"),
+        ],
+        ts=11.0,
+    )
+    assert reset.step(tap_next_view)[0] == "tap_next"
+    assert reset.step(notice_view)[0] == "notice_close"
+
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    source = "20261217-200741-初-legend-葛城リーリヤ_Agitato_"
+    (runs_dir / f"{source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 8,
+                "total_weeks": 18,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 380,
+                "stats": {"vo": 353, "da": 690, "vi": 784},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["初星ホエイプロテイン"],
+                "campaign_origin": "origin-200741",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "unknown", "week": 8}],
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    def _bump(v, ts):
+        from copy import deepcopy
+        c = deepcopy(v)
+        c.ts = ts
+        return c
+
+    state = produce.ProduceState(
+        run_id="resumed-200741-home",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run_home = _RunStub(
+        [
+            _bump(reset_view, 2.0),
+            title_view,
+            _bump(title_view, 4.0),
+            login_view,
+            _bump(login_view, 6.0),
+            tap_next_view,
+            _bump(tap_next_view, 8.0),
+            notice_view,
+            _bump(notice_view, 10.0),
+            reopen_view,
+        ]
+    )
+    got_home = asyncio.run(reset.recover(run_home, tmp_path, state, produce.ProduceGuard(), source, reset_view))
+    assert got_home is reopen_view
+    assert [t[0] for t in run_home.taps] == ["×タイトルへ", "TAP TO START", "ログインボーナス", "TAP TO NEXT+", "閉じる"]
+
+    # Also verifies direct mid-run `consult` acceptance after rollover.
+    state2 = produce.ProduceState(
+        run_id="resumed-200741-consult",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run_consult = _RunStub(
+        [
+            _bump(reset_view, 2.0),
+            title_view,
+            _bump(title_view, 4.0),
+            login_view,
+            _bump(login_view, 6.0),
+            notice_view,
+            _bump(notice_view, 10.0),
+            consult_view,
+        ]
+    )
+    got_consult = asyncio.run(reset.recover(run_consult, tmp_path, state2, produce.ProduceGuard(), source, reset_view))
+    assert got_consult is consult_view
+    assert [t[0] for t in run_consult.taps] == ["×タイトルへ", "TAP TO START", "ログインボーナス", "閉じる"]
