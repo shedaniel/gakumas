@@ -4227,6 +4227,48 @@ def _week_pick_selection_evidence(
     return None, partial_badge, has_tooltip
 
 
+def _is_story_dialogue_control(e: El) -> bool:
+    """True for story fast-forward/skip pills along the top or bottom bar (often tagged `dim`)."""
+    if e.kind not in ("button", "text", "icon"):
+        return False
+    cy = e.centre[1]
+    if not (cy >= 0.85 or cy <= 0.15):
+        return False
+    ct = _clean(e.text)
+    return bool(ct) and (
+        "早送り" in ct or ct == "早送" or ct.upper() in ("SKIP", "DSKIP") or "スキップ" in ct
+    )
+
+
+def _anchored_dialogue_control(v: View, tap: Mapping[str, Any]) -> bool:
+    """Verify a planned story fast-forward/skip control against `v`, allowing translucent `dim` fill."""
+    label = _clean(str(tap.get("label") or ""))
+    point = tap.get("point")
+    if not label or not point or tap.get("drag_to") or "retry_point" in tap:
+        return False
+    return any(
+        _is_story_dialogue_control(e)
+        and _clean(e.text) == label
+        and all(abs(a - b) < 0.001 for a, b in zip(point, e.centre, strict=True))
+        for e in v.elements
+    )
+
+
+def _dialogue_line(v: View) -> El | None:
+    """Pick the longest safe dialogue body line when no skip/fast-forward control is anchored."""
+    if v.dialog:
+        return None
+    candidates = [
+        e for e in v.elements
+        if e.kind == "text"
+        and e.state != "dim"
+        and 0.68 <= e.centre[1] <= 0.88
+        and len(_clean(e.text)) >= 4
+        and not inspect_produce_screen(View([e], v.ts)).danger.dangerous
+    ]
+    return max(candidates, key=lambda e: len(_clean(e.text)), default=None)
+
+
 def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
     """Check the planned label and every tap endpoint against the current scene."""
     label = _clean(str(tap.get("label") or ""))
@@ -5670,17 +5712,47 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                           and _clean(e.text) == _clean(tap["label"])]
                 if len(arrows) == 1:
                     tap["point"] = list(arrows[0].centre)
+        is_non_choice_dialogue = (
+            report["screen"] == "event_choice"
+            and not v.dialog
+            and not (report.get("parsed") or {}).get("choices")
+            and not (report.get("screen_info") or {}).get("danger", {}).get("dangerous")
+        )
         if tap is not None and not _anchored_tap(v, tap):
-            report["planned_tap"] = None
-            report["target_unreadable"] = True
-            if report["screen"] == "result":
-                report["recommendation"] = {**rec, "action": "wait_result", "reason": "await visible result control"}
-            if report["screen"] == "popup_reward":
-                line = _reward_line(v, report)
-                if line is not None:
-                    report["planned_tap"] = {"label": line.text, "point": list(line.centre),
-                                             "reason": "advance via visible reward message"}
-                    report.pop("target_unreadable")
+            if (
+                is_non_choice_dialogue
+                and rec.get("action") in ("skip", "fast_forward")
+                and _anchored_dialogue_control(v, tap)
+            ):
+                report["planned_tap"] = tap
+            else:
+                report["planned_tap"] = None
+                report["target_unreadable"] = True
+                if report["screen"] == "result":
+                    report["recommendation"] = {**rec, "action": "wait_result", "reason": "await visible result control"}
+                if report["screen"] == "popup_reward":
+                    line = _reward_line(v, report)
+                    if line is not None:
+                        report["planned_tap"] = {"label": line.text, "point": list(line.centre),
+                                                 "reason": "advance via visible reward message"}
+                        report.pop("target_unreadable")
+                if is_non_choice_dialogue and report.get("planned_tap") is None:
+                    if (line := _dialogue_line(v)) is not None:
+                        report["recommendation"] = {"action": "advance"}
+                        report["planned_tap"] = {
+                            "label": line.text,
+                            "point": list(line.centre),
+                            "reason": "advance dialogue via visible text line",
+                        }
+                        report.pop("target_unreadable", None)
+        elif tap is None and is_non_choice_dialogue:
+            if (line := _dialogue_line(v)) is not None:
+                report["recommendation"] = {"action": "advance"}
+                report["planned_tap"] = {
+                    "label": line.text,
+                    "point": list(line.centre),
+                    "reason": "advance dialogue via visible text line",
+                }
         # Compare the final grounded label, including a reward line that replaced
         # an unreadable control. A lingering confirmation cannot grant another copy.
         if report.get("planned_tap") and rec.get("action") in ("confirm_card", "dismiss_popup"):

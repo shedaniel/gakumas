@@ -9140,3 +9140,150 @@ def test_unreceipted_paid_upgrade_pick_never_confirms_while_free_upgrade_pick_st
     assert rep_free["screen"] == "upgrade_pick"
     assert rep_free["recommendation"]["action"] == "confirm_upgrade"
     assert rep_free["planned_tap"] is not None and rep_free["planned_tap"]["label"] == "強化"
+
+
+def test_event_choice_dim_fast_forward_dialogue_kept_and_guarded():
+    """Week 11 20261217-222202 shape: translucent dark `早送り` (`state="dim"`) stays anchored and passes guard."""
+    v = _view(
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("text", "イトマト", 0.12, 0.72, 0.25, 0.03),
+        _el("text", "さっきの電話、", 0.12, 0.76, 0.45, 0.03),
+        _el("text", "側で聞いていたでしょう？", 0.12, 0.80, 0.55, 0.03),
+        _el("button", "早送り", 0.80, 0.90, 0.16, 0.05, state="dim"),
+        ts=200.0,
+    )
+    assert not produce._anchored_tap(v, {"label": "早送り", "point": list(v.find("早送り").centre)})
+    assert produce._anchored_dialogue_control(v, {"label": "早送り", "point": list(v.find("早送り").centre)})
+
+    st = produce.ProduceState(run_id="w11-ff", week=11)
+    guard = ProduceGuard()
+    report = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st, 8, guard))
+    assert report["screen"] == "event_choice"
+    assert report["recommendation"] == {"action": "fast_forward"}
+    tap = report["planned_tap"]
+    assert tap is not None and tap["label"] == "早送り"
+    assert not report.get("target_unreadable")
+    el = produce._el_for_planned_tap(v, tap)
+    assert el.text == "早送り" and el.state == "dim"
+    audit = guard.check_tap(v, tap["label"], tap["reason"])
+    assert audit["decision"] == "allow"
+
+
+def test_event_choice_non_choice_dialogue_replaces_unanchored_skip_with_text_line():
+    """When `早送り`/`SKIP` are absent (only `AUTO` or no bottom bar), advance via verified dialogue body text."""
+    # 1. Legacy unanchored SKIP fallback from `AUTO` bottom bar is replaced by longest body text line.
+    with_auto = _view(
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("text", "イトマト", 0.12, 0.70, 0.25, 0.03),
+        _el("text", "さっきの電話、", 0.12, 0.75, 0.45, 0.03),
+        _el("text", "側で聞いていたでしょう？", 0.12, 0.80, 0.55, 0.03),
+        _el("button", "AUTO", 0.78, 0.90, 0.16, 0.05, state="dim"),
+        ts=201.0,
+    )
+    st = produce.ProduceState(run_id="w11-auto", week=11)
+    guard = ProduceGuard()
+    rep_auto = asyncio.run(produce._scout_live_scene(SimpleNamespace(), with_auto, st, 8, guard))
+    assert rep_auto["screen"] == "event_choice"
+    assert rep_auto["recommendation"] == {"action": "advance"}
+    assert not rep_auto.get("target_unreadable")
+    tap = rep_auto["planned_tap"]
+    assert tap is not None and tap["label"] == "側で聞いていたでしょう？"
+    assert produce._anchored_tap(with_auto, tap)
+    assert produce._el_for_planned_tap(with_auto, tap).text == "側で聞いていたでしょう？"
+    assert guard.check_tap(with_auto, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # 2. Top-bar `AUTO` (y < 0.88, where `scout_scene` returns `planned_tap=None`) also advances via body text.
+    top_auto = _view(
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("button", "AUTO", 0.78, 0.03, 0.16, 0.05, state="dim"),
+        _el("text", "イトマト", 0.12, 0.70, 0.25, 0.03),
+        _el("text", "さっきの電話、", 0.12, 0.75, 0.45, 0.03),
+        _el("text", "側で聞いていたでしょう？", 0.12, 0.80, 0.55, 0.03),
+        ts=202.0,
+    )
+    assert produce.scout_scene(top_auto, st, deals=8)["planned_tap"] is None
+    rep_plain = asyncio.run(produce._scout_live_scene(SimpleNamespace(), top_auto, st, 8, guard))
+    assert rep_plain["screen"] == "event_choice"
+    assert rep_plain["recommendation"] == {"action": "advance"}
+    assert rep_plain["planned_tap"] is not None
+    assert rep_plain["planned_tap"]["label"] == "側で聞いていたでしょう？"
+    assert produce._anchored_tap(top_auto, rep_plain["planned_tap"])
+
+
+def test_dialogue_control_and_advance_never_bypass_dim_or_danger_outside_safe_dialogue():
+    """Dim buttons on choice events, non-dialogue screens, dialogs, and danger screens remain strictly blocked."""
+    st = produce.ProduceState(run_id="w11-neg", week=11, p_points=200)
+    guard = ProduceGuard()
+
+    # 1. Event screen WITH choices (`ev.choices` non-empty) and a dim choice button -> blocked.
+    choice_with_dim = _view(
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("button", "体力回復+10", 0.12, 0.45, 0.76, 0.07, state="dim"),
+        _el("button", "好調+2", 0.12, 0.55, 0.76, 0.07, state="primary"),
+        _el("text", "どうする？", 0.12, 0.76, 0.40, 0.03),
+        ts=210.0,
+    )
+    dim_choice = choice_with_dim.find("体力回復+10")
+    assert not produce._anchored_tap(choice_with_dim, {"label": dim_choice.text, "point": list(dim_choice.centre)})
+    assert not produce._anchored_dialogue_control(choice_with_dim, {"label": dim_choice.text, "point": list(dim_choice.centre)})
+
+    only_dim_choice = _view(
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("button", "体力回復+10", 0.12, 0.45, 0.76, 0.07, state="dim"),
+        _el("button", "早送り", 0.80, 0.90, 0.16, 0.05, state="dim"),
+        _el("text", "側で聞いていたでしょう？", 0.12, 0.80, 0.55, 0.03),
+        ts=210.5,
+    )
+    rep_dim_choice = asyncio.run(produce._scout_live_scene(SimpleNamespace(), only_dim_choice, st, 8, guard))
+    assert rep_dim_choice["screen"] == "event_choice"
+    assert rep_dim_choice["parsed"]["choices"]
+    assert rep_dim_choice["planned_tap"] is None
+
+    # 2. Non-dialogue screens (`consult`, `setup_wizard`, `upgrade_pick`) with `state="dim"` buttons -> blocked.
+    consult_dim = _view(
+        _el("button", "相談", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("text", "所持Pポイント 200", 0.50, 0.06, 0.30, 0.03),
+        _el("button", "交換する", 0.55, 0.85, 0.30, 0.06, state="dim"),
+        _el("button", "早送り", 0.80, 0.90, 0.16, 0.05, state="dim"),
+        ts=211.0,
+    )
+    setup_dim = _view(
+        _el("text", "シナリオ選択", 0.10, 0.04, 0.30, 0.04),
+        _el("button", "定期公演『初』", 0.20, 0.35, 0.50, 0.06, state="secondary"),
+        _el("button", "次へ", 0.50, 0.88, 0.30, 0.06, state="dim"),
+        ts=212.0,
+    )
+    upgrade_dim = _view(
+        _el("button", "強化", 0.0, 0.02, 0.39, 0.04, state="secondary"),
+        _el("button", "キャンセル", 0.13, 0.88, 0.35, 0.06, state="dim"),
+        _el("button", "強化する", 0.52, 0.88, 0.35, 0.06, state="dim"),
+        ts=213.0,
+    )
+    for view, label in ((consult_dim, "交換する"), (consult_dim, "早送り"), (setup_dim, "次へ"), (upgrade_dim, "強化する")):
+        btn = next(e for e in view.elements if e.text == label)
+        assert not produce._anchored_tap(view, {"label": btn.text, "point": list(btn.centre)})
+    assert asyncio.run(produce._scout_live_scene(SimpleNamespace(), upgrade_dim, st, 8, guard))["planned_tap"] is None
+    assert asyncio.run(produce._scout_live_scene(SimpleNamespace(), consult_dim, st, 8, guard))["planned_tap"] is None
+
+    # 3. Dialogue screen with `v.dialog` open or danger text -> never bypasses `dim` or dialogue-line advance.
+    with_dialog = _view(
+        _el("dialog", "確認", 0.10, 0.25, 0.80, 0.30),
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("text", "側で聞いていたでしょう？", 0.12, 0.80, 0.55, 0.03),
+        _el("button", "早送り", 0.80, 0.90, 0.16, 0.05, state="dim"),
+        ts=214.0,
+    )
+    rep_dialog = asyncio.run(produce._scout_live_scene(SimpleNamespace(), with_dialog, st, 8, guard))
+    assert rep_dialog["planned_tap"] is None
+
+    with_danger = _view(
+        _el("button", "おでかけ", 0.04, 0.02, 0.22, 0.06, state="secondary"),
+        _el("text", "ジュエルを消費して回復しますか？", 0.12, 0.76, 0.65, 0.03),
+        _el("text", "側で聞いていたでしょう？", 0.12, 0.80, 0.55, 0.03),
+        _el("button", "早送り", 0.80, 0.90, 0.16, 0.05, state="dim"),
+        ts=215.0,
+    )
+    rep_danger = asyncio.run(produce._scout_live_scene(SimpleNamespace(), with_danger, st, 8, guard))
+    assert rep_danger["screen"] == "danger"
+    assert rep_danger["planned_tap"] is None
+    assert produce._dialogue_line(_view(_el("text", "ジュエルを消費", 0.12, 0.76, 0.45, 0.03))) is None
