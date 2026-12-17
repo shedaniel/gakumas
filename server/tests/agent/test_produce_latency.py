@@ -93,3 +93,42 @@ def test_consistent_omission_still_recovers(monkeypatch):
     monkeypatch.setattr(road,"nap",AsyncMock())
     got = asyncio.run(road.wait_ready(SimpleNamespace(road_produce=True),[]))
     assert reads.await_count == 4 and not got["hand_partial"] and road.same_battle_decision(hud,got)
+
+
+def test_between_step_latency_defaults_and_compact_save(tmp_path, monkeypatch):
+    import json
+    from gk.agent import actions, produce
+
+    monkeypatch.delenv("GK_TAP_RING_DELAY", raising=False)
+    assert actions.tap_ring_delay_s() == pytest.approx(0.05)
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "0")
+    assert actions.tap_ring_delay_s() == 0.0
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "0.12")
+    assert actions.tap_ring_delay_s() == pytest.approx(0.12)
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "-1")
+    assert actions.tap_ring_delay_s() == 0.0
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "not-a-number")
+    assert actions.tap_ring_delay_s() == pytest.approx(0.05)
+
+    assert produce.SETTLE_DIALOGUE_S == pytest.approx(0.15)
+    assert produce.SETTLE_FAST_S == pytest.approx(0.18)
+    assert produce.SETTLE_MODERATE_S == pytest.approx(0.45)
+
+    st = produce.ProduceState("compact-save", idol="葛城リーリヤ【Agitato】", plan="センス", p_points=120)
+    out_path = produce.save_run(tmp_path, st, {"step": 1, "screen": "week_schedule"})
+    raw_text = out_path.read_text(encoding="utf-8")
+    assert "\n  " not in raw_text
+    loaded = produce.ProduceState.from_dict(json.loads(raw_text))
+    assert loaded.run_id == st.run_id and loaded.p_points == 120
+
+    # `_plan_tokubetsu_shido` uses `deals` directly when `terminal_version > 0`, and `max(128, deals)` otherwise.
+    cs = SimpleNamespace(is_customize_confirm=True, is_exit_confirm=False)
+    st_legacy = produce.ProduceState("legacy-tr", terminal_version=0, p_points=100)
+    rep_legacy = {"parsed": {}}
+    produce._plan_tokubetsu_shido(SimpleNamespace(elements=[]), cs, st_legacy, rep_legacy, deals=16, frame=None, pending=None)
+    assert rep_legacy["parsed"]["training"]["deals"] == 128
+
+    st_term = produce.ProduceState("term-tr", terminal_version=1, p_points=100)
+    rep_term = {"parsed": {}}
+    produce._plan_tokubetsu_shido(SimpleNamespace(elements=[]), cs, st_term, rep_term, deals=16, frame=None, pending=None)
+    assert rep_term["parsed"]["training"]["deals"] == 16

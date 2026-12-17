@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -140,8 +141,28 @@ def is_photo_select_screen(v: View) -> bool:
     return len(find_photo_cells(v)) >= 2 and ("端末保存" in comp or "アルバム保存" in comp)
 
 
+def _photo_grid_y_bounds(v: View) -> tuple[float, float]:
+    """Derive vertical bounds of the photo thumbnail grid from detected header/footer anchors."""
+    top_anchors = [
+        e.box[1] + e.box[3]
+        for e in v.elements
+        if any(tok in _clean(e.text) for tok in ("メモリーにするフォト", "このフォトをアルバムに保存"))
+    ]
+    bot_anchors = [
+        e.box[1]
+        for e in v.elements
+        if _clean(e.text) in ("端末保存", "アルバム保存", "次へ", "決定", "決定する")
+    ]
+    y_min = max(top_anchors) if top_anchors else 0.0
+    y_max = min(bot_anchors) if bot_anchors else 1.0
+    if y_max <= y_min:
+        return 0.0, 1.0
+    return y_min, y_max
+
+
 def find_photo_cells(v: View) -> list[tuple[El, tuple[float, float]]]:
     """Locate sorted `(badge_el, tap_point)` pairs for `自動撮影` photo thumbnails without fixed coords."""
+    y_min, y_max = _photo_grid_y_bounds(v)
     raw: list[El] = []
     for e in v.elements:
         if e.kind not in ("button", "text"):
@@ -150,7 +171,7 @@ def find_photo_cells(v: View) -> list[tuple[El, tuple[float, float]]]:
         if not ct:
             continue
         if any(tok in ct for tok in _PHOTO_BADGE_TOKENS) or (
-            ("自動撮" in ct or "自動摄" in ct) and 0.25 <= e.centre[1] <= 0.80
+            ("自動撮" in ct or "自動摄" in ct) and y_min <= e.centre[1] <= y_max
         ):
             raw.append(e)
 
@@ -495,10 +516,78 @@ def assess_reroll_confirm_safety(v: View) -> tuple[bool, str, str]:
     return False, "", f"unrecognized or unverified cost on 再生成 modal: {joined[:160]!r}"
 
 
+_BOTTOM_FOOTER_LABELS: tuple[str, ...] = (
+    "次へ",
+    "決定",
+    "決定する",
+    "終了",
+    "完了",
+    "再生成",
+    "メモリー再生成",
+    "メモリー一覧",
+    "メモリーー覧",
+)
+
+
+def _content_anchor_floor_y(v: View) -> float | None:
+    """Derive the lowest bottom edge of detected header/tab/content anchors above bottom action controls."""
+    anchors: list[float] = []
+    for e in v.elements:
+        ct = _clean(e.text)
+        if not ct:
+            continue
+        if (
+            any(
+                tok in ct
+                for tok in (
+                    "メモリーにするフォト",
+                    "このフォトをアルバムに保存",
+                    "獲得可能スキルカード",
+                    "アビリティ",
+                    "再生成前",
+                    "再生成後",
+                    "獲得するメモリーを選択",
+                )
+            )
+            or ct in ("プロデュース", "ステージ")
+            or any(tok in ct for tok in _PHOTO_BADGE_TOKENS)
+            or re.search(r"再生成\d+回目", ct)
+        ):
+            anchors.append(e.box[1] + e.box[3])
+    return max(anchors) if anchors else None
+
+
+def _bottom_action_top_y(v: View, *, upper_anchor: El | None = None) -> float:
+    """Derive the top edge of bottom footer controls relative to detected buttons/carousel anchors."""
+    upper_y = (upper_anchor.box[1] + upper_anchor.box[3]) if upper_anchor is not None else 0.0
+    footer_tops: list[float] = []
+    carousel = _reroll_carousel_anchor(v)
+    if carousel is not None and carousel.box[1] > upper_y:
+        footer_tops.append(carousel.box[1])
+    for e in v.elements:
+        if e.box[1] <= upper_y:
+            continue
+        ct = _clean(e.text).lstrip("→>＞ ")
+        if not ct:
+            continue
+        if ct in _BOTTOM_FOOTER_LABELS or re.search(r"あと\s*\d+\s*回", ct):
+            footer_tops.append(e.box[1])
+    if footer_tops:
+        return min(footer_tops)
+    fallback = [
+        e.box[1]
+        for e in v.elements
+        if e.kind in ("button", "icon") and e.box[1] > upper_y
+    ]
+    return max(fallback) if fallback else 1.0
+
+
 async def _next_button(r: Run, v: View) -> El | None:
     btn = _find_button(v, ("次へ", "終了", "完了", "次"))
-    if btn is not None and "履歴" not in _clean(btn.text) and btn.centre[1] >= 0.72:
-        return btn
+    if btn is not None and "履歴" not in _clean(btn.text):
+        floor_y = _content_anchor_floor_y(v)
+        if floor_y is None or btn.centre[1] >= floor_y:
+            return btn
     if hasattr(r, "frame") and not v.dialog:
         box = contest.orange_button(await r.frame())
         if box is not None:
@@ -506,19 +595,9 @@ async def _next_button(r: Run, v: View) -> El | None:
     return None
 
 
-async def _dump_scene_and_frame(
-    r: Run,
-    v: View,
-    stem: str,
-    *,
-    extra: dict[str, Any] | None = None,
-) -> Path:
-    img_path = ARTIFACT_DIR / f"{stem}.jpg"
-    json_path = ARTIFACT_DIR / f"{stem}.json"
-    frame = await r.frame() if hasattr(r, "frame") else None
-    if frame is not None:
-        cv2.imwrite(str(img_path), frame)
-    payload: dict[str, Any] = {
+def view_to_payload(v: View, stem: str = "memory") -> dict[str, Any]:
+    """Serialize a `View` into the standard memory dump payload shape."""
+    return {
         "stem": stem,
         "ts": v.ts,
         "elements": [
@@ -533,17 +612,41 @@ async def _dump_scene_and_frame(
         ],
         "texts": _all_texts(v),
     }
+
+
+async def _dump_scene_and_frame(
+    r: Run,
+    v: View,
+    stem: str,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> Path:
+    img_path = ARTIFACT_DIR / f"{stem}.jpg"
+    json_path = ARTIFACT_DIR / f"{stem}.json"
+    frame = await r.frame() if hasattr(r, "frame") else None
+    if frame is not None:
+        cv2.imwrite(str(img_path), frame)
+    payload = view_to_payload(v, stem=stem)
     if frame is not None and getattr(getattr(r, "service", None), "reader", None) is not None:
         h, w = frame.shape[:2]
         # Re-OCR upper header, card detail, and ability list using anchor bounds if available.
         tab_el = _find_button(v, ("プロデュース", "ステージ"))
         ab_el = next((e for e in v.elements if "アビリティ" in _clean(e.text)), None)
-        bot_btns = [e for e in v.elements if e.centre[1] >= 0.80 and e.kind in ("button", "icon")]
-        bot_y = min((e.box[1] for e in bot_btns), default=0.84)
+        bot_y = _bottom_action_top_y(v, upper_anchor=ab_el or tab_el)
         regions: dict[str, tuple[int, int, int, int, int]] = {}
         if tab_el is not None:
-            hy = max(0, int((tab_el.box[1] - 0.12) * h))
-            regions["header"] = (0, hy, w, max(24, int(0.11 * h)), 2)
+            above_tab = [
+                e for e in v.elements
+                if e.box[1] + e.box[3] <= tab_el.box[1] + 0.005 and _clean(e.text)
+            ]
+            if above_tab:
+                hy0_norm = min(e.box[1] for e in above_tab)
+                hy0_norm = max(hy0_norm, tab_el.box[1] - max(3.0 * tab_el.box[3], 0.11))
+            else:
+                hy0_norm = max(0.0, tab_el.box[1] - 3.0 * tab_el.box[3])
+            hy = max(0, int(hy0_norm * h))
+            hh = max(24, int((tab_el.box[1] - hy0_norm) * h))
+            regions["header"] = (0, hy, w, hh, 2)
             cy0 = int((tab_el.box[1] + tab_el.box[3]) * h)
             cy1 = int((ab_el.box[1] if ab_el is not None else bot_y) * h)
             if cy1 > cy0 + 20:
@@ -568,17 +671,56 @@ async def _dump_scene_and_frame(
     return json_path
 
 
-async def _capture_memory_bundle(r: Run, v: View, prefix: str) -> View:
-    """Save primary screenshot + OCR dump, scrolled ability list, and optional ステージ tab."""
+def _load_dumped_or_view(stem: str, v: View) -> dict[str, Any]:
+    path = ARTIFACT_DIR / f"{stem}.json"
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("ts") == v.ts:
+                return data
+        except (OSError, ValueError):
+            pass
+    return view_to_payload(v, stem=stem)
+
+
+async def _capture_memory_bundle(
+    r: Run,
+    v: View,
+    prefix: str,
+    *,
+    guard: produce_guard.ProduceGuard | None = None,
+    bundle_out: dict[str, dict[str, Any]] | None = None,
+) -> View:
+    """Save primary screenshot + OCR dump, scrolled ability list, and ステージ tab (including on comparison)."""
     await _dump_scene_and_frame(r, v, prefix)
+    if bundle_out is not None:
+        bundle_out["main"] = _load_dumped_or_view(prefix, v)
     ab_el = next((e for e in v.elements if "アビリティ" in _clean(e.text)), None)
     if ab_el is not None and hasattr(r, "frame") and hasattr(r, "wheel"):
         frame = await r.frame()
         h, w = frame.shape[:2]
-        bot_btns = [e for e in v.elements if e.centre[1] >= 0.80 and e.kind in ("button", "icon")]
-        bot_y = min((e.box[1] for e in bot_btns), default=0.84)
-        px = w * 0.5
-        py = max(h * 0.30, min(h * (bot_y - 0.04), h * (ab_el.centre[1] + 0.06)))
+        bot_y = _bottom_action_top_y(v, upper_anchor=ab_el)
+        ab_bottom = ab_el.box[1] + ab_el.box[3]
+        prod_tab = _find_button(v, ("プロデュース",))
+        stage_tab = _find_button(v, ("ステージ",))
+        if prod_tab is not None and stage_tab is not None:
+            px_norm = 0.5 * (
+                min(prod_tab.box[0], stage_tab.box[0])
+                + max(prod_tab.box[0] + prod_tab.box[2], stage_tab.box[0] + stage_tab.box[2])
+            )
+        else:
+            row_xs = [
+                e.centre[0]
+                for e in v.elements
+                if ab_bottom <= e.centre[1] < bot_y and e.box[2] >= 0.4
+            ]
+            px_norm = row_xs[0] if row_xs else 0.5
+        if bot_y > ab_bottom + 0.02:
+            py_norm = ab_bottom + 0.45 * (bot_y - ab_bottom)
+        else:
+            py_norm = min(0.95, ab_bottom + ab_el.box[3])
+        px = w * max(0.1, min(0.9, px_norm))
+        py = h * max(0.05, min(0.95, py_norm))
         await r.wheel(px, py, 6)
         await asyncio.sleep(0.5)
         v_scroll = await r.scene(what=f"scrolled {prefix} abilities")
@@ -588,25 +730,37 @@ async def _capture_memory_bundle(r: Run, v: View, prefix: str) -> View:
                 report=produce_guard.classify_danger(v_scroll),
             )
         await _dump_scene_and_frame(r, v_scroll, f"{prefix}_scroll")
+        if bundle_out is not None:
+            bundle_out["scroll"] = _load_dumped_or_view(f"{prefix}_scroll", v_scroll)
         await r.wheel(px, py, -8)
         await asyncio.sleep(0.5)
         v = await r.scene(what=f"restored {prefix} view")
 
     stage_tab = _find_button(v, ("ステージ",))
     prod_tab = _find_button(v, ("プロデュース",))
-    if stage_tab is not None and prod_tab is not None and not v.dialog and not has_reroll_comparison(v):
-        produce_guard.check_tap(v, stage_tab.text, f"inspect {prefix} ステージ tab")
-        await r.tap(stage_tab, f"inspect {prefix} ステージ tab")
+    if (
+        stage_tab is not None
+        and prod_tab is not None
+        and not v.dialog
+        and abs(stage_tab.centre[1] - prod_tab.centre[1]) <= 0.05
+        and not produce_guard.classify_danger(v).dangerous
+    ):
+        await _guarded_tap(r, v, stage_tab, f"inspect {prefix} ステージ tab", guard=guard)
         v_stage = await r.scene(
             lambda nv: nv.ts > v.ts and not _is_loading_or_waiting(nv),
             what=f"{prefix} ステージ tab",
         )
         if not produce_guard.classify_danger(v_stage).dangerous:
             await _dump_scene_and_frame(r, v_stage, f"{prefix}_stage")
+            if bundle_out is not None:
+                bundle_out["stage"] = _load_dumped_or_view(f"{prefix}_stage", v_stage)
         prod_back = _find_button(v_stage, ("プロデュース",))
-        if prod_back is not None and not produce_guard.classify_danger(v_stage).dangerous:
-            produce_guard.check_tap(v_stage, prod_back.text, f"return to {prefix} プロデュース tab")
-            await r.tap(prod_back, f"return to {prefix} プロデュース tab")
+        if (
+            prod_back is not None
+            and not v_stage.dialog
+            and not produce_guard.classify_danger(v_stage).dangerous
+        ):
+            await _guarded_tap(r, v_stage, prod_back, f"return to {prefix} プロデュース tab", guard=guard)
             v = await r.scene(
                 lambda nv: nv.ts > v_stage.ts and not _is_loading_or_waiting(nv),
                 what=f"{prefix} プロデュース tab",
@@ -614,8 +768,17 @@ async def _capture_memory_bundle(r: Run, v: View, prefix: str) -> View:
     return v
 
 
-async def _guarded_tap(r: Run, v: View, el: El, reason: str, *, point: tuple[float, float] | None = None,
-                       hold: float | None = None, allow_cancel: bool = False) -> None:
+async def _guarded_tap(
+    r: Run,
+    v: View,
+    el: El,
+    reason: str,
+    *,
+    guard: produce_guard.ProduceGuard | None = None,
+    point: tuple[float, float] | None = None,
+    hold: float | None = None,
+    allow_cancel: bool = False,
+) -> None:
     report = produce_guard.classify_danger(v)
     if report.dangerous and not allow_cancel:
         raise produce_guard.GuardBlocked(
@@ -625,8 +788,17 @@ async def _guarded_tap(r: Run, v: View, el: El, reason: str, *, point: tuple[flo
             tap_reason=reason,
             report=report,
         )
-    produce_guard.check_tap(v, el.text, reason, allow_cancel=allow_cancel)
-    await r.tap(el, reason, point=point, hold=hold)
+    if guard is not None:
+        guard.check_tap(v, el.text, reason, allow_cancel=allow_cancel)
+    else:
+        produce_guard.check_tap(v, el.text, reason, allow_cancel=allow_cancel)
+    if hold is not None:
+        try:
+            await r.tap(el, reason, point=point, hold=hold)
+            return
+        except TypeError:
+            pass
+    await r.tap(el, reason, point=point)
 
 
 async def _safe_home(r: Run) -> View:
@@ -860,12 +1032,1159 @@ def _find_choice_option(v: View, target_label: str) -> El | None:
     return cands[0]
 
 
+PRODUCE_EV_TIE_MARGIN = 120.0
+
+_RARITY_PRODUCE_EV: dict[str, float] = {
+    "SSR": 420.0,
+    "SR": 200.0,
+    "R": 70.0,
+    "N": 0.0,
+    "": 0.0,
+}
+_RARITY_STAGE_SCORE: dict[str, float] = {
+    "SSR": 60.0,
+    "SR": 35.0,
+    "R": 15.0,
+    "N": 5.0,
+    "": 5.0,
+}
+_ABILITY_NOISE_TOKENS: frozenset[str] = frozenset({
+    "アビリティ",
+    "プロデュース",
+    "ステージ",
+    "次へ",
+    "決定",
+    "再生成",
+    "メモリー一覧",
+    "メモリーー覧",
+    "メモリー変換",
+    "プロデュース履歴",
+})
+
+
+def _card_db_safe() -> dict[str, dict[str, Any]]:
+    try:
+        from gk.exam import rulelang
+
+        return rulelang.card_db()
+    except Exception:
+        return {}
+
+
+def _canonical_card_info(raw_name: str, *, plan: str = "") -> tuple[str, str, bool, bool]:
+    """Return `(canonical_name, rarity, upgraded, is_basic_or_trouble)` for an OCR card label."""
+    cleaned = _clean(raw_name).replace("＋", "+").strip()
+    if not cleaned:
+        return "", "", False, False
+    upgraded = "+" in cleaned
+    db = _card_db_safe()
+    canon = cleaned
+    try:
+        from gk.exam import resolve
+
+        snapped = resolve.rules_canonical("card", cleaned, plan=plan or None)
+        if snapped:
+            canon = snapped
+            upgraded = upgraded or canon.endswith("+")
+    except Exception:
+        pass
+    entry = db.get(canon) or db.get(canon.rstrip("+")) or db.get(cleaned) or db.get(cleaned.rstrip("+")) or {}
+    rarity = str(entry.get("rarity") or "").upper()
+    card_type = str(entry.get("type") or "").lower()
+    is_basic_or_trouble = (
+        card_type == "trouble"
+        or "の基本" in canon
+        or "眠気" in canon
+        or "トラブル" in canon
+    )
+    return canon, rarity, upgraded, is_basic_or_trouble
+
+
+def load_artifact_bundle(prefix: str, *, artifact_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load dumped `{prefix}.json`, `{prefix}_scroll.json`, and `{prefix}_stage.json` if present."""
+    root = artifact_dir or ARTIFACT_DIR
+    out: dict[str, dict[str, Any]] = {}
+    for key, suffix in (("main", ""), ("scroll", "_scroll"), ("stage", "_stage")):
+        path = root / f"{prefix}{suffix}.json"
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    out[key] = data
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def _payload_elements(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, View):
+        return view_to_payload(payload)["elements"]
+    if isinstance(payload, Mapping):
+        els = payload.get("elements")
+        if isinstance(els, list):
+            return [e for e in els if isinstance(e, Mapping)]
+    return []
+
+
+def _payload_regions_ocr(payload: Any) -> dict[str, list[str]]:
+    if isinstance(payload, Mapping):
+        raw = payload.get("regions_ocr")
+        if isinstance(raw, Mapping):
+            return {
+                str(k): [_clean(str(item)) for item in v if _clean(str(item))]
+                for k, v in raw.items()
+                if isinstance(v, list)
+            }
+    return {}
+
+
+def _extract_produce_card(main_payload: Any, *, plan: str = "") -> tuple[str, str, bool, str]:
+    """Extract `(produce_card_name, rarity, upgraded, phase)` from a memory プロデュース tab."""
+    els = _payload_elements(main_payload)
+    head = next((e for e in els if "獲得可能" in _clean(str(e.get("text") or ""))), None)
+    ab = next((e for e in els if "アビリティ" in _clean(str(e.get("text") or ""))), None)
+    phase = ""
+    card_name = ""
+    if head is not None:
+        hb = head.get("box") or [0.0, 0.0, 0.0, 0.0]
+        hy = float(hb[1])
+        hh = float(hb[3])
+        ab_y = float((ab.get("box") or [0.0, 1.0, 0.0, 0.0])[1]) if ab is not None else hy + 0.30
+        for e in els:
+            ct = _clean(str(e.get("text") or ""))
+            eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+            ey = float(eb[1])
+            if abs(ey - hy) <= max(0.04, 2.0 * hh):
+                if "開始時" in ct:
+                    phase = "start"
+                elif "中間" in ct or "後に獲得" in ct or "オーディション" in ct:
+                    phase = "midterm"
+        # Prefer text right of the card icon below 獲得可能スキルカード, then tile label.
+        text_cands: list[tuple[float, str]] = []
+        tile_cands: list[tuple[float, str]] = []
+        for e in els:
+            kind = str(e.get("kind") or "")
+            ct = _clean(str(e.get("text") or ""))
+            if not ct:
+                continue
+            eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+            ex, ey = float(eb[0]), float(eb[1])
+            if not (hy + 0.005 <= ey < ab_y):
+                continue
+            if kind == "tile":
+                tile_cands.append((ey, ct))
+            elif kind in ("text", "button") and ex >= 0.20:
+                if any(
+                    skip in ct
+                    for skip in ("獲得可能", "のみ", "レッスン中", "中間", "後に獲得", "開始時", "重複", "消費", "ターン", "元気", "集中", "好調", "好印象", "やる気", "パラメータ")
+                ):
+                    continue
+                if len(ct) >= 2 and not re.fullmatch(r"[A-Za-z0-9←→+\-]+", ct):
+                    text_cands.append((ey, ct))
+        if text_cands:
+            text_cands.sort(key=lambda item: item[0])
+            card_name = text_cands[0][1]
+        elif tile_cands:
+            tile_cands.sort(key=lambda item: item[0])
+            card_name = tile_cands[0][1]
+
+    if not card_name:
+        regions = _payload_regions_ocr(main_payload)
+        for line in regions.get("card") or ():
+            if any(
+                skip in line
+                for skip in ("獲得可能", "のみ", "レッスン中", "中間", "後に獲得", "開始時", "重複", "消費", "ターン", "元気", "集中", "好調", "好印象", "やる気")
+            ):
+                continue
+            if len(line) >= 2:
+                card_name = line
+                break
+        for line in regions.get("card") or ():
+            if not phase:
+                if "開始時" in line:
+                    phase = "start"
+                elif "中間" in line or "後に獲得" in line:
+                    phase = "midterm"
+
+    canon, rarity, upgraded, _ = _canonical_card_info(card_name, plan=plan)
+    return canon, rarity, upgraded, phase
+
+
+def _collect_ability_texts(payload: Any) -> list[str]:
+    """Collect cleaned ability text lines below `アビリティ` (and `regions_ocr['abilities']`)."""
+    els = _payload_elements(payload)
+    ab = next((e for e in els if "アビリティ" in _clean(str(e.get("text") or ""))), None)
+    tab = next((e for e in els if _clean(str(e.get("text") or "")) in ("プロデュース", "ステージ")), None)
+    upper_y = (
+        float(ab["box"][1]) + float(ab["box"][3])
+        if ab is not None and isinstance(ab.get("box"), list) and len(ab["box"]) >= 4
+        else (
+            float(tab["box"][1]) + float(tab["box"][3])
+            if tab is not None and isinstance(tab.get("box"), list) and len(tab["box"]) >= 4
+            else 0.0
+        )
+    )
+    footer_y = 1.0
+    for e in els:
+        ct = _clean(str(e.get("text") or "")).lstrip("→>＞ ")
+        eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+        ey = float(eb[1])
+        if ey <= upper_y:
+            continue
+        if ct in ("次へ", "決定", "決定する", "終了", "完了") or re.search(r"再生成\d+回目", ct):
+            footer_y = min(footer_y, ey)
+
+    rows: list[tuple[float, float, str]] = []
+    for e in els:
+        kind = str(e.get("kind") or "")
+        if kind not in ("text", "button", "icon"):
+            continue
+        ct = _clean(str(e.get("text") or ""))
+        if not ct or ct in _ABILITY_NOISE_TOKENS or re.search(r"再生成\d+回目|あと\s*\d+\s*回", ct):
+            continue
+        eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+        ex, ey = float(eb[0]), float(eb[1])
+        if upper_y - 0.005 <= ey < footer_y - 0.005:
+            rows.append((ey, ex, ct))
+    rows.sort(key=lambda item: (round(item[0] / 0.025), item[1]))
+    lines: list[str] = []
+    cur_y: float | None = None
+    cur_parts: list[str] = []
+    for ey, _ex, ct in rows:
+        if cur_y is None or abs(ey - cur_y) <= 0.022:
+            cur_parts.append(ct)
+            cur_y = ey if cur_y is None else cur_y
+        else:
+            lines.append("".join(cur_parts))
+            cur_parts = [ct]
+            cur_y = ey
+    if cur_parts:
+        lines.append("".join(cur_parts))
+
+    # Stitch wrapped continuation lines (e.g. `...開始` + `時、40%の確率で` + `集中+1`).
+    stitched: list[str] = []
+    for line in lines:
+        if stitched and (
+            line.startswith(("時、", "時,", "確率で", "元気+", "集中+", "好調", "好印象", "やる気", "体力", "パラメータ"))
+            or stitched[-1].endswith(("開始", "終了", "確率で", "の確率"))
+        ):
+            stitched[-1] = stitched[-1] + line
+        else:
+            stitched.append(line)
+
+    for reg_line in _payload_regions_ocr(payload).get("abilities") or ():
+        if reg_line in _ABILITY_NOISE_TOKENS or re.search(r"再生成\d+回目|あと\s*\d+\s*回", reg_line):
+            continue
+        if reg_line not in stitched:
+            stitched.append(reg_line)
+    return stitched
+
+
+def _extract_stage_info(stage_payload: Any, *, plan: str = "") -> dict[str, Any]:
+    """Extract stage skill cards, upgraded/custom counts, power, and stats from a ステージ tab dump."""
+    els = _payload_elements(stage_payload)
+    if not els:
+        return {"cards": [], "power": None, "stats": {}}
+
+    card_head = next((e for e in els if "スキルカード" in _clean(str(e.get("text") or ""))), None)
+    item_head = next((e for e in els if "Pアイテム" in _clean(str(e.get("text") or ""))), None)
+    power: int | None = None
+    stats: dict[str, int] = {}
+
+    # Stage total power (4-6 digits above tabs/stats).
+    tab = next((e for e in els if _clean(str(e.get("text") or "")) in ("プロデュース", "ステージ")), None)
+    tab_y = float((tab.get("box") or [0.0, 0.5, 0.0, 0.0])[1]) if tab is not None else 0.5
+    for e in els:
+        ct = _clean(str(e.get("text") or "")).replace(",", "")
+        eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+        if float(eb[1]) < tab_y and re.fullmatch(r"\d{4,6}", ct):
+            power = int(ct)
+            break
+
+    # Stage stats (ボーカル / ダンス / ビジュアル / 体力) positioned below their labels.
+    stat_labels = {
+        "vo": ("ボーカル",),
+        "da": ("ダンス",),
+        "vi": ("ビジュアル",),
+        "stamina": ("体力",),
+    }
+    label_boxes: dict[str, list[float]] = {}
+    for key, toks in stat_labels.items():
+        for e in els:
+            ct = _clean(str(e.get("text") or ""))
+            eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+            if any(t in ct for t in toks) and float(eb[1]) > tab_y:
+                if item_head is None or float(eb[1]) < float((item_head.get("box") or [0.0, 1.0, 0.0, 0.0])[1]):
+                    label_boxes[key] = [float(x) for x in eb]
+                    break
+    for key, lb in label_boxes.items():
+        lcx = lb[0] + 0.5 * lb[2]
+        ly_bot = lb[1] + lb[3]
+        best_val: tuple[float, int] | None = None
+        for e in els:
+            ct = _clean(str(e.get("text") or "")).replace(",", "")
+            if not re.fullmatch(r"\d{1,5}", ct):
+                continue
+            eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+            ecx = float(eb[0]) + 0.5 * float(eb[2])
+            ecy = float(eb[1]) + 0.5 * float(eb[3])
+            if abs(ecx - lcx) <= 0.12 and lb[1] - 0.01 <= ecy <= ly_bot + 0.06:
+                dist = abs(ecx - lcx) + abs(ecy - ly_bot)
+                if best_val is None or dist < best_val[0]:
+                    best_val = (dist, int(ct))
+        if best_val is not None:
+            stats[key] = best_val[1]
+
+    cards: list[dict[str, Any]] = []
+    if card_head is not None:
+        ch_box = card_head.get("box") or [0.0, 0.0, 0.0, 0.0]
+        cy0 = float(ch_box[1]) + float(ch_box[3])
+        footer_y = 1.0
+        for e in els:
+            ct = _clean(str(e.get("text") or "")).lstrip("→>＞ ")
+            eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
+            if float(eb[1]) > cy0 and (ct in _BOTTOM_FOOTER_LABELS or re.search(r"再生成\d+回目|あと\s*\d+\s*回", ct)):
+                footer_y = min(footer_y, float(eb[1]))
+
+        real_tiles = [
+            e
+            for e in els
+            if str(e.get("kind") or "") == "tile"
+            and str(e.get("state") or "") != "inferred"
+            and isinstance(e.get("box"), list)
+            and len(e["box"]) >= 4
+            and float(e["box"][1]) >= cy0 - 0.01
+            and float(e["box"][1]) < footer_y
+            and float(e["box"][2]) >= 0.14
+        ]
+        labels = [
+            e
+            for e in els
+            if str(e.get("kind") or "") in ("text", "button", "icon")
+            and isinstance(e.get("box"), list)
+            and len(e["box"]) >= 4
+            and float(e["box"][1]) >= cy0 - 0.01
+            and float(e["box"][1]) < footer_y
+            and _clean(str(e.get("text") or "")) not in _ABILITY_NOISE_TOKENS
+            and not re.search(r"再生成\d+回目|あと\s*\d+\s*回", _clean(str(e.get("text") or "")))
+        ]
+        badges = [
+            e
+            for e in els
+            if str(e.get("kind") or "") == "badge"
+            and isinstance(e.get("box"), list)
+            and len(e["box"]) >= 4
+            and float(e["box"][1]) >= cy0 - 0.01
+        ]
+
+        # Match each real tile to its printed label (splitting merged `A+B+` labels across adjacent tiles).
+        for tile in sorted(real_tiles, key=lambda t: (round(float(t["box"][1]) / 0.06), float(t["box"][0]))):
+            tx, ty, tw, th = (float(x) for x in tile["box"][:4])
+            tcx = tx + 0.5 * tw
+            tile_text = _clean(str(tile.get("text") or ""))
+            matched_label = ""
+            upgraded = "+" in tile_text
+            for lbl in labels:
+                lx, ly, lw, lh = (float(x) for x in lbl["box"][:4])
+                ltext = _clean(str(lbl.get("text") or "")).replace("＋", "+")
+                if not ltext or ltext.isdigit():
+                    continue
+                is_below = (ty + th - 0.015) <= ly <= (ty + th + 0.055)
+                is_icon_on = str(lbl.get("kind") or "") == "icon" and (ty - 0.02 <= ly <= ty + th + 0.02) and abs((lx + 0.5 * lw) - tcx) <= 0.08
+                if not (is_below or is_icon_on):
+                    continue
+                if len(ltext.rstrip("+")) < 2:
+                    if "+" in ltext and tx - 0.04 <= lx + 0.5 * lw <= tx + tw + 0.04:
+                        upgraded = True
+                    continue
+                if lw <= 1.35 * tw:
+                    if tx - 0.04 <= lx + 0.5 * lw <= tx + tw + 0.04:
+                        matched_label = ltext
+                        break
+                else:
+                    if lx - 0.04 <= tcx <= lx + lw + 0.04:
+                        parts = [p.strip() for p in re.split(r"(?<=\+)", ltext) if p.strip()]
+                        if len(parts) > 1:
+                            idx = min(len(parts) - 1, max(0, int((tcx - lx) / max(1e-6, lw / len(parts)))))
+                            matched_label = parts[idx]
+                        else:
+                            matched_label = ltext
+                        break
+
+            raw_name = matched_label or tile_text
+            if "+" in matched_label:
+                upgraded = True
+            canon, rarity, canon_up, is_basic = _canonical_card_info(raw_name, plan=plan)
+            upgraded = upgraded or canon_up
+            # Detect customization badge in top-right quadrant of the tile or explicit custom text/badge.
+            customized = bool(tile.get("customized")) or any(
+                (tx + 0.50 * tw) <= (float(b["box"][0]) + 0.5 * float(b["box"][2])) <= (tx + tw + 0.03)
+                and (ty - 0.01) <= (float(b["box"][1]) + 0.5 * float(b["box"][3])) <= (ty + 0.45 * th)
+                for b in badges
+            )
+            cards.append({
+                "name": canon or raw_name,
+                "rarity": rarity,
+                "upgraded": upgraded,
+                "customized": customized,
+                "is_basic_or_trouble": is_basic,
+            })
+
+        # Fallback when stage screenshot has OCR card labels but no tile detections (e.g. lightweight synthetic tests).
+        if not cards:
+            for lbl in labels:
+                ltext = _clean(str(lbl.get("text") or "")).replace("＋", "+")
+                if not ltext or len(ltext.rstrip("+")) < 2 or ltext.isdigit():
+                    continue
+                for part in [p.strip() for p in re.split(r"(?<=\+)", ltext) if p.strip()]:
+                    canon, rarity, up, is_basic = _canonical_card_info(part, plan=plan)
+                    if canon:
+                        cards.append({
+                            "name": canon,
+                            "rarity": rarity,
+                            "upgraded": up or ("+" in part),
+                            "customized": False,
+                            "is_basic_or_trouble": is_basic,
+                        })
+
+    return {"cards": cards, "power": power, "stats": stats}
+
+
+def extract_memory_profile(bundle: Mapping[str, Any], *, plan: str = "") -> dict[str, Any]:
+    """Extract structured Produce & ステージ profile from a captured memory bundle (`main`, `scroll`, `stage`)."""
+    main_payload = bundle.get("main") if "main" in bundle else bundle
+    scroll_payload = bundle.get("scroll")
+    stage_payload = bundle.get("stage")
+
+    produce_card, produce_rarity, produce_upgraded, phase = _extract_produce_card(main_payload, plan=plan)
+    ability_lines: list[str] = []
+    for src in (main_payload, scroll_payload):
+        if src is None:
+            continue
+        for line in _collect_ability_texts(src):
+            if line not in ability_lines:
+                ability_lines.append(line)
+    # Drop truncated lines that are strict prefixes of a fuller scrolled reading.
+    ability_lines = [
+        line
+        for line in ability_lines
+        if not any(other != line and other.startswith(line) for other in ability_lines)
+    ]
+
+    joined_ab = "\n".join(ability_lines)
+    init_p_points = 0
+    for m in re.finditer(r"初期Pポイント\+(\d+)", joined_ab):
+        init_p_points = max(init_p_points, int(m.group(1)))
+
+    param_bonuses: dict[tuple[str, float], float] = {}
+    for m in re.finditer(r"(ボーカル|ダンス|ビジュアル)?パラメータボーナス\+(\d+(?:\.\d+)?)%", joined_ab):
+        stat = m.group(1) or "all"
+        val = float(m.group(2))
+        param_bonuses[(stat, val)] = val
+
+    sp_rates: dict[tuple[str, float], float] = {}
+    for m in re.finditer(r"(ボーカル|ダンス|ビジュアル)?SPレッスン発生率\+(\d+(?:\.\d+)?)%", joined_ab):
+        stat = m.group(1) or "all"
+        val = float(m.group(2))
+        sp_rates[(stat, val)] = val
+
+    init_stats: dict[tuple[str, int], int] = {}
+    for m in re.finditer(r"初期(ボーカル|ダンス|ビジュアル)上昇\+(\d+)", joined_ab):
+        stat = m.group(1)
+        val = int(m.group(2))
+        init_stats[(stat, val)] = val
+
+    triggers: list[dict[str, Any]] = []
+    seen_triggers: set[tuple[str, int, str]] = set()
+    for line in ability_lines:
+        m = re.search(r"(\d+)%の確率", line)
+        if not m:
+            continue
+        prob = int(m.group(1))
+        kind = "sp" if "SPレッスン" in line else ("exam" if "試験" in line else "lesson")
+        eff = next(
+            (e for e in ("好調", "集中", "好印象", "やる気", "元気", "体力", "パラメータ") if e in line),
+            "other",
+        )
+        key = (kind, prob, eff)
+        if key not in seen_triggers:
+            seen_triggers.add(key)
+            triggers.append({"kind": kind, "prob": prob, "effect": eff, "text": line})
+
+    hp_bonuses = len(re.findall(r"(?:最大体力上昇|体力回復)\+\d+", joined_ab))
+    stage_info = _extract_stage_info(stage_payload, plan=plan) if stage_payload is not None else {
+        "cards": [],
+        "power": None,
+        "stats": {},
+    }
+
+    return {
+        "produce_card": produce_card,
+        "produce_card_rarity": produce_rarity,
+        "produce_card_upgraded": produce_upgraded,
+        "phase": phase,
+        "abilities": ability_lines,
+        "init_p_points": init_p_points,
+        "param_bonuses": sorted(param_bonuses.keys()),
+        "sp_lesson_rates": sorted(sp_rates.keys()),
+        "init_stats": sorted(init_stats.keys()),
+        "triggers": triggers,
+        "hp_bonuses": hp_bonuses,
+        "stage": stage_info,
+    }
+
+
+def score_memory_produce(
+    profile: Mapping[str, Any],
+    *,
+    plan: str = "",
+    idol: str = "",
+) -> tuple[float, dict[str, Any]]:
+    """Score a memory's expected Produce EV from its produce skill card and abilities."""
+    del plan, idol  # reserved for future plan-specific weightings / produce_sim hooks
+    rarity = str(profile.get("produce_card_rarity") or "").upper()
+    card_score = _RARITY_PRODUCE_EV.get(rarity, 0.0)
+    if profile.get("produce_card_upgraded"):
+        card_score += 130.0
+    if profile.get("phase") == "start":
+        card_score += 60.0
+
+    init_p = int(profile.get("init_p_points") or 0)
+    p_score = init_p * 7.5
+
+    param_score = 0.0
+    rainbow = gold = silver = 0
+    if init_p >= 40:
+        rainbow += 1
+    elif init_p >= 30:
+        gold += 1
+    elif init_p > 0:
+        silver += 1
+
+    for _stat, pct in profile.get("param_bonuses") or ():
+        pct_f = float(pct)
+        param_score += pct_f * 75.0
+        if pct_f >= 2.8:
+            rainbow += 1
+        elif pct_f >= 2.0:
+            gold += 1
+        else:
+            silver += 1
+
+    sp_score = 0.0
+    for _stat, pct in profile.get("sp_lesson_rates") or ():
+        pct_f = float(pct)
+        sp_score += pct_f * 65.0
+        if pct_f >= 3.5:
+            rainbow += 1
+        elif pct_f >= 2.5:
+            gold += 1
+        else:
+            silver += 1
+
+    init_stat_score = 0.0
+    for _stat, val in profile.get("init_stats") or ():
+        val_i = int(val)
+        init_stat_score += val_i * 4.0
+        if val_i >= 30:
+            rainbow += 1
+        elif val_i >= 15:
+            gold += 1
+        else:
+            silver += 1
+
+    trigger_score = 0.0
+    for trig in profile.get("triggers") or ():
+        prob = int(trig.get("prob") or 0)
+        eff = str(trig.get("effect") or "other")
+        eff_weight = 90.0 if eff in ("好調", "集中", "好印象", "やる気") else (65.0 if eff in ("元気", "体力") else 50.0)
+        trigger_score += (prob / 100.0) * eff_weight
+        if prob >= 70:
+            rainbow += 1
+        elif prob >= 50:
+            gold += 1
+        else:
+            silver += 1
+
+    hp_score = int(profile.get("hp_bonuses") or 0) * 55.0
+    tier_score = rainbow * 70.0 + gold * 30.0 + silver * 10.0
+
+    total = round(card_score + p_score + param_score + sp_score + init_stat_score + trigger_score + hp_score + tier_score, 2)
+    return total, {
+        "total": total,
+        "produce_card": profile.get("produce_card") or "",
+        "produce_card_rarity": rarity,
+        "produce_card_upgraded": bool(profile.get("produce_card_upgraded")),
+        "phase": profile.get("phase") or "",
+        "card_score": round(card_score, 2),
+        "init_p_points": init_p,
+        "p_score": round(p_score, 2),
+        "param_score": round(param_score, 2),
+        "sp_score": round(sp_score, 2),
+        "init_stat_score": round(init_stat_score, 2),
+        "trigger_score": round(trigger_score, 2),
+        "hp_score": round(hp_score, 2),
+        "tier_score": round(tier_score, 2),
+        "tiers": {"rainbow": rainbow, "gold": gold, "silver": silver},
+    }
+
+
+def score_memory_stage(profile: Mapping[str, Any]) -> tuple[float, dict[str, Any]]:
+    """Score a memory's ステージ tab (Idol Road) utility: upgraded `+`, customized, and rare cards."""
+    stage = profile.get("stage") if isinstance(profile.get("stage"), Mapping) else {}
+    cards = list(stage.get("cards") or ())
+    card_score = 0.0
+    upgraded_count = 0
+    custom_count = 0
+    ssr_count = 0
+    sr_count = 0
+    for c in cards:
+        rarity = str(c.get("rarity") or "").upper()
+        card_score += _RARITY_STAGE_SCORE.get(rarity, 5.0)
+        if rarity == "SSR":
+            ssr_count += 1
+        elif rarity == "SR":
+            sr_count += 1
+        if c.get("upgraded"):
+            upgraded_count += 1
+            card_score += 45.0
+        if c.get("customized"):
+            custom_count += 1
+            card_score += 70.0
+        if c.get("is_basic_or_trouble"):
+            card_score -= 15.0
+
+    stats = stage.get("stats") if isinstance(stage.get("stats"), Mapping) else {}
+    stat_sum = sum(int(stats.get(k) or 0) for k in ("vo", "da", "vi"))
+    power = int(stage.get("power") or 0)
+    stat_tie = stat_sum * 0.01 + power * 0.002
+    total = round(card_score + stat_tie, 2)
+    return total, {
+        "total": total,
+        "card_count": len(cards),
+        "upgraded_count": upgraded_count,
+        "custom_count": custom_count,
+        "ssr_count": ssr_count,
+        "sr_count": sr_count,
+        "cards": [c.get("name", "") for c in cards],
+        "stat_sum": stat_sum,
+        "power": power,
+    }
+
+
+def compare_memories(
+    bundle_or_profile_a: Mapping[str, Any],
+    bundle_or_profile_b: Mapping[str, Any],
+    *,
+    plan: str = "",
+    idol: str = "",
+    tie_margin: float = PRODUCE_EV_TIE_MARGIN,
+) -> dict[str, Any]:
+    """Deterministically pick `'before'` (Memory A) or `'after'` (Memory B).
+
+    1. Compare Produce EV (`score_memory_produce`).
+    2. If `abs(score_b - score_a) <= tie_margin` (tied / within uncertainty noise),
+       break the tie using the captured `ステージ` tab Idol Road score (`score_memory_stage`).
+    """
+    prof_a = (
+        bundle_or_profile_a
+        if "produce_card" in bundle_or_profile_a and "stage" in bundle_or_profile_a
+        else extract_memory_profile(bundle_or_profile_a, plan=plan)
+    )
+    prof_b = (
+        bundle_or_profile_b
+        if "produce_card" in bundle_or_profile_b and "stage" in bundle_or_profile_b
+        else extract_memory_profile(bundle_or_profile_b, plan=plan)
+    )
+    prod_a, prod_detail_a = score_memory_produce(prof_a, plan=plan, idol=idol)
+    prod_b, prod_detail_b = score_memory_produce(prof_b, plan=plan, idol=idol)
+    stage_a, stage_detail_a = score_memory_stage(prof_a)
+    stage_b, stage_detail_b = score_memory_stage(prof_b)
+
+    prod_diff = round(prod_b - prod_a, 2)
+    stage_diff = round(stage_b - stage_a, 2)
+    if prod_diff > tie_margin:
+        pick = "after"
+        decided_by = "produce_ev"
+        reason = f"Memory B leads Produce EV ({prod_b:.1f} vs {prod_a:.1f}, +{prod_diff:.1f})"
+    elif -prod_diff > tie_margin:
+        pick = "before"
+        decided_by = "produce_ev"
+        reason = f"Memory A leads Produce EV ({prod_a:.1f} vs {prod_b:.1f}, +{-prod_diff:.1f})"
+    elif stage_diff > 0:
+        pick = "after"
+        decided_by = "stage_tiebreaker"
+        reason = (
+            f"Produce EV tied within ±{tie_margin:.0f} ({prod_a:.1f} vs {prod_b:.1f}); "
+            f"Memory B wins ステージ tiebreaker ({stage_b:.1f} vs {stage_a:.1f})"
+        )
+    elif stage_diff < 0:
+        pick = "before"
+        decided_by = "stage_tiebreaker"
+        reason = (
+            f"Produce EV tied within ±{tie_margin:.0f} ({prod_a:.1f} vs {prod_b:.1f}); "
+            f"Memory A wins ステージ tiebreaker ({stage_a:.1f} vs {stage_b:.1f})"
+        )
+    else:
+        pick = "after" if prod_diff >= 0 else "before"
+        decided_by = "default_after"
+        reason = f"Produce EV and ステージ tied ({prod_a:.1f} vs {prod_b:.1f}); keeping {pick}"
+
+    return {
+        "pick": pick,
+        "decided_by": decided_by,
+        "produce_score_a": prod_a,
+        "produce_score_b": prod_b,
+        "produce_diff": prod_diff,
+        "tie_margin": tie_margin,
+        "stage_score_a": stage_a,
+        "stage_score_b": stage_b,
+        "stage_diff": stage_diff,
+        "produce_detail_a": prod_detail_a,
+        "produce_detail_b": prod_detail_b,
+        "stage_detail_a": stage_detail_a,
+        "stage_detail_b": stage_detail_b,
+        "reason": reason,
+    }
+
+
+def _is_verified_plain_home(v: View) -> tuple[bool, El | None]:
+    """Return `(is_plain_home, plain_produce_el)` when `v` is Home/lobby without `プロデュース中`."""
+    from gk.agent.produce import _find_home_produce_controls
+
+    active_btn, plain_btn = _find_home_produce_controls(v)
+    if active_btn is not None:
+        return False, None
+    if plain_btn is None:
+        return False, None
+    if v.is_home:
+        return True, plain_btn
+    # Lightweight lobby/scenario views (e.g. unit-test fixtures with プロデュース + ミッション/プレゼント).
+    has_lobby_chrome = any(
+        _clean(e.text) in ("ミッション", "プレゼント", "活動費", "ホーム", "コンテスト")
+        for e in v.elements
+    )
+    return has_lobby_chrome and not v.dialog, plain_btn if has_lobby_chrome else None
+
+
+def _is_post_produce_scenario_exit(v: View) -> bool:
+    """True when `v` has exited to `scenario_select` (e.g. `定期公演『初』` + `プロデュース開始`)."""
+    if v.dialog:
+        return False
+    comp = _compact(v)
+    return "プロデュース開始" in comp and ("定期公演" in comp or "シナリオ" in comp)
+
+
+def _is_memory_reveal_screen(v: View) -> bool:
+    """True on the post-generate memory ability reveal screen (ability rows + TAP prompt)."""
+    if v.dialog or has_reroll_comparison(v) or is_generated_memory_detail(v):
+        return False
+    if _find_tap_advance(v) is None:
+        return False
+    comp = _compact(v)
+    return any(tok in comp for tok in ("パラメータボーナス", "レッスン開始", "SPレッスン", "初期", "確率で"))
+
+
+async def _ensure_comparison_bundles(
+    r: Run,
+    v: View,
+    bundle_a: dict[str, dict[str, Any]],
+    bundle_b: dict[str, dict[str, Any]],
+    *,
+    guard: produce_guard.ProduceGuard | None = None,
+) -> tuple[View, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Ensure both Memory A and Memory B (with `ステージ` tabs when available) are captured on comparison."""
+    anchor = _reroll_carousel_anchor(v)
+    cur_side: str | None = None
+    if anchor is not None and hasattr(r, "frame"):
+        cur_side = _carousel_selected_side(await r.frame(), anchor)
+
+    if cur_side == "before":
+        if not bundle_a or "stage" not in bundle_a:
+            v = await _capture_memory_bundle(r, v, "memory_a", guard=guard, bundle_out=bundle_a)
+        if not bundle_b:
+            loaded_b = load_artifact_bundle("memory_b")
+            if loaded_b:
+                bundle_b.update(loaded_b)
+        if (not bundle_b or "stage" not in bundle_b) and anchor is not None:
+            arrow = _carousel_arrow_target(v, anchor, "after")
+            await _guarded_tap(r, v, arrow, "inspect Memory B on carousel", guard=guard)
+            await asyncio.sleep(0.4)
+            v = await r.scene(what="Memory B comparison view")
+            if has_reroll_comparison(v):
+                v = await _capture_memory_bundle(r, v, "memory_b", guard=guard, bundle_out=bundle_b)
+    else:
+        if not bundle_b or "stage" not in bundle_b:
+            v = await _capture_memory_bundle(r, v, "memory_b", guard=guard, bundle_out=bundle_b)
+        if not bundle_a:
+            loaded_a = load_artifact_bundle("memory_a")
+            if loaded_a:
+                bundle_a.update(loaded_a)
+        if (not bundle_a or "stage" not in bundle_a) and anchor is not None:
+            arrow = _carousel_arrow_target(v, anchor, "before")
+            await _guarded_tap(r, v, arrow, "inspect Memory A on carousel", guard=guard)
+            await asyncio.sleep(0.4)
+            v = await r.scene(what="Memory A comparison view")
+            if has_reroll_comparison(v):
+                v = await _capture_memory_bundle(r, v, "memory_a", guard=guard, bundle_out=bundle_a)
+    return v, bundle_a, bundle_b
+
+
+async def run_auto_memory(
+    r: Run,
+    *,
+    initial_view: View | None = None,
+    mode: str = "reroll",
+    photo_index: int = 6,
+    guard: produce_guard.ProduceGuard | None = None,
+    state: Any = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Run the full guarded post-produce memory pipeline (photo -> generate -> optional 再生成 ->
+    automated Produce EV + ステージ tiebreaker choice -> confirm -> verified return to Home).
+
+    Preserves every spend/safety guard:
+    - NEVER spends ジュエル, AP, or real money; NEVER deletes/converts memories.
+    - If `再生成` is dimmed, 0 remaining, or opens a modal requiring ジュエル/unsafe cost,
+      cancels safely and keeps Memory A cleanly back to Home.
+    """
+    del data_dir
+    from gk.agent.actions import Failed
+    from gk.agent.produce import (
+        MEMORY_GENERATE_RETRY_HOLD_S,
+        MEMORY_GENERATE_TAP_HOLD_S,
+        _memory_generate_tap_points,
+    )
+
+    want_reroll = mode == "reroll"
+    plan = str(getattr(state, "plan", "") or "")
+    idol = str(getattr(state, "idol", "") or "")
+
+    photo_picked = False
+    reroll_opened = False
+    reroll_confirmed = False
+    skip_reroll_reason: str | None = None if want_reroll else "mode=finish"
+    cost_observed = ""
+    gen_attempts = 0
+    wait_streak = 0
+    modal_wait_streak = 0
+    memory_generated = bool(getattr(state, "memory_generated", False))
+    bundle_a: dict[str, dict[str, Any]] = {}
+    bundle_b: dict[str, dict[str, Any]] = {}
+    comparison: dict[str, Any] | None = None
+    chosen_pick: str | None = None
+    chosen_tab_tapped = False
+    confirmed_choice = False
+    left_memory_detail = False
+    pending_view: View | None = initial_view
+
+    def _result(summary: str) -> dict[str, Any]:
+        return {
+            "summary": summary,
+            "picked": chosen_pick or ("after" if reroll_confirmed else "before"),
+            "rerolled": bool(reroll_confirmed),
+            "cost": cost_observed or None,
+            "skipped_reroll": skip_reroll_reason,
+            "comparison": comparison,
+            "memory_generated": memory_generated,
+        }
+
+    for _ in range(140):
+        if pending_view is not None:
+            v = pending_view
+            pending_view = None
+        else:
+            v = await r.scene(what="auto post-produce memory flow")
+
+        if _is_loading_or_waiting(v):
+            wait_streak += 1
+            if wait_streak > 45:
+                raise Failed(f"timed out waiting on loading/transition ({v.name})")
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
+
+        if _is_daily_reset_or_title(v):
+            wait_streak = 0
+            if hasattr(r, "home"):
+                home_v = await _safe_home(r)
+                plain_ok, plain_btn = _is_verified_plain_home(home_v)
+                if plain_ok and plain_btn is not None:
+                    return _result(f"returned cleanly to Home ({plain_btn.text!r})")
+                pending_view = await _resume_from_home(r, home_v)
+                continue
+            raise Failed(f"daily reset / title screen without home() recovery ({v.name})")
+
+        plain_ok, plain_btn = _is_verified_plain_home(v)
+        if plain_ok and plain_btn is not None and (left_memory_detail or memory_generated or photo_picked or confirmed_choice):
+            return _result(f"finished produce-memory ({chosen_pick or 'current'}); Home verified ({plain_btn.text!r})")
+        if not hasattr(r, "home") and (gen_attempts > 0 or left_memory_detail or memory_generated) and _is_post_produce_scenario_exit(v):
+            return _result(f"finished produce-memory ({chosen_pick or 'current'})")
+        if v.is_home and not (left_memory_detail or confirmed_choice):
+            pending_view = await _resume_from_home(r, v)
+            continue
+
+        # Check reroll confirmation modal BEFORE generic danger abort because valid マニー cost
+        # triggers `premium_shop:マニー` in Rust classify_danger while still safe for 再生成.
+        if _is_reroll_confirm_modal(v):
+            wait_streak = 0
+            await _dump_scene_and_frame(r, v, "reroll_confirm")
+            allowed, cost_txt, reason = assess_reroll_confirm_safety(v)
+            if not allowed:
+                await r.step(f"SKIPPED 再生成 safely ({reason}); keeping Memory A")
+                skip_reroll_reason = reason
+                reroll_opened = False
+                if cancel_btn := _find_cancel_button(v):
+                    await _guarded_tap(r, v, cancel_btn, "cancel unsafe 再生成 modal", guard=guard, allow_cancel=True)
+                continue
+            cost_observed = cost_txt
+            confirm_btn = _find_reroll_confirm_button(v)
+            assert confirm_btn is not None
+            await r.step(f"verified 再生成 modal safe: cost={cost_observed!r} ({reason})")
+            reroll_confirmed = True
+            await r.tap(confirm_btn, f"confirm guarded 再生成 ({cost_observed})")
+            continue
+
+        report = produce_guard.classify_danger(v)
+        if report.dangerous:
+            raise produce_guard.GuardBlocked(
+                f"produce-memory aborted on dangerous screen ({', '.join(report.categories)}): {report.screen_summary}",
+                category=report.categories[0] if report.categories else "danger",
+                report=report,
+            )
+
+        if has_reroll_comparison(v):
+            wait_streak = 0
+            memory_generated = True
+            reroll_confirmed = True
+            if comparison is None:
+                await _dump_scene_and_frame(r, v, "memory_compare", extra={"cost": cost_observed})
+                v, bundle_a, bundle_b = await _ensure_comparison_bundles(r, v, bundle_a, bundle_b, guard=guard)
+                comparison = compare_memories(bundle_a, bundle_b, plan=plan, idol=idol)
+                chosen_pick = str(comparison["pick"])
+                await r.step(f"auto memory compare picked {chosen_pick}: {comparison['reason']}")
+
+            pick = chosen_pick or "after"
+            # Case A: Carousel (`獲得するメモリーを選択してください` / `再生成N回目` + `<` `>` + `決定`).
+            if (anchor := _reroll_carousel_anchor(v)) is not None or "獲得するメモリーを選択" in _compact(v):
+                confirm_btn = _find_button(v, ("このメモリーにする", "選択する", "決定する", "決定", "次へ"))
+                if confirm_btn is None and hasattr(r, "frame") and not v.dialog:
+                    if box := contest.orange_button(await r.frame()):
+                        confirm_btn = El("button", box, "決定", "primary")
+                if anchor is not None and hasattr(r, "frame"):
+                    side = _carousel_selected_side(await r.frame(), anchor)
+                    if side is not None and side != pick:
+                        arrow = _carousel_arrow_target(v, anchor, pick)
+                        await _guarded_tap(r, v, arrow, f"switch memory carousel from {side} to {pick}", guard=guard)
+                        chosen_tab_tapped = True
+                        await asyncio.sleep(0.4)
+                        continue
+                    if side is None and not chosen_tab_tapped and pick == "before":
+                        arrow = _carousel_arrow_target(v, anchor, "before")
+                        await _guarded_tap(r, v, arrow, "switch memory carousel to before", guard=guard)
+                        chosen_tab_tapped = True
+                        await asyncio.sleep(0.4)
+                        continue
+                if confirm_btn is None:
+                    raise Failed("could not find 決定 button on memory comparison screen")
+                await r.step(f"verified {pick} memory selected; tapping 「{confirm_btn.text}」")
+                await _guarded_tap(r, v, confirm_btn, f"confirm {pick} memory choice", guard=guard)
+                confirmed_choice = True
+                left_memory_detail = True
+                continue
+
+            # Case B: Tabbed `再生成前` / `再生成後` comparison screen.
+            target_text = "再生成前" if pick == "before" else "再生成後"
+            target_el = _find_choice_option(v, target_text)
+            if target_el is None:
+                raise Failed(f"could not locate {target_text!r} on comparison screen")
+            confirm_btn = _find_button(v, ("このメモリーにする", "選択する", "決定する", "決定", "次へ"))
+            if not chosen_tab_tapped and target_el.state != "selected":
+                await _guarded_tap(r, v, target_el, f"select {target_text}", guard=guard)
+                chosen_tab_tapped = True
+                await asyncio.sleep(0.4)
+                continue
+            if confirm_btn is None:
+                raise Failed(f"could not find confirm/次へ button for {target_text} on comparison screen")
+            await _guarded_tap(r, v, confirm_btn, f"confirm {target_text}", guard=guard)
+            confirmed_choice = True
+            left_memory_detail = True
+            continue
+
+        if v.dialog and confirmed_choice:
+            wait_streak = 0
+            await _dump_scene_and_frame(r, v, "choose_confirm")
+            comp = _compact(v)
+            if any(tok in comp for tok in _HARD_FORBIDDEN_REROLL_TOKENS) or _PRICE_RE.search(_joined(v)):
+                if cbtn := _find_cancel_button(v):
+                    await _guarded_tap(r, v, cbtn, "cancel unsafe choose modal", guard=guard, allow_cancel=True)
+                raise Failed(f"aborted choose modal due to forbidden/spend cue: {_joined(v)[:140]!r}")
+            dlg_confirm = _find_button(v, ("決定", "決定する", "選択する", "OK", "はい"))
+            if dlg_confirm is not None and any(tok in comp for tok in ("獲得", "選択", "メモリー")):
+                await r.step(f"verified memory selection modal: {_joined(v)[:120]}")
+                await _guarded_tap(r, v, dlg_confirm, f"confirm {chosen_pick or 'selected'} memory selection modal", guard=guard)
+                continue
+            raise Failed(f"unexpected modal during auto memory choose: {v.dialog.text!r}")
+
+        if is_photo_save_confirm(v):
+            wait_streak = 0
+            btn = _find_button(v, ("決定", "決定する"))
+            assert btn is not None
+            await _guarded_tap(r, v, btn, "confirm end-of-produce memory photo save", guard=guard)
+            continue
+
+        if is_photo_select_screen(v):
+            wait_streak = 0
+            if not photo_picked:
+                cells = find_photo_cells(v)
+                if len(cells) >= 2:
+                    idx = max(0, min(photo_index - 1, len(cells) - 1))
+                    badge, pt = cells[idx]
+                    await r.step(f"selected 自動撮影 photo cell {idx + 1}/{len(cells)} at {pt}")
+                    await _guarded_tap(r, v, badge, f"select 自動撮影 photo #{idx + 1}", guard=guard, point=pt)
+                    photo_picked = True
+                    await asyncio.sleep(0.4)
+                    continue
+                photo_picked = True
+            next_btn = await _next_button(r, v)
+            if next_btn is None:
+                wait_streak += 1
+                if wait_streak >= 4:
+                    raise Failed(f"could not locate 次へ on photo selection ({v.name})")
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
+            await _guarded_tap(r, v, next_btn, "advance selected memory photo", guard=guard)
+            continue
+
+        if is_memory_generate_screen(v):
+            wait_streak = 0
+            gen_el = _find_generate_control(v)
+            assert gen_el is not None
+            primary_pt, retry_pt = _memory_generate_tap_points(gen_el)
+            pt = retry_pt if gen_attempts > 0 and retry_pt != primary_pt else primary_pt
+            hold = MEMORY_GENERATE_RETRY_HOLD_S if gen_attempts > 0 else MEMORY_GENERATE_TAP_HOLD_S
+            gen_attempts += 1
+            await _guarded_tap(r, v, gen_el, "generate produce memory", guard=guard, point=pt, hold=hold)
+            await asyncio.sleep(0.6)
+            continue
+
+        if is_generated_memory_detail(v):
+            wait_streak = 0
+            memory_generated = True
+            rem = _reroll_remaining_count(v)
+            reroll_btn = _find_reroll_button(v)
+            can_reroll = (
+                want_reroll
+                and skip_reroll_reason is None
+                and not reroll_confirmed
+                and reroll_btn is not None
+                and reroll_btn.state != "dim"
+                and rem != 0
+            )
+            if not can_reroll:
+                if want_reroll and not reroll_confirmed and skip_reroll_reason is None:
+                    skip_reroll_reason = "再生成 unavailable or 0 remaining"
+                    await r.step("再生成 unavailable or 0 remaining; keeping Memory A")
+                if not bundle_a and not reroll_confirmed:
+                    v = await _capture_memory_bundle(r, v, "memory_a", guard=guard, bundle_out=bundle_a)
+                elif reroll_confirmed and not bundle_b:
+                    v = await _capture_memory_bundle(r, v, "memory_b", guard=guard, bundle_out=bundle_b)
+                chosen_pick = "after" if reroll_confirmed else "before"
+                next_btn = await _next_button(r, v)
+                if next_btn is None:
+                    raise Failed(f"could not find 次へ on generated memory detail ({v.name})")
+                await _guarded_tap(r, v, next_btn, f"keep {chosen_pick} memory and continue", guard=guard)
+                left_memory_detail = True
+                continue
+
+            if not reroll_opened:
+                v = await _capture_memory_bundle(r, v, "memory_a", guard=guard, bundle_out=bundle_a)
+                reroll_btn = _find_reroll_button(v)
+                rem = _reroll_remaining_count(v)
+                if reroll_btn is None or reroll_btn.state == "dim" or rem == 0:
+                    skip_reroll_reason = "再生成 unavailable after inspecting Memory A"
+                    await r.step(f"{skip_reroll_reason}; keeping Memory A")
+                    pending_view = v
+                    continue
+                reroll_opened = True
+                await r.step(f"Memory A captured; tapping 再生成 (remaining={rem})")
+                # `再生成` opens the confirmation modal guarded by `assess_reroll_confirm_safety`;
+                # screen danger was already verified clean above.
+                await r.tap(reroll_btn, "open memory 再生成 confirmation")
+                continue
+
+            modal_wait_streak += 1
+            if modal_wait_streak >= 8:
+                skip_reroll_reason = "timed out waiting for 再生成 confirmation modal"
+                await r.step(f"{skip_reroll_reason}; keeping Memory A")
+                reroll_opened = False
+                pending_view = v
+                continue
+            await r.step(f"waiting for 再生成 confirmation modal ({modal_wait_streak}/8)")
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
+
+        if _is_memory_reveal_screen(v):
+            wait_streak = 0
+            memory_generated = True
+            tap_el = _find_tap_advance(v)
+            assert tap_el is not None
+            await _guarded_tap(r, v, tap_el, "advance memory reveal", guard=guard)
+            continue
+
+        if tap_el := _find_tap_advance(v):
+            wait_streak = 0
+            await _guarded_tap(r, v, tap_el, "advance post-memory screen", guard=guard)
+            continue
+
+        if ok_btn := _find_button(v, ("完了", "OK", "終了", "次へ")):
+            if "履歴" not in _clean(ok_btn.text):
+                wait_streak = 0
+                is_terminal_btn = _clean(ok_btn.text) in ("完了", "終了")
+                await _guarded_tap(r, v, ok_btn, "advance post-memory result", guard=guard)
+                left_memory_detail = True
+                if is_terminal_btn and not hasattr(r, "home"):
+                    return _result(f"finished produce-memory ({chosen_pick or 'current'})")
+                continue
+
+        if is_post_memory_completion(v):
+            wait_streak = 0
+            left_memory_detail = True
+            if hasattr(r, "home"):
+                home_v = await _safe_home(r)
+                plain_ok, plain_btn = _is_verified_plain_home(home_v)
+                if not plain_ok or plain_btn is None:
+                    raise Failed(f"returned to Home, but plain プロデュース not verified ({home_v.name})")
+                return _result(f"finished produce-memory ({chosen_pick or 'current'}); Home verified ({plain_btn.text!r})")
+            return _result(f"finished produce-memory ({chosen_pick or 'current'})")
+
+        if left_memory_detail and hasattr(r, "home"):
+            home_v = await _safe_home(r)
+            plain_ok, plain_btn = _is_verified_plain_home(home_v)
+            if plain_ok and plain_btn is not None:
+                return _result(f"finished produce-memory ({chosen_pick or 'current'}); Home verified ({plain_btn.text!r})")
+
+        # Tolerate post-generate memory reveal animations (blank / glyph / stat roll frames).
+        wait_streak += 1
+        if wait_streak > 45:
+            raise Failed(f"auto produce-memory stalled on unrecognized screen ({v.name})")
+        r.tapped_at = v.ts
+        await asyncio.sleep(0.5)
+
+    raise Failed("auto produce-memory exceeded step budget")
+
+
 async def _run_choose(r: Run, pick: str) -> str:
     from gk.agent.actions import Failed
 
     chosen_tab_tapped = False
     confirmed_choice = False
     left_memory_detail = False
+    auto_comparison: dict[str, Any] | None = None
+    bundle_a: dict[str, dict[str, Any]] = {}
+    bundle_b: dict[str, dict[str, Any]] = {}
 
     for _ in range(70):
         v = await r.scene(what="memory choice / completion flow")
@@ -902,7 +2221,13 @@ async def _run_choose(r: Run, pick: str) -> str:
 
         if has_reroll_comparison(v):
             if pick == "current":
-                raise Failed("on memory selection comparison screen; pass pick=before or pick=after")
+                raise Failed("on memory selection comparison screen; pass pick=before, pick=after, or pick=auto")
+            if pick == "auto":
+                if auto_comparison is None:
+                    v, bundle_a, bundle_b = await _ensure_comparison_bundles(r, v, bundle_a, bundle_b)
+                    auto_comparison = compare_memories(bundle_a, bundle_b)
+                    pick = str(auto_comparison["pick"])
+                    await r.step(f"auto memory compare picked {pick}: {auto_comparison['reason']}")
 
             # Case A: Live carousel screen (`獲得するメモリーを選択してください` / `再生成1回目` + `<` `>` + `決定`).
             if (anchor := _reroll_carousel_anchor(v)) is not None or "獲得するメモリーを選択" in _compact(v):
@@ -971,6 +2296,8 @@ async def _run_choose(r: Run, pick: str) -> str:
         if is_generated_memory_detail(v):
             if pick == "before" and not confirmed_choice:
                 raise Failed("requested pick=before, but no 再生成前/再生成後 comparison screen is visible")
+            if pick == "auto":
+                pick = "current"
             next_btn = await _next_button(r, v)
             if next_btn is None:
                 raise Failed(f"could not find 次へ on generated memory detail ({v.name})")
@@ -1019,4 +2346,8 @@ async def produce_memory(r: Run) -> str:
         return await _run_reroll(r, photo_index=photo_index)
     if mode == "choose":
         return await _run_choose(r, pick=pick)
+    if mode == "auto":
+        return str((await run_auto_memory(r, mode="reroll", photo_index=photo_index))["summary"])
+    if mode == "finish":
+        return str((await run_auto_memory(r, mode="finish", photo_index=photo_index))["summary"])
     raise ValueError(f"unsupported produce-memory mode {mode!r}")

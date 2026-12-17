@@ -28,10 +28,25 @@ HUD = 64
 FULL_IMAGES = 3800  # separate ceilings for perception and battle images
 FULL_LOG_CAP = 512 * 1024 * 1024
 FULL_IMAGE_CAP = 2 * 1024 * 1024
+JPEG_QUALITY = 95
 
 
 def mode():
     return {"0": "off", "full": "full"}.get(os.getenv("GK_PRODUCE_EVIDENCE"), "sampled")
+
+
+def image_format(*, full=False):
+    """Select evidence image format via `GK_PRODUCE_EVIDENCE_FORMAT` (`auto|jpeg|png`).
+
+    `auto` uses JPEG q=95 for sampled mode (fits well within perception's timeout) and
+    lossless PNG-c0 for full mode (preserving exact pixel receipts for offline audits).
+    """
+    raw = (os.getenv("GK_PRODUCE_EVIDENCE_FORMAT") or "auto").strip().lower()
+    if raw in ("jpeg", "jpg"):
+        return "jpeg"
+    if raw == "png":
+        return "png"
+    return "png" if full else "jpeg"
 
 
 def _safe(value):
@@ -121,15 +136,19 @@ def _allowed(elements, *, full=False):
             and not any(e.get("kind") in ("input", "password", "textbox") for e in elements))
 
 
-def _image(path, frame, *, full=False):
+def _image(path, frame, *, full=False, fmt=None):
     if frame is None or frame.ndim != 3 or frame.shape[2] != 3 or frame.nbytes > 4 * IMAGE_CAP:
         return None
-    ok, png = cv2.imencode(".png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 0 if full else 1])
-    if not ok or png.nbytes > (FULL_IMAGE_CAP if full else IMAGE_CAP):
+    chosen = fmt or image_format(full=full)
+    if chosen == "jpeg":
+        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+    else:
+        ok, encoded = cv2.imencode(".png", frame, [cv2.IMWRITE_PNG_COMPRESSION, 0 if full else 1])
+    if not ok or encoded.nbytes > (FULL_IMAGE_CAP if full else IMAGE_CAP):
         return None
     with path.open("xb") as f:
-        f.write(png)
-    return {"file": path.name, "sha256": hashlib.sha256(png).hexdigest()}
+        f.write(encoded)
+    return {"file": path.name, "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
 def perception_image(data, request, scene, frame):
@@ -149,7 +168,9 @@ def perception_image(data, request, scene, frame):
             return None
         if full and not (folder / ".full").is_file():
             return None
-        result = _image(folder / f"scene-{slot:03}.png", frame, full=full)
+        fmt = image_format(full=full)
+        ext = "jpg" if fmt == "jpeg" else "png"
+        result = _image(folder / f"scene-{slot:03}.{ext}", frame, full=full, fmt=fmt)
         if result:
             return dict(result, ts=scene["ts"], run_id=name)
     except Exception:
@@ -187,7 +208,7 @@ class Recorder:
             (self.folder / ".full").touch(exist_ok=False)
         self.session = secrets.token_hex(16)
         (self.folder / ".active").write_text(self.session)
-        self.stream = (self.folder / "events.jsonl").open("xb", buffering=0)
+        self.stream = (self.folder / "events.jsonl").open("x", encoding="utf-8", buffering=1)
         self.seq = self.size = self.dropped = self.n_hud = 0
         self.requests = Counter()
         self.omitted = Counter()
@@ -285,14 +306,15 @@ class Recorder:
                     self.dropped += 1
                     return
                 row = dict(seq=self.seq+1, event=event, ts=time.time(), **fields)
-                line = (json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":"))+"\n").encode()
-                if len(line) > (2 * IMAGE_CAP if self.full else 128 * 1024) or self.size + len(line) > limit and event != "end":
+                text = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+                nbytes = len(text.encode("utf-8"))
+                if nbytes > (2 * IMAGE_CAP if self.full else 128 * 1024) or self.size + nbytes > limit and event != "end":
                     self.dropped += 1
                     return
-                if self.stream.write(line) != len(line):
+                if self.stream.write(text) != len(text):
                     raise OSError("short evidence write")
                 self.seq += 1
-                self.size += len(line)
+                self.size += nbytes
             except Exception:
                 self.dropped += 1
 
@@ -348,7 +370,7 @@ class Recorder:
             self.controls = elements
             image = raw.get("produce_frame") or {}
             if (image.get("ts") != view.ts or raw.get("ts") != view.ts or image.get("run_id") != self.run_id
-                    or not re.fullmatch(r"scene-\d{3,4}\.png", image.get("file", ""))
+                    or not re.fullmatch(r"scene-\d{3,4}\.(?:png|jpg)", image.get("file", ""))
                     or not re.fullmatch("[a-f0-9]{64}", image.get("sha256", ""))):
                 image = None
                 self.omitted["scene_image"] += 1
@@ -417,8 +439,10 @@ class Recorder:
 
     def _save_hud(self, index, frame, captured):
         try:
-            path = self.folder / f"hud-{index:03}.png"
-            image = _image(path, frame, full=True) if self.full else _image(path, frame)
+            fmt = image_format(full=self.full)
+            ext = "jpg" if fmt == "jpeg" else "png"
+            path = self.folder / f"hud-{index:03}.{ext}"
+            image = _image(path, frame, full=self.full, fmt=fmt)
             if not image:
                 self.omitted["hud_encode"] += 1
             self._emit("hud_image", captured=captured, image=image)
@@ -450,6 +474,7 @@ class Recorder:
             log.warning("Produce evidence incomplete", exc_info=True)
         finally:
             try:
+                self.stream.flush()
                 self.stream.close()
             except OSError:
                 log.warning("Produce evidence close failed")

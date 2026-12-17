@@ -1048,6 +1048,43 @@ _POST_PRODUCE_BANNER_MARKERS: tuple[str, ...] = (
 _SUPPLY_GIFT_CUES: frozenset[str] = frozenset({"活動支給", "差し入れ"})
 SUPPLY_GIFT_MAX_STREAK: int = 12
 _BATTERY_PCT_RE = re.compile(r"^\d{1,3}%$")
+_CLOCK_OR_TIMER_RE = re.compile(r"^(?:\d{1,2}:\d{2}(?::\d{2})?|\d+(?:\.\d+)?s)$", re.IGNORECASE)
+_RESULT_PROGRESS_IGNORE: frozenset[str] = frozenset({
+    "TAP",
+    "TAPで次へ",
+    "タップで次へ",
+    "タップして次へ",
+    "TAPTONEXT",
+    "次へ",
+    "次",
+    "SKIP",
+    "早送り",
+    "MENU",
+})
+
+
+def _result_advance_progress_tag(v: View) -> str:
+    """Build a normalized screen-content fingerprint for post-result `TAPで次へ` / `次へ` screens.
+
+    Distinguishes sequential post-produce result cards (fan gain, score breakdown, idol rank,
+    achievements, rewards) that share the same advance button position, while keeping identical
+    stuck frames stable (ignoring clock/timer strings, battery %, and bare advance labels).
+    """
+    tokens: set[str] = set()
+    for e in v.elements:
+        if e.kind not in ("text", "button", "tile"):
+            continue
+        ct = _clean(e.text)
+        if not ct:
+            continue
+        compact = re.sub(r"\s+", "", ct)
+        upper = compact.upper()
+        if upper in _RESULT_PROGRESS_IGNORE:
+            continue
+        if _BATTERY_PCT_RE.match(compact) or _CLOCK_OR_TIMER_RE.match(compact):
+            continue
+        tokens.add(compact)
+    return "|".join(sorted(tokens))[:240] if tokens else "empty"
 
 
 def _event_dialogue_progress_tag(v: View) -> str:
@@ -2872,7 +2909,7 @@ def save_run(data_dir: Path, state: ProduceState, event: dict[str, Any] | None =
     json_path = out_dir / f"{state.run_id}.json"
     tmp_path = out_dir / f".{state.run_id}.json.tmp"
     snapshot = state.to_dict()
-    tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     tmp_path.replace(json_path)
     owner = getattr(state, "_evidence", None)
     recorder = owner() if owner else None
@@ -2881,7 +2918,7 @@ def save_run(data_dir: Path, state: ProduceState, event: dict[str, Any] | None =
     if event is not None:
         jsonl_path = out_dir / f"{state.run_id}.jsonl"
         with jsonl_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
     return json_path
 
 
@@ -3646,7 +3683,11 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     """Bind each training action to the grid, option rows or a single guarded transaction."""
     budget = st.p_points
     # POLICY[DESKTOP-05] Initial training comparisons use at least 128 paired deals.
-    deals = max(128, deals)
+    deals = (
+        training.training_deals(deals, terminal_version=st.terminal_version)
+        if hasattr(training, "training_deals")
+        else (deals if st.terminal_version else max(128, deals))
+    )
     audit = result["parsed"]["training"] = {
         "deals": deals,
         "budget": budget, "visible": [], "candidates": [], "deck_size": len(st.deck), "min_cost": None, "ranked": [],
@@ -8753,9 +8794,9 @@ ANIMATION_SKIP_SLEEP_S = 0.40
 UNKNOWN_STRICT_MAX_RETRIES = 4
 UNKNOWN_RETRY_SLEEP_S = 0.85
 NO_PLANNED_TAP_MAX_STREAK = 4
-SETTLE_DIALOGUE_S = 0.35
-SETTLE_FAST_S = 0.38
-SETTLE_MODERATE_S = 0.80
+SETTLE_DIALOGUE_S = 0.15
+SETTLE_FAST_S = 0.18
+SETTLE_MODERATE_S = 0.45
 _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "wait_result",
     "loading",
@@ -9585,6 +9626,29 @@ def _interrupted_inventory_close(v: View) -> El | None:
     return found[0] if len(found) == 1 else None
 
 
+def _is_post_produce_memory_screen(v: View, report: Mapping[str, Any]) -> bool:
+    """True when `v` is in the post-produce Memory pipeline (photo select / save confirm /
+    MEMORY generate / generated detail / 再生成 comparison), excluding overwrite blocks."""
+    from gk.agent import memory_finish
+
+    rec_action = str((report.get("recommendation") or {}).get("action") or "")
+    if rec_action == "stop_memory_overwrite":
+        return False
+    comp = re.sub(r"\s+", "", " ".join(_all_texts(v)))
+    if "上書き" in comp:
+        return False
+    cues = tuple(str(c) for c in ((report.get("screen_info") or {}).get("cues") or ()))
+    return bool(
+        memory_finish.is_photo_select_screen(v)
+        or memory_finish.is_photo_save_confirm(v)
+        or memory_finish.is_memory_generate_screen(v)
+        or memory_finish.is_generated_memory_detail(v)
+        or memory_finish.has_reroll_comparison(v)
+        or rec_action == "generate_memory"
+        or any("メモリーにするフォト" in c for c in cues)
+    )
+
+
 # A full campaign includes many animation-only observations and can exceed
 # 200 steps before the midterm. Explicit shorter limits still take precedence.
 DEFAULT_PRODUCE_STEPS = 3000
@@ -9606,6 +9670,8 @@ async def produce_play(r: Run) -> str:
     think = max(0.25, float(r.args.get("think", "1") or "1"))
     plan = str(r.args.get("plan", "") or "").strip()
     loadout_arg = str(r.args.get("loadout", "auto") or "auto").strip()
+    raw_memory_mode = str(r.args.get("memory", "reroll") or "reroll").strip().lower()
+    memory_mode = raw_memory_mode if raw_memory_mode in ("reroll", "finish", "pause") else "reroll"
     raw_target_preset = r.args.get("target_preset", 20)
     if raw_target_preset in (None, "", "none", "None", "0", 0):
         target_preset: int | None = None
@@ -10287,6 +10353,93 @@ async def produce_play(r: Run) -> str:
                     await r.step(f"step {step_idx}: battle finished ({outcome})")
                 continue
 
+            if not dry_run and screen in ("result", "setup_modal") and _is_post_produce_memory_screen(v, report):
+                no_tap_streak = 0
+                supply_gift_streak = 0
+                result_wait_streak = 0
+                state.clear_consult_visit()
+                state.post_produce = True
+                if screen == "result":
+                    parsed = report["parsed"]
+                    if parsed.get("rank") is not None:
+                        state.final_rank = parsed["rank"]
+                    if parsed.get("score") is not None:
+                        state.final_score = parsed["score"]
+                    if parsed.get("memory_receipt"):
+                        state.memory_generated = True
+                rank_str = state.final_rank or "?"
+                score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
+                if memory_mode == "pause":
+                    state.status = "memory_pending"
+                    event["recommendation"] = {
+                        "action": "memory_pending",
+                        "memory_mode": "pause",
+                        "rank": state.final_rank,
+                        "score": state.final_score,
+                        "memory_generated": state.memory_generated,
+                    }
+                    event["planned_tap"] = None
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=event["recommendation"],
+                        planned_tap=None,
+                    )
+                    await r.step(
+                        f"step {step_idx}: paused cleanly on post-produce memory flow (memory=pause)"
+                    )
+                    return f"produce complete (memory pending): rank {rank_str}, score {score_str} ({steps_taken} steps)"
+
+                from gk.agent import memory_finish
+
+                await r.step(f"step {step_idx}: auto-chaining produce-memory (mode={memory_mode})")
+                mem_outcome = await memory_finish.run_auto_memory(
+                    r,
+                    initial_view=v,
+                    mode=memory_mode,
+                    photo_index=6,
+                    guard=guard,
+                    state=state,
+                    data_dir=data_dir,
+                )
+                if mem_outcome.get("memory_generated"):
+                    state.memory_generated = True
+                state.status = "done"
+                event["recommendation"] = {
+                    "action": "auto_memory_finish",
+                    "memory_mode": memory_mode,
+                    "picked": mem_outcome.get("picked"),
+                    "rerolled": bool(mem_outcome.get("rerolled")),
+                    "cost": mem_outcome.get("cost"),
+                    "skipped_reroll": mem_outcome.get("skipped_reroll"),
+                    "comparison": mem_outcome.get("comparison"),
+                    "rank": state.final_rank,
+                    "score": state.final_score,
+                    "memory_generated": state.memory_generated,
+                }
+                event["memory_outcome"] = mem_outcome
+                state.history.append(event)
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state, event)
+                await _emit_produce_live(
+                    r,
+                    state,
+                    active=True,
+                    screen="lobby",
+                    step=step_idx,
+                    recommendation=event["recommendation"],
+                    planned_tap=None,
+                )
+                mem_summary = str(mem_outcome.get("summary") or "memory finished")
+                await r.step(f"step {step_idx}: produce-memory finished ({mem_summary})")
+                return f"produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps); {mem_summary}"
+
             if screen == "result":
                 no_tap_streak = 0
                 supply_gift_streak = 0
@@ -10360,8 +10513,11 @@ async def produce_play(r: Run) -> str:
                         label_clean = _clean(label_raw)
                         coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
                         cues = tuple(str(c) for c in (report["screen_info"].get("cues") or ()))
-                        recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
-                        recent_coarse_actions.append((screen, label_clean, coarse_pt))
+                        res_tag = _result_advance_progress_tag(v)
+                        cues_with_progress = (*cues, f"res:{res_tag}")
+                        coarse_label = f"{label_clean}@{res_tag}"
+                        recent_strict_actions.append((screen, cues_with_progress, label_clean, coarse_pt))
+                        recent_coarse_actions.append((screen, coarse_label, coarse_pt))
                         if len(recent_strict_actions) > 12:
                             recent_strict_actions.pop(0)
                         if len(recent_coarse_actions) > 12:
@@ -10912,6 +11068,8 @@ _ABANDON_NON_ABANDON_DESTRUCTIVE: tuple[str, ...] = (
     "メモリー削除",
     "メモリー変換",
     "メモリー売却",
+    "メモリー破棄",
+    "メモリーを破棄",
     "メモリーを変換",
     "メモリーを削除",
     "サポート変換",
@@ -11091,6 +11249,10 @@ def _check_abandon_frame_safety(v: View) -> DangerReport:
     joined = _joined_clean_text(v)
     if "獲得量上昇" in joined:
         raise Failed("produce-abandon aborted: boost_item (獲得量上昇) detected on screen")
+    compact = _joined_compact_text(v)
+    for bad in _ABANDON_NON_ABANDON_DESTRUCTIVE:
+        if bad in compact:
+            raise Failed(f"produce-abandon aborted on non-abandon destructive screen ({bad})")
 
     report = produce_guard.classify_danger(v)
     if not report.dangerous:
@@ -11425,6 +11587,12 @@ def procedures(make, param) -> list:
                 param("target_preset", "The one formation it edits", "20", ("20",)),
                 param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",
                       "auto"),
+                param(
+                    "memory",
+                    "Post-produce memory flow: reroll (auto 再生成+compare+Home), finish (keep Memory A & Home), pause (stop on memory flow)",
+                    "reroll",
+                    ("reroll", "finish", "pause"),
+                ),
             ),
         ),
         make(
@@ -11440,8 +11608,18 @@ def procedures(make, param) -> list:
             "Finish produce memory selection, guarded 再生成 reroll, and return Home",
             memory_finish.produce_memory,
             (
-                param("mode", "reroll: photo→Memory A→guarded 再生成→pause; choose: lock choice & return Home", "reroll", ("reroll", "choose")),
-                param("pick", "For mode=choose: before (再生成前), after (再生成後), or current", "current", ("current", "before", "after")),
+                param(
+                    "mode",
+                    "reroll: photo→Memory A→guarded 再生成→pause; choose: lock choice & return Home; auto: full reroll+compare+Home; finish: keep Memory A & Home",
+                    "reroll",
+                    ("reroll", "choose", "auto", "finish"),
+                ),
+                param(
+                    "pick",
+                    "For mode=choose: auto (EV + ステージ tiebreaker), before (再生成前), after (再生成後), or current",
+                    "current",
+                    ("current", "auto", "before", "after"),
+                ),
                 param("photo_index", "1-based sorted 自動撮影 cell to select", "6"),
             ),
         ),

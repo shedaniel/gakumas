@@ -8514,3 +8514,70 @@ def test_projected_deck_still_protects_the_matching_signature_card():
     ranked = produce_pick.rank_deletions(st.to_state_cfg(), cards, allow_skip=False, deals=24)
     assert "の基本" in ranked[0].candidate
     assert next(r for r in ranked if r.candidate == "無自覚チャーム").delta_vs_base < 0
+
+
+def test_result_tap_to_next_distinct_cards_do_not_false_loop_but_stuck_screen_breaks(tmp_path, monkeypatch):
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+
+    # 5 consecutive distinct post-result screens sharing the exact same TAPで次へ button coordinates
+    # must advance all 5 without triggering a false 1-step loop exit before the final terminal screen.
+    distinct_views = [
+        _view(
+            _el("text", "最終プロデュース評価", 0.22, 0.14, 0.56, 0.045),
+            _el("text", "15893", 0.36, 0.36, 0.28, 0.06),
+            _el("text", "S+", 0.43, 0.25, 0.14, 0.08),
+            _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+            ts=500.0,
+        ),
+        _view(
+            _el("text", "ファン数獲得", 0.22, 0.14, 0.56, 0.045),
+            _el("text", "ファン数 +2,450", 0.25, 0.40, 0.50, 0.05),
+            _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+            ts=501.0,
+        ),
+        _view(
+            _el("text", "獲得報酬", 0.22, 0.14, 0.56, 0.045),
+            _el("text", "報酬アイテム獲得", 0.20, 0.40, 0.60, 0.05),
+            _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+            ts=502.0,
+        ),
+        _view(
+            _el("text", "親愛度アップ", 0.22, 0.14, 0.56, 0.045),
+            _el("text", "親愛度 Lv.10", 0.30, 0.40, 0.40, 0.05),
+            _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+            ts=503.0,
+        ),
+        _view(
+            _el("text", "ミッション達成", 0.22, 0.14, 0.56, 0.045),
+            _el("text", "アチーブメント達成", 0.20, 0.40, 0.60, 0.05),
+            _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+            ts=504.0,
+        ),
+        _view(
+            _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+            _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+            ts=505.0,
+        ),
+    ]
+    run_ok = FakeProduceRun(distinct_views, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "distinct")
+    summary_ok = asyncio.run(produce.produce_play(run_ok))
+    assert "produce complete: rank S+, score 15,893" in summary_ok
+    assert [lbl for lbl, _, _ in run_ok.taps] == ["TAPで次へ", "TAPで次へ", "TAPで次へ", "TAPで次へ", "TAPで次へ", "完了"]
+
+    # 4 genuinely stuck identical screens (even with a ticking clock string) MUST still loop-break safely!
+    stuck_views = [
+        _view(
+            _el("text", "最終プロデュース評価", 0.22, 0.14, 0.56, 0.045),
+            _el("text", "15893", 0.36, 0.36, 0.28, 0.06),
+            _el("text", "S+", 0.43, 0.25, 0.14, 0.08),
+            _el("text", f"12:0{i}", 0.02, 0.01, 0.10, 0.02),
+            _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+            ts=600.0 + i,
+        )
+        for i in range(6)
+    ]
+    run_stuck = FakeProduceRun(stuck_views, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "stuck")
+    summary_stuck = asyncio.run(produce.produce_play(run_stuck))
+    assert "produce complete: rank S+, score 15,893" in summary_stuck
+    assert len(run_stuck.taps) == 3  # 4th identical screen breaks before tapping a 4th time

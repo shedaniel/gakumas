@@ -183,3 +183,23 @@ def test_delayed_exact_setup_image_reaches_ap_check(tmp_path, monkeypatch):
         assert supervised.start_hold(view, report, rec, dict(raw, ts=view.ts+1))
     finally:
         rec.close()
+
+
+def test_full_mode_respects_jpeg_format_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_PRODUCE_EVIDENCE_FORMAT", "jpeg")
+    st = produce.ProduceState("full-jpeg", dry_run=False)
+    rec = evidence.Recorder.start(tmp_path, st)
+    assert rec is not None and rec.full
+    view = synthetic_home()
+    raw = produce._view_to_scene(view)
+    frame = np.random.default_rng(11).integers(0, 256, (120, 90, 3), np.uint8)
+    req = rec.request()
+    raw["produce_frame"] = evidence.perception_image(tmp_path, req, raw, frame)
+    rec.scene(view, raw)
+    rec.close()
+    records = sampled.rows(rec)
+    scene, = [r for r in records if r["event"] == "scene"]
+    assert scene["image"] is not None
+    assert scene["image"]["file"].endswith(".jpg")
+    saved = rec.folder / scene["image"]["file"]
+    assert hashlib.sha256(saved.read_bytes()).hexdigest() == scene["image"]["sha256"]

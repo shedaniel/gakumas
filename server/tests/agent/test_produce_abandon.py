@@ -183,6 +183,13 @@ def test_produce_abandon_other_device_discard_confirm(monkeypatch):
         _view(_el("text", "ジュエルショップ"), _el("text", "¥1,200"), _el("button", "購入", state="primary")),
         _view(_el("text", "獲得量上昇アイテム"), _el("button", "使う", state="primary")),
         _view(_el("dialog", "メモリー削除"), _el("text", "メモリーを削除しますか？"), _el("button", "削除", state="primary")),
+        _view(_el("dialog", "メモリー破棄"), _el("text", "選択したメモリー破棄を実行しますか？"), _el("button", "破棄する", state="primary")),
+        _view(
+            _el("dialog", "あきらめる"),
+            _el("text", "プロデュースを中断し、メモリーを破棄しますか？"),
+            _el("button", "キャンセル", state="secondary"),
+            _el("button", "あきらめる", state="primary"),
+        ),
         _view(_el("dialog", "サポートカード変換"), _el("text", "ピース変換しますか？"), _el("button", "変換", state="primary")),
         _view(
             _el("dialog", "あきらめる"),

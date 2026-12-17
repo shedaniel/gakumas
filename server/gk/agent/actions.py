@@ -11,6 +11,7 @@ import collections
 import itertools
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -36,7 +37,19 @@ log = logging.getLogger("gk.actions")
 CLAIM_WORDS = ("一括受取", "受取", "受け取る")
 TABS = ("デイリー", "ウィークリー", "ノーマル", "期間限定", "アイドル")
 SETTLE_AFTER_TAP = 0.6  # seconds; scenes captured earlier still show the screen before the tap
+DEFAULT_TAP_RING_DELAY_S = 0.05  # seconds; brief console tap-ring delay (override via GK_TAP_RING_DELAY)
 WAIT = 12.0  # seconds a step waits for the screen it expects
+
+
+def tap_ring_delay_s() -> float:
+    """Return the pre-tap ring delay in seconds from `GK_TAP_RING_DELAY` (default 0.05 s)."""
+    raw = os.environ.get("GK_TAP_RING_DELAY")
+    if raw is None or not raw.strip():
+        return DEFAULT_TAP_RING_DELAY_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_TAP_RING_DELAY_S
 
 
 class Failed(Exception):
@@ -195,7 +208,8 @@ class Run:
         self.point = point or el.centre
         await self.step(f"tap 「{el.text}」 · {why}", "tap")
         with clock(self).span("tap"):
-            await asyncio.sleep(0.3)  # let the console show the ring before the screen changes
+            if (ring_delay := tap_ring_delay_s()) > 0:
+                await asyncio.sleep(ring_delay)  # let the console show the ring before the screen changes
         self.tapped_at = time.time()
         x, y = self.point
         ev: dict[str, object] = {"kind": "tap", "x": x, "y": y, "source": "action"}

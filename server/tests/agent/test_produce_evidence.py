@@ -38,10 +38,42 @@ def test_exact_game_image_is_from_the_original_ocr_array(tmp_path):
     rec.close()
     first, second = rows(rec)[1:3]
     assert first["image"]["sha256"] == ref["sha256"] and second["image"] is None
-    assert np.array_equal(original, cv2.imread(str(rec.folder / ref["file"])))
+    saved_path = rec.folder / ref["file"]
+    assert saved_path.suffix == ".jpg"
+    saved_bytes = saved_path.read_bytes()
+    assert hashlib.sha256(saved_bytes).hexdigest() == ref["sha256"]
+    ok, expected_jpg = cv2.imencode(".jpg", original, [cv2.IMWRITE_JPEG_QUALITY, evidence.JPEG_QUALITY])
+    assert ok and saved_bytes == expected_jpg.tobytes()
     assert first["scene"]["elements"][0]["text"] == "プロデュース"
     assert rows(rec)[-1]["status"] == "prelog"
     assert not evidence.perception_image(tmp_path, dict(request, slot=1), raw, frame)
+
+
+def test_evidence_format_env_override_png_and_jpeg(tmp_path, monkeypatch):
+    original = np.random.default_rng(77).integers(0, 256, size=(96, 72, 3), dtype=np.uint8)
+    raw = produce._view_to_scene(synthetic_home())
+
+    monkeypatch.setenv("GK_PRODUCE_EVIDENCE_FORMAT", "png")
+    st_png = produce.ProduceState("fmt-png", dry_run=False)
+    rec_png = evidence.Recorder.start(tmp_path, st_png)
+    ref_png = raw["produce_frame"] = evidence.perception_image(tmp_path, rec_png.request(), raw, original)
+    rec_png.scene(View.parse(raw), raw)
+    rec_png.hud({"turns_left": 5, "hp": 20, "score": 100, "hand": []}, original, 10.0)
+    rec_png.close()
+    assert ref_png["file"].endswith(".png")
+    assert np.array_equal(original, cv2.imread(str(rec_png.folder / ref_png["file"])))
+    assert len(list(rec_png.folder.glob("hud-*.png"))) == 1
+
+    monkeypatch.setenv("GK_PRODUCE_EVIDENCE_FORMAT", "jpeg")
+    st_jpg = produce.ProduceState("fmt-jpg", dry_run=False)
+    rec_jpg = evidence.Recorder.start(tmp_path, st_jpg)
+    ref_jpg = raw["produce_frame"] = evidence.perception_image(tmp_path, rec_jpg.request(), raw, original)
+    rec_jpg.scene(View.parse(raw), raw)
+    rec_jpg.hud({"turns_left": 5, "hp": 20, "score": 100, "hand": []}, original, 10.0)
+    rec_jpg.close()
+    assert ref_jpg["file"].endswith(".jpg")
+    assert hashlib.sha256((rec_jpg.folder / ref_jpg["file"]).read_bytes()).hexdigest() == ref_jpg["sha256"]
+    assert len(list(rec_jpg.folder.glob("hud-*.jpg"))) == 1
 
 
 def test_storage_caps_and_privacy_do_not_disclose_auth_data(tmp_path, monkeypatch):
@@ -73,7 +105,7 @@ def test_storage_caps_and_privacy_do_not_disclose_auth_data(tmp_path, monkeypatc
     assert rows(rec)[-1]["dropped"] == 1
     assert rows(rec)[1]["event"] == "omitted_scene"
     assert "private" not in (rec.folder / "events.jsonl").read_text().splitlines()[1]
-    assert not list(rec.folder.glob("*.png"))
+    assert not list(rec.folder.glob("*.png")) and not list(rec.folder.glob("*.jpg"))
 
 
 def test_offline_controller_exit_records_the_accepted_observations_and_input(tmp_path, monkeypatch):
@@ -169,7 +201,8 @@ def test_perception_watch_attaches_pixels_from_the_reader_without_an_extra_grab(
         scene, = seen
         rec.scene(View.parse(scene), scene)
         image = rec.folder / scene["produce_frame"]["file"]
-        assert np.array_equal(cv2.imread(str(image)), original)
+        assert image.suffix == ".jpg"
+        assert np.allclose(cv2.imread(str(image)), original, atol=2)
         assert next(frames) is later
         assert scene["produce_frame"]["ts"] == scene["ts"]
         assert not evidence._allowed([{"text":"プロデュース"}, {"text":"パス"}, {"text":"ワード"}])
