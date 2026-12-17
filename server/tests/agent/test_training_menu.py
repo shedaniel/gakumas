@@ -1,11 +1,16 @@
 """Pre-spend evidence on the original W17 selected grid."""
+import asyncio
 import json
+import re
+from types import SimpleNamespace
+
 import cv2
+import numpy as np
 import pytest
 
 from gk.config import CONFIG
-from gk.agent import produce
-from gk.agent.scene import El
+from gk.agent import produce, road, vision
+from gk.agent.scene import El, View
 
 
 def archive():
@@ -161,3 +166,157 @@ def test_training_deals_honors_caller_under_terminal_version():
     assert training.training_deals(32, terminal_version=0) == 128
     assert training.training_deals(32) == 128
     assert training.training_deals(256, terminal_version=0) == 256
+
+
+def _w17selected():
+    st, _, _ = picker()
+    path = CONFIG.data / "produce/reviews/20261212-w17selected.json"
+    if not path.is_file() or not path.with_suffix(".jpg").is_file():
+        pytest.skip("requires W17 selected option preview")
+    v = produce._as_view(json.loads(path.read_text())["payload"])
+    frame = cv2.imread(str(path.with_suffix(".jpg")))
+    steps = produce._training_steps(st.tokubetsu_target_card, st)
+    st.tokubetsu_pending_cost = 70
+    st.tokubetsu_pending_variant = steps[2]["record"]
+    return st, v, frame
+
+
+def _merge_picker_row(view: View) -> View:
+    header = view.find("カスタマイズメニュー", ("text",))
+    execute = view.find("実行する", ("button",))
+    tile = view.all("tile")[0]
+    row_els = [
+        e for e in view.elements
+        if header.centre[1] < e.centre[1] < execute.box[1]
+        and produce._clean(e.text) not in ("×終了", "X終了", "メ終了", "終了")
+        and not re.fullmatch(r"合計あと\d+回", produce._clean(e.text))
+        and not re.fullmatch(r"あと\d+回", produce._clean(e.text))
+    ]
+    levels = sorted(
+        (e for e in view.elements if re.fullmatch(r"あと\d+回", produce._clean(e.text))),
+        key=lambda e: e.centre[0],
+    )
+    rx0 = tile.box[0]
+    ry0 = min(e.box[1] for e in row_els)
+    rx1 = max(e.box[0] + e.box[2] for e in row_els)
+    ry1 = max(e.box[1] + e.box[3] for e in row_els)
+    merged_btn = El(
+        "button",
+        (rx0, ry0, rx1 - rx0, ry1 - ry0),
+        " ".join(e.text for e in sorted(row_els, key=lambda e: e.centre[0])),
+        "primary",
+    )
+    drop_ids = {id(levels[1]), *(id(e) for e in row_els)}
+    return View([*(e for e in view.elements if id(e) not in drop_ids), merged_btn], view.ts)
+
+
+def _stub_picker_ocr(orig_view: View, frame: np.ndarray, *, text_overrides=None, seen_regions=None):
+    H, W = frame.shape[:2]
+    overrides = text_overrides or {}
+
+    async def fake_ocr_regions(r, f, regions):
+        if seen_regions is not None:
+            seen_regions.append(dict(regions))
+        out = {}
+        for key, (rx, ry, rw, rh, _scale) in regions.items():
+            hits = []
+            for e in orig_view.elements:
+                if e.kind not in ("text", "button"):
+                    continue
+                nt = produce._clean(e.text)
+                if nt in ("カスタマイズメニュー", "実行する", "×終了", "X終了", "メ終了", "終了") or re.fullmatch(r"合計あと\d+回", nt):
+                    continue
+                cx, cy = e.centre[0] * W, e.centre[1] * H
+                if rx <= cx <= rx + rw and ry <= cy <= ry + rh:
+                    txt = overrides.get(e.text, e.text)
+                    hits.append({"text": txt, "box": (e.box[0] * W, e.box[1] * H, e.box[2] * W, e.box[3] * H)})
+            out[key] = hits
+        return out
+
+    return fake_ocr_regions
+
+
+def test_picker_column_segmentation_and_enrichment_recovers_merged_row(monkeypatch):
+    st, orig_v, frame = _w17selected()
+    merged_v = _merge_picker_row(orig_v)
+    pre = produce.scout_scene(merged_v, st, training_frame=frame)
+    assert pre["planned_tap"] is None
+    assert pre["recommendation"]["best"]["reason"] == "missing training option levels"
+
+    detected = produce._detect_training_picker_columns(merged_v, frame)
+    assert detected is not None
+    col_boxes, _bounds, row_btns = detected
+    assert len(col_boxes) == 3 and len(row_btns) == 1
+    assert [col[4] for col in col_boxes] == ["primary", "primary", "primary"]
+    selected_flags = [
+        vision.tile_selected(frame, (cx, cy, cw, ch), margin=max(1, round(0.09 * cw)))
+        for cx, cy, cw, ch, _ in col_boxes
+    ]
+    assert selected_flags == [False, False, True]
+
+    seen_regions = []
+    monkeypatch.setattr(road, "ocr_regions", _stub_picker_ocr(orig_v, frame, seen_regions=seen_regions))
+    run = SimpleNamespace(service=SimpleNamespace(reader=object()))
+    enriched = asyncio.run(produce._enrich_training_picker_view(run, merged_v, frame))
+    assert enriched is not merged_v
+    assert len(seen_regions) == 1 and sorted(seen_regions[0]) == ["col_0", "col_1", "col_2"]
+
+    report = produce.scout_scene(enriched, st, training_frame=frame)
+    assert report["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "実行する"
+    assert produce._anchored_tap(enriched, report["planned_tap"])
+    assert st.p_points == 270 and not st.custom_cards
+
+
+@pytest.mark.parametrize("failure", ["corrupt_price", "wiped_frame", "missing_bracket"])
+def test_picker_enrichment_rejects_corrupted_price_or_missing_bracket(monkeypatch, failure):
+    st, orig_v, frame = _w17selected()
+    merged_v = _merge_picker_row(orig_v)
+    overrides = {"70": "90"} if failure == "corrupt_price" else None
+    monkeypatch.setattr(road, "ocr_regions", _stub_picker_ocr(orig_v, frame, text_overrides=overrides))
+    run = SimpleNamespace(service=SimpleNamespace(reader=object()))
+    enriched = asyncio.run(produce._enrich_training_picker_view(run, merged_v, frame))
+    assert enriched is not merged_v
+
+    test_frame = frame.copy()
+    if failure == "wiped_frame":
+        test_frame[:] = 0
+    elif failure == "missing_bracket":
+        monkeypatch.setattr(vision, "tile_selected", lambda *a, **kw: False)
+
+    report = produce.scout_scene(enriched, st, training_frame=test_frame)
+    assert report["planned_tap"] is None
+    assert st.p_points == 270 and not st.custom_cards
+
+
+def test_scout_live_scene_recovers_merged_picker_and_mutates_view(monkeypatch):
+    st, orig_v, frame = picker()
+    st.history.append({
+        "week": st.week,
+        "screen": "consult",
+        "training": True,
+        "planned_tap": {"label": "カスタマイズ"},
+        "recommendation": {"best": {"kind": "tap_customize"}},
+    })
+    merged_v = _merge_picker_row(orig_v)
+    orig_snapshot = View(list(merged_v.elements), merged_v.ts)
+
+    pre = produce.scout_scene(merged_v, st, training_frame=frame)
+    assert pre["planned_tap"] is None
+    assert pre["recommendation"]["best"]["reason"] == "missing training option levels"
+
+    seen_regions = []
+    monkeypatch.setattr(road, "ocr_regions", _stub_picker_ocr(orig_v, frame, seen_regions=seen_regions))
+
+    async def read_frame():
+        return frame
+
+    run = SimpleNamespace(frame=read_frame, service=SimpleNamespace(reader=object()))
+    report = asyncio.run(produce._scout_live_scene(run, merged_v, st, 16, produce.ProduceGuard()))
+    assert len(seen_regions) == 1 and sorted(seen_regions[0]) == ["col_0", "col_1", "col_2"]
+    assert report["recommendation"]["best"]["kind"] == "select_custom_option"
+    assert report["planned_tap"] is not None
+    assert not produce._anchored_tap(orig_snapshot, report["planned_tap"])
+    assert produce._anchored_tap(merged_v, report["planned_tap"])
+    assert st.p_points == 270 and not st.custom_cards

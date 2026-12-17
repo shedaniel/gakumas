@@ -5261,6 +5261,147 @@ async def _enrich_training_preview_view(r, view: View, frame) -> View:
     return View([*kept, *preview_texts], view.ts)
 
 
+def _detect_training_picker_columns(
+    view: View,
+    frame: Any,
+) -> tuple[list[tuple[int, int, int, int, str]], tuple[int, int, int, int], list[El]] | None:
+    """Segment horizontal 特別指導 option cards visually inside the menu strip."""
+    if frame is None or not hasattr(frame, "shape") or len(frame.shape) < 3 or view.dialog:
+        return None
+    headers = [e for e in view.elements if _clean(e.text) == "カスタマイズメニュー"]
+    executes = [e for e in view.all("button") if _clean(e.text) == "実行する"]
+    if len(headers) != 1 or len(executes) != 1:
+        return None
+    header, execute = headers[0], executes[0]
+    H, W = frame.shape[:2]
+    if H <= 0 or W <= 0:
+        return None
+    y_top = max(0, round((header.box[1] + header.box[3]) * H) + 1)
+    row_btns = [
+        e for e in view.all("button")
+        if header.centre[1] < e.centre[1] < execute.box[1]
+        and _clean(e.text) not in ("×終了", "X終了", "メ終了", "終了")
+        and not re.fullmatch(r"合計あと\d+回", _clean(e.text))
+    ]
+    stop_ys = [round(execute.box[1] * H)] + [
+        round(e.box[1] * H)
+        for e in view.elements
+        if e.box[1] > header.box[1] + header.box[3]
+        and (
+            _clean(e.text) in ("×終了", "X終了", "メ終了", "終了")
+            or re.fullmatch(r"合計あと\d+回", _clean(e.text))
+        )
+    ]
+    y_bot = min(H, min(stop_ys))
+    if row_btns:
+        y_bot = min(y_bot, round(max(e.box[1] + e.box[3] for e in row_btns) * H))
+    x0 = max(0, round(min(e.box[0] for e in row_btns) * W)) if row_btns else 0
+    x1 = min(W, round(max(e.box[0] + e.box[2] for e in row_btns) * W)) if row_btns else W
+    if y_bot - y_top < 24 or x1 - x0 < round(0.30 * W):
+        return None
+    import cv2
+    import numpy as np
+
+    roi = frame[y_top:y_bot, x0:x1]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    rh = y_bot - y_top
+    mid = hsv[int(rh * 0.35):int(rh * 0.70), :, :]
+    card_mask = (mid[:, :, 1] > 55) | (mid[:, :, 2] > 240) | (mid[:, :, 2] < 185)
+    col_fill = card_mask.mean(axis=0) > 0.55
+    min_w = round(0.12 * W)
+    runs: list[tuple[int, int]] = []
+    start: int | None = None
+    for idx, active in enumerate(col_fill):
+        if active and start is None:
+            start = idx
+        elif not active and start is not None:
+            if idx - start >= min_w:
+                runs.append((start, idx))
+            start = None
+    if start is not None and len(col_fill) - start >= min_w:
+        runs.append((start, len(col_fill)))
+    if not (1 <= len(runs) <= 4):
+        return None
+    col_boxes: list[tuple[int, int, int, int, str]] = []
+    for rx0, rx1 in runs:
+        sub = hsv[:, rx0:rx1, :]
+        row_fill = ((sub[:, :, 1] > 55) | (sub[:, :, 2] > 240) | (sub[:, :, 2] < 185)).mean(axis=1) > 0.55
+        ys = np.where(row_fill)[0]
+        if len(ys) == 0:
+            continue
+        ry0, ry1 = int(ys[0]), int(ys[-1]) + 1
+        cw, ch = rx1 - rx0, ry1 - ry0
+        if ch < 16:
+            continue
+        p95 = float(np.percentile(sub[ry0:ry1, :, 2], 95))
+        col_state = "dim" if p95 <= 175 else "primary"
+        col_boxes.append((x0 + rx0, y_top + ry0, cw, ch, col_state))
+    if not col_boxes:
+        return None
+    return col_boxes, (x0, y_top, x1, y_bot), row_btns
+
+
+async def _enrich_training_picker_view(r, view: View, frame) -> View:
+    """Split merged 特別指導 option row controls into per-column buttons and re-OCR each column."""
+    if getattr(getattr(r, "service", None), "reader", None) is None:
+        return view
+    detected = _detect_training_picker_columns(view, frame)
+    if detected is None:
+        return view
+    col_boxes, (x0, y_top, x1, _y_bot), row_btns = detected
+    H, W = frame.shape[:2]
+    regions: dict[str, tuple[int, int, int, int, int]] = {}
+    for idx, (cx, cy, cw, ch, _col_state) in enumerate(col_boxes):
+        crop_top = max(0, y_top - 4)
+        crop_bot = min(H, cy + ch + 12)
+        crop_x = max(0, cx - 2)
+        crop_w = min(W - crop_x, cw + 4)
+        if crop_w >= 8 and crop_bot - crop_top >= 8:
+            regions[f"col_{idx}"] = (crop_x, crop_top, crop_w, crop_bot - crop_top, 1)
+    if not regions:
+        return view
+    from gk.agent import road
+
+    ocr_out = await road.ocr_regions(r, frame, regions)
+    new_els: list[El] = []
+    for idx, (cx, cy, cw, ch, col_state) in enumerate(col_boxes):
+        items = sorted(ocr_out.get(f"col_{idx}") or (), key=lambda it: (it["box"][1], it["box"][0]))
+        body: list[str] = []
+        for it in items:
+            txt = (it.get("text") or "").strip()
+            if not txt:
+                continue
+            bx, by, bw, bh = it["box"]
+            if bw <= 0 or bh <= 0:
+                continue
+            nt = _clean(txt)
+            if re.fullmatch(r"あと\d+回", nt) or nt == "カスタマイズ上限":
+                new_els.append(El("text", (bx / W, by / H, bw / W, bh / H), txt))
+            else:
+                body.append(txt)
+        if body:
+            new_els.append(El("button", (cx / W, cy / H, cw / W, ch / H), " ".join(body), col_state))
+    if not new_els:
+        return view
+    strip_y0 = (y_top - 6) / H
+    strip_y1 = (max(cy + ch for _, cy, _, ch, _ in col_boxes) + 8) / H
+    row_btn_ids = {id(b) for b in row_btns}
+    kept = [
+        e for e in view.elements
+        if id(e) not in row_btn_ids
+        and not (
+            e.kind in ("text", "icon")
+            and strip_y0 <= e.centre[1] <= strip_y1
+            and (x0 - 6) / W <= e.centre[0] <= (x1 + 6) / W
+            and not (
+                _clean(e.text) in ("カスタマイズメニュー", "実行する", "×終了", "X終了", "メ終了", "終了")
+                or re.fullmatch(r"合計あと\d+回", _clean(e.text))
+            )
+        )
+    ]
+    return View([*kept, *new_els], view.ts)
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     from gk.agent import training_debit
     if training_debit.success(v):
@@ -5313,7 +5454,29 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     ):
         enriched = await _enrich_training_preview_view(r, prepared, frame)
         if enriched is not prepared:
+            prepared = enriched
             report = await _run_scout(enriched)
+    if (
+        report["screen"] == "consult"
+        and frame is not None
+        and not report.get("planned_tap")
+        and (best := (report.get("recommendation") or {}).get("best") or {}).get("kind") == "wait_training_grid"
+        and best.get("reason") in (
+            "missing training option levels",
+            "training price or label not corroborated",
+            "training option bracket missing",
+        )
+        and getattr(getattr(r, "service", None), "reader", None) is not None
+    ):
+        enriched = await _enrich_training_picker_view(r, prepared, frame)
+        if enriched is not prepared:
+            report = await _run_scout(enriched)
+            if (
+                report.get("planned_tap") is not None
+                and not _anchored_tap(v, report["planned_tap"])
+                and _anchored_tap(enriched, report["planned_tap"])
+            ):
+                v.elements[:] = enriched.elements
     if (
         report["screen"] == "event_choice"
         and (report.get("recommendation") or {}).get("action") == "wait_event_effects"
