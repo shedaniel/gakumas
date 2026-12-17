@@ -31,7 +31,7 @@ import time
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -3235,6 +3235,66 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     return trial if costs == {expected} else v
 
 
+_CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口因回")
+_CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
+
+
+def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
+    """Strip circular icon glyph OCR noise (`日」`, `县`, `2`) that drifts before a shared choice label."""
+    a, b = _clean(prev_text), _clean(cur_text)
+    if not a or not b:
+        return None
+    if a == b:
+        return a
+    limit = min(len(a), len(b))
+    suf = 0
+    while suf < limit and a[-(suf + 1)] == b[-(suf + 1)]:
+        suf += 1
+    pa, pb = a[:len(a) - suf], b[:len(b) - suf]
+    shared = a[len(a) - suf:] if suf else ""
+    if len(pa) > 2 or len(pb) > 2 or suf < 4 or suf * 2 < max(len(a), len(b)):
+        return None
+    if not (
+        all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pa)
+        and all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pb)
+    ):
+        return None
+    da = any(ch.isdigit() for ch in pa)
+    db = any(ch.isdigit() for ch in pb)
+    if da and db:
+        return None
+    if (da and len(pa) > 1) or (db and len(pb) > 1):
+        return None
+    if (da or db) and any(
+        shared.lower().startswith("pt") if unit == "pt" else shared.startswith(unit)
+        for unit in _CHOICE_DIGIT_UNITS
+    ):
+        return None
+    return shared
+
+
+def _stabilize_event_review(
+    v: View,
+    ev: EventScreen,
+    prior: Mapping[str, Any] | None,
+) -> tuple[View, Mapping[str, Any] | None]:
+    """Converge matching choices whose leading circular icon OCR drifted between preview taps."""
+    if not isinstance(prior, Mapping) or not isinstance(prior.get("labels"), list) or len(prior["labels"]) != len(ev.choices):
+        return v, prior
+    converged = [
+        _converge_choice_icon_prefix(str(prev_lbl), choice.text)
+        for prev_lbl, choice in zip(prior["labels"], ev.choices)
+    ]
+    if any(item is None for item in converged):
+        return v, prior
+    if any(_clean(str(prev_lbl)) != _clean(choice.text) for prev_lbl, choice in zip(prior["labels"], ev.choices)):
+        decide_prior = {**prior, "labels": converged}
+        repl = {id(choice): lbl for choice, lbl in zip(ev.choices, converged)}
+        decide_v = View([replace(e, text=repl[id(e)]) if id(e) in repl else e for e in v.elements], v.ts)
+        return decide_v, decide_prior
+    return v, prior
+
+
 def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, Any]) -> None:
     """Only the immediately preceding event step can supply preview evidence."""
     v = _separate_class_cost(v, ev, st)
@@ -3244,9 +3304,10 @@ def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, 
     if decide is None:
         result["recommendation"] = {"action": "wait_event_effects", "reason": "Event evaluator unavailable"}
         return
+    decide_v, decide_prior = _stabilize_event_review(v, ev, prior)
     rec = decide(
-        v, json.dumps(_event_state(st)), st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY,
-        json.dumps(prior) if prior else None, produce_master._rust_master(),
+        decide_v, json.dumps(_event_state(st)), st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY,
+        json.dumps(decide_prior) if decide_prior else None, produce_master._rust_master(),
     )
     result["recommendation"] = rec
     _event_rows(ev.choices, rec["ranked"])

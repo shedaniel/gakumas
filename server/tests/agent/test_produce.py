@@ -9287,3 +9287,99 @@ def test_dialogue_control_and_advance_never_bypass_dim_or_danger_outside_safe_di
     assert rep_danger["screen"] == "danger"
     assert rep_danger["planned_tap"] is None
     assert produce._dialogue_line(_view(_el("text", "ジュエルを消費", 0.12, 0.76, 0.45, 0.03))) is None
+
+
+@pytest.mark.parametrize("drifted_first", ["县お金を『取る』から", "』お金を『取る』から"])
+def test_review_event_converges_circular_icon_prefix_drift_across_taps(drifted_first):
+    """Week 15 20261217-230257 shape: icon prefix drift (`日」`->`县`/`』`, `2`->``) converges across taps."""
+    st = produce.ProduceState(
+        run_id="w15-icon-drift",
+        week=15,
+        plan="センス",
+        family="parameter_buff",
+        stamina=36,
+        max_stamina=36,
+        p_points=190,
+        stats={"vo": 1161, "da": 775, "vi": 1720},
+        stat_weights={"vo": 0.7497, "da": 0.9603, "vi": 1.29},
+    )
+    prev_labels = ["日」お金を『取る』から", "立つ鳥跡を濁さずから", "2Lastly(最後に)から"]
+    step0 = _view(
+        _el("button", "授業", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "早送", 0.789, 0.919, 0.174, 0.037, state="primary"),
+        _el("button", prev_labels[0], 0.074, 0.520, 0.852, 0.058, state="secondary"),
+        _el("button", prev_labels[1], 0.074, 0.600, 0.852, 0.058, state="secondary"),
+        _el("button", prev_labels[2], 0.074, 0.680, 0.852, 0.058, state="secondary"),
+        ts=100.0,
+    )
+    rep0 = produce.scout_scene(step0, st)
+    assert rep0["recommendation"]["action"] == "preview_choice"
+    assert rep0["recommendation"]["choice_index"] == 0
+    assert rep0["recommendation"]["review"]["labels"] == prev_labels
+    st.history.append(rep0)
+
+    tip = "ボーカル上昇+200トラブルカード以外のスキルカードを選択して異なる好調関係のスキルカードにチェンジ"
+    cur_labels = [drifted_first, "」立つ鳥跡を濁さずから", "Lastly（最後に）から"]
+    step1 = _view(
+        _el("button", "授業", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "早送", 0.789, 0.919, 0.174, 0.037, state="primary"),
+        _el("button", tip, 0.309, 0.440, 0.613, 0.059, state="secondary"),
+        _el("button", cur_labels[0], 0.069, 0.520, 0.622, 0.056, state="primary"),
+        _el("button", ">>", 0.691, 0.520, 0.241, 0.056, state="primary"),
+        _el("button", cur_labels[1], 0.074, 0.600, 0.852, 0.058, state="secondary"),
+        _el("button", cur_labels[2], 0.074, 0.680, 0.852, 0.058, state="secondary"),
+        ts=101.0,
+    )
+    rep1 = produce.scout_scene(step1, st)
+    rec = rep1["recommendation"]
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 1
+    assert rec["review"]["labels"] == ["お金を『取る』から", "立つ鳥跡を濁さずから", "Lastly(最後に)から"]
+    assert rec["ranked"][0]["effect_source"] == "master"
+    assert rec["ranked"][0]["score"] is not None and rec["ranked"][0]["score"] > 0
+    assert rep1["planned_tap"] is not None and rep1["planned_tap"]["label"] == "」立つ鳥跡を濁さずから"
+    assert produce._anchored_tap(step1, rep1["planned_tap"])
+
+
+@pytest.mark.parametrize("prev_text,cur_text,rust_expected_reject", [
+    ("右を選ぶこと", "左を選ぶこと", False),  # Rust ocr_similar allows d<=1 on len 5..8; Python prefix guard still returns None.
+    ("赤にする", "青にする", True),
+    ("負けないアイドルにする", "勝てるアイドルにする", True),
+    ("今日のレッスンメニューです", "別の選択肢です", True),
+    ("1位を目指す", "2位を目指す", True),
+    ("3回挑戦する", "挑戦する", True),
+])
+def test_converge_choice_icon_prefix_rejects_genuine_or_numeric_changes(prev_text, cur_text, rust_expected_reject):
+    """Genuine semantic/word changes and numeric quantity/rank differences are never converged."""
+    assert produce._converge_choice_icon_prefix(prev_text, cur_text) is None
+
+    st = produce.ProduceState(run_id="w15-neg-drift", week=15, plan="センス", family="parameter_buff")
+    step0 = _view(
+        _el("button", "授業", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "早送", 0.789, 0.919, 0.174, 0.037, state="primary"),
+        _el("button", prev_text, 0.074, 0.520, 0.852, 0.058, state="secondary"),
+        _el("button", "無難にこなす", 0.074, 0.600, 0.852, 0.058, state="secondary"),
+        _el("button", "休んでおく", 0.074, 0.680, 0.852, 0.058, state="secondary"),
+        ts=110.0,
+    )
+    rep0 = produce.scout_scene(step0, st)
+    assert rep0["recommendation"]["action"] == "preview_choice"
+    st.history.append(rep0)
+
+    step1 = _view(
+        _el("button", "授業", 0.044, 0.029, 0.222, 0.092, state="secondary"),
+        _el("button", "早送", 0.789, 0.919, 0.174, 0.037, state="primary"),
+        _el("button", "ボーカル上昇+200 / 好調関係のスキルカードを選択して獲得", 0.309, 0.440, 0.613, 0.059, state="secondary"),
+        _el("button", cur_text, 0.069, 0.520, 0.622, 0.056, state="primary"),
+        _el("button", ">>", 0.691, 0.520, 0.241, 0.056, state="primary"),
+        _el("button", "無難にこなす", 0.074, 0.600, 0.852, 0.058, state="secondary"),
+        _el("button", "休んでおく", 0.074, 0.680, 0.852, 0.058, state="secondary"),
+        ts=111.0,
+    )
+    prior_review = rep0["recommendation"]["review"]
+    assert produce._stabilize_event_review(step1, produce.parse_event_screen(step1), prior_review) == (step1, prior_review)
+    if rust_expected_reject:
+        rep1 = produce.scout_scene(step1, st)
+        assert rep1["recommendation"]["action"] == "wait_event_effects"
+        assert rep1["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+        assert rep1["planned_tap"] is None
