@@ -320,3 +320,79 @@ def test_scout_live_scene_recovers_merged_picker_and_mutates_view(monkeypatch):
     assert not produce._anchored_tap(orig_snapshot, report["planned_tap"])
     assert produce._anchored_tap(merged_v, report["planned_tap"])
     assert st.p_points == 270 and not st.custom_cards
+
+
+@pytest.mark.parametrize("both_text", [False, True])
+@pytest.mark.parametrize("mode", ["switch_text_option", "wiped_frame", "matching_preview"])
+def test_switch_text_only_option_after_ack_requires_other_bracket_and_mismatched_preview(monkeypatch, both_text, mode):
+    st, v, frame = _w17selected()
+    st.tokubetsu_target_option = None
+    st.tokubetsu_pending_variant = None
+    st.tokubetsu_pending_cost = None
+    st.history.append({
+        "week": st.week,
+        "screen": "consult",
+        "training": True,
+        "planned_tap": {"label": "存在感+をカスタマイズしました"},
+        "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "存在感+", "balance": st.p_points}},
+    })
+    steps = produce._training_steps(st.tokubetsu_target_card, st)
+    monkeypatch.setattr(produce, "_rank_training", lambda *a, **kw: (steps[0], 100.0))
+
+    if both_text:
+        right_btn = v.find("パラメータ追加", ("button",))
+        assert right_btn is not None
+        v.elements = [El("text", e.box, e.text) if e is right_btn else e for e in v.elements]
+        assert [e.text for e in v.all("button") if e.text in ("集中+", "好調+", "パラメータ追加")] == ["好調+"]
+
+    assert v.find("集中+", ("button",)) is None
+    assert v.find("集中+", ("text",)) is not None
+
+    test_frame = frame.copy()
+    if mode == "wiped_frame":
+        test_frame[:] = 0
+    elif mode == "matching_preview":
+        header = v.find("カスタマイズメニュー", ("text",))
+        lower_focus = max(
+            (e for e in v.all("text") if e.text == "集中+1" and e.centre[1] < header.box[1]),
+            key=lambda e: e.centre[1],
+        )
+        lower_focus.text = "集中+2"
+        v.elements = [e for e in v.elements if e.text != "パラメータ+6"]
+
+    report = produce.scout_scene(v, st, training_frame=test_frame)
+    if mode == "switch_text_option":
+        best = report["recommendation"]["best"]
+        assert best["kind"] == "select_custom_option" and best["option"] == "集中+"
+        assert report["planned_tap"] is not None and report["planned_tap"]["label"] == "集中+"
+        assert produce._anchored_tap(v, report["planned_tap"])
+    else:
+        assert report["planned_tap"] is None
+    assert st.p_points == 270 and not st.custom_cards
+
+
+def test_detect_training_picker_columns_full_width_when_right_option_text_only():
+    _st, orig_v, frame = _w17selected()
+    left_label = orig_v.find("集中+", ("text",))
+    right_btn = orig_v.find("パラメータ追加", ("button",))
+    assert left_label is not None and right_btn is not None
+    # Convert left option to a button and right option to text-only so 2 of 3 cards are buttons.
+    view_two_btns = View(
+        [
+            El("button", left_label.box, left_label.text, "primary")
+            if e is left_label
+            else (El("text", e.box, e.text) if e is right_btn else e)
+            for e in orig_v.elements
+        ],
+        orig_v.ts,
+    )
+    detected = produce._detect_training_picker_columns(view_two_btns, frame)
+    assert detected is not None
+    col_boxes, (x0, _y_top, x1, _y_bot), row_btns = detected
+    assert len(col_boxes) == 3 and len(row_btns) == 2
+    assert (x0, x1) == (0, frame.shape[1])
+    assert [col[4] for col in col_boxes] == ["primary", "primary", "primary"]
+    assert [
+        vision.tile_selected(frame, (cx, cy, cw, ch), margin=max(1, round(0.09 * cw)))
+        for cx, cy, cw, ch, _ in col_boxes
+    ] == [False, False, True]

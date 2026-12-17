@@ -5297,10 +5297,7 @@ def _detect_training_picker_columns(
         )
     ]
     y_bot = min(H, min(stop_ys))
-    if row_btns:
-        y_bot = min(y_bot, round(max(e.box[1] + e.box[3] for e in row_btns) * H))
-    x0 = max(0, round(min(e.box[0] for e in row_btns) * W)) if row_btns else 0
-    x1 = min(W, round(max(e.box[0] + e.box[2] for e in row_btns) * W)) if row_btns else W
+    x0, x1 = 0, W
     if y_bot - y_top < 24 or x1 - x0 < round(0.30 * W):
         return None
     import cv2
@@ -5352,7 +5349,7 @@ async def _enrich_training_picker_view(r, view: View, frame) -> View:
     detected = _detect_training_picker_columns(view, frame)
     if detected is None:
         return view
-    col_boxes, (x0, y_top, x1, _y_bot), row_btns = detected
+    col_boxes, (_x0, y_top, _x1, _y_bot), row_btns = detected
     H, W = frame.shape[:2]
     regions: dict[str, tuple[int, int, int, int, int]] = {}
     for idx, (cx, cy, cw, ch, _col_state) in enumerate(col_boxes):
@@ -5389,6 +5386,8 @@ async def _enrich_training_picker_view(r, view: View, frame) -> View:
         return view
     strip_y0 = (y_top - 6) / H
     strip_y1 = (max(cy + ch for _, cy, _, ch, _ in col_boxes) + 8) / H
+    strip_x0 = (min(cx for cx, *_ in col_boxes) - 6) / W
+    strip_x1 = (max(cx + cw for cx, _, cw, *_ in col_boxes) + 6) / W
     row_btn_ids = {id(b) for b in row_btns}
     kept = [
         e for e in view.elements
@@ -5396,7 +5395,7 @@ async def _enrich_training_picker_view(r, view: View, frame) -> View:
         and not (
             e.kind in ("text", "icon")
             and strip_y0 <= e.centre[1] <= strip_y1
-            and (x0 - 6) / W <= e.centre[0] <= (x1 + 6) / W
+            and strip_x0 <= e.centre[0] <= strip_x1
             and not (
                 _clean(e.text) in ("カスタマイズメニュー", "実行する", "×終了", "X終了", "メ終了", "終了")
                 or re.fullmatch(r"合計あと\d+回", _clean(e.text))

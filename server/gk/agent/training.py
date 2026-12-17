@@ -478,7 +478,34 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 and st.tokubetsu_pending_cost is None and len(previews) == 2 and fees != [step["cost"]]):
             h, w = frame.shape[:2]
             box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
-            if el.kind == "button" and not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
+            if el.kind == "button":
+                can_switch = not vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
+            else:
+                detected = produce._detect_training_picker_columns(v, frame)
+                col_boxes = detected[0] if detected is not None else []
+                ex, ey = el.centre[0] * w, el.centre[1] * h
+                matched_cols = [
+                    col for col in col_boxes
+                    if col[0] <= ex <= col[0] + col[2] and col[1] <= ey <= col[1] + col[3]
+                ]
+                if len(matched_cols) == 1 and matched_cols[0][4] == "primary":
+                    cx, cy, cw, ch, _ = matched_cols[0]
+                    self_selected = vision.tile_selected(frame, (cx, cy, cw, ch), margin=max(1, round(.09 * cw)))
+                    other_selected = any(
+                        (ocx, ocy, ocw, och) != (cx, cy, cw, ch)
+                        and vision.tile_selected(frame, (ocx, ocy, ocw, och), margin=max(1, round(.09 * ocw)))
+                        for ocx, ocy, ocw, och, _ in col_boxes
+                    )
+                    can_switch = (
+                        not self_selected
+                        and other_selected
+                        and not _changed_preview(
+                            v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1]
+                        )
+                    )
+                else:
+                    can_switch = False
+            if can_switch:
                 kind, verb = "select_custom_option", "preview"
                 reason = f"{verb} {name} {step['option_label']} for {step['cost']}P"
                 result["recommendation"] = {
