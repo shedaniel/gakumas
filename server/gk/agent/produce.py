@@ -6843,6 +6843,12 @@ def scout_scene(
             from gk.agent import upgrade_receipt
             upgrade_receipt.plan(v, st, up, result)
             return result
+        from gk.agent import upgrade_receipt
+        is_paid_upgrade = bool(
+            upgrade_receipt.debit_prompt(v)
+            or upgrade_receipt._preview_prices(v, up.confirm_el)
+            or info.danger.in_consult_shop
+        )
         joined_up = " ".join(_all_texts(v))
         if "強化できません" in joined_up and st.consult_last_upgrade_slot is not None:
             if st.consult_last_upgrade_slot not in st.consult_unupgradeable_slots:
@@ -6850,6 +6856,20 @@ def scout_scene(
             st.consult_last_upgrade_slot = None
         eval_cfg = _picker_eval_state_cfg(st, up.candidates)
         confirm_ready = up.confirm_enabled and "強化できません" not in joined_up
+        unup_set = {tuple(s) for s in st.consult_unupgradeable_slots}
+        avail_cands = [c for c in up.candidates if tuple(_slot_key(c.point)) not in unup_set]
+        db = rulelang.card_db()
+        upgradeable = list(dict.fromkeys(
+            c.name for c in avail_cands
+            if not c.name.endswith("+") and f"{c.name}+" in db
+        ))
+        if is_paid_upgrade and (
+            confirm_ready
+            or upgrade_receipt.debit_prompt(v)
+            or not ("強化できません" in joined_up and not upgradeable and not (avail_cands and not st.terminal_version))
+        ):
+            result["recommendation"] = {"action": "wait_upgrade", "reason": "unreceipted paid upgrade_pick"}
+            return result
         if confirm_ready and up.confirm_el is not None:
             picked_name = up.selected_name or (up.candidates[0].name if up.candidates else None)
             result["recommendation"] = {"action": "confirm_upgrade", "upgrade": picked_name}
@@ -6859,13 +6879,6 @@ def scout_scene(
                 "reason": f"confirm skill card upgrade ({up.confirm_el.text})",
             }
             return result
-        unup_set = {tuple(s) for s in st.consult_unupgradeable_slots}
-        avail_cands = [c for c in up.candidates if tuple(_slot_key(c.point)) not in unup_set]
-        db = rulelang.card_db()
-        upgradeable = list(dict.fromkeys(
-            c.name for c in avail_cands
-            if not c.name.endswith("+") and f"{c.name}+" in db
-        ))
         if upgradeable:
             if st.terminal_version:
                 from gk.agent import terminal
@@ -10541,6 +10554,141 @@ async def _recover_reroll_confirm(
     return returned
 
 
+def _replay_consult_bookkeeping(state: ProduceState) -> None:
+    """Replay same-week `相談` slot-bought and skipped-action state from prior checkpoints."""
+    for row in state.prior_history:
+        if not (row.get("planned_tap") and row.get("week") == state.week):
+            continue
+        rec = row.get("recommendation") or {}
+        best = rec.get("best") or {}
+        bkind = best.get("kind")
+        if bkind == "confirm_exit":
+            state.clear_consult_visit()
+            continue
+        if bkind == "confirm_exchange":
+            state.mark_consult_slot_bought(best.get("slot"))
+        action = rec.get("action")
+        if action in ("cancel_upgrade", "cancel_delete"):
+            kind = action.removeprefix("cancel_")
+            if rec.get("missing_target") and rec.get("target"):
+                state.mark_consult_target_unavailable(kind, str(rec["target"]))
+            else:
+                state.consult_skip_actions.add(kind)
+
+
+async def _recover_paid_upgrade_pick(
+    r: Run,
+    guard: ProduceGuard,
+    state: ProduceState,
+    first_view: View,
+) -> View | None:
+    """Restore an interrupted paid `相談` `upgrade_pick` only from verified prior history and two matching frames."""
+    from gk.agent import upgrade_receipt
+    from gk.agent.actions import Failed
+
+    first_info = inspect_produce_screen(first_view, guard=guard)
+    first_up = parse_upgrade_pick(first_view)
+    week_taps = [
+        e for e in state.prior_history
+        if e.get("planned_tap") and e.get("week") == state.week
+    ]
+    last_tap = week_taps[-1] if week_taps else None
+    last_rec = (last_tap.get("recommendation") or {}) if last_tap else {}
+    entered_from_consult_upgrade = bool(
+        last_tap
+        and (
+            (last_tap.get("screen") == "consult"
+             and (last_rec.get("best") or {}).get("kind") == "upgrade")
+            or (last_tap.get("screen") == "upgrade_pick"
+                and last_rec.get("action") == "select_upgrade")
+        )
+    )
+    is_paid = bool(
+        upgrade_receipt.debit_prompt(first_view)
+        or upgrade_receipt._preview_prices(first_view, first_up.confirm_el)
+        or first_info.danger.in_consult_shop
+        or entered_from_consult_upgrade
+    )
+    if not is_paid:
+        return None
+    if upgrade_receipt.debit_prompt(first_view):
+        raise ValueError("interrupted payment prompt")
+
+    expected_price = produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
+
+    def _valid_consult_event(ev: Mapping[str, Any]) -> tuple[dict[str, Any], str, int] | None:
+        if ev.get("screen") != "consult" or ev.get("p_points") != state.p_points:
+            return None
+        best = (ev.get("recommendation") or {}).get("best") or {}
+        target = best.get("target")
+        price = best.get("price")
+        if (best.get("kind") != "upgrade"
+                or not isinstance(target, str)
+                or target not in state.deck
+                or not isinstance(price, int) or isinstance(price, bool)
+                or price != expected_price
+                or price > state.p_points):
+            return None
+        return dict(best), target, price
+
+    phase: str | None = None
+    consult_best: dict[str, Any] | None = None
+    target = ""
+    price = 0
+    if len(week_taps) >= 2 and (parsed_consult := _valid_consult_event(week_taps[-2])) is not None:
+        c_best, c_target, c_price = parsed_consult
+        if (week_taps[-1].get("screen") == "upgrade_pick"
+                and week_taps[-1].get("p_points") == state.p_points
+                and week_taps[-1].get("recommendation") == {
+                    "action": "select_upgrade",
+                    "upgrade": c_target,
+                    "price": c_price,
+                }):
+            phase, consult_best, target, price = "preview", c_best, c_target, c_price
+    if phase is None and len(week_taps) >= 1 and (parsed_consult := _valid_consult_event(week_taps[-1])) is not None:
+        c_best, c_target, c_price = parsed_consult
+        phase, consult_best, target, price = "tile", c_best, c_target, c_price
+    if phase is None or consult_best is None:
+        raise ValueError("missing matching prior consult upgrade authorization")
+
+    try:
+        later = await r.scene(lambda v: v.ts > first_view.ts, "second paid upgrade_pick observation")
+    except (Failed, TimeoutError, StopAsyncIteration) as exc:
+        raise ValueError(f"missing second observation ({exc})") from exc
+    if not 0 < later.ts - first_view.ts <= 30:
+        raise ValueError("stale or expired second upgrade_pick observation")
+
+    for v in (first_view, later):
+        info = inspect_produce_screen(v, guard=guard)
+        up = parse_upgrade_pick(v)
+        if (info.kind != "upgrade_pick"
+                or info.danger.dangerous
+                or v.dialog
+                or upgrade_receipt.debit_prompt(v)
+                or up.is_confirm_modal
+                or upgrade_receipt._preview_prices(v, up.confirm_el) != [price]):
+            raise ValueError("inconsistent paid upgrade_pick observation")
+        if phase == "preview":
+            if (not up.confirm_enabled
+                    or up.confirm_el is None
+                    or norm(up.confirm_el.text) != "強化"
+                    or resolve.rules_canonical("card", up.selected_name or "") != target
+                    or not any(resolve.rules_canonical("card", e.text) == target for e in v.all("text"))):
+                raise ValueError("unverified paid upgrade_pick preview")
+        elif up.confirm_enabled:
+            raise ValueError("unexpected selection on tile-phase paid upgrade_pick")
+
+    _replay_consult_bookkeeping(state)
+    state.consult_upgrade_request = dict(
+        consult_best,
+        ts=first_view.ts,
+        phase=phase,
+        price_waits=0,
+        missing_waits=0,
+    )
+    return later
+
+
 # A full campaign includes many animation-only observations and can exceed
 # 200 steps before the midterm. Explicit shorter limits still take precedence.
 DEFAULT_PRODUCE_STEPS = 3000
@@ -10877,6 +11025,19 @@ async def produce_play(r: Run) -> str:
                 if dry_run:
                     return "dry_run: matching unverified deletion, no cancellation sent"
                 opening = "recovered_shop"
+            campaign_restored = False
+            if opening == "upgrade_pick":
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                    return f"stopped safely: campaign verification failed ({exc})"
+                campaign_restored = True
+                try:
+                    recovered = await _recover_paid_upgrade_pick(r, guard, state, first_view)
+                except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                    return f"stopped safely: unverified paid upgrade_pick ({exc})"
+                if recovered is not None:
+                    first_view, opening = recovered, "recovered_shop"
             if opening == "card_pick" and "reroll_confirm" in inspect_produce_screen(first_view, guard=guard).cues:
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
@@ -10892,7 +11053,7 @@ async def produce_play(r: Run) -> str:
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"
             try:
-                if not restored:
+                if not restored and not campaign_restored:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: campaign verification failed ({exc})"

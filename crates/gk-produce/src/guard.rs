@@ -1377,8 +1377,24 @@ fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
 
 // ───────────────────────────── scene classifier ─────────────────────────────
 
-fn is_top_left_delete_header(it: &NormItem<'_>) -> bool {
-    if it.kind != "button" || it.norm_text != "削除" {
+fn strip_picker_header_prefix<'a>(nt: &'a str, verb: &'a str) -> &'a str {
+    if nt == verb {
+        return nt;
+    }
+    if nt.ends_with(verb) && nt.chars().count() <= 3 {
+        if let Some(first) = nt.chars().next() {
+            if matches!(first, '区' | 'く' | 'レ')
+                || (!first.is_alphanumeric() && !is_cjk_ideograph(first))
+            {
+                return verb;
+            }
+        }
+    }
+    nt
+}
+
+fn is_top_left_picker_header(it: &NormItem<'_>, verb: &str) -> bool {
+    if it.kind != "button" || strip_picker_header_prefix(&it.norm_text, verb) != verb {
         return false;
     }
     let Some([x, y, w, h]) = it.box_xywh else {
@@ -1392,8 +1408,13 @@ fn is_top_left_delete_header(it: &NormItem<'_>) -> bool {
     }
 }
 
-fn is_bottom_right_delete_confirm(it: &NormItem<'_>) -> bool {
-    if it.kind != "button" || it.norm_text != "削除" {
+fn is_bottom_right_picker_confirm(it: &NormItem<'_>, labels: &[&str]) -> bool {
+    if it.kind != "button" {
+        return false;
+    }
+    let matched = labels.contains(&it.norm_text.as_str())
+        || (labels.contains(&"強化") && it.norm_text == "+強化");
+    if !matched {
         return false;
     }
     let Some([x, y, w, h]) = it.box_xywh else {
@@ -1405,6 +1426,14 @@ fn is_bottom_right_delete_confirm(it: &NormItem<'_>) -> bool {
     } else {
         y >= 780.0 && x >= 240.0
     }
+}
+
+fn is_bottom_right_delete_confirm(it: &NormItem<'_>) -> bool {
+    is_bottom_right_picker_confirm(it, &["削除", "削除する"])
+}
+
+fn is_bottom_right_upgrade_confirm(it: &NormItem<'_>) -> bool {
+    is_bottom_right_picker_confirm(it, &["強化", "強化する"])
 }
 
 fn is_bottom_left_cancel_button(it: &NormItem<'_>) -> bool {
@@ -1422,6 +1451,58 @@ fn is_bottom_left_cancel_button(it: &NormItem<'_>) -> bool {
     }
 }
 
+fn has_customization_modal_disqualifier(items: &[NormItem<'_>], joined: &str) -> bool {
+    joined.contains("特別指導")
+        || joined.contains("カスタマイズ実行確認")
+        || joined.contains("カスタマイズしますか")
+        || joined.contains("カスタマイズメニュー")
+        || items.iter().any(|it| {
+            matches!(
+                it.norm_text.as_str(),
+                "決定" | "決定する" | "実行する" | "カスタマイズする" | "はい" | "OK"
+            )
+        })
+}
+
+fn has_split_upgrade_price_pill(items: &[NormItem<'_>], confirm_box: [f32; 4]) -> bool {
+    let [cx, cy, cw, ch] = confirm_box;
+    if cw <= 0.0 || ch <= 0.0 {
+        return false;
+    }
+    let c_max = cx.abs().max(cy.abs()).max(cw.abs()).max(ch.abs());
+    let below_y_ok = |y: f32| -> bool {
+        y >= cy && if c_max <= 1.5 { y >= 0.90 } else { y >= 860.0 }
+    };
+    let overlaps_confirm_x = |x: f32, w: f32| -> bool { w > 0.0 && x + w > cx && x < cx + cw };
+
+    items.iter().any(|p| {
+        if p.norm_text != "P" {
+            return false;
+        }
+        let Some([px, py, pw, ph]) = p.box_xywh else {
+            return false;
+        };
+        if ph <= 0.0 || !below_y_ok(py) || !overlaps_confirm_x(px, pw) {
+            return false;
+        }
+        items.iter().any(|num| {
+            let nt = &num.norm_text;
+            if !(2..=4).contains(&nt.len()) || !nt.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            let Some([nx, ny, nw, nh]) = num.box_xywh else {
+                return false;
+            };
+            nh > 0.0
+                && below_y_ok(ny)
+                && overlaps_confirm_x(nx, nw)
+                && ((ny + nh * 0.5) - (py + ph * 0.5)).abs() <= ph.max(nh) * 1.2
+                && nx + nw >= px
+                && nx <= px + pw + cw * 0.35
+        })
+    })
+}
+
 fn is_consult_delete_picker(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
@@ -1436,7 +1517,7 @@ fn is_consult_delete_picker(
     {
         return false;
     }
-    let has_header = items.iter().any(is_top_left_delete_header);
+    let has_header = items.iter().any(|it| is_top_left_picker_header(it, "削除"));
     let has_confirm = items.iter().any(is_bottom_right_delete_confirm);
     let has_cancel = items.iter().any(is_bottom_left_cancel_button);
     if !(has_header && has_confirm && has_cancel) {
@@ -1447,6 +1528,40 @@ fn is_consult_delete_picker(
         || CONSULT_DELETE_PICKER_CUES
             .iter()
             .any(|cue| joined.contains(cue))
+}
+
+fn is_consult_upgrade_picker(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    if CONSULT_DELETE_PICKER_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+        || has_customization_modal_disqualifier(items, joined)
+    {
+        return false;
+    }
+    let has_header = items.iter().any(|it| is_top_left_picker_header(it, "強化"));
+    let has_cancel = items.iter().any(is_bottom_left_cancel_button);
+    let Some(confirm) = items.iter().find(|it| is_bottom_right_upgrade_confirm(it)) else {
+        return false;
+    };
+    if !(has_header && has_cancel) {
+        return false;
+    }
+    let tile_count = items.iter().filter(|it| it.kind == "tile").count();
+    let has_cues = tile_count >= 3 || CONSULT_PICKER_CUES.iter().any(|cue| joined.contains(cue));
+    if !has_cues {
+        return false;
+    }
+    matches_picker_cost_token(joined)
+        || confirm
+            .box_xywh
+            .is_some_and(|cb| has_split_upgrade_price_pill(items, cb))
 }
 
 fn detect_consult_shop(items: &[NormItem<'_>], dialog_indices: &[usize], joined: &str) -> bool {
@@ -1469,10 +1584,12 @@ fn detect_consult_shop(items: &[NormItem<'_>], dialog_indices: &[usize], joined:
     {
         return true;
     }
-    // 3. Live in-produce 相談 削除 card-picker (both unselected and selected-card states,
+    // 3. Live in-produce 相談 削除 / 強化 card-pickers (both unselected and selected-card states,
     //    even when `P` and cost digits are split across OCR boxes or `スキルカード` is replaced
     //    by the selected card's effect preview + deck tile grid).
-    if is_consult_delete_picker(items, dialog_indices, joined) {
+    if is_consult_delete_picker(items, dialog_indices, joined)
+        || is_consult_upgrade_picker(items, dialog_indices, joined)
+    {
         return true;
     }
     // 4. Live in-produce 相談 / 特別指導 強化/削除/カスタマイズ card-picker sub-screen
@@ -2190,7 +2307,8 @@ fn horiz_overlap_ratio(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// Returns `true` only when `it` is the Ver.3.7.1 `相談` left-panel card preview toggle
 /// (`button` or `text` `'カスタマイズ確認'`) anchored relative to detected `相談` elements
 /// (selected preview tile, sibling `強化確認` toggle, `相談` header / shelf tiles /
-/// `交換する` / `リフレッシュ` controls), with strict rejection of all customization modals.
+/// `交換する` / `リフレッシュ` controls, or positively verified `相談` `強化`/`削除` picker
+/// and `スキルカード強化`/`スキルカード削除` modal), with strict rejection of all customization modals.
 fn is_consult_card_preview_toggle(
     it: &NormItem<'_>,
     norm_items: &[NormItem<'_>],
@@ -2204,19 +2322,45 @@ fn is_consult_card_preview_toggle(
     }
     if norm_items.iter().any(|other| {
         let o = &other.norm_text;
-        (other.kind == "dialog" && (o.contains("カスタマイズ確認") || o.contains("カスタマイズ")))
+        (other.kind == "dialog" && o.contains("カスタマイズ"))
             || o.contains("カスタマイズ実行確認")
             || o.contains("カスタマイズしますか")
             || (o.contains("カスタマイズ") && o.contains("消費"))
+            || o.contains("特別指導")
+            || o.contains("カスタマイズメニュー")
             || o == "実行する"
             || o == "カスタマイズする"
+            || o == "決定"
+            || o == "決定する"
+            || o == "はい"
+            || o == "OK"
     }) {
         return false;
     }
-    if norm_items.iter().any(|other| {
-        let o = &other.norm_text;
-        o == "決定" || o == "決定する" || o.contains("キャンセル")
-    }) {
+
+    let has_cancel = norm_items
+        .iter()
+        .any(|other| other.norm_text.contains("キャンセル"));
+    let is_upgrade_picker_or_modal = has_cancel
+        && norm_items.iter().any(is_bottom_left_cancel_button)
+        && norm_items.iter().any(is_bottom_right_upgrade_confirm)
+        && (norm_items
+            .iter()
+            .any(|other| is_top_left_picker_header(other, "強化"))
+            || norm_items
+                .iter()
+                .any(|other| other.norm_text.contains("スキルカードを強化しますか")));
+    let is_delete_picker_or_modal = has_cancel
+        && norm_items.iter().any(is_bottom_left_cancel_button)
+        && norm_items.iter().any(is_bottom_right_delete_confirm)
+        && (norm_items
+            .iter()
+            .any(|other| is_top_left_picker_header(other, "削除"))
+            || norm_items
+                .iter()
+                .any(|other| other.norm_text.contains("スキルカードを削除しますか")));
+    let verified_picker_or_modal = is_upgrade_picker_or_modal || is_delete_picker_or_modal;
+    if has_cancel && !verified_picker_or_modal {
         return false;
     }
 
@@ -2225,7 +2369,10 @@ fn is_consult_card_preview_toggle(
         o == "交換する" || o.contains("リフレッシ")
     });
 
-    let Some(ib @ [_, iy, iw, ih]) = it.box_xywh else {
+    let Some(ib @ [ix, iy, iw, ih]) = it.box_xywh else {
+        if has_cancel {
+            return false;
+        }
         let has_sibling_upgrade = norm_items.iter().any(|other| {
             other.norm_text == "強化確認" && matches!(other.kind, "button" | "text")
         });
@@ -2237,36 +2384,49 @@ fn is_consult_card_preview_toggle(
     }
     let ibot = iy + ih;
 
+    let toggle_pair_matches = |lower: [f32; 4], upgrade: &NormItem<'_>| -> bool {
+        let Some(ob @ [_, oy, ow, oh]) = upgrade.box_xywh else {
+            return false;
+        };
+        let max_iw_ratio = if upgrade.kind == "text" { 2.0 } else { 1.6 };
+        ow > 0.0
+            && oh > 0.0
+            && horiz_overlap_ratio(lower, ob) >= 0.5
+            && lower[2] <= ow * max_iw_ratio
+            && ow <= lower[2] * 1.6
+            && lower[1] >= oy
+            && lower[1] - (oy + oh) <= oh.max(lower[3]) * 1.5
+    };
+
     // Anchor 1: Sibling `強化確認` toggle directly above `カスタマイズ確認` in the same column.
     let anchored_to_upgrade_toggle = norm_items.iter().any(|other| {
         if other.norm_text != "強化確認" || !matches!(other.kind, "button" | "text") {
             return false;
         }
-        match other.box_xywh {
-            Some(ob @ [_, oy, ow, oh]) if ow > 0.0 && oh > 0.0 => {
-                horiz_overlap_ratio(ib, ob) >= 0.5
-                    && iw <= ow * 1.6
-                    && ow <= iw * 1.6
-                    && iy >= oy
-                    && iy - (oy + oh) <= oh.max(ih) * 1.5
-            }
-            _ => it.kind == "button",
+        if other.box_xywh.is_some() {
+            toggle_pair_matches(ib, other)
+        } else {
+            !has_cancel && it.kind == "button"
         }
     });
 
-    // Anchor 2: Selected preview `tile` directly above `カスタマイズ確認`, with shelf tiles
-    // or bottom `相談` shop controls strictly below it.
-    let has_lower_shop_element = norm_items.iter().any(|other| {
+    // Anchor 2: Selected preview `tile` directly above `カスタマイズ確認`, with shelf/deck tiles
+    // or bottom `相談` / picker controls strictly below it.
+    let has_lower_control = norm_items.iter().any(|other| {
         let Some([_, oy, _, oh]) = other.box_xywh else {
             return false;
         };
         oh > 0.0
             && oy >= ibot
             && (other.kind == "tile"
-                || other.norm_text == "交換する"
-                || other.norm_text.contains("リフレッシ"))
+                || (!has_cancel
+                    && (other.norm_text == "交換する" || other.norm_text.contains("リフレッシ")))
+                || (verified_picker_or_modal
+                    && (is_bottom_left_cancel_button(other)
+                        || is_bottom_right_upgrade_confirm(other)
+                        || is_bottom_right_delete_confirm(other))))
     });
-    let anchored_under_preview_tile = has_lower_shop_element
+    let anchored_under_preview_tile = has_lower_control
         && norm_items.iter().any(|other| {
             if other.kind != "tile" {
                 return false;
@@ -2284,7 +2444,8 @@ fn is_consult_card_preview_toggle(
 
     // Anchor 3: Aligned with top-left `相談` header column above and `交換する`/`リフレッシュ`
     // controls below (covers frames where the detector drops the selected preview tile).
-    let anchored_in_consult_column = has_shop_control
+    let anchored_in_consult_column = !has_cancel
+        && has_shop_control
         && norm_items.iter().any(|hdr| {
             if hdr.norm_text != "相談" {
                 return false;
@@ -2323,7 +2484,82 @@ fn is_consult_card_preview_toggle(
             in_upper_preview_band && not_overlapping_tile
         });
 
-    anchored_to_upgrade_toggle || anchored_under_preview_tile || anchored_in_consult_column
+    // Narrow second-preview fallback on `upgrade_pick` ONLY when the upgraded `+` preview tile
+    // directly above `it` was dropped by the detector: `it` sits in the exact narrow preview column
+    // aligned with both `強化確認` and the first `カスタマイズ確認`, strictly below the first
+    // `カスタマイズ確認` and strictly above deck tiles and bottom picker controls.
+    let is_upgrade_picker_only = is_upgrade_picker_or_modal
+        && !norm_items
+            .iter()
+            .any(|other| other.norm_text.contains("スキルカードを強化しますか"));
+    let anchored_second_upgrade_preview = is_upgrade_picker_only
+        && norm_items.iter().any(|up_tog| {
+            if up_tog.norm_text != "強化確認" || !matches!(up_tog.kind, "button" | "text") {
+                return false;
+            }
+            let Some(ob1 @ [ox1, _, ow1, _]) = up_tog.box_xywh else {
+                return false;
+            };
+            norm_items.iter().any(|first_cust| {
+                if first_cust.norm_text != "カスタマイズ確認"
+                    || !matches!(first_cust.kind, "button" | "text")
+                {
+                    return false;
+                }
+                let Some(ob2 @ [_, oy2, ow2, oh2]) = first_cust.box_xywh else {
+                    return false;
+                };
+                let first_bot = oy2 + oh2;
+                let max_iw_ratio = if up_tog.kind == "text" { 2.0 } else { 1.6 };
+                if !toggle_pair_matches(ob2, up_tog)
+                    || horiz_overlap_ratio(ib, ob1) < 0.5
+                    || horiz_overlap_ratio(ib, ob2) < 0.5
+                    || iw > ow2 * 1.6
+                    || ow2 > iw * 1.6
+                    || iw > ow1 * max_iw_ratio
+                    || ow1 > iw * 1.6
+                    || iy <= first_bot
+                    || iy - first_bot > oh2.max(ih) * 6.0
+                {
+                    return false;
+                }
+                let min_bottom_btn_y = norm_items
+                    .iter()
+                    .filter(|other| {
+                        is_bottom_left_cancel_button(other) || is_bottom_right_upgrade_confirm(other)
+                    })
+                    .filter_map(|other| other.box_xywh.map(|b| b[1]))
+                    .fold(f32::INFINITY, f32::min);
+                if !min_bottom_btn_y.is_finite() || ibot >= min_bottom_btn_y {
+                    return false;
+                }
+                let no_overlapping_or_left_upper_tile = !norm_items.iter().any(|t| {
+                    if t.kind != "tile" {
+                        return false;
+                    }
+                    let Some([tx, ty, tw, th]) = t.box_xywh else {
+                        return false;
+                    };
+                    if tw <= 0.0 || th <= 0.0 {
+                        return false;
+                    }
+                    let overlaps_it =
+                        ix + iw > tx && ix < tx + tw && iy + ih > ty && iy < ty + th;
+                    let left_col_above_or_mid = ty >= first_bot && tx <= ox1 + ow1 * 2.0 && ty < ibot;
+                    overlaps_it || left_col_above_or_mid
+                });
+                let has_lower_deck_tile = norm_items.iter().any(|t| {
+                    t.kind == "tile"
+                        && t.box_xywh.is_some_and(|[_, ty, _, th]| th > 0.0 && ty >= ibot)
+                });
+                no_overlapping_or_left_upper_tile && has_lower_deck_tile
+            })
+        });
+
+    anchored_to_upgrade_toggle
+        || anchored_under_preview_tile
+        || anchored_in_consult_column
+        || anchored_second_upgrade_preview
 }
 
 fn check_tap_inner(

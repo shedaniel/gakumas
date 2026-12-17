@@ -2071,3 +2071,303 @@ def test_consult_tap_exchange_dakuten_and_transition_linger_guards(tmp_path, mon
     out_stop = asyncio.run(p.produce_play(r_stop))
     assert f"had no planned tap {p.NO_PLANNED_TAP_MAX_STREAK} times" in out_stop
     assert r_stop.taps == []
+
+
+def test_resume_campaign_20261217_173200_paid_upgrade_pick_preview_to_consult(tmp_path, monkeypatch):
+    """Full `resume_campaign` replay of `20261217-173200` parked paid `upgrade_pick` preview:
+    restores `consult_upgrade_request` (`phase="preview"`) and `consult_bought_slots=[[4, 6]]`,
+    passes live `ProduceGuard` on `preview_upgrade` and `pay_upgrade` modal, suppresses popup double-upgrade,
+    and returns to `相談` with `p_points=480`, `consult_upgrade_count=1`, and `魅惑のパフォーマンス+` in `deck`.
+    """
+    from gk.agent import terminal, upgrade_receipt
+
+    target_id = "20261217-173200-初-legend-葛城リーリヤ_Agitato_"
+    run_file = ARCHIVE / "runs" / f"{target_id}.json"
+    ev_file = ARCHIVE / "evidence" / target_id / "events.jsonl"
+    if not run_file.is_file() or not ev_file.is_file():
+        pytest.skip("requires archived 20261217-173200 run and evidence")
+
+    run_data = json.loads(run_file.read_text(encoding="utf-8"))
+    for key in [*run_data["campaign_sources"], target_id]:
+        src = ARCHIVE / "runs" / f"{key}.json"
+        if not src.is_file():
+            pytest.skip(f"missing lineage segment {key}")
+        (p.runs_dir(tmp_path) / src.name).write_bytes(src.read_bytes())
+
+    step5_row = next(
+        row for row in map(json.loads, ev_file.read_text(encoding="utf-8").splitlines())
+        if row.get("event") == "scene" and row.get("step") == 5
+    )
+    first_preview = p._as_view(step5_row["scene"])
+    assert upgrade_receipt._preview_prices(first_preview, p.parse_upgrade_pick(first_preview).confirm_el) == [100]
+    second_preview = deepcopy(first_preview)
+    second_preview.ts = first_preview.ts + 1.2
+
+    # Step 2: `20261213-172035` Step 11-shaped `スキルカード強化` payment confirmation modal for `魅惑のパフォーマンス`.
+    payment_modal = p.View(
+        [
+            _el("button", "☃強化", (0.0, 0.0219, 0.3963, 0.0437), "dim"),
+            _el("button", "強化確認", (0.0481, 0.2073, 0.2074, 0.0385), "dim"),
+            _el("button", "カスタマイズ確認", (0.0463, 0.249, 0.2093, 0.0385), "dim"),
+            _el("button", "スキルカード強化", (0.037, 0.2479, 0.7667, 0.049), "dim"),
+            _el("button", "キャンセル", (0.1278, 0.876, 0.3537, 0.0625), "secondary"),
+            _el("button", "強化", (0.5204, 0.8781, 0.3556, 0.0583), "primary"),
+            _el("text", "Pポイントを使用してスキルカードを強化しますか?", (0.0722, 0.325, 0.787, 0.0208)),
+            _el("text", "魅惑のパフォーマンス", (0.2815, 0.3802, 0.4148, 0.0281)),
+            _el("text", "魅惑のパフォーマンス+", (0.2833, 0.5896, 0.4426, 0.0271)),
+            _el("text", "580", (0.4315, 0.7833, 0.087, 0.026)),
+            _el("text", "→", (0.5556, 0.7875, 0.0407, 0.0177)),
+            _el("text", "480", (0.6463, 0.7844, 0.0796, 0.0229)),
+            _el("tile", "魅惑のパフォーマンス", (0.0944, 0.5896, 0.1778, 0.1), tile_class="card"),
+            _el("tile", "魅惑のパフォーマンス", (0.0944, 0.3802, 0.1796, 0.1), tile_class="card"),
+            _el("tile", "魅惑のパフォーマンス", (0.05, 0.0854, 0.2, 0.1125), tile_class="card"),
+        ],
+        ts=second_preview.ts + 1.5,
+    )
+    # Step 3: `魅惑のパフォーマンスを強化しました` popup (must NOT double-upgrade!).
+    upgrade_popup = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "300 審查基準", (0.7352, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "480", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "魅惑のパフォーマンスを強化しました", (0.1648, 0.7594, 0.5963, 0.026)),
+        ],
+        ts=payment_modal.ts + 1.5,
+    )
+    # Step 4: Returned `相談` hub at `p_points=480`.
+    returned_consult = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "300 審查基準", (0.7352, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "480", (0.5074, 0.0719, 0.1037, 0.0312)),
+            _el("text", "Pポイントと交換するものを選んでください", (0.1722, 0.2313, 0.6593, 0.0208)),
+            _el("tile", "パンプアップ+", (0.0889, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("button", "P 30", (0.0815, 0.4823, 0.1926, 0.025), "secondary"),
+            _el("button", "強化 150", (0.0741, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "削除 100", (0.513, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "交換する", (0.3352, 0.8187, 0.3315, 0.0583), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=upgrade_popup.ts + 1.5,
+    )
+
+    seen_snapshots = []
+    orig_scout = p.scout_scene
+
+    def spy_scout(view, state, **kwargs):
+        seen_snapshots.append((
+            state.p_points,
+            state.consult_upgrade_count,
+            list(state.consult_bought_slots),
+            deepcopy(state.consult_upgrade_request),
+            list(state.deck),
+        ))
+        return orig_scout(view, state, **kwargs)
+
+    monkeypatch.setattr(p, "scout_scene", spy_scout)
+
+    run = FakeProduceRun(
+        [first_preview, second_preview, payment_modal, upgrade_popup, returned_consult],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": target_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "4",
+        },
+        data_dir=tmp_path,
+    )
+    monkeypatch.setattr(terminal, "shop", lambda *a, **kw: ([], {}, []))
+    out = asyncio.run(p.produce_play(run))
+    assert "reached max_steps=4" in out
+    assert [t[0] for t in run.taps[:3]] == ["強化", "強化", "魅惑のパフォーマンスを強化しました"]
+
+    # Step 1 entered `scout_scene` with restored preview request + replayed `consult_bought_slots=[[4, 6]]`.
+    assert seen_snapshots[0][0] == 580
+    assert seen_snapshots[0][1] == 0
+    assert seen_snapshots[0][2] == [[4, 6]]
+    assert seen_snapshots[0][3]["phase"] == "preview"
+    assert seen_snapshots[0][3]["target"] == "魅惑のパフォーマンス"
+
+    # Step 4 returned `相談` with updated balance/counter/deck and preserved `consult_bought_slots`.
+    assert seen_snapshots[3][0] == 480
+    assert seen_snapshots[3][1] == 1
+    assert seen_snapshots[3][2] == [[4, 6]]
+    assert seen_snapshots[3][3] is None
+    assert seen_snapshots[3][4].count("魅惑のパフォーマンス+") == 1
+    assert "魅惑のパフォーマンス" not in seen_snapshots[3][4]
+
+    saved_runs = [
+        json.loads(f.read_text(encoding="utf-8"))
+        for f in p.runs_dir(tmp_path).glob("*.json")
+        if f.stem not in (*run_data["campaign_sources"], target_id)
+    ]
+    assert len(saved_runs) == 1
+    saved = saved_runs[0]
+    assert saved["p_points"] == 480
+    assert saved["consult_upgrade_count"] == 1
+    assert saved["deck"].count("魅惑のパフォーマンス+") == 1
+    assert "魅惑のパフォーマンス" not in saved["deck"]
+    assert saved["history"][0]["recommendation"] == {"upgrade": "魅惑のパフォーマンス", "action": "preview_upgrade", "price": 100}
+    assert saved["history"][1]["recommendation"] == {"upgrade": "魅惑のパフォーマンス", "action": "pay_upgrade", "price": 100}
+    assert "earned_upgrade" not in saved["history"][2]["recommendation"]
+    assert saved["history"][2]["recommendation"].get("upgrade_receipt") == "魅惑のパフォーマンス"
+    assert saved["history"][3]["screen"] == "consult"
+
+
+def test_resume_campaign_paid_upgrade_pick_interrupted_debit_prompt_fails_closed(tmp_path):
+    """An interrupted `スキルカード強化` debit prompt on resume must fail closed without tapping."""
+    origin_id = "20261217-170000-初-legend-葛城リーリヤ_Agitato_"
+    origin = p.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="guard_blocked",
+        week=8,
+        p_points=580,
+        deck=["ステップの基本", "魅惑のパフォーマンス"],
+        campaign_origin=origin_id,
+        started_at=100.0,
+        updated_at=200.0,
+        history=[
+            {
+                "ts": 150.0,
+                "week": 8,
+                "p_points": 580,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "upgrade", "target": "魅惑のパフォーマンス", "price": 100}},
+                "planned_tap": {"label": "強化 100"},
+            },
+            {
+                "ts": 160.0,
+                "week": 8,
+                "p_points": 580,
+                "screen": "upgrade_pick",
+                "recommendation": {"action": "select_upgrade", "upgrade": "魅惑のパフォーマンス", "price": 100},
+                "planned_tap": {"label": "魅惑のパフォーマンス"},
+            },
+        ],
+    )
+    (p.runs_dir(tmp_path) / f"{origin_id}.json").write_text(json.dumps(origin.to_dict()), encoding="utf-8")
+
+    interrupted_modal = p.View(
+        [
+            _el("button", "強化", (0.0, 0.0219, 0.3963, 0.0437), "dim"),
+            _el("button", "スキルカード強化", (0.037, 0.2479, 0.7667, 0.049), "dim"),
+            _el("button", "キャンセル", (0.1278, 0.876, 0.3537, 0.0625), "secondary"),
+            _el("button", "強化", (0.5204, 0.8781, 0.3556, 0.0583), "primary"),
+            _el("text", "Pポイントを使用してスキルカードを強化しますか?", (0.0722, 0.325, 0.787, 0.0208)),
+            _el("text", "魅惑のパフォーマンス", (0.2815, 0.3802, 0.4148, 0.0281)),
+            _el("text", "魅惑のパフォーマンス+", (0.2833, 0.5896, 0.4426, 0.0271)),
+            _el("text", "580", (0.4315, 0.7833, 0.087, 0.026)),
+            _el("text", "→", (0.5556, 0.7875, 0.0407, 0.0177)),
+            _el("text", "480", (0.6463, 0.7844, 0.0796, 0.0229)),
+        ],
+        ts=210.0,
+    )
+    run = FakeProduceRun(
+        [interrupted_modal, deepcopy(interrupted_modal)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "0",
+            "max_steps": "3",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(p.produce_play(run))
+    assert out.startswith("stopped safely: unverified paid upgrade_pick")
+    assert run.taps == []
+
+
+def test_resume_campaign_paid_upgrade_pick_tile_phase_and_mismatch_fail_closed(tmp_path):
+    """Tile-phase recovery restores `consult_upgrade_request` (`phase="tile"`), while mismatched prices fail closed."""
+    origin_id = "20261217-170500-初-legend-葛城リーリヤ_Agitato_"
+    origin = p.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        p_points=580,
+        deck=["ステップの基本", "魅惑のパフォーマンス"],
+        campaign_origin=origin_id,
+        started_at=100.0,
+        updated_at=200.0,
+        history=[
+            {
+                "ts": 150.0,
+                "week": 8,
+                "p_points": 580,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "upgrade", "target": "魅惑のパフォーマンス", "price": 100}},
+                "planned_tap": {"label": "強化 100"},
+            },
+        ],
+    )
+    ok_dir = tmp_path / "ok"
+    bad_dir = tmp_path / "bad"
+    for d in (ok_dir, bad_dir):
+        (p.runs_dir(d) / f"{origin_id}.json").write_text(json.dumps(origin.to_dict()), encoding="utf-8")
+
+    tile_view_1 = p.View(
+        [
+            _el("button", "強化", (0.0, 0.0219, 0.3944, 0.0437), "secondary"),
+            _el("button", "キャンセル", (0.1259, 0.875, 0.3556, 0.0625), "secondary"),
+            _el("button", "+ 強化", (0.5185, 0.875, 0.3556, 0.0625), "dim"),
+            _el("button", "P", (0.602, 0.925, 0.040, 0.025), "dim"),
+            _el("text", "100", (0.648, 0.923, 0.120, 0.029)),
+            _el("text", "スキルカードが選択されていません", (0.2315, 0.175, 0.5407, 0.024)),
+            _el("tile", "魅惑のパフォーマンス", (0.7241, 0.5437, 0.1648, 0.0938), tile_class="card"),
+            _el("tile", "ステップの基本", (0.1111, 0.5448, 0.1667, 0.0938), tile_class="card"),
+        ],
+        ts=210.0,
+    )
+    tile_view_2 = deepcopy(tile_view_1)
+    tile_view_2.ts = 211.0
+
+    run_ok = FakeProduceRun(
+        [tile_view_1, tile_view_2],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=ok_dir,
+    )
+    out_ok = asyncio.run(p.produce_play(run_ok))
+    assert "reached max_steps=1" in out_ok
+    assert [t[0] for t in run_ok.taps] == ["魅惑のパフォーマンス"]
+
+    # Price mismatch (`150` vs `100`) on tile phase MUST fail closed with zero taps.
+    bad_price = p.View(
+        [
+            _el("text", "150", e.box) if e.text == "100" else e
+            for e in tile_view_1.elements
+        ],
+        ts=212.0,
+    )
+    run_bad = FakeProduceRun(
+        [bad_price, p.View(list(bad_price.elements), ts=213.0)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=bad_dir,
+    )
+    out_bad = asyncio.run(p.produce_play(run_bad))
+    assert out_bad.startswith("stopped safely: unverified paid upgrade_pick")
+    assert run_bad.taps == []

@@ -831,6 +831,78 @@ def test_noisy_dialog_title_resolves_header_and_blocks_unknown_or_missing_header
     assert exc2.value.category == "unexpected_popup"
 
 
+def test_live_20261217_173200_step5_upgrade_pick_preview_toggles_and_adversarial_blocks():
+    """Real ProduceGuard allows `20261217-173200` Step 5 (`強化`) with/without `22/36` and tile `[16]`,
+    while still hard-blocking all customization modal / danger / destructive overlays.
+    """
+    raw_items = [
+        ("button", "強化", "secondary", [0.0, 0.0219, 0.3944, 0.0437]),
+        ("button", "強化確認", "secondary", [0.0481, 0.2073, 0.2074, 0.0385]),
+        ("button", "カスタマイズ確認", "secondary", [0.0463, 0.249, 0.2093, 0.0385]),
+        ("button", "カスタマイズ確認", "secondary", [0.0463, 0.4406, 0.2093, 0.0385]),
+        ("button", "キャンセル", "secondary", [0.1259, 0.875, 0.3556, 0.0625]),
+        ("button", "強化", "primary", [0.5222, 0.8771, 0.3519, 0.0583]),
+        ("button", "P", "dim", [0.6, 0.925, 0.1926, 0.025]),
+        ("text", "22/36", "", [0.4537, 0.0396, 0.1426, 0.0281]),
+        ("text", "魅惑のパフォーマンス", "", [0.2611, 0.0802, 0.4148, 0.0312]),
+        ("text", "-8", "", [0.8852, 0.0865, 0.0593, 0.026]),
+        ("text", "-8", "", [0.2019, 0.1719, 0.0333, 0.0167]),
+        ("text", "魅惑のパフォーマンス+", "", [0.2611, 0.3146, 0.4426, 0.0281]),
+        ("text", "7", "", [0.8778, 0.3167, 0.0722, 0.0333]),
+        ("text", "8", "", [0.2241, 0.6677, 0.0333, 0.0187]),
+        ("text", "100", "", [0.6389, 0.9229, 0.1204, 0.0292]),
+        ("badge", "", "", [0.2093, 0.3646, 0.0204, 0.0115]),
+        ("tile", "アイドル宣言+", "", [0.05, 0.3187, 0.2, 0.1125], "card"),
+        ("tile", "魅惑のパフォーマンス", "", [0.05, 0.0854, 0.2, 0.1125], "card"),
+        ("tile", "叶えたい夢", "", [0.113, 0.6594, 0.1648, 0.0927], "card"),
+        ("tile", "トークタイム", "", [0.5185, 0.7729, 0.1667, 0.0927], "card"),
+        ("tile", "視線の基本", "", [0.3148, 0.6583, 0.1667, 0.0938], "card"),
+        ("tile", "勢い任せ", "", [0.7222, 0.7729, 0.1667, 0.0917], "card"),
+        ("tile", "ポーズの基本", "", [0.7222, 0.6594, 0.1667, 0.0938], "card"),
+        ("tile", "演出計画", "", [0.3167, 0.7729, 0.1667, 0.0927], "card"),
+        ("tile", "楽観的", "", [0.113, 0.774, 0.1648, 0.0917], "card"),
+        ("tile", "魅惑のパフォーマンス", "", [0.7241, 0.5448, 0.163, 0.0927], "card"),
+        ("tile", "思考の基本", "", [0.5185, 0.6594, 0.1667, 0.0938], "card"),
+        ("tile", "ステップの基本", "", [0.1111, 0.5448, 0.1667, 0.0938], "card"),
+        ("tile", "スタンドプレ一", "", [0.5185, 0.5437, 0.1648, 0.0938], "card"),
+        ("tile", "ステップの基本", "", [0.3074, 0.5448, 0.1741, 0.0927], "card"),
+        ("tile", "意地", "", [0.7333, 0.3771, 0.1759, 0.0979], "card"),
+        ("tile", "気合十分！", "", [0.5185, 0.3771, 0.1778, 0.0979], "card"),
+    ]
+    els = [
+        El(kind=row[0], box=tuple(row[3]), text=row[1], state=row[2], tile_class=(row[4] if len(row) > 4 else ""))
+        for row in raw_items
+    ]
+    step5 = View(els, ts=1797528774.57)
+    no_stamina = View([e for e in els if e.text != "22/36"], ts=step5.ts + 1.0)
+    no_tile16 = View([e for e in no_stamina.elements if e.text != "アイドル宣言+"], ts=step5.ts + 2.0)
+
+    for variant in (step5, no_stamina, no_tile16):
+        rep = classify_danger(variant)
+        assert rep.dangerous is False
+        assert rep.in_consult_shop is True
+        audit = check_tap(variant, "強化", "preview_upgrade 魅惑のパフォーマンス (100 P)")
+        assert audit["decision"] == "allow"
+        assert audit["in_consult_shop"] is True
+
+    for kind, text, box in (
+        ("text", "カスタマイズ実行確認", (0.04, 0.20, 0.76, 0.05)),
+        ("button", "実行する", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "カスタマイズする", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "決定", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "決定する", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "はい", (0.52, 0.87, 0.35, 0.06)),
+        ("button", "特別指導", (0.04, 0.02, 0.22, 0.09)),
+        ("button", "カスタマイズメニュー", (0.04, 0.14, 0.60, 0.05)),
+        ("text", "無償ジュエル", (0.10, 0.40, 0.40, 0.03)),
+        ("text", "メモリー", (0.10, 0.40, 0.40, 0.03)),
+        ("dialog", "カスタマイズ確認", (0.05, 0.30, 0.90, 0.45)),
+    ):
+        adv = View(list(els) + [El(kind=kind, box=box, text=text)], ts=step5.ts + 3.0)
+        with pytest.raises(GuardBlocked):
+            check_tap(adv, "強化", f"adversarial {text} must block")
+
+
 
 
 

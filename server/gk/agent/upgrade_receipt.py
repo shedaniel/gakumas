@@ -19,7 +19,7 @@ def _preview_prices(view, confirm_el):
     seen_boxes: set[tuple[float, float, float, float]] = set()
     coin_pills = [
         e for e in view.elements
-        if norm(e.text) and not ocr_norm.strip_icon_glyphs(e.text)
+        if norm(e.text) and not ocr_norm.strip_icon_glyphs(e.text) and e.centre[1] >= 0.50
     ]
     for e in view.elements:
         raw = "".join(norm(e.text).split())
@@ -37,8 +37,9 @@ def _preview_prices(view, confirm_el):
         if not re.fullmatch(r"\d{2,4}", t):
             continue
         cx, cy = e.centre
-        near_coin = any(
-            p.box[0] - 0.03 <= cx <= p.box[0] + p.box[2] + 0.03
+        near_coin = cy >= 0.50 and any(
+            (p.box[0] - 0.03 <= cx <= p.box[0] + p.box[2] + 0.03
+             or p.box[0] - 0.03 <= e.box[0] <= p.box[0] + p.box[2] + 0.04)
             and abs(cy - p.centre[1]) <= max(e.box[3], p.box[3])
             for p in coin_pills
         )

@@ -9061,3 +9061,82 @@ def test_confirm_card_linger_ocr_drift_and_20261217_120530_resume(tmp_path: Path
             "receipt_only": True,
             "acquired_card": "勢い任せ+",
         }
+
+
+def test_unreceipted_paid_upgrade_pick_never_confirms_while_free_upgrade_pick_still_works():
+    """Defense-in-depth in `scout_scene`: without `consult_upgrade_request`, paid `upgrade_pick`
+    (preview price pill, `in_consult_shop`, or `debit_prompt`) never emits `confirm_upgrade` or mutates
+    `deck`, whereas a genuinely free non-consult `upgrade_pick` still works normally.
+    """
+    from gk.agent import upgrade_receipt
+
+    # 1. Paid preview (`20261217-173200` Step 5 shape, split `P` + `100`) without `consult_upgrade_request`.
+    paid_preview = _view(
+        _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+        _el("button", "強化確認", 0.0481, 0.2073, 0.2074, 0.0385, state="secondary"),
+        _el("button", "カスタマイズ確認", 0.0463, 0.249, 0.2093, 0.0385, state="secondary"),
+        _el("button", "カスタマイズ確認", 0.0463, 0.4406, 0.2093, 0.0385, state="secondary"),
+        _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "強化", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+        _el("button", "P", 0.6, 0.925, 0.1926, 0.025, state="dim"),
+        _el("text", "100", 0.6389, 0.9229, 0.1204, 0.0292),
+        _el("text", "魅惑のパフォーマンス", 0.2611, 0.0802, 0.4148, 0.0312),
+        _el("text", "魅惑のパフォーマンス+", 0.2611, 0.3146, 0.4426, 0.0281),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "魅惑のパフォーマンス", "", False, "card"),
+        El("tile", (0.7241, 0.5448, 0.163, 0.0927), "魅惑のパフォーマンス", "", False, "card"),
+        El("tile", (0.1111, 0.5448, 0.1667, 0.0938), "ステップの基本", "", False, "card"),
+        ts=100.0,
+    )
+    assert upgrade_receipt._preview_prices(paid_preview, produce.parse_upgrade_pick(paid_preview).confirm_el) == [100]
+
+    # Narrow split `P` + `100` on tile phase (`confirm_el=None`) also reads `[100]`.
+    narrow_split_tile = _view(
+        _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+        _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "+ 強化", 0.5185, 0.875, 0.3556, 0.0625, state="dim"),
+        _el("button", "P", 0.602, 0.925, 0.040, 0.025, state="dim"),
+        _el("text", "100", 0.648, 0.923, 0.120, 0.029),
+        El("tile", (0.7241, 0.5448, 0.163, 0.0927), "魅惑のパフォーマンス", "", False, "card"),
+        El("tile", (0.1111, 0.5448, 0.1667, 0.0938), "ステップの基本", "", False, "card"),
+        ts=100.5,
+    )
+    assert upgrade_receipt._preview_prices(narrow_split_tile, None) == [100]
+
+    # `debit_prompt` modal without `consult_upgrade_request`.
+    paid_debit = _view(
+        _el("button", "強化", 0.0, 0.0219, 0.3963, 0.0437, state="dim"),
+        _el("button", "スキルカード強化", 0.037, 0.2479, 0.7667, 0.049, state="dim"),
+        _el("button", "キャンセル", 0.1278, 0.876, 0.3537, 0.0625, state="secondary"),
+        _el("button", "強化", 0.5204, 0.8781, 0.3556, 0.0583, state="primary"),
+        _el("text", "Pポイントを使用してスキルカードを強化しますか?", 0.0722, 0.325, 0.787, 0.0208),
+        _el("text", "魅惑のパフォーマンス", 0.2815, 0.3802, 0.4148, 0.0281),
+        _el("text", "魅惑のパフォーマンス+", 0.2833, 0.5896, 0.4426, 0.0271),
+        ts=101.0,
+    )
+
+    for v in (paid_preview, narrow_split_tile, paid_debit):
+        st = produce.ProduceState(run_id="t-unreceipted-paid", plan="センス", p_points=580, deck=["ステップの基本", "魅惑のパフォーマンス"])
+        deck_before = list(st.deck)
+        rep = produce.scout_scene(v, st, deals=4)
+        assert rep["screen"] == "upgrade_pick"
+        assert rep["recommendation"] == {"action": "wait_upgrade", "reason": "unreceipted paid upgrade_pick"}
+        assert rep["planned_tap"] is None
+        assert st.deck == deck_before
+
+    # 2. Free non-consult `upgrade_pick` (no price pill / no Pポイント / not in_consult_shop) still confirms normally!
+    free_preview = _view(
+        _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+        _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "強化", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+        _el("text", "魅惑のパフォーマンス", 0.2611, 0.0802, 0.4148, 0.0312),
+        _el("text", "魅惑のパフォーマンス+", 0.2611, 0.3146, 0.4426, 0.0281),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "魅惑のパフォーマンス", "", False, "card"),
+        El("tile", (0.7241, 0.5448, 0.163, 0.0927), "魅惑のパフォーマンス", "", False, "card"),
+        El("tile", (0.1111, 0.5448, 0.1667, 0.0938), "ステップの基本", "", False, "card"),
+        ts=102.0,
+    )
+    st_free = produce.ProduceState(run_id="t-free-up", plan="センス", p_points=580, deck=["ステップの基本", "魅惑のパフォーマンス"])
+    rep_free = produce.scout_scene(free_preview, st_free, deals=4)
+    assert rep_free["screen"] == "upgrade_pick"
+    assert rep_free["recommendation"]["action"] == "confirm_upgrade"
+    assert rep_free["planned_tap"] is not None and rep_free["planned_tap"]["label"] == "強化"

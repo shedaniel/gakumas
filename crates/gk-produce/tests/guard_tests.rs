@@ -2732,3 +2732,196 @@ fn training_cancel_button_allows_only_secondary_escape_with_allow_cancel() {
     assert!(!danger_blk.allowed);
     assert_eq!(danger_blk.category.as_deref(), Some("jewel_spend"));
 }
+
+#[test]
+fn consult_upgrade_and_delete_pickers_with_preview_customize_toggles_allow_and_preserve_modal_blocks() {
+    // Exact live `20261217-173200` Step 5 (`scene-007.png`): customizable card preview on `upgrade_pick`
+    // with BOTH `カスタマイズ確認` buttons (`[02]` and `[03]`) and split `P` + `100` price pill.
+    let live_20261217_step5 = vec![
+        SceneItem::with_box("button", "強化", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("button", "強化確認", [0.0481, 0.2073, 0.2074, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.249, 0.2093, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.4406, 0.2093, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "強化", [0.5222, 0.8771, 0.3519, 0.0583]).with_state("primary"),
+        SceneItem::with_box("button", "P", [0.6, 0.925, 0.1926, 0.025]).with_state("dim"),
+        SceneItem::with_box("text", "22/36", [0.4537, 0.0396, 0.1426, 0.0281]),
+        SceneItem::with_box("text", "魅惑のパフォーマンス", [0.2611, 0.0802, 0.4148, 0.0312]),
+        SceneItem::with_box("text", "-8", [0.8852, 0.0865, 0.0593, 0.026]),
+        SceneItem::with_box("text", "-8", [0.2019, 0.1719, 0.0333, 0.0167]),
+        SceneItem::with_box("text", "魅惑のパフォーマンス+", [0.2611, 0.3146, 0.4426, 0.0281]),
+        SceneItem::with_box("text", "7", [0.8778, 0.3167, 0.0722, 0.0333]),
+        SceneItem::with_box("text", "8", [0.2241, 0.6677, 0.0333, 0.0187]),
+        SceneItem::with_box("text", "100", [0.6389, 0.9229, 0.1204, 0.0292]),
+        SceneItem::with_box("badge", "", [0.2093, 0.3646, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "アイドル宣言+", [0.05, 0.3187, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "魅惑のパフォーマンス", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "叶えたい夢", [0.113, 0.6594, 0.1648, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "トークタイム", [0.5185, 0.7729, 0.1667, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "視線の基本", [0.3148, 0.6583, 0.1667, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.7222, 0.7729, 0.1667, 0.0917]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ポーズの基本", [0.7222, 0.6594, 0.1667, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "演出計画", [0.3167, 0.7729, 0.1667, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "楽観的", [0.113, 0.774, 0.1648, 0.0917]).with_tile_class("card"),
+        SceneItem::with_box("tile", "魅惑のパフォーマンス", [0.7241, 0.5448, 0.163, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "思考の基本", [0.5185, 0.6594, 0.1667, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.1111, 0.5448, 0.1667, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "スタンドプレ一", [0.5185, 0.5437, 0.1648, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.3074, 0.5448, 0.1741, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "意地", [0.7333, 0.3771, 0.1759, 0.0979]).with_tile_class("card"),
+        SceneItem::with_box("tile", "気合十分！", [0.5185, 0.3771, 0.1778, 0.0979]).with_tile_class("card"),
+    ];
+
+    let dec_step5 = check_tap(
+        &live_20261217_step5,
+        "強化",
+        "preview_upgrade 魅惑のパフォーマンス (100 P)",
+        GuardPolicy::strict(),
+    );
+    assert!(dec_step5.allowed, "Step 5 should allow 強化: {:?}", dec_step5.block_reason);
+    assert!(dec_step5.in_consult_shop);
+
+    // Removing `22/36` (exposing the latent split `P` + `100` pill bug) MUST STILL return `in_consult_shop=true` and allow!
+    let without_stamina: Vec<SceneItem> = live_20261217_step5
+        .iter()
+        .filter(|it| it.text != "22/36")
+        .cloned()
+        .collect();
+    let dec_no_stamina = check_tap(
+        &without_stamina,
+        "強化",
+        "preview_upgrade without 22/36",
+        GuardPolicy::strict(),
+    );
+    assert!(dec_no_stamina.allowed, "Step 5 without 22/36 should allow: {:?}", dec_no_stamina.block_reason);
+    assert!(dec_no_stamina.in_consult_shop, "split P + 100 pill must set in_consult_shop=true");
+
+    // Removing preview tile [16] (`アイドル宣言+`) MUST STILL allow via the narrow second-preview fallback.
+    let without_tile16: Vec<SceneItem> = without_stamina
+        .iter()
+        .filter(|it| it.text != "アイドル宣言+")
+        .cloned()
+        .collect();
+    let dec_no_tile16 = check_tap(
+        &without_tile16,
+        "強化",
+        "preview_upgrade without tile [16]",
+        GuardPolicy::strict(),
+    );
+    assert!(dec_no_tile16.allowed, "Step 5 without tile [16] should allow: {:?}", dec_no_tile16.block_reason);
+    assert!(dec_no_tile16.in_consult_shop);
+
+    // Free non-consult `upgrade_pick` without `P` + `100` pill does NOT get marked `in_consult_shop=true`.
+    let free_picker: Vec<SceneItem> = without_stamina
+        .iter()
+        .filter(|it| it.text != "P" && it.text != "100")
+        .cloned()
+        .collect();
+    assert!(!classify_danger(&free_picker).in_consult_shop);
+
+    // Exact live `20261213-172035` Step 10 (`upgrade_pick` preview) & Step 11 (`スキルカード強化` modal).
+    let live_20261213_step10 = vec![
+        SceneItem::with_box("button", "£強化", [0.0, 0.0219, 0.3963, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("button", "強化確認", [0.0481, 0.2094, 0.2074, 0.0365]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0481, 0.251, 0.2074, 0.0365]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.4406, 0.2093, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.1278, 0.876, 0.3537, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "強化", [0.5204, 0.8781, 0.3556, 0.0583]).with_state("primary"),
+        SceneItem::with_box("button", "P 100", [0.6019, 0.926, 0.1926, 0.025]).with_state("dim"),
+        SceneItem::with_box("text", "17/36", [0.4463, 0.0406, 0.1519, 0.0281]),
+        SceneItem::with_box("text", "鳴り止まない拍手", [0.2648, 0.0823, 0.3352, 0.0271]),
+        SceneItem::with_box("text", "鳴り止まない拍手+", [0.263, 0.3156, 0.363, 0.0271]),
+        SceneItem::with_box("text", "消費体力減少2ターン", [0.3981, 0.1781, 0.3278, 0.024]),
+        SceneItem::with_box("text", "消費体力減少3ターン", [0.3963, 0.4104, 0.3296, 0.0271]),
+        SceneItem::with_box("tile", "鳴り止まない拍手", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "鳴り止まない拍手", [0.05, 0.3187, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.1111, 0.5448, 0.1667, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "天真爛漫", [0.7333, 0.3771, 0.1759, 0.099]).with_tile_class("card"),
+    ];
+    let dec_step10 = check_tap(&live_20261213_step10, "強化", "preview_upgrade", GuardPolicy::strict());
+    assert!(dec_step10.allowed, "20261213-172035 Step 10 should allow: {:?}", dec_step10.block_reason);
+    assert!(dec_step10.in_consult_shop);
+
+    let live_20261213_step11 = vec![
+        SceneItem::with_box("button", "☃強化", [0.0, 0.0219, 0.3963, 0.0437]).with_state("dim"),
+        SceneItem::with_box("button", "強化確認", [0.0481, 0.2094, 0.2074, 0.0365]).with_state("dim"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0481, 0.251, 0.2074, 0.0365]).with_state("dim"),
+        SceneItem::with_box("button", "スキルカード強化", [0.037, 0.2479, 0.7667, 0.049]).with_state("dim"),
+        SceneItem::with_box("button", "キャンセル", [0.1278, 0.876, 0.3537, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "強化", [0.5204, 0.8781, 0.3556, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "Pポイントを使用してスキルカードを強化しますか?", [0.0722, 0.325, 0.787, 0.0208]),
+        SceneItem::with_box("text", "鳴り止まない拍手", [0.2815, 0.3802, 0.3352, 0.0281]),
+        SceneItem::with_box("text", "鳴り止まない拍手+", [0.2833, 0.5896, 0.3574, 0.0271]),
+        SceneItem::with_box("text", "550", [0.4315, 0.7833, 0.087, 0.026]),
+        SceneItem::with_box("text", "→", [0.5556, 0.7875, 0.0407, 0.0177]),
+        SceneItem::with_box("text", "450", [0.6463, 0.7844, 0.0796, 0.0229]),
+        SceneItem::with_box("tile", "鳴り止まない拍手", [0.0944, 0.5896, 0.1778, 0.1]).with_tile_class("card"),
+        SceneItem::with_box("tile", "鳴り止まない拍手", [0.0944, 0.3802, 0.1796, 0.1]).with_tile_class("card"),
+        SceneItem::with_box("tile", "鳴り止まない拍手", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+    ];
+    let dec_step11 = check_tap(&live_20261213_step11, "強化", "pay_upgrade", GuardPolicy::strict());
+    assert!(dec_step11.allowed, "20261213-172035 Step 11 should allow: {:?}", dec_step11.block_reason);
+    assert!(dec_step11.in_consult_shop);
+
+    // Customizable-card `delete_pick` preview and `スキルカード削除` modal (`20261213-114313` Step 21-22 shape
+    // with dimmed background `カスタマイズ確認` at y=0.249).
+    let delete_pick_customizable = vec![
+        SceneItem::with_box("button", "区削除", [0.0, 0.0219, 0.3963, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("text", "強化確認", [0.0907, 0.2125, 0.1222, 0.025]),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.249, 0.2093, 0.0385]).with_state("secondary"),
+        SceneItem::with_box("button", "キャンセル", [0.1278, 0.876, 0.3537, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "削除", [0.5204, 0.8781, 0.3556, 0.0583]).with_state("primary"),
+        SceneItem::with_box("button", "P 100", [0.6019, 0.926, 0.1926, 0.025]).with_state("dim"),
+        SceneItem::with_box("tile", "ステージングの基本", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.3148, 0.3104, 0.1667, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "エキサイト", [0.7241, 0.3104, 0.1667, 0.0927]).with_tile_class("card"),
+    ];
+    let dec_del_pick = check_tap(&delete_pick_customizable, "削除", "confirm delete preview", GuardPolicy::strict());
+    assert!(dec_del_pick.allowed, "delete_pick customizable card should allow: {:?}", dec_del_pick.block_reason);
+    assert!(dec_del_pick.in_consult_shop);
+
+    let delete_modal_customizable = vec![
+        SceneItem::with_box("button", "削除", [0.0, 0.0219, 0.3963, 0.0437]).with_state("dim"),
+        SceneItem::with_box("button", "スキルカード削除", [0.037, 0.4562, 0.7685, 0.05]).with_state("dim"),
+        SceneItem::with_box("button", "キャンセル", [0.1278, 0.876, 0.3537, 0.0625]).with_state("secondary"),
+        SceneItem::with_box("button", "削除", [0.5204, 0.8781, 0.3556, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "強化確認", [0.0889, 0.2125, 0.1259, 0.025]),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.249, 0.2093, 0.0385]).with_state("dim"),
+        SceneItem::with_box("text", "Pポイントを使用してスキルカードを削除しますか？", [0.0685, 0.5312, 0.7926, 0.025]),
+        SceneItem::with_box("text", "370", [0.4315, 0.7833, 0.087, 0.026]),
+        SceneItem::with_box("text", "→", [0.5574, 0.7875, 0.0389, 0.0177]),
+        SceneItem::with_box("text", "270", [0.6463, 0.7854, 0.0796, 0.0229]),
+        SceneItem::with_box("tile", "ステージングの基本", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステージングの基本", [0.0944, 0.5896, 0.1796, 0.1]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.3148, 0.3104, 0.1667, 0.0927]).with_tile_class("card"),
+    ];
+    let dec_del_modal = check_tap(&delete_modal_customizable, "削除", "confirm delete payment", GuardPolicy::strict());
+    assert!(dec_del_modal.allowed, "delete modal with dimmed カスタマイズ確認 should allow: {:?}", dec_del_modal.block_reason);
+    assert!(dec_del_modal.in_consult_shop);
+
+    // Adversarial negative safety tests: adding ANY modal/training/danger token onto Step 5 MUST hard-block!
+    for (kind, text, box_xywh) in [
+        ("text", "カスタマイズ実行確認", Some([0.04, 0.20, 0.76, 0.05])),
+        ("button", "実行する", Some([0.52, 0.87, 0.35, 0.06])),
+        ("button", "カスタマイズする", Some([0.52, 0.87, 0.35, 0.06])),
+        ("button", "決定", Some([0.52, 0.87, 0.35, 0.06])),
+        ("button", "決定する", Some([0.52, 0.87, 0.35, 0.06])),
+        ("button", "はい", Some([0.52, 0.87, 0.35, 0.06])),
+        ("button", "OK", Some([0.52, 0.87, 0.35, 0.06])),
+        ("button", "特別指導", Some([0.04, 0.02, 0.22, 0.09])),
+        ("button", "カスタマイズメニュー", Some([0.04, 0.14, 0.60, 0.05])),
+        ("text", "無償ジュエル", Some([0.10, 0.40, 0.40, 0.03])),
+        ("text", "メモリー", Some([0.10, 0.40, 0.40, 0.03])),
+        ("dialog", "カスタマイズ確認", Some([0.05, 0.30, 0.90, 0.45])),
+    ] {
+        let mut adversarial = live_20261217_step5.clone();
+        let mut item = SceneItem::new(kind, text);
+        item.box_xywh = box_xywh;
+        adversarial.push(item);
+        let dec = check_tap(&adversarial, "強化", "adversarial Step 5", GuardPolicy::strict());
+        assert!(
+            !dec.allowed,
+            "adding ({kind}, `{text}`) onto Step 5 MUST hard-block, got allowed=true"
+        );
+    }
+}
