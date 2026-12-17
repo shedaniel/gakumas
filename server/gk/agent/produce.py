@@ -5368,6 +5368,53 @@ def _confirmed_card_reveal_result(
     return None
 
 
+def _confirmed_card_linger_result(
+    v: View,
+    st: ProduceState,
+    cp: CardPickInfo,
+    result: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Hold on a fading `card_pick` frame right after `confirm_card`, even when `受け取る` OCR-drifts."""
+    prior = _last_reward_input(st)
+    if not prior or prior.get("dry_run") or prior.get("screen") != "card_pick" or prior.get("week") != st.week:
+        return None
+    pick_rec = prior.get("recommendation") or {}
+    before_deck = prior.get("offer_deck")
+    pick_name = str(pick_rec.get("pick") or "")
+    prior_ts = prior.get("ts")
+    if (
+        pick_rec.get("action") != "confirm_card"
+        or pick_rec.get("legend")
+        or not pick_name
+        or not isinstance(before_deck, list)
+        or prior_ts is None
+        or not 0 < float(v.ts) - float(prior_ts) <= 10.0
+        or st.deck.count(pick_name) != before_deck.count(pick_name) + 1
+    ):
+        return None
+    drifted_btn = any(
+        e.state not in ("dim", "disabled")
+        and ("受け取" in _clean(e.text) or like(e.text, "受け取る"))
+        and "受け取らない" not in _clean(e.text)
+        and e.centre[1] >= 0.78
+        for e in v.all("button")
+    )
+    preview_visible = (
+        cp.selected_name is not None and resolve.card_key(cp.selected_name) == resolve.card_key(pick_name)
+    ) or any(
+        c.box[1] < 0.55 and resolve.card_key(c.name) == resolve.card_key(pick_name)
+        for c in cp.candidates
+    )
+    if not (drifted_btn or preview_visible):
+        return None
+    result.update(
+        screen="popup_reward",
+        recommendation={"action": "wait_reward_transition", "reason": "await confirmed card reveal"},
+        planned_tap=None,
+    )
+    return result
+
+
 def scout_scene(
     scene: Any,
     state: ProduceState | None = None,
@@ -5745,6 +5792,8 @@ def scout_scene(
                                                "reason": "advance matching earned card receipt"})
                     return result
         cand_names = [c.name for c in cp.candidates]
+        if linger_res := _confirmed_card_linger_result(v, st, cp, result):
+            return linger_res
         confirm_is_acquire = cp.confirm_el is not None and _is_acquire_confirm_text(cp.confirm_el.text)
         # Real 2-step card picker: once a card is selected, `受け取る` or `獲得` turns `primary` (orange),
         # or is an enabled bottom confirm button (`state != "dim"`, `y >= 0.78`) with a previewed card
@@ -10634,7 +10683,7 @@ async def produce_play(r: Run) -> str:
                 rec = report["recommendation"] or {}
                 rec_action = str(rec.get("action") or "")
                 planned = report["planned_tap"]
-                if planned is None and rec_action == "wait_result":
+                if planned is None and rec_action in ("wait_result", "wait_offer_changed"):
                     state.history.append(event)
                     save_run(data_dir, state, event)
                     await _emit_produce_live(

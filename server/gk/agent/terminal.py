@@ -577,6 +577,25 @@ async def scout(run, view, state, deals, guard):
                     and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
                 )
                 if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
+                    if (
+                        checked is not None
+                        and not guard.classify(fresh).dangerous
+                        and checked.get("screen") != "danger"
+                        and (checked["screen"] != report["screen"] or not checked.get("planned_tap"))
+                    ):
+                        screen_info = dict(checked.get("screen_info") or {})
+                        screen_info.setdefault("kind", checked["screen"])
+                        screen_info.setdefault("summary", "")
+                        return fresh, {
+                            "screen": checked["screen"],
+                            "screen_info": screen_info,
+                            "parsed": checked.get("parsed", {}),
+                            "recommendation": {
+                                "action": "wait_offer_changed",
+                                "reason": "campaign offer changed during calculation",
+                            },
+                            "planned_tap": None,
+                        }
                     raise Failed("campaign offer changed during calculation")
                 view, report = fresh, checked
         state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})

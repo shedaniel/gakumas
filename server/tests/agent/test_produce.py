@@ -8747,3 +8747,235 @@ def test_produce_play_waits_passively_on_connecting_overlay_over_setup_wizard(tm
     assert summary_cap.startswith("stopped safely on loading overlay")
     assert not run_cap.taps
     assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 4
+
+
+def test_confirm_card_linger_ocr_drift_and_20261217_120530_resume(tmp_path: Path, monkeypatch):
+    """Regression for live `20261217-120530` Week 3 step 84->85:
+    After confirming `confirm_card` (`勢い任せ+`), a fading `card_pick` frame where OCR
+    misreads `受け取る` as `受け取者` (causing `cp.confirm_el is None`) must return
+    `wait_reward_transition` (`screen="popup_reward"`, `planned_tap=None`) WITHOUT calling
+    `terminal.rewards`, and the following single-card reveal (`受け取る` dim + `勢い任せ+`)
+    must resolve to `dismiss_popup` (`receipt_only=True`).
+    """
+    from unittest.mock import patch
+    from gk.agent import campaign_state, terminal
+    from gk.config import CONFIG
+
+    def _s85_0_syn(ts: float) -> View:
+        return View(
+            [
+                El("button", (0.7333, 0.0, 0.2222, 0.126), "審查基准", "secondary"),
+                El("button", (0.7463, 0.326, 0.1759, 0.0312), "獲得ガイド", "dim"),
+                El("button", (0.8019, 0.3865, 0.0759, 0.0344), "-4", "dim"),
+                El("button", (0.1093, 0.8146, 0.1389, 0.025), "あと1回", "primary"),
+                El("button", (0.3204, 0.824, 0.3593, 0.0615), "受け取者", "primary"),
+                El("button", (0.0759, 0.8365, 0.2093, 0.0396), "カード除去", "secondary"),
+                El("button", (0.7704, 0.8385, 0.1556, 0.0375), "再抽選", "secondary"),
+                El("text", (0.0963, 0.0281, 0.1204, 0.0219), "活動支給"),
+                El("text", (0.45, 0.0406, 0.1611, 0.0281), "26/36"),
+                El("text", (0.5056, 0.0708, 0.1056, 0.0344), "290"),
+                El("text", (0.7481, 0.0667, 0.063, 0.0187), "300"),
+                El("text", (0.3963, 0.3865, 0.2074, 0.0312), "勢い任せ+"),
+                El("text", (0.1833, 0.4323, 0.2593, 0.025), "パラメータ+9"),
+                El("text", (0.2833, 0.4594, 0.2648, 0.0281), "好調状態の場合、"),
+                El("text", (0.6241, 0.4604, 0.1204, 0.026), "集中+4"),
+                El("text", (0.7852, 0.8125, 0.1241, 0.0292), "あと3回"),
+                El("tile", (0.2185, 0.6406, 0.1778, 0.1), "パンプアップ", tile_class="card"),
+                El("tile", (0.4111, 0.6406, 0.1778, 0.1), "楽観的", tile_class="card"),
+                El("tile", (0.6037, 0.6406, 0.1778, 0.1), "勢い任せ", tile_class="card"),
+            ],
+            ts=ts,
+        )
+
+    def _s85_1_syn(ts: float) -> View:
+        return View(
+            [
+                El("button", (0.7333, 0.0187, 0.2241, 0.1083), "審查基准", "secondary"),
+                El("button", (0.7444, 0.326, 0.1778, 0.0312), "獲得ガイド", "dim"),
+                El("button", (0.3667, 0.5948, 0.263, 0.0375), "勢い任せ+", "secondary"),
+                El("text", (0.1426, 0.7125, 0.2574, 0.024), "パラメータ+9"),
+                El("text", (0.2444, 0.7406, 0.2611, 0.0281), "好調状態の場合、"),
+                El("text", (0.4037, 0.6687, 0.2074, 0.025), "勢い任せ+"),
+                El("text", (0.5759, 0.7385, 0.1315, 0.0312), "集中+4"),
+                El("button", (0.1093, 0.8146, 0.1389, 0.025), "あと1回", "dim"),
+                El("button", (0.0759, 0.8365, 0.2093, 0.0396), "カード除去", "dim"),
+                El("button", (0.3222, 0.825, 0.3556, 0.0615), "受け取る", "dim"),
+                El("button", (0.7704, 0.8385, 0.1556, 0.0375), "再抽選", "secondary"),
+                El("text", (0.0963, 0.0281, 0.1204, 0.0219), "活動支給"),
+                El("text", (0.4519, 0.0406, 0.1611, 0.0281), "26/36"),
+                El("text", (0.5074, 0.0719, 0.1019, 0.0312), "290"),
+                El("text", (0.7481, 0.0667, 0.063, 0.0187), "300"),
+                El("text", (0.7833, 0.8125, 0.1259, 0.0292), "あと3回"),
+                El("tile", (0.3667, 0.4375, 0.2685, 0.1698), "勢い任せ", tile_class="card"),
+            ],
+            ts=ts,
+        )
+
+    # 1. Synthetic self-contained test (no external archive needed).
+    prior_deck = ["ステップの基本", "眠気", "無自覚チャーム"]
+    st_syn = produce.ProduceState(
+        run_id="syn-120530",
+        idol="葛城リーリヤ【Agitato】",
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        dry_run=False,
+        week=3,
+        deck=[*prior_deck, "勢い任せ+"],
+        terminal_version=1,
+        campaign_origin="syn-origin",
+        prior_history=[
+            {
+                "ts": 100.0,
+                "step": 84,
+                "screen": "card_pick",
+                "week": 3,
+                "dry_run": False,
+                "recommendation": {"pick": "勢い任せ+", "action": "confirm_card"},
+                "planned_tap": {"label": "受け取る", "point": [0.5, 0.855]},
+                "offer_deck": list(prior_deck),
+            }
+        ],
+    )
+    with patch.object(terminal, "rewards", side_effect=AssertionError("must NOT rank fading confirmed offer")):
+        rep0 = produce.scout_scene(_s85_0_syn(100.5), st_syn, deals=4, guard=ProduceGuard())
+        assert rep0["screen"] == "popup_reward"
+        assert rep0["recommendation"]["action"] == "wait_reward_transition"
+        assert rep0["planned_tap"] is None
+        st_syn.history.append({**rep0, "week": 3, "ts": 100.5})
+        rep1 = produce.scout_scene(_s85_1_syn(101.5), st_syn, deals=4, guard=ProduceGuard())
+        assert rep1["screen"] == "popup_reward"
+        assert rep1["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "勢い任せ+",
+        }
+        assert rep1["planned_tap"] is not None
+        assert rep1["planned_tap"]["label"] == "勢い任せ+"
+
+    # Guard must NOT fire if >10s elapsed or if prior action was `select_card` (not `confirm_card`).
+    st_stale = produce.ProduceState.from_dict(st_syn.to_dict())
+    st_stale.prior_history = list(st_syn.prior_history)
+    with patch.object(
+        terminal,
+        "rewards",
+        return_value=([produce.produce_pick.PickEval("パンプアップ", 12000.0, 100.0, 0.55, 10.0)], {"choices": [{"kind": "card"}], "best_index": 0}),
+    ) as mocked_rewards:
+        rep_stale = produce.scout_scene(_s85_0_syn(120.0), st_stale, deals=4, guard=ProduceGuard())
+        assert mocked_rewards.call_count == 1
+        assert rep_stale["recommendation"]["pick"] == "パンプアップ"
+        assert rep_stale["planned_tap"] is not None
+        assert rep_stale["planned_tap"]["label"] == "パンプアップ"
+
+    st_select = produce.ProduceState.from_dict(st_syn.to_dict())
+    st_select.prior_history = [
+        {
+            "ts": 100.0,
+            "step": 83,
+            "screen": "card_pick",
+            "week": 3,
+            "dry_run": False,
+            "recommendation": {"pick": "勢い任せ+", "action": "select_card"},
+            "planned_tap": {"label": "勢い任せ", "point": [0.6926, 0.6906]},
+            "offer_deck": list(prior_deck),
+        }
+    ]
+    with patch.object(
+        terminal,
+        "rewards",
+        return_value=([produce.produce_pick.PickEval("パンプアップ", 12000.0, 100.0, 0.55, 10.0)], {"choices": [{"kind": "card"}], "best_index": 0}),
+    ) as mocked_rewards_sel:
+        rep_sel = produce.scout_scene(_s85_0_syn(100.5), st_select, deals=4, guard=ProduceGuard())
+        assert mocked_rewards_sel.call_count == 1
+        assert rep_sel["recommendation"]["pick"] == "パンプアップ"
+
+    # Guard must NOT fire on a fresh consecutive 3-card unselected offer (`受け取る` `dim`, no preview)
+    # even within 10s of a prior `confirm_card` in the same week.
+    fresh_3card = View(
+        [
+            El("button", (0.7463, 0.326, 0.1759, 0.0312), "獲得ガイド", "dim"),
+            El("button", (0.3222, 0.825, 0.3556, 0.0594), "受け取る", "dim"),
+            El("text", (0.0963, 0.0281, 0.1204, 0.0219), "活動支給"),
+            El("text", (0.45, 0.0406, 0.1611, 0.0281), "26/36"),
+            El("text", (0.28, 0.48, 0.44, 0.03), "スキルカードを選んでください"),
+            El("tile", (0.2185, 0.6406, 0.1778, 0.1), "パンプアップ", tile_class="card"),
+            El("tile", (0.4111, 0.6406, 0.1778, 0.1), "楽観的", tile_class="card"),
+            El("tile", (0.6037, 0.6406, 0.1778, 0.1), "深呼吸", tile_class="card"),
+        ],
+        ts=102.0,
+    )
+    st_fresh = produce.ProduceState.from_dict(st_syn.to_dict())
+    st_fresh.prior_history = list(st_syn.prior_history)
+    with patch.object(
+        terminal,
+        "rewards",
+        return_value=([produce.produce_pick.PickEval("深呼吸", 12200.0, 200.0, 0.6, 10.0)], {"choices": [{"kind": "card"}], "best_index": 0}),
+    ) as mocked_rewards_fresh:
+        rep_fresh = produce.scout_scene(fresh_3card, st_fresh, deals=4, guard=ProduceGuard())
+        assert mocked_rewards_fresh.call_count == 1
+        assert rep_fresh["screen"] == "card_pick"
+        assert rep_fresh["recommendation"]["action"] == "select_card"
+        assert rep_fresh["recommendation"]["pick"] == "深呼吸"
+        assert rep_fresh["planned_tap"] is not None
+        assert rep_fresh["planned_tap"]["label"] == "深呼吸"
+
+    # 2. Exact archived `20261217-120530` resume + read-only `s85[0] -> s85[1]` replay via `produce_play`.
+    origin_id = "20261217-113652-初-legend-葛城リーリヤ_Agitato_"
+    failed_id = "20261217-120530-初-legend-葛城リーリヤ_Agitato_"
+    src_origin = CONFIG.data / "produce" / "runs" / f"{origin_id}.json"
+    src_failed = CONFIG.data / "produce" / "runs" / f"{failed_id}.json"
+    src_ev = CONFIG.data / "produce" / "evidence" / failed_id / "events.jsonl"
+    if src_origin.is_file() and src_failed.is_file() and src_ev.is_file():
+        archive_dir = tmp_path / "archive_replay"
+        runs_dir = produce.runs_dir(archive_dir)
+        (runs_dir / src_origin.name).symlink_to(src_origin.resolve())
+        (runs_dir / src_failed.name).symlink_to(src_failed.resolve())
+        events = [json.loads(ln) for ln in src_ev.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        s85_0 = produce._as_view(next(ev["scene"] for ev in events if ev.get("seq") == 440))
+        s85_1 = produce._as_view(next(ev["scene"] for ev in events if ev.get("seq") == 444))
+
+        # Verify restore directly and full `produce_play` resume end-to-end.
+        restored = produce.ProduceState(
+            run_id="check-restore",
+            idol="葛城リーリヤ【Agitato】",
+            scenario="初",
+            difficulty="legend",
+            plan="センス",
+            dry_run=False,
+        )
+        campaign_state.restore(archive_dir, restored, expected_id=failed_id)
+        assert restored.prior_history[-1]["recommendation"] == {"pick": "勢い任せ+", "action": "confirm_card"}
+
+        async def _noop_sleep(_s: float) -> None:
+            return None
+
+        monkeypatch.setattr(produce.asyncio, "sleep", _noop_sleep)
+        r_live = FakeProduceRun(
+            [s85_0, s85_1],
+            args={
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "resume_campaign": failed_id,
+                "dry_run": "0",
+                "deals": "4",
+                "max_steps": "2",
+            },
+            data_dir=archive_dir,
+        )
+        with patch.object(terminal, "rewards", side_effect=AssertionError("must NOT call terminal.rewards on s85[0]")):
+            out = asyncio.run(produce.produce_play(r_live))
+        assert "reached max_steps=2" in out
+        assert [t[0] for t in r_live.taps] == ["勢い任せ+"]
+        resumed_files = [p for p in runs_dir.glob("*.json") if p.stem not in (origin_id, failed_id)]
+        assert len(resumed_files) == 1
+        saved = json.loads(resumed_files[0].read_text(encoding="utf-8"))
+        assert saved["deck"].count("勢い任せ+") == 1
+        assert saved["history"][0]["recommendation"]["action"] == "wait_reward_transition"
+        assert saved["history"][0]["planned_tap"] is None
+        assert saved["history"][1]["screen"] == "popup_reward"
+        assert saved["history"][1]["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "勢い任せ+",
+        }

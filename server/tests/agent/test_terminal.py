@@ -951,3 +951,260 @@ def test_project_cached_report_alias_and_scout_hub_to_menu_skips_recheck():
         out_v2, rep_v2 = asyncio.run(terminal.scout(run, v2, st, 32, guard))
         assert out_v2 is v2 and rep_v2["planned_tap"]["label"] == "menu"
         assert len(rust_calls) == 1 and len(scene_calls) == 1
+
+
+def test_scout_returns_wait_offer_changed_without_mutating_state_on_transition_or_notap(tmp_path):
+    import asyncio
+    import time
+    import pytest
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+
+    def calculate(master, rules, request, setup, model):
+        return {"ranked": [{"index": 0, "mean_grade": 18000.0, "delta_vs_base": 0.0,
+                            "win_rate_vs_base": 0.5, "paired_se_vs_base": 0.0}]}
+
+    async def step(text, kind="info"):
+        pass
+
+    def make_state():
+        return ProduceState(
+            "wait-offer-changed",
+            terminal_version=1,
+            week=3,
+            p_points=150,
+            deck=["眠気"],
+            growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 22}},
+        )
+
+    guard = NS(classify=lambda v: NS(dangerous=getattr(v, "danger", False)))
+    old = NS(ts=1.0, kind="old", danger=False)
+
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=calculate)),
+    ):
+        # 1. Screen transition during slow simulation (`card_pick` -> `popup_reward`) returns
+        #    `wait_offer_changed` (`planned_tap=None`) without raising `Failed` or copying `trial` mutations.
+        async def scout_transition(run, view, trial, deals, gd):
+            if view.kind == "old":
+                await asyncio.to_thread(terminal.evaluate, trial, [{"kind": "save"}], deals)
+                trial.week = 99
+                trial.deck.append("stale_card")
+                return {"screen": "card_pick", "planned_tap": {"label": "パンプアップ", "point": [0.3, 0.7]}}
+            trial.week = 77
+            trial.deck.append("should_not_persist")
+            return {
+                "screen": "popup_reward",
+                "screen_info": {"kind": "popup_reward", "cues": ["勢い任せ+"]},
+                "parsed": {"acquired_card": "勢い任せ+"},
+                "recommendation": {"action": "dismiss_popup"},
+                "planned_tap": {"label": "勢い任せ+", "point": [0.5, 0.6]},
+            }
+
+        async def read_fresh_popup(want, what):
+            v = NS(ts=time.time() + 1.0, kind="popup", danger=False)
+            assert want(v)
+            return v
+
+        st_trans = make_state()
+        with patch.object(produce, "_scout_live_scene", scout_transition):
+            out_v, rep = asyncio.run(terminal.scout(NS(scene=read_fresh_popup, step=step), old, st_trans, 32, guard))
+        assert out_v.kind == "popup"
+        assert rep["screen"] == "popup_reward"
+        assert rep["parsed"] == {"acquired_card": "勢い任せ+"}
+        assert rep["recommendation"] == {
+            "action": "wait_offer_changed",
+            "reason": "campaign offer changed during calculation",
+        }
+        assert rep["planned_tap"] is None
+        assert st_trans.week == 3 and st_trans.deck == ["眠気"]
+
+        # 2. Same screen transitioning to a no-tap wait (`planned_tap=None`) returns `wait_offer_changed`
+        #    without mutating `state` or crashing.
+        async def scout_notap(run, view, trial, deals, gd):
+            if view.kind == "old":
+                await asyncio.to_thread(terminal.evaluate, trial, [{"kind": "save"}], deals)
+                trial.p_points = 1
+                return {"screen": "card_pick", "planned_tap": {"label": "パンプアップ", "point": [0.3, 0.7]}}
+            trial.p_points = 2
+            return {
+                "screen": "card_pick",
+                "screen_info": {"cues": []},
+                "parsed": {},
+                "recommendation": {"action": "wait_reward_transition"},
+                "planned_tap": None,
+            }
+
+        async def read_fresh_notap(want, what):
+            v = NS(ts=time.time() + 1.0, kind="notap", danger=False)
+            assert want(v)
+            return v
+
+        st_notap = make_state()
+        with patch.object(produce, "_scout_live_scene", scout_notap):
+            out_v2, rep2 = asyncio.run(terminal.scout(NS(scene=read_fresh_notap, step=step), old, st_notap, 32, guard))
+        assert out_v2.kind == "notap"
+        assert rep2["screen"] == "card_pick"
+        assert rep2["screen_info"]["kind"] == "card_pick"
+        assert rep2["screen_info"]["summary"] == ""
+        assert rep2["recommendation"]["action"] == "wait_offer_changed"
+        assert rep2["planned_tap"] is None
+        assert st_notap.p_points == 150
+
+        # 3. `checked is None`, `checked["screen"] == "danger"`, or dangerous `fresh` STILL raises `Failed`.
+        async def scout_danger_screen(run, view, trial, deals, gd):
+            if view.kind == "old":
+                await asyncio.to_thread(terminal.evaluate, trial, [{"kind": "save"}], deals)
+                return {"screen": "card_pick", "planned_tap": {"label": "パンプアップ", "point": [0.3, 0.7]}}
+            return {"screen": "danger", "recommendation": {"action": "abort"}, "planned_tap": None}
+
+        async def read_fresh_danger_screen(want, what):
+            v = NS(ts=time.time() + 1.0, kind="danger_screen", danger=False)
+            assert want(v)
+            return v
+
+        with patch.object(produce, "_scout_live_scene", scout_danger_screen):
+            with pytest.raises(Failed, match="campaign offer changed during calculation"):
+                asyncio.run(terminal.scout(NS(scene=read_fresh_danger_screen, step=step), old, make_state(), 32, guard))
+
+        async def read_fresh_dangerous_view(want, what):
+            v = NS(ts=time.time() + 1.0, kind="popup", danger=True)
+            assert want(v)
+            return v
+
+        with patch.object(produce, "_scout_live_scene", scout_transition):
+            with pytest.raises(Failed, match="unsafe or stale post-simulation screen"):
+                asyncio.run(terminal.scout(NS(scene=read_fresh_dangerous_view, step=step), old, make_state(), 32, guard))
+
+    # 4. In `produce_play`, persistent `wait_offer_changed` hits `NO_PLANNED_TAP_MAX_STREAK` (4) and stops safely.
+    from gk.agent.scene import El, View
+
+    stub_views = [
+        View([El("text", (0.1, 0.1, 0.2, 0.03), f"step{i}")], ts=float(i + 1))
+        for i in range(6)
+    ]
+
+    class PersistWaitRun:
+        def __init__(self):
+            self.idx = 0
+            self.args = {"dry_run": "0", "max_steps": "6", "deals": "4"}
+            self.taps = []
+            self.steps = []
+            self.service = NS(cfg=NS(data=tmp_path))
+
+        async def scene(self, want=lambda v: True, what="screen", timeout=12.0):
+            v = stub_views[min(self.idx, len(stub_views) - 1)]
+            if self.idx < len(stub_views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text, kind="info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(el.text)
+
+    async def persistent_wait_scout(run, view, state, deals, gd):
+        return view, {
+            "screen": "card_pick",
+            "screen_info": {"kind": "card_pick", "cues": [], "summary": "card pick"},
+            "parsed": {},
+            "recommendation": {
+                "action": "wait_offer_changed",
+                "reason": "campaign offer changed during calculation",
+            },
+            "planned_tap": None,
+        }
+
+    async def noop_sleep(_s):
+        pass
+
+    r_persist = PersistWaitRun()
+    with (
+        patch.object(terminal, "scout", persistent_wait_scout),
+        patch.object(produce.asyncio, "sleep", noop_sleep),
+        patch.object(produce, "_run_battle_handoff", side_effect=AssertionError("unexpected battle")),
+    ):
+        # Force terminal_version=1 at start so terminal.scout branch runs on every step.
+        orig_state_cls = produce.ProduceState
+        def make_terminal_state(*a, **kw):
+            st_obj = orig_state_cls(*a, **kw)
+            st_obj.terminal_version = 1
+            return st_obj
+        with patch.object(produce, "ProduceState", make_terminal_state):
+            summary = asyncio.run(produce.produce_play(r_persist))
+    assert summary == "stopped safely: screen=card_pick had no planned tap 4 times"
+    assert not r_persist.taps
+    saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text())
+    assert saved["status"] == "stopped"
+    assert len(saved["history"]) == 4
+
+    # 5. In `produce_play`, `screen="result"` + `wait_offer_changed` must NOT prematurely mark `status="done"`;
+    #    it waits for the clean next frame and finishes normally on `完了`.
+    result_dir = tmp_path / "result_wait"
+    result_views = [
+        View(
+            [
+                El("text", (0.2, 0.10, 0.5, 0.04), "プロデュース完了"),
+                El("text", (0.2, 0.30, 0.4, 0.04), "最終評価 S"),
+                El("text", (0.2, 0.40, 0.4, 0.04), "総合評価 16000"),
+                El("button", (0.35, 0.86, 0.3, 0.05), "完了", "primary"),
+            ],
+            ts=float(10 + i),
+        )
+        for i in range(2)
+    ]
+
+    class ResultWaitRun(PersistWaitRun):
+        def __init__(self):
+            super().__init__()
+            self.service = NS(cfg=NS(data=result_dir))
+            self.args = {"dry_run": "0", "max_steps": "4", "deals": "4"}
+
+        async def scene(self, want=lambda v: True, what="screen", timeout=12.0):
+            v = result_views[min(self.idx, len(result_views) - 1)]
+            if self.idx < len(result_views) - 1:
+                self.idx += 1
+            return v
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(el.text)
+
+    scout_calls = {"n": 0}
+
+    async def result_wait_then_finish(run, view, state, deals, gd):
+        scout_calls["n"] += 1
+        if scout_calls["n"] == 1:
+            return view, {
+                "screen": "result",
+                "screen_info": {"kind": "result", "cues": [], "summary": "produce result"},
+                "parsed": {"rank": "S", "score": 16000},
+                "recommendation": {
+                    "action": "wait_offer_changed",
+                    "reason": "campaign offer changed during calculation",
+                },
+                "planned_tap": None,
+            }
+        return view, produce.scout_scene(view, state, deals=deals, guard=gd)
+
+    r_res = ResultWaitRun()
+    with (
+        patch.object(terminal, "scout", result_wait_then_finish),
+        patch.object(produce.asyncio, "sleep", noop_sleep),
+        patch.object(produce, "_run_battle_handoff", side_effect=AssertionError("unexpected battle")),
+    ):
+        orig_state_cls = produce.ProduceState
+        def make_res_state(*a, **kw):
+            st_obj = orig_state_cls(*a, **kw)
+            st_obj.terminal_version = 1
+            return st_obj
+        with patch.object(produce, "ProduceState", make_res_state):
+            res_summary = asyncio.run(produce.produce_play(r_res))
+    assert "produce complete: rank S, score 16,000" in res_summary
+    assert r_res.taps == ["完了"]
+    saved_res = json.loads(next((result_dir / "produce" / "runs").glob("*.json")).read_text())
+    assert saved_res["status"] == "done"
+    assert saved_res["history"][0]["recommendation"]["action"] == "wait_offer_changed"
+    assert saved_res["history"][1]["planned_tap"]["label"] == "完了"
