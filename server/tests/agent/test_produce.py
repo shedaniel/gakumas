@@ -9383,3 +9383,188 @@ def test_converge_choice_icon_prefix_rejects_genuine_or_numeric_changes(prev_tex
         assert rep1["recommendation"]["action"] == "wait_event_effects"
         assert rep1["recommendation"]["reason"] == "Event or selection changed unexpectedly"
         assert rep1["planned_tap"] is None
+
+
+def test_studio_fade_in_scenario_select_reclassifies_stat_gain_and_gauge_without_scenario_ui(monkeypatch):
+    """Studio fade-in frames falsely tagged `scenario_select` without real scenario chrome must reclassify."""
+    # 1. Studio fade-in stat gain (`Vo.が138上昇した!`, `Da.が734上昇した!`, `/3000`, whiteboard) -> `popup_reward` (`stat_gain`).
+    fade_stat_gain = _view(
+        _el("text", "定期公演『初』", 0.15, 0.25, 0.30, 0.04),
+        _el("text", "/3000", 0.18, 0.45, 0.20, 0.03),
+        _el("text", "Vo.が138上昇した!", 0.18, 0.65, 0.45, 0.04),
+        _el("text", "Da.が734上昇した!", 0.18, 0.72, 0.45, 0.04),
+        ts=10.0,
+    )
+    real_rust = produce._rust.load()
+
+    class _FakeRustScenarioSelect:
+        def __getattr__(self, name):
+            return getattr(real_rust, name)
+
+        def inspect_produce_screen(self, v, **kwargs):
+            raw = real_rust.inspect_produce_screen(v, **kwargs)
+            return {
+                **raw,
+                "kind": "scenario_select",
+                "cues": ["定期公演『初』"],
+                "summary": "scenario/setup (定期公演『初』)",
+            }
+
+    with monkeypatch.context() as mp:
+        mp.setattr(produce._rust, "load", lambda: _FakeRustScenarioSelect())
+        info_gain = produce.inspect_produce_screen(fade_stat_gain)
+    assert info_gain.kind == "popup_reward"
+    assert info_gain.cues == ("stat_gain",)
+    assert info_gain.summary == "reward popup (stat_gain)"
+
+    # 2. Studio stat gauge fade-in (`UP!`, `/3000`) without stat-gain text yet -> `unknown` (`in_produce_transition`).
+    fade_gauge = _view(
+        _el("text", "定期公演『初』", 0.15, 0.25, 0.30, 0.04),
+        _el("text", "UP!", 0.20, 0.38, 0.15, 0.04),
+        _el("text", "/3000", 0.18, 0.45, 0.20, 0.03),
+        ts=11.0,
+    )
+    assert real_rust.inspect_produce_screen(fade_gauge)["kind"] == "scenario_select"
+    info_gauge = produce.inspect_produce_screen(fade_gauge)
+    assert info_gauge.kind == "unknown"
+    assert info_gauge.cues == ("in_produce_transition",)
+    assert info_gauge.summary == "transient stat gauge transition"
+
+    # 3. Negative safety: genuine `scenario_select` with real scenario chrome MUST stay `scenario_select`.
+    for chrome_el in (
+        _el("text", "シナリオ選択", 0.10, 0.04, 0.30, 0.04),
+        _el("text", "難易度選択", 0.10, 0.04, 0.30, 0.04),
+        _el("button", "プロデュース", 0.02, 0.03, 0.28, 0.05, state="dim"),
+    ):
+        real_scen = _view(
+            chrome_el,
+            _el("text", "定期公演『初』", 0.15, 0.25, 0.30, 0.04),
+            _el("text", "UP!", 0.20, 0.38, 0.15, 0.04),
+            _el("text", "/3000", 0.18, 0.45, 0.20, 0.03),
+            ts=12.0,
+        )
+        assert produce.inspect_produce_screen(real_scen).kind == "scenario_select"
+
+
+def test_resume_unexpected_lobby_streak_decoupled_from_no_tap_streak_and_resets(tmp_path: Path, monkeypatch):
+    """Prior `no_tap_streak` must not eat into `unexpected_lobby_streak` (3 retries + reset on non-lobby screen)."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "SETTLE_FAST_S", 0.12)
+
+    idol = "葛城リーリヤ【Agitato】"
+    prior = produce.ProduceState(
+        run_id="first",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="first",
+        week=10,
+        stamina=20,
+        max_stamina=36,
+        history=[{"week": 10, "screen": "week_schedule"}],
+    )
+    produce.save_run(tmp_path, prior)
+
+    stat_entry = _view(
+        _el("text", "Vo.が64上昇した!", 0.17, 0.74, 0.45, 0.04),
+        _el("text", "Da.が66上昇した!", 0.27, 0.81, 0.45, 0.04),
+        _el("text", "Vi.が165上昇した!", 0.17, 0.86, 0.45, 0.04),
+        ts=100.0,
+    )
+    wait_popup = _view(_el("text", "獲得待機", 0.2, 0.5), ts=101.0)
+    transient_scen = _view(_el("text", "シナリオ選択", 0.10, 0.04, 0.30, 0.04), ts=102.0)
+    setup_wiz = _view(_el("text", "1.アイドル選択", 0.10, 0.04, 0.30, 0.04), ts=103.0)
+
+    seen_views: list[object] = []
+
+    async def fake_scout_live_scene(r, v, state, deals, guard):
+        seen_views.append(v)
+        if v is wait_popup:
+            return {
+                "screen": "popup_reward",
+                "screen_info": {"cues": ["stat_gain"], "summary": "wait popup", "danger": {"dangerous": False}},
+                "parsed": {},
+                "recommendation": {"action": "wait_stat_gain"},
+                "planned_tap": None,
+            }
+        if v is transient_scen:
+            return {
+                "screen": "scenario_select",
+                "screen_info": {"cues": ["シナリオ選択"], "summary": "scenario_select", "danger": {"dangerous": False}},
+                "parsed": {},
+                "recommendation": {"action": "select_scenario"},
+                "planned_tap": None,
+            }
+        if v is setup_wiz:
+            return {
+                "screen": "setup_wizard",
+                "screen_info": {"cues": ["step1_idol"], "summary": "setup_wizard", "danger": {"dangerous": False}},
+                "parsed": {},
+                "recommendation": None,
+                "planned_tap": None,
+            }
+        return {
+            "screen": "popup_reward",
+            "screen_info": {"cues": ["stat_gain"], "summary": "stat_gain", "danger": {"dangerous": False}},
+            "parsed": {},
+            "recommendation": {"action": "dismiss_popup"},
+            "planned_tap": None,
+        }
+
+    monkeypatch.setattr(produce, "_scout_live_scene", fake_scout_live_scene)
+
+    # Sequence: entry (no_tap_streak=1) -> wait_popup (no_tap_streak=2) -> 3 transient scenario_select retries
+    # -> 1 non-lobby wait_popup (resets unexpected_lobby_streak=0) -> 4 scenario_select frames (3 retries + stop on 4th).
+    views = [
+        stat_entry,
+        wait_popup,
+        transient_scen,
+        transient_scen,
+        transient_scen,
+        wait_popup,
+        transient_scen,
+        transient_scen,
+        transient_scen,
+        transient_scen,
+    ]
+    run = FakeProduceRun(
+        views,
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior.run_id, "max_steps": "20"},
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(run))
+    assert out == "stopped safely: cannot resume a lesson on scenario_select"
+    assert seen_views == views
+    # 3 no_tap sleeps + 3 retries before reset + 3 retries after reset = 9 total SETTLE_FAST_S sleeps.
+    assert sleeps == [0.12] * 9
+    assert not run.taps
+
+    # `setup_wizard` still stops immediately without retrying.
+    sleeps.clear()
+    prior2 = produce.ProduceState(
+        run_id="first2",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="first2",
+        week=10,
+        stamina=20,
+        max_stamina=36,
+        history=[{"week": 10, "screen": "week_schedule"}],
+    )
+    d2 = tmp_path / "wiz"
+    produce.save_run(d2, prior2)
+    run_wiz = FakeProduceRun(
+        [stat_entry, setup_wiz],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": "10"},
+        data_dir=d2,
+    )
+    seen_views.clear()
+    out_wiz = asyncio.run(produce.produce_play(run_wiz))
+    assert out_wiz == "stopped safely: cannot resume a lesson on setup_wizard"
+    assert seen_views == [stat_entry, setup_wiz]
+    assert sleeps == [0.12]
+    assert not run_wiz.taps

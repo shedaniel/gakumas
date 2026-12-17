@@ -1244,10 +1244,28 @@ def inspect_produce_screen(
             any(w in _clean(e.text) for e in v.elements)
             for w in ("プレゼント", "ミッション", "活動費", "お仕事", "ショップ", "コンテスト", "ホーム")
         )
+        has_real_scenario_ui = has_top_left_produce_header or any(
+            tok in joined_upper
+            for tok in (
+                "遊び方", "イベントモード", "シナリオ選択", "難易度選択",
+                "プロデュース開始", "プロデュース再開", "サポートカード編成",
+                "メモリー編成", "フレンド選択", "プロデュース設定",
+            )
+        )
         if not has_top_left_produce_header and not has_scenario_chrome and has_home_produce_btn and home_markers >= 3:
             kind = "lobby"
             cues = ("プロデュース",)
             summary = "home / produce lobby"
+        elif kind == "scenario_select" and not has_real_scenario_ui:
+            cleaned_texts = [_clean(e.text) for e in v.elements]
+            if any(re.search(r"(?:Vo|Da|Vi)\.?が\d+上昇した", ct) for ct in cleaned_texts):
+                kind = "popup_reward"
+                cues = ("stat_gain",)
+                summary = "reward popup (stat_gain)"
+            elif any(re.search(r"/\d{4}", ct) or "UP!" in ct.upper() for ct in cleaned_texts):
+                kind = "unknown"
+                cues = ("in_produce_transition",)
+                summary = "transient stat gauge transition"
     if not danger.dangerous and _has_system_interrupt_text(v) and (kind == "event_choice" or v.dialog is not None):
         kind = "unknown"
         cues = ("system_interrupt",)
@@ -11845,6 +11863,7 @@ async def produce_play(r: Run) -> str:
     loading_streak = 0
     result_wait_streak = 0
     no_tap_streak = 0
+    unexpected_lobby_streak = 0
     supply_gift_streak = 0
     seen_result = False
     steps_taken = 0
@@ -11949,14 +11968,15 @@ async def produce_play(r: Run) -> str:
                     "lobby", "scenario_select", "setup_wizard"):
                 # A transient title during the fade out of PERFECT can look like scenario selection,
                 # and Home can flicker briefly before reopening settles.
-                if screen in ("lobby", "scenario_select") and no_tap_streak < 2:
-                    no_tap_streak += 1
+                if screen in ("lobby", "scenario_select") and unexpected_lobby_streak < 3:
+                    unexpected_lobby_streak += 1
                     _align_poll_ts(r, v)
                     await asyncio.sleep(SETTLE_FAST_S)
                     continue
                 state.status = "stopped"
                 save_run(data_dir, state)
                 return f"stopped safely: cannot resume a lesson on {screen}"
+            unexpected_lobby_streak = 0
             steps_taken += 1
             if supervised_live and supervised.starts_campaign(report):
                 raw = getattr(getattr(r, "service", None), "scene_raw", None)
