@@ -84,8 +84,12 @@ def status_value(s: sim.State, key: str) -> float:
     return getattr(s, key)
 
 
+_DURATION_SUFFIX = re.compile(r"(?<=\d)\s*[タ夕](?:[ー\-−―─一][ンソ]?|[ンソ])?(?=$|\s)")
+
+
 def duration_line(line):
-    return re.sub(r"(?<=\d)\s+(?=\d+(?:\s+\d+)*\s*タ)", "", line)
+    line = re.sub(r"(?<=\d)\s+(?=\d+(?:\s+\d+)*\s*[タ夕])", "", line)
+    return _DURATION_SUFFIX.sub("ターン", line)
 
 
 def observed_buff(s, key, info, *, pending=None):

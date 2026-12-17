@@ -1438,15 +1438,25 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
         for i in range(scrolls + 1):
             if job is None:
                 job = asyncio.create_task(asyncio.to_thread(_read_ocr_only, r.service.reader, f))
+            unchanged = False
             if i < scrolls:
                 f_prev = f
                 await r.wheel(*at, notches)
                 f = await _wait_scroll_frame(r, f_prev, notches=notches, scroll_wait=scroll_wait, expect_change=True)
-                if pipeline and not job.done() and ocr_remote(r):
+                if to_end and isinstance(f_prev, np.ndarray) and isinstance(f, np.ndarray) and f_prev.ndim == 3 and f.shape == f_prev.shape:
+                    h_f, w_f = f.shape[:2]
+                    region = (int(0.12 * w_f), int(0.12 * h_f), int(0.76 * w_f), int(0.66 * h_f)) if (w_f >= 200 and h_f >= 200) else None
+                    unchanged = not _frame_changed(f_prev, f, region=region, threshold=0.5)
+                if not unchanged and pipeline and not job.done() and ocr_remote(r):
                     upcoming = asyncio.create_task(asyncio.to_thread(_read_ocr_only, r.service.reader, f))
             with clock(r).span("ocr"):
-                pages.append(elements(await job))
+                page = elements(await job)
+            pages.append(page)
             job, upcoming = upcoming, None
+            if unchanged:
+                if not (len(pages) >= 2 and _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2])):
+                    pages.append(list(page))
+                break
             if to_end and i and _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]):
                 break
     finally:
@@ -1473,6 +1483,20 @@ STATUS_ALIASES = {"絕好調": "絶好調"}  # OCR's traditional 絕
 STACKABLE_PCT = ("好印象強化", "パラメータ上昇量増加", "パラメータ上昇量減少")
 
 
+def _status_title_key(text: str) -> tuple[str | None, bool]:
+    """Return `(matched_key, is_known_description)` for a status popup title candidate."""
+    t = norm(text)
+    for a, b in STATUS_ALIASES.items():
+        t = t.replace(a, b)
+    for k in sorted(STATUS_NAMES, key=len, reverse=True):
+        if t.startswith(k):
+            rest = t[len(k):]
+            if rest == "" or rest.startswith("おすすめ") or re.fullmatch(r"[^\wぁ-んァ-ヶー一-龯+＋\-−]{1,2}", rest):
+                return k, False
+            return None, True
+    return None, False
+
+
 def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
     """{status: {"n": first number, "pct": %, "turns": N ターン, "times": N 回, "stacks": [(pct, turns), ...]}}
     from the status popup. Known status names anchor the title column. Their values are on
@@ -1481,7 +1505,7 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
     row clipped at a scroll boundary) is overwritten if a later page reads a number for it."""
     found: dict[str, dict] = {}
     for els in pages:
-        anchors = [e["box"][0] for e in els if norm(e["text"]).startswith((*STATUS_NAMES, *STATUS_ALIASES))]
+        anchors = [e["box"][0] for e in els if _status_title_key(e["text"])[0] is not None]
         if not anchors:
             continue
         column = float(np.median(anchors))
@@ -1492,8 +1516,8 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
             t = norm(e["text"])
             for a, b in STATUS_ALIASES.items():
                 t = t.replace(a, b)
-            key = next((k for k in sorted(STATUS_NAMES, key=len, reverse=True) if t.startswith(k)), None)
-            if not key and len(t) >= 3 and not re.search(r"\d", t) and re.fullmatch(r"[ぁ-んァ-ヶー一-龯・（）()]+", t):
+            key, is_desc = _status_title_key(t)
+            if not key and not is_desc and len(t) >= 3 and not re.search(r"\d", t) and re.fullmatch(r"[ぁ-んァ-ヶー一-龯・（）()]+", t):
                 key = "?" + t  # a title we have no name for: kept (and warned about) so its name can be learnt
             if not key:
                 continue
@@ -1633,10 +1657,10 @@ async def corroborate_statuses(r, frame, found):
     regions = {str(i): (max(0, x-round(.05*size)), round(y+(1.72+i*.62)*size),
                         round(1.12*size), round(.35*size), 3) for i in range(8)}
     labels = await ocr_regions(r, frame, regions)
-    icons = Counter("".join(norm(e["text"]) for e in row) for row in labels.values())
-    rows = Counter(norm(d["line"]) for d in found.values())
+    icons = Counter(traces.duration_line("".join(norm(e["text"]) for e in row)) for row in labels.values())
+    rows = Counter(traces.duration_line(norm(d["line"])) for d in found.values())
     for name, data in found.items():
-        text = norm(data["line"])
+        text = traces.duration_line(norm(data["line"]))
         if (name in ("好調", "絶好調", "集中", "やる気", "好印象")
                 and re.fullmatch(r"\d{2,}(?:ターン)?", text) and icons[text] == rows[text] == 1):
             data["corroborated"] = True
@@ -5356,6 +5380,13 @@ async def reconcile_drink(r, before, trial, names, hud, name):
             if attempt < 2:
                 await nap(r, 0.25)
         else:
+            log.warning(
+                "P-drink %s unresolved %s: expected=%r observed=%r",
+                name,
+                unresolved,
+                traces.status_value(trial.s, changed[unresolved]),
+                observed.get(unresolved),
+            )
             raise Failed(f"{name}: unresolved {unresolved} after 使う")
 
 

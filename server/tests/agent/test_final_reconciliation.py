@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import cv2
+import numpy as np
 import pytest
 
 from gk.agent import road, trained_hand
@@ -150,3 +151,149 @@ def test_transient_mismatch_keeps_card_and_turn_cap_survives_hand_changes():
     with pytest.raises(trained_hand.CardReadMismatch):
         road.exclude_mismatch(counts, (4, 126), failure, "replan")
     assert not road.exclude_mismatch(counts, (5, 126), failure, "exclude")
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("6ターン", 6),
+    ("6タ-ン", 6),
+    ("6タン", 6),
+    ("6タ-", 6),
+    ("6ター", 6),
+    ("6タ", 6),
+    ("6夕ーン", 6),
+    ("6夕ン", 6),
+    ("6夕-ン", 6),
+    ("2 3タ-ン", 23),
+])
+def test_duration_line_and_observed_buff_accept_broken_turn_suffixes(raw, expected):
+    assert traces.duration_line(raw) == f"{expected}ターン"
+    page = [
+        {"text": "好調", "box": [104, 46, 50, 24]},
+        {"text": raw, "box": [104, 73, 70, 24]},
+    ]
+    parsed = road.parse_statuses([page])["好調"]
+    assert parsed["line"] == f"{expected}ターン"
+    assert parsed["turns"] == parsed["n"] == expected
+    assert traces.observed_buff(SimpleNamespace(turn=2, good=expected), "good", parsed) == expected
+
+
+@pytest.mark.parametrize("bad_line", [
+    "45ターン2ターン",
+    "4206 好調の増加量を2追加 X",
+    "好調消費1ターン",
+    "アクティブスキルカード使用時、スコア+5 至高のエンタメ+",
+    "6ターン目",
+])
+def test_observed_buff_still_rejects_ambiguous_or_effect_lines(bad_line):
+    assert traces.observed_buff(SimpleNamespace(turn=2, good=6), "good", {"line": bad_line, "turns": 6, "n": 6}) is None
+
+
+def test_parse_statuses_ignores_known_status_description_lines():
+    page = [
+        {"text": "好調", "box": [104, 46, 50, 24]},
+        {"text": "6タ-ン", "box": [104, 73, 70, 24]},
+        {"text": "好調の増加量を2追加", "box": [104, 102, 200, 22]},
+        {"text": "集中", "box": [104, 146, 50, 24]},
+        {"text": "12", "box": [104, 173, 30, 24]},
+        {"text": "集中が3以上の場合、追加で+1", "box": [104, 202, 220, 22]},
+        {"text": "好調消費1ターン", "box": [104, 242, 160, 22]},
+    ]
+    st = road.parse_statuses([page])
+    assert set(st) == {"好調", "集中"}
+    assert st["好調"] == {"line": "6ターン", "turns": 6, "n": 6}
+    assert st["集中"] == {"line": "12", "n": 12}
+    assert not any(k.startswith("?") for k in st)
+
+
+@pytest.mark.parametrize("status_info,ok", [
+    ({"line": "6タ-ン", "turns": 6, "n": 6}, True),
+    ({"line": "5ターン", "turns": 5, "n": 5}, False),
+    ({"line": "45ターン2ターン", "turns": 6, "n": 45}, False),
+])
+def test_vitamin_drink_reconcile_handles_broken_turn_ocr_and_rejects_bad_values(monkeypatch, status_info, ok):
+    name = "ビタミンドリンク"
+    before = road.Mirror(["最高傑作"], [1.0] * 12, 36, sim.load_cards(), drinks=[name])
+    before.s.good = 3
+    trial = road.Mirror(["最高傑作"], [1.0] * 12, 36, sim.load_cards(), drinks=[name])
+    trial.s.good = 3
+    trial.play_drink(0)
+    assert trial.s.good == 6
+
+    run = SimpleNamespace(service=SimpleNamespace(cfg=CONFIG))
+    hud = dict(turns_left=10, frame=object(), skip=True)
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=hud))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "read_battle_drinks", lambda *a, **kw: [])
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value={"好調": status_info}))
+    coro = road.reconcile_drink(run, before, trial, [], hud, name)
+    if ok:
+        asyncio.run(coro)
+    else:
+        with pytest.raises(Failed, match="unresolved"):
+            asyncio.run(coro)
+    assert before.s.good == 3 and before.remaining_drinks() == [name]
+
+
+def test_corroborate_statuses_normalizes_duration_line_across_hud_and_popup(monkeypatch):
+    run = SimpleNamespace(service=SimpleNamespace(reader=object()))
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(road.battle_targets, "dial", lambda _f: (20, 40, 80))
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        AsyncMock(return_value={"0": [{"text": "12タ-ン", "box": (10, 10, 30, 12)}]}),
+    )
+    found = {"好調": {"line": "12タン", "turns": 12, "n": 12}}
+    asyncio.run(road.corroborate_statuses(run, frame, found))
+    assert found["好調"].get("corroborated") is True
+
+
+def test_read_popup_texts_stops_on_pixel_unchanged_scroll_without_ocr_flicker_loop(monkeypatch):
+    async def fast_nap(r, s):
+        return None
+
+    monkeypatch.setattr(road, "nap", fast_nap)
+
+    f0 = np.full((240, 240, 3), 10, dtype=np.uint8)
+    f1 = np.full((240, 240, 3), 60, dtype=np.uint8)
+    # Foot reached: identical center region, differing only in a top/edge border outside (0.12..0.88, 0.12..0.78).
+    f2 = f1.copy()
+    f2[:10, :10] = 200
+
+    ocr_calls = 0
+
+    def fake_reader(img):
+        nonlocal ocr_calls
+        ocr_calls += 1
+        # Even if OCR would flicker between 6ターン and 6タ-ン on unmoved f2, f2 must never be OCR'd.
+        if img is f0:
+            return {"elements": [{"text": "集中 3", "box": (0.2, 0.3, 0.2, 0.05)}]}
+        if img is f1:
+            return {"elements": [{"text": "好調 6ターン", "box": (0.2, 0.4, 0.2, 0.05)}]}
+        raise AssertionError("unchanged scroll frame should not be OCR'd")
+
+    wheel_calls = 0
+
+    async def fake_wheel(*args):
+        nonlocal wheel_calls
+        wheel_calls += 1
+
+    frames = iter([f0, f1, f2])
+
+    async def fake_frame():
+        return next(frames)
+
+    run = SimpleNamespace(
+        service=SimpleNamespace(reader=fake_reader),
+        frame=fake_frame,
+        wheel=fake_wheel,
+    )
+    pages = asyncio.run(road.read_popup_texts(run, 5, (200, 400), to_end=True))
+    assert wheel_calls == 2
+    assert ocr_calls == 2
+    assert [[e["text"] for e in page] for page in pages] == [
+        ["集中 3"],
+        ["好調 6ターン"],
+        ["好調 6ターン"],
+    ]
