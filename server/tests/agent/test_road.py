@@ -4473,7 +4473,18 @@ def test_ocr_regions_2d_packs_compact_canvas_and_maps_boxes_with_ocr_only():
     got = asyncio.run(road.ocr_regions(r, frame, regions))
     assert ocr_only_flags == [True]
     ch, cw, _ = seen_canvases[0]
-    assert cw <= 540 and ch < 500
+    assert cw <= 540 and ch <= 960
+    by_shelf: dict[int, list[tuple[int, int, int, int]]] = {}
+    for px, py, rw, rh, *_ in placed.values():
+        by_shelf.setdefault(py, []).append((px, py, rw, rh))
+    shelves_sorted = sorted(by_shelf.items())
+    for _, row_boxes in shelves_sorted:
+        row_boxes.sort(key=lambda b: b[0])
+        for (px1, _, rw1, rh1), (px2, _, rw2, rh2) in zip(row_boxes, row_boxes[1:]):
+            assert px2 - (px1 + rw1) >= max(48, round(3.0 * max(rh1, rh2)))
+    for (_, prev_boxes), (next_py, _) in zip(shelves_sorted, shelves_sorted[1:]):
+        prev_bottom = max(py + rh for _, py, _, rh in prev_boxes)
+        assert next_py - prev_bottom >= 24
     assert set(got) == set(regions)
     for name, reg in regions.items():
         x, y0, w, h = reg[:4]
@@ -4498,6 +4509,42 @@ def test_ocr_regions_2d_packs_compact_canvas_and_maps_boxes_with_ocr_only():
     got2 = asyncio.run(road.ocr_regions(r2, frame, {"title": (40, 420, 300, 40)}))
     assert got2["title"][0]["text"] == "title"
     assert legacy_shapes[0][1] <= 340 and legacy_shapes[0][0] <= 80
+
+
+def test_build_ocr_canvas_enforces_height_proportional_hgap_and_vgap():
+    """`_build_ocr_canvas` enforces `hgap >= max(48, round(3.0 * max(h1, h2)))` and `vgap >= 24`."""
+    import numpy as np
+
+    crops = {
+        "tall_a": (np.zeros((100, 180, 3), np.uint8), 0, 0, 1),
+        "tall_b": (np.zeros((100, 180, 3), np.uint8), 0, 0, 1),
+        "mid_a": (np.zeros((40, 180, 3), np.uint8), 0, 0, 1),
+        "mid_b": (np.zeros((35, 180, 3), np.uint8), 0, 0, 1),
+        "tiny_a": (np.zeros((12, 40, 3), np.uint8), 0, 0, 1),
+        "tiny_b": (np.zeros((12, 40, 3), np.uint8), 0, 0, 1),
+    }
+    canvas, placed = road._build_ocr_canvas(crops)
+    assert canvas.shape[1] <= 540 and canvas.shape[0] <= 960
+    # Two 100px-tall crops require hgap=300 (12+180+300+180+12 = 684 > 540), so they must not share a shelf.
+    assert placed["tall_a"][1] != placed["tall_b"][1]
+    # mid_a (h=40) and mid_b (h=35) require hgap=120 (12+180+120+180+12 = 504 <= 540), so they share a shelf.
+    assert placed["mid_a"][1] == placed["mid_b"][1]
+    assert placed["mid_b"][0] - (placed["mid_a"][0] + placed["mid_a"][2]) == 120
+    # tiny_a and tiny_b (h=12, 3*12=36) must still respect the 48 px minimum hgap.
+    assert placed["tiny_a"][1] == placed["tiny_b"][1]
+    assert placed["tiny_b"][0] - (placed["tiny_a"][0] + placed["tiny_a"][2]) >= 48
+
+    by_shelf: dict[int, list[tuple[int, int, int, int]]] = {}
+    for px, py, rw, rh, *_ in placed.values():
+        by_shelf.setdefault(py, []).append((px, py, rw, rh))
+    shelves_sorted = sorted(by_shelf.items())
+    for _, row_boxes in shelves_sorted:
+        row_boxes.sort(key=lambda b: b[0])
+        for (px1, _, rw1, rh1), (px2, _, rw2, rh2) in zip(row_boxes, row_boxes[1:]):
+            assert px2 - (px1 + rw1) >= max(48, round(3.0 * max(rh1, rh2)))
+    for (_, prev_boxes), (next_py, _) in zip(shelves_sorted, shelves_sorted[1:]):
+        prev_bottom = max(py + rh for _, py, _, rh in prev_boxes)
+        assert next_py - prev_bottom >= 24
 
 
 def test_wait_ready_pixel_gates_initial_wait_and_skips_duplicate_ocr_when_stable(monkeypatch):

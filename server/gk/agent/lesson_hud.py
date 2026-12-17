@@ -64,6 +64,24 @@ def lesson_sp_visible(frame: np.ndarray) -> bool:
     return float((saturation[:, round(.59*w):round(.84*w)] > 70).mean()) > .10
 
 
+def _match_digit(glyph: np.ndarray) -> str | None:
+    """Match one 12x16 digit mask against `cards.DIGITS` using the strict score+margin gate."""
+    from gk.agent.cards import DIGITS
+
+    if len(DIGITS) < 2:
+        return None
+    scores = sorted(
+        ((float(cv2.matchTemplate(glyph.astype(np.float32), ref, cv2.TM_CCOEFF_NORMED)[0, 0]), k)
+         for k, ref in DIGITS.items()),
+        reverse=True,
+    )
+    score, digit = scores[0]
+    margin = score - scores[1][0]
+    if (score >= .80 and margin >= .15) or (score >= .74 and margin >= .25):
+        return digit
+    return None
+
+
 def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
     """Cross-check a single counter digit with the game's white cost glyphs. OCR often omits 4."""
     from gk.agent.cards import DIGITS, glyphs
@@ -74,14 +92,50 @@ def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None
     digits = glyphs(frame[y:y + h, x:x + w], digits_only=True)
     if len(digits) != 1:
         return ocr
-    glyph = digits[0].astype(np.float32)
-    scores = sorted(((float(cv2.matchTemplate(glyph, ref, cv2.TM_CCOEFF_NORMED)[0, 0]), int(k))
-                     for k, ref in DIGITS.items()), reverse=True)
-    score, digit = scores[0]
-    margin = score - scores[1][0] if len(scores) >= 2 else 0.0
-    if len(scores) < 2 or not ((score >= .80 and margin >= .15) or (score >= .74 and margin >= .25)):
+    matched = _match_digit(digits[0])
+    if matched is None:
         return ocr
+    digit = int(matched)
     return digit if ocr is None or ocr == digit else None
+
+
+def lesson_meter(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
+    """Recover a dark lesson countdown digit from `meter` when OCR only reads dial-arc noise or nothing."""
+    from gk.agent.cards import DIGITS, GLYPH
+
+    if ocr is not None:
+        return ocr
+    if not DIGITS or "meter" not in regions:
+        return None
+    x, y, w, h = regions["meter"][:4]
+    if x < 0 or y < 0 or w <= 0 or h <= 0:
+        return None
+    crop = frame[y:y + h, x:x + w]
+    if crop.size == 0:
+        return None
+    fg = ((np.min(crop, axis=2) < 175) | (cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1] > 70)).astype(np.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(fg)
+    ch_crop, cw_crop = crop.shape[:2]
+    min_h = max(8, round(0.45 * ch_crop))
+    boxes = sorted(
+        (
+            (int(cx0), int(cy0), int(cw), int(ch))
+            for cx0, cy0, cw, ch, area in stats[1:]
+            if cx0 > 0 and cy0 > 0 and cx0 + cw < cw_crop and cy0 + ch < ch_crop
+            and ch >= min_h and cw >= 3 and area >= 12
+        ),
+        key=lambda b: b[0],
+    )
+    if not (1 <= len(boxes) <= 3):
+        return None
+    out = []
+    for cx0, cy0, cw, ch in boxes:
+        glyph = cv2.resize(fg[cy0:cy0 + ch, cx0:cx0 + cw] * 255, GLYPH, interpolation=cv2.INTER_AREA)
+        matched = _match_digit(glyph)
+        if matched is None:
+            return None
+        out.append(matched)
+    return int("".join(out))
 
 
 def _sp_medallion(frame: np.ndarray, x: int, y: int, size: int) -> tuple[float, ...] | None:

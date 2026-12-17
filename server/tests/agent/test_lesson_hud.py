@@ -302,3 +302,252 @@ def test_lesson_scalar_noise_across_turn_hp_and_selected_before(monkeypatch):
     assert hud["score"] == 86
     assert hud["preview_hp"] == 21
     assert hud["hp"] is None
+
+
+def _synthetic_lesson_frame(meter_digits: str = "4") -> np.ndarray:
+    from gk.agent.cards import DIGITS
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regs = lesson_boxes(frame)
+    mx, my, mw, mh = regs["meter"][:4]
+    # Stamp non-uniform HP pixels and dark template digits inside the white dial meter.
+    hx, hy, hw, hh = regs["hp"][:4]
+    frame[hy + 2:hy + hh - 2, hx + 2:hx + hw - 2] = (240, 240, 240)
+    gw, gh = 22, 30
+    total_w = len(meter_digits) * gw + max(0, len(meter_digits) - 1) * 4
+    sx = mx + (mw - total_w) // 2
+    sy = my + (mh - gh) // 2
+    for idx, ch in enumerate(meter_digits):
+        glyph = cv2.resize(((DIGITS[ch] > 128) * 255).astype(np.uint8), (gw, gh), interpolation=cv2.INTER_NEAREST)
+        gx = sx + idx * (gw + 4)
+        frame[sy:sy + gh, gx:gx + gw][glyph > 0] = (35, 35, 35)
+    return frame
+
+
+def test_lesson_meter_recovers_digit_when_ocr_sees_only_dial_noise_without_reader(monkeypatch):
+    """`lesson_meter` resolves `'4'` (`score == 81`) on `hud-112.png` and `'6'` (`score == 244`) on `hud-024.png`
+    when `ocr_regions` returns only `meter: [{"text": "-"}]`, never calling `reader`."""
+    from gk.agent.lesson_hud import lesson_meter
+
+    cases = [
+        (
+            CONFIG.data / "produce/evidence/20261217-135637-初-legend-葛城リーリヤ_Agitato_/hud-112.png",
+            "CLEARまで",
+            ["タイミングの基本", "叶えたい夢", "シュプレヒコール+"],
+            81,
+            "4",
+        ),
+        (
+            CONFIG.data / "produce/evidence/20261216-104944-初-legend-葛城リーリヤ_Agitato_/hud-024.png",
+            "PERFECTまで",
+            ["ステージングの基本", "存在感+", "魅惑のパフォーマンス"],
+            244,
+            "6",
+        ),
+    ]
+    for path, goal, cards, expected_score, fallback_digit in cases:
+        if path.is_file():
+            frame = cv2.imread(str(path))
+        else:
+            frame = _synthetic_lesson_frame(fallback_digit)
+            monkeypatch.setattr(road, "card_bands", lambda *a: [107.0, 269.5, 432.0])
+        regions = lesson_boxes(frame)
+        assert regions and "meter" in regions
+        assert lesson_meter(frame, regions, 9) == 9
+        assert lesson_meter(frame, regions, None) == int(fallback_digit)
+
+        _, top, _, height = regions["hand"][:4]
+        title_y = top + 0.55 * height
+
+        async def fake_ocr_regions(r, f, regs):
+            return {
+                "turn": [{"text": "5", "box": regs["turn"][:4]}],
+                "hp": [{"text": "20", "box": regs["hp"][:4]}],
+                "genki": [{"text": "0", "box": regs["genki"][:4]}],
+                "meter": [{"text": "-", "box": regs["meter"][:4]}],
+                "goal": [{"text": goal, "box": regs["goal"][:4]}],
+                "icon": [],
+                "before": [],
+                "cleared": [],
+                "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+                "hand": [
+                    {"text": cards[0], "box": (45.0, title_y - 10, 124.0, 22.0)},
+                    {"text": cards[1], "box": (219.0, title_y - 10, 101.0, 22.0)},
+                    {"text": cards[2], "box": (385.0, title_y - 10, 110.0, 22.0)},
+                ],
+            }
+
+        def fail_reader(*args, **kwargs):
+            raise AssertionError("reader should not be called when lesson_meter resolves the digit")
+
+        monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+        r = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=frame),
+            road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+            service=SimpleNamespace(reader=fail_reader),
+        )
+        hud = asyncio.run(road.read_hud(r, cards))
+        assert hud["score"] == expected_score
+
+
+def test_lesson_isolated_single_crop_fallback_and_negative_guards(monkeypatch):
+    """When `ocr_regions` drops `meter` (and `lesson_meter` returns `None`, e.g. digit `'9'`) or `hp`,
+    `_ocr_single_region` resolves them via padded crops; malformed alnum `meter` does not trigger fallback."""
+    from gk.agent.timing import clock
+
+    p112 = CONFIG.data / "produce/evidence/20261217-135637-初-legend-葛城リーリヤ_Agitato_/hud-112.png"
+    if p112.is_file():
+        frame = cv2.imread(str(p112))
+    else:
+        frame = _synthetic_lesson_frame("4")
+        monkeypatch.setattr(road, "card_bands", lambda *a: [107.0, 269.5, 432.0])
+    regions = lesson_boxes(frame)
+    assert regions and "meter" in regions and "hp" in regions
+    mw, mh = regions["meter"][2], regions["meter"][3]
+    hw, hh = regions["hp"][2], regions["hp"][3]
+    hk = regions["hp"][4] if len(regions["hp"]) > 4 else 1
+
+    _, top, _, height = regions["hand"][:4]
+    title_y = top + 0.55 * height
+    cards = ["タイミングの基本", "叶えたい夢", "シュプレヒコール+"]
+
+    async def fake_ocr_regions_empty(r, f, regs):
+        return {
+            "turn": [{"text": "5", "box": regs["turn"][:4]}],
+            "hp": [],
+            "genki": [{"text": "0", "box": regs["genki"][:4]}],
+            "meter": [],
+            "goal": [{"text": "CLEARまで", "box": regs["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+            "hand": [
+                {"text": cards[0], "box": (45.0, title_y - 10, 124.0, 22.0)},
+                {"text": cards[1], "box": (219.0, title_y - 10, 101.0, 22.0)},
+                {"text": cards[2], "box": (385.0, title_y - 10, 110.0, 22.0)},
+            ],
+        }
+
+    seen = []
+
+    def isolated_reader(img, *, ocr_only=False):
+        assert ocr_only is True
+        seen.append(img.shape)
+        # Verify 24px white (255, 255, 255) padding on all 4 sides.
+        assert np.all(img[:24, :, :] == 255) and np.all(img[-24:, :, :] == 255)
+        assert np.all(img[:, :24, :] == 255) and np.all(img[:, -24:, :] == 255)
+        if img.shape[:2] == (mh * 2 + 48, mw * 2 + 48):
+            # min_rgb=True keeps all 3 BGR channels identical inside the crop.
+            inner = img[24:-24, 24:-24]
+            assert np.array_equal(inner[:, :, 0], inner[:, :, 1])
+            assert np.array_equal(inner[:, :, 1], inner[:, :, 2])
+            return {"elements": [{"text": "9", "box": (0.3, 0.2, 0.4, 0.6)}]}
+        if img.shape[:2] == (hh * hk + 48, hw * hk + 48):
+            return {"elements": [{"text": "20", "box": (0.3, 0.2, 0.4, 0.6)}]}
+        raise AssertionError(f"unexpected isolated crop shape {img.shape}")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions_empty)
+    monkeypatch.setattr(road, "lesson_meter", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+        service=SimpleNamespace(reader=isolated_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, cards))
+    assert hud["score"] == 85 - 9
+    assert hud["hp"] == 20
+    assert seen == [(mh * 2 + 48, mw * 2 + 48, 3), (hh * hk + 48, hw * hk + 48, 3)]
+    assert clock(r).counts["ocr"] == 2 and clock(r).cur == "other"
+
+    # Negative: malformed alphanumeric meter reads must NOT trigger `_ocr_single_region`.
+    for bad_text in ("CLEAR", "85%", "Lv5", "-12 34"):
+        async def fake_ocr_regions_bad(r, f, regs, txt=bad_text):
+            res = await fake_ocr_regions_empty(r, f, regs)
+            res["meter"] = [{"text": txt, "box": regs["meter"][:4]}]
+            res["hp"] = [{"text": "20", "box": regs["hp"][:4]}]
+            return res
+
+        def fail_reader(*args, **kwargs):
+            raise AssertionError(f"unexpected isolated OCR fallback for malformed meter {bad_text!r}")
+
+        monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions_bad)
+        r_bad = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=frame),
+            road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+            service=SimpleNamespace(reader=fail_reader),
+        )
+        hud_bad = asyncio.run(road.read_hud(r_bad, cards))
+        assert hud_bad["score"] is None
+        assert hud_bad["hp"] == 20
+
+
+def test_lesson_hand_title_band_filter_drops_upper_strip_noise_and_keeps_select(monkeypatch):
+    """Upper-strip noise (`🎯`, `M`, `-1`, `-8`, `-16`) above `hand_top + 0.35 * hand_h` is filtered
+    out on `hud-112.png` so `exact_slots == True`, while `SELECT` detection remains active before filtering."""
+    p112 = CONFIG.data / "produce/evidence/20261217-135637-初-legend-葛城リーリヤ_Agitato_/hud-112.png"
+    if p112.is_file():
+        frame = cv2.imread(str(p112))
+    else:
+        frame = _synthetic_lesson_frame("4")
+        monkeypatch.setattr(road, "card_bands", lambda *a: [107.0, 269.5, 432.0])
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    _, top, _, height = regions["hand"][:4]
+    noise_y = top + 0.12 * height
+    title_y = top + 0.55 * height
+    cards = ["タイミングの基本", "叶えたい夢", "シュプレヒコール+"]
+
+    hand_with_noise = [
+        {"text": "🎯", "box": (40.0, noise_y - 6, 14.0, 12.0)},
+        {"text": "-1", "box": (110.0, noise_y - 6, 18.0, 12.0)},
+        {"text": "タイミングの基本", "box": (40.0, title_y - 10, 134.0, 22.0)},
+        {"text": "M", "box": (210.0, noise_y - 6, 14.0, 12.0)},
+        {"text": "-8", "box": (275.0, noise_y - 6, 18.0, 12.0)},
+        {"text": "叶えたい夢", "box": (220.0, title_y - 10, 99.0, 22.0)},
+        {"text": "-16", "box": (430.0, noise_y - 6, 22.0, 12.0)},
+        {"text": "シュプレヒコール+", "box": (368.0, title_y - 10, 128.0, 22.0)},
+    ]
+
+    async def fake_ocr_regions(r, f, regs):
+        return {
+            "turn": [{"text": "5", "box": regs["turn"][:4]}],
+            "hp": [{"text": "20", "box": regs["hp"][:4]}],
+            "genki": [{"text": "0", "box": regs["genki"][:4]}],
+            "meter": [{"text": "-", "box": regs["meter"][:4]}],
+            "goal": [{"text": "CLEARまで", "box": regs["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+            "hand": list(hand_with_noise),
+        }
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("full-frame fallback should not run when title-band filtering yields exact_slots")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, cards))
+    assert hud["exact_slots"] is True
+    assert hud["score"] == 81
+    assert [name for name, _ in hud["hand"]] == cards
+
+    # Verify SELECT in the unfiltered `got["hand"]` upper strip still sets `select=True`.
+    async def fake_ocr_regions_selected(r, f, regs):
+        res = await fake_ocr_regions(r, f, regs)
+        res["hand"] = [{"text": "SELECT", "box": (235.0, noise_y - 6, 70.0, 14.0)}] + res["hand"]
+        res["before"] = [{"text": "4", "box": regs["before"][:4]}]
+        return res
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions_selected)
+    hud_sel = asyncio.run(road.read_hud(r, cards))
+    assert hud_sel["select"] is True

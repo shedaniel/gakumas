@@ -40,7 +40,7 @@ import numpy as np
 
 from gk.agent import battle_targets, doom, exam_observation, ocr_norm, pile_scan
 from gk.agent.ahead import Ahead, search_key
-from gk.agent.lesson_hud import lesson_boxes, lesson_turn
+from gk.agent.lesson_hud import lesson_boxes, lesson_meter, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, resolve, search, sim, traces
@@ -113,8 +113,10 @@ def _pack_ocr_shelves(
     max_w: int,
     margin: int,
     gap: int,
+    vgap: int | None = None,
 ) -> tuple[list[dict], int, int]:
     """First-Fit Decreasing Height 2D shelf packing with clean white padding between cells and borders."""
+    vgap = max(gap, 24) if vgap is None else vgap
     inner_w = max(0, max_w - 2 * margin)
     shelves: list[dict] = []
     for name, img, x, y0, k in items:
@@ -123,18 +125,22 @@ def _pack_ocr_shelves(
             shelves.append({"h": ch_, "x": cw_, "full": True, "entries": [(name, img, 0, x, y0, k)]})
             continue
         target = None
+        target_hgap = gap
         for shelf in shelves:
-            if not shelf["full"] and shelf["x"] + gap + cw_ <= max_w - margin:
+            hgap = max(gap, 48, round(3.0 * max(shelf["h"], ch_)))
+            if not shelf["full"] and shelf["x"] + hgap + cw_ <= max_w - margin:
                 target = shelf
+                target_hgap = hgap
                 break
         if target is not None:
-            px = target["x"] + gap
+            px = target["x"] + target_hgap
+            target["h"] = max(target["h"], ch_)
             target["entries"].append((name, img, px, x, y0, k))
             target["x"] = px + cw_
         else:
             shelves.append({"h": ch_, "x": margin + cw_, "full": False,
                             "entries": [(name, img, margin, x, y0, k)]})
-    canvas_h = margin + sum(s["h"] for s in shelves) + gap * max(0, len(shelves) - 1) + margin
+    canvas_h = margin + sum(s["h"] for s in shelves) + vgap * max(0, len(shelves) - 1) + margin
     canvas_w = max(
         (px + img.shape[1] + (0 if s["full"] else margin))
         for s in shelves for _, img, px, *_ in s["entries"]
@@ -165,9 +171,10 @@ def _build_ocr_canvas(
         widths = list(dict.fromkeys(w for w in (first_w, 768, 960) if w >= max_cw))
     else:
         widths = [W, 768, 960]
+    vgap = max(gap, 24)
     chosen = None
     for limit_w in widths:
-        cand = _pack_ocr_shelves(items, limit_w, margin, gap)
+        cand = _pack_ocr_shelves(items, limit_w, margin, gap, vgap=vgap)
         chosen = cand
         if cand[2] <= H:
             break
@@ -183,8 +190,64 @@ def _build_ocr_canvas(
                 px = (canvas_w - cw_) // 2
             canvas[y:y + ch_, px:px + cw_] = c
             placed[name] = (px, y, cw_, ch_, x, y0, k)
-        y += shelf["h"] + gap
+        y += shelf["h"] + vgap
     return canvas, placed
+
+
+def _nonuniform_crop(frame: np.ndarray, reg: tuple[int, ...]) -> bool:
+    """True when `reg[:4]` selects a non-empty crop whose pixel intensities vary."""
+    x, y0, w, h = reg[:4]
+    if x < 0 or y0 < 0 or w <= 0 or h <= 0:
+        return False
+    crop = frame[y0:y0 + h, x:x + w]
+    return crop.size > 0 and int(crop.max()) != int(crop.min())
+
+
+async def _ocr_single_region(
+    r: Run,
+    frame: np.ndarray,
+    reg: tuple[int, ...],
+    *,
+    min_rgb: bool = False,
+    scale: int | None = None,
+    pad: int = 24,
+) -> list[dict]:
+    """OCR one region in isolation with white border padding when composite packing drops a small glyph."""
+    x, y0, w, h = reg[:4]
+    if x < 0 or y0 < 0 or w <= 0 or h <= 0:
+        return []
+    c = frame[y0:y0 + h, x:x + w]
+    if c.size == 0:
+        return []
+    if min_rgb:
+        c = cv2.cvtColor(np.min(c, axis=2), cv2.COLOR_GRAY2BGR)
+    k = scale or (reg[4] if len(reg) > 4 else 1) or 1
+    if k != 1:
+        c = cv2.resize(c, (c.shape[1] * k, c.shape[0] * k), interpolation=cv2.INTER_CUBIC)
+    ch_, cw_ = c.shape[:2]
+    padded = np.full((ch_ + 2 * pad, cw_ + 2 * pad, 3), 255, np.uint8)
+    padded[pad:pad + ch_, pad:pad + cw_] = c
+    with clock(r).span("ocr"):
+        scene = await asyncio.to_thread(_read_ocr_only, r.service.reader, padded)
+    ph, pw = padded.shape[:2]
+    out = []
+    for e in scene.get("elements", []):
+        if not e.get("text"):
+            continue
+        if e.get("box"):
+            bx, by, bw, bh = e["box"][0] * pw, e["box"][1] * ph, e["box"][2] * pw, e["box"][3] * ph
+            x1, y1 = max(bx, pad), max(by, pad)
+            x2, y2 = min(bx + bw, pad + cw_), min(by + bh, pad + ch_)
+            if x2 <= x1 or y2 <= y1:
+                x1, y1, x2, y2 = bx, by, bx + bw, by + bh
+            out.append({
+                "text": e["text"],
+                "box": ((x1 - pad) / k + x, (y1 - pad) / k + y0, (x2 - x1) / k, (y2 - y1) / k),
+            })
+        else:
+            out.append({"text": e["text"]})
+    out.sort(key=lambda e: e.get("box", (0,))[0])
+    return out
 
 
 async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, ...]]) -> dict[str, list[dict]]:
@@ -882,17 +945,32 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
     got = await ocr_regions(r, f, regions)
 
     def text(key):
-        return "".join(norm(e["text"]) for e in got[key]).upper()
+        return "".join(norm(e["text"]) for e in got.get(key, ())).upper()
 
     def scalar(key):
-        return _lesson_scalar(got[key])
+        return _lesson_scalar(got.get(key, ()))
 
     x, y, w, h = regions["meter"][:4]
-    hand = [e for e in got["hand"] if not norm(e["text"]).isdigit()]
+    raw_hand = [e for e in got.get("hand", ()) if not norm(e["text"]).isdigit()]
     selected = "SELEC" in text("hand") or battle_targets.selected_card(f, None) is not None
+    if "hand" in regions:
+        hand_top, hand_h = regions["hand"][1], regions["hand"][3]
+        title_hand = [
+            e for e in raw_hand
+            if e.get("box") and e["box"][1] + e["box"][3] / 2 >= hand_top + .35 * hand_h
+        ]
+        hand = title_hand or raw_hand
+    else:
+        hand = raw_hand
     label = text("goal")
     target = spec.get("perfect_score") if "PERFECT" in label else spec.get("clear_score") if "CLEAR" in label else None
-    left = scalar("meter")
+    left = lesson_meter(f, regions, scalar("meter"))
+    _has_alnum = lambda els: any(ch.isalnum() for e in els for ch in e.get("text", ""))
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if (left is None and reader is not None and not _has_alnum(got.get("meter", ()))
+            and _nonuniform_crop(f, regions["meter"])):
+        meter_els = await _ocr_single_region(r, f, regions["meter"], min_rgb=True, scale=2, pad=24)
+        left = _lesson_scalar(meter_els)
     # With a card lifted the large number is a preview of how much will remain after playing it.
     if selected:
         target = spec.get("perfect_score") if "CLEAR" in text("cleared") else spec.get("clear_score")
@@ -904,6 +982,11 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
         current = int(target - left)
         if target != spec.get("perfect_score") or current >= (spec.get("clear_score") or 0):
             hud["score"] = current
+    hp_val = None if selected else scalar("hp")
+    if (not selected and hp_val is None and reader is not None and "hp" in regions
+            and not _has_alnum(got.get("hp", ())) and _nonuniform_crop(f, regions["hp"])):
+        hp_els = await _ocr_single_region(r, f, regions["hp"], min_rgb=False, pad=24)
+        hp_val = _lesson_scalar(hp_els)
     # The heart and shield already include costs while a card is lifted.
     if selected:
         hud["preview_hp"] = scalar("hp")
@@ -1011,8 +1094,9 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                         labels[near[0]] = (labels[near[0]][0], band)
     exact = (exam_observation.isolated_labels(hand, labels, regions["hand"])
              if labels and not selected and "hand" in regions else [])
-    hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")), hp=None if selected else scalar("hp"),
-               genki=None if selected else number(got["genki"]),
+    hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")),
+               hp=None if selected else hp_val,
+               genki=None if selected else number(got.get("genki", ())),
                hand=labels, select=selected, skip="SKIP" in text("skip"),
                deselect=(x + w // 2, y + h + w))
     _remember_hud_rois(r, f, regions, skip_seen=hud["skip"])
