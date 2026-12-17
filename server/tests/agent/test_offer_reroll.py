@@ -192,3 +192,341 @@ def test_guarded_reroll_confirmation_checks_modal_then_caps_page(tmp_path, monke
     assert len(r.taps) == 3 and "再抽選" not in r.taps[2][0]
     log = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text())
     assert log["guard_audit"][1]["label"] == "再抽選する"
+
+
+def test_post_tap_ts_uses_tap_clock_only_when_same_domain():
+    assert produce._post_tap_ts(1797507609.34, 1797507636.34) == pytest.approx(1797507636.34)
+    assert produce._post_tap_ts(10.0, 35.0) == pytest.approx(35.0)
+    assert produce._post_tap_ts(10.0, 0.0) == pytest.approx(10.0)
+    assert produce._post_tap_ts(10.0, 1797507636.34) == pytest.approx(10.0)
+    assert produce._post_tap_ts(100.0, 98.0) == pytest.approx(100.0)
+
+
+@pytest.mark.parametrize(
+    "offer_ts,tap_ts,dialog_ts,next_ts,mismatched_wall",
+    [
+        (1797507609.34, 1797507636.34, 1797507637.97, 1797507640.0, False),
+        (10.0, 35.0, 36.6, 38.0, False),
+        (10.0, 1797507636.34, 11.0, 12.0, True),
+    ],
+)
+def test_slow_decide_uses_tap_ts_so_confirm_reroll_does_not_expire(
+    tmp_path: Path, monkeypatch, offer_ts: float, tap_ts: float, dialog_ts: float, next_ts: float, mismatched_wall: bool,
+):
+    from gk.agent import actions
+
+    calls: list = []
+    monkeypatch.setattr(produce_pick, "decide_card_offer", _fake_decide("reroll", calls))
+    left = _el("text", "あと5回", 0.78, 0.8, 0.12, 0.025)
+    dialog = _view(
+        _el("button", "スキルカード再抽選確認", 0.037, 0.494, 0.767, 0.049, state="dim"),
+        _el("button", "× キャンセル", 0.126, 0.875, 0.356, 0.063, state="secondary"),
+        _el("button", "再抽選する", 0.522, 0.877, 0.352, 0.058, state="primary"),
+        _el("text", "31/36", 0.411, 0.063, 0.187, 0.028),
+        _el("text", "110", 0.511, 0.095, 0.098, 0.030),
+        _el("text", "プロデュース中にあと5回", 0.415, 0.695, 0.385, 0.018),
+        ts=dialog_ts,
+    )
+    frames = [
+        _offer_scene(extra=(left,), ts=offer_ts),
+        dialog,
+        _offer_scene(extra=(left,), names=("魅惑の視線+", "国民的アイドル+", "アピールの基本"), ts=next_ts),
+    ]
+
+    class SlowSimRun(FakeProduceRun):
+        def __init__(self, views, **kw):
+            super().__init__(views, **kw)
+            self.tapped_at = offer_ts - actions.SETTLE_AFTER_TAP
+
+        async def scene(self, want=lambda v: True, what: str = "the screen", timeout: float = 12.0) -> View:
+            v = await super().scene(want, what, timeout)
+            if not mismatched_wall:
+                assert v.ts >= self.tapped_at + actions.SETTLE_AFTER_TAP
+            assert want(v)
+            return v
+
+        async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+            if produce._clean(el.text) == "再抽選":
+                self.tapped_at = tap_ts
+            elif mismatched_wall:
+                self.tapped_at = tap_ts
+            else:
+                self.tapped_at = self.views[min(self.idx - 1, len(self.views) - 1)].ts + 0.05
+            await super().tap(el, why, point)
+
+    r = SlowSimRun(frames, args={"dry_run": "0", "max_steps": "3", "deals": "4"}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(r))
+    assert [t[0] for t in r.taps[:2]] == ["再抽選", "再抽選する"]
+    assert len(r.taps) == 3 and "再抽選" not in r.taps[2][0]
+    saved = json.loads(next((tmp_path / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
+    assert all((h.get("recommendation") or {}).get("action") != "wait_reroll" for h in saved["history"])
+    assert saved["guard_audit"][1]["label"] == "再抽選する"
+
+
+def _interrupted_reroll_state(
+    run_id: str = "20261217-113652-test",
+    *,
+    week: int = 1,
+    offer_rerolls_used: int = 1,
+    offer_rerolls_page: int = 1,
+    tail_events: list[dict] | None = None,
+) -> produce.ProduceState:
+    history = (
+        list(tail_events)
+        if tail_events is not None
+        else [
+            {
+                "ts": 1797507636.27,
+                "step": 63,
+                "screen": "card_pick",
+                "week": week,
+                "dry_run": False,
+                "recommendation": {"pick": None, "action": "reroll_offer"},
+                "planned_tap": {"label": "再抽選", "point": [0.85, 0.86], "card_reroll": True},
+            },
+            {
+                "ts": 1797507639.14,
+                "step": 64,
+                "screen": "card_pick",
+                "week": week,
+                "dry_run": False,
+                "recommendation": {"action": "wait_reroll", "reason": "no fresh reroll request"},
+                "planned_tap": None,
+            },
+        ]
+    )
+    return produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=week,
+        p_points=110,
+        stamina=36,
+        max_stamina=36,
+        stats={"vo": 195, "da": 203, "vi": 305},
+        campaign_origin=run_id,
+        offer_rerolls_used=offer_rerolls_used,
+        offer_rerolls_page=offer_rerolls_page,
+        history=history,
+    )
+
+
+def _live_reroll_modal(ts: float = 200.0, *, cancel_state: str = "secondary", extra: tuple[El, ...] = ()) -> View:
+    return _view(
+        _el("button", "スキルカード再抽選確認", 0.037, 0.494, 0.767, 0.049, state="dim"),
+        _el("button", "× キャンセル", 0.126, 0.875, 0.356, 0.063, state=cancel_state),
+        _el("button", "再抽選する", 0.522, 0.877, 0.352, 0.058, state="primary"),
+        _el("text", "31/36", 0.411, 0.063, 0.187, 0.028),
+        _el("text", "110", 0.511, 0.095, 0.098, 0.030),
+        _el("text", "プロデュース中にあと5回", 0.415, 0.695, 0.385, 0.018),
+        *extra,
+        ts=ts,
+    )
+
+
+def test_resume_campaign_cancels_interrupted_reroll_confirm_and_rolls_back_budget(tmp_path: Path, monkeypatch):
+    ckpt = _interrupted_reroll_state()
+    produce.save_run(tmp_path, ckpt)
+    calls: list = []
+    monkeypatch.setattr(produce_pick, "decide_card_offer", _fake_decide("take", calls))
+    left = _el("text", "あと5回", 0.78, 0.80, 0.12, 0.025)
+    modal1 = _live_reroll_modal(ts=200.0)
+    modal2 = _live_reroll_modal(ts=201.0)
+    offers = _offer_scene(extra=(left,), ts=202.0)
+
+    base_args = {
+        "idol": "葛城リーリヤ【Agitato】",
+        "scenario": "初",
+        "difficulty": "legend",
+        "resume_campaign": ckpt.run_id,
+        "deals": "4",
+        "max_steps": "1",
+    }
+    dry_run = FakeProduceRun([modal1, modal2], args={**base_args, "dry_run": "1"}, data_dir=tmp_path)
+    dry_out = asyncio.run(produce.produce_play(dry_run))
+    assert dry_out == "dry_run: matching unverified reroll confirm, no cancellation sent"
+    assert dry_run.taps == []
+    assert len(list(produce.runs_dir(tmp_path).glob("*.json"))) == 1
+
+    live_run = FakeProduceRun([modal1, modal2, offers], args={**base_args, "dry_run": "0"}, data_dir=tmp_path)
+    asyncio.run(produce.produce_play(live_run))
+    assert [t[0] for t in live_run.taps] == ["× キャンセル", "国民的アイドル+"]
+    assert "再抽選する" not in [t[0] for t in live_run.taps]
+    assert calls[0]["rerolls_left"] == 5 and calls[0]["rerolled_this_page"] == 0
+
+    resumed_files = [p for p in produce.runs_dir(tmp_path).glob("*.json") if p.stem != ckpt.run_id]
+    assert len(resumed_files) == 1
+    saved = json.loads(resumed_files[0].read_text(encoding="utf-8"))
+    assert saved["campaign_parent"] == ckpt.run_id
+    assert saved["offer_rerolls_used"] == 0
+    assert saved["offer_rerolls_page"] == 0
+    assert saved["guard_audit"][0]["label"] == "× キャンセル"
+    assert saved["guard_audit"][0]["decision"] == "allow"
+
+
+@pytest.mark.parametrize(
+    "case,state_kw,frames_fn",
+    [
+        (
+            "already_confirmed_reroll",
+            {
+                "tail_events": [
+                    {
+                        "ts": 100.0,
+                        "step": 63,
+                        "screen": "card_pick",
+                        "week": 1,
+                        "dry_run": False,
+                        "recommendation": {"action": "reroll_offer"},
+                        "planned_tap": {"label": "再抽選"},
+                    },
+                    {
+                        "ts": 101.0,
+                        "step": 64,
+                        "screen": "card_pick",
+                        "week": 1,
+                        "dry_run": False,
+                        "recommendation": {"action": "confirm_reroll"},
+                        "planned_tap": {"label": "再抽選する"},
+                    },
+                ]
+            },
+            lambda: [_live_reroll_modal(ts=200.0), _live_reroll_modal(ts=201.0)],
+        ),
+        (
+            "wrong_week_reroll",
+            {
+                "week": 2,
+                "tail_events": [
+                    {
+                        "ts": 100.0,
+                        "step": 63,
+                        "screen": "card_pick",
+                        "week": 1,
+                        "dry_run": False,
+                        "recommendation": {"action": "reroll_offer"},
+                        "planned_tap": {"label": "再抽選"},
+                    },
+                    {
+                        "ts": 101.0,
+                        "step": 64,
+                        "screen": "card_pick",
+                        "week": 1,
+                        "dry_run": False,
+                        "recommendation": {"action": "wait_reroll"},
+                        "planned_tap": None,
+                    },
+                ],
+            },
+            lambda: [_live_reroll_modal(ts=200.0), _live_reroll_modal(ts=201.0)],
+        ),
+        (
+            "second_frame_danger",
+            {},
+            lambda: [_live_reroll_modal(ts=200.0), _live_reroll_modal(ts=201.0, extra=(_el("text", "50ジュエル", 0.5, 0.6),))],
+        ),
+        (
+            "second_frame_dim_cancel",
+            {},
+            lambda: [_live_reroll_modal(ts=200.0), _live_reroll_modal(ts=201.0, cancel_state="dim")],
+        ),
+        (
+            "returned_still_reroll_confirm",
+            {},
+            lambda: [_live_reroll_modal(ts=200.0), _live_reroll_modal(ts=201.0), _live_reroll_modal(ts=202.0)],
+        ),
+    ],
+)
+def test_resume_campaign_rejects_unverified_reroll_confirm(tmp_path: Path, case: str, state_kw: dict, frames_fn):
+    ckpt = _interrupted_reroll_state(**state_kw)
+    produce.save_run(tmp_path, ckpt)
+    frames = frames_fn()
+    r = FakeProduceRun(
+        frames,
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": ckpt.run_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert out.startswith("stopped safely:"), (case, out)
+    if case != "returned_still_reroll_confirm":
+        assert r.taps == []
+    assert "再抽選する" not in [t[0] for t in r.taps]
+    assert len(list(produce.runs_dir(tmp_path).glob("*.json"))) == 1
+
+
+def test_replay_20261217_113652_reroll_confirm_recovery(tmp_path: Path, monkeypatch):
+    from gk.agent import terminal
+    from gk.config import CONFIG
+
+    run_id = "20261217-113652-初-legend-葛城リーリヤ_Agitato_"
+    src_run = CONFIG.data / "produce" / "runs" / f"{run_id}.json"
+    src_ev = CONFIG.data / "produce" / "evidence" / run_id / "events.jsonl"
+    if not src_run.is_file() or not src_ev.is_file():
+        pytest.skip("requires local 20261217-113652 run archive")
+
+    runs = produce.runs_dir(tmp_path)
+    (runs / src_run.name).symlink_to(src_run.resolve())
+    scenes = [
+        produce._as_view(row["scene"])
+        for row in (json.loads(ln) for ln in src_ev.read_text(encoding="utf-8").splitlines() if ln.strip())
+        if row.get("event") == "scene"
+    ]
+    offer_view = scenes[-5]
+    modal_1 = scenes[-2]
+    modal_2 = scenes[-1]
+    assert produce.inspect_produce_screen(offer_view).kind == "card_pick"
+    assert "reroll_confirm" not in produce.inspect_produce_screen(offer_view).cues
+    assert produce.inspect_produce_screen(modal_1).cues == ("reroll_confirm",)
+    assert produce.inspect_produce_screen(modal_2).cues == ("reroll_confirm",)
+    returned_offers = View(list(offer_view.elements), ts=modal_2.ts + 1.0)
+
+    seen_eval: list[dict] = []
+
+    def fake_evaluate(state, choices, deals):
+        seen_eval.append({
+            "offer_rerolls_used": state.offer_rerolls_used,
+            "offer_rerolls_page": state.offer_rerolls_page,
+            "choices": list(choices),
+        })
+        ranked = [
+            {"index": i, "mean_grade": 12400.0 - i * 10.0, "delta_vs_base": -i * 10.0,
+             "win_rate_vs_base": 0.5, "paired_se_vs_base": 0.0}
+            for i in range(len(choices))
+        ]
+        return {"choices": list(choices), "ranked": ranked, "best_index": 0}
+
+    monkeypatch.setattr(terminal, "evaluate", fake_evaluate)
+    r = FakeProduceRun(
+        [modal_1, modal_2, returned_offers],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": run_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["× キャンセル", "軌道修正"]
+    assert seen_eval and seen_eval[0]["offer_rerolls_used"] == 0 and seen_eval[0]["offer_rerolls_page"] == 0
+    assert any(c.get("kind") == "reroll" for c in seen_eval[0]["choices"])
+    resumed_files = [p for p in runs.glob("*.json") if p.stem != run_id]
+    assert len(resumed_files) == 1
+    saved = json.loads(resumed_files[0].read_text(encoding="utf-8"))
+    assert saved["offer_rerolls_used"] == 0 and saved["offer_rerolls_page"] == 0
+    assert saved["history"][0]["screen"] == "card_pick"

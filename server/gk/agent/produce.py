@@ -8870,9 +8870,12 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "confirm_upgrade",
     "confirm_delete",
     "confirm_change",
+    "confirm_reroll",
+    "reroll_offer",
     "cancel_upgrade",
     "cancel_delete",
     "cancel_change",
+    "cancel_reroll",
     "generate_memory",
     "finish",
 })
@@ -9091,6 +9094,14 @@ def _apply_post_tap_settle(r: Run, settle_s: float) -> None:
         from gk.agent import actions as _actions
         delta = settle_s - float(_actions.SETTLE_AFTER_TAP)
         r.tapped_at = float(getattr(r, "tapped_at", 0.0)) + delta
+
+
+def _post_tap_ts(scene_ts: float, tap_ts: float) -> float:
+    """Use tap completion time when `r.tapped_at` is in the same clock domain as `v.ts`."""
+    base = float(scene_ts)
+    if tap_ts > 0.0 and abs(float(tap_ts) - base) < 3600.0:
+        return max(base, float(tap_ts))
+    return base
 
 
 def _align_poll_ts(r: Run, v: View) -> None:
@@ -9703,6 +9714,106 @@ def _is_post_produce_memory_screen(v: View, report: Mapping[str, Any]) -> bool:
     )
 
 
+_REROLL_CANCEL_LABELS: frozenset[str] = frozenset({
+    "キャンセル",
+    "Xキャンセル",
+    "×キャンセル",
+    "メキャンセル",
+})
+
+
+def _unconfirmed_reroll_offer(state: ProduceState) -> dict[str, Any] | None:
+    """Return the trailing unconfirmed `reroll_offer` tap on `state.week`, or None."""
+    for event in reversed(state.prior_history):
+        if event.get("week") != state.week or event.get("dry_run"):
+            return None
+        rec = event.get("recommendation") or {}
+        tap = event.get("planned_tap")
+        if event.get("screen") == "card_pick" and rec.get("action") == "wait_reroll" and not tap:
+            continue
+        if (
+            event.get("screen") == "card_pick"
+            and rec.get("action") == "reroll_offer"
+            and isinstance(tap, Mapping)
+            and _clean(str(tap.get("label") or "")) == "再抽選"
+        ):
+            return event
+        return None
+    return None
+
+
+def _reroll_confirm_cancel_button(v: View, *, guard: ProduceGuard) -> El | None:
+    """Return the sole active cancel button on a safe `reroll_confirm` modal, else None."""
+    if guard.classify(v).dangerous:
+        return None
+    if any(e.kind == "dialog" and _clean(e.text) != "スキルカード再抽選確認" for e in v.elements):
+        return None
+    info = inspect_produce_screen(v, guard=guard)
+    if info.kind != "card_pick" or "reroll_confirm" not in info.cues:
+        return None
+    if not any(_clean(e.text) == "スキルカード再抽選確認" for e in v.elements):
+        return None
+    controls = [
+        e for e in v.elements
+        if e.kind == "button"
+        and e.state not in ("dim", "disabled")
+        and _clean(e.text) in _REROLL_CANCEL_LABELS
+    ]
+    return controls[0] if len(controls) == 1 else None
+
+
+async def _recover_reroll_confirm(
+    r: Run,
+    guard: ProduceGuard,
+    data_dir: Path,
+    state: ProduceState,
+    first_view: View,
+    *,
+    dry_run: bool,
+) -> View:
+    """Cancel an interrupted `reroll_confirm` modal on resume without spending a reroll."""
+    if _unconfirmed_reroll_offer(state) is None:
+        raise ValueError("missing unconfirmed reroll request in prior history")
+    if _reroll_confirm_cancel_button(first_view, guard=guard) is None:
+        raise ValueError("unverified reroll confirm modal on entry")
+    second = await r.scene(lambda v: v.ts > first_view.ts, "matching reroll confirm modal")
+    cancel_btn = _reroll_confirm_cancel_button(second, guard=guard)
+    if cancel_btn is None:
+        raise ValueError("reroll confirm modal changed before cancel")
+    if dry_run:
+        return first_view
+    await guarded_tap(
+        r,
+        guard,
+        second,
+        cancel_btn,
+        "cancel interrupted reroll confirmation",
+        dry_run=dry_run,
+        allow_cancel=True,
+        state=state,
+        data_dir=data_dir,
+    )
+    _apply_post_tap_settle(r, SETTLE_MODERATE_S)
+    returned = await r.scene(
+        lambda v: (
+            v.ts > second.ts
+            and not guard.classify(v).dangerous
+            and (info := inspect_produce_screen(v, guard=guard)).kind == "card_pick"
+            and "reroll_confirm" not in info.cues
+        ),
+        "returned skill-card offers after cancelling reroll confirm",
+    )
+    if guard.classify(returned).dangerous:
+        raise ValueError("unexpected danger after cancelling reroll confirm")
+    returned_info = inspect_produce_screen(returned, guard=guard)
+    if returned_info.kind != "card_pick" or "reroll_confirm" in returned_info.cues:
+        raise ValueError("did not return to card_pick offers after cancelling reroll confirm")
+    state.offer_rerolls_used = max(0, state.offer_rerolls_used - 1)
+    state.offer_rerolls_page = 0
+    await r.step("cancelled interrupted reroll confirm modal, returning to card offers")
+    return returned
+
+
 # A full campaign includes many animation-only observations and can exceed
 # 200 steps before the midterm. Explicit shorter limits still take precedence.
 DEFAULT_PRODUCE_STEPS = 3000
@@ -10027,6 +10138,17 @@ async def produce_play(r: Run) -> str:
                     return f"stopped safely: shop cancellation failed ({exc})"
                 if dry_run:
                     return "dry_run: matching unverified deletion, no cancellation sent"
+                opening = "recovered_shop"
+            if opening == "card_pick" and "reroll_confirm" in inspect_produce_screen(first_view, guard=guard).cues:
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    first_view = await _recover_reroll_confirm(
+                        r, guard, data_dir, state, first_view, dry_run=dry_run,
+                    )
+                except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                    return f"stopped safely: reroll confirmation cancellation failed ({exc})"
+                if dry_run:
+                    return "dry_run: matching unverified reroll confirm, no cancellation sent"
                 opening = "recovered_shop"
             restored = opening in ("recovered_shop", "recovered_setup", "verified_receipt")
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
@@ -10764,15 +10886,17 @@ async def produce_play(r: Run) -> str:
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
+                    tap_ts = float(getattr(r, "tapped_at", 0.0) or 0.0) if hasattr(r, "tapped_at") else 0.0
+                    action_ts = _post_tap_ts(v.ts, tap_ts)
                     _apply_post_tap_settle(
                         r,
                         _post_tap_settle_s(screen, report["recommendation"], planned, post_produce=state.post_produce),
                     )
                     rec = report["recommendation"] or {}
                     if screen == "week_schedule" and rec.get("activity"):
-                        activity_schedule.sent(state, rec, v.ts)
+                        activity_schedule.sent(state, rec, action_ts)
                     if screen == "week_schedule" and rec.get("kind") in ("confirm_selected", "exam"):
-                        state.week_confirm_pending = {"week": state.week, "ts": v.ts}
+                        state.week_confirm_pending = {"week": state.week, "ts": action_ts}
                     if (screen == "setup_wizard" and rec.get("action") == "start_produce"
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id
@@ -10809,7 +10933,7 @@ async def produce_play(r: Run) -> str:
                         state.drink_cap_skip_pending = False
                     if screen == "card_pick" and rec.get("action") == "reroll_offer":
                         state.offer_rerolls_page += 1
-                        state.pending_reroll = (v.ts, report["parsed"].get("rerolls_left"))
+                        state.pending_reroll = (action_ts, report["parsed"].get("rerolls_left"))
                         # Reserve the unknown-count budget until a known cancellation.
                         state.offer_rerolls_used += 1
                         await r.step(f"requested reroll ({(rec.get('reroll') or {}).get('reason', '')})")
@@ -10863,7 +10987,7 @@ async def produce_play(r: Run) -> str:
                         if receipt := report["parsed"].get("training"):
                             if bkind in ("exit", "tap_customize_confirm"):
                                 proof = "exit_scored" if bkind == "exit" and best_c.get("scored") else bkind
-                                state.tokubetsu_pending_confirm = (proof, v.ts, state.p_points)
+                                state.tokubetsu_pending_confirm = (proof, action_ts, state.p_points)
                             if bkind in ("select_custom_card", "tap_customize") and receipt.get("deck"):
                                 state.deck = list(receipt["deck"])
                         if bkind in ("buy_card", "buy_drink", "tap_exchange", "confirm_exchange", "exit"):
@@ -10953,7 +11077,7 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                         elif bkind in ("upgrade", "delete", "exit"):
-                            state.consult_upgrade_request = dict(best_c, ts=v.ts) if bkind == "upgrade" else None
+                            state.consult_upgrade_request = dict(best_c, ts=action_ts) if bkind == "upgrade" else None
                             state.consult_delete_request = dict(best_c) if bkind == "delete" else None
                             state.consult_selected_target = None
                             state.tokubetsu_selected_slot = None
@@ -10964,7 +11088,7 @@ async def produce_play(r: Run) -> str:
                     elif screen == "upgrade_pick":
                         if state.consult_upgrade_request:
                             from gk.agent import upgrade_receipt
-                            upgrade_receipt.record(state, rec, v.ts)
+                            upgrade_receipt.record(state, rec, action_ts)
                         elif rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
                             if state.upgrade_card(str(rec["upgrade"])):
                                 state.consult_upgrade_count += 1
@@ -10977,7 +11101,7 @@ async def produce_play(r: Run) -> str:
                     elif screen == "delete_pick":
                         if rec.get("delete"):
                             phase = "modal" if rec.get("action") == "confirm_delete" else "preview"
-                            state.pending_delete = (str(rec["delete"]), phase, v.ts)
+                            state.pending_delete = (str(rec["delete"]), phase, action_ts)
                         elif rec.get("action") == "cancel_delete":
                             target = rec.get("target") or (state.consult_delete_request or {}).get("target")
                             had_request = state.consult_delete_request is not None
