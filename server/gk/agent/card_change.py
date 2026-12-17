@@ -8,6 +8,10 @@ from gk.agent.scene import norm
 from gk.exam import produce_pick, resolve, rulelang
 
 MODALS = ("スキルカードチェンジ確認", "チェンジ確認")
+_PASSIVE_SELECT_DESC_RE = re.compile(
+    r"(?:[0-9０-９一二三四五]?枚|まで)?選択(?:時|して(?!くだ)|て獲得|し(?!てくだ)|肢を追加)"
+)
+_CHANGE_BLOCKED_WORDS = ("選択", "決定", "キャンセル", "受け取", "交換", "購入", "捨てる", "ますか")
 
 
 def remember(state, view, rec):
@@ -70,14 +74,19 @@ def receipt(state, view):
         if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
             candidates.append((norm(a.text) + norm(b.text), b))
     for text, el in candidates:
-        m = re.fullmatch(r"(.*?)にチェンジ(?:しました|した)?[!。]?", text)
+        m = re.fullmatch(r"(.*?)(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?", text)
         if not m:
             continue
         lines.append(el)
-        prefix = m[1]
+        prefix = m[1].lstrip("「")
         for particle in ("が", "を"):
-            if prefix.startswith(old + particle):
-                prefix = prefix[len(old + particle):]
+            for old_cand in (old, f"{old}」"):
+                if prefix.startswith(old_cand + particle):
+                    prefix = prefix[len(old_cand + particle):]
+                    break
+            else:
+                continue
+            break
         if prefix:
             name = resolve.rules_canonical("card", prefix.strip("「」"))
             if not name:
@@ -107,12 +116,50 @@ def receipt(state, view):
                       "replacement": new, "deck_count": len(state.deck)}
 
 
+def _has_blocked_control_text(view) -> bool:
+    for e in view.elements:
+        if not e.text:
+            continue
+        txt = norm(e.text)
+        if e.kind == "text":
+            txt = _PASSIVE_SELECT_DESC_RE.sub("", txt)
+        if any(w in txt for w in _CHANGE_BLOCKED_WORDS):
+            return True
+    text_els = sorted(
+        (e for e in view.elements if e.kind == "text" and norm(e.text)),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    for i, a in enumerate(text_els):
+        for b in text_els[i + 1:]:
+            dy = b.centre[1] - a.centre[1]
+            if dy > 0.06 and abs(dy) >= 2 * max(a.box[3], b.box[3], 0.015):
+                break
+            same_col_next = 0 <= dy <= 0.06 and (
+                abs(b.box[0] - a.box[0]) <= 0.12
+                or abs(b.centre[0] - a.centre[0]) <= 0.12
+                or min(a.box[0] + a.box[2], b.box[0] + b.box[2]) > max(a.box[0], b.box[0])
+            )
+            left, right = (a, b) if a.box[0] <= b.box[0] else (b, a)
+            same_row_next = (
+                abs(dy) < 2 * max(a.box[3], b.box[3], 0.015)
+                and -0.02 <= right.box[0] - (left.box[0] + left.box[2]) <= 0.15
+            )
+            if same_col_next:
+                joined = _PASSIVE_SELECT_DESC_RE.sub("", norm(a.text) + norm(b.text))
+                if any(w in joined for w in _CHANGE_BLOCKED_WORDS):
+                    return True
+            if same_row_next:
+                joined = _PASSIVE_SELECT_DESC_RE.sub("", norm(left.text) + norm(right.text))
+                if any(w in joined for w in _CHANGE_BLOCKED_WORDS):
+                    return True
+    return False
+
+
 def passive_receipt(state, view):
     """Handle an unprompted support-event card change (`XをYにチェンジしました`) and sync `state.deck`."""
     if view.dialog or state.pending_change or any(e.state == "primary" for e in view.all("button")):
         return None
-    if any(any(w in norm(e.text) for w in ("選択", "決定", "キャンセル", "受け取", "交換", "捨てる", "ますか"))
-           for e in view.elements if e.text):
+    if _has_blocked_control_text(view):
         return None
 
     tiles = [e for e in view.elements if e.kind == "tile" and e.tile_class == "card"]
@@ -138,13 +185,19 @@ def passive_receipt(state, view):
 
     matched = None
     for text, tap_el in candidates:
-        m = re.fullmatch(r"(.+?)[をが](.+?)にチェンジ(?:しました|した)?[!。]?", text)
+        m = re.fullmatch(r"(.+?)(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?", text)
         if not m:
             continue
-        old = resolve.rules_canonical("card", m[1].strip("「」"))
-        new = resolve.rules_canonical("card", m[2].strip("「」"))
-        if old and new and tap_el.state not in ("dim", "disabled"):
-            matched = (old, new, tap_el)
+        if tap_el.state in ("dim", "disabled"):
+            continue
+        body = m[1]
+        for sep in re.finditer(r"[をが]", body):
+            old = resolve.rules_canonical("card", body[:sep.start()].strip("「」"))
+            new = resolve.rules_canonical("card", body[sep.end():].strip("「」"))
+            if old and new:
+                matched = (old, new, tap_el)
+                break
+        if matched:
             break
     if not matched:
         return None
@@ -154,13 +207,6 @@ def passive_receipt(state, view):
     if (old == new or new not in db or not slot20.plan_allows(state.plan, db[new].get("plan"))
             or any(resolve.card_key(k).removesuffix("+") == old.removesuffix("+") for k in state.custom_cards)):
         return None
-
-    last = next((row for row in reversed([*state.prior_history, *state.history]) if row.get("planned_tap")), None)
-    last_rec = (last or {}).get("recommendation") or {}
-    if (last and last.get("screen") == "popup_reward" and last.get("week") == state.week
-            and last_rec.get("action") == "dismiss_popup" and last_rec.get("outgoing") == old
-            and last_rec.get("replacement") == new and 0 < view.ts - float(last.get("ts") or 0) <= 15):
-        return None, {"action": "wait_reward_transition", "cues": ["にチェンジ"]}
 
     has_card_label = any(
         e.kind in ("text", "button")
@@ -172,6 +218,34 @@ def passive_receipt(state, view):
     if not has_card_label:
         return None
 
+    old_key = resolve.card_key(old)
+    new_key = resolve.card_key(new)
+    has_replacement_in_deck = any(resolve.card_key(c) == new_key for c in state.deck)
+    last_passive = getattr(state, "_last_passive_change", None)
+    if (
+        has_replacement_in_deck
+        and last_passive is not None
+        and last_passive[:3] == (state.week, old_key, new_key)
+        and float(view.ts) >= float(last_passive[3])
+    ):
+        return None, {"action": "wait_reward_transition", "cues": ["にチェンジ"]}
+
+    if has_replacement_in_deck:
+        for row in reversed([*state.prior_history, *state.history]):
+            if row.get("week") != state.week or row.get("dry_run"):
+                break
+            rec = row.get("recommendation") or {}
+            if (
+                row.get("screen") == "popup_reward"
+                and rec.get("action") == "dismiss_popup"
+                and resolve.card_key(str(rec.get("outgoing") or "")) == old_key
+                and resolve.card_key(str(rec.get("replacement") or "")) == new_key
+                and float(view.ts) >= float(row.get("ts") or 0)
+            ):
+                return None, {"action": "wait_reward_transition", "cues": ["にチェンジ"]}
+            if row.get("planned_tap"):
+                break
+
     idx = state._deck_index(old)
     if idx is None:
         return None
@@ -179,5 +253,6 @@ def passive_receipt(state, view):
     if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
         return None
     state.deck[idx] = new
+    state._last_passive_change = (state.week, old_key, new_key, float(view.ts))
     return tap_el, {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}

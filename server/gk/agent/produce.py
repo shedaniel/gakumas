@@ -2301,6 +2301,10 @@ class ProduceState:
     stats_suspect: dict[str, int] = field(default_factory=dict)  # a stat read below the known value, awaiting a repeat
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
+    _last_passive_upgrade: tuple[int, str, float] | None = field(default=None, init=False, repr=False, compare=False)
+    _last_passive_delete: tuple[int, str, float] | None = field(default=None, init=False, repr=False, compare=False)
+    _last_passive_acquire: tuple[int, str, float] | None = field(default=None, init=False, repr=False, compare=False)
+    _last_passive_change: tuple[int, str, str, float] | None = field(default=None, init=False, repr=False, compare=False)
     pending_drink_replace: dict[str, Any] | None = None
     drink_cap_skip_pending: bool = False
     # Skill-card offer rerolls: spent on the current page / over the run (see `_card_offer_decision`).
@@ -4264,6 +4268,241 @@ def _popup_tiles(v: View) -> list[El]:
     return out
 
 
+_PASSIVE_SELECT_DESC_RE = re.compile(
+    r"(?:[0-9０-９一二三四五]?枚|まで)?選択(?:時|して(?!くだ)|て獲得|し(?!てくだ)|肢を追加)"
+)
+_CARD_CHANGE_TO_RE = re.compile(r"にチェ[ン]?ジ|にチエンジ")
+_CARD_CHANGE_PAST_RE = re.compile(r"(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)[!。]?$")
+_CARD_CHANGE_WO_RE = re.compile(r"[をが].+?(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?$")
+_PASSIVE_REWARD_WORDS: tuple[str, ...] = (
+    "獲得しました",
+    "を強化しました",
+    "獲得Pポイント",
+    "が強化されました",
+    "を削除しました",
+    "が削除されました",
+    "が上昇しました",
+    "上昇した!",
+)
+_PASSIVE_GAIN_PPOINT_RE = re.compile(r"(?<!を)獲得Pポイント")
+_REWARD_BLOCKED_WORDS: tuple[str, ...] = (
+    "選択", "決定", "受け取", "購入", "交換", "キャンセル", "使う", "捨てる",
+    "削除する", "除去", "更新", "支払", "確認", "ジュエル", "再挑戦", "SELECT",
+)
+_CARD_UPGRADE_ANNOUNCE_RE = re.compile(r"^(.+?)(?:を強化しました|が強化されました)[!。]?$")
+_CARD_DELETE_ANNOUNCE_RE = re.compile(r"^(.+?)(?:を削除しました|が削除されました)[!。]?$")
+_CARD_ACQUIRE_ANNOUNCE_RE = re.compile(r"^(.+?)を獲得しました[!。]?$")
+
+
+def _is_card_change_announcement(text: str) -> bool:
+    clean = _clean(text)
+    if _CARD_CHANGE_PAST_RE.search(clean):
+        return True
+    if not _CARD_CHANGE_TO_RE.search(clean):
+        return False
+    if any(tok in clean for tok in ("を選択して", "異なる", "チェンジ時", "チェジ時", "チエンジ時")):
+        return False
+    return bool(_CARD_CHANGE_WO_RE.search(clean))
+
+
+def _has_passive_word(text: str) -> bool:
+    clean = _clean(text)
+    return (
+        any(word != "獲得Pポイント" and word in clean for word in _PASSIVE_REWARD_WORDS)
+        or bool(_PASSIVE_GAIN_PPOINT_RE.search(clean))
+        or _is_card_change_announcement(clean)
+    )
+
+
+def _has_card_action_announcement(v: View) -> bool:
+    for text in _announcement_texts(v):
+        if (
+            _CARD_UPGRADE_ANNOUNCE_RE.fullmatch(text)
+            or _CARD_DELETE_ANNOUNCE_RE.fullmatch(text)
+            or _CARD_ACQUIRE_ANNOUNCE_RE.fullmatch(text)
+            or _is_card_change_announcement(text)
+        ):
+            return True
+    return False
+
+
+def _announcement_texts(v: View) -> list[str]:
+    els = sorted(
+        (e for e in v.elements if e.kind in ("text", "button") and _clean(e.text)),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    texts = [_clean(e.text) for e in els]
+    for a, b in zip(els, els[1:]):
+        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
+            a_clean = _clean(a.text)
+            b_clean = _clean(b.text)
+            if a_clean.endswith("を獲得") and not b_clean.startswith(("しました", "した")):
+                continue
+            texts.append(a_clean + b_clean)
+    return texts
+
+
+def _has_blocked_reward_controls(v: View, *, extra_words: tuple[str, ...] = ()) -> bool:
+    words = (*_REWARD_BLOCKED_WORDS, *extra_words)
+    for e in v.elements:
+        t = _clean(e.text)
+        if e.kind == "text":
+            t = _PASSIVE_SELECT_DESC_RE.sub("", t)
+        t_up = t.upper()
+        if any(word in t_up for word in words):
+            return True
+    text_els = sorted(
+        (e for e in v.elements if e.kind == "text" and _clean(e.text)),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    for i, a in enumerate(text_els):
+        for b in text_els[i + 1:]:
+            dy = b.centre[1] - a.centre[1]
+            if dy > 0.06 and abs(dy) >= 2 * max(a.box[3], b.box[3], 0.015):
+                break
+            same_col_next = 0 <= dy <= 0.06 and (
+                abs(b.box[0] - a.box[0]) <= 0.12
+                or abs(b.centre[0] - a.centre[0]) <= 0.12
+                or min(a.box[0] + a.box[2], b.box[0] + b.box[2]) > max(a.box[0], b.box[0])
+            )
+            left, right = (a, b) if a.box[0] <= b.box[0] else (b, a)
+            same_row_next = (
+                abs(dy) < 2 * max(a.box[3], b.box[3], 0.015)
+                and -0.02 <= right.box[0] - (left.box[0] + left.box[2]) <= 0.15
+            )
+            if same_col_next:
+                joined = _PASSIVE_SELECT_DESC_RE.sub("", _clean(a.text) + _clean(b.text)).upper()
+                if any(word in joined for word in words):
+                    return True
+            if same_row_next:
+                joined = _PASSIVE_SELECT_DESC_RE.sub("", _clean(left.text) + _clean(right.text)).upper()
+                if any(word in joined for word in words):
+                    return True
+    return False
+
+
+def _is_blocked_reward_view(v: View) -> bool:
+    return _has_blocked_reward_controls(v)
+
+
+def _card_reveal_effects_match(
+    v: View,
+    banner: El,
+    name: str,
+    *,
+    require_below_banner: bool = False,
+) -> bool:
+    """Confirm a single-card reveal via once/unique/exhaust flags or corroborated effect lines below banner."""
+    if require_below_banner:
+        if any(
+            e.centre[1] > banner.centre[1]
+            and any(tok in _clean(e.text) for tok in ("レッスン中1回", "重複不可", "消去"))
+            for e in v.all("text")
+        ):
+            return True
+    elif any(
+        any(tok in _clean(e.text) for tok in ("レッスン中1回", "重複不可", "消去"))
+        for e in v.elements
+        if e.kind in ("text", "button")
+    ):
+        return True
+
+    effect = (rulelang.card_db().get(name) or {}).get("source_text", [])
+    if not effect:
+        return False
+    below = sorted(
+        (e for e in v.all("text") if e.centre[1] > banner.centre[1]),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    if not below:
+        return False
+    from gk.agent import supply
+
+    readings = [e.text for e in below]
+    readings.extend(
+        a.text + b.text
+        for a, b in zip(below, below[1:])
+        if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3], 0.015)
+    )
+    matched = 0
+    for line in effect:
+        clean_line = _clean(line)
+        if not clean_line:
+            continue
+        pat = re.compile(rf"(?<!\d){re.escape(clean_line)}(?!\d)")
+        if any(supply.effect_matches(r, line) or pat.search(_clean(r)) for r in readings):
+            matched += 1
+    return matched >= min(len(effect), 2) and matched >= 1
+
+
+def _single_card_popup_match(v: View, report: Mapping[str, Any]) -> tuple[El, str] | None:
+    """Match a single-tile card reveal banner/title under `card_popup` or shadowed `pitem_popup`."""
+    if _has_card_action_announcement(v):
+        return None
+    popup_tiles = _popup_tiles(v)
+    cues = (report.get("recommendation") or {}).get("cues") or (report.get("screen_info") or {}).get("cues") or ()
+    primary = [e for e in v.all("button") if e.state == "primary"]
+    if len(popup_tiles) != 1 or len(primary) != 1 or not any(c in cues for c in ("card_popup", "pitem_popup")):
+        return None
+    tile = popup_tiles[0]
+    if tile.tile_class in ("item", "drink"):
+        return None
+    tile_name = resolve.rules_canonical("card", tile.text) if tile.text else None
+    if tile.text and not tile_name:
+        return None
+    raw_acquired = (report.get("parsed") or {}).get("acquired_card") or ""
+    acquired = resolve.rules_canonical("card", raw_acquired) if raw_acquired else None
+
+    candidates: list[str] = []
+    if acquired:
+        if not tile_name or _clean(acquired).removesuffix("+") == _clean(tile_name).removesuffix("+"):
+            candidates.append(acquired)
+    elif tile_name:
+        if not _clean(tile_name).endswith("+"):
+            up_name = resolve.rules_canonical("card", f"{tile_name}+")
+            if up_name and up_name in rulelang.card_db():
+                candidates.append(up_name)
+        candidates.append(tile_name)
+    else:
+        for e in v.elements:
+            if e.kind in ("text", "button") and e.state != "dim" and e is not primary[0]:
+                if cand := resolve.rules_canonical("card", e.text):
+                    if cand not in candidates:
+                        candidates.append(cand)
+
+    for name in candidates:
+        is_shadowed_plus = (
+            acquired is None
+            and tile_name is not None
+            and not _clean(tile_name).endswith("+")
+            and _clean(name) == _clean(f"{tile_name}+")
+        )
+        if is_shadowed_plus:
+            banner_ok = (
+                resolve.rules_canonical("card", primary[0].text) == name
+                or _matches_banner_title(primary[0].text, name)
+            )
+            titles = [
+                e for e in v.elements
+                if e.kind in ("text", "button")
+                and e.state != "dim"
+                and e is not primary[0]
+                and (resolve.rules_canonical("card", e.text) == name or _clean(e.text) == _clean(name))
+            ]
+        else:
+            banner_ok = _matches_banner_title(primary[0].text, name)
+            titles = [
+                e for e in v.elements
+                if e.kind in ("text", "button")
+                and e.state != "dim"
+                and e is not primary[0]
+                and _clean(e.text) == _clean(name)
+            ]
+        if len(titles) == 1 and banner_ok and _card_reveal_effects_match(v, primary[0], name):
+            return titles[0], name
+    return None
+
+
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """A passive receipt needs an observed anchor, even when its name is unreadable."""
     popup_tiles = _popup_tiles(v)
@@ -4272,10 +4511,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     if v.dialog or (len(popup_tiles) > 1 and not is_reward_summary):
         return None
     primary = [e for e in v.all("button") if e.state == "primary"]
-    blocked = ("選択", "決定", "受け取", "購入", "交換", "キャンセル", "使う", "捨てる",
-               "削除する", "除去", "更新", "支払", "確認", "ジュエル", "再挑戦", "SELECT")
-    if any(any(word in _clean(e.text).replace("選択時", "").upper() for word in blocked)
-           for e in v.elements):
+    if _is_blocked_reward_view(v):
         return None
     if "判定" in cues and not primary:
         return next((e for e in v.elements if e.state != "dim" and _clean(e.text) == "判定"), None)
@@ -4289,63 +4525,54 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                 and resolve.rules_canonical("item", item)
                 and not any(_clean(e.text) in ("決定", "キャンセル", "受け取る") for e in v.elements)):
             return primary[0]
-    if any(c in cues for c in ("card_popup", "pitem_popup")) and len(popup_tiles) == 1:
-        tile = popup_tiles[0]
-        tile_name = resolve.rules_canonical("card", tile.text) if tile.text else None
-        raw_acquired = report["parsed"].get("acquired_card") or ""
-        acquired = resolve.rules_canonical("card", raw_acquired) if raw_acquired else None
-        name = (
-            acquired
-            if acquired and (not tile_name or _clean(acquired).removesuffix("+") == _clean(tile_name).removesuffix("+"))
-            else tile_name
-        )
-        titles = [
-            e for e in v.elements
-            if e.kind in ("text", "button")
-            and e.state != "dim"
-            and (not primary or e is not primary[0])
-            and _clean(e.text) == _clean(name or "")
-        ]
-        if (
-            name
-            and len(titles) == 1
-            and len(primary) == 1
-            and _matches_banner_title(primary[0].text, name)
-            and any(
-                any(tok in _clean(e.text) for tok in ("レッスン中1回", "重複不可", "消去"))
-                for e in v.elements
-                if e.kind in ("text", "button")
-            )
-        ):
-            return titles[0]
-    if primary:
+    if (match := _single_card_popup_match(v, report)) is not None:
+        return match[0]
+    has_passive_announcement = any(
+        _has_passive_word(e.text) for e in v.elements if e.kind in ("text", "button")
+    ) or any(_has_passive_word(t) for t in _announcement_texts(v))
+    if primary and not (
+        len(primary) == 1 and _clean(primary[0].text) == "戻す" and has_passive_announcement
+    ):
         return None
-    if "合格条件" in (report.get("recommendation") or {}).get("cues", ()):
+    if not primary and "合格条件" in (report.get("recommendation") or {}).get("cues", ()):
         conditions = [e for e in v.elements if e.kind == "text" and "合格条件" in _clean(e.text)]
         if (len(conditions) == 1 and any(re.search(r"\d+位以内", _clean(e.text)) for e in v.elements)
                 and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル") for e in v.elements)):
             return conditions[0]
     labels = [_clean(report["parsed"].get(k) or "") for k in ("item", "acquired_card")]
-    if "card_popup" in cues and len(popup_tiles) == 1:
+    if not primary and "card_popup" in cues and len(popup_tiles) == 1:
         markers = [e for e in v.elements if e.kind in ("text", "button") and e.state != "dim"
                    and _clean(e.text).startswith("レッスン中1回")]
         if len(markers) == 1 and any(_clean(e.text) == "NEW" for e in v.all("text")):
             return markers[0]
-    passive_words = ("獲得しました", "にチェンジ", "を強化しました", "獲得Pポイント",
-                     "が強化されました", "を削除しました", "が削除されました",
-                     "が上昇しました", "上昇した!")
     for allow_dim in (False, True):
         for e in v.elements:
             if e.kind not in ("text", "button") or (e.state == "dim" and not allow_dim):
                 continue
             text = _clean(e.text)
-            if (any(word in text for word in passive_words)
-                    or (not allow_dim and (
+            if (_has_passive_word(text)
+                    or (not primary and not allow_dim and (
                         any(c in _POST_PRODUCE_BANNER_MARKERS and _clean(c) in text for c in cues)
                         or any(name and (name == text or (len(text) == len(name)+1 and text[1:] == name
                                 and any(c in cues for c in ("card_popup", "pitem_popup")))) for name in labels)
                     ))):
                 return e
+    # Split-line passive announcement fallback (e.g. `思考の基本を削除` + `しました`).
+    els = sorted(
+        (e for e in v.elements if e.kind in ("text", "button") and _clean(e.text)),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    for allow_dim in (False, True):
+        for a, b in zip(els, els[1:]):
+            if (a.state == "dim" or b.state == "dim") and not allow_dim:
+                continue
+            if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
+                a_clean = _clean(a.text)
+                b_clean = _clean(b.text)
+                if a_clean.endswith("を獲得") and not b_clean.startswith(("しました", "した")):
+                    continue
+                if _has_passive_word(a_clean + b_clean):
+                    return a
     return None
 
 
@@ -4786,8 +5013,7 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
 def _single_card_reveal(v: View, state: ProduceState) -> tuple[El, str] | None:
     """Acknowledge a confirmed card only after the deck has gained exactly one copy."""
     if (not state.campaign_origin or v.dialog or not any("中間まで" in e.text or "最終まで" in e.text or norm(e.text) in ("授業","おでかけ","特別指導","相談") for e in v.elements)
-            or any(any(t in norm(e.text) for t in ("キャンセル","決定","選択してください","使う","購入","チェンジ","受け取"))
-                   for e in v.elements)):
+            or _has_blocked_reward_controls(v, extra_words=("チェンジ",))):
         return None
     cards=[e for e in v.all("tile") if e.tile_class=="card"]
     if len(cards)!=1:
@@ -4805,8 +5031,7 @@ def _single_card_reveal(v: View, state: ProduceState) -> tuple[El, str] | None:
     labels = [e for e in labels if norm(e.text) == name]
     if (len(labels)!=1 or not card.centre[1]<labels[0].centre[1]<title.centre[1]
             or abs(card.centre[0]-title.centre[0])>card.box[2]/3
-            or not any(e.centre[1]>title.centre[1] and ("重複不可" in e.text or "レッスン中1回" in e.text)
-                       for e in v.all("text"))):
+            or not _card_reveal_effects_match(v, title, name, require_below_banner=True)):
         return None
     prior = _last_reward_input(state)
     if not prior or not prior.get("ts") or v.ts <= prior["ts"]:
@@ -5229,6 +5454,15 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             same_receipt = rec == last or (
                 label in ("メモリー効果", "獲得Pポイント")
                 and rec.get("memory_card") == last.get("memory_card")
+            ) or (
+                bool(rec.get("upgrade_receipt"))
+                and rec.get("upgrade_receipt") == last.get("upgrade_receipt")
+            ) or (
+                bool(rec.get("delete_receipt"))
+                and rec.get("delete_receipt") == last.get("delete_receipt")
+            ) or (
+                bool(rec.get("acquire_receipt"))
+                and rec.get("acquire_receipt") == last.get("acquire_receipt")
             )
             if rec["action"] == last.get("action") and (
                     rec["action"] == "confirm_card" or (same_label and same_receipt and not gift)):
@@ -5339,22 +5573,44 @@ def _confirmed_card_reveal_result(
 ) -> dict[str, Any] | None:
     """Advance a standalone post-card_pick card-reveal overlay (even if classified as event_choice/unknown)."""
     if (v.dialog or (cp is not None and (cp.confirm_el is not None or cp.reroll_el is not None or cp.skip_el is not None))
-            or any(any(w in _clean(e.text) for w in ("選択", "決定", "受け取", "キャンセル", "再抽選", "交換", "購入"))
-                   for e in v.elements)):
+            or _has_blocked_reward_controls(v, extra_words=("再抽選",))):
         return None
     prior = _last_reward_input(st) or {}
     pick = prior.get("recommendation") or {}
     name = pick.get("pick")
     before = prior.get("offer_deck")
     tiles = [e for e in _popup_tiles(v) if e.tile_class == "card"]
-    if not (name and len(tiles) == 1 and prior.get("screen") == "card_pick"
+    if not (name and prior.get("week") in (None, st.week) and len(tiles) == 1 and prior.get("screen") == "card_pick"
             and pick.get("action") == "confirm_card" and before
             and st.deck.count(name) == before.count(name) + 1
             and prior.get("ts") and v.ts > prior["ts"]
             and (not tiles[0].text
                  or resolve.card_key(tiles[0].text).removesuffix("+") == resolve.card_key(name).removesuffix("+"))):
         return None
+    name_base = resolve.card_key(name).removesuffix("+")
+    if cp is not None and len({resolve.card_key(c.name).removesuffix("+") for c in cp.candidates}) > 1:
+        return None
+    card_effect_lines = {_clean(line) for line in (rulelang.card_db().get(name) or {}).get("source_text", [])}
+    if any(
+        e.state != "dim"
+        and e.kind in ("button", "text")
+        and (
+            (e.centre[1] >= 0.70 and _clean(e.text) in ("獲得", "受け取る", "選択", "再抽選", "スキップ"))
+            or (
+                0.15 <= e.centre[1] <= 0.85
+                and _clean(e.text) not in card_effect_lines
+                and (other := resolve.rules_canonical("card", _clean(e.text))) is not None
+                and resolve.card_key(other).removesuffix("+") != name_base
+            )
+        )
+        for e in v.elements
+    ):
+        return None
     titles, bars = legend_reward.overlay_roles(v, tiles[0], lambda text: _clean(text) == _clean(name))
+    if (not bars and len(titles) == 2 and titles[0].centre[1] != titles[1].centre[1]
+            and all(t.centre[1] > tiles[0].centre[1]
+                    and abs(t.centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2 for t in titles)):
+        titles = [max(titles, key=lambda e: e.centre[1])]
     if (len(titles) == 1 and titles[0].centre[1] > tiles[0].centre[1]
             and abs(titles[0].centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
             and not any(e.state == "primary" and e not in bars and e not in titles for e in v.all("button"))):
@@ -5434,6 +5690,11 @@ def scout_scene(
     pending_reroll, st.pending_reroll = st.pending_reroll, None
     pending_training, st.tokubetsu_pending_confirm = st.tokubetsu_pending_confirm, None
     if state is not None:
+        if info.kind != "popup_reward":
+            st._last_passive_upgrade = None
+            st._last_passive_delete = None
+            st._last_passive_acquire = None
+            st._last_passive_change = None
         if info.kind != "change_pick":
             st.last_change_pick_base = None
             st.last_change_pick_point = None
@@ -6638,31 +6899,103 @@ def scout_scene(
     if info.kind == "popup_reward":
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in _SUPPLY_GIFT_CUES
-        if "class_card_receipt" in info.cues:
+        def _class_card_receipt_match() -> tuple[str | None, list[El], bool] | None:
+            if _has_card_action_announcement(v):
+                return None
+            if "class_card_receipt" in info.cues:
+                name = info.acquired_card
+                tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+                titles = [
+                    e for e in v.elements
+                    if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
+                    and _clean(e.text) == name
+                    and (not tiles or (
+                        e.centre[1] > tiles[0].centre[1]
+                        and abs(e.centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
+                    ))
+                ]
+                if len(titles) == 2 and titles[0].centre[1] != titles[1].centre[1]:
+                    titles = [max(titles, key=lambda e: e.centre[1])]
+                return (name, titles, True)
+            if (
+                ("pitem_popup" in info.cues or any("獲得時" in _clean(c) for c in info.cues))
+                and info.acquired_item is None
+                and not v.dialog
+                and not any(e.state == "primary" for e in v.all("button"))
+                and (
+                    any(e.kind == "button" and _clean(e.text) == "授業" for e in v.elements)
+                    or any("獲得時" in _clean(c) for c in info.cues)
+                )
+                and (
+                    any("授業終" in _clean(e.text) for e in v.elements)
+                    or any("獲得時" in _clean(e.text) for e in v.elements)
+                )
+                and not _is_blocked_reward_view(v)
+                and not any(
+                    tok in _clean(e.text)
+                    for e in v.elements
+                    for tok in (
+                        "強化するスキルカード", "削除するスキルカード", "チェンジするスキルカード",
+                        "残りター", "残ター", "早送り", "スキップ", "オート",
+                        "定期公演", "相談を終了", "閉じる", "残す",
+                    )
+                )
+                and not any(
+                    _clean(e.text) in (
+                        "獲得", "獲得する", "強化", "強化する",
+                        "削除", "削除する", "チェンジ", "チェンジする", "手札", "山札",
+                    )
+                    for e in v.elements
+                )
+            ):
+                tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+                if len(tiles) != 1 or not tiles[0].text:
+                    return None
+                tile = tiles[0]
+                tile_base = _clean(tile.text).removesuffix("+")
+                centered = sorted(
+                    (
+                        e for e in v.elements
+                        if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
+                        and e.centre[1] > tile.centre[1]
+                        and abs(e.centre[0] - tile.centre[0]) <= tile.box[2] / 2
+                        and (cand := resolve.rules_canonical("card", e.text)) is not None
+                        and cand.removesuffix("+") == tile_base
+                    ),
+                    key=lambda e: e.centre[1],
+                )
+                if len(centered) == 2 and centered[0].centre[1] < centered[1].centre[1]:
+                    upper_name = resolve.rules_canonical("card", centered[0].text)
+                    lower_name = resolve.rules_canonical("card", centered[1].text)
+                    if upper_name and upper_name == lower_name:
+                        return (lower_name, [centered[1]], False)
+            return None
+
+        if (class_match := _class_card_receipt_match()) is not None:
+            name, titles, explicit_cue = class_match
             prior = _last_reward_input(st) or {}
             pick = prior.get("recommendation") or {}
-            name = info.acquired_card
             before = prior.get("offer_deck")
-            tiles = [e for e in v.all("tile") if e.tile_class == "card"]
-            titles = [
-                e for e in v.elements
-                if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
-                and _clean(e.text) == name
-                and (not tiles or (
-                    e.centre[1] > tiles[0].centre[1]
-                    and abs(e.centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2
-                ))
-            ]
-            if len(titles) == 2 and titles[0].centre[1] != titles[1].centre[1]:
-                titles = [max(titles, key=lambda e: e.centre[1])]
             if (name and len(titles) == 1 and pick.get("action") == "confirm_card" and pick.get("pick") == name
                     and before and st.deck.count(name) == before.count(name) + 1
                     and prior.get("ts") and v.ts > prior["ts"]):
                 result["recommendation"] = {"action": "dismiss_popup", "receipt_only": True, "acquired_card": name}
                 result["planned_tap"] = {"label": titles[0].text, "point": list(titles[0].centre),
                                          "reason": "advance confirmed class card receipt"}
-            return result
-        if "にチェンジ" in info.cues:
+                return result
+            if explicit_cue:
+                return result
+        has_change_announcement = any(
+            _CARD_CHANGE_TO_RE.search(_clean(c)) for c in info.cues
+        ) or any(_is_card_change_announcement(t) for t in _announcement_texts(v)) or (
+            bool(st.pending_change)
+            and any(
+                _CARD_CHANGE_TO_RE.search(t)
+                and not any(tok in t for tok in ("を選択して", "異なる", "チェンジ時", "チェジ時", "チエンジ時"))
+                for t in _announcement_texts(v)
+            )
+        )
+        if has_change_announcement:
             from gk.agent import card_change
             evidence = card_change.receipt(st, v) if st.pending_change else card_change.passive_receipt(st, v)
             if evidence:
@@ -6699,7 +7032,65 @@ def scout_scene(
             if state is not None:
                 st.add_item(pitem_name)
             result["parsed"]["item"] = pitem_name
+
+        def _is_buy_card_receipt(name: str) -> bool:
+            key = resolve.card_key(name)
+            for ev in reversed([*st.prior_history, *st.history]):
+                if ev.get("week") != st.week or ev.get("dry_run"):
+                    return False
+                if ev.get("planned_tap"):
+                    best_c = (ev.get("recommendation") or {}).get("best") or {}
+                    return (
+                        ev.get("screen") == "consult"
+                        and best_c.get("kind") == "confirm_exchange"
+                        and best_c.get("item_kind") == "buy_card"
+                        and resolve.card_key(str(best_c.get("target") or "")) == key
+                        and st._deck_index(name) is not None
+                    )
+                if ev.get("screen") == "popup_reward":
+                    ev_rec = ev.get("recommendation") or {}
+                    if ev_rec.get("action") == "wait_reward_transition":
+                        continue
+                if ev.get("screen") not in ("popup_reward", "event_choice", "unknown"):
+                    return False
+            return False
+
+        def _is_prompted_card_receipt(name: str) -> bool:
+            if legend_reward.is_receipt(st, name) or _is_buy_card_receipt(name):
+                return True
+            prior = _last_reward_input(st) or {}
+            rec = prior.get("recommendation") or {}
+            if (
+                prior.get("screen") == "card_pick"
+                and rec.get("action") == "confirm_card"
+                and resolve.card_key(str(rec.get("pick") or "")) == resolve.card_key(name)
+                and st.deck.count(name) >= 1
+            ):
+                return True
+            return (
+                prior.get("screen") == "popup_reward"
+                and rec.get("action") == "dismiss_popup"
+                and resolve.card_key(str((prior.get("planned_tap") or {}).get("label") or ""))
+                == resolve.card_key(name)
+                and not rec.get("acquired_card")
+            )
+
         card_popup_name = info.acquired_card if "card_popup" in info.cues else None
+        if (
+            card_popup_name is None
+            and pitem_name is None
+            and "pitem_popup" in info.cues
+            and not v.dialog
+            and not _is_blocked_reward_view(v)
+            and (shadowed := _single_card_popup_match(v, result)) is not None
+        ):
+            shadowed_name = shadowed[1]
+            if not (
+                _is_prompted_card_receipt(shadowed_name)
+                and not legend_reward.is_receipt(st, shadowed_name)
+                and not _is_buy_card_receipt(shadowed_name)
+            ):
+                card_popup_name = shadowed_name
         if card_popup_name:
             last = (_last_reward_input(st) or {}).get("recommendation") or {}
             if last.get("action") == "dismiss_popup" and last.get("acquired_card") == card_popup_name:
@@ -6708,7 +7099,19 @@ def scout_scene(
             result["parsed"]["acquired_card"] = card_popup_name
 
         def _apply_card_popup_grant() -> None:
-            if not card_popup_name or state is None or legend_reward.is_receipt(st, card_popup_name):
+            if (
+                not card_popup_name
+                or state is None
+                or legend_reward.is_receipt(st, card_popup_name)
+                or _is_buy_card_receipt(card_popup_name)
+            ):
+                return
+            key = resolve.card_key(card_popup_name)
+            if (
+                st._last_passive_acquire is not None
+                and st._last_passive_acquire[:2] == (st.week, key)
+                and float(v.ts) >= st._last_passive_acquire[2]
+            ):
                 return
             # The Rust screen catalogue recognizes some trouble titles outside the rule DB.
             # Preserve an explicit one-use receipt rather than guessing a similar named card.
@@ -6719,6 +7122,7 @@ def scout_scene(
                 st.note_card_acquired()
             else:
                 st.add_card(card_popup_name)
+            st._last_passive_acquire = (st.week, key, float(v.ts))
 
         tap_next_el = None if is_supply_gift else _find_tap_to_next_el(v)
         is_post_produce_or_judgement = (
@@ -6727,46 +7131,210 @@ def scout_scene(
             or any(sub in _clean(c).upper() for c in info.cues for sub in _TAP_TO_NEXT_SUBSTRINGS)
         )
         def _earned_upgrade_name(raw: str) -> str | None:
+            raw = (raw or "").strip("「」")
             canon = resolve.rules_canonical("card", raw)
             if canon:
                 return canon
             if state is None or not raw:
                 return None
-            # Single-vowel OCR drops (e.g. パフォマンス vs パフォーマンス) can miss exact lookup;
-            # recover against unambiguous un-upgraded deck cards corroborated by `<card>+` on screen.
-            bases = {c for c in st.deck if not c.endswith("+") and st.deck.count(c) == 1 and f"{c}+" not in st.deck}
+            # Single-vowel OCR drops (e.g. パフォマンス vs パフォーマンス, トークタイ vs トークタイム)
+            # can miss exact lookup; recover against unambiguous un-upgraded deck cards.
+            from difflib import SequenceMatcher
+
+            db = rulelang.card_db()
+            bases = {c for c in st.deck if not c.endswith("+") and f"{c}+" in db}
             screen_titles = {_clean(e.text) for e in v.elements if e.kind in ("text", "button")}
-            hits = [c for c in bases if like(raw, c) >= 0.85 and _clean(f"{c}+") in screen_titles]
+            clean_raw = _clean(raw)
+
+            def _sim(c: str) -> float:
+                return SequenceMatcher(None, clean_raw, _clean(c)).ratio()
+
+            hits = [c for c in bases if _sim(c) >= 0.85 and _clean(f"{c}+") in screen_titles]
             if len(hits) == 1:
                 return hits[0]
-            ranked = sorted(((like(raw, c), c) for c in bases), reverse=True)
+            ranked = sorted(((_sim(c), c) for c in bases), reverse=True)
             if len(ranked) == 1 and ranked[0][0] >= 0.85:
                 return ranked[0][1]
             if len(ranked) >= 2 and ranked[0][0] >= 0.85 and ranked[0][0] - ranked[1][0] >= 0.15:
                 return ranked[0][1]
             return None
 
+        def _upgrade_already_applied(name: str) -> bool:
+            key = resolve.card_key(name)
+            if st._last_passive_upgrade is not None:
+                w, k, prev_ts = st._last_passive_upgrade
+                if w == st.week and k == key and float(v.ts) >= prev_ts:
+                    return True
+            for ev in reversed([*st.prior_history, *st.history]):
+                if ev.get("week") != st.week or ev.get("dry_run"):
+                    break
+                rec = ev.get("recommendation") or {}
+                if ev.get("screen") == "popup_reward" and (
+                    resolve.card_key(str(rec.get("earned_upgrade") or "")) == key
+                    or resolve.card_key(str(rec.get("upgrade_receipt") or "")) == key
+                ):
+                    return True
+                if ev.get("planned_tap"):
+                    return (
+                        rec.get("action") in ("pay_upgrade", "confirm_upgrade")
+                        and resolve.card_key(str(rec.get("upgrade") or "")) == key
+                    )
+            return False
+
+        def _delete_already_applied(name: str) -> bool:
+            key = resolve.card_key(name)
+            if st._last_passive_delete is not None:
+                w, k, prev_ts = st._last_passive_delete
+                if w == st.week and k == key and float(v.ts) >= prev_ts:
+                    return True
+            for ev in reversed([*st.prior_history, *st.history]):
+                if ev.get("week") != st.week or ev.get("dry_run"):
+                    break
+                rec = ev.get("recommendation") or {}
+                if ev.get("screen") == "popup_reward" and (
+                    resolve.card_key(str(rec.get("earned_delete") or "")) == key
+                    or resolve.card_key(str(rec.get("delete_receipt") or "")) == key
+                ):
+                    return True
+                if ev.get("planned_tap"):
+                    if (
+                        ev.get("screen") == "setup_modal"
+                        and rec.get("modal") == "スキルカード削除確認"
+                        and resolve.card_key(str(rec.get("delete") or "")) == key
+                    ) or (
+                        rec.get("action") in ("confirm_delete", "confirm_delete_payment")
+                        and resolve.card_key(str(rec.get("delete") or "")) == key
+                    ):
+                        return True
+                    return False
+            return False
+
+        def _acquire_already_applied(name: str) -> bool:
+            key = resolve.card_key(name)
+            if st._last_passive_acquire is not None:
+                w, k, prev_ts = st._last_passive_acquire
+                if w == st.week and k == key and float(v.ts) >= prev_ts:
+                    return True
+            if _is_prompted_card_receipt(name):
+                return True
+            for ev in reversed([*st.prior_history, *st.history]):
+                if ev.get("week") != st.week or ev.get("dry_run"):
+                    break
+                rec = ev.get("recommendation") or {}
+                if ev.get("screen") == "popup_reward" and (
+                    resolve.card_key(str(rec.get("earned_acquire") or "")) == key
+                    or resolve.card_key(str(rec.get("acquire_receipt") or "")) == key
+                    or resolve.card_key(str(rec.get("acquired_card") or "")) == key
+                ):
+                    return True
+                if ev.get("planned_tap"):
+                    best_c = rec.get("best") or {}
+                    return bool(
+                        (rec.get("action") == "receive_legend"
+                         and resolve.card_key(str(rec.get("pick") or "")) == key)
+                        or (best_c.get("kind") == "confirm_exchange"
+                            and best_c.get("item_kind") == "buy_card"
+                            and resolve.card_key(str(best_c.get("target") or "")) == key)
+                    )
+            return False
+
+        def _extract_announced(pattern: re.Pattern[str]) -> list[str]:
+            direct = [
+                m.group(1).strip("「」")
+                for el in v.elements
+                if el.kind in ("text", "button")
+                and (m := pattern.fullmatch(_clean(el.text)))
+            ]
+            if direct:
+                return direct
+            els = sorted(
+                (e for e in v.elements if e.kind in ("text", "button") and _clean(e.text)),
+                key=lambda e: (e.centre[1], e.centre[0]),
+            )
+            return [
+                m.group(1).strip("「」")
+                for a, b in zip(els, els[1:])
+                if abs(b.centre[1] - a.centre[1]) <= 0.06
+                and abs(b.box[0] - a.box[0]) <= 0.12
+                and (m := pattern.fullmatch(_clean(a.text) + _clean(b.text)))
+            ]
+
         rec_popup: dict[str, Any] = {"action": "dismiss_popup", "cues": list(info.cues)}
-        earned = [_earned_upgrade_name(text.removesuffix("を強化しました"))
-                  for el in v.elements if (text := _clean(el.text)).endswith("を強化しました")]
-        if state is not None and len(earned) == 1 and earned[0] and not v.dialog:
+        reward_blocked = _is_blocked_reward_view(v)
+        earned = [_earned_upgrade_name(raw) for raw in _extract_announced(_CARD_UPGRADE_ANNOUNCE_RE)]
+        if state is not None and len(earned) == 1 and earned[0] and not v.dialog and not reward_blocked:
             name = earned[0]
             rec_popup["upgrade_receipt"] = name
-            # A paid upgrade already changed the deck. Only apply a new
-            # receipt to an unambiguous remaining base card.
-            if (st.deck.count(name) == 1 and name+"+" not in st.deck and not name.endswith("+")
-                    and st.upgrade_card(name)):
+            # A paid/confirmed upgrade or earlier popup frame already changed the deck;
+            # guard before applying to a copy (supports 2-copy cards like `ステップの基本`).
+            if (
+                st.deck.count(name) >= 1
+                and not name.endswith("+")
+                and not _upgrade_already_applied(name)
+                and st.upgrade_card(name)
+            ):
                 rec_popup["earned_upgrade"] = name
+                st._last_passive_upgrade = (st.week, resolve.card_key(name), float(v.ts))
+
+        deleted = [resolve.rules_canonical("card", raw) for raw in _extract_announced(_CARD_DELETE_ANNOUNCE_RE)]
+        if state is not None and len(deleted) == 1 and deleted[0] and not v.dialog and not reward_blocked:
+            del_name = deleted[0]
+            rec_popup["delete_receipt"] = del_name
+            if (
+                st._deck_index(del_name) is not None
+                and not _delete_already_applied(del_name)
+                and st.delete_card(del_name)
+            ):
+                rec_popup["earned_delete"] = del_name
+                st._last_passive_delete = (st.week, resolve.card_key(del_name), float(v.ts))
+
+        acquired_raws = _extract_announced(_CARD_ACQUIRE_ANNOUNCE_RE)
+        if state is not None and len(acquired_raws) == 1 and not v.dialog and not reward_blocked:
+            acq_raw = acquired_raws[0]
+            acq_item = resolve.rules_canonical("item", acq_raw)
+            if acq_item and pitem_name is None:
+                st.add_item(acq_item)
+                pitem_name = acq_item
+                result["parsed"]["item"] = acq_item
+            elif not acq_item and card_popup_name is None:
+                acq_card = resolve.rules_canonical("card", acq_raw)
+                if acq_card:
+                    rec_popup["acquire_receipt"] = acq_card
+                    if not _acquire_already_applied(acq_card):
+                        st.add_card(acq_card)
+                        rec_popup["earned_acquire"] = acq_card
+                        rec_popup["acquired_card"] = acq_card
+                        result["parsed"]["acquired_card"] = acq_card
+                        st._last_passive_acquire = (st.week, resolve.card_key(acq_card), float(v.ts))
         if pitem_name:
             rec_popup["item"] = pitem_name
         if card_popup_name:
             rec_popup["acquired_card"] = card_popup_name
-            if legend_reward.is_receipt(st, card_popup_name):
+            if legend_reward.is_receipt(st, card_popup_name) or _is_buy_card_receipt(card_popup_name):
                 rec_popup["receipt_only"] = True
         result["recommendation"] = rec_popup
+        is_passive_trigger_gift = (
+            info.supply_gift_target is not None
+            and pitem_name is None
+            and card_popup_name is None
+            and not _popup_tiles(v)
+            and "獲得時" in _clean(info.supply_gift_target.text)
+        )
+        is_passive_trigger_toast = (
+            ("pitem_popup" in info.cues or any("獲得時" in _clean(c) for c in info.cues) or is_passive_trigger_gift)
+            and pitem_name is None
+            and card_popup_name is None
+            and tap_next_el is None
+            and not v.dialog
+            and not _popup_tiles(v)
+            and not _is_blocked_reward_view(v)
+            and not any(e.state == "primary" for e in v.all("button"))
+            and not any(_has_passive_word(e.text) for e in v.elements if e.kind in ("text", "button"))
+            and not any(_has_passive_word(t) for t in _announcement_texts(v))
+        )
         if is_supply_gift:
             gift_el = info.supply_gift_target
-            if gift_el is not None and gift_el.centre[1] >= 0.15:
+            if gift_el is not None and gift_el.centre[1] >= 0.15 and not is_passive_trigger_gift:
                 result["planned_tap"] = {
                     "label": gift_el.text.strip() or cue,
                     "point": list(gift_el.centre),
@@ -6775,8 +7343,13 @@ def scout_scene(
                 _apply_card_popup_grant()
                 return result
             # The title alone does not locate a gift box.
-            return result
-        if info.supply_gift_target is not None and info.supply_gift_target.centre[1] >= 0.15:
+            if not is_passive_trigger_toast:
+                return result
+        if (
+            info.supply_gift_target is not None
+            and info.supply_gift_target.centre[1] >= 0.15
+            and not is_passive_trigger_gift
+        ):
             gift_el = info.supply_gift_target
             result["planned_tap"] = {
                 "label": gift_el.text.strip() or cue,
@@ -6825,6 +7398,14 @@ def scout_scene(
             result["planned_tap"] = {"label": line.text, "point": list(line.centre),
                                      "reason": f"dismiss reward popup ({cue})"}
             _apply_card_popup_grant()
+            return result
+        if is_passive_trigger_toast:
+            result["recommendation"] = {
+                "action": "wait_reward_transition",
+                "cues": list(info.cues),
+                "reason": "passive P-item trigger toast",
+            }
+            result["planned_tap"] = None
         return result
 
     if info.kind == "setup_modal":
