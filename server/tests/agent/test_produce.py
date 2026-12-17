@@ -8605,3 +8605,145 @@ def test_result_tap_to_next_distinct_cards_do_not_false_loop_but_stuck_screen_br
     summary_stuck = asyncio.run(produce.produce_play(run_stuck))
     assert "produce complete: rank S+, score 15,893" in summary_stuck
     assert len(run_stuck.taps) == 3  # 4th identical screen breaks before tapping a 4th time
+
+
+def test_setup_and_rental_settle_durations():
+    """`setup_next` and non-post-produce `dismiss_setup_modal` use >=0.85s settle; rental picker uses moderate; `setup_step` stays fast."""
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "setup_next", "step": "step2_support"}, {"label": "次へ"}) >= 0.85
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "setup_next", "step": "step2_support"}, {"label": "次へ"}) > produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("setup_modal", {"action": "dismiss_setup_modal", "modal": "レンタル可能"}, {"label": "× キャンセル"}) >= 0.85
+    assert produce._post_tap_settle_s("setup_modal", {"action": "dismiss_setup_modal", "modal": "レンタル可能"}, {"label": "× キャンセル"}) > produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("setup_modal", {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}, {"label": "プロデュース終了"}, post_produce=True) == produce.SETTLE_MODERATE_S
+
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "open_rental_picker"}, {"label": "レンタルのみ"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "select_rental_card"}, {"label": "フレンド"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "confirm_rental"}, {"label": "決定"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("scenario_select", {"action": "setup_step"}, {"label": "レジェンド"}) == produce.SETTLE_FAST_S
+
+
+def test_rental_modal_cancels_until_step3_memory_done():
+    """On `setup_modal` `レンタル可能` when `target_preset=20` and `step3_memory` is not done,
+    must cancel via `× キャンセル` (never `次へ`, never symmetric right-button fallback);
+    once `step3_memory` is done (or `target_preset=None`), confirms `次へ`.
+    """
+    guard = ProduceGuard()
+    modal_both = _view(
+        _el("dialog", "レンタル可能", 0.037, 0.653, 0.926, 0.253),
+        _el("button", "レンタル可能", 0.037, 0.653, 0.767, 0.049, state="dim"),
+        _el("text", "メモリーレンタル回数が残っています。", 0.085, 0.728, 0.582, 0.026),
+        _el("text", "レンタルメモリーを編成せず次へ進みますか？", 0.087, 0.757, 0.698, 0.024),
+        _el("button", "× キャンセル", 0.126, 0.875, 0.356, 0.063, state="secondary"),
+        _el("button", "次へ", 0.522, 0.877, 0.352, 0.058, state="primary"),
+        ts=100.0,
+    )
+    modal_no_next = _view(
+        *(e for e in modal_both.elements if e.text != "次へ"),
+        ts=101.0,
+    )
+    modal_no_cancel_no_next = _view(
+        _el("dialog", "レンタル可能", 0.037, 0.653, 0.926, 0.253),
+        _el("button", "いいえ", 0.126, 0.875, 0.356, 0.063, state="secondary"),
+        ts=102.0,
+    )
+
+    st_pending = produce.ProduceState(run_id="rental-pending", target_preset=20, slot20_done={})
+    rep_both = produce.scout_scene(modal_both, state=st_pending, guard=guard)
+    assert rep_both["screen"] == "setup_modal"
+    assert rep_both["recommendation"] == {"action": "dismiss_setup_modal", "modal": "レンタル可能"}
+    assert rep_both["planned_tap"] is not None
+    assert rep_both["planned_tap"]["label"] == "× キャンセル"
+    assert guard.check_tap(modal_both, rep_both["planned_tap"]["label"], rep_both["planned_tap"]["reason"])["decision"] == "allow"
+
+    rep_no_next = produce.scout_scene(modal_no_next, state=st_pending, guard=guard)
+    assert rep_no_next["planned_tap"] is not None
+    assert rep_no_next["planned_tap"]["label"] == "× キャンセル"
+    assert "fallback" not in rep_no_next["recommendation"]
+
+    rep_blocked_fallback = produce.scout_scene(modal_no_cancel_no_next, state=st_pending, guard=guard)
+    assert rep_blocked_fallback["planned_tap"] is None
+
+    st_done = produce.ProduceState(run_id="rental-done", target_preset=20, slot20_done={"step3_memory": True})
+    rep_done = produce.scout_scene(modal_both, state=st_done, guard=guard)
+    assert rep_done["planned_tap"] is not None
+    assert rep_done["planned_tap"]["label"] == "次へ"
+
+    rep_done_fb = produce.scout_scene(modal_no_next, state=st_done, guard=guard)
+    assert rep_done_fb["planned_tap"] is not None
+    assert rep_done_fb["planned_tap"]["label"] == "次へ"
+    assert rep_done_fb["recommendation"].get("fallback") == "symmetric_right_button"
+
+    st_no_preset = produce.ProduceState(run_id="rental-no-preset", target_preset=None, slot20_done={})
+    rep_no_preset = produce.scout_scene(modal_both, state=st_no_preset, guard=guard)
+    assert rep_no_preset["planned_tap"] is not None
+    assert rep_no_preset["planned_tap"]["label"] == "次へ"
+
+
+def test_produce_play_waits_passively_on_connecting_overlay_over_setup_wizard(tmp_path: Path, monkeypatch):
+    """Live regression (`20261217-110831` steps 22-24): `CONNECTING` overlay over `setup_wizard`
+    with `planned_tap is None` must wait passively (resetting `no_tap_streak`, sleeping
+    `UNKNOWN_LOADING_RETRY_SLEEP_S`) instead of tripping the 4-tick `no_tap_streak` stop.
+    """
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+
+    def _step3_no_tap(*, connecting: bool, ts: float) -> View:
+        els = [
+            _el("button", "3.メモリー選択", 0.109, 0.021, 0.267, 0.033, state="dim"),
+            _el("button", "国 編成詳細", 0.707, 0.829, 0.256, 0.044, state="secondary"),
+            _el("text", "育成情報", 0.111, 0.838, 0.148, 0.029),
+            _el("icon", "back", 0.374, 0.925, 0.082, 0.046),
+            _el("icon", "home", 0.082, 0.925, 0.078, 0.046),
+            _el("icon", "menu", 0.870, 0.929, 0.070, 0.040),
+        ]
+        if connecting:
+            els.append(_el("text", "CONNECTING", 0.813, 0.978, 0.154, 0.015))
+        return _view(*els, ts=ts)
+
+    step4_ok = _view(
+        _el("button", "4.開始確認", 0.163, 0.021, 0.269, 0.033, state="dim"),
+        _el("button", "④合計 +90", 0.474, 0.381, 0.159, 0.057, state="primary"),
+        _el("text", "プロデュース開始", 0.344, 0.826, 0.319, 0.031),
+        _el("button", "100→80", 0.374, 0.858, 0.252, 0.023, state="dim"),
+        ts=210.0,
+    )
+    result_view = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=211.0,
+    )
+
+    # 2 non-loading no-tap frames + 6 CONNECTING overlay frames (> NO_PLANNED_TAP_MAX_STREAK=4) -> 4.開始確認 -> 完了.
+    views = [
+        _step3_no_tap(connecting=False, ts=200.0),
+        _step3_no_tap(connecting=False, ts=201.0),
+        *(_step3_no_tap(connecting=True, ts=202.0 + i) for i in range(6)),
+        step4_ok,
+        result_view,
+    ]
+    run = FakeProduceRun(views, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "connecting_ok")
+    run.tapped_at = 0.0
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank S, score 16,000" in summary
+    assert [t[0] for t in run.taps] == ["プロデュース開始", "完了"]
+    assert sleeps == [produce.SETTLE_FAST_S] * 2 + [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 6
+    assert any("waiting for loading overlay on setup_wizard (6/" in msg for _, msg in run.steps)
+
+    # Bounded by UNKNOWN_LOADING_MAX_RETRIES if CONNECTING never clears.
+    sleeps.clear()
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_MAX_RETRIES", 5)
+    run_cap = FakeProduceRun(
+        [_step3_no_tap(connecting=True, ts=300.0 + i) for i in range(10)],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "connecting_cap",
+    )
+    run_cap.tapped_at = 0.0
+    summary_cap = asyncio.run(produce.produce_play(run_cap))
+    assert summary_cap.startswith("stopped safely on loading overlay")
+    assert not run_cap.taps
+    assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 4

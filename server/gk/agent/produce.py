@@ -6808,6 +6808,12 @@ def scout_scene(
                 st.setup_picker_last_pick_pt = None
         if is_memory_photo_save_modal or is_retry_confirm_modal or is_follow_confirm_modal:
             st.post_produce = True
+        guard_rental_slot20 = (
+            modal_title == "レンタル可能"
+            and state is not None
+            and st.target_preset is not None
+            and not st.slot20_done.get("step3_memory")
+        )
         if modal_title == "キャンセル確認":
             # Leaving a setup picker unsaved (「…選択状態を保存せずに戻ります」): discard.
             modal_words_override: tuple[str, ...] | None = ("OK", "oK", "Ok", "ok")
@@ -6815,6 +6821,10 @@ def scout_scene(
             # 「メモリーを編成可能な未編成の枠があります」: complete only when the slot-20 writer left a slot empty on
             # purpose (the loadout has fewer than 4 memories); otherwise go back to step 3.
             modal_words_override = ("完了する",) if st.slot20_done.get("step3_memory") else ("キャンセル",)
+        elif guard_rental_slot20:
+            # 「レンタルメモリーを編成せず次へ進みますか？」: before step-3 slot-20 verification/write completes,
+            # cancel back to `3.メモリー選択` instead of tapping `次へ`.
+            modal_words_override = ("キャンセル",)
         else:
             modal_words_override = None
         modal_words = modal_words_override or (
@@ -6887,6 +6897,20 @@ def scout_scene(
             (e for w in modal_words for e in active_bottom_btns if _clean(e.text) == _clean(w)),
             None,
         )
+        if confirm_btn is None and any(_clean(w) == "キャンセル" for w in modal_words):
+            # Live OCR commonly reads left cancel footer buttons as `× キャンセル` / `X キャンセル` / `メキャンセル`.
+            confirm_btn = next(
+                (
+                    e
+                    for e in active_bottom_btns
+                    if (
+                        _clean(e.text).lstrip("×xX✕✖メ") == "キャンセル"
+                        or "キャンセル" in _clean(e.text)
+                    )
+                    and "確認" not in _clean(e.text)
+                ),
+                None,
+            )
         if confirm_btn is None:
             if is_follow_confirm_modal:
                 confirm_btn = next(
@@ -7045,6 +7069,7 @@ def scout_scene(
             and not is_retry_confirm_modal
             and not is_follow_confirm_modal
             and not is_swap_confirm_modal
+            and not guard_rental_slot20
         )
         if is_allowlisted_confirm_modal:
             cancel_btn = next(
@@ -8801,6 +8826,7 @@ NO_PLANNED_TAP_MAX_STREAK = 4
 SETTLE_DIALOGUE_S = 0.15
 SETTLE_FAST_S = 0.18
 SETTLE_MODERATE_S = 0.45
+SETTLE_SETUP_TRANSITION_S = 0.85
 _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "wait_result",
     "loading",
@@ -8828,6 +8854,11 @@ _SYSTEM_INTERRUPT_MARKERS: tuple[str, ...] = (
 _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "enter_produce",
     "start_produce",
+    "setup_next",
+    "dismiss_setup_modal",
+    "open_rental_picker",
+    "select_rental_card",
+    "confirm_rental",
     "next_setup_preset",
     "prev_setup_preset",
     "confirm_choice",
@@ -9019,8 +9050,10 @@ def _post_tap_settle_s(
     screen: str,
     rec: Mapping[str, Any] | None = None,
     planned: Mapping[str, Any] | None = None,
+    *,
+    post_produce: bool = False,
 ) -> float:
-    """Return action-aware post-tap settle duration (dialogue 0.35s, fast 0.38s, moderate 0.80s)."""
+    """Return action-aware post-tap settle duration (dialogue 0.35s, fast 0.38s, moderate 0.80s, setup transition 1.05s)."""
     rec_d = rec if isinstance(rec, Mapping) else {}
     plan_d = planned if isinstance(planned, Mapping) else {}
     action = str(rec_d.get("action") or "")
@@ -9034,6 +9067,8 @@ def _post_tap_settle_s(
         or any(c in label for c in _SUPPLY_GIFT_CUES)
     ):
         return SETTLE_MODERATE_S
+    if not post_produce and action in ("setup_next", "dismiss_setup_modal"):
+        return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
     if action in _MODERATE_SETTLE_ACTIONS:
         return SETTLE_MODERATE_S
     if screen == "week_schedule" and (
@@ -10216,6 +10251,7 @@ async def produce_play(r: Run) -> str:
                     await r.step(f"step {step_idx}: {msg}", "error")
                     return msg
                 if acted:
+                    loading_streak = 0
                     event["slot20"] = acted
                     state.history.append(event)
                     save_run(data_dir, state, event)
@@ -10303,9 +10339,9 @@ async def produce_play(r: Run) -> str:
             unknown_streak = 0
             hud_transition_streak = 0
             animation_skip_streak = 0
-            loading_streak = 0
 
             if screen == "lesson_or_exam":
+                loading_streak = 0
                 no_tap_streak = 0
                 supply_gift_streak = 0
                 recent_strict_actions.clear()
@@ -10460,6 +10496,7 @@ async def produce_play(r: Run) -> str:
                 return f"produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps); {mem_summary}"
 
             if screen == "result":
+                loading_streak = 0
                 no_tap_streak = 0
                 supply_gift_streak = 0
                 state.clear_consult_visit()
@@ -10584,7 +10621,10 @@ async def produce_play(r: Run) -> str:
                         data_dir=data_dir,
                     )
                     if not dry_run:
-                        _apply_post_tap_settle(r, _post_tap_settle_s(screen, rec, planned))
+                        _apply_post_tap_settle(
+                            r,
+                            _post_tap_settle_s(screen, rec, planned, post_produce=state.post_produce),
+                        )
                 if is_intermediate_advance:
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)
@@ -10636,6 +10676,7 @@ async def produce_play(r: Run) -> str:
             # Execute the planned guarded tap (or log it in dry_run mode).
             planned = report["planned_tap"]
             if planned is not None:
+                loading_streak = 0
                 no_tap_streak = 0
                 if not dry_run:
                     pt = planned.get("point") or [0.5, 0.5]
@@ -10723,7 +10764,10 @@ async def produce_play(r: Run) -> str:
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
-                    _apply_post_tap_settle(r, _post_tap_settle_s(screen, report["recommendation"], planned))
+                    _apply_post_tap_settle(
+                        r,
+                        _post_tap_settle_s(screen, report["recommendation"], planned, post_produce=state.post_produce),
+                    )
                     rec = report["recommendation"] or {}
                     if screen == "week_schedule" and rec.get("activity"):
                         activity_schedule.sent(state, rec, v.ts)
@@ -10951,6 +10995,45 @@ async def produce_play(r: Run) -> str:
                         from gk.agent import card_change
                         card_change.remember(state, v, rec)
             else:
+                if (
+                    not dry_run
+                    and screen not in ("unknown", "lesson_or_exam")
+                    and hasattr(r, "tapped_at")
+                    and not danger.dangerous
+                    and not v.dialog
+                    and not _has_system_interrupt_text(v)
+                    and _has_loading_text(v)
+                ):
+                    no_tap_streak = 0
+                    loading_streak += 1
+                    limit = UNKNOWN_LOADING_MAX_RETRIES
+                    event["wait_kind"] = "loading_overlay"
+                    summary = report["screen_info"]["summary"]
+                    if loading_streak >= limit:
+                        state.status = "stopped"
+                        state.guard_audit = list(guard.audit_log)
+                        event["reason"] = f"Loading overlay limit reached ({loading_streak}/{limit}) · {summary}"
+                    state.history.append(event)
+                    save_run(data_dir, state, event)
+                    await r.step(
+                        f"step {step_idx}: waiting for loading overlay on {screen} "
+                        f"({loading_streak}/{limit}): {summary}"
+                    )
+                    if loading_streak >= limit:
+                        return f"stopped safely on loading overlay after {steps_taken} step(s)"
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=report["recommendation"],
+                        planned_tap=report["planned_tap"],
+                    )
+                    _align_poll_ts(r, v)
+                    await asyncio.sleep(UNKNOWN_LOADING_RETRY_SLEEP_S)
+                    continue
+                loading_streak = 0
                 rec = report["recommendation"] or {}
                 rec_action = str(rec.get("action") or "")
                 if rec_action == "stop_idol_not_found":
