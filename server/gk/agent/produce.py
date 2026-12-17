@@ -11391,7 +11391,9 @@ async def produce_abandon(r: Run) -> str:
 
 
 def procedures(make, param) -> list:
-    """Register `produce-scout`, `produce-play`, and `produce-abandon` with `gk-actions`."""
+    """Register `produce-scout`, `produce-play`, `produce-abandon`, and `produce-memory` with `gk-actions`."""
+    from gk.agent import memory_finish
+
     return [
         make(
             "produce-scout",
@@ -11431,6 +11433,16 @@ def procedures(make, param) -> list:
             produce_abandon,
             (
                 param("confirm", "1: confirm abandoning active produce; 0: refuse without tapping", "0", ("0", "1")),
+            ),
+        ),
+        make(
+            "produce-memory",
+            "Finish produce memory selection, guarded 再生成 reroll, and return Home",
+            memory_finish.produce_memory,
+            (
+                param("mode", "reroll: photo→Memory A→guarded 再生成→pause; choose: lock choice & return Home", "reroll", ("reroll", "choose")),
+                param("pick", "For mode=choose: before (再生成前), after (再生成後), or current", "current", ("current", "before", "after")),
+                param("photo_index", "1-based sorted 自動撮影 cell to select", "6"),
             ),
         ),
     ]

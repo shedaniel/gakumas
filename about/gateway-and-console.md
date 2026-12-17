@@ -15,7 +15,7 @@ Built on Starlette and uvicorn (`server/gk/gateway/app.py`), `gk-gateway` has no
 
 ## FIFO action queue (`gk-actions`)
 
-`gk-actions` runs named automation procedures (`daily`, `fee`, `presents`, `missions`, `work`, `contest`, `road-clear`, `road-play`, `road-scout`, `road-memories`, `zukan-*`, `produce-scout`, `produce-play`) and maintains an in-memory **FIFO run queue** (`action-queue` topic and `/api/actions/queue` REST routes):
+`gk-actions` runs named automation procedures (`daily`, `fee`, `presents`, `missions`, `work`, `contest`, `road-clear`, `road-play`, `road-scout`, `road-memories`, `zukan-*`, `produce-scout`, `produce-play`, `produce-abandon`, `produce-memory`) and maintains an in-memory **FIFO run queue** (`action-queue` topic and `/api/actions/queue` REST routes):
 
 - Queueing a procedure starts it immediately if idle, or appends it to the queue if another run is active.
 - Finishing a run automatically advances to the next queued job while the game is running.
