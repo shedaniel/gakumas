@@ -101,6 +101,9 @@ def step(v):
     return None
 
 
+_POLL_SLEEP_S = 0.5
+
+
 async def recover(r,root,st,guard,source,view):
     from gk.agent import produce as p
     if not source or Path(source).name!=source:
@@ -124,19 +127,45 @@ async def recover(r,root,st,guard,source,view):
     elif not (interruption(view) or (not is_final and is_title(view))):
         raise ValueError("expected exact day-change screen")
     st._reopened_from_title = True
-    sent=set()
     login_taps=0
     notice_taps=0
+    reset_taps=0
+    title_taps=0
+    last_reset_ts=None
+    last_reset_mono=None
+    last_title_ts=None
+    last_title_mono=None
     blank=0
-    for _ in range(90):
+    deadline=time.monotonic()+180.0
+
+    def _cooldown_ready(view_ts,last_view_ts,last_mono,cooldown=4.0):
+        if last_view_ts is None or last_mono is None:
+            return True
+        return (view_ts-last_view_ts>=cooldown) or (time.monotonic()-last_mono>=cooldown)
+
+    def _after_sleep_min_ts(base_ts,slept):
+        if slept<0.05:
+            return base_ts
+        if hasattr(getattr(r,"service",None),"request_read") and abs(time.time()-base_ts)<60.0:
+            return max(base_ts,time.time())
+        return base_ts
+
+    for _ in range(300):
+        if time.monotonic()>=deadline:
+            break
         if guard.classify(view).dangerous:
             raise ValueError("unsafe transition")
         event=step(view)
-        if event and (
-            login_taps < 8 if event[0] == "login"
-            else notice_taps < 8 if event[0] in ("tap_next", "notice_close")
-            else event[0] not in sent
-        ):
+        can_tap=bool(event) and (
+            login_taps<8 if event[0]=="login"
+            else notice_taps<8 if event[0] in ("tap_next","notice_close")
+            else (reset_taps<2 and _cooldown_ready(view.ts,last_reset_ts,last_reset_mono)) if event[0]=="reset"
+            else (title_taps<3 and _cooldown_ready(view.ts,last_title_ts,last_title_mono)) if event[0]=="title"
+            else False
+        )
+        tapped=False
+        min_ts=view.ts
+        if can_tap:
             label,target=event
             fresh=await r.scene(lambda v:v.ts>view.ts and (label!="title" or bool(step(v)) or not is_title(v)),"verify daily reset control",timeout=35)
             again=step(fresh)
@@ -159,12 +188,24 @@ async def recover(r,root,st,guard,source,view):
             await p.guarded_tap(r,guard,fresh,again[1],tap_reason,state=st,data_dir=root)
             if label=="login":
                 login_taps+=1
-                await asyncio.sleep(1.5)
+                sleep_s=1.5
             elif label in ("tap_next","notice_close"):
                 notice_taps+=1
-                await asyncio.sleep(1.0)
+                sleep_s=1.0
+            elif label=="reset":
+                reset_taps+=1
+                last_reset_ts=fresh.ts
+                last_reset_mono=time.monotonic()
+                sleep_s=1.5
             else:
-                sent.add(label)
+                title_taps+=1
+                last_title_ts=fresh.ts
+                last_title_mono=time.monotonic()
+                sleep_s=1.5
+            t_sleep0=time.monotonic()
+            await asyncio.sleep(sleep_s)
+            min_ts=_after_sleep_min_ts(fresh.ts,time.monotonic()-t_sleep0)
+            tapped=True
             blank=0
             view=fresh
         elif not event:
@@ -192,10 +233,16 @@ async def recover(r,root,st,guard,source,view):
                 blank+=1
                 if blank>=10:
                     raise ValueError("unrecognized daily transition")
+        if not tapped and _POLL_SLEEP_S>0:
+            t_sleep0=time.monotonic()
+            await asyncio.sleep(_POLL_SLEEP_S)
+            min_ts=_after_sleep_min_ts(min_ts,time.monotonic()-t_sleep0)
+        if time.monotonic()>=deadline:
+            break
         wait_s = 30 if p._has_loading_text(view) or any(
             t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ")
         ) else 18
-        view=await r.scene(lambda v:v.ts>view.ts,"wait for same final after daily change",timeout=wait_s)
+        view=await r.scene(lambda v,_min=min_ts:v.ts>_min,"wait for same final after daily change",timeout=wait_s)
     raise ValueError("daily transition unresolved")
 
 

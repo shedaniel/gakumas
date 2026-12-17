@@ -487,3 +487,137 @@ def test_day_reset_200741_post_login_popups_and_consult_landing(tmp_path, monkey
     got_consult = asyncio.run(reset.recover(run_consult, tmp_path, state2, produce.ProduceGuard(), source, reset_view))
     assert got_consult is consult_view
     assert [t[0] for t in run_consult.taps] == ["×タイトルへ", "TAP TO START", "ログインボーナス", "閉じる"]
+
+
+def test_day_reset_202550_rapid_buffered_frames_and_unrecognized_blank_guard(tmp_path, monkeypatch):
+    """100+ rapid loading/fade frames after `×タイトルへ` (reproducing `20261217-202550`)
+    throttle with `_POLL_SLEEP_S`, respect `reset`/`title` cooldowns, and reach Home `プロデュース中`,
+    while 10 unrecognized non-loading frames still fail with `unrecognized daily transition`.
+    """
+    import asyncio
+    from copy import deepcopy
+    from gk.agent.scene import El, View
+
+    sleeps = []
+
+    async def _fast_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    source = "20261217-200741-初-legend-葛城リーリヤ_Agitato_"
+    (runs_dir / f"{source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 8,
+                "total_weeks": 18,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 380,
+                "stats": {"vo": 353, "da": 690, "vi": 784},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["初星ホエイプロテイン"],
+                "campaign_origin": "origin-202550",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "unknown", "week": 8}],
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    reset_base = View(
+        [
+            El("dialog", (0.037, 0.7365, 0.9278, 0.1708), "+"),
+            El("button", (0.037, 0.7365, 0.7667, 0.049), "日付変更", "dim"),
+            El("button", (0.037, 0.7906, 0.9278, 0.1167), "日付が変わりました。", "secondary"),
+            El("button", (0.3241, 0.876, 0.3537, 0.0625), "×タイトルへ", "secondary"),
+        ],
+        ts=1.0,
+    )
+    loading_base = View([El("text", (0.35, 0.85, 0.3, 0.04), "Now Loading...")], ts=0.0)
+    title_base = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+        ],
+        ts=0.0,
+    )
+    reopen_view = View([El("button", (0.65, 0.78, 0.28, 0.08), "プロデュース中", "primary")], ts=200.0)
+
+    def _at(tmpl, ts):
+        c = deepcopy(tmpl)
+        c.ts = ts
+        return c
+
+    # Reproduces 20261217-202550: fresh reset, 75 lingering reset frames (< 4s -> no spam tap,
+    # then > 4s -> 2nd reset tap allowed once), 40 rapid loading frames, title frames, reopen.
+    stream = [_at(reset_base, 2.0)]
+    ts = 2.5
+    for _ in range(75):
+        stream.append(_at(reset_base, round(ts, 4)))
+        ts += 0.03  # 75 * 0.03 = 2.25s (< 4.0s cooldown; only 1 reset tap!)
+    # Advance past 4.0s cooldown while reset still lingers to verify bounded retry (reset_taps < 2).
+    stream.append(_at(reset_base, 7.0))
+    stream.append(_at(reset_base, 7.5))
+    ts = 8.0
+    for _ in range(40):
+        stream.append(_at(loading_base, round(ts, 4)))
+        ts += 0.03
+    stream.extend([_at(title_base, 12.0), _at(title_base, 12.5), _at(title_base, 13.0), reopen_view])
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    state = produce.ProduceState(
+        run_id="resumed-202550",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run = _RunStub(stream)
+    got = asyncio.run(reset.recover(run, tmp_path, state, produce.ProduceGuard(), source, reset_base))
+    assert got is reopen_view
+    assert [t[0] for t in run.taps] == ["×タイトルへ", "×タイトルへ", "TAP TO START"]
+    assert sleeps.count(1.5) == 3
+    assert sleeps.count(reset._POLL_SLEEP_S) >= 110
+
+    # Existing blank >= 10 failure path remains intact on unrecognized non-loading screens.
+    weird_base = View([El("text", (0.2, 0.4, 0.6, 0.05), "謎の画面")], ts=0.0)
+    bad_stream = [_at(reset_base, 2.0)] + [_at(weird_base, 3.0 + i) for i in range(15)]
+    bad_state = produce.ProduceState(
+        run_id="resumed-202550-bad",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    with pytest.raises(ValueError, match="unrecognized daily transition"):
+        asyncio.run(reset.recover(_RunStub(bad_stream), tmp_path, bad_state, produce.ProduceGuard(), source, reset_base))
