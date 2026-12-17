@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import cv2
@@ -1426,3 +1427,647 @@ def test_confirmed_card_reveal_rejects_degraded_multi_option_and_allows_card_pro
     assert res_hiyaku is not None
     assert res_hiyaku["recommendation"] == {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "飛躍"}
     assert res_hiyaku["planned_tap"]["label"] == "飛躍"
+
+
+def _scene_119_view(ts: float = 1797526015.1737173) -> p.View:
+    return p.View(
+        [
+            p.El("dialog", (0.0, 0.8896, 1.0, 0.1104), ""),
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "630", (0.3889, 0.0729, 0.2222, 0.0333), "dim"),
+            _el("button", "P 100 70", (0.0815, 0.4823, 0.1926, 0.025), "secondary"),
+            _el("button", "50", (0.2963, 0.4823, 0.1926, 0.025), "secondary"),
+            _el("button", "100", (0.5111, 0.4823, 0.1926, 0.025), "secondary"),
+            _el("button", "110", (0.7259, 0.4823, 0.1926, 0.025), "secondary"),
+            p.El("icon", (0.1333, 0.5573, 0.0889, 0.0771), "SALE"),
+            _el("button", "P 50 35", (0.0815, 0.6271, 0.1926, 0.025), "secondary"),
+            _el("button", "50", (0.2907, 0.6271, 0.2037, 0.025), "secondary"),
+            _el("button", "50", (0.5111, 0.6271, 0.1926, 0.025), "secondary"),
+            _el("button", "100", (0.7259, 0.6271, 0.1926, 0.025), "secondary"),
+            _el("button", "持っているスキルカードの強化や削除ができます。", (0.1296, 0.6813, 0.7407, 0.0375), "secondary"),
+            _el("button", "強化 100", (0.0741, 0.7292, 0.413, 0.0563), "primary"),
+            _el("button", "削除 100", (0.513, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "あと1回", (0.0815, 0.8063, 0.1407, 0.025), "primary"),
+            _el("button", "リフレッシュ", (0.0278, 0.8313, 0.2519, 0.0312), "secondary"),
+            _el("button", "交換ずる", (0.3352, 0.8187, 0.3296, 0.0583), "primary"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+            _el("button", "+", (0.7185, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("text", "22/36", (0.4519, 0.0396, 0.1481, 0.0292)),
+            _el("text", "アイスコーヒー", (0.2852, 0.1354, 0.2778, 0.0302)),
+            _el("text", "集中+3", (0.3426, 0.1708, 0.1315, 0.0312)),
+            _el("text", "SALE", (0.1389, 0.4688, 0.0796, 0.0177)),
+            _el("tile", "アイスコーヒ一", (0.0667, 0.1385, 0.2037, 0.1146), tile_class="drink"),
+            _el("tile", "ビタミンドリンク", (0.5185, 0.5208, 0.1778, 0.1), tile_class="drink"),
+            _el("tile", "初星ホエイプロテイン", (0.7333, 0.5208, 0.1778, 0.1), tile_class="drink"),
+            _el("tile", "アイスコーヒ一", (0.3037, 0.5208, 0.1778, 0.1), tile_class="drink"),
+            _el("tile", "烏龍茶", (0.0907, 0.5208, 0.1759, 0.099), tile_class="drink"),
+            _el("tile", "意地", (0.7333, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "気合十分！", (0.5185, 0.376, 0.1778, 0.1), tile_class="card"),
+            _el("tile", "パンプアップ", (0.0889, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "立ち位置チェック", (0.3037, 0.376, 0.1778, 0.1), tile_class="card"),
+        ],
+        ts=ts,
+    )
+
+
+def _scene_123_view(ts: float = 1797526055.127163) -> p.View:
+    return p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "-50", (0.2352, 0.075, 0.1519, 0.0292), "secondary"),
+            _el("button", "P", (0.3907, 0.074, 0.2204, 0.0323), "dim"),
+            p.El("icon", (0.1296, 0.5563, 0.087, 0.0781), "SALE"),
+            _el("button", "50", (0.0833, 0.6271, 0.1926, 0.026), "dim"),
+            _el("button", "アイスコーヒ", (0.1056, 0.6594, 0.7889, 0.0448), "secondary"),
+            _el("button", "集中+3", (0.1019, 0.7031, 0.7981, 0.049), "secondary"),
+            _el("button", "100", (0.7093, 0.749, 0.1926, 0.0208), "dim"),
+            _el("button", "あと1回", (0.0815, 0.8063, 0.1407, 0.025), "dim"),
+            _el("button", "リフレッシュ", (0.0259, 0.8313, 0.2537, 0.0312), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "dim"),
+            _el("text", "22/36", (0.45, 0.0385, 0.15, 0.0292)),
+            _el("text", "580", (0.5111, 0.0719, 0.0981, 0.0302)),
+            _el("text", "アイスコーヒー", (0.2852, 0.1354, 0.2778, 0.0302)),
+            _el("text", "集中+3", (0.35, 0.174, 0.1222, 0.026)),
+            _el("text", "SALE", (0.1389, 0.4688, 0.0759, 0.0187)),
+            _el("text", "P", (0.0981, 0.4865, 0.0222, 0.0146)),
+            _el("text", "100", (0.1259, 0.4865, 0.0574, 0.0156)),
+            _el("text", "110", (0.8074, 0.4844, 0.063, 0.0198)),
+            _el("text", "P", (0.0926, 0.6302, 0.0315, 0.0177)),
+            _el("text", "100", (0.7981, 0.6281, 0.0741, 0.0229)),
+            _el("text", "🌟", (0.1093, 0.749, 0.0333, 0.0187)),
+            _el("text", "強化", (0.1667, 0.7438, 0.1519, 0.0292)),
+            _el("text", "100", (0.3407, 0.7469, 0.0778, 0.0219)),
+            _el("text", "削除", (0.6056, 0.7438, 0.1056, 0.0292)),
+            _el("tile", "アイスコーヒ一", (0.0667, 0.1385, 0.2037, 0.1146), tile_class="drink"),
+            _el("tile", "初星ホエイプロテイン", (0.7333, 0.5208, 0.1778, 0.099), tile_class="drink"),
+            _el("tile", "意地", (0.7333, 0.3771, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "パンプアップ", (0.0907, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "烏龍茶", (0.0907, 0.5219, 0.1722, 0.0979), tile_class="drink"),
+        ],
+        ts=ts,
+    )
+
+
+def _archive_scene_by_image(run_id: str, image_file: str) -> tuple[p.View, dict] | None:
+    ev_path = ARCHIVE / "evidence" / run_id / "events.jsonl"
+    if not ev_path.is_file():
+        return None
+    for ln in ev_path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        row = json.loads(ln)
+        if row.get("event") == "scene" and (row.get("image") or {}).get("file") == image_file:
+            return p._as_view(row["scene"]), row
+    return None
+
+
+def test_consult_drink_reveal_button_banner_20261217_164104_and_resume_replay(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from gk.agent import terminal
+
+    # 1. Exact `20261217-164104` `scene-123` elements (`button(secondary, 'アイスコーヒ')` + `button(secondary, '集中+3')`,
+    #    dimmed `交換する`/`終了`) match in `_consult_purchase_receipt` and `scout_scene`.
+    confirm_ts = 1797526053.3348773
+    prior_confirm = {
+        "ts": confirm_ts,
+        "step": 71,
+        "screen": "consult",
+        "week": 8,
+        "dry_run": False,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_drink",
+                "target": "アイスコーヒー",
+                "slot": [4, 6],
+                "price": 50,
+            }
+        },
+        "planned_tap": {"label": "交換"},
+    }
+    views_to_check = [_scene_123_view()]
+    run_id = "20261217-164104-初-legend-葛城リーリヤ_Agitato_"
+    for img_name in ("scene-123.png", "scene-124.png", "scene-125.png", "scene-126.png"):
+        loaded = _archive_scene_by_image(run_id, img_name)
+        if loaded is not None:
+            views_to_check.append(loaded[0])
+
+    for v in views_to_check:
+        st = p.ProduceState(
+            "w8-drink-receipt",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+            week=8,
+            p_points=580,
+            drinks=["初星ホエイプロテイン", "ビタミンドリンク", "アイスコーヒー"],
+            prior_history=[deepcopy(prior_confirm)],
+        )
+        got = p._consult_purchase_receipt(v, st)
+        assert got is not None
+        assert got[0].text == "アイスコーヒ" and got[1] == "アイスコーヒー" and got[2] == "buy_drink"
+        rep = p.scout_scene(v, st)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"] == {"action": "dismiss_popup", "receipt_only": True, "drink": "アイスコーヒー"}
+        assert rep["planned_tap"] is not None and rep["planned_tap"]["label"] == "アイスコーヒ"
+        assert st.drinks == ["初星ホエイプロテイン", "ビタミンドリンク", "アイスコーヒー"]
+        assert st.p_points == 580
+
+    # 2. Self-contained synthetic `resume_campaign` replay on `scene-123` -> `scene-124` -> returned shop:
+    #    verifies `_consult_purchase_receipt` resume replays `slot=[4, 6]` + `cancel_upgrade`, clears stale pending
+    #    fields, taps `'アイスコーヒ'` once, and never double-adds or double-deducts.
+    def _build_lineage_and_play(root_dir: Path, source_run_id: str, s1: p.View, s2: p.View, s_after: p.View):
+        seen_states = []
+        orig_scout = p.scout_scene
+
+        def spy_scout(view, state, **kwargs):
+            seen_states.append((list(state.consult_bought_slots), set(state.consult_skip_actions),
+                                state.consult_pending_confirm, state.consult_upgrade_request))
+            return orig_scout(view, state, **kwargs)
+
+        monkeypatch.setattr(p, "scout_scene", spy_scout)
+        r = FakeProduceRun(
+            [s1, s2, s_after],
+            args={
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "resume_campaign": source_run_id,
+                "dry_run": "0",
+                "deals": "4",
+                "max_steps": "2",
+            },
+            data_dir=root_dir,
+        )
+        with patch.object(terminal, "shop", return_value=([], None, [])):
+            out = asyncio.run(p.produce_play(r))
+        assert "reached max_steps=2" in out
+        return r, seen_states
+
+    syn_root = tmp_path / "syn_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_origin = "20261217-113652-初-legend-葛城リーリヤ_Agitato_"
+    syn_parent = "20261217-164104-初-legend-葛城リーリヤ_Agitato_"
+    base_st = p.ProduceState(
+        run_id=syn_origin,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=8,
+        p_points=630,
+        drinks=["初星ホエイプロテイン", "ビタミンドリンク"],
+        campaign_origin=syn_origin,
+        terminal_version=1,
+        started_at=1797507500.0,
+        updated_at=1797525000.0,
+        history=[{"ts": 1797507510.0, "step": 1, "week": 1, "screen": "week_schedule"}],
+    )
+    (syn_runs / f"{syn_origin}.json").write_text(json.dumps(base_st.to_dict()), encoding="utf-8")
+    parent_st = p.ProduceState(
+        run_id=syn_parent,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        p_points=580,
+        drinks=["初星ホエイプロテイン", "ビタミンドリンク", "アイスコーヒー"],
+        campaign_origin=syn_origin,
+        campaign_parent=syn_origin,
+        campaign_sources=[syn_origin],
+        terminal_version=1,
+        started_at=1797525664.0,
+        updated_at=1797526061.0,
+        history=[
+            {
+                "ts": confirm_ts - 10.0,
+                "step": 67,
+                "week": 8,
+                "screen": "upgrade_pick",
+                "recommendation": {"action": "cancel_upgrade"},
+                "planned_tap": {"label": "キャンセル"},
+            },
+            deepcopy(prior_confirm),
+        ],
+    )
+    (syn_runs / f"{syn_parent}.json").write_text(json.dumps(parent_st.to_dict()), encoding="utf-8")
+    s123 = _scene_123_view(1797526055.127163)
+    s124 = _scene_123_view(1797526056.8008444)
+    s_shop = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "580", (0.3889, 0.0729, 0.2222, 0.0333), "dim"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3352, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=1797526060.0,
+    )
+    r_syn, seen_syn = _build_lineage_and_play(syn_root, syn_parent, s123, s124, s_shop)
+    assert [t[0] for t in r_syn.taps] == ["アイスコーヒ", "終了"]
+    assert seen_syn[0] == ([[4, 6]], {"upgrade"}, None, None)
+    saved_syn_path = next(f for f in syn_runs.glob("*.json") if f.stem not in (syn_origin, syn_parent))
+    saved_syn = json.loads(saved_syn_path.read_text(encoding="utf-8"))
+    assert saved_syn["p_points"] == 580
+    assert saved_syn["drinks"] == ["初星ホエイプロテイン", "ビタミンドリンク", "アイスコーヒー"]
+    assert saved_syn["history"][0]["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "drink": "アイスコーヒー",
+    }
+
+    # 3. Exact archived `20261217-164104` `resume_campaign` replay when present in `CONFIG.data`.
+    src_run = ARCHIVE / "runs" / f"{run_id}.json"
+    if src_run.is_file() and (ARCHIVE / "evidence" / run_id / "events.jsonl").is_file():
+        src_data = json.loads(src_run.read_text(encoding="utf-8"))
+        if all((ARCHIVE / "runs" / f"{sid}.json").is_file() for sid in src_data["campaign_sources"]):
+            arch_root = tmp_path / "arch_resume"
+            arch_runs = p.runs_dir(arch_root)
+            for sid in [*src_data["campaign_sources"], run_id]:
+                src = ARCHIVE / "runs" / f"{sid}.json"
+                (arch_runs / src.name).symlink_to(src.resolve())
+            a123 = _archive_scene_by_image(run_id, "scene-123.png")[0]
+            a124 = _archive_scene_by_image(run_id, "scene-124.png")[0]
+            a_shop = p.View(list(s_shop.elements), ts=a124.ts + 2.0)
+            r_arch, seen_arch = _build_lineage_and_play(arch_root, run_id, a123, a124, a_shop)
+            assert [t[0] for t in r_arch.taps] == ["アイスコーヒ", "終了"]
+            assert seen_arch[0][0] == [[4, 6]]
+            assert seen_arch[0][2] is None and seen_arch[0][3] is None
+            saved_arch_path = next(
+                f for f in arch_runs.glob("*.json") if f.stem not in (*src_data["campaign_sources"], run_id)
+            )
+            saved_arch = json.loads(saved_arch_path.read_text(encoding="utf-8"))
+            assert saved_arch["p_points"] == 580
+            assert saved_arch["drinks"] == ["初星ホエイプロテイン", "ビタミンドリンク", "アイスコーヒー"]
+            assert saved_arch["history"][0]["recommendation"]["receipt_only"] is True
+
+
+def test_consult_receipt_warm_primary_bottle_collision_and_one_line_card_reveal_plus_historical():
+    # 1. Warm `primary`-banner drink reveal + shelf bottle label collision (`初星水` at y=0.57 ignored).
+    warm_drink = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "初星水", (0.09, 0.56, 0.17, 0.03)),
+            _el("button", "初星水", (0.09, 0.56, 0.17, 0.03), "dim"),
+            _el("button", "アイスコーヒ", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+            _el("button", "集中+3", (0.1019, 0.7031, 0.7981, 0.049), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "dim"),
+        ],
+        ts=200.0,
+    )
+    st_drink = p.ProduceState(
+        "warm-drink",
+        week=8,
+        p_points=580,
+        drinks=["アイスコーヒー"],
+        history=[
+            {
+                "week": 8,
+                "ts": 195.0,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "confirm_exchange", "item_kind": "buy_drink", "target": "アイスコーヒー"}},
+                "planned_tap": {"label": "交換"},
+            }
+        ],
+    )
+    got_d = p._consult_purchase_receipt(warm_drink, st_drink)
+    assert got_d is not None and got_d[0].text == "アイスコーヒ" and got_d[1] == "アイスコーヒー"
+
+    # Another `primary` button besides the drink title must still reject.
+    warm_drink_bad = deepcopy(warm_drink)
+    warm_drink_bad.elements.append(_el("button", "強化 100", (0.0741, 0.7292, 0.413, 0.0563), "primary"))
+    assert p._consult_purchase_receipt(warm_drink_bad, st_drink) is None
+
+    # 2. 1-line `buy_card` reveal leaving dimmed `交換する` and `button(secondary)` effect box.
+    one_line_card = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("tile", "アピールの基本", (0.3667, 0.4375, 0.2685, 0.1719), tile_class="card"),
+            _el("button", "アピールの基本", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+            _el("button", "パラメータ+9", (0.1019, 0.7031, 0.7981, 0.049), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "dim"),
+        ],
+        ts=210.0,
+    )
+    st_card = p.ProduceState(
+        "one-line-card",
+        week=8,
+        p_points=580,
+        deck=["アピールの基本"],
+        history=[
+            {
+                "week": 8,
+                "ts": 205.0,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "confirm_exchange", "item_kind": "buy_card", "target": "アピールの基本"}},
+                "planned_tap": {"label": "交換"},
+            }
+        ],
+    )
+    got_c = p._consult_purchase_receipt(one_line_card, st_card)
+    assert got_c is not None and got_c[0].text == "アピールの基本" and got_c[1] == "アピールの基本" and got_c[2] == "buy_card"
+
+    # Active (`primary`) `交換する` or `強化 100` must still reject the card reveal.
+    active_exchange = deepcopy(one_line_card)
+    active_exchange.find("交換する").state = "primary"
+    assert p._consult_purchase_receipt(active_exchange, st_card) is None
+
+    # 3. Historical replay checks across `20261215-*` archives when available.
+    for run_id, img_name, item_kind, target in (
+        ("20261215-055147-初-legend-葛城リーリヤ_Agitato_", "scene-000.png", "buy_drink", "厳選初星マキアート"),
+        ("20261215-065826-初-legend-葛城リーリヤ_Agitato_", "scene-000.png", "buy_card", "魅惑の視線"),
+        ("20261215-065826-初-legend-葛城リーリヤ_Agitato_", "scene-012.png", "buy_drink", "厳選初星マキアート"),
+        ("20261215-072615-初-legend-葛城リーリヤ_Agitato_", "scene-010.png", "buy_card", "一発勝負+"),
+    ):
+        loaded = _archive_scene_by_image(run_id, img_name)
+        if loaded is None:
+            continue
+        v_hist, row_hist = loaded
+        wk = int(row_hist.get("week") or 17)
+        st_hist = p.ProduceState(
+            f"hist-{img_name}",
+            week=wk,
+            plan="センス",
+            dry_run=False,
+            deck=[target],
+            drinks=[target],
+            prior_history=[
+                {
+                    "week": wk,
+                    "ts": v_hist.ts - 2.0,
+                    "screen": "consult",
+                    "recommendation": {"best": {"kind": "confirm_exchange", "item_kind": item_kind, "target": target}},
+                    "planned_tap": {"label": "交換"},
+                }
+            ],
+        )
+        rep_hist = p.scout_scene(v_hist, st_hist)
+        assert rep_hist["screen"] == "popup_reward"
+        assert rep_hist["recommendation"]["receipt_only"] is True
+        assert rep_hist["planned_tap"] is not None
+
+    loaded_flash = _archive_scene_by_image("20261215-065349-初-legend-葛城リーリヤ_Agitato_", "scene-007.png")
+    if loaded_flash is not None:
+        v_flash, _ = loaded_flash
+        st_flash = p.ProduceState(
+            "hist-flash",
+            week=17,
+            plan="センス",
+            dry_run=False,
+            p_points=220,
+            terminal_version=1,
+            campaign_origin="orig",
+            deck=["魅惑の視線"],
+            prior_history=[
+                {
+                    "week": 17,
+                    "ts": v_flash.ts - 1.75,
+                    "screen": "consult",
+                    "recommendation": {
+                        "best": {"kind": "confirm_exchange", "item_kind": "buy_card", "target": "魅惑の視線", "price": 100}
+                    },
+                    "planned_tap": {"label": "交換"},
+                }
+            ],
+        )
+        rep_flash = p.scout_scene(v_flash, st_flash)
+        assert rep_flash["recommendation"] == {"action": "wait_shop_transition", "reason": "awaiting 相談 purchase reveal"}
+        assert rep_flash["planned_tap"] is None
+        assert st_flash.p_points == 220
+
+
+def test_consult_tap_exchange_dakuten_and_transition_linger_guards(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from gk.agent import terminal
+
+    # 1. Exact `20261217-164104` `scene-119`: `parse_consult_screen` maps `交換ずる` -> `confirm_el`.
+    v119 = _scene_119_view()
+    loaded_119 = _archive_scene_by_image("20261217-164104-初-legend-葛城リーリヤ_Agitato_", "scene-119.png")
+    views_119 = [v119] + ([loaded_119[0]] if loaded_119 is not None else [])
+    for v in views_119:
+        cs = p.parse_consult_screen(v)
+        assert cs.confirm_el is not None and cs.confirm_el.text == "交換ずる"
+        assert cs.to_dict()["has_confirm"] is True
+        assert cs.to_dict()["confirm_enabled"] is True
+
+    # 2. `scene-119` 0.453s after `tap_exchange` returns `wait_shop_transition` without calling `terminal.shop`
+    #    or tapping `強化 100`; expiry after > 6.0s clears `consult_pending_confirm`.
+    st = p.ProduceState(
+        "pending-confirm",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=8,
+        p_points=630,
+        terminal_version=1,
+        campaign_origin="orig",
+    )
+    pending_ts = v119.ts - 0.453
+    st.consult_pending_confirm = {
+        "kind": "tap_exchange",
+        "item_kind": "buy_drink",
+        "target": "アイスコーヒー",
+        "slot": [4, 6],
+        "price": 50,
+        "ts": pending_ts,
+    }
+    with patch.object(terminal, "shop", side_effect=AssertionError("must NOT re-simulate on pre-modal frame")):
+        rep_wait = p.scout_scene(v119, st)
+    assert rep_wait["screen"] == "consult"
+    assert rep_wait["recommendation"] == {"action": "wait_shop_transition", "reason": "awaiting 相談 confirmation modal"}
+    assert rep_wait["planned_tap"] is None
+    assert st.consult_pending_confirm is not None and st.p_points == 630
+
+    v119_expired = _scene_119_view(ts=pending_ts + 6.5)
+    for e in v119_expired.elements:
+        if e.text == "交換ずる":
+            e.state = "dim"
+    with patch.object(terminal, "shop", return_value=([], None, [])) as mocked_shop:
+        rep_exp = p.scout_scene(v119_expired, st)
+    assert st.consult_pending_confirm is None
+    assert mocked_shop.call_count == 1
+    assert rep_exp["recommendation"]["best"]["kind"] == "exit"
+    assert rep_exp["planned_tap"] is not None and rep_exp["planned_tap"]["label"] == "終了"
+
+    # 3. Pre-reveal `confirm_exchange` flash (`cs.p_points > st.p_points` within 4.0s) returns `wait_shop_transition`
+    #    and preserves debited `st.p_points`.
+    st_flash = p.ProduceState(
+        "syn-flash",
+        week=8,
+        p_points=580,
+        terminal_version=1,
+        campaign_origin="orig",
+        history=[
+            {
+                "week": 8,
+                "ts": v119.ts - 1.5,
+                "screen": "consult",
+                "recommendation": {
+                    "best": {"kind": "confirm_exchange", "item_kind": "buy_drink", "target": "アイスコーヒー", "price": 50}
+                },
+                "planned_tap": {"label": "交換"},
+            }
+        ],
+    )
+    with patch.object(terminal, "shop", side_effect=AssertionError("must NOT re-simulate on pre-reveal flash")):
+        rep_flash = p.scout_scene(v119, st_flash)
+    assert rep_flash["recommendation"] == {"action": "wait_shop_transition", "reason": "awaiting 相談 purchase reveal"}
+    assert rep_flash["planned_tap"] is None
+    assert st_flash.p_points == 580
+
+    # 4. Post-`upgrade`/`delete`/`exit` linger within 2.5s returns `wait_shop_transition`, and clears after > 2.5s.
+    shop_plain = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "580", (0.3889, 0.0729, 0.2222, 0.0333), "dim"),
+            _el("button", "強化 100", (0.0741, 0.7292, 0.413, 0.0563), "primary"),
+            _el("button", "削除 100", (0.513, 0.7292, 0.413, 0.0563), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=500.0,
+    )
+    for bkind in ("upgrade", "delete", "exit"):
+        st_tr = p.ProduceState(
+            f"tr-{bkind}",
+            week=8,
+            p_points=580,
+            history=[
+                {
+                    "week": 8,
+                    "ts": 499.0,
+                    "screen": "consult",
+                    "recommendation": {"best": {"kind": bkind, "target": "視線の基本", "price": 100}},
+                    "planned_tap": {"label": "強化 100"},
+                }
+            ],
+        )
+        rep_tr = p.scout_scene(shop_plain, st_tr)
+        assert rep_tr["recommendation"] == {
+            "action": "wait_shop_transition",
+            "reason": f"awaiting 相談 {bkind} transition",
+        }
+        assert rep_tr["planned_tap"] is None
+        rep_tr_after = p.scout_scene(p.View(shop_plain.elements, ts=502.0), st_tr)
+        assert rep_tr_after["recommendation"].get("action") != "wait_shop_transition"
+
+    # 5. End-to-end `produce_play`: `wait_shop_transition` uses `UNKNOWN_HUD_MAX_RETRIES` (> 4 waits without stopping),
+    #    and `bkind == "exit"` clears any stale `consult_pending_confirm`.
+    now_box = [1000.0]
+    monkeypatch.setattr(p, "time", SimpleNamespace(time=lambda: now_box[0]))
+
+    async def _noop_sleep(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(p.asyncio, "sleep", _noop_sleep)
+
+    tap_ex_view = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "630", (0.3889, 0.0729, 0.2222, 0.0333), "dim"),
+            _el("text", "アイスコーヒー", (0.2852, 0.1354, 0.2778, 0.0302)),
+            _el("tile", "アイスコーヒ一", (0.0667, 0.1385, 0.2037, 0.1146), tile_class="drink"),
+            _el("tile", "アイスコーヒ一", (0.3037, 0.5208, 0.1778, 0.1), tile_class="drink"),
+            _el("button", "50", (0.2907, 0.6271, 0.2037, 0.025), "secondary"),
+            _el("button", "交換する", (0.3352, 0.8187, 0.3315, 0.0583), "primary"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=1000.0,
+    )
+    confirm_modal = p.View(
+        [
+            p.El("dialog", (0.037, 0.469, 0.926, 0.438), "交換確認"),
+            _el("button", "交換確認", (0.037, 0.469, 0.767, 0.049), "dim"),
+            _el("text", "Pポイントを使用して交換しますか？", (0.067, 0.544, 0.561, 0.025)),
+            _el("button", "キャンセル", (0.126, 0.875, 0.356, 0.062), "secondary"),
+            _el("button", "交換", (0.518, 0.877, 0.356, 0.058), "primary"),
+        ],
+        ts=1005.0,
+    )
+    wait_frames = [_scene_119_view(ts=1000.5 + 0.5 * i) for i in range(5)]  # 5 settling waits > NO_PLANNED_TAP_MAX_STREAK(4)
+    r_flow = FakeProduceRun(
+        [tap_ex_view, *wait_frames, confirm_modal],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "7"},
+        data_dir=tmp_path / "wait_transition_flow",
+    )
+    orig_scene = r_flow.scene
+
+    async def advancing_scene(want=lambda v: True, what: str = "the screen", timeout: float = 12.0):
+        v = await orig_scene(want, what, timeout)
+        now_box[0] = v.ts
+        return v
+
+    r_flow.scene = advancing_scene
+    out_flow = asyncio.run(p.produce_play(r_flow))
+    assert "reached max_steps=7" in out_flow
+    assert [t[0] for t in r_flow.taps] == ["交換する", "交換"]
+
+    # When `tap_exchange` expires (>6.0s) and `exit` executes in `produce_play`, `consult_pending_confirm` is cleared.
+    seen_pending = []
+    orig_scout_clr = p.scout_scene
+
+    def spy_pending(view, state, **kwargs):
+        seen_pending.append(deepcopy(state.consult_pending_confirm))
+        return orig_scout_clr(view, state, **kwargs)
+
+    monkeypatch.setattr(p, "scout_scene", spy_pending)
+    exit_only = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "630", (0.3889, 0.0729, 0.2222, 0.0333), "dim"),
+            _el("button", "交換する", (0.3352, 0.8187, 0.3315, 0.0583), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=1007.0,
+    )
+    r_clr = FakeProduceRun(
+        [tap_ex_view, exit_only, p.View(list(exit_only.elements), ts=1010.0)],
+        args={"dry_run": "0", "plan": "センス", "max_steps": "3"},
+        data_dir=tmp_path / "clear_pending_on_exit",
+    )
+    orig_clr_scene = r_clr.scene
+
+    async def advancing_clr(want=lambda v: True, what: str = "the screen", timeout: float = 12.0):
+        v = await orig_clr_scene(want, what, timeout)
+        now_box[0] = v.ts
+        return v
+
+    r_clr.scene = advancing_clr
+    asyncio.run(p.produce_play(r_clr))
+    assert seen_pending[1] is not None and seen_pending[1]["ts"] == 1000.0
+    assert seen_pending[2] is None
+    assert [t[0] for t in r_clr.taps] == ["交換する", "終了", "終了"]
+    monkeypatch.setattr(p, "scout_scene", orig_scout_clr)
+
+    # Contrast: `wait_shop` (not `wait_shop_transition`) still stops at `NO_PLANNED_TAP_MAX_STREAK = 4`.
+    unverified_modal_frames = [
+        p.View(list(confirm_modal.elements), ts=1100.0 + i) for i in range(p.NO_PLANNED_TAP_MAX_STREAK)
+    ]
+    r_stop = FakeProduceRun(
+        unverified_modal_frames,
+        args={"dry_run": "0", "plan": "センス", "max_steps": "6"},
+        data_dir=tmp_path / "wait_shop_stops_at_4",
+    )
+    # Force `campaign_origin` via scout_scene so `confirm_modal` without `consult_pending_confirm` emits `wait_shop`.
+    saved_probe = p.ProduceState("unverified", campaign_origin="orig", week=8, p_points=630)
+    assert p.scout_scene(confirm_modal, saved_probe)["recommendation"]["action"] == "wait_shop"
+    orig_scout = p.scout_scene
+
+    def scout_with_origin(view, state, **kwargs):
+        state.campaign_origin = "orig"
+        return orig_scout(view, state, **kwargs)
+
+    monkeypatch.setattr(p, "scout_scene", scout_with_origin)
+    out_stop = asyncio.run(p.produce_play(r_stop))
+    assert f"had no planned tap {p.NO_PLANNED_TAP_MAX_STREAK} times" in out_stop
+    assert r_stop.taps == []

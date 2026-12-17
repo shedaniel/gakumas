@@ -1988,7 +1988,7 @@ def parse_consult_screen(
         upgrade_count=int(upgrade_count),
         delete_count=int(delete_count),
     )
-    return ConsultScreen(
+    cs = ConsultScreen(
         p_points=int(raw["p_points"]) if raw.get("p_points") is not None else None,
         cards=[_offer_from_rust(v, c) for c in (raw.get("cards") or ())],
         drinks=[_offer_from_rust(v, d) for d in (raw.get("drinks") or ())],
@@ -2009,6 +2009,15 @@ def parse_consult_screen(
         is_tokubetsu_shido=bool(raw.get("is_tokubetsu_shido", False)),
         is_custom_picker=bool(raw.get("is_custom_picker", False)),
     )
+    if cs.confirm_el is None and not (cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_customize_confirm):
+        fallback_confirm = [
+            e for e in v.all("button")
+            if e.centre[1] >= 0.78 and 0.25 <= e.centre[0] <= 0.75
+            and ocr_norm.fold_dakuten(_clean(e.text)) == "交換する"
+        ]
+        if len(fallback_confirm) == 1:
+            cs.confirm_el = fallback_confirm[0]
+    return cs
 
 
 def parse_event_screen(scene: Any) -> EventScreen:
@@ -5074,22 +5083,28 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
     from gk.agent import supply
 
     if item_kind == "buy_drink":
-        if any(e.state == "primary" for e in v.all("button")) or (exit_btn is not None and exit_btn.state != "dim"):
+        if exit_btn is not None and exit_btn.state != "dim":
             return None
         name = resolve.rules_canonical("drink", str(best.get("target") or ""))
         if not name or name not in state.drinks:
             return None
-        body_texts = [e for e in v.all("text") if 0.45 <= e.centre[1] <= 0.85]
-        titles = list(supply.drink_titles([e for e in body_texts if e.centre[1] <= 0.78], body_texts))
+        body_els = [e for e in v.elements if e.kind in ("text", "button") and 0.45 <= e.centre[1] <= 0.85]
+        title_els = [
+            e for e in body_els
+            if e.state != "dim" and 0.60 <= e.centre[1] <= 0.78 and 0.25 <= e.centre[0] <= 0.75
+        ]
+        titles = list(supply.drink_titles(title_els, body_els))
         if len(titles) != 1 or titles[0][1] != name:
             return None
         title, _ = titles[0]
+        if any(e is not title and e.state == "primary" for e in v.all("button")):
+            return None
         effect = rulelang.drink_db()[name].get("source_text", [])
-        if not supply.drink_effects(body_texts, title, effect):
+        if not supply.drink_effects(body_els, title, effect):
             return None
         return title, name, "buy_drink"
 
-    if cs.upgrade_el is not None or cs.delete_el is not None or cs.confirm_el is not None:
+    if any(e is not None and e.state != "dim" for e in (cs.upgrade_el, cs.delete_el, cs.confirm_el)):
         return None
     name = resolve.rules_canonical("card", str(best.get("target") or ""))
     if not name or name not in state.deck:
@@ -5109,7 +5124,11 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
         return None
     banner = banners[0]
     effect = rulelang.card_db()[name].get("source_text", [])
-    below = [e for e in v.all("text") if banner.box[1] + banner.box[3] <= e.centre[1] <= 0.88]
+    below = [
+        e for e in v.elements
+        if e.kind in ("text", "button") and e is not banner
+        and banner.box[1] + banner.box[3] <= e.centre[1] <= 0.88
+    ]
     if effect and sum(1 for line in effect if any(supply.effect_matches(e.text, line) for e in below)) < min(len(effect), 2):
         return None
     return banner, name, "buy_card"
@@ -6449,6 +6468,7 @@ def scout_scene(
             upgrade_count=st.consult_upgrade_count,
             delete_count=st.consult_delete_count,
         )
+        prior_p_points = st.p_points
         if cs.p_points is not None:
             if cs.is_tokubetsu_shido and cs.p_points != st.p_points:
                 from gk.agent import training_debit
@@ -6507,6 +6527,19 @@ def scout_scene(
             }
             return result
 
+        if (st.consult_pending_confirm and not cs.is_exchange_confirm and not cs.is_exit_confirm
+                and not cs.is_custom_picker and not cs.is_customize_confirm):
+            pending_ts = float(st.consult_pending_confirm.get("ts") or 0.0)
+            if pending_ts > 0 and float(v.ts) - pending_ts <= 6.0 and cs.p_points in (None, prior_p_points):
+                st.p_points = prior_p_points
+                result["recommendation"] = {
+                    "action": "wait_shop_transition",
+                    "reason": "awaiting 相談 confirmation modal",
+                }
+                return result
+            if pending_ts > 0 and float(v.ts) - pending_ts > 6.0:
+                st.consult_pending_confirm = None
+
         if receipt := _consult_purchase_receipt(v, st, cs):
             title, name, item_kind = receipt
             rec: dict[str, Any] = {"action": "dismiss_popup", "receipt_only": True}
@@ -6526,6 +6559,18 @@ def scout_scene(
                 },
             )
             return result
+        last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), None)
+        last_rec = ((last.get("recommendation") or {}).get("best") or {}) if last is not None else {}
+        if (last is not None and last.get("screen") == "consult" and last.get("week") == st.week
+                and last_rec.get("kind") == "confirm_exchange" and last_rec.get("price") and last.get("ts")
+                and 0.0 <= float(v.ts) - float(last["ts"]) <= 4.0
+                and cs.p_points is not None and cs.p_points > prior_p_points):
+            st.p_points = prior_p_points
+            result["recommendation"] = {
+                "action": "wait_shop_transition",
+                "reason": "awaiting 相談 purchase reveal",
+            }
+            return result
         exit_btn = _consult_exit_button(v)
         if (not cs.is_exchange_confirm and not cs.is_exit_confirm and not cs.is_custom_picker
                 and not cs.is_customize_confirm and (
@@ -6539,6 +6584,16 @@ def scout_scene(
                     ))
                 )):
             result["recommendation"] = {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
+            return result
+        if (last is not None and last.get("screen") == "consult" and last.get("week") == st.week
+                and last_rec.get("kind") in ("upgrade", "delete", "exit") and last.get("ts")
+                and 0.0 <= float(v.ts) - float(last["ts"]) <= 2.5
+                and not cs.is_exit_confirm and not cs.is_exchange_confirm
+                and not cs.is_custom_picker and not cs.is_customize_confirm):
+            result["recommendation"] = {
+                "action": "wait_shop_transition",
+                "reason": f"awaiting 相談 {last_rec['kind']} transition",
+            }
             return result
 
         # 2. If we previously tapped a shop tile to select it, and `交換する` is STILL not primary,
@@ -10709,6 +10764,17 @@ async def produce_play(r: Run) -> str:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
                     later = await r.scene(lambda v: v.ts > first_view.ts, "second 相談 verification observation")
                     if all(_consult_purchase_receipt(v, state) for v in (first_view, later)):
+                        for row in state.prior_history:
+                            if not (row.get("planned_tap") and row.get("week") == state.week):
+                                continue
+                            rec = row.get("recommendation") or {}
+                            best = rec.get("best") or {}
+                            if best.get("kind") == "confirm_exchange":
+                                state.mark_consult_slot_bought(best.get("slot"))
+                            if rec.get("action") in ("cancel_upgrade", "cancel_delete"):
+                                state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+                        state.consult_pending_confirm = None
+                        state.consult_upgrade_request = None
                         first_view, opening = later, "recovered_shop"
                     elif exchange_btn is not None:
                         actions = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
@@ -11667,7 +11733,7 @@ async def produce_play(r: Run) -> str:
                         if bkind in ("buy_card", "buy_drink"):
                             state.consult_selected_target = dict(best_c)
                         elif bkind == "tap_exchange":
-                            state.consult_pending_confirm = dict(best_c)
+                            state.consult_pending_confirm = dict(best_c, ts=action_ts)
                             state.consult_selected_target = None
                         elif bkind == "confirm_exchange":
                             state.mark_consult_slot_bought(best_c.get("slot"))
@@ -11751,6 +11817,7 @@ async def produce_play(r: Run) -> str:
                         elif bkind in ("upgrade", "delete", "exit"):
                             state.consult_upgrade_request = dict(best_c, ts=action_ts) if bkind == "upgrade" else None
                             state.consult_delete_request = dict(best_c) if bkind == "delete" else None
+                            state.consult_pending_confirm = None
                             state.consult_selected_target = None
                             state.tokubetsu_selected_slot = None
                             state.tokubetsu_target_card = None
@@ -11880,7 +11947,12 @@ async def produce_play(r: Run) -> str:
                     activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
                     # A submitted action that is still settling is not a new
                     # decision. Re-read without reissuing its input.
-                    settling = rec_action in ("wait_reward_transition", "wait_exam_transition", "wait_start")
+                    settling = rec_action in (
+                        "wait_reward_transition",
+                        "wait_exam_transition",
+                        "wait_start",
+                        "wait_shop_transition",
+                    )
                     supply_entry_wait = (
                         screen == "popup_reward"
                         and any(c in _SUPPLY_GIFT_CUES for c in (report["screen_info"].get("cues") or ()))
