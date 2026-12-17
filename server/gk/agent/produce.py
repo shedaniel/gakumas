@@ -11198,9 +11198,7 @@ async def produce_play(r: Run) -> str:
                 opening="recovered_shop"
             except (ValueError,KeyError,TypeError) as exc:
                 return f"stopped safely: incomplete result receipt ({exc})"
-        elif campaign_id and (day_reset.interruption(first_view) or day_reset.is_title(first_view) or (
-                Path(campaign_id).name==campaign_id and
-                (data_dir/"produce"/"reviews"/(campaign_id+".rollover.json")).exists())):
+        elif campaign_id and day_reset.can_resume_entry(data_dir, campaign_id, first_view):
             try:
                 first_view=await day_reset.recover(r,data_dir,state,guard,campaign_id,first_view)
                 opening="recovered_shop"

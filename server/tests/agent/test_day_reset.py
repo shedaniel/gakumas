@@ -621,3 +621,256 @@ def test_day_reset_202550_rapid_buffered_frames_and_unrecognized_blank_guard(tmp
     )
     with pytest.raises(ValueError, match="unrecognized daily transition"):
         asyncio.run(reset.recover(_RunStub(bad_stream), tmp_path, bad_state, produce.ProduceGuard(), source, reset_base))
+
+
+def test_day_reset_4koma_loading_parked_login_and_ancestor_rollover(tmp_path, monkeypatch):
+    import asyncio
+    from copy import deepcopy
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    def _run_doc(run_id, *, origin="origin-roll", parent=None, sources=None, week=8, history=None, started_at=100.0, updated_at=200.0):
+        doc = {
+            "run_id": run_id,
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "plan": "センス",
+            "status": "stopped",
+            "dry_run": False,
+            "post_produce": False,
+            "week": week,
+            "total_weeks": 18,
+            "stamina": 45,
+            "max_stamina": 45,
+            "p_points": 380,
+            "stats": {"vo": 353, "da": 690, "vi": 784},
+            "deck": ["ステップの基本"],
+            "items": ["天性の才能"],
+            "drinks": ["初星ホエイプロテイン"],
+            "campaign_origin": origin,
+            "started_at": started_at,
+            "updated_at": updated_at,
+            "history": history if history is not None else [{"screen": "unknown", "week": week}],
+        }
+        if parent is not None:
+            doc["campaign_parent"] = parent
+        if sources is not None:
+            doc["campaign_sources"] = sources
+        return doc
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    def _at(tmpl, ts):
+        c = deepcopy(tmpl)
+        c.ts = ts
+        return c
+
+    # (a) 4-koma `Now Loading` comic tip classifies as `event_choice` yet does NOT exit early
+    #     and does NOT increment `blank` across >10 frames, reaching login -> Home `プロデュース中`.
+    root_a = tmp_path / "comic"
+    (root_a / "produce" / "runs").mkdir(parents=True)
+    src_a = "20261217-203000-初-legend-葛城リーリヤ_Agitato_"
+    (root_a / "produce" / "runs" / f"{src_a}.json").write_text(
+        json.dumps(_run_doc(src_a, origin="origin-a"), ensure_ascii=False)
+    )
+    reset_v = View(
+        [
+            El("dialog", (0.037, 0.7365, 0.9278, 0.1708), "+"),
+            El("button", (0.037, 0.7365, 0.7667, 0.049), "日付変更", "dim"),
+            El("button", (0.037, 0.7906, 0.9278, 0.1167), "日付が変わりました。", "secondary"),
+            El("button", (0.3241, 0.876, 0.3537, 0.0625), "×タイトルへ", "secondary"),
+        ],
+        ts=1.0,
+    )
+    comic_v = View(
+        [
+            El("button", (0.12, 0.35, 0.76, 0.08), "お姉ちゃんだもの! 当然でしょ!", "secondary"),
+            El("button", (0.12, 0.48, 0.76, 0.08), "だって姉だから!", "secondary"),
+            El("text", (0.35, 0.86, 0.3, 0.04), "Now Loading..."),
+        ],
+        ts=3.0,
+    )
+    assert produce.inspect_produce_screen(comic_v).kind == "event_choice"
+    assert reset.step(comic_v) is None
+
+    parked_login_v = View(
+        [
+            El("text", (0.15, 0.10, 0.7, 0.04), "150日ログインまで あと5日 1,000"),
+            El("text", (0.20, 0.18, 0.6, 0.05), "LOGIN BONUS"),
+            El("text", (0.20, 0.24, 0.6, 0.05), "ログインボーナス"),
+            El("text", (0.20, 0.60, 0.4, 0.04), "レッスンノート"),
+            El("text", (0.65, 0.60, 0.15, 0.04), "100"),
+        ],
+        ts=20.0,
+    )
+    reopen_v = View([El("button", (0.65, 0.78, 0.28, 0.08), "プロデュース中", "primary")], ts=30.0)
+    stream_a = [_at(reset_v, 2.0)] + [_at(comic_v, 3.0 + 0.5 * i) for i in range(14)] + [
+        parked_login_v,
+        _at(parked_login_v, 21.0),
+        reopen_v,
+    ]
+    st_a = produce.ProduceState(
+        run_id="resumed-comic",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run_a = _RunStub(stream_a)
+    got_a = asyncio.run(reset.recover(run_a, root_a, st_a, produce.ProduceGuard(), src_a, reset_v))
+    assert got_a is reopen_v
+    assert [t[0] for t in run_a.taps] == ["×タイトルへ", "ログインボーナス"]
+
+    # (b) Direct resume on parked `LOGIN BONUS` + `'EVENT LOGIN BONUS'` variant.
+    root_b = tmp_path / "login_direct"
+    (root_b / "produce" / "runs").mkdir(parents=True)
+    src_b = "20261217-203100-初-legend-葛城リーリヤ_Agitato_"
+    (root_b / "produce" / "runs" / f"{src_b}.json").write_text(
+        json.dumps(_run_doc(src_b, origin="origin-b"), ensure_ascii=False)
+    )
+    assert reset.can_resume_entry(root_b, src_b, parked_login_v) is True
+    ev_b, btn_b = reset.step(parked_login_v)
+    assert ev_b == "login" and btn_b.text == "ログインボーナス"
+    assert produce.ProduceGuard().check_tap(parked_login_v, btn_b.text, "return from daily reset to Produce")["decision"] == "allow"
+
+    event_login_v = View(
+        [
+            El("text", (0.2, 0.14, 0.6, 0.05), "EVENT LOGIN BONUS"),
+            El("text", (0.2, 0.22, 0.6, 0.05), "ログインボーナス"),
+        ],
+        ts=20.0,
+    )
+    assert reset.step(event_login_v)[0] == "login"
+    assert reset.can_resume_entry(root_b, src_b, event_login_v) is True
+
+    st_b = produce.ProduceState(
+        run_id="resumed-login",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run_b = _RunStub([_at(parked_login_v, 21.0), reopen_v])
+    got_b = asyncio.run(reset.recover(run_b, root_b, st_b, produce.ProduceGuard(), src_b, parked_login_v))
+    assert got_b is reopen_v
+    assert (root_b / "produce" / "reviews" / f"{src_b}.rollover.json").is_file()
+    assert [t[0] for t in run_b.taps] == ["ログインボーナス"]
+
+    # (c) Ancestor `.rollover.json` resume on `notice_close` / `tap_next` when latest segment has
+    #     0 non-reopen taps, plus negative checks for missing rollover and post-rollover non-reopen tap.
+    anc_id = "20261217-200741-初-legend-葛城リーリヤ_Agitato_"
+    child_ok = "20261217-202550-初-legend-葛城リーリヤ_Agitato_"
+    child_tapped = "20261217-202600-初-legend-葛城リーリヤ_Agitato_"
+    no_roll_id = "20261217-202700-初-legend-葛城リーリヤ_Agitato_"
+
+    def _setup_ancestor_dir(name, *, with_rollover=True, child_id=None, child_hist=None):
+        base = tmp_path / name
+        (base / "produce" / "runs").mkdir(parents=True)
+        (base / "produce" / "reviews").mkdir(parents=True)
+        (base / "produce" / "runs" / f"{anc_id}.json").write_text(
+            json.dumps(_run_doc(anc_id, origin="origin-c"), ensure_ascii=False)
+        )
+        if with_rollover:
+            (base / "produce" / "reviews" / f"{anc_id}.rollover.json").write_text(
+                json.dumps({"mode": "midrun", "source": anc_id, "origin": "origin-c", "week": 8, "updated_at": 200.0})
+            )
+        if child_id is not None:
+            (base / "produce" / "runs" / f"{child_id}.json").write_text(
+                json.dumps(
+                    _run_doc(
+                        child_id,
+                        origin="origin-c",
+                        parent=anc_id,
+                        sources=[anc_id],
+                        history=child_hist,
+                        started_at=300.0,
+                        updated_at=400.0,
+                    ),
+                    ensure_ascii=False,
+                )
+            )
+        return base
+
+    root_c = _setup_ancestor_dir(
+        "anc_ok",
+        with_rollover=True,
+        child_id=child_ok,
+        child_hist=[{"screen": "lobby", "week": 8, "planned_tap": {"label": "プロデュース再開"}}],
+    )
+    root_tapped = _setup_ancestor_dir(
+        "anc_tapped",
+        with_rollover=True,
+        child_id=child_tapped,
+        child_hist=[{"screen": "week_schedule", "week": 8, "planned_tap": {"label": "決定"}}],
+    )
+    root_noroll = tmp_path / "anc_noroll"
+    (root_noroll / "produce" / "runs").mkdir(parents=True)
+    (root_noroll / "produce" / "runs" / f"{no_roll_id}.json").write_text(
+        json.dumps(_run_doc(no_roll_id, origin="origin-none"), ensure_ascii=False)
+    )
+
+    notice_v = View(
+        [
+            El("dialog", (0.05, 0.2, 0.9, 0.6), "+"),
+            El("text", (0.1, 0.22, 0.8, 0.05), "お知らせ"),
+            El("button", (0.3, 0.82, 0.4, 0.06), "閉じる", "secondary"),
+        ],
+        ts=10.0,
+    )
+    tap_next_v = View(
+        [
+            El("text", (0.2, 0.18, 0.6, 0.05), "獲得"),
+            El("text", (0.25, 0.85, 0.5, 0.05), "TAP TO NEXT"),
+        ],
+        ts=12.0,
+    )
+    assert reset.can_resume_entry(root_c, child_ok, notice_v) is True
+    assert reset.can_resume_entry(root_c, child_ok, tap_next_v) is True
+    assert reset.can_resume_entry(root_noroll, no_roll_id, notice_v) is False
+    assert reset.can_resume_entry(root_noroll, no_roll_id, tap_next_v) is False
+    assert reset.can_resume_entry(root_tapped, child_tapped, notice_v) is False
+    assert reset.can_resume_entry(root_tapped, child_tapped, tap_next_v) is False
+
+    st_c = produce.ProduceState(
+        run_id="resumed-anc",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run_c = _RunStub([_at(notice_v, 11.0), tap_next_v, _at(tap_next_v, 13.0), reopen_v])
+    got_c = asyncio.run(reset.recover(run_c, root_c, st_c, produce.ProduceGuard(), child_ok, notice_v))
+    assert got_c is reopen_v
+    assert [t[0] for t in run_c.taps] == ["閉じる", "TAP TO NEXT"]
+
+    st_tapped = produce.ProduceState(
+        run_id="resumed-tapped",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    with pytest.raises(ValueError, match="expected exact day-change screen"):
+        asyncio.run(reset.recover(_RunStub([_at(notice_v, 11.0)]), root_tapped, st_tapped, produce.ProduceGuard(), child_tapped, notice_v))

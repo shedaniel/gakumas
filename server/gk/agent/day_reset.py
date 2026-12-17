@@ -75,7 +75,7 @@ def step(v):
         return "reset", target
     labels=[norm(e.text) for e in v.elements]
     bonuses=[e for e in v.elements if norm(e.text)=="ログインボーナス" and e.kind in ("text","icon")]
-    if (len(bonuses)==1 and any(t.upper()=="LOGINBONUS" for t in labels)
+    if (len(bonuses)==1 and any("LOGINBONUS" in t.upper() for t in labels)
             and not v.dialog and not any("購入" in t or "消費" in t or "交換" in t for t in labels)):
         return "login",bonuses[0]
     if not v.dialog:
@@ -104,6 +104,109 @@ def step(v):
 _POLL_SLEEP_S = 0.5
 
 
+def _prior_rollover_matches(root, st, *, is_final=False):
+    from gk.agent import produce as p
+
+    root = Path(root)
+    sources = list(getattr(st, "campaign_sources", None) or ())
+    if not sources or not getattr(st, "campaign_origin", None):
+        return False
+    for idx in range(len(sources) - 1, -1, -1):
+        seg = sources[idx]
+        if not seg or Path(seg).name != seg:
+            continue
+        rev_path = root / "produce" / "reviews" / f"{seg}.rollover.json"
+        if not rev_path.is_file():
+            continue
+        try:
+            marker = json.loads(rev_path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(marker, dict) or marker.get("origin") != st.campaign_origin:
+            continue
+        if is_final:
+            if marker.get("mode") == "midrun" or not marker.get("trace"):
+                continue
+        elif marker.get("mode") != "midrun" or marker.get("week") != st.week:
+            continue
+        after_ok = True
+        for after_seg in sources[idx + 1:]:
+            if not after_seg or Path(after_seg).name != after_seg:
+                after_ok = False
+                break
+            after_path = root / "produce" / "runs" / f"{after_seg}.json"
+            if not after_path.is_file():
+                after_ok = False
+                break
+            try:
+                after_doc = json.loads(after_path.read_text())
+            except (OSError, ValueError):
+                after_ok = False
+                break
+            if any(
+                ev.get("planned_tap") and not p._is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
+                for ev in (after_doc.get("history") or [])
+            ):
+                after_ok = False
+                break
+        if after_ok:
+            return True
+    return False
+
+
+def can_resume_entry(root, source, view):
+    from gk.agent import produce as p
+
+    if not source or Path(source).name != source:
+        return False
+    root = Path(root)
+    if interruption(view) or is_title(view):
+        return True
+    ev = step(view)
+    if ev is not None and ev[0] == "login":
+        return True
+    if (root / "produce" / "reviews" / f"{source}.rollover.json").exists():
+        return True
+    if not (
+        ev is not None
+        or p._has_loading_text(view)
+        or p._is_loading_or_transition_scene(view)
+    ):
+        return False
+    run_path = root / "produce" / "runs" / f"{source}.json"
+    if not run_path.is_file():
+        return False
+    try:
+        row = json.loads(run_path.read_text())
+    except (OSError, ValueError):
+        return False
+    is_final = (
+        row.get("status") == "failed"
+        and row.get("week") == row.get("total_weeks")
+        and (row.get("history") or [{}])[-1].get("screen") == "lesson_or_exam"
+    )
+    tmp_st = p.ProduceState(
+        run_id="probe",
+        scenario=str(row.get("scenario") or "初"),
+        difficulty=str(row.get("difficulty") or "legend"),
+        idol=str(row.get("idol") or ""),
+        plan=str(row.get("plan") or ""),
+        dry_run=bool(row.get("dry_run", False)),
+    )
+    try:
+        campaign_state.restore(root, tmp_st, expected_id=source, interrupted_battle=is_final)
+    except (OSError, ValueError, KeyError, TypeError):
+        if not row.get("campaign_origin") or not row.get("week"):
+            return False
+        tmp_st.campaign_origin = row.get("campaign_origin")
+        tmp_st.week = row.get("week")
+        sources = list(row.get("campaign_sources") or [])
+        if not sources or sources[-1] != source:
+            sources.append(source)
+        tmp_st.campaign_sources = sources
+    return _prior_rollover_matches(root, tmp_st, is_final=is_final)
+
+
 async def recover(r,root,st,guard,source,view):
     from gk.agent import produce as p
     if not source or Path(source).name!=source:
@@ -124,7 +227,15 @@ async def recover(r,root,st,guard,source,view):
     if mark.exists():
         if json.loads(mark.read_text())!=info:
             raise ValueError("day-change checkpoint differs")
-    elif not (interruption(view) or (not is_final and is_title(view))):
+    elif not (
+        interruption(view)
+        or (not is_final and is_title(view))
+        or (not is_final and (ev0 := step(view)) is not None and ev0[0] == "login")
+        or (
+            _prior_rollover_matches(root, st, is_final=is_final)
+            and (step(view) is not None or p._has_loading_text(view) or p._is_loading_or_transition_scene(view))
+        )
+    ):
         raise ValueError("expected exact day-change screen")
     st._reopened_from_title = True
     login_taps=0
@@ -209,25 +320,29 @@ async def recover(r,root,st,guard,source,view):
             blank=0
             view=fresh
         elif not event:
+            downloading = (
+                p._has_loading_text(view)
+                or p._is_loading_or_transition_scene(view)
+                or any(t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ"))
+            )
             kind=p.inspect_produce_screen(view,guard=guard).kind
             if (
-                p._campaign_reopen(view)
-                or kind in ("result","exam_ranking")
-                or (
-                    not is_final
-                    and kind in ("week_schedule","event_choice","card_pick","drink_pick",
-                                 "popup_reward","upgrade_pick","change_pick","consult")
-                    and not p._has_system_interrupt_text(view)
+                not downloading
+                and (
+                    p._campaign_reopen(view)
+                    or kind in ("result","exam_ranking")
+                    or (
+                        not is_final
+                        and kind in ("week_schedule","card_pick","drink_pick",
+                                     "popup_reward","upgrade_pick","change_pick","consult")
+                        and not p._has_system_interrupt_text(view)
+                    )
                 )
             ):
                 return view
-            downloading = p._has_loading_text(view) or any(
-                t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ")
-            )
             if (
                 view.elements
                 and not downloading
-                and not p._is_loading_or_transition_scene(view)
                 and not is_title(view)
             ):
                 blank+=1
