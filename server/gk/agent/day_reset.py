@@ -9,25 +9,40 @@ from gk.agent.scene import norm
 from gk.agent import campaign_state,final_retry
 
 
+def _is_title_button(e) -> bool:
+    return (
+        e.state=="secondary"
+        and norm(e.text).upper().replace("ヘ","へ") in ("×タイトルへ","タイトルへ","Xタイトルへ","メタイトルへ")
+    )
+
+
 def interruption(v):
-    labels={norm(e.text) for e in v.elements}
+    ordered=[norm(e.text) for e in v.elements if norm(e.text)]
+    labels=set(ordered)
     if {"日付変更","日付が変わりました。"}<=labels:
-        hits=[
-            e for e in v.all("button")
-            if norm(e.text).replace("ヘ","へ") in ("×タイトルへ","タイトルへ","Xタイトルへ")
-            and e.state=="secondary"
-        ]
+        hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
-    joined=" ".join(labels)
+    joined=" ".join(ordered)
+    compact="".join(ordered)
+    if not re.search(r"通信エラ(?:ー|[-−―ｰ─—])", joined):
+        return None
     if (
-        re.search(r"通信エラ(?:ー|[-−―ｰ─—])", joined)
-        and any("時間が経っているのでタイトルに戻します" in t for t in labels)
-        and not any(w in joined for w in ("別の端末", "アクセストークン", "有効期限"))
+        any("時間が経っているのでタイトルに戻します" in t for t in labels)
+        and not any(w in compact for w in ("別の端末", "アクセストークン", "有効期限"))
     ):
         hits=[
             e for e in v.all("button")
             if e.state=="secondary" and norm(e.text).upper() in ("閉じる","×閉じる","X閉じる","メ閉じる")
         ]
+        return hits[0] if len(hits)==1 else None
+    compact_he=compact.replace("ヘ","へ")
+    if (
+        "アクセストークン" in compact
+        and ("有効期限" in compact or "期限が切れた" in compact)
+        and "タイトルへ戻ります" in compact_he
+        and not any(w in compact for w in ("メンテナンス", *_POPUP_BLOCKED))
+    ):
+        hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     return None
 
@@ -221,35 +236,43 @@ def can_resume_entry(root, source, view):
 
 async def recover(r,root,st,guard,source,view):
     from gk.agent import produce as p
-    if not source or Path(source).name!=source:
-        raise ValueError("invalid campaign source")
-    row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
-    is_final=(
-        row.get("status")=="failed"
-        and row.get("week")==row.get("total_weeks")
-        and (row.get("history") or [{}])[-1].get("screen")=="lesson_or_exam"
-    )
-    if is_final:
-        campaign_state.restore(root,st,expected_id=source,interrupted_battle=True)
-        info=evidence(root,st,source)
+    home_only = source is None
+    is_final = False
+    info = None
+    mark = None
+    if home_only:
+        if not interruption(view):
+            raise ValueError("expected exact return-to-title interruption")
     else:
-        campaign_state.restore(root,st,expected_id=source,interrupted_battle=False)
-        info=midrun_evidence(root,st,source)
-    mark=root/"produce"/"reviews"/(source+".rollover.json")
-    if mark.exists():
-        if json.loads(mark.read_text())!=info:
-            raise ValueError("day-change checkpoint differs")
-    elif not (
-        interruption(view)
-        or (not is_final and is_title(view))
-        or (not is_final and (ev0 := step(view)) is not None and ev0[0] == "login")
-        or (
-            _prior_rollover_matches(root, st, is_final=is_final)
-            and (step(view) is not None or p._has_loading_text(view) or p._is_loading_or_transition_scene(view))
+        if not source or Path(source).name!=source:
+            raise ValueError("invalid campaign source")
+        row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+        is_final=(
+            row.get("status")=="failed"
+            and row.get("week")==row.get("total_weeks")
+            and (row.get("history") or [{}])[-1].get("screen")=="lesson_or_exam"
         )
-    ):
-        raise ValueError("expected exact day-change screen")
-    st._reopened_from_title = True
+        if is_final:
+            campaign_state.restore(root,st,expected_id=source,interrupted_battle=True)
+            info=evidence(root,st,source)
+        else:
+            campaign_state.restore(root,st,expected_id=source,interrupted_battle=False)
+            info=midrun_evidence(root,st,source)
+        mark=root/"produce"/"reviews"/(source+".rollover.json")
+        if mark.exists():
+            if json.loads(mark.read_text())!=info:
+                raise ValueError("day-change checkpoint differs")
+        elif not (
+            interruption(view)
+            or (not is_final and is_title(view))
+            or (not is_final and (ev0 := step(view)) is not None and ev0[0] == "login")
+            or (
+                _prior_rollover_matches(root, st, is_final=is_final)
+                and (step(view) is not None or p._has_loading_text(view) or p._is_loading_or_transition_scene(view))
+            )
+        ):
+            raise ValueError("expected exact day-change screen")
+        st._reopened_from_title = True
     login_taps=0
     notice_taps=0
     reset_taps=0
@@ -294,8 +317,8 @@ async def recover(r,root,st,guard,source,view):
             again=step(fresh)
             same_text=(
                 again is not None
-                and norm(again[1].text).replace("ヘ","へ").lstrip("×Xメx")
-                == norm(target.text).replace("ヘ","へ").lstrip("×Xメx")
+                and norm(again[1].text).upper().replace("ヘ","へ").lstrip("×Xメ")
+                == norm(target.text).upper().replace("ヘ","へ").lstrip("×Xメ")
                 if label=="reset"
                 else (again is not None and norm(again[1].text)==norm(target.text))
             )
@@ -305,11 +328,15 @@ async def recover(r,root,st,guard,source,view):
                 continue
             if st.dry_run:
                 return fresh
-            if not mark.exists():
+            if mark is not None and not mark.exists():
                 mark.parent.mkdir(exist_ok=True,parents=True)
                 with mark.open("x") as out:
                     json.dump(info,out)
-            tap_reason="return from daily reset to the existing final" if is_final else "return from daily reset to Produce"
+            tap_reason=(
+                "return from interruption to Home" if home_only
+                else "return from daily reset to the existing final" if is_final
+                else "return from daily reset to Produce"
+            )
             await p.guarded_tap(r,guard,fresh,again[1],tap_reason,state=st,data_dir=root)
             if label=="login":
                 login_taps+=1
@@ -342,14 +369,24 @@ async def recover(r,root,st,guard,source,view):
             kind=p.inspect_produce_screen(view,guard=guard).kind
             if (
                 not downloading
+                and not p._has_system_interrupt_text(view)
                 and (
-                    p._campaign_reopen(view)
-                    or kind in ("result","exam_ranking")
+                    (
+                        home_only
+                        and not view.dialog
+                        and ((view.is_home and kind == "lobby") or p._campaign_reopen(view))
+                    )
                     or (
-                        not is_final
-                        and kind in ("week_schedule","card_pick","drink_pick","event_choice",
-                                     "popup_reward","upgrade_pick","change_pick","consult")
-                        and not p._has_system_interrupt_text(view)
+                        not home_only
+                        and (
+                            p._campaign_reopen(view)
+                            or kind in ("result","exam_ranking")
+                            or (
+                                not is_final
+                                and kind in ("week_schedule","card_pick","drink_pick","event_choice",
+                                             "popup_reward","upgrade_pick","change_pick","consult")
+                            )
+                        )
                     )
                 )
             ):

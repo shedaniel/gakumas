@@ -10364,6 +10364,7 @@ _COMM_ERROR_FORBIDDEN = (
     "タイトルに戻します",
     "メンテナンス",
     "タイトルへ戻ります",
+    "タイトルヘ戻ります",
     "日付変更",
     "日付が変わりました",
     "データ更新",
@@ -11775,6 +11776,13 @@ async def produce_play(r: Run) -> str:
                     first_view = await supervised.from_title(r, first_view, state, guard)
                 except ValueError as exc:
                     return f"stopped safely: {exc}"
+        if not campaign_id and not dry_run:
+            from gk.agent import day_reset
+            if day_reset.interruption(first_view):
+                try:
+                    first_view = await day_reset.recover(r, data_dir, state, guard, None, first_view)
+                except (KeyError, TypeError, ValueError, OSError) as exc:
+                    return f"stopped safely: return-to-title recovery ({exc})"
         opening = inspect_produce_screen(first_view, guard=guard).kind
         has_records = any(runs_dir(data_dir).glob("*.json"))
         if _campaign_reopen(first_view):
@@ -12170,6 +12178,8 @@ async def produce_play(r: Run) -> str:
     unexpected_lobby_streak = 0
     supply_gift_streak = 0
     comm_retry_streak = 0
+    title_recovery_streak = 0
+    pending_view: View | None = None
     post_final_mv_budget = bool(
         state.week >= state.total_weeks
         and not state.retry_context
@@ -12186,7 +12196,12 @@ async def produce_play(r: Run) -> str:
 
     try:
         for step_idx in range(1, max_steps + 1):
-            v = first_view if step_idx == 1 and first_view is not None else await r.scene(what="produce screen")
+            if pending_view is not None:
+                v, pending_view = pending_view, None
+            elif step_idx == 1 and first_view is not None:
+                v = first_view
+            else:
+                v = await r.scene(what="produce screen")
             if supervised_live and supervised.final_setup(v):
                 def fresh_recorded_setup(observation):
                     raw = getattr(r.service, "scene_raw", {}) or {}
@@ -12369,6 +12384,55 @@ async def produce_play(r: Run) -> str:
                     continue
 
             if screen == "unknown":
+                if (
+                    not dry_run
+                    and not danger.dangerous
+                    and not state.campaign_origin
+                    and not state.post_produce
+                    and title_recovery_streak < 2
+                ):
+                    from gk.agent import day_reset
+                    interrupt_btn = day_reset.interruption(v)
+                    if interrupt_btn is not None:
+                        title_recovery_streak += 1
+                        unknown_streak = 0
+                        loading_streak = 0
+                        try:
+                            recovered_view = await day_reset.recover(r, data_dir, state, guard, None, v)
+                        except (KeyError, TypeError, ValueError, OSError) as exc:
+                            state.status = "stopped"
+                            state.guard_audit = list(guard.audit_log)
+                            event["reason"] = f"return-to-title recovery failed: {exc}"
+                            state.history.append(event)
+                            save_run(data_dir, state, event)
+                            return f"stopped safely: return-to-title recovery ({exc})"
+                        event["recommendation"] = {
+                            "action": "recover_title_interruption",
+                            "reason": "return to Home after interruption",
+                        }
+                        event["planned_tap"] = {
+                            "label": interrupt_btn.text,
+                            "point": list(interrupt_btn.centre),
+                            "reason": "return to Home after interruption",
+                        }
+                        state.history.append(event)
+                        state.guard_audit = list(guard.audit_log)
+                        save_run(data_dir, state, event)
+                        await _emit_produce_live(
+                            r,
+                            state,
+                            active=True,
+                            screen=screen,
+                            step=step_idx,
+                            recommendation=event["recommendation"],
+                            planned_tap=event["planned_tap"],
+                        )
+                        _align_poll_ts(r, recovered_view)
+                        prev_sig = None
+                        recent_strict_actions.clear()
+                        recent_coarse_actions.clear()
+                        pending_view = recovered_view
+                        continue
                 retry_btn = None if (dry_run or danger.dangerous) else await _resolve_retryable_comm_error_btn(r, v)
                 if retry_btn is not None and comm_retry_streak < 3:
                     comm_retry_streak += 1

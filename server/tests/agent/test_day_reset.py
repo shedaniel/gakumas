@@ -918,16 +918,17 @@ def test_session_timeout_return_to_title_and_direct_event_choice_recovery(tmp_pa
     )
     assert reset.step(notice_me)[0] == "notice_close"
 
-    # Negative safety: fatal `別の端末` / `アクセストークン` dialog returns None and False.
-    fatal_v = View(
+    # Negative safety: maintenance/unrelated fatal dialogs stay untouched and return None.
+    maint_v = View(
         [
-            El("dialog", (0.037, 0.72, 0.926, 0.19), "通信エラ-"),
-            El("text", (0.08, 0.78, 0.84, 0.03), "別の端末でログインされたか、アクセストークンの有効期限が切れたため、タイトルへ戻ります。"),
+            El("dialog", (0.037, 0.72, 0.926, 0.19), "通信エラー"),
+            El("text", (0.08, 0.78, 0.84, 0.03), "現在メンテナンス中です。タイトルへ戻ります。"),
             El("button", (0.324, 0.876, 0.354, 0.062), "× タイトルヘ", "secondary"),
         ],
         ts=3.0,
     )
-    assert reset.interruption(fatal_v) is None
+    assert reset.interruption(maint_v) is None
+    assert produce._is_retryable_comm_error_view(maint_v) is False
     mixed_v = View(
         [
             El("dialog", (0.037, 0.72, 0.926, 0.19), "通信エラ-"),
@@ -971,7 +972,7 @@ def test_session_timeout_return_to_title_and_direct_event_choice_recovery(tmp_pa
     )
 
     assert reset.can_resume_entry(tmp_path, src, _timeout_view("閉じる")) is True
-    assert reset.can_resume_entry(tmp_path, src, fatal_v) is False
+    assert reset.can_resume_entry(tmp_path, src, maint_v) is False
 
     class _RunStub:
         def __init__(self, views):
@@ -1026,3 +1027,230 @@ def test_session_timeout_return_to_title_and_direct_event_choice_recovery(tmp_pa
     got = asyncio.run(reset.recover(run, tmp_path, st, produce.ProduceGuard(), src, _timeout_view("閉じる", ts=1.0)))
     assert got is event_end
     assert [t[0] for t in run.taps] == ["×閉じる", "タップしてスタート"]
+
+
+def test_token_expiry_return_to_title_in_campaign_and_home_recovery(tmp_path, monkeypatch):
+    """Exact OCR from `20261218-071339-初-legend-葛城リーリヤ_白線_` (`通信エラー` + split-line
+    `アクセストークンの有効` / `期限が切れたため、タイトルへ戻ります。` + `× タイトルヘ`) recovers
+    cleanly both in-campaign (`source=<run_id>`) and pre-setup/Home (`source=None` and mid-loop
+    `produce_play` after tapping `プロデュース`), while `_is_retryable_comm_error_view` rejects it
+    and maintenance/billing dialogs stay blocked."""
+    import asyncio
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce.asyncio, "sleep", _fast_sleep)
+
+    def _token_expiry_view(btn_txt: str = "× タイトルヘ", *, btn_state: str = "secondary", ts: float = 1.0) -> View:
+        return View(
+            [
+                El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信エラー"),
+                El("button", (0.037, 0.7073, 0.7667, 0.049), "通信エラー", "secondary"),
+                El("button", (0.3241, 0.876, 0.3519, 0.0604), btn_txt, btn_state),
+                El("text", (0.0759, 0.7812, 0.8426, 0.0271), "別の端末でログインされたか、アクセストークンの有効"),
+                El("text", (0.0722, 0.8083, 0.6296, 0.0292), "期限が切れたため、タイトルへ戻ります。"),
+            ],
+            ts=ts,
+        )
+
+    for lbl in ("タイトルへ", "×タイトルへ", "× タイトルヘ", "Xタイトルへ", "xタイトルへ", "メタイトルへ"):
+        tv = _token_expiry_view(lbl)
+        btn = reset.interruption(tv)
+        assert btn is not None and btn.text == lbl
+        assert produce._is_retryable_comm_error_view(tv) is False
+        assert produce._retryable_comm_error_btn(tv) is None
+        assert produce.ProduceGuard().check_tap(tv, btn.text, "return from interruption to Home")["decision"] == "allow"
+
+    # Dim or primary button is rejected; maintenance / billing / generic comm error stay untouched.
+    assert reset.interruption(_token_expiry_view("× タイトルヘ", btn_state="primary")) is None
+    assert reset.interruption(_token_expiry_view("× タイトルヘ", btn_state="dim")) is None
+    for blocked_body in (
+        "メンテナンスのためタイトルへ戻ります。",
+        "ジュエル購入エラーのためタイトルへ戻ります。",
+        "通信中にエラーが発生しました。タイトルへ戻ります。",
+    ):
+        bv = View(
+            [
+                El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信エラー"),
+                El("text", (0.0759, 0.7812, 0.8426, 0.0271), blocked_body),
+                El("button", (0.3241, 0.876, 0.3519, 0.0604), "× タイトルヘ", "secondary"),
+            ],
+            ts=1.0,
+        )
+        assert reset.interruption(bv) is None
+
+    def _title_view(ts: float) -> View:
+        return View(
+            [
+                El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+                El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+                El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+            ],
+            ts=ts,
+        )
+
+    def _login_view(ts: float) -> View:
+        return View(
+            [
+                El("text", (0.2, 0.12, 0.6, 0.05), "LOGIN BONUS"),
+                El("text", (0.2, 0.18, 0.6, 0.05), "ログインボーナス"),
+            ],
+            ts=ts,
+        )
+
+    def _home_view(ts: float) -> View:
+        return View(
+            [
+                El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+                El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+                El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+            ],
+            ts=ts,
+        )
+
+    reopen_v = View([El("button", (0.65, 0.78, 0.28, 0.08), "プロデュース再開", "primary")], ts=20.0)
+
+    class _RunStub:
+        def __init__(self, views, *, args=None):
+            self.views = list(views)
+            self.taps = []
+            self.args = dict(args or {})
+            self.steps = []
+
+        async def scene(self, pred=None, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred is None or pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+    # 1. In-campaign recovery (`source=<run_id>`), including cross-frame glyph jitter (`× タイトルヘ` -> `メタイトルへ`).
+    src = "20261218-071339-初-legend-葛城リーリヤ_白線_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    (runs_dir / f"{src}.json").write_text(
+        json.dumps(
+            {
+                "run_id": src,
+                "idol": "葛城リーリヤ【白線】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "ロジック",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 4,
+                "total_weeks": 18,
+                "stamina": 30,
+                "max_stamina": 40,
+                "p_points": 120,
+                "stats": {"vo": 150, "da": 180, "vi": 220},
+                "deck": ["笑顔の基本"],
+                "items": ["夢へのライフログ"],
+                "drinks": [],
+                "campaign_origin": "origin-token",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "unknown", "week": 4}],
+            },
+            ensure_ascii=False,
+        )
+    )
+    assert reset.can_resume_entry(tmp_path, src, _token_expiry_view()) is True
+    st_camp = produce.ProduceState(
+        run_id="resumed-token-camp",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    run_camp = _RunStub([_token_expiry_view("メタイトルへ", ts=2.0), _title_view(3.0), _title_view(4.0), reopen_v])
+    got_camp = asyncio.run(reset.recover(run_camp, tmp_path, st_camp, produce.ProduceGuard(), src, _token_expiry_view(ts=1.0)))
+    assert got_camp is reopen_v
+    assert [t[0] for t in run_camp.taps] == ["メタイトルへ", "TAP TO START"]
+    assert (tmp_path / "produce" / "reviews" / f"{src}.rollover.json").is_file()
+
+    # 2. Pre-setup / Home recovery (`source=None`) lands cleanly on Home (`lobby`) without writing a rollover marker.
+    home_v = _home_view(10.0)
+    st_home = produce.ProduceState(
+        run_id="fresh-token-home",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    run_home = _RunStub([_token_expiry_view("× タイトルヘ", ts=2.0), _title_view(3.0), _title_view(4.0), _login_view(5.0), _login_view(6.0), home_v])
+    got_home = asyncio.run(reset.recover(run_home, tmp_path, st_home, produce.ProduceGuard(), None, _token_expiry_view(ts=1.0)))
+    assert got_home is home_v
+    assert [t[0] for t in run_home.taps] == ["× タイトルヘ", "TAP TO START", "ログインボーナス"]
+    assert getattr(st_home, "_reopened_from_title", False) is False
+
+    # 3. `produce_play` triggered right after tapping `プロデュース` on Home recovers to Home and taps `プロデュース` again!
+    home_root = tmp_path / "live_home_loop"
+    monkeypatch.setenv("GK_DATA", str(home_root))
+    setup_v = View(
+        [
+            El("text", (0.1, 0.04, 0.4, 0.04), "1.プロデュースアイドル選択"),
+            El("button", (0.65, 0.88, 0.3, 0.06), "次へ", "primary"),
+        ],
+        ts=20.0,
+    )
+    run_play = _RunStub(
+        [
+            _home_view(1.0),                 # verify entry screen -> lobby -> tap プロデュース
+            _token_expiry_view(ts=2.0),      # mid-loop unknown -> triggers day_reset.recover(source=None)
+            _token_expiry_view(ts=3.0),      # fresh verify inside day_reset.recover
+            _title_view(4.0),
+            _title_view(5.0),
+            _home_view(6.0),                 # returned from day_reset.recover -> next step taps プロデュース again!
+            setup_v,
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【白線】",
+            "plan": "ロジック",
+            "dry_run": "0",
+            "max_steps": "3",
+        },
+    )
+    res = asyncio.run(produce.produce_play(run_play))
+    assert "stopped safely" not in res
+    assert [t[0] for t in run_play.taps] == ["プロデュース", "× タイトルヘ", "TAP TO START", "プロデュース"]
+
+    # 4. `produce_play` launched fresh when ALREADY parked on the token-expiry modal recovers to Home and taps `プロデュース`.
+    entry_root = tmp_path / "live_entry_token"
+    monkeypatch.setenv("GK_DATA", str(entry_root))
+    run_entry = _RunStub(
+        [
+            _token_expiry_view(ts=1.0),      # entry screen is already the token-expiry modal
+            _token_expiry_view(ts=2.0),      # fresh verify inside day_reset.recover
+            _title_view(3.0),
+            _title_view(4.0),
+            _home_view(5.0),                 # returned as first_view -> step 1 taps プロデュース
+            setup_v,
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【白線】",
+            "plan": "ロジック",
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+    )
+    res_entry = asyncio.run(produce.produce_play(run_entry))
+    assert "stopped safely" not in res_entry
+    assert [t[0] for t in run_entry.taps] == ["× タイトルヘ", "TAP TO START", "プロデュース"]
