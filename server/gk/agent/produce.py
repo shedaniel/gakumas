@@ -10518,7 +10518,7 @@ _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "handoff_battle",
 })
 
-_DOWNLOAD_LABELS = ("データダウンロード中", "データダウロード中")
+_DOWNLOAD_LABELS = ("データダウンロード中", "データダウロード中", "セットアップ中")
 _DOWNLOAD_PROGRESS_RE = re.compile(r"(?:100|[0-9]{1,2})(?:[.][0-9]+)?%")
 _LOADING_OR_NETWORK_MARKERS: tuple[str, ...] = (
     "NOWLOADING",
@@ -10646,13 +10646,21 @@ def _is_transition_art_element(e: El) -> bool:
     return e.kind == "text" and _is_transition_art_text(e.text)
 
 
+def _is_loading_emblem_text(t: str) -> bool:
+    """Return True for a 1–2 char ASCII crest/logo OCR artifact (e.g. `M`, `N`), never `OK` or JP buttons."""
+    return bool(t) and len(t) <= 2 and t.isascii() and t.isalpha() and t.upper() != "OK"
+
+
 def _is_download_progress(v: View) -> bool:
     """X11 can present download text as buttons. Never accept other controls or a modal."""
     if any(e.kind in ("tile", "dialog") for e in v.elements):
         return False
     labels = [_clean(e.text) for e in v.elements if e.text or e.kind == "button"]
     return any(t in _DOWNLOAD_LABELS for t in labels) and all(
-        t in _DOWNLOAD_LABELS or t == "J一NO" or _DOWNLOAD_PROGRESS_RE.fullmatch(t)
+        t in _DOWNLOAD_LABELS
+        or t == "J一NO"
+        or bool(_DOWNLOAD_PROGRESS_RE.fullmatch(t))
+        or _is_loading_emblem_text(t)
         for t in labels
     )
 
@@ -10706,6 +10714,9 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
         )
     if any(e.kind == "button" for e in remaining):
         return False
+    non_empty = [_clean(e.text) for e in remaining if _clean(e.text)]
+    if len(non_empty) == 1 and _is_loading_emblem_text(non_empty[0]):
+        return True
     return all(not _clean(e.text) or _is_transition_art_element(e) for e in remaining)
 
 

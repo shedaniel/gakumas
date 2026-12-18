@@ -10896,6 +10896,58 @@ def test_resume_campaign_verifies_standalone_drink_reveal_after_legacy_receive(t
     assert r_bad.taps == []
 
 
+def test_mid_produce_download_and_loading_emblem_classify_as_loading(tmp_path: Path):
+    """Live regression (`20261218-110803` steps 9–16): first-time asset download (`データダウンロード中`
+    with `36.65%` and loading crest `M`, plus `M`-only emblem frames) must classify as
+    `loading/transition` without burning the 4-step `unknown screen` limit or tapping anything."""
+    v_now_loading = _view(_el("text", "NOW LOADING.", 0.35, 0.88, 0.30, 0.03), ts=9.0)
+    v_emblem_1 = _view(_el("text", "M", 0.48, 0.48, 0.04, 0.03), ts=13.0)
+    v_download = _view(
+        _el("text", "36.65%", 0.42, 0.56, 0.16, 0.03),
+        _el("text", "M", 0.48, 0.48, 0.04, 0.03),
+        _el("text", "データダウンロード中", 0.30, 0.52, 0.40, 0.03),
+        ts=14.0,
+    )
+    v_setup = _view(
+        _el("text", "セットアップ中", 0.34, 0.52, 0.32, 0.03),
+        _el("text", "52.0%", 0.42, 0.56, 0.16, 0.03),
+        ts=14.5,
+    )
+    v_emblem_2 = _view(_el("text", "M", 0.48, 0.48, 0.04, 0.03), ts=15.0)
+    v_emblem_3 = _view(_el("text", "M", 0.48, 0.48, 0.04, 0.03), ts=16.0)
+
+    for v in (v_now_loading, v_emblem_1, v_download, v_setup, v_emblem_2, v_emblem_3):
+        assert produce._is_loading_or_transition_scene(v) is True
+
+    # Safety: a dialog or confirm button (`OK`) is NEVER treated as a loading/download frame.
+    v_ok = _view(
+        _el("text", "データダウンロード中", 0.30, 0.52, 0.40, 0.03),
+        _el("button", "OK", 0.35, 0.70, 0.30, 0.06, state="primary"),
+        ts=17.0,
+    )
+    assert produce._is_loading_or_transition_scene(v_ok) is False
+    v_ok_only = _view(_el("text", "OK", 0.45, 0.70, 0.10, 0.04), ts=17.5)
+    assert produce._is_loading_or_transition_scene(v_ok_only) is False
+
+    # End-to-end `produce_play`: mid-run transition through 5 consecutive loading/download/emblem frames
+    # waits cleanly without burning the 4-step unknown limit or tapping anything during download.
+    v_start = _live_step1_idol_view("[白線]", "葛城リーリヤ", include_next=True, ts=8.0)
+    v_done = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+        ts=18.0,
+    )
+    r = FakeProduceRun(
+        [v_start, v_now_loading, v_emblem_1, v_download, v_emblem_2, v_emblem_3, v_done],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "max_steps": "12"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["次へ"]
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line
