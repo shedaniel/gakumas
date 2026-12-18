@@ -404,3 +404,59 @@ def test_dismiss_another_ver_modal_and_cancel_picker_use_moderate_settle():
         {"action": "cancel_setup_picker", "step": "challenge_item_picker"},
         {"label": "キャンセル"},
     ) == produce.SETTLE_MODERATE_S
+
+
+# ── 2026-12-18 DMM/x11 regression: memory_picker scroll tracking & OCR '所持メモリ' resume ──
+
+# Exact perception elements from data/produce/evidence/20261218-082211-初-legend-葛城リーリヤ_白線_/events.jsonl (seq=153).
+_X11_MEMORY_PICKER_20261218 = {
+    "ts": 1797582190.8832607,
+    "elements": [
+        {"kind": "button", "text": "センスのみ", "box": [0.3278, 0.2135, 0.2315, 0.026], "state": "secondary"},
+        {"kind": "button", "text": "プラン不一致", "box": [0.063, 0.2938, 0.2, 0.025], "state": "primary"},
+        {"kind": "icon", "text": "開", "box": [0.0574, 0.5229, 0.1, 0.0917], "state": ""},
+        {"kind": "icon", "text": "編成詳細", "box": [0.1148, 0.6448, 0.1463, 0.1052], "state": ""},
+        {"kind": "button", "text": "所持メモリ", "box": [0.0741, 0.7792, 0.4333, 0.0583], "state": "secondary"},
+        {"kind": "button", "text": "レンタル", "box": [0.5074, 0.7792, 0.4185, 0.0583], "state": "secondary"},
+        {"kind": "button", "text": "決定", "box": [0.5185, 0.875, 0.3556, 0.0625], "state": "dim"},
+        {"kind": "text", "text": "獲得可能スキルカード", "box": [0.0611, 0.1396, 0.3352, 0.0208], "state": ""},
+        {"kind": "text", "text": "開始時に獲得", "box": [0.4315, 0.1427, 0.1852, 0.024], "state": ""},
+        {"kind": "text", "text": "存在感+", "box": [0.2685, 0.1688, 0.1593, 0.0323], "state": ""},
+        {"kind": "text", "text": "1/2", "box": [0.4463, 0.4, 0.1056, 0.0312], "state": ""},
+        {"kind": "text", "text": "04圖團図", "box": [0.0722, 0.4458, 0.2333, 0.025], "state": ""},
+        {"kind": "text", "text": "プラン適正", "box": [0.7981, 0.6896, 0.1519, 0.0219], "state": ""},
+        {"kind": "text", "text": "本日残り3回", "box": [0.737, 0.7781, 0.1926, 0.024], "state": ""},
+        {"kind": "text", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3278, 0.0573], "state": ""},
+    ],
+}
+
+
+def test_list_band_ignores_bloated_icon_and_measures_shift_on_compact_band():
+    # Bloated icon '編成詳細' (y0=0.6448) must not shrink list_band below 'プラン適正' (y0=0.6896).
+    band = z.list_band(_X11_MEMORY_PICKER_20261218)
+    assert band == pytest.approx((0.4312, 0.6896))
+    # Even on a compact 205px band (0.4312..0.6448), measure_shift must track a ~100px vertical scroll.
+    import numpy as np
+    rng = np.random.default_rng(7)
+    before = rng.integers(0, 255, size=(960, 540, 3), dtype=np.uint8)
+    after = np.zeros_like(before)
+    after[:-100] = before[100:]
+    after[-100:] = rng.integers(0, 255, size=(100, 540, 3), dtype=np.uint8)
+    assert z.list_shift(before, after, (0.4312, 0.6448)) == 100
+    assert z.list_shift(before, after, band) == 100
+
+
+def test_resume_from_memory_picker_when_ocr_truncates_owned_tab():
+    # OCR '所持メモリ' (missing trailing 'ー') must still classify as memory_picker (not rental_picker)
+    # and cancel cleanly via _scout_live_scene.
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False)
+    guard = ProduceGuard()
+    v = View.parse(_X11_MEMORY_PICKER_20261218)
+    fake_run = SimpleNamespace(service=SimpleNamespace(scene_raw=_X11_MEMORY_PICKER_20261218))
+    rep = asyncio.run(produce._scout_live_scene(fake_run, v, st, 16, guard))
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "memory_picker"
+    assert rep["recommendation"]["action"] == "cancel_setup_picker"
+    tap = rep["planned_tap"]
+    assert tap is not None and "キャンセル" in tap["label"]
+    assert 0.20 < tap["point"][0] < 0.36 and 0.87 < tap["point"][1] < 0.94

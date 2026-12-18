@@ -470,13 +470,17 @@ def measure_shift(before: np.ndarray, after: np.ndarray, geom: ListGeom, max_shi
     y0, y1 = geom.band
     g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
     g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
+    band_h = y1 - y0
+    strip_h = min(60, max(36, band_h // 5))
+    stride = max(18, strip_h // 2)
+    margin = min(10, max(4, band_h // 40))
     votes = []
-    for top in range(y1 - 70, y0 + 10, -35):
-        strip = g0[top:top + 60, 40:500]
+    for top in range(y1 - strip_h - margin, y0 + margin, -stride):
+        strip = g0[top:top + strip_h, 40:500]
         if strip.std() < 8:
             continue
         lo = max(y0, top - max_shift)
-        area = g1[lo:top + 60 + 4, 40:500]
+        area = g1[lo:top + strip_h + 4, 40:500]
         if area.shape[0] < strip.shape[0]:
             continue
         r = cv2.matchTemplate(area, strip, cv2.TM_CCOEFF_NORMED)[:, 0]

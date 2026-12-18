@@ -3586,7 +3586,7 @@ fn is_memory_picker_header(items: &[SceneItem], joined: &str) -> bool {
     let (has_cancel, has_confirm) = has_picker_bottom_cancel_confirm(items);
     (has_cancel || has_confirm)
         && !items.iter().any(|e| e.kind == "dialog")
-        && joined.contains(&clean_text("所持メモリー"))
+        && joined.contains(&clean_text("所持メモリ"))
         && !joined.contains(&clean_text("フォロー"))
 }
 

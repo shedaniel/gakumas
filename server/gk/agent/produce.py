@@ -1506,12 +1506,27 @@ def inspect_produce_screen(
         kind = "setup_wizard"
         cues = ("プロデュースアイドル変更", "another_ver_modal")
         summary = "setup wizard (another_ver_modal)"
+    elif (
+        not danger.dangerous
+        and kind == "setup_wizard"
+        and len(cues) > 1
+        and cues[1] == "rental_picker"
+        and v.dialog is None
+        and any("所持メモリ" in _clean(e.text) for e in v.elements)
+        and not any("フォロー" in _clean(e.text) for e in v.elements)
+    ):
+        cues = ("所持メモリー", "memory_picker")
+        summary = "setup wizard (memory_picker)"
     return ScreenInfo(
         kind=kind,
         danger=danger,
         cues=cues,
         summary=summary,
-        setup_step="another_ver_modal" if kind == "setup_wizard" and len(cues) > 1 and cues[1] == "another_ver_modal" else raw.get("setup_step"),
+        setup_step=(
+            cues[1]
+            if kind == "setup_wizard" and len(cues) > 1 and cues[1] in ("another_ver_modal", "memory_picker")
+            else raw.get("setup_step")
+        ),
         modal_title=raw.get("modal_title"),
         acquired_item=raw.get("acquired_item"),
         acquired_card=raw.get("acquired_card"),

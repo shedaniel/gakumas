@@ -599,8 +599,8 @@ def list_band(scene: dict) -> tuple[float, float] | None:
     pi = page_indicator(scene)
     if pi is None:
         return None
-    lows = [e.y0 for e in els(scene) if e.cy > pi.y1 + 0.1 and (
-        "適正" in e.text or "編成詳細" in _n(e.text) or "所持メモリー" in _n(e.text) or _n(e.text).startswith("Lv"))]
+    lows = [e.y0 for e in els(scene, ("button", "text")) if e.cy > pi.y1 + 0.1 and (
+        "適正" in e.text or "編成詳細" in _n(e.text) or "所持メモリ" in _n(e.text) or _n(e.text).startswith("Lv"))]
     if not lows:
         return None
     top, bottom = pi.y1, min(lows)
@@ -1004,7 +1004,7 @@ class Writer:
         for i, m in zip(todo, missing):
             grid = setup_slot_grid(s, memory=True) or grid
             p = await self._open_slot(s, grid, i, "memory", ready)
-            own = first(find(p, lambda t: "所持メモリー" in t, ("button",)))
+            own = first(find(p, lambda t: "所持メモリ" in t, ("button", "text")))
             if own is None:
                 raise Stop("no 所持メモリー tab on the memory picker")
 
