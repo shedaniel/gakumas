@@ -65,21 +65,30 @@ def canonical_card(text: str, candidates: Iterable[str] = ()) -> str | None:
     return scored[0][1]
 
 
-def isolated_labels(elements, labels, row):
+def isolated_labels(elements, labels, row, *, deck=None):
     """Use the unmerged label boxes directly only when every variant is exact.
 
     On dark cards the coloured strips can disappear. On bright backgrounds
     multiple strips can join. Neither is a reason to shift an exact OCR box.
+    When `deck` is given and an upgraded card's unupgraded variant is absent
+    from the deck, an OCR reading that drops the trailing `+` is unambiguous.
     """
     if not elements or len(elements) != len(labels):
         return []
     left, top, width, height = row[:4]
     keys = [resolve.card_key(n) for n, _ in labels]
+    deck_keys = {resolve.card_key(d) for d in deck if resolve.card_key(d)} if deck else None
     right = left
     slots = []
     for e, expected_key in zip(elements, keys):
         x, y, w, h = e["box"]
         canon = canonical_card(e["text"], candidates=keys)
+        if canon != expected_key and deck_keys is not None and expected_key.endswith("+"):
+            base_key = expected_key[:-1]
+            if base_key not in deck_keys and (
+                    canon == base_key
+                    or canonical_card(norm(e["text"]) + "+", candidates=keys) == expected_key):
+                canon = expected_key
         if (canon != expected_key
                 or x < right or x+w > left+width or w <= 0 or h <= 0
                 or not top <= y+h/2 <= top+height or (slots and x+w/2 - slots[-1][1] <= height)):

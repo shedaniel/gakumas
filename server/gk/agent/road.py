@@ -816,6 +816,11 @@ def visible_exam_slots(view, frame, labels, *, lesson_row=None, deck=None):
         matched = exam_observation.canonical_card(label, candidates=keys)
         if matched is not None:
             return matched
+        if deck and "+" not in label:
+            deck_keys = {resolve.card_key(d) for d in deck if resolve.card_key(d)}
+            plus_matched = exam_observation.canonical_card(label + "+", candidates=keys)
+            if plus_matched and plus_matched.endswith("+") and plus_matched[:-1] not in deck_keys:
+                return plus_matched
         if deck and not lesson_row:
             q = name_key(label)
             if len(q) >= 4 and "+" not in q:
@@ -1237,7 +1242,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         (TYPES[n] for n in TYPES if SequenceMatcher(None, re.sub(r"[\d%]", "", mtext), n).ratio() > 0.6), None)
     skip_label = next((e for e in got["skip"] if "SKIP" in norm(e["text"]).upper()), None)
     detected = read_hand(got["hand"], names)
-    slots = (exam_observation.isolated_labels(got["hand"], detected, regions["hand"])
+    slots = (exam_observation.isolated_labels(got["hand"], detected, regions["hand"], deck=names)
              if dynamic and skip_label else [])
     labels = slots or snap_hand(detected, card_bands(
         f, regions["hand"][1], regions["hand"][1] + regions["hand"][3]))

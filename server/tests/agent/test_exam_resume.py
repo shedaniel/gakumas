@@ -276,7 +276,11 @@ def test_t4_local_reader_without_tile_annotations():
     hud = asyncio.run(road.read_hud(run,sorted(deck)))
     assert hud["exact_slots"]
     assert [n for n,_ in hud["hand"]] == ["ひと呼吸+", "至高のエンタメ+", "エキサイト+", "鳴り止まない拍手"]
-    assert hud["hand"][2][1] == hud["selection_view"].find("エキサイト++").centre[0]*frame.shape[1]
+    if "selection_view" in hud:
+        assert hud["hand"][2][1] == hud["selection_view"].find("エキサイト++").centre[0]*frame.shape[1]
+    else:
+        assert hud["slot_source"] == "labels"
+        assert 315 <= hud["hand"][2][1] <= 345
 
 
 def test_t9_neighboring_text_aligns_the_side_icon():
