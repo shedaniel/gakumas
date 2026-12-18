@@ -1105,6 +1105,69 @@ def test_live_friend_rental_support_picker_confirms_or_selects_safe_row():
     assert rep_art["planned_tap"] is None
 
 
+def test_rental_picker_toggles_plan_filter_when_visible_rows_mismatched(tmp_path: Path):
+    """Live regression (`20261218-081507` step 10 / `paused_after_slot2.jpg`): top visible friend
+    cards are `プラン不一致` while `プラン適正` (`ラ適正` in live OCR) is unchecked. Must tap the
+    detected `プラン適正` toggle once (via both `scout_scene` and `_scout_live_scene`) and fail
+    closed with `stop_no_rental_card` if still empty after toggling."""
+    guard = ProduceGuard()
+
+    def _mismatched_rental_view(filter_kind: str = "text", filter_text: str = "ラ適正", *, ts: float = 1.0) -> View:
+        return _view(
+            _el("text", "ボーカル", 0.2, 0.0229, 0.1259, 0.0219),
+            _el("text", "ダンス", 0.4074, 0.0229, 0.0963, 0.0219),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("button", "フォロー", 0.7778, 0.4542, 0.1722, 0.025, state="primary"),
+            _el("text", "あいこすマン", 0.05, 0.4625, 0.2463, 0.0281),
+            _el("text", "プラン不ー致", 0.1667, 0.4917, 0.187, 0.025),
+            _el("text", "PLV58", 0.5074, 0.4917, 0.1148, 0.025),
+            _el("text", "せら", 0.05, 0.6146, 0.0926, 0.0302),
+            _el("text", "相互フォロー", 0.7759, 0.6073, 0.1815, 0.025),
+            _el("text", "プラン不ー致", 0.1519, 0.6448, 0.2037, 0.0281),
+            _el("text", "PLv 71", 0.5074, 0.6458, 0.1111, 0.0219),
+            _el(filter_kind, filter_text, 0.787, 0.7812, 0.163, 0.025, state="secondary" if filter_kind == "button" else ""),
+            _el("button", "国 編成詳細", 0.0389, 0.8083, 0.2556, 0.0458, state="secondary"),
+            _el("button", "キャンセル", 0.1296, 0.875, 0.35, 0.0604, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=ts,
+        )
+
+    # 1. `scout_scene`: first pass taps `ラ適正` (text) and `プラン適正` (button), second pass fails closed.
+    for fkind, ftext in (("text", "ラ適正"), ("text", "プラン適正"), ("button", "プラン適正")):
+        v = _mismatched_rental_view(fkind, ftext)
+        st = produce.ProduceState(run_id=f"t-rental-filter-{fkind}", idol="葛城リーリヤ【白線】", plan="ロジック")
+        rep1 = produce.scout_scene(v, st, guard=guard)
+        assert rep1["screen"] == "setup_wizard"
+        assert rep1["parsed"]["step"] == "rental_picker"
+        assert rep1["recommendation"]["action"] == "filter_rental_plan"
+        assert rep1["planned_tap"]["label"] == ftext
+        assert rep1["planned_tap"]["point"] == pytest.approx([0.787 + 0.163 / 2, 0.7812 + 0.025 / 2])
+        assert st.setup_rental_filter_toggled is True
+        assert guard.check_tap(v, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+        # Second pass still empty -> fails closed with `stop_no_rental_card`.
+        rep2 = produce.scout_scene(v, st, guard=guard)
+        assert rep2["recommendation"]["action"] == "stop_no_rental_card"
+        assert rep2["planned_tap"] is None
+
+    # 2. `_scout_live_scene`: `_anchored_tap` accepts both `kind="text"` and `kind="button"`.
+    for fkind, ftext in (("text", "ラ適正"), ("button", "プラン適正")):
+        v_live = _mismatched_rental_view(fkind, ftext)
+        st_live = produce.ProduceState(run_id=f"t-rental-live-{fkind}", idol="葛城リーリヤ【白線】", plan="ロジック")
+        r = FakeProduceRun([v_live], data_dir=tmp_path)
+        rep_live = asyncio.run(produce._scout_live_scene(r, v_live, st_live, 0, guard))
+        assert rep_live["recommendation"]["action"] == "filter_rental_plan"
+        assert rep_live["planned_tap"] is not None
+        assert rep_live["planned_tap"]["label"] == ftext
+        assert rep_live["planned_tap"]["point"] == pytest.approx([0.787 + 0.163 / 2, 0.7812 + 0.025 / 2])
+        assert "filter_rental_plan" in produce._MODERATE_SETTLE_ACTIONS
+
+        # Second live pass still empty -> fails closed.
+        rep_live2 = asyncio.run(produce._scout_live_scene(r, v_live, st_live, 0, guard))
+        assert rep_live2["recommendation"]["action"] == "stop_no_rental_card"
+        assert rep_live2["planned_tap"] is None
+
+
 def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advances():
     """Live ADB regression (`adb_step2_support.jpg`): preset `3/20` (`咲季`) has `プラ不一致`
     (`プラン不一致`), dimmed `次へ`, filled `レンタル` badge, and idol header `親愛度 33/37`.

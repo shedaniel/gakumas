@@ -703,6 +703,20 @@ def _find_another_ver_decline_button(v: View) -> El | None:
     return None
 
 
+def _find_rental_plan_filter_el(v: View) -> El | None:
+    """Find the `プラン適正` filter toggle on `rental_picker` (button or text, non-dim)."""
+    for e in v.elements:
+        if e.kind not in ("button", "text") or e.state in ("dim", "disabled"):
+            continue
+        cx, cy = e.centre
+        if cx < 0.65 or not (0.70 <= cy <= 0.85):
+            continue
+        cleaned = re.sub(r"\s+", "", _clean(e.text))
+        if cleaned.endswith("適正") and len(cleaned) <= 8:
+            return e
+    return None
+
+
 def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | None:
     """Derive the next/prev idol tap point on `1.アイドル選択` from detected frame anchors.
 
@@ -2613,6 +2627,7 @@ class ProduceState:
     # loadout winner (or the run keeps the preset as it is, `loadout=keep`).
     slot20_done: dict[str, bool] = field(default_factory=dict)
     setup_rental_picked: bool = False
+    setup_rental_filter_toggled: bool = False
     setup_challenge_items_done: bool = False
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
@@ -3102,6 +3117,7 @@ class ProduceState:
             "final_visit_confirmed": self.final_visit_confirmed,
             "slot20_done": dict(self.slot20_done),
             "setup_rental_picked": self.setup_rental_picked,
+            "setup_rental_filter_toggled": self.setup_rental_filter_toggled,
             "setup_challenge_items_done": self.setup_challenge_items_done,
             "midterm_result": self.midterm_result,
             "final_rank": self.final_rank,
@@ -3197,6 +3213,7 @@ class ProduceState:
             final_visit_confirmed=bool(raw.get("final_visit_confirmed")),
             slot20_done=dict(raw.get("slot20_done") or {}),
             setup_rental_picked=bool(raw.get("setup_rental_picked")),
+            setup_rental_filter_toggled=bool(raw.get("setup_rental_filter_toggled")),
             setup_challenge_items_done=bool(raw.get("setup_challenge_items_done")),
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
@@ -8526,6 +8543,8 @@ def scout_scene(
         step_tag = info.cues[1] if len(info.cues) > 1 else ""
         if step_tag != "step4_confirm":
             st.growth_reading = None  # revisiting support or memory setup invalidates prior totals
+        if step_tag != "rental_picker":
+            st.setup_rental_filter_toggled = False
         joined_wizard = " ".join(_all_texts(v))
         result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
         if step_tag == "another_ver_modal":
@@ -8707,6 +8726,7 @@ def scout_scene(
             result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
             if confirm_ready and confirm_btn is not None:
                 st.setup_rental_picked = False
+                st.setup_rental_filter_toggled = False
                 result["recommendation"] = {"action": "confirm_rental", "step": step_tag}
                 result["planned_tap"] = {
                     "label": confirm_btn.text,
@@ -8727,11 +8747,25 @@ def scout_scene(
                     "reason": f"select top friend rental card ({pick.text})",
                 }
             else:
-                result["recommendation"] = {
-                    "action": "stop_no_rental_card",
-                    "step": step_tag,
-                    "reason": "no friend card of the idol's plan found on screen",
-                }
+                plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
+                if plan_filter_el is not None:
+                    st.setup_rental_filter_toggled = True
+                    result["recommendation"] = {
+                        "action": "filter_rental_plan",
+                        "step": step_tag,
+                        "label": plan_filter_el.text,
+                    }
+                    result["planned_tap"] = {
+                        "label": plan_filter_el.text,
+                        "point": list(plan_filter_el.centre),
+                        "reason": "toggle プラン適正 filter on rental_picker",
+                    }
+                else:
+                    result["recommendation"] = {
+                        "action": "stop_no_rental_card",
+                        "step": step_tag,
+                        "reason": "no friend card of the idol's plan found on screen",
+                    }
             return result
 
         # Steps 1-3: on step2/step3, NEVER tap `おまかせ` or `リセット` (guardrail forbids overwriting
@@ -10346,6 +10380,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "dismiss_another_ver_modal",
     "cancel_setup_picker",
     "open_rental_picker",
+    "filter_rental_plan",
     "select_rental_card",
     "confirm_rental",
     "next_setup_preset",
