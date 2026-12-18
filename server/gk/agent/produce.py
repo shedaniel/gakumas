@@ -5357,43 +5357,62 @@ async def _reread_week_banner(r: Run, v: View, state: ProduceState) -> View:
          and any(k in norm(e.text) for k in ("中間まで", "最終まで"))),
         None,
     )
+    if hdr is None:
+        return v
     shu = next(
         (e for e in v.elements
          if e.kind in ("text", "button") and e.centre[0] < 0.35 and e.centre[1] < 0.15
          and norm(e.text) == "週"),
         None,
     )
-    if hdr is None or shu is None or shu.box[1] < hdr.box[1]:
-        return v
-    x0 = max(0.0, hdr.box[0] - 0.02)
-    y0 = max(0.0, hdr.box[1] + hdr.box[3] - 0.004)
-    x1 = min(0.45, max(hdr.box[0] + hdr.box[2], shu.box[0] + shu.box[2]) + 0.02)
-    y1 = min(0.20, shu.box[1] + shu.box[3] + 0.012)
-    if x1 <= x0 or y1 <= y0:
-        return v
+    combined = shu is None and "週" in norm(hdr.text)
+    if combined:
+        bx, by, bw, bh = hdr.box
+        if bw <= 0 or bh <= 0:
+            return v
+        crop_boxes = [(bx, by + 0.40 * bh, bw, 0.60 * bh), hdr.box]
+        prefix = "最終まで" if "最終まで" in norm(hdr.text) else "中間まで"
+    else:
+        if shu is None or shu.box[1] < hdr.box[1]:
+            return v
+        x0 = max(0.0, hdr.box[0] - 0.02)
+        y0 = max(0.0, hdr.box[1] + hdr.box[3] - 0.004)
+        x1 = min(0.45, max(hdr.box[0] + hdr.box[2], shu.box[0] + shu.box[2]) + 0.02)
+        y1 = min(0.20, shu.box[1] + shu.box[3] + 0.012)
+        if x1 <= x0 or y1 <= y0:
+            return v
+        crop_boxes = [(x0, y0, x1 - x0, y1 - y0)]
+        prefix = ""
     from gk.agent.actions import Failed
     try:
         frame = await r.frame()
     except (Failed, OSError, TimeoutError):
         return v
-    box = (x0, y0, x1 - x0, y1 - y0)
-    for scale in (1, 2):
-        joined = await _reread_crop_text(frame, box, reader, scale=scale)
-        if not joined:
-            continue
-        m = re.search(r"(\d{1,2})\s*週", norm(joined))
-        if not m:
-            continue
-        n = int(m.group(1))
-        if not (1 <= n <= state.total_weeks):
-            continue
-        updated = View(
-            [El("text", box, f"{n}週") if e is shu else e for e in v.elements],
-            v.ts,
-        )
-        updated_ws = parse_week_status(updated, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
-        if updated_ws.week is not None:
-            return updated
+    for box in crop_boxes:
+        for scale in (1, 2):
+            joined = await _reread_crop_text(frame, box, reader, scale=scale)
+            if not joined:
+                continue
+            m = re.search(r"(\d{1,2})\s*週", norm(joined))
+            if not m:
+                continue
+            n = int(m.group(1))
+            if not (1 <= n <= state.total_weeks):
+                continue
+            if combined:
+                updated = View(
+                    [El(e.kind, e.box, f"{prefix} {n}週", e.state, e.badge, e.tile_class) if e is hdr else e
+                     for e in v.elements],
+                    v.ts,
+                )
+            else:
+                updated = View(
+                    [El("text", box, f"{n}週") if e is shu else e for e in v.elements],
+                    v.ts,
+                )
+            updated_ws = parse_week_status(updated, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
+            if updated_ws.week is not None:
+                return updated
     return v
 
 

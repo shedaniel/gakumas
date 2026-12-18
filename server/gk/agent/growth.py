@@ -146,13 +146,20 @@ async def missing_map_stats(run, view, state):
         return {}
     regions = {f"{i}-{scale}-{mask}": (max(0, round(xs[i]-gap*.26)), round(top-gap*.30),
                round(.74*gap), round(.31*gap), scale, mask)
-               for i in absent for scale in (3, 4) for mask in (0, 1)}
+               for i in absent for scale in (2, 3, 4) for mask in (0, 1)}
     raw = await road.ocr_regions(run, frame, regions)
     result = {}
     for i in absent:
-        values = [int(norm(row[0]["text"])) for key, row in raw.items() if key.startswith(f"{i}-")
-                  and len(row) == 1 and re.fullmatch(r"\d{2,4}", norm(row[0]["text"]))
-                  and 0 < int(norm(row[0]["text"])) <= cap]
+        values = []
+        for key, row in raw.items():
+            if not key.startswith(f"{i}-"):
+                continue
+            nums = [
+                int(t) for item in row
+                if re.fullmatch(r"\d{2,4}", t := norm(item["text"])) and 0 < int(t) <= cap
+            ]
+            if len(nums) == 1:
+                values.append(nums[0])
         cur = state.stats.get(AXES[i])
         plausible = [v for v in values if cur is None or v >= cur]
         if len(plausible) >= 2 and len(set(plausible)) == 1:

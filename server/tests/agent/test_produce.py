@@ -11455,3 +11455,87 @@ def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_pa
         row0_var = next(r for r in rep_var["recommendation"]["ranked"] if r["choice_index"] == 0)
         assert row0_var["matched_effect_id"] == expected_id
         assert row0_var["trouble_penalty"] is True
+
+
+def test_week_counter_reread_combined_badge_w12_step88(tmp_path: Path):
+    """Combined top-left badge `最終まで 週` (digit dropped) re-reads `6週` -> W12 and picks a lesson cleanly.
+
+    Uses the exact step-88 live OCR boxes from `20261218-131002-初-legend-葛城リーリヤ_白線_`.
+    """
+    import numpy as np
+
+    v88 = _view(
+        _el("button", "最終まで 週", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 950", 0.6259, 0.0146, 0.3315, 0.0969, state="dim"),
+        _el("button", "ダンスが足りないみたいですね ダンスレッスンがおすすめです", 0.4315, 0.126, 0.4722, 0.0542, state="secondary"),
+        _el("button", "日", 0.213, 0.5323, 0.0519, 0.0292, state="primary"),
+        _el("icon", "423", 0.2593, 0.4729, 0.113, 0.0854),
+        _el("icon", "1468", 0.6296, 0.4583, 0.1667, 0.1062),
+        _el("icon", "P手帳", 0.8222, 0.4844, 0.1296, 0.0896),
+        _el("button", "且y", 0.1796, 0.7333, 0.1889, 0.0938, state="primary"),
+        _el("icon", "Vi.レッスン", 0.6241, 0.751, 0.1963, 0.1073),
+        _el("text", "27/45", 0.4463, 0.0406, 0.1537, 0.0281),
+        _el("text", "180", 0.513, 0.074, 0.0944, 0.0271),
+        _el("text", "56", 0.4889, 0.5281, 0.087, 0.0323),
+        _el("text", "/3000", 0.2537, 0.5583, 0.1074, 0.025),
+        _el("text", "73000", 0.4148, 0.5573, 0.1426, 0.0271),
+        _el("text", "73000", 0.663, 0.5604, 0.0944, 0.0219),
+        _el("text", "18.0%", 0.2296, 0.5854, 0.1296, 0.0219),
+        _el("text", "22.1%", 0.4278, 0.5854, 0.1278, 0.0208),
+        _el("text", "35.2%", 0.6278, 0.5844, 0.1333, 0.0219),
+        _el("text", "行動を選択してください", 0.3426, 0.6646, 0.313, 0.0219),
+        _el("text", "Vo.レッスン", 0.1722, 0.8292, 0.1981, 0.0292),
+        _el("text", "Da.レッスン", 0.3981, 0.8302, 0.2037, 0.0281),
+        produce.El("tile", (0.1685, 0.725, 0.213, 0.1156), "", "", False, "item"),
+        ts=88.0,
+    )
+
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+
+    def _fake_reader(img, *, ocr_only: bool = False):
+        h, w = img.shape[:2]
+        # `_reread_week_banner` crops the lower 60% of the badge (120x53 -> +48px border = 168x101).
+        if h <= 220 and w <= 300:
+            return {"elements": [{"kind": "text", "box": [0.2, 0.2, 0.6, 0.6], "text": "6週"}]}
+        # Shelf-packed canvas from `growth.missing_map_stats` (`road.ocr_regions`): return `456` inside each cell.
+        return {"elements": [{"kind": "text", "box": [0.05, 0.05, 0.1, 0.1], "text": "456"}]}
+
+    async def _frame():
+        return frame
+
+    r = SimpleNamespace(
+        frame=_frame,
+        service=SimpleNamespace(reader=_fake_reader, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    st = produce.ProduceState(
+        run_id="t-w12-week-counter",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        week=11,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=27,
+        max_stamina=45,
+        p_points=180,
+        stats={"vo": 423, "da": 456, "vi": 1468},
+        growth_reading={"source": "week_schedule", "idol_id": "i_card-kllj-3-000", "growth_pct": {"vo": 18.0, "da": 22.1, "vi": 35.2}},
+        terminal_version=0,
+    )
+
+    # 1. `_reread_week_banner` recovers `最終まで 6週` -> `week == 12`, `phase == "final"`.
+    ws_before = produce.parse_week_status(v88, total_weeks=18, midterm_week=10)
+    assert ws_before.week is None
+    updated = asyncio.run(produce._reread_week_banner(r, v88, st))
+    ws_after = produce.parse_week_status(updated, total_weeks=18, midterm_week=10)
+    assert ws_after.week == 12
+    assert ws_after.weeks_remaining == 6
+    assert ws_after.phase == "final"
+
+    # 2. `_scout_live_scene` advances `state.week` from 11 -> 12 and plans a W12 lesson tap.
+    guard = ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(r, v88, st, 0, guard))
+    assert st.week == 12
+    assert rep["screen"] == "week_schedule"
+    assert rep["recommendation"]["kind"] == "lesson"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] in ("Vo.レッスン", "Da.レッスン", "Vi.レッスン")
