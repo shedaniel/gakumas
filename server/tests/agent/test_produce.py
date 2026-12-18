@@ -7187,7 +7187,7 @@ def test_step1_idol_header_parsing_separate_bracketed_card_and_character_boxes()
     assert st_auto.plan == "ロジック"
     assert st_auto.specialty == "やる気"
     assert st_auto.family == "card_play_aggressive"
-    assert "目線の基本" in st_auto.deck
+    assert "距離感の基本" in st_auto.deck
     assert "カエル印の扇風機" in st_auto.items
     assert rep["recommendation"]["action"] == "setup_next"
     assert rep["planned_tap"]["label"] == "次へ"
@@ -7222,7 +7222,7 @@ def test_step1_idol_steps_next_idol_instead_of_falling_through_to_next():
     assert rep2["planned_tap"]["label"] == "次へ"
     assert st_bare.plan == "ロジック"
     assert st_bare.specialty == "やる気"
-    assert "目線の基本" in st_bare.deck
+    assert "距離感の基本" in st_bare.deck
     assert "カエル印の扇風機" in st_bare.items
     assert "ゲーセンの戦利品" not in st_bare.items
 
