@@ -19,7 +19,7 @@ Read the [third Agitato campaign review](agitato-third-review.md) for the SS+ re
 ## Recent Produce milestones (Waves 14C–15)
 
 - **Wave 14C Agitato (`葛城リーリヤ【Agitato】`, Sense):** Completed **`SS 16,031`** in **89.3 min** active time (**1.36×** faster overall), with a **3.11× Battle OCR speedup** (`1,045 s → 336 s`), campaign interruptions reduced **`36 → 24`**, and Dynamic-K W18 forecast **`16,375`** vs actual **`16,031`** (`dynamic_stat_plan_k` kept `false` on CRN evidence; see [agitato-simulator.md](agitato-simulator.md#wave-14c-agitato-benchmark--wave-15-first-logic-白線-milestone)).
-- **Wave 15 First Logic run (`葛城リーリヤ【白線】`, `初` Legend, `好印象`):** Completed **`SS 16,543`** (Midterm 1st **`49,928 Pt`**, Final 3rd **`207,781 Pt`** with **`0` in-battle interruptions**, final stats **`Vo 1,309 / Da 832 / Vi 2,820`**, **`0` deck/item retries**), and auto-picked Memory B via the `ステージ` tiebreaker (**`514.6 vs 274.8`**).
+- **Wave 15 First Logic run (`葛城リーリヤ【白線】`, `初` Legend, `好印象`):** Completed **`SS 16,543`** (Midterm 1st **`49,928 Pt`**, Final 3rd **`207,781 Pt`** with **`0` in-battle interruptions and `0` deck/item retries in the W18 Final Exam** after W10–W14 fixes landed, final stats **`Vo 1,309 / Da 832 / Vi 2,820`**), and auto-picked Memory B via the `ステージ` tiebreaker (**`514.6 vs 274.8`**).
 
 ## Which decisions still rely on estimates?
 
