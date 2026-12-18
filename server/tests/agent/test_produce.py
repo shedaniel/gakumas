@@ -10773,6 +10773,129 @@ def test_odekake_selected_drink_pick_and_standalone_drink_reveal(tmp_path: Path)
     assert "リカバリドリンク" in st_live.drinks
 
 
+def test_resume_campaign_verifies_standalone_drink_reveal_after_legacy_receive(tmp_path: Path):
+    """Live regression (`20261218-104532` resume): parent campaign had step 80 `select_drink`
+    (`リカバリドリンク`), step 81 legacy `card_pick`/`confirm_card` (`受け取る`), and steps 82–91
+    `unknown`. Resuming onto `frame_step91` (`ザリカバリドリンク` + `体力回復6`) must pass startup
+    receipt verification, dismiss the banner cleanly, and record `リカバリドリンク` — while an
+    unmatched drink still halts safely with `unverified receipt`."""
+    origin_id = "20261218-104532-test-origin"
+    parent_state = produce.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=3,
+        stamina=45,
+        max_stamina=45,
+        p_points=0,
+        stats={"vo": 145, "da": 152, "vi": 498},
+        drinks=["ブーストエキス"],
+        campaign_origin=origin_id,
+        history=[
+            {
+                "ts": 80.0,
+                "step": 80,
+                "week": 3,
+                "screen": "drink_pick",
+                "dry_run": False,
+                "recommendation": {"action": "select_drink", "pick": "リカバリドリンク"},
+                "planned_tap": {"label": "リカバリドリンク", "point": [0.3083, 0.6906]},
+            },
+            {
+                "ts": 81.0,
+                "step": 81,
+                "week": 3,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"action": "confirm_card", "pick": None},
+                "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+            },
+            {
+                "ts": 82.0,
+                "step": 82,
+                "week": 3,
+                "screen": "unknown",
+                "dry_run": False,
+                "recommendation": None,
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(tmp_path, parent_state)
+
+    v_step91 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "体力回復6", 0.1796, 0.7125, 0.1704, 0.0281),
+        _el("text", "ザリカバリドリンク", 0.3444, 0.6646, 0.3222, 0.0312),
+        _el("text", "45/45", 0.4463, 0.0479, 0.1537, 0.0302),
+        _el("text", "お節介かもしれませんけど·", 0.1037, 0.7625, 0.4593, 0.0271),
+        _el("text", "元気でいてほしいですから。", 0.1037, 0.7937, 0.4685, 0.024),
+        El("tile", (0.4426, 0.5135, 0.1148, 0.0917), "", tile_class="item"),
+        ts=91.0,
+    )
+    v_done = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+        ts=92.0,
+    )
+    r = FakeProduceRun(
+        [v_step91, v_done],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "resume_campaign": origin_id, "max_steps": "5"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "unverified receipt" not in summary
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["ザリカバリドリンク"]
+
+    # Unmatched drink (`select_drink` was a different drink) must STILL halt with `unverified receipt`.
+    bad_dir = tmp_path / "mismatch"
+    bad_id = "20261218-104532-bad-origin"
+    bad_parent = produce.ProduceState(
+        run_id=bad_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=3,
+        drinks=["ブーストエキス"],
+        campaign_origin=bad_id,
+        history=[
+            {
+                "ts": 80.0,
+                "step": 80,
+                "week": 3,
+                "screen": "drink_pick",
+                "dry_run": False,
+                "recommendation": {"action": "select_drink", "pick": "厳選初星ブレンド"},
+                "planned_tap": {"label": "厳選初星ブレンド", "point": [0.6926, 0.6917]},
+            },
+            {
+                "ts": 81.0,
+                "step": 81,
+                "week": 3,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"action": "confirm_card", "pick": None},
+                "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+            },
+        ],
+    )
+    produce.save_run(bad_dir, bad_parent)
+    r_bad = FakeProduceRun(
+        [v_step91],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "resume_campaign": bad_id, "max_steps": "5"},
+        data_dir=bad_dir,
+    )
+    bad_summary = asyncio.run(produce.produce_play(r_bad))
+    assert "unverified receipt" in bad_summary
+    assert r_bad.taps == []
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line

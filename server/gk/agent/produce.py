@@ -5706,6 +5706,46 @@ def _standalone_drink_reveal(v: View) -> tuple[El, str] | None:
     return title, name
 
 
+def _selected_drink_receive_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
+    """Verify a standalone P-drink reveal on resume against trailing `select_drink` + `受け取る` history."""
+    reveal = _standalone_drink_reveal(v)
+    if reveal is None:
+        return None
+    title, name = reveal
+    confirm_ev = _last_reward_input(state)
+    if not confirm_ev:
+        return None
+    c_rec = confirm_ev.get("recommendation") or {}
+    c_tap = confirm_ev.get("planned_tap") or {}
+    if (
+        confirm_ev.get("week") != state.week
+        or not confirm_ev.get("ts")
+        or confirm_ev["ts"] >= v.ts
+        or _clean(str(c_tap.get("label") or "")) != "受け取る"
+        or c_rec.get("action") not in ("confirm_drink", "confirm_card")
+    ):
+        return None
+    events = [*state.prior_history, *state.history]
+    try:
+        idx = len(events) - 1 - next(i for i, e in enumerate(reversed(events)) if e is confirm_ev)
+    except StopIteration:
+        return None
+    for prev in reversed(events[:idx]):
+        if prev.get("week") != state.week or prev.get("dry_run"):
+            return None
+        if not prev.get("planned_tap"):
+            if prev.get("screen") in ("unknown", "drink_pick"):
+                continue
+            return None
+        p_rec = prev.get("recommendation") or {}
+        if prev.get("screen") == "drink_pick" and p_rec.get("action") == "select_drink":
+            picked = resolve.rules_canonical("drink", str(p_rec.get("pick") or ""))
+            if picked == name:
+                return title, name
+        return None
+    return None
+
+
 def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
     """A just-confirmed drink can cover dialogue before the map opens."""
     if (v.dialog or not state.campaign_origin or
@@ -12401,6 +12441,7 @@ async def produce_play(r: Run) -> str:
                             return bool(
                                 _lesson_drink_receipt(view, state)
                                 or _accepted_drink_receipt(view, state)
+                                or _selected_drink_receive_receipt(view, state)
                                 or _single_card_reveal(view, state)
                             )
                         if not _matched_receipt(first_view) and not dry_run and _last_reward_input(state):
