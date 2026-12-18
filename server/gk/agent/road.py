@@ -1684,9 +1684,19 @@ async def _read_statuses(r: Run) -> dict[str, dict] | None:
     close = await _wait_round_x(r, shown=True, limit=2.5)
     if close is None:
         return None
+    scroll_at = (close[0], round(.62 * close[1]))
+    # Tapping a lower status diamond (or catching a recycled ScrollRect before reset)
+    # opens the list scrolled past top entries like 好調/集中; reset to top before scanning.
+    if hasattr(r, "wheel"):
+        f_before = await r.frame() if (_is_adb(r) and hasattr(r, "frame")) else None
+        await r.wheel(*scroll_at, -30)
+        if _is_adb(r) and hasattr(r, "frame"):
+            await _wait_scroll_frame(r, f_before, notches=-30, scroll_wait=0.85, expect_change=False)
+        else:
+            await nap(r, 0.25)
     # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
     # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
-    pages = await read_popup_texts(r, 5, (close[0], round(.62 * close[1])), to_end=True)
+    pages = await read_popup_texts(r, 6, scroll_at, to_end=True)
     await close_popup(r)
     found = parse_statuses(pages)
     await corroborate_statuses(r, frame, found)

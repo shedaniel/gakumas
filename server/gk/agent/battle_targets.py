@@ -73,7 +73,9 @@ def status(frame: np.ndarray) -> tuple[int, int] | None:
             and baseline+.48*side < (cy := j+side//2) < baseline+8*side]
     if not hits:
         return None
-    return max(hits, key=lambda hit: hit[2])[:2]
+    top_y = min(hit[1] for hit in hits)
+    top_band = [hit for hit in hits if hit[1] <= top_y + 0.5 * side]
+    return max(top_band, key=lambda hit: hit[2])[:2]
 
 
 def tooltip(frame: np.ndarray) -> tuple[int, int, int, int] | None:
