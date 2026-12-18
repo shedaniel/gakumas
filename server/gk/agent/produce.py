@@ -5668,6 +5668,44 @@ def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) 
     return None
 
 
+def _standalone_drink_reveal(v: View) -> tuple[El, str] | None:
+    """Detect a standalone P-drink acquisition reveal banner (name + exact rule text) over in-produce dialogue."""
+    if (
+        v.dialog
+        or any(
+            any(word in _clean(e.text) for word in ("使う", "選択", "決定", "キャンセル", "受け取", "交換", "捨てる", "再抽選", "獲得Pポ"))
+            for e in v.elements
+        )
+    ):
+        return None
+    has_produce_hud = any(
+        "中間まで" in e.text
+        or "最終まで" in e.text
+        or any(k in _clean(e.text) for k in ("審査基準", "審查基準", "審査基准", "審查基准"))
+        or norm(e.text) in ("授業", "おでかけ", "特別指導", "相談", "活動支給", "差し入れ")
+        or (e.centre[1] < 0.15 and "レッスン" in norm(e.text))
+        for e in v.elements
+    )
+    if not has_produce_hud:
+        return None
+    from gk.agent import supply
+
+    titles = [
+        (el, name)
+        for el, name in supply.drink_titles([e for e in v.elements if e.kind in ("text", "button")], v.all("text"))
+        if el.state not in ("dim", "disabled") and 0.45 <= el.centre[1] <= 0.78
+    ]
+    if len(titles) != 1:
+        return None
+    title, name = titles[0]
+    effect = rulelang.drink_db()[name].get("source_text", [])
+    if not effect or any(e != title and e.state == "primary" for e in v.all("button")):
+        return None
+    if not supply.drink_effects(v.elements, title, effect):
+        return None
+    return title, name
+
+
 def _accepted_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
     """A just-confirmed drink can cover dialogue before the map opens."""
     if (v.dialog or not state.campaign_origin or
@@ -6489,6 +6527,21 @@ def scout_scene(
             return result
         if info.kind in ("event_choice", "unknown") and (reveal_res := _confirmed_card_reveal_result(v, st, result)):
             return reveal_res
+        if info.kind in ("event_choice", "unknown") and (drink_reveal := _standalone_drink_reveal(v)):
+            title, name = drink_reveal
+            if state is not None and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                st.drinks.append(name)
+            result.update(
+                screen="popup_reward",
+                parsed={"drink": name},
+                recommendation={"action": "dismiss_popup", "drink": name},
+                planned_tap={
+                    "label": title.text,
+                    "point": list(title.centre),
+                    "reason": f"dismiss P-drink acquisition reveal ({name})",
+                },
+            )
+            return result
 
     if info.kind == "week_schedule":
         prev_week = st.week

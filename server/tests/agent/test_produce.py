@@ -10704,6 +10704,75 @@ def test_wide_dim_speaker_nameplate_never_misclassifies_as_event_choice():
     assert rep["planned_tap"]["label"] == "早送り"
 
 
+def test_odekake_selected_drink_pick_and_standalone_drink_reveal(tmp_path: Path):
+    """Live regression (`20261218-104532` steps 81 & 82–91 / `frame_step91.jpg`):
+    1) Step 81: selected `drink_pick` (`リカバリドリンク` + `厳選初星ブレンド` + enabled `受け取る`)
+       must classify as `drink_pick` (NOT `card_pick` via `受け取る...ド...選` false match) and
+       confirm via `confirm_drink`.
+    2) Step 91: standalone P-drink acquisition reveal banner (`ザリカバリドリンク` + `体力回復6`
+       over `おでかけ` dialogue) must resolve to `popup_reward` (`リカバリドリンク`), record the
+       drink, and emit an anchored `planned_tap` on `ザリカバリドリンク` in both `scout_scene` and
+       `_scout_live_scene` even on a fresh resume with no prior `confirm_drink` history."""
+    guard = ProduceGuard()
+
+    # 1. Exact Step 81 OCR + tile elements.
+    v_step81 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "受け取る", 0.3222, 0.825, 0.3556, 0.0594, state="primary"),
+        _el("text", "45/45", 0.45, 0.0479, 0.15, 0.0302),
+        _el("text", "リカバリドリンク", 0.337, 0.3885, 0.3241, 0.0281),
+        _el("text", "NEW", 0.6389, 0.6198, 0.1037, 0.0271),
+        El("tile", (0.4111, 0.6406, 0.1778, 0.1), "初星ホエイプロテイン", tile_class="drink"),
+        El("tile", (0.2185, 0.6406, 0.1796, 0.1), "リカバリドリンク", tile_class="drink"),
+        El("tile", (0.6037, 0.6417, 0.1778, 0.1), "厳選初星ブレンド", tile_class="drink"),
+        ts=81.0,
+    )
+    assert produce.classify_produce_screen(v_step81, guard=guard) == "drink_pick"
+
+    # 2. Exact Step 91 OCR + tile elements (fresh state with NO prior `confirm_drink` history).
+    v_step91 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "体力回復6", 0.1796, 0.7125, 0.1704, 0.0281),
+        _el("text", "ザリカバリドリンク", 0.3444, 0.6646, 0.3222, 0.0312),
+        _el("text", "45/45", 0.4463, 0.0479, 0.1537, 0.0302),
+        _el("text", "お節介かもしれませんけど·", 0.1037, 0.7625, 0.4593, 0.0271),
+        _el("text", "……", 0.5426, 0.7667, 0.087, 0.0177),
+        _el("text", "元気でいてほしいですから。", 0.1037, 0.7937, 0.4685, 0.024),
+        El("tile", (0.4426, 0.5135, 0.1148, 0.0917), "", tile_class="item"),
+        ts=91.0,
+    )
+    st = produce.ProduceState(
+        run_id="t-odekake-drink-reveal",
+        idol="葛城リーリヤ【白線】",
+        week=3,
+        drinks=["ブーストエキス"],
+    )
+    rep = produce.scout_scene(v_step91, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "リカバリドリンク"}
+    assert rep["planned_tap"]["label"] == "ザリカバリドリンク"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.3444 + 0.3222 / 2, 0.6646 + 0.0312 / 2])
+    assert "リカバリドリンク" in st.drinks
+    assert guard.check_tap(v_step91, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    st_live = produce.ProduceState(
+        run_id="t-odekake-drink-reveal-live",
+        idol="葛城リーリヤ【白線】",
+        week=3,
+        drinks=["ブーストエキス"],
+    )
+    r = FakeProduceRun([v_step91], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r, v_step91, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"] == {"action": "dismiss_popup", "drink": "リカバリドリンク"}
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "ザリカバリドリンク"
+    assert rep_live["planned_tap"]["point"] == pytest.approx([0.3444 + 0.3222 / 2, 0.6646 + 0.0312 / 2])
+    assert "リカバリドリンク" in st_live.drinks
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line

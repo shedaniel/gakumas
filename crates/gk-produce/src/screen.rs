@@ -5777,6 +5777,21 @@ pub fn inspect_produce_screen(
             "P-drink pick".to_string(),
         );
     }
+    if receive_btn.is_some() && !has_card_chrome {
+        let dp_recv = parse_drink_offers(items, catalog);
+        if !dp_recv.candidates.is_empty() || (dp_recv.selected_name.is_some() && !dp_recv.is_pitem) {
+            let cp_recv = parse_card_offers(items, catalog);
+            if cp_recv.candidates.is_empty() && cp_recv.selected_name.is_none() {
+                return make_screen_info(
+                    ScreenKind::DrinkPick,
+                    danger,
+                    opts.in_consult,
+                    vec!["受け取る+drink".to_string()],
+                    "P-drink pick".to_string(),
+                );
+            }
+        }
+    }
 
     // 10. Card pick modal.
     const CARD_PICK_WORDS: &[&str] = &[
