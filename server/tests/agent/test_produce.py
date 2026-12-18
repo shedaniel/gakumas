@@ -10596,6 +10596,82 @@ def test_popup_reward_memory_card_unmatched_tile_and_icon_prefix(tmp_path: Path)
     assert rep_live["planned_tap"]["point"] == pytest.approx([0.4222 + 0.3185 / 2, 0.3312 + 0.0375 / 2])
 
 
+def test_card_pick_stale_reroll_modal_cancels_safely_and_holds_pre_modal_frame(tmp_path: Path):
+    """Live regression (`20261218-102030` steps 9–14):
+    1) A stale `スキルカード再抽選確認` modal with no fresh `pending_reroll` cancels via `キャンセル`
+       (never `再抽選する`) in both `scout_scene` and `_scout_live_scene`.
+    2) A stale pre-modal `card_pick` frame right after `reroll_offer` with unchanged `rerolls_left`
+       holds `wait_reroll` and preserves `pending_reroll` until the modal appears.
+    3) Both `reroll_offer` and `cancel_reroll` use `SETTLE_MODERATE_S`."""
+    guard = ProduceGuard()
+
+    def _step14_reroll_modal(*, cancel_state: str = "secondary", ts: float = 101.2) -> View:
+        return _view(
+            _el("button", "80", 0.3907, 0.0938, 0.2204, 0.0365, state="dim"),
+            _el("button", "スキルカード再抽選確認", 0.037, 0.4938, 0.7667, 0.049, state="dim"),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state=cancel_state),
+            _el("button", "再抽選する", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+            _el("text", "40/45", 0.413, 0.0615, 0.1852, 0.0302),
+            _el("text", "獲得可能なスキルカードの候補を再抽選しますか?", 0.0852, 0.5719, 0.7667, 0.0208),
+            _el("text", "再抽選可能回数", 0.0833, 0.6917, 0.213, 0.024),
+            _el("text", "プロデュース中にあと4回", 0.4148, 0.6937, 0.3852, 0.0177),
+            ts=ts,
+        )
+
+    # 1. Stale modal (no fresh reroll request): taps `キャンセル`, never `再抽選する`.
+    v_modal = _step14_reroll_modal(ts=200.0)
+    st = produce.ProduceState(run_id="t-stale-reroll", idol="葛城リーリヤ【白線】", week=1)
+    rep = produce.scout_scene(v_modal, st, guard=guard)
+    assert rep["screen"] == "card_pick"
+    assert rep["recommendation"]["action"] == "cancel_reroll"
+    assert rep["planned_tap"]["label"] == "キャンセル"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.1259 + 0.3556 / 2, 0.875 + 0.0625 / 2])
+    assert guard.check_tap(v_modal, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    r = FakeProduceRun([v_modal], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r, v_modal, st, 0, guard))
+    assert rep_live["recommendation"]["action"] == "cancel_reroll"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "キャンセル"
+    assert rep_live["planned_tap"]["point"] == pytest.approx([0.1259 + 0.3556 / 2, 0.875 + 0.0625 / 2])
+
+    # If `キャンセル` is dimmed, fail closed (`wait_reroll`, `planned_tap: None`), never tap `再抽選する`.
+    v_dim = _step14_reroll_modal(cancel_state="dim", ts=201.0)
+    rep_dim = produce.scout_scene(v_dim, st, guard=guard)
+    assert rep_dim["recommendation"]["action"] == "wait_reroll"
+    assert rep_dim["planned_tap"] is None
+
+    # 2. Stale pre-modal `card_pick` frame 0.6s after `reroll_offer` with unchanged `あと4回`:
+    # preserves `pending_reroll` and waits, then confirms `再抽選する` once the modal appears.
+    v_pre_modal = _view(
+        _el("text", "スキルカードを選んでください", 0.25, 0.25, 0.50, 0.03),
+        _el("button", "止められない想い", 0.35, 0.60, 0.30, 0.14, state="secondary"),
+        _el("button", "受け取る", 0.35, 0.84, 0.30, 0.06, state="dim"),
+        _el("button", "再抽選", 0.78, 0.83, 0.14, 0.05, state="secondary"),
+        _el("text", "あと4回", 0.78, 0.80, 0.12, 0.025),
+        ts=100.6,
+    )
+    st_pending = produce.ProduceState(
+        run_id="t-reroll-hold",
+        idol="葛城リーリヤ【白線】",
+        week=1,
+        pending_reroll=(100.0, 4),
+    )
+    rep_hold = produce.scout_scene(v_pre_modal, st_pending, guard=guard)
+    assert rep_hold["recommendation"]["action"] == "wait_reroll"
+    assert rep_hold["planned_tap"] is None
+    assert st_pending.pending_reroll == (100.0, 4)
+
+    # Next frame: modal arrives at t=101.2 -> `pending_reroll` is still intact -> confirms `再抽選する`.
+    rep_confirm = produce.scout_scene(_step14_reroll_modal(ts=101.2), st_pending, guard=guard)
+    assert rep_confirm["recommendation"]["action"] == "confirm_reroll"
+    assert rep_confirm["planned_tap"]["label"] == "再抽選する"
+
+    # 3. Settle timing: `reroll_offer` and `cancel_reroll` both use `SETTLE_MODERATE_S`.
+    assert produce._post_tap_settle_s("card_pick", {"action": "reroll_offer"}, {"label": "再抽選"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("card_pick", {"action": "cancel_reroll"}, {"label": "キャンセル"}) == produce.SETTLE_MODERATE_S
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line

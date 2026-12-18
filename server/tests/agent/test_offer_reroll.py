@@ -170,16 +170,22 @@ def test_reroll_confirmation_needs_two_matching_counts(count, extra, expected):
     assert report["screen"] == "card_pick"
     assert report["planned_tap"]["label"] == expected
     assert st.pending_reroll is None
-    assert produce.scout_scene(frame, st)["planned_tap"] is None
+    second = produce.scout_scene(frame, st)
+    assert second["recommendation"]["action"] == "cancel_reroll"
+    assert second["planned_tap"]["label"] == "X キャンセル"
 
 
 def test_reroll_token_never_survives_stale_or_intervening_scene():
     for ts in (9., 10., 26.):
         st = produce.ProduceState(run_id="rr", pending_reroll=(10., 5))
-        assert produce.scout_scene(_reroll_dialog(_el("text", "あと5回", .4, .5), ts=ts), st)["planned_tap"] is None
+        rep = produce.scout_scene(_reroll_dialog(_el("text", "あと5回", .4, .5), ts=ts), st)
+        assert rep["recommendation"]["action"] == "cancel_reroll"
+        assert rep["planned_tap"]["label"] == "X キャンセル"
     st = produce.ProduceState(run_id="rr", pending_reroll=(10., 5))
     produce.scout_scene(_view(_el("text", "NOW LOADING", .3, .5), ts=10.5), st)
-    assert produce.scout_scene(_reroll_dialog(_el("text", "あと5回", .4, .5)), st)["planned_tap"] is None
+    rep_after = produce.scout_scene(_reroll_dialog(_el("text", "あと5回", .4, .5)), st)
+    assert rep_after["recommendation"]["action"] == "cancel_reroll"
+    assert rep_after["planned_tap"]["label"] == "X キャンセル"
 
 
 def test_guarded_reroll_confirmation_checks_modal_then_caps_page(tmp_path, monkeypatch):

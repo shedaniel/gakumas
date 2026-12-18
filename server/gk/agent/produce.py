@@ -6731,14 +6731,30 @@ def scout_scene(
             result.update(screen="popup_reward", recommendation={"action": "wait_reward_transition"})
             return result
         if "reroll_confirm" in info.cues:
-            # An intervening scene, duplicate/stale frame or resumed session cannot authorize a tap.
+            # An intervening scene, duplicate/stale frame or resumed session cannot authorize
+            # confirming a reroll (`再抽選する`), so safely cancel back to the card offers.
             if not pending_reroll or not 0 < v.ts - pending_reroll[0] <= 15:
+                cancel_controls = [
+                    e for e in v.elements
+                    if e.kind == "button"
+                    and e.state not in ("dim", "disabled")
+                    and _clean(e.text) in _REROLL_CANCEL_LABELS
+                ]
+                if len(cancel_controls) == 1:
+                    el = cancel_controls[0]
+                    result["recommendation"] = {"action": "cancel_reroll", "reason": "no fresh reroll request"}
+                    result["planned_tap"] = {
+                        "label": el.text,
+                        "point": list(el.centre),
+                        "reason": "cancel stale skill card reroll modal (no fresh reroll request)",
+                    }
+                    return result
                 result["recommendation"] = {"action": "wait_reroll", "reason": "no fresh reroll request"}
                 return result
             count = pending_reroll[1]
             allowed = (count is not None and count > 0 and offer_reroll_enabled()
                        and card_reroll_allowed(v, prior_count=count)[0])
-            labels = ("再抽選する",) if allowed else ("キャンセル", "Xキャンセル", "×キャンセル", "メキャンセル")
+            labels = ("再抽選する",) if allowed else _REROLL_CANCEL_LABELS
             controls = [e for e in v.elements if e.kind == "button" and e.state != "dim" and _clean(e.text) in labels]
             result["recommendation"] = {"action": "confirm_reroll" if allowed else "cancel_reroll",
                                         "prior_count": count}
@@ -6753,6 +6769,17 @@ def scout_scene(
             return result
         cp = parse_card_offers(v)
         result["parsed"] = cp.to_dict()
+        # Hold briefly for the `スキルカード再抽選確認` modal when a stale pre-modal `card_pick`
+        # frame arrives right after tapping `再抽選` with unchanged `rerolls_left`.
+        if (
+            pending_reroll is not None
+            and 0 < v.ts - pending_reroll[0] <= 2.5
+            and pending_reroll[1] is not None
+            and cp.rerolls_left == pending_reroll[1]
+        ):
+            st.pending_reroll = pending_reroll
+            result["recommendation"] = {"action": "wait_reroll", "reason": "awaiting reroll confirm modal"}
+            return result
         if reveal_res := _confirmed_card_reveal_result(v, st, result, cp):
             return reveal_res
         if legend := legend_reward.card_grid(v, st, cp, result, deals):
@@ -11606,6 +11633,8 @@ def _unconfirmed_reroll_offer(state: ProduceState) -> dict[str, Any] | None:
         rec = event.get("recommendation") or {}
         tap = event.get("planned_tap")
         if event.get("screen") == "card_pick" and rec.get("action") == "wait_reroll" and not tap:
+            continue
+        if event.get("screen") == "card_pick" and rec.get("action") == "select_card":
             continue
         if (
             event.get("screen") == "card_pick"
