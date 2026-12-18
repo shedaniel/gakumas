@@ -116,6 +116,16 @@ def battle_reduced_stamina(name, record, text):
     return val if 0 <= val < base else None
 
 
+def is_title_cost_badge(text: str, cx: float, left: float, width: float) -> bool:
+    """Top-right resource cost badge (icon glyph like '?' + '-N' number) sits far off-centre in the title band.
+    Never strips '+'/'++' training suffixes or Japanese title text."""
+    token = norm(text)
+    dx = cx - (left + width / 2)
+    if re.fullmatch(r"[+\-−ー]?\d+", token) and abs(dx) > .30 * width:
+        return True
+    return dx > .30 * width and bool(re.fullmatch(r"[?？!！\-−ーA-Za-z]{1,2}", token))
+
+
 def preview_copy(frame, view, x, name, record, evidence=None):
     """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
     from gk.agent import road
@@ -151,9 +161,7 @@ def preview_copy(frame, view, x, name, record, evidence=None):
         if not left < cx < left+width or not top < cy < top+height:
             continue
         if cy < top + .10*width:
-            # Top-right resource cost badge (e.g. "2", "-2") sits far off-centre in the title band.
-            if (re.fullmatch(r"[+\-−ー]?\d+", norm(e.text))
-                    and abs(cx - (left + width / 2)) > .30 * width):
+            if is_title_cost_badge(e.text, cx, left, width):
                 continue
             titles.append(resolve.card_key(e.text))
         elif norm(e.text).lower() not in ("mental", "active", "trouble", "↓"):

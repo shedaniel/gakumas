@@ -3988,6 +3988,7 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
     (a crop of the frame, one OCR call) and return (lift_verdict, the title read). Returns no sooner than
     TAP_GAP after the tap, the old wait between the two taps, so the playing tap comes no earlier than it did;
     a read still running at LIFT_WAIT is left to finish unused ("unknown")."""
+    from gk.agent import trained_hand
     from gk.agent.actions import Failed
 
     try:
@@ -4029,7 +4030,11 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
     if task is not None:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, LIFT_WAIT - (time.monotonic() - t0)))
         if task in done and task.exception() is None:  # the title line only, not 「Mental」 under it
-            title = "".join(e["text"] for e in task.result()["title"] if e["box"][1] + e["box"][3] / 2 < top + .08 * width)
+            title = "".join(
+                e["text"] for e in task.result()["title"]
+                if e["box"][1] + e["box"][3] / 2 < top + .08 * width
+                and not trained_hand.is_title_cost_badge(e["text"], e["box"][0] + e["box"][2] / 2, left, width)
+            )
         elif task not in done:
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
     if (rest := TAP_GAP - (time.monotonic() - t0)) > 0:
@@ -4626,135 +4631,146 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     prior_rejected = False
     if checks is None:
         checks = Counter()
+    skip_missing = False
+    skip_checked = False
     if prior is None and hasattr(r, "frame") and time.time() < end:
         f0 = await r.frame()
         if isinstance(f0, np.ndarray) and f0.ndim == 3 and getattr(r, "_skip_local_trusted", None) is not False:
             if not _skip_visible(r, f0):
                 if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
                     await _wait_hand_still(r)
+                else:
+                    skip_checked = True
             else:
                 await _wait_hand_still(r, initial=f0)
     while time.time() < end:
-        hud = await read_hud(r, names)
-        checks[hud.get("slot_source", "unlocated")] += 1
-        checks["roi_ms"] += hud.get("roi_ms", 0)
-        checks["scene_ms"] += hud.get("scene_ms", 0)
-        if prior is not None:
-            if corroborated_hud(prior, hud):
-                checks["post_status_match"] += 1
-                return counted(dict(hud, double_checked=True), [hud])
-            prior = None  # any uncertainty requires the usual independent checks
-            prior_rejected = True
-        if hud.get("lesson_dial") and hud["skip"]:
-            if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
-                    or (hud["score"] is None and not (hud["select"] and hud.get("preview_left") is not None
-                        and hud.get("before_left") is None)) or (not hud["select"] and (
-                        hud["hp"] is None or hud["hp"] > (r.road_lesson.get("max_stamina") or 99)))):
-                last, loose = None, []
-                await nap(r, 0.18)
-                continue
-            observation = (hud["turns_left"], hud["score"])
-            # A selected preview can hide CLEAR/PERFECT and includes pending costs.
-            # Require the same turn and pre-play countdown, then trust two stable
-            # unselected reads of the actual goal, score and resources.
-            if preview is not None and (preview[0] != observation[0] or
-                    (not hud["select"] and preview_score is not None and preview_score != hud["score"]) or (
-                    not hud["select"] and preview[1] is not None
-                    and not any(target and target - observation[1] == preview[1]
-                                for target in (r.road_lesson.get("clear_score"),
-                                               r.road_lesson.get("perfect_score"))))):
-                from gk.agent.actions import Failed
-
-                raise Failed(f"lesson HUD disagrees after deselection: {preview} vs {observation}")
-            if hud["select"] or _has_lifted_ui(hud.get("frame")):
-                if preview is not None:
+        if skip_missing:
+            skip_missing = False
+            last, loose = None, []
+            hud = None
+        else:
+            hud = await read_hud(r, names)
+            checks[hud.get("slot_source", "unlocated")] += 1
+            checks["roi_ms"] += hud.get("roi_ms", 0)
+            checks["scene_ms"] += hud.get("scene_ms", 0)
+            if prior is not None:
+                if corroborated_hud(prior, hud):
+                    checks["post_status_match"] += 1
+                    return counted(dict(hud, double_checked=True), [hud])
+                prior = None  # any uncertainty requires the usual independent checks
+                prior_rejected = True
+            if hud.get("lesson_dial") and hud["skip"]:
+                if (not hud["turns_left"] or hud["turns_left"] > (r.road_lesson.get("turns") or 8)
+                        or (hud["score"] is None and not (hud["select"] and hud.get("preview_left") is not None
+                            and hud.get("before_left") is None)) or (not hud["select"] and (
+                            hud["hp"] is None or hud["hp"] > (r.road_lesson.get("max_stamina") or 99)))):
+                    last, loose = None, []
                     await nap(r, 0.18)
                     continue
+                observation = (hud["turns_left"], hud["score"])
+                # A selected preview can hide CLEAR/PERFECT and includes pending costs.
+                # Require the same turn and pre-play countdown, then trust two stable
+                # unselected reads of the actual goal, score and resources.
+                if preview is not None and (preview[0] != observation[0] or
+                        (not hud["select"] and preview_score is not None and preview_score != hud["score"]) or (
+                        not hud["select"] and preview[1] is not None
+                        and not any(target and target - observation[1] == preview[1]
+                                    for target in (r.road_lesson.get("clear_score"),
+                                                   r.road_lesson.get("perfect_score"))))):
+                    from gk.agent.actions import Failed
+
+                    raise Failed(f"lesson HUD disagrees after deselection: {preview} vs {observation}")
+                if hud["select"] or _has_lifted_ui(hud.get("frame")):
+                    if preview is not None:
+                        await nap(r, 0.18)
+                        continue
+                    if not hud.get("deselect"):
+                        from gk.agent.actions import Failed
+
+                        raise Failed("missing stage anchor for deselection")
+                    preview = (observation[0], hud.get("before_left"))
+                    # "score" already excludes the pending effect, even when
+                    # the reader only supplied an absolute verified value.
+                    preview_score = hud.get("score") if preview[1] is None else None
+                    await r.poke(*hud["deselect"])
+                    await nap(r, 0.45)
+                    last, loose = None, []
+                    continue
+            if not hud["skip"] or not hud["hand"]:
+                last, loose = None, []  # never count reads spanning an intervening overlay
+            if hud["skip"] and not hud["hand"] and await empty_hand(r):
+                if allow_empty:
+                    return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
+                await tap_battle_skip(r)
+                await nap(r, 1.5)
+                continue
+            if hud["skip"] and hud["hand"] and (hud.get("select") or _has_lifted_ui(hud.get("frame"))):
+                # a card left selected: SELECT replaces its label and runs into the next one's, so the read puts
+                # that neighbour on the selected card (stage 9: 振る舞いの基本 read at 覚醒's x, never landed)
                 if not hud.get("deselect"):
                     from gk.agent.actions import Failed
 
                     raise Failed("missing stage anchor for deselection")
-                preview = (observation[0], hud.get("before_left"))
-                # "score" already excludes the pending effect, even when
-                # the reader only supplied an absolute verified value.
-                preview_score = hud.get("score") if preview[1] is None else None
                 await r.poke(*hud["deselect"])
                 await nap(r, 0.45)
                 last, loose = None, []
                 continue
-        if not hud["skip"] or not hud["hand"]:
-            last, loose = None, []  # never count reads spanning an intervening overlay
-        if hud["skip"] and not hud["hand"] and await empty_hand(r):
-            if allow_empty:
-                return counted(hud, [])  # another play allowed but no cards: the only move is SKIP
-            await tap_battle_skip(r)
-            await nap(r, 1.5)
-            continue
-        if hud["skip"] and hud["hand"] and (hud.get("select") or _has_lifted_ui(hud.get("frame"))):
-            # a card left selected: SELECT replaces its label and runs into the next one's, so the read puts
-            # that neighbour on the selected card (stage 9: 振る舞いの基本 read at 覚醒's x, never landed)
-            if not hud.get("deselect"):
-                from gk.agent.actions import Failed
-
-                raise Failed("missing stage anchor for deselection")
-            await r.poke(*hud["deselect"])
-            await nap(r, 0.45)
-            last, loose = None, []
-            continue
-        if hud["skip"] and hud["hand"]:
-            # positions too: right after a draw the cards still slide into place, and a tap at a read taken
-            # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
-            sig = (hud["turns_left"], tuple((resolve.card_key(n), round(x / 12)) for n, x in hud["hand"]), hud["hp"])
-            if hud.get("lesson_dial"):
-                sig += (hud["score"],)
-            produce = getattr(r, "road_produce", False)
-            if sig == last and (not produce or exam_observation.stable_subset([previous, hud])):
-                if (previous and corroborated_hud(previous, hud)) or not produce:
-                    hud["double_checked"] = True
-                return counted(hud, [hud])
-            # A crowded hand (5 overlapping cards) or a noisy dial/HP crop can read a different subset or
-            # transient None each time, so the exact same sig never comes twice: settled too when the cards
-            # both reads saw sit still and non-None scalars agree, three times running.
-            turns_ok = last is not None and (last[0] == sig[0] or last[0] is None or sig[0] is None)
-            if hud.get("lesson_dial"):
-                turns_ok = turns_ok and last[-1] == sig[-1]
-            hp_ok = last is not None and (last[2] == sig[2] or last[2] is None or sig[2] is None)
-            if last:
-                for key, changed in (("turn_changed", last[0] != sig[0]), ("hp_changed", last[2] != sig[2]),
-                                     ("hand_changed", last[1] != sig[1])):
-                    if changed:
-                        checks[key] += 1
-            if (last and turns_ok and hp_ok and exam_observation.compatible_slots(last[1], sig[1])
-                    and (not produce or exam_observation.stable_subset([*loose, previous, hud]))):
-                loose.append(hud)
-                if len(loose) >= 3:
-                    best = dict(max(loose, key=lambda h: (len(h["hand"]), h.get("turns_left") is not None, h.get("hp") is not None)))
-                    for field in ("turns_left", "hp", "genki", "score", "mult", "type"):
-                        if best.get(field) is None:
-                            for prev in reversed(loose):
-                                if prev.get(field) is not None:
-                                    best[field] = prev[field]
-                                    break
-                    return counted(best, loose)
-            else:
-                loose = []
-            last, previous = sig, hud
-            await nap(r, 0.18)
-            if (not prior_rejected and preview is None and hasattr(r, "frame")
-                    and _hud_complete_for_pixel_confirm(r, hud)):
-                next_frame = await r.frame()
-                if _hud_pixels_stable(r, hud, next_frame):
-                    checks["pixel_stable"] += 1
-                    settled = dict(hud, frame=next_frame)
-                    if corroborated_hud(hud, hud) or not produce:
-                        settled["double_checked"] = True
-                    return counted(settled, [settled])
-            continue
-        checks["no_skip" if not hud["skip"] else "no_hand"] += 1
-        if not hud["skip"] and quick < 3 and await skip_changes(r, back, shown=True):
-            quick += 1
-            await _wait_hand_still(r)
-            continue
+            if hud["skip"] and hud["hand"]:
+                # positions too: right after a draw the cards still slide into place, and a tap at a read taken
+                # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
+                sig = (hud["turns_left"], tuple((resolve.card_key(n), round(x / 12)) for n, x in hud["hand"]), hud["hp"])
+                if hud.get("lesson_dial"):
+                    sig += (hud["score"],)
+                produce = getattr(r, "road_produce", False)
+                if sig == last and (not produce or exam_observation.stable_subset([previous, hud])):
+                    if (previous and corroborated_hud(previous, hud)) or not produce:
+                        hud["double_checked"] = True
+                    return counted(hud, [hud])
+                # A crowded hand (5 overlapping cards) or a noisy dial/HP crop can read a different subset or
+                # transient None each time, so the exact same sig never comes twice: settled too when the cards
+                # both reads saw sit still and non-None scalars agree, three times running.
+                turns_ok = last is not None and (last[0] == sig[0] or last[0] is None or sig[0] is None)
+                if hud.get("lesson_dial"):
+                    turns_ok = turns_ok and last[-1] == sig[-1]
+                hp_ok = last is not None and (last[2] == sig[2] or last[2] is None or sig[2] is None)
+                if last:
+                    for key, changed in (("turn_changed", last[0] != sig[0]), ("hp_changed", last[2] != sig[2]),
+                                         ("hand_changed", last[1] != sig[1])):
+                        if changed:
+                            checks[key] += 1
+                if (last and turns_ok and hp_ok and exam_observation.compatible_slots(last[1], sig[1])
+                        and (not produce or exam_observation.stable_subset([*loose, previous, hud]))):
+                    loose.append(hud)
+                    if len(loose) >= 3:
+                        best = dict(max(loose, key=lambda h: (len(h["hand"]), h.get("turns_left") is not None, h.get("hp") is not None)))
+                        for field in ("turns_left", "hp", "genki", "score", "mult", "type"):
+                            if best.get(field) is None:
+                                for prev in reversed(loose):
+                                    if prev.get(field) is not None:
+                                        best[field] = prev[field]
+                                        break
+                        return counted(best, loose)
+                else:
+                    loose = []
+                last, previous = sig, hud
+                ocr_elapsed = (hud.get("roi_ms", 0) + hud.get("scene_ms", 0)) / 1000.0
+                await nap(r, max(0.05, 0.18 - ocr_elapsed))
+                if (not prior_rejected and preview is None and hasattr(r, "frame")
+                        and _hud_complete_for_pixel_confirm(r, hud)):
+                    next_frame = await r.frame()
+                    if _hud_pixels_stable(r, hud, next_frame):
+                        checks["pixel_stable"] += 1
+                        settled = dict(hud, frame=next_frame)
+                        if corroborated_hud(hud, hud) or not produce:
+                            settled["double_checked"] = True
+                        return counted(settled, [settled])
+                continue
+            checks["no_skip" if not hud["skip"] else "no_hand"] += 1
+            if not hud["skip"] and not skip_checked and quick < 3 and await skip_changes(r, back, shown=True):
+                quick += 1
+                await _wait_hand_still(r)
+                continue
+            skip_checked = False
         quick = 0
         v = await r.scene(timeout=10)
         if battle_over(v):
@@ -4772,7 +4788,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             await r.tap(b, "confirm")
         elif v.find("Pドリンク詳細") and (b := _drink_modal_close_btn(v)):
             await r.tap(b, "dismiss stale P-drink modal")
-        elif hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
+        elif hud and hud["skip"] and not hud["hand"] and v.find("SELECT"):  # a lone selected card: SELECT hides its label
             if not hud.get("deselect"):
                 from gk.agent.actions import Failed
 
@@ -4781,7 +4797,17 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         else:
             tapped = False
         back = SKIP_BACK if tapped else SKIP_ANIMATION
-        await nap(r, 0.45 if tapped else 0.15)
+        if tapped:
+            await nap(r, 0.45)
+        elif battle_skip_button(v):
+            continue  # SKIP is already on screen (or local detector missed it): read HUD now
+        elif hasattr(r, "frame") and getattr(r, "_skip_local_trusted", None) is not False and time.time() < end:
+            if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
+                await _wait_hand_still(r)
+            else:
+                skip_missing = True
+        else:
+            await nap(r, 0.15)
     from gk.agent.actions import Failed
 
     f = await r.frame()

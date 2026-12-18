@@ -57,14 +57,27 @@ def test_read_piles_advances_past_old_limit_and_preserves_removed(monkeypatch):
         pages.append({"elements": rows})
     pages.append(pages[-1])
     reads = iter(pages)
+    # Distinct frames per scrolled page (0..12) and a repeated frame at the foot (page 13),
+    # matching real scroll pixels so `read_popup_texts` does not early-stop on identical mocks.
+    scroll_idx = 0
+
+    def next_frame():
+        val = min(scroll_idx, len(pages) - 2) * 15
+        return asyncio.sleep(0, result=np.full((960, 540, 3), val, np.uint8))
+
+    def advance_wheel(_x, _y, notches):
+        nonlocal scroll_idx
+        scroll_idx = 0 if notches < 0 else scroll_idx + 1
+        return asyncio.sleep(0)
+
     monkeypatch.setattr(pile_scan, "inventory_button", lambda f: (110, 800))
     monkeypatch.setattr(road, "nap", lambda *args: asyncio.sleep(0))
     r = SimpleNamespace(
-        frame=lambda: asyncio.sleep(0, result=np.zeros((960, 540, 3), np.uint8)),
+        frame=next_frame,
         scene=lambda *args, **kw: asyncio.sleep(0, result=panel),
         service=SimpleNamespace(reader=lambda f: next(reads)),
         tap=lambda *args: asyncio.sleep(0), poke=lambda *args: asyncio.sleep(0),
-        wheel=lambda *args: asyncio.sleep(0),
+        wheel=advance_wheel,
     )
     piles = asyncio.run(road.read_piles(r, names, []))
     report = piles["deck_read"]

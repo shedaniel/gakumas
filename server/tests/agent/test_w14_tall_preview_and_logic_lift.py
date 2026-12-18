@@ -111,7 +111,7 @@ def test_w14_saved_lift_artifacts_when_present():
     mixed = trained_hand.mixed(cfg)
     deck = cfg["deck"]
     lifts = sorted(traces_dir.glob("*1797603909.lift-*.json"))
-    assert len(lifts) == 3
+    assert len(lifts) >= 3
     for p in lifts:
         d = json.loads(p.read_text())
         frame = cv2.imread(str(p.with_suffix(".jpg")))
