@@ -10525,3 +10525,72 @@ def test_retryable_comm_error_in_loop_and_resume_preflight_with_safety_guards(tm
     out_pre_occ = asyncio.run(produce.produce_play(run_pre_occ))
     assert "produce complete: rank S, score 12,500" in out_pre_occ
     assert [lbl for lbl, _, _ in run_pre_occ.taps] == ["リトライ", "SKIP", "TAPで次へ", "完了"]
+
+
+def test_popup_reward_memory_card_unmatched_tile_and_icon_prefix(tmp_path: Path):
+    """Live regression (`20261218-082905` steps 20–23 / `paused_w1_popup_reward.jpg`):
+    when a `メモリー効果` popup's card `tile` is detected with empty `text` (`ゆるふわおしゃべり`),
+    both `scout_scene` and `_scout_live_scene` must resolve `memory_card` from the anchored card
+    caption / icon-prefixed detail banner (`困 ゆるふわおしゃべり`), record the card in `st.deck`,
+    and emit an anchored `planned_tap` on `メモリー効果` even right after an earlier `手拍子+` popup."""
+    guard = ProduceGuard()
+
+    def _yurufuwa_view(*, include_caption: bool = True, ts: float = 20.0) -> View:
+        els = [
+            _el("button", "中間まで 週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+            _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+            _el("button", "メモリー効果", 0.4222, 0.3312, 0.3185, 0.0375, state="primary"),
+            _el("button", "困 ゆるふわおしゃべり", 0.1056, 0.6594, 0.7889, 0.0448, state="secondary"),
+            _el("text", "45/45", 0.4519, 0.05, 0.1481, 0.0281),
+            _el("text", "80", 0.5389, 0.0833, 0.0704, 0.0281),
+            _el("text", "体力消費4", 0.1815, 0.7125, 0.1685, 0.0281),
+            _el("text", "やる気+3", 0.2407, 0.7396, 0.163, 0.0281),
+            _el("text", "元気の60%分パラメータ上昇", 0.2389, 0.7688, 0.4611, 0.026),
+            _el("text", "レッスン中1回", 0.1204, 0.799, 0.2296, 0.024),
+            El("tile", (0.3667, 0.4375, 0.2685, 0.1719), "", tile_class="card"),
+        ]
+        if include_caption:
+            els.append(_el("text", "ゆるふわおしゃべり", 0.3722, 0.6083, 0.2556, 0.0208))
+        return _view(*els, ts=ts)
+
+    # 1. `scout_scene`: exact live step-20 frame and icon-prefix-only frame both resolve `ゆるふわおしゃべり`.
+    for include_caption in (True, False):
+        v = _yurufuwa_view(include_caption=include_caption)
+        st = produce.ProduceState(run_id=f"t-mem-yurufuwa-{include_caption}", idol="葛城リーリヤ【白線】", week=1)
+        rep = produce.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["parsed"]["acquired_card"] == "ゆるふわおしゃべり"
+        assert rep["recommendation"] == {
+            "action": "dismiss_popup",
+            "cues": ["メモリー効果"],
+            "memory_card": "ゆるふわおしゃべり",
+        }
+        assert rep["planned_tap"]["label"] == "メモリー効果"
+        assert rep["planned_tap"]["point"] == pytest.approx([0.4222 + 0.3185 / 2, 0.3312 + 0.0375 / 2])
+        assert "ゆるふわおしゃべり" in st.deck
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. `_scout_live_scene`: immediately after step-18 `手拍子+` `メモリー効果`, step-20 `ゆるふわおしゃべり`
+    # is NOT blocked by `same_receipt` and passes `_anchored_tap`.
+    v_live = _yurufuwa_view(include_caption=True, ts=20.0)
+    st_live = produce.ProduceState(
+        run_id="t-mem-yurufuwa-live",
+        idol="葛城リーリヤ【白線】",
+        week=1,
+        history=[{
+            "ts": 18.0,
+            "step": 18,
+            "week": 1,
+            "screen": "popup_reward",
+            "recommendation": {"action": "dismiss_popup", "cues": ["メモリー効果"], "memory_card": "手拍子+"},
+            "planned_tap": {"label": "メモリー効果", "point": [0.58145, 0.34995], "reason": "advance verified memory effect"},
+        }],
+    )
+    r = FakeProduceRun([v_live], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r, v_live, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"]["action"] == "dismiss_popup"
+    assert rep_live["recommendation"]["memory_card"] == "ゆるふわおしゃべり"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "メモリー効果"
+    assert rep_live["planned_tap"]["point"] == pytest.approx([0.4222 + 0.3185 / 2, 0.3312 + 0.0375 / 2])

@@ -703,6 +703,20 @@ def _find_another_ver_decline_button(v: View) -> El | None:
     return None
 
 
+def _canonical_memory_card_name(text: str) -> str | None:
+    """Resolve a canonical skill card name from a `メモリー効果` OCR label, stripping a leading 1-2 char icon prefix."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    name = resolve.rules_canonical("card", raw)
+    if name:
+        return name
+    parts = re.split(r"[\s\u3000]+", raw, maxsplit=1)
+    if len(parts) == 2 and 1 <= len(parts[0]) <= 2:
+        return resolve.rules_canonical("card", parts[1])
+    return None
+
+
 def _find_rental_plan_filter_el(v: View) -> El | None:
     """Find the `プラン適正` filter toggle on `rental_picker` (button or text, non-dim)."""
     for e in v.elements:
@@ -7833,10 +7847,26 @@ def scout_scene(
             headers = [e for e in v.elements if _clean(e.text) == "メモリー効果"]
             cards = [e for e in v.all("tile") if e.tile_class == "card"]
             if len(headers) == len(cards) == 1 and headers[0].centre[1] < cards[0].centre[1]:
-                base = resolve.card_key(cards[0].text).removesuffix("+")
-                titles = {name for e in v.elements if e.kind in ("text", "button")
-                          and (name := resolve.rules_canonical("card", e.text))
-                          and name.removesuffix("+") == base}
+                card_tile = cards[0]
+                base = resolve.card_key(card_tile.text).removesuffix("+")
+                card_top = card_tile.box[1]
+                card_band_bottom = card_tile.box[1] + card_tile.box[3] + 0.10
+                if base:
+                    titles = {
+                        name
+                        for e in v.elements
+                        if e.kind in ("text", "button")
+                        and (name := _canonical_memory_card_name(e.text))
+                        and name.removesuffix("+") == base
+                    }
+                else:
+                    titles = {
+                        name
+                        for e in v.elements
+                        if e.kind in ("text", "button")
+                        and card_top <= e.centre[1] <= card_band_bottom
+                        and (name := _canonical_memory_card_name(e.text))
+                    }
                 if len(titles) == 1 and not any(_clean(e.text) in ("決定", "選択", "キャンセル")
                                                 for e in v.all("button")):
                     name = titles.pop()
