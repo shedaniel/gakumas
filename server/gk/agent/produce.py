@@ -5292,6 +5292,49 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
     return v
 
 
+async def _reread_week_p_points(r: Run, v: View) -> View:
+    """Re-read top-bar P-points with 2x/3x padded crops derived from the stamina anchor when full-frame OCR drops `0`."""
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if (v.dialog or not hasattr(r, "frame") or not reader
+            or not any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください", "受け取る"))):
+        return v
+    ws = parse_week_status(v)
+    if ws.p_points is not None or ws.stamina is None or ws.max_stamina is None:
+        return v
+    stamina_cands = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and 0.28 <= e.centre[0] <= 0.72
+        and 0.0 < e.centre[1] < 0.12
+        and e.box[2] > 0 and e.box[3] > 0
+        and re.fullmatch(r"\d{1,3}[/|｜lI!]\d{1,3}", norm(e.text))
+    ]
+    if len(stamina_cands) != 1:
+        return v
+    bx, by, bw, bh = stamina_cands[0].box
+    if bh >= 0.06:
+        crop_box = (bx + 0.40 * bw, by + 0.60 * bh, 0.60 * bw, 0.40 * bh + 0.01)
+    else:
+        crop_box = (bx, by + bh, bw, min(0.045, 1.4 * bh))
+    from gk.agent.actions import Failed
+    try:
+        frame = await r.frame()
+    except (Failed, OSError, TimeoutError):
+        return v
+    for scale in (2, 3):
+        joined = await _reread_crop_text(frame, crop_box, reader, scale=scale)
+        if not joined:
+            continue
+        digits = re.sub(r"\s+", "", _clean(joined))
+        if not re.fullmatch(r"\d{1,4}", digits):
+            continue
+        updated = View([*v.elements, El("text", crop_box, digits)], v.ts)
+        updated_ws = parse_week_status(updated)
+        if updated_ws.p_points == int(digits):
+            return updated
+    return v
+
+
 async def _reread_week_banner(r: Run, v: View, state: ProduceState) -> View:
     """Re-read the top-left week countdown box (`中間まで N週` / `最終まで N週`) when OCR drops the digit."""
     reader = getattr(getattr(r, "service", None), "reader", None)
@@ -5981,7 +6024,7 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     if (selected.get("terminal") and selected.get("kind") == "buy_card" and v.find("交換する")
             and hasattr(r, "frame")):
         frame = await r.frame()
-    prepared = await _schedule_sp_view(r, await _reread_week_stamina(r, v))
+    prepared = await _schedule_sp_view(r, await _reread_week_p_points(r, await _reread_week_stamina(r, v)))
 
     async def _run_scout(view: View) -> dict[str, Any]:
         if state.terminal_version:

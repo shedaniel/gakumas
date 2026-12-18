@@ -10948,6 +10948,105 @@ def test_mid_produce_download_and_loading_emblem_classify_as_loading(tmp_path: P
     assert [lbl for lbl, _, _ in r.taps] == ["次へ"]
 
 
+def test_week_schedule_rereads_dropped_single_digit_p_points_from_stamina_anchor(tmp_path: Path):
+    """Live regression (`20261218-111648` / `frame_w4_sched.jpg`): full-frame OCR dropped single-digit
+    `p_points = 0` inside the merged top-center stamina/P-point HUD pill (`45/45`). `_reread_week_p_points`
+    must derive the P-point crop purely from the detected stamina anchor, recover `p_points = 0`
+    (and non-zero values like `215`), clear `incomplete week_schedule HUD`, and pick a lesson."""
+    import numpy as np
+    from types import SimpleNamespace
+    from gk.agent import growth
+
+    def _w4_sched_view(stamina_box: tuple[float, float, float, float] = (0.3667, 0.0094, 0.2667, 0.1)) -> View:
+        return _view(
+            _el("button", "中間まで 6週", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+            _el("button", "45/45", *stamina_box, state="secondary"),
+            _el("icon", "110", 0.2352, 0.4583, 0.1444, 0.1031),
+            _el("icon", "?552", 0.6093, 0.4719, 0.1667, 0.0906),
+            _el("icon", "P手帳", 0.8222, 0.4844, 0.1296, 0.0896),
+            _el("icon", "18.0%", 0.2519, 0.5188, 0.1037, 0.0854),
+            _el("text", "審查基準", 0.7833, 0.026, 0.1204, 0.0219),
+            _el("text", "300", 0.7481, 0.0667, 0.063, 0.0198),
+            _el("text", "192", 0.4833, 0.5344, 0.0889, 0.0177),
+            _el("text", "22.1%", 0.4278, 0.5875, 0.1278, 0.0177),
+            _el("text", "35.2%", 0.6241, 0.5854, 0.1352, 0.0208),
+            _el("text", "行動を選択してください", 0.3426, 0.6646, 0.3111, 0.0219),
+            _el("text", "Vo.レッスン", 0.1759, 0.8313, 0.1926, 0.025),
+            _el("text", "Da.レッスン", 0.3981, 0.8302, 0.2019, 0.0281),
+            _el("text", "Vi.レッスン", 0.6278, 0.8292, 0.187, 0.0271),
+            ts=1.0,
+        )
+
+    v_tall = _w4_sched_view((0.3667, 0.0094, 0.2667, 0.1))
+    ws_before = produce.parse_week_status(v_tall)
+    assert ws_before.stamina == 45 and ws_before.max_stamina == 45 and ws_before.p_points is None
+
+    st = produce.ProduceState(
+        run_id="t-w4-pp0",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=4,
+        stamina=45,
+        max_stamina=45,
+        p_points=0,
+        stats={"vo": 110, "da": 192, "vi": 552},
+        growth_reading={
+            "idol_id": "i_card-kllj-3-000",
+            "source": "week_schedule",
+            "growth_pct": {"vo": 18.0, "da": 22.1, "vi": 35.2},
+        },
+        terminal_version=1,
+    )
+    assert growth.incomplete_schedule_hud(v_tall, st, ws_before) is True
+
+    class _PPointRun(FakeProduceRun):
+        def __init__(self, views: list[View], ocr_text: str):
+            super().__init__(views, data_dir=tmp_path)
+            self._frame = np.zeros((960, 540, 3), dtype=np.uint8)
+            self.crop_shapes: list[tuple[int, int]] = []
+
+            def _reader(img):
+                self.crop_shapes.append(img.shape[:2])
+                return {"elements": [{"kind": "text", "text": ocr_text, "box": [0.2, 0.2, 0.6, 0.6]}]}
+
+            self.service = SimpleNamespace(reader=_reader)
+
+        async def frame(self):
+            return self._frame
+
+    # 1. Tall merged pill (`bh = 0.10`): recovers `p_points == 0` and clears `incomplete_schedule_hud`.
+    r0 = _PPointRun([v_tall], "0")
+    v_fixed = asyncio.run(produce._reread_week_p_points(r0, v_tall))
+    ws_after = produce.parse_week_status(v_fixed)
+    assert ws_after.p_points == 0
+    assert r0.crop_shapes  # actually cropped from frame
+    v_corroborated = View([*v_fixed.elements, _el("text", "552", 0.6241, 0.5344, 0.0889, 0.0177)], v_fixed.ts)
+    assert growth.incomplete_schedule_hud(v_corroborated, st, produce.parse_week_status(v_corroborated)) is False
+
+    # 2. Compact stamina text (`bh = 0.03`): recovers non-zero `p_points == 215` cleanly.
+    v_compact = _w4_sched_view((0.45, 0.048, 0.15, 0.030))
+    r215 = _PPointRun([v_compact], "215")
+    v_fixed_215 = asyncio.run(produce._reread_week_p_points(r215, v_compact))
+    assert produce.parse_week_status(v_fixed_215).p_points == 215
+
+    # 3. End-to-end `_scout_live_scene` recovers `p_points = 0` and picks a lesson (not `incomplete week_schedule HUD`).
+    st_live = produce.ProduceState(
+        run_id="t-w4-pp0-live",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=4,
+        stamina=45,
+        max_stamina=45,
+        p_points=0,
+        stats={"vo": 110, "da": 192, "vi": 552},
+    )
+    rep = asyncio.run(produce._scout_live_scene(_PPointRun([v_tall], "0"), v_tall, st_live, 0, ProduceGuard()))
+    assert rep["screen"] == "week_schedule"
+    assert rep["parsed"]["p_points"] == 0
+    assert (rep["recommendation"] or {}).get("reason") != "incomplete week_schedule HUD"
+    assert rep["planned_tap"] is not None
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line
