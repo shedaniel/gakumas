@@ -874,3 +874,155 @@ def test_day_reset_4koma_loading_parked_login_and_ancestor_rollover(tmp_path, mo
     )
     with pytest.raises(ValueError, match="expected exact day-change screen"):
         asyncio.run(reset.recover(_RunStub([_at(notice_v, 11.0)]), root_tapped, st_tapped, produce.ProduceGuard(), child_tapped, notice_v))
+
+
+def test_session_timeout_return_to_title_and_direct_event_choice_recovery(tmp_path, monkeypatch):
+    """Session timeout `通信エラ-` + `時間が経っているのでタイトルに戻します` with `閉じる`/`×閉じる`/`メ閉じる`
+    triggers bounded title recovery (including cross-frame close glyph jitter and landing on `event_choice`),
+    while fatal `別の端末` / `アクセストークン` dialogs stay untouched and `_is_retryable_comm_error_view` rejects both."""
+    import asyncio
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+
+    def _timeout_view(btn_txt: str = "閉じる", *, btn_state: str = "secondary", ts: float = 1.0) -> View:
+        return View(
+            [
+                El("dialog", (0.037, 0.72, 0.926, 0.19), "通信エラ-"),
+                El("button", (0.037, 0.72, 0.767, 0.05), "通信エラ-", "secondary"),
+                El("text", (0.08, 0.78, 0.84, 0.03), "時間が経っているのでタイトルに戻します。"),
+                El("button", (0.324, 0.876, 0.354, 0.062), btn_txt, btn_state),
+            ],
+            ts=ts,
+        )
+
+    for lbl in ("閉じる", "×閉じる", "メ閉じる"):
+        tv = _timeout_view(lbl)
+        btn = reset.interruption(tv)
+        assert btn is not None and btn.text == lbl
+        assert produce._is_retryable_comm_error_view(tv) is False
+        assert produce._retryable_comm_error_btn(tv) is None
+
+    # `step()` notice close also recognizes `"メ閉じる"`.
+    notice_me = View(
+        [
+            El("dialog", (0.05, 0.2, 0.9, 0.6), "+"),
+            El("text", (0.1, 0.22, 0.8, 0.05), "お知らせ"),
+            El("button", (0.3, 0.82, 0.4, 0.06), "メ閉じる", "secondary"),
+        ],
+        ts=2.0,
+    )
+    assert reset.step(notice_me)[0] == "notice_close"
+
+    # Negative safety: fatal `別の端末` / `アクセストークン` dialog returns None and False.
+    fatal_v = View(
+        [
+            El("dialog", (0.037, 0.72, 0.926, 0.19), "通信エラ-"),
+            El("text", (0.08, 0.78, 0.84, 0.03), "別の端末でログインされたか、アクセストークンの有効期限が切れたため、タイトルへ戻ります。"),
+            El("button", (0.324, 0.876, 0.354, 0.062), "× タイトルヘ", "secondary"),
+        ],
+        ts=3.0,
+    )
+    assert reset.interruption(fatal_v) is None
+    mixed_v = View(
+        [
+            El("dialog", (0.037, 0.72, 0.926, 0.19), "通信エラ-"),
+            El("text", (0.08, 0.78, 0.84, 0.03), "別の端末で時間が経っているのでタイトルに戻します。"),
+            El("button", (0.324, 0.876, 0.354, 0.062), "閉じる", "secondary"),
+        ],
+        ts=3.5,
+    )
+    assert reset.interruption(mixed_v) is None
+
+    src = "20261218-012500-初-legend-葛城リーリヤ_Agitato_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    (runs_dir / f"{src}.json").write_text(
+        json.dumps(
+            {
+                "run_id": src,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 18,
+                "total_weeks": 18,
+                "stamina": 20,
+                "max_stamina": 36,
+                "p_points": 120,
+                "stats": {"vo": 1000, "da": 900, "vi": 800},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": [],
+                "campaign_origin": "origin-timeout",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "unknown", "week": 18}],
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    assert reset.can_resume_entry(tmp_path, src, _timeout_view("閉じる")) is True
+    assert reset.can_resume_entry(tmp_path, src, fatal_v) is False
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    title_v = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "タップしてスタート"),
+        ],
+        ts=10.0,
+    )
+    title_v2 = View(list(title_v.elements), ts=11.0)
+    event_end = View(
+        [
+            El("text", (0.10, 0.04, 0.25, 0.03), "【CEnd】"),
+            El("button", (0.78, 0.04, 0.18, 0.05), "SKIP", "primary"),
+            El("text", (0.12, 0.72, 0.40, 0.04), "リーリヤ"),
+            El("text", (0.12, 0.78, 0.76, 0.04), "夢の舞台が終わりました。"),
+        ],
+        ts=15.0,
+    )
+
+    st = produce.ProduceState(
+        run_id="resumed-timeout",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run = _RunStub(
+        [
+            _timeout_view("×閉じる", ts=2.0),  # tests `閉じる` vs `×閉じる` glyph jitter match!
+            title_v,
+            title_v2,
+            event_end,
+        ]
+    )
+    got = asyncio.run(reset.recover(run, tmp_path, st, produce.ProduceGuard(), src, _timeout_view("閉じる", ts=1.0)))
+    assert got is event_end
+    assert [t[0] for t in run.taps] == ["×閉じる", "タップしてスタート"]

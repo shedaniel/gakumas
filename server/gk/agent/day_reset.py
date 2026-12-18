@@ -2,6 +2,7 @@
 import asyncio
 from pathlib import Path
 import json
+import re
 import time
 
 from gk.agent.scene import norm
@@ -10,14 +11,25 @@ from gk.agent import campaign_state,final_retry
 
 def interruption(v):
     labels={norm(e.text) for e in v.elements}
-    if not {"日付変更","日付が変わりました。"}<=labels:
-        return None
-    hits=[
-        e for e in v.all("button")
-        if norm(e.text).replace("ヘ","へ") in ("×タイトルへ","タイトルへ","Xタイトルへ")
-        and e.state=="secondary"
-    ]
-    return hits[0] if len(hits)==1 else None
+    if {"日付変更","日付が変わりました。"}<=labels:
+        hits=[
+            e for e in v.all("button")
+            if norm(e.text).replace("ヘ","へ") in ("×タイトルへ","タイトルへ","Xタイトルへ")
+            and e.state=="secondary"
+        ]
+        return hits[0] if len(hits)==1 else None
+    joined=" ".join(labels)
+    if (
+        re.search(r"通信エラ(?:ー|[-−―ｰ─—])", joined)
+        and any("時間が経っているのでタイトルに戻します" in t for t in labels)
+        and not any(w in joined for w in ("別の端末", "アクセストークン", "有効期限"))
+    ):
+        hits=[
+            e for e in v.all("button")
+            if e.state=="secondary" and norm(e.text).upper() in ("閉じる","×閉じる","X閉じる","メ閉じる")
+        ]
+        return hits[0] if len(hits)==1 else None
+    return None
 
 
 def midrun_evidence(root,st,source):
@@ -94,7 +106,7 @@ def step(v):
                 return "tap_next",nexts[0]
         closes=[
             e for e in v.all("button")
-            if e.state!="dim" and norm(e.text).upper() in ("閉じる","×閉じる","X閉じる")
+            if e.state!="dim" and norm(e.text).upper() in ("閉じる","×閉じる","X閉じる","メ閉じる")
         ]
         if len(closes)==1 and (v.dialog or any(w in t for t in labels for w in _POPUP_NOTICE)):
             return "notice_close",closes[0]
@@ -281,7 +293,9 @@ async def recover(r,root,st,guard,source,view):
             fresh=await r.scene(lambda v:v.ts>view.ts and (label!="title" or bool(step(v)) or not is_title(v)),"verify daily reset control",timeout=35)
             again=step(fresh)
             same_text=(
-                again is not None and norm(again[1].text).replace("ヘ","へ")==norm(target.text).replace("ヘ","へ")
+                again is not None
+                and norm(again[1].text).replace("ヘ","へ").lstrip("×Xメx")
+                == norm(target.text).replace("ヘ","へ").lstrip("×Xメx")
                 if label=="reset"
                 else (again is not None and norm(again[1].text)==norm(target.text))
             )
@@ -333,7 +347,7 @@ async def recover(r,root,st,guard,source,view):
                     or kind in ("result","exam_ranking")
                     or (
                         not is_final
-                        and kind in ("week_schedule","card_pick","drink_pick",
+                        and kind in ("week_schedule","card_pick","drink_pick","event_choice",
                                      "popup_reward","upgrade_pick","change_pick","consult")
                         and not p._has_system_interrupt_text(view)
                     )
