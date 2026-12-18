@@ -42,8 +42,12 @@ def stamp(ts: float) -> str:
 
 
 def analyse(runs: list[dict], lines) -> dict:
-    # stage_time parses single-level logger names. Preserve the grabber's rotation events too.
-    logs = list(parse(line.replace("gk.agent.frames INFO", "gk.frames INFO", 1) for line in lines))
+    # stage_time parses single-level logger names. Preserve grabber rotation and produce tail timing too.
+    logs = list(parse(
+        line.replace("gk.agent.frames INFO", "gk.frames INFO", 1)
+            .replace("gk.agent.produce INFO", "gk.produce INFO", 1)
+        for line in lines
+    ))
     start = next((t for t, _, text in logs if runs[0]["started_at"] <= t <= runs[0]["updated_at"]
                   and "produce-play: tap 「プロデュース開始」" in text), None)
     if start is None:
@@ -77,12 +81,12 @@ def analyse(runs: list[dict], lines) -> dict:
                 current = dict(start=stamp(t), kind=text.split("handing off ")[1].split()[0], t0=t,
                                moves=0, search=0., ocr=0.)
                 battles.append(current)
-            match = re.match(r"timing (before the battle|battle setup|T\d+ .+?): total (.*)", text)
+            match = re.match(r"timing (before the battle|produce tail|battle setup|T\d+ .+?): total (.*)", text)
             if match:
                 label, fields = match.groups()
                 stats = timing_fields("total " + fields)
-                group = {"before the battle": "between", "battle setup": "setup"}.get(label, "play")
-                if not current:
+                group = {"before the battle": "between", "produce tail": "between", "battle setup": "setup"}.get(label, "play")
+                if not current and label != "produce tail":
                     raise ValueError(f"Orphan {label} at {stamp(t)}")
                 for key, value in stats.items():
                     if key in ("landed", "settle", "statuses", "choice"):
@@ -94,7 +98,7 @@ def analyse(runs: list[dict], lines) -> dict:
                 if group == "play":
                     current["play_end"] = t
                     current["moves"] += 1
-                if group != "between":
+                if group != "between" and current:
                     current["search"] += stats.get("think", 0)
                     current["ocr"] += stats.get("ocr", 0)
             if not current:
@@ -127,7 +131,11 @@ def analyse(runs: list[dict], lines) -> dict:
             current["failed"] = b
     if not battles or not battles[-1].get("finish"):
         raise ValueError("No last battle completion found")
-    phases["after_last_battle"] = end - battles[-1]["finish"]
+    last_finish = battles[-1]["finish"]
+    phases["after_last_battle"] = sum(
+        max(0.0, run["updated_at"] - max(max(start, run["started_at"]), last_finish))
+        for run in runs
+    )
     for battle in battles:
         a = battle.pop("t0")
         if "failed" in battle:

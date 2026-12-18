@@ -45,6 +45,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
+from gk.agent.timing import clock, nap
 from gk.agent import final_visit, legend_reward, training
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
 from gk.proto import envelope
@@ -6195,7 +6196,8 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
 
     async def _run_scout(view: View) -> dict[str, Any]:
         if state.terminal_version:
-            return await asyncio.to_thread(scout_scene, view, state, deals=deals, guard=guard, training_frame=frame)
+            with clock(r).span("think"):
+                return await asyncio.to_thread(scout_scene, view, state, deals=deals, guard=guard, training_frame=frame)
         return scout_scene(view, state, deals=deals, guard=guard, training_frame=frame)
 
     report = await _run_scout(prepared)
@@ -10776,7 +10778,7 @@ UNKNOWN_HUD_MAX_RETRIES = 10
 ANIMATION_SKIP_MAX_STREAK = 6
 ANIMATION_SKIP_SLEEP_S = 0.40
 UNKNOWN_STRICT_MAX_RETRIES = 4
-UNKNOWN_RETRY_SLEEP_S = 0.85
+UNKNOWN_RETRY_SLEEP_S = 0.45
 NO_PLANNED_TAP_MAX_STREAK = 4
 SETTLE_DIALOGUE_S = 0.15
 SETTLE_FAST_S = 0.18
@@ -13013,7 +13015,7 @@ async def produce_play(r: Run) -> str:
                 if screen in ("lobby", "scenario_select") and unexpected_lobby_streak < 3:
                     unexpected_lobby_streak += 1
                     _align_poll_ts(r, v)
-                    await asyncio.sleep(SETTLE_FAST_S)
+                    await nap(r, SETTLE_FAST_S)
                     continue
                 state.status = "stopped"
                 save_run(data_dir, state)
@@ -13168,7 +13170,7 @@ async def produce_play(r: Run) -> str:
                         planned_tap=event["planned_tap"],
                     )
                     _align_poll_ts(r, v)
-                    await asyncio.sleep(2.0)
+                    await nap(r, 2.0)
                     continue
                 if retry_btn is None:
                     comm_retry_streak = 0
@@ -13246,7 +13248,7 @@ async def produce_play(r: Run) -> str:
                 if not dry_run:
                     if not did_skip_tap:
                         _align_poll_ts(r, v)
-                    await asyncio.sleep(sleep_s)
+                    await nap(r, sleep_s)
                 continue
 
             unknown_streak = 0
@@ -13458,7 +13460,7 @@ async def produce_play(r: Run) -> str:
                             save_run(data_dir, state)
                             return f"stopped safely on unknown screen after {steps_taken} step(s)"
                         _align_poll_ts(r, v)
-                        await asyncio.sleep(UNKNOWN_LOADING_RETRY_SLEEP_S)
+                        await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
                     else:
                         await r.step(f"[dry_run] step {step_idx}: waiting for post-produce result transition")
                     continue
@@ -13950,7 +13952,7 @@ async def produce_play(r: Run) -> str:
                         planned_tap=report["planned_tap"],
                     )
                     _align_poll_ts(r, v)
-                    await asyncio.sleep(UNKNOWN_LOADING_RETRY_SLEEP_S)
+                    await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
                     continue
                 loading_streak = 0
                 rec = report["recommendation"] or {}
@@ -14038,7 +14040,7 @@ async def produce_play(r: Run) -> str:
                         )
                 if not dry_run:
                     _align_poll_ts(r, v)
-                    await asyncio.sleep(SETTLE_FAST_S)
+                    await nap(r, SETTLE_FAST_S)
 
             state.history.append(event)
             state.guard_audit = list(guard.audit_log)
@@ -14084,6 +14086,8 @@ async def produce_play(r: Run) -> str:
             state.status = "stopped"
             state.guard_audit = list(guard.audit_log)
             save_run(data_dir, state)
+        if getattr(r, "clock", None) is not None:
+            log.info("timing produce tail: %s", clock(r).line())
         try:
             await _emit_produce_live(r, state, active=False)
         except BaseException:

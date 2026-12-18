@@ -132,3 +132,213 @@ def test_between_step_latency_defaults_and_compact_save(tmp_path, monkeypatch):
     rep_term = {"parsed": {}}
     produce._plan_tokubetsu_shido(SimpleNamespace(elements=[]), cs, st_term, rep_term, deals=16, frame=None, pending=None)
     assert rep_term["parsed"]["training"]["deals"] == 16
+    assert produce.UNKNOWN_RETRY_SLEEP_S == pytest.approx(0.45)
+    assert produce.UNKNOWN_LOADING_RETRY_SLEEP_S == pytest.approx(0.55)
+    assert actions.SCENE_PREDICATE_RETRY_S == pytest.approx(0.15)
+
+
+def test_run_scene_clears_stale_event_and_rerequests_inflight_stale_frame():
+    """`Run._scene` must not spin on a pre-set `scene_event` and must re-request promptly after an in-flight stale frame."""
+    import time
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    async def _run():
+        now = time.time()
+        old_v = View([El("text", (0.1, 0.1, 0.2, 0.05), "old")], ts=now - 2.0)
+        inflight_stale = View([El("text", (0.1, 0.1, 0.2, 0.05), "inflight")], ts=now - 0.1)
+        fresh_v = View([El("text", (0.1, 0.1, 0.2, 0.05), "fresh")], ts=now + 0.05)
+
+        ev = asyncio.Event()
+        ev.set()  # stale flag left set from previous step
+        skipped: list[tuple[str | None, str]] = []
+        reads = 0
+
+        class _Svc:
+            view = old_v
+            scene_raw = {}
+            scene_event = ev
+
+            async def request_read(self):
+                nonlocal reads
+                reads += 1
+                deliver = inflight_stale if reads == 1 else fresh_v
+
+                async def _deliver():
+                    await asyncio.sleep(0.01)
+                    self.view = deliver
+                    self.scene_event.set()
+
+                asyncio.create_task(_deliver())
+
+        class _Rec:
+            def scene(self, v, raw):
+                pass
+
+            def skipped(self, v, reason):
+                skipped.append((v.elements[0].text if v and v.elements else None, reason))
+
+        run = SimpleNamespace(
+            service=_Svc(),
+            tapped_at=now - actions.SETTLE_AFTER_TAP,
+            produce_evidence=_Rec(),
+        )
+        t0 = time.perf_counter()
+        got = await actions.Run._scene(run, lambda v: True, "fresh", timeout=3.0)
+        elapsed = time.perf_counter() - t0
+        assert got is fresh_v
+        assert reads == 2
+        assert elapsed < 0.5, f"expected prompt re-request without 1.5s stall, took {elapsed:.3f}s"
+        # No duplicate 0ms spin on old_v: old_v skipped once, inflight_stale skipped once.
+        assert skipped == [("old", "stale"), ("inflight", "stale")]
+
+    asyncio.run(_run())
+
+
+def test_run_scene_predicate_mismatch_rerequests_promptly(monkeypatch):
+    """When a fresh scene fails `want(v)`, `Run._scene` re-requests after `SCENE_PREDICATE_RETRY_S` instead of stalling 1.5s."""
+    import time
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    monkeypatch.setattr(actions, "SCENE_PREDICATE_RETRY_S", 0.01)
+
+    async def _run():
+        now = time.time()
+        v_wrong = View([El("text", (0.1, 0.1, 0.2, 0.05), "loading")], ts=now + 0.05)
+        v_right = View([El("text", (0.1, 0.1, 0.2, 0.05), "ready")], ts=now + 0.10)
+        ev = asyncio.Event()
+        reads = 0
+
+        class _Svc:
+            view = None
+            scene_raw = {}
+            scene_event = ev
+
+            async def request_read(self):
+                nonlocal reads
+                reads += 1
+                deliver = v_wrong if reads == 1 else v_right
+
+                async def _deliver():
+                    await asyncio.sleep(0.01)
+                    self.view = deliver
+                    self.scene_event.set()
+
+                asyncio.create_task(_deliver())
+
+        run = SimpleNamespace(
+            service=_Svc(),
+            tapped_at=now - actions.SETTLE_AFTER_TAP,
+        )
+        t0 = time.perf_counter()
+        got = await actions.Run._scene(
+            run,
+            lambda v: any(e.text == "ready" for e in v.elements),
+            "ready",
+            timeout=3.0,
+        )
+        elapsed = time.perf_counter() - t0
+        assert got is v_right
+        assert reads == 2
+        assert elapsed < 0.5, f"expected fast predicate retry without 1.5s stall, took {elapsed:.3f}s"
+
+    asyncio.run(_run())
+
+
+def test_produce_tail_clock_flush_and_terminal_think_span(tmp_path, caplog, monkeypatch):
+    """`produce_play` flushes `timing produce tail:` on exit and `_scout_live_scene` clocks terminal evals as `think`."""
+    import logging
+    from gk.agent import produce
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+    from gk.agent.timing import clock
+
+    async def _run():
+        v = View([El("text", (0.1, 0.1, 0.3, 0.05), "不明画面")], ts=100.0)
+        r = SimpleNamespace(
+            args={"dry_run": "1", "max_steps": "1"},
+            service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+            steps=[],
+        )
+
+        async def _scene(*args, **kwargs):
+            with clock(r).span("scene"):
+                return v
+
+        async def _step(text, kind="info"):
+            r.steps.append((text, kind))
+
+        r.scene = _scene
+        r.step = _step
+
+        with caplog.at_level(logging.INFO, logger="gk.agent.produce"):
+            await produce.produce_play(r)
+        assert any("timing produce tail: total " in rec.message for rec in caplog.records)
+
+        # `_scout_live_scene` clocks `scout_scene` under `think` when `terminal_version > 0`.
+        r2 = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)))
+        st = produce.ProduceState("think-span", terminal_version=1)
+        monkeypatch.setattr(produce, "scout_scene", lambda *a, **kw: {"screen": "unknown", "parsed": {}, "recommendation": None, "planned_tap": None})
+        await produce._scout_live_scene(r2, v, st, 8, ProduceGuard())
+        assert clock(r2).counts.get("think", 0) >= 1
+
+    asyncio.run(_run())
+
+
+def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_battle(monkeypatch):
+    """`produce_time.analyse` absorbs `timing produce tail:` into `between` and excludes inter-segment gaps from `after_last_battle`."""
+    from datetime import datetime
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "tools/agent"))
+    import produce_latency
+    import produce_time
+
+    def fmt(ts: float) -> str:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S,%f")[:-3]
+
+    t0 = 1797600000.0
+    runs = [
+        {
+            "run_id": "seg1",
+            "idol": "idol",
+            "scenario": "初",
+            "difficulty": "legend",
+            "started_at": t0,
+            "updated_at": t0 + 100.0,
+            "status": "stopped",
+            "history": [{"screen": "lesson_or_exam"}],
+        },
+        {
+            "run_id": "seg2",
+            "idol": "idol",
+            "scenario": "初",
+            "difficulty": "legend",
+            "started_at": t0 + 700.0,  # 600s gap after seg1!
+            "updated_at": t0 + 740.0,
+            "status": "done",
+            "history": [{"screen": "result"}],
+        },
+    ]
+    lines = [
+        f"{fmt(t0 + 1.0)} gk.actions INFO run 1 produce-play: tap 「プロデュース開始」 · start",
+        f"{fmt(t0 + 20.0)} gk.actions INFO run 1 produce-play: handing off lesson (think=1.0s)",
+        f"{fmt(t0 + 20.1)} gk.road INFO timing before the battle: total 19.00 scene 10.00/8 sleep 4.00/6 think 3.00/1 other 2.00",
+        f"{fmt(t0 + 35.0)} gk.road INFO timing battle setup: total 15.00 scene 5.00/2 ocr 5.00/10 sleep 3.00/5 other 2.00",
+        f"{fmt(t0 + 65.0)} gk.road INFO timing T1 アイドル魂: total 30.00 ocr 10.00/12 sleep 10.00/20 think 1.00/1 other 9.00",
+        f"{fmt(t0 + 70.0)} gk.actions INFO run 1 produce-play: battle finished (ok)",
+        f"{fmt(t0 + 99.9)} gk.agent.produce INFO timing produce tail: total 35.00 scene 15.00/10 sleep 10.00/10 other 10.00",
+        f"{fmt(t0 + 701.0)} gk.actions INFO run 2 produce-play: step 1",
+        f"{fmt(t0 + 739.9)} gk.agent.produce INFO timing produce tail: total 40.00 scene 20.00/12 sleep 10.00/10 other 10.00",
+    ]
+    report = produce_time.analyse(runs, lines)
+    # Active time = (100 - 1) + 40 = 139s; clocked = 19 + 15 + 30 + 35 + 40 = 139s -> unclocked == 0.
+    assert report["active"] == pytest.approx(139.0, abs=0.05)
+    assert report["unclocked"] == pytest.approx(0.0, abs=0.05)
+    assert report["exclusive"]["between"]["total"] == pytest.approx(94.0, abs=0.05)
+    assert report["exclusive"]["between"]["think"] == pytest.approx(3.0, abs=0.05)
+    # Active time after last battle finish (t0 + 70) is (100 - 70) + 40 = 70s, NOT 670s!
+    assert report["phases"]["after_last_battle"] == pytest.approx(70.0, abs=0.05)
+    assert report["phases"]["outside_battles"] >= 0.0
+    # Must satisfy all disjoint latency model invariants.
+    modeled = produce_latency.model(report, target=100.0)
+    assert modeled["unclocked"] == pytest.approx(0.0, abs=0.05)

@@ -27,7 +27,7 @@ from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.produce_evidence import Recorder, mode as evidence_mode
 from gk.agent.reader import Reader
 from gk.agent.scene import El, Home, View, like, norm
-from gk.agent.timing import clock
+from gk.agent.timing import clock, nap
 from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
 from gk.config import Config
 from gk.proto import envelope
@@ -38,6 +38,7 @@ CLAIM_WORDS = ("一括受取", "受取", "受け取る")
 TABS = ("デイリー", "ウィークリー", "ノーマル", "期間限定", "アイドル")
 SETTLE_AFTER_TAP = 0.6  # seconds; scenes captured earlier still show the screen before the tap
 DEFAULT_TAP_RING_DELAY_S = 0.05  # seconds; brief console tap-ring delay (override via GK_TAP_RING_DELAY)
+SCENE_PREDICATE_RETRY_S = 0.15  # seconds before re-requesting a read after a fresh scene fails `want`
 WAIT = 12.0  # seconds a step waits for the screen it expects
 
 
@@ -181,7 +182,8 @@ class Run:
     async def _scene(self, want: Callable[[View], bool], what: str, timeout: float) -> View:
         deadline = time.time() + timeout
         if (early := self.tapped_at + SETTLE_AFTER_TAP - time.time()) > 0:
-            await asyncio.sleep(early)  # a read requested sooner would show the screen before the tap
+            await nap(self, early)  # a read requested sooner would show the screen before the tap
+        self.service.scene_event.clear()
         await self.service.request_read()
         while True:
             v = self.service.view
@@ -189,18 +191,36 @@ class Run:
                 if recorder := getattr(self, "produce_evidence", None):
                     recorder.scene(v, getattr(self.service, "scene_raw", {}))
                 return v
+            stale = bool(v and v.ts < self.tapped_at + SETTLE_AFTER_TAP)
             if recorder := getattr(self, "produce_evidence", None):
-                recorder.skipped(v, "absent" if not v else "stale" if v.ts < self.tapped_at + SETTLE_AFTER_TAP
-                                 else "predicate")
+                recorder.skipped(v, "absent" if not v else "stale" if stale else "predicate")
             left = deadline - time.time()
             if left <= 0:
                 seen = v.name if v else "nothing"
                 raise Failed(f"waited {timeout:.0f} s for {what}, saw {seen}")
+            self.service.scene_event.clear()
+            if self.service.view is not v:
+                continue
             try:
                 await asyncio.wait_for(self.service.scene_event.wait(), min(left, 1.5))
             except TimeoutError:
+                self.service.scene_event.clear()
                 await self.service.request_read()
-            self.service.scene_event.clear()
+                continue
+            nv = self.service.view
+            if nv is v or (nv and nv.ts >= self.tapped_at + SETTLE_AFTER_TAP and want(nv)):
+                continue
+            # A newly delivered frame was still stale (e.g. an in-flight pre-tap read consumed `force`)
+            # or failed `want`: perception is now idle in passive mode, so re-request promptly instead
+            # of stalling 1.5 s until the fallback timeout fires.
+            if isinstance(self.service.scene_event, asyncio.Event):
+                if nv and nv.ts < self.tapped_at + SETTLE_AFTER_TAP:
+                    if (rem := self.tapped_at + SETTLE_AFTER_TAP - time.time()) > 0:
+                        await nap(self, min(rem, max(0.0, deadline - time.time())))
+                elif (rem := deadline - time.time()) > 0:
+                    await nap(self, min(rem, SCENE_PREDICATE_RETRY_S))
+                self.service.scene_event.clear()
+                await self.service.request_read()
 
     async def tap(
         self,
