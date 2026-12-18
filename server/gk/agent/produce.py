@@ -4846,7 +4846,10 @@ def _has_blocked_reward_controls(v: View, *, extra_words: tuple[str, ...] = ()) 
             return False
         clean_t = _clean(e.text)
         return (
-            (e.kind == "text" and "Pポイントと交換するものを選んでください" in clean_t)
+            (e.kind == "text" and (
+                "Pポイントと交換するものを選んでください" in clean_t
+                or clean_t == "カスタマイズ確認"
+            ))
             or (e.kind == "button" and e.state == "dim" and clean_t in ("交換する", "削除"))
         )
 
@@ -8291,7 +8294,12 @@ def scout_scene(
                 rec_popup["earned_upgrade"] = name
                 st._last_passive_upgrade = (st.week, resolve.card_key(name), float(v.ts))
 
-        deleted = [resolve.rules_canonical("card", raw) for raw in _extract_announced(_CARD_DELETE_ANNOUNCE_RE)]
+        def _resolve_announced_card(raw: str) -> str | None:
+            return resolve.rules_canonical("card", raw) or (
+                resolve.rules_canonical("card", raw.replace("一", "ー")) if "一" in raw else None
+            )
+
+        deleted = [_resolve_announced_card(raw) for raw in _extract_announced(_CARD_DELETE_ANNOUNCE_RE)]
         if state is not None and len(deleted) == 1 and deleted[0] and not v.dialog and not reward_blocked:
             del_name = deleted[0]
             rec_popup["delete_receipt"] = del_name

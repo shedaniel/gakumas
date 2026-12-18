@@ -11047,6 +11047,123 @@ def test_week_schedule_rereads_dropped_single_digit_p_points_from_stamina_anchor
     assert rep["planned_tap"] is not None
 
 
+def test_consult_delete_confirmation_toast_dismisses_and_resumes_cleanly(tmp_path: Path):
+    """Live regression (`20261218-112710` steps 199–203): after `confirm_delete_payment` for
+    `えいえいおー+`, the toast `えいえいお一+を削除しました` (`一` U+4E00 instead of `ー` U+30FC)
+    over the dimmed `相談` shop backdrop (which still shows `カスタマイズ確認`) must resolve
+    `delete_receipt = "えいえいおー+"`, tap `えいえいお一+を削除しました` in `scout_scene` and
+    `_scout_live_scene`, and resume cleanly via `produce_play` without `unverified receipt`."""
+    guard = ProduceGuard()
+    v_step200 = _view(
+        _el("button", "相談", 0.0444, 0.0187, 0.2222, 0.0917, state="dim"),
+        _el("button", "審查基準 300", 0.7333, 0.0187, 0.2222, 0.0917, state="dim"),
+        _el("button", "100", 0.2352, 0.075, 0.1519, 0.0292, state="dim"),
+        _el("button", "初星水", 0.737, 0.5229, 0.1704, 0.0958, state="dim"),
+        _el("button", "持っているスキルカードの強化や削除ができます。", 0.1296, 0.6813, 0.7407, 0.0375, state="dim"),
+        _el("text", "45/45", 0.45, 0.0385, 0.1481, 0.0312),
+        _el("text", "240", 0.5093, 0.074, 0.0981, 0.0271),
+        _el("text", "アイドル宣言+", 0.287, 0.1385, 0.263, 0.025),
+        _el("text", "カスタマイズ確認", 0.0759, 0.2667, 0.1926, 0.024),
+        _el("text", "えいえいお一+を削除しました", 0.163, 0.7583, 0.5111, 0.0271),
+        El("tile", (0.0667, 0.1385, 0.2037, 0.1146), "アイドル宣言", tile_class="card"),
+        El("tile", (0.7333, 0.376, 0.1778, 0.1), "前途洋々", tile_class="card"),
+        El("tile", (0.5185, 0.376, 0.1778, 0.099), "励まし", tile_class="card"),
+        ts=200.0,
+    )
+
+    # 1. `scout_scene`: resolves `delete_receipt == "えいえいおー+"` and taps `えいえいお一+を削除しました`.
+    st = produce.ProduceState(
+        run_id="t-delete-toast",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=8,
+        deck=["笑顔の基本", "えいえいおー+"],
+    )
+    rep = produce.scout_scene(v_step200, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["delete_receipt"] == "えいえいおー+"
+    assert rep["planned_tap"]["label"] == "えいえいお一+を削除しました"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.163 + 0.5111 / 2, 0.7583 + 0.0271 / 2])
+    assert guard.check_tap(v_step200, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. `_scout_live_scene`: passes `_anchored_tap` cleanly right after `confirm_delete_payment`.
+    st_live = produce.ProduceState(
+        run_id="t-delete-toast-live",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=8,
+        deck=["笑顔の基本"],
+        history=[{
+            "ts": 199.0,
+            "step": 199,
+            "week": 8,
+            "screen": "setup_modal",
+            "recommendation": {"action": "confirm_delete_payment", "modal": "スキルカード削除確認", "delete_cost": 100, "delete": "えいえいおー+"},
+            "planned_tap": {"label": "削除", "point": [0.69815, 0.90625]},
+        }],
+    )
+    rep_live = asyncio.run(produce._scout_live_scene(FakeProduceRun([v_step200], data_dir=tmp_path), v_step200, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"]["delete_receipt"] == "えいえいおー+"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "えいえいお一+を削除しました"
+
+    # 3. `produce_play` resuming from `20261218-112710` (step 199 `confirm_delete_payment`, steps 200–203 `popup_reward`)
+    # directly onto `v_step200` dismisses cleanly without `unverified receipt`.
+    origin_id = "20261218-112710-delete-origin"
+    parent_state = produce.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        stamina=45,
+        max_stamina=45,
+        p_points=240,
+        stats={"vo": 343, "da": 329, "vi": 1242},
+        deck=["笑顔の基本"],
+        campaign_origin=origin_id,
+        history=[
+            {
+                "ts": 199.0,
+                "step": 199,
+                "week": 8,
+                "screen": "setup_modal",
+                "dry_run": False,
+                "recommendation": {"action": "confirm_delete_payment", "modal": "スキルカード削除確認", "delete_cost": 100, "delete": "えいえいおー+"},
+                "planned_tap": {"label": "削除", "point": [0.69815, 0.90625]},
+            },
+            {
+                "ts": 200.0,
+                "step": 200,
+                "week": 8,
+                "screen": "popup_reward",
+                "dry_run": False,
+                "recommendation": {"action": "dismiss_popup", "cues": ["を削除しました"]},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(tmp_path, parent_state)
+    v_done = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+        ts=205.0,
+    )
+    r = FakeProduceRun(
+        [v_step200, v_done],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "resume_campaign": origin_id, "max_steps": "5"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "unverified receipt" not in summary
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["えいえいお一+を削除しました"]
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line
