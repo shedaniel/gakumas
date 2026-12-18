@@ -486,3 +486,154 @@ def test_wrapped_two_line_custom_option_anchors_tap_in_live_scout(tmp_path, monk
     assert rep_live["planned_tap"] is not None
     assert rep_live["planned_tap"]["label"] == "好印象分パラメー"
     assert rep_live["planned_tap"]["point"] == pytest.approx([0.0759 + 0.2185 / 2, 0.6333 + 0.024 / 2])
+
+
+def test_wrapped_training_completion_toast_with_matching_bottom_price_collects_and_resumes(tmp_path):
+    """Live regression (`20261218-121845` steps 14–19): `止められない想い+をカスタマイズしま` + `した`
+    wraps onto 2 lines AND the top-HUD pre-debit balance `70` equals the bottom option price `70`.
+    `training_debit.collect`, `_scout_live_scene`, and `produce_play(resume_campaign=...)` must
+    verify the top-HUD balance `70`, record `止められない想い+`, set `p_points = 0`, and tap
+    the first toast line cleanly."""
+    from gk.agent import training_debit
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _step16_view(ts: float = 16.0) -> View:
+        return View(
+            [
+                El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+                El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+                El("button", (0.363, 0.6542, 0.2759, 0.0458), "70", "dim"),
+                El("text", (0.45, 0.0396, 0.15, 0.0292), "45/45"),
+                El("text", (0.2611, 0.0729, 0.0889, 0.0312), "-70"),
+                El("text", (0.537, 0.0729, 0.0722, 0.0292), "70"),
+                El("text", (0.2648, 0.1302, 0.3463, 0.0271), "止められない想い+"),
+                El("text", (0.1778, 0.6792, 0.0648, 0.0229), "70"),
+                El("text", (0.1593, 0.7573, 0.663, 0.0281), "止められない想い+をカスタマイズしま"),
+                El("text", (0.1593, 0.7885, 0.0926, 0.0302), "した"),
+                El("tile", (0.05, 0.1354, 0.2037, 0.1146), "止められない想い", tile_class="card"),
+            ],
+            ts,
+        )
+
+    variant = {
+        "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+8"}],
+        "source": "master",
+        "picks": ["好印象+"],
+        "pick_counts": [0, 1],
+    }
+    origin_id = "20261218-121845-toast-origin"
+    history = [
+        {
+            "ts": 10.0,
+            "step": 10,
+            "week": 9,
+            "p_points": 70,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "ts": 13.0,
+            "step": 13,
+            "week": 9,
+            "p_points": 70,
+            "screen": "consult",
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "tap_customize_confirm",
+                    "target": "止められない想い+",
+                    "option": "好印象+",
+                    "cost": 70,
+                    "variant": variant,
+                }
+            },
+            "planned_tap": {"label": "実行する", "point": [0.68985, 0.8469]},
+        },
+        {
+            "ts": 14.0,
+            "step": 14,
+            "week": 9,
+            "p_points": 70,
+            "screen": "consult",
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_customize",
+                    "target": "止められない想い+",
+                    "option": "好印象+",
+                    "cost": 70,
+                    "variant": variant,
+                }
+            },
+            "planned_tap": {"label": "実行する", "point": [0.6972, 0.90625]},
+        },
+    ]
+
+    v16 = _step16_view(16.0)
+    assert training_debit.success(v16) is True
+
+    st = produce.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=9,
+        stamina=45,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 343, "da": 329, "vi": 1249},
+        deck=["笑顔の基本", "止められない想い+"],
+        custom_cards={"止められない想い+": variant},
+        custom_card_slots={"止められない想い+": [3, 6]},
+        campaign_origin=origin_id,
+        history=history,
+    )
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v16, st, 0, ProduceGuard()))
+    assert rep["recommendation"]["best"]["kind"] == "ack_custom_receipt"
+    assert rep["recommendation"]["best"]["target"] == "止められない想い+"
+    assert rep["recommendation"]["best"]["balance"] == 0
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "止められない想い+をカスタマイズしました"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.1593 + 0.663 / 2, 0.7573 + 0.0281 / 2])
+    assert st.p_points == 0
+    assert "止められない想い+" in st.custom_receipts
+
+    # End-to-end `resume_campaign` from step 14 directly onto the wrapped completion toast.
+    from test_produce import FakeProduceRun
+    parent_state = produce.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=9,
+        stamina=45,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 343, "da": 329, "vi": 1249},
+        deck=["笑顔の基本", "止められない想い+"],
+        custom_cards={"止められない想い+": variant},
+        custom_card_slots={"止められない想い+": [3, 6]},
+        campaign_origin=origin_id,
+        history=history,
+    )
+    produce.save_run(tmp_path, parent_state)
+    v_done = View(
+        [
+            El("text", (0.28, 0.08, 0.44, 0.05), "プロデュース完了"),
+            El("text", (0.35, 0.28, 0.30, 0.06), "評価 S"),
+            El("text", (0.25, 0.38, 0.50, 0.05), "最終評価 12000"),
+        ],
+        20.0,
+    )
+    r = FakeProduceRun(
+        [_step16_view(16.0), _step16_view(17.0), v_done],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "resume_campaign": origin_id, "max_steps": "5"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["止められない想い+をカスタマイズしました"]

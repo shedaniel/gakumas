@@ -914,6 +914,21 @@ def success(view):
     return bool(_success_lines(view))
 
 
+def _only_hud_balance(view, amount: int):
+    """Return the sole top-bar P-point balance matching `amount` (ignoring bottom option prices)."""
+    target = str(amount)
+    hud_hits = [
+        e for e in view.elements
+        if e.kind in ("text", "button")
+        and e.centre[1] < 0.15
+        and 0.28 <= e.centre[0] <= 0.72
+        and norm(e.text) == target
+    ]
+    if len(hud_hits) == 1:
+        return hud_hits[0]
+    return _only(view, target)
+
+
 def collect(view, state):
     """The completion popup still shows the previous preview's P balance underneath."""
     from gk.agent import produce as p
@@ -943,7 +958,7 @@ def collect(view, state):
                 and actions[-2]["recommendation"]["best"].get("variant") == decision["variant"]
                 and actions[-2]["recommendation"]["best"].get("target") == name)
     if (not line or line.kind != "text" or not (retained or signed in ([f"-{cost}"], [f"-{cost}P"]))
-            or not (_only(view, str(before)) or (retained and _only(view, str(before-cost))))
+            or not (_only_hud_balance(view, before) or (retained and _only_hud_balance(view, before-cost)))
             or not decision.get("option")
             or any(e.kind=="button" and e.state=="primary" and norm(e.text)=="実行する" for e in view.elements)):
         return wait()
