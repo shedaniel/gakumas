@@ -6,7 +6,7 @@ use crate::loadout::{EventEffect, TriggerKind, MEMORY_SLOTS, OWN_SUPPORT_SLOTS, 
 use crate::master::IdolPlanInfo;
 use crate::pick::ProduceError;
 use crate::sim::SupportLoadout;
-use gk_rules::{Effect, Resource};
+use gk_rules::{Effect, Resource, ValueSource};
 
 // POLICY[LOADOUT-05] Assign approximate stat prices and fixed trigger opportunities.
 /// Approximate the value of a formation with a fixed split of lesson gains. Count SP
@@ -108,19 +108,7 @@ impl Search<'_> {
                         points += 25.0;
                     }
                     for effect in &card.effects {
-                        points += match effect {
-                            Effect::ExtraPlay { .. } => 140.0,
-                            Effect::Gain {
-                                res: Resource::Good | Resource::Focus,
-                                ..
-                            } => 80.0,
-                            Effect::Gain {
-                                res: Resource::Perfect,
-                                ..
-                            } => 110.0,
-                            Effect::Draw { .. } => 45.0,
-                            _ => 0.0,
-                        };
+                        points += effect_priority(effect);
                     }
                     v += points * if c.after_midterm { 0.5 } else { 1.0 };
                 }
@@ -206,5 +194,143 @@ impl Search<'_> {
                 confirms: vec![],
             },
         ))
+    }
+}
+
+/// Shortlist priority points contributed by a single card effect.
+///
+/// Mirrors Sense (`Good`/`Focus` +80, `Perfect` +110) with symmetric pricing for Logic
+/// (`Impression`/`Motivation` +80, `Genki` +40, `boost_impression`/`MulRes` +110,
+/// `gain_impression`/`gain_motivation`/`ScorePct` +80) and Anomaly (`Fullpower`/`Enthusiasm` +80,
+/// `Stance` +60), without altering Sense or universal (`ExtraPlay`/`Draw`) weights.
+fn effect_priority(effect: &Effect) -> f64 {
+    match effect {
+        Effect::ExtraPlay { .. } => 140.0,
+        Effect::Gain {
+            res:
+                Resource::Good
+                | Resource::Focus
+                | Resource::Impression
+                | Resource::Motivation
+                | Resource::Fullpower
+                | Resource::Enthusiasm,
+            ..
+        } => 80.0,
+        Effect::Gain {
+            res: Resource::Perfect,
+            ..
+        } => 110.0,
+        Effect::Gain {
+            res: Resource::Genki,
+            ..
+        } => 40.0,
+        Effect::Buff { kind, .. } if kind == "boost_impression" => 110.0,
+        Effect::Buff { kind, .. } if kind == "gain_impression" || kind == "gain_motivation" => 80.0,
+        Effect::MulRes {
+            res: Resource::Impression | Resource::Motivation,
+            ..
+        } => 110.0,
+        Effect::ScorePct {
+            res: ValueSource::Impression | ValueSource::Motivation | ValueSource::Genki,
+            ..
+        } => 80.0,
+        Effect::Stance { .. } => 60.0,
+        Effect::Draw { .. } => 45.0,
+        _ => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gk_rules::StanceKind;
+
+    fn gain(res: Resource, amount: f64) -> Effect {
+        Effect::Gain {
+            res,
+            amount,
+            mot_mult: 1.0,
+            fixed: false,
+            per_used: None,
+            turns: None,
+        }
+    }
+
+    #[test]
+    fn effect_priority_scores_logic_and_anomaly_above_filler() {
+        let filler = Effect::Score {
+            value: 5,
+            times: 1,
+            focus_mult: 1.0,
+            good_mult: 1.0,
+            enth_mult: 1.0,
+            fp_pct: 0,
+            per_used: None,
+        };
+        assert_eq!(effect_priority(&filler), 0.0);
+
+        // Sense weights unchanged.
+        assert_eq!(effect_priority(&gain(Resource::Good, 3.0)), 80.0);
+        assert_eq!(effect_priority(&gain(Resource::Focus, 3.0)), 80.0);
+        assert_eq!(effect_priority(&gain(Resource::Perfect, 2.0)), 110.0);
+        assert_eq!(effect_priority(&Effect::ExtraPlay { n: 1 }), 140.0);
+        assert_eq!(effect_priority(&Effect::Draw { n: 1 }), 45.0);
+
+        // Logic (review & aggressive) effects score positively above blank/filler.
+        assert_eq!(effect_priority(&gain(Resource::Impression, 4.0)), 80.0);
+        assert_eq!(effect_priority(&gain(Resource::Motivation, 4.0)), 80.0);
+        assert_eq!(effect_priority(&gain(Resource::Genki, 6.0)), 40.0);
+        assert_eq!(
+            effect_priority(&Effect::Buff {
+                kind: "boost_impression".to_string(),
+                value: 50.0,
+                turns: None,
+                per: String::new(),
+            }),
+            110.0
+        );
+        assert_eq!(
+            effect_priority(&Effect::Buff {
+                kind: "gain_impression".to_string(),
+                value: 50.0,
+                turns: Some(3),
+                per: String::new(),
+            }),
+            80.0
+        );
+        assert_eq!(
+            effect_priority(&Effect::MulRes {
+                res: Resource::Impression,
+                factor: 1.5,
+            }),
+            110.0
+        );
+        assert_eq!(
+            effect_priority(&Effect::ScorePct {
+                res: ValueSource::Impression,
+                pct: 100.0,
+                per: String::new(),
+            }),
+            80.0
+        );
+        assert_eq!(
+            effect_priority(&Effect::ScorePct {
+                res: ValueSource::Genki,
+                pct: 100.0,
+                per: String::new(),
+            }),
+            80.0
+        );
+
+        // Anomaly effects score positively above filler.
+        assert_eq!(effect_priority(&gain(Resource::Fullpower, 5.0)), 80.0);
+        assert_eq!(effect_priority(&gain(Resource::Enthusiasm, 5.0)), 80.0);
+        assert_eq!(
+            effect_priority(&Effect::Stance {
+                kind: StanceKind::Strength,
+                level: 1,
+            }),
+            60.0
+        );
     }
 }

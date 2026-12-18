@@ -824,7 +824,7 @@ fn parse_gimmick_action(text: &str) -> Option<Effect> {
     if let Some(rest) = body.strip_prefix("好印象強化+") {
         let pct = parse_first_int(rest)? as f64;
         return Some(Effect::Buff {
-            kind: "gain_impression".to_string(),
+            kind: "boost_impression".to_string(),
             value: pct,
             turns: None,
             per: String::new(),
