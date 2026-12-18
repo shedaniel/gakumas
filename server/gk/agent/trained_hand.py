@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from gk.agent import battle_targets
+from gk.agent import battle_targets, ocr_norm
 from gk.agent.actions import Failed
 from gk.agent.scene import View, norm
 from gk.exam import customs, instances, resolve, sim
@@ -44,6 +44,30 @@ def battle_score(name, record, text):
     return int(match[1]) if match else None
 
 
+def battle_buff_gain(name, record, text):
+    """A marked (blue '+') non-score card can grow one existing buff gain (+N) in battle."""
+    expected = customs.card_lines(name, record)
+    gains = [
+        (m.group(0), m.group(1), int(m.group(2)))
+        for line in expected
+        for m in re.finditer(r"(集中|好印象|やる気|元気|全力値)\+(\d+)", customs.key(line))
+    ]
+    if len(gains) != 1 or any(
+        e["kind"] == "add" and gains[0][0] in customs.key(e["to"])
+        for e in record["effects"]
+    ):
+        return None
+    token, stat, base = gains[0]
+    pattern = re.escape(customs.key("".join(expected))).replace(
+        re.escape(token), rf"{re.escape(stat)}\+([1-9][0-9]{{0,3}})", 1
+    )
+    match = re.fullmatch(pattern, customs.key(text))
+    if not match:
+        return None
+    val = int(match[1])
+    return val if val > base else None
+
+
 def preview_copy(frame, view, x, name, record, evidence=None):
     """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
     from gk.agent import road
@@ -54,6 +78,12 @@ def preview_copy(frame, view, x, name, record, evidence=None):
         return None
     left, top, width, height = panel
     h, w = frame.shape[:2]
+    panel_els = [
+        e for e in view.elements
+        if e.kind in ("text", "button") and e.text
+        and left < e.centre[0] * w < left + width
+        and top < e.centre[1] * h < top + height
+    ]
     body, titles = [], []
     for e in view.elements:
         # The title icon box can straddle the panel's upper seam.
@@ -69,8 +99,15 @@ def preview_copy(frame, view, x, name, record, evidence=None):
         if not left < cx < left+width or not top < cy < top+height:
             continue
         if cy < top + .10*width:
+            # Top-right resource cost badge (e.g. "2", "-2") sits far off-centre in the title band.
+            if (re.fullmatch(r"[+\-−ー]?\d+", norm(e.text))
+                    and abs(cx - (left + width / 2)) > .30 * width):
+                continue
             titles.append(resolve.card_key(e.text))
         elif norm(e.text).lower() not in ("mental", "active", "trouble", "↓"):
+            # Strip standalone stat/buff icon glyphs (e.g. 'M' for the 集中 flame icon) aligned to Japanese effect text.
+            if ocr_norm.is_aligned_icon_glyph(e, panel_els):
+                continue
             body.append((cy, cx, e.text))
     marked = len(titles) == 1 and training_suffix(name, titles[0], record)
     if not body or (not marked and titles != [resolve.card_key(name)]):
@@ -84,10 +121,13 @@ def preview_copy(frame, view, x, name, record, evidence=None):
     text = "".join(t for _, row in lines for _, t in sorted(row))
     text = re.sub(r"(?<=\d)タン", "ターン", text.replace("絕", "絶"))
     value = instances.matches(name, record, text)
-    if marked and value is None and (score := battle_score(name, record, text)) is not None:
-        if evidence is not None:
-            evidence["battle_score"] = score
-        value = True
+    if marked and value is None:
+        if (score := battle_score(name, record, text)) is not None:
+            if evidence is not None:
+                evidence["battle_score"] = score
+            value = True
+        elif battle_buff_gain(name, record, text) is not None:
+            value = True
     if marked and value is not True:
         return None
     if value is False and any(e["kind"] == "add" for e in record["effects"]):

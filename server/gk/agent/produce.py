@@ -238,7 +238,8 @@ DEFAULT_STARTER_DECKS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Realistic 定期公演『初』 レジェンド starter decks (verified against `rules/cards.json`).
+# Realistic 定期公演『初』 レジェンド starter decks (matching `crates/gk-produce/src/sim.rs`,
+# verified against `rules/cards.json`).
 LEGEND_STARTER_DECKS: dict[str, tuple[str, ...]] = {
     "センス": (
         "ステップの基本",
@@ -249,6 +250,63 @@ LEGEND_STARTER_DECKS: dict[str, tuple[str, ...]] = {
         "ステージングの基本",
         "眠気",
     ),
+    "ロジック": (
+        "笑顔の基本",
+        "笑顔の基本",
+        "盛り上げの基本",
+        "セリフの基本",
+        "ファンサの基本",
+        "目線の基本",
+        "眠気",
+    ),
+    "アノマリー": (
+        "挨拶の基本",
+        "挨拶の基本",
+        "魅せ方の基本",
+        "スピーチの基本",
+        "ブランディングの基本",
+        "メントレの基本",
+        "眠気",
+    ),
+}
+
+_LEGEND_SPECIALTY_TO_FAMILY: dict[str, str] = {
+    "集中": "lesson_buff",
+    "好調": "parameter_buff",
+    "好印象": "review",
+    "やる気": "card_play_aggressive",
+    "強気": "concentration",
+    "全力": "full_power",
+}
+
+LEGEND_STARTER_DECKS_BY_FAMILY: dict[tuple[str, str], tuple[str, ...]] = {
+    ("センス", "lesson_buff"): (
+        "パフォーマンスの基本",
+        "パフォーマンスの基本",
+        "落ち着きの基本",
+        "思考の基本",
+        "タイミングの基本",
+        "リアクションの基本",
+        "眠気",
+    ),
+    ("ロジック", "card_play_aggressive"): (
+        "距離感の基本",
+        "距離感の基本",
+        "意識の基本",
+        "セルフケアの基本",
+        "アイコンタクトの基本",
+        "仕草の基本",
+        "眠気",
+    ),
+    ("アノマリー", "full_power"): (
+        "イメージの基本",
+        "立ち回りの基本",
+        "ウォームアップの基本",
+        "自己管理の基本",
+        "レスポンスの基本",
+        "アドリブの基本",
+        "眠気",
+    ),
 }
 
 
@@ -257,10 +315,12 @@ def _starter_deck_for(
     difficulty: str = DEFAULT_DIFFICULTY,
     *,
     signature_card: str = "",
+    family: str = "",
 ) -> list[str]:
     """Return initial deck cards for `plan` and `difficulty`, seeding `signature_card` when in DB."""
     if difficulty == "legend" and plan in LEGEND_STARTER_DECKS:
-        starter = LEGEND_STARTER_DECKS[plan]
+        fam = _LEGEND_SPECIALTY_TO_FAMILY.get((family or "").strip(), (family or "").strip())
+        starter = LEGEND_STARTER_DECKS_BY_FAMILY.get((plan, fam), LEGEND_STARTER_DECKS[plan])
     else:
         starter = DEFAULT_STARTER_DECKS.get(plan, DEFAULT_STARTER_DECKS["センス"])
     db = rulelang.card_db()
@@ -2496,6 +2556,7 @@ class ProduceState:
                 self.plan,
                 self.difficulty,
                 signature_card=self._applied_sig_card,
+                family=self.family or self.specialty,
             )
 
     def apply_idol(
@@ -2536,6 +2597,7 @@ class ProduceState:
                     self.plan,
                     self.difficulty,
                     signature_card=info.signature_card_name,
+                    family=info.family or info.specialty,
                 )
         else:
             if not self.specialty:

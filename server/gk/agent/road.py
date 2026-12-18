@@ -2859,6 +2859,25 @@ def complete_drink_bar(frame: np.ndarray, icons: list) -> bool:
             and .95*size < b-a < 1.6*size and abs((c-b) - (b-a)) < .12*size)
 
 
+def _tiles_shadow_verified_icons(
+    icons: list[tuple[int, str, tuple[int, int]]],
+    tiles: list[tuple[int, str, tuple[int, int]]],
+) -> bool:
+    """True when every scene tile sits on an already-matched circular toolbar icon.
+
+    `perception.py` classifies square crops without `_drink_circle_mask()`, so a slightly
+    shifted toolbar box can misread look-alike circular icons (e.g. フレッシュビネガー →
+    ミックススムージー) even after the masked icon reader verified all 3 toolbar slots.
+    """
+    if not icons or not tiles:
+        return False
+    tol = _DRINK_MATCH_SIZE // 2
+    return all(
+        any(abs(tx - ix) <= tol and abs(ty - iy) <= tol for _, _, (ix, iy) in icons)
+        for _, _, (tx, ty) in tiles
+    )
+
+
 def battle_drink_read(hud: dict, opening: dict, zukan_root: Path) -> tuple[list, bool]:
     """The only inputs between these two hand reads are inventory inspection and closure."""
     frame = hud.get("frame")
@@ -5483,11 +5502,17 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         return withheld(f"incomplete or unstable HUD {seen} vs {expected_hand}", stale=True)
     frame = current["frame"]
     icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
-    if not icons and complete_drink_bar(frame, icons):
+    bar_complete = complete_drink_bar(frame, icons)
+    if not icons and bar_complete:
         await _notify_inventory(r, [], "toolbar")
         return withheld("toolbar verified empty")
     tiles = read_battle_drinks(view)
     expected = [name_key(n) for n in m.remaining_drinks()]
+    if (icons and bar_complete and [name_key(n) for _, n, _ in icons] == expected
+            and _tiles_shadow_verified_icons(icons, tiles)):
+        # All 3 toolbar slots are verified by the circular-masked icon reader and empty-cup
+        # template; ignore overlapping unmasked square-tile re-reads of those same slots.
+        tiles = []
     if any([name_key(n) for _, n, _ in row] != expected for row in (icons, tiles) if row):
         return withheld(f"inventory conflict, expected={expected} icons={icons} tiles={tiles}")
     live = icons or tiles
