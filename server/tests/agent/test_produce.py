@@ -7211,7 +7211,7 @@ def test_step1_idol_steps_next_idol_instead_of_falling_through_to_next():
     rep1 = produce.scout_scene(v_lilja, st_bare, guard=guard)
     assert rep1["recommendation"]["action"] == "next_idol"
     assert rep1["planned_tap"]["label"] == "次のアイドル"
-    assert rep1["planned_tap"]["point"] == list(produce.STEP1_NEXT_IDOL_POINT)
+    assert rep1["planned_tap"]["point"] == pytest.approx([0.79, 0.65])
     assert guard.check_tap(v_lilja, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
 
     # When carousel lands on `紫雲清夏【キミとセミブルー】` (ロジック), bare `紫雲清夏` (no explicit plan)
@@ -7449,6 +7449,111 @@ def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(
     assert "stopped safely: requested idol 「紫雲清夏【キミとセミブルー】」" in summary_absent
     assert "carousel_exhausted" in summary_absent
     assert "次へ" not in [lbl for lbl, _, _ in r_absent.taps]
+
+
+def _live_step1_idol_view(
+    card_bracket: str,
+    char_name: str,
+    *,
+    include_tile: bool = True,
+    include_next: bool = False,
+    dy: float = 0.0,
+    ts: float = 1.0,
+) -> View:
+    """Real `paused_step1_idol.jpg` / `20261218-072055` OCR + tile snapshot (no fake arrow buttons)."""
+    els = [
+        _el("text", "1.アイドル選択", 0.0278, 0.0271 + dy, 0.1981, 0.0208),
+        _el("text", card_bracket, 0.8148, 0.0490 + dy, 0.1556, 0.0281),
+        _el("text", char_name, 0.5389, 0.0760 + dy, 0.4296, 0.0458),
+        _el("text", "親愛度", 0.7685, 0.1771 + dy, 0.0963, 0.0229),
+        _el("text", "一覧", 0.0241, 0.5677 + dy, 0.1463, 0.0333),
+        _el("button", "プラン ALL", 0.4574, 0.5698 + dy, 0.1778, 0.0281, state="dim"),
+        _el("button", "特訓段階", 0.6574, 0.5698 + dy, 0.1926, 0.0281, state="dim"),
+        _el("text", "育成情報", 0.1130, 0.8385 + dy, 0.1481, 0.0281),
+        _el("button", "国 編成詳細", 0.7074, 0.8292 + dy, 0.2556, 0.0437, state="secondary"),
+    ]
+    if include_next:
+        els.append(_el("button", "次へ", 0.3250, 0.8220 + dy, 0.3500, 0.0620, state="primary"))
+    if include_tile:
+        els.append(El("tile", (0.2056, 0.6094 + dy, 0.2389, 0.1781), "", tile_class="card"))
+    return _view(*els, ts=ts)
+
+
+def test_step1_idol_anchor_derived_carousel_real_live_frame(tmp_path: Path):
+    """Live regression (`20261218-072055` / `paused_step1_idol.jpg`): no fake `次のアイドル`/`前のアイドル`
+    buttons exist on real frames. `produce_play` must derive the next/prev card slot from detected
+    toolbar + bottom-action (+ selected tile) anchors and step `[Agitato]` -> `【白線】` -> `次へ`."""
+    v_with_tile = _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_tile=True, ts=1.0)
+    pt_next = produce._step1_idol_carousel_point(v_with_tile, prev=False)
+    pt_prev = produce._step1_idol_carousel_point(v_with_tile, prev=True)
+    assert pt_next == pytest.approx((0.5281, 0.6895), abs=1e-3)
+    assert pt_prev == pytest.approx((0.1220, 0.6895), abs=1e-3)
+
+    # Without the detected selected tile, OCR anchors (`プラン ALL`, `一覧`, `育成情報`, `編成詳細`) still resolve cleanly.
+    v_ocr_only = _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_tile=False, ts=1.0)
+    pt_next_ocr = produce._step1_idol_carousel_point(v_ocr_only, prev=False)
+    pt_prev_ocr = produce._step1_idol_carousel_point(v_ocr_only, prev=True)
+    assert pt_next_ocr == pytest.approx((0.5463, 0.7037), abs=1e-3)
+    assert pt_prev_ocr == pytest.approx((0.1338, 0.7037), abs=1e-3)
+
+    # Shifted layout shifts the resolved points by the exact same delta (no hardcoded coordinates).
+    v_shifted = _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_tile=False, dy=0.04, ts=1.0)
+    pt_shifted = produce._step1_idol_carousel_point(v_shifted, prev=False)
+    assert pt_shifted is not None
+    assert pt_shifted[0] == pytest.approx(pt_next_ocr[0], abs=1e-3)
+    assert pt_shifted[1] == pytest.approx(pt_next_ocr[1] + 0.04, abs=1e-3)
+
+    # End-to-end `produce_play` through `_scout_live_scene` switches from `[Agitato]` to `葛城リーリヤ【白線】`.
+    scenes = [
+        _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_tile=True, ts=1.0),
+        _live_step1_idol_view("[世界一可愛い私]", "藤田ことね", include_tile=False, ts=2.0),
+        _live_step1_idol_view("[白線]", "葛城リーリヤ", include_tile=True, include_next=True, ts=3.0),
+        _view(
+            _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+            _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+            _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+            ts=4.0,
+        ),
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "plan": "ロジック", "max_steps": "10"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert "carousel_exhausted" not in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル", "次のアイドル", "次へ"]
+    assert r.taps[0][2] == pytest.approx((0.5281, 0.6895), abs=1e-3)
+    assert r.taps[1][2] == pytest.approx((0.5463, 0.7037), abs=1e-3)
+
+
+def test_step1_idol_missing_anchors_waits_without_false_exhaustion():
+    """When carousel anchors are absent (transient OCR miss), wait without mutating carousel state
+    or falsely declaring `carousel_exhausted`."""
+    v_missing = _view(
+        _el("text", "1.アイドル選択", 0.0278, 0.0271, 0.1981, 0.0208),
+        _el("text", "[Agitato]", 0.8148, 0.0490, 0.1556, 0.0281),
+        _el("text", "葛城リーリヤ", 0.5389, 0.0760, 0.4296, 0.0458),
+        ts=1.0,
+    )
+    assert produce._step1_idol_carousel_point(v_missing, prev=False) is None
+    assert produce._step1_idol_carousel_point(v_missing, prev=True) is None
+
+    st = produce.ProduceState(run_id="t-step1-missing", idol="葛城リーリヤ【白線】")
+    for tick in range(3):
+        rep = produce.scout_scene(v_missing, st)
+        assert rep["recommendation"]["action"] == "wait_idol"
+        assert rep["planned_tap"] is None
+        assert st.setup_idol_steps == 0
+        assert st.setup_idol_last_key == ""
+        assert st.setup_idol_reversed is False
+
+    # Once anchors reappear, carousel stepping works normally on the very first step.
+    v_ok = _live_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=4.0)
+    rep_ok = produce.scout_scene(v_ok, st)
+    assert rep_ok["recommendation"]["action"] == "next_idol"
+    assert rep_ok["planned_tap"]["point"] == pytest.approx([0.5281, 0.6895], abs=1e-3)
 
 
 def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():

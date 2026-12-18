@@ -130,14 +130,24 @@ STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
     (0.28, 0.69),
     (0.72, 0.69),
 )
-# Next / previous portrait slots flanking the currently selected card in the `1.アイドル選択`
-# bottom carousel (calibrated from DMM PC `03_idol_select.jpg` and live Android 540x960:
-# selected card x≈0.224..0.437, prev card x≈0.056..0.224, next card x≈0.437..0.611,
-# y≈0.641..0.788; y=0.70 clears filter row y<0.62, ColorOS home-gesture dead band
-# y∈[0.744,0.782], and `次へ` y>0.82; x=0.140 clears Android left-edge back gesture x<0.059).
-STEP1_NEXT_IDOL_POINT: tuple[float, float] = (0.525, 0.70)
-STEP1_PREV_IDOL_POINT: tuple[float, float] = (0.140, 0.70)
 STEP1_IDOL_MAX_STEPS: int = 40
+_STEP1_TOOLBAR_TOKENS: tuple[str, ...] = (
+    "プラン",
+    "フラン",
+    "一覧",
+    "特訓段階",
+    "レアリティ",
+    "お気に入り",
+    "フィルタ",
+    "獲得順",
+    "名前順",
+    "親愛度順",
+)
+_STEP1_ACTION_TOKENS: tuple[str, ...] = (
+    "育成情報",
+    "次へ",
+    "編成詳細",
+)
 _PLAN_MISMATCH_MARKERS: tuple[str, ...] = (
     "プラン不一致",
     "プラ不一致",
@@ -665,6 +675,102 @@ def _find_empty_setup_slot(
                 idx = start if last_slot_idx is not None else (attempts % len(slot_pts))
             return (f"{slot_prefix}{idx + 1}", slot_pts[idx], reason, idx)
     return None
+
+
+def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | None:
+    """Derive the next/prev idol tap point on `1.アイドル選択` from detected frame anchors.
+
+    Never falls back to hardcoded coordinates: returns `None` when neither an explicit
+    carousel button nor the toolbar + bottom-action anchors framing the bottom idol strip
+    are present on `v`.
+    """
+    if v.dialog:
+        return None
+    expected = "前のアイドル" if prev else "次のアイドル"
+    arrows = [
+        e for e in v.elements
+        if e.kind == "button" and e.state != "dim" and _clean(e.text) == expected
+    ]
+    if len(arrows) == 1:
+        return (round(arrows[0].centre[0], 4), round(arrows[0].centre[1], 4))
+
+    action_els = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and e.box[1] > 0.50
+        and any(tok in _clean(e.text) for tok in _STEP1_ACTION_TOKENS)
+    ]
+    if not action_els:
+        return None
+    bot_y = min(e.box[1] for e in action_els)
+
+    toolbar_els = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and e.box[1] > 0.35
+        and e.box[1] + e.box[3] < bot_y - 0.10
+        and any(tok in _clean(e.text) for tok in _STEP1_TOOLBAR_TOKENS)
+    ]
+    if not toolbar_els:
+        return None
+    top_y = max(e.box[1] + e.box[3] for e in toolbar_els)
+    band_h = bot_y - top_y
+    if band_h < 0.10:
+        return None
+
+    plan_el = next(
+        (e for e in toolbar_els if any(tok in _clean(e.text) for tok in ("プラン", "フラン"))),
+        None,
+    )
+    ichiran_el = next((e for e in toolbar_els if "一覧" in _clean(e.text)), None)
+    ikusei_el = next((e for e in action_els if "育成情報" in _clean(e.text)), None)
+    next_el = next((e for e in action_els if _clean(e.text) == "次へ"), None)
+    detail_el = next((e for e in action_els if "編成詳細" in _clean(e.text)), None)
+
+    ref_right = plan_el.centre[0] if plan_el is not None else (next_el.centre[0] if next_el is not None else None)
+    strip_tiles = [
+        e for e in v.elements
+        if e.kind == "tile"
+        and top_y - 0.02 <= e.box[1]
+        and e.box[1] + e.box[3] <= bot_y + 0.02
+        and e.box[2] >= 0.15
+        and e.box[3] >= 0.08
+        and (ref_right is None or e.centre[0] < ref_right)
+    ]
+    selected_tile: El | None = None
+    if len(strip_tiles) == 1:
+        selected_tile = strip_tiles[0]
+    elif len(strip_tiles) > 1:
+        ordered = sorted(strip_tiles, key=lambda e: e.box[2] * e.box[3], reverse=True)
+        if ordered[0].box[2] * ordered[0].box[3] >= 1.25 * (ordered[1].box[2] * ordered[1].box[3]):
+            selected_tile = ordered[0]
+
+    if selected_tile is not None:
+        tx, ty, tw, th = selected_tile.box
+        y = ty + 0.45 * th
+        x = (tx - 0.35 * tw) if prev else (tx + tw + 0.35 * tw)
+    else:
+        y = top_y + 0.45 * band_h
+        if prev:
+            if ichiran_el is not None:
+                x = ichiran_el.box[0] + 0.75 * ichiran_el.box[2]
+            elif ikusei_el is not None:
+                x = ikusei_el.box[0] + 0.35 * ikusei_el.box[2]
+            else:
+                return None
+        else:
+            if plan_el is not None:
+                x = plan_el.centre[0]
+            elif next_el is not None:
+                x = next_el.centre[0]
+            elif ikusei_el is not None and detail_el is not None:
+                x = 0.5 * (ikusei_el.centre[0] + detail_el.centre[0])
+            else:
+                return None
+
+    if not (0.06 < x < 0.94 and top_y < y < bot_y):
+        return None
+    return (round(x, 4), round(y, 4))
 
 
 def _preset_swipe(v: View, is_mem: bool, *, prev: bool) -> tuple[tuple[float, float], tuple[float, float]] | None:
@@ -5952,10 +6058,10 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                     tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
                     return report
             if action in ("next_idol", "prev_idol"):
-                arrows = [e for e in v.elements if e.kind == "button" and e.state != "dim"
-                          and _clean(e.text) == _clean(tap["label"])]
-                if len(arrows) == 1:
-                    tap["point"] = list(arrows[0].centre)
+                pt = _step1_idol_carousel_point(v, prev=action == "prev_idol")
+                if pt is not None:
+                    tap["point"] = list(pt)
+                    return report
         is_non_choice_dialogue = (
             report["screen"] == "event_choice"
             and not v.dialog
@@ -8899,9 +9005,6 @@ def scout_scene(
                     # left boundary, we have scanned the entire list -> stop safely.
                     hit_boundary = bool(header_key) and header_key == st.setup_idol_last_key
                     exhausted = hit_boundary and st.setup_idol_reversed
-                    if hit_boundary and not st.setup_idol_reversed:
-                        st.setup_idol_dir = "prev"
-                        st.setup_idol_reversed = True
                     wrapped = (
                         not st.setup_idol_reversed
                         and bool(header_key)
@@ -8925,11 +9028,24 @@ def scout_scene(
                             "seen_idols": list(st.setup_idol_seen),
                         }
                         return result
+                    will_reverse = hit_boundary and not st.setup_idol_reversed
+                    is_prev = True if will_reverse else (st.setup_idol_dir == "prev")
+                    carousel_pt = _step1_idol_carousel_point(v, prev=is_prev)
+                    if carousel_pt is None:
+                        result["recommendation"] = {
+                            "action": "wait_idol",
+                            "step": step_tag,
+                            "requested_idol": st.idol,
+                            "reason": "carousel anchors not visible",
+                        }
+                        return result
+                    if will_reverse:
+                        st.setup_idol_dir = "prev"
+                        st.setup_idol_reversed = True
                     if header_key and header_key not in st.setup_idol_seen:
                         st.setup_idol_seen.append(header_key)
                     st.setup_idol_last_key = header_key
                     st.setup_idol_steps += 1
-                    is_prev = st.setup_idol_dir == "prev"
                     rec_next_idol: dict[str, Any] = {
                         "action": "prev_idol" if is_prev else "next_idol",
                         "step": step_tag,
@@ -8940,7 +9056,7 @@ def scout_scene(
                     result["recommendation"] = rec_next_idol
                     result["planned_tap"] = {
                         "label": "前のアイドル" if is_prev else "次のアイドル",
-                        "point": list(STEP1_PREV_IDOL_POINT if is_prev else STEP1_NEXT_IDOL_POINT),
+                        "point": list(carousel_pt),
                         "reason": f"step idol carousel {'left' if is_prev else 'toward'} {st.idol}",
                     }
                     return result
