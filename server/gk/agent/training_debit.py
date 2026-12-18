@@ -915,7 +915,7 @@ def success(view):
 
 
 def _only_hud_balance(view, amount: int):
-    """Return the sole top-bar P-point balance matching `amount` (ignoring bottom option prices)."""
+    """Return the sole top-center HUD P-point balance matching `amount` (never bottom option prices)."""
     target = str(amount)
     hud_hits = [
         e for e in view.elements
@@ -924,9 +924,7 @@ def _only_hud_balance(view, amount: int):
         and 0.28 <= e.centre[0] <= 0.72
         and norm(e.text) == target
     ]
-    if len(hud_hits) == 1:
-        return hud_hits[0]
-    return _only(view, target)
+    return hud_hits[0] if len(hud_hits) == 1 else None
 
 
 def collect(view, state):

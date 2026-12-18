@@ -637,3 +637,33 @@ def test_wrapped_training_completion_toast_with_matching_bottom_price_collects_a
     summary = asyncio.run(produce.produce_play(r))
     assert "produce complete" in summary
     assert [lbl for lbl, _, _ in r.taps] == ["止められない想い+をカスタマイズしました"]
+
+    # Safety negative: when the top-bar HUD balance is missing or mismatched (`140` vs `before=70`),
+    # a bottom option price pill reading `70` must NEVER attest the HUD balance.
+    for hud_balance in (None, "140"):
+        bad_els = [
+            e for e in _step16_view(18.0).elements
+            if not (e.kind == "text" and e.text == "70" and e.centre[1] < 0.15)
+            and not (e.kind == "button" and e.text == "70")
+        ]
+        if hud_balance is not None:
+            bad_els.append(El("text", (0.537, 0.0729, 0.0722, 0.0292), hud_balance))
+        v_bad = View(bad_els, 18.0)
+        st_bad = produce.ProduceState(
+            run_id=origin_id,
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=9,
+            p_points=70,
+            deck=["笑顔の基本", "止められない想い+"],
+            custom_cards={"止められない想い+": variant},
+            custom_card_slots={"止められない想い+": [3, 6]},
+            campaign_origin=origin_id,
+            history=history,
+        )
+        rep_bad = training_debit.collect(v_bad, st_bad)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert st_bad.p_points == 70
+        assert "止められない想い+" not in st_bad.custom_receipts

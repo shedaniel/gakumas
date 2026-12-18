@@ -150,8 +150,11 @@ def test_completion_uses_attested_debit_only(invalid):
                    "planned_tap":{"label":"実行する"}}]
     if invalid=="repeated":
         st.history.append({"planned_tap":{"label":text}})
-    view = p._as_view({"elements":[{"kind":"text", "text":t} for t in
-                                   (text, "270", "-70" if invalid!="debit" else "-80")]})
+    view = p._as_view({"elements": [
+        {"kind": "text", "text": text, "box": [0.16, 0.76, 0.66, 0.03]},
+        {"kind": "text", "text": "270", "box": [0.51, 0.07, 0.10, 0.03]},
+        {"kind": "text", "text": "-70" if invalid != "debit" else "-80", "box": [0.26, 0.07, 0.09, 0.03]},
+    ]})
     reply = debit.collect(view,st)
     assert bool(reply["planned_tap"]) == (not invalid)
     assert st.p_points == (270 if invalid else 200)
