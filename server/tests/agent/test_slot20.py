@@ -284,3 +284,109 @@ def test_support_grid_search_skips_badged_tiles_and_reads_the_header():
     assert hit is not None and len(g.taps) == 1
     x, y = g.taps[0]
     assert x < 0.35 and 0.45 < y < 0.55
+
+
+# ── 2026-12-18 DMM/x11 regression: text-only Challenge rows + merged footer button ──
+
+# Exact perception elements from data/produce/evidence/20261218-080052-初-legend-葛城リーリヤ_白線_/events.jsonl (seq=18).
+_X11_CHALLENGE_PICKER_20261218 = {
+    "ts": 1797580855.3821397,
+    "elements": [
+        {"kind": "button", "text": "アアイテム チャレンジ 1 2 3 通常・SPレッスン上限 合計④+0", "box": [0.0, 0.1292, 1.0, 0.0917], "state": "primary"},
+        {"kind": "button", "text": "外す", "box": [0.7926, 0.4677, 0.1481, 0.0312], "state": "secondary"},
+        {"kind": "text", "text": "パラメータ上昇量增加", "box": [0.25, 0.5406, 0.2389, 0.024], "state": ""},
+        {"kind": "text", "text": "通常・SPレッスン上限", "box": [0.6944, 0.5375, 0.2426, 0.0208], "state": ""},
+        {"kind": "text", "text": "ライバルのスコア", "box": [0.2519, 0.574, 0.1907, 0.024], "state": ""},
+        {"kind": "text", "text": "+20", "box": [0.8019, 0.5687, 0.0907, 0.026], "state": ""},
+        {"kind": "text", "text": "パラメータ上昇量增加", "box": [0.2481, 0.6438, 0.2389, 0.0208], "state": ""},
+        {"kind": "text", "text": "通常・SPレッス上限", "box": [0.6944, 0.6396, 0.2389, 0.0198], "state": ""},
+        {"kind": "text", "text": "ライバルのスコア", "box": [0.25, 0.675, 0.1926, 0.025], "state": ""},
+        {"kind": "text", "text": "+20", "box": [0.8037, 0.6708, 0.0889, 0.026], "state": ""},
+        {"kind": "text", "text": "パラメータ上昇量增加", "box": [0.2463, 0.7438, 0.2444, 0.026], "state": ""},
+        {"kind": "text", "text": "通常・SPレッス上限", "box": [0.6926, 0.7396, 0.2426, 0.0229], "state": ""},
+        {"kind": "text", "text": "ライバルのスコア", "box": [0.25, 0.7781, 0.1926, 0.024], "state": ""},
+        {"kind": "text", "text": "+20", "box": [0.8037, 0.7729, 0.0889, 0.026], "state": ""},
+        {"kind": "button", "text": "ボーカル上昇 通常・SPレッスン上限 X キャンセル 決定", "box": [0.0556, 0.8354, 0.8889, 0.1021], "state": "secondary"},
+        {"kind": "text", "text": "白線", "box": [0.1463, 0.0208, 0.0741, 0.0271], "state": ""},
+        {"kind": "text", "text": "葛城リーリヤ", "box": [0.1444, 0.0427, 0.2907, 0.0312], "state": ""},
+        {"kind": "text", "text": "チャレンジPアイテムが選択されていません", "box": [0.1704, 0.3219, 0.6593, 0.025], "state": ""},
+        {"kind": "text", "text": "チャレンジPアイテム選択", "box": [0.0519, 0.4719, 0.3944, 0.024], "state": ""},
+    ],
+}
+
+
+def test_challenge_picker_text_rows_and_merged_footer():
+    cp = z.challenge_picker(_X11_CHALLENGE_PICKER_20261218)
+    assert cp is not None
+    assert cp["selected"] is None
+    # All 3 visible rows are recovered from text elements, clustered to 1 entry per card.
+    assert len(cp["rows"]) == 3
+    ys = [r.cy for r in cp["rows"]]
+    assert 0.54 < ys[0] < 0.60 and 0.64 < ys[1] < 0.70 and 0.74 < ys[2] < 0.80
+    # Footer buttons are split from the merged box instead of tapping the dead centre (0.50).
+    cancel, confirm = cp["cancel"], cp["confirm"]
+    assert cancel is not None and confirm is not None
+    assert cancel.text == "キャンセル" and confirm.text == "決定"
+    assert 0.25 < cancel.cx < 0.36 and 0.88 < cancel.cy < 0.93
+    assert 0.64 < confirm.cx < 0.75 and 0.88 < confirm.cy < 0.93
+    # Standalone buttons are still preferred over any wide merged element.
+    standalone_scene = {
+        "ts": 1.0,
+        "elements": [
+            {"kind": "button", "text": "X キャンセル", "box": [0.148, 0.881, 0.332, 0.059], "state": "secondary"},
+            {"kind": "button", "text": "決定", "box": [0.520, 0.883, 0.332, 0.055], "state": "primary"},
+            {"kind": "button", "text": "ボーカル上昇 X キャンセル 決定", "box": [0.056, 0.835, 0.889, 0.102], "state": "secondary"},
+        ],
+    }
+    sc_cancel, sc_confirm = z.picker_footer_buttons(standalone_scene)
+    assert sc_cancel is not None and sc_cancel.text == "X キャンセル" and abs(sc_cancel.cx - 0.314) < 0.005
+    assert sc_confirm is not None and sc_confirm.text == "決定" and abs(sc_confirm.cx - 0.686) < 0.005
+
+
+def test_resume_from_challenge_item_picker_with_merged_footer():
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False)
+    guard = ProduceGuard()
+    rep = produce.scout_scene(_X11_CHALLENGE_PICKER_20261218, state=st, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "challenge_item_picker"
+    assert rep["recommendation"]["action"] == "cancel_setup_picker"
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "キャンセル"
+    assert 0.25 < tap["point"][0] < 0.36 and 0.88 < tap["point"][1] < 0.93
+    guard.check_tap(_X11_CHALLENGE_PICKER_20261218, tap["label"], tap["reason"])
+
+
+def test_cancel_picker_taps_split_cancel_not_merged_centre():
+    taps: list[tuple[str, tuple[float, float]]] = []
+
+    class FakeRun:
+        tapped_at = 0.0
+        service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+        async def tap(self, el, why, point=None):
+            taps.append((el.text, point))
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            s = scene("step2-support-20", ts=2.0)
+            self.service.scene_raw = s
+            return View.parse(s)
+
+    w = z.Writer(FakeRun(), ProduceGuard(), "ロジック")
+    asyncio.run(w._cancel_picker(_X11_CHALLENGE_PICKER_20261218, "Challenge P-item picker"))
+    assert len(taps) == 1
+    label, (x, y) = taps[0]
+    assert label == "キャンセル"
+    assert 0.25 < x < 0.36 and 0.88 < y < 0.93
+
+
+def test_dismiss_another_ver_modal_and_cancel_picker_use_moderate_settle():
+    assert produce._post_tap_settle_s(
+        "setup_wizard",
+        {"action": "dismiss_another_ver_modal", "step": "another_ver_modal"},
+        {"label": "切り替えない"},
+    ) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s(
+        "setup_wizard",
+        {"action": "cancel_setup_picker", "step": "challenge_item_picker"},
+        {"label": "キャンセル"},
+    ) == produce.SETTLE_MODERATE_S

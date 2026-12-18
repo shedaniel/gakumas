@@ -8594,23 +8594,16 @@ def scout_scene(
         if step_tag in ("challenge_item_picker", "support_picker", "memory_picker"):
             # These pickers are driven only by the slot-20 writer (`gk.agent.slot20`), which reads each
             # candidate's name before 決定. Met here (a run resumed mid-setup), leave without saving.
-            cancel_btn = next(
-                (
-                    e
-                    for e in v.elements
-                    if e.kind in ("button", "text")
-                    and "キャンセル" in _clean(e.text)
-                    and "確認" not in _clean(e.text)
-                ),
-                None,
-            )
+            from gk.agent import slot20
+
+            cancel_btn, _ = slot20.picker_footer_buttons(_view_to_scene(v))
             if cancel_btn is None:
                 result["recommendation"] = {"action": "stop_unexpected_picker", "step": step_tag}
                 return result
             result["recommendation"] = {"action": "cancel_setup_picker", "step": step_tag}
             result["planned_tap"] = {
                 "label": cancel_btn.text,
-                "point": list(cancel_btn.centre),
+                "point": [cancel_btn.cx, cancel_btn.cy],
                 "reason": f"leave the {step_tag} unchanged (only the slot-20 writer picks)",
             }
             return result
@@ -10342,6 +10335,8 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "start_produce",
     "setup_next",
     "dismiss_setup_modal",
+    "dismiss_another_ver_modal",
+    "cancel_setup_picker",
     "open_rental_picker",
     "select_rental_card",
     "confirm_rental",

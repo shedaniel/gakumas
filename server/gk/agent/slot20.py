@@ -394,23 +394,134 @@ def snap_challenge_name(text: str | None) -> str | None:
     return best if r >= 0.6 else None
 
 
+def _is_cancel_text(t: str) -> bool:
+    return "キャンセル" in t and "確認" not in t
+
+
+def _is_confirm_text(t: str) -> bool:
+    return t in ("決定", "→決定") or ("決定" in t and len(t) <= 6)
+
+
+def picker_footer_buttons(scene: dict) -> tuple[E | None, E | None]:
+    """Return `(cancel, confirm)` for a 2-button setup picker footer (`× キャンセル` left, `→ 決定` right).
+
+    Prefers standalone non-merged button elements (`w < 0.55`, short label, not containing both buttons), then
+    standalone text elements. When perception merges the bottom row and/or both footer buttons into one wide box
+    (e.g. `ボーカル上昇 通常・SPレッスン上限 X キャンセル 決定`), derives the left/right pill sub-boxes from that
+    detected anchor box instead of returning the wide merged box whose centre sits between the two pills.
+    """
+    standalone_cancel = first([
+        e for e in els(scene, ("button",))
+        if _is_cancel_text(_n(e.text)) and "決定" not in _n(e.text) and e.w < 0.55 and len(_n(e.text)) <= 10
+    ]) or first([
+        e for e in els(scene, ("text",))
+        if _is_cancel_text(_n(e.text)) and "決定" not in _n(e.text) and e.w < 0.55 and len(_n(e.text)) <= 7
+    ])
+    standalone_confirm = first([
+        e for e in els(scene, ("button",))
+        if _is_confirm_text(_n(e.text)) and "キャンセル" not in _n(e.text) and e.w < 0.55
+    ]) or first([
+        e for e in els(scene, ("text",))
+        if _is_confirm_text(_n(e.text)) and "キャンセル" not in _n(e.text) and e.w < 0.55
+    ])
+
+    cancel = standalone_cancel
+    confirm = standalone_confirm
+    if cancel is not None and confirm is not None:
+        return cancel, confirm
+
+    merged = first([
+        e for e in els(scene, ("button", "text"))
+        if "確認" not in _n(e.text)
+        and e.cy >= 0.75
+        and e.w >= 0.55
+        and ("キャンセル" in _n(e.text) or "決定" in _n(e.text))
+    ])
+    if merged is not None:
+        mt = _n(merged.text)
+        mh = merged.y1 - merged.y0
+        # When the merged box also swallowed the partially-occluded list row above the footer pills,
+        # the pills sit along the bottom of the box (`y1`), occupying ~58% of its height.
+        pill_h = mh * 0.58 if (mh > 0.075 or len(mt) > 12) else mh
+        py0 = merged.y1 - pill_h
+        py1 = merged.y1
+        inset = 0.08 * merged.w if merged.w > 0.75 else 0.0
+        gap = 0.02 * merged.w
+        if cancel is None and "キャンセル" in mt:
+            cancel = E("button", "キャンセル", merged.x0 + inset, py0, merged.cx - gap, py1, merged.state)
+        if confirm is None and "決定" in mt:
+            confirm = E("button", "決定", merged.cx + gap, py0, merged.x1 - inset, py1, merged.state)
+
+    return cancel, confirm
+
+
+def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
+    """List rows between `heading` and `cancel` on the Challenge P-item picker.
+
+    Prefers `button` rows (excluding any merged footer button). When perception emits row labels as `text`
+    elements instead of `button`s (e.g. DMM / x11 reads), clusters left-column effect lines by vertical
+    proximity into one row per card, keeping a margin above `cancel.y0` so a partially-occluded row behind
+    the floating footer buttons is not included.
+    """
+    def _is_row_text(t: str) -> bool:
+        return ("ライバル" in t or "上昇" in t) and "キャンセル" not in t and "決定" not in t
+
+    btn_rows = sorted(
+        [
+            e for e in els(scene, ("button",))
+            if _is_row_text(_n(e.text))
+            and e.y0 >= heading.y1 - 0.005
+            and e.y1 <= cancel.y0 + 0.005
+            and e.cx < 0.6
+        ],
+        key=lambda e: e.cy,
+    )
+    if btn_rows:
+        return btn_rows
+
+    text_els = sorted(
+        [
+            e for e in els(scene, ("text",))
+            if _is_row_text(_n(e.text))
+            and e.y0 >= heading.y1 - 0.005
+            and e.y1 <= cancel.y0 - 0.02
+            and e.cx < 0.6
+        ],
+        key=lambda e: e.cy,
+    )
+    clusters: list[list[E]] = []
+    for e in text_els:
+        if clusters and abs(e.cy - clusters[-1][-1].cy) <= 0.055:
+            clusters[-1].append(e)
+        else:
+            clusters.append([e])
+    return [
+        E(
+            "text",
+            " ".join(x.text for x in grp),
+            min(x.x0 for x in grp),
+            min(x.y0 for x in grp),
+            max(x.x1 for x in grp),
+            max(x.y1 for x in grp),
+        )
+        for grp in clusters
+    ]
+
+
 def challenge_picker(scene: dict) -> dict | None:
-    """The Challenge P-item picker: `{heading, cancel, confirm, rows, selected}`. Rows are the list buttons with
+    """The Challenge P-item picker: `{heading, cancel, confirm, rows, selected}`. Rows are the list items with
     an effect line (each row reads 「… ライバルのスコア」) between the heading 「チャレンジPアイテム選択」 and the
     キャンセル / 決定 bar; `selected` is the item named in the detail panel (above the heading), snapped to the
     known Challenge items, or None (「…選択されていません」)."""
     heading = first(find(scene, lambda t: "アイテム選択" in t or ("チャレンジ" in t and "選択" in t and "されて" not in t)))
-    cancel = first(find(scene, lambda t: "キャンセル" in t and "確認" not in t, ("button",)))
-    cancel = cancel or first(find(scene, lambda t: "キャンセル" in t and "確認" not in t and len(t) <= 7, ("text",)))
-    confirm = first(find(scene, lambda t: t == "決定", ("button",)))
+    cancel, confirm = picker_footer_buttons(scene)
     if heading is None or cancel is None:
         return None
-    rows = [e for e in els(scene, ("button",)) if "ライバル" in _n(e.text) or "上昇" in _n(e.text)
-            if e.y0 >= heading.y1 - 0.005 and e.y1 <= cancel.y0 + 0.005 and e.cx < 0.6]
+    rows = _challenge_picker_rows(scene, heading, cancel)
     panel = [e for e in els(scene, ("text",)) if e.y1 <= heading.y0 and e.y0 > 0.13 and e.cx > 0.3
              and "上限" not in e.text and "+" not in e.text and "【" not in e.text]
     name = first(panel)
-    return {"heading": heading, "cancel": cancel, "confirm": confirm, "rows": sorted(rows, key=lambda e: e.cy),
+    return {"heading": heading, "cancel": cancel, "confirm": confirm, "rows": rows,
             "selected": snap_challenge_name(name.text) if name else None,
             "selected_text": name.text if name else None}
 
@@ -595,8 +706,7 @@ class Writer:
 
     async def _cancel_picker(self, scene: dict, what: str) -> dict:
         """Leave a picker without saving: キャンセル, and on 「キャンセル確認 … 保存せずに戻ります」 its OK."""
-        cancel = first(find(scene, lambda t: "キャンセル" in t and "確認" not in t, ("button",)))
-        cancel = cancel or first(find(scene, lambda t: "キャンセル" in t and "確認" not in t and len(t) <= 7, ("text",)))
+        cancel, _ = picker_footer_buttons(scene)
         if cancel is None:
             raise Stop(f"no キャンセル on the {what}")
         await self.tap_el(scene, cancel, f"leave the {what} unchanged")
@@ -856,7 +966,7 @@ class Writer:
                 raise Stop(f"support {t.get('name')} ({t['id']}) not found in the picker")
             if not plan_allows(self.idol_plan, t.get("plan")):
                 raise Stop(f"plan guard: support {t.get('name')} is {t.get('plan')}, the idol is {self.idol_plan}")
-            confirm = first(find(hit, lambda x: x == "決定", ("button",)))
+            _, confirm = picker_footer_buttons(hit)
             if confirm is None:
                 raise Stop("no 決定 on the support picker")
             await self.tap_el(hit, confirm, f"put {t.get('name')} in support slot {i + 1} of preset 20")
@@ -915,7 +1025,7 @@ class Writer:
                 raise Stop(f"plan guard: memory #{m['idx']} reads {hdr['plan']}のみ, the idol is {self.idol_plan}")
             if not plan_allows(self.idol_plan, m.get("plan")):
                 raise Stop(f"plan guard: memory #{m['idx']} is {m.get('plan')}, the idol is {self.idol_plan}")
-            confirm = first(find(hit, lambda x: x == "決定", ("button",)))
+            _, confirm = picker_footer_buttons(hit)
             if confirm is None:
                 raise Stop("no 決定 on the memory picker")
             await self.tap_el(hit, confirm, f"put memory #{m['idx']} in slot {i + 1} of preset 20")
