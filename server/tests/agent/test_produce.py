@@ -7401,16 +7401,18 @@ def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(
     # no-op, reverses to `前のアイドル` (`STEP1_PREV_IDOL_POINT`), and walks left to `[Agitato]`.
     scenes = [
         _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=1.0),
-        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=2.0),  # right boundary
-        _android_step1_idol_view("[初心]", "葛城リーリヤ", ts=3.0),
-        _android_step1_idol_view("[一つ踏み出した先に]", "葛城リーリヤ", ts=4.0),
-        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=5.0),
-        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", sig_card="無自覚チャーム", ts=6.0),
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=2.0),  # settle wait 1
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=3.0),  # settle wait 2
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=4.0),  # right boundary -> reverse
+        _android_step1_idol_view("[初心]", "葛城リーリヤ", ts=5.0),
+        _android_step1_idol_view("[一つ踏み出した先に]", "葛城リーリヤ", ts=6.0),
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=7.0),
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", sig_card="無自覚チャーム", ts=8.0),
         _view(
             _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
             _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
             _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
-            ts=7.0,
+            ts=9.0,
         ),
     ]
     r = FakeProduceRun(
@@ -7435,10 +7437,14 @@ def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(
     absent_scenes = [
         _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=1.0),
         _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=2.0),
-        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=3.0),  # right end -> reverse
-        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=4.0),
-        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=5.0),
-        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=6.0),  # left end -> exhausted
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=3.0),  # settle wait 1
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=4.0),  # settle wait 2
+        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", ts=5.0),  # right end -> reverse
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=6.0),
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=7.0),
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=8.0),  # settle wait 1
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=9.0),  # settle wait 2
+        _android_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=10.0),  # left end -> exhausted
     ]
     r_absent = FakeProduceRun(
         absent_scenes,
@@ -7554,6 +7560,58 @@ def test_step1_idol_missing_anchors_waits_without_false_exhaustion():
     rep_ok = produce.scout_scene(v_ok, st)
     assert rep_ok["recommendation"]["action"] == "next_idol"
     assert rep_ok["planned_tap"]["point"] == pytest.approx([0.5281, 0.6895], abs=1e-3)
+
+
+def test_step1_idol_waits_for_3d_swap_animation_before_reversing(tmp_path: Path):
+    """Live regression (`20261218-073217`): 3D idol swap animation takes ~2.5s, so the next poll
+    still shows `i_card-kllj-3-022`. Must emit `wait_idol` instead of immediately reversing to
+    `prev_idol`, then continue forward once `i_card-hume-3-000` appears and advance on `【白線】`."""
+    st = produce.ProduceState(run_id="t-step1-swap-delay", idol="葛城リーリヤ【白線】", plan="ロジック")
+    r1 = produce.scout_scene(_live_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=1.0), st)
+    assert r1["recommendation"]["action"] == "next_idol"
+    assert r1["planned_tap"]["label"] == "次のアイドル"
+
+    # +1.46s: old idol still on screen during 3D swap -> wait_idol (do NOT flip to prev_idol).
+    r2 = produce.scout_scene(_live_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=2.5), st)
+    assert r2["recommendation"]["action"] == "wait_idol"
+    assert r2["planned_tap"] is None
+    assert st.setup_idol_dir == "next"
+    assert st.setup_idol_reversed is False
+    assert st.setup_idol_unchanged_streak == 1
+
+    # +2.94s: `i_card-hume-3-000` now appears -> resets streak and continues stepping `next_idol`.
+    r3 = produce.scout_scene(_live_step1_idol_view("[The Rolling Riceball]", "花海佑芽", ts=4.0), st)
+    assert r3["recommendation"]["action"] == "next_idol"
+    assert r3["planned_tap"]["label"] == "次のアイドル"
+    assert st.setup_idol_unchanged_streak == 0
+
+    # Target `葛城リーリヤ【白線】` (`i_card-kllj-3-000`) appears -> advances via `次へ`.
+    r4 = produce.scout_scene(_live_step1_idol_view("[白線]", "葛城リーリヤ", include_next=True, ts=5.5), st)
+    assert r4["recommendation"]["action"] == "setup_next"
+    assert r4["planned_tap"]["label"] == "次へ"
+    assert st.setup_idol_unchanged_streak == 0
+
+    # End-to-end `produce_play` verification of the exact same sequence.
+    scenes = [
+        _live_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=1.0),
+        _live_step1_idol_view("[Agitato]", "葛城リーリヤ", ts=2.5),  # mid-swap wait
+        _live_step1_idol_view("[The Rolling Riceball]", "花海佑芽", ts=4.0),
+        _live_step1_idol_view("[白線]", "葛城リーリヤ", include_next=True, ts=5.5),
+        _view(
+            _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+            _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+            _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+            ts=7.0,
+        ),
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "plan": "ロジック", "max_steps": "10"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル", "次のアイドル", "次へ"]
 
 
 def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():

@@ -131,6 +131,7 @@ STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
     (0.72, 0.69),
 )
 STEP1_IDOL_MAX_STEPS: int = 40
+STEP1_IDOL_SETTLE_WAITS: int = 2
 _STEP1_TOOLBAR_TOKENS: tuple[str, ...] = (
     "プラン",
     "フラン",
@@ -2593,6 +2594,7 @@ class ProduceState:
     setup_idol_dir: str = "next"
     setup_idol_last_key: str = ""
     setup_idol_reversed: bool = False
+    setup_idol_unchanged_streak: int = 0
     plan_explicit: bool = False
     # The plan as known from the idol (or given explicitly), "" while `plan` is only the センス default or a
     # deck guess. Only this one narrows masterdata name resolution: a wrong plan filter snaps reads to
@@ -8989,6 +8991,7 @@ def scout_scene(
                     st.setup_idol_dir = "next"
                     st.setup_idol_last_key = ""
                     st.setup_idol_reversed = False
+                    st.setup_idol_unchanged_streak = 0
                 else:
                     # Requested idol does not match the highlighted header card:
                     # NEVER fall through to `次へ`; step the bottom carousel instead.
@@ -9000,10 +9003,27 @@ def scout_scene(
                             for e in sorted(v.elements, key=lambda el: (el.centre[1], el.centre[0]))
                             if e.centre[1] < _STEP1_HEADER_MAX_Y and e.centre[0] >= 0.35 and len(_clean(e.text)) >= 2
                         )
-                    # Linear carousel boundary: if the previous tap did not advance the highlighted
-                    # card, reverse from right (`next`) -> left (`prev`) once; if we also hit the
-                    # left boundary, we have scanned the entire list -> stop safely.
-                    hit_boundary = bool(header_key) and header_key == st.setup_idol_last_key
+                    # Linear carousel boundary: wait up to `STEP1_IDOL_SETTLE_WAITS` unchanged
+                    # reads for the 3D idol swap animation (~2.5s) to settle before treating the
+                    # unchanged header as a true carousel edge (reverse once, then stop safely).
+                    same_as_last = bool(header_key) and header_key == st.setup_idol_last_key
+                    if same_as_last:
+                        if st.setup_idol_unchanged_streak < STEP1_IDOL_SETTLE_WAITS:
+                            st.setup_idol_unchanged_streak += 1
+                            rec_wait: dict[str, Any] = {
+                                "action": "wait_idol",
+                                "step": step_tag,
+                                "requested_idol": st.idol,
+                                "reason": "awaiting idol swap animation",
+                            }
+                            if header_key:
+                                rec_wait["current_idol"] = header_key
+                            result["recommendation"] = rec_wait
+                            return result
+                        hit_boundary = True
+                    else:
+                        st.setup_idol_unchanged_streak = 0
+                        hit_boundary = False
                     exhausted = hit_boundary and st.setup_idol_reversed
                     wrapped = (
                         not st.setup_idol_reversed
@@ -9045,6 +9065,7 @@ def scout_scene(
                     if header_key and header_key not in st.setup_idol_seen:
                         st.setup_idol_seen.append(header_key)
                     st.setup_idol_last_key = header_key
+                    st.setup_idol_unchanged_streak = 0
                     st.setup_idol_steps += 1
                     rec_next_idol: dict[str, Any] = {
                         "action": "prev_idol" if is_prev else "next_idol",
