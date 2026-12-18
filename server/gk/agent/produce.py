@@ -11763,9 +11763,11 @@ def _restore_training_menu(data_dir, state, source, views):
 
 def _interrupted_inventory_close(v: View) -> El | None:
     """A lesson inventory is not a reward picker even when it includes 獲得ガイド."""
+    from gk.agent import pile_scan
+
     labels = [_clean(e.text) for e in v.elements]
-    if (v.dialog or not any(t.lstrip("口") in ("所持スキルカード", "所持スキルカド") for t in labels)
-            or not any(re.fullmatch(r"スキルカード\(\d+\)", t) for t in labels)
+    if (v.dialog or not any(pile_scan.is_card_inventory_title(t) for t in labels)
+            or not any(pile_scan.card_tab_count(t) is not None for t in labels)
             or "Pアイテム" not in labels or not any("手札" in t or "山札" in t for t in labels)):
         return None
     found = [e for e in v.all("button") if _clean(e.text) == "閉じる" and e.state != "dim"]

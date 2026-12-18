@@ -12,6 +12,25 @@ from gk.agent.scene import El, View, norm
 ZONES = ("手札", "山札", "捨札", "除外")
 
 
+def _is_subseq(sub: str, full: str) -> bool:
+    it = iter(full)
+    return all(ch in it for ch in sub)
+
+
+def is_card_inventory_title(text: str) -> bool:
+    """Whether an OCR element is the `所持スキルカード` modal heading (tolerating dropped katakana)."""
+    cleaned = norm(text).lstrip("口◇◇◆★☆✦✧+＋").strip()
+    return len(cleaned) >= 4 and cleaned.startswith("所持") and _is_subseq(cleaned, "所持スキルカード")
+
+
+def card_tab_count(text: str) -> int | None:
+    """Extract N from `スキルカード(N)` (tolerating dropped katakana such as `スルカド(22)`)."""
+    m = re.fullmatch(r"([ァ-ヶー]{3,6})\((\d+)\)", norm(text))
+    if not m or not m[1].startswith("ス") or not _is_subseq(m[1], "スキルカード"):
+        return None
+    return int(m[2])
+
+
 def inventory_button(frame: np.ndarray) -> tuple[int, int] | None:
     """The bag outline and handle immediately left of the hamburger menu. Require all three bars."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -36,8 +55,7 @@ def inventory_button(frame: np.ndarray) -> tuple[int, int] | None:
 
 
 def tab_count(view: View) -> int | None:
-    values = {int(m[1]) for e in view.elements
-              if (m := re.fullmatch(r"スキルカード\((\d+)\)", norm(e.text)))}
+    values = {n for e in view.elements if (n := card_tab_count(e.text)) is not None}
     return values.pop() if len(values) == 1 else None
 
 
@@ -45,9 +63,13 @@ def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
     """Inside the list, vertically between the title and the tabs and horizontally at the tab seam."""
     from gk.agent.actions import Failed
 
-    title = next((e for e in view.elements if norm(e.text).lstrip("口").startswith(("所持スキルカード", "所持スキルカド", "所持Pアイテム"))), None)
+    title = next(
+        (e for e in view.elements
+         if is_card_inventory_title(e.text) or norm(e.text).lstrip("口").startswith("所持Pアイテム")),
+        None,
+    )
     right = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
-    left = next((e for e in view.all("button") if norm(e.text).startswith("スキルカード(")), None)
+    left = next((e for e in view.all("button") if card_tab_count(e.text) is not None), None)
     tab = right or left
     if not title or not tab or title.centre[1] >= tab.box[1]:
         raise Failed("could not locate the inventory title and tab row")
@@ -78,15 +100,15 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
     if icon := view_icon(view):
         cx, cy = icon.centre
         if (icon.text == "view-grid" and tab_count(view)
-                and any(norm(e.text).lstrip("口") in ("所持スキルカード", "所持スキルカド") for e in view.elements)
+                and any(is_card_inventory_title(e.text) for e in view.elements)
                 and tx + tw/2 < cx < tx + tw + th/2 and 0 < ty - cy < 3*th
                 and 0 < icon.box[2] < tw and 0 < icon.box[3] < th):
             return round(cx*w), round(cy*h)
         return None
     # The grid icon is four little squares, often recognized as 品. The
     # white button background can merge with a tile below it during glow.
-    if (any("所持スキルカード" in norm(e.text) for e in view.elements)
-            and any(norm(e.text).startswith("スキルカード(") for e in view.all("button"))):
+    if (any(is_card_inventory_title(e.text) for e in view.elements)
+            and any(card_tab_count(e.text) is not None for e in view.all("button"))):
         controls = [e for e in view.all("button") if norm(e.text) == "品" and e.state != "dim"
                     and tx < e.centre[0] < tx + tw and 0 < ty - e.centre[1] < 1.4 * th
                     and e.box[2] < tw and e.box[3] < th]
@@ -97,7 +119,7 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
             return None
     # The surrounding white pill can join the card illustration. Look for
     # four equally sized dark hollow squares independently of that background.
-    if (not view.dialog and any("所持スキルカード" in norm(e.text) for e in view.elements)
+    if (not view.dialog and any(is_card_inventory_title(e.text) for e in view.elements)
             and tab_count(view) and view.find("スキルカードが選択されていません")):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         _, _, boxes, _ = cv2.connectedComponentsWithStats((gray < 155).astype(np.uint8))
@@ -173,7 +195,8 @@ def panel_evidence(view: View) -> dict:
     """Retain the actual OCR anchors, whether or not they resolved a valid panel."""
     return {"ts": view.ts, "dialog": view.dialog.text if view.dialog else None,
             "title": [e.text for e in view.elements if norm(e.text).lstrip("口").startswith("所持")],
-            "card_tab": [e.text for e in view.all("button") if norm(e.text).startswith("スキルカード")],
+            "card_tab": [e.text for e in view.all("button")
+                         if card_tab_count(e.text) is not None or norm(e.text).startswith("スキルカード")],
             "item_tab": [e.text for e in view.all("button") if norm(e.text).startswith("Pアイテム")],
             "modes": [{"text": e.text, "state": e.state, "box": e.box} for e in view.all("icon")
                       if e.text.startswith("view-")],
@@ -183,8 +206,8 @@ def panel_evidence(view: View) -> dict:
 
 def card_panel(view: View) -> bool:
     """Both tabs must belong to the same row below the card inventory heading."""
-    titles = [e for e in view.elements if norm(e.text).lstrip("口") in ("所持スキルカード", "所持スキルカド")]
-    cards = [e for e in view.all("button") if re.fullmatch(r"スキルカード\(\d+\)", norm(e.text))]
+    titles = [e for e in view.elements if is_card_inventory_title(e.text)]
+    cards = [e for e in view.all("button") if card_tab_count(e.text) is not None]
     items = [e for e in view.all("button") if norm(e.text) == "Pアイテム"]
     if view.dialog or not tab_count(view) or not len(titles) == len(cards) == len(items) == 1:
         return False

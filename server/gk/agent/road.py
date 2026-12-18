@@ -2278,7 +2278,7 @@ def _in_piles_grid_mode(v: View) -> bool:
 def _confirmed_pile_list(view: View, after: float, count: int | None) -> bool:
     """Require a newer read of the same inventory. Old helpers may only provide list rows."""
     if (view.ts <= after or view.dialog or (count and pile_scan.tab_count(view) != count)
-            or not any(norm(e.text).lstrip("口") in ("所持スキルカード", "所持スキルカド") for e in view.elements)):
+            or not any(pile_scan.is_card_inventory_title(e.text) for e in view.elements)):
         return False
     if icon := pile_scan.view_icon(view):
         return icon.text == "view-list"
@@ -2411,7 +2411,8 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
                         "verified_lesson": cfg, "verified_hud": fresh}
         v, tab_count, at = await _produce_inventory_list(r, panel)
     else:
-        v = await r.scene(lambda v: bool(v.find("所持スキルカード")), "所持スキルカード", timeout=10)
+        v = await r.scene(lambda v: any(pile_scan.is_card_inventory_title(e.text) for e in v.elements),
+                          "所持スキルカード", timeout=10)
         tab_count = pile_scan.tab_count(v)
         if tab := _find_popup_tab(v, "スキルカード("):
             await r.tap(tab, "the スキルカード tab")
@@ -2433,7 +2434,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
                 count = pile_scan.tab_count(v)
                 if (tab_count and count and tab_count != count):
                     break
-                if _in_piles_grid_mode(v) and v.find("所持スキルカード") and count:
+                if _in_piles_grid_mode(v) and any(pile_scan.is_card_inventory_title(e.text) for e in v.elements) and count:
                     tab_count = count
                     toggle = pile_scan.grid_toggle(await r.frame(), v)
             if toggle is None:

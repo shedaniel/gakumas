@@ -164,3 +164,38 @@ def test_read_piles_skips_retry_when_unrepeated_pass_matches_tracked_deck(monkey
         make_run(), names, [], expected_deck=["表情の基本+", *names[1:]],
     ))
     assert len(calls) == 2 and len(piles_mismatch["deck_read"]["passes"]) == 2
+
+
+def test_inventory_modal_tolerates_dropped_katakana_in_title_and_card_tab():
+    """W12 inventory list regression: `口 所持スキルド` / `所持スルド` + `スルカド(22)` must confirm list & close on resume."""
+    from gk.agent import produce
+
+    for ok_title in ("所持スキルカード", "口 所持スキルカード", "所持スキルカド", "口 所持スキルド", "所持スルド", "所持スキル"):
+        assert pile_scan.is_card_inventory_title(ok_title), ok_title
+    for bad_title in ("所持Pアイテム", "所持", "スキルカード", "Pアイテム"):
+        assert not pile_scan.is_card_inventory_title(bad_title), bad_title
+
+    for ok_tab, expected in (("スキルカード(22)", 22), ("スキルカド(22)", 22), ("スルカド(22)", 22), ("スキルド(19)", 19)):
+        assert pile_scan.card_tab_count(ok_tab) == expected
+    for bad_tab in ("手札(3)", "Pアイテム(5)", "スター(1)", "スキルカード"):
+        assert pile_scan.card_tab_count(bad_tab) is None
+
+    for title_txt, tab_txt in (("口 所持スキルド", "スキルカード(22)"), ("所持スルド", "スルカド(22)")):
+        view = View(
+            elements=[
+                El("text", (0.0, 0.02, 0.39, 0.04), title_txt),
+                El("text", (0.03, 0.07, 0.33, 0.06), "+手札 (3)"),
+                El("text", (0.03, 0.69, 0.60, 0.05), "+山札 (9)"),
+                El("button", (0.04, 0.79, 0.48, 0.06), tab_txt, state="secondary"),
+                El("button", (0.53, 0.79, 0.43, 0.06), "Pアイテム", state="secondary"),
+                El("button", (0.32, 0.88, 0.35, 0.06), "閉じる", state="secondary"),
+            ],
+            ts=12.0,
+        )
+        assert pile_scan.tab_count(view) == 22
+        assert pile_scan.card_panel(view) is True
+        assert road._confirmed_pile_list(view, 10.0, 22) is True
+        anchor = pile_scan.scroll_anchor(view, (540, 960))
+        assert 200 <= anchor[0] <= 350 and 100 <= anchor[1] <= 750
+        close = produce._interrupted_inventory_close(view)
+        assert close is not None and close.text == "閉じる"
