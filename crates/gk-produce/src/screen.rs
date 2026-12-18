@@ -9170,6 +9170,10 @@ const CHOICE_EFFECT_KEYWORDS: &[&str] = &[
     "チェンジ",
 ];
 
+fn is_japanese_char(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
+}
+
 fn assemble_loose_event_tooltip(
     items: &[SceneItem],
     choice_indices: &[usize],
@@ -9204,9 +9208,11 @@ fn assemble_loose_event_tooltip(
             continue;
         }
         let ct = clean_text(&e.text);
+        let char_count = ct.chars().count();
+        let is_single_jp = char_count == 1 && ct.chars().next().is_some_and(is_japanese_char);
         if ct.is_empty()
             || EVENT_CONTROL_WORDS.contains(&ct.as_str())
-            || ct.chars().count() <= 1
+            || (char_count <= 1 && !is_single_jp)
             || RANK_TOKEN_EXACT.contains(&ct.to_uppercase().as_str())
             || matches!(ct.as_str(), ">>" | ">" | "»" | "》")
             || is_pure_int(&ct, 1, 4)
@@ -9259,6 +9265,7 @@ fn assemble_loose_event_tooltip(
     }
 
     let mut line_texts: Vec<String> = Vec::new();
+    let mut prev_row_bottom: Option<f64> = None;
     for (_, _, mut group) in rows {
         group.sort_by(|&a, &b| {
             items[a].box_or_default()[0].total_cmp(&items[b].box_or_default()[0])
@@ -9266,6 +9273,29 @@ fn assemble_loose_event_tooltip(
         if (items[group[0]].box_or_default()[0] as f64) >= 0.58 {
             continue;
         }
+        let row_top = group
+            .iter()
+            .map(|&idx| items[idx].box_or_default()[1] as f64)
+            .fold(f64::INFINITY, f64::min);
+        let row_bottom = group
+            .iter()
+            .map(|&idx| {
+                let b = items[idx].box_or_default();
+                (b[1] as f64) + (b[3] as f64)
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let row_chars: usize = group
+            .iter()
+            .map(|&idx| clean_text(&items[idx].text).chars().count())
+            .sum();
+        if row_chars <= 1 {
+            // Only keep a single-character wrapped line (e.g. trailing `ジ` in
+            // `...にチェン` + `ジ`) when it directly continues a preceding line.
+            if prev_row_bottom.is_none_or(|pb| row_top - pb > 0.06) {
+                continue;
+            }
+        }
+        prev_row_bottom = Some(row_bottom);
         for idx in group {
             let t = items[idx].text.trim();
             if !t.is_empty() {

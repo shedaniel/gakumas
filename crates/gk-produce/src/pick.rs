@@ -3913,6 +3913,8 @@ fn event_text(text: &str) -> String {
         .replace('（', "(")
         .replace('）', ")")
         .replace("体カ", "体力")
+        .replace("トラプル", "トラブル")
+        .replace("チエンジ", "チェンジ")
 }
 
 // Search is deliberately stricter than the public fuzzy lookup. A single
@@ -4077,7 +4079,10 @@ pub fn score_event_choice(
             tip_text
         };
         let query = event_text(text);
-        let query = query.strip_suffix("トラブル追加").unwrap_or(&query);
+        let query = query
+            .strip_suffix("Tトラブル追加")
+            .or_else(|| query.strip_suffix("トラブル追加"))
+            .unwrap_or(&query);
         match_event_effect(query, state, m)
     });
 

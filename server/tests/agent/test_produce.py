@@ -10594,3 +10594,143 @@ def test_popup_reward_memory_card_unmatched_tile_and_icon_prefix(tmp_path: Path)
     assert rep_live["planned_tap"] is not None
     assert rep_live["planned_tap"]["label"] == "メモリー効果"
     assert rep_live["planned_tap"]["point"] == pytest.approx([0.4222 + 0.3185 / 2, 0.3312 + 0.0375 / 2])
+
+
+def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
+    """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
+    Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line
+    containing only `ジ` (`て異なる好印象関係のスキルカードにチェン` + `ジ`). Both `scout_scene`
+    and `_scout_live_scene` must include the trailing single Japanese char, match the master
+    effect with `trouble_penalty=True`, populate `review.previews[0]`, and advance to preview
+    choice 1 (`幕末の動乱を`)."""
+    guard = ProduceGuard()
+
+    def _step25_view(*, line3: str = "て異なる好印象関係のスキルカードにチェン", line4: str = "ジ",
+                     line2: str = "トラブルカード以外のスキルカードを選択し",
+                     badge: str = "T トラブル追加", ts: float = 1797584201.9704363) -> View:
+        return _view(
+            _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+            _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+            _el("icon", "110", 0.213, 0.1865, 0.1463, 0.1031),
+            _el("icon", "192", 0.4333, 0.1865, 0.1463, 0.1062),
+            _el("text", "/3000", 0.6685, 0.2854, 0.1167, 0.0281),
+            _el("text", "257", 0.6778, 0.2562, 0.1241, 0.0375),
+            _el("button", badge, 0.6944, 0.5, 0.25, 0.0323, state="dim"),
+            _el("button", "楽しい戦国時代を", 0.0574, 0.5167, 0.8852, 0.0583, state="primary"),
+            _el("button", "幕末の動乱を", 0.0741, 0.5958, 0.8519, 0.0583, state="secondary"),
+            _el("button", "阿国の逸話を", 0.0741, 0.675, 0.8519, 0.0583, state="secondary"),
+            _el("button", "Ⅷ早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+            _el("text", "45/45", 0.4519, 0.05, 0.1481, 0.0281),
+            _el("text", "80", 0.5389, 0.0833, 0.0704, 0.0292),
+            _el("text", "+100", 0.213, 0.1427, 0.1333, 0.0302),
+            _el("text", "/3000", 0.2204, 0.2865, 0.1241, 0.026),
+            _el("text", "/3000", 0.45, 0.2865, 0.1148, 0.025),
+            _el("text", "ボーカル上昇+100", 0.1056, 0.3573, 0.3222, 0.024),
+            _el("text", line2, 0.1167, 0.3906, 0.7537, 0.024),
+            _el("text", line3, 0.1148, 0.4229, 0.75, 0.025),
+            _el("text", line4, 0.1074, 0.4542, 0.05, 0.0271),
+            _el("text", "それを教えてもらえたら、", 0.1074, 0.7635, 0.4222, 0.024),
+            _el("text", "と思います。", 0.1019, 0.7896, 0.2111, 0.0302),
+            El("tile", (0.2481, 0.2, 0.0574, 0.0458), "", tile_class="drink"),
+            El("tile", (0.4722, 0.2, 0.0574, 0.0469), "", tile_class="drink"),
+            ts=ts,
+        )
+
+    def _prior_state(run_id: str, *, plan: str = "ロジック", family: str = "review") -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan=plan,
+            known_plan=plan,
+            family=family,
+            week=1,
+            stamina=45,
+            max_stamina=45,
+            p_points=80,
+            stats={"vo": 110, "da": 192, "vi": 257},
+            history=[{
+                "ts": 1797584200.0192592,
+                "step": 24,
+                "screen": "event_choice",
+                "week": 1,
+                "recommendation": {
+                    "action": "preview_choice",
+                    "choice_index": 0,
+                    "review": {
+                        "enabled": [True, True, True],
+                        "expected": 0,
+                        "labels": ["楽しい戦国時代を", "ß幕末の動乱を", "阿国の逸話を"],
+                        "plan": plan,
+                        "previews": [None, None, None],
+                        "week": 1,
+                    },
+                },
+                "planned_tap": {
+                    "label": "楽しい戦国時代を",
+                    "point": [0.50005, 0.54585],
+                    "reason": "preview event choice (1st tap)",
+                },
+            }],
+        )
+
+    # 1. `scout_scene` on exact live step-25 frame.
+    v25 = _step25_view()
+    st_scout = _prior_state("t-w1-class-scout")
+    rep = produce.scout_scene(v25, st_scout, guard=guard)
+    assert rep["screen"] == "event_choice"
+    rec = rep["recommendation"]
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 1
+    assert rec["review"]["previews"][0] is not None
+    assert rec["review"]["previews"][0].endswith("チェンジ")
+    row0 = next(r for r in rec["ranked"] if r["choice_index"] == 0)
+    assert row0["effect_source"] == "master"
+    assert row0["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-school-early-plan2-vocal-change_review"
+    assert row0["trouble_penalty"] is True
+    assert row0["score"] is not None
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "幕末の動乱を"
+
+    # 2. `_scout_live_scene` on the same live step-25 frame.
+    st_live = _prior_state("t-w1-class-live")
+    r = FakeProduceRun([v25], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r, v25, st_live, 0, guard))
+    assert rep_live["screen"] == "event_choice"
+    assert rep_live["recommendation"]["action"] == "preview_choice"
+    assert rep_live["recommendation"]["choice_index"] == 1
+    assert rep_live["recommendation"]["review"]["previews"][0] is not None
+    assert rep_live["recommendation"]["review"]["previews"][0].endswith("チェンジ")
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "幕末の動乱を"
+
+    # 3. Other Logic (`やる気` + `トラプル` OCR) and Anomaly (`強気` / `全力`) wrapped variants.
+    for plan, family, line2, line3, expected_id in [
+        (
+            "ロジック", "card_play_aggressive",
+            "トラプルカード以外のスキルカードを選択し",
+            "て異なるやる気関係のスキルカードにチェン",
+            "p_s_e_s-event-detail-produce_006-school-early-plan2-vocal-change_card_play_aggressive",
+        ),
+        (
+            "アノマリー", "concentration",
+            "トラブルカード以外のスキルカードを選択し",
+            "て異なる強気関係のスキルカードにチェン",
+            "p_s_e_s-event-detail-produce_006-school-early-plan3-vocal-change_concentration",
+        ),
+        (
+            "アノマリー", "full_power",
+            "トラブルカード以外のスキルカードを選択し",
+            "て異なる全力関係のスキルカードにチェン",
+            "p_s_e_s-event-detail-produce_006-school-early-plan3-vocal-change_full_power",
+        ),
+    ]:
+        v_var = _step25_view(line2=line2, line3=line3, badge="トラプル追加")
+        st_var = _prior_state(f"t-w1-class-{family}", plan=plan, family=family)
+        rep_var = produce.scout_scene(v_var, st_var, guard=guard)
+        assert rep_var["recommendation"]["action"] == "preview_choice"
+        assert rep_var["recommendation"]["choice_index"] == 1
+        row0_var = next(r for r in rep_var["recommendation"]["ranked"] if r["choice_index"] == 0)
+        assert row0_var["matched_effect_id"] == expected_id
+        assert row0_var["trouble_penalty"] is True

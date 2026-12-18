@@ -5197,7 +5197,7 @@ async def _reread_event_tooltip(
             and top_bound <= el.centre[1] <= min_choice_top - 0.015
             and el.box[0] < 0.58
             and (ct := _clean(el.text))
-            and len(ct) > 1
+            and (len(ct) > 1 or ("\u3040" <= ct <= "\u30ff") or ("\u4e00" <= ct <= "\u9fff") or ct == "ー")
             and not ct.isdigit()
             and not ct.startswith("/")
         ]
