@@ -68,6 +68,54 @@ def battle_buff_gain(name, record, text):
     return val if val > base else None
 
 
+def battle_pct_score(name, record, text):
+    """A marked (blue '+') Logic/percentage card can grow one existing `%分パラメータ上昇` in battle."""
+    expected = customs.card_lines(name, record)
+    pcts = [
+        (m.group(0), m.group(1), int(m.group(2)))
+        for line in expected
+        for m in re.finditer(r"(好印象|やる気|元気|集中)の(\d+)%分パラメータ上昇", customs.key(line))
+    ]
+    if len(pcts) != 1 or any(
+        e["kind"] == "add" and pcts[0][0] in customs.key(e["to"])
+        for e in record["effects"]
+    ):
+        return None
+    token, stat, base = pcts[0]
+    pattern = re.escape(customs.key("".join(expected))).replace(
+        re.escape(token), rf"{re.escape(stat)}の([1-9][0-9]{{0,3}})%分パラメータ上昇", 1
+    )
+    match = re.fullmatch(pattern, customs.key(text))
+    if not match:
+        return None
+    val = int(match[1])
+    return val if val > base else None
+
+
+def battle_reduced_stamina(name, record, text):
+    """A marked (blue '+') card can have its stamina cost reduced in battle while all other lines stay literal."""
+    expected = customs.card_lines(name, record)
+    costs = [
+        (m.group(0), int(m.group(1)))
+        for line in expected
+        for m in re.finditer(r"体力消費(\d+)", customs.key(line))
+    ]
+    if len(costs) != 1 or any(
+        "体力消費" in customs.key(e.get("line", "")) or "体力消費" in customs.key(e.get("to", ""))
+        for e in record["effects"]
+    ):
+        return None
+    token, base = costs[0]
+    pattern = re.escape(customs.key("".join(expected))).replace(
+        re.escape(token), r"体力消費([0-9]{1,2})", 1
+    )
+    match = re.fullmatch(pattern, customs.key(text))
+    if not match:
+        return None
+    val = int(match[1])
+    return val if 0 <= val < base else None
+
+
 def preview_copy(frame, view, x, name, record, evidence=None):
     """An exact title, marker and full effect lines. Blank trailing space matters for added lines."""
     from gk.agent import road
@@ -84,6 +132,10 @@ def preview_copy(frame, view, x, name, record, evidence=None):
         and left < e.centre[0] * w < left + width
         and top < e.centre[1] * h < top + height
     ]
+    growth_y = min(
+        (e.centre[1] * h for e in panel_els if norm(e.text) == "成長効果"),
+        default=None,
+    )
     body, titles = [], []
     for e in view.elements:
         # The title icon box can straddle the panel's upper seam.
@@ -105,6 +157,8 @@ def preview_copy(frame, view, x, name, record, evidence=None):
                 continue
             titles.append(resolve.card_key(e.text))
         elif norm(e.text).lower() not in ("mental", "active", "trouble", "↓"):
+            if growth_y is not None and cy >= growth_y - .01 * width:
+                continue
             # Strip standalone stat/buff icon glyphs (e.g. 'M' for the 集中 flame icon) aligned to Japanese effect text.
             if ocr_norm.is_aligned_icon_glyph(e, panel_els):
                 continue
@@ -127,6 +181,10 @@ def preview_copy(frame, view, x, name, record, evidence=None):
                 evidence["battle_score"] = score
             value = True
         elif battle_buff_gain(name, record, text) is not None:
+            value = True
+        elif battle_pct_score(name, record, text) is not None:
+            value = True
+        elif battle_reduced_stamina(name, record, text) is not None:
             value = True
     if marked and value is not True:
         return None

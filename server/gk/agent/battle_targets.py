@@ -84,7 +84,7 @@ def tooltip(frame: np.ndarray) -> tuple[int, int, int, int] | None:
     white = cv2.inRange(frame, (225, 225, 225), (255, 255, 255))
     _, _, stats, _ = cv2.connectedComponentsWithStats(white)
     panels = [(int(x), int(y), int(w), int(h)) for x, y, w, h, area in stats[1:]
-              if .58 * width < w < .87 * width and .23 * w < h < .9 * w and area > .62*w*h]
+              if .58 * width < w < .87 * width and .23 * w < h < 1.25 * w and area > .62*w*h]
     return panels[0] if len(panels) == 1 else None
 
 

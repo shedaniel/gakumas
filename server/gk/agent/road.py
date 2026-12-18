@@ -1103,9 +1103,38 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                hp=None if selected else hp_val,
                genki=None if selected else number(got.get("genki", ())),
                hand=labels, select=selected, skip="SKIP" in text("skip"),
-               deselect=(x + w // 2, y + h + w))
+               deselect=_stage_deselect(
+                   f,
+                   hud_bottom=y + h + round(.45 * w),
+                   default_x=x + w // 2,
+                   default_y=y + h + round(.65 * w),
+               ))
     _remember_hud_rois(r, f, regions, skip_seen=hud["skip"])
     return hud
+
+
+def _stage_deselect(
+    frame: np.ndarray,
+    *,
+    hud_bottom: float,
+    default_x: int,
+    default_y: int,
+    panel: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int]:
+    """Safe stage tap point outside the top HUD and above any lifted card tooltip (including tall 成長効果 popups)."""
+    if panel is None and isinstance(frame, np.ndarray) and frame.ndim == 3:
+        panel = battle_targets.tooltip(frame)
+    if panel is not None:
+        px, py, pw, ph = panel
+        margin = max(16, round(0.04 * pw))
+        if py - hud_bottom >= margin:
+            return px + pw // 2, round((hud_bottom + py) / 2)
+        if py >= margin * 2:
+            return px + pw // 2, py - margin
+        right_gap = frame.shape[1] - (px + pw)
+        if right_gap >= margin:
+            return px + pw + right_gap // 2, py + ph // 2
+    return default_x, default_y
 
 
 def _remember_hud_rois(r, frame: np.ndarray, regions: dict[str, tuple[int, ...]], *, skip_seen: bool) -> None:
@@ -1263,7 +1292,15 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         **({"selection_view": full_view} if full_view is not None and slots else {}),
         "exact_slots": bool(slots), "slot_source": slot_source, "roi_ms": roi_ms, "scene_ms": scene_ms,
         "turns_left": turns_left,
-        "deselect": (f.shape[1] // 2, round(skip_label["box"][1] * .45)) if skip_label else None,
+        "deselect": (
+            _stage_deselect(
+                f,
+                hud_bottom=(regions["score"][1] + regions["score"][3] + 12) if "score" in regions else round(skip_label["box"][1] * .25),
+                default_x=f.shape[1] // 2,
+                default_y=round(skip_label["box"][1] * .35),
+            )
+            if skip_label else None
+        ),
         "mult": int(mult.group(1)) if mult else None,
         "type": mtype or type_by_colour(f, regions["mult"] if dynamic else None),
         "hp": number(got["hp"]),
