@@ -1564,3 +1564,44 @@ GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPAT
 GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH=server \
   "$UV_PROJECT_ENVIRONMENT/bin/python" tools/exam/w17_multibuy.py --workers 12
 ```
+
+### Fast Rust iteration (`GK_PY_PROFILE=dev-release`)
+
+`tools/exam/build_rust.py --fast` compiles `gk-py` with the Cargo `dev-release` profile (`opt-level=3`, `lto=false`, `codegen-units=16`) into `target/dev-release/libgk_py.so` without overwriting the shipping ThinLTO `target/release/libgk_py.so`. In `server/gk/exam/_rust.py`, loader precedence is `GK_PY_SO` > `GK_PY_PROFILE` (`release` or `dev-release`) > `target/release/`.
+
+To make `gk-actions.service` load `dev-release` builds automatically during rapid iteration, install a user drop-in and restart `gk-actions`:
+
+```bash
+mkdir -p ~/.config/systemd/user/gk-actions.service.d
+cat <<'EOF' > ~/.config/systemd/user/gk-actions.service.d/20-dev-release.conf
+[Service]
+Environment=GK_PY_PROFILE=dev-release
+EOF
+systemctl --user daemon-reload
+server/.venv/bin/python tools/exam/build_rust.py --fast
+systemctl --user restart gk-actions.service
+```
+
+Remove `20-dev-release.conf` (and reload/restart `gk-actions.service`) to return to `target/release/libgk_py.so`.
+
+### Loadout search & `produce-play` for non-Agitato / Logic idols
+
+`GK_SUPERVISED_AGITATO=1` restricts `gk-actions` to the staged Agitato Dance candidate and slot-20 settings. Before running another idol (for example, Logic `好印象` `葛城リーリヤ【白線】`), clear any `95-agitato-supervised.conf` drop-in (or ensure `GK_SUPERVISED_AGITATO` is unset on `gk-actions.service`) and restart `gk-actions`:
+
+```bash
+rm -f "$XDG_RUNTIME_DIR/systemd/user/gk-actions.service.d/95-agitato-supervised.conf"
+systemctl --user daemon-reload
+systemctl --user restart gk-actions.service
+```
+
+Run offline loadout search against the scraped inventory (`$GK_DATA/inventory/{supports,memories}.json`) to write the idol's loadout report:
+
+```bash
+cargo build --profile dev-release --bin produce_sim -p gk-produce
+GK_DATA=/media/gakumas/data ./target/dev-release/produce_sim \
+  --search-loadout \
+  --idol "葛城リーリヤ【白線】" \
+  --out data/produce/loadouts/lilja_hakusen.json
+```
+
+Then start `produce-play` (from the web console or API) with `idol="葛城リーリヤ【白線】"` (and the matching loadout/preset, `dry_run=0` once verified); `produce.py` automatically resolves the idol's plan (`ロジック`), specialty (`好印象`), starter deck, and Vo/Da/Vi target weights from `$GK_DATA/master/produce_hajime_legend.json`.
