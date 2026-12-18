@@ -436,11 +436,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 key=lambda e: e.centre[1],
             )
             if parts and "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts) == norm(step["option_label"]):
-                x0 = min(e.box[0] for e in parts)
-                y0 = min(e.box[1] for e in parts)
-                x1 = max(e.box[0] + e.box[2] for e in parts)
-                y1 = max(e.box[1] + e.box[3] for e in parts)
-                options = [El("text", (x0, y0, x1 - x0, y1 - y0), step["option_label"])]
+                options = [parts[0]]
         if len(options) != 1 or values != [str(step["cost"])]:
             return wait("training price or label not corroborated")
         hits[step["option_label"]] = options[0]
@@ -531,8 +527,27 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 or not _changed_preview(v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1])):
             return wait("training preview does not match the requested effect and debit")
         h, w = frame.shape[:2]
-        box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
-        if el.kind != "button" or not vision.tile_selected(frame, box, margin=max(1, round(.09*box[2]))):
+        if el.kind == "button":
+            box = tuple(round(a * b) for a, b in zip(el.box, (w, h, w, h)))
+            option_selected = vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
+        else:
+            detected = produce._detect_training_picker_columns(v, frame)
+            col_boxes = detected[0] if detected is not None else []
+            ex, ey = el.centre[0] * w, el.centre[1] * h
+            matched_cols = [
+                col for col in col_boxes
+                if col[0] <= ex <= col[0] + col[2] and col[1] <= ey <= col[1] + col[3]
+            ]
+            option_selected = (
+                len(matched_cols) == 1
+                and matched_cols[0][4] == "primary"
+                and vision.tile_selected(
+                    frame,
+                    matched_cols[0][:4],
+                    margin=max(1, round(.09 * matched_cols[0][2])),
+                )
+            )
+        if not option_selected:
             return wait("training option bracket missing")
         if not training_debit.typed_guard():
             return wait("training requires typed verification")

@@ -396,3 +396,93 @@ def test_detect_training_picker_columns_full_width_when_right_option_text_only()
         vision.tile_selected(frame, (cx, cy, cw, ch), margin=max(1, round(0.09 * cw)))
         for cx, cy, cw, ch, _ in col_boxes
     ] == [False, False, True]
+
+
+def test_wrapped_two_line_custom_option_anchors_tap_in_live_scout(tmp_path, monkeypatch):
+    """Live regression (`20261218-120128` steps 32–35 / `frame_step35_tokubetsu.jpg`):
+    `好印象分パラメータ+` wraps onto two OCR lines (`好印象分パラメー` + `タ+`) inside the
+    tile. `training.plan_menu` must anchor `planned_tap` to the actual first text element
+    (`好印象分パラメー`) so `_anchored_tap` and `_scout_live_scene` accept it instead of
+    nulling `planned_tap`."""
+    import asyncio
+    import numpy as np
+    from gk.agent import training
+    from gk.agent.produce_guard import ProduceGuard
+
+    v = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特别指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "140", "dim"),
+            El("text", (0.0759, 0.6333, 0.2185, 0.024), "好印象分パラメー"),
+            El("text", (0.1019, 0.6792, 0.0389, 0.0219), "?"),
+            El("text", (0.1704, 0.6521, 0.0556, 0.0187), "タ+"),
+            El("text", (0.187, 0.6781, 0.0574, 0.024), "70"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0625), "実行する", "dim"),
+            El("text", (0.45, 0.0396, 0.15, 0.0292), "45/45"),
+            El("text", (0.2611, 0.1292, 0.2722, 0.0281), "みんな大好き+"),
+            El("text", (0.3241, 0.1667, 0.2074, 0.0302), "やる気消費2"),
+            El("text", (0.387, 0.1969, 0.5167, 0.0271), "好印象の120％分パラメータ上昇"),
+            El("text", (0.3407, 0.2271, 0.4759, 0.024), "スキルカード使用数追加+1"),
+            El("text", (0.263, 0.2542, 0.1407, 0.025), "重複不可"),
+            El("text", (0.2815, 0.4562, 0.4352, 0.0208), "メニューを選択してください"),
+            El("text", (0.35, 0.5917, 0.3, 0.0208), "カスタマイズメニュー"),
+            El("text", (0.1333, 0.6115, 0.1278, 0.0208), "あと1回"),
+            El("text", (0.4352, 0.6094, 0.1315, 0.024), "あと1回"),
+            El("text", (0.3667, 0.6375, 0.2611, 0.0312), "やる気コスト値-"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.025), "40"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "みんな大好き", tile_class="card"),
+        ],
+        35.0,
+    )
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+
+    def _fake_rank(_cfg, _name, steps, audit, _deals, state=None):
+        chosen = next(s for s in steps if s["option_label"] == "好印象分パラメータ+")
+        audit["ranked"] = [{"target": _name, "candidate": chosen["option_label"], "delta_vs_base": 254.31}]
+        return chosen, 254.31
+
+    monkeypatch.setattr(produce, "_rank_training", _fake_rank)
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-wrapped-custom-opt",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=140,
+        deck=["笑顔の基本", "みんな大好き+"],
+        tokubetsu_target_card="みんな大好き+",
+        tokubetsu_selected_slot=(4, 6),
+        history=[{
+            "ts": 31.0,
+            "step": 31,
+            "week": 9,
+            "screen": "consult",
+            "recommendation": {"best": {"kind": "tap_customize", "target": "みんな大好き+"}},
+            "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.84785]},
+        }],
+    )
+
+    rep = produce.scout_scene(v, st, guard=guard, training_frame=frame)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "select_custom_option"
+    assert rep["recommendation"]["best"]["option"] == "好印象分パラメータ+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "好印象分パラメー"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.0759 + 0.2185 / 2, 0.6333 + 0.024 / 2])
+    assert produce._anchored_tap(v, rep["planned_tap"]) is True
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    class _Run:
+        async def frame(self):
+            return frame
+
+    rep_live = asyncio.run(produce._scout_live_scene(_Run(), v, st, 0, guard))
+    assert rep_live["recommendation"]["best"]["kind"] == "select_custom_option"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "好印象分パラメー"
+    assert rep_live["planned_tap"]["point"] == pytest.approx([0.0759 + 0.2185 / 2, 0.6333 + 0.024 / 2])
