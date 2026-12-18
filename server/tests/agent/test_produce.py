@@ -7614,6 +7614,64 @@ def test_step1_idol_waits_for_3d_swap_animation_before_reversing(tmp_path: Path)
     assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル", "次のアイドル", "次へ"]
 
 
+def _another_ver_modal_view(decline_label: str = "×切り替えない", *, ts: float = 1.0) -> View:
+    """Exact live OCR boxes from `20261218-075334` (`scene-005.png`) Another ver. switch modal."""
+    return _view(
+        _el("button", "E", 0.8389, 0.2927, 0.0778, 0.0615, state="dim"),
+        _el("text", "20.0%", 0.6796, 0.3604, 0.087, 0.0177),
+        _el("text", "100", 0.6815, 0.3344, 0.0963, 0.0271),
+        _el("button", "プロデュースアイドル変更", 0.037, 0.4365, 0.7667, 0.049, state="dim"),
+        _el("button", decline_label, 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "切り替える", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+        _el("text", "17イドル通", 0.0463, 0.0406, 0.1833, 0.0208),
+        _el("text", "葛城リーリヤ", 0.5352, 0.0854, 0.4241, 0.049),
+        _el("text", "新しく切り替え可能なプロデュースアイドルを入手して", 0.0685, 0.5135, 0.8352, 0.024),
+        _el("text", "います。", 0.0648, 0.5344, 0.1278, 0.0271),
+        _el("text", "切り替えますか?", 0.0722, 0.5604, 0.2667, 0.0208),
+        _el("text", "ライブ楽曲が変更になります", 0.0704, 0.7688, 0.4741, 0.025),
+        _el("text", "アナザーver.のプロデュースアイドルをプロデュース", 0.0704, 0.7927, 0.8222, 0.0229),
+        _el("text", "する場合、プロデュースアイドルコミュは発生しません", 0.0722, 0.8156, 0.8333, 0.024),
+        ts=ts,
+    )
+
+
+def test_setup_another_ver_idol_switch_modal_declines_and_proceeds(tmp_path: Path):
+    """Live regression (`20261218-075334`): `プロデュースアイドル変更` Another ver. modal after
+    `step1_idol` `次へ` must classify as `setup_wizard` (not `event_choice`) and tap `切り替えない`."""
+    guard = ProduceGuard()
+    for lbl in ("切り替えない", "×切り替えない", "X切り替えない", "メ切り替えない"):
+        v = _another_ver_modal_view(lbl)
+        assert produce.classify_produce_screen(v) == "setup_wizard"
+        st = produce.ProduceState(run_id="t-another-ver", idol="葛城リーリヤ【白線】", plan="ロジック")
+        rep = produce.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "setup_wizard"
+        assert rep["parsed"]["step"] == "another_ver_modal"
+        assert rep["recommendation"]["action"] == "dismiss_another_ver_modal"
+        assert rep["planned_tap"]["label"] == lbl
+        assert rep["planned_tap"]["point"] == pytest.approx([0.1259 + 0.3556 / 2, 0.875 + 0.0625 / 2])
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # End-to-end `produce_play`: `step1_idol` `次へ` -> Another ver. modal -> taps `×切り替えない`.
+    scenes = [
+        _live_step1_idol_view("[白線]", "葛城リーリヤ", include_next=True, ts=1.0),
+        _another_ver_modal_view("×切り替えない", ts=2.0),
+        _view(
+            _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+            _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+            _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+            ts=3.0,
+        ),
+    ]
+    r = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "plan": "ロジック", "max_steps": "10"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["次へ", "×切り替えない"]
+
+
 def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
     guard = ProduceGuard()
     st = produce.ProduceState(run_id="t-step3-empty", dry_run=False, target_preset=None)

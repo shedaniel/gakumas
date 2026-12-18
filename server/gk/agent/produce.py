@@ -678,6 +678,31 @@ def _find_empty_setup_slot(
     return None
 
 
+_ANOTHER_VER_DECLINE_LABELS: tuple[str, ...] = (
+    "切り替えない",
+    "×切り替えない",
+    "X切り替えない",
+    "x切り替えない",
+    "メ切り替えない",
+)
+
+
+def _find_another_ver_decline_button(v: View) -> El | None:
+    """Detect the `プロデュースアイドル変更` Another ver. switch modal and return its `切り替えない` button."""
+    joined = _clean(" ".join(e.text for e in v.elements if e.text))
+    if "プロデュースアイドル変更" not in joined:
+        return None
+    if not any(tok in joined for tok in ("切り替えますか", "アナザーver", "アナザーVer", "アナザーVER")):
+        return None
+    for e in v.elements:
+        if e.kind != "button" or e.state in ("dim", "disabled"):
+            continue
+        cleaned = re.sub(r"\s+", "", _clean(e.text))
+        if cleaned in _ANOTHER_VER_DECLINE_LABELS or cleaned.endswith("切り替えない"):
+            return e
+    return None
+
+
 def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | None:
     """Derive the next/prev idol tap point on `1.アイドル選択` from detected frame anchors.
 
@@ -1463,12 +1488,16 @@ def inspect_produce_screen(
         )
         cues = (cue,)
         summary = f"reward popup ({cue})"
+    if not danger.dangerous and _find_another_ver_decline_button(v) is not None:
+        kind = "setup_wizard"
+        cues = ("プロデュースアイドル変更", "another_ver_modal")
+        summary = "setup wizard (another_ver_modal)"
     return ScreenInfo(
         kind=kind,
         danger=danger,
         cues=cues,
         summary=summary,
-        setup_step=raw.get("setup_step"),
+        setup_step="another_ver_modal" if kind == "setup_wizard" and len(cues) > 1 and cues[1] == "another_ver_modal" else raw.get("setup_step"),
         modal_title=raw.get("modal_title"),
         acquired_item=raw.get("acquired_item"),
         acquired_card=raw.get("acquired_card"),
@@ -8491,6 +8520,20 @@ def scout_scene(
             st.growth_reading = None  # revisiting support or memory setup invalidates prior totals
         joined_wizard = " ".join(_all_texts(v))
         result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
+        if step_tag == "another_ver_modal":
+            decline_btn = _find_another_ver_decline_button(v)
+            if decline_btn is not None:
+                result["recommendation"] = {
+                    "action": "dismiss_another_ver_modal",
+                    "step": step_tag,
+                    "modal": "プロデュースアイドル変更",
+                }
+                result["planned_tap"] = {
+                    "label": decline_btn.text,
+                    "point": list(decline_btn.centre),
+                    "reason": "decline Another ver. idol switch to keep requested idol",
+                }
+                return result
         if step_tag == "step4_confirm":
             # NEVER tap `獲得量上昇アイテム` / `使う` checkboxes; only tap `プロデュース開始` when AP is sufficient.
             ap_ok = "不足" not in joined_wizard
