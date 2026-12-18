@@ -10832,6 +10832,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "confirm_change",
     "confirm_reroll",
     "reroll_offer",
+    "skip_dialogue",
     "cancel_upgrade",
     "cancel_delete",
     "cancel_change",

@@ -11932,3 +11932,10 @@ def test_stale_delete_pick_after_confirm_delete_payment_waits_for_toast(tmp_path
     assert not out.startswith("stopped safely"), out
     assert len(r_resume.taps) == 1
     assert r_resume.taps[0][0] == "元気な挨拶+を削除しました"
+
+
+def test_skip_dialogue_uses_moderate_settle():
+    """`skip_dialogue` uses `SETTLE_MODERATE_S` so pre-MV / cutscene skip fade-outs don't trip 1-step repeat-tap."""
+    assert produce._post_tap_settle_s("dialogue", {"action": "skip_dialogue"}, {"label": "DSKIP"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("event_choice", {"action": "skip_dialogue"}, {"label": "SKIP"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("event_choice", {"action": "fast_forward"}, {"label": "早送り"}) == produce.SETTLE_DIALOGUE_S
