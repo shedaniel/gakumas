@@ -10294,6 +10294,121 @@ def _has_system_interrupt_text(v: View) -> bool:
     )
 
 
+_COMM_ERROR_FORBIDDEN = (
+    "別の端末",
+    "アクセストークン",
+    "有効期限",
+    "メンテナンス",
+    "タイトルへ戻ります",
+    "日付変更",
+    "日付が変わりました",
+    "データ更新",
+    "デタ更新",
+)
+
+
+def _is_retryable_comm_error_view(v: View) -> bool:
+    """Return True when `v` shows a transient network timeout dialog (excluding fatal/update/maintenance dialogs)."""
+    if not _has_system_interrupt_text(v):
+        return False
+    cleaned = [_clean(e.text) for e in v.elements if _clean(e.text)]
+    joined = " ".join(cleaned)
+    compact = "".join(cleaned)
+    if not re.search(r"通信エラ(?:ー|[-−―ｰ─—])", joined):
+        return False
+    if not ("通信中にエラーが発生しました" in joined or "通信に失敗" in joined):
+        return False
+    if any(tok in joined or tok in compact for tok in _COMM_ERROR_FORBIDDEN):
+        return False
+    return not ProduceGuard().classify(v).dangerous
+
+
+def _retryable_comm_error_btn(v: View) -> El | None:
+    """Return the single primary retry button only for transient network timeout dialogs."""
+    if not _is_retryable_comm_error_view(v):
+        return None
+    btns = [
+        e for e in v.elements
+        if e.kind == "button" and e.state == "primary" and _clean(e.text) in ("リトライ", "再試行")
+    ]
+    return btns[0] if len(btns) == 1 else None
+
+
+async def _resolve_retryable_comm_error_btn(r: Run, v: View) -> El | None:
+    """Resolve `リトライ`/`再試行` on a transient `通信エラー` dialog, recovering when occluded in `/api/scene`."""
+    if (btn := _retryable_comm_error_btn(v)) is not None:
+        return btn
+    if not _is_retryable_comm_error_view(v) or v.dialog is None or not hasattr(r, "frame"):
+        return None
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if reader is None:
+        return None
+    dx, _dy, dw, dh = v.dialog.box
+    if dw <= 0.0 or dh <= 0.0:
+        return None
+    title_btns = [
+        e for e in v.elements
+        if e.kind == "button" and e.state == "secondary" and "タイトル" in _clean(e.text)
+    ]
+    if len(title_btns) != 1:
+        return None
+    tx, ty, tw, th = title_btns[0].box
+    if tx + tw > dx + dw * 0.52 or tw >= dw * 0.50 or th <= 0.0:
+        return None
+    rx = dx + dw - (tx - dx) - tw
+    ry, rw, rh = ty, tw, th
+    if not (tx + tw < rx and 0.0 <= rx < rx + rw <= 1.0 and 0.0 <= ry < ry + rh <= 1.0):
+        return None
+    import cv2
+    import numpy as np
+
+    frame = await r.frame()
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.size == 0:
+        return None
+    h, w = frame.shape[:2]
+    x0 = max(0, int(rx * w))
+    y0 = max(0, int(ry * h))
+    x1 = min(w, int((rx + rw) * w))
+    y1 = min(h, int((ry + rh) * h))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    crop = frame[y0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    orange = (((hsv[..., 0] <= 25) | (hsv[..., 0] >= 170)) & (hsv[..., 1] >= 110) & (hsv[..., 2] >= 150))
+    if float(orange.mean()) < 0.50:
+        return None
+    white_ink = (hsv[..., 1] <= 70) & (hsv[..., 2] >= 200)
+    canvas = np.full((crop.shape[0] + 40, crop.shape[1] + 40, 3), 255, dtype=np.uint8)
+    canvas[20:20 + crop.shape[0], 20:20 + crop.shape[1]][white_ink] = (20, 20, 20)
+
+    def _scan_texts(res: Any) -> tuple[bool, str | None]:
+        if res is None:
+            return False, None
+        raw_els = res.get("elements") if isinstance(res, Mapping) else getattr(res, "elements", res)
+        if not isinstance(raw_els, Sequence) or isinstance(raw_els, (str, bytes)):
+            return False, None
+        texts = [_clean(str(item.get("text") if isinstance(item, Mapping) else getattr(item, "text", "") or ""))
+                 for item in raw_els]
+        texts = [t for t in texts if t]
+        if any(tok in " ".join(texts) or tok in "".join(texts) for tok in _COMM_ERROR_FORBIDDEN):
+            return True, None
+        hits = [t for t in texts if t in ("リトライ", "再試行")]
+        return False, (hits[0] if len(set(hits)) == 1 else None)
+
+    forbidden, lbl = _scan_texts(await asyncio.to_thread(reader, canvas, ocr_only=True))
+    if forbidden:
+        return None
+    if lbl is None:
+        forbidden, lbl = _scan_texts(await asyncio.to_thread(reader, crop, ocr_only=True))
+        if forbidden:
+            return None
+    if lbl is None:
+        return None
+    return El(kind="button", box=(rx, ry, rw, rh), text=lbl, state="primary")
+
+
 def _animation_control(v: View, *, danger: DangerReport, post_produce: bool) -> El | None:
     """An unknown transition may advance only through a single explicit enabled skip control."""
     if (post_produce or danger.dangerous or danger.matches or v.dialog or _has_loading_text(v)
@@ -11817,37 +11932,81 @@ async def produce_play(r: Run) -> str:
         elif opening == "consult" and (verify_entry or campaign_id):
             return "stopped safely: an interrupted shop requires an explicit receipt"
         if campaign_id:
+            campaign_restored = False
             if opening == "unknown":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
-                    def _matched_receipt(view: View) -> bool:
-                        return bool(
-                            _lesson_drink_receipt(view, state)
-                            or _accepted_drink_receipt(view, state)
-                            or _single_card_reveal(view, state)
-                        )
-                    if not _matched_receipt(first_view) and not dry_run and _last_reward_input(state):
+                    campaign_restored = True
+                    if _is_retryable_comm_error_view(first_view) and (await _resolve_retryable_comm_error_btn(r, first_view)) is not None:
+                        if dry_run:
+                            return "dry_run: matching campaign checkpoint behind transient network error"
                         from gk.agent.actions import Failed
-                        prev_ts = first_view.ts
-                        for _ in range(3):
+                        try:
+                            later = await r.scene(
+                                lambda v: v.ts > first_view.ts,
+                                "verify transient network error",
+                            )
+                        except (Failed, TimeoutError, StopAsyncIteration) as exc:
+                            raise ValueError(f"stale transient network error ({exc})") from exc
+                        later_btn = (await _resolve_retryable_comm_error_btn(r, later)) if _is_retryable_comm_error_view(later) else None
+                        if later_btn is not None:
+                            if guard.classify(later).dangerous:
+                                raise ValueError("dangerous transient network error")
+                            await guarded_tap(
+                                r,
+                                guard,
+                                later,
+                                later_btn,
+                                "retry transient network error on campaign resume",
+                                state=state,
+                                data_dir=data_dir,
+                            )
                             try:
-                                candidate = await r.scene(
-                                    lambda v: v.ts > prev_ts,
-                                    "fresh reward receipt frame",
-                                    timeout=5,
+                                settled = await r.scene(
+                                    lambda v: (
+                                        v.ts > later.ts
+                                        and not _is_retryable_comm_error_view(v)
+                                        and not _is_loading_or_transition_scene(v)
+                                    ),
+                                    "post-retry produce screen",
+                                    timeout=15.0,
                                 )
-                            except (Failed, TimeoutError, StopAsyncIteration):
-                                break
-                            prev_ts = candidate.ts
-                            if _matched_receipt(candidate):
-                                first_view = candidate
-                                break
-                    if not _matched_receipt(first_view):
-                        raise ValueError("missing matching reward transition")
-                    opening = "verified_receipt"
+                            except (Failed, TimeoutError, StopAsyncIteration) as exc:
+                                raise ValueError(f"post-retry produce screen timed out ({exc})") from exc
+                        else:
+                            settled = later
+                        first_view = settled
+                        opening = inspect_produce_screen(first_view, guard=guard).kind
+                        if opening == "result" and state.week >= state.total_weeks:
+                            opening = "recovered_shop"
+                    else:
+                        def _matched_receipt(view: View) -> bool:
+                            return bool(
+                                _lesson_drink_receipt(view, state)
+                                or _accepted_drink_receipt(view, state)
+                                or _single_card_reveal(view, state)
+                            )
+                        if not _matched_receipt(first_view) and not dry_run and _last_reward_input(state):
+                            from gk.agent.actions import Failed
+                            prev_ts = first_view.ts
+                            for _ in range(3):
+                                try:
+                                    candidate = await r.scene(
+                                        lambda v: v.ts > prev_ts,
+                                        "fresh reward receipt frame",
+                                        timeout=5,
+                                    )
+                                except (Failed, TimeoutError, StopAsyncIteration):
+                                    break
+                                prev_ts = candidate.ts
+                                if _matched_receipt(candidate):
+                                    first_view = candidate
+                                    break
+                        if not _matched_receipt(first_view):
+                            raise ValueError("missing matching reward transition")
+                        opening = "verified_receipt"
                 except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
                     return f"stopped safely: unverified receipt ({exc})"
-            campaign_restored = False
             if opening == "delete_pick":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
@@ -11946,6 +12105,18 @@ async def produce_play(r: Run) -> str:
     no_tap_streak = 0
     unexpected_lobby_streak = 0
     supply_gift_streak = 0
+    comm_retry_streak = 0
+    post_final_mv_budget = bool(
+        state.week >= state.total_weeks
+        and not state.retry_context
+        and not state.retry_entry
+        and any(
+            row.get("screen") == "exam_ranking"
+            and row.get("week") == state.total_weeks
+            and not ((row.get("recommendation") or {}).get("failed") or (row.get("parsed") or {}).get("failed"))
+            for row in state.prior_history
+        )
+    )
     seen_result = False
     steps_taken = 0
 
@@ -12027,6 +12198,14 @@ async def produce_play(r: Run) -> str:
                         and last.get("screen") == "lesson_or_exam" and last.get("week") == exam_week):
                     state.week = exam_week
                 final_retry.remember_midterm(state, v)
+                if (
+                    state.week >= state.total_weeks
+                    and not (report.get("parsed") or {}).get("failed")
+                    and not (report.get("recommendation") or {}).get("failed")
+                    and not state.retry_context
+                    and not state.retry_entry
+                ):
+                    post_final_mv_budget = True
             if state.retry_context and (report.get("recommendation") or {}).get("action") != "wait_exam_transition":
                 v = await final_retry.review(r, data_dir, state, guard, v, report)
             if screen == "setup_wizard" and (report.get("parsed") or {}).get("detected_card_id"):
@@ -12126,6 +12305,42 @@ async def produce_play(r: Run) -> str:
                     continue
 
             if screen == "unknown":
+                retry_btn = None if (dry_run or danger.dangerous) else await _resolve_retryable_comm_error_btn(r, v)
+                if retry_btn is not None and comm_retry_streak < 3:
+                    comm_retry_streak += 1
+                    unknown_streak = 0
+                    await guarded_tap(
+                        r,
+                        guard,
+                        v,
+                        retry_btn,
+                        "retry transient network error",
+                        state=state,
+                        data_dir=data_dir,
+                    )
+                    event["recommendation"] = {"action": "retry_comm_error", "reason": "transient network error"}
+                    event["planned_tap"] = {
+                        "label": retry_btn.text,
+                        "point": list(retry_btn.centre),
+                        "reason": "retry transient network error",
+                    }
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await _emit_produce_live(
+                        r,
+                        state,
+                        active=True,
+                        screen=screen,
+                        step=step_idx,
+                        recommendation=event["recommendation"],
+                        planned_tap=event["planned_tap"],
+                    )
+                    _align_poll_ts(r, v)
+                    await asyncio.sleep(2.0)
+                    continue
+                if retry_btn is None:
+                    comm_retry_streak = 0
                 if hints := _lesson_intro_hint(v):
                     event["lesson_clear_hints"] = hints
                 result_wait_streak = 0
@@ -12149,7 +12364,7 @@ async def produce_play(r: Run) -> str:
                     attempts = loading_streak
                     limit = (
                         UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
-                        if state.post_produce
+                        if (state.post_produce or post_final_mv_budget)
                         else UNKNOWN_LOADING_MAX_RETRIES
                     )
                     wait_kind = (
@@ -12204,6 +12419,7 @@ async def produce_play(r: Run) -> str:
                 continue
 
             unknown_streak = 0
+            comm_retry_streak = 0
             hud_transition_streak = 0
             animation_skip_streak = 0
 
@@ -12245,6 +12461,7 @@ async def produce_play(r: Run) -> str:
                             save_run(data_dir, state)
                             return "stopped safely: expected the repeated final"
                         state.post_produce = False
+                        post_final_mv_budget = False
                         state.retry_context = None
                         reference = getattr(state, "_retry_roster", None)
                         if reference and reference[:2] == (state.campaign_origin, state.idol):

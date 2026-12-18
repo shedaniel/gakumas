@@ -9776,3 +9776,468 @@ def test_pdrink_overflow_disconnected_buttons_and_kana_fold_without_tiles():
     row = produce.OverflowDrinkRow(0, "received", "手札をすベてレッスン中強化 体力回復3", (0.875, 0.36), False, None)
     produce._resolve_overflow_names([row])
     assert row.drink_name == "フレッシュビネガー"
+
+
+def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post_produce(tmp_path: Path, monkeypatch):
+    """Passing W18 `exam_ranking` grants the 240-retry MV budget in memory (surviving 95 blank MV frames
+    into `event_choice`) while keeping persisted `state.post_produce` False until `result`;
+    W10 and failed W18 `exam_ranking` stay bounded at `UNKNOWN_LOADING_MAX_RETRIES` (85)."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+
+    idol = "葛城リーリヤ【Agitato】"
+    saved_snapshots: list[tuple[str, bool, str | None]] = []
+    orig_save_run = produce.save_run
+
+    def spy_save_run(data_dir: Path, st: produce.ProduceState, event=None):
+        p = orig_save_run(data_dir, st, event)
+        payload = json.loads(p.read_text())
+        saved_snapshots.append((st.run_id, bool(payload.get("post_produce")), (event or {}).get("screen")))
+        return p
+
+    monkeypatch.setattr(produce, "save_run", spy_save_run)
+
+    def _exam_pass(ts: float) -> View:
+        return _view(
+            _el("text", "1st 葛城リーリヤ 19,601Pt", 0.1, 0.25, 0.6, 0.04),
+            _el("text", "2nd 有村麻央 12,225Pt", 0.1, 0.35, 0.6, 0.04),
+            _el("button", "次へ", 0.35, 0.86, 0.30, 0.06, state="primary"),
+            ts=ts,
+        )
+
+    def _exam_fail(ts: float) -> View:
+        return _view(
+            _el("text", "不合格", 0.04, 0.10, 0.20, 0.04),
+            _el("text", "1st 葛城リーリヤ 19,601Pt", 0.1, 0.25, 0.6, 0.04),
+            _el("text", "4th 葛城リーリヤ 5,000Pt", 0.1, 0.35, 0.6, 0.04),
+            _el("button", "次へ", 0.35, 0.86, 0.30, 0.06, state="primary"),
+            ts=ts,
+        )
+
+    def _story(ts: float) -> View:
+        return _view(
+            _el("button", "SKIP", 0.78, 0.04, 0.18, 0.05, state="primary"),
+            _el("text", "リーリヤ", 0.12, 0.72, 0.40, 0.04),
+            _el("text", "最高のステージでした！", 0.12, 0.78, 0.76, 0.04),
+            ts=ts,
+        )
+
+    def _result_eval(ts: float) -> View:
+        return produce._as_view({
+            "ts": ts,
+            "elements": [
+                {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+                {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "12500"},
+                {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "S"},
+                {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+            ],
+        })
+
+    def _result_done(ts: float) -> View:
+        return _view(
+            _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+            _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+            ts=ts,
+        )
+
+    # 1. Passing W18 `exam_ranking` -> 95 empty MV frames -> `event_choice` (`post_produce` stays False) -> `result`.
+    d1 = tmp_path / "w18_pass"
+    prior1 = produce.ProduceState(
+        run_id="prior-w18-pass",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="prior-w18-pass",
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=20,
+        max_stamina=36,
+        history=[{"week": 18, "screen": "week_schedule"}],
+    )
+    produce.save_run(d1, prior1)
+    saved_snapshots.clear()
+
+    ts = 3000.0
+    views1: list[View] = [_exam_pass(ts)]
+    for _ in range(95):
+        ts += 1.0
+        views1.append(_view(ts=ts))
+    views1.extend([_story(ts + 1.0), _result_eval(ts + 2.0), _result_done(ts + 3.0)])
+
+    run1 = FakeProduceRun(
+        views1,
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior1.run_id, "max_steps": "120"},
+        data_dir=d1,
+    )
+    summary1 = asyncio.run(produce.produce_play(run1))
+    assert "produce complete: rank S, score 12,500" in summary1
+    assert [lbl for lbl, _, _ in run1.taps] == ["次へ", "SKIP", "TAPで次へ", "完了"]
+    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
+    pre_result_saves = [(pp, scr) for rid, pp, scr in saved_snapshots if rid != prior1.run_id and scr != "result"]
+    assert pre_result_saves
+    assert all(pp is False for pp, _ in pre_result_saves)
+    assert any(pp is True and scr == "result" for rid, pp, scr in saved_snapshots if rid != prior1.run_id)
+
+    # 2. Resumed checkpoint whose `prior_history` already contains a passing W18 `exam_ranking`
+    #    also initializes `post_final_mv_budget=True` cleanly and survives 95 MV frames.
+    d2 = tmp_path / "w18_resumed_mv"
+    prior2 = produce.ProduceState(
+        run_id="prior-w18-mv",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="prior-w18-mv",
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=20,
+        max_stamina=36,
+        post_produce=False,
+        history=[{"week": 18, "screen": "exam_ranking", "recommendation": {"failed": False}}],
+    )
+    produce.save_run(d2, prior2)
+    ts = 4000.0
+    views2: list[View] = [_story(ts)]
+    for _ in range(95):
+        ts += 1.0
+        views2.append(_view(ts=ts))
+    views2.extend([_result_eval(ts + 1.0), _result_done(ts + 2.0)])
+    run2 = FakeProduceRun(
+        views2,
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": "120"},
+        data_dir=d2,
+    )
+    summary2 = asyncio.run(produce.produce_play(run2))
+    assert "produce complete: rank S, score 12,500" in summary2
+    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
+
+    # 3. Negative checks: W10 passing `exam_ranking` AND failed W18 `exam_ranking` still stop at 85.
+    for tag, week, first in (("w10_pass", 10, _exam_pass(5000.0)), ("w18_fail", 18, _exam_fail(6000.0))):
+        d_neg = tmp_path / tag
+        p_neg = produce.ProduceState(
+            run_id=f"prior-{tag}",
+            idol=idol,
+            dry_run=False,
+            campaign_origin=f"prior-{tag}",
+            week=week,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=20,
+            max_stamina=36,
+            history=[{"week": week, "screen": "week_schedule"}],
+        )
+        produce.save_run(d_neg, p_neg)
+        t_cur = first.ts
+        v_neg: list[View] = [first]
+        for _ in range(95):
+            t_cur += 1.0
+            v_neg.append(_view(ts=t_cur))
+        v_neg.append(_story(t_cur + 1.0))
+        r_neg = FakeProduceRun(
+            v_neg,
+            args={"dry_run": "0", "idol": idol, "resume_campaign": p_neg.run_id, "max_steps": "120"},
+            data_dir=d_neg,
+        )
+        out_neg = asyncio.run(produce.produce_play(r_neg))
+        assert out_neg == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_LOADING_MAX_RETRIES} step(s)"
+        assert [lbl for lbl, _, _ in r_neg.taps] == ["次へ"]
+        assert any(f"({produce.UNKNOWN_LOADING_MAX_RETRIES}/{produce.UNKNOWN_LOADING_MAX_RETRIES})" in msg for _, msg in r_neg.steps)
+
+
+def test_retryable_comm_error_in_loop_and_resume_preflight_with_safety_guards(tmp_path: Path, monkeypatch):
+    """Transient `通信エラー` dialogs tap `リトライ` max 3 times in-loop and recover `resume_campaign`
+    behind `通信エラー`, while fatal/update/dim/title-only interrupts never tap `タイトルへ` or retry."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+
+    def _comm_err(ts: float, title: str = "通信エラー", msg: str = "通信中にエラーが発生しました。", btn: str = "リトライ", btn_state: str = "primary") -> View:
+        return _view(
+            _el("dialog", title, 0.037, 0.7073, 0.9259, 0.199),
+            _el("button", title, 0.037, 0.7073, 0.7667, 0.049, state="secondary"),
+            _el("text", msg, 0.0759, 0.7812, 0.8426, 0.0271),
+            _el("button", "メタイトルヘ", 0.12, 0.875, 0.35, 0.0625, state="secondary"),
+            _el("button", btn, 0.52, 0.875, 0.35, 0.0625, state=btn_state),
+            ts=ts,
+        )
+
+    # 1. Helper positive & classifier preservation checks.
+    pos_v = _comm_err(10.0)
+    assert produce.inspect_produce_screen(pos_v).kind == "unknown"
+    assert produce.inspect_produce_screen(pos_v).cues == ("system_interrupt",)
+    btn_pos = produce._retryable_comm_error_btn(pos_v)
+    assert btn_pos is not None and btn_pos.text == "リトライ"
+    btn_alt = produce._retryable_comm_error_btn(_comm_err(11.0, title="通信エラ-", msg="通信に失敗しました。", btn="再試行"))
+    assert btn_alt is not None and btn_alt.text == "再試行"
+
+    # Negative helper safety checks: fatal, update, maintenance, date change, dim, missing msg, title-only.
+    fatal_v = _view(
+        _el("dialog", "通信エラ-", 0.037, 0.7073, 0.9259, 0.199),
+        _el("text", "別の端末でログインされたか、アクセストークンの有効", 0.0759, 0.7812, 0.8426, 0.0271),
+        _el("text", "期限が切れたため、タイトルへ戻ります。", 0.0741, 0.8104, 0.6278, 0.0271),
+        _el("button", "× タイトルヘ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        _el("button", "リトライ", 0.52, 0.875, 0.35, 0.0625, state="primary"),
+        ts=12.0,
+    )
+    assert produce._retryable_comm_error_btn(fatal_v) is None
+    for bad in (
+        _comm_err(13.0, msg="メンテナンス中です。"),
+        _comm_err(14.0, title="日付変更", msg="日付が変わりました。通信中にエラーが発生しました。"),
+        _comm_err(15.0, title="データ更新", msg="通信中にエラーが発生しました。"),
+        _comm_err(16.0, title="デタ更新", msg="通信中にエラーが発生しました。"),
+        _comm_err(17.0, btn_state="dim"),
+        _comm_err(18.0, msg="エラーコード: 500"),
+        _view(
+            _el("dialog", "通信エラー", 0.037, 0.7073, 0.9259, 0.199),
+            _el("text", "通信中にエラーが発生しました。", 0.0759, 0.7812, 0.8426, 0.0271),
+            _el("button", "タイトルへ", 0.32, 0.875, 0.35, 0.0625, state="primary"),
+            ts=19.0,
+        ),
+    ):
+        assert produce._retryable_comm_error_btn(bad) is None
+
+    # 2. In-loop: 3 consecutive retries recover into `story` -> `完了`; 4th+ stops safely after max 3 taps.
+    idol = "葛城リーリヤ【Agitato】"
+    story_v = _view(
+        _el("button", "SKIP", 0.78, 0.04, 0.18, 0.05, state="primary"),
+        _el("text", "リーリヤ", 0.12, 0.72, 0.40, 0.04),
+        _el("text", "最高のステージでした！", 0.12, 0.78, 0.76, 0.04),
+        ts=200.0,
+    )
+    res_eval = produce._as_view({
+        "ts": 201.0,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "12500"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "S"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+        ],
+    })
+    res_done = _view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=202.0,
+    )
+
+    d_loop3 = tmp_path / "loop3"
+    prior_loop3 = produce.ProduceState(
+        run_id="prior-loop3", idol=idol, dry_run=False, campaign_origin="prior-loop3",
+        week=17, total_weeks=18, midterm_week=10, stamina=20, max_stamina=36,
+        history=[{"week": 17, "screen": "week_schedule"}],
+    )
+    produce.save_run(d_loop3, prior_loop3)
+    run3 = FakeProduceRun(
+        [story_v, _comm_err(200.1), _comm_err(200.2), _comm_err(200.3), story_v, res_eval, res_done],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior_loop3.run_id, "max_steps": "20"},
+        data_dir=d_loop3,
+    )
+    out3 = asyncio.run(produce.produce_play(run3))
+    assert "produce complete: rank S, score 12,500" in out3
+    assert [lbl for lbl, _, _ in run3.taps] == ["SKIP", "リトライ", "リトライ", "リトライ", "SKIP", "TAPで次へ", "完了"]
+
+    d_loop4 = tmp_path / "loop4"
+    prior_loop4 = produce.ProduceState(
+        run_id="prior-loop4", idol=idol, dry_run=False, campaign_origin="prior-loop4",
+        week=17, total_weeks=18, midterm_week=10, stamina=20, max_stamina=36,
+        history=[{"week": 17, "screen": "week_schedule"}],
+    )
+    produce.save_run(d_loop4, prior_loop4)
+    run4 = FakeProduceRun(
+        [story_v, *(_comm_err(300.0 + i) for i in range(10))],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior_loop4.run_id, "max_steps": "20"},
+        data_dir=d_loop4,
+    )
+    out4 = asyncio.run(produce.produce_play(run4))
+    assert out4.startswith("stopped safely on unknown screen")
+    assert [lbl for lbl, _, _ in run4.taps] == ["SKIP", "リトライ", "リトライ", "リトライ"]
+
+    # 3. `resume_campaign` preflight behind `通信エラー`: settles onto `event_choice` AND post-final `result`,
+    #    while fatal `別の端末` stops cleanly without tapping anything.
+    class PredicateRun(FakeProduceRun):
+        async def scene(self, want=lambda v: True, what: str = "the screen", timeout: float = 12.0) -> View:
+            while True:
+                v = self.views[min(self.idx, len(self.views) - 1)]
+                if self.idx < len(self.views) - 1:
+                    self.idx += 1
+                if want(v):
+                    return v
+                if self.idx >= len(self.views) - 1 and not want(v):
+                    raise TimeoutError(what)
+
+    d_pre_ev = tmp_path / "preflight_ev"
+    p_pre_ev = produce.ProduceState(
+        run_id="p-pre-ev", idol=idol, dry_run=False, campaign_origin="p-pre-ev",
+        week=17, total_weeks=18, midterm_week=10, stamina=20, max_stamina=36,
+        history=[{"week": 17, "screen": "week_schedule"}],
+    )
+    produce.save_run(d_pre_ev, p_pre_ev)
+    def _with_ts(view: View, ts: float) -> View:
+        return produce._as_view({
+            "ts": ts,
+            "elements": [
+                {"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state}
+                for e in view.elements
+            ],
+        })
+
+    run_pre_ev = PredicateRun(
+        [_comm_err(400.0), _comm_err(401.0), _view(ts=402.0), _with_ts(story_v, 403.0), _with_ts(res_eval, 404.0), _with_ts(res_done, 405.0)],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": p_pre_ev.run_id, "max_steps": "20"},
+        data_dir=d_pre_ev,
+    )
+    out_pre_ev = asyncio.run(produce.produce_play(run_pre_ev))
+    assert "produce complete: rank S, score 12,500" in out_pre_ev
+    assert [lbl for lbl, _, _ in run_pre_ev.taps] == ["リトライ", "SKIP", "TAPで次へ", "完了"]
+
+    d_pre_res = tmp_path / "preflight_res"
+    p_pre_res = produce.ProduceState(
+        run_id="p-pre-res", idol=idol, dry_run=False, campaign_origin="p-pre-res",
+        week=18, total_weeks=18, midterm_week=10, stamina=20, max_stamina=36,
+        history=[{"week": 18, "screen": "exam_ranking", "recommendation": {"failed": False}}],
+    )
+    produce.save_run(d_pre_res, p_pre_res)
+    run_pre_res = PredicateRun(
+        [_comm_err(500.0), _comm_err(501.0), _view(ts=502.0), produce._as_view({**res_eval.__dict__, "ts": 503.0, "elements": [{"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state} for e in res_eval.elements]}), produce._as_view({**res_done.__dict__, "ts": 504.0, "elements": [{"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state} for e in res_done.elements]})],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": p_pre_res.run_id, "max_steps": "20"},
+        data_dir=d_pre_res,
+    )
+    out_pre_res = asyncio.run(produce.produce_play(run_pre_res))
+    assert "produce complete: rank S, score 12,500" in out_pre_res
+    assert [lbl for lbl, _, _ in run_pre_res.taps] == ["リトライ", "TAPで次へ", "完了"]
+
+    d_fatal = tmp_path / "preflight_fatal"
+    p_fatal = produce.ProduceState(
+        run_id="p-fatal", idol=idol, dry_run=False, campaign_origin="p-fatal",
+        week=17, total_weeks=18, midterm_week=10, stamina=20, max_stamina=36,
+        history=[{"week": 17, "screen": "week_schedule"}],
+    )
+    produce.save_run(d_fatal, p_fatal)
+    run_fatal = FakeProduceRun(
+        [fatal_v],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": p_fatal.run_id, "max_steps": "20"},
+        data_dir=d_fatal,
+    )
+    out_fatal = asyncio.run(produce.produce_play(run_fatal))
+    assert out_fatal.startswith("stopped safely: unverified receipt")
+    assert not run_fatal.taps
+
+    # 4. Occluded `リトライ` fallback (`_resolve_retryable_comm_error_btn`):
+    #    4-element scene (`dialog`, `通信エラー`, `通信中にエラーが発生しました`, left secondary `メタイトルヘ`)
+    #    with NO `リトライ` element in `View` recovers `El('button', (0.5184, 0.875, 0.3556, 0.0625), 'リトライ', 'primary')`
+    #    when frame has orange primary fill + OCR confirms `リトライ`, and rejects centered/grey/wrong-text cases.
+    import cv2
+    import numpy as np
+
+    def _occluded_comm(ts: float, title_x: float = 0.1259, title_txt: str = "メタイトルヘ") -> View:
+        return _view(
+            _el("dialog", "通信エラー", 0.037, 0.7073, 0.9259, 0.199),
+            _el("button", "通信エラー", 0.037, 0.7073, 0.7667, 0.049, state="secondary"),
+            _el("text", "通信中にエラーが発生しました。", 0.0759, 0.7812, 0.8426, 0.0271),
+            _el("button", title_txt, title_x, 0.875, 0.3556, 0.0625, state="secondary"),
+            ts=ts,
+        )
+
+    orange_frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    rx0, ry0 = int(0.5184 * 540), int(0.875 * 960)
+    rx1, ry1 = int((0.5184 + 0.3556) * 540), int((0.875 + 0.0625) * 960)
+    cv2.rectangle(orange_frame, (rx0, ry0), (rx1, ry1), (10, 140, 255), -1)
+    cv2.putText(orange_frame, "RETRY", (rx0 + 20, ry0 + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+
+    grey_frame = np.full((960, 540, 3), 120, dtype=np.uint8)
+    ocr_calls: list[tuple[int, int, bool]] = []
+
+    def _make_reader(text: str):
+        def _reader(img, *, ocr_only: bool = False):
+            ocr_calls.append((img.shape[0], img.shape[1], ocr_only))
+            return {"elements": [{"kind": "text", "box": [0.1, 0.2, 0.8, 0.6], "text": text}]}
+        return _reader
+
+    def _frame_fn(img):
+        async def _get():
+            return img
+        return _get
+
+    occ_v = _occluded_comm(600.0)
+    assert produce._is_retryable_comm_error_view(occ_v) is True
+    assert produce._retryable_comm_error_btn(occ_v) is None
+    r_occ = SimpleNamespace(
+        frame=_frame_fn(orange_frame),
+        service=SimpleNamespace(reader=_make_reader("リトライ")),
+    )
+    resolved = asyncio.run(produce._resolve_retryable_comm_error_btn(r_occ, occ_v))
+    assert resolved is not None
+    assert resolved.kind == "button" and resolved.text == "リトライ" and resolved.state == "primary"
+    assert resolved.box == pytest.approx((0.5184, 0.875, 0.3556, 0.0625))
+    assert len(ocr_calls) == 1 and ocr_calls[0][2] is True
+
+    # Negative (a): centered `× タイトルへ` fails left-half guard before touching frame or OCR.
+    ocr_calls.clear()
+    centered_v = _occluded_comm(601.0, title_x=0.3222, title_txt="× タイトルへ")
+    r_fail_frame = SimpleNamespace(
+        frame=lambda: (_ for _ in ()).throw(AssertionError("frame must not be read on centered button")),
+        service=SimpleNamespace(reader=_make_reader("リトライ")),
+    )
+    assert asyncio.run(produce._resolve_retryable_comm_error_btn(r_fail_frame, centered_v)) is None
+    assert ocr_calls == []
+
+    # Negative (b): non-orange/grey right half returns None before calling OCR.
+    ocr_calls.clear()
+    r_grey = SimpleNamespace(
+        frame=_frame_fn(grey_frame),
+        service=SimpleNamespace(reader=_make_reader("リトライ")),
+    )
+    assert asyncio.run(produce._resolve_retryable_comm_error_btn(r_grey, occ_v)) is None
+    assert ocr_calls == []
+
+    # Negative (c): orange right half whose OCR reads `"決定"` / `"購入"` instead of `"リトライ"`/`"再試行"` returns None.
+    for wrong_lbl in ("決定", "購入"):
+        ocr_calls.clear()
+        r_wrong = SimpleNamespace(
+            frame=_frame_fn(orange_frame),
+            service=SimpleNamespace(reader=_make_reader(wrong_lbl)),
+        )
+        assert asyncio.run(produce._resolve_retryable_comm_error_btn(r_wrong, occ_v)) is None
+        assert len(ocr_calls) == 2  # padded canvas + raw crop fallback both checked
+
+    # End-to-end `resume_campaign` preflight with occluded `通信エラー`, verifying post-retry `settled` wait
+    # rejects BOTH another occluded `通信エラー` frame (`not _is_retryable_comm_error_view`) and loading frames.
+    class OccludedPredicateRun(PredicateRun):
+        def __init__(self, views: list[View], *, args: dict[str, str], data_dir: Path, reader):
+            super().__init__(views, args=args, data_dir=data_dir)
+            self.service = SimpleNamespace(cfg=SimpleNamespace(data=data_dir), reader=reader)
+
+        async def frame(self):
+            return orange_frame
+
+    d_pre_occ = tmp_path / "preflight_occluded"
+    p_pre_occ = produce.ProduceState(
+        run_id="p-pre-occ", idol=idol, dry_run=False, campaign_origin="p-pre-occ",
+        week=17, total_weeks=18, midterm_week=10, stamina=20, max_stamina=36,
+        history=[{"week": 17, "screen": "week_schedule"}],
+    )
+    produce.save_run(d_pre_occ, p_pre_occ)
+    run_pre_occ = OccludedPredicateRun(
+        [
+            _occluded_comm(600.0),
+            _occluded_comm(601.0),
+            _occluded_comm(602.0),  # must be rejected by `not _is_retryable_comm_error_view(v)`
+            _view(ts=603.0),        # must be rejected by `not _is_loading_or_transition_scene(v)`
+            _with_ts(story_v, 604.0),
+            _with_ts(res_eval, 605.0),
+            _with_ts(res_done, 606.0),
+        ],
+        args={"dry_run": "0", "idol": idol, "resume_campaign": p_pre_occ.run_id, "max_steps": "20"},
+        data_dir=d_pre_occ,
+        reader=_make_reader("リトライ"),
+    )
+    out_pre_occ = asyncio.run(produce.produce_play(run_pre_occ))
+    assert "produce complete: rank S, score 12,500" in out_pre_occ
+    assert [lbl for lbl, _, _ in run_pre_occ.taps] == ["リトライ", "SKIP", "TAPで次へ", "完了"]
