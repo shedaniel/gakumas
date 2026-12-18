@@ -107,19 +107,24 @@ def _is_completion_screen(v: View) -> bool:
         and like(e.text, "プロデュース履歴")
         for e in v.elements
     )
+    has_finish_btn = any(
+        e.state == "primary" and norm(e.text).lstrip("→>＞ ") == "完了する"
+        for e in v.all("button")
+    ) and any(w in labels for w in ("最終試験", "プロデュース評価", "プロデュース完了", "メモリー"))
     return bool(
         day_reset.completed(v)
         or "プロデュース完了" in labels
         or has_history_btn
+        or has_finish_btn
         or ("ファン数" in labels and "アチーブメント" in labels)
     )
 
 
 async def _completion_target(run: Run, v: View) -> El | None:
-    """Find 次へ / 終了 on a completion screen via OCR or the bottom vivid-orange pill."""
+    """Find 次へ / 終了 / 完了する on a completion screen via OCR or the bottom vivid-orange pill."""
     for e in v.all("button"):
         t = norm(e.text).lstrip("→>＞ ")
-        if e.state != "dim" and t in ("次へ", "終了", "次") and "履歴" not in norm(e.text):
+        if e.state != "dim" and t in ("次へ", "終了", "次", "完了する") and "履歴" not in norm(e.text):
             return e
     if hasattr(run, "frame"):
         if box := contest.orange_button(await run.frame()):
@@ -498,6 +503,7 @@ class Run:
         waits = 0
         bare = 0
         dialog_waits = 0
+        transient_waits = 0
         last_name = "?"
         while steps < 24 and waits < 90:  # a fresh launch: title, download check, login bonus, news can take 15+
             v = await self.scene()
@@ -604,7 +610,17 @@ class Run:
                 # the pill and its home button sit in the same place on every sub-screen with the menu.
                 target = El("icon", (0.08, 0.925, 0.08, 0.046), "home (by position)")
             if not target:
+                if not v.dialog and transient_waits < 4 and (
+                    v.name in ("「?」", "?")
+                    or (not v.all("button") and len([e for e in v.elements if e.kind == "text" and norm(e.text)]) <= 2)
+                ):
+                    transient_waits += 1
+                    waits += 1
+                    self.tapped_at = v.ts
+                    await asyncio.sleep(0.8)
+                    continue
                 raise Failed(f"no way home from {v.name}")
+            transient_waits = 0
             steps += 1
             await self.tap(target, f"leave {v.name}")
         raise Failed(f"could not reach home ({steps} steps, {waits} waits; saw {last_name})")

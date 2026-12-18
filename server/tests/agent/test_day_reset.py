@@ -1254,3 +1254,64 @@ def test_token_expiry_return_to_title_in_campaign_and_home_recovery(tmp_path, mo
     res_entry = asyncio.run(produce.produce_play(run_entry))
     assert "stopped safely" not in res_entry
     assert [t[0] for t in run_entry.taps] == ["× タイトルヘ", "TAP TO START", "プロデュース"]
+
+
+def test_go_home_waits_transient_fade_in_and_taps_finish_summary_card(monkeypatch):
+    """`Run.home()` tolerates brief transient `「?」` fade-in frames before the final Produce Summary Card
+    (`完了する`) appears, taps `完了する` cleanly, and still raises `Failed` on persistent dead-end screens.
+    """
+    import asyncio
+    import pytest
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    class _HomeRun(actions.Run):
+        def __init__(self, views: list[View]):
+            self._views = list(views)
+            self.taps: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0)
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append(el.text)
+
+        async def round_close(self) -> bool:
+            return False
+
+    fade_in = View([El("text", (0.48, 0.48, 0.04, 0.03), "?")], ts=1.0)
+    summary_card = View([
+        El("text", (0.20, 0.10, 0.60, 0.04), "プロデュース評価"),
+        El("text", (0.25, 0.30, 0.50, 0.03), "最終試験 3位"),
+        El("button", (0.32, 0.86, 0.36, 0.06), "完了する", "primary"),
+    ], ts=2.0)
+    home_v = View([
+        El("text", (0.04, 0.92, 0.14, 0.03), "ホーム"),
+        El("text", (0.22, 0.92, 0.14, 0.03), "コミュ"),
+        El("text", (0.40, 0.92, 0.18, 0.03), "アイドル"),
+        El("text", (0.60, 0.92, 0.18, 0.03), "コンテスト"),
+        El("text", (0.80, 0.92, 0.14, 0.03), "ガシャ"),
+        El("text", (0.04, 0.72, 0.18, 0.03), "お仕事"),
+        El("text", (0.04, 0.62, 0.18, 0.03), "ミッション"),
+        El("button", (0.70, 0.78, 0.25, 0.08), "プロデュース", "primary"),
+    ], ts=3.0)
+
+    assert actions._is_completion_screen(summary_card) is True
+    run = _HomeRun([fade_in, fade_in, summary_card, home_v])
+    got = asyncio.run(run.home())
+    assert got.is_home
+    assert run.taps == ["完了する"]
+
+    # Negative: persistent dead-end screen with buttons (and no home/back/close/completion) still raises `Failed`.
+    dead_end = View([
+        El("text", (0.10, 0.05, 0.40, 0.03), "謎の画面"),
+        El("button", (0.30, 0.70, 0.40, 0.06), "詳細を見る", "secondary"),
+    ], ts=10.0)
+    with pytest.raises(actions.Failed, match="no way home from"):
+        asyncio.run(_HomeRun([dead_end]).home())
