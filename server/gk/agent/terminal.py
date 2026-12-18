@@ -29,6 +29,21 @@ def terminal_effort() -> str:
     return raw
 
 
+def _normalize_setup(setup: dict) -> dict:
+    """Strip null entries from loadout lists and omit null/empty optional fields for Rust serde."""
+    out = dict(setup)
+    for key in ("supports", "memories", "challenge"):
+        if isinstance(out.get(key), list):
+            out[key] = [x for x in out[key] if x is not None]
+    if out.get("rental_support") is None:
+        out.pop("rental_support", None)
+    if not out.get("challenge"):
+        out.pop("challenge", None)
+    if out.get("producer_level") is None:
+        out.pop("producer_level", None)
+    return out
+
+
 def setup_for(state):
     origin = state.campaign_origin
     if not origin or Path(origin).name != origin:
@@ -67,7 +82,7 @@ def setup_for(state):
             for h in start["history"]
         ):
             raise ValueError("campaign challenge items disagree")
-    return setup
+    return _normalize_setup(setup)
 
 
 def custom_slots(state):

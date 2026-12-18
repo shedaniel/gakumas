@@ -1208,3 +1208,73 @@ def test_scout_returns_wait_offer_changed_without_mutating_state_on_transition_o
     assert saved_res["status"] == "done"
     assert saved_res["history"][0]["recommendation"]["action"] == "wait_offer_changed"
     assert saved_res["history"][1]["planned_tap"]["label"] == "完了"
+
+
+def test_terminal_setup_null_rental_support_and_missing_optional_fields(tmp_path):
+    """Live regression (`20261218-084023`): `loadout_hakusen.json` has `"rental_support": null`
+    and omits `challenge`/`producer_level`. Both `terminal.setup_for` and Rust `gk_py.produce_terminal`
+    must accept it cleanly without serde errors."""
+    raw_setup = {
+        "idol": "葛城リーリヤ【白線】",
+        "supports": [
+            {"id": "s_card-3-0007", "name": "まるで王子様みたいな", "plan": "フリー", "level": 40, "limit_break": 0},
+            {"id": "s_card-3-0025", "name": "新たな挑戦の成功ですわ！", "plan": "フリー", "level": 40, "limit_break": 0},
+            {"id": "s_card-3-0026", "name": "もうっ！　冷たいよ！", "plan": "ロジック", "level": 40, "limit_break": 0},
+            {"id": "s_card-3-0038", "name": "会長、準備は万端です", "plan": "ロジック", "level": 40, "limit_break": 0},
+            {"id": "s_card-3-0092", "name": "進化したお弁当、気になる", "plan": "ロジック", "level": 40, "limit_break": 0},
+            None,
+        ],
+        "rental_support": None,
+        "memories": [
+            {"idx": 44, "plan": "ロジック", "idol_card_id": "i_card-hski-3-001",
+             "card": {"id": "p_card-02-act-1_003", "name": "手拍子+", "after_midterm": False}},
+            {"idx": 67, "plan": "ロジック", "idol_card_id": "i_card-hume-3-000",
+             "card": {"id": "p_card-02-act-1_028", "name": "ゆるふわおしゃべり", "after_midterm": False}},
+            {"idx": 169, "plan": "ロジック", "idol_card_id": "i_card-fktn-1-000",
+             "card": {"id": "p_card-02-act-2_049", "name": "みんな大好き+", "after_midterm": False}},
+            {"idx": 171, "plan": "ロジック", "idol_card_id": "i_card-fktn-1-000",
+             "card": {"id": "p_card-02-men-2_060", "name": "オトメゴコロ+", "after_midterm": False}},
+        ],
+    }
+    norm = terminal._normalize_setup(raw_setup)
+    assert len(norm["supports"]) == 5
+    assert "rental_support" not in norm
+    assert "challenge" not in norm
+
+    origin_id = "20261218-null-rental-origin"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    (runs_dir / f"{origin_id}.json").write_text(json.dumps({
+        "run_id": origin_id,
+        "idol": "葛城リーリヤ【白線】",
+        "dry_run": False,
+        "terminal_setup": raw_setup,
+        "history": [{
+            "recommendation": {"action": "start_produce", "challenge_empty_slots": 0},
+            "planned_tap": {"label": "プロデュース開始", "point": [0.5, 0.85]},
+        }],
+    }, ensure_ascii=False))
+
+    st = ProduceState(
+        run_id="20261218-null-rental-live",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=80,
+        stats={"vo": 145, "da": 152, "vi": 219},
+        deck=[
+            "笑顔の基本", "笑顔の基本", "盛り上げの基本", "セリフの基本", "ファンサの基本",
+            "目線の基本", "眠気", "もう怖くないから", "手拍子+", "ゆるふわおしゃべり",
+            "みんな大好き+", "オトメゴコロ+",
+        ],
+        items=["夢へのライフログ"],
+        campaign_origin=origin_id,
+        terminal_version=1,
+    )
+    st.run_data_dir = tmp_path
+
+    # Real Rust `gk_py.produce_terminal` parses the normalized setup (and raw `rental_support: null`) cleanly.
+    report = terminal.evaluate(st, [{"kind": "save"}, {"kind": "drink", "name": "初星ブーストエナジー"}], deals=1)
+    assert "ranked" in report and len(report["ranked"]) == 2

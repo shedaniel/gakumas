@@ -143,13 +143,19 @@ pub fn restore_setup(
         idx: u32,
         card: crate::loadout::MemoryCard,
     }
+    fn default_producer_level() -> u32 {
+        crate::sim::DEFAULT_PRODUCER_LEVEL
+    }
     #[derive(Deserialize)]
     struct Setup {
         idol: String,
         supports: [InvSupport; 5],
-        rental_support: InvSupport,
+        #[serde(default)]
+        rental_support: Option<InvSupport>,
         memories: [Memory; 4],
-        challenge: [String; 3],
+        #[serde(default)]
+        challenge: Vec<String>,
+        #[serde(default = "default_producer_level")]
         producer_level: u32,
     }
     let setup: Setup = parse(json)?;
@@ -166,7 +172,7 @@ pub fn restore_setup(
     let pool = crate::loadout_search::candidates(env, cats, &inv, &info.plan);
     let inferred = inferred_memories()?;
     let mut spec = LoadoutSpec::default();
-    for slot in setup.supports.iter().chain([&setup.rental_support]) {
+    for slot in setup.supports.iter().chain(setup.rental_support.as_ref()) {
         let card = resolve_support(cats, slot)
             .filter(|c| {
                 Some(c.level) == slot.level
@@ -192,7 +198,11 @@ pub fn restore_setup(
         spec.memories.push(mem);
     }
     config.support = Some(build_loadout(cats, &spec, &info.plan)?);
-    config.challenge = Some(ChallengeLoadout::from_items(setup.challenge.into(), info));
+    config.challenge = if setup.challenge.is_empty() {
+        None
+    } else {
+        Some(ChallengeLoadout::from_items(setup.challenge, info))
+    };
     config.producer_level = setup.producer_level;
     Ok(())
 }
