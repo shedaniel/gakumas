@@ -2140,9 +2140,10 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
     )
 
 
-def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
+def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> None:
     """Bind checkbox positions to the current frame before planning or verifying a tap."""
     overflow_rows = dp.overflow_rows
+    limit = produce_pick.DEFAULT_MAX_DRINK_SLOTS
     # The Rust parser also returns placeholder rows for OCR gaps. Only
     # observed rows can supply Y. Derive the checkbox column from this
     # frame's selected row bounds (including horizontally split row buttons)
@@ -2157,6 +2158,79 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
         and e.box[1] >= min_row_y - 0.01
         and e.box[1] + e.box[3] <= max_row_y + 0.02
     ]
+
+    drink_db = rulelang.drink_db()
+    modal_tiles = sorted(
+        (
+            (e, canon)
+            for e in v.all("tile")
+            if (e.tile_class == "drink" or getattr(e, "cls", "") == "drink")
+            and e.text
+            and e.box[1] >= min_row_y - 0.01
+            and e.box[1] + e.box[3] <= max_row_y + 0.01
+            and (canon := resolve.rules_canonical("drink", e.text))
+            and canon in drink_db
+        ),
+        key=lambda item: item[0].centre[1],
+    )
+
+    # When Rust's row grouping leaves a placeholder gap (e.g. a tall multi-line row
+    # without a button element merged with the next row), reconstruct the 4 rows
+    # directly from the 4 vertically aligned drink tiles and section headers.
+    if (
+        (len(overflow_rows) != limit + 1 or not all(row.text for row in overflow_rows))
+        and footer is not None
+        and len(headers) == 2
+        and len(modal_tiles) == limit + 1
+    ):
+        recv_hdr = next((h for h in headers if _clean(h.text) == "受け取ったドリンク"), None)
+        held_hdr = next((h for h in headers if _clean(h.text) == "手持ちのドリンク"), None)
+        if recv_hdr is not None and held_hdr is not None and recv_hdr.centre[1] < held_hdr.centre[1]:
+            recv_tiles = [t for t in modal_tiles if recv_hdr.box[1] + recv_hdr.box[3] <= t[0].centre[1] < held_hdr.box[1]]
+            held_tiles = [t for t in modal_tiles if held_hdr.box[1] + held_hdr.box[3] <= t[0].centre[1] < footer.box[1]]
+            if len(recv_tiles) == 1 and len(held_tiles) == limit:
+                ordered = [("received", recv_tiles[0])] + [("held", t) for t in held_tiles]
+                rebuilt: list[OverflowDrinkRow] = []
+                for idx, (section, (tile, canon)) in enumerate(ordered):
+                    if section == "received":
+                        band_top = recv_hdr.box[1] + recv_hdr.box[3]
+                        band_bot = held_hdr.box[1]
+                    else:
+                        h_idx = idx - 1
+                        band_top = (
+                            held_hdr.box[1] + held_hdr.box[3]
+                            if h_idx == 0
+                            else 0.5 * (held_tiles[h_idx - 1][0].centre[1] + tile.centre[1])
+                        )
+                        band_bot = (
+                            footer.box[1]
+                            if h_idx == limit - 1
+                            else 0.5 * (tile.centre[1] + held_tiles[h_idx + 1][0].centre[1])
+                        )
+                    band_els = sorted(
+                        (
+                            e for e in v.elements
+                            if e.kind in ("text", "button")
+                            and e is not footer
+                            and e not in headers
+                            and _clean(e.text)
+                            and band_top - 0.005 <= e.centre[1] <= band_bot + 0.005
+                        ),
+                        key=lambda e: (round(e.centre[1] / 0.015), e.box[0]),
+                    )
+                    row_text = " ".join(_clean(e.text) for e in band_els) or canon
+                    rebuilt.append(
+                        OverflowDrinkRow(
+                            index=idx,
+                            section=section,
+                            text=row_text,
+                            point=(0.875, tile.centre[1]),
+                            selected=False,
+                            drink_name=canon,
+                        )
+                    )
+                dp.overflow_rows = overflow_rows = rebuilt
+
     band_spans: list[tuple[float, float]] = []
     for row in overflow_rows:
         matched = [
@@ -2181,7 +2255,7 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
         uniform_h = len(matched) < 2 or (min(heights) > 0 and max(heights) / min(heights) <= 1.35)
         if row.selected:
             band_spans.append((span_left, span_w))
-        elif len(matched) >= 2 and span_w >= 0.65 and covered_w >= 0.80 * span_w and uniform_h:
+        elif len(matched) >= 1 and span_w >= 0.65 and covered_w >= 0.80 * span_w and uniform_h:
             row.selected = True
             band_spans.append((span_left, span_w))
             merged_text = " ".join(
@@ -2197,25 +2271,36 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
     else:
         left = width = 0
     if (not footer or not 0 <= left < left + width <= 1 or width <= footer.box[2]
-            or len(overflow_rows) != produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
+            or len(overflow_rows) != limit + 1
             or not all(row.text for row in overflow_rows)):
         dp.overflow_rows = []
         return
     for row in overflow_rows:
         row.point = (left + width * .94, row.point[1])
 
+    # When the live frame is available, verify each checkbox's actual orange fill
+    # directly at its anchor-derived `(left + width * 0.94, row.point[1])` point.
+    if frame is not None and getattr(frame, "ndim", 0) >= 2:
+        import numpy as np
+        fh, fw = frame.shape[:2]
+        rx = max(4, int(round(0.015 * fw)))
+        ry = max(4, int(round(0.010 * fh)))
+        checked: list[bool] = []
+        for row in overflow_rows:
+            cx = int(round(row.point[0] * fw))
+            cy = int(round(row.point[1] * fh))
+            patch = frame[max(0, cy - ry):min(fh, cy + ry), max(0, cx - rx):min(fw, cx + rx)]
+            if patch.size == 0:
+                checked.append(row.selected)
+                continue
+            b_ch, g_ch, r_ch = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+            orange_frac = float(np.mean((r_ch > 200) & (g_ch > 70) & (g_ch < 190) & (b_ch < 80)))
+            checked.append(orange_frac >= 0.25)
+        if dp.remaining_select in (None, limit - sum(checked)):
+            for row, is_checked in zip(overflow_rows, checked):
+                row.selected = is_checked
+
     # Strict 1-to-1 vertically aligned drink tile identity fallback.
-    drink_db = rulelang.drink_db()
-    modal_tiles = [
-        (e, canon)
-        for e in v.all("tile")
-        if (e.tile_class == "drink" or getattr(e, "cls", "") == "drink")
-        and e.text
-        and e.box[1] >= min_row_y - 0.01
-        and e.box[1] + e.box[3] <= max_row_y + 0.01
-        and (canon := resolve.rules_canonical("drink", e.text))
-        and canon in drink_db
-    ]
     if modal_tiles:
         row_matches: list[list[int]] = [[] for _ in overflow_rows]
         tile_matches: list[list[int]] = [[] for _ in modal_tiles]
@@ -2233,10 +2318,13 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen) -> None:
 
 
 def _fold_overflow_effect(text: str) -> str:
-    """Fold OCR confusables and katakana/hiragana distinctions for P-drink effect matching."""
+    """Fold OCR confusables, icon glyphs, and katakana/hiragana distinctions for P-drink effect matching."""
+    cleaned = ocr_norm.strip_icon_glyphs(text)
+    cleaned = re.sub(r"^[回囲国団図]\s*(?=スキルカード)", "", cleaned)
+    cleaned = re.sub(r"[AＡ](?=アクティブ)", "", cleaned)
     return "".join(
         chr(ord(ch) - 0x60) if 0x30A1 <= ord(ch) <= 0x30F6 else ch
-        for ch in ocr_norm.fold_jp_ocr(text)
+        for ch in ocr_norm.fold_jp_ocr(cleaned)
     )
 
 
@@ -6080,6 +6168,12 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     if (selected.get("terminal") and selected.get("kind") == "buy_card" and v.find("交換する")
             and hasattr(r, "frame")):
         frame = await r.frame()
+    if frame is None and hasattr(r, "frame") and any("ドリンク所持上限" in _clean(e.text) for e in v.elements):
+        from gk.agent.actions import Failed
+        try:
+            frame = await r.frame()
+        except (Failed, OSError, TimeoutError):
+            frame = None
     prepared = await _schedule_sp_view(r, await _reread_week_p_points(r, await _reread_week_stamina(r, v)))
 
     async def _run_scout(view: View) -> dict[str, Any]:
@@ -6464,6 +6558,23 @@ def _overflow_plan(dp, st, deals, result):
         return result
     remaining = Counter(desired)
     selected = [r for r in rows if r.selected]
+    if (
+        dp.remaining_select == 0
+        and dp.confirm_el is not None
+        and dp.confirm_el.state == "primary"
+        and len(selected) == limit - 1
+        and all(r.section == "held" for r in selected)
+        and not any(
+            ev.get("week") == st.week
+            and (ev.get("recommendation") or {}).get("action") == "select_overflow_drink"
+            for ev in (st.history or ())[-6:]
+        )
+    ):
+        for row in rows:
+            if row.section == "held" and not row.selected:
+                row.selected = True
+                break
+        selected = [r for r in rows if r.selected]
     if dp.remaining_select not in (None, limit - len(selected)):
         return result
     change = None
@@ -7164,7 +7275,7 @@ def scout_scene(
             return result
         dp = parse_drink_offers(v)
         if dp.is_overflow:
-            _bind_overflow_rows(v, dp)
+            _bind_overflow_rows(v, dp, frame=training_frame)
             if _overflow_plan(dp, st, deals, result) is not None:
                 return result
             selected_rows = [row for row in dp.overflow_rows if row.selected]

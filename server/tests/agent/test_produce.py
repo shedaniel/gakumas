@@ -11732,3 +11732,102 @@ def test_card_pick_drink_reveal_overlay_w12_step11(tmp_path: Path):
     tap_label, _why, (tx, ty) = r_resume.taps[0]
     assert tap_label == "初星ホエイプロテイン"
     assert abs(tx - 0.50005) < 0.01 and abs(ty - 0.6818) < 0.01
+
+
+def test_overflow_drink_w14_step20_tile_reconstruct_and_checkbox_verify(tmp_path: Path):
+    """Pドリンク所持上限 with tall multi-line row missing a button + kanji `夕ーン` / icon prefix
+    reconstructs all 4 rows cleanly from detected drink tiles and verifies checkboxes.
+
+    Uses the exact step-20 live OCR boxes from `20261218-143810-初-legend-葛城リーリヤ_白線_`.
+    """
+    import cv2
+    import numpy as np
+
+    # 1. `_fold_overflow_effect` folds kanji `夕` -> `た` and strips leading icon glyphs / `A` before `アクティブ`.
+    assert "3たーん" in produce._fold_overflow_effect("30% (3夕ーン)")
+    assert "たーん終了時" in produce._fold_overflow_effect("以降、夕ーン終了時、やる気+1")
+    assert produce._fold_overflow_effect("回 スキルカード使用数追加+1") == produce._fold_overflow_effect("スキルカード使用数追加+1")
+    assert produce._fold_overflow_effect("次に使用する Aアクティブスキル") == produce._fold_overflow_effect("次に使用する アクティブスキル")
+
+    v20 = _view(
+        _el("button", "Pドリンク所持上限", 0.037, 0.0625, 0.7667, 0.049, state="secondary"),
+        _el("button", "以降、夕ーン終了時、", 0.0741, 0.6625, 0.5111, 0.0833, state="dim"),
+        _el("button", "やる気+1", 0.5852, 0.6625, 0.3407, 0.0833, state="dim"),
+        _el("button", "回 スキルカード使用数追加+1", 0.0741, 0.7646, 0.8519, 0.0688, state="dim"),
+        _el("button", "残す", 0.3259, 0.8771, 0.35, 0.0583, state="primary"),
+        _el("text", "Ｐドリンク所持数が上限に達しています。", 0.0667, 0.1375, 0.6074, 0.025),
+        _el("text", "保持しておくドリンクを選んでください。", 0.0704, 0.1656, 0.6167, 0.025),
+        _el("text", "受け取ったドリンク", 0.0815, 0.2333, 0.3889, 0.0271),
+        _el("text", "パラメータ上昇量増加", 0.2926, 0.2906, 0.3407, 0.0271),
+        _el("text", "30% (3夕ーン)", 0.2204, 0.3187, 0.2556, 0.0271),
+        _el("text", "消費体力減少3ターン", 0.2889, 0.3479, 0.3315, 0.0271),
+        _el("text", "固定体力消費2", 0.2926, 0.3781, 0.2296, 0.024),
+        _el("text", "手持ちのドリンク", 0.0815, 0.4396, 0.3463, 0.0281),
+        _el("text", "次に使用する", 0.2241, 0.5, 0.2167, 0.024),
+        _el("text", "Aアクティブスキル", 0.4259, 0.4979, 0.3407, 0.0271),
+        _el("text", "カードの効果をもう1回発動（1回・", 0.2222, 0.5271, 0.5407, 0.024),
+        _el("text", "1ターン)", 0.2222, 0.5531, 0.1463, 0.0281),
+        _el("text", "固定体力消費2", 0.2889, 0.5833, 0.2315, 0.024),
+        _el("text", "消費体力増加1ターン", 0.2926, 0.6125, 0.3241, 0.024),
+        _el("text", "あと0個選択", 0.4074, 0.9323, 0.1981, 0.025),
+        produce.El("tile", (0.0833, 0.5354, 0.1185, 0.0667), "特製ハツボシエキス", "", False, "drink"),
+        produce.El("tile", (0.0833, 0.3146, 0.1185, 0.0667), "ブーストエキス", "", False, "drink"),
+        produce.El("tile", (0.0833, 0.6708, 0.1185, 0.0667), "厳選初星ブレンド", "", False, "drink"),
+        produce.El("tile", (0.0852, 0.7729, 0.1167, 0.0604), "初星ホエイプロテイン", "", False, "drink"),
+        ts=400.0,
+    )
+
+    def _state() -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="t-w14-overflow-step20",
+            idol="i_card-kllj-3-000",
+            plan="ロジック",
+            week=14,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=30,
+            max_stamina=45,
+            p_points=260,
+            stats={"vo": 597, "da": 635, "vi": 2323},
+            drinks=["特製ハツボシエキス", "厳選初星ブレンド", "初星ホエイプロテイン"],
+            deck=["もう怖くないから", "みんな大好き+", "オトメゴコロ+", "星屑センセーション+"],
+        )
+
+    guard = ProduceGuard()
+
+    # 2. `scout_scene` resolves all 4 identities unambiguously and plans an anchored tap.
+    st1 = _state()
+    rep = produce.scout_scene(v20, st1, deals=2, guard=guard)
+    assert rep["screen"] == "drink_pick"
+    rows = rep["parsed"]["overflow_rows"]
+    assert [(r["section"], r["drink_name"]) for r in rows] == [
+        ("received", "ブーストエキス"),
+        ("held", "特製ハツボシエキス"),
+        ("held", "厳選初星ブレンド"),
+        ("held", "初星ホエイプロテイン"),
+    ]
+    assert rep["recommendation"]["action"] in ("select_overflow_drink", "confirm_overflow")
+    assert rep["planned_tap"] is not None
+    assert produce._anchored_tap(v20, rep["planned_tap"]) is True
+
+    # 3. `_scout_live_scene` with frame orange checkboxes at held rows 1, 2, 3 and grey at received row 0.
+    frame = np.full((960, 540, 3), 210, dtype=np.uint8)
+    cx = int(round((0.0741 + 0.8519 * 0.94) * 540))
+    for cy_n in (0.5354 + 0.0667 / 2, 0.6708 + 0.0667 / 2, 0.7729 + 0.0604 / 2):
+        cy = int(round(cy_n * 960))
+        cv2.rectangle(frame, (cx - 12, cy - 12), (cx + 12, cy + 12), (40, 140, 252), -1)
+
+    async def _frame():
+        return frame
+
+    r_live = SimpleNamespace(
+        frame=_frame,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    st2 = _state()
+    rep_live = asyncio.run(produce._scout_live_scene(r_live, v20, st2, 2, guard))
+    assert rep_live["screen"] == "drink_pick"
+    assert [r["selected"] for r in rep_live["parsed"]["overflow_rows"]] == [False, True, True, True]
+    assert rep_live["recommendation"]["action"] in ("select_overflow_drink", "confirm_overflow")
+    assert rep_live["planned_tap"] is not None
+    assert produce._anchored_tap(v20, rep_live["planned_tap"]) is True
