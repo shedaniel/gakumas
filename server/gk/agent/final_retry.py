@@ -123,7 +123,7 @@ def _ranking(view: View, context):
         marker = {1: "1st", 2: "2nd", 3: "3rd"}.get(rank)
         if (failed or proof["result"] != "合格" or rank != proof["rank"] or own != proof["score"]
                 or others != proof["rivals"] or not marker or not any(
-                    norm(e.text).lower() in (marker, marker[1:])
+                    ((t_lo := norm(e.text).lower()) in (marker, marker[1:]) or t_lo.startswith(marker))
                     and abs(e.centre[1] - logs[0].centre[1]) < logs[0].box[3] / 2
                     for e in view.elements)):
             return None
@@ -420,15 +420,23 @@ def _verified_final_schedule(opening, current, plays):
         elif observed != before:
             return False
     last = 0
+    extra = 0
+    prev_left: int | None = None
     for play in plays:
         turn = play["turn"]
-        if (type(turn) is not int or not 1 <= turn <= len(original) or turn < last
-                or play.get("turn_agent", turn) != turn):
+        turns_left = play.get("turns_left")
+        if (type(turn) is not int or not 1 <= turn <= len(original) + 4 or turn < last
+                or play.get("turn_agent", turn) != turn or type(turns_left) is not int):
             return False
+        if last and turn > last and prev_left is not None and turns_left >= prev_left:
+            extra += turns_left - (prev_left - (turn - last))
+            if extra > 4:
+                return False
         last = turn
-        kind = original[turn - 1]
+        prev_left = turns_left
+        kind = original[min(turn - 1, len(original) - 1)]
         if (not play.get("play") or play.get("type") != kind
-                or play.get("turns_left") != len(original) + 1 - turn
+                or turns_left != len(original) + 1 + extra - turn
                 or play.get("mult") != round(100 * opening["mults"][kind])):
             return False
         missing.discard(turn)

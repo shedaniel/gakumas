@@ -378,3 +378,64 @@ def test_keep_final_rechecks_own_next_button_and_cannot_advance_twice(tmp_path, 
     assert got.find("次へ").centre != got.find("再挑戦").centre
     state.history.append(dict(report,week=state.week))
     assert produce._ranking_advanced(state)
+
+
+def test_passing_final_ranking_without_pass_label_and_extra_turn_schedule():
+    """Passing Final Ranking (`3位` laurel, no `"合格"` text, merged `3rd 葛城リーリヤ 207,781Pt` row,
+    `2nd` -> `nd`, `次へ` -> `次`) verifies cleanly via `passing_trace`, and `_verified_final_schedule`
+    accepts a 13-turn final with `+1` extra turn (`私がスター`).
+
+    Uses the exact step-50 live OCR boxes from `20261218-150414-初-legend-葛城リーリヤ_白線_`.
+    """
+    from gk.agent.scene import El, View
+
+    v50 = View([
+        El("button", (0.037, 0.4302, 0.6333, 0.1042), "3rd 葛城リーリヤ 207,781Pt", "dim"),
+        El("button", (0.6704, 0.4302, 0.2926, 0.1042), "ログ", "dim"),
+        El("button", (0.037, 0.5427, 0.9259, 0.1042), "4th 篠澤広 124,613 Pt", "dim"),
+        El("button", (0.037, 0.6552, 0.2074, 0.1042), "5th", "dim"),
+        El("button", (0.2444, 0.6552, 0.7185, 0.1042), "春野 しおり 123,064Pt", "dim"),
+        El("button", (0.037, 0.7677, 0.9259, 0.0656), "赤羽カオリ", "dim"),
+        El("button", (0.0278, 0.8625, 0.2556, 0.0437), "再挑戦", "secondary"),
+        El("button", (0.3259, 0.8562, 0.3519, 0.0583), "次", "primary"),
+        El("text", (0.037, 0.2271, 0.1574, 0.0677), "1st"),
+        El("text", (0.2926, 0.2219, 0.1741, 0.0344), "紫雲 清夏"),
+        El("text", (0.2944, 0.2615, 0.1981, 0.0271), "399,266Pt"),
+        El("text", (0.2944, 0.3365, 0.1741, 0.0323), "有村麻央"),
+        El("text", (0.1056, 0.3677, 0.0759, 0.024), "nd"),
+        El("text", (0.2944, 0.374, 0.1981, 0.0281), "251,479Pt"),
+        El("text", (0.0296, 0.8385, 0.2259, 0.024), "本日あと1回無料"),
+    ], 100.0)
+
+    # 1. Without `passing_trace` and without `"合格"`, `_ranking` stays fail-closed (triggers `review_resume.passing_review`).
+    ctx_base = {"character": "葛城リーリヤ", "outcome": "合格", "stats": [1269, 775, 2736]}
+    assert retry._ranking(v50, ctx_base) is None
+
+    # 2. Resume path (`passing_trace` present, merged `'3rd 葛城リーリヤ 207,781Pt'` row) verifies cleanly.
+    ctx_resume = dict(
+        ctx_base,
+        passing_trace={"result": "合格", "rank": 3, "score": 207781, "rivals": [399266, 251479, 124613, 123064]},
+    )
+    obs_resume = retry._ranking(v50, ctx_resume)
+    assert obs_resume is not None
+    assert obs_resume["rank"] == 3
+    assert obs_resume["score"] == 207781
+    assert obs_resume["rivals"] == [399266, 251479, 124613, 123064]
+
+    # Negative: outcome mismatch (`不合格` expected vs passing rank 3) still returns None.
+    assert retry._ranking(v50, {"character": "葛城リーリヤ", "outcome": "不合格", "stats": [1269, 775, 2736]}) is None
+
+    # 3. `_verified_final_schedule` accepts a 13-turn final where turn 12 adds +1 extra turn (`私がスター`).
+    turns = ["vi", "da", "vi", "vo", "vo", "da", "da", "vi", "vi", "vo", "da", "vi"]
+    mults = {"vo": 10.62, "da": 7.94, "vi": 21.11}
+    opening = {"turns": turns, "from_turn": 1, "mults": mults}
+    plays = [
+        {"turn": t, "turns_left": 13 - t, "type": turns[t - 1], "mult": round(100 * mults[turns[t - 1]]), "play": "本番前夜+"}
+        for t in range(1, 13)
+    ]
+    plays.append({"turn": 13, "turns_left": 1, "type": "vi", "mult": 2111, "play": "ふれあい+"})
+    assert retry._verified_final_schedule(opening, opening, plays) is True
+
+    # Negative: bogus turn 13 with wrong type/mult is rejected.
+    bad_plays = plays[:-1] + [{"turn": 13, "turns_left": 1, "type": "vo", "mult": 1062, "play": "ふれあい+"}]
+    assert retry._verified_final_schedule(opening, opening, bad_plays) is False

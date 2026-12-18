@@ -203,7 +203,8 @@ def passing_review(root, state, saved):
                 and all(rows[i-1].get(k) == row[k] == rows[i+1].get(k)
                         for k in ("turn", "type", "turns_left"))):
             row["mult"] = rows[i-1]["mult"]
-    if (terminal.get("kind") != "final" or terminal["turn"] != 12 or terminal["result"] != "合格"
+    if (terminal.get("kind") != "final" or not combined or terminal["turn"] != combined[-1]["turn"]
+            or not 12 <= terminal["turn"] <= 16 or terminal["result"] != "合格"
             or not 1 <= terminal["rank"] <= 3 or not terminal.get("score")
             or not saved["started_at"] <= terminal["t"] <= saved["updated_at"]
             or cfg["idol"] != current["idol"] or cfg["mults"] != current["mults"]
