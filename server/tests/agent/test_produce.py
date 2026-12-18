@@ -11831,3 +11831,104 @@ def test_overflow_drink_w14_step20_tile_reconstruct_and_checkbox_verify(tmp_path
     assert rep_live["recommendation"]["action"] in ("select_overflow_drink", "confirm_overflow")
     assert rep_live["planned_tap"] is not None
     assert produce._anchored_tap(v20, rep_live["planned_tap"]) is True
+
+
+def test_stale_delete_pick_after_confirm_delete_payment_waits_for_toast(tmp_path: Path):
+    """A stale closing `delete_pick` frame 1.8s after `confirm_delete_payment` emits `wait_delete_confirm`
+    (`planned_tap: None`) instead of hard-stopping with `stop_unverified_delete`; unrelated delete modals
+    still hard-stop, and resuming onto `元気な挨拶+を削除しました` dismisses cleanly.
+    """
+    stale_v = _view(
+        _el("text", "スキルカードを削除しますか？", 0.14, 0.35, 0.72, 0.03),
+        _el("text", "スキルカード削除", 0.10, 0.08, 0.40, 0.03),
+        _el("button", "削除", 0.56, 0.88, 0.28, 0.06, state="primary"),
+        _el("button", "キャンセル", 0.16, 0.88, 0.28, 0.06, state="secondary"),
+        ts=1001.84,
+    )
+    toast_v = _view(
+        _el("button", "相談", 0.0444, 0.0187, 0.2222, 0.0917, state="dim"),
+        _el("button", "持っているスキルカードの強化や削除ができます。", 0.1296, 0.6813, 0.7407, 0.0375, state="dim"),
+        _el("text", "元気な挨拶+を削除しました", 0.18, 0.76, 0.64, 0.03),
+        _el("text", "35/45", 0.42, 0.04, 0.16, 0.03),
+        _el("text", "90", 0.50, 0.07, 0.10, 0.03),
+        ts=1005.0,
+    )
+
+    def _state(run_id: str, *, with_confirm: bool) -> produce.ProduceState:
+        hist = []
+        if with_confirm:
+            hist.append({
+                "ts": 1000.0,
+                "step": 121,
+                "week": 17,
+                "screen": "setup_modal",
+                "dry_run": False,
+                "recommendation": {
+                    "action": "confirm_delete_payment",
+                    "modal": "スキルカード削除確認",
+                    "delete_cost": 125,
+                    "delete": "元気な挨拶+",
+                },
+                "planned_tap": {"label": "削除", "point": [0.6982, 0.9062]},
+            })
+        return produce.ProduceState(
+            run_id=run_id,
+            campaign_origin=run_id,
+            idol="i_card-kllj-3-000",
+            plan="ロジック",
+            dry_run=False,
+            week=17,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=35,
+            max_stamina=45,
+            p_points=90,
+            stats={"vo": 1269, "da": 775, "vi": 2736},
+            history=hist,
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Stale `delete_pick` 1.84s after `confirm_delete_payment` -> `wait_delete_confirm`, no tap.
+    st_recent = _state("t-w17-delete-stale", with_confirm=True)
+    r_recent = FakeProduceRun([stale_v], data_dir=tmp_path)
+    rep_recent = asyncio.run(produce._scout_live_scene(r_recent, stale_v, st_recent, 0, guard))
+    assert rep_recent["planned_tap"] is None
+    assert rep_recent["recommendation"]["action"] == "wait_delete_confirm"
+
+    # 2. Unrelated `delete_pick` (no prior `confirm_delete_payment`) -> STILL hard-stops with `stop_unverified_delete`.
+    st_unexp = _state("t-w17-delete-unexp", with_confirm=False)
+    r_unexp = FakeProduceRun([stale_v], data_dir=tmp_path)
+    rep_unexp = asyncio.run(produce._scout_live_scene(r_unexp, stale_v, st_unexp, 0, guard))
+    assert rep_unexp["planned_tap"] is None
+    assert rep_unexp["recommendation"]["action"] == "stop_unverified_delete"
+
+    # 3. Past the 5s window -> ALSO still hard-stops with `stop_unverified_delete`.
+    late_v = _view(*stale_v.elements, ts=1008.0)
+    st_late = _state("t-w17-delete-late", with_confirm=True)
+    rep_late = asyncio.run(produce._scout_live_scene(FakeProduceRun([late_v], data_dir=tmp_path), late_v, st_late, 0, guard))
+    assert rep_late["planned_tap"] is None
+    assert rep_late["recommendation"]["action"] == "stop_unverified_delete"
+
+    # 4. Resuming from `20261218-145101`-like state directly onto `元気な挨拶+を削除しました` dismisses cleanly.
+    d = tmp_path / "resume_w17_delete_toast"
+    parent = _state("20261218-145101-w17-del", with_confirm=True)
+    parent.history.append({
+        "ts": 1001.84,
+        "step": 122,
+        "week": 17,
+        "screen": "delete_pick",
+        "dry_run": False,
+        "recommendation": {"action": "stop_unverified_delete", "reason": "Unexpected deletion confirmation"},
+        "planned_tap": None,
+    })
+    produce.save_run(d, parent)
+    r_resume = FakeProduceRun(
+        [toast_v],
+        args={"dry_run": "0", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "1"},
+        data_dir=d,
+    )
+    out = asyncio.run(produce.produce_play(r_resume))
+    assert not out.startswith("stopped safely"), out
+    assert len(r_resume.taps) == 1
+    assert r_resume.taps[0][0] == "元気な挨拶+を削除しました"

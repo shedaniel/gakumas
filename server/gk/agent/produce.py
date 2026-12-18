@@ -6139,6 +6139,23 @@ async def _enrich_training_picker_view(r, view: View, frame) -> View:
     return View([*kept, *new_els], view.ts)
 
 
+def _recent_delete_payment_confirm(state: ProduceState, ts: float, *, window_s: float = 5.0) -> bool:
+    """True when the most recent tapped event on this week was `confirm_delete_payment` within `window_s`."""
+    for ev in reversed(state.history):
+        if not ev.get("planned_tap"):
+            continue
+        rec = ev.get("recommendation") or {}
+        ev_ts = ev.get("ts")
+        return bool(
+            ev.get("week") == state.week
+            and not ev.get("dry_run")
+            and rec.get("action") == "confirm_delete_payment"
+            and isinstance(ev_ts, (int, float))
+            and 0 < ts - float(ev_ts) <= window_s
+        )
+    return False
+
+
 async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, guard: ProduceGuard) -> dict[str, Any]:
     from gk.agent import training_debit
     if training_debit.success(v):
@@ -6327,6 +6344,13 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             report.update(screen="setup_modal", recommendation=rec,
                           planned_tap={"label": buttons[0].text, "point": list(buttons[0].centre),
                                        "reason": f"confirm matched shop deletion {previous[0]}"})
+    if not previous and (payment or preview or modal) and _recent_delete_payment_confirm(state, v.ts):
+        report["planned_tap"] = None
+        report["recommendation"] = {
+            "action": "wait_delete_confirm",
+            "reason": "awaiting deletion confirmation toast",
+        }
+        return report
     if (payment and not modal) or (previous and not (preview or modal)):
         report["planned_tap"] = None
         report["recommendation"] = {"action": "stop_unverified_delete", "reason": "Unexpected deletion confirmation"}
