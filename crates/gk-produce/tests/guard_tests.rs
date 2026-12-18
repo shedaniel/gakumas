@@ -3124,3 +3124,150 @@ fn live_20261217_191600_delete_pick_modal_and_free_pickers_with_customizable_pre
         assert_adversarial_blocks(scene, lbl, name);
     }
 }
+
+#[test]
+fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block() {
+    // Exact live OCR from `20261218-073734-初-legend-葛城リーリヤ_白線_` (`scene-002.png`):
+    // `✦6 ✿1` training/limit-break badge on the selected carousel idol card was OCR'd as `￥681`.
+    let live_step1_idol = vec![
+        SceneItem::with_box("icon", "35", [0.8593, 0.1521, 0.1074, 0.101]),
+        SceneItem::with_box("text", "20.0%", [0.4815, 0.3552, 0.1315, 0.0208]),
+        SceneItem::with_box("text", "90", [0.537, 0.3302, 0.0704, 0.0281]),
+        SceneItem::with_box("text", "31.5%", [0.65, 0.3521, 0.1315, 0.024]),
+        SceneItem::with_box("text", "95", [0.6593, 0.3271, 0.1167, 0.0333]),
+        SceneItem::with_box("text", "六15.0%", [0.8185, 0.3552, 0.1296, 0.0208]),
+        SceneItem::with_box("text", "100", [0.8611, 0.3302, 0.0926, 0.0271]),
+        SceneItem::with_box("icon", "Pアイドル", [0.0074, 0.3844, 0.1389, 0.0729]),
+        SceneItem::with_box("icon", "設定", [0.0352, 0.3833, 0.0852, 0.0927]),
+        SceneItem::with_box("button", "通常・SPレッスン上限 合計+60", [0.2593, 0.4552, 0.2741, 0.0844])
+            .with_state("primary"),
+        SceneItem::with_box("button", "プラン ALL", [0.4574, 0.5698, 0.1759, 0.0281])
+            .with_state("dim"),
+        SceneItem::with_box("button", "特訓段階", [0.6574, 0.5698, 0.1926, 0.0281])
+            .with_state("dim"),
+        SceneItem::with_box("icon", "￥681", [0.2315, 0.6594, 0.2111, 0.1219]),
+        SceneItem::with_box("button", "ll 育成情報", [0.0333, 0.8292, 0.2593, 0.0437])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "国 編成詳細", [0.7074, 0.8292, 0.2556, 0.0437])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "1.アイドル選択", [0.0296, 0.0271, 0.1981, 0.0208]),
+        SceneItem::with_box("text", "[The Rolling Riceball]", [0.6185, 0.05, 0.3481, 0.024]),
+        SceneItem::with_box("text", "花海佑芽", [0.6704, 0.0771, 0.3019, 0.0458]),
+        SceneItem::with_box("text", "親愛度", [0.7685, 0.1771, 0.0944, 0.0229]),
+        SceneItem::with_box("text", "一覧", [0.0259, 0.5677, 0.1426, 0.0333]),
+    ];
+
+    let rep = classify_danger(&live_step1_idol);
+    assert!(
+        !rep.dangerous,
+        "live 20261218-073734 step1_idol badge `￥681` must not trigger real_money: {:?}",
+        rep.matches
+    );
+    let dec = check_tap(
+        &live_step1_idol,
+        "次のアイドル",
+        "step idol carousel toward 葛城リーリヤ【白線】",
+        GuardPolicy::strict(),
+    );
+    assert!(
+        dec.allowed,
+        "expected allow on live step1_idol scene, got {:?}",
+        dec.block_reason
+    );
+
+    // Negative safety tests: `￥681` and `￥160` MUST STILL hard-block `[real_money]` on:
+    // 1. Any dialog (`kind="dialog"`), even if `1.アイドル選択` is behind it.
+    for price in ["￥681", "￥160"] {
+        let mut with_dialog = live_step1_idol.clone();
+        with_dialog[12] = SceneItem::with_box("icon", price, [0.2315, 0.6594, 0.2111, 0.1219]);
+        with_dialog.push(SceneItem::with_box("dialog", "確認", [0.08, 0.28, 0.84, 0.44]));
+        let rep = classify_danger(&with_dialog);
+        assert!(rep.dangerous, "dialog with `{price}` must hard-block");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "dialog with `{price}` must include real_money, got {:?}",
+            rep.categories
+        );
+        let dec = check_tap(&with_dialog, "次へ", "must block dialog price", GuardPolicy::strict());
+        assert!(!dec.allowed);
+        assert_eq!(dec.category.as_deref(), Some("real_money"));
+    }
+
+    // 2. Shop / purchase screen (with or without `1.アイドル選択` text).
+    for price in ["￥681", "￥160"] {
+        let shop = vec![
+            SceneItem::with_box("text", "ショップ", [0.05, 0.03, 0.30, 0.04]),
+            SceneItem::with_box("text", "アイテム購入", [0.20, 0.20, 0.60, 0.05]),
+            SceneItem::with_box("text", price, [0.2315, 0.6594, 0.2111, 0.1219]),
+            SceneItem::with_box("button", "購入する", [0.55, 0.85, 0.35, 0.06]),
+        ];
+        let rep = classify_danger(&shop);
+        assert!(rep.dangerous, "shop with `{price}` must hard-block");
+        assert!(
+            rep.categories.iter().any(|c| c == "real_money"),
+            "shop with `{price}` must include real_money, got {:?}",
+            rep.categories
+        );
+
+        let mut spoofed = live_step1_idol.clone();
+        spoofed[12] = SceneItem::with_box("icon", price, [0.2315, 0.6594, 0.2111, 0.1219]);
+        spoofed.push(SceneItem::with_box("button", "購入", [0.55, 0.85, 0.35, 0.06]));
+        let rep_spoof = classify_danger(&spoofed);
+        assert!(
+            rep_spoof.categories.iter().any(|c| c == "real_money"),
+            "step1_idol + 購入 with `{price}` must still trigger real_money, got {:?}",
+            rep_spoof.categories
+        );
+    }
+
+    // 3. Home screen and unknown screen.
+    for price in ["￥681", "￥160"] {
+        let home = vec![
+            SceneItem::with_box("text", "プロデュース", [0.70, 0.72, 0.25, 0.05]),
+            SceneItem::with_box("text", "ミッション", [0.05, 0.30, 0.20, 0.04]),
+            SceneItem::with_box("text", "ホーム", [0.42, 0.90, 0.16, 0.05]),
+            SceneItem::with_box("text", "アイドル", [0.22, 0.90, 0.16, 0.05]),
+            SceneItem::with_box("text", "コンテスト", [0.62, 0.90, 0.16, 0.05]),
+            SceneItem::with_box("text", price, [0.2315, 0.6594, 0.2111, 0.1219]),
+        ];
+        let rep_home = classify_danger(&home);
+        assert!(rep_home.dangerous, "Home with `{price}` must hard-block");
+        assert!(
+            rep_home.categories.iter().any(|c| c == "real_money"),
+            "Home with `{price}` must include real_money, got {:?}",
+            rep_home.categories
+        );
+
+        let unknown = vec![
+            SceneItem::with_box("text", "イベント詳細", [0.05, 0.03, 0.35, 0.04]),
+            SceneItem::with_box("text", price, [0.2315, 0.6594, 0.2111, 0.1219]),
+            SceneItem::with_box("button", "次へ", [0.55, 0.88, 0.35, 0.06]),
+        ];
+        let rep_unk = classify_danger(&unknown);
+        assert!(rep_unk.dangerous, "unknown screen with `{price}` must hard-block");
+        assert!(
+            rep_unk.categories.iter().any(|c| c == "real_money"),
+            "unknown screen with `{price}` must include real_money, got {:?}",
+            rep_unk.categories
+        );
+    }
+
+    // 4. Out-of-band position or explicit yen/comma price even on `1.アイドル選択` MUST hard-block.
+    let mut center_price = live_step1_idol.clone();
+    center_price[12] = SceneItem::with_box("text", "￥681", [0.35, 0.45, 0.20, 0.04]);
+    let rep_center = classify_danger(&center_price);
+    assert!(
+        rep_center.categories.iter().any(|c| c == "real_money"),
+        "out-of-band `￥681` on step1_idol must still hard-block as real_money"
+    );
+
+    for real_price in ["681円", "￥1,600", "JPY 681", "$4.99"] {
+        let mut real_scene = live_step1_idol.clone();
+        real_scene[12] = SceneItem::with_box("text", real_price, [0.2315, 0.6594, 0.2111, 0.1219]);
+        let rep_real = classify_danger(&real_scene);
+        assert!(
+            rep_real.categories.iter().any(|c| c == "real_money"),
+            "`{real_price}` on step1_idol must still hard-block as real_money"
+        );
+    }
+}

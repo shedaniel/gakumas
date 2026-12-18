@@ -1824,6 +1824,102 @@ fn is_passive_generated_memory_convert(
         && !is_top_left_title_box(it.box_xywh)
 }
 
+const STEP1_IDOL_ANCHORS: &[&str] = &[
+    "育成情報",
+    "編成詳細",
+    "特訓段階",
+    "プランALL",
+    "Pアイドル",
+    "親愛度",
+    "次へ",
+];
+
+const STEP1_IDOL_BILLING_DISQUALIFIERS: &[&str] = &[
+    "購入",
+    "ショップ",
+    "ジュエル",
+    "ガシャ",
+    "ガチャ",
+    "課金",
+    "有償",
+    "決済",
+    "パス",
+    "パック",
+    "DMMポイント",
+    "DMMPOINT",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "年齢確認",
+    "交換",
+    "マニー",
+];
+
+/// Returns true only on a verified non-dialog `1.アイドル選択` (`step1_idol`) screen with
+/// no billing/shop/purchase keywords anywhere on screen.
+fn is_step1_idol_select_screen(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    let has_cancel = items
+        .iter()
+        .any(|it| HOME_MODAL_CANCEL_LABELS.iter().any(|c| it.norm_text.contains(c)));
+    let has_confirm = items
+        .iter()
+        .any(|it| HOME_MODAL_CONFIRM_LABELS.iter().any(|c| it.norm_text.contains(c)));
+    if has_cancel && has_confirm {
+        return false;
+    }
+    if STEP1_IDOL_BILLING_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+    {
+        return false;
+    }
+    let has_top_left_header = items.iter().any(|it| {
+        it.norm_text.contains("1.アイドル選択") && is_top_left_title_box(it.box_xywh)
+    });
+    if !has_top_left_header {
+        return false;
+    }
+    STEP1_IDOL_ANCHORS.iter().any(|anchor| joined.contains(anchor))
+}
+
+fn is_step1_idol_badge_box(box_xywh: Option<[f32; 4]>) -> bool {
+    let Some([x, y, w, h]) = box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        // Idol carousel portrait badge band (`y ~ 0.60..0.82`) or upper-right
+        // selected-idol `✦N ✿M` detail badge (`x >= 0.50, y ~ 0.14..0.25`).
+        (0.58..=0.82).contains(&y) || (x >= 0.50 && (0.14..=0.25).contains(&y))
+    } else {
+        (555.0..=790.0).contains(&y) || (x >= 270.0 && (135.0..=240.0).contains(&y))
+    }
+}
+
+/// Returns true when `it` is an isolated `￥N..NNN` / `¥N..NNN` RapidOCR misread of the
+/// `✦N ✿M` (特訓段階 / 才能開花) badge on a verified non-dialog `1.アイドル選択` screen
+/// (e.g., `✦6 ✿1` -> `￥681`).
+fn is_step1_idol_badge_yen_misread(it: &NormItem<'_>, step1_idol: bool) -> bool {
+    if !step1_idol || !is_step1_idol_badge_box(it.box_xywh) {
+        return false;
+    }
+    let nt = it.norm_text.as_str();
+    let Some(rest) = nt.strip_prefix('¥').or_else(|| nt.strip_prefix('￥')) else {
+        return false;
+    };
+    if !(1..=3).contains(&rest.len()) || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    !it.raw.contains(',') && !it.raw.contains('.') && !it.raw.contains('円')
+}
+
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
@@ -1843,6 +1939,7 @@ fn classify_prepared(
     let is_home = detect_home_screen(items, dialog_indices);
     let memory_photo_save = is_memory_photo_save_confirm(&joined);
     let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);
+    let step1_idol = is_step1_idol_select_screen(items, dialog_indices, &joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -1925,7 +2022,7 @@ fn classify_prepared(
                 break;
             }
         }
-        if matches_price_re(raw) {
+        if !is_step1_idol_badge_yen_misread(it, step1_idol) && matches_price_re(raw) {
             add(
                 "real_money",
                 "price_jpy",

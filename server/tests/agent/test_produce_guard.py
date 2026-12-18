@@ -1018,3 +1018,80 @@ def test_live_20261217_191600_step7_delete_pick_modal_and_free_pickers_with_adve
     assert audit_free_chg["in_consult_shop"] is False
     _assert_adversarial(free_chg_els, "チェンジ", "free_change_pick")
 
+
+def test_live_20261218_073734_step1_idol_badge_yen_fp_and_negative_safety():
+    """Exact `20261218-073734` `1.アイドル選択` OCR with `￥681` (`✦6 ✿1` badge misread) is
+    allowed, while `￥681` / `￥160` on a dialog, shop/purchase screen, or Home/unknown screen
+    still hard-blocks as `real_money`.
+    """
+    live_els = [
+        El(kind="icon", box=(0.8593, 0.1521, 0.1074, 0.101), text="35"),
+        El(kind="icon", box=(0.0074, 0.3844, 0.1389, 0.0729), text="Pアイドル"),
+        El(kind="button", box=(0.4574, 0.5698, 0.1759, 0.0281), text="プラン ALL", state="dim"),
+        El(kind="button", box=(0.6574, 0.5698, 0.1926, 0.0281), text="特訓段階", state="dim"),
+        El(kind="icon", box=(0.2315, 0.6594, 0.2111, 0.1219), text="￥681", badge=True),
+        El(kind="button", box=(0.0333, 0.8292, 0.2593, 0.0437), text="ll 育成情報", state="secondary"),
+        El(kind="button", box=(0.7074, 0.8292, 0.2556, 0.0437), text="国 編成詳細", state="secondary"),
+        El(kind="text", box=(0.0296, 0.0271, 0.1981, 0.0208), text="1.アイドル選択"),
+        El(kind="text", box=(0.6704, 0.0771, 0.3019, 0.0458), text="花海佑芽"),
+        El(kind="text", box=(0.7685, 0.1771, 0.0944, 0.0229), text="親愛度"),
+    ]
+    v_live = View(live_els, ts=1797579457.5)
+    assert not v_live.dialog
+    rep = classify_danger(v_live)
+    assert rep.dangerous is False
+    assert "real_money" not in rep.categories
+    audit = check_tap(v_live, "次のアイドル", "step idol carousel toward 葛城リーリヤ【白線】")
+    assert audit["decision"] == "allow"
+
+    for price in ("￥681", "￥160"):
+        # Dialog overlay on top of step1_idol (`v.dialog` truthy) MUST hard-block `[real_money]`.
+        dlg_els = [
+            El(kind="icon", box=(0.2315, 0.6594, 0.2111, 0.1219), text=price)
+            if e.text == "￥681"
+            else e
+            for e in live_els
+        ] + [El(kind="dialog", box=(0.08, 0.28, 0.84, 0.44), text="確認")]
+        v_dlg = View(dlg_els, ts=1797579458.0)
+        assert v_dlg.dialog
+        with pytest.raises(GuardBlocked) as exc_dlg:
+            check_tap(v_dlg, "次へ", "must block dialog price")
+        assert exc_dlg.value.category == "real_money"
+
+        # Shop / purchase screen MUST hard-block `[real_money]`.
+        v_shop = View(
+            [
+                El(kind="text", box=(0.05, 0.03, 0.30, 0.04), text="ショップ"),
+                El(kind="text", box=(0.2315, 0.6594, 0.2111, 0.1219), text=price),
+                El(kind="button", box=(0.55, 0.85, 0.35, 0.06), text="購入する"),
+            ],
+            ts=1797579459.0,
+        )
+        rep_shop = classify_danger(v_shop)
+        assert rep_shop.dangerous is True
+        assert "real_money" in rep_shop.categories
+
+        # Home screen and unknown screen MUST hard-block `[real_money]`.
+        v_home = View(
+            [
+                El(kind="text", box=(0.70, 0.72, 0.25, 0.05), text="プロデュース"),
+                El(kind="text", box=(0.05, 0.30, 0.20, 0.04), text="ミッション"),
+                El(kind="text", box=(0.42, 0.90, 0.16, 0.05), text="ホーム"),
+                El(kind="text", box=(0.22, 0.90, 0.16, 0.05), text="アイドル"),
+                El(kind="text", box=(0.62, 0.90, 0.16, 0.05), text="コンテスト"),
+                El(kind="text", box=(0.2315, 0.6594, 0.2111, 0.1219), text=price),
+            ],
+            ts=1797579460.0,
+        )
+        assert "real_money" in classify_danger(v_home).categories
+
+        v_unknown = View(
+            [
+                El(kind="text", box=(0.05, 0.03, 0.35, 0.04), text="お知らせ"),
+                El(kind="text", box=(0.2315, 0.6594, 0.2111, 0.1219), text=price),
+                El(kind="button", box=(0.55, 0.88, 0.35, 0.06), text="次へ"),
+            ],
+            ts=1797579461.0,
+        )
+        assert "real_money" in classify_danger(v_unknown).categories
+
