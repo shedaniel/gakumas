@@ -82,8 +82,73 @@ def _match_digit(glyph: np.ndarray) -> str | None:
     return None
 
 
+def _is_plus_glyph(mask: np.ndarray) -> bool:
+    """Whether a binary connected-component mask has a `+` cross silhouette."""
+    bh, bw = mask.shape[:2]
+    if bh < 5 or bw < 5 or not 0.6 <= bw / bh <= 1.5:
+        return False
+    c_h, c_w = max(1, bh // 3), max(1, bw // 3)
+    mid_r = float(mask[c_h:bh - c_h, :].mean())
+    mid_c = float(mask[:, c_w:bw - c_w].mean())
+    corners = float(np.mean([
+        mask[:c_h, :c_w].mean(),
+        mask[:c_h, -c_w:].mean(),
+        mask[-c_h:, :c_w].mean(),
+        mask[-c_h:, -c_w:].mean(),
+    ]))
+    return mid_r >= 0.50 and mid_c >= 0.50 and corners <= 0.25
+
+
+def _lesson_extra_turns(frame: np.ndarray, regions: dict) -> int:
+    """Read the orange `+N` extra-turn suffix next to the lesson `残りターン数` digit, or 0 if absent."""
+    from gk.agent.cards import DIGITS, GLYPH
+
+    if not DIGITS or "turn" not in regions or "meter" not in regions:
+        return 0
+    x, y, w, h = regions["turn"][:4]
+    x1 = min(frame.shape[1], x + round(w * 1.55))
+    if x < 0 or y < 0 or x1 <= x or y + h > frame.shape[0]:
+        return 0
+    crop = frame[y:y + h, x:x1]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    orange = ((hsv[:, :, 0] >= 8) & (hsv[:, :, 0] <= 32)
+              & (hsv[:, :, 1] > 100) & (hsv[:, :, 2] > 150)).astype(np.uint8)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(orange, connectivity=8)
+    ch_crop, cw_crop = orange.shape
+    comps = sorted(
+        (
+            (int(bx), int(by), int(bw), int(bh))
+            for bx, by, bw, bh, area in stats[1:]
+            if bx > 0 and by > 0 and bx + bw < cw_crop and by + bh < ch_crop
+            and bw >= 3 and bh >= 5 and area >= 12
+        ),
+        key=lambda b: b[0],
+    )
+    if len(comps) < 2:
+        return 0
+    px, py, pw, ph = comps[0]
+    if not _is_plus_glyph(orange[py:py + ph, px:px + pw]):
+        return 0
+    digits: list[str] = []
+    for bx, by, bw, bh in comps[1:]:
+        if bx < px + pw - 2 or abs((by + bh / 2) - (py + ph / 2)) > max(ph, bh) * 0.6:
+            return 0
+        glyph = cv2.resize(orange[by:by + bh, bx:bx + bw] * 255, GLYPH, interpolation=cv2.INTER_AREA)
+        matched = _match_digit(glyph)
+        if matched is None:
+            return 0
+        digits.append(matched)
+    val = int("".join(digits)) if digits else 0
+    return val if 1 <= val <= 9 else 0
+
+
 def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
-    """Cross-check a single counter digit with the game's white cost glyphs. OCR often omits 4."""
+    """Cross-check a single counter digit with the game's white cost glyphs. OCR often omits 4.
+
+    On lesson extra turns (`私がスター` etc.), the `残りターン数` pill shows `0 +N` once the
+    scheduled turns reach 0; report `1` (the added-turn dial contract) so `turns_left` stays
+    valid while scheduled turns (`N +1` with `N >= 1`) continue counting down `N → 1`.
+    """
     from gk.agent.cards import DIGITS, glyphs
 
     if not DIGITS or "turn" not in regions:
@@ -91,12 +156,17 @@ def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None
     x, y, w, h = regions["turn"][:4]
     digits = glyphs(frame[y:y + h, x:x + w], digits_only=True)
     if len(digits) != 1:
-        return ocr
-    matched = _match_digit(digits[0])
-    if matched is None:
-        return ocr
-    digit = int(matched)
-    return digit if ocr is None or ocr == digit else None
+        base = ocr
+    else:
+        matched = _match_digit(digits[0])
+        if matched is None:
+            base = ocr
+        else:
+            digit = int(matched)
+            base = digit if ocr is None or ocr == digit else None
+    if base == 0 and _lesson_extra_turns(frame, regions) >= 1:
+        return 1
+    return base
 
 
 def lesson_meter(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:

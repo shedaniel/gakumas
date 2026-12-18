@@ -551,3 +551,48 @@ def test_lesson_hand_title_band_filter_drops_upper_strip_noise_and_keeps_select(
     monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions_selected)
     hud_sel = asyncio.run(road.read_hud(r, cards))
     assert hud_sel["select"] is True
+
+
+def test_lesson_turn_extra_turn_orange_plus_suffix():
+    """W12 Vi Lesson extra-turn regression: `0 +1` orange suffix reports turns_left=1 without altering scheduled `N +1`."""
+    from gk.agent.cards import DIGITS
+    from gk.agent.lesson_hud import _lesson_extra_turns, lesson_turn
+
+    def render_pill(base_digit: str, extra_digit: str | None) -> tuple[np.ndarray, dict]:
+        # Flat grey 残りターン数 pill (BGR ~ 130) with detected turn box (52, 49, 53, 36).
+        frame = np.full((120, 180, 3), 130, dtype=np.uint8)
+        tx, ty, tw, th = 52, 49, 53, 36
+        # White base digit inside `turn` box.
+        g_base = cv2.resize(DIGITS[base_digit], (18, 24), interpolation=cv2.INTER_LINEAR) > 127
+        frame[ty + 5:ty + 29, tx + 16:tx + 34][g_base] = (255, 255, 255)
+        if extra_digit is not None:
+            orange = (85, 168, 225)  # BGR matching live lesson `+1`
+            # Orange '+' cross at x_rel=[38..48], y_rel=[12..23]
+            frame[ty + 16:ty + 19, tx + 38:tx + 48] = orange
+            frame[ty + 12:ty + 23, tx + 42:tx + 45] = orange
+            # Orange extra digit at x_rel=[52..61], y_rel=[11..25] (extends past tw=53)
+            g_ext = cv2.resize(DIGITS[extra_digit], (9, 14), interpolation=cv2.INTER_LINEAR) > 127
+            frame[ty + 11:ty + 25, tx + 52:tx + 61][g_ext] = orange
+        regions = {"turn": (tx, ty, tw, th, 3, 1), "meter": (0, 0, 10, 10)}
+        return frame, regions
+
+    # Extra turn after scheduled turns reach 0 (`0 +1`) -> returns 1 (both with OCR=0 and OCR=None).
+    frame_0p1, regions = render_pill("0", "1")
+    assert _lesson_extra_turns(frame_0p1, regions) == 1
+    assert lesson_turn(frame_0p1, regions, 0) == 1
+    assert lesson_turn(frame_0p1, regions, None) == 1
+
+    # Exam regions (no `meter`) must ignore orange pixels beside the circular dial.
+    assert _lesson_extra_turns(frame_0p1, {"turn": regions["turn"]}) == 0
+    assert lesson_turn(frame_0p1, {"turn": regions["turn"]}, 0) == 0
+
+    # Scheduled turn with queued extra turn (`3 +1`) keeps scheduled countdown `3`.
+    frame_3p1, regions_3 = render_pill("3", "1")
+    assert _lesson_extra_turns(frame_3p1, regions_3) == 1
+    assert lesson_turn(frame_3p1, regions_3, 3) == 3
+    assert lesson_turn(frame_3p1, regions_3, None) == 3
+
+    # Plain `0` without orange `+N` stays `0`.
+    frame_0, regions_0 = render_pill("0", None)
+    assert _lesson_extra_turns(frame_0, regions_0) == 0
+    assert lesson_turn(frame_0, regions_0, 0) == 0
