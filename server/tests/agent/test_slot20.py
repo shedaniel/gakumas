@@ -356,6 +356,20 @@ def test_resume_from_challenge_item_picker_with_merged_footer():
     guard.check_tap(_X11_CHALLENGE_PICKER_20261218, tap["label"], tap["reason"])
 
 
+def test_scout_live_scene_allows_split_cancel_pill_on_merged_footer():
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False)
+    guard = ProduceGuard()
+    v = View.parse(_X11_CHALLENGE_PICKER_20261218)
+    fake_run = SimpleNamespace(service=SimpleNamespace(scene_raw=_X11_CHALLENGE_PICKER_20261218))
+    rep = asyncio.run(produce._scout_live_scene(fake_run, v, st, 16, guard))
+    assert rep["screen"] == "setup_wizard"
+    assert rep["recommendation"]["action"] == "cancel_setup_picker"
+    assert not rep.get("target_unreadable")
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "キャンセル"
+    assert 0.25 < tap["point"][0] < 0.36 and 0.88 < tap["point"][1] < 0.93
+
+
 def test_cancel_picker_taps_split_cancel_not_merged_centre():
     taps: list[tuple[str, tuple[float, float]]] = []
 

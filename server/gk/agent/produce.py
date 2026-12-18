@@ -6093,6 +6093,14 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 if pt is not None:
                     tap["point"] = list(pt)
                     return report
+            if action == "cancel_setup_picker":
+                from gk.agent import slot20
+                cancel_btn, _ = slot20.picker_footer_buttons(_view_to_scene(v))
+                if cancel_btn is not None:
+                    tap["label"] = cancel_btn.text
+                    tap["point"] = [cancel_btn.cx, cancel_btn.cy]
+                    report["planned_tap"] = tap
+                    return report
         is_non_choice_dialogue = (
             report["screen"] == "event_choice"
             and not v.dialog
