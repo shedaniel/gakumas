@@ -214,11 +214,11 @@ def drink_cancel(view, name):
         return None
     labels = [norm(e.text) for e in view.elements]
     close = road._drink_modal_close_btn(view)
-    if not close or close.state != "secondary" or norm(close.text) != "キャンセル":
+    if not close or close.state != "secondary" or norm(close.text) not in ("キャンセル", "Xキャンセル", "×キャンセル"):
         return None
-    if "Pドリンク使用確認" in labels:
+    if any(road._is_drink_header(e.text, "Pドリンク使用確認") for e in view.elements):
         if (not road._drink_button(view, "決定") or "体力が最大のため効果が発動しません。" not in labels
-                or "実行しますか?" not in labels):
+                or not any(lbl in ("実行しますか?", "実行しますか？") for lbl in labels)):
             return None
     elif not road._drink_button(view, "使う") or "決定" in labels:
         return None
@@ -282,7 +282,7 @@ async def verify(r, data_dir, state, guard, source):
     saved = entry(data_dir, state, source)
     first = await r.scene(lambda v: v.ts >= state.started_at, what="verify interrupted exam")
     close = p._interrupted_inventory_close(first)
-    if any(norm(e.text) == "Pドリンク使用確認" for e in first.elements) or road._drink_button(first, "使う"):
+    if any(road._is_drink_header(e.text, "Pドリンク使用確認") for e in first.elements) or road._drink_button(first, "使う"):
         name = interrupted_drink(data_dir, source, saved)
         for _ in range(2):
             second = await r.scene(lambda v: v.ts > first.ts, what="verify interrupted drink")

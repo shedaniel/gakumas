@@ -5198,6 +5198,18 @@ def _drink_button(v: View, label: str) -> El | None:
     return buttons[0] if len(buttons) == 1 and buttons[0].state == "primary" else None
 
 
+def _is_drink_header(text: str, title: str = "Pドリンク詳細") -> bool:
+    """Match a P-drink modal title, tolerating 1 leading decorative star-icon glyph."""
+    t = name_key(text)
+    target = name_key(title)
+    if t == target:
+        return True
+    if len(t) == len(target) + 1 and t.endswith(target):
+        prefix = t[0]
+        return not ("\u4e00" <= prefix <= "\u9fff" or (prefix.isascii() and prefix.isalnum()))
+    return False
+
+
 def _drink_modal_matches(v: View, name: str) -> bool:
     # Background inventory tiles do not establish the identity of the open detail.
     labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
@@ -5206,7 +5218,7 @@ def _drink_modal_matches(v: View, name: str) -> bool:
     recognized = [e for e in v.elements if e.kind in ("button", "text") and name_key(e.text) in keys]
     # Android sometimes gives the icon its own secondary button bearing the
     # same name as the title. Two distinct title readings remain ambiguous.
-    return (not v.dialog and labels.count("Pドリンク詳細") + labels.count("・Pドリンク詳細") == 1
+    return (not v.dialog and sum(_is_drink_header(t) for t in labels) == 1
             and {name_key(e.text) for e in recognized} == {name_key(name)}
             and len({e.kind for e in recognized}) == len(recognized)
             and not any("選択" in t for t in labels))
@@ -5217,7 +5229,7 @@ def _drink_incomplete(v, name):
     if v.dialog or any("選択" in norm(e.text) for e in v.elements):
         return False
     labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
-    if labels.count("Pドリンク詳細") != 1 or not _drink_modal_close_btn(v):
+    if sum(_is_drink_header(t) for t in labels) != 1 or not _drink_modal_close_btn(v):
         return False
     recognized = set(labels).intersection(name_key(n) for n in sim.load_drinks())
     if recognized - {name_key(name)} or labels.count(name_key(name)) > 1:
@@ -5251,7 +5263,7 @@ def _is_drink_modal_view(v: View | None) -> bool:
     return bool(
         _drink_button(v, "使う")
         or _drink_modal_close_btn(v)
-        or any(norm(e.text) == "Pドリンク詳細" for e in v.elements)
+        or any(_is_drink_header(e.text) for e in v.elements)
     )
 
 
@@ -5309,7 +5321,7 @@ async def use_drink(
         log.info("P-drink %s detail rejected: enabled_use=%s matched_title=%s observed=%s",
                  drink_name, bool(use_btn), _drink_modal_matches(confirm_view, drink_name),
                  [(e.kind, e.text, e.state) for e in confirm_view.elements if e.kind in ("text","button","tile")])
-        if (any(norm(e.text) == "Pドリンク詳細" for e in confirm_view.elements)
+        if (any(_is_drink_header(e.text) for e in confirm_view.elements)
                 and (close_btn := _drink_modal_close_btn(confirm_view))):
             if guard is not None:
                 guard.check_tap(confirm_view, close_btn.text, f"dismiss P-drink popup ({drink_name})")

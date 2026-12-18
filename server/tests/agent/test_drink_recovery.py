@@ -530,3 +530,85 @@ def test_complete_drink_bar_matches_empty_cups_over_bright_background():
             assert [n for _, n, _ in arch_icons] == ["初星スペシャル青汁"]
             assert road.complete_drink_bar(img, arch_icons)
             assert not road.complete_drink_bar(img, [])
+
+
+def test_is_drink_header_and_interrupted_drink_confirm_ocr_variants():
+    from gk.agent import exam_resume
+    from gk.agent.scene import El, View
+
+    for good in ("Pドリンク詳細", "・Pドリンク詳細", "ソPドリンク詳細", "✦Pドリンク詳細"):
+        assert road._is_drink_header(good) is True
+    assert road._is_drink_header("ソPドリンク使用確認", "Pドリンク使用確認") is True
+    for bad in ("手持ちPドリンク詳細", "新Pドリンク詳細", "APドリンク詳細", "2Pドリンク詳細", "Pドリンク詳細確認"):
+        assert road._is_drink_header(bad) is False
+
+    drink = "フレッシュビネガー"
+    # Synthetic `20261217-235207` ev[1340]: dimmed `Pドリンク使用確認` overlay with `ソPドリンク詳細`
+    # and `×キャンセル` secondary button.
+    confirm_overlay = View(
+        [
+            El("button", (0.10, 0.25, 0.65, 0.05), "Pドリンク使用確認", "dim"),
+            El("text", (0.12, 0.12, 0.45, 0.04), "ソPドリンク詳細"),
+            El("text", (0.28, 0.36, 0.42, 0.03), drink),
+            El("text", (0.20, 0.48, 0.60, 0.03), "体力が最大のため効果が発動しません。"),
+            El("text", (0.35, 0.54, 0.30, 0.03), "実行しますか？"),
+            El("button", (0.12, 0.87, 0.35, 0.06), "×キャンセル", "secondary"),
+            El("button", (0.52, 0.87, 0.35, 0.06), "決定", "primary"),
+        ],
+        ts=20.0,
+    )
+    assert road._drink_modal_matches(confirm_overlay, drink)
+    close_btn = exam_resume.drink_cancel(confirm_overlay, drink)
+    assert close_btn is not None and close_btn.text == "×キャンセル"
+
+    # Underlying `Pドリンク詳細` sheet (`×キャンセル` secondary + `使う` primary).
+    detail_sheet = View(
+        [
+            El("button", (0.10, 0.12, 0.60, 0.05), "Pドリンク詳細", "secondary"),
+            El("text", (0.28, 0.36, 0.42, 0.03), drink),
+            El("button", (0.12, 0.87, 0.35, 0.06), "×キャンセル", "secondary"),
+            El("button", (0.52, 0.87, 0.35, 0.06), "使う", "primary"),
+        ],
+        ts=19.0,
+    )
+    assert road._drink_modal_matches(detail_sheet, drink)
+    detail_close = exam_resume.drink_cancel(detail_sheet, drink)
+    assert detail_close is not None and detail_close.text == "×キャンセル"
+
+    # Negative safety checks.
+    assert not road._drink_modal_matches(confirm_overlay, WATER)
+    assert exam_resume.drink_cancel(confirm_overlay, WATER) is None
+
+    # `"閉じる"` must NOT satisfy cancel lookup.
+    close_word_view = View(
+        [e if e.text != "×キャンセル" else El("button", e.box, "閉じる", "secondary") for e in detail_sheet.elements],
+        ts=21.0,
+    )
+    assert exam_resume.drink_cancel(close_word_view, drink) is None
+
+    # Dimmed `"×キャンセル"` must NOT be accepted.
+    dimmed_cancel_view = View(
+        [e if e.text != "×キャンセル" else El("button", e.box, "×キャンセル", "dim") for e in confirm_overlay.elements],
+        ts=22.0,
+    )
+    assert exam_resume.drink_cancel(dimmed_cancel_view, drink) is None
+
+    # Missing `"決定"` / missing `"使う"`.
+    no_confirm_view = View([e for e in confirm_overlay.elements if e.text != "決定"], ts=23.0)
+    assert exam_resume.drink_cancel(no_confirm_view, drink) is None
+    no_use_view = View([e for e in detail_sheet.elements if e.text != "使う"], ts=24.0)
+    assert exam_resume.drink_cancel(no_use_view, drink) is None
+
+    # Kanji-prefixed `"新Pドリンク詳細"` must NOT match header checks.
+    kanji_header_view = View(
+        [e if e.text != "ソPドリンク詳細" else El("text", e.box, "新Pドリンク詳細") for e in confirm_overlay.elements],
+        ts=25.0,
+    )
+    assert not road._drink_modal_matches(kanji_header_view, drink)
+    assert exam_resume.drink_cancel(kanji_header_view, drink) is None
+
+    # Verify against archived `20261217-235207-*` segment when present in DATA.
+    source = next(DATA.glob("produce/runs/20261217-235207-*.json"), None)
+    if source is not None:
+        saved = json.loads(source.read_text())
+        assert exam_resume.interrupted_drink(DATA, source.stem, saved) == "フレッシュビネガー"
