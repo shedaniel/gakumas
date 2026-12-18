@@ -11164,6 +11164,159 @@ def test_consult_delete_confirmation_toast_dismisses_and_resumes_cleanly(tmp_pat
     assert [lbl for lbl, _, _ in r.taps] == ["えいえいお一+を削除しました"]
 
 
+def test_paid_upgrade_payment_modal_without_arrow_confirms_and_resumes_cleanly(tmp_path: Path):
+    """Live regression (`20261218-115223` steps 5–9 / `frame_step9_upgrade.jpg`): PaddleOCR drops
+    the thin light-grey `→` glyph between `240` and `140` on the paid `スキルカード強化` modal.
+    Must still verify exact card transition (`星屑センセーション` -> `星屑センセーション+`) and
+    aligned P-point transition (`240` -> `140`), confirm `強化` (`pay_upgrade`) in `scout_scene` /
+    `_scout_live_scene`, pass `ProduceGuard`, and resume cleanly from `preview_upgrade` while
+    cancelling on mismatch and rejecting unverified payment prompts on resume."""
+    guard = ProduceGuard()
+
+    def _step6_modal(*, after_points: str = "140", ts: float = 6.0) -> View:
+        return _view(
+            _el("button", "☃強化", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+            _el("button", "スキルカード強化", 0.037, 0.1062, 0.7667, 0.05, state="dim"),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "強化", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+            _el("text", "星屑センセーション", 0.2463, 0.0771, 0.4019, 0.0302),
+            _el("text", "Pポイントを使用してスキルカードを強化しますか？", 0.0722, 0.1833, 0.7852, 0.0208),
+            _el("text", "星屑センセーション", 0.2833, 0.2396, 0.3667, 0.0271),
+            _el("text", "星屑センセーション+", 0.2852, 0.5062, 0.3944, 0.024),
+            _el("text", "240", 0.4315, 0.7823, 0.0889, 0.026),
+            _el("text", after_points, 0.6444, 0.7844, 0.0815, 0.0229),
+            El("tile", (0.0944, 0.2385, 0.1778, 0.1), "星屑センセーション", tile_class="card"),
+            El("tile", (0.0944, 0.5042, 0.1778, 0.1), "星屑センセーション", tile_class="card"),
+            ts=ts,
+        )
+
+    v6 = _step6_modal(ts=6.0)
+    st = produce.ProduceState(
+        run_id="t-paid-upgrade-no-arrow",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=8,
+        p_points=240,
+        deck=["笑顔の基本", "星屑センセーション"],
+        consult_upgrade_request={"kind": "upgrade", "target": "星屑センセーション", "price": 100, "ts": 5.0, "phase": "payment"},
+    )
+    rep = produce.scout_scene(v6, st, guard=guard)
+    assert rep["screen"] == "upgrade_pick"
+    assert rep["recommendation"]["action"] == "pay_upgrade"
+    assert rep["planned_tap"]["label"] == "強化"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.5222 + 0.3519 / 2, 0.8771 + 0.0583 / 2])
+    assert guard.check_tap(v6, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    rep_live = asyncio.run(produce._scout_live_scene(FakeProduceRun([v6], data_dir=tmp_path), v6, st, 0, guard))
+    assert rep_live["recommendation"]["action"] == "pay_upgrade"
+    assert rep_live["planned_tap"]["label"] == "強化"
+
+    # Mismatched debit (`240 -> 90` instead of `140`) must cancel, never tap `強化`.
+    rep_bad = produce.scout_scene(_step6_modal(after_points="90", ts=6.5), st, guard=guard)
+    assert rep_bad["recommendation"]["action"] == "cancel_upgrade"
+    assert rep_bad["planned_tap"]["label"] == "キャンセル"
+
+    # Resume from `20261218-115223` (consult -> select_upgrade -> preview_upgrade -> wait_upgrade)
+    # directly onto the paid modal confirms `強化` cleanly.
+    origin_id = "20261218-115223-upgrade-origin"
+    parent_state = produce.ProduceState(
+        run_id=origin_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        stamina=45,
+        max_stamina=45,
+        p_points=240,
+        stats={"vo": 343, "da": 329, "vi": 1242},
+        deck=["笑顔の基本", "星屑センセーション"],
+        campaign_origin=origin_id,
+        history=[
+            {
+                "ts": 3.0,
+                "step": 3,
+                "week": 8,
+                "p_points": 240,
+                "screen": "consult",
+                "dry_run": False,
+                "recommendation": {"best": {"kind": "upgrade", "target": "星屑センセーション", "price": 100}},
+                "planned_tap": {"label": "強化", "point": [0.25, 0.72]},
+            },
+            {
+                "ts": 4.0,
+                "step": 4,
+                "week": 8,
+                "p_points": 240,
+                "screen": "upgrade_pick",
+                "dry_run": False,
+                "recommendation": {"upgrade": "星屑センセーション", "action": "select_upgrade", "price": 100},
+                "planned_tap": {"label": "星屑センセーション", "point": [0.8065, 0.7052]},
+            },
+            {
+                "ts": 5.0,
+                "step": 5,
+                "week": 8,
+                "p_points": 240,
+                "screen": "upgrade_pick",
+                "dry_run": False,
+                "recommendation": {"upgrade": "星屑センセーション", "action": "preview_upgrade", "price": 100},
+                "planned_tap": {"label": "強化", "point": [0.69815, 0.90625]},
+            },
+            {
+                "ts": 6.0,
+                "step": 6,
+                "week": 8,
+                "p_points": 240,
+                "screen": "upgrade_pick",
+                "dry_run": False,
+                "recommendation": {"action": "wait_upgrade", "target": "星屑センセーション"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(tmp_path, parent_state)
+    v_done = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+        ts=12.0,
+    )
+    r = FakeProduceRun(
+        [_step6_modal(ts=10.0), _step6_modal(ts=11.0), v_done],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "resume_campaign": origin_id, "max_steps": "5"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["強化"]
+
+    # Unverified resume (missing `preview_upgrade` in prior history) still fails closed.
+    bad_dir = tmp_path / "unverified_payment"
+    bad_id = "20261218-115223-bad-origin"
+    bad_parent = produce.ProduceState(
+        run_id=bad_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        p_points=240,
+        deck=["笑顔の基本", "星屑センセーション"],
+        campaign_origin=bad_id,
+        history=parent_state.history[:2],
+    )
+    produce.save_run(bad_dir, bad_parent)
+    r_bad = FakeProduceRun(
+        [_step6_modal(ts=10.0), _step6_modal(ts=11.0)],
+        args={"dry_run": "0", "idol": "葛城リーリヤ【白線】", "resume_campaign": bad_id, "max_steps": "5"},
+        data_dir=bad_dir,
+    )
+    bad_summary = asyncio.run(produce.produce_play(r_bad))
+    assert "interrupted payment prompt" in bad_summary
+    assert r_bad.taps == []
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line

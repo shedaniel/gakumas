@@ -11920,7 +11920,7 @@ async def _recover_paid_upgrade_pick(
             (last_tap.get("screen") == "consult"
              and (last_rec.get("best") or {}).get("kind") == "upgrade")
             or (last_tap.get("screen") == "upgrade_pick"
-                and last_rec.get("action") == "select_upgrade")
+                and last_rec.get("action") in ("select_upgrade", "preview_upgrade"))
         )
     )
     is_paid = bool(
@@ -11931,8 +11931,6 @@ async def _recover_paid_upgrade_pick(
     )
     if not is_paid:
         return None
-    if upgrade_receipt.debit_prompt(first_view):
-        raise ValueError("interrupted payment prompt")
 
     expected_price = produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
 
@@ -11955,7 +11953,27 @@ async def _recover_paid_upgrade_pick(
     consult_best: dict[str, Any] | None = None
     target = ""
     price = 0
-    if len(week_taps) >= 2 and (parsed_consult := _valid_consult_event(week_taps[-2])) is not None:
+    if upgrade_receipt.debit_prompt(first_view):
+        if len(week_taps) >= 3 and (parsed_consult := _valid_consult_event(week_taps[-3])) is not None:
+            c_best, c_target, c_price = parsed_consult
+            if (week_taps[-2].get("screen") == "upgrade_pick"
+                    and week_taps[-2].get("p_points") == state.p_points
+                    and week_taps[-2].get("recommendation") == {
+                        "action": "select_upgrade",
+                        "upgrade": c_target,
+                        "price": c_price,
+                    }
+                    and week_taps[-1].get("screen") == "upgrade_pick"
+                    and week_taps[-1].get("p_points") == state.p_points
+                    and week_taps[-1].get("recommendation") == {
+                        "action": "preview_upgrade",
+                        "upgrade": c_target,
+                        "price": c_price,
+                    }):
+                phase, consult_best, target, price = "payment", c_best, c_target, c_price
+        if phase != "payment":
+            raise ValueError("interrupted payment prompt")
+    if phase is None and len(week_taps) >= 2 and (parsed_consult := _valid_consult_event(week_taps[-2])) is not None:
         c_best, c_target, c_price = parsed_consult
         if (week_taps[-1].get("screen") == "upgrade_pick"
                 and week_taps[-1].get("p_points") == state.p_points
@@ -11981,6 +11999,11 @@ async def _recover_paid_upgrade_pick(
     for v in (first_view, later):
         info = inspect_produce_screen(v, guard=guard)
         up = parse_upgrade_pick(v)
+        if phase == "payment":
+            status, _btn = upgrade_receipt.verified_payment_button(v, state, target, price)
+            if info.kind != "upgrade_pick" or info.danger.dangerous or v.dialog or status != "ok":
+                raise ValueError("unverified paid upgrade payment modal")
+            continue
         if (info.kind != "upgrade_pick"
                 or info.danger.dangerous
                 or v.dialog

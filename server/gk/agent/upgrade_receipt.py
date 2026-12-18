@@ -54,6 +54,74 @@ def _preview_prices(view, confirm_el):
     return prices
 
 
+def _payment_amounts_row(view, *, y_min: float, y_max: float):
+    """Find the sole horizontal pair of before/after P-point digits between `y_min` and `y_max`."""
+    digits = sorted(
+        (
+            e for e in view.all("text")
+            if norm(e.text).isdigit() and y_min < e.centre[1] < y_max
+        ),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    rows: list[list] = []
+    for e in digits:
+        for row in rows:
+            ref = row[0]
+            if abs(e.centre[1] - ref.centre[1]) <= max(e.box[3], ref.box[3]):
+                row.append(e)
+                break
+        else:
+            rows.append([e])
+    pairs = [sorted(row, key=lambda e: e.centre[0]) for row in rows if len(row) == 2]
+    return pairs[0] if len(pairs) == 1 else []
+
+
+def verified_payment_button(view, state, target: str, price: int):
+    """Verify the paid upgrade confirmation modal against `target`, `price`, and `state.p_points`.
+
+    Returns `("ok", button)`, `("wait", None)`, or `("mismatch", None)`.
+    """
+    prompts = debit_prompt(view)
+    if len(prompts) != 1:
+        return "wait", None
+    approved = [e for e in view.all("button") if norm(e.text) == "強化" and e.state == "primary"]
+    if len(approved) != 1:
+        return "wait", None
+    arrows = [e for e in view.all("text") if norm(e.text) == "→"]
+    if len(arrows) > 1:
+        return "wait", None
+    if len(arrows) == 1:
+        arrow = arrows[0]
+        if arrow.centre[1] >= approved[0].centre[1]:
+            return "mismatch", None
+        body = [e for e in view.all("text") if prompts[0].centre[1] < e.centre[1] < arrow.centre[1]]
+        cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
+        amounts = sorted(
+            [e for e in view.all("text") if norm(e.text).isdigit()
+             and abs(e.centre[1] - arrow.centre[1]) <= max(e.box[3], arrow.box[3])],
+            key=lambda e: e.centre[0],
+        )
+        if not (len(amounts) == 2 and amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]):
+            return "mismatch", None
+    else:
+        body = [e for e in view.all("text") if prompts[0].centre[1] < e.centre[1] < approved[0].centre[1]]
+        cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
+        if len(cards) != 2 or cards[0][0] >= cards[1][0]:
+            return "mismatch", None
+        amounts = _payment_amounts_row(view, y_min=cards[1][0], y_max=approved[0].centre[1])
+        if len(amounts) != 2:
+            return "wait", None
+    if not (
+        [name for _, name in cards] == [target, target + "+"]
+        and cards[0][0] < cards[1][0]
+        and int(norm(amounts[0].text)) == state.p_points
+        and int(norm(amounts[1].text)) == state.p_points - price
+        and price == produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
+    ):
+        return "mismatch", None
+    return "ok", approved[0]
+
+
 def plan(view, state, picker, result):
     req = state.consult_upgrade_request
     target = req["target"] if req else None
@@ -124,26 +192,12 @@ def plan(view, state, picker, result):
     if prompts:
         if len(prompts) != 1 or phase != "payment":
             return
-        approved = [e for e in view.all("button") if norm(e.text) == "強化" and e.state == "primary"]
-        arrows = [e for e in view.all("text") if norm(e.text) == "→"]
-        if len(approved) != 1 or len(arrows) != 1:
+        status, button = verified_payment_button(view, state, target, req["price"])
+        if status == "wait":
             return
-        arrow = arrows[0]
-        body = [e for e in view.all("text") if prompts[0].centre[1] < e.centre[1] < arrow.centre[1]]
-        cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
-        amounts = sorted([e for e in view.all("text") if norm(e.text).isdigit()
-                          and abs(e.centre[1] - arrow.centre[1]) <= max(e.box[3], arrow.box[3])],
-                         key=lambda e: e.centre[0])
-        if not ([name for _, name in cards] == [target, target + "+"] and cards[0][0] < cards[1][0]
-                and len(amounts) == 2
-                and amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
-                and arrow.centre[1] < approved[0].centre[1]
-                and int(norm(amounts[0].text)) == state.p_points
-                and int(norm(amounts[1].text)) == state.p_points - req["price"]
-                and req["price"] == produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)):
+        if status != "ok" or button is None:
             cancel()
             return
-        button = approved[0]
         action = "pay_upgrade"
     elif view.dialog or picker.is_confirm_modal or phase == "payment":
         return
