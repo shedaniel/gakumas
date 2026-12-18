@@ -9434,7 +9434,7 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         let has_arrow = arrow_ys.iter().any(|&ay| (ay - cy).abs() < 0.04);
         let is_speaker_zone = (0.68..=0.78).contains(&cy)
             && (b[0] as f64) < 0.25
-            && (b[2] as f64) < 0.55
+            && ((b[2] as f64) < 0.55 || (e.state == "dim" && (b[3] as f64) <= 0.045))
             && !has_arrow
             && !matches_event_delta_re(&ct)
             && !CHOICE_EFFECT_KEYWORDS.iter().any(|&k| ct.contains(k));

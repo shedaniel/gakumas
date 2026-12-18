@@ -10672,6 +10672,38 @@ def test_card_pick_stale_reroll_modal_cancels_safely_and_holds_pre_modal_frame(t
     assert produce._post_tap_settle_s("card_pick", {"action": "cancel_reroll"}, {"label": "キャンセル"}) == produce.SETTLE_MODERATE_S
 
 
+def test_wide_dim_speaker_nameplate_never_misclassifies_as_event_choice():
+    """Live regression (`20261218-103024` steps 65–67): post-choice dialogue where perception
+    merges Asari-sensei's speaker nameplate with its grey horizontal rule (`w=0.6759`, `h=0.0344`,
+    `state='dim'`) must NOT be parsed as an `event_choice` button or halt on `no_available_choice`."""
+    guard = ProduceGuard()
+    v = _view(
+        _el("button", "授業 。三", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "あさり先生", 0.0556, 0.7083, 0.6759, 0.0344, state="dim"),
+        _el("text", "35/45", 0.45, 0.051, 0.1481, 0.0281),
+        _el("text", "80", 0.5389, 0.0833, 0.0722, 0.0292),
+        _el("text", "-5", 0.4944, 0.5083, 0.1222, 0.0531),
+        _el("text", "その調子ですよ。", 0.1037, 0.7635, 0.2833, 0.0281),
+        _el("text", "二人三脚で、頑張ってください。", 0.1037, 0.7906, 0.5389, 0.0292),
+        El("tile", (0.0389, 0.9104, 0.0926, 0.0531), "ブーストエキス", tile_class="drink"),
+        ts=65.0,
+    )
+    ev = produce.parse_event_screen(v)
+    assert ev.choices == []
+    assert produce.classify_produce_screen(v, guard=guard) == "unknown"
+
+    # Even when `早送り` is visible alongside the wide dim speaker nameplate, it advances dialogue
+    # rather than emitting `no_available_choice`.
+    v_ff = _view(*v.elements, _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"), ts=66.0)
+    st = produce.ProduceState(run_id="t-speaker-bar", idol="葛城リーリヤ【白線】", week=2)
+    rep = produce.scout_scene(v_ff, st, guard=guard)
+    assert rep["screen"] == "event_choice"
+    assert rep["parsed"]["choices"] == []
+    assert rep["recommendation"]["action"] == "fast_forward"
+    assert rep["planned_tap"]["label"] == "早送り"
+
+
 def test_w1_logic_class_event_choice_wrapped_preview_advances_to_choice_1(tmp_path: Path):
     """Live regression (`20261218-085541-初-legend-葛城リーリヤ_白線_` steps 24–25):
     Logic `授業` preview text wraps the 40-char `好印象`/`やる気` change line onto a 4th line
