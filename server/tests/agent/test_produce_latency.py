@@ -326,9 +326,11 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
         f"{fmt(t0 + 35.0)} gk.road INFO timing battle setup: total 15.00 scene 5.00/2 ocr 5.00/10 sleep 3.00/5 other 2.00",
         f"{fmt(t0 + 65.0)} gk.road INFO timing T1 アイドル魂: total 30.00 ocr 10.00/12 sleep 10.00/20 think 1.00/1 other 9.00",
         f"{fmt(t0 + 70.0)} gk.actions INFO run 1 produce-play: battle finished (ok)",
-        f"{fmt(t0 + 99.9)} gk.agent.produce INFO timing produce tail: total 35.00 scene 15.00/10 sleep 10.00/10 other 10.00",
+        # Logged 50ms AFTER seg1 updated_at (finally: runs after save_run) — must still be captured!
+        f"{fmt(t0 + 100.05)} gk.agent.produce INFO timing produce tail: total 35.00 scene 15.00/10 sleep 10.00/10 other 10.00",
         f"{fmt(t0 + 701.0)} gk.actions INFO run 2 produce-play: step 1",
-        f"{fmt(t0 + 739.9)} gk.agent.produce INFO timing produce tail: total 40.00 scene 20.00/12 sleep 10.00/10 other 10.00",
+        # Also logged 50ms AFTER seg2 updated_at — must be captured without exceeding active or stealing across segments.
+        f"{fmt(t0 + 740.05)} gk.agent.produce INFO timing produce tail: total 40.00 scene 20.00/12 sleep 10.00/10 other 10.00",
     ]
     report = produce_time.analyse(runs, lines)
     # Active time = (100 - 1) + 40 = 139s; clocked = 19 + 15 + 30 + 35 + 40 = 139s -> unclocked == 0.
@@ -342,3 +344,24 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
     # Must satisfy all disjoint latency model invariants.
     modeled = produce_latency.model(report, target=100.0)
     assert modeled["unclocked"] == pytest.approx(0.0, abs=0.05)
+
+    # Adjacent segments separated by only 1.0s: seg1's tail window is capped at next_a - 0.001,
+    # so it NEVER steals seg2's produce tail line (even if seg2 is <2s after seg1).
+    runs_close = [
+        dict(runs[0], updated_at=t0 + 100.0),
+        dict(runs[1], started_at=t0 + 101.0, updated_at=t0 + 101.5),
+    ]
+    lines_close = [
+        f"{fmt(t0 + 1.0)} gk.actions INFO run 1 produce-play: tap 「プロデュース開始」 · start",
+        f"{fmt(t0 + 20.0)} gk.actions INFO run 1 produce-play: handing off lesson (think=1.0s)",
+        f"{fmt(t0 + 20.1)} gk.road INFO timing before the battle: total 19.00 scene 10.00/8 other 9.00",
+        f"{fmt(t0 + 35.0)} gk.road INFO timing battle setup: total 15.00 scene 5.00/2 ocr 5.00/10 other 5.00",
+        f"{fmt(t0 + 65.0)} gk.road INFO timing T1 アイドル魂: total 30.00 ocr 10.00/12 other 20.00",
+        f"{fmt(t0 + 70.0)} gk.actions INFO run 1 produce-play: battle finished (ok)",
+        f"{fmt(t0 + 100.05)} gk.agent.produce INFO timing produce tail: total 35.00 scene 15.00/10 other 20.00",
+        f"{fmt(t0 + 101.1)} gk.actions INFO run 2 produce-play: step 1",
+        f"{fmt(t0 + 101.55)} gk.agent.produce INFO timing produce tail: total 0.50 scene 0.50/1",
+    ]
+    rep_close = produce_time.analyse(runs_close, lines_close)
+    assert rep_close["exclusive"]["between"]["total"] == pytest.approx(54.5, abs=0.05)
+    assert rep_close["unclocked"] == pytest.approx(0.0, abs=0.05)

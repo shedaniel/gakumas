@@ -58,9 +58,14 @@ def analyse(runs: list[dict], lines) -> dict:
     phases, inclusive, counts = Counter(), Counter(), Counter()
     deck_retries, item_retries, landscape = [], [], []
     prev = start
-    for run in runs:
+    for i, run in enumerate(runs):
         a, b = max(start, run["started_at"]), run["updated_at"]
-        rows = [(t, text) for t, _, text in logs if a <= t <= b + .001]
+        next_a = runs[i + 1]["started_at"] if i + 1 < len(runs) else float("inf")
+        tail_end = min(next_a - .001, b + 2.0)
+        rows = [
+            (t, text) for t, _, text in logs
+            if (a <= t <= b + .001) or (b + .001 < t <= tail_end and text.startswith("timing produce tail: total "))
+        ]
         if not rows:
             raise ValueError(f"No journal coverage for {run['run_id']}")
         segments_out.append(dict(id=run["run_id"], start=stamp(a), end=stamp(b), active=b-a,
@@ -173,7 +178,7 @@ def main():
     else:
         text = subprocess.check_output([
             "journalctl", "--user", "-u", "gk-actions", "-o", "cat", "--since",
-            f"@{int(runs[0]['started_at'])}", "--until", f"@{int(runs[-1]['updated_at']) + 2}",
+            f"@{int(runs[0]['started_at'])}", "--until", f"@{int(runs[-1]['updated_at']) + 4}",
         ], text=True)
     report = analyse(runs, text.splitlines())
     print(json.dumps(report, ensure_ascii=False, indent=2))
