@@ -11539,3 +11539,96 @@ def test_week_counter_reread_combined_badge_w12_step88(tmp_path: Path):
     assert rep["recommendation"]["kind"] == "lesson"
     assert rep["planned_tap"] is not None
     assert rep["planned_tap"]["label"] in ("Vo.レッスン", "Da.レッスン", "Vi.レッスン")
+
+
+def test_lesson_drink_reveal_pitem_popup_split_effect_line(tmp_path: Path):
+    """Post-lesson P-drink reveal (`厳選初星ブレンド`) whose effect splits across inline icon (`以降、ターン終了時、` + `やる気+1`)
+    and classifies as `popup_reward` (`cues: ['pitem_popup']`) resolves and resumes cleanly.
+
+    Uses the exact step-19 live OCR boxes from `20261218-140022-初-legend-葛城リーリヤ_白線_`.
+    """
+    v19 = _view(
+        _el("text", "以降、ターン終了時、", 0.1167, 0.7125, 0.3222, 0.0281),
+        _el("text", "厳選初星ブレンド", 0.3444, 0.6677, 0.3204, 0.0281),
+        _el("text", "やる気+1", 0.513, 0.7125, 0.1556, 0.0271),
+        _el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1519, 0.0208),
+        _el("text", "30/45", 0.4167, 0.0375, 0.1944, 0.0323),
+        _el("text", "審查基準", 0.7833, 0.0271, 0.1204, 0.0208),
+        _el("text", "09", 0.1278, 0.0573, 0.0667, 0.024),
+        _el("text", "260", 0.5074, 0.0719, 0.1019, 0.0302),
+        _el("text", "950", 0.7481, 0.0667, 0.063, 0.0187),
+        _el("text", "PER", 0.0889, 0.4875, 0.1759, 0.05),
+        _el("text", "獲得Pポ", 0.1037, 0.5833, 0.1593, 0.0281),
+        _el("text", "80", 0.8074, 0.5833, 0.0722, 0.0281),
+        produce.El("tile", (0.113, 0.7188, 0.1722, 0.0833), "", "", False, "drink"),
+        ts=200.0,
+    )
+
+    def _prior_state(run_id: str) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=run_id,
+            campaign_origin=run_id,
+            idol="i_card-kllj-3-000",
+            plan="ロジック",
+            dry_run=False,
+            week=12,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=30,
+            max_stamina=45,
+            p_points=260,
+            stats={"vo": 491, "da": 526, "vi": 1623},
+            drinks=["特製ハツボシエキス"],
+            history=[
+                {
+                    "ts": 150.0, "step": 14, "week": 12, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "cues": ["stat_gain"]},
+                    "planned_tap": {"label": "Da.が70上昇した!", "point": [0.5296, 0.812]},
+                },
+                {
+                    "ts": 160.0, "step": 15, "week": 12, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "cues": ["獲得Pポイント"]},
+                    "planned_tap": {"label": "獲得Pポイント", "point": [0.2334, 0.5973]},
+                },
+                {
+                    "ts": 170.0, "step": 17, "week": 12, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "cues": ["pitem_popup"]},
+                    "planned_tap": None,
+                },
+            ],
+        )
+
+    guard = ProduceGuard()
+
+    # 1. `scout_scene` resolves `厳選初星ブレンド` cleanly despite split effect line (`centre[1]` 0.0005 jitter).
+    rep = produce.scout_scene(v19, _prior_state("t-w12-drink-scout"), guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "厳選初星ブレンド"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "厳選初星ブレンド"
+
+    # 2. `_scout_live_scene` resolves the exact same anchored tap.
+    st_live = _prior_state("t-w12-drink-live")
+    r_live = FakeProduceRun([v19], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r_live, v19, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"]["action"] == "dismiss_popup"
+    assert rep_live["recommendation"]["drink"] == "厳選初星ブレンド"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "厳選初星ブレンド"
+
+    # 3. `produce_play` resuming from `20261218-140022`-like state passes `_matched_receipt` and dismisses cleanly.
+    d = tmp_path / "resume_lesson_drink"
+    parent = _prior_state("20261218-140022-lesson-drink")
+    produce.save_run(d, parent)
+    r_resume = FakeProduceRun(
+        [v19],
+        args={"dry_run": "0", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "1"},
+        data_dir=d,
+    )
+    out = asyncio.run(produce.produce_play(r_resume))
+    assert not out.startswith("stopped safely: unverified receipt"), out
+    assert len(r_resume.taps) == 1
+    tap_label, _why, (tx, ty) = r_resume.taps[0]
+    assert tap_label == "厳選初星ブレンド"
+    assert abs(tx - 0.5046) < 0.01 and abs(ty - 0.6818) < 0.01

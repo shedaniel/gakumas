@@ -6636,7 +6636,24 @@ def scout_scene(
             return result
         if info.kind in ("event_choice", "unknown") and (reveal_res := _confirmed_card_reveal_result(v, st, result)):
             return reveal_res
-        if info.kind in ("event_choice", "unknown") and (drink_reveal := _standalone_drink_reveal(v)):
+        if info.kind == "popup_reward" and "pitem_popup" in info.cues and not info.acquired_item:
+            if receipt := _lesson_drink_receipt(v, st):
+                title, name = receipt
+                result.update(
+                    screen="popup_reward",
+                    parsed={"drink": name},
+                    recommendation={"action": "dismiss_popup", "drink": name},
+                    planned_tap={
+                        "label": title.text,
+                        "point": list(title.centre),
+                        "reason": f"advance observed lesson drink {name}",
+                    },
+                )
+                return result
+        if (
+            info.kind in ("event_choice", "unknown")
+            or (info.kind == "popup_reward" and "pitem_popup" in info.cues and not info.acquired_item)
+        ) and (drink_reveal := _standalone_drink_reveal(v)):
             title, name = drink_reveal
             if state is not None and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
                 st.drinks.append(name)

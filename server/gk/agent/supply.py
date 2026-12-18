@@ -141,8 +141,14 @@ def drink_effects(elements, title, lines):
         if not ocr_norm.is_aligned_icon_glyph(e, raw_below, allow_after=True, max_gap_ratio=2.0)
     ]
     readings = [e.text for e in below]
-    readings.extend(a.text + b.text for a, b in zip(below, below[1:])
-                    if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3]))
+    for a, b in zip(below, below[1:]):
+        max_h = max(a.box[3], b.box[3])
+        dy = abs(b.centre[1] - a.centre[1])
+        if dy <= 0.5 * max_h:
+            left, right = (a, b) if a.centre[0] <= b.centre[0] else (b, a)
+            readings.append(left.text + right.text)
+        elif dy < 2 * max_h:
+            readings.append(a.text + b.text)
     return bool(lines) and all(any(effect_matches(text, line) for text in readings) for line in lines)
 
 
