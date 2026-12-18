@@ -5775,6 +5775,36 @@ def _standalone_drink_reveal(v: View) -> tuple[El, str] | None:
     return title, name
 
 
+def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | None:
+    """Detect a foreground P-drink reveal overlay (name + exact rule text) over a dimmed `card_pick`."""
+    if (
+        v.dialog
+        or cp.confirm_el is None
+        or cp.confirm_el.state != "dim"
+        or cp.candidates
+        or any(e.tile_class == "card" for e in v.all("tile"))
+    ):
+        return None
+    from gk.agent import supply
+
+    titles = [
+        (el, name)
+        for el, name in supply.drink_titles([e for e in v.elements if e.kind in ("text", "button")], v.all("text"))
+        if el.state not in ("dim", "disabled")
+        and 0.45 <= el.centre[1] <= 0.78
+        and el.box[1] + el.box[3] < cp.confirm_el.box[1]
+    ]
+    if len(titles) != 1:
+        return None
+    title, name = titles[0]
+    effect = rulelang.drink_db()[name].get("source_text", [])
+    if not effect or any(e is not title and e.state == "primary" for e in v.all("button")):
+        return None
+    if not supply.drink_effects(v.all("text"), title, effect):
+        return None
+    return title, name
+
+
 def _selected_drink_receive_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
     """Verify a standalone P-drink reveal on resume against trailing `select_drink` + `受け取る` history."""
     reveal = _standalone_drink_reveal(v)
@@ -7004,6 +7034,21 @@ def scout_scene(
                                   planned_tap={"label": seen[0].text, "point": list(seen[0].centre),
                                                "reason": "advance matching earned card receipt"})
                     return result
+            if drink_overlay := _card_pick_drink_overlay(v, cp):
+                title, name = drink_overlay
+                if state is not None and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                    st.drinks.append(name)
+                result.update(
+                    screen="popup_reward",
+                    parsed={"drink": name},
+                    recommendation={"action": "dismiss_popup", "drink": name},
+                    planned_tap={
+                        "label": title.text,
+                        "point": list(title.centre),
+                        "reason": f"dismiss P-drink reveal overlay ({name})",
+                    },
+                )
+                return result
         cand_names = [c.name for c in cp.candidates]
         if linger_res := _confirmed_card_linger_result(v, st, cp, result):
             return linger_res

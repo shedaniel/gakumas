@@ -11632,3 +11632,103 @@ def test_lesson_drink_reveal_pitem_popup_split_effect_line(tmp_path: Path):
     tap_label, _why, (tx, ty) = r_resume.taps[0]
     assert tap_label == "厳選初星ブレンド"
     assert abs(tx - 0.5046) < 0.01 and abs(ty - 0.6818) < 0.01
+
+
+def test_card_pick_drink_reveal_overlay_w12_step11(tmp_path: Path):
+    """Foreground P-drink reveal (`初星ホエイプロテイン`) over a dimmed `card_pick` resolves cleanly
+    (including dropped-katakana `スルカド使用数追加+1`) and resumes without `unverified receipt`.
+
+    Uses the exact step-11 live OCR boxes from `20261218-141539-初-legend-葛城リーリヤ_白線_`.
+    """
+    def _v11(effect_text: str = "スルカド使用数追加+1") -> View:
+        return _view(
+            _el("button", "初星ホエイプロテイン", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+            _el("button", "あと1回", 0.1093, 0.8146, 0.1389, 0.025, state="dim"),
+            _el("button", "あと1回", 0.7796, 0.8146, 0.137, 0.025, state="dim"),
+            _el("button", "カード除去", 0.0778, 0.8365, 0.2037, 0.0385, state="dim"),
+            _el("button", "受け取る", 0.3222, 0.825, 0.3556, 0.0615, state="dim"),
+            _el("button", "再抽選", 0.7741, 0.8385, 0.1519, 0.0365, state="secondary"),
+            _el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1519, 0.0208),
+            _el("text", "30/45", 0.4167, 0.0375, 0.1926, 0.0323),
+            _el("text", "審查基準", 0.7833, 0.0271, 0.1204, 0.0208),
+            _el("text", "260", 0.5093, 0.0719, 0.1, 0.0302),
+            _el("text", "950", 0.7481, 0.0667, 0.063, 0.0187),
+            _el("text", "国", 0.1352, 0.7177, 0.0481, 0.0167),
+            _el("text", effect_text, 0.1759, 0.7146, 0.4259, 0.024),
+            _el("text", "おすすめ", 0.237, 0.7469, 0.137, 0.0219),
+            _el("text", "おすすめ", 0.4333, 0.749, 0.1315, 0.0208),
+            ts=300.0,
+        )
+
+    def _prior_state(run_id: str) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=run_id,
+            campaign_origin=run_id,
+            idol="i_card-kllj-3-000",
+            plan="ロジック",
+            dry_run=False,
+            week=12,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=30,
+            max_stamina=45,
+            p_points=260,
+            stats={"vo": 491, "da": 526, "vi": 1623},
+            drinks=["特製ハツボシエキス", "厳選初星ブレンド"],
+            history=[
+                {
+                    "ts": 250.0, "step": 6, "week": 12, "screen": "card_pick", "dry_run": False,
+                    "recommendation": {"pick": "ふれあい", "action": "confirm_card"},
+                    "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+                },
+                {
+                    "ts": 260.0, "step": 7, "week": 12, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "ふれあい"},
+                    "planned_tap": {"label": "ふれあい", "point": [0.5009, 0.6219]},
+                },
+                {
+                    "ts": 270.0, "step": 11, "week": 12, "screen": "card_pick", "dry_run": False,
+                    "recommendation": {"pick": None, "action": "wait_reward_tiles", "reason": "no verified skill card tile"},
+                    "planned_tap": None,
+                },
+            ],
+        )
+
+    guard = ProduceGuard()
+
+    # 1. `scout_scene` resolves both dropped-katakana (`スルカド使用数追加+1`) and exact effect text.
+    for eff in ("スルカド使用数追加+1", "スキルカード使用数追加+1"):
+        st = _prior_state("t-w12-overlay-scout")
+        rep = produce.scout_scene(_v11(eff), st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "初星ホエイプロテイン"}
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "初星ホエイプロテイン"
+        assert "初星ホエイプロテイン" in st.drinks
+
+    # 2. `_scout_live_scene` resolves the exact same anchored tap.
+    st_live = _prior_state("t-w12-overlay-live")
+    v11_drop = _v11("スルカド使用数追加+1")
+    r_live = FakeProduceRun([v11_drop], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r_live, v11_drop, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"]["action"] == "dismiss_popup"
+    assert rep_live["recommendation"]["drink"] == "初星ホエイプロテイン"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "初星ホエイプロテイン"
+
+    # 3. `produce_play` resuming from `20261218-141539`-like state dismisses cleanly (no `unverified receipt`).
+    d = tmp_path / "resume_card_pick_drink_overlay"
+    parent = _prior_state("20261218-141539-drink-overlay")
+    produce.save_run(d, parent)
+    r_resume = FakeProduceRun(
+        [v11_drop],
+        args={"dry_run": "0", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "1"},
+        data_dir=d,
+    )
+    out = asyncio.run(produce.produce_play(r_resume))
+    assert not out.startswith("stopped safely"), out
+    assert len(r_resume.taps) == 1
+    tap_label, _why, (tx, ty) = r_resume.taps[0]
+    assert tap_label == "初星ホエイプロテイン"
+    assert abs(tx - 0.50005) < 0.01 and abs(ty - 0.6818) < 0.01
