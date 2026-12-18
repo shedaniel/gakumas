@@ -11939,3 +11939,67 @@ def test_skip_dialogue_uses_moderate_settle():
     assert produce._post_tap_settle_s("dialogue", {"action": "skip_dialogue"}, {"label": "DSKIP"}) == produce.SETTLE_MODERATE_S
     assert produce._post_tap_settle_s("event_choice", {"action": "skip_dialogue"}, {"label": "SKIP"}) == produce.SETTLE_MODERATE_S
     assert produce._post_tap_settle_s("event_choice", {"action": "fast_forward"}, {"label": "早送り"}) == produce.SETTLE_DIALOGUE_S
+
+
+def test_resume_campaign_allows_post_produce_final_eval(tmp_path: Path):
+    """`resume_campaign` on a W18 final-exam run (or `post_produce=True`) resumes cleanly onto
+    `最終プロデュース評価` (`16543`, `TAPで次へ`) without `expected an in-Produce map or reward`;
+    mid-produce runs (e.g. W5) still fail closed.
+    """
+    v_eval = _view(
+        _el("text", "最終プロデュース評価", 0.20, 0.12, 0.60, 0.04),
+        _el("text", "16543", 0.35, 0.45, 0.30, 0.06),
+        _el("text", "TAPで次へ", 0.32, 0.88, 0.36, 0.03),
+        ts=500.0,
+    )
+
+    # 1. W18 final run (`20261218-152539`-like) resumes cleanly and taps `TAPで次へ`.
+    d_ok = tmp_path / "resume_final_eval_ok"
+    parent_ok = produce.ProduceState(
+        run_id="20261218-152539-final-eval",
+        campaign_origin="20261218-152539-final-eval",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        dry_run=False,
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        post_produce=False,
+        last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+        stats={"vo": 1309, "da": 832, "vi": 2820},
+        history=[{"ts": 450.0, "week": 18, "screen": "event_choice", "recommendation": {"action": "skip"}}],
+    )
+    produce.save_run(d_ok, parent_ok)
+    r_ok = FakeProduceRun(
+        [v_eval],
+        args={"dry_run": "0", "idol": parent_ok.idol, "resume_campaign": parent_ok.run_id, "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    out_ok = asyncio.run(produce.produce_play(r_ok))
+    assert not out_ok.startswith("stopped safely"), out_ok
+    assert len(r_ok.taps) == 1
+    assert r_ok.taps[0][0] == "TAPで次へ"
+
+    # 2. Negative: mid-produce W5 run still refuses `result` on resume.
+    d_mid = tmp_path / "resume_final_eval_mid"
+    parent_mid = produce.ProduceState(
+        run_id="20261218-w5-mid",
+        campaign_origin="20261218-w5-mid",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        dry_run=False,
+        week=5,
+        total_weeks=18,
+        midterm_week=10,
+        post_produce=False,
+        history=[{"ts": 450.0, "week": 5, "screen": "week_schedule"}],
+    )
+    produce.save_run(d_mid, parent_mid)
+    r_mid = FakeProduceRun(
+        [v_eval],
+        args={"dry_run": "0", "idol": parent_mid.idol, "resume_campaign": parent_mid.run_id, "max_steps": "1"},
+        data_dir=d_mid,
+    )
+    out_mid = asyncio.run(produce.produce_play(r_mid))
+    assert out_mid == "stopped safely: expected an in-Produce map or reward"
+    assert not r_mid.taps

@@ -12817,6 +12817,15 @@ async def produce_play(r: Run) -> str:
                 if dry_run:
                     return "dry_run: matching unverified reroll confirm, no cancellation sent"
                 opening = "recovered_shop"
+            if opening == "result" and not first_view.dialog and not guard.classify(first_view).dangerous:
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                    return f"stopped safely: campaign verification failed ({exc})"
+                campaign_restored = True
+                if state.post_produce or state.week >= state.total_weeks:
+                    state.post_produce = True
+                    opening = "recovered_shop"
             restored = opening in ("recovered_shop", "recovered_setup", "verified_receipt")
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"
