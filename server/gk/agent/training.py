@@ -594,7 +594,8 @@ def visit_count(state) -> int:
 def exhausted_grid(view, cs, st):
     """Both slots paid and independently confirmed, no remaining customization or other service."""
     from gk.agent import produce
-    if (view.dialog or not cs.is_tokubetsu_shido or cs.p_points!=st.p_points or cs.upgrade_el or
+    p_ok = cs.p_points == st.p_points or (cs.p_points is None and st.p_points == 0)
+    if (view.dialog or not cs.is_tokubetsu_shido or not p_ok or cs.upgrade_el or
             visit_count(st) != produce.TOKUBETSU_MAX_PER_VISIT or not cs.exit_el
             or len(st.custom_receipts) < produce.TOKUBETSU_MAX_PER_VISIT
             or any(not confirmed_copy(st, name) for name in st.custom_receipts)):

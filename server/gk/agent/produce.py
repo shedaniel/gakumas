@@ -4172,10 +4172,10 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
 
     if pending or v.dialog or any("カスタマイズ確認" in _clean(e.text) for e in v.elements):
         return wait("unresolved training dialog")
-    if cs.p_points is None:
-        return wait("unknown training balance")
     if training.exhausted_grid(v, cs, st):
         return tap(cs.exit_el, "exit", "both customizations acknowledged and no further cards available")
+    if cs.p_points is None:
+        return wait("unknown training balance")
     completed = training.completed_grid(v, cs, st)
     if not completed and (menu := training.plan_menu(v, cs, st, result, frame, deals)):
         return menu
@@ -5248,7 +5248,9 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
     """Re-read top-bar stamina with 2x/3x padded crops when map or picker OCR drops or misreads `/`."""
     reader = getattr(getattr(r, "service", None), "reader", None)
     if (v.dialog or not hasattr(r, "frame") or not reader
-            or not any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください", "受け取る"))):
+            or not any(w in e.text for e in v.elements for w in (
+                "行動を選択", "選んでください", "受け取る", "特別指導", "特别指導", "相談", "カスタマイズメニュー",
+            ))):
         return v
     ws = parse_week_status(v)
     if ws.stamina is not None and ws.max_stamina is not None:
@@ -5299,7 +5301,9 @@ async def _reread_week_p_points(r: Run, v: View) -> View:
     """Re-read top-bar P-points with 2x/3x padded crops derived from the stamina anchor when full-frame OCR drops `0`."""
     reader = getattr(getattr(r, "service", None), "reader", None)
     if (v.dialog or not hasattr(r, "frame") or not reader
-            or not any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください", "受け取る"))):
+            or not any(w in e.text for e in v.elements for w in (
+                "行動を選択", "選んでください", "受け取る", "特別指導", "特别指導", "相談", "カスタマイズメニュー",
+            ))):
         return v
     ws = parse_week_status(v)
     if ws.p_points is not None or ws.stamina is None or ws.max_stamina is None:

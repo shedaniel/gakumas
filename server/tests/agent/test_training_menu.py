@@ -667,3 +667,69 @@ def test_wrapped_training_completion_toast_with_matching_bottom_price_collects_a
         assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
         assert st_bad.p_points == 70
         assert "止められない想い+" not in st_bad.custom_receipts
+
+
+def test_exhausted_training_grid_exits_when_p_points_zero_dropped_by_ocr(tmp_path):
+    """Live regression (`20261218-123905` steps 4–7): both customizations acknowledged (`あと0枚`),
+    `st.p_points == 0`, and full-frame OCR dropped single-digit `P 0` (so `cs.p_points is None`).
+    Both `scout_scene` and `_scout_live_scene` must tap `終了` cleanly instead of stalling on
+    `unknown training balance`."""
+    from gk.agent.produce_guard import ProduceGuard
+
+    v_step7 = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.0593, 0.3865, 0.2741, 0.0708), "やる気+ P 70", "dim"),
+            El("button", (0.363, 0.3865, 0.2741, 0.0708), "好印象+ P 70", "dim"),
+            El("button", (0.3222, 0.8167, 0.3556, 0.0625), "カスタマイズ", "dim"),
+            El("button", (0.7889, 0.8177, 0.2111, 0.0604), "終了", "secondary"),
+            El("text", (0.2667, 0.1385, 0.3426, 0.024), "止められない想い+"),
+            El("text", (0.3519, 0.3573, 0.2963, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.0722, 0.4573, 0.25, 0.0177), "カスタマイズ上限"),
+            El("text", (0.3685, 0.4542, 0.2611, 0.0229), "カスタマイズ上限"),
+            El("text", (0.0833, 0.4979, 0.1667, 0.0177), "Pポイント不足"),
+            El("text", (0.2463, 0.7854, 0.5111, 0.0177), "カスタマイズ可能スキルカード あと0枚"),
+            El("tile", (0.05, 0.1417, 0.2037, 0.1146), "止められない想い", tile_class="card"),
+        ],
+        7.0,
+    )
+    v1 = {"effects": [{"kind": "value", "line": "好印象の120%分パラメータ上昇", "to": "好印象の200%分パラメータ上昇"}],
+          "source": "master", "picks": ["好印象分パラメータ+"], "pick_counts": [1, 0]}
+    v2 = {"effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+8"}],
+          "source": "master", "picks": ["好印象+"], "pick_counts": [0, 1]}
+    st = produce.ProduceState(
+        run_id="t-exhausted-p0",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=0,
+        deck=["笑顔の基本", "みんな大好き+", "止められない想い+"],
+        custom_cards={"みんな大好き+": v1, "止められない想い+": v2},
+        custom_card_slots={"みんな大好き+": [4, 6], "止められない想い+": [3, 6]},
+        custom_receipts={
+            "みんな大好き+": {"variant": v1, "slot": [4, 6], "copies": 1},
+            "止められない想い+": {"variant": v2, "slot": [3, 6], "copies": 1},
+        },
+        tokubetsu_customize_count=2,
+        history=[
+            {"ts": 1.0, "week": 9, "screen": "consult",
+             "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "みんな大好き+", "cost": 70, "balance": 70}},
+             "planned_tap": {"label": "みんな大好き+をカスタマイズしました", "point": [0.49, 0.77]}},
+            {"ts": 2.0, "week": 9, "screen": "consult",
+             "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "止められない想い+", "cost": 70, "balance": 0}},
+             "planned_tap": {"label": "止められない想い+をカスタマイズしました", "point": [0.49, 0.77]}},
+        ],
+    )
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v_step7, st, guard=guard)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "exit"
+    assert rep["planned_tap"]["label"] == "終了"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.7889 + 0.2111 / 2, 0.8177 + 0.0604 / 2])
+    assert guard.check_tap(v_step7, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    rep_live = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v_step7, st, 0, guard))
+    assert rep_live["recommendation"]["best"]["kind"] == "exit"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "終了"
