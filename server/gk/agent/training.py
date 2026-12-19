@@ -605,32 +605,60 @@ def exhausted_grid(view, cs, st):
             and not any(e.state=="primary" and norm(e.text)=="実行する" for e in view.elements))
 
 
+def occluded_customizing_card(v: View, tile: El, base_name: str, slot: list[int], st) -> str | None:
+    """Recover an upgraded card name when the カスタマイズ中 badge covers its + mark."""
+    upgraded = base_name.removesuffix("+") + "+"
+    if not confirmed_copy(st, upgraded) or st.custom_card_slots.get(upgraded) != slot:
+        return None
+    x, y, w, h = tile.box
+    has_badge = any(
+        e.kind in ("text", "button")
+        and norm(e.text) == "カスタマイズ中"
+        and x <= e.centre[0] <= x + w
+        and y <= e.centre[1] <= y + h
+        for e in v.elements
+    )
+    return upgraded if has_badge else None
+
+
 def completed_grid(view, cs, st):
-    """After the last level the completed preview stays visible above other available tiles."""
+    """After returning via 一覧に戻る, the previous card's preview stays visible above other tiles."""
     from gk.agent import produce
     from gk.exam import resolve, customs
-    if (view.dialog or not cs.is_tokubetsu_shido or not cs.customize_el or cs.customize_el.state!="dim"
-            or cs.p_points!=st.p_points or not cs.selected_name or not cs.cards):
+    if (view.dialog or not cs.is_tokubetsu_shido or cs.is_custom_picker
+            or not cs.customize_el or not cs.exit_el
+            or cs.p_points != st.p_points or not cs.selected_name or not cs.cards
+            or st.tokubetsu_target_card or st.tokubetsu_selected_slot
+            or any(norm(e.text) in ("実行する", "一覧に戻る") for e in view.all("button"))):
         return False
-    name=resolve.card_key(cs.selected_name)
-    if not confirmed_copy(st,name):
+    name = resolve.card_key(cs.selected_name)
+    last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
+    best = (last.get("recommendation") or {}).get("best") or {}
+    if (best.get("kind") != "cancel_custom_picker" or best.get("target") != name
+            or last.get("p_points") != st.p_points
+            or last.get("week") != st.week or norm(last["planned_tap"]["label"]) != "一覧に戻る"):
         return False
-    last=next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")),{})
-    best=(last.get("recommendation") or {}).get("best") or {}
-    if (best.get("kind")!="cancel_custom_picker" or best.get("target")!=name or last.get("p_points")!=st.p_points
-            or last.get("week")!=st.week or norm(last["planned_tap"]["label"])!="一覧に戻る"):
+    entry = produce._custom_entry_for_card(name, customs.master_customs())
+    headers = [e for e in view.elements if norm(e.text) == "カスタマイズメニュー"]
+    if not entry or len(headers) != 1:
         return False
-    record=st.custom_cards[name]
-    entry=produce._custom_entry_for_card(name,customs.master_customs())
-    headers=[e for e in view.elements if norm(e.text)=="カスタマイズメニュー"]
-    if not entry or len(headers)!=1 or sum(record["pick_counts"])!=entry["max"]:
-        return False
-    expected=next((v["lines"] for v in entry["variants"] if v["picks"]==record["pick_counts"]),None)
-    previews=[e for e in view.all("tile") if e.tile_class=="card" and e.centre[1]<headers[0].box[1]]
-    remaining=[int(m[1]) for e in view.elements if (m:=re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚",norm(e.text)))]
-    return bool(expected and len(previews)==1 and _preview_matches(view,previews[0],name,expected,headers[0].box[1])
-                and remaining==[produce.TOKUBETSU_MAX_PER_VISIT-visit_count(st)]
-                and sum(norm(e.text).count("カスタマイズ上限") for e in view.elements)==len(entry["options"]))
+    if name in st.custom_cards:
+        if not confirmed_copy(st, name):
+            return False
+        record = st.custom_cards[name]
+        maxed = sum(record["pick_counts"]) == entry["max"]
+        if maxed and (
+            cs.customize_el.state != "dim"
+            or sum(norm(e.text).count("カスタマイズ上限") for e in view.elements) != len(entry["options"])
+        ):
+            return False
+        expected = next((v["lines"] for v in entry["variants"] if v["picks"] == record["pick_counts"]), None)
+    else:
+        expected = entry["lines"]
+    previews = [e for e in view.all("tile") if e.tile_class == "card" and e.centre[1] < headers[0].box[1]]
+    remaining = [int(m[1]) for e in view.elements if (m := re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚", norm(e.text)))]
+    return bool(expected and len(previews) == 1 and _preview_matches(view, previews[0], name, expected, headers[0].box[1])
+                and remaining == [produce.TOKUBETSU_MAX_PER_VISIT - visit_count(st)])
 
 
 def zero_cost_glyph(frame, tile):

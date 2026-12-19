@@ -4398,11 +4398,18 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             if reading is None:
                 return wait("ambiguous training tile brightness")
             plus, shaded = reading
-            if (dim and not shaded) or (card.name.endswith("+") and not plus):
+            occluded = (
+                None if plus else training.occluded_customizing_card(
+                    v, card.el, _base_card_name(card.name), _slot_key(card.point), st,
+                )
+            )
+            if (dim and not shaded) or (card.name.endswith("+") and not plus and not occluded):
                 return wait("contradictory training tile")
             dim = shaded
             if plus:
                 card.name = _base_card_name(card.name) + "+"
+            elif occluded:
+                card.name = occluded
         audit["visible"].append(card.name)
         if card.name not in rulelang.card_db():
             return wait("unknown training card")
@@ -4566,7 +4573,7 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         return tap(upgrade, "upgrade", f"特別指導 upgrade {name}", options=actions, **details)
     if not cs.customize_el:
         return wait("missing training control")
-    if cs.customize_el.state == "primary":
+    if cs.customize_el.state == "primary" and not completed:
         if (cs.selected_name != name or (target and target != name)
                 or (st.tokubetsu_selected_slot and st.tokubetsu_selected_slot != best["slot"])
                 or not any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements)):
