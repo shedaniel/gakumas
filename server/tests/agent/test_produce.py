@@ -12470,3 +12470,156 @@ def test_w3_forced_event_upgrade_pick_without_cancel_picks_lit_card_and_confirms
     assert abs(res_sel["planned_tap"]["point"][1] - 0.905) < 1e-3
     dec_confirm = guard.check_tap(v_selected, res_sel["planned_tap"]["label"], "confirm forced upgrade")
     assert dec_confirm["decision"] == "allow", dec_confirm.get("block_reason")
+
+
+def test_popup_reward_wait_reward_transition_and_no_planned_tap_streak(tmp_path: Path, monkeypatch):
+    """Regression for live `20261219-191400` Week 4 steps 47-50:
+    1. End-of-lesson support-card stat-up banners (`ビジュアルSPレッスン終了時、ビジュアル上昇+13`
+       over `獲得アイテム` with checked tiles and no dismiss button, even with a spurious
+       top-stat `日` primary button) must return `wait_reward_transition`.
+    2. Intentional `settling` waits (`wait_reward_transition`) must NOT carry over into
+       `NO_PLANNED_TAP_MAX_STREAK=4` and trigger an immediate 1-frame abort when followed
+       by a `dismiss_popup` (`planned_tap=None`) frame before W5 `week_schedule`.
+    3. Four consecutive non-waiting `dismiss_popup` (`planned_tap=None`) frames after
+       `wait_reward_transition` must still stop safely at 4/4.
+    """
+    async def _fast_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", _fast_sleep)
+
+    def _lesson_end_stat_banner_view(ts: float) -> View:
+        return View(
+            [
+                El("icon", (0.6444, 0.1104, 0.113, 0.1187), "B"),
+                El("button", (0.1963, 0.2458, 0.0519, 0.0292), "日", "primary"),
+                El("icon", (0.237, 0.1865, 0.1222, 0.0906), "258"),
+                El("icon", (0.6315, 0.1719, 0.1741, 0.1062), "789"),
+                El("icon", (0.4574, 0.1844, 0.1259, 0.1115), "/3000"),
+                El("button", (0.037, 0.3417, 0.6315, 0.0938), "ビジュアルSPレッスン終了 時、ビジュアル上昇+13", "secondary"),
+                El("button", (0.037, 0.4448, 0.6315, 0.0927), "ビジュアルレッスン終了時、ビ ジュアル上昇+4", "secondary"),
+                El("button", (0.037, 0.5469, 0.6333, 0.0938), "ビジュアルSPレッスン終了 時、ビジュアル上昇+13", "secondary"),
+                El("text", (0.0778, 0.0385, 0.1537, 0.0208), "Vi.レッスン"),
+                El("text", (0.3981, 0.0437, 0.213, 0.0396), "45/45"),
+                El("text", (0.7833, 0.0354, 0.1241, 0.024), "審查基準"),
+                El("text", (0.4574, 0.0833, 0.1556, 0.0292), "110"),
+                El("text", (0.7481, 0.0771, 0.063, 0.0198), "300"),
+                El("text", (0.6611, 0.1281, 0.1278, 0.0302), "+30"),
+                El("text", (0.2241, 0.1531, 0.3944, 0.0979), "DD"),
+                El("text", (0.4611, 0.2437, 0.1407, 0.0333), "290"),
+                El("text", (0.2278, 0.2729, 0.1148, 0.025), "/3000"),
+                El("text", (0.6722, 0.274, 0.1148, 0.0219), "/3000"),
+                El("text", (0.1093, 0.6542, 0.2222, 0.025), "獲得アイテム"),
+                El("tile", (0.3148, 0.7042, 0.1759, 0.099), "大胆不敵", tile_class="card"),
+                El("tile", (0.1148, 0.7052, 0.1741, 0.0969), "ブーストエキス", tile_class="drink"),
+            ],
+            ts=ts,
+        )
+
+    def _card_pick_passive_toast_view(ts: float) -> View:
+        return View(
+            [
+                El("button", (0.037, 0.3417, 0.6315, 0.0938), "メンタルスキルカード獲得 時、 ビジュアル上昇+2", "secondary"),
+                El("button", (0.1093, 0.8146, 0.1389, 0.025), "あと1回", "dim"),
+                El("button", (0.0759, 0.8365, 0.2093, 0.0396), "カード除去", "dim"),
+                El("button", (0.3222, 0.825, 0.3556, 0.0615), "受け取る", "dim"),
+                El("text", (0.0778, 0.0385, 0.1537, 0.0208), "Vi.レッスン"),
+                El("text", (0.3981, 0.0437, 0.213, 0.0396), "45/45"),
+                El("tile", (0.2185, 0.6406, 0.1778, 0.1), "大胆不敵", tile_class="card"),
+                El("tile", (0.4111, 0.6406, 0.1778, 0.1), "楽観的", tile_class="card"),
+                El("tile", (0.6037, 0.6406, 0.1778, 0.1), "ハイタッチ", tile_class="card"),
+            ],
+            ts=ts,
+        )
+
+    def _unactionable_dismiss_popup_view(ts: float) -> View:
+        return View(
+            [
+                El("text", (0.0778, 0.0385, 0.1537, 0.0208), "Vi.レッスン"),
+                El("text", (0.3981, 0.0437, 0.213, 0.0396), "45/45"),
+                El("text", (0.1093, 0.50, 0.50, 0.03), "ターン開始時、集中+1"),
+                El("text", (0.1093, 0.6542, 0.2222, 0.025), "獲得アイテム"),
+                El("tile", (0.3148, 0.7042, 0.1759, 0.099), "大胆不敵", tile_class="card"),
+                El("tile", (0.1148, 0.7052, 0.1741, 0.0969), "ブーストエキス", tile_class="drink"),
+            ],
+            ts=ts,
+        )
+
+    def _w5_schedule_view(ts: float) -> View:
+        return _view(
+            _el("text", "残り13週", 0.06, 0.03, 0.18, 0.025),
+            _el("text", "45/45", 0.42, 0.04, 0.16, 0.03),
+            _el("text", "110", 0.46, 0.08, 0.10, 0.03),
+            _el("text", "258", 0.22, 0.19, 0.10, 0.03),
+            _el("text", "290", 0.45, 0.19, 0.10, 0.03),
+            _el("text", "789", 0.68, 0.19, 0.10, 0.03),
+            _el("button", "ボーカルレッスン", 0.08, 0.68, 0.25, 0.10, state="secondary"),
+            _el("button", "ビジュアルレッスン", 0.37, 0.68, 0.25, 0.10, state="secondary"),
+            _el("button", "休む", 0.66, 0.68, 0.25, 0.10, state="secondary"),
+            ts=ts,
+        )
+
+    # 1. Exact scene-098 end-of-lesson support-card stat-up banner returns wait_reward_transition.
+    rep_banner = produce.scout_scene(_lesson_end_stat_banner_view(6000.0), guard=ProduceGuard())
+    assert rep_banner["screen"] == "popup_reward"
+    assert rep_banner["recommendation"]["action"] == "wait_reward_transition"
+    assert rep_banner["recommendation"]["reason"] == "end-of-lesson support stat-up banner"
+    assert rep_banner["planned_tap"] is None
+
+    # Sanity check: _unactionable_dismiss_popup_view produces dismiss_popup with planned_tap=None.
+    rep_dismiss = produce.scout_scene(_unactionable_dismiss_popup_view(6001.0), guard=ProduceGuard())
+    assert rep_dismiss["screen"] == "popup_reward"
+    assert rep_dismiss["recommendation"]["action"] == "dismiss_popup"
+    assert rep_dismiss["planned_tap"] is None
+
+    # 2. 3x wait_reward_transition + 1x dismiss_popup(planned_tap=None) + W5 week_schedule
+    #    must NOT abort on step 4 and must proceed to tap W5 week_schedule.
+    frames_ok = [
+        _card_pick_passive_toast_view(6100.0),
+        _card_pick_passive_toast_view(6101.0),
+        _card_pick_passive_toast_view(6102.0),
+        _unactionable_dismiss_popup_view(6103.0),
+        _w5_schedule_view(6104.0),
+    ]
+    run_ok = FakeProduceRun(
+        frames_ok,
+        args={"dry_run": "0", "max_steps": "5"},
+        data_dir=tmp_path / "wait_then_w5",
+    )
+    summary_ok = asyncio.run(produce.produce_play(run_ok))
+    assert not summary_ok.startswith("stopped safely")
+    assert len(run_ok.taps) == 1
+    saved_ok = json.loads(next((tmp_path / "wait_then_w5" / "produce" / "runs").glob("*.json")).read_text())
+    assert len(saved_ok["history"]) == 5
+    assert [ev["recommendation"]["action"] for ev in saved_ok["history"][:4]] == [
+        "wait_reward_transition",
+        "wait_reward_transition",
+        "wait_reward_transition",
+        "dismiss_popup",
+    ]
+    assert saved_ok["history"][4]["screen"] == "week_schedule"
+    assert saved_ok["history"][4]["planned_tap"] is not None
+
+    # 3. 3x wait_reward_transition + 4x consecutive dismiss_popup(planned_tap=None)
+    #    must still stop safely after 4 non-waiting frames (step 7, not step 4).
+    frames_stop = [
+        _card_pick_passive_toast_view(6200.0),
+        _card_pick_passive_toast_view(6201.0),
+        _card_pick_passive_toast_view(6202.0),
+        _unactionable_dismiss_popup_view(6203.0),
+        _unactionable_dismiss_popup_view(6204.0),
+        _unactionable_dismiss_popup_view(6205.0),
+        _unactionable_dismiss_popup_view(6206.0),
+        _unactionable_dismiss_popup_view(6207.0),
+    ]
+    run_stop = FakeProduceRun(
+        frames_stop,
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "wait_then_stop",
+    )
+    summary_stop = asyncio.run(produce.produce_play(run_stop))
+    assert summary_stop == "stopped safely: screen=popup_reward had no planned tap 4 times"
+    assert run_stop.taps == []
+    saved_stop = json.loads(next((tmp_path / "wait_then_stop" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved_stop["status"] == "stopped"
+    assert len(saved_stop["history"]) == 7

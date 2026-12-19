@@ -8691,11 +8691,33 @@ def scout_scene(
                                      "reason": f"dismiss reward popup ({cue})"}
             _apply_card_popup_grant()
             return result
-        if is_passive_trigger_toast:
+        is_lesson_end_stat_toast = (
+            pitem_name is None
+            and card_popup_name is None
+            and tap_next_el is None
+            and not v.dialog
+            and not _is_blocked_reward_view(v)
+            and any(_clean(e.text) == "獲得アイテム" for e in v.elements if e.kind in ("text", "button"))
+            and any(
+                ("レッスン終了時" in _clean(e.text) or "試験終了時" in _clean(e.text))
+                and ("上昇" in _clean(e.text) or "回復" in _clean(e.text))
+                for e in v.elements
+                if e.kind in ("text", "button")
+            )
+            and not any(
+                e.state == "primary" and e.centre[1] >= 0.70
+                for e in v.all("button")
+            )
+        )
+        if is_passive_trigger_toast or is_lesson_end_stat_toast:
             result["recommendation"] = {
                 "action": "wait_reward_transition",
                 "cues": list(info.cues),
-                "reason": "passive P-item trigger toast",
+                "reason": (
+                    "passive P-item trigger toast"
+                    if is_passive_trigger_toast
+                    else "end-of-lesson support stat-up banner"
+                ),
             }
             result["planned_tap"] = None
         return result
@@ -12976,6 +12998,7 @@ async def produce_play(r: Run) -> str:
     loading_streak = 0
     result_wait_streak = 0
     no_tap_streak = 0
+    settling_streak = 0
     unexpected_lobby_streak = 0
     supply_gift_streak = 0
     comm_retry_streak = 0
@@ -13276,6 +13299,7 @@ async def produce_play(r: Run) -> str:
                     event["lesson_clear_hints"] = hints
                 result_wait_streak = 0
                 no_tap_streak = 0
+                settling_streak = 0
                 is_post_produce_reveal = state.post_produce and not dry_run
                 is_blank_or_loading = _is_loading_or_transition_scene(
                     v,
@@ -13357,6 +13381,7 @@ async def produce_play(r: Run) -> str:
             if screen == "lesson_or_exam":
                 loading_streak = 0
                 no_tap_streak = 0
+                settling_streak = 0
                 supply_gift_streak = 0
                 recent_strict_actions.clear()
                 recent_coarse_actions.clear()
@@ -13425,6 +13450,7 @@ async def produce_play(r: Run) -> str:
 
             if not dry_run and screen in ("result", "setup_modal") and _is_post_produce_memory_screen(v, report):
                 no_tap_streak = 0
+                settling_streak = 0
                 supply_gift_streak = 0
                 result_wait_streak = 0
                 state.clear_consult_visit()
@@ -13513,6 +13539,7 @@ async def produce_play(r: Run) -> str:
             if screen == "result":
                 loading_streak = 0
                 no_tap_streak = 0
+                settling_streak = 0
                 supply_gift_streak = 0
                 state.clear_consult_visit()
                 state.post_produce = True
@@ -13694,6 +13721,7 @@ async def produce_play(r: Run) -> str:
             if planned is not None:
                 loading_streak = 0
                 no_tap_streak = 0
+                settling_streak = 0
                 if not dry_run:
                     pt = planned.get("point") or [0.5, 0.5]
                     label_raw = str(planned.get("label") or "")
@@ -14034,6 +14062,7 @@ async def produce_play(r: Run) -> str:
                     and _has_loading_text(v)
                 ):
                     no_tap_streak = 0
+                    settling_streak = 0
                     loading_streak += 1
                     limit = UNKNOWN_LOADING_MAX_RETRIES
                     event["wait_kind"] = "loading_overlay"
@@ -14107,9 +14136,9 @@ async def produce_play(r: Run) -> str:
                     return msg
                 if rec_action in _NO_TAP_INTENTIONAL_ACTIONS:
                     no_tap_streak = 0
+                    settling_streak = 0
                     await r.step(f"step {step_idx}: screen={screen} has no planned tap ({rec_action})")
                 else:
-                    no_tap_streak += 1
                     activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
                     # A submitted action that is still settling is not a new
                     # decision. Re-read without reissuing its input.
@@ -14124,16 +14153,20 @@ async def produce_play(r: Run) -> str:
                         screen == "popup_reward"
                         and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))
                     )
-                    limit = (
-                        UNKNOWN_HUD_MAX_RETRIES
-                        if activity_wait or settling or supply_entry_wait
-                        else NO_PLANNED_TAP_MAX_STREAK
-                    )
+                    is_wait_no_tap = activity_wait or settling or supply_entry_wait
+                    if is_wait_no_tap:
+                        settling_streak += 1
+                        streak = settling_streak
+                        limit = UNKNOWN_HUD_MAX_RETRIES
+                    else:
+                        no_tap_streak += 1
+                        streak = no_tap_streak
+                        limit = NO_PLANNED_TAP_MAX_STREAK
                     await r.step(
                         f"step {step_idx}: screen={screen} has no planned tap "
-                        f"({no_tap_streak}/{limit})"
+                        f"({streak}/{limit})"
                     )
-                    if no_tap_streak >= limit:
+                    if streak >= limit:
                         state.status = "stopped"
                         state.history.append(event)
                         state.guard_audit = list(guard.audit_log)
