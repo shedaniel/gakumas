@@ -302,6 +302,9 @@ const DESTRUCTIVE_EXACT: &[&str] = &[
     "引き継ぎ解除",
     "おまかせ編成",
     "お仕事短縮",
+    "リタイア確認",
+    "リタイアしますか",
+    "プロデュースをリタイア",
 ];
 
 /// Scoped destructive pairs across separate OCR elements on the same screen.
@@ -366,6 +369,7 @@ const ALWAYS_FORBIDDEN_LABELS: &[&str] = &[
     "あきらめる",
     "プロデュース中断",
     "中断する",
+    "リタイア",
 ];
 
 /// Home screen chrome detection & passive-element exemptions.
@@ -511,6 +515,7 @@ const CAUTION_KEYWORDS: &[&str] = &[
     "再挑戦",
     "あきらめる",
     "プロデュース中断",
+    "リタイア",
     "引き直す",
     "マニー",
     "コイン",
@@ -670,6 +675,43 @@ const MEMORY_PHOTO_SAVE_DISQUALIFIERS: &[&str] = &[
     "メモリー売却",
     "ジュエル",
     "購入",
+];
+
+/// Disqualifiers that must NEVER appear on a verified `プロデュース再開` modal.
+const PRODUCE_RESUME_MODAL_DISQUALIFIERS: &[&str] = &[
+    "リタイア確認",
+    "リタイアしますか",
+    "プロデュースをリタイア",
+    "あきらめる",
+    "あきらめ",
+    "プロデュース中断",
+    "中断確認",
+    "プロデュースデータの破棄",
+    "プロデュースデータを破棄",
+    "データを破棄して",
+    "破棄しますか",
+    "アカウント",
+    "データ削除",
+    "データ初期化",
+    "引き継ぎ",
+    "退会",
+    "メモリー",
+    "サポート",
+    "ピース",
+    "売却",
+    "変換",
+    "一括",
+    "ジュエル",
+    "課金",
+    "有償",
+    "決済",
+    "購入",
+    "ショップ",
+    "ガシャ",
+    "ガチャ",
+    "AP回復",
+    "AP不足",
+    "スタミナ回復",
 ];
 
 // ───────────────────────────── OCR + NFKC normalization ─────────────────────────────
@@ -1789,6 +1831,33 @@ fn is_exempt_photo_delete_notice(it: &NormItem<'_>, memory_photo_save: bool) -> 
             .any(|v| it.norm_text.contains(v))
 }
 
+fn is_produce_resume_modal(items: &[NormItem<'_>], joined: &str) -> bool {
+    let has_header = items.iter().any(|it| it.norm_text == "プロデュース再開");
+    let has_resume_btn = items
+        .iter()
+        .any(|it| it.norm_text == "再開する" || it.norm_text == "✓再開する");
+    let has_cancel_btn = items.iter().any(|it| it.norm_text.contains("キャンセル"));
+    has_header
+        && has_resume_btn
+        && has_cancel_btn
+        && !PRODUCE_RESUME_MODAL_DISQUALIFIERS
+            .iter()
+            .any(|bad| joined.contains(bad))
+}
+
+fn is_exempt_resume_suspend_data_notice(it: &NormItem<'_>, produce_resume_modal: bool) -> bool {
+    if !produce_resume_modal || it.kind == "button" {
+        return false;
+    }
+    let nt = it.norm_text.as_str();
+    nt.contains("中断データ")
+        && nt.contains("再開")
+        && nt.contains("破棄されます")
+        && !["削除", "変換", "売却", "初期化"]
+            .iter()
+            .any(|v| nt.contains(v))
+}
+
 fn is_bottom_next_button(it: &NormItem<'_>) -> bool {
     if it.kind != "button" || it.norm_text != "次へ" {
         return false;
@@ -1965,6 +2034,7 @@ fn classify_prepared(
     let in_consult = detect_consult_shop(items, dialog_indices, &joined);
     let is_home = detect_home_screen(items, dialog_indices);
     let memory_photo_save = is_memory_photo_save_confirm(&joined);
+    let produce_resume_modal = is_produce_resume_modal(items, &joined);
     let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);
     let step1_idol = is_step1_idol_select_screen(items, dialog_indices, &joined);
 
@@ -2113,6 +2183,7 @@ fn classify_prepared(
         .find(|it| DESTRUCTIVE_SUBJECTS.iter().any(|s| it.norm_text.contains(s)));
     let has_destructive_verb = items.iter().find(|it| {
         !is_exempt_photo_delete_notice(it, memory_photo_save)
+            && !is_exempt_resume_suspend_data_notice(it, produce_resume_modal)
             && !is_passive_generated_memory_convert(it, generated_memory_detail)
             && DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v))
     });

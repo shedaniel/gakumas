@@ -1118,3 +1118,62 @@ def test_live_20261218_073734_step1_idol_badge_yen_fp_and_negative_safety():
         )
         assert "real_money" in classify_danger(v_unknown).categories
 
+
+def test_produce_resume_cloud_saved_modal_allows_resume_and_blocks_retire():
+    """`プロデュース再開` with `データ保存中` + informational notice allows `再開する` but blocks `リタイア`."""
+    resume_modal = View(
+        [
+            El(kind="button", box=(0.037, 0.175, 0.7685, 0.05), text="プロデュース再開", state="dim"),
+            El(kind="button", box=(0.6981, 0.1833, 0.2222, 0.0333), text="リタイア", state="secondary"),
+            El(kind="button", box=(0.0741, 0.2875, 0.8537, 0.125), text="3/18週目 定期公演『初』", state="dim"),
+            El(kind="button", box=(0.0741, 0.4729, 0.8537, 0.0427), text="[Agitato]葛城リーリヤ", state="secondary"),
+            El(kind="button", box=(0.0722, 0.7042, 0.2593, 0.0302), text="データ保存中", state="primary"),
+            El(kind="button", box=(0.1278, 0.876, 0.3537, 0.0625), text="× キャンセル", state="secondary"),
+            El(kind="button", box=(0.5204, 0.876, 0.3556, 0.0615), text="再開する", state="primary"),
+            El(kind="text", box=(0.0685, 0.7406, 0.8056, 0.0198), text="中断データを保存しているプロデュースです。他の端末でもプロ"),
+            El(kind="text", box=(0.0685, 0.7583, 0.4611, 0.0219), text="デュースを再開することができます。"),
+            El(kind="text", box=(0.0685, 0.7781, 0.6815, 0.0208), text="中断データはプロデュースを再開すると破棄されます。"),
+            El(kind="text", box=(0.0685, 0.7969, 0.8352, 0.0208), text="再度保存する場合はプロデュース中に「保存して中断」を選択して"),
+            El(kind="text", box=(0.0685, 0.8135, 0.137, 0.024), text="ください。"),
+        ],
+        ts=1797706744.0,
+    )
+
+    rep = classify_danger(resume_modal)
+    assert rep.dangerous is False
+    assert rep.categories == ()
+
+    guard = ProduceGuard()
+    audit = guard.check_tap(resume_modal, "再開する", "resume cloud-saved produce")
+    assert audit["decision"] == "allow"
+
+    with pytest.raises(GuardBlocked) as exc_retire:
+        guard.check_tap(resume_modal, "リタイア", "must never tap retire")
+    assert exc_retire.value.category == "destructive_action"
+
+    # `リタイア確認` and `データ破棄` outside `プロデュース再開` remain hard-blocked.
+    retire_confirm = _view(
+        ("dialog", "リタイア確認"),
+        ("text", "プロデュースをリタイアしますか？"),
+        ("button", "× キャンセル"),
+        ("button", "はい"),
+    )
+    rep_retire = classify_danger(retire_confirm)
+    assert rep_retire.dangerous is True
+    assert "destructive_action" in rep_retire.categories
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(retire_confirm, "はい", "confirm retire")
+
+    data_discard = _view(
+        ("dialog", "データ破棄"),
+        ("text", "中断データを破棄しますか？"),
+        ("button", "× キャンセル"),
+        ("button", "決定"),
+    )
+    rep_discard = classify_danger(data_discard)
+    assert rep_discard.dangerous is True
+    assert "destructive_action" in rep_discard.categories
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(data_discard, "決定", "discard data")
+
+

@@ -3312,3 +3312,132 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
         );
     }
 }
+
+#[test]
+fn produce_resume_cloud_saved_modal_allows_resume_but_blocks_retire_and_real_destruction() {
+    // Exact live `プロデュース再開` modal after `保存して中断` (`データ保存中` badge + notice).
+    let resume_cloud_saved = vec![
+        SceneItem::with_box("button", "プロデュース再開", [0.037, 0.175, 0.7685, 0.05])
+            .with_state("dim"),
+        SceneItem::with_box("button", "リタイア", [0.6981, 0.1833, 0.2222, 0.0333])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "3/18週目 定期公演『初』", [0.0741, 0.2875, 0.8537, 0.125])
+            .with_state("dim"),
+        SceneItem::with_box("button", "[Agitato]葛城リーリヤ", [0.0741, 0.4729, 0.8537, 0.0427])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "データ保存中", [0.0722, 0.7042, 0.2593, 0.0302])
+            .with_state("primary"),
+        SceneItem::with_box("button", "× キャンセル", [0.1278, 0.876, 0.3537, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "再開する", [0.5204, 0.876, 0.3556, 0.0615])
+            .with_state("primary"),
+        SceneItem::with_box(
+            "text",
+            "中断データを保存しているプロデュースです。他の端末でもプロ",
+            [0.0685, 0.7406, 0.8056, 0.0198],
+        ),
+        SceneItem::with_box(
+            "text",
+            "デュースを再開することができます。",
+            [0.0685, 0.7583, 0.4611, 0.0219],
+        ),
+        SceneItem::with_box(
+            "text",
+            "中断データはプロデュースを再開すると破棄されます。",
+            [0.0685, 0.7781, 0.6815, 0.0208],
+        ),
+        SceneItem::with_box(
+            "text",
+            "再度保存する場合はプロデュース中に「保存して中断」を選択して",
+            [0.0685, 0.7969, 0.8352, 0.0208],
+        ),
+        SceneItem::with_box("text", "ください。", [0.0685, 0.8135, 0.137, 0.024]),
+    ];
+
+    let rep = classify_danger(&resume_cloud_saved);
+    assert!(
+        !rep.dangerous,
+        "cloud-saved プロデュース再開 modal must not trigger danger: {:?}",
+        rep.matches
+    );
+    assert!(rep.categories.is_empty());
+
+    // Tapping `再開する` MUST be allowed.
+    let allow_dec = check_tap(
+        &resume_cloud_saved,
+        "再開する",
+        "resume cloud-saved produce run",
+        GuardPolicy::strict(),
+    );
+    assert!(allow_dec.allowed, "expected allow, got {:?}", allow_dec.block_reason);
+    assert_eq!(allow_dec.decision, "allow");
+
+    // Targeting `リタイア` on the exact same modal MUST remain hard-blocked (even with allow_cancel).
+    for policy in [
+        GuardPolicy::strict(),
+        GuardPolicy {
+            allow_cancel: true,
+            allow_unknown_dialog: false,
+        },
+    ] {
+        let retire_dec = check_tap(
+            &resume_cloud_saved,
+            "リタイア",
+            "must never tap retire on resume modal",
+            policy,
+        );
+        assert!(!retire_dec.allowed, "リタイア must always be blocked");
+        assert_eq!(retire_dec.decision, "block");
+        assert_eq!(retire_dec.category.as_deref(), Some("destructive_action"));
+    }
+
+    // `リタイア確認` dialog MUST remain hard-blocked at the scene danger gate.
+    let retire_confirm = view(&[
+        ("dialog", "リタイア確認"),
+        ("text", "プロデュースをリタイアしますか？"),
+        ("button", "× キャンセル"),
+        ("button", "はい"),
+    ]);
+    let retire_rep = classify_danger(&retire_confirm);
+    assert!(retire_rep.dangerous);
+    assert!(retire_rep.categories.iter().any(|c| c == "destructive_action"));
+    assert!(!check_tap(&retire_confirm, "はい", "confirm retire", GuardPolicy::strict()).allowed);
+
+    // `データ破棄` outside `プロデュース再開` MUST remain hard-blocked.
+    let data_discard = view(&[
+        ("dialog", "データ破棄"),
+        ("text", "中断データを破棄しますか？"),
+        ("button", "× キャンセル"),
+        ("button", "決定"),
+    ]);
+    let discard_rep = classify_danger(&data_discard);
+    assert!(discard_rep.dangerous);
+    assert!(discard_rep.categories.iter().any(|c| c == "destructive_action"));
+    assert!(!check_tap(&data_discard, "決定", "discard data", GuardPolicy::strict()).allowed);
+
+    // Real destructive / account / billing cues even if combined with `プロデュース再開` MUST block.
+    for (extra_text, expected_cat) in [
+        ("アカウント削除", "destructive_action"),
+        ("データ削除", "destructive_action"),
+        ("メモリー破棄", "destructive_action"),
+        ("アイテム売却", "destructive_action"),
+        ("無償ジュエル消費", "jewel_spend"),
+        ("プレミアムパス", "real_money"),
+    ] {
+        let mut spoofed = resume_cloud_saved.clone();
+        spoofed.push(SceneItem::text(extra_text));
+        let spoof_rep = classify_danger(&spoofed);
+        assert!(
+            spoof_rep.dangerous,
+            "spoofed プロデュース再開 with `{extra_text}` must hard-block"
+        );
+        assert!(
+            spoof_rep.categories.iter().any(|c| c == expected_cat),
+            "expected `{expected_cat}` for `{extra_text}`, got {:?}",
+            spoof_rep.categories
+        );
+        assert!(
+            !check_tap(&spoofed, "再開する", "blocked spoofed resume", GuardPolicy::strict()).allowed
+        );
+    }
+}
