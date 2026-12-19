@@ -10923,6 +10923,7 @@ _LOADING_OR_NETWORK_MARKERS: tuple[str, ...] = (
     "移動中",
     "通信中",
 )
+_TRUNCATED_LOADING_LABELS: frozenset[str] = frozenset({"動中", "移中", "移動"})
 _SYSTEM_INTERRUPT_MARKERS: tuple[str, ...] = (
     "データ更新",
     "デタ更新",
@@ -11076,6 +11077,12 @@ def _text_has_loading_marker(text: str) -> bool:
     return bool(upper) and any(tok in upper for tok in _LOADING_OR_NETWORK_MARKERS)
 
 
+def _is_truncated_loading_label(text: str) -> bool:
+    """Return True for OCR-truncated `移動中` pill labels (`動中`, `移中`, `移動`) with optional trailing dots."""
+    compact = re.sub(r"\s+", "", _clean(text)).rstrip(".・…。")
+    return compact in _TRUNCATED_LOADING_LABELS
+
+
 def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = True) -> bool:
     """Return True when `v` is an empty/black-fade loading screen or non-interactive transition frame.
 
@@ -11104,6 +11111,19 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
             or _is_transition_art_text(e.text)
             for e in remaining
             if e.kind == "button"
+        )
+    if include_loading_text and any(_is_truncated_loading_label(e.text) for e in remaining):
+        return all(
+            _is_truncated_loading_label(e.text)
+            or (
+                e.kind != "button"
+                and (
+                    not _clean(e.text)
+                    or _is_transition_art_text(e.text)
+                    or _is_loading_emblem_text(_clean(e.text))
+                )
+            )
+            for e in remaining
         )
     if any(e.kind == "button" for e in remaining):
         return False
