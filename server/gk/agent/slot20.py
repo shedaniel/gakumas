@@ -546,18 +546,24 @@ def choose_challenge_items(owned: list[str], recommended: list[str], stat_order:
 
 # Support / memory pickers
 PAGE_RE = re.compile(r"^([12])[/／1l|I]([12])$")
+PAGE_STRICT_RE = re.compile(r"^([12])[/／]([12])$")
 
 
 def page_indicator(scene: dict) -> E | None:
     """The header's page indicator (「1/2」, OCR 「212」), centred under the header: anchors the list band and
     the page arrows. Prefers a `text` element; falls back to an `icon`/`button` wrapper (whose box can extend
-    upward over empty header space while its bottom edge `y1` still hugs the `1/2` label)."""
-    found = [e for e in els(scene, ("text",)) if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and e.cy < 0.6]
+    upward over empty header space while its bottom edge `y1` still hugs the `1/2` label). Restricted below the
+    top stat bar (`y > 0.25`) and prefers an explicit `/` over OCR-confused digits so a Dance stat like `212`
+    cannot masquerade as `2/2`."""
+    found = [e for e in els(scene, ("text",))
+             if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and 0.25 < e.cy < 0.6]
     if found:
-        return first(found)
+        strict = [e for e in found if PAGE_STRICT_RE.match(_n(e.text))]
+        return first(strict or found)
     fallback = [e for e in els(scene, ("icon", "button"))
-                if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and e.y1 < 0.6]
-    pi = first(fallback)
+                if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and 0.25 < e.y1 < 0.6]
+    strict_fb = [e for e in fallback if PAGE_STRICT_RE.match(_n(e.text))]
+    pi = first(strict_fb or fallback)
     if pi is None:
         return None
     x0, y0, x1, y1 = pi.x0, pi.y0, pi.x1, pi.y1

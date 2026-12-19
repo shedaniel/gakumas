@@ -525,3 +525,67 @@ def test_resume_from_icon_page_indicator_memory_picker():
     tap = rep["planned_tap"]
     assert tap is not None and "キャンセル" in tap["label"]
     assert 0.25 < tap["point"][0] < 0.36 and 0.87 < tap["point"][1] < 0.94
+
+
+# ── 2026-12-19 DMM/x11 regression: top-bar Dance stat '212' masquerading as page_indicator '2/2' ──
+
+# Exact perception elements from run 20261219-092150-初-legend-葛城リーリヤ_Agitato_ after opening memory3.
+_X11_MEMORY_PICKER_STAT_212 = {
+    "ts": 1797672457.8,
+    "elements": [
+        {"kind": "text", "text": "ボーカル", "box": [0.200, 0.024, 0.126, 0.021], "state": ""},
+        {"kind": "text", "text": "ダンス", "box": [0.411, 0.025, 0.091, 0.019], "state": ""},
+        {"kind": "text", "text": "ビジュアル", "box": [0.580, 0.026, 0.140, 0.018], "state": ""},
+        {"kind": "text", "text": "162", "box": [0.215, 0.040, 0.096, 0.027], "state": ""},
+        {"kind": "text", "text": "212", "box": [0.4056, 0.0396, 0.100, 0.0271], "state": ""},
+        {"kind": "text", "text": "316", "box": [0.596, 0.036, 0.104, 0.033], "state": ""},
+        {"kind": "text", "text": "獲得可能スキルカード", "box": [0.061, 0.141, 0.337, 0.020], "state": ""},
+        {"kind": "text", "text": "開始時に獲得", "box": [0.420, 0.142, 0.197, 0.025], "state": ""},
+        {"kind": "text", "text": "みんな大好き+", "box": [0.276, 0.173, 0.267, 0.025], "state": ""},
+        {"kind": "button", "text": "ロジックのみ", "box": [0.333, 0.213, 0.226, 0.026], "state": "dim"},
+        {"kind": "button", "text": "プラン不一致", "box": [0.063, 0.294, 0.200, 0.025], "state": "primary"},
+        {"kind": "text", "text": "1/2", "box": [0.4481, 0.400, 0.1037, 0.0312], "state": ""},
+        {"kind": "text", "text": "プラン適正", "box": [0.793, 0.6865, 0.159, 0.0255], "state": ""},
+        {"kind": "text", "text": "編成詳細", "box": [0.115, 0.722, 0.148, 0.028], "state": ""},
+        {"kind": "button", "text": "本日残り3回 所持メモリ レンタル", "box": [0.074, 0.779, 0.852, 0.059], "state": "secondary"},
+        {"kind": "button", "text": "メキャンセル", "box": [0.128, 0.875, 0.354, 0.063], "state": "secondary"},
+        {"kind": "text", "text": "決定", "box": [0.678, 0.891, 0.094, 0.031], "state": ""},
+    ],
+}
+
+
+def test_page_indicator_ignores_top_bar_dance_stat_212():
+    pi = z.page_indicator(_X11_MEMORY_PICKER_STAT_212)
+    assert pi is not None and pi.text == "1/2"
+    assert pi.y1 == pytest.approx(0.4312)
+    band = z.list_band(_X11_MEMORY_PICKER_STAT_212)
+    assert band == pytest.approx((0.4312, 0.6865))
+    assert len(z.grid_tiles(frame("memory-picker"), band)) == 6
+    # Clean cancel + resume via scout_scene.
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    rep = produce.scout_scene(_X11_MEMORY_PICKER_STAT_212, state=st, guard=ProduceGuard())
+    assert rep["screen"] == "setup_wizard" and rep["parsed"]["step"] == "memory_picker"
+    assert rep["recommendation"]["action"] == "cancel_setup_picker"
+    assert rep["planned_tap"] is not None and "キャンセル" in rep["planned_tap"]["label"]
+
+
+def test_page_indicator_ignores_stat_212_on_page2_and_prefers_explicit_slash():
+    # On page 2 where OCR reads '2/2' as '212', the top-bar Dance stat '212' (y=0.04) is still ignored.
+    page2 = scene("memory-picker-page2")
+    page2["elements"] = [
+        {"kind": "text", "text": "212", "box": [0.4056, 0.0396, 0.100, 0.0271], "state": ""},
+        *page2["elements"],
+    ]
+    pi = z.page_indicator(page2)
+    assert pi is not None and pi.text == "212" and pi.cy > 0.35
+
+    # Even inside the y>0.25 region, an explicit '1/2' beats a fuzzy all-digit '212'.
+    mixed = {
+        "ts": 1.0,
+        "elements": [
+            {"kind": "text", "text": "212", "box": [0.44, 0.28, 0.10, 0.03], "state": ""},
+            {"kind": "text", "text": "1/2", "box": [0.448, 0.40, 0.104, 0.031], "state": ""},
+        ],
+    }
+    pi_mixed = z.page_indicator(mixed)
+    assert pi_mixed is not None and pi_mixed.text == "1/2"
