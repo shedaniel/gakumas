@@ -805,7 +805,28 @@ def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | 
     next_el = next((e for e in action_els if _clean(e.text) == "次へ"), None)
     detail_el = next((e for e in action_els if "編成詳細" in _clean(e.text)), None)
 
-    ref_right = plan_el.centre[0] if plan_el is not None else (next_el.centre[0] if next_el is not None else None)
+    ref_left = (
+        ichiran_el.box[0] + 0.5 * ichiran_el.box[2]
+        if ichiran_el is not None
+        else (
+            ikusei_el.box[0] + 0.35 * ikusei_el.box[2]
+            if ikusei_el is not None
+            else None
+        )
+    )
+    ref_right = (
+        plan_el.centre[0]
+        if plan_el is not None
+        else (
+            next_el.centre[0]
+            if next_el is not None
+            else (
+                0.5 * (ikusei_el.centre[0] + detail_el.centre[0])
+                if ikusei_el is not None and detail_el is not None
+                else None
+            )
+        )
+    )
     strip_tiles = [
         e for e in v.elements
         if e.kind == "tile"
@@ -813,6 +834,7 @@ def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | 
         and e.box[1] + e.box[3] <= bot_y + 0.02
         and e.box[2] >= 0.15
         and e.box[3] >= 0.08
+        and (ref_left is None or e.box[0] >= ref_left)
         and (ref_right is None or e.centre[0] < ref_right)
     ]
     selected_tile: El | None = None
@@ -823,32 +845,31 @@ def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | 
         if ordered[0].box[2] * ordered[0].box[3] >= 1.25 * (ordered[1].box[2] * ordered[1].box[3]):
             selected_tile = ordered[0]
 
+    candidates: list[tuple[float, float]] = []
     if selected_tile is not None:
         tx, ty, tw, th = selected_tile.box
-        y = ty + 0.45 * th
-        x = (tx - 0.35 * tw) if prev else (tx + tw + 0.35 * tw)
-    else:
-        y = top_y + 0.45 * band_h
-        if prev:
-            if ichiran_el is not None:
-                x = ichiran_el.box[0] + 0.75 * ichiran_el.box[2]
-            elif ikusei_el is not None:
-                x = ikusei_el.box[0] + 0.35 * ikusei_el.box[2]
-            else:
-                return None
-        else:
-            if plan_el is not None:
-                x = plan_el.centre[0]
-            elif next_el is not None:
-                x = next_el.centre[0]
-            elif ikusei_el is not None and detail_el is not None:
-                x = 0.5 * (ikusei_el.centre[0] + detail_el.centre[0])
-            else:
-                return None
+        tile_y = ty + 0.45 * th
+        tile_x = (tx - 0.35 * tw) if prev else (tx + tw + 0.35 * tw)
+        candidates.append((tile_x, tile_y))
 
-    if not (0.06 < x < 0.94 and top_y < y < bot_y):
-        return None
-    return (round(x, 4), round(y, 4))
+    ocr_y = top_y + 0.45 * band_h
+    if prev:
+        if ichiran_el is not None:
+            candidates.append((ichiran_el.box[0] + 0.75 * ichiran_el.box[2], ocr_y))
+        if ikusei_el is not None:
+            candidates.append((ikusei_el.box[0] + 0.35 * ikusei_el.box[2], ocr_y))
+    else:
+        if plan_el is not None:
+            candidates.append((plan_el.centre[0], ocr_y))
+        if next_el is not None:
+            candidates.append((next_el.centre[0], ocr_y))
+        if ikusei_el is not None and detail_el is not None:
+            candidates.append((0.5 * (ikusei_el.centre[0] + detail_el.centre[0]), ocr_y))
+
+    for x, y in candidates:
+        if 0.06 < x < 0.94 and top_y < y < bot_y:
+            return (round(x, 4), round(y, 4))
+    return None
 
 
 def _preset_swipe(v: View, is_mem: bool, *, prev: bool) -> tuple[tuple[float, float], tuple[float, float]] | None:

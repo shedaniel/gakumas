@@ -7703,6 +7703,65 @@ def test_step1_idol_missing_anchors_waits_without_false_exhaustion():
     assert rep_ok["planned_tap"]["point"] == pytest.approx([0.5281, 0.6895], abs=1e-3)
 
 
+def test_step1_idol_carousel_anchors_without_next_and_with_edge_tile():
+    """Live regression (`20261219-081714` step 55, `[見て] 有村麻央`): when sparkles drop `次へ`,
+    icon-prefixed `只一覧` / `国 編成詳細` + `プランALL` / `特訓段階` / `育成情報` must still resolve
+    both `prev_idol` and `next_idol` cleanly—including when a left-edge strip tile or narrow `只一覧`
+    box would otherwise push the first candidate out of bounds."""
+    base_els = [
+        _el("text", "1.アイドル選択", 0.0296, 0.0271, 0.1981, 0.0208),
+        _el("text", "[見て]", 0.8148, 0.0490, 0.1556, 0.0281),
+        _el("text", "有村麻央", 0.6704, 0.0760, 0.3019, 0.0469),
+        _el("text", "親愛度", 0.7685, 0.1771, 0.0963, 0.0229),
+        _el("text", "只一覧", 0.0185, 0.5656, 0.1481, 0.0323),
+        _el("button", "プランALL", 0.4574, 0.5698, 0.1759, 0.0281, state="dim"),
+        _el("button", "特訓段階", 0.6574, 0.5698, 0.1926, 0.0281, state="dim"),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2593, 0.0437, state="secondary"),
+        _el("button", "国 編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+    ]
+    v_no_next = _view(*base_els, ts=55.0)
+    pt_prev = produce._step1_idol_carousel_point(v_no_next, prev=True)
+    pt_next = produce._step1_idol_carousel_point(v_no_next, prev=False)
+    assert pt_prev == pytest.approx((0.1296, 0.7020), abs=1e-3)
+    assert pt_next == pytest.approx((0.5454, 0.7020), abs=1e-3)
+
+    # Left-neighbor strip tile or left-shifted wide tile must NOT fail with `None`; falls back to OCR anchors.
+    v_left_tile = _view(*base_els, El("tile", (0.0050, 0.6100, 0.1950, 0.1700), "", tile_class="card"), ts=55.0)
+    assert produce._step1_idol_carousel_point(v_left_tile, prev=True) == pytest.approx(pt_prev, abs=1e-3)
+    assert produce._step1_idol_carousel_point(v_left_tile, prev=False) == pytest.approx(pt_next, abs=1e-3)
+
+    v_wide_tile = _view(*base_els, El("tile", (0.1200, 0.6100, 0.2600, 0.1700), "", tile_class="card"), ts=55.0)
+    assert produce._step1_idol_carousel_point(v_wide_tile, prev=True) == pytest.approx(pt_prev, abs=1e-3)
+
+    # Narrow `只一覧` box (`x <= 0.06`) falls back to `育成情報` for `prev`; dropping `プランALL` too
+    # falls back to the midpoint of `育成情報` and `国 編成詳細` for `next`.
+    v_narrow = _view(
+        _el("text", "1.アイドル選択", 0.0296, 0.0271, 0.1981, 0.0208),
+        _el("text", "[見て]", 0.8148, 0.0490, 0.1556, 0.0281),
+        _el("text", "有村麻央", 0.6704, 0.0760, 0.3019, 0.0469),
+        _el("text", "只一覧", 0.0185, 0.5656, 0.0500, 0.0323),
+        _el("button", "特訓段階", 0.6574, 0.5698, 0.1926, 0.0281, state="dim"),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2593, 0.0437, state="secondary"),
+        _el("button", "国 編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+        ts=55.0,
+    )
+    assert produce._step1_idol_carousel_point(v_narrow, prev=True) == pytest.approx((0.1241, 0.7020), abs=1e-3)
+    assert produce._step1_idol_carousel_point(v_narrow, prev=False) == pytest.approx((0.4991, 0.7020), abs=1e-3)
+
+    # End-to-end `scout_scene` while walking left toward `葛城リーリヤ【Agitato】` keeps stepping `prev_idol`.
+    st = produce.ProduceState(
+        run_id="t-step1-step55",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        setup_idol_dir="prev",
+        setup_idol_steps=27,
+    )
+    rep = produce.scout_scene(v_left_tile, st)
+    assert rep["recommendation"]["action"] == "prev_idol"
+    assert rep["planned_tap"]["label"] == "前のアイドル"
+    assert rep["planned_tap"]["point"] == pytest.approx(list(pt_prev), abs=1e-3)
+
+
 def test_step1_idol_waits_for_3d_swap_animation_before_reversing(tmp_path: Path):
     """Live regression (`20261218-073217`): 3D idol swap animation takes ~2.5s, so the next poll
     still shows `i_card-kllj-3-022`. Must emit `wait_idol` instead of immediately reversing to
