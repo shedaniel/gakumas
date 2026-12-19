@@ -1044,25 +1044,30 @@ def test_live_20261218_073734_step1_idol_badge_yen_fp_and_negative_safety():
     audit = check_tap(v_live, "次のアイドル", "step idol carousel toward 葛城リーリヤ【白線】")
     assert audit["decision"] == "allow"
 
-    # Live `20261219-075419` regression: 4-digit carousel badge misread `￥1388` at
-    # `[0.05, 0.6646, 0.1556, 0.1083]` on non-dialog `1.アイドル選択` must also be allowed.
-    live_4digit_els = [
-        El(kind="icon", box=(0.05, 0.6646, 0.1556, 0.1083), text="￥1388")
-        if e.text == "￥681"
-        else e
-        for e in live_els
-    ]
-    v_live_4digit = View(live_4digit_els, ts=1797666899.2)
-    assert not v_live_4digit.dialog
-    rep_4digit = classify_danger(v_live_4digit)
-    assert rep_4digit.dangerous is False
-    assert "real_money" not in rep_4digit.categories
-    audit_4digit = check_tap(
-        v_live_4digit, "次のアイドル", "step idol carousel toward 葛城リーリヤ【Agitato】"
-    )
-    assert audit_4digit["decision"] == "allow"
+    # Live `20261219-075419` & merged carousel badge strip regressions (`￥1388`,
+    # `￥38231:08080`, `￥388231000`) on non-dialog `1.アイドル選択` must also be allowed.
+    for badge_text, badge_box in (
+        ("￥1388", (0.05, 0.6646, 0.1556, 0.1083)),
+        ("￥38231:08080", (0.2148, 0.7271, 0.7426, 0.0594)),
+        ("￥388231000", (0.2148, 0.7271, 0.7426, 0.0594)),
+    ):
+        live_var_els = [
+            El(kind="icon", box=badge_box, text=badge_text)
+            if e.text == "￥681"
+            else e
+            for e in live_els
+        ]
+        v_live_var = View(live_var_els, ts=1797666899.2)
+        assert not v_live_var.dialog
+        rep_var = classify_danger(v_live_var)
+        assert rep_var.dangerous is False
+        assert "real_money" not in rep_var.categories
+        audit_var = check_tap(
+            v_live_var, "次のアイドル", "step idol carousel toward 葛城リーリヤ【Agitato】"
+        )
+        assert audit_var["decision"] == "allow"
 
-    for price in ("￥681", "￥1388", "￥160"):
+    for price in ("￥681", "￥1388", "￥38231:08080", "￥160"):
         # Dialog overlay on top of step1_idol (`v.dialog` truthy) MUST hard-block `[real_money]`.
         dlg_els = [
             El(kind="icon", box=(0.2315, 0.6594, 0.2111, 0.1219), text=price)

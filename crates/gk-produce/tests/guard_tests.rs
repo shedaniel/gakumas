@@ -3175,32 +3175,38 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
         dec.block_reason
     );
 
-    // Live `20261219-075419-初-legend-葛城リーリヤ_Agitato_` step 29/30 regression:
-    // leftmost carousel badge (`[0.05, 0.6646, 0.1556, 0.1083]`) OCR'd as 4-digit `￥1388`.
-    let mut live_step1_idol_4digit = live_step1_idol.clone();
-    live_step1_idol_4digit[12] =
-        SceneItem::with_box("icon", "￥1388", [0.05, 0.6646, 0.1556, 0.1083]);
-    let rep_4digit = classify_danger(&live_step1_idol_4digit);
-    assert!(
-        !rep_4digit.dangerous,
-        "live 20261219-075419 step1_idol badge `￥1388` must not trigger real_money: {:?}",
-        rep_4digit.matches
-    );
-    let dec_4digit = check_tap(
-        &live_step1_idol_4digit,
-        "次のアイドル",
-        "step idol carousel toward 葛城リーリヤ【Agitato】",
-        GuardPolicy::strict(),
-    );
-    assert!(
-        dec_4digit.allowed,
-        "expected allow on live step1_idol `￥1388` scene, got {:?}",
-        dec_4digit.block_reason
-    );
+    // Live `20261219-075419-初-legend-葛城リーリヤ_Agitato_` step 29/30 & merged carousel badge strip
+    // regressions (`￥1388`, `￥38231:08080`, `￥388231000`).
+    for (badge_text, badge_box) in [
+        ("￥1388", [0.05, 0.6646, 0.1556, 0.1083]),
+        ("￥38231:08080", [0.2148, 0.7271, 0.7426, 0.0594]),
+        ("￥388231000", [0.2148, 0.7271, 0.7426, 0.0594]),
+    ] {
+        let mut live_variant = live_step1_idol.clone();
+        live_variant[12] = SceneItem::with_box("icon", badge_text, badge_box);
+        let rep_var = classify_danger(&live_variant);
+        assert!(
+            !rep_var.dangerous,
+            "live step1_idol badge `{badge_text}` must not trigger real_money: {:?}",
+            rep_var.matches
+        );
+        let dec_var = check_tap(
+            &live_variant,
+            "次のアイドル",
+            "step idol carousel toward 葛城リーリヤ【Agitato】",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            dec_var.allowed,
+            "expected allow on live step1_idol `{badge_text}` scene, got {:?}",
+            dec_var.block_reason
+        );
+    }
 
-    // Negative safety tests: `￥681`, `￥1388`, and `￥160` MUST STILL hard-block `[real_money]` on:
+    // Negative safety tests: `￥681`, `￥1388`, `￥38231:08080`, and `￥160`
+    // MUST STILL hard-block `[real_money]` on:
     // 1. Any dialog (`kind="dialog"`), even if `1.アイドル選択` is behind it.
-    for price in ["￥681", "￥1388", "￥160"] {
+    for price in ["￥681", "￥1388", "￥38231:08080", "￥160"] {
         let mut with_dialog = live_step1_idol.clone();
         with_dialog[12] = SceneItem::with_box("icon", price, [0.2315, 0.6594, 0.2111, 0.1219]);
         with_dialog.push(SceneItem::with_box("dialog", "確認", [0.08, 0.28, 0.84, 0.44]));
@@ -3217,7 +3223,7 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
     }
 
     // 2. Shop / purchase screen (with or without `1.アイドル選択` text).
-    for price in ["￥681", "￥1388", "￥160"] {
+    for price in ["￥681", "￥1388", "￥38231:08080", "￥160"] {
         let shop = vec![
             SceneItem::with_box("text", "ショップ", [0.05, 0.03, 0.30, 0.04]),
             SceneItem::with_box("text", "アイテム購入", [0.20, 0.20, 0.60, 0.05]),
@@ -3244,7 +3250,7 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
     }
 
     // 3. Home screen and unknown screen.
-    for price in ["￥681", "￥1388", "￥160"] {
+    for price in ["￥681", "￥1388", "￥38231:08080", "￥160"] {
         let home = vec![
             SceneItem::with_box("text", "プロデュース", [0.70, 0.72, 0.25, 0.05]),
             SceneItem::with_box("text", "ミッション", [0.05, 0.30, 0.20, 0.04]),
@@ -3276,7 +3282,7 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
     }
 
     // 4. Out-of-band position or explicit yen/comma price even on `1.アイドル選択` MUST hard-block.
-    for out_of_band in ["￥681", "￥1388"] {
+    for out_of_band in ["￥681", "￥1388", "￥38231:08080"] {
         let mut center_price = live_step1_idol.clone();
         center_price[12] = SceneItem::with_box("text", out_of_band, [0.35, 0.45, 0.20, 0.04]);
         let rep_center = classify_danger(&center_price);

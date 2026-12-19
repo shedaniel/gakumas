@@ -1903,21 +1903,31 @@ fn is_step1_idol_badge_box(box_xywh: Option<[f32; 4]>) -> bool {
     }
 }
 
-/// Returns true when `it` is an isolated `￥N..NNNNNN` / `¥N..NNNNNN` RapidOCR misread of the
-/// `✦N ✿M` (特訓段階 / 才能開花) badge on a verified non-dialog `1.アイドル選択` screen
-/// (e.g., `✦6 ✿1` -> `￥681`, `✦1 ✿3...` -> `￥1388`).
+/// Returns true when `it` is an isolated `￥...` / `¥...` RapidOCR misread of a single or
+/// merged multi-thumbnail `✦N ✿M` (特訓段階 / 才能開花) badge strip on a verified non-dialog
+/// `1.アイドル選択` screen (e.g., `✦6 ✿1` -> `￥681`, `￥1388`, `￥388231000`, `￥38231:08080`).
 fn is_step1_idol_badge_yen_misread(it: &NormItem<'_>, step1_idol: bool) -> bool {
     if !step1_idol || !is_step1_idol_badge_box(it.box_xywh) {
+        return false;
+    }
+    if it.raw.contains(',') || it.raw.contains('.') || it.raw.contains('円') {
         return false;
     }
     let nt = it.norm_text.as_str();
     let Some(rest) = nt.strip_prefix('¥').or_else(|| nt.strip_prefix('￥')) else {
         return false;
     };
-    if !(1..=6).contains(&rest.len()) || !rest.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+    let mut has_digit = false;
+    for c in rest.chars() {
+        if c.is_ascii_digit() {
+            has_digit = true;
+        } else if matches!(c, ':' | '：') || c.is_whitespace() {
+            continue;
+        } else {
+            return false;
+        }
     }
-    !it.raw.contains(',') && !it.raw.contains('.') && !it.raw.contains('円')
+    has_digit
 }
 
 fn classify_prepared(
