@@ -4794,6 +4794,31 @@ def _anchored_dialogue_control(v: View, tap: Mapping[str, Any]) -> bool:
     )
 
 
+def _anchored_home_resume_control(v: View, tap: Mapping[str, Any]) -> bool:
+    """Verify Home's translucent `プロデュース中` resume pill against `v`, allowing `dim` fill."""
+    if v.dialog or not v.is_home:
+        return False
+    label = _clean(str(tap.get("label") or ""))
+    point = tap.get("point")
+    if (
+        not label
+        or not point
+        or tap.get("drag_to")
+        or "retry_point" in tap
+        or not re.fullmatch(r"プロデュース中(?:\d+週目)?", label)
+    ):
+        return False
+    matches = [
+        e
+        for e in v.elements
+        if e.kind in ("button", "text")
+        and e.centre[1] >= 0.65
+        and _clean(e.text) == label
+        and all(abs(a - b) < 0.001 for a, b in zip(point, e.centre, strict=True))
+    ]
+    return len(matches) == 1
+
+
 def _dialogue_line(v: View) -> El | None:
     """Pick the longest safe dialogue body line when no skip/fast-forward control is anchored."""
     if v.dialog:
@@ -6501,6 +6526,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 is_non_choice_dialogue
                 and rec.get("action") in ("skip", "fast_forward")
                 and _anchored_dialogue_control(v, tap)
+            ) or (
+                report["screen"] == "lobby"
+                and rec.get("action") == "enter_produce"
+                and not (report.get("screen_info") or {}).get("danger", {}).get("dangerous")
+                and _anchored_home_resume_control(v, tap)
             ):
                 report["planned_tap"] = tap
             else:

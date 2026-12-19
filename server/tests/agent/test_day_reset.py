@@ -1404,3 +1404,86 @@ def test_split_login_bonus_step_and_recover_to_home(tmp_path, monkeypatch):
     got = asyncio.run(reset.recover(run, tmp_path, st, guard, None, v))
     assert got is reopen_v
     assert [label for label, _ in run.taps] == ["ログインボーナス", "閉じる"]
+
+
+def test_dim_home_resume_control_unambiguous_after_day_reset():
+    """Home's translucent `プロデュース中 9週目` pill tagged `state='dim'` over a dark idol dress
+    must stay anchored in `_scout_live_scene` and satisfy `_is_reopen_label` (no ambiguous resume stop)."""
+    import asyncio
+    from types import SimpleNamespace
+    from gk.agent.scene import El, View
+
+    home_dim_merged = View(
+        [
+            El("button", (0.4148, 0.0229, 0.2685, 0.0292), "99/100", "dim"),
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント", badge=True),
+            El("icon", (0.0481, 0.4177, 0.0926, 0.076), "活動費"),
+            El("icon", (0.8333, 0.4167, 0.1407, 0.0792), "ミッション"),
+            El("text", (0.05, 0.5625, 0.0944, 0.0229), "お仕事"),
+            El("button", (0.2407, 0.7375, 0.3889, 0.1104), "プロデュース中 9週目", "dim"),
+            El("icon", (0.8056, 0.6885, 0.1519, 0.1042), "ショップ"),
+            El("text", (0.25, 0.9, 0.1222, 0.0396), "アイドル", badge=True),
+            El("text", (0.6148, 0.8979, 0.1519, 0.0427), "コンテスト"),
+        ],
+        ts=100.0,
+    )
+    home_split = View(
+        [
+            El("icon", (0.8333, 0.326, 0.1389, 0.075), "プレゼント", badge=True),
+            El("icon", (0.0481, 0.4177, 0.0926, 0.076), "活動費"),
+            El("icon", (0.8352, 0.4167, 0.137, 0.0771), "ミッション"),
+            El("text", (0.05, 0.5625, 0.0944, 0.0229), "お仕事"),
+            El("button", (0.2593, 0.7469, 0.3741, 0.0865), "プロデュース中", "secondary"),
+            El("text", (0.4481, 0.8104, 0.1037, 0.0271), "9週目"),
+            El("icon", (0.8074, 0.6885, 0.1481, 0.1031), "ショップ"),
+            El("text", (0.2481, 0.9, 0.1241, 0.0396), "アイドル", badge=True),
+            El("text", (0.6148, 0.8979, 0.15, 0.0427), "コンテスト"),
+        ],
+        ts=101.0,
+    )
+
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(
+        run_id="home-dim-resume",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    st.campaign_origin = "origin-run"
+    st.campaign_parent = "parent-run"
+    st.week = 9
+
+    rep_merged = asyncio.run(produce._scout_live_scene(SimpleNamespace(), home_dim_merged, st, 4, guard))
+    assert rep_merged["screen"] == "lobby"
+    assert rep_merged["recommendation"]["action"] == "enter_produce"
+    tap_merged = rep_merged["planned_tap"]
+    assert tap_merged is not None
+    assert tap_merged["label"] == "プロデュース中 9週目"
+    assert tap_merged["point"] == list(home_dim_merged.find("プロデュース中 9週目").centre)
+    assert produce._campaign_reopen(home_dim_merged)
+    assert produce._is_reopen_label(tap_merged["label"])
+
+    rep_split = asyncio.run(produce._scout_live_scene(SimpleNamespace(), home_split, st, 4, guard))
+    assert rep_split["screen"] == "lobby"
+    assert rep_split["planned_tap"] is not None
+    assert rep_split["planned_tap"]["label"] == "プロデュース中"
+    assert produce._is_reopen_label(rep_split["planned_tap"]["label"])
+
+    # Safety guards: never bypass `dim` when a dialog is open, off-Home, wrong point, or non-resume label.
+    with_dialog = View([*home_dim_merged.elements, El("dialog", (0.1, 0.2, 0.8, 0.5), "確認")], ts=102.0)
+    assert not produce._anchored_home_resume_control(with_dialog, tap_merged)
+    off_home = View([El("button", (0.2407, 0.7375, 0.3889, 0.1104), "プロデュース中 9週目", "dim")], ts=103.0)
+    assert not produce._anchored_home_resume_control(off_home, tap_merged)
+    assert not produce._anchored_home_resume_control(home_dim_merged, {"label": "プロデュース中 9週目", "point": [0.5, 0.5]})
+    plain_dim = View(
+        [
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+            El("icon", (0.8333, 0.4167, 0.1407, 0.0792), "ミッション"),
+            El("button", (0.2407, 0.7375, 0.3889, 0.1104), "プロデュース", "dim"),
+        ],
+        ts=104.0,
+    )
+    plain_btn = plain_dim.find("プロデュース")
+    assert not produce._anchored_home_resume_control(plain_dim, {"label": "プロデュース", "point": list(plain_btn.centre)})
