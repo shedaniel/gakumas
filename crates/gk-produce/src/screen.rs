@@ -395,6 +395,12 @@ const POST_PRODUCE_BANNER_MARKERS: &[&str] = &[
     "獲得報酬",
 ];
 
+const VICTORY_LIVE_CAMERA_MARKERS: &[&str] = &[
+    "初期カメラ",
+    "ライブ撮影中",
+    "カメラ設定はライブ",
+];
+
 const SUPPLY_GIFT_BANNER_MARKERS: &[&str] = &[
     "Pドリンク獲得",
     "スキルカード獲得",
@@ -3886,6 +3892,19 @@ fn find_tap_to_next_el(items: &[SceneItem]) -> Option<usize> {
     None
 }
 
+fn find_tap_to_start_el(items: &[SceneItem]) -> Option<usize> {
+    for (i, e) in items.iter().enumerate() {
+        if !matches!(e.kind.as_str(), "button" | "text") {
+            continue;
+        }
+        let ct = clean_text(&e.text).to_uppercase();
+        if ct.contains("TAPTOSTART") || ct.contains("TAPT0START") {
+            return Some(i);
+        }
+    }
+    None
+}
+
 fn find_bottom_tap_el(items: &[SceneItem]) -> Option<usize> {
     for (i, e) in items.iter().enumerate() {
         if !matches!(e.kind.as_str(), "button" | "text") {
@@ -5066,6 +5085,25 @@ pub fn inspect_produce_screen(
             .iter()
             .any(|&w| joined.contains(w));
     if is_post_produce_banner_context {
+        if VICTORY_LIVE_CAMERA_MARKERS
+            .iter()
+            .any(|&w| joined.contains(&clean_text(w)))
+        {
+            if let Some(idx) = find_tap_to_start_el(items) {
+                let t = items[idx].text.trim();
+                let cue = if t.is_empty() {
+                    "TAP TO START".to_string()
+                } else {
+                    t.to_string()
+                };
+                if !popup_hits.contains(&cue) {
+                    popup_hits.insert(0, cue);
+                }
+            }
+            if !popup_hits.iter().any(|h| h == "victory_live_start") {
+                popup_hits.push("victory_live_start".to_string());
+            }
+        }
         for &w in POST_PRODUCE_BANNER_MARKERS {
             if joined_upper.contains(&clean_text(w).to_uppercase())
                 && !popup_hits.iter().any(|h| h == w)

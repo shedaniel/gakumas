@@ -1425,6 +1425,17 @@ def _find_tap_to_next_el(v: View) -> El | None:
     return None
 
 
+def _find_tap_to_start_el(v: View) -> El | None:
+    """Return a `TAP TO START` element (button or text) on the Victory Live MV pre-start screen."""
+    for e in v.elements:
+        if e.kind not in ("button", "text"):
+            continue
+        ct = _clean(e.text).upper()
+        if "TAPTOSTART" in ct or "TAPT0START" in ct:
+            return e
+    return None
+
+
 def _is_result_generate_label(label: str) -> bool:
     return _clean(label) in ("生成", "生成する")
 
@@ -8248,6 +8259,26 @@ def scout_scene(
         return result
 
     if info.kind == "popup_reward":
+        if "victory_live_start" in info.cues:
+            tap_start_el = _find_tap_to_start_el(v)
+            if tap_start_el is not None:
+                result["recommendation"] = {
+                    "action": "start_victory_live",
+                    "cues": list(info.cues),
+                }
+                result["planned_tap"] = {
+                    "label": tap_start_el.text.strip() or "TAP TO START",
+                    "point": list(tap_start_el.centre),
+                    "reason": "start victory live MV (TAP TO START)",
+                }
+            else:
+                result["recommendation"] = {
+                    "action": "wait_reward_transition",
+                    "cues": list(info.cues),
+                    "reason": "waiting for victory live TAP TO START",
+                }
+                result["planned_tap"] = None
+            return result
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in _SUPPLY_GIFT_CUES
         def _class_card_receipt_match() -> tuple[str | None, list[El], bool] | None:
@@ -13972,6 +14003,9 @@ async def produce_play(r: Run) -> str:
                         _post_tap_settle_s(screen, report["recommendation"], planned, post_produce=state.post_produce),
                     )
                     rec = report["recommendation"] or {}
+                    if screen == "popup_reward" and rec.get("action") == "start_victory_live":
+                        post_final_mv_budget = True
+                        state.post_produce = True
                     if screen == "week_schedule" and rec.get("activity"):
                         activity_schedule.sent(state, rec, action_ts)
                     if screen == "week_schedule" and rec.get("kind") in ("confirm_selected", "exam"):

@@ -3592,3 +3592,60 @@ fn login_bonus_split_en_header_never_misclassifies_as_event_choice() {
     assert_eq!(info_danger.kind, ScreenKind::Danger);
     assert!(info_danger.dangerous);
 }
+
+#[test]
+fn victory_live_mv_pre_start_never_misclassifies_as_event_choice() {
+    let cat = ScreenCatalog::default();
+
+    // Exact live landscape Victory Live MV pre-start capture (`stop_step43_post_mv_scene.json`).
+    let mv_pre_start = vec![
+        el_state("button", "AUTO 才ート", 0.4646, 0.7, 0.2094, 0.1056, "dim"),
+        el("text", "Agitato", 0.3792, 0.2333, 0.1073, 0.0741),
+        el("text", "葛城リーリヤ", 0.3823, 0.3167, 0.1396, 0.0593),
+        el("text", "作詞：Ryo'LEFTY'Miyata", 0.3833, 0.3963, 0.1885, 0.0426),
+        el("text", "作曲：Ryo'LEFTY'Miyata", 0.3823, 0.4278, 0.1917, 0.0463),
+        el("text", "編曲：Ryo'LEFTY'Miyata", 0.3823, 0.4611, 0.1917, 0.0463),
+        el("text", "初期カメラ：", 0.3219, 0.7259, 0.1323, 0.05),
+        el("text", "カメラ設定はライブ撮影中でも切り替えられます", 0.3146, 0.8204, 0.3771, 0.037),
+        el("text", "TAP TO START", 0.4281, 0.8889, 0.1448, 0.0426),
+    ];
+
+    for post_produce in [false, true] {
+        let opts = InspectOptions {
+            post_produce,
+            ..Default::default()
+        };
+        let info = inspect_produce_screen(&mv_pre_start, &cat, opts);
+        assert_eq!(info.kind, ScreenKind::PopupReward);
+        assert_ne!(info.kind, ScreenKind::EventChoice);
+        assert!(!info.dangerous);
+        assert!(info.cues.iter().any(|c| c == "TAP TO START"));
+        assert!(info.cues.iter().any(|c| c == "victory_live_start"));
+    }
+
+    // Even if `TAP TO START` fades out on a pulsing frame, `AUTO オート` + `初期カメラ`
+    // must stay `PopupReward` (never fall through to `EventChoice`).
+    let without_prompt: Vec<_> = mv_pre_start
+        .iter()
+        .filter(|e| e.text != "TAP TO START")
+        .cloned()
+        .collect();
+    let info_pulse = inspect_produce_screen(&without_prompt, &cat, InspectOptions::default());
+    assert_eq!(info_pulse.kind, ScreenKind::PopupReward);
+    assert!(info_pulse.cues.iter().any(|c| c == "victory_live_start"));
+
+    // Title screen `TAP TO START` without live camera cues must NOT match `victory_live_start`.
+    let title_screen = vec![
+        el("text", "学園アイドルマスター", 0.25, 0.20, 0.50, 0.10),
+        el("text", "TAP TO START", 0.35, 0.85, 0.30, 0.04),
+    ];
+    let info_title = inspect_produce_screen(&title_screen, &cat, InspectOptions::default());
+    assert_eq!(info_title.kind, ScreenKind::Unknown);
+
+    // Hard Danger ALWAYS still wins over Victory Live MV pre-start.
+    let mut with_danger = mv_pre_start;
+    with_danger.push(el_state("button", "ジュエル購入", 0.25, 0.50, 0.50, 0.06, "primary"));
+    let info_danger = inspect_produce_screen(&with_danger, &cat, InspectOptions::default());
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+    assert!(info_danger.dangerous);
+}

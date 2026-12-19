@@ -13397,3 +13397,55 @@ def test_final_ranking_laurel_digit_dropped_and_merged_player_row_verified(monke
 
     # (f) Outcome mismatch (`不合格` expected vs passing 1st-place screen) -> refused.
     assert final_retry._ranking(v_merged, dict(ctx, outcome="不合格")) is None
+
+
+def test_victory_live_mv_tap_to_start_post_produce():
+    """Post-Final landscape Victory Live MV pre-start screen taps OCR-anchored TAP TO START."""
+    v = _view(
+        _el("button", "AUTO 才ート", 0.4646, 0.7, 0.2094, 0.1056, state="dim"),
+        _el("text", "Agitato", 0.3792, 0.2333, 0.1073, 0.0741),
+        _el("text", "葛城リーリヤ", 0.3823, 0.3167, 0.1396, 0.0593),
+        _el("text", "作詞：Ryo'LEFTY'Miyata", 0.3833, 0.3963, 0.1885, 0.0426),
+        _el("text", "作曲：Ryo'LEFTY'Miyata", 0.3823, 0.4278, 0.1917, 0.0463),
+        _el("text", "編曲：Ryo'LEFTY'Miyata", 0.3823, 0.4611, 0.1917, 0.0463),
+        _el("text", "初期カメラ：", 0.3219, 0.7259, 0.1323, 0.05),
+        _el("text", "カメラ設定はライブ撮影中でも切り替えられます", 0.3146, 0.8204, 0.3771, 0.037),
+        _el("text", "TAP TO START", 0.4281, 0.8889, 0.1448, 0.0426),
+        ts=200.0,
+    )
+    tap_el = next(e for e in v.elements if e.text == "TAP TO START")
+
+    for post_produce in (False, True):
+        st = produce.ProduceState(run_id="victory-live-mv", week=18, total_weeks=18, post_produce=post_produce)
+        info = produce.inspect_produce_screen(v, post_produce=post_produce)
+        assert info.kind == "popup_reward"
+        assert "TAP TO START" in info.cues
+        assert "victory_live_start" in info.cues
+
+        guard = produce.ProduceGuard()
+        rep = produce.scout_scene(v, state=st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"]["action"] == "start_victory_live"
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "TAP TO START"
+        assert rep["planned_tap"]["point"] == list(tap_el.centre)
+        verdict = guard.check_tap(v, tap_el, rep["planned_tap"]["reason"])
+        assert verdict["decision"] == "allow"
+
+    # Pulsing frame where `TAP TO START` momentarily disappears waits instead of tapping `AUTO 才ート`.
+    v_pulse = _view(*[e for e in v.elements if e.text != "TAP TO START"], ts=201.0)
+    st_pulse = produce.ProduceState(run_id="victory-live-mv-pulse", week=18, total_weeks=18, post_produce=True)
+    rep_pulse = produce.scout_scene(v_pulse, state=st_pulse, guard=produce.ProduceGuard())
+    assert rep_pulse["screen"] == "popup_reward"
+    assert rep_pulse["recommendation"]["action"] == "wait_reward_transition"
+    assert rep_pulse["planned_tap"] is None
+
+    # Hard Danger still overrides Victory Live MV pre-start.
+    v_danger = _view(
+        *v.elements,
+        _el("button", "ジュエル購入", 0.25, 0.50, 0.50, 0.06, state="primary"),
+        ts=202.0,
+    )
+    rep_danger = produce.scout_scene(v_danger, state=st_pulse, guard=produce.ProduceGuard())
+    assert rep_danger["screen"] == "danger"
+    assert rep_danger["planned_tap"] is None
