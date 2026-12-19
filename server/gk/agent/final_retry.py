@@ -106,31 +106,79 @@ def _sixth_below_rivals(view, names, log, rivals):
     return {1, 5}.issubset(places)
 
 
+_LOG_ROW = re.compile(r"(?:^|\s|pt)ログ$", re.IGNORECASE)
+_ORDINAL_RE = re.compile(r"(?<![0-9a-z])(1st|2nd|3rd|4th|5th)(?![a-z])", re.IGNORECASE)
+_WREATH_RE = re.compile(r"^([1-6])?位$")
+
+
+def _log_elements(view: View):
+    return [e for e in view.elements if _LOG_ROW.search(norm(e.text))]
+
+
+def _row_ordinal_ranks(view: View, log_el) -> set[int]:
+    ranks: set[int] = set()
+    for e in view.elements:
+        if abs(e.centre[1] - log_el.centre[1]) <= max(e.box[3], log_el.box[3]) / 2:
+            for m in _ORDINAL_RE.finditer(norm(e.text)):
+                ranks.add(int(m.group(1)[0]))
+    return ranks
+
+
+def _passing_laurel_badge(view: View, rank: int) -> bool:
+    if rank not in (1, 2, 3):
+        return False
+    pt_tops = [e.box[1] for e in view.elements if road.PT.search(norm(e.text))]
+    if not pt_tops:
+        return False
+    first_row_top = min(pt_tops)
+    badges = [m for e in view.elements if e.centre[1] < first_row_top
+              and (m := _WREATH_RE.fullmatch(norm(e.text)))]
+    if len(badges) != 1:
+        return False
+    digit = badges[0].group(1)
+    return digit is None or int(digit) == rank
+
+
 def _ranking(view: View, context):
     # Never substitute the mirror score or an off-screen rank. The Rust
     # evaluator can bound a clipped failure from the visible opponents.
     labels = _texts(view)
-    logs = [e for e in view.elements if norm(e.text) == "ログ"]
+    logs = _log_elements(view)
     if len(logs) != 1 or not any(context["character"] in t for t in labels):
         return None
     names = [e for e in view.elements if context["character"] in norm(e.text)]
     if not any(abs(e.centre[1] - logs[0].centre[1]) <= max(e.box[3], logs[0].box[3]) for e in names):
         return None
     failed = "不合格" in labels
-    if proof := context.get("passing_trace"):
-        own, others = road.result_scores(view)
-        rank = road.our_rank(view)
-        marker = {1: "1st", 2: "2nd", 3: "3rd"}.get(rank)
-        if (failed or proof["result"] != "合格" or rank != proof["rank"] or own != proof["score"]
-                or others != proof["rivals"] or not marker or not any(
-                    ((t_lo := norm(e.text).lower()) in (marker, marker[1:]) or t_lo.startswith(marker))
-                    and abs(e.centre[1] - logs[0].centre[1]) < logs[0].box[3] / 2
-                    for e in view.elements)):
-            return None
-    elif failed == ("合格" in labels) or failed != (context["outcome"] == "不合格"):
-        return None
     score, rivals = road.result_scores(view)
     rank = road.our_rank(view)
+    if proof := context.get("passing_trace"):
+        marker = {1: "1st", 2: "2nd", 3: "3rd"}.get(rank)
+        row_ranks = _row_ordinal_ranks(view, logs[0])
+        if (failed or proof["result"] != "合格" or rank != proof["rank"] or score != proof["score"]
+                or rivals != proof["rivals"] or not marker
+                or (row_ranks and row_ranks != {rank})
+                or (not row_ranks and not any(
+                    ((t_lo := norm(e.text).lower()) in (marker, marker[1:]) or t_lo.startswith(marker))
+                    and abs(e.centre[1] - logs[0].centre[1]) < logs[0].box[3] / 2
+                    for e in view.elements))):
+            return None
+    elif failed != (context["outcome"] == "不合格"):
+        return None
+    elif failed:
+        if "合格" in labels:
+            return None
+    else:
+        row_ranks = _row_ordinal_ranks(view, logs[0])
+        if "合格" in labels:
+            if row_ranks and row_ranks != {rank}:
+                return None
+        else:
+            # Passing W18 final ranking displays a top-left laurel wreath (`1位`–`3位`,
+            # whose stylized digit OCR may drop to `'位'`) instead of `"合格"`.
+            # Require unambiguous wreath + player-row ordinal agreement with score rank.
+            if not rank or row_ranks != {rank} or not _passing_laurel_badge(view, rank):
+                return None
     if not 3 <= len(rivals) <= 5 or not any("1st" in t.lower() or "1位" in t for t in labels):
         return None
     if score is None and failed:

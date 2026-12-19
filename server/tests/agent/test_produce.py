@@ -13275,3 +13275,125 @@ def test_login_bonus_split_header_scout_and_play_recovery(tmp_path, monkeypatch)
         "再開する",
         "完了",
     ]
+
+
+def test_final_ranking_laurel_digit_dropped_and_merged_player_row_verified(monkeypatch):
+    """Live regression from W18 Final Exam 1st-place `exam_ranking` (step 43 of
+    `20261219-225218-初-legend-葛城リーリヤ_Agitato_`):
+
+    1. When the decorative top-left `1位` laurel wreath is OCR'd as `'位'` (dropping `'1'`)
+       and the player's own row (`ログ` + character name) explicitly shows `1st` — whether
+       merged into a single button (`'葛城リーリヤ 1st 418,105Pt ログ'`) or split across
+       separate text boxes — `final_retry._ranking` verifies rank=1 (`418,105Pt`).
+    2. When remote OCR drops `次へ` on the merged-row frame, `produce._ranking_next` still
+       anchors on the merged `ログ` row and recovers `次へ` via HSV + cropped OCR (never
+       hardcoded coordinates, never `再挑戦`), approved by `ProduceGuard`.
+    3. Contradictory or missing rank/wreath/outcome signals stay fail-closed (`None`).
+    """
+    import cv2
+    import numpy as np
+    from types import SimpleNamespace
+    from gk.agent import final_retry
+
+    ctx = {"character": "葛城リーリヤ", "outcome": "合格", "stats": [1153, 1254, 2458]}
+    guard = ProduceGuard()
+
+    # Exact merged-row scene (`stop_step43_final_ranking_scene.json`, `次へ` dropped by OCR).
+    v_merged = _view(
+        _el("button", "葛城リーリヤ 1st 418,105Pt ログ", 0.037, 0.2062, 0.9278, 0.1042, state="dim"),
+        _el("button", "2nd 紫雲 清夏 398,572Pt", 0.037, 0.3187, 0.9278, 0.1042, state="dim"),
+        _el("button", "3rd", 0.037, 0.4313, 0.2074, 0.1042, state="dim"),
+        _el("button", "256,755Pt 有村 麻央", 0.2444, 0.4313, 0.7204, 0.1042, state="dim"),
+        _el("button", "4th 赤羽カオリ 120,307Pt", 0.037, 0.5437, 0.9278, 0.1042, state="dim"),
+        _el("button", "春野 しおり", 0.037, 0.7688, 0.9278, 0.0646, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8625, 0.2593, 0.0469, state="secondary"),
+        _el("text", "位", 0.1741, 0.126, 0.0444, 0.0208),
+        _el("text", "5th", 0.0389, 0.676, 0.1519, 0.0646),
+        _el("text", "篠澤広", 0.2963, 0.6729, 0.137, 0.0333),
+        _el("text", "115,807Pt", 0.2981, 0.7146, 0.1981, 0.025),
+        _el("text", "本日あと1回無料", 0.0296, 0.8396, 0.2296, 0.024),
+        ts=100.0,
+    )
+    obs_merged = final_retry._ranking(v_merged, ctx)
+    assert obs_merged is not None
+    assert obs_merged["rank"] == 1
+    assert obs_merged["score"] == 418105
+    assert obs_merged["rivals"] == [398572, 256755, 120307, 115807]
+
+    # `_ranking_next` recovers the orange `次へ` pill below the merged `ログ` row.
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    cv2.rectangle(frame, (175, 821), (366, 881), (66, 109, 255), -1)
+
+    async def _fake_frame():
+        return frame
+
+    async def _fake_ocr(r, img, boxes):
+        return {"next": [{"text": "次へ"}]}
+
+    monkeypatch.setattr(produce.road, "ocr_regions", _fake_ocr)
+    recovered = asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame), v_merged))
+    assert recovered is not None
+    assert recovered.text == "次へ" and recovered.state == "primary"
+    assert guard.check_tap(v_merged, recovered, "advance exam ranking")["decision"] == "allow"
+
+    # Exact split-row scene (live `/api/scene` with separate `1st` / name / Pt / `ログ` + `次へ`).
+    v_split = _view(
+        _el("text", "1st", 0.0444, 0.2292, 0.1463, 0.0635),
+        _el("text", "葛城リーリヤ", 0.2963, 0.224, 0.2463, 0.0312),
+        _el("text", "418,105Pt", 0.2981, 0.2635, 0.1963, 0.025),
+        _el("text", "ログ", 0.8426, 0.2458, 0.0741, 0.026),
+        _el("text", "紫雲 清夏", 0.2944, 0.3354, 0.1722, 0.0333),
+        _el("text", "398,572Pt", 0.2944, 0.374, 0.2, 0.0281),
+        _el("button", "3rd", 0.037, 0.4313, 0.2074, 0.1042, state="dim"),
+        _el("button", "有村 麻央 256,755Pt", 0.2444, 0.4313, 0.7204, 0.1042, state="dim"),
+        _el("button", "4th 赤羽カオリ 120,307Pt", 0.037, 0.5437, 0.9278, 0.1042, state="dim"),
+        _el("button", "春野 しおり", 0.037, 0.7688, 0.9278, 0.0646, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8625, 0.2593, 0.0469, state="secondary"),
+        _el("button", "次へ", 0.3241, 0.8552, 0.3537, 0.0625, state="primary"),
+        _el("text", "位", 0.1741, 0.126, 0.0463, 0.0208),
+        _el("text", "5th", 0.0389, 0.676, 0.1519, 0.0646),
+        _el("text", "篠澤広", 0.2963, 0.6729, 0.137, 0.0333),
+        _el("text", "115,807Pt", 0.2981, 0.7146, 0.1981, 0.025),
+        _el("text", "本日あと1回無料", 0.0296, 0.8396, 0.2296, 0.024),
+        ts=101.0,
+    )
+    obs_split = final_retry._ranking(v_split, ctx)
+    assert obs_split == obs_merged
+    rep = produce.scout_scene(v_split, guard=guard)
+    assert rep["screen"] == "exam_ranking"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次へ"
+    next_btn = next(e for e in v_split.all("button") if e.text == "次へ")
+    assert guard.check_tap(v_split, next_btn, rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative / fail-closed checks:
+    # (a) Contradictory top-left laurel badge (`2位` vs 1st place player row) -> refused.
+    v_bad_badge = _view(*[_el("text", "2位", *e.box) if e.text == "位" else e for e in v_merged.elements], ts=102.0)
+    assert final_retry._ranking(v_bad_badge, ctx) is None
+
+    # (b) Contradictory player-row ordinal (`2nd` on highest-scoring 418,105Pt row) -> refused.
+    v_bad_ord = _view(
+        *[_el("button", "葛城リーリヤ 2nd 418,105Pt ログ", *e.box, state="dim") if "ログ" in e.text else e
+          for e in v_merged.elements],
+        ts=103.0,
+    )
+    assert final_retry._ranking(v_bad_ord, ctx) is None
+
+    # (c) Missing player-row ordinal (`葛城リーリヤ 418,105Pt ログ` without `1st`) -> refused.
+    v_no_ord = _view(
+        *[_el("button", "葛城リーリヤ 418,105Pt ログ", *e.box, state="dim") if "ログ" in e.text else e
+          for e in v_merged.elements],
+        ts=104.0,
+    )
+    assert final_retry._ranking(v_no_ord, ctx) is None
+
+    # (d) Missing both `"合格"` and top-left `"位"` laurel badge -> refused.
+    v_no_badge = _view(*[e for e in v_merged.elements if e.text != "位"], ts=105.0)
+    assert final_retry._ranking(v_no_badge, ctx) is None
+
+    # (e) Ambiguous duplicate `ログ` rows -> refused.
+    v_dup_log = _view(*v_merged.elements, _el("text", "ログ", 0.84, 0.35, 0.07, 0.026), ts=106.0)
+    assert final_retry._ranking(v_dup_log, ctx) is None
+
+    # (f) Outcome mismatch (`不合格` expected vs passing 1st-place screen) -> refused.
+    assert final_retry._ranking(v_merged, dict(ctx, outcome="不合格")) is None

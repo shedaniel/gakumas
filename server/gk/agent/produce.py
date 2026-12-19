@@ -5696,7 +5696,7 @@ def _ranking_advanced(state: ProduceState) -> bool:
 
 async def _ranking_next(r: Run, v: View) -> El | None:
     """Recognize only the advance control, separately from the nearby retry action."""
-    logs = [e for e in v.elements if _clean(e.text) == "ログ"]
+    logs = final_retry._log_elements(v)
     if (v.dialog or len(logs) != 1 or any(_clean(e.text) in ("次へ", "終了", "完了") for e in v.all("button"))):
         return None
     return await _next_pill(r, v, logs[0].centre[1])

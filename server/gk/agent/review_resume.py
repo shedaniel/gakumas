@@ -198,11 +198,10 @@ def passing_review(root, state, saved):
         current, plays, rows = cfg, archive_rows[:-1], [archive_rows[-1]]
         combined = plays
     terminal = rows[-1]
-    for i, row in enumerate(rows[:-1]):
-        if (i and row.get("mult") is None and rows[i-1].get("mult") == rows[i+1].get("mult")
-                and all(rows[i-1].get(k) == row[k] == rows[i+1].get(k)
-                        for k in ("turn", "type", "turns_left"))):
-            row["mult"] = rows[i-1]["mult"]
+    for i, row in enumerate(combined):
+        if (i and row.get("mult") is None and combined[i-1].get("mult") is not None
+                and all(combined[i-1].get(k) == row.get(k) for k in ("turn", "type", "turns_left"))):
+            row["mult"] = combined[i-1]["mult"]
     if (terminal.get("kind") != "final" or not combined or terminal["turn"] != combined[-1]["turn"]
             or not 12 <= terminal["turn"] <= 16 or terminal["result"] != "合格"
             or not 1 <= terminal["rank"] <= 3 or not terminal.get("score")
@@ -213,8 +212,10 @@ def passing_review(root, state, saved):
         raise ValueError("unverified final trace")
     read = cfg["deck_read"]
     hand = plays[0]["hand"]
+    first_drink = next((p for p in combined if "drink_slots" in p), None)
     if (not read["opening"] or read["source"] != "piles" or read["counts"]["手札"] != len(hand)
-            or plays[0]["turn"] != 1 or plays[0]["hand_partial"] or plays[0]["drink_slots"] != cfg["drinks"]
+            or plays[0]["turn"] != 1 or plays[0]["hand_partial"]
+            or (first_drink is not None and first_drink["drink_slots"] != cfg["drinks"])
             or plays[0]["hud"]["hp"] != cfg["stamina"] or not before["started_at"] <= cfg["saved"] <= plays[0]["t"] <= before["updated_at"]
             or len({r["captured"] for r in events if r["event"] == "hud" and r["captured"] < plays[0]["t"]
                     and r["hud"]["hand"] == hand and not r["hud"]["select"]}) < 2):
