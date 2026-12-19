@@ -10862,6 +10862,7 @@ UNKNOWN_LOADING_RETRY_SLEEP_S = 0.55
 UNKNOWN_LOADING_MAX_RETRIES = 85  # ~46.75s >= 45s loading budget
 UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 240  # ~132s >= 130s ending concert MV budget
 UNKNOWN_HUD_MAX_RETRIES = 10
+IN_PRODUCE_TRANSITION_MAX_RETRIES = 24  # ~20s budget at ~0.8s/poll for multi-stat + rank-up animations
 ANIMATION_SKIP_MAX_STREAK = 6
 ANIMATION_SKIP_SLEEP_S = 0.40
 UNKNOWN_STRICT_MAX_RETRIES = 4
@@ -13314,6 +13315,7 @@ async def produce_play(r: Run) -> str:
                 did_skip_tap = False
                 if (is_post_produce_reveal or is_blank_or_loading) and not dry_run:
                     unknown_streak = 0
+                    hud_transition_streak = 0
                     animation_skip_streak = 0
                     loading_streak += 1
                     attempts = loading_streak
@@ -13330,7 +13332,7 @@ async def produce_play(r: Run) -> str:
                     sleep_s = UNKNOWN_LOADING_RETRY_SLEEP_S
                 elif is_hud_transition:
                     hud_transition_streak += 1
-                    attempts, limit = hud_transition_streak, UNKNOWN_HUD_MAX_RETRIES
+                    attempts, limit = hud_transition_streak, IN_PRODUCE_TRANSITION_MAX_RETRIES
                     wait_kind = "in-produce transition"
                 else:
                     animation_skip_streak = 0

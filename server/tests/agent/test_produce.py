@@ -2728,13 +2728,13 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     sleeps.clear()
     r_stuck_hud = FakeProduceRun(
         [heal_frames[0]],
-        args={"dry_run": "0", "max_steps": "20"},
+        args={"dry_run": "0", "max_steps": "30"},
         data_dir=tmp_path / "stuck_hud",
     )
     summary_stuck_hud = asyncio.run(produce.produce_play(r_stuck_hud))
-    assert summary_stuck_hud == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert summary_stuck_hud == f"stopped safely on unknown screen after {produce.IN_PRODUCE_TRANSITION_MAX_RETRIES} step(s)"
     assert r_stuck_hud.taps == []
-    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.UNKNOWN_HUD_MAX_RETRIES - 1)
+    assert sleeps == [produce.UNKNOWN_RETRY_SLEEP_S] * (produce.IN_PRODUCE_TRANSITION_MAX_RETRIES - 1)
 
 
 def test_pdrink_overflow_modal_and_post_lesson_stat_transition(tmp_path: Path):
@@ -2960,22 +2960,22 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     assert produce._is_produce_hud_transition(static_with_dialog) is True
     r_dlg = FakeProduceRun(
         [static_with_dialog],
-        args={"dry_run": "0", "max_steps": "15"},
+        args={"dry_run": "0", "max_steps": "30"},
         data_dir=tmp_path / "static_hud_dialog",
     )
     summary_dlg = asyncio.run(produce.produce_play(r_dlg))
-    assert summary_dlg == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert summary_dlg == f"stopped safely on unknown screen after {produce.IN_PRODUCE_TRANSITION_MAX_RETRIES} step(s)"
     assert r_dlg.taps == []
 
     # 3. Permanently stuck static HUD screen caps skip taps at ANIMATION_SKIP_MAX_STREAK and stops cleanly.
     sleeps.clear()
     r_stuck = FakeProduceRun(
         [static_banner],
-        args={"dry_run": "0", "max_steps": "25"},
+        args={"dry_run": "0", "max_steps": "30"},
         data_dir=tmp_path / "static_hud_stuck",
     )
     summary_stuck = asyncio.run(produce.produce_play(r_stuck))
-    assert summary_stuck == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert summary_stuck == f"stopped safely on unknown screen after {produce.IN_PRODUCE_TRANSITION_MAX_RETRIES} step(s)"
     assert r_stuck.taps == []
     saved_stuck = json.loads(next((tmp_path / "static_hud_stuck" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert saved_stuck["status"] == "stopped"
@@ -6361,9 +6361,9 @@ def test_animation_skip_tap_policy_guard_and_blocked_frames(tmp_path: Path, monk
     control = _el("button", "演出スキップ", .21, .34, .23, .09, state="secondary")
     visible = _view(*safe_hud.elements, control)
     assert produce._animation_control(visible, danger=guard.classify(visible), post_produce=False) is control
-    r_cap = FakeProduceRun([safe_hud], args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "cap")
+    r_cap = FakeProduceRun([safe_hud], args={"dry_run": "0", "max_steps": "30"}, data_dir=tmp_path / "cap")
     summary = asyncio.run(produce.produce_play(r_cap))
-    assert summary == f"stopped safely on unknown screen after {produce.UNKNOWN_HUD_MAX_RETRIES} step(s)"
+    assert summary == f"stopped safely on unknown screen after {produce.IN_PRODUCE_TRANSITION_MAX_RETRIES} step(s)"
     assert not r_cap.taps
     saved = json.loads(next((tmp_path / "cap" / "produce" / "runs").glob("*.json")).read_text(encoding="utf-8"))
     assert not saved["guard_audit"]
@@ -12743,3 +12743,113 @@ def test_popup_reward_wait_reward_transition_and_no_planned_tap_streak(tmp_path:
     saved_stop = json.loads(next((tmp_path / "wait_then_stop" / "produce" / "runs").glob("*.json")).read_text())
     assert saved_stop["status"] == "stopped"
     assert len(saved_stop["history"]) == 7
+
+
+def test_in_produce_transition_multi_stat_rankup_animation_and_cap(tmp_path: Path, monkeypatch):
+    """Regression for live run 20261219-193950 steps 59–72:
+    1. A post-lesson multi-stat + rank-up animation (PERFECT -> loading/transition ->
+       12 consecutive in-produce transition ticking frames -> dismissible stat-gain banner)
+       must NOT abort prematurely and must dismiss the stat-gain banner cleanly.
+    2. Exceeding IN_PRODUCE_TRANSITION_MAX_RETRIES still stops safely, while genuinely
+       unclassified `unknown` screens remain tightly capped at UNKNOWN_STRICT_MAX_RETRIES (4).
+    """
+    async def _noop_nap(_r, _s: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce, "nap", _noop_nap)
+
+    def _perfect_frame(ts: float) -> View:
+        return _view(
+            _el("text", "PERFECT", 0.30, 0.42),
+            _el("text", "32/45", 0.45, 0.05),
+            ts=ts,
+        )
+
+    def _loading_frame(ts: float) -> View:
+        return _view(ts=ts)
+
+    def _stat_tick_frame(ts: float, da_val: int) -> View:
+        return _view(
+            _el("text", "330", 0.13, 0.54),
+            _el("text", "/3000", 0.13, 0.66),
+            _el("text", str(da_val), 0.44, 0.62),
+            _el("text", "/3000", 0.45, 0.66),
+            _el("text", "1116", 0.69, 0.62),
+            _el("text", "20.0%", 0.44, 0.69),
+            ts=ts,
+        )
+
+    stat_gain_banner = _view(
+        _el("icon", "330", 0.128, 0.544, 0.146, 0.121),
+        _el("text", "510", 0.444, 0.621, 0.159, 0.045),
+        _el("text", "@1116", 0.687, 0.623, 0.257, 0.043),
+        _el("text", "/3000", 0.132, 0.660, 0.113, 0.025),
+        _el("text", "/3000", 0.446, 0.660, 0.124, 0.025),
+        _el("text", "/3000", 0.772, 0.660, 0.115, 0.025),
+        _el("text", "Vo.が72上昇した!", 0.315, 0.758, 0.385, 0.035),
+        _el("text", "Da.が216上昇した!", 0.352, 0.799, 0.357, 0.028),
+        _el("text", "Vi.が70上昇した!", 0.319, 0.834, 0.374, 0.028),
+        ts=7020.0,
+    )
+    result_view = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=7021.0,
+    )
+
+    assert produce.classify_produce_screen(_stat_tick_frame(7000.0, 420)) == "unknown"
+    assert produce._is_produce_hud_transition(_stat_tick_frame(7000.0, 420)) is True
+    assert produce.classify_produce_screen(stat_gain_banner) == "popup_reward"
+
+    # 1. PERFECT -> 2x loading -> 12 consecutive in-produce transition frames -> stat_gain banner -> result
+    frames_ok = [
+        _perfect_frame(7000.0),
+        _loading_frame(7000.6),
+        _loading_frame(7001.2),
+        *[_stat_tick_frame(7002.0 + i * 0.8, 390 + i * 10) for i in range(12)],
+        stat_gain_banner,
+        result_view,
+    ]
+    r_ok = FakeProduceRun(
+        frames_ok,
+        args={"dry_run": "0", "max_steps": "30"},
+        data_dir=tmp_path / "rankup_ok",
+    )
+    summary_ok = asyncio.run(produce.produce_play(r_ok))
+    assert "produce complete: rank S, score 16,000" in summary_ok
+    assert [t[0] for t in r_ok.taps] == ["Da.が216上昇した!", "完了"]
+    saved_ok = json.loads(next((tmp_path / "rankup_ok" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved_ok["status"] == "done"
+    wait_kinds = [produce._compact_recent_step(e)["wait_kind"] for e in saved_ok["history"][:15]]
+    assert wait_kinds == (
+        ["in-produce transition"]
+        + ["loading/transition"] * 2
+        + ["in-produce transition"] * 12
+    )
+
+    # 2. Exceeding IN_PRODUCE_TRANSITION_MAX_RETRIES still stops safely.
+    r_cap = FakeProduceRun(
+        [_stat_tick_frame(8000.0, 510)],
+        args={"dry_run": "0", "max_steps": "40"},
+        data_dir=tmp_path / "rankup_cap",
+    )
+    summary_cap = asyncio.run(produce.produce_play(r_cap))
+    assert summary_cap == f"stopped safely on unknown screen after {produce.IN_PRODUCE_TRANSITION_MAX_RETRIES} step(s)"
+    assert r_cap.taps == []
+    saved_cap = json.loads(next((tmp_path / "rankup_cap" / "produce" / "runs").glob("*.json")).read_text())
+    assert saved_cap["status"] == "stopped"
+    last_cap = produce._compact_recent_step(saved_cap["history"][-1])
+    assert last_cap["wait_kind"] == "in-produce transition"
+    assert f"({produce.IN_PRODUCE_TRANSITION_MAX_RETRIES}/{produce.IN_PRODUCE_TRANSITION_MAX_RETRIES})" in last_cap["reason"]
+
+    # 3. Genuinely unclassified unknown screen still stops tightly at UNKNOWN_STRICT_MAX_RETRIES (4).
+    r_unknown = FakeProduceRun(
+        [_view(_el("text", "謎の画面", 0.30, 0.50), ts=9000.0)],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "strict_unknown",
+    )
+    summary_unknown = asyncio.run(produce.produce_play(r_unknown))
+    assert summary_unknown == f"stopped safely on unknown screen after {produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert produce.UNKNOWN_STRICT_MAX_RETRIES == 4
