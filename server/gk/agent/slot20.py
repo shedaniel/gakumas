@@ -550,9 +550,23 @@ PAGE_RE = re.compile(r"^([12])[/／1l|I]([12])$")
 
 def page_indicator(scene: dict) -> E | None:
     """The header's page indicator (「1/2」, OCR 「212」), centred under the header: anchors the list band and
-    the page arrows."""
+    the page arrows. Prefers a `text` element; falls back to an `icon`/`button` wrapper (whose box can extend
+    upward over empty header space while its bottom edge `y1` still hugs the `1/2` label)."""
     found = [e for e in els(scene, ("text",)) if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and e.cy < 0.6]
-    return first(found)
+    if found:
+        return first(found)
+    fallback = [e for e in els(scene, ("icon", "button"))
+                if PAGE_RE.match(_n(e.text)) and 0.4 < e.cx < 0.6 and e.y1 < 0.6]
+    pi = first(fallback)
+    if pi is None:
+        return None
+    x0, y0, x1, y1 = pi.x0, pi.y0, pi.x1, pi.y1
+    if y1 - y0 > 0.05:
+        y0 = y1 - 0.03
+    if x1 - x0 > 0.11:
+        cx = (x0 + x1) / 2
+        x0, x1 = cx - 0.052, cx + 0.052
+    return E(pi.kind, pi.text, x0, y0, x1, y1, pi.state)
 
 
 def support_header_name(scene: dict) -> str | None:

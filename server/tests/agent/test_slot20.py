@@ -460,3 +460,68 @@ def test_resume_from_memory_picker_when_ocr_truncates_owned_tab():
     tap = rep["planned_tap"]
     assert tap is not None and "キャンセル" in tap["label"]
     assert 0.20 < tap["point"][0] < 0.36 and 0.87 < tap["point"][1] < 0.94
+
+
+# ── 2026-12-19 DMM/x11 regression: page_indicator emitted as oversized icon ('1/2') ──
+
+# Exact perception elements from data/inventory/raw/failed-read.json
+# (run 20261219-090551-初-legend-葛城リーリヤ_Agitato_, "the memory picker after selection").
+_X11_MEMORY_PICKER_20261219 = {
+    "ts": 1797671553.1347768,
+    "elements": [
+        {"kind": "button", "text": "中間試験/1次オーディション後に獲得", "box": [0.4204, 0.1427, 0.5167, 0.025], "state": "primary"},
+        {"kind": "button", "text": "アノマリーのみ", "box": [0.3333, 0.2135, 0.2259, 0.026], "state": "dim"},
+        {"kind": "button", "text": "プラン不- 一致", "box": [0.063, 0.2938, 0.2, 0.025], "state": "primary"},
+        {"kind": "icon", "text": "1/2", "box": [0.4259, 0.3156, 0.1278, 0.1146], "state": ""},
+        {"kind": "icon", "text": "41プラン適正", "box": [0.6537, 0.6375, 0.3, 0.0813], "state": ""},
+        {"kind": "button", "text": "所持メモリ", "box": [0.0741, 0.7792, 0.4333, 0.0583], "state": "secondary"},
+        {"kind": "button", "text": "レンタル", "box": [0.5074, 0.7792, 0.4185, 0.0583], "state": "secondary"},
+        {"kind": "button", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0615], "state": "secondary"},
+        {"kind": "button", "text": "決定", "box": [0.5222, 0.8771, 0.35, 0.0583], "state": "primary"},
+        {"kind": "text", "text": "獲得可能スキルカード", "box": [0.0611, 0.1396, 0.3333, 0.0208], "state": ""},
+        {"kind": "text", "text": "プライド", "box": [0.2815, 0.1719, 0.1574, 0.0281], "state": ""},
+        {"kind": "text", "text": "レッスン開始時手札に入る", "box": [0.2815, 0.251, 0.4019, 0.024], "state": ""},
+        {"kind": "text", "text": "温存に変更", "box": [0.4056, 0.2792, 0.1815, 0.025], "state": ""},
+        {"kind": "text", "text": "元気+5", "box": [0.4037, 0.3073, 0.1278, 0.025], "state": ""},
+        {"kind": "text", "text": "全力值+2", "box": [0.4037, 0.3354, 0.1593, 0.025], "state": ""},
+        {"kind": "text", "text": "レッスン中1回", "box": [0.2796, 0.3635, 0.2278, 0.024], "state": ""},
+        {"kind": "text", "text": "編成詳細", "box": [0.1148, 0.7219, 0.1463, 0.0281], "state": ""},
+    ],
+}
+
+
+def test_page_indicator_and_list_band_when_detector_emits_icon_box():
+    # Detector emitted '1/2' as an oversized kind='icon' box (y0=0.3156..y1=0.4302) and '41プラン適正'
+    # as an icon box (y0=0.6375). page_indicator must still resolve, trim the oversized box so header
+    # abilities & < / > arrow taps stay accurate, and list_band must anchor on '編成詳細' (y0=0.7219).
+    pi = z.page_indicator(_X11_MEMORY_PICKER_20261219)
+    assert pi is not None and pi.text == "1/2"
+    assert pi.y1 == pytest.approx(0.4302)
+    assert 0.39 < pi.y0 < 0.41  # trimmed to bottom text band, does not clip abilities at y=0.33..0.37
+    assert 0.40 < pi.cy < 0.43
+    assert 0.30 < pi.cx - 1.6 * pi.w < 0.35  # lands on '<' arrow
+    assert 0.65 < pi.cx + 1.6 * pi.w < 0.70  # lands on '>' arrow
+    assert z.list_band(_X11_MEMORY_PICKER_20261219) == pytest.approx((0.4302, 0.7219))
+    assert z.memory_header(_X11_MEMORY_PICKER_20261219) == {
+        "card": "プライド",
+        "upgraded": False,
+        "phase": "EndAuditionMid",
+        "plan": "アノマリー",
+    }
+    assert len(z.memory_header_abilities(_X11_MEMORY_PICKER_20261219)) >= 3
+
+
+def test_resume_from_icon_page_indicator_memory_picker():
+    info = produce.inspect_produce_screen(_X11_MEMORY_PICKER_20261219)
+    assert info.kind == "setup_wizard" and info.setup_step == "memory_picker"
+    st = produce.ProduceState(run_id="t", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    guard = ProduceGuard()
+    v = View.parse(_X11_MEMORY_PICKER_20261219)
+    fake_run = SimpleNamespace(service=SimpleNamespace(scene_raw=_X11_MEMORY_PICKER_20261219))
+    rep = asyncio.run(produce._scout_live_scene(fake_run, v, st, 8, guard))
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "memory_picker"
+    assert rep["recommendation"]["action"] == "cancel_setup_picker"
+    tap = rep["planned_tap"]
+    assert tap is not None and "キャンセル" in tap["label"]
+    assert 0.25 < tap["point"][0] < 0.36 and 0.87 < tap["point"][1] < 0.94
