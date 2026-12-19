@@ -12267,3 +12267,118 @@ def test_step1_idol_setup_next_transition_waits_for_step2_support_and_writes_slo
     assert rep_retry["recommendation"] == {"action": "setup_next", "step": "step1_idol"}
     assert rep_retry["planned_tap"] is not None
     assert rep_retry["planned_tap"]["label"] == "次へ"
+
+
+def test_dismiss_setup_modal_rental_transition_waits_for_step4_confirm(tmp_path: Path):
+    """Live regression (`20261219-093446-初-legend-葛城リーリヤ_Agitato_` steps 4–8):
+    After `dismiss_setup_modal` taps `次へ` on `レンタル可能` over `step3_memory`, frozen
+    `step3_memory` frames without a readable `次へ` must wait via `wait_setup_transition`
+    until `4.最終確認` (`step4_confirm`) arrives instead of tripping `NO_PLANNED_TAP_MAX_STREAK=4`.
+    Non-advancing dismissals (such as cancelling `レンタル可能` back to `step3_memory`) must NOT
+    set `setup_next_pending`.
+    """
+    def _rental_modal_view(ts: float) -> View:
+        return _view(
+            _el("dialog", "レンタル可能", 0.037, 0.654, 0.928, 0.253),
+            _el("button", "レンタル可能", 0.037, 0.654, 0.767, 0.049, state="dim"),
+            _el("text", "メモリーレンタル回数が残っています。", 0.087, 0.73, 0.58, 0.024),
+            _el("text", "レンタルメモリーを編成せず次へ進みますか？", 0.087, 0.757, 0.7, 0.025),
+            _el("button", "X キャンセル", 0.128, 0.876, 0.354, 0.062, state="secondary"),
+            _el("button", "次へ", 0.518, 0.876, 0.354, 0.062, state="primary"),
+            ts=ts,
+        )
+
+    def _frozen_step3_view(ts: float, *, with_next: bool = False) -> View:
+        els = [
+            _el("button", "3.メモリー選択", 0.0556, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("text", "20/20", 0.0315, 0.5073, 0.1667, 0.0323),
+            _el("text", "メモリー編成", 0.0352, 0.7667, 0.2981, 0.0208),
+            _el("button", "育成情報", 0.04, 0.825, 0.24, 0.055, state="secondary"),
+            _el("button", "編成詳細", 0.72, 0.825, 0.24, 0.055, state="secondary"),
+        ]
+        if with_next:
+            els.append(_el("button", "次へ", 0.32, 0.81, 0.36, 0.075, state="primary"))
+        return _view(*els, ts=ts)
+
+    def _step4_confirm_view(ts: float) -> View:
+        return _view(
+            _el("button", "4.最終確認", 0.0556, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("text", "消費AP 20", 0.38, 0.76, 0.24, 0.03),
+            _el("text", "AP 100/100", 0.68, 0.02, 0.24, 0.03),
+            _el("button", "プロデュース開始", 0.32, 0.81, 0.36, 0.075, state="primary"),
+            ts=ts,
+        )
+
+    # 1. Advancing `dismiss_setup_modal` (`次へ` on `レンタル可能`) after `step3_memory` `setup_next`
+    #    re-arms `setup_next_pending` for `step3_memory`, survives 5 frozen `step3_memory` frames
+    #    (> NO_PLANNED_TAP_MAX_STREAK=4), and clears cleanly on `step4_confirm`.
+    t0 = 1797672946.0
+    views = [
+        _frozen_step3_view(t0 - 3.0, with_next=True),
+        _frozen_step3_view(t0 - 2.0, with_next=True),
+        _rental_modal_view(t0),
+        _frozen_step3_view(t0 + 0.90, with_next=False),
+        _frozen_step3_view(t0 + 1.35, with_next=False),
+        _frozen_step3_view(t0 + 1.80, with_next=False),
+        _frozen_step3_view(t0 + 2.25, with_next=False),
+        _frozen_step3_view(t0 + 2.70, with_next=True),
+        _step4_confirm_view(t0 + 3.15),
+    ]
+    r = FakeProduceRun(
+        views,
+        args={
+            "dry_run": "0",
+            "difficulty": "regular",
+            "idol": "葛城リーリヤ【Agitato】",
+            "loadout": "keep",
+            "max_steps": "9",
+        },
+        data_dir=tmp_path / "run_rental_transition",
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert not out.startswith("stopped safely"), out
+    assert [t[0] for t in r.taps] == ["次へ", "次へ", "プロデュース開始"]
+    runs_dir = tmp_path / "run_rental_transition" / "produce" / "runs"
+    run_json = json.loads(next(runs_dir.glob("*.json")).read_text())
+    wait_steps = [
+        h for h in run_json["history"]
+        if (h.get("recommendation") or {}).get("action") == "wait_setup_transition"
+    ]
+    assert len(wait_steps) == 5
+    assert all(h["recommendation"]["step"] == "step3_memory" for h in wait_steps)
+    assert all(h["planned_tap"] is None for h in wait_steps)
+
+    # 2. Non-advancing modal dismissals (`キャンセル`, `OK`, `閉じる`, or post-produce modals)
+    #    must not trigger `setup_next_pending`.
+    st = produce.ProduceState(run_id="t-modal-non-advancing", scenario="初", difficulty="legend")
+    st.history.append({
+        "screen": "setup_wizard",
+        "recommendation": {"action": "setup_next", "step": "step3_memory"},
+        "planned_tap": {"label": "次へ"},
+    })
+    assert produce._setup_modal_advancing_step(
+        {"action": "dismiss_setup_modal", "modal": "レンタル可能"},
+        {"label": "X キャンセル"},
+        st,
+    ) is None
+    assert produce._setup_modal_advancing_step(
+        {"action": "dismiss_setup_modal", "modal": "キャンセル確認"},
+        {"label": "OK"},
+        st,
+    ) is None
+    assert produce._setup_modal_advancing_step(
+        {"action": "dismiss_setup_modal", "modal": "編成詳細"},
+        {"label": "閉じる"},
+        st,
+    ) is None
+    assert produce._setup_modal_advancing_step(
+        {"action": "dismiss_setup_modal", "modal": "メモリー編成確認"},
+        {"label": "完了する"},
+        st,
+    ) == "step3_memory"
+    st.post_produce = True
+    assert produce._setup_modal_advancing_step(
+        {"action": "dismiss_setup_modal", "modal": "フォロー確認"},
+        {"label": "次へ"},
+        st,
+    ) is None

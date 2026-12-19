@@ -10848,6 +10848,36 @@ SETTLE_FAST_S = 0.18
 SETTLE_MODERATE_S = 0.45
 SETTLE_SETUP_TRANSITION_S = 0.85
 SETUP_NEXT_TRANSITION_WAIT_S = 4.5
+_SETUP_WIZARD_ADVANCE_STEPS: tuple[str, ...] = ("step1_idol", "step2_support", "step3_memory")
+
+
+def _setup_modal_advancing_step(
+    rec: Mapping[str, Any],
+    planned: Mapping[str, Any] | None,
+    state: ProduceState,
+) -> str | None:
+    """Return the setup_wizard step being exited when `dismiss_setup_modal` confirms advancing."""
+    if state.post_produce or rec.get("action") != "dismiss_setup_modal":
+        return None
+    tap_label = _clean(str((planned or {}).get("label") or ""))
+    if tap_label not in ("次へ", "完了する", "進む"):
+        return None
+    modal = str(rec.get("modal") or "")
+    for ev in reversed(state.history):
+        ev_screen = ev.get("screen")
+        if ev_screen == "unknown" or (ev_screen == "setup_modal" and not ev.get("planned_tap")):
+            continue
+        if ev_screen == "setup_wizard":
+            ev_rec = ev.get("recommendation") or {}
+            ev_step = str(ev_rec.get("step") or "")
+            if ev_step in _SETUP_WIZARD_ADVANCE_STEPS and ev_rec.get("action") == "setup_next":
+                return ev_step
+        break
+    if modal == "レンタル可能" and tap_label == "次へ":
+        return "step3_memory"
+    if modal == "メモリー編成確認" and tap_label == "完了する":
+        return "step3_memory"
+    return None
 _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "wait_result",
     "loading",
@@ -13780,9 +13810,13 @@ async def produce_play(r: Run) -> str:
                     if (
                         screen == "setup_wizard"
                         and rec.get("action") == "setup_next"
-                        and rec.get("step") in ("step1_idol", "step2_support", "step3_memory")
+                        and rec.get("step") in _SETUP_WIZARD_ADVANCE_STEPS
                     ):
                         state.setup_next_pending = (str(rec["step"]), action_ts)
+                    elif screen == "setup_modal":
+                        advancing_step = _setup_modal_advancing_step(rec, planned, state)
+                        if advancing_step is not None:
+                            state.setup_next_pending = (advancing_step, action_ts)
                     if (
                         screen == "setup_wizard"
                         and rec.get("action") == "setup_next"
