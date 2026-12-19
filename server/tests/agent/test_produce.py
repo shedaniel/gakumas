@@ -12140,3 +12140,130 @@ def test_resume_campaign_allows_post_produce_final_eval(tmp_path: Path):
     out_mid = asyncio.run(produce.produce_play(r_mid))
     assert out_mid == "stopped safely: expected an in-Produce map or reward"
     assert not r_mid.taps
+
+
+def test_step1_idol_setup_next_transition_waits_for_step2_support_and_writes_slot20(tmp_path: Path):
+    """Live regression (`20261219-084108-初-legend-葛城リーリヤ_Agitato_` steps 263–267):
+    After tapping `次へ` on `1.アイドル選択`, the DMM/Wine transition to `2.サポート選択` can hold
+    a cached/frozen `step1_idol` frame for >2s while support presets and rentals load.
+    1) Consecutive frozen `step1_idol` frames (even without readable `次へ`, and exceeding
+       `NO_PLANNED_TAP_MAX_STREAK=4`) must wait via `wait_setup_transition` without re-tapping
+       or stopping safely.
+    2) Once `2.サポート選択` arrives on preset `20/20` with 3x `プラン不一致`, empty `レンタルのみ +`,
+       and dimmed `次`, it must clear the pending transition and enter `write_slot20` instead of
+       stopping on `プラン不一致` or dimmed `次へ`.
+    3) If `setup_next` was genuinely dropped and `step1_idol` stays past `SETUP_NEXT_TRANSITION_WAIT_S`,
+       the pending transition expires and retries `setup_next` cleanly.
+    """
+    def _frozen_step1_view(ts: float, *, with_next: bool = False) -> View:
+        els = [
+            _el("button", "1.アイドル選択", 0.01, 0.02, 0.25, 0.03, state="dim"),
+            _el("text", "[Agitato]", 0.8148, 0.0479, 0.1556, 0.0281),
+            _el("text", "葛城リーリヤ", 0.5389, 0.076, 0.4296, 0.0458),
+            _el("text", "d Agitato", 0.5667, 0.126, 0.1685, 0.0281),
+            _el("button", "育成情報", 0.04, 0.825, 0.24, 0.055, state="secondary"),
+            _el("button", "編成詳細", 0.72, 0.825, 0.24, 0.055, state="secondary"),
+            El("tile", (0.7296, 0.3917, 0.0833, 0.0469), "天性の才能", tile_class="item"),
+            El("tile", (0.6259, 0.3906, 0.087, 0.049), "無自覚チャーム", tile_class="card"),
+        ]
+        if with_next:
+            els.append(_el("button", "次へ", 0.32, 0.81, 0.36, 0.075, state="primary"))
+        return _view(*els, ts=ts)
+
+    def _live_step2_mismatch_view(ts: float) -> View:
+        # Exact live `/api/scene` elements from `setup_step2_stop.jpg` (preset 20/20 with 3x プラン不一致).
+        return _view(
+            _el("button", "2.サポート選択", 0.0556, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("text", "[Agitato]", 0.8148, 0.0479, 0.1556, 0.0281),
+            _el("text", "葛城リーリヤ", 0.5389, 0.076, 0.4296, 0.0458),
+            _el("button", "通常・SPレッスン上限 合計+90", 0.2593, 0.4552, 0.2741, 0.0844, state="primary"),
+            _el("text", "三20/20", 0.0315, 0.5073, 0.1667, 0.0323),
+            _el("button", "ラ不 一致", 0.4519, 0.5552, 0.1963, 0.024, state="primary"),
+            _el("button", "プラン不ー 一致", 0.137, 0.6583, 0.1963, 0.025, state="primary"),
+            _el("button", "プラン不ー 一致", 0.4519, 0.6583, 0.1963, 0.025, state="primary"),
+            _el("button", "レンタルのみ +", 0.6667, 0.6583, 0.2963, 0.0948, state="dim"),
+            _el("button", "リセット", 0.5519, 0.7604, 0.163, 0.0312, state="secondary"),
+            _el("button", "おまかせ", 0.7444, 0.7604, 0.2148, 0.0312, state="secondary"),
+            _el("text", "サポートカード編成20", 0.0352, 0.7667, 0.2981, 0.0208),
+            _el("button", "次", 0.3222, 0.8042, 0.3574, 0.0802, state="dim"),
+            _el("button", "国 編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+            _el("text", "育成情報", 0.1111, 0.8385, 0.1481, 0.0281),
+            ts=ts,
+        )
+
+    # 1. End-to-end `produce_play`: tap `次へ` on step 1, survive 5 frozen/unreadable step1_idol frames
+    # (> NO_PLANNED_TAP_MAX_STREAK=4), then land on live `2.サポート選択` with プラン不一致 and enter write_slot20.
+    t0 = 1797669942.0
+    views = [
+        _frozen_step1_view(t0, with_next=True),
+        _frozen_step1_view(t0 + 0.85, with_next=False),
+        _frozen_step1_view(t0 + 1.30, with_next=False),
+        _frozen_step1_view(t0 + 1.75, with_next=False),
+        _frozen_step1_view(t0 + 2.20, with_next=False),
+        _frozen_step1_view(t0 + 2.65, with_next=True),  # even if 次へ is readable, do not double-tap during settle
+        _live_step2_mismatch_view(t0 + 3.10),
+    ]
+    import numpy as np
+
+    r = FakeProduceRun(
+        views,
+        args={"dry_run": "0", "idol": "葛城リーリヤ【Agitato】", "loadout": "keep", "max_steps": "7"},
+        data_dir=tmp_path / "run_transition",
+    )
+
+    async def _blank_frame():
+        return np.full((960, 540, 3), 210, dtype=np.uint8)
+
+    r.frame = _blank_frame
+    out = asyncio.run(produce.produce_play(r))
+    assert not out.startswith("stopped safely"), out
+    # Exactly one tap on `次へ` (step 1); the 5 frozen frames waited via `wait_setup_transition`.
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "次へ"
+    runs_dir = tmp_path / "run_transition" / "produce" / "runs"
+    run_json = json.loads(next(runs_dir.glob("*.json")).read_text())
+    wait_steps = [h for h in run_json["history"] if (h.get("recommendation") or {}).get("action") == "wait_setup_transition"]
+    assert len(wait_steps) == 5
+    assert all(h["planned_tap"] is None for h in wait_steps)
+
+    # 2. Direct `scout_scene`: live `2.サポート選択` with 3x `プラン不一致`, dimmed `次`, and preset `20/20`
+    # clears `setup_next_pending` and routes to `write_slot20` before mismatch/dimmed-next checks.
+    st = produce.ProduceState(
+        run_id="t-step2-mismatch",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        known_plan="センス",
+    )
+    st.setup_next_pending = ("step1_idol", t0)
+    rep_step2 = produce.scout_scene(_live_step2_mismatch_view(t0 + 2.0), st)
+    assert st.setup_next_pending is None
+    assert rep_step2["screen"] == "setup_wizard"
+    assert rep_step2["parsed"]["step"] == "step2_support"
+    assert rep_step2["parsed"]["preset"] == "20/20"
+    assert rep_step2["parsed"]["plan_mismatch"] is True
+    assert rep_step2["recommendation"] == {"action": "write_slot20", "step": "step2_support", "preset": "20/20"}
+
+    # 3. Dropped-tap expiry: if `step1_idol` is still present past `SETUP_NEXT_TRANSITION_WAIT_S`,
+    # `setup_next_pending` clears and `setup_next` is re-planned.
+    st_drop = produce.ProduceState(
+        run_id="t-step1-dropped",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        known_plan="センス",
+    )
+    st_drop.setup_next_pending = ("step1_idol", t0)
+    rep_wait = produce.scout_scene(_frozen_step1_view(t0 + 2.0, with_next=True), st_drop)
+    assert rep_wait["recommendation"]["action"] == "wait_setup_transition"
+    assert rep_wait["planned_tap"] is None
+    rep_retry = produce.scout_scene(
+        _frozen_step1_view(t0 + produce.SETUP_NEXT_TRANSITION_WAIT_S + 0.5, with_next=True),
+        st_drop,
+    )
+    assert st_drop.setup_next_pending is None
+    assert rep_retry["recommendation"] == {"action": "setup_next", "step": "step1_idol"}
+    assert rep_retry["planned_tap"] is not None
+    assert rep_retry["planned_tap"]["label"] == "次へ"

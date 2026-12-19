@@ -2779,6 +2779,7 @@ class ProduceState:
     setup_slot_filled_count: dict[str, int] = field(default_factory=dict)
     setup_last_slot_idx: dict[str, int] = field(default_factory=dict)
     setup_next_stuck_on_preset: dict[str, str] = field(default_factory=dict)
+    setup_next_pending: tuple[str, float] | None = None
     setup_picker_selected: bool = False
     setup_picker_tried_slots: list[tuple[float, float]] = field(default_factory=list)
     setup_picker_last_pick_pt: tuple[float, float] | None = None
@@ -9029,6 +9030,18 @@ def scout_scene(
             st.setup_rental_filter_toggled = False
         joined_wizard = " ".join(_all_texts(v))
         result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
+        if st.setup_next_pending is not None:
+            pending_step, pending_ts = st.setup_next_pending
+            elapsed = (v.ts - pending_ts) if (v.ts > 0.0 and pending_ts > 0.0) else 0.0
+            if step_tag != pending_step or elapsed < 0.0 or elapsed >= SETUP_NEXT_TRANSITION_WAIT_S:
+                st.setup_next_pending = None
+            else:
+                result["recommendation"] = {
+                    "action": "wait_setup_transition",
+                    "step": step_tag,
+                    "reason": f"awaiting {step_tag} 次へ transition",
+                }
+                return result
         if step_tag == "another_ver_modal":
             decline_btn = _find_another_ver_decline_button(v)
             if decline_btn is not None:
@@ -10834,6 +10847,7 @@ SETTLE_DIALOGUE_S = 0.15
 SETTLE_FAST_S = 0.18
 SETTLE_MODERATE_S = 0.45
 SETTLE_SETUP_TRANSITION_S = 0.85
+SETUP_NEXT_TRANSITION_WAIT_S = 4.5
 _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "wait_result",
     "loading",
@@ -13021,6 +13035,8 @@ async def produce_play(r: Run) -> str:
             screen = report["screen"]
             if screen not in ("week_schedule", "unknown"):
                 state.week_confirm_pending = None
+            if screen not in ("setup_wizard", "unknown"):
+                state.setup_next_pending = None
             if screen == "exam_ranking" and not dry_run:
                 # The last venue can go directly to the exam without a new
                 # schedule. Carry its handoff week into the observed ranking
@@ -13764,6 +13780,12 @@ async def produce_play(r: Run) -> str:
                     if (
                         screen == "setup_wizard"
                         and rec.get("action") == "setup_next"
+                        and rec.get("step") in ("step1_idol", "step2_support", "step3_memory")
+                    ):
+                        state.setup_next_pending = (str(rec["step"]), action_ts)
+                    if (
+                        screen == "setup_wizard"
+                        and rec.get("action") == "setup_next"
                         and rec.get("step") in ("step2_support", "step3_memory")
                         and (report.get("parsed") or {}).get("preset")
                     ):
@@ -14060,6 +14082,7 @@ async def produce_play(r: Run) -> str:
                         "wait_exam_transition",
                         "wait_start",
                         "wait_shop_transition",
+                        "wait_setup_transition",
                     )
                     supply_entry_wait = (
                         screen == "popup_reward"
@@ -14090,7 +14113,10 @@ async def produce_play(r: Run) -> str:
                         )
                 if not dry_run:
                     _align_poll_ts(r, v)
-                    await nap(r, SETTLE_FAST_S)
+                    await nap(
+                        r,
+                        UNKNOWN_RETRY_SLEEP_S if rec_action == "wait_setup_transition" else SETTLE_FAST_S,
+                    )
 
             state.history.append(event)
             state.guard_audit = list(guard.audit_log)
