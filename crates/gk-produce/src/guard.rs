@@ -1443,6 +1443,23 @@ fn is_bottom_right_change_confirm(it: &NormItem<'_>) -> bool {
     is_bottom_right_picker_confirm(it, &["チェンジ", "チェンジする"])
 }
 
+fn is_bottom_center_upgrade_confirm(it: &NormItem<'_>) -> bool {
+    if it.kind != "button"
+        || !matches!(it.norm_text.as_str(), "強化" | "強化する" | "+強化" | "+強化する")
+    {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.82 && x >= 0.25 && x + w <= 0.85
+    } else {
+        y >= 780.0 && x >= 135.0
+    }
+}
+
 fn is_bottom_center_change_confirm(it: &NormItem<'_>) -> bool {
     if it.kind != "button" || !matches!(it.norm_text.as_str(), "チェンジ" | "チェンジする") {
         return false;
@@ -2501,15 +2518,19 @@ fn is_consult_card_preview_toggle(
                 .iter()
                 .any(|other| is_top_left_picker_header(other, "削除")));
 
+    let has_upgrade_header = norm_items
+        .iter()
+        .any(|other| is_top_left_picker_header(other, "強化"));
     let is_free_upgrade_picker = !in_consult_shop
         && no_dialogs
         && no_picker_disqualifiers
-        && has_cancel
-        && norm_items.iter().any(is_bottom_left_cancel_button)
-        && norm_items.iter().any(is_bottom_right_upgrade_confirm)
-        && norm_items
-            .iter()
-            .any(|other| is_top_left_picker_header(other, "強化"));
+        && has_upgrade_header
+        && ((has_cancel
+            && norm_items.iter().any(is_bottom_left_cancel_button)
+            && norm_items.iter().any(is_bottom_right_upgrade_confirm))
+            || (!has_cancel
+                && norm_items.iter().any(is_bottom_center_upgrade_confirm)
+                && norm_items.iter().filter(|other| other.kind == "tile").count() >= 2));
     let has_change_header = norm_items.iter().any(|other| {
         is_top_left_picker_header(other, "チェンジ")
             || is_top_left_picker_header(other, "スキルカードチェンジ")
@@ -2585,6 +2606,9 @@ fn is_consult_card_preview_toggle(
                     && (is_bottom_left_cancel_button(other)
                         || is_bottom_right_upgrade_confirm(other)
                         || is_bottom_right_delete_confirm(other)
+                        || (is_free_upgrade_picker
+                            && !has_cancel
+                            && is_bottom_center_upgrade_confirm(other))
                         || (is_free_change_picker
                             && (is_bottom_right_change_confirm(other)
                                 || (!has_cancel && is_bottom_center_change_confirm(other)))))))

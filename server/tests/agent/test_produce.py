@@ -12382,3 +12382,91 @@ def test_dismiss_setup_modal_rental_transition_waits_for_step4_confirm(tmp_path:
         {"label": "次へ"},
         st,
     ) is None
+
+
+def test_w3_forced_event_upgrade_pick_without_cancel_picks_lit_card_and_confirms():
+    """Live regression (`20261219-094421-初-legend-葛城リーリヤ_Agitato_` step 197):
+    Forced event Skill Card Upgrade (`強化`) has short top-left `'強化'`, two
+    `'スキルカードが選択されていません'` panes when unselected, lit unupgraded + dimmed upgraded
+    deck tiles, bottom `'+ 強化'` button, and NO `'キャンセル'` button. Both unselected and
+    selected states must classify as `upgrade_pick` (not `unknown`), select a lit unupgraded
+    card by scoring, and confirm `'+ 強化'` on the next step without tripping `ProduceGuard`."""
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-w3-forced-upgrade",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=3,
+        stamina=35,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 192, "da": 216, "vi": 94},
+        deck=[
+            "ステップの基本+", "ステップの基本", "視線の基本", "思考の基本",
+            "タイミングの基本", "ステージングの基本", "シュプレヒコール+", "存在感+",
+        ],
+    )
+
+    # 1. Unselected state (exact W3 layout): 5 lit unupgraded tiles + dimmed tiles (including a
+    #    dimmed tile whose label lacks `+` to ensure lit tiles are strictly preferred).
+    v_unselected = _view(
+        _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+        _el("text", "45/45", 0.45, 0.05, 0.14, 0.03),
+        _el("text", "スキルカードが選択されていません", 0.23, 0.18, 0.54, 0.025),
+        _el("text", "スキルカードが選択されていません", 0.23, 0.41, 0.54, 0.025),
+        El("tile", (0.11, 0.54, 0.17, 0.095), "ステップの基本", state="", tile_class="card"),
+        El("tile", (0.31, 0.54, 0.17, 0.095), "視線の基本", state="", tile_class="card"),
+        El("tile", (0.51, 0.54, 0.17, 0.095), "思考の基本", state="", tile_class="card"),
+        El("tile", (0.71, 0.54, 0.17, 0.095), "タイミングの基本", state="", tile_class="card"),
+        El("tile", (0.11, 0.65, 0.17, 0.095), "ステージングの基本", state="", tile_class="card"),
+        El("tile", (0.31, 0.65, 0.17, 0.095), "ステップの基本", state="dim", tile_class="card"),
+        El("tile", (0.51, 0.65, 0.17, 0.095), "シュプレヒコール+", state="dim", tile_class="card"),
+        El("tile", (0.71, 0.65, 0.17, 0.095), "存在感+", state="dim", tile_class="card"),
+        _el("button", "+ 強化", 0.32, 0.875, 0.36, 0.06, state="dim"),
+    )
+    info_unsel = produce.inspect_produce_screen(v_unselected, guard=guard)
+    assert info_unsel.kind == "upgrade_pick"
+    assert not info_unsel.danger.dangerous
+    assert not info_unsel.danger.in_consult_shop
+
+    res_unsel = produce.scout_scene(v_unselected, state=st, guard=guard, deals=4)
+    assert res_unsel["screen"] == "upgrade_pick"
+    assert res_unsel["parsed"]["confirm_enabled"] is False
+    assert res_unsel["planned_tap"] is not None
+    picked_name = res_unsel["recommendation"]["upgrade"]
+    assert picked_name in {"ステップの基本", "視線の基本", "思考の基本", "タイミングの基本", "ステージングの基本"}
+    # Must tap one of the lit tiles (never the dimmed row-2 tile at x=0.31, y=0.65).
+    px, py = res_unsel["planned_tap"]["point"]
+    assert not (abs(px - 0.395) < 0.02 and abs(py - 0.6975) < 0.02)
+    dec_pick = guard.check_tap(v_unselected, res_unsel["planned_tap"]["label"], "pick forced upgrade")
+    assert dec_pick["decision"] == "allow", dec_pick.get("block_reason")
+
+    # 2. Selected state: before/after previews appear (with preview tile + customizable toggle)
+    #    and `+ 強化` is enabled.
+    v_selected = _view(
+        _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), picked_name, state="", tile_class="card"),
+        _el("text", picked_name, 0.27, 0.11, 0.30, 0.03),
+        _el("icon", "カスタマイズ確認", 0.0537, 0.1323, 0.1944, 0.1052),
+        _el("text", f"{picked_name}+", 0.27, 0.34, 0.32, 0.03),
+        El("tile", (0.11, 0.54, 0.17, 0.095), "ステップの基本", state="", tile_class="card"),
+        El("tile", (0.31, 0.54, 0.17, 0.095), "視線の基本", state="", tile_class="card"),
+        El("tile", (0.51, 0.65, 0.17, 0.095), "シュプレヒコール+", state="dim", tile_class="card"),
+        _el("button", "+ 強化", 0.32, 0.875, 0.36, 0.06, state="primary"),
+    )
+    info_sel = produce.inspect_produce_screen(v_selected, guard=guard)
+    assert info_sel.kind == "upgrade_pick"
+    assert not info_sel.danger.dangerous
+    assert not info_sel.danger.in_consult_shop
+
+    res_sel = produce.scout_scene(v_selected, state=st, guard=guard, deals=4)
+    assert res_sel["screen"] == "upgrade_pick"
+    assert res_sel["parsed"]["confirm_enabled"] is True
+    assert res_sel["recommendation"]["action"] == "confirm_upgrade"
+    assert res_sel["planned_tap"]["label"] == "+ 強化"
+    assert abs(res_sel["planned_tap"]["point"][0] - 0.50) < 1e-3
+    assert abs(res_sel["planned_tap"]["point"][1] - 0.905) < 1e-3
+    dec_confirm = guard.check_tap(v_selected, res_sel["planned_tap"]["label"], "confirm forced upgrade")
+    assert dec_confirm["decision"] == "allow", dec_confirm.get("block_reason")

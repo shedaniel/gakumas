@@ -4013,6 +4013,18 @@ fn is_drink_overflow_screen(items: &[SceneItem], joined: &str) -> bool {
     false
 }
 
+fn is_upgrade_confirm_text(clean: &str) -> bool {
+    matches!(clean, "強化" | "強化する" | "+強化" | "+強化する")
+        || (clean.chars().count() <= 8
+            && !clean.contains("ガイド")
+            && !clean.contains("ない")
+            && !clean.contains("相談")
+            && !clean.contains("確認")
+            && !clean.contains("できません")
+            && !clean.contains("追加")
+            && (clean.ends_with("強化") || clean.ends_with("強化する")))
+}
+
 fn is_change_header_text(clean: &str) -> bool {
     !clean.contains("相談")
         && (clean.contains("チェンジ")
@@ -5457,7 +5469,7 @@ pub fn inspect_produce_screen(
         .any(|t| is_change_header_text(t));
     let picker_btn_upgrade = bottom_btn_texts
         .iter()
-        .any(|t| matches!(t.as_str(), "強化" | "強化する"));
+        .any(|t| is_upgrade_confirm_text(t));
     let picker_btn_delete = bottom_btn_texts
         .iter()
         .any(|t| matches!(t.as_str(), "削除" | "削除する"));
@@ -5467,10 +5479,26 @@ pub fn inspect_produce_screen(
     let has_deck_tiles = items
         .iter()
         .any(|e| e.kind == "tile" && e.centre()[1] >= 0.25);
+    let has_upgrade_picker_body = has_deck_tiles
+        || joined.contains("スキルカードが選択されていません")
+        || joined.contains("スキルカード強化")
+        || joined.contains("強化するスキルカード");
     let has_change_picker_body = has_deck_tiles
         || joined.contains("スキルカードが選択されていません")
         || joined.contains("スキルカードチェンジ")
         || joined.contains("チェンジするスキルカード");
+    let is_forced_upgrade_picker = (picker_title_upgrade || picker_btn_upgrade)
+        && has_upgrade_picker_body
+        && !effective_in_consult
+        && !top_left_picker_texts
+            .iter()
+            .any(|t| t.contains("相談") || t.contains("特別指導"))
+        && !joined.contains("特別指導")
+        && !joined.contains("カスタマイズするスキルカード")
+        && !joined.contains("Pポイントと交換")
+        && !joined.contains("交換する")
+        && !is_consult_exchange_confirm
+        && !is_consult_exit_confirm;
 
     if is_delete_confirm_modal
         || (has_cancel_bottom
@@ -5488,6 +5516,7 @@ pub fn inspect_produce_screen(
     }
 
     if is_upgrade_confirm_modal
+        || is_forced_upgrade_picker
         || (has_cancel_bottom
             && (picker_title_upgrade || picker_btn_upgrade)
             && !is_consult_exchange_confirm
@@ -7494,12 +7523,14 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
         "獲得する",
         "獲得",
         "強化する",
+        "+強化する",
         "削除する",
         "チェンジする",
         "チエンジする",
         "決定する",
         "決定",
         "強化",
+        "+強化",
         "削除",
         "チェンジ",
         "チエンジ",
@@ -7531,6 +7562,15 @@ pub fn parse_card_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> CardOf
         "決定する",
         "決定",
     ];
+    if confirm_idx.is_none() {
+        for &bi in &bottom_btns {
+            let ct = clean_text(&items[bi].text);
+            if is_upgrade_confirm_text(&ct) {
+                confirm_idx = Some(bi);
+                break;
+            }
+        }
+    }
     if confirm_idx.is_none() {
         'contains_loop: for &w in CONFIRM_WORDS_CONTAINS {
             let cw = clean_text(w);

@@ -8059,15 +8059,17 @@ def scout_scene(
         confirm_ready = up.confirm_enabled and "強化できません" not in joined_up
         unup_set = {tuple(s) for s in st.consult_unupgradeable_slots}
         avail_cands = [c for c in up.candidates if tuple(_slot_key(c.point)) not in unup_set]
+        lit_cands = [c for c in avail_cands if c.el.state != "dim"]
+        pick_cands = lit_cands if lit_cands else avail_cands
         db = rulelang.card_db()
         upgradeable = list(dict.fromkeys(
-            c.name for c in avail_cands
+            c.name for c in pick_cands
             if not c.name.endswith("+") and f"{c.name}+" in db
         ))
         if is_paid_upgrade and (
             confirm_ready
             or upgrade_receipt.debit_prompt(v)
-            or not ("強化できません" in joined_up and not upgradeable and not (avail_cands and not st.terminal_version))
+            or not ("強化できません" in joined_up and not upgradeable and not (pick_cands and not st.terminal_version))
         ):
             result["recommendation"] = {"action": "wait_upgrade", "reason": "unreceipted paid upgrade_pick"}
             return result
@@ -8092,7 +8094,7 @@ def scout_scene(
             else:
                 ranked = produce_pick.rank_upgrades(eval_cfg, upgradeable, deals=deals)
             best = ranked[0]
-            chosen = next((c for c in avail_cands if c.name == best.candidate), None)
+            chosen = next((c for c in pick_cands if c.name == best.candidate), None)
             result["recommendation"] = {
                 "upgrade": best.candidate,
                 "delta_vs_base": round(best.delta_vs_base, 2),
@@ -8105,8 +8107,8 @@ def scout_scene(
                     "point": list(chosen.point),
                     "reason": f"upgrade {chosen.name} (delta={best.delta_vs_base:+.1f})",
                 }
-        elif avail_cands and not st.terminal_version:
-            first = avail_cands[0]
+        elif pick_cands and not st.terminal_version:
+            first = pick_cands[0]
             result["recommendation"] = {"upgrade": first.name, "delta_vs_base": 0.0, "ranked": [], "slot": _slot_key(first.point)}
             result["planned_tap"] = {
                 "label": first.el.text,

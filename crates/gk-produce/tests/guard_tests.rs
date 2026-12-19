@@ -3075,19 +3075,29 @@ fn live_20261217_191600_delete_pick_modal_and_free_pickers_with_customizable_pre
     let mut free_upgrade_icon = free_upgrade_pick.clone();
     free_upgrade_icon.remove(1);
     free_upgrade_icon[1] = SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]);
+    let free_upgrade_centered = vec![
+        SceneItem::with_box("button", "強化", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("icon", "カスタマイズ確認", [0.0537, 0.1323, 0.1944, 0.1052]),
+        SceneItem::with_box("button", "+ 強化", [0.324, 0.876, 0.354, 0.062]).with_state("primary"),
+        SceneItem::with_box("text", "勢い任せ", [0.263, 0.0813, 0.1981, 0.0292]),
+        SceneItem::with_box("tile", "勢い任せ", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "勢い任せ", [0.7241, 0.54, 0.1648, 0.0938]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.113, 0.54, 0.1648, 0.0938]).with_tile_class("card"),
+    ];
 
-    for (name, scene) in [
-        ("free_upgrade_btn", &free_upgrade_pick),
-        ("free_upgrade_icon", &free_upgrade_icon),
+    for (name, scene, lbl) in [
+        ("free_upgrade_btn", &free_upgrade_pick, "強化"),
+        ("free_upgrade_icon", &free_upgrade_icon, "強化"),
+        ("free_upgrade_centered", &free_upgrade_centered, "+ 強化"),
     ] {
-        let dec = check_tap(scene, "強化", "confirm free upgrade", GuardPolicy::strict());
-        assert!(dec.allowed, "{name} should allow 強化: {:?}", dec.block_reason);
+        let dec = check_tap(scene, lbl, "confirm free upgrade", GuardPolicy::strict());
+        assert!(dec.allowed, "{name} should allow `{lbl}`: {:?}", dec.block_reason);
         assert!(!dec.in_consult_shop, "{name} must keep in_consult_shop=false");
         assert!(
             !check_tap(scene, "削除", "free upgrade must never allow 削除", GuardPolicy::strict()).allowed,
             "{name} must still block 削除 when in_consult_shop=false"
         );
-        assert_adversarial_blocks(scene, "強化", name);
+        assert_adversarial_blocks(scene, lbl, name);
     }
 
     let free_change_pick_with_cancel = vec![

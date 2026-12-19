@@ -3412,3 +3412,72 @@ fn consult_shop_strips_coin_icon_prefixes_and_rejects_malformed_prices() {
         );
     }
 }
+
+#[test]
+fn test_forced_event_upgrade_pick_without_cancel_unselected_and_selected() {
+    let cards: Vec<String> = [
+        "ステップの基本",
+        "ステップの基本+",
+        "視線の基本",
+        "視線の基本+",
+        "思考の基本",
+        "タイミングの基本",
+        "ステージングの基本",
+        "シュプレヒコール+",
+        "存在感+",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let cat = ScreenCatalog::from_names(&cards, &[], &[]);
+    let opts = InspectOptions::default();
+
+    // Live W3 forced event `強化` (`20261219-094421` step 197):
+    // short top-left `強化`, two `スキルカードが選択されていません` panes, 5 lit + dimmed deck tiles,
+    // bottom center `+ 強化` button, and NO `キャンセル` button.
+    let unselected = vec![
+        el_state("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, "secondary"),
+        el("text", "45/45", 0.45, 0.05, 0.14, 0.03),
+        el("text", "スキルカードが選択されていません", 0.23, 0.18, 0.54, 0.025),
+        el("text", "スキルカードが選択されていません", 0.23, 0.41, 0.54, 0.025),
+        el("tile", "ステップの基本", 0.11, 0.54, 0.17, 0.095).with_tile_class("card"),
+        el("tile", "視線の基本", 0.31, 0.54, 0.17, 0.095).with_tile_class("card"),
+        el("tile", "思考の基本", 0.51, 0.54, 0.17, 0.095).with_tile_class("card"),
+        el("tile", "タイミングの基本", 0.71, 0.54, 0.17, 0.095).with_tile_class("card"),
+        el("tile", "ステージングの基本", 0.11, 0.65, 0.17, 0.095).with_tile_class("card"),
+        el_state("tile", "視線の基本+", 0.31, 0.65, 0.17, 0.095, "dim").with_tile_class("card"),
+        el_state("tile", "シュプレヒコール+", 0.51, 0.65, 0.17, 0.095, "dim").with_tile_class("card"),
+        el_state("tile", "存在感+", 0.71, 0.65, 0.17, 0.095, "dim").with_tile_class("card"),
+        el_state("button", "+ 強化", 0.32, 0.875, 0.36, 0.06, "dim"),
+    ];
+    let info_unsel = inspect_produce_screen(&unselected, &cat, opts);
+    assert_eq!(info_unsel.kind, ScreenKind::UpgradePick);
+    assert!(!info_unsel.dangerous);
+    assert!(!info_unsel.in_consult_shop);
+
+    let dp_unsel = parse_deck_picker(&unselected, &cat, "upgrade_pick");
+    assert_eq!(dp_unsel.selected_name, None);
+    assert!(!dp_unsel.confirm_enabled);
+    assert_eq!(dp_unsel.confirm_el.as_ref().map(|e| e.text.as_str()), Some("+ 強化"));
+    assert_eq!(dp_unsel.cancel_el, None);
+
+    // Post-selection state: preview panes show before/after card and bottom `+ 強化` is enabled.
+    let selected = vec![
+        el_state("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, "secondary"),
+        el("text", "ステップの基本", 0.27, 0.11, 0.30, 0.03),
+        el("text", "ステップの基本+", 0.27, 0.34, 0.32, 0.03),
+        el("tile", "ステップの基本", 0.11, 0.54, 0.17, 0.095).with_tile_class("card"),
+        el("tile", "視線の基本", 0.31, 0.54, 0.17, 0.095).with_tile_class("card"),
+        el_state("tile", "シュプレヒコール+", 0.51, 0.65, 0.17, 0.095, "dim").with_tile_class("card"),
+        el_state("button", "+ 強化", 0.32, 0.875, 0.36, 0.06, "primary"),
+    ];
+    let info_sel = inspect_produce_screen(&selected, &cat, opts);
+    assert_eq!(info_sel.kind, ScreenKind::UpgradePick);
+    assert!(!info_sel.dangerous);
+    assert!(!info_sel.in_consult_shop);
+
+    let dp_sel = parse_deck_picker(&selected, &cat, "upgrade_pick");
+    assert_eq!(dp_sel.selected_name.as_deref(), Some("ステップの基本"));
+    assert!(dp_sel.confirm_enabled);
+    assert_eq!(dp_sel.confirm_el.as_ref().map(|e| e.text.as_str()), Some("+ 強化"));
+}
