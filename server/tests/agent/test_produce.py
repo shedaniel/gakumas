@@ -10930,6 +10930,86 @@ def test_popup_reward_memory_card_unmatched_tile_and_icon_prefix(tmp_path: Path)
     assert rep_live["planned_tap"]["point"] == pytest.approx([0.4222 + 0.3185 / 2, 0.3312 + 0.0375 / 2])
 
 
+def test_popup_reward_memory_effect_ignores_header_thumbnail_tile(tmp_path: Path):
+    """Live regression (`20261219-212126` steps 47–50 / `stop_step50_memory_effect_scene.json`):
+    when the small memory photo thumbnail next to the `メモリー効果` header is detected as a
+    card `tile` (`プライドの塊`), `scout_scene` and `_scout_live_scene` must ignore the header
+    thumbnail, resolve the centered revealed card (`鳴り止まない拍手`), and emit a
+    `ProduceGuard`-approved `planned_tap` on `メモリー効果`."""
+    guard = ProduceGuard()
+
+    def _step50_view(*, include_revealed_tile: bool = True, ts: float = 50.0) -> View:
+        els = [
+            _el("button", "メモリー効果", 0.4241, 0.3312, 0.3185, 0.0385, state="primary"),
+            _el("icon", "鳴り止まない拍手", 0.3648, 0.5427, 0.2722, 0.101),
+            _el("button", "鳴り止まない拍手", 0.1056, 0.6604, 0.7907, 0.0448, state="primary"),
+            _el("text", "集中+4", 0.2463, 0.7146, 0.1241, 0.025),
+            _el("text", "好調2ターン", 0.2481, 0.7427, 0.1926, 0.025),
+            _el("text", "消費体力減少2ターン", 0.2481, 0.7698, 0.3315, 0.0271),
+            _el("text", "重複不可 試験・ステージ中1回", 0.1185, 0.799, 0.4722, 0.024),
+            El("tile", (0.2407, 0.325, 0.1333, 0.0583), "プライドの塊", tile_class="card"),
+        ]
+        if include_revealed_tile:
+            els.append(El("tile", (0.3481, 0.424, 0.3074, 0.1927), "鳴り止まない拍手", tile_class="card"))
+        return _view(*els, ts=ts)
+
+    # 1. Exact step-50 scene: resolves `鳴り止まない拍手` and emits a guard-approved tap on `メモリー効果`.
+    v = _step50_view(include_revealed_tile=True)
+    st = produce.ProduceState(run_id="t-mem-thumb", idol="葛城リーリヤ【Agitato】", week=10)
+    rep = produce.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"]["acquired_card"] == "鳴り止まない拍手"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["メモリー効果"],
+        "memory_card": "鳴り止まない拍手",
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "メモリー効果"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.4241 + 0.3185 / 2, 0.3312 + 0.0385 / 2])
+    assert "鳴り止まない拍手" in st.deck
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. `_scout_live_scene`: immediately after step-46 `アイドル魂+` `メモリー効果`, step-50 advances cleanly.
+    st_live = produce.ProduceState(
+        run_id="t-mem-thumb-live",
+        idol="葛城リーリヤ【Agitato】",
+        week=10,
+        history=[{
+            "ts": 46.0,
+            "step": 46,
+            "week": 10,
+            "screen": "popup_reward",
+            "recommendation": {"action": "dismiss_popup", "cues": ["メモリー効果"], "memory_card": "アイドル魂+"},
+            "planned_tap": {"label": "メモリー効果", "point": [0.58335, 0.35045], "reason": "advance verified memory effect"},
+        }],
+    )
+    r = FakeProduceRun([v], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r, v, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"]["memory_card"] == "鳴り止まない拍手"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "メモリー効果"
+
+    # 3. Even if the revealed card tile is missed and only the header thumbnail tile is detected,
+    # `_popup_dismiss_target` still ignores the thumbnail and allows dismissing via `メモリー効果`.
+    v_no_card_tile = _step50_view(include_revealed_tile=False)
+    rep_fallback = produce.scout_scene(v_no_card_tile, guard=guard)
+    assert rep_fallback["screen"] == "popup_reward"
+    assert rep_fallback["planned_tap"] is not None
+    assert rep_fallback["planned_tap"]["label"] == "メモリー効果"
+
+    # 4. Safety guard: two real card tiles below the `メモリー効果` header must still refuse to tap.
+    v_two_cards = _view(
+        _el("button", "メモリー効果", 0.4241, 0.3312, 0.3185, 0.0385, state="primary"),
+        _el("button", "鳴り止まない拍手", 0.1056, 0.6604, 0.7907, 0.0448, state="primary"),
+        El("tile", (0.15, 0.424, 0.30, 0.1927), "鳴り止まない拍手", tile_class="card"),
+        El("tile", (0.55, 0.424, 0.30, 0.1927), "アイドル魂+", tile_class="card"),
+    )
+    rep_two = produce.scout_scene(v_two_cards, guard=guard)
+    assert rep_two["planned_tap"] is None
+
+
 def test_card_pick_stale_reroll_modal_cancels_safely_and_holds_pre_modal_frame(tmp_path: Path):
     """Live regression (`20261218-102030` steps 9–14):
     1) A stale `スキルカード再抽選確認` modal with no fresh `pending_reroll` cancels via `キャンセル`

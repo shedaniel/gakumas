@@ -741,6 +741,15 @@ def _canonical_memory_card_name(text: str) -> str | None:
     return None
 
 
+def _is_memory_header_thumbnail(tile: El, header: El) -> bool:
+    """True if `tile` is the small memory photo thumbnail beside the `メモリー効果` header pill."""
+    header_top = header.box[1]
+    header_bottom = header.box[1] + header.box[3]
+    tile_top = tile.box[1]
+    tile_bottom = tile.box[1] + tile.box[3]
+    return tile_top < header_bottom and tile_bottom > header_top and tile.box[3] < 2.5 * header.box[3]
+
+
 def _find_rental_plan_filter_el(v: View) -> El | None:
     """Find the `プラン適正` filter toggle on `rental_picker` (button or text, non-dim)."""
     for e in v.elements:
@@ -5185,6 +5194,10 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """A passive receipt needs an observed anchor, even when its name is unreadable."""
     popup_tiles = _popup_tiles(v)
     cues = (report.get("recommendation") or {}).get("cues", ())
+    if "メモリー効果" in cues:
+        mem_headers = [e for e in v.elements if _clean(e.text) == "メモリー効果"]
+        if len(mem_headers) == 1:
+            popup_tiles = [t for t in popup_tiles if not _is_memory_header_thumbnail(t, mem_headers[0])]
     is_reward_summary = "獲得Pポイント" in cues and any("獲得アイテム" in _clean(e.text) for e in v.elements)
     allow_consult_backdrop = (
         _is_dimmed_consult_announcement_backdrop(v)
@@ -8347,7 +8360,17 @@ def scout_scene(
                 return result
         if "メモリー効果" in info.cues and not v.dialog:
             headers = [e for e in v.elements if _clean(e.text) == "メモリー効果"]
-            cards = [e for e in v.all("tile") if e.tile_class == "card"]
+            if len(headers) == 1:
+                header = headers[0]
+                header_bottom = header.box[1] + header.box[3]
+                cards = [
+                    e for e in v.all("tile")
+                    if e.tile_class == "card"
+                    and e.box[1] >= header_bottom
+                    and not _is_memory_header_thumbnail(e, header)
+                ]
+            else:
+                cards = []
             if len(headers) == len(cards) == 1 and headers[0].centre[1] < cards[0].centre[1]:
                 card_tile = cards[0]
                 base = resolve.card_key(card_tile.text).removesuffix("+")
