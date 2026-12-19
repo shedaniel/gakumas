@@ -6858,6 +6858,21 @@ def scout_scene(
             }
             return result
 
+    if info.kind == "unknown" and "ログインボーナス" in info.cues:
+        from gk.agent import day_reset
+        if (login_ev := day_reset.step(v)) is not None and login_ev[0] == "login":
+            login_el = login_ev[1]
+            result["recommendation"] = {
+                "action": "dismiss_login_bonus",
+                "reason": "login bonus (ログインボーナス)",
+            }
+            result["planned_tap"] = {
+                "label": login_el.text,
+                "point": list(login_el.centre),
+                "reason": "dismiss login bonus",
+            }
+            return result
+
     if info.kind in ("event_choice", "unknown", "popup_reward"):
         if legend_reward.reveal(v, st, result):
             return result
@@ -12652,7 +12667,7 @@ async def produce_play(r: Run) -> str:
                     return f"stopped safely: {exc}"
         if not campaign_id and not dry_run:
             from gk.agent import day_reset
-            if day_reset.interruption(first_view):
+            if day_reset.interruption(first_view) or (day_reset.step(first_view) or (None,))[0] == "login":
                 try:
                     first_view = await day_reset.recover(r, data_dir, state, guard, None, first_view)
                 except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -13279,6 +13294,10 @@ async def produce_play(r: Run) -> str:
                 ):
                     from gk.agent import day_reset
                     interrupt_btn = day_reset.interruption(v)
+                    if interrupt_btn is None:
+                        login_ev = day_reset.step(v)
+                        if login_ev is not None and login_ev[0] == "login":
+                            interrupt_btn = login_ev[1]
                     if interrupt_btn is not None:
                         title_recovery_streak += 1
                         unknown_streak = 0

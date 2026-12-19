@@ -101,8 +101,14 @@ def step(v):
     if (target:=interruption(v)):
         return "reset", target
     labels=[norm(e.text) for e in v.elements]
+    labels_upper=[t.upper() for t in labels]
     bonuses=[e for e in v.elements if norm(e.text)=="ログインボーナス" and e.kind in ("text","icon")]
-    if (len(bonuses)==1 and any("LOGINBONUS" in t.upper() for t in labels)
+    has_login_cue=(
+        any("LOGINBONUS" in t for t in labels_upper)
+        or (any("LOGIN" in t for t in labels_upper) and any("BONUS" in t for t in labels_upper))
+        or any("日ログインまで" in t for t in labels)
+    )
+    if (len(bonuses)==1 and has_login_cue
             and not v.dialog and not any("購入" in t or "消費" in t or "交換" in t for t in labels)):
         return "login",bonuses[0]
     if not v.dialog:
@@ -241,7 +247,7 @@ async def recover(r,root,st,guard,source,view):
     info = None
     mark = None
     if home_only:
-        if not interruption(view):
+        if not (interruption(view) or ((ev0 := step(view)) is not None and ev0[0] == "login")):
             raise ValueError("expected exact return-to-title interruption")
     else:
         if not source or Path(source).name!=source:

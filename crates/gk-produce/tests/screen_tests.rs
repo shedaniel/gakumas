@@ -3545,3 +3545,50 @@ fn daily_reset_modal_wins_over_blurred_produce_screens_but_below_danger() {
     assert_eq!(info_danger.kind, ScreenKind::Danger);
     assert!(info_danger.dangerous);
 }
+
+#[test]
+fn login_bonus_split_en_header_never_misclassifies_as_event_choice() {
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+
+    // Exact live post-05:00-JST LOGIN BONUS capture (`stop_step4_post_reset_scene.json`):
+    // `LOGIN` and `BONUS` split into two text boxes, `ログインボーナス` (contains `"ログ"`),
+    // and white milestone card `150日ログインまで あとろ日 1,000` boxed as a secondary button.
+    let split_login_bonus = vec![
+        el_state("button", "150日ログインまで あとろ日 1,000", 0.487, 0.5406, 0.4778, 0.0917, "secondary"),
+        el("icon", "1,500", 0.7574, 0.6823, 0.1222, 0.0917),
+        el("text", "LOGIN", 0.3222, 0.0542, 0.1889, 0.0323),
+        el("text", "BONUS", 0.4963, 0.0542, 0.187, 0.0312),
+        el("text", "ログインボーナス", 0.1204, 0.0833, 0.7537, 0.0625),
+        el("text", "5,000", 0.6889, 0.4, 0.1093, 0.025),
+        el("text", "1,000", 0.3759, 0.7469, 0.1204, 0.0281),
+        el("text", "100", 0.6, 0.7479, 0.087, 0.025),
+        el("text", "再挑戦", 0.2352, 0.8198, 0.1333, 0.0437),
+        el("text", "3", 0.3556, 0.8698, 0.0204, 0.0146),
+        el("text", "100", 0.5111, 0.8708, 0.0796, 0.0229),
+        el("text", "100", 0.7037, 0.8708, 0.0796, 0.0229),
+    ];
+    let info = inspect_produce_screen(&split_login_bonus, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::Unknown);
+    assert_ne!(info.kind, ScreenKind::EventChoice);
+    assert!(!info.dangerous);
+    assert!(info.cues.iter().any(|c| c == "ログインボーナス"));
+
+    // Merged `LOGIN BONUS` header also classifies cleanly as Unknown (`ログインボーナス`).
+    let merged_login_bonus = vec![
+        el_state("button", "150日ログインまで あと10日 1,000", 0.487, 0.5406, 0.4778, 0.0917, "secondary"),
+        el("text", "LOGIN BONUS", 0.3315, 0.0573, 0.3556, 0.0281),
+        el("text", "ログインボーナス", 0.1185, 0.0833, 0.7556, 0.0625),
+    ];
+    let info_merged = inspect_produce_screen(&merged_login_bonus, &cat, opts);
+    assert_eq!(info_merged.kind, ScreenKind::Unknown);
+    assert!(!info_merged.dangerous);
+    assert!(info_merged.cues.iter().any(|c| c == "ログインボーナス"));
+
+    // Hard Danger ALWAYS still wins over `ログインボーナス`.
+    let mut with_danger = split_login_bonus;
+    with_danger.push(el_state("button", "ジュエル購入", 0.25, 0.50, 0.50, 0.06, "primary"));
+    let info_danger = inspect_produce_screen(&with_danger, &cat, opts);
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+    assert!(info_danger.dangerous);
+}

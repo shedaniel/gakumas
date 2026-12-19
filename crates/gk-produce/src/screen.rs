@@ -4581,6 +4581,35 @@ pub fn inspect_produce_screen(
         return info;
     }
 
+    // 1b-iii. Login bonus (`ログインボーナス` + `LOGIN BONUS` / split `LOGIN` + `BONUS` / `日ログインまで`).
+    //         Must stay below `Danger` and modal interrupts (`日付変更`/`データ更新`), and must NEVER
+    //         fall through to `ScreenKind::EventChoice` (note: `"ログインボーナス"` contains `"ログ"`
+    //         and the milestone card `"150日ログインまで ..."` can be boxed as a button).
+    let joined_upper_login = joined.to_uppercase();
+    let has_login_bonus_jp = joined.contains("ログインボーナス");
+    let has_login_bonus_en = joined_upper_login.contains("LOGINBONUS")
+        || (joined_upper_login.contains("LOGIN") && joined_upper_login.contains("BONUS"));
+    let has_login_bonus_banner = items.iter().any(|e| {
+        let ct = clean_text(&e.text);
+        matches!(e.kind.as_str(), "text" | "icon") && ct == "ログインボーナス"
+    });
+    let has_login_bonus_cue = has_login_bonus_en || joined.contains("日ログインまで");
+    let is_login_bonus = ((has_login_bonus_jp && (has_login_bonus_cue || has_login_bonus_banner))
+        || (has_login_bonus_en && joined.contains("日ログインまで")))
+        && !items.iter().any(|e| e.kind == "dialog");
+    if is_login_bonus {
+        let mut info = make_screen_info(
+            ScreenKind::Unknown,
+            danger,
+            false,
+            vec!["ログインボーナス".to_string()],
+            "login bonus (ログインボーナス)".to_string(),
+        );
+        info.in_consult_shop = false;
+        info.danger.in_consult_shop = false;
+        return info;
+    }
+
     // The reroll dialog describes 獲得可能 cards. Its controls belong to the
     // offer, even when OCR reads the title as a button instead of a dialog.
     if joined.contains("スキルカード再抽選確認") || joined.contains("再抽選する") {

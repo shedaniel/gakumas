@@ -1315,3 +1315,92 @@ def test_go_home_waits_transient_fade_in_and_taps_finish_summary_card(monkeypatc
     ], ts=10.0)
     with pytest.raises(actions.Failed, match="no way home from"):
         asyncio.run(_HomeRun([dead_end]).home())
+
+
+def test_split_login_bonus_step_and_recover_to_home(tmp_path, monkeypatch):
+    """Split `LOGIN` + `BONUS` OCR boxes after 05:00 JST reset must be recognized by `day_reset.step`
+    and dismissed cleanly inside `day_reset.recover` (never treated as `event_choice`)."""
+    import asyncio
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    def make_split_login(ts: float) -> View:
+        return View(
+            [
+                El("button", (0.487, 0.5406, 0.4778, 0.0917), "150日ログインまで あとろ日 1,000", "secondary"),
+                El("icon", (0.7574, 0.6823, 0.1222, 0.0917), "1,500"),
+                El("text", (0.3222, 0.0542, 0.1889, 0.0323), "LOGIN"),
+                El("text", (0.4963, 0.0542, 0.187, 0.0312), "BONUS"),
+                El("text", (0.1204, 0.0833, 0.7537, 0.0625), "ログインボーナス"),
+                El("text", (0.6889, 0.4, 0.1093, 0.025), "5,000"),
+                El("text", (0.2352, 0.8198, 0.1333, 0.0437), "再挑戦"),
+            ],
+            ts=ts,
+        )
+
+    v = make_split_login(10.0)
+    guard = produce.ProduceGuard()
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "unknown"
+    assert "ログインボーナス" in info.cues
+    assert not info.danger.dangerous
+
+    ev = reset.step(v)
+    assert ev is not None and ev[0] == "login" and ev[1].text == "ログインボーナス"
+    assert guard.check_tap(v, ev[1].text, "dismiss login bonus")["decision"] == "allow"
+
+    # Removing the OCR-anchored `ログインボーナス` banner yields None (no hardcoded fallback).
+    v_missing = make_split_login(10.5)
+    v_missing.elements = [e for e in v_missing.elements if e.text != "ログインボーナス"]
+    assert reset.step(v_missing) is None
+
+    notice_v = View(
+        [
+            El("dialog", (0.06, 0.18, 0.88, 0.68), "お知らせ"),
+            El("button", (0.35, 0.82, 0.30, 0.06), "閉じる", "secondary"),
+        ],
+        ts=12.0,
+    )
+    reopen_v = View(
+        [El("button", (0.252, 0.740, 0.380, 0.104), "プロデュース中 9週目", "secondary")],
+        ts=14.0,
+    )
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    st = produce.ProduceState(
+        run_id="split-login-home",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run = _RunStub(
+        [
+            make_split_login(11.0),
+            notice_v,
+            View(list(notice_v.elements), ts=13.0),
+            reopen_v,
+        ]
+    )
+    got = asyncio.run(reset.recover(run, tmp_path, st, guard, None, v))
+    assert got is reopen_v
+    assert [label for label, _ in run.taps] == ["ログインボーナス", "閉じる"]

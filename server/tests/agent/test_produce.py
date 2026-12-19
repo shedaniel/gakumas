@@ -13109,3 +13109,89 @@ def test_daily_reset_modal_over_consult_and_midrun_resume(tmp_path, monkeypatch)
         "再開する",
         "完了",
     ]
+
+
+def test_login_bonus_split_header_scout_and_play_recovery(tmp_path, monkeypatch):
+    """Post-05:00-JST `LOGIN` + `BONUS` / `ログインボーナス` screen must NOT classify as `event_choice`;
+    `scout_scene` returns a guard-approved `planned_tap` and `produce_play` dismisses it cleanly."""
+    from gk.agent import day_reset
+
+    async def _fast_sleep(_):
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(day_reset, "_POLL_SLEEP_S", 0.0)
+
+    def _split_login(ts: float):
+        return _view(
+            _el("button", "150日ログインまで あとろ日 1,000", 0.487, 0.5406, 0.4778, 0.0917, state="secondary"),
+            _el("icon", "1,500", 0.7574, 0.6823, 0.1222, 0.0917),
+            _el("text", "LOGIN", 0.3222, 0.0542, 0.1889, 0.0323),
+            _el("text", "BONUS", 0.4963, 0.0542, 0.187, 0.0312),
+            _el("text", "ログインボーナス", 0.1204, 0.0833, 0.7537, 0.0625),
+            _el("text", "5,000", 0.6889, 0.4, 0.1093, 0.025),
+            _el("text", "再挑戦", 0.2352, 0.8198, 0.1333, 0.0437),
+            ts=ts,
+        )
+
+    v = _split_login(300.0)
+    guard = produce.ProduceGuard()
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "unknown"
+    assert info.kind != "event_choice"
+    assert "ログインボーナス" in info.cues
+    assert not info.danger.dangerous
+
+    scout = produce.scout_scene(v, guard=guard)
+    assert scout["screen"] == "unknown"
+    assert scout["recommendation"] == {
+        "action": "dismiss_login_bonus",
+        "reason": "login bonus (ログインボーナス)",
+    }
+    assert scout["planned_tap"] is not None
+    assert scout["planned_tap"]["label"] == "ログインボーナス"
+    chk = guard.check_tap(v, scout["planned_tap"]["label"], scout["planned_tap"]["reason"])
+    assert chk["decision"] == "allow"
+
+    # End-to-end `produce_play` encountering the split LOGIN BONUS screen mid-run recovers
+    # cleanly to Home -> プロデュース中 9週目 -> 再開する -> result.
+    w9_popup = _view(
+        _el("text", "9/18週目", 0.05, 0.03, 0.22, 0.03),
+        _el("text", "Vo.が20上昇した!", 0.28, 0.78, 0.44, 0.04),
+        ts=299.0,
+    )
+    home_resume_v = _view(
+        _el("text", "ホーム", 0.04, 0.92, 0.14, 0.03),
+        _el("text", "アイドル", 0.22, 0.92, 0.16, 0.03),
+        _el("text", "コンテスト", 0.60, 0.92, 0.18, 0.03),
+        _el("button", "プロデュース中 9週目", 0.252, 0.740, 0.380, 0.104, state="secondary"),
+        ts=302.0,
+    )
+    resume_modal_v = _view(
+        _el("dialog", "プロデュース再開", 0.05, 0.30, 0.90, 0.40),
+        _el("text", "中断したプロデュースを再開しますか？", 0.12, 0.45, 0.76, 0.04),
+        _el("button", "再開する", 0.55, 0.62, 0.34, 0.06, state="primary"),
+        _el("button", "閉じる", 0.11, 0.62, 0.34, 0.06, state="secondary"),
+        ts=303.0,
+    )
+    result_v = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=304.0,
+    )
+    r_login = FakeProduceRun(
+        [w9_popup, _split_login(300.0), _split_login(301.0), home_resume_v, resume_modal_v, result_v],
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "split_login_midrun",
+    )
+    res = asyncio.run(produce.produce_play(r_login))
+    assert "produce complete: rank S, score 16,000" in res
+    assert [t[0] for t in r_login.taps] == [
+        "Vo.が20上昇した!",
+        "ログインボーナス",
+        "プロデュース中 9週目",
+        "再開する",
+        "完了",
+    ]
