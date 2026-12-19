@@ -19,7 +19,7 @@ def _is_title_button(e) -> bool:
 def interruption(v):
     ordered=[norm(e.text) for e in v.elements if norm(e.text)]
     labels=set(ordered)
-    if {"日付変更","日付が変わりました。"}<=labels:
+    if "日付変更" in labels and any(t.rstrip("。") == "日付が変わりました" for t in labels):
         hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     joined=" ".join(ordered)
@@ -373,8 +373,10 @@ async def recover(r,root,st,guard,source,view):
                 and (
                     (
                         home_only
-                        and not view.dialog
-                        and ((view.is_home and kind == "lobby") or p._campaign_reopen(view))
+                        and (
+                            (not view.dialog and view.is_home and kind == "lobby")
+                            or p._campaign_reopen(view)
+                        )
                     )
                     or (
                         not home_only

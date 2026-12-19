@@ -1532,9 +1532,10 @@ def inspect_produce_screen(
                 cues = ("in_produce_transition",)
                 summary = "transient stat gauge transition"
     if not danger.dangerous and _has_system_interrupt_text(v) and (kind == "event_choice" or v.dialog is not None):
-        kind = "unknown"
-        cues = ("system_interrupt",)
-        summary = "system interruption modal"
+        if kind != "unknown" or not any(c in cues for c in ("日付変更", "データ更新")):
+            kind = "unknown"
+            cues = ("system_interrupt",)
+            summary = "system interruption modal"
     if (
         not danger.dangerous
         and kind == "consult"
@@ -6843,6 +6844,20 @@ def scout_scene(
         }
         return result
 
+    if info.kind == "unknown" and "日付変更" in info.cues:
+        from gk.agent import day_reset
+        if (title_btn := day_reset.interruption(v)) is not None:
+            result["recommendation"] = {
+                "action": "return_to_title",
+                "reason": "daily reset modal (日付変更)",
+            }
+            result["planned_tap"] = {
+                "label": title_btn.text,
+                "point": list(title_btn.centre),
+                "reason": "return from daily reset to Produce",
+            }
+            return result
+
     if info.kind in ("event_choice", "unknown", "popup_reward"):
         if legend_reward.reveal(v, st, result):
             return result
@@ -11651,6 +11666,31 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
     if (not cs.is_tokubetsu_shido or cs.is_custom_picker or cs.is_customize_confirm
             or cs.customize_el is None or cs.customize_el.state != "dim" or cs.p_points is None):
         return False
+    in_run_snap = getattr(state, "_unreceipted_confirm_snap", None)
+    if isinstance(in_run_snap, Mapping) and in_run_snap.get("week") == state.week:
+        snap_name = str(in_run_snap.get("name") or "")
+        snap_p = in_run_snap.get("p_points")
+        if snap_name and snap_name not in state.custom_receipts and snap_p is not None:
+            if cs.p_points == snap_p and cs.p_points != state.p_points:
+                state.p_points = cs.p_points
+                state.custom_cards = deepcopy(in_run_snap.get("custom_cards") or {})
+                state.custom_card_slots = deepcopy(in_run_snap.get("custom_card_slots") or {})
+                state.tokubetsu_customize_count = int(in_run_snap.get("tokubetsu_customize_count") or 0)
+                state.tokubetsu_target_card = None
+                state.tokubetsu_selected_slot = None
+                state.tokubetsu_target_option = None
+                state.tokubetsu_pending_variant = None
+                state.tokubetsu_pending_cost = None
+                state.tokubetsu_pending_confirm = None
+                state.training_authorization = None
+                state.training_execution = None
+                state._unreceipted_confirm_snap = None
+                state._reopened_from_title = False
+                return True
+            if cs.p_points == state.p_points:
+                state._unreceipted_confirm_snap = None
+                state._reopened_from_title = False
+                return False
     if any(
         ev.get("planned_tap") and not _is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
         for ev in state.history
@@ -13139,7 +13179,7 @@ async def produce_play(r: Run) -> str:
                 if resolved and resolved.id == report["parsed"]["detected_card_id"]:
                     r.args["idol"] = state.idol
             if _campaign_reopen(v) and not dry_run:
-                if not state.campaign_parent:
+                if not (state.campaign_parent or state.campaign_origin or getattr(state, "_reopened_from_title", False)):
                     return "stopped safely: missing matching campaign checkpoint"
                 planned_label = str((report.get("planned_tap") or {}).get("label") or "")
                 prior_tap = next((ev for ev in reversed(state.history) if ev.get("planned_tap")), {})
@@ -13234,7 +13274,6 @@ async def produce_play(r: Run) -> str:
                 if (
                     not dry_run
                     and not danger.dangerous
-                    and not state.campaign_origin
                     and not state.post_produce
                     and title_recovery_streak < 2
                 ):
@@ -13253,6 +13292,23 @@ async def produce_play(r: Run) -> str:
                             state.history.append(event)
                             save_run(data_dir, state, event)
                             return f"stopped safely: return-to-title recovery ({exc})"
+                        # Clear any stale in-flight training/consult/schedule pending state so
+                        # resuming back into Produce never treats an uncommitted tap as settled.
+                        state.tokubetsu_pending_confirm = None
+                        state.training_authorization = None
+                        state.training_execution = None
+                        state.tokubetsu_selected_slot = None
+                        state.tokubetsu_target_card = None
+                        state.tokubetsu_target_option = None
+                        state.tokubetsu_pending_variant = None
+                        state.tokubetsu_pending_cost = None
+                        state.consult_pending_confirm = None
+                        state.consult_selected_target = None
+                        state.week_confirm_pending = None
+                        state.pending_drink_replace = None
+                        state.pending_reroll = None
+                        if state.campaign_origin or state.campaign_parent or state.week >= 1:
+                            state._reopened_from_title = True
                         event["recommendation"] = {
                             "action": "recover_title_interruption",
                             "reason": "return to Home after interruption",
@@ -14012,6 +14068,14 @@ async def produce_play(r: Run) -> str:
                         elif bkind == "confirm_customize":
                             target_card = best_c.get("target") or state.tokubetsu_target_card
                             variant = best_c.get("variant") or state.tokubetsu_pending_variant
+                            state._unreceipted_confirm_snap = {
+                                "week": state.week,
+                                "name": str(target_card) if target_card else "",
+                                "p_points": state.p_points,
+                                "custom_cards": {k: dict(v) for k, v in state.custom_cards.items()},
+                                "custom_card_slots": {k: list(v) for k, v in state.custom_card_slots.items()},
+                                "tokubetsu_customize_count": state.tokubetsu_customize_count,
+                            }
                             if target_card and isinstance(variant, Mapping):
                                 slot = state.tokubetsu_selected_slot
                                 if slot and state.custom_card_slots.get(str(target_card)) != slot:

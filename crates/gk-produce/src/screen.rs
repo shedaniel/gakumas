@@ -4531,6 +4531,56 @@ pub fn inspect_produce_screen(
         return make_screen_info(ScreenKind::Danger, danger, opts.in_consult, cues, summary);
     }
 
+    // 1b. Daily reset (`日付変更` / `日付が変わりました` + `タイトルへ`) and server
+    //     data-update (`データ更新` / `デタ更新` + `タイトルへ`) modals.
+    //     Must ALWAYS win over blurred underlying screens (`consult`, `week_schedule`,
+    //     `popup_reward`, `event_choice`, `card_pick`, etc.) while staying below `Danger`.
+    let has_title_return = joined.contains("タイトルへ")
+        || joined.contains("タイトルヘ")
+        || joined.contains("タイトル画面");
+    let has_daily_reset_title = joined.contains("日付変更") || joined.contains("日付が変わりました");
+    let has_daily_reset_cue = has_title_return
+        || joined.contains("日付が変わりました")
+        || items.iter().any(|e| {
+            let ct = clean_text(&e.text);
+            e.kind == "dialog" && ct.contains("日付変更")
+        });
+    if has_daily_reset_title && has_daily_reset_cue {
+        let mut info = make_screen_info(
+            ScreenKind::Unknown,
+            danger,
+            false,
+            vec!["日付変更".to_string()],
+            "daily reset modal (日付変更)".to_string(),
+        );
+        info.in_consult_shop = false;
+        info.danger.in_consult_shop = false;
+        info.modal_title = Some("日付変更".to_string());
+        return info;
+    }
+
+    let has_data_update_title = joined.contains("データ更新") || joined.contains("デタ更新");
+    let has_data_update_cue = has_title_return
+        || joined.contains("データ更新があります")
+        || joined.contains("デタ更新があります")
+        || items.iter().any(|e| {
+            let ct = clean_text(&e.text);
+            ct == "データ更新" || ct == "デタ更新"
+        });
+    if has_data_update_title && has_data_update_cue {
+        let mut info = make_screen_info(
+            ScreenKind::Unknown,
+            danger,
+            false,
+            vec!["データ更新".to_string()],
+            "server data update modal (データ更新)".to_string(),
+        );
+        info.in_consult_shop = false;
+        info.danger.in_consult_shop = false;
+        info.modal_title = Some("データ更新".to_string());
+        return info;
+    }
+
     // The reroll dialog describes 獲得可能 cards. Its controls belong to the
     // offer, even when OCR reads the title as a button instead of a dialog.
     if joined.contains("スキルカード再抽選確認") || joined.contains("再抽選する") {
@@ -4548,27 +4598,6 @@ pub fn inspect_produce_screen(
     if is_oshigoto_subscreen {
         let summary = format!("non-produce お仕事 screen ({})", danger.screen_summary);
         return make_screen_info(ScreenKind::Unknown, danger, opts.in_consult, Vec::new(), summary);
-    }
-
-    // 1b. Server data-update popup (`データ更新` / `デタ更新` + `タイトルへ`).
-    //     Must never fall through to `ScreenKind::EventChoice`.
-    let has_data_update_title = joined.contains("データ更新") || joined.contains("デタ更新");
-    let has_data_update_cue = joined.contains("タイトルへ")
-        || joined.contains("タイトル画面")
-        || joined.contains("データ更新があります")
-        || joined.contains("デタ更新があります")
-        || items.iter().any(|e| {
-            let ct = clean_text(&e.text);
-            ct == "データ更新" || ct == "デタ更新"
-        });
-    if has_data_update_title && has_data_update_cue {
-        return make_screen_info(
-            ScreenKind::Unknown,
-            danger,
-            opts.in_consult,
-            vec!["データ更新".to_string()],
-            "server data update modal (データ更新)".to_string(),
-        );
     }
 
     // 1c. Challenge P-item picker (`4. 最終確認` -> `チャレンジPアイテム` slot picker).

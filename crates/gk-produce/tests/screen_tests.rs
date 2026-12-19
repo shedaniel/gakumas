@@ -3481,3 +3481,67 @@ fn test_forced_event_upgrade_pick_without_cancel_unselected_and_selected() {
     assert!(dp_sel.confirm_enabled);
     assert_eq!(dp_sel.confirm_el.as_ref().map(|e| e.text.as_str()), Some("+ 強化"));
 }
+
+#[test]
+fn daily_reset_modal_wins_over_blurred_produce_screens_but_below_danger() {
+    let cat = ScreenCatalog::default();
+    let opts = InspectOptions::default();
+
+    // 1. Live W9 特別指導 blurred behind 05:00 JST 日付変更 modal (exact shape from stop_step10_training_wait_scene.json).
+    let over_consult = vec![
+        el("dialog", "日付変更", 0.037, 0.7365, 0.9278, 0.1708),
+        el_state("button", "-70", 0.0556, 0.025, 0.3963, 0.099, "secondary"),
+        el_state("button", "好調+", 0.3722, 0.6271, 0.2593, 0.0656, "dim"),
+        el_state("button", "パラメータ追加", 0.6685, 0.6281, 0.2556, 0.0635, "primary"),
+        el_state("button", "日付変更", 0.037, 0.7365, 0.7667, 0.049, "secondary"),
+        el_state("button", "日付が変わりました。", 0.037, 0.7906, 0.9278, 0.1167, "secondary"),
+        el_state("button", "タイトルへ", 0.3241, 0.876, 0.3537, 0.0625, "secondary"),
+        el("text", "特別指導", 0.06, 0.02, 0.20, 0.03),
+        el("text", "45/45", 0.4667, 0.0573, 0.1259, 0.0219),
+        el("text", "138", 0.5037, 0.0813, 0.1019, 0.0354),
+        el("tile", "楽観的", 0.0574, 0.1469, 0.2056, 0.1125).with_tile_class("card"),
+    ];
+    let info_consult = inspect_produce_screen(&over_consult, &cat, InspectOptions { in_consult: true, ..opts });
+    assert_eq!(info_consult.kind, ScreenKind::Unknown);
+    assert!(!info_consult.dangerous);
+    assert!(!info_consult.in_consult_shop);
+    assert!(!info_consult.danger.in_consult_shop);
+    assert!(info_consult.cues.iter().any(|c| c == "日付変更"));
+    assert_eq!(info_consult.modal_title.as_deref(), Some("日付変更"));
+
+    // 2. Without `dialog` element (OCR read header as button/text only) over week_schedule, popup_reward, event_choice.
+    let over_schedule = vec![
+        el("text", "9/18週目", 0.05, 0.03, 0.25, 0.03),
+        el("text", "45/45", 0.45, 0.05, 0.14, 0.03),
+        el_state("button", "ボーカルレッスン", 0.10, 0.65, 0.25, 0.08, "secondary"),
+        el_state("button", "休む", 0.72, 0.78, 0.20, 0.06, "secondary"),
+        el_state("button", "日付変更", 0.037, 0.7365, 0.7667, 0.049, "secondary"),
+        el_state("button", "日付が変わりました。", 0.037, 0.7906, 0.9278, 0.1167, "secondary"),
+        el_state("button", "タイトルヘ", 0.3241, 0.876, 0.3537, 0.0625, "secondary"),
+    ];
+    let info_sched = inspect_produce_screen(&over_schedule, &cat, opts);
+    assert_eq!(info_sched.kind, ScreenKind::Unknown);
+    assert!(info_sched.cues.iter().any(|c| c == "日付変更"));
+
+    let over_popup = vec![
+        el("text", "スキルカード獲得", 0.30, 0.30, 0.40, 0.04),
+        el("text", "Vo.が20上昇した", 0.30, 0.45, 0.40, 0.04),
+        el_state("button", "日付変更", 0.037, 0.7365, 0.7667, 0.049, "secondary"),
+        el_state("button", "日付が変わりました。", 0.037, 0.7906, 0.9278, 0.1167, "secondary"),
+        el_state("button", "タイトルへ", 0.3241, 0.876, 0.3537, 0.0625, "secondary"),
+    ];
+    let info_popup = inspect_produce_screen(&over_popup, &cat, opts);
+    assert_eq!(info_popup.kind, ScreenKind::Unknown);
+    assert!(info_popup.cues.iter().any(|c| c == "日付変更"));
+
+    // 3. Hard Danger ALWAYS still wins over 日付変更.
+    let with_danger = vec![
+        el("dialog", "日付変更", 0.037, 0.7365, 0.9278, 0.1708),
+        el_state("button", "日付が変わりました。", 0.037, 0.7906, 0.9278, 0.1167, "secondary"),
+        el_state("button", "タイトルへ", 0.3241, 0.876, 0.3537, 0.0625, "secondary"),
+        el_state("button", "ジュエル購入", 0.25, 0.50, 0.50, 0.06, "primary"),
+    ];
+    let info_danger = inspect_produce_screen(&with_danger, &cat, opts);
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+    assert!(info_danger.dangerous);
+}

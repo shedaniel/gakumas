@@ -12930,3 +12930,182 @@ def test_in_produce_transition_multi_stat_rankup_animation_and_cap(tmp_path: Pat
     summary_unknown = asyncio.run(produce.produce_play(r_unknown))
     assert summary_unknown == f"stopped safely on unknown screen after {produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
     assert produce.UNKNOWN_STRICT_MAX_RETRIES == 4
+
+
+def test_daily_reset_modal_over_consult_and_midrun_resume(tmp_path, monkeypatch):
+    """05:00 JST `日付変更` modal over blurred `特別指導` wins classification, is guard-approved,
+    bypasses `training_debit.transition_wait`, clears stale pending training state, and resumes
+    through Title -> login bonus -> notice -> Home `プロデュース中` -> `プロデュース再開` -> W9 `特別指導`."""
+    from gk.agent import day_reset, training_debit
+
+    monkeypatch.setattr(day_reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_FAST_S", 0.0)
+
+    def _daily_reset_over_consult(ts: float) -> View:
+        return _view(
+            _el("dialog", "日付変更", 0.037, 0.7365, 0.9278, 0.1708),
+            _el("button", "-70", 0.0556, 0.025, 0.3963, 0.099, state="secondary"),
+            _el("button", "好圆+", 0.3722, 0.6271, 0.2593, 0.0656, state="dim"),
+            _el("button", "バラメーク油加", 0.6685, 0.6281, 0.2556, 0.0635, state="primary"),
+            _el("button", "日付変更", 0.037, 0.7365, 0.7667, 0.049, state="secondary"),
+            _el("button", "日付が変わりました。", 0.037, 0.7906, 0.9278, 0.1167, state="secondary"),
+            _el("button", "タイトルへ", 0.3241, 0.876, 0.3537, 0.0625, state="secondary"),
+            _el("text", "45/45", 0.4667, 0.0573, 0.1259, 0.0219),
+            _el("text", "P", 0.413, 0.0948, 0.0259, 0.0146),
+            _el("text", "138", 0.5037, 0.0813, 0.1019, 0.0354),
+            _el("tile", "楽観的", 0.0574, 0.1469, 0.2056, 0.1125),
+            ts=ts,
+        )
+
+    v_reset = _daily_reset_over_consult(100.0)
+    guard = ProduceGuard()
+
+    # 1. Classification, scout_scene, ProduceGuard, and training_debit.transition_wait
+    info = produce.inspect_produce_screen(v_reset, guard=guard, in_consult=True)
+    assert info.kind == "unknown"
+    assert "日付変更" in info.cues
+    assert info.modal_title == "日付変更"
+    assert info.danger.dangerous is False
+    assert info.danger.in_consult_shop is False
+
+    st = produce.ProduceState(
+        run_id="test-reset",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ",
+        plan="sense",
+        week=9,
+        p_points=68,
+        campaign_origin="origin-w9",
+    )
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", 99.0, 138)
+    st.history.append({
+        "step": 5,
+        "screen": "consult",
+        "week": 9,
+        "recommendation": {"best": {"kind": "confirm_customize", "target": "楽観的+", "cost": 70}},
+        "planned_tap": {"label": "実行する", "point": [0.697, 0.908], "reason": "confirm verified training"},
+        "training": {"budget": 138, "deck_size": 20},
+    })
+    assert training_debit.transition_wait(st, v_reset) is None
+
+    report = produce.scout_scene(v_reset, st, guard=guard)
+    assert report["screen"] == "unknown"
+    assert report["recommendation"]["action"] == "return_to_title"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "タイトルへ"
+    dec = guard.check_tap(v_reset, report["planned_tap"]["label"], report["planned_tap"]["reason"])
+    assert dec["decision"] == "allow"
+
+    # 2. In-run unreceipted confirm_customize rollback on reopened W9 特別指導
+    st.custom_cards["楽観的+"] = {"effects": [{"kind": "add", "to": "パラメータ+6"}], "source": "master"}
+    st.custom_card_slots["楽観的+"] = [4, 7]
+    st.tokubetsu_customize_count = 1
+    st._unreceipted_confirm_snap = {
+        "week": 9,
+        "name": "楽観的+",
+        "p_points": 138,
+        "custom_cards": {},
+        "custom_card_slots": {},
+        "tokubetsu_customize_count": 0,
+    }
+    st._reopened_from_title = True
+
+    reopened_consult = _view(
+        _el("text", "特別指導", 0.06, 0.02, 0.22, 0.03),
+        _el("text", "45/45", 0.45, 0.05, 0.14, 0.03),
+        _el("text", "P", 0.41, 0.09, 0.03, 0.02),
+        _el("text", "138", 0.48, 0.08, 0.10, 0.03),
+        _el("text", "カスタマイズ可能 あと3枚", 0.30, 0.15, 0.40, 0.03),
+        _el("button", "カスタマイズ", 0.35, 0.84, 0.30, 0.06, state="dim"),
+        _el("button", "終了", 0.05, 0.84, 0.22, 0.06, state="secondary"),
+        ts=110.0,
+    )
+    assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, st, reopened_consult) is True
+    assert st.p_points == 138
+    assert st.custom_cards == {}
+    assert st.custom_card_slots == {}
+    assert st.tokubetsu_customize_count == 0
+    assert st.tokubetsu_pending_confirm is None
+    assert st._reopened_from_title is False
+
+    # 3. Full mid-campaign produce_play recovery: 日付変更 -> Title -> Login -> Notice -> Home プロデュース中 -> プロデュース再開 -> W9 特別指導
+    title_v = _view(
+        _el("text", "VER.3.7.1", 0.05, 0.02, 0.20, 0.03),
+        _el("text", "BANDAI NAMCO", 0.25, 0.94, 0.50, 0.03),
+        _el("text", "TAP TO START", 0.30, 0.72, 0.40, 0.04),
+        ts=203.0,
+    )
+    login_v = _view(
+        _el("text", "LOGIN BONUS", 0.25, 0.12, 0.50, 0.04),
+        _el("text", "ログインボーナス", 0.30, 0.18, 0.40, 0.04),
+        ts=205.0,
+    )
+    notice_v = _view(
+        _el("dialog", "お知らせ", 0.05, 0.10, 0.90, 0.80),
+        _el("text", "開催期間 12/19", 0.15, 0.25, 0.50, 0.04),
+        _el("button", "閉じる", 0.35, 0.86, 0.30, 0.06, state="secondary"),
+        ts=207.0,
+    )
+    home_resume_v = _view(
+        _el("icon", "プレゼント", 0.85, 0.16, 0.12, 0.05),
+        _el("icon", "ミッション", 0.85, 0.24, 0.12, 0.05),
+        _el("icon", "お仕事", 0.85, 0.32, 0.12, 0.05),
+        _el("text", "活動費", 0.85, 0.40, 0.12, 0.03),
+        _el("text", "ホーム", 0.05, 0.93, 0.16, 0.04),
+        _el("button", "プロデュース中 9週目", 0.65, 0.76, 0.30, 0.08, state="primary"),
+        ts=209.0,
+    )
+    resume_modal_v = _view(
+        _el("dialog", "プロデュース再開", 0.05, 0.30, 0.90, 0.40),
+        _el("text", "中断したプロデュースを再開しますか？", 0.12, 0.45, 0.76, 0.04),
+        _el("button", "再開する", 0.55, 0.62, 0.34, 0.06, state="primary"),
+        _el("button", "閉じる", 0.11, 0.62, 0.34, 0.06, state="secondary"),
+        ts=210.0,
+    )
+    result_v = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=211.0,
+    )
+
+    # Start on a valid W9 screen, then hit 日付変更 mid-loop -> recovers all the way through Title -> Home -> プロデュース再開 -> result.
+    w9_popup = _view(
+        _el("text", "9/18週目", 0.05, 0.03, 0.22, 0.03),
+        _el("text", "Vo.が20上昇した!", 0.28, 0.78, 0.44, 0.04),
+        ts=200.0,
+    )
+    frames = [
+        w9_popup,
+        _daily_reset_over_consult(201.0),
+        _daily_reset_over_consult(202.0),  # fresh verify inside day_reset.recover
+        title_v,
+        _view(*title_v.elements, ts=204.0),
+        login_v,
+        _view(*login_v.elements, ts=206.0),
+        notice_v,
+        _view(*notice_v.elements, ts=208.0),
+        home_resume_v,
+        resume_modal_v,
+        result_v,
+    ]
+    r_mid = FakeProduceRun(
+        frames,
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "midrun_daily_reset",
+    )
+    res_mid = asyncio.run(produce.produce_play(r_mid))
+    assert "produce complete: rank S, score 16,000" in res_mid
+    assert [t[0] for t in r_mid.taps] == [
+        "Vo.が20上昇した!",
+        "タイトルへ",
+        "TAP TO START",
+        "ログインボーナス",
+        "閉じる",
+        "プロデュース中 9週目",
+        "再開する",
+        "完了",
+    ]

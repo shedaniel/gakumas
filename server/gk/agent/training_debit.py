@@ -592,10 +592,15 @@ def last_training_action(state):
 
 def transition_wait(state, view):
     """Never spend twice or progress past a missing completion overlay."""
-    from gk.agent import produce as p
+    from gk.agent import day_reset, produce as p
 
-    if p._campaign_reopen(view) or p.inspect_produce_screen(view).kind in (
-        "lobby", "scenario_select", "setup_modal", "setup_wizard",
+    if (
+        p._campaign_reopen(view)
+        or p._has_system_interrupt_text(view)
+        or day_reset.interruption(view) is not None
+        or p.inspect_produce_screen(view).kind in (
+            "lobby", "scenario_select", "setup_modal", "setup_wizard",
+        )
     ):
         return None
     previous = last_training_action(state)
