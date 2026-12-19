@@ -9806,6 +9806,126 @@ def test_converge_choice_icon_prefix_rejects_genuine_or_numeric_changes(prev_tex
         assert rep1["planned_tap"] is None
 
 
+@pytest.mark.parametrize(
+    "cur_labels",
+    [
+        ("且 崇拝される人", "遊んでいる", "私は人形"),
+        ("崇拝される人", "』遊んでいる", "私は人形"),
+        ("日 崇拝される人", "ß遊んでいる", "私は人形"),
+        ("日 崇拝される人", "』遊んでいる", "私は人形"),
+    ],
+)
+def test_event_choice_review_converges_vo_da_vi_icon_ocr_drift(cur_labels):
+    """Week 6 20261219-192641 shape: Vo/Da/Vi icon drift (`月`/`且`/`日`, `ß`/`』`, `2`/``) converges."""
+    st = produce.ProduceState(
+        run_id="w6-vo-da-vi-drift",
+        week=6,
+        plan="センス",
+        family="parameter_buff",
+        stamina=45,
+        max_stamina=45,
+        p_points=58,
+        stats={"vo": 258, "da": 4, "vi": 823},
+    )
+    step0 = _view(
+        _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "以早送り", 0.7907, 0.9198, 0.1741, 0.0375, state="primary"),
+        _el("button", "月 崇拝される人", 0.0741, 0.5167, 0.8537, 0.0583, state="secondary"),
+        _el("button", "ß 遊んでいる", 0.0741, 0.5969, 0.8537, 0.0583, state="secondary"),
+        _el("button", "2私は人形", 0.0741, 0.676, 0.8537, 0.0583, state="secondary"),
+        ts=200.0,
+    )
+    rep0 = produce.scout_scene(step0, st)
+    assert rep0["recommendation"]["action"] == "preview_choice"
+    assert rep0["recommendation"]["choice_index"] == 0
+    assert rep0["recommendation"]["review"]["labels"] == ["月崇拝される人", "ß遊んでいる", "2私は人形"]
+    st.history.append(rep0)
+
+    tip = "ボーカル上昇+150 集中関係のスキルカードを選択して獲得"
+    step1 = _view(
+        _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "以早送り", 0.7907, 0.9198, 0.1741, 0.0375, state="primary"),
+        _el("button", tip, 0.1796, 0.4073, 0.7444, 0.0917, state="secondary"),
+        _el("button", "6", 0.8259, 0.501, 0.1204, 0.0323, state="dim"),
+        _el("button", cur_labels[0], 0.0574, 0.5167, 0.887, 0.0583, state="primary"),
+        _el("button", cur_labels[1], 0.0741, 0.5969, 0.8537, 0.0583, state="secondary"),
+        _el("button", cur_labels[2], 0.0741, 0.676, 0.8537, 0.0583, state="secondary"),
+        ts=201.0,
+    )
+    rep1 = produce.scout_scene(step1, st)
+    rec = rep1["recommendation"]
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 1
+    assert rec["review"]["labels"] == ["崇拝される人", "遊んでいる", "私は人形"]
+    assert rec["ranked"][0]["effect_source"] == "master"
+    assert rec["ranked"][0]["score"] is not None and rec["ranked"][0]["score"] > 0
+    assert rep1["planned_tap"] is not None and rep1["planned_tap"]["label"] == cur_labels[1]
+    assert produce._anchored_tap(step1, rep1["planned_tap"])
+
+    # Direct resume onto a screen where choice 0 is already highlighted with its preview bubble open.
+    fresh_st = produce.ProduceState(
+        run_id="w6-vo-da-vi-resume",
+        week=6,
+        plan="センス",
+        family="parameter_buff",
+        stamina=45,
+        max_stamina=45,
+        p_points=58,
+        stats={"vo": 258, "da": 4, "vi": 823},
+    )
+    rep_resume = produce.scout_scene(step1, fresh_st)
+    assert rep_resume["recommendation"]["action"] == "preview_choice"
+    assert rep_resume["recommendation"]["choice_index"] == 1
+    assert rep_resume["recommendation"]["ranked"][0]["effect_source"] == "master"
+    assert rep_resume["planned_tap"] is not None and rep_resume["planned_tap"]["label"] == cur_labels[1]
+
+
+@pytest.mark.parametrize(
+    "different_labels,expected_reason",
+    [
+        (("別のイベント選択肢", "全然違う話をする", "まったく別物"), "Event or selection changed unexpectedly"),
+        (("日 崇拝される人", "』遊んでいる"), "Event does not match the scheduled activity"),
+    ],
+)
+def test_event_choice_review_rejects_unrelated_option_lists(different_labels, expected_reason):
+    """Genuinely different event option lists or option counts must still be rejected."""
+    st = produce.ProduceState(
+        run_id="w6-unrelated-event",
+        week=6,
+        plan="センス",
+        family="parameter_buff",
+        stamina=45,
+        max_stamina=45,
+        p_points=58,
+        stats={"vo": 258, "da": 4, "vi": 823},
+    )
+    step0 = _view(
+        _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "以早送り", 0.7907, 0.9198, 0.1741, 0.0375, state="primary"),
+        _el("button", "月 崇拝される人", 0.0741, 0.5167, 0.8537, 0.0583, state="secondary"),
+        _el("button", "ß 遊んでいる", 0.0741, 0.5969, 0.8537, 0.0583, state="secondary"),
+        _el("button", "2私は人形", 0.0741, 0.676, 0.8537, 0.0583, state="secondary"),
+        ts=210.0,
+    )
+    rep0 = produce.scout_scene(step0, st)
+    assert rep0["recommendation"]["action"] == "preview_choice"
+    st.history.append(rep0)
+
+    els = [
+        _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "以早送り", 0.7907, 0.9198, 0.1741, 0.0375, state="primary"),
+        _el("button", "ボーカル上昇+150 集中関係のスキルカードを選択して獲得", 0.1796, 0.4073, 0.7444, 0.0917, state="secondary"),
+    ]
+    for idx, lbl in enumerate(different_labels):
+        els.append(_el("button", lbl, 0.0741, 0.5167 + idx * 0.08, 0.8537, 0.0583, state="primary" if idx == 0 else "secondary"))
+    step1 = _view(*els, ts=211.0)
+
+    rep1 = produce.scout_scene(step1, st)
+    assert rep1["recommendation"]["action"] == "wait_event_effects"
+    assert rep1["recommendation"]["reason"] == expected_reason
+    assert rep1["planned_tap"] is None
+
+
 def test_studio_fade_in_scenario_select_reclassifies_stat_gain_and_gauge_without_scenario_ui(monkeypatch):
     """Studio fade-in frames falsely tagged `scenario_select` without real scenario chrome must reclassify."""
     # 1. Studio fade-in stat gain (`Vo.が138上昇した!`, `Da.が734上昇した!`, `/3000`, whiteboard) -> `popup_reward` (`stat_gain`).
