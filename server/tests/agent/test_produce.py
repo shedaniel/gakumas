@@ -7460,13 +7460,13 @@ def test_step1_idol_android_safearea_header_and_signature_tiles():
 
 
 def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(tmp_path: Path):
-    # Live Android scenario: carousel starts at the right end (`[学園生活]`), first right-tap is a
-    # no-op, reverses to `前のアイドル` (`STEP1_PREV_IDOL_POINT`), and walks left to `[Agitato]`.
+    # Linear carousel starting at the right end on a same-rarity card (`[白線]` SSR -> `[Agitato]` SSR):
+    # first right-tap is a no-op, reverses to `前のアイドル`, and walks left to `[Agitato]`.
     scenes = [
-        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=1.0),
-        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=2.0),  # settle wait 1
-        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=3.0),  # settle wait 2
-        _android_step1_idol_view("[学園生活]", "葛城リーリヤ", sig_card="内気系少女", ts=4.0),  # right boundary -> reverse
+        _android_step1_idol_view("[白線]", "葛城リーリヤ", ts=1.0),
+        _android_step1_idol_view("[白線]", "葛城リーリヤ", ts=2.0),  # settle wait 1
+        _android_step1_idol_view("[白線]", "葛城リーリヤ", ts=3.0),  # settle wait 2
+        _android_step1_idol_view("[白線]", "葛城リーリヤ", ts=4.0),  # right boundary -> reverse
         _android_step1_idol_view("[初心]", "葛城リーリヤ", ts=5.0),
         _android_step1_idol_view("[一つ踏み出した先に]", "葛城リーリヤ", ts=6.0),
         _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=7.0),
@@ -7518,6 +7518,84 @@ def test_step1_idol_linear_carousel_reverses_at_right_end_and_stops_at_left_end(
     assert "stopped safely: requested idol 「紫雲清夏【キミとセミブルー】」" in summary_absent
     assert "carousel_exhausted" in summary_absent
     assert "次へ" not in [lbl for lbl, _, _ in r_absent.taps]
+
+
+def test_step1_idol_starts_prev_from_low_rarity_and_scans_past_40_idols(tmp_path: Path):
+    """When `step1_idol` starts parked on an R/SR card while targeting an SSR (e.g. `[初恋]` 篠澤広
+    57+ cards right of `葛城リーリヤ【Agitato】`), immediately walk `prev_idol` left toward SSRs and
+    allow scanning past 40 idols without hitting `max_steps` prematurely."""
+    assert produce.STEP1_IDOL_MAX_STEPS >= 180
+
+    # 1. Both R (`[初恋]` 篠澤広) and SR (`[はじまりはカッコよく]` 有村麻央) start scanning `"prev"` for SSR target.
+    st_r = produce.ProduceState(run_id="t-step1-r-prev", idol="葛城リーリヤ【Agitato】", plan="センス")
+    rep_r = produce.scout_scene(_live_step1_idol_view("[初恋]", "篠澤広", ts=1.0), st_r)
+    assert rep_r["recommendation"]["action"] == "prev_idol"
+    assert rep_r["planned_tap"]["label"] == "前のアイドル"
+    assert st_r.setup_idol_dir == "prev"
+
+    st_sr = produce.ProduceState(run_id="t-step1-sr-prev", idol="葛城リーリヤ【Agitato】", plan="センス")
+    rep_sr = produce.scout_scene(_live_step1_idol_view("[はじまりはカッコよく]", "有村麻央", ts=1.0), st_sr)
+    assert rep_sr["recommendation"]["action"] == "prev_idol"
+    assert rep_sr["planned_tap"]["label"] == "前のアイドル"
+    assert st_sr.setup_idol_dir == "prev"
+
+    # 2. Walk 60 distinct idols left from `[初恋]` 篠澤広 to `葛城リーリヤ【Agitato】` (> old 40-step cap).
+    from gk.exam import produce_master
+
+    master = produce_master.load_hajime_legend()
+    target_id = "i_card-kllj-3-022"
+    filler_cards: list[tuple[str, str]] = [("[初恋]", "篠澤広")]
+    seen_ids = {"i_card-shro-1-001", target_id}
+    for card_id, entry in sorted(master["idols"].items()):
+        if card_id in seen_ids:
+            continue
+        card_name = entry.get("card_name") or ""
+        char_name = entry.get("character_name") or ""
+        if not card_name or not char_name:
+            continue
+        v_probe = _live_step1_idol_view(f"[{card_name}]", char_name, ts=1.0)
+        parsed = produce._parse_step1_idol_header(v_probe)
+        if parsed is None or parsed.id != card_id:
+            continue
+        seen_ids.add(card_id)
+        filler_cards.append((f"[{card_name}]", char_name))
+        if len(filler_cards) >= 60:
+            break
+    assert len(filler_cards) == 60
+
+    st_long = produce.ProduceState(run_id="t-step1-60", idol="葛城リーリヤ【Agitato】", plan="センス")
+    for idx, (card_bracket, char_name) in enumerate(filler_cards, start=1):
+        rep = produce.scout_scene(_live_step1_idol_view(card_bracket, char_name, ts=float(idx)), st_long)
+        assert rep["recommendation"]["action"] == "prev_idol", (idx, card_bracket, char_name, rep)
+        assert rep["planned_tap"]["label"] == "前のアイドル"
+    assert st_long.setup_idol_steps == 60
+    rep_found = produce.scout_scene(
+        _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_next=True, ts=61.0),
+        st_long,
+    )
+    assert rep_found["recommendation"]["action"] == "setup_next"
+    assert rep_found["planned_tap"]["label"] == "次へ"
+
+    # 3. Starting `"prev"` from an R card still reverses to `"next"` at the left boundary and stops safely.
+    reverse_scenes = [
+        _android_step1_idol_view("[初恋]", "篠澤広", ts=1.0),
+        _android_step1_idol_view("[初恋]", "篠澤広", ts=2.0),  # settle wait 1
+        _android_step1_idol_view("[初恋]", "篠澤広", ts=3.0),  # settle wait 2
+        _android_step1_idol_view("[初恋]", "篠澤広", ts=4.0),  # left boundary -> reverse to next
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=5.0),
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=6.0),  # settle wait 1
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=7.0),  # settle wait 2
+        _android_step1_idol_view("[極光]", "葛城リーリヤ", ts=8.0),  # right boundary -> exhausted
+    ]
+    r_rev = FakeProduceRun(
+        reverse_scenes,
+        args={"dry_run": "0", "idol": "葛城リーリヤ【Agitato】", "plan": "センス", "max_steps": "15"},
+        data_dir=tmp_path,
+    )
+    summary_rev = asyncio.run(produce.produce_play(r_rev))
+    assert "stopped safely: requested idol 「葛城リーリヤ【Agitato】」" in summary_rev
+    assert "carousel_exhausted" in summary_rev
+    assert [lbl for lbl, _, _ in r_rev.taps] == ["前のアイドル", "次のアイドル", "次のアイドル"]
 
 
 def _live_step1_idol_view(

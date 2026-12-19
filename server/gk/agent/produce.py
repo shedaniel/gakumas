@@ -131,7 +131,8 @@ STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
     (0.28, 0.69),
     (0.72, 0.69),
 )
-STEP1_IDOL_MAX_STEPS: int = 40
+STEP1_IDOL_MAX_STEPS: int = 180
+_IDOL_RARITY_RANK: dict[str, int] = {"R": 1, "SR": 2, "SSR": 3}
 STEP1_IDOL_SETTLE_WAITS: int = 2
 _STEP1_TOOLBAR_TOKENS: tuple[str, ...] = (
     "プラン",
@@ -531,6 +532,28 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
         return None
     match = next(iter(matches.values()))
     return match if not known_chars or _norm_idol_text(match.character_name) in known_chars else None
+
+
+def _step1_idol_initial_dir(
+    st: ProduceState, header_info: produce_master.IdolPlanInfo | None
+) -> str:
+    """Choose the initial carousel scan direction on `step1_idol`.
+
+    The default sort (`特訓段階` / `レアリティ` descending) places high-training SSRs on the left
+    and lower-rarity SR/R cards on the right. When currently parked on a lower-rarity card than
+    the requested target (e.g. R/SR card while targeting an SSR), start scanning left (`"prev"`)
+    directly toward the SSRs instead of walking right through low-rarity cards first.
+    """
+    if header_info is None or not st.idol:
+        return "next"
+    req_info = produce_master.idol_plan(st.idol)
+    if req_info is None:
+        return "next"
+    cur_rank = _IDOL_RARITY_RANK.get(str(header_info.rarity).upper(), 0)
+    req_rank = _IDOL_RARITY_RANK.get(str(req_info.rarity).upper(), 0)
+    if cur_rank and req_rank and cur_rank < req_rank:
+        return "prev"
+    return "next"
 
 
 def _step1_idol_matches(st: ProduceState, header_info: produce_master.IdolPlanInfo | None) -> bool:
@@ -9564,8 +9587,14 @@ def scout_scene(
                             "seen_idols": list(st.setup_idol_seen),
                         }
                         return result
+                    base_dir = (
+                        _step1_idol_initial_dir(st, header_info)
+                        if st.setup_idol_steps == 0 and not st.setup_idol_reversed
+                        else st.setup_idol_dir
+                    )
                     will_reverse = hit_boundary and not st.setup_idol_reversed
-                    is_prev = True if will_reverse else (st.setup_idol_dir == "prev")
+                    target_dir = ("prev" if base_dir == "next" else "next") if will_reverse else base_dir
+                    is_prev = target_dir == "prev"
                     carousel_pt = _step1_idol_carousel_point(v, prev=is_prev)
                     if carousel_pt is None:
                         result["recommendation"] = {
@@ -9575,8 +9604,8 @@ def scout_scene(
                             "reason": "carousel anchors not visible",
                         }
                         return result
+                    st.setup_idol_dir = target_dir
                     if will_reverse:
-                        st.setup_idol_dir = "prev"
                         st.setup_idol_reversed = True
                     if header_key and header_key not in st.setup_idol_seen:
                         st.setup_idol_seen.append(header_key)
