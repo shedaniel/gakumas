@@ -3175,9 +3175,32 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
         dec.block_reason
     );
 
-    // Negative safety tests: `￥681` and `￥160` MUST STILL hard-block `[real_money]` on:
+    // Live `20261219-075419-初-legend-葛城リーリヤ_Agitato_` step 29/30 regression:
+    // leftmost carousel badge (`[0.05, 0.6646, 0.1556, 0.1083]`) OCR'd as 4-digit `￥1388`.
+    let mut live_step1_idol_4digit = live_step1_idol.clone();
+    live_step1_idol_4digit[12] =
+        SceneItem::with_box("icon", "￥1388", [0.05, 0.6646, 0.1556, 0.1083]);
+    let rep_4digit = classify_danger(&live_step1_idol_4digit);
+    assert!(
+        !rep_4digit.dangerous,
+        "live 20261219-075419 step1_idol badge `￥1388` must not trigger real_money: {:?}",
+        rep_4digit.matches
+    );
+    let dec_4digit = check_tap(
+        &live_step1_idol_4digit,
+        "次のアイドル",
+        "step idol carousel toward 葛城リーリヤ【Agitato】",
+        GuardPolicy::strict(),
+    );
+    assert!(
+        dec_4digit.allowed,
+        "expected allow on live step1_idol `￥1388` scene, got {:?}",
+        dec_4digit.block_reason
+    );
+
+    // Negative safety tests: `￥681`, `￥1388`, and `￥160` MUST STILL hard-block `[real_money]` on:
     // 1. Any dialog (`kind="dialog"`), even if `1.アイドル選択` is behind it.
-    for price in ["￥681", "￥160"] {
+    for price in ["￥681", "￥1388", "￥160"] {
         let mut with_dialog = live_step1_idol.clone();
         with_dialog[12] = SceneItem::with_box("icon", price, [0.2315, 0.6594, 0.2111, 0.1219]);
         with_dialog.push(SceneItem::with_box("dialog", "確認", [0.08, 0.28, 0.84, 0.44]));
@@ -3194,7 +3217,7 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
     }
 
     // 2. Shop / purchase screen (with or without `1.アイドル選択` text).
-    for price in ["￥681", "￥160"] {
+    for price in ["￥681", "￥1388", "￥160"] {
         let shop = vec![
             SceneItem::with_box("text", "ショップ", [0.05, 0.03, 0.30, 0.04]),
             SceneItem::with_box("text", "アイテム購入", [0.20, 0.20, 0.60, 0.05]),
@@ -3221,7 +3244,7 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
     }
 
     // 3. Home screen and unknown screen.
-    for price in ["￥681", "￥160"] {
+    for price in ["￥681", "￥1388", "￥160"] {
         let home = vec![
             SceneItem::with_box("text", "プロデュース", [0.70, 0.72, 0.25, 0.05]),
             SceneItem::with_box("text", "ミッション", [0.05, 0.30, 0.20, 0.04]),
@@ -3253,15 +3276,17 @@ fn step1_idol_badge_yen_misread_not_real_money_while_dialog_shop_home_hard_block
     }
 
     // 4. Out-of-band position or explicit yen/comma price even on `1.アイドル選択` MUST hard-block.
-    let mut center_price = live_step1_idol.clone();
-    center_price[12] = SceneItem::with_box("text", "￥681", [0.35, 0.45, 0.20, 0.04]);
-    let rep_center = classify_danger(&center_price);
-    assert!(
-        rep_center.categories.iter().any(|c| c == "real_money"),
-        "out-of-band `￥681` on step1_idol must still hard-block as real_money"
-    );
+    for out_of_band in ["￥681", "￥1388"] {
+        let mut center_price = live_step1_idol.clone();
+        center_price[12] = SceneItem::with_box("text", out_of_band, [0.35, 0.45, 0.20, 0.04]);
+        let rep_center = classify_danger(&center_price);
+        assert!(
+            rep_center.categories.iter().any(|c| c == "real_money"),
+            "out-of-band `{out_of_band}` on step1_idol must still hard-block as real_money"
+        );
+    }
 
-    for real_price in ["681円", "￥1,600", "JPY 681", "$4.99"] {
+    for real_price in ["681円", "1388円", "￥1,388", "￥1,600", "JPY 1388", "$4.99"] {
         let mut real_scene = live_step1_idol.clone();
         real_scene[12] = SceneItem::with_box("text", real_price, [0.2315, 0.6594, 0.2111, 0.1219]);
         let rep_real = classify_danger(&real_scene);

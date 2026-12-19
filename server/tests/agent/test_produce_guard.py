@@ -1044,7 +1044,25 @@ def test_live_20261218_073734_step1_idol_badge_yen_fp_and_negative_safety():
     audit = check_tap(v_live, "次のアイドル", "step idol carousel toward 葛城リーリヤ【白線】")
     assert audit["decision"] == "allow"
 
-    for price in ("￥681", "￥160"):
+    # Live `20261219-075419` regression: 4-digit carousel badge misread `￥1388` at
+    # `[0.05, 0.6646, 0.1556, 0.1083]` on non-dialog `1.アイドル選択` must also be allowed.
+    live_4digit_els = [
+        El(kind="icon", box=(0.05, 0.6646, 0.1556, 0.1083), text="￥1388")
+        if e.text == "￥681"
+        else e
+        for e in live_els
+    ]
+    v_live_4digit = View(live_4digit_els, ts=1797666899.2)
+    assert not v_live_4digit.dialog
+    rep_4digit = classify_danger(v_live_4digit)
+    assert rep_4digit.dangerous is False
+    assert "real_money" not in rep_4digit.categories
+    audit_4digit = check_tap(
+        v_live_4digit, "次のアイドル", "step idol carousel toward 葛城リーリヤ【Agitato】"
+    )
+    assert audit_4digit["decision"] == "allow"
+
+    for price in ("￥681", "￥1388", "￥160"):
         # Dialog overlay on top of step1_idol (`v.dialog` truthy) MUST hard-block `[real_money]`.
         dlg_els = [
             El(kind="icon", box=(0.2315, 0.6594, 0.2111, 0.1219), text=price)
