@@ -415,7 +415,7 @@ def cancel_control(view, state, option, frame=None):
             or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1] < execute.centre[1]):
         return None
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
-    if (len(tiles) != 1 or resolve.card_key(tiles[0].text) != name.removesuffix("+")
+    if (len(tiles) != 1 or resolve.card_key(tiles[0].text) not in (name, name.removesuffix("+"))
             or not title.centre[1] < tiles[0].centre[1] < execute.centre[1]):
         return None
     if frame is not None and training.tile_evidence(frame, tiles[0]) != (True, False):
@@ -459,7 +459,7 @@ def verify(view, state, option, frame):
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
     measured=_measured_cost(view,state,option,frame)
     lines=option["variant"]["lines"][1:] if measured else option["variant"]["lines"]
-    if (len(tiles) != 1 or resolve.card_key(tiles[0].text) != name.removesuffix("+")
+    if (len(tiles) != 1 or resolve.card_key(tiles[0].text) not in (name, name.removesuffix("+"))
             or training.tile_evidence(frame, tiles[0]) != (True, False)
             or not title.centre[1] < tiles[0].centre[1] < arrow.centre[1]
             or not training._preview_matches(view, tiles[0], name, lines, arrow.box[1], cost_icon=bool(measured))):

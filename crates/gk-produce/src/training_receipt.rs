@@ -211,8 +211,11 @@ pub(crate) fn verified(
             text = "キャンセル".into();
         }
         if let Some(i) = required.iter().position(|&(kind, label)| {
-            label == text
-                && (kind != "tile" || item.tile_class != "drink")
+            (if kind == "tile" {
+                text == base || text == title
+            } else {
+                label == text
+            }) && (kind != "tile" || item.tile_class != "drink")
                 && (kind == item.kind
                     || kind == "option" && matches!(item.kind.as_str(), "button" | "text"))
         }) {

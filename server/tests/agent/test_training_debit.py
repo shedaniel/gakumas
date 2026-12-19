@@ -598,3 +598,87 @@ def test_training_wait_and_loading_overlay_summary_safe(tmp_path, monkeypatch):
         "waiting for loading overlay on consult" in msg and "missing summary fallback" in msg
         for _kind, msg in run2.steps
     ), run2.steps
+
+
+def test_upgraded_tile_label_verifies_and_passes_guard(monkeypatch):
+    """W17 特別指導 modal with upgraded tile label (e.g. アドリブ+) verifies and passes ProduceGuard."""
+    from gk.agent import produce_guard
+
+    st = p.ProduceState(run_id="sample-adlib", idol="葛城リーリヤ【Agitato】", plan="センス")
+    st.campaign_origin = "sample-adlib"
+    st.final_visit_confirmed = True
+    st.week = st.total_weeks - 1
+    st.deck = ["アドリブ+", "スリリング+"]
+    st.p_points = 558
+    st.tokubetsu_target_card = "アドリブ+"
+    st.tokubetsu_target_option = "集中追加"
+    st.tokubetsu_selected_slot = [4, 7]
+    st.tokubetsu_pending_cost = 70
+    step, = (x for x in p._training_steps("アドリブ+", st) if x["option_label"] == "集中追加")
+    st.tokubetsu_pending_variant = step["record"]
+
+    view = p._as_view({
+        "ts": 200.0,
+        "elements": [
+            {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70 P", "state": "secondary"},
+            {"kind": "button", "box": [0.037, 0.1417, 0.7685, 0.05], "text": "カスタマイズ実行確認", "state": "secondary"},
+            {"kind": "button", "box": [0.363, 0.2677, 0.2759, 0.0708], "text": "集中追加", "state": "primary"},
+            {"kind": "button", "box": [0.0741, 0.6615, 0.4148, 0.075], "text": "558", "state": "secondary"},
+            {"kind": "button", "box": [0.4889, 0.6615, 0.1463, 0.075], "text": "→", "state": "secondary"},
+            {"kind": "button", "box": [0.6352, 0.6615, 0.2926, 0.075], "text": "488", "state": "secondary"},
+            {"kind": "button", "box": [0.1259, 0.876, 0.3556, 0.0625], "text": "メキャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5204, 0.8781, 0.3537, 0.0594], "text": "実行する", "state": "primary"},
+            {"kind": "text", "box": [0.4593, 0.0531, 0.1352, 0.0271], "text": "36/45"},
+            {"kind": "text", "box": [0.5093, 0.0865, 0.0944, 0.0271], "text": "558"},
+            {"kind": "text", "box": [0.087, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+            {"kind": "text", "box": [0.4889, 0.3177, 0.0593, 0.024], "text": "70"},
+            {"kind": "text", "box": [0.0778, 0.3573, 0.1185, 0.0292], "text": "実行後"},
+            {"kind": "text", "box": [0.2907, 0.4, 0.1963, 0.0312], "text": "アドリブ+"},
+            {"kind": "text", "box": [0.3148, 0.426, 0.2667, 0.0302], "text": "パラメータ+9"},
+            {"kind": "text", "box": [0.3648, 0.4542, 0.2593, 0.0312], "text": "好調4ターン"},
+            {"kind": "text", "box": [0.3704, 0.4865, 0.0593, 0.026], "text": "`"},
+            {"kind": "text", "box": [0.4185, 0.4854, 0.1296, 0.025], "text": "集中+2"},
+            {"kind": "text", "box": [0.3593, 0.7719, 0.3148, 0.024], "text": "次回以降表示しない"},
+            {"kind": "text", "box": [0.187, 0.8104, 0.6278, 0.025], "text": "「メニュー>設定」からいつでも変更できます。"},
+            {"kind": "badge", "box": [0.237, 0.45, 0.0222, 0.0115]},
+            {"kind": "tile", "box": [0.0778, 0.4042, 0.2, 0.1125], "class": "card", "text": "アドリブ+"},
+        ],
+    })
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+    cancel = debit.cancel_control(view, st, step, object())
+    assert cancel is not None and cancel.text == "メキャンセル"
+
+    second = replace(view, ts=view.ts + 1.0)
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", view.ts - 1.0, 558)
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 1.0))
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        scene=lambda *_: asyncio.sleep(0, result=second),
+    )
+    reviewed = asyncio.run(debit.continue_review(run, st, view, 32))
+    assert st.training_authorization is not None
+    rep = asyncio.run(debit.plan(run, reviewed, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(
+        reviewed,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+        tuple(rep["planned_tap"]["point"]),
+        st,
+        CONFIG.data,
+    )
+    assert dec["decision"] == "allow"
+
+    # Mismatched upgraded card tile must still be rejected.
+    wrong = replace(
+        view,
+        elements=[replace(e, text="スリリング+") if e.kind == "tile" else e for e in view.elements],
+    )
+    assert debit.verify(wrong, st, step, object()) is None
+    assert debit.cancel_control(wrong, st, step, object()) is None

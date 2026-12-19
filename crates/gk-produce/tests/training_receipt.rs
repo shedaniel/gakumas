@@ -802,3 +802,85 @@ fn top_left_two_digit_artwork_badge_on_talk_time_is_filtered_strictly() {
         assert!(!check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed);
     }
 }
+
+#[test]
+fn training_debit_accepts_upgraded_card_tile_label() {
+    let cat = catalog();
+    let card_id = cat.get("アドリブ+").unwrap().id.clone();
+    let quote = TrainingDebit {
+        name: "アドリブ+".into(),
+        card_id,
+        previous: vec![0, 0, 0],
+        option: "集中追加".into(),
+        next: vec![0, 0, 1],
+        cost: 70,
+        balance: 558,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let items = vec![
+        SceneItem::with_box("button", "-70 P", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7685, 0.05],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("button", "集中追加", [0.363, 0.2677, 0.2759, 0.0708])
+            .with_state("primary"),
+        SceneItem::with_box("button", "558", [0.0741, 0.6615, 0.4148, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4889, 0.6615, 0.1463, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "488", [0.6352, 0.6615, 0.2926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "メキャンセル", [0.1259, 0.876, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5204, 0.8781, 0.3537, 0.0594])
+            .with_state("primary"),
+        SceneItem::with_box("text", "36/45", [0.4593, 0.0531, 0.1352, 0.0271]),
+        SceneItem::with_box("text", "558", [0.5093, 0.0865, 0.0944, 0.0271]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.087, 0.2188, 0.8222, 0.0208],
+        ),
+        SceneItem::with_box("text", "70", [0.4889, 0.3177, 0.0593, 0.024]),
+        SceneItem::with_box("text", "実行後", [0.0778, 0.3573, 0.1185, 0.0292]),
+        SceneItem::with_box("text", "アドリブ+", [0.2907, 0.4, 0.1963, 0.0312]),
+        SceneItem::with_box("text", "パラメータ+9", [0.3148, 0.426, 0.2667, 0.0302]),
+        SceneItem::with_box("text", "好調4ターン", [0.3648, 0.4542, 0.2593, 0.0312]),
+        SceneItem::with_box("text", "集中+2", [0.4185, 0.4854, 0.1296, 0.025]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3593, 0.7719, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.187, 0.8104, 0.6278, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0222, 0.0115]),
+        SceneItem::with_box("tile", "アドリブ+", [0.0778, 0.4042, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+    let r = reason(&quote);
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Base card label on tile still passes.
+    let mut base_tile = items.clone();
+    base_tile
+        .iter_mut()
+        .find(|i| i.kind == "tile")
+        .unwrap()
+        .text = "アドリブ".into();
+    assert!(check_training_tap(&base_tile, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrong card tile or double-plus tile must still reject.
+    for bad_tile in ["スリリング+", "アドリブ++"] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.kind == "tile").unwrap().text = bad_tile.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "{bad_tile}"
+        );
+    }
+}
