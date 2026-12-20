@@ -8867,7 +8867,9 @@ def test_update_from_week_rejects_one_off_stat_drop():
     st.update_from_week(ws(1300))  # the glitch did not repeat: the suspect is cleared
     st.update_from_week(ws(17))
     assert st.stats["vi"] == 1300
-    st.update_from_week(ws(17))  # the same lower read twice in a row is adopted
+    st.update_from_week(ws(17))  # 2 consecutive drops still held (DOWN_CONFIRM_READS = 3)
+    assert st.stats["vi"] == 1300
+    st.update_from_week(ws(17))  # 3 consecutive lower reads confirm the drop
     assert st.stats["vi"] == 17
 
 
