@@ -13,6 +13,8 @@ import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from gk.agent.stat_filter import MAX_PLAUSIBLE_STEP, MAX_SINGLE_STEP_JUMP, StatFilter
+
 log = logging.getLogger(__name__)
 AXES = ("vo", "da", "vi")
 MODEL = "legend_stats_v1"
@@ -232,7 +234,7 @@ def estimate(inputs, source):
 
 
 def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(), triggers=None,
-                battle=None, deck_state=None, refresh_opening=False):
+                battle=None, deck_state=None, refresh_opening=False, stat_filter=None):
     """Only map decisions and verified exam entries, before rewards or results."""
     if (snapshot.get("scenario") != "初" or snapshot.get("difficulty") != "legend" or not snapshot.get("idol")
             or snapshot.get("dry_run") or not _valid_id(snapshot.get("run_id"))):
@@ -276,12 +278,28 @@ def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(
     stats = dict(event["stats"])
     if all(stats[k] == 100 for k in AXES):
         return None
-    if prior:
+    if stat_filter is not None:
+        week_gap = max(1, week - prior[-1]["week"]) if prior else 1
+        filtered, filter_notes = stat_filter.update_all(
+            stats,
+            max_step=MAX_PLAUSIBLE_STEP * week_gap,
+        )
+        if len(filtered) == len(AXES):
+            stats = filtered
+            assumptions.extend(filter_notes)
+        if prior and prior[-1]["week"] == week and prior[-1]["stats"] == stats and not is_opening_refresh:
+            return None
+    elif prior:
+        week_gap = max(1, week - prior[-1]["week"])
+        jump_limit = MAX_SINGLE_STEP_JUMP * week_gap
         for k in AXES:
             old = prior[-1]["stats"][k]
             if stats[k] < old:
                 stats[k] = old
-                assumptions.append("last_observed_" + k)
+                assumptions.append("filtered_drop_" + k)
+            elif stats[k] - old > jump_limit:
+                stats[k] = old
+                assumptions.append("filtered_jump_" + k)
         if prior[-1]["week"] == week and prior[-1]["stats"] == stats and not is_opening_refresh:
             return None
     if not equipped and isinstance(battle, dict) and battle.get("challenge_items"):
@@ -331,6 +349,7 @@ def _context(snapshot):
 def reconstruct(segments):
     """Yield only prefixes of history. Segment-end fields become usable on the next segment."""
     history, midterm, growth, equipped, triggers, deck_state = [], None, None, [], None, None
+    stat_filter = StatFilter()
     for record in segments:
         events = record.get("history") or []
         for i, event in enumerate(events):
@@ -342,7 +361,7 @@ def reconstruct(segments):
                 battle = record.get("last_battle_spec")
             point = observation(event, record, history, midterm=midterm, growth=growth,
                                 equipped=equipped, triggers=triggers, battle=battle,
-                                deck_state=deck_state)
+                                deck_state=deck_state, stat_filter=stat_filter)
             if point:
                 if history and history[-1]["week"] == point["week"]:
                     history.pop()
@@ -396,11 +415,15 @@ def queue(r, state, data, event, *, battle=None, refresh_opening=False):
         equipped = state.setup_challenge_equipped or (
             state.challenge_items() if callable(getattr(state, "challenge_items", None)) else ()
         )
+        stat_filter = getattr(state, "_weekly_stat_filter", None)
+        if stat_filter is None:
+            stat_filter = StatFilter()
+            state._weekly_stat_filter = stat_filter
         point = observation(event, identity, previous, midterm=state.midterm_result,
                             growth=(state.growth_reading or {}).get("growth_pct"),
                             equipped=equipped, triggers=state.challenge_triggers,
                             battle=battle, deck_state=_deck_context(state),
-                            refresh_opening=refresh_opening)
+                            refresh_opening=refresh_opening, stat_filter=stat_filter)
         if not point:
             return
         state._weekly_inputs = [p for p in previous if p["week"] != point["week"]] + [point]

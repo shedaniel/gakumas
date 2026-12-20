@@ -326,3 +326,29 @@ def test_w18_opening_refresh_updates_only_when_verified_opening_differs():
     assert refreshed["extra_draw"] == 1
     assert refreshed["drinks"] == ["初星ホエイプロテイン"]
     assert refreshed["as_of"] > first["as_of"]
+
+
+def test_reconstruct_rejects_wave15_upward_ocr_spikes_without_latching():
+    # Synthetic mirror of Wave 15 Logic W05 vo 110 -> 2751 -> 275 and W17 real SP +672.
+    seg = segment(
+        history=[
+            event(4, "lesson", stats=dict(vo=110, da=192, vi=552)),
+            event(5, "allowance", stats=dict(vo=2751, da=259, vi=643)),
+            event(5, "confirm_selected", stats=dict(vo=2751, da=259, vi=643)),
+            event(6, "class", stats=dict(vo=2751, da=259, vi=683)),
+            event(6, "confirm_selected", stats=dict(vo=2751, da=259, vi=683)),
+            event(7, "lesson", stats=dict(vo=275, da=259, vi=923)),
+            event(8, "consult", stats=dict(vo=343, da=329, vi=1242)),
+            # Real large SP lesson (+672 <= 950) commits on 2nd agreeing frame (confirm_selected)
+            event(9, "lesson", stats=dict(vo=1015, da=329, vi=1249)),
+            event(9, "confirm_selected", stats=dict(vo=1015, da=329, vi=1249)),
+        ]
+    )
+    rows = list(weekly.reconstruct([seg]))[-1][1]
+    by_week = {r["week"]: r for r in rows}
+    assert by_week[4]["stats"]["vo"] == 110
+    assert by_week[5]["stats"]["vo"] == 110 and "filtered_jump_vo" in by_week[5]["assumptions"]
+    assert by_week[6]["stats"]["vo"] == 110 and "filtered_jump_vo" in by_week[6]["assumptions"]
+    assert by_week[7]["stats"]["vo"] == 275
+    assert by_week[8]["stats"]["vo"] == 343
+    assert by_week[9]["stats"]["vo"] == 1015

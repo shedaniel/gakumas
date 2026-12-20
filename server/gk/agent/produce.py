@@ -45,6 +45,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
+from gk.agent.stat_filter import StatFilter
 from gk.agent.timing import clock, nap
 from gk.agent import final_visit, legend_reward, training
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
@@ -2830,7 +2831,8 @@ class ProduceState:
     # deck guess. Only this one narrows masterdata name resolution: a wrong plan filter snaps reads to
     # unrelated cards / items.
     known_plan: str = ""
-    stats_suspect: dict[str, int] = field(default_factory=dict)  # a stat read below the known value, awaiting a repeat
+    stats_suspect: dict[str, int] = field(default_factory=dict)  # pending stat candidate awaiting multi-frame confirmation
+    _stat_filter: StatFilter = field(default_factory=StatFilter, init=False, repr=False, compare=False)
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
     _last_passive_upgrade: tuple[int, str, float] | None = field(default=None, init=False, repr=False, compare=False)
@@ -2881,6 +2883,11 @@ class ProduceState:
     guard_block: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        if not all(self.stats.get(k) == 100 for k in ("vo", "da", "vi")):
+            for k in ("vo", "da", "vi"):
+                val = self.stats.get(k)
+                if type(val) is int and val > 0:
+                    self._stat_filter.seed(k, val)
         explicit_deck = bool(self.deck)
         if self.plan:
             self.plan_explicit = True
@@ -3030,20 +3037,28 @@ class ProduceState:
         self.updated_at = time.time()
 
     def _accept_stat(self, key: str, value: int) -> None:
-        """Stats never fall during a produce, so a lower HUD read is OCR noise (live run 20261211-115758 read Vi
-        938 -> 16 and 1284 -> 17 on week_schedule, which mis-steered the lessons). A drop is only adopted when the
-        same lower value reads twice in a row (a real change, or a wrong high value locking the state)."""
-        if self.difficulty == "legend" and not 0 < value <= LEGEND_STAT_CAPS[key]:
+        """Accept a stat OCR reading through the bounded-step + multi-read filter.
+
+        Plausible gains (0 < delta <= 450) and initial seeds (<= 3000) commit
+        immediately; large upward jumps (> 450) require 2 agreeing frames within
+        +/-15; downward drops require 3 agreeing frames within +/-15.
+        """
+        cap = LEGEND_STAT_CAPS[key] if self.difficulty == "legend" else 3000
+        if self.difficulty == "legend" and not 0 < value <= cap:
             return
         cur = self.stats.get(key)
-        if cur is None or value >= cur:
-            self.stats_suspect.pop(key, None)
-            self.stats[key] = value
-        elif self.stats_suspect.get(key) == value:
-            self.stats_suspect.pop(key, None)
-            self.stats[key] = value
+        if not self._stat_filter.seeded(key):
+            current = cur if (type(cur) is int and cur != 100) else None
         else:
-            self.stats_suspect[key] = value
+            current = cur if type(cur) is int else None
+        eff, _status = self._stat_filter.update(key, value, max_stat=cap, current=current)
+        if eff is not None:
+            self.stats[key] = eff
+        pending = self._stat_filter.pending(key)
+        if pending is not None:
+            self.stats_suspect[key] = int(pending["value"])
+        else:
+            self.stats_suspect.pop(key, None)
 
     def infer_plan(self) -> str:
         db = rulelang.card_db()

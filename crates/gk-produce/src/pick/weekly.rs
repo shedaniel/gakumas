@@ -150,6 +150,11 @@ pub fn project(master: &ProduceMaster, obs: &Observation) -> Option<Distribution
     project_with_context(master, obs, None)
 }
 
+/// Prior mature Legend deck Final `K` used for early-week forecasts (`week < 18`)
+/// in `weekly.rs` so stat-only W1–W3 and early deck-calibrated weeks stay continuous.
+/// Inner `sim.rs` / `produce_terminal` and W18 stat-only calls keep `STAT_PLAN_FINAL_K` (800.0).
+const WEEKLY_EARLY_PRIOR_FINAL_K: f64 = 1000.0;
+
 pub fn project_with_context(
     master: &ProduceMaster,
     obs: &Observation,
@@ -234,7 +239,11 @@ pub fn project_with_context(
         STAT_PLAN_RIVAL_MULT_FINAL.max(confirmed)
     };
     let mut midterm_k = STAT_PLAN_MIDTERM_K;
-    let mut final_k = STAT_PLAN_FINAL_K;
+    let mut final_k = if obs.week < master.final_week() {
+        WEEKLY_EARLY_PRIOR_FINAL_K
+    } else {
+        STAT_PLAN_FINAL_K
+    };
     let mut score_spread = 1.0;
     let mut calibrated_final_k = None;
     let mut calibrated_midterm_k = None;
@@ -250,12 +259,16 @@ pub fn project_with_context(
             .clamp(1, 6);
         let late_week = obs.week + 1 >= master.final_week();
         let blend_unfinished = |k_deck: f64, k_prior: f64, week: u32, exam_week: u32| -> f64 {
-            if week >= exam_week || k_deck >= k_prior {
+            if week >= exam_week {
                 k_deck
             } else {
-                let maturity = (week.saturating_sub(1) as f64
+                let frac = (week.saturating_sub(1) as f64
                     / exam_week.saturating_sub(1).max(1) as f64)
                     .clamp(0.0, 1.0);
+                // Convex maturity curve: early thin decks stay anchored near the mature
+                // Legend prior instead of linearly dragging K downward, then ramp smoothly
+                // into the actual deck's K in late weeks without a threshold cliff.
+                let maturity = frac * frac;
                 k_prior * (1.0 - maturity) + k_deck * maturity
             }
         };
@@ -285,7 +298,7 @@ pub fn project_with_context(
         ) {
             final_k = blend_unfinished(
                 fin_cal.k,
-                STAT_PLAN_FINAL_K,
+                WEEKLY_EARLY_PRIOR_FINAL_K,
                 obs.week,
                 master.final_week(),
             );
@@ -394,13 +407,17 @@ pub fn project_with_context(
     let mut failures = 0;
     if obs.week == master.final_week() {
         if let (Some(actual), Some(scores)) = (obs.midterm, empirical_final_scores.as_ref()) {
-            // Direct empirical W18 deal grading: pair each simulated Final Exam score
-            // against 32 resampled master rivals (24 deals × 32 = 768 evaluations),
-            // mirroring `retry.rs:price_retry` and eliminating residual fat-tail distortion.
+            // Direct empirical W18 deal grading with 1-retry order-statistic sampling
+            // (`max(X_1, X_2)` via stratified `sqrt(q)` quantiles of the sorted deals),
+            // reflecting Legend's built-in Final Exam retries (`再挑戦`) while keeping
+            // 24 × 32 = 768 evaluations and zero hardcoded multipliers.
             notes.push("direct_empirical_final");
             let base_stats = current.map(|s| s.floor() as i32);
-            totals.reserve(scores.len() * 32);
-            for &raw_score in scores {
+            let m = scores.len();
+            totals.reserve(m * 32);
+            for i in 0..m {
+                let q = ((i as f64 + 0.5) / m as f64).sqrt();
+                let raw_score = quantile_sorted(scores, q);
                 let final_score = raw_score.round().max(0.0) as i64;
                 for _ in 0..32 {
                     let (placement, _) =
