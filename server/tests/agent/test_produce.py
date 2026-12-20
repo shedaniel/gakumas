@@ -13503,3 +13503,70 @@ def test_popup_reward_memory_effect_distinct_cards_no_loop_but_same_card_stops(t
         summary_stuck = asyncio.run(produce.produce_play(r_stuck))
         assert "stopped safely on repeated screen loop" in summary_stuck
         assert len(r_stuck.taps) == 3
+
+
+def test_popup_reward_memory_effect_resume_after_aborted_plan_does_not_wait_reward():
+    """Live regression (`20261220-100854` step 26 -> `20261220-102034` steps 1–10):
+    an aborted `planned_tap` event with `reason` (stopped before `guarded_tap`)
+    must not count as a sent reward input in `_last_reward_input`, so resuming
+    onto the untapped `メモリー効果` popup returns `dismiss_popup` with a
+    guard-approved `planned_tap` and does not double-add the card to `st.deck`."""
+    st = produce.ProduceState(
+        run_id="resume-mem-effect",
+        scenario="初",
+        difficulty="legend",
+        week=1,
+        deck=["手拍子+", "ゆるふわおしゃべり", "みんな大好き+", "オトメゴコロ+"],
+    )
+    st.prior_history = [
+        {
+            "ts": 100.0,
+            "step": 24,
+            "screen": "popup_reward",
+            "week": 1,
+            "dry_run": False,
+            "recommendation": {"action": "dismiss_popup", "cues": ["メモリー効果"], "memory_card": "みんな大好き+"},
+            "planned_tap": {"label": "メモリー効果", "point": [0.58145, 0.34995], "reason": "advance verified memory effect"},
+        },
+        {
+            "ts": 101.0,
+            "step": 25,
+            "screen": "unknown",
+            "week": 1,
+            "dry_run": False,
+            "recommendation": None,
+            "planned_tap": None,
+        },
+        {
+            "ts": 102.0,
+            "step": 26,
+            "screen": "popup_reward",
+            "week": 1,
+            "dry_run": False,
+            "recommendation": {"action": "dismiss_popup", "cues": ["メモリー効果"], "memory_card": "オトメゴコロ+"},
+            "planned_tap": {"label": "メモリー効果", "point": [0.58145, 0.34995], "reason": "advance verified memory effect"},
+            "reason": "Repeated plan for 「メモリー効果」",
+        },
+    ]
+    v = _view(
+        _el("button", "メモリー効果", 0.4222, 0.3312, 0.3185, 0.0375, state="primary"),
+        _el("button", "オトメゴコロ+", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("text", "オトメゴコロ+", 0.3907, 0.6208, 0.2204, 0.0208),
+        El("tile", (0.3463, 0.4229, 0.3093, 0.1948), "オトメゴコロ", tile_class="card"),
+        ts=200.0,
+    )
+    guard = produce.ProduceGuard()
+
+    class _DummyRun:
+        pass
+
+    assert produce._last_reward_input(st)["step"] == 24
+    rep = asyncio.run(produce._scout_live_scene(_DummyRun(), v, st, 1, guard))
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["memory_card"] == "オトメゴコロ+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "メモリー効果"
+    assert st.deck.count("オトメゴコロ+") == 1
+    el = produce._el_for_planned_tap(v, rep["planned_tap"])
+    guard.check_tap(v, el, rep["planned_tap"]["reason"])

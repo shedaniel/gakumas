@@ -5744,6 +5744,9 @@ def _last_reward_input(state: ProduceState) -> dict[str, Any] | None:
         if event.get("week") != state.week or event.get("dry_run"):
             break
         if event.get("planned_tap"):
+            if event.get("reason"):
+                # Aborted before `guarded_tap` (e.g. loop/limit stop): never sent as input.
+                continue
             return event
         if event.get("screen") not in ("popup_reward", "event_choice", "unknown", "card_pick"):
             break
