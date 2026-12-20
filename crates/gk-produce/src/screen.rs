@@ -301,6 +301,33 @@ const FOLLOW_CONFIRM_PHRASES: &[&str] = &[
     "フォローしますか",
     "フォロ-しますか",
 ];
+const FULL_HP_RECOVERY_MODAL_TITLE: &str = "体力最大回復確認";
+const FULL_HP_RECOVERY_MODAL_DISQUALIFIERS: &[&str] = &[
+    "ジュエル",
+    "無償ジュエル",
+    "有償ジュエル",
+    "購入",
+    "課金",
+    "ショップ",
+    "ガチャ",
+    "ガシャ",
+    "プロデュースデータの破棄",
+    "データを破棄",
+    "リタイア",
+    "あきらめる",
+    "プロデュース中断",
+    "中断確認",
+    "アカウント",
+    "データ削除",
+    "データ初期化",
+    "メモリー削除",
+    "メモリーを削除",
+    "メモリー変換",
+    "メモリーを変換",
+    "メモリー売却",
+    "引き継ぎ",
+    "退会",
+];
 
 const SETUP_WIZARD_STEPS: &[(&str, &str)] = &[
     ("1.アイドル選択", "step1_idol"),
@@ -4718,6 +4745,9 @@ pub fn inspect_produce_screen(
     {
         modal_hits.push(MEMORY_PHOTO_SAVE_MODAL_TITLE.to_string());
     }
+    if modal_hits.is_empty() && is_full_hp_recovery_confirm_modal(items, &joined) {
+        modal_hits.push(FULL_HP_RECOVERY_MODAL_TITLE.to_string());
+    }
     if modal_hits.is_empty()
         && (FOLLOW_CONFIRM_PHRASES
             .iter()
@@ -8694,6 +8724,39 @@ fn extract_custom_options(items: &[SceneItem], p_points: Option<i32>) -> Vec<Cus
         dedup.push(row);
     }
     dedup
+}
+
+fn is_full_hp_recovery_confirm_modal(items: &[SceneItem], joined: &str) -> bool {
+    let has_confirm_header = items.iter().any(|e| {
+        matches!(e.kind.as_str(), "button" | "text" | "dialog") && clean_text(&e.text) == "確認"
+    });
+    let has_full_hp_copy = (joined.contains("体力が最大")
+        || joined.contains("最大なので")
+        || joined.contains("最大のため"))
+        && joined.contains("回復効果は発動しません")
+        && joined.contains("次に進みますか");
+    let has_cancel_left = items.iter().any(|e| {
+        e.kind == "button"
+            && e.state != "dim"
+            && e.centre()[0] < 0.50
+            && e.centre()[1] >= 0.75
+            && clean_text(&e.text).contains("キャンセル")
+    });
+    let has_select_right = items.iter().any(|e| {
+        e.kind == "button"
+            && e.state != "dim"
+            && e.centre()[0] >= 0.50
+            && e.centre()[1] >= 0.75
+            && clean_text(&e.text) == "選択する"
+    });
+    let has_disqualifier = FULL_HP_RECOVERY_MODAL_DISQUALIFIERS
+        .iter()
+        .any(|&bad| joined.contains(bad));
+    has_confirm_header
+        && has_full_hp_copy
+        && has_cancel_left
+        && has_select_right
+        && !has_disqualifier
 }
 
 fn detect_custom_picker(items: &[SceneItem], joined: &str, p_points: Option<i32>) -> bool {

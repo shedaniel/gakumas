@@ -3649,3 +3649,69 @@ fn victory_live_mv_pre_start_never_misclassifies_as_event_choice() {
     assert_eq!(info_danger.kind, ScreenKind::Danger);
     assert!(info_danger.dangerous);
 }
+
+#[test]
+fn full_hp_event_recovery_modal_never_misclassifies_as_consult() {
+    let cat = ScreenCatalog::default();
+
+    // Exact live capture (`stop_w13_step25_scene.json`) after confirming an `おでかけ` choice at 45/45 HP.
+    let modal = vec![
+        el("dialog", "+", 0.037, 0.7073, 0.9259, 0.199),
+        el_state("button", "80", 0.2444, 0.0979, 0.1444, 0.0292, "secondary"),
+        el("icon", "641", 0.4315, 0.1938, 0.1407, 0.1021),
+        el("icon", "1306", 0.6481, 0.1948, 0.1648, 0.1031),
+        el_state(
+            "button",
+            "最大体力の60％分国覆 Pドリンク （SR以上）を退択て得 好印象関保の力一ドを択て得",
+            0.1519,
+            0.3781,
+            0.7574,
+            0.1208,
+            "secondary",
+        ),
+        el_state("button", "新しいお仕事の話ですか？", 0.0815, 0.5177, 0.8389, 0.0583, "primary"),
+        el_state("button", "紫雲さん係でしよ", 0.0852, 0.5865, 0.8315, 0.0688, "dim"),
+        el_state("button", "確認", 0.037, 0.7073, 0.7667, 0.049, "dim"),
+        el_state("button", "X キャンセル", 0.1259, 0.875, 0.3556, 0.0625, "secondary"),
+        el_state("button", "選択する", 0.5222, 0.8771, 0.3519, 0.0583, "primary"),
+        el("text", "45/45", 0.4556, 0.0635, 0.1407, 0.0271),
+        el("text", "P", 0.413, 0.1052, 0.0241, 0.0135),
+        el("text", "190", 0.5111, 0.0938, 0.0944, 0.0302),
+        el("text", "513", 0.2722, 0.2677, 0.087, 0.0271),
+        el("text", "体力が最大なので回復効果は発動しません。", 0.0778, 0.7823, 0.6593, 0.026),
+        el("text", "次に進みますか?", 0.0778, 0.8115, 0.2741, 0.024),
+    ];
+
+    let info = inspect_produce_screen(&modal, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::SetupModal);
+    assert_ne!(info.kind, ScreenKind::Consult);
+    assert!(!info.dangerous);
+    assert_eq!(info.modal_title.as_deref(), Some("体力最大回復確認"));
+    assert!(info.cues.iter().any(|c| c == "体力最大回復確認"));
+
+    // Hard Danger ALWAYS still wins over the full-HP event recovery modal.
+    let mut with_billing = modal.clone();
+    with_billing.push(el_state("button", "ジュエル購入", 0.25, 0.50, 0.50, 0.06, "primary"));
+    let info_danger = inspect_produce_screen(&with_billing, &cat, InspectOptions::default());
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+    assert!(info_danger.dangerous);
+
+    // Missing the full-HP recovery copy must NOT match `体力最大回復確認`.
+    let without_copy: Vec<_> = modal
+        .iter()
+        .filter(|e| !e.text.contains("回復効果は発動しません"))
+        .cloned()
+        .collect();
+    let info_no_copy = inspect_produce_screen(&without_copy, &cat, InspectOptions::default());
+    assert_ne!(info_no_copy.modal_title.as_deref(), Some("体力最大回復確認"));
+
+    // Dimmed `選択する` button must NOT match `体力最大回復確認`.
+    let mut with_dim_confirm = modal;
+    for e in &mut with_dim_confirm {
+        if e.text == "選択する" {
+            e.state = "dim".to_string();
+        }
+    }
+    let info_dim = inspect_produce_screen(&with_dim_confirm, &cat, InspectOptions::default());
+    assert_ne!(info_dim.modal_title.as_deref(), Some("体力最大回復確認"));
+}

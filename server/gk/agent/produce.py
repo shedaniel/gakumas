@@ -1214,6 +1214,7 @@ _TURN_END_MODAL_TITLES: frozenset[str] = frozenset({"ターン終了", "夕ー�
 _RETRY_CONFIRM_MODAL_TITLE = "再挑戦確認"
 _MEMORY_PHOTO_SAVE_MODAL_TITLE = "メモリーフォト保存確認"
 _FOLLOW_CONFIRM_MODAL_TITLE = "フォロー確認"
+_FULL_HP_RECOVERY_MODAL_TITLE = "体力最大回復確認"
 
 _RENTAL_PICKER_SKIP_EXACT: frozenset[str] = frozenset(
     _clean(w)
@@ -8899,6 +8900,7 @@ def scout_scene(
         is_retry_confirm_modal = modal_title == _RETRY_CONFIRM_MODAL_TITLE
         is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
         is_follow_confirm_modal = modal_title == _FOLLOW_CONFIRM_MODAL_TITLE
+        is_full_hp_recovery_modal = modal_title == _FULL_HP_RECOVERY_MODAL_TITLE
         is_swap_confirm_modal = modal_title in ("サポートカード入れ替え", "メモリー入れ替え") or (
             "すでに同名の" in _clean(" ".join(e.text for e in v.elements))
         )
@@ -8937,6 +8939,8 @@ def scout_scene(
             if is_follow_confirm_modal
             else ("決定", "決定する")
             if is_memory_photo_save_modal
+            else ("選択する",)
+            if is_full_hp_recovery_modal
             else ("閉じる", "キャンセル", "OK", "次へ", "決定", "決定する")
             if modal_title == "Pドリンク詳細"
             else ("閉じる", "OK", "次へ", "決定", "決定する")
@@ -8974,7 +8978,13 @@ def scout_scene(
         # above the modal are never tapped.
         min_btn_y = (
             0.75
-            if (is_turn_end_modal or is_retry_confirm_modal or is_follow_confirm_modal or is_swap_confirm_modal)
+            if (
+                is_turn_end_modal
+                or is_retry_confirm_modal
+                or is_follow_confirm_modal
+                or is_swap_confirm_modal
+                or is_full_hp_recovery_modal
+            )
             else 0.45
         )
         active_bottom_btns = sorted(
@@ -8983,6 +8993,7 @@ def scout_scene(
                 if e.kind == "button"
                 and e.state != "dim"
                 and e.centre[1] >= min_btn_y
+                and (not is_full_hp_recovery_modal or e.centre[0] >= 0.50)
                 and (
                     not is_retry_confirm_modal
                     or ("再挑戦" not in _clean(e.text) and "無料" not in _clean(e.text))
@@ -9154,6 +9165,8 @@ def scout_scene(
                     if is_swap_confirm_modal
                     else f"decline post-produce friend follow (フォロー確認 -> {tap_label})"
                     if is_follow_confirm_modal
+                    else f"confirm full-HP event recovery modal ({modal_title} -> {tap_label})"
+                    if is_full_hp_recovery_modal
                     else f"close detail modal ({modal_title})"
                     if is_detail_modal
                     else f"confirm setup modal ({modal_title or 'modal'})"
@@ -10501,6 +10514,32 @@ def _verify_pending_campaign_battle_entry(
             return None
         return pending
     return None
+
+
+def _verify_pending_full_hp_event_modal(
+    view: View,
+    state: ProduceState,
+    *,
+    guard: ProduceGuard,
+) -> bool:
+    """Return True when `view` is a verified full-HP event recovery modal matching `prior_history`."""
+    info = inspect_produce_screen(view, guard=guard)
+    if info.kind != "setup_modal" or info.modal_title != _FULL_HP_RECOVERY_MODAL_TITLE or info.danger.dangerous:
+        return False
+    if state.stamina is None or state.max_stamina is None or state.max_stamina <= 0 or state.stamina < state.max_stamina:
+        return False
+    last_tapped = next(
+        (ev for ev in reversed(state.prior_history) if ev.get("planned_tap")),
+        None,
+    )
+    if not last_tapped:
+        return False
+    if last_tapped.get("week") not in (state.week, None):
+        return False
+    return (
+        last_tapped.get("screen") == "event_choice"
+        and (last_tapped.get("recommendation") or {}).get("action") == "confirm_choice"
+    )
 
 
 _REOPEN_LABELS = {"プロデュース中", "プロデュース再開", "再開する"}
@@ -13321,7 +13360,23 @@ async def produce_play(r: Run) -> str:
                             "pre_lesson": True,
                         }
                     opening = "verified_battle_entry"
-            restored = opening in ("recovered_shop", "recovered_setup", "verified_receipt", "verified_battle_entry")
+            if opening == "setup_modal" and not guard.classify(first_view).dangerous:
+                opening_info = inspect_produce_screen(first_view, guard=guard)
+                if opening_info.modal_title == _FULL_HP_RECOVERY_MODAL_TITLE:
+                    try:
+                        campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                        return f"stopped safely: campaign verification failed ({exc})"
+                    campaign_restored = True
+                    if _verify_pending_full_hp_event_modal(first_view, state, guard=guard):
+                        opening = "verified_full_hp_modal"
+            restored = opening in (
+                "recovered_shop",
+                "recovered_setup",
+                "verified_receipt",
+                "verified_battle_entry",
+                "verified_full_hp_modal",
+            )
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"
             try:

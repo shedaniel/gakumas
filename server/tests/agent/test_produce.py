@@ -13987,3 +13987,141 @@ def test_lesson_intro_battle_entry_frames_wait_as_in_produce_transition(tmp_path
     intro_events = [ev for ev in latest_saved["history"] if ev.get("screen") == "unknown"]
     assert len(intro_events) == len(intro_frames)
     assert all(ev.get("wait_kind") == "in-produce transition" for ev in intro_events)
+
+
+def test_full_hp_event_recovery_modal_confirms_and_resumes(tmp_path):
+    """W13 live capture: full-HP event recovery warning modal must confirm `選択する`, not misclassify as `consult`."""
+    select_btn = _el("button", "選択する", 0.5222, 0.8771, 0.3519, 0.0583, state="primary")
+    v_modal = _view(
+        _el("dialog", "+", 0.037, 0.7073, 0.9259, 0.199),
+        _el("button", "80", 0.2444, 0.0979, 0.1444, 0.0292, state="secondary"),
+        _el("icon", "641", 0.4315, 0.1938, 0.1407, 0.1021),
+        _el("icon", "1306", 0.6481, 0.1948, 0.1648, 0.1031),
+        _el(
+            "button",
+            "最大体力の60％分国覆 Pドリンク （SR以上）を退択て得 好印象関保の力一ドを択て得",
+            0.1519,
+            0.3781,
+            0.7574,
+            0.1208,
+            state="secondary",
+        ),
+        _el("button", "新しいお仕事の話ですか？", 0.0815, 0.5177, 0.8389, 0.0583, state="primary"),
+        _el("button", "紫雲さん係でしよ", 0.0852, 0.5865, 0.8315, 0.0688, state="dim"),
+        _el("button", "確認", 0.037, 0.7073, 0.7667, 0.049, state="dim"),
+        _el("button", "X キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        select_btn,
+        _el("text", "45/45", 0.4556, 0.0635, 0.1407, 0.0271),
+        _el("text", "P", 0.413, 0.1052, 0.0241, 0.0135),
+        _el("text", "190", 0.5111, 0.0938, 0.0944, 0.0302),
+        _el("text", "513", 0.2722, 0.2677, 0.087, 0.0271),
+        _el("text", "体力が最大なので回復効果は発動しません。", 0.0778, 0.7823, 0.6593, 0.026),
+        _el("text", "次に進みますか?", 0.0778, 0.8115, 0.2741, 0.024),
+        ts=1797772273.48,
+    )
+
+    guard = ProduceGuard()
+    info = produce.inspect_produce_screen(v_modal, guard=guard)
+    assert info.kind == "setup_modal"
+    assert info.modal_title == "体力最大回復確認"
+    assert not info.danger.dangerous
+
+    st = produce.ProduceState(
+        run_id="20261220-full-hp-test",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        specialty="好印象",
+        family="review",
+        week=13,
+        total_weeks=18,
+        stamina=45,
+        max_stamina=45,
+        p_points=190,
+        stats={"vo": 513, "da": 641, "vi": 1306},
+    )
+    report = produce.scout_scene(v_modal, st, guard=guard)
+    assert report["screen"] == "setup_modal"
+    assert report["recommendation"] == {"action": "dismiss_setup_modal", "modal": "体力最大回復確認"}
+    planned = report["planned_tap"]
+    assert planned is not None
+    assert planned["label"] == "選択する"
+    assert planned["point"] == list(select_btn.centre)
+
+    decision = guard.check_tap(v_modal, planned["label"], reason=planned["reason"])
+    assert decision["decision"] == "allow"
+
+    # Billing danger ALWAYS overrides and blocks.
+    v_danger = _view(
+        *v_modal.elements,
+        _el("button", "ジュエル購入", 0.25, 0.50, 0.50, 0.06, state="primary"),
+        ts=1797772274.0,
+    )
+    assert produce.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(v_danger, "選択する", reason="confirm full-HP event recovery modal")
+
+    # End-to-end campaign resume directly on the full-HP event recovery modal.
+    d_resume = tmp_path / "full_hp_resume"
+    parent = produce.ProduceState(
+        run_id="20261220-full-hp-parent",
+        campaign_origin="20261220-full-hp-parent",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        specialty="好印象",
+        family="review",
+        dry_run=False,
+        status="stopped",
+        week=13,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=190,
+        stats={"vo": 513, "da": 641, "vi": 1306},
+        drinks=["厳選初星ブレンド", "リカバリドリンク"],
+        history=[
+            {
+                "ts": 1797772263.76,
+                "step": 21,
+                "screen": "event_choice",
+                "week": 13,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 190,
+                "stats": {"vo": 513, "da": 641, "vi": 1306},
+                "dry_run": False,
+                "recommendation": {"action": "confirm_choice", "choice_index": 0},
+                "planned_tap": {"label": "新しいお仕事の話ですか？", "point": [0.5, 0.54], "reason": "confirm event choice (2nd tap)"},
+            },
+            {
+                "ts": 1797772271.98,
+                "step": 25,
+                "screen": "consult",
+                "week": 13,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 190,
+                "stats": {"vo": 513, "da": 641, "vi": 1306},
+                "dry_run": False,
+                "recommendation": {"best": {"kind": "wait_training_grid", "reason": "unresolved training dialog"}, "options": []},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(d_resume, parent)
+
+    r_dry = FakeProduceRun(
+        [v_modal],
+        args={"dry_run": "1", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "1"},
+        data_dir=d_resume,
+    )
+    assert asyncio.run(produce.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+
+    r_live = FakeProduceRun(
+        [v_modal],
+        args={"dry_run": "0", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "1"},
+        data_dir=d_resume,
+    )
+    out_live = asyncio.run(produce.produce_play(r_live))
+    assert not out_live.startswith("stopped safely"), out_live
+    assert any(tap[0] == "選択する" for tap in r_live.taps), r_live.taps
