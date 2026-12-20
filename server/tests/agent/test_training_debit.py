@@ -682,3 +682,131 @@ def test_upgraded_tile_label_verifies_and_passes_guard(monkeypatch):
     )
     assert debit.verify(wrong, st, step, object()) is None
     assert debit.cancel_control(wrong, st, step, object()) is None
+
+
+def test_w9_select_badge_confirm_and_wrapped_preview_pass_guard(monkeypatch):
+    """W9 SELEC-badge confirm + wrapped 実行後 effect + preview icon/stat glyph pass end-to-end."""
+    from gk.agent import produce_guard
+
+    st = p.ProduceState(run_id="sample-otome", idol="葛城リーリヤ【白線】", plan="ロジック")
+    st.campaign_origin = "sample-otome"
+    st.final_visit_confirmed = False
+    st.week = st.midterm_week - 1
+    st.deck = ["オトメゴコロ+", "手拍子+"]
+    st.p_points = 340
+    st.tokubetsu_target_card = "オトメゴコロ+"
+    st.tokubetsu_target_option = "好印象+"
+    st.tokubetsu_selected_slot = [8, 6]
+    st.tokubetsu_pending_cost = 70
+    step, = (x for x in p._training_steps("オトメゴコロ+", st) if x["option_label"] == "好印象+")
+    st.tokubetsu_pending_variant = step["record"]
+    st.history = [
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.84]},
+        },
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "SELEC", "point": [0.5, 0.77]},
+        },
+        {
+            "week": st.week,
+            "screen": "consult",
+            "recommendation": {"best": {"kind": "tap_customize_confirm"}},
+            "planned_tap": {"label": "実行する", "point": [0.69, 0.85]},
+        },
+    ]
+    assert debit.confirmed_visit(st) is True
+
+    # SELEC confirm after non-特別指導 must still be rejected.
+    bad_visit = p.ProduceState.from_dict(st.to_dict())
+    bad_visit.history = [
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "consult"},
+            "planned_tap": {"label": "相談", "point": [0.5, 0.84]},
+        },
+        st.history[1],
+    ]
+    assert debit.confirmed_visit(bad_visit) is False
+
+    view = p._as_view({
+        "ts": 320.0,
+        "elements": [
+            {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70", "state": "secondary"},
+            {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+            {"kind": "text", "box": [0.4315, 0.2792, 0.1352, 0.026], "text": "好印象+"},
+            {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "70"},
+            {"kind": "icon", "box": [0.3685, 0.424, 0.0981, 0.0854], "text": "@"},
+            {"kind": "button", "box": [0.0741, 0.6604, 0.4167, 0.075], "text": "340", "state": "secondary"},
+            {"kind": "button", "box": [0.4907, 0.6604, 0.1426, 0.075], "text": "→", "state": "secondary"},
+            {"kind": "button", "box": [0.6333, 0.6604, 0.2926, 0.075], "text": "270", "state": "secondary"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+            {"kind": "text", "box": [0.4574, 0.0531, 0.137, 0.0271], "text": "45/45"},
+            {"kind": "text", "box": [0.4074, 0.0927, 0.0333, 0.0167], "text": "P"},
+            {"kind": "text", "box": [0.5056, 0.0844, 0.1019, 0.0302], "text": "340"},
+            {"kind": "text", "box": [0.0852, 0.2188, 0.8204, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+            {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+            {"kind": "text", "box": [0.2944, 0.4042, 0.2648, 0.025], "text": "オトメゴコロ+"},
+            {"kind": "text", "box": [0.3593, 0.4292, 0.1981, 0.025], "text": "やる気消費3"},
+            {"kind": "text", "box": [0.3704, 0.4573, 0.0593, 0.025], "text": "の"},
+            {"kind": "text", "box": [0.4167, 0.4552, 0.163, 0.0281], "text": "好印象+7"},
+            {"kind": "text", "box": [0.413, 0.4854, 0.4315, 0.024], "text": "スキルカード使用数追加+1"},
+            {"kind": "text", "box": [0.4185, 0.5125, 0.3722, 0.0271], "text": "好印象が10以上の場合、"},
+            {"kind": "text", "box": [0.8648, 0.5125, 0.0481, 0.0271], "text": "好"},
+            {"kind": "text", "box": [0.287, 0.5396, 0.1296, 0.0292], "text": "印象+4"},
+            {"kind": "text", "box": [0.2926, 0.5698, 0.1426, 0.025], "text": "重複不可"},
+            {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+            {"kind": "text", "box": [0.187, 0.8094, 0.6278, 0.025], "text": "「メニュ>設定」からいつでも変更できます。"},
+            {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115]},
+            {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": "オトメゴコロ"},
+            {"kind": "tile", "box": [0.0519, 0.9062, 0.0889, 0.0552], "class": "drink", "text": "ブーストエキス"},
+        ],
+    })
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    second = replace(view, ts=view.ts + 1.0)
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", view.ts - 1.0, 340)
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 1.0))
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        scene=lambda *_: asyncio.sleep(0, result=second),
+    )
+    reviewed = asyncio.run(debit.continue_review(run, st, view, 16))
+    assert st.training_authorization is not None
+    rep = asyncio.run(debit.plan(run, reviewed, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(
+        reviewed,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+        tuple(rep["planned_tap"]["point"]),
+        st,
+        CONFIG.data,
+    )
+    assert dec["decision"] == "allow"
+
+    # Negative guards: wrong wrapped effect digit or wrong balance must still reject.
+    bad_effect = replace(
+        view,
+        elements=[replace(e, text="印象+2") if e.text == "印象+4" else e for e in view.elements],
+    )
+    assert debit.verify(bad_effect, st, step, object()) is None
+
+    bad_balance = replace(
+        view,
+        elements=[replace(e, text="280") if e.text == "270" else e for e in view.elements],
+    )
+    assert debit.verify(bad_balance, st, step, object()) is None

@@ -884,3 +884,116 @@ fn training_debit_accepts_upgraded_card_tile_label() {
         );
     }
 }
+
+#[test]
+fn training_debit_accepts_wrapped_effect_line_and_preview_icon() {
+    let cat = catalog();
+    let card_id = cat.get("オトメゴコロ+").unwrap().id.clone();
+    let quote = TrainingDebit {
+        name: "オトメゴコロ+".into(),
+        card_id,
+        previous: vec![0, 0],
+        option: "好印象+".into(),
+        next: vec![0, 1],
+        cost: 70,
+        balance: 340,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let items = vec![
+        SceneItem::with_box("button", "-70", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "好印象+", [0.4315, 0.2792, 0.1352, 0.026]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("icon", "@", [0.3685, 0.424, 0.0981, 0.0854]),
+        SceneItem::with_box("button", "340", [0.0741, 0.6604, 0.4167, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4907, 0.6604, 0.1426, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "270", [0.6333, 0.6604, 0.2926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4574, 0.0531, 0.137, 0.0271]),
+        SceneItem::with_box("text", "P", [0.4074, 0.0927, 0.0333, 0.0167]),
+        SceneItem::with_box("text", "340", [0.5056, 0.0844, 0.1019, 0.0302]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8204, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "オトメゴコロ+", [0.2944, 0.4042, 0.2648, 0.025]),
+        SceneItem::with_box("text", "やる気消費3", [0.3593, 0.4292, 0.1981, 0.025]),
+        SceneItem::with_box("text", "好印象+7", [0.4167, 0.4552, 0.163, 0.0281]),
+        SceneItem::with_box(
+            "text",
+            "スキルカード使用数追加+1",
+            [0.413, 0.4854, 0.4315, 0.024],
+        ),
+        SceneItem::with_box(
+            "text",
+            "好印象が10以上の場合、",
+            [0.4185, 0.5125, 0.3722, 0.0271],
+        ),
+        SceneItem::with_box("text", "好", [0.8648, 0.5125, 0.0481, 0.0271]),
+        SceneItem::with_box("text", "印象+4", [0.287, 0.5396, 0.1296, 0.0292]),
+        SceneItem::with_box("text", "重複不可", [0.2926, 0.5698, 0.1426, 0.025]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュ>設定」からいつでも変更できます。",
+            [0.187, 0.8094, 0.6278, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "オトメゴコロ", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0519, 0.9062, 0.0889, 0.0552])
+            .with_tile_class("drink"),
+    ];
+    let r = reason(&quote);
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrong wrapped digit must still be rejected.
+    let mut bad_digit = items.clone();
+    bad_digit
+        .iter_mut()
+        .find(|i| i.text == "印象+4")
+        .unwrap()
+        .text = "印象+2".into();
+    assert!(!check_training_tap(&bad_digit, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrong post-debit balance must still be rejected.
+    let mut bad_balance = items.clone();
+    bad_balance
+        .iter_mut()
+        .find(|i| i.text == "270")
+        .unwrap()
+        .text = "280".into();
+    assert!(!check_training_tap(&bad_balance, "実行する", &r, &cat, &quote).allowed);
+
+    // Icon containing text/digits or outside the preview box must be rejected.
+    let mut text_icon = items.clone();
+    text_icon
+        .iter_mut()
+        .find(|i| i.kind == "icon")
+        .unwrap()
+        .text = "P70".into();
+    assert!(!check_training_tap(&text_icon, "実行する", &r, &cat, &quote).allowed);
+
+    let mut outside_icon = items.clone();
+    outside_icon
+        .iter_mut()
+        .find(|i| i.kind == "icon")
+        .unwrap()
+        .box_xywh = Some([0.1, 0.7, 0.05, 0.05]);
+    assert!(!check_training_tap(&outside_icon, "実行する", &r, &cat, &quote).allowed);
+}

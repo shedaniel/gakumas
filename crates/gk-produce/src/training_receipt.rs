@@ -179,6 +179,7 @@ pub(crate) fn verified(
     let mut fields = required.map(|_| None);
     let mut nums = Vec::new();
     let mut effects = Vec::new();
+    let mut preview_icons = Vec::new();
     let mut drink_tiles = Vec::new();
     let mut currency = None;
     let mut projection = None;
@@ -257,6 +258,15 @@ pub(crate) fn verified(
                     return false;
                 };
                 nums.push((item, n));
+            }
+            ("icon", s)
+                if !s.chars().any(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '+' | '-' | '−' | '%')
+                        || is_jp_char(c)
+                }) =>
+            {
+                preview_icons.push(item);
             }
             ("text", s) if !s.is_empty() => effects.push((item, text)),
             _ => return false,
@@ -423,6 +433,15 @@ pub(crate) fn verified(
             return false;
         }
     }
+    if preview_icons.iter().any(|icon| {
+        let [ix, iy, iw, ih] = icon.box_or_default();
+        ix < tx + tw
+            || iw >= tw * 0.65
+            || iy < title.box_or_default()[1]
+            || iy + ih > arrow.box_or_default()[1]
+    }) {
+        return false;
+    }
     effects.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
     let mut rows: Vec<Vec<(&SceneItem, String)>> = Vec::new();
     for (item, text) in effects {
@@ -438,15 +457,78 @@ pub(crate) fn verified(
         }
         rows.last_mut().unwrap().push((item, text));
     }
-    if rows.len() != visible.len() {
+    if rows.len() < visible.len() {
         return false;
     }
-    rows.iter_mut().zip(visible).all(|(row, line)| {
+    let mut row_texts: Vec<String> = Vec::with_capacity(rows.len());
+    let mut row_cy: Vec<f64> = Vec::with_capacity(rows.len());
+    let mut row_h: Vec<f64> = Vec::with_capacity(rows.len());
+    for row in &mut rows {
         row.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
-        row.windows(2)
+        if !row
+            .windows(2)
             .all(|p| p[0].0.centre()[0] < p[1].0.centre()[0])
-            && row.iter().map(|(_, t)| t.as_str()).collect::<String>() == norm(line)
-    })
+        {
+            return false;
+        }
+        row_texts.push(row.iter().map(|(_, t)| t.as_str()).collect());
+        let cy = row.iter().map(|(it, _)| it.centre()[1]).sum::<f64>() / (row.len() as f64);
+        let max_h = row
+            .iter()
+            .map(|(it, _)| f64::from(it.box_or_default()[3]))
+            .fold(0.0f64, f64::max);
+        row_cy.push(cy);
+        row_h.push(max_h);
+    }
+    let expected_norm: Vec<String> = visible.iter().map(|line| norm(line)).collect();
+    if row_texts.len() == expected_norm.len() {
+        return row_texts == expected_norm;
+    }
+    fn match_wrapped(
+        row_idx: usize,
+        vis_idx: usize,
+        row_texts: &[String],
+        row_cy: &[f64],
+        row_h: &[f64],
+        expected: &[String],
+    ) -> bool {
+        if row_idx == row_texts.len() && vis_idx == expected.len() {
+            return true;
+        }
+        if row_idx >= row_texts.len() || vis_idx >= expected.len() {
+            return false;
+        }
+        let max_span = (row_texts.len() - row_idx).min(3);
+        let mut joined = String::new();
+        for span in 1..=max_span {
+            let cur = row_idx + span - 1;
+            if span > 1 {
+                let gap = row_cy[cur] - row_cy[cur - 1];
+                let line_h = row_h[cur - 1].max(row_h[cur]);
+                if gap <= 0.0 || gap > 2.2 * line_h {
+                    break;
+                }
+            }
+            joined.push_str(&row_texts[cur]);
+            if joined == expected[vis_idx]
+                && match_wrapped(
+                    row_idx + span,
+                    vis_idx + 1,
+                    row_texts,
+                    row_cy,
+                    row_h,
+                    expected,
+                )
+            {
+                return true;
+            }
+            if !expected[vis_idx].starts_with(&joined) {
+                break;
+            }
+        }
+        false
+    }
+    match_wrapped(0, 0, &row_texts, &row_cy, &row_h, &expected_norm)
 }
 
 // ───────────────────────────── pure 特別指導 box parsers ─────────────────────────────

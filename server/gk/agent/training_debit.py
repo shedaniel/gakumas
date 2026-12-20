@@ -18,6 +18,10 @@ _MODAL_CONTROL_TOKENS = tuple(
         "消費", "購入", "削除", "交換", "リタイア", "あきらめる",
     )
 )
+_CONFIRM_BADGE_LABELS = frozenset((
+    "SELECT", "SELEC", "SELECI", "SELEC1", "SELEC!", "選択中",
+    "SEL", "SEI", "SELE", "ELECT",
+))
 
 
 def present(view):
@@ -64,13 +68,17 @@ def confirmed_visit(state):
             )
         ):
             continue
-        if (event.get("screen") != "week_schedule"
-                or ocr_norm.fold_jp_ocr(event["planned_tap"].get("label", "")) != ocr_norm.fold_jp_ocr("特別指導")):
+        if event.get("screen") != "week_schedule":
             return False
+        label = event["planned_tap"].get("label", "")
+        folded_label = ocr_norm.fold_jp_ocr(label)
+        is_special_label = folded_label == ocr_norm.fold_jp_ocr("特別指導")
         kind = (event.get("recommendation") or {}).get("kind")
         if kind == "special_guidance":
-            return True
-        if not confirming and kind == "confirm_selected":
+            return is_special_label
+        if not confirming and kind == "confirm_selected" and (
+            is_special_label or norm(label).upper() in _CONFIRM_BADGE_LABELS
+        ):
             confirming = True
             continue
         return False
@@ -192,10 +200,18 @@ def receipt_lines(view):
     option_labels = {norm(opt["label"]) for opt in entry.get("options") or () if opt.get("label")}
     prompt_el = _only(view, PROMPT)
     after_el = _only(view, "実行後")
+    arrow_el = _only(view, "→")
     execute_el = _only(view, "実行する")
     if after_el is not None and execute_el is not None:
+        preview_bottom = arrow_el.box[1] if arrow_el is not None else execute_el.box[1]
         for e in view.elements:
             t = norm(e.text)
+            if (e.kind == "icon" and not e.state and e.box[0] >= right
+                    and e.box[2] < 0.65 * tile.box[2]
+                    and title.box[1] <= e.centre[1] < preview_bottom
+                    and not re.search(r"[0-9A-Za-z+\-−%\u3040-\u30ff\u4e00-\u9fff]", t)):
+                edits[id(e)] = []
+                continue
             if (e.kind == "button" and t.isdigit() and t != "0" and len(t) <= 3
                     and after_el.centre[1] < e.centre[1] < execute_el.box[1]):
                 ix = max(e.box[0], tile.box[0])
@@ -289,6 +305,29 @@ def receipt_lines(view):
         if (target := ocr_norm.match_canonical(first.text, effects)) and supply.effect_matches(first.text, target):
             edits[id(first)] = [replace(first, text=target)]
             continue
+        # Drop a tiny 1-char non-numeric OCR misread of an inline stat pictogram
+        # (e.g. 'の' from the thumbs-up diamond) sitting directly left of a complete
+        # catalogued effect line on the same visual baseline.
+        if (len(joined) == 1 and not joined.isdigit() and joined not in ("+", "-", "−")
+                and first.box[2] < 0.38 * tile.box[2] and first.box[3] < 0.36 * tile.box[3]):
+            if any(
+                id(peer) not in edits
+                and peer is not first
+                and abs(peer.centre[1] - first.centre[1]) <= max(first.box[3], peer.box[3]) / 2
+                and first.centre[0] < peer.centre[0]
+                and -0.35 * first.box[2] <= peer.box[0] - (first.box[0] + first.box[2]) <= 1.2 * first.box[2]
+                and (
+                    (pn := norm(peer.text)) in effects
+                    or (
+                        (cand := ocr_norm.match_canonical(peer.text, effects))
+                        and supply.effect_matches(peer.text, cand)
+                    )
+                )
+                and joined + pn not in effects
+                for peer in fragments
+            ):
+                edits[id(first)] = []
+                continue
         prev = first
         best_match: tuple[int, str] | None = None
         for j, nxt in enumerate(fragments[i+1:i+6], i+1):
