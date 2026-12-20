@@ -482,6 +482,7 @@ def _norm_tap_label(label: str) -> str:
 
 
 _STATIC_SCREEN_THUMB_DIFF = 1.2
+_INPUT_CHANGE_REPLAN_LIMIT = 2  # at most 2 retries (3 total planning attempts) on settled input change
 
 
 def _frame_thumb(bgr):
@@ -541,79 +542,97 @@ async def scout(run, view, state, deals, guard):
     session = dict(cache=cache, keys=[], fresh=False, miss=False)
     token = _session.set(session)
     try:
-        pre_thumb = await _grab_thumb(run)
-        trial = _trial_state(state)
-        task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
-        started = time.monotonic()
-        try:
-            while not (await asyncio.wait([task], timeout=10))[0]:
-                await run.step(f"campaign simulation W{trial.week} to W{trial.total_weeks} "
-                               f"({len(session['keys'])} comparisons started, {time.monotonic()-started:.0f}s)")
-            report = task.result()
-        finally:
-            if not task.done():
-                task.cancel()
-        if session["miss"] and report.get("planned_tap"):
-            post_thumb = await _grab_thumb(run) if pre_thumb is not None else None
-            static_safe = (
-                pre_thumb is not None
-                and post_thumb is not None
-                and _thumb_diff(pre_thumb, post_thumb) < _STATIC_SCREEN_THUMB_DIFF
-                and not guard.classify(view).dangerous
-            )
-            if not static_safe:
-                before = list(session["keys"])
-                after = max(view.ts, time.time())
-                await run.step("campaign simulation complete, checking fresh offers and balance")
-                fresh = checked = None
-                for attempt in range(6):
-                    fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
-                    if fresh.ts <= after or guard.classify(fresh).dangerous:
-                        raise Failed("unsafe or stale post-simulation screen")
-                    after = fresh.ts
-                    session.update(fresh=True, keys=[])
-                    trial = _trial_state(state)
-                    try:
-                        checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
-                    except Failed as exc:
-                        if str(exc) == "campaign inputs changed during calculation" and attempt < 5:
-                            continue
-                        raise
-                    rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
-                    if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
-                            and rec_kind.startswith("wait")):
-                        continue
-                    break
-                same_tap = (
-                    checked
-                    and checked.get("planned_tap")
-                    and report.get("planned_tap")
-                    and _norm_tap_label(checked["planned_tap"]["label"]) == _norm_tap_label(report["planned_tap"]["label"])
-                    and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
+        for replan in range(_INPUT_CHANGE_REPLAN_LIMIT + 1):
+            session.update(keys=[], fresh=False, miss=False)
+            pre_thumb = await _grab_thumb(run)
+            trial = _trial_state(state)
+            task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
+            started = time.monotonic()
+            try:
+                while not (await asyncio.wait([task], timeout=10))[0]:
+                    await run.step(f"campaign simulation W{trial.week} to W{trial.total_weeks} "
+                                   f"({len(session['keys'])} comparisons started, {time.monotonic()-started:.0f}s)")
+                report = task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+            if session["miss"] and report.get("planned_tap"):
+                post_thumb = await _grab_thumb(run) if pre_thumb is not None else None
+                static_safe = (
+                    pre_thumb is not None
+                    and post_thumb is not None
+                    and _thumb_diff(pre_thumb, post_thumb) < _STATIC_SCREEN_THUMB_DIFF
+                    and not guard.classify(view).dangerous
                 )
-                if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
-                    if (
-                        checked is not None
-                        and not guard.classify(fresh).dangerous
-                        and checked.get("screen") != "danger"
-                        and (checked["screen"] != report["screen"] or not checked.get("planned_tap"))
-                    ):
-                        screen_info = dict(checked.get("screen_info") or {})
-                        screen_info.setdefault("kind", checked["screen"])
-                        screen_info.setdefault("summary", "")
-                        return fresh, {
-                            "screen": checked["screen"],
-                            "screen_info": screen_info,
-                            "parsed": checked.get("parsed", {}),
-                            "recommendation": {
-                                "action": "wait_offer_changed",
-                                "reason": "campaign offer changed during calculation",
-                            },
-                            "planned_tap": None,
-                        }
-                    raise Failed("campaign offer changed during calculation")
-                view, report = fresh, checked
-        state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
-        return view, report
+                if not static_safe:
+                    before = list(session["keys"])
+                    after = max(view.ts, time.time())
+                    await run.step("campaign simulation complete, checking fresh offers and balance")
+                    fresh = checked = None
+                    input_changed = False
+                    input_changed_streak = 0
+                    for attempt in range(6):
+                        fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
+                        if fresh.ts <= after or guard.classify(fresh).dangerous:
+                            raise Failed("unsafe or stale post-simulation screen")
+                        after = fresh.ts
+                        session.update(fresh=True, keys=[])
+                        trial = _trial_state(state)
+                        try:
+                            checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+                        except Failed as exc:
+                            if str(exc) == "campaign inputs changed during calculation":
+                                input_changed_streak += 1
+                                if input_changed_streak < 2 and attempt < 5:
+                                    continue
+                                input_changed = True
+                                break
+                            raise
+                        input_changed_streak = 0
+                        rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
+                        if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
+                                and rec_kind.startswith("wait")):
+                            continue
+                        break
+                    if input_changed:
+                        if replan < _INPUT_CHANGE_REPLAN_LIMIT:
+                            await run.step(
+                                f"campaign inputs changed during calculation, re-planning on fresh screen "
+                                f"({replan + 1}/{_INPUT_CHANGE_REPLAN_LIMIT})"
+                            )
+                            view = fresh
+                            continue
+                        raise Failed("campaign inputs changed during calculation")
+                    same_tap = (
+                        checked
+                        and checked.get("planned_tap")
+                        and report.get("planned_tap")
+                        and _norm_tap_label(checked["planned_tap"]["label"]) == _norm_tap_label(report["planned_tap"]["label"])
+                        and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
+                    )
+                    if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
+                        if (
+                            checked is not None
+                            and not guard.classify(fresh).dangerous
+                            and checked.get("screen") != "danger"
+                            and (checked["screen"] != report["screen"] or not checked.get("planned_tap"))
+                        ):
+                            screen_info = dict(checked.get("screen_info") or {})
+                            screen_info.setdefault("kind", checked["screen"])
+                            screen_info.setdefault("summary", "")
+                            return fresh, {
+                                "screen": checked["screen"],
+                                "screen_info": screen_info,
+                                "parsed": checked.get("parsed", {}),
+                                "recommendation": {
+                                    "action": "wait_offer_changed",
+                                    "reason": "campaign offer changed during calculation",
+                                },
+                                "planned_tap": None,
+                            }
+                        raise Failed("campaign offer changed during calculation")
+                    view, report = fresh, checked
+            state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
+            return view, report
     finally:
         _session.reset(token)

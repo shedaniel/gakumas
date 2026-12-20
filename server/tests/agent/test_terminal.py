@@ -70,8 +70,10 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
         calls.append(request)
         return {"ranked":[]}
     def make_reader(x, label="削除 100"):
+        reads = {"n": 0}
         async def read(want, what):
-            view = NS(ts=time.time()+1, x=x, label=label)
+            reads["n"] += 1
+            view = NS(ts=time.time()+1+reads["n"]*0.01, x=x, label=label, drift=reads["n"])
             assert want(view)
             return view
         return read
@@ -79,13 +81,13 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
         pass
     async def scout(run, view, state, deals, guard):
         if getattr(run, "change", False) and view.ts > 1:
-            state.p_points -= 1
+            state.p_points -= getattr(view, "drift", 1)
         await asyncio.to_thread(terminal.evaluate, state, [{"kind":"save"}], deals)
         return {"screen":"consult", "planned_tap":{"label":view.label, "point":[view.x,.5]}}
     state = ProduceState("test", terminal_version=1, p_points=150,
                          growth_reading={"growth_pct":{"vo":20,"da":21,"vi":22}})
     guard = NS(classify=lambda v: NS(dangerous=False))
-    old = NS(ts=1, x=.2, label="削除 ©100")
+    old = NS(ts=1, x=.2, label="削除 ©100", drift=0)
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust, "load", return_value=NS(produce_terminal=calculate)), patch.object(
@@ -103,14 +105,14 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
             pass
         else:
             raise AssertionError("shifted offer accepted")
-        # A changed balance on the fresh read fails without recalculating.
+        # Persistent balance drift fails closed after bounded replanning without mutating state.
         try:
             asyncio.run(terminal.scout(NS(scene=make_reader(.22, "削除 100"), step=step, change=True), old, state, 32, guard))
-        except Failed:
-            pass
+        except Failed as exc:
+            assert str(exc) == "campaign inputs changed during calculation"
         else:
             raise AssertionError("changed balance accepted")
-        assert state.p_points == 150 and len(calls) == 3
+        assert state.p_points == 150 and len(calls) == 2 + terminal._INPUT_CHANGE_REPLAN_LIMIT + 1
 
 
 def test_weekly_forecast_worker_survives_activity_confirmation():
@@ -1278,3 +1280,109 @@ def test_terminal_setup_null_rental_support_and_missing_optional_fields(tmp_path
     # Real Rust `gk_py.produce_terminal` parses the normalized setup (and raw `rental_support: null`) cleanly.
     report = terminal.evaluate(st, [{"kind": "save"}, {"kind": "drink", "name": "初星ブーストエナジー"}], deals=1)
     assert "ranked" in report and len(report["ranked"]) == 2
+
+
+def test_scout_replans_on_transient_input_settle_and_fails_on_persistent_drift():
+    """Wave 18E regression (`20261220-220347` W4 post-lesson card_pick):
+    1. Transient input settle (`p_points` 0 -> 80 after dismissing 獲得Pポイント) retries cleanly,
+       re-simulates on the fresh settled inputs, and executes on the verified fresh state.
+    2. Persistent input drift past `_INPUT_CHANGE_REPLAN_LIMIT` still fails closed with
+       `Failed("campaign inputs changed during calculation")` without mutating `state`.
+    3. Slash-misread `"39145"` stamina + `"80"` P-points on W4 card_pick parses cleanly.
+    """
+    import asyncio
+    import time
+    import pytest
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+    from gk.agent.scene import El, View
+
+    # 3. Verify W4 post-lesson card_pick HUD (`39145` stamina + `80` P-points) parses cleanly.
+    w4_view = View([
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "80", "secondary"),
+        El("text", (0.4426, 0.0385, 0.1593, 0.0323), "39145"),
+        El("text", (0.1759, 0.4781, 0.6259, 0.025), "受け取るスキルカードを選んでください。"),
+    ], ts=1.0)
+    ws = produce.parse_week_status(w4_view)
+    assert ws.stamina == 39 and ws.max_stamina == 45 and ws.p_points == 80
+
+    rust_p_points = []
+    steps = []
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        rust_p_points.append(req["p_points"])
+        return {"ranked": [{"index": 0, "mean_grade": 18000.0 + req["p_points"], "delta_vs_base": 0.0,
+                            "win_rate_vs_base": 0.5, "paired_se_vs_base": 0.0}]}
+
+    async def step(text):
+        steps.append(text)
+
+    async def fake_scout(run, view, trial, deals, guard):
+        trial.p_points = view.p_points
+        await asyncio.to_thread(terminal.evaluate, trial, [{"kind": "save"}], deals)
+        label = "本番前夜" if trial.p_points == 80 else "キラメキ"
+        pt = [0.50, 0.69] if trial.p_points == 80 else [0.31, 0.69]
+        return {"screen": "card_pick", "planned_tap": {"label": label, "point": pt}}
+
+    guard = NS(classify=lambda v: NS(dangerous=False))
+
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(produce, "_scout_live_scene", fake_scout),
+    ):
+        # 1. Transient settle: initial view has p_points=0, post-sim fresh views settle to p_points=80.
+        st_settle = ProduceState(
+            "wave18e-settle",
+            terminal_version=1,
+            week=4,
+            stamina=39,
+            max_stamina=45,
+            p_points=0,
+            growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 22}},
+        )
+        ts_box = {"t": time.time() + 1.0}
+
+        async def read_settled(want, what):
+            ts_box["t"] += 0.1
+            v = NS(ts=ts_box["t"], p_points=80)
+            assert want(v)
+            return v
+
+        run_settle = NS(scene=read_settled, step=step)
+        initial_view = NS(ts=1.0, p_points=0)
+        out_view, rep = asyncio.run(terminal.scout(run_settle, initial_view, st_settle, 32, guard))
+        assert out_view.p_points == 80
+        assert rep["planned_tap"]["label"] == "本番前夜"
+        assert st_settle.p_points == 80
+        assert rust_p_points == [0, 80]
+        assert any("re-planning on fresh screen (1/2)" in s for s in steps)
+
+        # 2. Persistent input drift: every fresh read produces a new p_points value -> fails closed.
+        rust_p_points.clear()
+        steps.clear()
+        st_drift = ProduceState(
+            "wave18e-drift",
+            terminal_version=1,
+            week=4,
+            stamina=39,
+            max_stamina=45,
+            p_points=0,
+            growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 22}},
+        )
+        drift_box = {"t": time.time() + 10.0, "pp": 0}
+
+        async def read_drifting(want, what):
+            drift_box["t"] += 0.1
+            drift_box["pp"] += 10
+            v = NS(ts=drift_box["t"], p_points=drift_box["pp"])
+            assert want(v)
+            return v
+
+        run_drift = NS(scene=read_drifting, step=step)
+        with pytest.raises(Failed, match="campaign inputs changed during calculation"):
+            asyncio.run(terminal.scout(run_drift, NS(ts=1.0, p_points=0), st_drift, 32, guard))
+        assert st_drift.p_points == 0
+        assert len(rust_p_points) == terminal._INPUT_CHANGE_REPLAN_LIMIT + 1
