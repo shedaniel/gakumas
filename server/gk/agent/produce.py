@@ -13938,14 +13938,17 @@ async def produce_play(r: Run) -> str:
                     label_clean = _clean(label_raw)
                     coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
                     cues = tuple(str(c) for c in ((report.get("screen_info") or {}).get("cues") or ()))
-                    rec_action = str((report.get("recommendation") or {}).get("action") or "")
-                    preset_tag = str((report.get("parsed") or {}).get("preset") or "")
+                    rec = report.get("recommendation") or {}
+                    parsed = report.get("parsed") or {}
+                    rec_action = str(rec.get("action") or "")
+                    preset_tag = str(parsed.get("preset") or "")
                     idol_tag = str(
-                        (report.get("parsed") or {}).get("detected_card_id")
-                        or (report.get("parsed") or {}).get("detected_card")
-                        or (report.get("recommendation") or {}).get("current_idol")
+                        parsed.get("detected_card_id")
+                        or parsed.get("detected_card")
+                        or rec.get("current_idol")
                         or ""
                     )
+                    memory_card_tag = str(rec.get("memory_card") or parsed.get("acquired_card") or "").strip()
                     is_supply_gift = screen == "popup_reward" and bool(cues) and cues[0] in _SUPPLY_GIFT_CUES
                     if is_supply_gift:
                         supply_gift_streak += 1
@@ -13958,13 +13961,16 @@ async def produce_play(r: Run) -> str:
                         cues = (*cues, f"idol:{idol_tag}")
                         coarse_label = f"{label_clean}@{idol_tag}"
                     elif screen == "setup_wizard" and rec_action in ("scroll_support_picker", "scroll_memory_picker"):
-                        scroll_tag = str((report.get("recommendation") or {}).get("scroll") or "")
+                        scroll_tag = str(rec.get("scroll") or "")
                         cues = (*cues, f"scroll:{scroll_tag}")
                         coarse_label = f"{label_clean}@{scroll_tag}"
                     elif is_supply_gift:
                         supply_tag = _supply_gift_progress_tag(v)
                         cues = (*cues, f"supply:{supply_tag}")
                         coarse_label = f"{label_clean}@{supply_tag}"
+                    elif screen == "popup_reward" and memory_card_tag:
+                        cues = (*cues, f"memory_card:{memory_card_tag}")
+                        coarse_label = f"{label_clean}@{memory_card_tag}"
                     elif screen == "event_choice" and rec_action in ("advance", "skip", "fast_forward"):
                         dlg_tag = _event_dialogue_progress_tag(v)
                         cues = (*cues, f"dlg:{dlg_tag}")

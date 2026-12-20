@@ -13449,3 +13449,57 @@ def test_victory_live_mv_tap_to_start_post_produce():
     rep_danger = produce.scout_scene(v_danger, state=st_pulse, guard=produce.ProduceGuard())
     assert rep_danger["screen"] == "danger"
     assert rep_danger["planned_tap"] is None
+
+
+def test_popup_reward_memory_effect_distinct_cards_no_loop_but_same_card_stops(tmp_path: Path, monkeypatch):
+    """Live regression (`20261220-100854` W1 steps 20–26): 4 consecutive distinct
+    `メモリー効果` popups must NOT trip the 1-step repeat-loop guard, while 4 repeated
+    identical `メモリー効果` popups for the same card (or empty card) MUST still stop."""
+
+    def _mem_view(card: str, ts: float) -> View:
+        return _view(
+            _el("button", "メモリー効果", 0.4222, 0.3312, 0.3185, 0.0375, state="primary"),
+            _el("button", card, 0.1056, 0.6604, 0.7907, 0.0448, state="primary"),
+            El("tile", (0.3481, 0.424, 0.3074, 0.1927), card, tile_class="card"),
+            ts=ts,
+        )
+
+    # 1. 4 distinct W1 `メモリー効果` cards advance cleanly without tripping 1-step loop detection.
+    distinct_cards = ["手拍子+", "ゆるふわおしゃべり", "みんな大好き+", "オトメゴコロ+"]
+    distinct_views = [_mem_view(card, ts=100.0 + i) for i, card in enumerate(distinct_cards)]
+    r_distinct = FakeProduceRun(
+        distinct_views,
+        args={"dry_run": "0", "max_steps": "4"},
+        data_dir=tmp_path / "distinct_memory_effects",
+    )
+    summary_distinct = asyncio.run(produce.produce_play(r_distinct))
+    assert "repeated screen loop" not in summary_distinct
+    assert [label for label, _, _ in r_distinct.taps] == ["メモリー効果"] * 4
+
+    # 2. 4 repeated identical `メモリー効果` popups (same card or empty card) still trip 1-step loop.
+    for tag, card in (("same_card", "手拍子+"), ("empty_card", "")):
+        stuck_views = [_mem_view("手拍子+", ts=200.0 + i) for i in range(4)]
+
+        async def _fake_scout_live_scene(r, v, state, deals, guard, *, _card=card):
+            rec = {"action": "dismiss_popup", "cues": ["メモリー効果"]}
+            parsed = {}
+            if _card:
+                rec["memory_card"] = _card
+                parsed["acquired_card"] = _card
+            return {
+                "screen": "popup_reward",
+                "screen_info": {"cues": ["メモリー効果"], "danger": {"dangerous": False, "categories": [], "matches": [], "in_consult_shop": False}},
+                "parsed": parsed,
+                "recommendation": rec,
+                "planned_tap": {"label": "メモリー効果", "point": [0.58145, 0.34995], "reason": "advance verified memory effect"},
+            }
+
+        monkeypatch.setattr(produce, "_scout_live_scene", _fake_scout_live_scene)
+        r_stuck = FakeProduceRun(
+            stuck_views,
+            args={"dry_run": "0", "max_steps": "4"},
+            data_dir=tmp_path / f"stuck_{tag}",
+        )
+        summary_stuck = asyncio.run(produce.produce_play(r_stuck))
+        assert "stopped safely on repeated screen loop" in summary_stuck
+        assert len(r_stuck.taps) == 3
