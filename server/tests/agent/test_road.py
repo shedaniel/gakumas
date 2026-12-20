@@ -4956,4 +4956,3 @@ def test_wait_ready_skips_initial_read_hud_when_skip_local_already_calibrated(mo
     assert got is not None and got["score"] == 50000
     # Skipped the wasted initial `read_hud` before `scene`, then read HUD once SKIP returned.
     assert events == ["skip_changes:False", "scene", "skip_changes:True", "read_hud", "read_hud"]
-

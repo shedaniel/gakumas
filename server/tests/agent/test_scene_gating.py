@@ -123,20 +123,32 @@ def test_scene_settles_early_after_tap_when_frame_changes_and_stabilizes(monkeyp
     monkeypatch.setattr(actions, "LOCAL_POLL_S", 0.01)
     monkeypatch.setenv("GK_TAP_RING_DELAY", "0")
 
+    now = [1000.0]
+    naps: list[float] = []
+
+    async def fake_nap(_r, sec: float) -> None:
+        naps.append(sec)
+        now[0] += sec
+
+    monkeypatch.setattr(actions.time, "time", lambda: now[0])
+    monkeypatch.setattr(actions, "nap", fake_nap)
+
     # tap grabs `before`, then _scene grabs `after`, `after` (changed + settled!), then `_wait_non_blank` grabs `after`.
     svc = _FakeService([before, after, after, after], [expected_view])
     run = _make_run(svc)
 
     async def go():
-        t0 = time.monotonic()
         await run.tap(El("button", (0.5, 0.5, 0.1, 0.05), "次へ"), "advance")
-        v = await run.scene(timeout=2.0)
-        return v, time.monotonic() - t0
+        return await run.scene(timeout=2.0)
 
-    got, elapsed = asyncio.run(go())
+    got = asyncio.run(go())
     assert got.find("決定") is not None
     assert svc.read_requests == 1
-    assert elapsed < 0.35  # Well below the blanket 0.60s SETTLE_AFTER_TAP!
+    assert svc._frame_idx == 4
+    # Deterministic check: settled after MIN_SETTLE_AFTER_TAP + 1 LOCAL_POLL_S (0.03s << 0.60s).
+    assert naps == [0.02, 0.01]
+    assert sum(naps) < actions.SETTLE_AFTER_TAP
+    assert now[0] - run.tapped_at < actions.SETTLE_AFTER_TAP
 
 
 def test_scene_skips_repeat_ocr_on_identical_frame_until_frame_changes(monkeypatch):

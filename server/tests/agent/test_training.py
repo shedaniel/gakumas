@@ -360,6 +360,7 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
             "budget": 120,
             "deck": list(st.deck),
             "ranked": ranked_rows,
+            "terminal": {"kind": "batch", "deals": 32},
         },
     })
 
@@ -369,6 +370,7 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
         nonlocal calls
         calls += 1
         top = affordable[0]
+        audit.setdefault("terminal", {})[card_name] = {"kind": "single", "calls": calls}
         for s in affordable:
             audit["ranked"].append({
                 "target": card_name,
@@ -389,6 +391,7 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
     assert calls == 0
     assert best1 == (winner, 450.0)
     assert audit1["reused_eval"] == "grid_history"
+    assert audit1["terminal"][name] == {"kind": "batch", "deals": 32}
     assert len(audit1["ranked"]) == len(steps)
 
     # 2. Picker screen with identical state hits the in-memory cache with 0 Rust sim calls!
@@ -397,6 +400,7 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
     assert calls == 0
     assert best2 == (winner, 450.0)
     assert audit2["reused_eval"] == "cache"
+    assert audit2["terminal"][name] == {"kind": "batch", "deals": 32}
 
     # 3. Changing budget invalidates BOTH cache and grid history -> runs fresh sim!
     st.p_points = 110
@@ -404,20 +408,35 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
     best3 = training._rank_training_cached(st, name, steps, audit3, deals=32)
     assert calls == 1
     assert best3 == (steps[0], 200.0)
+    assert audit3["terminal"][name] == {"kind": "single", "calls": 1}
 
-    # 4. Changing deck invalidates cache -> runs fresh sim!
-    st.deck.append("アピールの基本")
+    # 3b. Re-running with same updated state hits cache and preserves audit["terminal"][name]!
+    audit3b = {"ranked": []}
+    best3b = training._rank_training_cached(st, name, steps, audit3b, deals=32)
+    assert calls == 1
+    assert best3b == (steps[0], 200.0)
+    assert audit3b["reused_eval"] == "cache"
+    assert audit3b["terminal"][name] == {"kind": "single", "calls": 1}
+
+    # 4. Changing st.stats invalidates cache -> runs fresh sim!
+    st.stats["vo"] = st.stats.get("vo", 0) + 50
     audit4 = {"ranked": []}
     best4 = training._rank_training_cached(st, name, steps, audit4, deals=32)
     assert calls == 2
     assert best4 == (steps[0], 200.0)
 
-    # 5. Changing week invalidates cache -> runs fresh sim!
-    st.week = 17
+    # 5. Changing deck invalidates cache -> runs fresh sim!
+    st.deck.append("アピールの基本")
     audit5 = {"ranked": []}
     best5 = training._rank_training_cached(st, name, steps, audit5, deals=32)
     assert calls == 3
     assert best5 == (steps[0], 200.0)
 
-    training.clear_rank_cache()
+    # 6. Changing week invalidates cache -> runs fresh sim!
+    st.week = 17
+    audit6 = {"ranked": []}
+    best6 = training._rank_training_cached(st, name, steps, audit6, deals=32)
+    assert calls == 4
+    assert best6 == (steps[0], 200.0)
 
+    training.clear_rank_cache()
