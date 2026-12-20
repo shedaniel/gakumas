@@ -295,3 +295,129 @@ def test_restore_training_menu_accepts_unmaxed_grid_after_cancel_picker(tmp_path
     )
     assert resumed.tokubetsu_customize_count == 1
     assert resumed.tokubetsu_target_card is None
+
+
+def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change(monkeypatch):
+    """`_rank_training_cached` losslessly reuses grid-screen training evaluations and invalidates on any change."""
+    training.clear_rank_cache()
+    name = "楽観的+"
+    st = produce.ProduceState(
+        run_id="t-cache-reuse",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=9,
+        p_points=120,
+        deck=["ステップの基本+", "スポットライト+", name, "エキサイト+"],
+        terminal_version=1,
+    )
+    steps = [
+        {
+            "option_index": 0,
+            "option_label": "集中+",
+            "step_label": "集中+1",
+            "cost": 40,
+            "next_picks": [1, 0, 0],
+            "record": {"source": "master", "effects": [{"kind": "value", "line": "集中+1", "to": "集中+2"}]},
+        },
+        {
+            "option_index": 2,
+            "option_label": "パラメータ追加",
+            "step_label": "パラメータ追加1",
+            "cost": 70,
+            "next_picks": [0, 0, 1],
+            "record": {"source": "master", "effects": [{"kind": "add", "to": "パラメータ+6", "after": "好調状態の場合、集中+1"}]},
+        },
+    ]
+    winner = steps[-1]
+    ranked_rows = [
+        {
+            "target": name,
+            "candidate": s["step_label"],
+            "mean_score": 25000.0 + (450.0 if s is winner else 100.0),
+            "delta_vs_base": 450.0 if s is winner else 100.0,
+            "cost": s["cost"],
+            "effects": s["record"]["effects"],
+        }
+        for s in steps
+    ]
+    st.history.append({
+        "ts": 10.0,
+        "week": 9,
+        "screen": "consult",
+        "p_points": 120,
+        "recommendation": {
+            "best": {
+                "kind": "select_custom_card",
+                "target": name,
+                "option": winner["option_label"],
+                "step_label": winner["step_label"],
+                "cost": winner["cost"],
+                "delta_vs_base": 450.0,
+            },
+        },
+        "training": {
+            "deals": 32,
+            "budget": 120,
+            "deck": list(st.deck),
+            "ranked": ranked_rows,
+        },
+    })
+
+    calls = 0
+
+    def spy_default(cfg, card_name, affordable, audit, deals, state=None):
+        nonlocal calls
+        calls += 1
+        top = affordable[0]
+        for s in affordable:
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "delta_vs_base": 200.0 if s is top else 50.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+        return top, 200.0
+
+    # Patch BOTH _rank_training and _DEFAULT_RANK_TRAINING to the same spy so the cache path is active.
+    monkeypatch.setattr(produce, "_rank_training", spy_default)
+    monkeypatch.setattr(produce, "_DEFAULT_RANK_TRAINING", spy_default)
+
+    # 1. Menu screen reuses the grid-screen history evaluation with 0 Rust sim calls!
+    audit1 = {"ranked": []}
+    best1 = training._rank_training_cached(st, name, steps, audit1, deals=32)
+    assert calls == 0
+    assert best1 == (winner, 450.0)
+    assert audit1["reused_eval"] == "grid_history"
+    assert len(audit1["ranked"]) == len(steps)
+
+    # 2. Picker screen with identical state hits the in-memory cache with 0 Rust sim calls!
+    audit2 = {"ranked": []}
+    best2 = training._rank_training_cached(st, name, steps, audit2, deals=32)
+    assert calls == 0
+    assert best2 == (winner, 450.0)
+    assert audit2["reused_eval"] == "cache"
+
+    # 3. Changing budget invalidates BOTH cache and grid history -> runs fresh sim!
+    st.p_points = 110
+    audit3 = {"ranked": []}
+    best3 = training._rank_training_cached(st, name, steps, audit3, deals=32)
+    assert calls == 1
+    assert best3 == (steps[0], 200.0)
+
+    # 4. Changing deck invalidates cache -> runs fresh sim!
+    st.deck.append("アピールの基本")
+    audit4 = {"ranked": []}
+    best4 = training._rank_training_cached(st, name, steps, audit4, deals=32)
+    assert calls == 2
+    assert best4 == (steps[0], 200.0)
+
+    # 5. Changing week invalidates cache -> runs fresh sim!
+    st.week = 17
+    audit5 = {"ranked": []}
+    best5 = training._rank_training_cached(st, name, steps, audit5, deals=32)
+    assert calls == 3
+    assert best5 == (steps[0], 200.0)
+
+    training.clear_rank_cache()
+

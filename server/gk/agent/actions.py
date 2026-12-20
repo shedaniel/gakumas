@@ -37,9 +37,40 @@ log = logging.getLogger("gk.actions")
 CLAIM_WORDS = ("一括受取", "受取", "受け取る")
 TABS = ("デイリー", "ウィークリー", "ノーマル", "期間限定", "アイドル")
 SETTLE_AFTER_TAP = 0.6  # seconds; scenes captured earlier still show the screen before the tap
+MIN_SETTLE_AFTER_TAP = 0.12  # seconds; minimum post-tap delay before early local-settle check
+LOCAL_POLL_S = 0.06  # seconds; local frame poll interval for blank-fade / settle / change gating
+BLANK_WAIT_CAP_S = 1.5  # seconds; max local wait on pure black/white transition before returning empty View
 DEFAULT_TAP_RING_DELAY_S = 0.05  # seconds; brief console tap-ring delay (override via GK_TAP_RING_DELAY)
 SCENE_PREDICATE_RETRY_S = 0.15  # seconds before re-requesting a read after a fresh scene fails `want`
 WAIT = 12.0  # seconds a step waits for the screen it expects
+
+
+def is_blank_transition_frame(frame: np.ndarray | None) -> bool:
+    """True only for a pure black fade or pure white flash transition with zero visible UI.
+
+    Strictly gated on max/min channel luminance across a 2x subsampled grid so any real dark UI
+    screen containing even tiny white/gray/colored text or buttons is never skipped.
+    """
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.size == 0:
+        return False
+    sample = frame[::2, ::2]
+    chan_max = sample.max(axis=2)
+    if float(chan_max.mean()) <= 8.0 and float(chan_max.std()) <= 6.0 and int(chan_max.max()) <= 36:
+        return True
+    chan_min = sample.min(axis=2)
+    if float(chan_min.mean()) >= 247.0 and float(chan_min.std()) <= 6.0 and int(chan_min.min()) >= 220:
+        return True
+    return False
+
+
+def _frame_thumb(frame: np.ndarray) -> np.ndarray:
+    return frame[::8, ::8].astype(np.int16)
+
+
+def _thumb_diff(a: np.ndarray, b: np.ndarray) -> float:
+    if a.shape != b.shape:
+        return 255.0
+    return float(np.abs(a - b).mean())
 
 
 def tap_ring_delay_s() -> float:
@@ -155,6 +186,7 @@ class Run:
         self.pid = service.game.get("pid")  # a different pid later means the game restarted mid-run
         self.abort: str | None = None
         self.tapped_at = self.started - SETTLE_AFTER_TAP  # the first scene must be read after the start
+        self._pre_tap_thumb: np.ndarray | None = None
         if service._grabber:
             if service.region is not None:
                 service._grabber.set_region(service.region)
@@ -179,19 +211,78 @@ class Run:
         with clock(self).span("scene"):
             return await self._scene(want, what, timeout)
 
+    async def _try_local_frame(self) -> np.ndarray | None:
+        """Grab a local frame when the grabber/region is ready; return None in frame-less unit tests."""
+        if getattr(self.service, "_grabber", None) is None and getattr(self.service, "region", None) is None:
+            return None
+        try:
+            f = await self.frame()
+        except (Failed, OSError, RuntimeError, AttributeError):
+            return None
+        return f if isinstance(f, np.ndarray) and f.ndim == 3 and f.size > 0 else None
+
+    async def _wait_non_blank(self, deadline: float, want: Callable[[View], bool]) -> tuple[View | None, np.ndarray | None]:
+        """Wait out pure black/white fade transitions locally without burning remote OCR round-trips."""
+        cur = await self._try_local_frame()
+        if cur is None or not is_blank_transition_frame(cur):
+            return None, cur
+        cap = min(deadline, time.time() + BLANK_WAIT_CAP_S)
+        while time.time() < cap:
+            await nap(self, min(LOCAL_POLL_S, max(0.0, cap - time.time())))
+            cur = await self._try_local_frame()
+            if cur is None or not is_blank_transition_frame(cur):
+                return None, cur
+        empty = View([], time.time())
+        if want(empty):
+            return empty, None
+        return None, cur
+
     async def _scene(self, want: Callable[[View], bool], what: str, timeout: float) -> View:
         deadline = time.time() + timeout
-        if (early := self.tapped_at + SETTLE_AFTER_TAP - time.time()) > 0:
-            await nap(self, early)  # a read requested sooner would show the screen before the tap
+        ready_at = self.tapped_at + SETTLE_AFTER_TAP
+        if (early := ready_at - time.time()) > 0:
+            pre = self._pre_tap_thumb
+            self._pre_tap_thumb = None
+            if pre is not None and early > MIN_SETTLE_AFTER_TAP:
+                await nap(self, MIN_SETTLE_AFTER_TAP)
+                prev_t: np.ndarray | None = None
+                changed = False
+                while (rem := ready_at - time.time()) > 0:
+                    cur = await self._try_local_frame()
+                    if cur is None:
+                        await nap(self, rem)
+                        break
+                    if is_blank_transition_frame(cur):
+                        prev_t = None
+                        changed = True
+                    else:
+                        cur_t = _frame_thumb(cur)
+                        if not changed and _thumb_diff(cur_t, pre) > 1.5:
+                            changed = True
+                            prev_t = cur_t
+                        elif changed and prev_t is not None and _thumb_diff(cur_t, prev_t) <= 1.0:
+                            ready_at = min(ready_at, time.time())
+                            break
+                        else:
+                            prev_t = cur_t
+                    await nap(self, min(LOCAL_POLL_S, max(0.0, ready_at - time.time())))
+            else:
+                await nap(self, early)  # a read requested sooner would show the screen before the tap
+        else:
+            self._pre_tap_thumb = None
+        blank, local_f = await self._wait_non_blank(deadline, want)
+        if blank is not None:
+            return blank
+        last_req_thumb = _frame_thumb(local_f) if local_f is not None else None
         self.service.scene_event.clear()
         await self.service.request_read()
         while True:
             v = self.service.view
-            if v and v.ts >= self.tapped_at + SETTLE_AFTER_TAP and want(v):
+            if v and v.ts >= ready_at and want(v):
                 if recorder := getattr(self, "produce_evidence", None):
                     recorder.scene(v, getattr(self.service, "scene_raw", {}))
                 return v
-            stale = bool(v and v.ts < self.tapped_at + SETTLE_AFTER_TAP)
+            stale = bool(v and v.ts < ready_at)
             if recorder := getattr(self, "produce_evidence", None):
                 recorder.skipped(v, "absent" if not v else "stale" if stale else "predicate")
             left = deadline - time.time()
@@ -204,21 +295,45 @@ class Run:
             try:
                 await asyncio.wait_for(self.service.scene_event.wait(), min(left, 1.5))
             except TimeoutError:
+                blank, local_f = await self._wait_non_blank(deadline, want)
+                if blank is not None:
+                    return blank
+                last_req_thumb = _frame_thumb(local_f) if local_f is not None else None
                 self.service.scene_event.clear()
                 await self.service.request_read()
                 continue
             nv = self.service.view
-            if nv is v or (nv and nv.ts >= self.tapped_at + SETTLE_AFTER_TAP and want(nv)):
+            if nv is v or (nv and nv.ts >= ready_at and want(nv)):
                 continue
             # A newly delivered frame was still stale (e.g. an in-flight pre-tap read consumed `force`)
             # or failed `want`: perception is now idle in passive mode, so re-request promptly instead
             # of stalling 1.5 s until the fallback timeout fires.
             if isinstance(self.service.scene_event, asyncio.Event):
-                if nv and nv.ts < self.tapped_at + SETTLE_AFTER_TAP:
-                    if (rem := self.tapped_at + SETTLE_AFTER_TAP - time.time()) > 0:
+                if nv and nv.ts < ready_at:
+                    if (rem := ready_at - time.time()) > 0:
                         await nap(self, min(rem, max(0.0, deadline - time.time())))
                 elif (rem := deadline - time.time()) > 0:
                     await nap(self, min(rem, SCENE_PREDICATE_RETRY_S))
+                    # If the local frame is still pixel-identical to the one that just failed `want`,
+                    # wait locally for a visible frame change instead of spamming remote OCR.
+                    if last_req_thumb is not None:
+                        wait_until = min(deadline, time.time() + 1.5)
+                        while time.time() < wait_until:
+                            cur = await self._try_local_frame()
+                            if cur is None:
+                                break
+                            if is_blank_transition_frame(cur):
+                                await nap(self, min(LOCAL_POLL_S, max(0.0, wait_until - time.time())))
+                                continue
+                            if _thumb_diff(_frame_thumb(cur), last_req_thumb) > 0.5:
+                                break
+                            await nap(self, min(LOCAL_POLL_S, max(0.0, wait_until - time.time())))
+                if time.time() >= deadline:
+                    continue
+                blank, local_f = await self._wait_non_blank(deadline, want)
+                if blank is not None:
+                    return blank
+                last_req_thumb = _frame_thumb(local_f) if local_f is not None else None
                 self.service.scene_event.clear()
                 await self.service.request_read()
 
@@ -232,6 +347,8 @@ class Run:
     ) -> None:
         self.point = point or el.centre
         await self.step(f"tap 「{el.text}」 · {why}", "tap")
+        pre = await self._try_local_frame()
+        self._pre_tap_thumb = _frame_thumb(pre) if pre is not None else None
         with clock(self).span("tap"):
             if (ring_delay := tap_ring_delay_s()) > 0:
                 await asyncio.sleep(ring_delay)  # let the console show the ring before the screen changes

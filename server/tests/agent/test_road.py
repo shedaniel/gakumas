@@ -4828,3 +4828,132 @@ def test_road_direct_reader_calls_are_instrumented_on_clock():
     assert asyncio.run(road.read_refusal(r)) is None
     assert clock(r).counts["ocr"] == 2
     assert clock(r).cur == "other"
+
+
+def test_skip_changes_and_wait_hand_still_use_subregion_frame_part(monkeypatch):
+    """`skip_changes` and `_wait_hand_still` grab only narrow `part=` sub-regions on poll ticks."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from gk.agent import battle_targets
+
+    # 1. Non-produce skip_changes grabs only (476, 592, 48, 40) and matches skip_shown() exactly.
+    f_no_skip = np.zeros((960, 540, 3), dtype=np.uint8)
+    f_with_skip = np.zeros((960, 540, 3), dtype=np.uint8)
+    f_with_skip[592:612, 476:524] = 240  # white background
+    f_with_skip[592:612, 476:481] = 20   # ~10% dark ink (0.05 < dark < 0.14, 0.65 < white < 0.85)
+    f_with_skip[592:612, 518:524] = 150  # midtone border so white fraction is ~0.77
+    assert road.skip_shown(f_no_skip) is False
+    assert road.skip_shown(f_with_skip) is True
+
+    parts_seen: list[tuple[int, int, int, int] | None] = []
+    seq = iter([f_no_skip, f_with_skip])
+
+    async def fake_frame(part=None):
+        parts_seen.append(part)
+        f = next(seq, f_with_skip)
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    monkeypatch.setattr(road, "nap", lambda *_: asyncio.sleep(0))
+    r_non_prod = SimpleNamespace(road_produce=False, frame=fake_frame)
+    assert asyncio.run(road.skip_changes(r_non_prod, 1.0, shown=True)) is True
+    assert parts_seen == [(476, 592, 48, 40), (476, 592, 48, 40)]
+
+    # 2. road_produce skip_changes polls the cached detected skip region with `part=`, then confirms full frame.
+    skip_region = (460, 600, 60, 24)
+    f_prod_off = np.zeros((960, 540, 3), dtype=np.uint8)
+    f_prod_on = np.zeros((960, 540, 3), dtype=np.uint8)
+    f_prod_on[600:624, 460:520] = 230
+    f_prod_on[600:624, 460:466] = 30
+    monkeypatch.setattr(battle_targets, "hand_and_skip", lambda _f: {"skip": skip_region, "hand": (20, 700, 500, 40)})
+
+    prod_parts: list[tuple[int, int, int, int] | None] = []
+    prod_seq = iter([f_prod_off, f_prod_on, f_prod_on])
+
+    async def fake_prod_frame(part=None):
+        prod_parts.append(part)
+        f = next(prod_seq, f_prod_on)
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    r_prod = SimpleNamespace(road_produce=True, _skip_region_cache=skip_region, frame=fake_prod_frame)
+    assert asyncio.run(road.skip_changes(r_prod, 1.0, shown=True)) is True
+    assert prod_parts == [skip_region, skip_region, None]
+
+    # 3. _wait_hand_still polls only the detected hand strip via `part=`.
+    hand_parts: list[tuple[int, int, int, int] | None] = []
+    still_frame = np.full((960, 540, 3), 100, dtype=np.uint8)
+
+    async def fake_hand_frame(part=None):
+        hand_parts.append(part)
+        if part is not None:
+            x, y, w, h = part
+            return still_frame[y:y + h, x:x + w]
+        return still_frame
+
+    r_hand = SimpleNamespace(frame=fake_hand_frame)
+    asyncio.run(road._wait_hand_still(r_hand, hold=0.0, limit=0.5, poll=0.0, initial=still_frame))
+    assert hand_parts and all(p == (20, 700, 500, 40) for p in hand_parts)
+
+
+def test_wait_ready_skips_initial_read_hud_when_skip_local_already_calibrated(monkeypatch):
+    """Once `_skip_local_trusted is True`, `_wait_ready` skips the initial wasted `read_hud` while SKIP is hidden."""
+    import asyncio
+    from collections import Counter
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from gk.agent.scene import View
+
+    f_anim = np.zeros((960, 540, 3), np.uint8)
+    f_ready = np.full((960, 540, 3), 240, np.uint8)
+    events: list[str] = []
+    skip_results = iter([False, True])
+    ready_hud = {
+        "turns_left": 5, "type": "vi", "mult": 1500, "hp": 12, "genki": 8, "score": 50000,
+        "skip": True, "hand": [("楽観的+", 200.0)], "exact_slots": True,
+        "slot_source": "labels", "select": False, "rivals": [60000], "frame": f_ready,
+        "roi_ms": 200, "scene_ms": 0,
+    }
+
+    async def fake_skip_changes(_r, _limit, shown=True):
+        res = next(skip_results)
+        events.append(f"skip_changes:{res}")
+        return res
+
+    async def fake_read_hud(_r, _names):
+        events.append("read_hud")
+        return dict(ready_hud)
+
+    async def fake_scene(timeout=10):
+        events.append("scene")
+        return View([], 1.0)
+
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, f: f is f_ready)
+    monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+    monkeypatch.setattr(road, "_wait_hand_still", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(road, "_hud_pixels_stable", lambda *a, **kw: False)
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road, "nap", lambda *_: asyncio.sleep(0))
+    monkeypatch.setattr(road, "battle_over", lambda _v: False)
+    monkeypatch.setattr(road, "status_overlay_close", lambda _v, _f: None)
+
+    r = SimpleNamespace(
+        road_produce=True,
+        _skip_local_trusted=True,
+        frame=lambda: asyncio.sleep(0, result=f_anim),
+        scene=fake_scene,
+    )
+    got = asyncio.run(road._wait_ready(r, [], checks=Counter()))
+    assert got is not None and got["score"] == 50000
+    # Skipped the wasted initial `read_hud` before `scene`, then read HUD once SKIP returned.
+    assert events == ["skip_changes:False", "scene", "skip_changes:True", "read_hud", "read_hud"]
+

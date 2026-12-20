@@ -3365,7 +3365,8 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
                 # Replay restored the opening cards, even when a later OCR pass
                 # named one duplicate incorrectly. Require their previews too.
                 from gk.agent import trained_hand
-                m.replayed_training = trained_hand.mixed(cfg)
+                m.replayed_training = trained_hand.lift_targets(cfg)
+                m.replayed_custom = trained_hand.mixed(cfg)
                 if n==len(rows):
                     m.last_verified_row = rows[n-1]
             if rows and not n:
@@ -4199,18 +4200,44 @@ def _reconcile_refused_status(m: Mirror, a: int, st_obs: dict[str, dict] | None)
     return changes
 
 
-def skip_shown(frame: np.ndarray) -> bool:
-    """The SKIP button, by its text row (x 476–523, y 592–611 on DMM PC, shifted +10..+22 px down on
-    Android cutout SafeArea): while it shows, those pixels are the same in every frame (white ~0.75–0.80,
-    dark ~0.09–0.11), gone they are the stage or an animation. Only ever decides when to read, never what
-    was read."""
+def _skip_shown_patch(patch: np.ndarray) -> bool:
+    """Check SKIP button pixels on a `(40, 48, 3)` patch cropped at `(476, 592, 48, 40)`."""
+    if patch.ndim != 3 or patch.shape[0] < 40 or patch.shape[1] < 48:
+        return False
     for dy in range(0, 21, 4):
-        row = frame[592 + dy:612 + dy, 476:524].astype(np.int16)
+        row = patch[dy:20 + dy, :48].astype(np.int16)
         white = float((row.min(axis=2) > 200).mean())
         dark = float((row.max(axis=2) < 110).mean())
         if 0.65 < white < 0.85 and 0.05 < dark < 0.14:
             return True
     return False
+
+
+def skip_shown(frame: np.ndarray) -> bool:
+    """The SKIP button, by its text row (x 476–523, y 592–611 on DMM PC, shifted +10..+22 px down on
+    Android cutout SafeArea): while it shows, those pixels are the same in every frame (white ~0.75–0.80,
+    dark ~0.09–0.11), gone they are the stage or an animation. Only ever decides when to read, never what
+    was read."""
+    return _skip_shown_patch(frame[592:632, 476:524])
+
+
+def _skip_patch_visible(patch: np.ndarray) -> bool:
+    if patch.size == 0 or patch.ndim != 3:
+        return False
+    return bool((patch.min(axis=2) > 200).mean() > .45 and (patch.max(axis=2) < 120).mean() > .025)
+
+
+async def _frame_part(r: Run, part: tuple[int, int, int, int]) -> np.ndarray:
+    """Grab only `part` (x, y, w, h) when `r.frame` accepts `part=`; slice a full frame otherwise."""
+    x, y, w, h = part
+    try:
+        patch = await r.frame(part=part)
+    except TypeError:
+        full = await r.frame()
+        return full[y:y + h, x:x + w]
+    if isinstance(patch, np.ndarray) and patch.shape[:2] == (h, w):
+        return patch
+    return patch[y:y + h, x:x + w]
 
 
 def _skip_visible(r: Run, frame: np.ndarray) -> bool:
@@ -4219,18 +4246,34 @@ def _skip_visible(r: Run, frame: np.ndarray) -> bool:
     region = battle_targets.hand_and_skip(frame).get("skip")
     if region is None:
         return False
+    try:
+        r._skip_region_cache = region
+    except AttributeError:
+        pass
     x, y, w, h = region
     patch = frame[y:y+h, x:x+w]
-    return bool((patch.min(axis=2) > 200).mean() > .45 and (patch.max(axis=2) < 120).mean() > .025)
+    return _skip_patch_visible(patch)
 
 
 async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
-    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling the frame (a few ms) every 0.08 s.
+    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling a narrow sub-region every 0.08 s.
     Whether it did."""
     end = time.monotonic() + limit
+    produce = bool(getattr(r, "road_produce", False))
     while True:
-        if _skip_visible(r, await r.frame()) == shown:
-            return True
+        if not produce:
+            patch = await _frame_part(r, (476, 592, 48, 40))
+            if _skip_shown_patch(patch) == shown:
+                return True
+        else:
+            cached_region = getattr(r, "_skip_region_cache", None)
+            if cached_region is not None:
+                patch = await _frame_part(r, cached_region)
+                if _skip_patch_visible(patch) == shown:
+                    if _skip_visible(r, await r.frame()) == shown:
+                        return True
+            elif _skip_visible(r, await r.frame()) == shown:
+                return True
         rem = end - time.monotonic()
         if rem <= 0:
             return False
@@ -4241,22 +4284,18 @@ async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.35, poll
                            *, initial: np.ndarray | None = None) -> None:
     """Wait briefly until the hand label strip stops sliding before paying for `read_hud` OCR."""
     end = time.monotonic() + limit
-    def strip(frame):
-        region = battle_targets.hand_and_skip(frame).get("hand")
-        if not region:
-            return None
-        x, y, w, h = region
-        return frame[y:y+h, x:x+w].astype(np.int16)
-
-    prev = strip(initial if initial is not None else await r.frame())
-    if prev is None:
+    first = initial if initial is not None else await r.frame()
+    region = battle_targets.hand_and_skip(first).get("hand")
+    if not region:
         return
+    x, y, w, h = region
+    prev = first[y:y+h, x:x+w].astype(np.int16)
     still_since = time.monotonic()
     while time.monotonic() < end:
         rem = end - time.monotonic()
         await nap(r, min(poll, rem))
-        cur = strip(await r.frame())
-        if cur is None or cur.shape != prev.shape:
+        cur = (await _frame_part(r, region)).astype(np.int16)
+        if cur.shape != prev.shape:
             return
         if float(np.abs(cur - prev).mean()) > 1.5:
             still_since = time.monotonic()
@@ -4639,6 +4678,8 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             if not _skip_visible(r, f0):
                 if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
                     await _wait_hand_still(r)
+                elif getattr(r, "_skip_local_trusted", None) is True:
+                    skip_missing = True
                 else:
                     skip_checked = True
             else:
@@ -6406,7 +6447,12 @@ async def play_battle(
                 feed.stage = stg
                 restage(m.s, stg)
                 save_stage(r, {"mults": stg["mults"], "turns": stg["turns"]})
-        mixed = getattr(m, "replayed_training", None) or trained_hand.mixed(config)
+        all_custom = getattr(m, "replayed_custom", None)
+        if all_custom is None:
+            all_custom = trained_hand.mixed(config)
+        mixed = getattr(m, "replayed_training", None)
+        if mixed is None:
+            mixed = trained_hand.lift_targets(config)
         if mixed and any(n in mixed for n,_ in hud["hand"]) and not hud.get("select"):
             hud = await trained_hand.current_slots(r,hud,names)
         verified_origin = _slot_observation(verified_slots, verified_origin, hud)
@@ -6637,10 +6683,10 @@ async def play_battle(
                         if verdict == "replan":
                             ok = None
                             break
-                        if (meant in mixed and verdict != "wrong"
-                                and trained_hand.training_suffix(meant, title, mixed[meant])):
-                            # Still requires the same physical slot and a new full effect read below.
-                            if not proof.get(str(m.s.hand.index(a)), {}).get("custom"):
+                        if (meant in all_custom and verdict != "wrong"
+                                and trained_hand.training_suffix(meant, title, all_custom[meant])):
+                            # Multi-copy cards still require the same physical slot and a new full effect read below.
+                            if meant in mixed and not proof.get(str(m.s.hand.index(a)), {}).get("custom"):
                                 raise trained_hand.CardReadMismatch(meant, x, "training marker changed")
                             verdict, title = "ok", meant
                         if is_lesson and verdict == "unknown" and not title:

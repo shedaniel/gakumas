@@ -10,6 +10,7 @@ import numpy as np
 from gk.agent import battle_targets, ocr_norm
 from gk.agent.actions import Failed
 from gk.agent.scene import View, norm
+from gk.agent.timing import clock
 from gk.exam import customs, instances, resolve, sim
 
 
@@ -238,7 +239,8 @@ async def read_preview(r, x, name, record):
     previous = None
     for _ in range(2):
         frame = await r.frame()
-        raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
+        with clock(r).span("ocr"):
+            raw = {"ts": time.time(), **await asyncio.to_thread(r.service.reader, frame)}
         view = View.parse(raw)
         await clipped_duration(r, frame, view)
         evidence = {}
@@ -261,11 +263,37 @@ def mixed(config):
     return records
 
 
+def lift_targets(config):
+    """Subset of customized cards that require live card-lift verification to disambiguate copies.
+
+    When a customized card has `deck.count(name) == 1` and its master customization is
+    unambiguously verified in battle setup (not in `custom_unresolved`, single verified copy),
+    copy identity in hand is already unique — lifting/OCR'ing/deselecting it before every play
+    is redundant. Multi-copy cards (`deck.count(name) >= 2`) and any unverified/unresolved card
+    always remain in `lift_targets`.
+    """
+    deck = config.get("deck") or []
+    unresolved = set(config.get("custom_unresolved") or ())
+    out = {}
+    for name, record in mixed(config).items():
+        if (
+            deck.count(name) == 1
+            and name not in unresolved
+            and isinstance(record, dict)
+            and record.get("source") == "master"
+            and not record.get("unresolved")
+        ):
+            continue
+        out[name] = record
+    return out
+
+
 async def current_slots(r, hud, names):
     """A crowded hand can slide during a draw. Verify every label again before the first lift."""
     from gk.agent import road
     frame = await r.frame()
-    view = View.parse({"ts":time.time(), **await asyncio.to_thread(r.service.reader,frame)})
+    with clock(r).span("ocr"):
+        view = View.parse({"ts":time.time(), **await asyncio.to_thread(r.service.reader,frame)})
     if view.dialog or battle_targets.tooltip(frame):
         raise Failed("mixed card hand covered before selection")
     live = road.visible_exam_slots(view,frame,hud["hand"],deck=names)

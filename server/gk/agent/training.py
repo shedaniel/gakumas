@@ -1,6 +1,9 @@
 """Image evidence and transaction checks for the desktop 特別指導 screens."""
 from __future__ import annotations
 
+import copy
+import json
+import math
 import re
 
 import cv2
@@ -8,6 +11,138 @@ import numpy as np
 
 from gk.agent import ocr_norm
 from gk.agent.scene import El, View, norm
+
+_RANK_CACHE: dict[tuple, tuple[str | None, float | None, list[dict]]] = {}
+_RANK_CACHE_MAX = 64
+_MUTATING_CONSULT_KINDS = frozenset({
+    "confirm_customize",
+    "ack_custom_receipt",
+    "confirm_upgrade",
+    "confirm_buy",
+    "confirm_delete",
+    "confirm_change",
+})
+
+
+def clear_rank_cache() -> None:
+    """Clear the lossless in-memory 特別指導 evaluation cache (primarily for tests)."""
+    _RANK_CACHE.clear()
+
+
+def _training_eval_key(st, name: str, affordable: list[dict], deals: int) -> tuple:
+    return (
+        getattr(st, "run_id", None),
+        st.week,
+        st.p_points,
+        int(getattr(st, "terminal_version", 0) or 0),
+        int(deals),
+        name,
+        tuple(st.deck),
+        json.dumps(getattr(st, "custom_cards", None) or {}, sort_keys=True),
+        json.dumps(getattr(st, "custom_receipts", None) or {}, sort_keys=True),
+        tuple(getattr(st, "drinks", ()) or ()),
+        tuple(getattr(st, "items", ()) or ()),
+        getattr(st, "vo", None),
+        getattr(st, "da", None),
+        getattr(st, "vi", None),
+        getattr(st, "stamina", None),
+        getattr(st, "max_stamina", None),
+        tuple((s["step_label"], int(s["cost"]), tuple(s["next_picks"])) for s in affordable),
+    )
+
+
+def _reuse_grid_history_eval(st, name: str, affordable: list[dict], deals: int) -> tuple[str | None, float | None, list[dict]] | None:
+    """Losslessly reuse the grid-screen 特別指導 evaluation from `st.history` when state is unchanged."""
+    if not affordable or name in (getattr(st, "custom_cards", None) or {}):
+        return None
+    by_label = {s["step_label"]: s for s in affordable}
+    for event in reversed(getattr(st, "history", ()) or ()):
+        if not isinstance(event, dict):
+            continue
+        if event.get("week") != st.week or event.get("p_points") != st.p_points:
+            break
+        ev_best = ((event.get("recommendation") or {}).get("best") or {})
+        kind = ev_best.get("kind")
+        if kind in _MUTATING_CONSULT_KINDS:
+            break
+        if event.get("screen") != "consult":
+            continue
+        if kind not in ("select_custom_card", "tap_customize", "select_custom_option") or ev_best.get("target") != name:
+            continue
+        ev_training = event.get("training")
+        if not isinstance(ev_training, dict):
+            continue
+        if ev_training.get("deals") != deals or ev_training.get("budget") != st.p_points:
+            continue
+        if ev_training.get("deck") != list(st.deck):
+            continue
+        ranked = ev_training.get("ranked")
+        if not isinstance(ranked, list):
+            continue
+        matched: dict[str, dict] = {}
+        for row in ranked:
+            if not isinstance(row, dict) or row.get("target") != name:
+                continue
+            cand = row.get("candidate")
+            if cand not in by_label:
+                continue
+            step = by_label[cand]
+            delta = row.get("delta_vs_base")
+            if (
+                row.get("cost") != step["cost"]
+                or row.get("effects") != step["record"]["effects"]
+                or not isinstance(delta, (int, float))
+                or not math.isfinite(float(delta))
+            ):
+                matched.clear()
+                break
+            matched[cand] = copy.deepcopy(row)
+        if len(matched) != len(by_label):
+            continue
+        rows = list(matched.values())
+        top = max(rows, key=lambda r: (float(r["delta_vs_base"]), -int(r["cost"])))
+        if kind == "select_custom_card" and ev_best.get("step_label") and ev_best.get("step_label") != top["candidate"]:
+            continue
+        top_delta = float(top["delta_vs_base"])
+        return (top["candidate"], top_delta, rows) if top_delta > 0 else (None, None, rows)
+    return None
+
+
+def _rank_training_cached(st, name: str, affordable: list[dict], audit: dict, deals: int):
+    """Evaluate `affordable` training steps, reusing identical grid/menu evaluations losslessly."""
+    from gk.agent import produce
+
+    if not affordable:
+        return None
+    if produce._rank_training is not produce._DEFAULT_RANK_TRAINING:
+        return produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
+
+    by_label = {s["step_label"]: s for s in affordable}
+    key = _training_eval_key(st, name, affordable, deals)
+    cached = _RANK_CACHE.get(key)
+    if cached is not None:
+        best_label, best_delta, rows = cached
+        audit["ranked"].extend(copy.deepcopy(rows))
+        audit["reused_eval"] = "cache"
+        return (by_label[best_label], best_delta) if best_label is not None else None
+
+    from_hist = _reuse_grid_history_eval(st, name, affordable, deals)
+    if from_hist is not None:
+        best_label, best_delta, rows = from_hist
+        if len(_RANK_CACHE) >= _RANK_CACHE_MAX:
+            _RANK_CACHE.clear()
+        _RANK_CACHE[key] = (best_label, best_delta, copy.deepcopy(rows))
+        audit["ranked"].extend(copy.deepcopy(rows))
+        audit["reused_eval"] = "grid_history"
+        return (by_label[best_label], best_delta) if best_label is not None else None
+
+    before = len(audit["ranked"])
+    best = produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
+    added = copy.deepcopy(audit["ranked"][before:])
+    if len(_RANK_CACHE) >= _RANK_CACHE_MAX:
+        _RANK_CACHE.clear()
+    _RANK_CACHE[key] = (best[0]["step_label"], float(best[1]), added) if best else (None, None, added)
+    return best
 
 
 def training_deals(deals: int, *, terminal_version: int = 0) -> int:
@@ -226,7 +361,7 @@ def plan_menu(v, cs, st, result, frame, deals):
     provable = [s for s in steps if training_debit.provable_step(name, st, s)]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
     affordable = [s for s in provable if s["cost"] <= st.p_points]
-    best = produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
+    best = _rank_training_cached(st, name, affordable, audit, deals)
     if not best:
         return wait("no verified positive training option")
     step, delta = best
@@ -444,7 +579,8 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     provable = [s for s in steps if training_debit.provable_step(name, st, s)]
     audit = result["parsed"]["training"]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
-    best = produce._rank_training(st.to_state_cfg(), name, [s for s in provable if s["cost"] <= st.p_points], audit, deals, state=st)
+    affordable = [s for s in provable if s["cost"] <= st.p_points]
+    best = _rank_training_cached(st, name, affordable, audit, deals)
     if not best:
         if repeated and len(previews) == 1 and execute[0].state == "dim":
             return _return_to_grid(v, st, result, name, "no further positive training effect")
