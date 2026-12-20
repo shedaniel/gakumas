@@ -5543,6 +5543,14 @@ async def reconcile_drink(r, before, trial, names, hud, name):
             raise Failed(f"{name}: unresolved {unresolved} after 使う")
 
 
+def _score_border_flicker(a: int | None, b: int | None) -> bool:
+    """True when two scores differ only by a leading/trailing `1` from the rank-card border."""
+    if a is None or b is None or a == b:
+        return False
+    sa, sb = str(a), str(b)
+    return sb in (sa + "1", "1" + sa) or sa in (sb + "1", "1" + sb)
+
+
 async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, names: list[str],
                             guard: ProduceGuard | None) -> bool:
     """Check the complete searched action before input. Publish its mirror state only after confirmation."""
@@ -5583,11 +5591,17 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         if view.ts < since or view.dialog or _is_drink_modal_view(view):
             raise Failed(f"{name}: stale or obstructed P-drink inventory")
         current = await read_hud(r, names)
-        changed = [k for k in ("skip", "select", "turns_left", "hp", "genki", "score")
-                   if current.get(k) != hud.get(k)]
+        score_flicker = (
+            current.get("type") == hud.get("type")
+            and all(current.get(k) == hud.get(k) for k in ("turns_left", "hp", "genki"))
+            and _score_border_flicker(hud.get("score"), current.get("score"))
+        )
+        changed = [k for k in ("skip", "select", "turns_left", "hp", "genki", "type", "score")
+                   if current.get(k) != hud.get(k) and not (k == "score" and score_flicker)]
         if (not current.get("skip") or current.get("select") or not current.get("turns_left")
                 or any(current.get(k) != hud.get(k) and None not in (current.get(k), hud.get(k))
-                       for k in ("turns_left", "hp", "genki", "score"))):
+                       and not (k == "score" and score_flicker)
+                       for k in ("turns_left", "hp", "genki", "type", "score"))):
             if getattr(r, "road_produce", False):
                 # Still before input. Never use a slot from the preceding animation.
                 return withheld(f"battle changed after search ({changed or ['hand']})", stale=True)
@@ -5601,7 +5615,11 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
             raise Failed(f"{name}: battle changed or incomplete after search")
         seen = [resolve.card_key(n) for n, _ in current["hand"]]
         if (not current.get("hand_partial") and seen == expected_hand
-                and all(current.get(k) == hud.get(k) for k in ("turns_left", "hp", "genki", "score"))):
+                and all(current.get(k) == hud.get(k) or (k == "score" and score_flicker)
+                        for k in ("turns_left", "hp", "genki", "type", "score"))):
+            if score_flicker:
+                log.info("P-drink %s ignoring score border OCR flicker %r -> %r (other HUD fields identical)",
+                         name, hud.get("score"), current.get("score"))
             break
         if len(seen) == len(expected_hand) and not current.get("hand_partial") and seen != expected_hand:
             if getattr(r, "road_produce", False):

@@ -5075,3 +5075,71 @@ def test_checked_selection_unupgraded_variant_requires_matching_tooltip_title(
         assert verdict == "unknown"
         assert not taps
         assert not slots
+
+
+@pytest.mark.parametrize(
+    ("before_score", "after_score", "extra", "expect_play"),
+    [
+        (56, 561, {}, True),
+        (561, 56, {}, True),
+        (56, 156, {}, True),
+        (56, 121, {}, False),
+        (56, 560, {}, False),
+        (56, 561, {"type": "vi"}, False),
+        (56, 561, {"hp": 40}, False),
+        (56, 561, {"hand": [("手拍子+", 268.0)]}, False),
+    ],
+)
+def test_play_ranked_drink_score_flicker_vs_changed_after_search(
+    monkeypatch, before_score, after_score, extra, expect_play
+):
+    import asyncio
+    import time
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+    from gk.agent.scene import View
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    m = road.Mirror(
+        ["幸せのおまじない+", "手拍子+", "オトメゴコロ+"],
+        [9.18] * 12,
+        45,
+        road.load_cards(),
+        drinks=["ブーストエキス"],
+    )
+    m.sync_hand(["幸せのおまじない+"])
+    a = sim.drink_action(0)
+    hud = dict(
+        turns_left=12, hp=45, genki=0, score=before_score, type="da",
+        skip=True, select=False, hand=[("幸せのおまじない+", 107.0)], frame=frame,
+    )
+    current = {**hud, "score": after_score, **extra}
+    confirm = AsyncMock(return_value=True)
+    icons = [(0, "ブーストエキス", (160, 900))]
+    monkeypatch.setattr(road, "read_hud", AsyncMock(side_effect=[current]))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "use_drink", confirm)
+    monkeypatch.setattr(road, "reconcile_drink", AsyncMock())
+    monkeypatch.setattr(road, "read_battle_drinks", lambda source, **kw: icons)
+    monkeypatch.setattr(road, "drink_screen_coord", lambda drinks, slot, live_drinks=None: (slot, (160, 900)))
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+
+    async def scene(*_args):
+        return View([], time.time())
+
+    r = SimpleNamespace(
+        road_produce=True,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=Path("."))),
+        _scene=scene,
+    )
+    ok = asyncio.run(road.play_ranked_drink(r, m, a, {a: (1.0, 1)}, hud, [], None))
+    assert ok is expect_play
+    if expect_play:
+        assert confirm.await_count == 1
+        assert r.road_drink_refusal is None
+    else:
+        confirm.assert_not_awaited()
+        assert r.road_drink_stale is True
+        assert r.road_drink_refusal is not None
