@@ -1479,3 +1479,190 @@ def test_w9_confirm_modal_inline_stat_pictogram_box_passes_and_mutations_block(m
         st.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+
+def test_w9_lv2_merged_option_pill_and_blocker_scene_verify_and_block_mutations(monkeypatch):
+    """W9 本番前夜+ 好印象+ Lv2 (70P, 80->10) passes with merged option+cost pill and blocker scene; mutations stay blocked."""
+    from gk.agent import produce_guard, training
+    from gk.config import CONFIG
+
+    monkeypatch.setattr(training, "tile_evidence", lambda frame, tile: (True, False))
+
+    # First frame (scene-008): perception merged the primary option pill and 70P cost into one button.
+    merged_elements = [
+        {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+        {"kind": "button", "box": [0.363, 0.2677, 0.2741, 0.0708], "text": "好印象+ 70", "state": "primary"},
+        {"kind": "button", "box": [0.0741, 0.6615, 0.4852, 0.075], "text": "80", "state": "secondary"},
+        {"kind": "button", "box": [0.5593, 0.6615, 0.3667, 0.075], "text": "10", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.4741, 0.0573, 0.1167, 0.0208], "text": "45/45"},
+        {"kind": "text", "box": [0.5407, 0.0865, 0.063, 0.025], "text": "80"},
+        {"kind": "text", "box": [0.0852, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+        {"kind": "text", "box": [0.2926, 0.4021, 0.1926, 0.0281], "text": "本番前夜+"},
+        {"kind": "text", "box": [0.2926, 0.4281, 0.4093, 0.0271], "text": "レッスン開始時手札に入る"},
+        {"kind": "text", "box": [0.4167, 0.4573, 0.163, 0.025], "text": "好印象+9"},
+        {"kind": "text", "box": [0.4185, 0.4854, 0.1611, 0.025], "text": "やる気+4"},
+        {"kind": "text", "box": [0.2944, 0.5115, 0.2278, 0.0271], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.3593, 0.7719, 0.313, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "box": [0.1889, 0.8104, 0.6241, 0.0229], "text": "「メニュー>設定」からいつでも変更できます。"},
+        {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+        {"kind": "tile", "box": [0.0778, 0.4042, 0.2, 0.1125], "text": "本番前夜", "class": "card", "state": ""},
+    ]
+    # Second / paused frame (blocker_w9_lv2_scene.json): split option text + cost text + inline '?' pictogram.
+    blocker_elements = [
+        {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+        {"kind": "text", "box": [0.4315, 0.2781, 0.1352, 0.026], "text": "好印象+"},
+        {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "70"},
+        {"kind": "button", "box": [0.0741, 0.6604, 0.4852, 0.075], "text": "80", "state": "secondary"},
+        {"kind": "button", "box": [0.5593, 0.6604, 0.3667, 0.075], "text": "10", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.4667, 0.0542, 0.1241, 0.025], "text": "45/45"},
+        {"kind": "text", "box": [0.5389, 0.0865, 0.0648, 0.025], "text": "80"},
+        {"kind": "text", "box": [0.0852, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "box": [0.0741, 0.3573, 0.1222, 0.0302], "text": "実行後"},
+        {"kind": "text", "box": [0.2926, 0.4021, 0.1926, 0.0281], "text": "本番前夜+"},
+        {"kind": "text", "box": [0.2926, 0.4281, 0.4093, 0.0271], "text": "レッスン開始時手札に入る"},
+        {"kind": "text", "box": [0.4148, 0.4552, 0.1667, 0.0281], "text": "好印象+9"},
+        {"kind": "text", "box": [0.3556, 0.474, 0.0815, 0.0448], "text": "?"},
+        {"kind": "text", "box": [0.4185, 0.4854, 0.163, 0.025], "text": "やる気+4"},
+        {"kind": "text", "box": [0.2944, 0.5115, 0.2278, 0.0271], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "box": [0.1852, 0.8083, 0.6296, 0.026], "text": "「メニュー>設定」からいつでも変更できます。"},
+        {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+        {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "text": "本番前夜", "class": "card", "state": ""},
+    ]
+
+    first = p._as_view({"ts": 1797809289.005521, "elements": merged_elements})
+    later = p._as_view({"ts": 1797809326.3545928, "elements": blocker_elements})
+
+    lv1_variant = {
+        "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+6"}],
+        "source": "master",
+        "picks": ["好印象+ Lv1"],
+        "pick_counts": [0, 0, 1],
+    }
+    lv2_variant = {
+        "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+9"}],
+        "source": "master",
+        "picks": ["好印象+ Lv2"],
+        "pick_counts": [0, 0, 2],
+    }
+    st = p.ProduceState(
+        run_id="w9-lv2-merged-pill",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=80,
+        deck=["本番前夜+"],
+        custom_cards={"本番前夜+": lv1_variant},
+        custom_card_slots={"本番前夜+": [6, 7]},
+        custom_receipts={"本番前夜+": {"variant": lv1_variant, "slot": [6, 7], "copies": 1}},
+        tokubetsu_customize_count=2,
+    )
+    st.campaign_origin = "w9-lv2-merged-pill"
+    st.tokubetsu_target_card = "本番前夜+"
+    st.tokubetsu_selected_slot = [6, 7]
+    st.history = [
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "p_points": 120,
+            "recommendation": {"best": {
+                "kind": "confirm_customize", "target": "本番前夜+", "option": "好印象+",
+                "variant": lv1_variant, "cost": 40,
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.6972, 0.90625]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "p_points": 80,
+            "recommendation": {"best": {
+                "kind": "ack_custom_receipt", "target": "本番前夜+", "cost": 40, "balance": 80,
+            }},
+            "planned_tap": {"label": "本番前夜+をカスタマイズしました", "point": [0.45465, 0.7724]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "p_points": 80,
+            "recommendation": {"best": {
+                "kind": "tap_customize_confirm", "target": "本番前夜+", "option": "好印象+",
+                "variant": lv2_variant, "cost": 70, "automatic_preview": True,
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.68985, 0.8469]},
+        },
+    ]
+
+    step = next(s for s in p._training_steps("本番前夜+", st) if s["option_label"] == "好印象+")
+    assert step["cost"] == 70 and step["record"] == lv2_variant
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    btn_first = debit.verify(first, st, step, object())
+    btn_later = debit.verify(later, st, step, object())
+    assert btn_first is not None and btn_first.text == "実行する"
+    assert btn_later is not None and btn_later.text == "実行する"
+
+    monkeypatch.setattr(p, "_rank_training", lambda *args, **kwargs: [step])
+    debit.authorize(st, first, later, object(), 16, first_frame=object())
+    assert st.training_authorization == (later.ts, btn_later.centre)
+
+    reason = "confirm verified training at 70P 本番前夜+ 好印象+ 0,0,2"
+    guard = produce_guard.ProduceGuard()
+    for view, btn in ((first, btn_first), (later, btn_later)):
+        st.training_execution = (view.ts, btn.centre, reason)
+        dec = guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)
+        assert dec["decision"] == "allow"
+
+    # Negative checks on merged pill frame: wrong debit, wrong after-balance, wrong option,
+    # stale Lv1 effect, wrong card, trailing garbage digits, and zero cost must all be rejected.
+    merged_mutations = [
+        ("wrong_debit", lambda els: [replace(e, text="好印象+ 50") if e.text == "好印象+ 70" else e for e in els]),
+        ("wrong_after_balance", lambda els: [replace(e, text="20") if e.kind == "button" and e.text == "10" else e for e in els]),
+        ("wrong_option", lambda els: [replace(e, text="やる気+ 70") if e.text == "好印象+ 70" else e for e in els]),
+        ("stale_lv1_effect", lambda els: [replace(e, text="好印象+6") if e.kind == "text" and e.text == "好印象+9" else e for e in els]),
+        ("wrong_card", lambda els: [replace(e, text="ひと呼吸+") if e.kind == "text" and e.text == "本番前夜+" else e for e in els]),
+        ("extra_digits", lambda els: [replace(e, text="好印象+ 70 90") if e.text == "好印象+ 70" else e for e in els]),
+        ("zero_cost", lambda els: [replace(e, text="好印象+ 0") if e.text == "好印象+ 70" else e for e in els]),
+    ]
+    for label_mut, mut in merged_mutations:
+        bad_view = replace(first, elements=mut(first.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn_first.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn_first.text, reason, btn_first.centre, st, CONFIG.data)
+
+    # Negative checks on blocker_w9_lv2_scene.json: wrong debit, stale Lv1 effect, wrong after-balance.
+    blocker_mutations = [
+        ("wrong_debit", lambda els: [replace(e, text="40") if e.kind == "text" and e.text == "70" else e for e in els]),
+        ("stale_lv1_effect", lambda els: [replace(e, text="好印象+6") if e.kind == "text" and e.text == "好印象+9" else e for e in els]),
+        ("wrong_after_balance", lambda els: [replace(e, text="40") if e.kind == "button" and e.text == "10" else e for e in els]),
+    ]
+    for label_mut, mut in blocker_mutations:
+        bad_view = replace(later, elements=mut(later.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn_later.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn_later.text, reason, btn_later.centre, st, CONFIG.data)
+
+    # Stale Lv1 receipt mismatch (receipted pick_counts does not match custom_cards) must fail guard.
+    st_stale = replace(
+        st,
+        custom_receipts={"本番前夜+": {"variant": lv2_variant, "slot": [6, 7], "copies": 1}},
+    )
+    st_stale.training_execution = (later.ts, btn_later.centre, reason)
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(later, btn_later.text, reason, btn_later.centre, st_stale, CONFIG.data)

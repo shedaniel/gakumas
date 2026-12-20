@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from gk.agent import ocr_norm, training
 from gk.agent.scene import El, View, norm
@@ -262,6 +263,31 @@ def receipt_lines(view):
                     ]
                     for part in opt_frags[1:]:
                         edits[id(part)] = []
+        elif not fee_cands:
+            pill_cands = [
+                e for e in view.elements
+                if e.kind == "button" and e.state == "primary"
+                and prompt_el.centre[1] < e.centre[1] < after_el.centre[1]
+            ]
+            if len(pill_cands) == 1:
+                pill = pill_cands[0]
+                bx, by, bw, bh = pill.box
+                pill_text = unicodedata.normalize("NFKC", pill.text).strip()
+                m = re.fullmatch(r"(.+?)\s*(\d+)", pill_text)
+                if m is not None and bw > 0 and bh > 0:
+                    opt_text = norm(m.group(1))
+                    cost_text = norm(m.group(2))
+                    half_h = bh / 2
+                    if (
+                        opt_text in option_labels
+                        and cost_text.isdigit()
+                        and int(cost_text) > 0
+                        and prompt_el.centre[1] < by + half_h * 0.5 < by + bh * 0.75 < after_el.centre[1]
+                    ):
+                        edits[id(pill)] = [
+                            replace(pill, text=opt_text, box=(bx, by, bw, half_h)),
+                            El("text", (bx, by + half_h, bw, half_h), cost_text),
+                        ]
     for e in view.elements:
         if (e.kind == "text" and not e.state and norm(e.text) != SETTINGS_NOTE
                 and ocr_norm.match_canonical(e.text, (SETTINGS_NOTE,)) == SETTINGS_NOTE):
