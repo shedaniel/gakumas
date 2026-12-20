@@ -1278,3 +1278,323 @@ fn training_debit_accepts_adjacent_balance_buttons_without_arrow() {
     text_kind[5].kind = "text".into();
     assert!(!check_training_tap(&text_kind, "実行する", &r, &cat, &quote).allowed);
 }
+
+fn split_chars(s: &str, parts: usize, min_len: usize) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    if parts <= 1 || chars.len() < min_len {
+        return vec![s.to_string()];
+    }
+    let mut out = Vec::with_capacity(parts);
+    let mut start = 0;
+    for i in 0..parts {
+        let end = if i + 1 == parts {
+            chars.len()
+        } else {
+            ((i + 1) * chars.len()) / parts
+        };
+        let chunk: String = chars[start..end].iter().collect();
+        if chunk.is_empty() || chunk.bytes().all(|b| b.is_ascii_digit()) {
+            return vec![s.to_string()];
+        }
+        out.push(chunk);
+        start = end;
+    }
+    out
+}
+
+#[test]
+fn masterdata_fuzz_all_provable_cards_under_ocr_perturbations() {
+    let cat = catalog();
+    let mut cards_checked = 0usize;
+    let mut transitions_checked = 0usize;
+    let mut negative_checks = 0usize;
+
+    let mut names: Vec<&String> = cat.entries.keys().collect();
+    names.sort();
+
+    for name in names {
+        let entry = &cat.entries[name];
+        let Some(base) = name.strip_suffix('+') else {
+            continue;
+        };
+        if base.is_empty() || entry.upgrade != 1 || entry.id.is_empty() {
+            continue;
+        }
+        cards_checked += 1;
+        let n_opts = entry.options.len();
+        let prev = vec![0usize; n_opts];
+        for (oi, opt) in entry.options.iter().enumerate() {
+            if opt.label.is_empty() || opt.points.is_empty() || opt.grow.is_empty() {
+                continue;
+            }
+            if entry
+                .options
+                .iter()
+                .filter(|o| o.label == opt.label)
+                .count()
+                != 1
+            {
+                continue;
+            }
+            let cost = opt.points[0];
+            if cost <= 0 || opt.grow[0].is_empty() {
+                continue;
+            }
+            let mut next = prev.clone();
+            next[oi] = 1;
+            let mut vars = entry.variants.iter().filter(|v| v.picks == next);
+            let Some(var) = vars.next() else { continue };
+            if vars.next().is_some() {
+                continue;
+            }
+            if var.lines.is_empty()
+                || var.lines == entry.lines
+                || var.lines.first().map(String::as_str) == Some("好調消費0ターン")
+            {
+                continue;
+            }
+            if entry.variants.iter().any(|v| {
+                v.picks != next
+                    && v.lines == var.lines
+                    && (v.picks[oi] != next[oi]
+                        || v.picks.iter().sum::<usize>() == 1
+                        || (v.stamina == var.stamina
+                            && v.force_stamina == var.force_stamina
+                            && v.cost == var.cost
+                            && v.flags == var.flags))
+            }) {
+                continue;
+            }
+
+            let balance = cost + 200;
+            let quote = TrainingDebit {
+                name: name.clone(),
+                card_id: entry.id.clone(),
+                previous: prev.clone(),
+                next: next.clone(),
+                option: opt.label.clone(),
+                cost,
+                balance,
+                automatic_preview: false,
+                zero_tile: None,
+            };
+            let r = reason(&quote);
+            let idx = transitions_checked;
+            let wrap_opt_parts = match idx % 3 {
+                1 => 2,
+                2 => 3,
+                _ => 1,
+            };
+            let wrap_line_parts = match idx % 3 {
+                0 => 2,
+                1 => 3,
+                _ => 1,
+            };
+            let hud_mode = idx % 4;
+            let drop_arrow = idx % 3 == 0;
+            let upgraded_tile = idx % 2 == 0;
+            let add_icon = idx % 2 == 1;
+
+            let mut items: Vec<SceneItem> = Vec::new();
+            match hud_mode {
+                0 => items.push(
+                    SceneItem::with_box("button", &format!("-{cost} P"), [0.0556, 0.025, 0.3963, 0.099])
+                        .with_state("secondary"),
+                ),
+                1 => items.push(
+                    SceneItem::with_box("button", &format!("*{cost}"), [0.0556, 0.025, 0.3963, 0.099])
+                        .with_state("secondary"),
+                ),
+                2 => items.push(
+                    SceneItem::with_box("button", &format!("*{cost} P"), [0.0556, 0.025, 0.3963, 0.099])
+                        .with_state("secondary"),
+                ),
+                _ => {} // omitted blurred HUD debit
+            }
+            items.push(
+                SceneItem::with_box(
+                    "button",
+                    "カスタマイズ実行確認",
+                    [0.037, 0.1417, 0.7667, 0.049],
+                )
+                .with_state("secondary"),
+            );
+            items.push(SceneItem::with_box("text", "45/45", [0.4556, 0.0521, 0.1389, 0.0281]));
+            items.push(SceneItem::with_box(
+                "text",
+                &balance.to_string(),
+                [0.5056, 0.0844, 0.1019, 0.0312],
+            ));
+            items.push(SceneItem::with_box(
+                "text",
+                "Pポイントを消費して以下のカスタマイズを実行します",
+                [0.0852, 0.2188, 0.8204, 0.0208],
+            ));
+
+            let opt_frags = split_chars(&opt.label, wrap_opt_parts, wrap_opt_parts * 2);
+            let opt_step = 0.018f32;
+            for (fi, frag) in opt_frags.iter().enumerate() {
+                items.push(SceneItem::with_box(
+                    "text",
+                    frag,
+                    [0.38, 0.252 + (fi as f32) * opt_step, 0.24, 0.016],
+                ));
+            }
+            items.push(SceneItem::with_box(
+                "text",
+                &cost.to_string(),
+                [0.4889, 0.3167, 0.0593, 0.025],
+            ));
+            items.push(SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]));
+            items.push(
+                SceneItem::with_box(
+                    "tile",
+                    if upgraded_tile { name.as_str() } else { base },
+                    [0.0778, 0.4031, 0.2, 0.1125],
+                )
+                .with_tile_class("card"),
+            );
+            items.push(SceneItem::with_box(
+                "text",
+                name,
+                [0.2944, 0.4021, 0.34, 0.024],
+            ));
+            if add_icon {
+                items.push(SceneItem::with_box("icon", "@", [0.3685, 0.424, 0.0981, 0.0854]));
+            }
+
+            let line_chunks: Vec<Vec<String>> = var
+                .lines
+                .iter()
+                .map(|l| split_chars(l, wrap_line_parts, if wrap_line_parts == 3 { 15 } else { 10 }))
+                .collect();
+            let total_rows: usize = line_chunks.iter().map(Vec::len).sum();
+            let step_y = (0.19f32 / (total_rows.max(1) as f32)).min(0.022);
+            let line_h = step_y * 0.82;
+            let mut y = 0.432f32;
+            for chunks in &line_chunks {
+                for (ci, chunk) in chunks.iter().enumerate() {
+                    let x0 = if ci == 0 { 0.360 } else { 0.295 };
+                    items.push(SceneItem::with_box("text", chunk, [x0, y, 0.48, line_h]));
+                    y += step_y;
+                }
+            }
+            if entry.flags.iter().any(|f| f == "unique") && var.flags.iter().any(|f| f == "unique") {
+                items.push(SceneItem::with_box("text", "重複不可", [0.2944, y + 0.002, 0.14, 0.016]));
+            }
+            if entry.flags.iter().any(|f| f == "once") && var.flags.iter().any(|f| f == "once") {
+                items.push(SceneItem::with_box("text", "レッスン中1回", [0.45, y + 0.002, 0.21, 0.016]));
+            }
+
+            let row_y = 0.6604f32;
+            if drop_arrow {
+                items.push(
+                    SceneItem::with_box("button", &balance.to_string(), [0.0741, row_y, 0.4852, 0.075])
+                        .with_state("secondary"),
+                );
+                items.push(
+                    SceneItem::with_box(
+                        "button",
+                        &(balance - cost).to_string(),
+                        [0.5593, row_y, 0.3667, 0.075],
+                    )
+                    .with_state("secondary"),
+                );
+            } else {
+                items.push(
+                    SceneItem::with_box("button", &balance.to_string(), [0.0741, row_y, 0.4148, 0.075])
+                        .with_state("secondary"),
+                );
+                items.push(
+                    SceneItem::with_box("button", "→", [0.4889, row_y, 0.1463, 0.075])
+                        .with_state("secondary"),
+                );
+                items.push(
+                    SceneItem::with_box(
+                        "button",
+                        &(balance - cost).to_string(),
+                        [0.6352, row_y, 0.2926, 0.075],
+                    )
+                    .with_state("secondary"),
+                );
+            }
+            items.push(SceneItem::with_box(
+                "text",
+                "次回以降表示しない",
+                [0.3574, 0.7708, 0.3148, 0.024],
+            ));
+            items.push(SceneItem::with_box(
+                "text",
+                "「メニュー>設定」からいつでも変更できます。",
+                [0.187, 0.8094, 0.6278, 0.025],
+            ));
+            items.push(
+                SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+                    .with_state("secondary"),
+            );
+            items.push(
+                SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+                    .with_state("primary"),
+            );
+
+            assert!(
+                check_training_tap(&items, "実行する", &r, &cat, &quote).allowed,
+                "masterdata fuzz failed on {name} / {} (wrap_opt={wrap_opt_parts}, wrap_line={wrap_line_parts}, hud={hud_mode}, drop_arrow={drop_arrow}, upg_tile={upgraded_tile})",
+                opt.label
+            );
+            transitions_checked += 1;
+
+            // Negative safety checks on a stratified subset (every 10th transition).
+            if idx % 10 == 0 {
+                // 1. Wrong post-debit balance
+                let mut bad_bal = items.clone();
+                bad_bal
+                    .iter_mut()
+                    .find(|i| i.kind == "button" && i.text == (balance - cost).to_string())
+                    .unwrap()
+                    .text = (balance - cost + 10).to_string();
+                assert!(!check_training_tap(&bad_bal, "実行する", &r, &cat, &quote).allowed);
+
+                // 2. Wrong fee cost
+                let mut bad_cost = items.clone();
+                bad_cost
+                    .iter_mut()
+                    .find(|i| i.kind == "text" && i.text == cost.to_string())
+                    .unwrap()
+                    .text = (cost + 10).to_string();
+                assert!(!check_training_tap(&bad_cost, "実行する", &r, &cat, &quote).allowed);
+
+                // 3. Wrong card tile
+                let mut bad_card = items.clone();
+                bad_card
+                    .iter_mut()
+                    .find(|i| i.kind == "tile")
+                    .unwrap()
+                    .text = "存在しないカード".into();
+                assert!(!check_training_tap(&bad_card, "実行する", &r, &cat, &quote).allowed);
+
+                // 4. Extra debit item
+                let mut extra_debit = items.clone();
+                extra_debit.push(SceneItem::with_box("text", "-99", [0.20, 0.05, 0.08, 0.02]));
+                assert!(!check_training_tap(&extra_debit, "実行する", &r, &cat, &quote).allowed);
+
+                // 5. Wrong effect text
+                let mut bad_eff = items.clone();
+                let first_chunk = &line_chunks[0][0];
+                bad_eff
+                    .iter_mut()
+                    .find(|i| i.kind == "text" && &i.text == first_chunk)
+                    .unwrap()
+                    .text = format!("{first_chunk}9");
+                assert!(!check_training_tap(&bad_eff, "実行する", &r, &cat, &quote).allowed);
+
+                negative_checks += 5;
+            }
+        }
+    }
+
+    assert!(cards_checked > 0 && transitions_checked > 0 && negative_checks > 0);
+    eprintln!(
+        "masterdata_fuzz: cards_checked={cards_checked}, transitions_checked={transitions_checked}, negative_checks={negative_checks}"
+    );
+}

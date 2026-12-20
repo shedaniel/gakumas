@@ -379,6 +379,8 @@ def provable_option(entry, prev_counts, step_or_next):
     if next_picks[index] != level + 1:
         return False
     opt = opts[index]
+    if sum(1 for o in opts if o.get("label") == opt.get("label")) != 1:
+        return False
     points = opt.get("points") or ()
     grow = opt.get("grow") or ()
     if not opt.get("label") or level >= len(points) or level >= len(grow) or not grow[level]:

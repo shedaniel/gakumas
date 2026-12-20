@@ -57,6 +57,9 @@ def analyse(runs: list[dict], lines) -> dict:
     groups = {k: Counter() for k in ("between", "setup", "play")}
     phases, inclusive, counts = Counter(), Counter(), Counter()
     deck_retries, item_retries, landscape = [], [], []
+    pre_start = start - runs[0]["started_at"]
+    first_seg_clocked_pre_start = False
+    tail_overrun = 0.0
     prev = start
     for i, run in enumerate(runs):
         a, b = max(start, run["started_at"]), run["updated_at"]
@@ -93,6 +96,10 @@ def analyse(runs: list[dict], lines) -> dict:
                 group = {"before the battle": "between", "produce tail": "between", "battle setup": "setup"}.get(label, "play")
                 if not current and label != "produce tail":
                     raise ValueError(f"Orphan {label} at {stamp(t)}")
+                if i == 0 and group == "between":
+                    first_seg_clocked_pre_start = True
+                if label == "produce tail" and t > b:
+                    tail_overrun += t - b
                 for key, value in stats.items():
                     if key in ("landed", "settle", "statuses", "choice"):
                         inclusive[key] += value
@@ -156,13 +163,14 @@ def analyse(runs: list[dict], lines) -> dict:
             phases[k] += seconds
     active = sum(s["active"] for s in segments_out)
     phases["outside_battles"] = active - sum(phases.values())
-    unclocked = active - sum(g["total"] for g in groups.values())
+    clocked_active = active + (pre_start if first_seg_clocked_pre_start else 0.0) + tail_overrun
+    unclocked = clocked_active - sum(g["total"] for g in groups.values())
     if min(unclocked, phases["outside_battles"]) < -.1:
         raise ValueError("Clock coverage exceeds active time")
     return dict(wall=end-start, active=active, gaps=end-start-active, segments=segments_out,
                 phases=phases, battles=battles, exclusive=groups, unclocked=unclocked,
                 inclusive=inclusive, counts=counts, deck_retries=deck_retries, item_retries=item_retries,
-                landscape=landscape, pre_start=start-runs[0]["started_at"])
+                landscape=landscape, pre_start=pre_start)
 
 
 def main():

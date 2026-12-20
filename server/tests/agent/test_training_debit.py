@@ -1119,3 +1119,267 @@ def test_superseded_training_choice_cancels_safely_on_resume(payment, monkeypatc
     assert asyncio.run(debit.plan(run, second, st, {"parsed": {}}))["planned_tap"] is None
     st.training_cancel_authorization = (second.ts, (c2.centre[0] + 0.05, c2.centre[1]))
     assert asyncio.run(debit.plan(run, second, st, {"parsed": {}}))["planned_tap"] is None
+
+
+def test_masterdata_fuzz_sense_logic_anomaly_and_negative_safety(monkeypatch):
+    """Fuzz Sense, Logic, and Anomaly cards from masterdata under OCR perturbations + safety negatives."""
+    from gk.agent import produce_guard
+    from gk.exam import customs
+
+    cat = customs.master_customs()
+    if len(cat) < 50:
+        pytest.skip("full master/customs.json not present")
+
+    # Parity check: cards with duplicate option labels (e.g. 切磋琢磨+ 成長追加) are rejected by provable_option.
+    dup_cards = [
+        (k, e)
+        for k, e in sorted(cat.items())
+        if k.endswith("+")
+        and e.get("upgrade") == 1
+        and any(
+            sum(1 for o2 in (e.get("options") or ()) if o2.get("label") == o.get("label")) > 1
+            for o in (e.get("options") or ())
+        )
+    ]
+    assert dup_cards, "expected duplicate-option-label cards in masterdata"
+    for _name, entry in dup_cards:
+        opts = entry["options"]
+        prev = [0] * len(opts)
+        for oi, opt in enumerate(opts):
+            if sum(1 for o2 in opts if o2.get("label") == opt.get("label")) > 1:
+                nxt = list(prev)
+                nxt[oi] = 1
+                assert debit.provable_option(entry, prev, nxt) is False
+
+    # Representative Sense, Logic, and Anomaly cards covering wrapped options, wrapped effects,
+    # blurred/missing HUD debit, arrow-less balance buttons, upgraded tile labels, and icons/pictograms.
+    targets = [
+        # Sense
+        ("ハイタッチ+", "パラメータ+"),
+        ("楽観的+", "パラメータ追加"),
+        ("アドリブ+", "集中追加"),
+        ("静かな意志+", "好調+"),
+        # Logic
+        ("ラブリーウインク+", "好印象分パラメータ+"),
+        ("オトメゴコロ+", "好印象+"),
+        ("止められない想い+", "好印象+"),
+        ("トキメキ+", "好印象+"),
+        # Anomaly
+        ("一歩+", "成長追加"),
+        ("一心不乱+", "温存+"),
+        ("一番高い星+", "成長変更"),
+        ("せーのでぱくっ！+", "全力値+"),
+    ]
+
+    def _split(s: str, parts: int, min_len: int) -> list[str]:
+        if parts <= 1 or len(s) < min_len:
+            return [s]
+        out = []
+        start = 0
+        for i in range(parts):
+            end = len(s) if i + 1 == parts else ((i + 1) * len(s)) // parts
+            chunk = s[start:end]
+            if not chunk or chunk.isdigit():
+                return [s]
+            out.append(chunk)
+            start = end
+        return out
+
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+    guard = produce_guard.ProduceGuard()
+    st = p.ProduceState(run_id="fuzz-py", idol="葛城リーリヤ【白線】", plan="ロジック")
+    st.campaign_origin = "fuzz-py"
+    st.final_visit_confirmed = True
+    st.week = st.total_weeks - 1
+    st.tokubetsu_selected_slot = [1, 1]
+
+    checked = 0
+    for idx, (card_name, opt_label) in enumerate(targets):
+        entry = cat.get(customs.fold(card_name))
+        if not entry:
+            continue
+        opts = entry["options"]
+        oi = next((i for i, o in enumerate(opts) if o["label"] == opt_label), None)
+        if oi is None:
+            continue
+        prev = [0] * len(opts)
+        nxt = list(prev)
+        nxt[oi] = 1
+        assert debit.provable_option(entry, prev, nxt) is True
+        var = next(v for v in entry["variants"] if list(v["picks"]) == nxt)
+        cost = opts[oi]["points"][0]
+        balance = cost + 200
+        st.deck = [card_name]
+        st.p_points = balance
+        step = next(s for s in p._training_steps(card_name, st) if s["next_picks"] == nxt)
+        st.tokubetsu_target_card = card_name
+        st.tokubetsu_target_option = opt_label
+        st.tokubetsu_pending_cost = step["cost"]
+        st.tokubetsu_pending_variant = step["record"]
+
+        base = card_name.removesuffix("+")
+        hud_mode = idx % 4
+        drop_arrow = idx % 3 == 0
+        upgraded_tile = idx % 2 == 0
+        add_icon = idx % 2 == 1
+        add_pictogram = idx % 3 == 1
+        wrap_opt = (2, 3, 1)[idx % 3]
+        wrap_eff = (3, 2, 1)[idx % 3]
+
+        els = []
+        if hud_mode == 0:
+            els.append({"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": f"-{cost} P", "state": "secondary"})
+        elif hud_mode == 1:
+            els.append({"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": f"*{cost}", "state": "secondary"})
+        elif hud_mode == 2:
+            els.append({"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": f"*{cost} P", "state": "secondary"})
+        els.append({"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"})
+        els.append({"kind": "text", "box": [0.4556, 0.0521, 0.1389, 0.0281], "text": "45/45"})
+        els.append({"kind": "text", "box": [0.5056, 0.0844, 0.1019, 0.0312], "text": str(balance)})
+        els.append({"kind": "text", "box": [0.0852, 0.2188, 0.8204, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"})
+
+        opt_frags = _split(opt_label, wrap_opt, wrap_opt * 2)
+        for fi, frag in enumerate(opt_frags):
+            els.append({"kind": "text", "box": [0.38, 0.252 + fi * 0.018, 0.24, 0.016], "text": frag})
+        els.append({"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": str(cost)})
+        els.append({"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"})
+        els.append({"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": card_name if upgraded_tile else base})
+        els.append({"kind": "text", "box": [0.2944, 0.4021, 0.34, 0.024], "text": card_name})
+        if add_icon:
+            els.append({"kind": "icon", "box": [0.3685, 0.424, 0.0981, 0.0854], "text": "@"})
+
+        line_chunks = [_split(l, wrap_eff, 15 if wrap_eff == 3 else 10) for l in var["lines"]]
+        total_rows = sum(len(c) for c in line_chunks)
+        step_y = min(0.022, 0.19 / max(total_rows, 1))
+        line_h = step_y * 0.82
+        y = 0.432
+        for li, chunks in enumerate(line_chunks):
+            for ci, chunk in enumerate(chunks):
+                if add_pictogram and li == 0 and ci == 0 and len(chunks) == 1:
+                    els.append({"kind": "text", "box": [0.360, y, 0.045, line_h], "text": "の"})
+                    x0 = 0.415
+                else:
+                    x0 = 0.360 if ci == 0 else 0.295
+                els.append({"kind": "text", "box": [x0, y, 0.48, line_h], "text": chunk})
+                y += step_y
+
+        flags = [f for f in entry.get("flags", ()) if f in var.get("flags", ())]
+        if "unique" in flags:
+            els.append({"kind": "text", "box": [0.2944, y + 0.002, 0.14, 0.016], "text": "重複不可"})
+        if "once" in flags:
+            els.append({"kind": "text", "box": [0.45, y + 0.002, 0.21, 0.016], "text": "レッスン中1回"})
+
+        row_y = 0.6604
+        if drop_arrow:
+            els.append({"kind": "button", "box": [0.0741, row_y, 0.4852, 0.075], "text": str(balance), "state": "secondary"})
+            els.append({"kind": "button", "box": [0.5593, row_y, 0.3667, 0.075], "text": str(balance - cost), "state": "secondary"})
+        else:
+            els.append({"kind": "button", "box": [0.0741, row_y, 0.4148, 0.075], "text": str(balance), "state": "secondary"})
+            els.append({"kind": "button", "box": [0.4889, row_y, 0.1463, 0.075], "text": "→", "state": "secondary"})
+            els.append({"kind": "button", "box": [0.6352, row_y, 0.2926, 0.075], "text": str(balance - cost), "state": "secondary"})
+        els.append({"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"})
+        els.append({"kind": "text", "box": [0.187, 0.8094, 0.6278, 0.025], "text": "「メニュー>設定」からいつでも変更できます。"})
+        els.append({"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"})
+        els.append({"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"})
+
+        view = p._as_view({"ts": 100.0 + idx, "elements": els})
+        btn = debit.verify(view, st, step, object())
+        assert btn is not None and btn.text == "実行する", f"verify failed on {card_name} / {opt_label}"
+
+        levels = ",".join(map(str, nxt))
+        reason = f"confirm verified training at {cost}P {card_name} {opt_label} {levels}"
+        st.training_execution = (view.ts, btn.centre, reason)
+        dec = guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)
+        assert dec["decision"] == "allow", f"guard denied {card_name} / {opt_label}"
+
+        # Negative safety checks: wrong cost, wrong balance, wrong card, wrong effect, extra debit.
+        first_chunk = line_chunks[0][0]
+        for mut in (
+            lambda v_els: [replace(e, text=str(cost + 10)) if e.kind == "text" and e.text == str(cost) else e for e in v_els],
+            lambda v_els: [replace(e, text=str(balance - cost + 10)) if e.kind == "button" and e.text == str(balance - cost) else e for e in v_els],
+            lambda v_els: [replace(e, text="存在しないカード") if e.tile_class == "card" else e for e in v_els],
+            lambda v_els: [replace(e, text=first_chunk + "9") if e.kind == "text" and e.text == first_chunk else e for e in v_els],
+            lambda v_els: [*v_els, p.El("text", (0.20, 0.05, 0.08, 0.02), "-99")],
+        ):
+            bad_v = replace(view, elements=mut(view.elements))
+            assert debit.verify(bad_v, st, step, object()) is None
+        checked += 1
+
+    assert checked >= 10
+
+
+def test_wait_produce_screen_timeout_and_birthday_commu_recovery(tmp_path):
+    """WAIT_PRODUCE_SCREEN_TIMEOUT_S is 25s and post-produce birthday commu recovers cleanly to Home."""
+    from gk.agent import produce_guard
+    from gk.agent.actions import Failed
+    from gk.agent.scene import El, View
+
+    assert p.WAIT_PRODUCE_SCREEN_TIMEOUT_S == 25.0
+
+    class _Run:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+            self.steps = []
+            self.tapped_at = 0.0
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            assert timeout == p.WAIT_PRODUCE_SCREEN_TIMEOUT_S
+            return self.views.pop(0)
+
+        async def tap(self, el, reason="", point=None):
+            self.taps.append((el.text, reason))
+            self.tapped_at += 1.0
+
+        async def step(self, text):
+            self.steps.append(text)
+
+        async def home(self):
+            raise Failed("no way home from 「篠澤広篠澤広誕生」")
+
+    guard = produce_guard.ProduceGuard()
+    st = p.ProduceState(run_id="bday", idol="葛城リーリヤ【白線】", plan="ロジック")
+    exc = Failed("no way home from 「篠澤広篠澤広誕生」")
+
+    # 1. Birthday commu with SKIP -> skip confirm modal -> verified plain Home.
+    commu_view = View([
+        El("text", (0.20, 0.45, 0.60, 0.04), "篠澤広誕生日"),
+        El("button", (0.82, 0.04, 0.14, 0.04), "SKIP", "dim"),
+    ], ts=10.0)
+    skip_modal = View([
+        El("dialog", (0.10, 0.30, 0.80, 0.40), "コミュスキップ確認"),
+        El("button", (0.55, 0.62, 0.30, 0.05), "スキップ", "primary"),
+        El("button", (0.15, 0.62, 0.30, 0.05), "キャンセル", "secondary"),
+    ], ts=11.0)
+    home_view = View([
+        El("button", (0.10, 0.88, 0.15, 0.08), "ホーム", "primary"),
+        El("button", (0.05, 0.72, 0.16, 0.05), "ミッション", "secondary"),
+        El("button", (0.60, 0.78, 0.32, 0.08), "プロデュース", "primary"),
+        El("text", (0.05, 0.90, 0.15, 0.04), "コミュ"),
+        El("text", (0.25, 0.90, 0.15, 0.04), "アイドル"),
+        El("text", (0.45, 0.90, 0.15, 0.04), "コンテスト"),
+        El("text", (0.65, 0.90, 0.15, 0.04), "ガシャ"),
+    ], ts=12.0)
+
+    run = _Run([commu_view, skip_modal, home_view])
+    outcome = asyncio.run(
+        p._recover_post_produce_commu_to_home(
+            run, guard=guard, state=st, data_dir=tmp_path, step_idx=99, exc=exc,
+        )
+    )
+    assert outcome["memory_generated"] is True
+    assert [t[0] for t in run.taps] == ["SKIP", "スキップ"]
+
+    # 2. Dangerous/spend screen during recovery must NEVER tap and must re-raise.
+    danger_view = View([
+        El("text", (0.20, 0.35, 0.60, 0.04), "有償ジュエル購入"),
+        El("button", (0.82, 0.04, 0.14, 0.04), "SKIP", "primary"),
+    ], ts=20.0)
+    run_bad = _Run([danger_view])
+    with pytest.raises(Failed, match="no way home"):
+        asyncio.run(
+            p._recover_post_produce_commu_to_home(
+                run_bad, guard=guard, state=st, data_dir=tmp_path, step_idx=99, exc=exc,
+            )
+        )
+    assert run_bad.taps == []

@@ -170,7 +170,6 @@ pub(crate) fn verified(
     let required = [
         ("button", "カスタマイズ実行確認"),
         ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
-        ("option", option.as_str()),
         ("text", "実行後"),
         ("text", title.as_str()),
         ("tile", base),
@@ -179,6 +178,7 @@ pub(crate) fn verified(
         ("button", "実行する"),
     ];
     let mut fields = required.map(|_| None);
+    let mut option_buttons = Vec::new();
     let mut nums = Vec::new();
     let mut effects = Vec::new();
     let mut preview_icons = Vec::new();
@@ -219,12 +219,15 @@ pub(crate) fn verified(
             } else {
                 label == text
             }) && (kind != "tile" || item.tile_class != "drink")
-                && (kind == item.kind
-                    || kind == "option" && matches!(item.kind.as_str(), "button" | "text"))
+                && kind == item.kind
         }) {
             if fields[i].replace(item).is_some() {
                 return false;
             }
+            continue;
+        }
+        if item.kind == "button" && text == option {
+            option_buttons.push(item);
             continue;
         }
         match (item.kind.as_str(), text.as_str()) {
@@ -281,7 +284,6 @@ pub(crate) fn verified(
     let [
         Some(header),
         Some(payment),
-        option_field,
         Some(result),
         Some(title),
         Some(tile),
@@ -292,16 +294,28 @@ pub(crate) fn verified(
     else {
         return false;
     };
-    let (opt_x0, opt_x1, opt_top_cy, opt_bot_cy) = if let Some(opt) = option_field {
+    let (mut opt_frags, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|(item, _)| {
+        let cy = item.centre()[1];
+        cy > payment.centre()[1] && cy < result.centre()[1]
+    });
+    effects = rest;
+    let (opt_x0, opt_x1, opt_top_cy, opt_bot_cy) = if !option_buttons.is_empty() {
+        if option_buttons.len() != 1 || !opt_frags.is_empty() {
+            return false;
+        }
+        let opt = option_buttons[0];
+        let [ox, _, ow, _] = opt.box_or_default();
+        let cy = opt.centre()[1];
+        (ox, ox + ow, cy, cy)
+    } else if opt_frags.len() == 1 {
+        if opt_frags[0].1 != option {
+            return false;
+        }
+        let opt = opt_frags[0].0;
         let [ox, _, ow, _] = opt.box_or_default();
         let cy = opt.centre()[1];
         (ox, ox + ow, cy, cy)
     } else {
-        let (mut opt_frags, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|(item, _)| {
-            let cy = item.centre()[1];
-            cy > payment.centre()[1] && cy < result.centre()[1]
-        });
-        effects = rest;
         if !(2..=3).contains(&opt_frags.len()) {
             return false;
         }

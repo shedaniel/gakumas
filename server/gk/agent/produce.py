@@ -11216,6 +11216,7 @@ SETTLE_FAST_S = 0.18
 SETTLE_MODERATE_S = 0.45
 SETTLE_SETUP_TRANSITION_S = 0.85
 SETUP_NEXT_TRANSITION_WAIT_S = 4.5
+WAIT_PRODUCE_SCREEN_TIMEOUT_S = 25.0  # normal commus, 3-stat rank-ups & concerts take 13–22s
 _SETUP_WIZARD_ADVANCE_STEPS: tuple[str, ...] = ("step1_idol", "step2_support", "step3_memory")
 
 
@@ -12529,6 +12530,114 @@ def _is_post_produce_memory_screen(v: View, report: Mapping[str, Any]) -> bool:
     )
 
 
+async def _recover_post_produce_commu_to_home(
+    r: Run,
+    *,
+    guard: produce_guard.ProduceGuard,
+    state: ProduceState,
+    data_dir: Path,
+    step_idx: int,
+    exc: Exception,
+) -> dict[str, Any]:
+    """Recover from an auto-launched post-produce commu (e.g. idol birthday) to verified plain Home.
+
+    Invoked only when `memory_finish.run_auto_memory` already tapped `完了する` and `r.home()`
+    failed with `no way home from ...`. Never taps on dangerous or spend/currency screens, and
+    re-raises `exc` unless verified plain Home (no active `プロデュース中`) is reached.
+    """
+    from gk.agent.actions import Failed
+
+    waits = 0
+    for _ in range(8):
+        v = await r.scene(what="post-produce return-to-Home screen", timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
+        if v.is_home and not v.dialog:
+            active_btn, plain_btn = _find_home_produce_controls(v)
+            if active_btn is None and plain_btn is not None:
+                await r.step(
+                    f"step {step_idx}: recovered post-produce commu to Home ({plain_btn.text!r})"
+                )
+                return {
+                    "memory_generated": True,
+                    "summary": f"recovered post-produce commu to Home ({plain_btn.text!r})",
+                }
+            raise exc
+        if guard.classify(v).dangerous or _has_spend_or_currency_terms(v):
+            raise exc
+
+        ctrl: El | None = None
+        if v.dialog:
+            ctrl = next(
+                (
+                    b
+                    for b in v.dialog_buttons()
+                    if _clean(b.text) in ("スキップ", "OK", "閉じる")
+                ),
+                None,
+            )
+        if ctrl is None:
+            story_ctrls = [e for e in v.elements if _is_story_dialogue_control(e)]
+            ctrl = next(
+                (
+                    e
+                    for e in story_ctrls
+                    if _clean(e.text).upper() in ("SKIP", "DSKIP") or "スキップ" in _clean(e.text)
+                ),
+                story_ctrls[0] if story_ctrls else None,
+            )
+        if ctrl is None:
+            ctrl = _find_tap_to_next_el(v)
+        if ctrl is None:
+            ctrl = next(
+                (
+                    e
+                    for e in v.all("button")
+                    if e.state != "dim" and _clean(e.text) in ("閉じる", "次へ", "完了する")
+                ),
+                None,
+            )
+        if ctrl is not None:
+            waits = 0
+            await guarded_tap(
+                r,
+                guard,
+                v,
+                ctrl,
+                f"skip post-produce commu ({v.name})",
+                state=state,
+                data_dir=data_dir,
+            )
+            continue
+
+        joined = _clean(" ".join(_all_texts(v))).upper()
+        is_commu_or_fade = (
+            not v.elements
+            or _is_loading_or_transition_scene(v)
+            or any(tok in joined for tok in ("誕生", "バースデー", "BIRTHDAY"))
+        )
+        if is_commu_or_fade and waits < 3:
+            waits += 1
+            _align_poll_ts(r, v)
+            await nap(r, 0.8)
+            continue
+
+        try:
+            home_v = await r.home()
+        except Failed:
+            raise exc
+        if home_v.is_home and not home_v.dialog:
+            active_btn, plain_btn = _find_home_produce_controls(home_v)
+            if active_btn is None and plain_btn is not None:
+                await r.step(
+                    f"step {step_idx}: recovered post-produce commu via home() ({plain_btn.text!r})"
+                )
+                return {
+                    "memory_generated": True,
+                    "summary": f"recovered post-produce commu to Home ({plain_btn.text!r})",
+                }
+        raise exc
+    raise exc
+
+
 _REROLL_CANCEL_LABELS: frozenset[str] = frozenset({
     "キャンセル",
     "Xキャンセル",
@@ -12967,7 +13076,7 @@ async def produce_play(r: Run) -> str:
         except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
             return f"stopped safely: shop verification failed ({exc})"
     elif lesson_id:
-        first_view = await r.scene(what="verify interrupted lesson")
+        first_view = await r.scene(what="verify interrupted lesson", timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
         if _interrupted_inventory_close(first_view):
             if not _resume_stopped_lesson(data_dir, state, lesson_id) or not state.campaign_origin:
                 return "stopped safely: no matching interrupted campaign for the inventory"
@@ -12980,7 +13089,8 @@ async def produce_play(r: Run) -> str:
             if dry_run:
                 return "dry_run: verified open lesson inventory"
             first_view = await r.scene(lambda v: inspect_produce_screen(v, guard=guard).kind == "lesson_or_exam",
-                                       what="underlying lesson after inventory")
+                                       what="underlying lesson after inventory",
+                                       timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
         first_info = inspect_produce_screen(first_view, guard=guard)
         reward = first_view if first_info.kind == "popup_reward" and "stat_gain" in first_info.cues else None
         if reward is None and (first_info.kind != "lesson_or_exam" or not _parse_battle_mode(first_view, state)[0]):
@@ -12990,7 +13100,7 @@ async def produce_play(r: Run) -> str:
     elif campaign_id or not dry_run:
         # Check an interrupted shop before writing a segment. A failed preflight must never
         # supersede the real checkpoint or turn into a new Week 1.
-        first_view = await r.scene(what="verify entry screen")
+        first_view = await r.scene(what="verify entry screen", timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
         if supervised_live and not campaign_id:
             from gk.agent import day_reset
             if supervised.challenge_explanation(first_view):
@@ -13282,7 +13392,7 @@ async def produce_play(r: Run) -> str:
                                         and not _is_loading_or_transition_scene(v)
                                     ),
                                     "post-retry produce screen",
-                                    timeout=15.0,
+                                    timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S,
                                 )
                             except (Failed, TimeoutError, StopAsyncIteration) as exc:
                                 raise ValueError(f"post-retry produce screen timed out ({exc})") from exc
@@ -13486,7 +13596,7 @@ async def produce_play(r: Run) -> str:
             elif step_idx == 1 and first_view is not None:
                 v = first_view
             else:
-                v = await r.scene(what="produce screen")
+                v = await r.scene(what="produce screen", timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
             if supervised_live and supervised.final_setup(v):
                 def fresh_recorded_setup(observation):
                     raw = getattr(r.service, "scene_raw", {}) or {}
@@ -13978,17 +14088,30 @@ async def produce_play(r: Run) -> str:
                     return f"produce complete (memory pending): rank {rank_str}, score {score_str} ({steps_taken} steps)"
 
                 from gk.agent import memory_finish
+                from gk.agent.actions import Failed
 
                 await r.step(f"step {step_idx}: auto-chaining produce-memory (mode={memory_mode})")
-                mem_outcome = await memory_finish.run_auto_memory(
-                    r,
-                    initial_view=v,
-                    mode=memory_mode,
-                    photo_index=6,
-                    guard=guard,
-                    state=state,
-                    data_dir=data_dir,
-                )
+                try:
+                    mem_outcome = await memory_finish.run_auto_memory(
+                        r,
+                        initial_view=v,
+                        mode=memory_mode,
+                        photo_index=6,
+                        guard=guard,
+                        state=state,
+                        data_dir=data_dir,
+                    )
+                except Failed as exc:
+                    if "no way home from" not in str(exc):
+                        raise
+                    mem_outcome = await _recover_post_produce_commu_to_home(
+                        r,
+                        guard=guard,
+                        state=state,
+                        data_dir=data_dir,
+                        step_idx=step_idx,
+                        exc=exc,
+                    )
                 if mem_outcome.get("memory_generated"):
                     state.memory_generated = True
                 state.status = "done"
