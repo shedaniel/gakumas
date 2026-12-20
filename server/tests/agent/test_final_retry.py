@@ -439,3 +439,60 @@ def test_passing_final_ranking_without_pass_label_and_extra_turn_schedule():
     # Negative: bogus turn 13 with wrong type/mult is rejected.
     bad_plays = plays[:-1] + [{"turn": 13, "turns_left": 1, "type": "vo", "mult": 1062, "play": "ふれあい+"}]
     assert retry._verified_final_schedule(opening, opening, bad_plays) is False
+
+
+def test_exact_limit_opening_scan_and_leading_one_mult_ocr_allow_retry(monkeypatch, tmp_path):
+    """A 28-card opening scan that hit `stop=limit` after observing all 28/28 cards across all
+    exact zone counts must not block `final_retry.capture`, and a single leading-`1` HUD OCR
+    glitch on a `<1000%` turn (`651` -> `1651`) must still verify in `_verified_final_schedule`."""
+    from gk.agent import pile_scan
+
+    zones = {"手札": ["存在感+"], "山札": ["笑顔の基本"] * 22, "捨札": [], "除外": ["セリフの基本"] * 5}
+    deck = [c for z in pile_scan.ZONES for c in zones[z]]
+    counts = {z: len(v) for z, v in zones.items()}
+    exact_limit = dict(
+        pile_scan.evidence(dict(zones, counts=counts), 28, 33, False),
+        zones=zones, turn_at_scan=1, opening=True, source="piles",
+    )
+    assert exact_limit["stop"] == "limit" and not exact_limit["complete"]
+    st = setup(deck=deck, deck_read=exact_limit)
+    assert st.retry_context and st.retry_context["restriction"] is None
+
+    # Truly incomplete scan (27/28) remains blocked.
+    short_limit = dict(exact_limit, observed_count=27, observed={**counts, "山札": 19})
+    st_short = setup(deck=deck, deck_read=short_limit)
+    assert st_short.retry_context and st_short.retry_context["restriction"] == "incomplete opening deck scan"
+
+    # Leading-`1` HUD OCR glitch (`651` -> `1651`) accepted when it cannot collide with another type.
+    turns = ["vi", "vi", "vi", "vo", "vi", "da", "da", "da", "vo", "vo", "da", "vi"]
+    mults = {"vo": 6.51, "da": 9.18, "vi": 18.23}
+    opening = {"turns": turns, "from_turn": 1, "mults": mults}
+    plays = [
+        {"turn": t, "turns_left": 13 - t, "type": turns[t - 1],
+         "mult": 1651 if t == 9 else round(100 * mults[turns[t - 1]]), "play": "存在感+"}
+        for t in range(1, 13)
+    ]
+    assert retry._verified_final_schedule(opening, opening, plays) is True
+    # Colliding or arbitrary wrong mult is still rejected.
+    bad_mult = [dict(p, mult=918) if p["turn"] == 9 else p for p in plays]
+    assert retry._verified_final_schedule(opening, opening, bad_mult) is False
+
+    # Merged `1st <score>Pt <name>` row still verifies clipped 6th place (`rank == 6`).
+    merged_sixth = _view(
+        _el("text", "不合格", .05, .10),
+        _el("text", "1st 392,082Pt 紫雲 清夏", .05, .22, .60, .06),
+        _el("text", "256,296pt", .29, .34, .20, .04),
+        _el("text", "3rd 150,109Pt 篠澤広", .05, .45, .60, .06),
+        _el("text", "赤羽カオリ fth 129,523 pt", .05, .56, .60, .06),
+        _el("text", "5th", .05, .66, .12, .05),
+        _el("text", "春野 しおり 110,534Pt", .25, .66, .55, .05),
+        _el("text", "葛城リーリヤ", .08, .77, .30, .05),
+        _el("button", "ログ", .71, .77, .20, .05, state="dim"),
+        _el("button", "再挑戦", .08, .86, .19, .05, state="secondary"),
+        _el("button", "次へ", .42, .87, .30, .05, state="primary"),
+        _el("text", retry.FREE, .06, .80),
+        ts=time.time(),
+    )
+    obs = retry._ranking(merged_sixth, {"character": "葛城リーリヤ", "outcome": "不合格", "stats": [754, 1090, 2655]})
+    assert obs is not None and obs["rank"] == 6 and obs["score"] is None
+    assert obs["rivals"] == [392082, 256296, 150109, 129523, 110534]

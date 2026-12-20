@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import time
 
-from gk.agent import road
+from gk.agent import pile_scan, road
 from gk.agent.produce_guard import GuardBlocked
 from gk.agent.scene import View, norm
 from gk.exam import _rust, produce_master, resolve, sim
@@ -91,18 +91,16 @@ def _sixth_below_rivals(view, names, log, rivals):
         return False
     places = set()
     for e in view.elements:
-        matched = re.fullmatch(r"([1-6])(?:st|nd|rd|th|位)", norm(e.text).lower())
-        if not matched:
-            continue
-        rank = int(matched[1])
-        if rank == 6:
-            if abs(e.centre[1]-log.centre[1]) > max(e.box[3],log.box[3]):
-                return False
-        else:
-            y, h, _ = scores[rank-1]
-            if abs(e.centre[1]-y) > (h+e.box[3])/2:
-                return False
-        places.add(rank)
+        for matched in re.finditer(r"(?<![0-9a-z])([1-6])(?:st|nd|rd|th|位)(?![a-z])", norm(e.text).lower()):
+            rank = int(matched[1])
+            if rank == 6:
+                if abs(e.centre[1]-log.centre[1]) > max(e.box[3],log.box[3]):
+                    return False
+            else:
+                y, h, _ = scores[rank-1]
+                if abs(e.centre[1]-y) > (h+e.box[3])/2:
+                    return False
+            places.add(rank)
     return {1, 5}.issubset(places)
 
 
@@ -273,7 +271,7 @@ def capture(state, stage, result, started):
         restriction = "extension lacks per-copy training"
     elif cfg["rules"].get("partial"):
         restriction = "incomplete final rules"
-    elif cfg.get("deck_read") and not (cfg["deck_read"].get("opening") and cfg["deck_read"].get("complete")):
+    elif cfg.get("deck_read") and not pile_scan.verified_opening_read(cfg["deck_read"], cfg.get("deck")):
         restriction = "incomplete opening deck scan"
     # The compiled opening rules already include the Challenge passives.
     cfg.pop("challenge_items", None)
@@ -483,9 +481,14 @@ def _verified_final_schedule(opening, current, plays):
         last = turn
         prev_left = turns_left
         kind = original[min(turn - 1, len(original) - 1)]
+        want_mult = round(100 * opening["mults"][kind])
+        other_mults = {round(100 * v) for k, v in opening["mults"].items() if k != kind}
+        mult = play.get("mult")
+        mult_ok = (mult == want_mult
+                   or (want_mult < 1000 and mult == want_mult + 1000 and mult not in other_mults))
         if (not play.get("play") or play.get("type") != kind
                 or turns_left != len(original) + 1 + extra - turn
-                or play.get("mult") != round(100 * opening["mults"][kind])):
+                or not mult_ok):
             return False
         missing.discard(turn)
     return not missing
@@ -508,8 +511,7 @@ def linked_opening(data, state, trace, current, scope):
         saved = opening["saved"]
         report = opening["deck_read"]
         if (opening["stage_key"] != "produce-final" or opening["idol"] != state.idol
-                or opening["from_turn"]!=1 or not report["opening"] or not report["complete"]
-                or report["observed_count"]!=report["tab_count"] or report["tab_count"]!=len(opening["deck"])
+                or opening["from_turn"]!=1 or not pile_scan.verified_opening_read(report, opening["deck"])
                 or opening["mults"]!=current["mults"]
                 or opening.get("challenge")!=current.get("challenge")):
             return None

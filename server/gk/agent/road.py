@@ -2486,9 +2486,10 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
             at = pile_scan.scroll_anchor(v, (W, H))
             await _scroll_piles_top(r, at)
     is_adb = _is_adb(r)
-    # A large deck can outgrow the former 8/10-scroll budgets. One page per card and one
-    # per header is a generous bound. A repeated page normally ends the pass much earlier.
-    limit = min(48, max(10, (tab_count or 24) + len(pile_scan.ZONES)))
+    # A large deck (28+ cards, especially with multi-line custom descriptions) can take more
+    # than 1 scroll per card at 6–8 notches. Give generous headroom so `to_end=True` reaches
+    # the repeated footer (`stop="repeat"`, `complete=True`) instead of hitting `stop="limit"`.
+    limit = min(72, max(12, int((tab_count or 24) * 1.5) + len(pile_scan.ZONES) + 4))
     first_notches = 6 if is_adb else 8
     pages: list[list[dict]] = []
     attempts = []

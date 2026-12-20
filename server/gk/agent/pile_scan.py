@@ -155,6 +155,42 @@ def evidence(piles: dict, tab: int | None, pages: int, repeated: bool) -> dict:
                 observed_count=total, tab_count=tab, complete=exact and repeated)
 
 
+def verified_opening_read(report: dict | None, deck: list[str] | None) -> bool:
+    """Whether an opening pile scan accounted for every card in `deck` across all zones.
+
+    Normally `report["complete"]` is True (exact counts + observed footer repeat). When a
+    large deck hits the scroll limit right after reading the final card (`stop == "limit"`),
+    an opening `piles` scan is still verified if `tab_count == observed_count == len(deck)`,
+    every zone header count matches its observed count, and any recorded zone cards match
+    the `deck` multiset.
+    """
+    if not isinstance(report, dict) or not report.get("opening") or not deck:
+        return False
+    if report.get("complete"):
+        tab = report.get("tab_count")
+        obs = report.get("observed_count")
+        return (tab is None or tab == len(deck)) and (obs is None or obs == len(deck))
+    if report.get("source") != "piles" or report.get("turn_at_scan") != 1:
+        return False
+    counts = report.get("counts")
+    observed = report.get("observed")
+    if (not isinstance(counts, dict) or not isinstance(observed, dict)
+            or report.get("tab_count") != len(deck)
+            or report.get("observed_count") != len(deck)
+            or sum(counts.values()) != len(deck)
+            or sum(observed.values()) != len(deck)
+            or any(counts.get(z, 0) != observed.get(z, 0) for z in ZONES)):
+        return False
+    zones = report.get("zones")
+    if isinstance(zones, dict):
+        if any(len(zones.get(z) or ()) != observed.get(z, 0) for z in ZONES):
+            return False
+        scanned = [n for z in ZONES for n in (zones.get(z) or ())]
+        if Counter(scanned) != Counter(deck):
+            return False
+    return True
+
+
 def quality(report: dict) -> tuple:
     """Prefer verified completion, then avoid overcounts, then use the fullest single pass."""
     seen, counts = report["observed"], report["counts"]

@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from gk.agent import final_retry as retry
+from gk.agent import final_retry as retry, pile_scan
 
 
 async def recover(run, root, state, source, first, guard):
@@ -14,9 +14,11 @@ async def recover(run, root, state, source, first, guard):
     rows = saved["history"]
     last = rows[-1]
     if not last.get("final_retry"):
-        if (last.get("screen") == "exam_ranking" and last.get("reason") == "unverified final ranking"
-                and rows[-2].get("screen") == "lesson_or_exam"):
-            return await _passing_read(run, root, state, saved, first, guard)
+        if (last.get("screen") == "exam_ranking" and rows[-2].get("screen") == "lesson_or_exam"):
+            if last.get("reason") == "unverified final ranking":
+                return await _passing_read(run, root, state, saved, first, guard)
+            if last.get("reason") == "incomplete opening deck scan":
+                return await _archived_review_read(run, root, state, saved, first, guard)
         return first
     review = last["final_retry"]
     if (last.get("planned_tap") or last.get("screen")!="exam_ranking" or len(rows)<2
@@ -37,7 +39,7 @@ async def recover(run, root, state, source, first, guard):
             continue
         terminal=json.loads(raw[-1])
         if (terminal.get("kind")=="final" and saved["started_at"]<=terminal["t"]<=saved["updated_at"]
-                and terminal.get("turn")==12 and terminal.get("result")=="不合格"
+                and 12 <= (terminal.get("turn") or 0) <= 16 and terminal.get("result")=="不合格"
                 and terminal.get("rivals")==review["observed"]["rivals"]):
             linked.append(path.name)
     if len(linked)!=1:
@@ -171,6 +173,10 @@ def _final_archive(root, segment):
 
 
 def passing_review(root, state, saved):
+    return archived_review(root, state, saved, allow_failed=False)
+
+
+def archived_review(root, state, saved, *, allow_failed=False):
     from collections import Counter
 
     source = saved["run_id"]
@@ -202,9 +208,13 @@ def passing_review(root, state, saved):
         if (i and row.get("mult") is None and combined[i-1].get("mult") is not None
                 and all(combined[i-1].get(k) == row.get(k) for k in ("turn", "type", "turns_left"))):
             row["mult"] = combined[i-1]["mult"]
+    result = terminal.get("result")
+    valid_outcome = (
+        (result == "合格" and 1 <= (terminal.get("rank") or 0) <= 3 and bool(terminal.get("score")))
+        or (allow_failed and result == "不合格" and 3 <= len(terminal.get("rivals") or ()) <= 5)
+    )
     if (terminal.get("kind") != "final" or not combined or terminal["turn"] != combined[-1]["turn"]
-            or not 12 <= terminal["turn"] <= 16 or terminal["result"] != "合格"
-            or not 1 <= terminal["rank"] <= 3 or not terminal.get("score")
+            or not 12 <= terminal["turn"] <= 16 or not valid_outcome
             or not saved["started_at"] <= terminal["t"] <= saved["updated_at"]
             or cfg["idol"] != current["idol"] or cfg["mults"] != current["mults"]
             or cfg["challenge"] != current["challenge"] or cfg["turns"] != current["turns"]
@@ -222,7 +232,7 @@ def passing_review(root, state, saved):
         raise ValueError("unverified initial hand")
     # Never infer a permanent opening inventory from a later in-battle scan.
     zones = read["zones"]
-    if (not read["complete"] or read["tab_count"] != len(cfg["deck"])
+    if (not pile_scan.verified_opening_read(read, cfg["deck"])
             or Counter(zones["手札"]) != Counter(hand)
             or {k: len(v) for k, v in zones.items()} != read["counts"]
             or Counter(n for zone in zones.values() for n in zone) != Counter(cfg["deck"])):
@@ -231,10 +241,12 @@ def passing_review(root, state, saved):
     if records != {name:(r["variant"],r["slot"]) for name,r in state.custom_receipts.items()}:
         raise ValueError("training records changed")
     state.last_battle_spec = saved["last_battle_spec"]
-    retry.capture(state, cfg, {"is_lesson":False,"outcome":"合格"}, before["started_at"])
+    retry.capture(state, cfg, {"is_lesson":False,"outcome":result}, before["started_at"])
     if not state.retry_context or state.retry_context.get("restriction"):
         raise ValueError("unverified retry setup")
-    state.retry_context["passing_trace"] = terminal
+    if result == "合格":
+        state.retry_context["passing_trace"] = terminal
+    return terminal
 
 
 async def _passing_read(run, root, state, saved, first, guard):
@@ -245,4 +257,19 @@ async def _passing_read(run, root, state, saved, first, guard):
                 or (retry._payment(view) or {}).get("currency") != "free"
                 or not retry._ranking(view, state.retry_context)):
             raise ValueError("passing result or retry terms changed")
+    return later
+
+
+async def _archived_review_read(run, root, state, saved, first, guard):
+    terminal = archived_review(root, state, saved, allow_failed=True)
+    later = await run.scene(lambda v: v.ts > first.ts, "verify final ranking and free retry", timeout=18)
+    for view in (first, later):
+        if (guard.classify(view).dangerous or not retry._control(view, False)
+                or (retry._payment(view) or {}).get("currency") != "free"):
+            raise ValueError("final result or retry terms changed")
+        obs = retry._ranking(view, state.retry_context)
+        if not obs:
+            raise ValueError("final result or retry terms changed")
+        if terminal["result"] == "不合格" and (obs["rank"] <= 3 or obs["rivals"] != terminal["rivals"]):
+            raise ValueError("failed ranking not corroborated")
     return later

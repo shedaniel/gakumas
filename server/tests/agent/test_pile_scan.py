@@ -212,3 +212,58 @@ def test_inventory_modal_tolerates_dropped_katakana_in_title_and_card_tab():
         assert 200 <= anchor[0] <= 350 and 100 <= anchor[1] <= 750
         close = produce._interrupted_inventory_close(view)
         assert close is not None and close.text == "閉じる"
+
+
+def test_verified_opening_read_accepts_exact_limit_scan_and_rejects_partial():
+    zones = {"手札": ["A", "B", "C"], "山札": ["D"] * 20, "捨札": [], "除外": ["X"] * 5}
+    deck = [c for z in pile_scan.ZONES for c in zones[z]]
+    counts = {z: len(v) for z, v in zones.items()}
+    report = dict(
+        pile_scan.evidence(dict(zones, counts=counts), 28, 33, False),
+        zones=zones, turn_at_scan=1, opening=True, source="piles",
+    )
+    assert report["stop"] == "limit" and not report["complete"]
+    assert pile_scan.verified_opening_read(report, deck) is True
+    # Reject genuinely incomplete, mismatched multiset, non-opening, or non-piles scans.
+    assert pile_scan.verified_opening_read(dict(report, observed_count=27), deck) is False
+    assert pile_scan.verified_opening_read(dict(report, tab_count=29), deck) is False
+    assert pile_scan.verified_opening_read(dict(report, opening=False), deck) is False
+    assert pile_scan.verified_opening_read(dict(report, turn_at_scan=2), deck) is False
+    assert pile_scan.verified_opening_read(dict(report, source="tracked"), deck) is False
+    assert pile_scan.verified_opening_read(report, ["Z", *deck[1:]]) is False
+
+
+def test_read_piles_gives_28_card_deck_scroll_headroom(monkeypatch):
+    panel = View([El("text", (.1, .02, .45, .06), "所持スキルカード"),
+                  El("button", (.08, .8, .4, .06), "スキルカード(28)")], 0)
+    names = [f"カード{n}" for n in range(28)]
+    seen_limits = []
+
+    async def fake_popups(r, scrolls, at, **kw):
+        seen_limits.append(scrolls)
+        line = lambda text, y: {"text": text, "box": (135, round(y * 960), 162, 29)}
+        pages = []
+        for i in range(14):
+            rows = [line(names[2 * i], .3), line(names[2 * i + 1], .5)]
+            if i == 0:
+                rows.insert(0, line("手札(3)", .2))
+            if i == 1:
+                rows = [line(names[2], .25), line("山札(20)", .4), line(names[3], .55)]
+            if i == 11:
+                rows = [line(names[22], .22), line("捨札(0)", .35), line("除外(5)", .45), line(names[23], .6)]
+            pages.append(rows)
+        pages.append(list(pages[-1]))
+        return pages
+
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda f: (110, 800))
+    monkeypatch.setattr(road, "nap", lambda *args: asyncio.sleep(0))
+    monkeypatch.setattr(road, "read_popup_texts", fake_popups)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=np.zeros((960, 540, 3), np.uint8)),
+        scene=lambda *args, **kw: asyncio.sleep(0, result=panel),
+        tap=lambda *args: asyncio.sleep(0), poke=lambda *args: asyncio.sleep(0),
+        wheel=lambda *args: asyncio.sleep(0),
+    )
+    piles = asyncio.run(road.read_piles(r, names, []))
+    assert seen_limits == [50]
+    assert piles["deck_read"]["complete"] is True
