@@ -4834,6 +4834,15 @@ def _week_pick_selection_evidence(
     return None, partial_badge, has_tooltip
 
 
+def _is_skip_control_text(text: str) -> bool:
+    """True for `SKIP`, 1-char icon-prefixed `dSKIP`/`>SKIP`, or `スキップ`."""
+    ct = _clean(text)
+    if not ct:
+        return False
+    u = ct.upper()
+    return u == "SKIP" or (len(u) == 5 and u.endswith("SKIP")) or "スキップ" in ct
+
+
 def _is_story_dialogue_control(e: El) -> bool:
     """True for story fast-forward/skip pills along the top or bottom bar (often tagged `dim`)."""
     if e.kind not in ("button", "text", "icon"):
@@ -4842,9 +4851,7 @@ def _is_story_dialogue_control(e: El) -> bool:
     if not (cy >= 0.85 or cy <= 0.15):
         return False
     ct = _clean(e.text)
-    return bool(ct) and (
-        "早送り" in ct or ct == "早送" or ct.upper() in ("SKIP", "DSKIP") or "スキップ" in ct
-    )
+    return bool(ct) and ("早送り" in ct or ct == "早送" or _is_skip_control_text(ct))
 
 
 def _anchored_dialogue_control(v: View, tap: Mapping[str, Any]) -> bool:
@@ -12577,11 +12584,7 @@ async def _recover_post_produce_commu_to_home(
         if ctrl is None:
             story_ctrls = [e for e in v.elements if _is_story_dialogue_control(e)]
             ctrl = next(
-                (
-                    e
-                    for e in story_ctrls
-                    if _clean(e.text).upper() in ("SKIP", "DSKIP") or "スキップ" in _clean(e.text)
-                ),
+                (e for e in story_ctrls if _is_skip_control_text(e.text)),
                 story_ctrls[0] if story_ctrls else None,
             )
         if ctrl is None:

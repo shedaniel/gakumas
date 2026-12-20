@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from gk.agent import actions
 from gk.agent.scene import El, View
@@ -24,6 +26,7 @@ class _FakeService:
         self.region = SimpleNamespace(x=0, y=0, w=540, h=960)
         self._grabber = self
         self.read_requests = 0
+        self.sent: list[dict] = []
 
     @property
     def grabber(self):
@@ -41,7 +44,8 @@ class _FakeService:
             return f[y:y + h, x:x + w]
         return f
 
-    async def send(self, _text: str) -> bool:
+    async def send(self, text: str) -> bool:
+        self.sent.append(json.loads(text))
         return True
 
     async def publish_run(self, _r) -> None:
@@ -168,3 +172,79 @@ def test_scene_skips_repeat_ocr_on_identical_frame_until_frame_changes(monkeypat
     got = asyncio.run(run.scene(want=lambda v: v.find("開始") is not None, what="start", timeout=2.0))
     assert got.find("開始") is not None
     assert svc.read_requests == 2
+
+
+def _birthday_commu_elements() -> list[El]:
+    """Exact live elements from captured `篠澤広誕生日` auto-launched commu (`after_home_scene.json`)."""
+    return [
+        El("button", (0.0556, 0.7083, 0.3926, 0.0333), "広", "dim"),
+        El("button", (0.787, 0.9177, 0.1759, 0.0396), "早送り", "dim"),
+        El("text", (0.1222, 0.0302, 0.0815, 0.0187), "篠澤広"),
+        El("text", (0.1222, 0.05, 0.1611, 0.025), "篠澤広誕生"),
+        El("text", (0.1037, 0.7625, 0.2204, 0.0281), "もう、限界…"),
+        El("text", (0.2481, 0.926, 0.1167, 0.0229), "dSKIP"),
+        El("text", (0.6444, 0.9292, 0.0981, 0.0177), "AUTO"),
+    ]
+
+
+def _home_view() -> View:
+    return View(
+        [
+            El("button", (0.62, 0.84, 0.32, 0.08), "プロデュース", "primary"),
+            El("text", (0.06, 0.28, 0.14, 0.03), "ミッション"),
+            El("text", (0.06, 0.38, 0.14, 0.03), "プレゼント"),
+        ],
+        0.0,
+    )
+
+
+def test_home_skips_auto_launched_birthday_commu_and_confirms_dialog(monkeypatch):
+    ui = np.full((960, 540, 3), 120, dtype=np.uint8)
+    commu_view = View(_birthday_commu_elements(), 0.0)
+    confirm_dialog = View(
+        [
+            El("dialog", (0.1, 0.36, 0.8, 0.24), "スキップ確認"),
+            El("text", (0.18, 0.44, 0.64, 0.05), "コミュをスキップしますか？"),
+            El("button", (0.16, 0.53, 0.3, 0.05), "キャンセル", "secondary"),
+            El("button", (0.54, 0.53, 0.3, 0.05), "OK", "primary"),
+        ],
+        0.0,
+    )
+    home_view = _home_view()
+
+    monkeypatch.setattr(actions, "SETTLE_AFTER_TAP", 0.0)
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "0")
+
+    svc = _FakeService([ui], [commu_view, confirm_dialog, home_view])
+    run = _make_run(svc)
+
+    got = asyncio.run(run.home())
+    assert got.is_home
+
+    taps = [m["payload"] for m in svc.sent if m.get("topic") == "input" and m["payload"].get("kind") == "tap"]
+    assert len(taps) == 2
+    skip_el = next(e for e in _birthday_commu_elements() if e.text == "dSKIP")
+    ok_el = next(e for e in confirm_dialog.elements if e.text == "OK")
+    assert taps[0]["x"] == pytest.approx(skip_el.centre[0], abs=1e-4)
+    assert taps[0]["y"] == pytest.approx(skip_el.centre[1], abs=1e-4)
+    assert taps[1]["x"] == pytest.approx(ok_el.centre[0], abs=1e-4)
+    assert taps[1]["y"] == pytest.approx(ok_el.centre[1], abs=1e-4)
+
+
+@pytest.mark.parametrize("forbidden_cue", ["中間まで", "最終まで", "リタイア", "ジュエル", "購入"])
+def test_home_refuses_commu_skip_when_danger_spend_or_produce_cue_present(monkeypatch, forbidden_cue: str):
+    ui = np.full((960, 540, 3), 120, dtype=np.uint8)
+    els = _birthday_commu_elements() + [El("text", (0.68, 0.04, 0.22, 0.03), forbidden_cue)]
+    blocked_view = View(els, 0.0)
+
+    monkeypatch.setattr(actions, "SETTLE_AFTER_TAP", 0.0)
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "0")
+
+    svc = _FakeService([ui], [blocked_view])
+    run = _make_run(svc)
+
+    with pytest.raises(actions.Failed, match="no way home"):
+        asyncio.run(run.home())
+
+    taps = [m["payload"] for m in svc.sent if m.get("topic") == "input" and m["payload"].get("kind") == "tap"]
+    assert taps == []

@@ -152,6 +152,83 @@ def _is_completion_screen(v: View) -> bool:
     )
 
 
+_COMMU_SKIP_RE = re.compile(r"^.?SKIP$")
+_COMMU_AUTO_RE = re.compile(r"^.?AUTO$")
+_COMMU_FORBIDDEN_CUES = (
+    "中間まで",
+    "最終まで",
+    "リタイア",
+    "ジュエル",
+    "購入",
+    "消費",
+    "課金",
+    "ガシャ",
+    "削除",
+    "売却",
+    "リセット",
+    "初期化",
+    "あきらめる",
+    "諦める",
+)
+
+
+def _is_commu_skip_label(text: str) -> bool:
+    """True for `SKIP`, 1-char icon-prefixed `dSKIP`/`>SKIP`, or `スキップ`."""
+    t = norm(text)
+    if not t:
+        return False
+    return bool(_COMMU_SKIP_RE.fullmatch(t.upper())) or t == "スキップ" or (len(t) == 5 and t.endswith("スキップ"))
+
+
+def _is_commu_bar_cue(text: str) -> bool:
+    """True for companion commu bottom-bar controls (`AUTO`, `早送り`, `ログ`)."""
+    t = norm(text)
+    if not t:
+        return False
+    return bool(_COMMU_AUTO_RE.fullmatch(t.upper())) or "早送り" in t or t == "早送" or t == "ログ" or (
+        len(t) <= 4 and t.endswith("ログ")
+    )
+
+
+def _has_commu_forbidden_cue(v: View) -> bool:
+    """True if any element on `v` contains billing, spend, destructive, or Produce-HUD cues."""
+    joined = " ".join(norm(e.text) for e in v.elements if e.text)
+    return any(cue in joined for cue in _COMMU_FORBIDDEN_CUES)
+
+
+def _commu_skip_target(v: View) -> El | None:
+    """Return the bottom-bar `SKIP` control on a safe commu/story screen, or None."""
+    if v.dialog or _has_commu_forbidden_cue(v):
+        return None
+    bar_els = [e for e in v.elements if e.kind in ("button", "text") and e.centre[1] >= 0.85]
+    skip_el = next((e for e in bar_els if _is_commu_skip_label(e.text)), None)
+    if skip_el is None:
+        return None
+    if not any(e is not skip_el and _is_commu_bar_cue(e.text) for e in bar_els):
+        return None
+    return skip_el
+
+
+def _commu_skip_confirm_button(v: View) -> El | None:
+    """Return the safe `OK`/`スキップ` button on a commu skip confirmation dialog, or None."""
+    d = v.dialog
+    if d is None or _has_commu_forbidden_cue(v):
+        return None
+    has_skip_copy = "スキップ" in norm(d.text) or any(
+        e.kind == "text" and d.box[1] <= e.centre[1] < 0.85 and "スキップ" in norm(e.text)
+        for e in v.elements
+    )
+    if not has_skip_copy:
+        return None
+    for b in v.dialog_buttons():
+        if b.state == "dim":
+            continue
+        t = norm(b.text)
+        if t.upper() == "OK" or t == "スキップ":
+            return b
+    return None
+
+
 async def _completion_target(run: Run, v: View) -> El | None:
     """Find 次へ / 終了 / 完了する on a completion screen via OCR or the bottom vivid-orange pill."""
     for e in v.all("button"):
@@ -667,6 +744,10 @@ class Run:
                 await asyncio.sleep(0.6)
                 continue
             dialog_waits = 0
+            if skip_confirm := _commu_skip_confirm_button(v):
+                steps += 1
+                await self.tap(skip_confirm, f"confirm skip on {v.name}")
+                continue
             if await self.close_dialog(v):
                 steps += 1
                 continue
@@ -694,6 +775,10 @@ class Run:
             ):
                 steps += 1
                 await self.tap(prompt, f"move on from {v.name}")
+                continue
+            if skip_el := _commu_skip_target(v):
+                steps += 1
+                await self.tap(skip_el, f"skip commu {v.name}")
                 continue
             nav_tab = next((e for e in v.elements if norm(e.text) == norm("ホーム") and e.centre[1] > 0.85), None)
             nav_target = v.find("home", ("icon",)) or nav_tab or v.find("back", ("icon",)) or v.find("close", ("icon",))
