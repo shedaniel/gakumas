@@ -160,6 +160,8 @@ pub(crate) fn verified(
     }
     let debit = format!("-{}", quote.cost);
     let debit_p = format!("{debit}P");
+    let blurred_debit = format!("*{}", quote.cost);
+    let blurred_debit_p = format!("{blurred_debit}P");
     let title = norm(&quote.name);
     let Some(base) = title.strip_suffix('+') else {
         return false;
@@ -227,9 +229,13 @@ pub(crate) fn verified(
         }
         match (item.kind.as_str(), text.as_str()) {
             ("text" | "button", label)
-                if (label == debit || label == debit_p) && projection.is_none() =>
+                if (label == debit
+                    || label == debit_p
+                    || label == blurred_debit
+                    || label == blurred_debit_p)
+                    && projection.is_none() =>
             {
-                projection_has_p = label == debit_p;
+                projection_has_p = label == debit_p || label == blurred_debit_p;
                 projection = Some(item);
             }
             ("tile", _) if item.tile_class == "drink" => drink_tiles.push(item),
@@ -413,9 +419,7 @@ pub(crate) fn verified(
         && aligned(arrow, after)
         && before.centre()[0] < arrow.centre()[0]
         && arrow.centre()[0] < after.centre()[0]
-        && projection.map_or(quote.automatic_preview, |p| {
-            p.centre()[1] < header.centre()[1]
-        })
+        && projection.is_none_or(|p| p.centre()[1] < header.centre()[1])
         && tile.centre()[0] < title.centre()[0]
         && tile.centre()[1] > result.centre()[1]
         && tile.centre()[1] < arrow.centre()[1]

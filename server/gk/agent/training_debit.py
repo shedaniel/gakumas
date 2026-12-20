@@ -511,11 +511,19 @@ def verify(view, state, option, frame):
     amounts = sorted((e for e in view.elements if norm(e.text).isdigit()
                       and abs(e.centre[1]-arrow.centre[1]) < arrow.box[3]/2), key=lambda e:e.centre[0])
     signed = [e for e in view.elements if norm(e.text).startswith(("-", "−"))]
-    debit_matches = [e for e in view.elements if norm(e.text) in (f"-{cost}", f"-{cost}P")]
-    debit = debit_matches[0] if len(debit_matches) == 1 else None
-    retained = (not signed and automatic_preview(state))
+    blurred_debits = [e for e in view.elements if re.fullmatch(r"\*\d+P?", norm(e.text))]
+    projections = signed + blurred_debits
+    valid_projection = (
+        len(projections) == 0
+        or (
+            len(projections) == 1
+            and projections[0].centre[1] < header.centre[1]
+            and norm(projections[0].text).replace("−", "-")
+            in (f"-{cost}", f"-{cost}P", f"*{cost}", f"*{cost}P")
+        )
+    )
     hud_balances = [norm(e.text) for e in _above_header_balance_cands(view, header)]
-    if (fees != [str(cost)] or not (debit or retained) or len(amounts) != 2
+    if (fees != [str(cost)] or not valid_projection or len(amounts) != 2
             or hud_balances != [str(state.p_points)]
             or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
             or [norm(e.text) for e in amounts] != [str(state.p_points), str(state.p_points-cost)]):
@@ -669,7 +677,7 @@ def transition_wait(state, view):
 
 
 def _incomplete_debit(view, state=None):
-    """Missing fixed layout labels, blurred HUD balance, or blurred debit projection require fresh/2x OCR."""
+    """Missing fixed layout labels or blurred HUD balance require fresh/2x OCR."""
     header_el = _only(view, HEADER)
     labels = {norm(e.text) for e in view.elements}
     if view.dialog or header_el is None:
@@ -679,11 +687,6 @@ def _incomplete_debit(view, state=None):
     cands = _above_header_balance_cands(view, header_el)
     if not (len(cands) == 1 and norm(cands[0].text).isdigit()):
         return True
-    if state is not None and not automatic_preview(state):
-        cost = getattr(state, "tokubetsu_pending_cost", None)
-        if isinstance(cost, int) and cost > 0:
-            if not any(norm(e.text).startswith(("-", "−")) for e in view.elements):
-                return True
     return False
 
 

@@ -80,8 +80,11 @@ def test_bound_training_is_one_shot(source):
     assert st.training_execution is None
 
 
-@pytest.mark.parametrize("change", ["point", "time", "other_slot", "missing_receipt", "stale_proof"])
+@pytest.mark.parametrize("change", ["point", "time", "other_slot", "missing_receipt", "wrong_debit", "wrong_blurred_debit"])
 def test_bad_link_never_reaches_execution(change):
+    from dataclasses import replace
+    from gk.agent.scene import El
+
     view, st, point, reason = setup_review("retained")
     guard = produce_guard.ProduceGuard()
     if change == "point":
@@ -92,8 +95,10 @@ def test_bad_link_never_reaches_execution(change):
         st.tokubetsu_selected_slot = [4, 7]
     elif change == "missing_receipt":
         st.custom_receipts = {}
+    elif change == "wrong_debit":
+        view = replace(view, elements=[El("button", (0.0556, 0.025, 0.3963, 0.099), "-80", state="secondary"), *view.elements])
     else:
-        st.prior_history.pop()
+        view = replace(view, elements=[El("button", (0.0556, 0.025, 0.3963, 0.099), "*80 P", state="secondary"), *view.elements])
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(view, "実行する", reason, point, st, DATA)
     assert st.training_execution is None

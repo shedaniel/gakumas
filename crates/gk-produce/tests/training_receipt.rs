@@ -98,12 +98,17 @@ fn recorded_receipts_check_previous_pick_and_signed_projection() {
                 next: vec![1, 1, 1],
                 ..q.clone()
             },
-            TrainingDebit {
-                automatic_preview: !automatic_preview,
-                ..q.clone()
-            },
         ] {
             assert!(!allow(&items, &bad));
+        }
+        if !automatic_preview {
+            assert!(!allow(
+                &items,
+                &TrainingDebit {
+                    automatic_preview: true,
+                    ..q.clone()
+                }
+            ));
         }
         for label in ["削除", "OK", "購入", "キャンセル"] {
             assert!(!check_training_tap(&items, label, &reason(&q), &cat, &q).allowed);
@@ -231,9 +236,11 @@ fn simulated_second_card_receipts_match_exact_master_progression() {
                 .push('1');
             assert!(!allow(&bad, &q));
         }
+        // Blurred top-left HUD debit may drop or blur '-' into '*', while the
+        // unblurred modal still proves cost, from == balance, and from - to == cost.
         let mut missing = items.clone();
         missing.retain(|i| i.text != format!("-{cost}"));
-        assert!(!allow(&missing, &q));
+        assert!(allow(&missing, &q));
         if q.previous.iter().any(|&v| v > 0) {
             assert!(allow(
                 &missing,
@@ -242,6 +249,15 @@ fn simulated_second_card_receipts_match_exact_master_progression() {
                     ..q.clone()
                 }
             ));
+        }
+        for wrong_proj in [format!("-{}", cost + 10), format!("*{}", cost + 10)] {
+            let mut bad_proj = items.clone();
+            bad_proj
+                .iter_mut()
+                .find(|i| i.text == format!("-{cost}"))
+                .unwrap()
+                .text = wrong_proj;
+            assert!(!allow(&bad_proj, &q));
         }
         // A consistent-looking price arithmetic error still disagrees with the master.
         let mut wrong = items.clone();
@@ -441,7 +457,6 @@ fn training_debit_requires_one_complete_p_only_receipt() {
     for item in [
         "カスタマイズ実行確認",
         "70",
-        "-70",
         "楽観的+",
         "楽観的",
         "集中+1",
@@ -462,11 +477,16 @@ fn training_debit_requires_one_complete_p_only_receipt() {
         v.push(v[index].clone());
         assert!(!decision(&v, "実行する").allowed, "duplicate {item}");
     }
+    let mut dup_debit = items.clone();
+    let debit_idx = dup_debit.iter().position(|t| t.text == "-70").unwrap();
+    dup_debit.push(dup_debit[debit_idx].clone());
+    assert!(!decision(&dup_debit, "実行する").allowed, "duplicate -70");
     for (from, to) in [
         ("200", "201"),
         ("270", "269"),
         ("70", "60"),
         ("-70", "-60"),
+        ("-70", "*60"),
         ("楽観的+", "楽観的"),
         ("パラメータ+6", "パラメータ+5"),
     ] {
@@ -545,6 +565,7 @@ fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
             ("パラメータ+6", "パラメータ+5"),
             ("40", "41"),
             ("-40", "-41"),
+            ("-40", "*41"),
             (from, "199"),
             (to, "121"),
             ("楽観的+", "楽観的"),
@@ -557,7 +578,7 @@ fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
         let mut bad = items.clone();
         bad.push(SceneItem::text("有償ジュエル"));
         assert!(!allow(&bad, &reason));
-        for field in ["パラメータ+6", option, "40", "-40", "→", "実行する"] {
+        for field in ["パラメータ+6", option, "40", "→", "実行する"] {
             let mut bad = items.clone();
             bad.retain(|it| it.text != field);
             assert!(!allow(&bad, &reason), "missing {field}");
@@ -590,7 +611,6 @@ fn live_short_training_label_requires_exact_levels_and_verified_balance() {
         "200",
         "160",
         "40",
-        "-40",
     ] {
         let mut bad = items.clone();
         bad.retain(|it| it.text != field);
@@ -1113,4 +1133,39 @@ fn training_debit_accepts_wrapped_option_badge() {
         .unwrap()
         .box_xywh = Some([0.0778, 0.55, 0.0889, 0.0552]);
     assert!(!check_training_tap(&drink_in_modal, "実行する", &r, &cat, &quote).allowed);
+
+    // Blurred top-left HUD debit ('*40 P', '*40') or missing blurred debit is
+    // accepted when the unblurred modal verifies cost, balance, and delta.
+    for blurred_text in ["*40 P", "*40"] {
+        let mut blurred = items.clone();
+        blurred[0].text = blurred_text.into();
+        assert!(
+            check_training_tap(&blurred, "実行する", &r, &cat, &quote).allowed,
+            "blurred {blurred_text}"
+        );
+    }
+    let mut missing_hud_debit = items.clone();
+    missing_hud_debit.remove(0);
+    assert!(check_training_tap(&missing_hud_debit, "実行する", &r, &cat, &quote).allowed);
+
+    // Conflicting/wrong signed or blurred debit, duplicate debit, or modal-placed debit must reject.
+    for wrong_text in ["-80", "-80 P", "*80", "*80 P"] {
+        let mut wrong = items.clone();
+        wrong[0].text = wrong_text.into();
+        assert!(
+            !check_training_tap(&wrong, "実行する", &r, &cat, &quote).allowed,
+            "wrong {wrong_text}"
+        );
+    }
+    let mut dup_blurred = items.clone();
+    dup_blurred.push(
+        SceneItem::with_box("button", "*40", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+    );
+    assert!(!check_training_tap(&dup_blurred, "実行する", &r, &cat, &quote).allowed);
+
+    let mut below_header = items.clone();
+    below_header[0].text = "*40".into();
+    below_header[0].box_xywh = Some([0.0556, 0.25, 0.1, 0.03]);
+    assert!(!check_training_tap(&below_header, "実行する", &r, &cat, &quote).allowed);
 }

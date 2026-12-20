@@ -262,8 +262,11 @@ def test_retained_preview_requires_verified_chain(monkeypatch,invalid):
     if invalid=="repeated":
         st.history=[st.prior_history[-1]]
     el=debit.verify(view,st,step,object())
-    if invalid:
+    if invalid in ("changed_effect", "unsigned_unsupported"):
         assert el is None
+        return
+    if invalid:
+        assert not debit.automatic_preview(st)
         return
     assert el and debit.automatic_preview(st)
     st.training_authorization=(view.ts,el.centre)
@@ -883,56 +886,80 @@ def test_wrapped_option_badge_and_transient_blurred_debit_pass_guard(monkeypatch
     btn = debit.verify(view, st, step, object())
     assert btn is not None and btn.text == "実行する"
 
-    # Transient blurred debit (*40) must not burn tokubetsu_pending_confirm.
-    blurred = replace(
+    # Blurred top-left HUD debit ('*40 P', '*40') or missing blurred HUD debit
+    # is accepted directly when the unblurred modal proves cost, balance, and delta.
+    proof = ("tap_customize_confirm", 418.0, 270)
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 1.0))
+    guard = produce_guard.ProduceGuard()
+    blurred_p = replace(
         view,
         ts=419.0,
+        elements=[replace(e, text="*40 P") if e.text == "-40" else e for e in view.elements],
+    )
+    blurred_no_p = replace(
+        view,
+        ts=420.0,
         elements=[replace(e, text="*40") if e.text == "-40" else e for e in view.elements],
     )
-    assert debit._incomplete_debit(blurred, st) is True
-    proof = ("tap_customize_confirm", 418.0, 270)
-    st.tokubetsu_pending_confirm = proof
-    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 1.0))
-    second = replace(view, ts=421.0)
-    run = SimpleNamespace(
-        frame=lambda: asyncio.sleep(0, result=object()),
-        scene=lambda *_: asyncio.sleep(0, result=second),
-    )
-    first_try = asyncio.run(debit.continue_review(run, st, blurred, 16))
-    assert first_try is blurred
-    assert st.tokubetsu_pending_confirm == proof
-    assert st.training_authorization is None
-
-    # Next two clean frames authorize and pass ProduceGuard.
-    reviewed = asyncio.run(debit.continue_review(run, st, view, 16))
-    assert st.training_authorization is not None
-    guard = produce_guard.ProduceGuard()
-    rep = asyncio.run(p._scout_live_scene(run, reviewed, st, 16, guard))
-    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
-    assert rep["planned_tap"]["label"] == "実行する"
-    dec = guard.check_training(
-        reviewed,
-        rep["planned_tap"]["label"],
-        rep["planned_tap"]["reason"],
-        tuple(rep["planned_tap"]["point"]),
-        st,
-        CONFIG.data,
-    )
-    assert dec["decision"] == "allow"
-
-    # Negative guards: wrong signed debit consumes pending confirm without authorizing.
-    wrong_debit = replace(
+    missing_hud_debit = replace(
         view,
-        elements=[replace(e, text="-80") if e.text == "-40" else e for e in view.elements],
+        ts=421.0,
+        elements=[e for e in view.elements if e.text != "-40"],
     )
-    assert debit._incomplete_debit(wrong_debit, st) is False
-    st.tokubetsu_pending_confirm = proof
-    asyncio.run(debit.continue_review(run, st, wrong_debit, 16))
-    assert st.tokubetsu_pending_confirm is None
-    assert st.training_authorization is None
+    for first_v, second_v in (
+        (blurred_p, blurred_no_p),
+        (blurred_no_p, missing_hud_debit),
+        (view, replace(view, ts=422.0)),
+    ):
+        assert debit._incomplete_debit(first_v, st) is False
+        assert debit._incomplete_debit(second_v, st) is False
+        assert debit.verify(first_v, st, step, object()) is not None
+        assert debit.verify(second_v, st, step, object()) is not None
+        st.tokubetsu_pending_confirm = proof
+        st.training_authorization = None
+        run = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=object()),
+            scene=lambda *_, s=second_v: asyncio.sleep(0, result=s),
+        )
+        reviewed = asyncio.run(debit.continue_review(run, st, first_v, 16))
+        assert reviewed is second_v
+        assert st.training_authorization is not None
+        rep = asyncio.run(p._scout_live_scene(run, reviewed, st, 16, guard))
+        assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+        assert rep["planned_tap"]["label"] == "実行する"
+        dec = guard.check_training(
+            reviewed,
+            rep["planned_tap"]["label"],
+            rep["planned_tap"]["reason"],
+            tuple(rep["planned_tap"]["point"]),
+            st,
+            CONFIG.data,
+        )
+        assert dec["decision"] == "allow"
 
-    # Negative guards: wrong option fragment, card tile, or balance must reject.
+    # Negative guards: wrong signed or blurred debit consumes pending confirm without authorizing.
+    for bad_text in ("-80", "-80 P", "*80", "*80 P"):
+        wrong_debit = replace(
+            view,
+            ts=423.0,
+            elements=[replace(e, text=bad_text) if e.text == "-40" else e for e in view.elements],
+        )
+        assert debit._incomplete_debit(wrong_debit, st) is False
+        assert debit.verify(wrong_debit, st, step, object()) is None
+        st.tokubetsu_pending_confirm = proof
+        st.training_authorization = None
+        run = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=object()),
+            scene=lambda *_: asyncio.sleep(0, result=replace(wrong_debit, ts=424.0)),
+        )
+        asyncio.run(debit.continue_review(run, st, wrong_debit, 16))
+        assert st.tokubetsu_pending_confirm is None
+        assert st.training_authorization is None
+
+    # Negative guards: duplicate debit, modal-placed blurred debit, wrong option/card/balance must reject.
     for mut in (
+        lambda els: [*els, replace(els[0], text="*40")],
+        lambda els: [replace(e, text="*40", box=(0.0556, 0.25, 0.1, 0.03)) if e.text == "-40" else e for e in els],
         lambda els: [replace(e, text="タ-") if e.text == "タ+" else e for e in els],
         lambda els: [replace(e, text="オトメゴコロ") if e.tile_class == "card" else e for e in els],
         lambda els: [replace(e, text="240") if e.text == "230" else e for e in els],
