@@ -4956,3 +4956,122 @@ def test_wait_ready_skips_initial_read_hud_when_skip_local_already_calibrated(mo
     assert got is not None and got["score"] == 50000
     # Skipped the wasted initial `read_hud` before `scene`, then read HUD once SKIP returned.
     assert events == ["skip_changes:False", "scene", "skip_changes:True", "read_hud", "read_hud"]
+
+
+@pytest.mark.parametrize("select_title", ["ラブリーウインク", None])
+def test_checked_selection_recovers_unupgraded_variant_on_midterm_lift_preview(monkeypatch, select_title):
+    """W10 Midterm T9 regression: when opening deck scan misread an un-upgraded copy as `+`,
+    lifting `ラブリーウインク+` and seeing crisp tooltip `ラブリーウインク` must deselect,
+    record the verified slot, and return `replan` instead of looping on `title unavailable`."""
+    import asyncio
+    import cv2
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gk.config import CONFIG
+
+    stem = (CONFIG.data / "road" / "traces"
+            / "葛城リーリヤ【白線】-produce-midterm-1797768978.lift-1797769351900317392")
+    json_path = Path(str(stem) + ".json")
+    jpg_path = Path(str(stem) + ".jpg")
+    if not json_path.is_file() or not jpg_path.is_file():
+        pytest.skip("requires saved midterm lift-1797769351900317392 fixture")
+
+    reading = json.loads(json_path.read_text())
+    frame = cv2.imread(str(jpg_path))
+    meant = reading["meant"]
+    assert meant == "ラブリーウインク+"
+    x = reading["slot_x"]
+    deck = ["ラブリーウインク+", "ラブリーウインク+", "ゆるふわおしゃべり", "もう怖くないから+"]
+    original_deck = list(deck)
+    hand = [("ラブリーウインク+", x), ("ゆるふわおしゃべり", 268.0), ("もう怖くないから+", 432.0)]
+    before = {"hand": hand, "skip": True, "turns_left": 2, "hp": 32, "genki": 9, "score": 17482,
+              "type": "da", "mult": 857, "select": False, "hand_partial": False, "frame": frame}
+    anchor = (frame.shape[1] / 2, frame.shape[0] / 3)
+    fresh = dict(before, select=True, deselect=anchor)
+    taps: list[tuple] = []
+    slots: list[tuple[float, str]] = []
+    lifts: list[list] = []
+
+    monkeypatch.setattr(road, "select_card", lambda *a, **kw: asyncio.sleep(0, result=("unknown", select_title)))
+    monkeypatch.setattr(road, "read_hud", lambda *a, **kw: asyncio.sleep(0, result=fresh))
+    monkeypatch.setattr(road, "nap", lambda *a, **kw: asyncio.sleep(0))
+
+    r = SimpleNamespace(
+        road_produce=True,
+        service=SimpleNamespace(reader=lambda _f: reading["scene"]),
+        step=lambda *a, **kw: asyncio.sleep(0),
+        poke=lambda *pt: asyncio.sleep(0, result=taps.append(pt)),
+    )
+    got_x, verdict, title = asyncio.run(
+        road._checked_selection(r, x, meant, deck, deck, slots, lifts, before, deck)
+    )
+    assert (got_x, verdict, title) == (x, "replan", "ラブリーウインク")
+    assert taps == [anchor]
+    assert deck == original_deck
+    assert slots == [(x, "ラブリーウインク")]
+    assert [n for n, _ in road.apply_verified_slots(hand, slots)] == [
+        "ラブリーウインク", "ゆるふわおしゃべり", "もう怖くないから+"
+    ]
+
+
+@pytest.mark.parametrize("select_title,tooltip_text,expect_replan", [
+    ("ラブリーウインク", "ラブリーウインク", True),
+    (None, "ラブリーウインク", True),
+    ("眠気", "ラブリーウインク", False),
+    ("ラブリーウインク", "眠気", False),
+])
+def test_checked_selection_unupgraded_variant_requires_matching_tooltip_title(
+    monkeypatch, select_title, tooltip_text, expect_replan
+):
+    """Un-upgraded variant recovery must require agreement between tooltip OCR and any
+    select_card title, and must never trigger for an unrelated card."""
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+    from gk.agent import battle_targets, exam_resume
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    meant = "ラブリーウインク+"
+    x = 107.0
+    deck = ["ラブリーウインク+", "ゆるふわおしゃべり", "もう怖くないから+"]
+    hand = [(meant, x), ("ゆるふわおしゃべり", 268.0), ("もう怖くないから+", 432.0)]
+    before = {"hand": hand, "skip": True, "turns_left": 2, "hp": 32, "genki": 9, "score": 17482,
+              "type": "da", "mult": 857, "select": False, "hand_partial": False, "frame": frame}
+    anchor = (270.0, 320.0)
+    fresh = dict(before, select=True, deselect=anchor)
+    raw_scene = {
+        "ts": 1.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.87, 0.58, 0.10, 0.06], "text": "SKIP", "state": "secondary"},
+            {"kind": "text", "box": [0.34, 0.465, 0.32, 0.028], "text": tooltip_text, "score": 0.99},
+        ],
+    }
+    taps: list[tuple] = []
+    slots: list[tuple[float, str]] = []
+
+    monkeypatch.setattr(road, "select_card", lambda *a, **kw: asyncio.sleep(0, result=("unknown", select_title)))
+    monkeypatch.setattr(road, "read_hud", lambda *a, **kw: asyncio.sleep(0, result=fresh))
+    monkeypatch.setattr(road, "nap", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: (71, 439, 398, 189))
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, pos: (int(x), 726) if pos in (None, x) else None)
+    monkeypatch.setattr(exam_resume, "preview", lambda *a, **kw: None)
+
+    r = SimpleNamespace(
+        road_produce=True,
+        service=SimpleNamespace(reader=lambda _f: raw_scene),
+        step=lambda *a, **kw: asyncio.sleep(0),
+        poke=lambda *pt: asyncio.sleep(0, result=taps.append(pt)),
+    )
+    _, verdict, title = asyncio.run(
+        road._checked_selection(r, x, meant, deck, deck, slots, [], before, deck)
+    )
+    if expect_replan:
+        assert (verdict, title) == ("replan", "ラブリーウインク")
+        assert taps == [anchor]
+        assert slots == [(x, "ラブリーウインク")]
+    else:
+        assert verdict == "unknown"
+        assert not taps
+        assert not slots

@@ -3881,12 +3881,13 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
         if view.dialog or is_turn_end_modal(view):
             raise Failed("a dialog interrupted card verification")
         evidence = preview(frame, view, deck)
-        if not evidence and title and (panel := battle_targets.tooltip(frame)):
-            title_key = _norm_card_key(title)
-            if (title_key and title_key in tooltip_titles(frame, view, panel)
+        if not evidence and (panel := battle_targets.tooltip(frame)):
+            titles = tooltip_titles(frame, view, panel)
+            title_key = _norm_card_key(title) if title else (next(iter(titles)) if len(titles) == 1 else "")
+            if (title_key and title_key in titles
                     and battle_targets.selected_card(frame, x)
                     and (title_key in {resolve.card_key(n) for n in deck}
-                         or resolve.card_key(meant) == title_key.removesuffix("+"))):
+                         or title_key.removesuffix("+") == resolve.card_key(meant).removesuffix("+"))):
                 evidence = (title_key, x)
         if evidence and (not title or _norm_card_key(title) == evidence[0]):
             variant = verified_variant(meant, evidence[0], [*deck, evidence[0]])
