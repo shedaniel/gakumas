@@ -285,7 +285,7 @@ pub(crate) fn verified(
         Some(result),
         Some(title),
         Some(tile),
-        Some(arrow),
+        arrow_field,
         Some(cancel),
         Some(confirm),
     ] = fields
@@ -371,11 +371,22 @@ pub(crate) fn verified(
             && h < th * 0.45;
         inside || top_left_corner
     };
-    // Locate the transaction row by its arrow, independently of OCR widget tags.
-    let (mut balances, mut other): (Vec<_>, Vec<_>) = nums
+    // Locate the transaction row by its arrow, or by two horizontally adjacent
+    // same-row numeric buttons when OCR drops the thin `→` glyph.
+    let filtered_nums: Vec<_> = nums
         .into_iter()
         .filter(|(item, _)| !in_tile_stat_badge(item))
-        .partition(|(item, _)| aligned(arrow, item));
+        .collect();
+    let (mut balances, mut other): (Vec<_>, Vec<_>) = if let Some(arrow) = arrow_field {
+        filtered_nums
+            .into_iter()
+            .partition(|(item, _)| aligned(arrow, item))
+    } else {
+        filtered_nums.into_iter().partition(|(item, _)| {
+            let cy = item.centre()[1];
+            item.kind == "button" && cy > title.centre()[1] && cy < confirm.centre()[1]
+        })
+    };
     balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
     other.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
     let [(hud, balance), (fee, cost)] = other[..] else {
@@ -384,17 +395,39 @@ pub(crate) fn verified(
     let [(before, from), (after, to)] = balances[..] else {
         return false;
     };
+    let (row_top, row_cy, arrow_geometry_ok) = if let Some(arrow) = arrow_field {
+        let ok = aligned(arrow, before)
+            && aligned(arrow, after)
+            && before.centre()[0] < arrow.centre()[0]
+            && arrow.centre()[0] < after.centre()[0];
+        (arrow.box_or_default()[1], arrow.centre()[1], ok)
+    } else {
+        let [bx, by, bw, bh] = before.box_or_default();
+        let [ax, ay, _, ah] = after.box_or_default();
+        let gap = ax - (bx + bw);
+        let ok = bx < ax
+            && before.centre()[0] < after.centre()[0]
+            && (by - ay).abs() <= 0.02
+            && (bh - ah).abs() <= 0.02
+            && (before.centre()[1] - after.centre()[1]).abs() <= 0.02
+            && (-0.02..=0.02).contains(&gap);
+        (by.min(ay), (before.centre()[1] + after.centre()[1]) / 2.0, ok)
+    };
     let ordered_top = [hud, header, payment];
-    let ordered_bot = [fee, result, title, arrow, confirm];
+    let ordered_bot = [
+        fee.centre()[1],
+        result.centre()[1],
+        title.centre()[1],
+        row_cy,
+        confirm.centre()[1],
+    ];
     if !(ordered_top
         .windows(2)
         .all(|p| p[0].centre()[1] < p[1].centre()[1])
         && payment.centre()[1] < opt_top_cy
         && opt_top_cy <= opt_bot_cy
         && opt_bot_cy < fee.centre()[1]
-        && ordered_bot
-            .windows(2)
-            .all(|p| p[0].centre()[1] < p[1].centre()[1])
+        && ordered_bot.windows(2).all(|p| p[0] < p[1])
         && confirm.state == "primary"
         && cancel.state == "secondary"
         && currency.is_none_or(|p| {
@@ -415,14 +448,11 @@ pub(crate) fn verified(
         })
         && cancel.centre()[0] < confirm.centre()[0]
         && aligned(confirm, cancel)
-        && aligned(arrow, before)
-        && aligned(arrow, after)
-        && before.centre()[0] < arrow.centre()[0]
-        && arrow.centre()[0] < after.centre()[0]
+        && arrow_geometry_ok
         && projection.is_none_or(|p| p.centre()[1] < header.centre()[1])
         && tile.centre()[0] < title.centre()[0]
         && tile.centre()[1] > result.centre()[1]
-        && tile.centre()[1] < arrow.centre()[1]
+        && tile.centre()[1] < row_cy
         && (f64::from(opt_x0)..=f64::from(opt_x1)).contains(&fee.centre()[0])
         && balance == quote.balance
         && from == balance
@@ -467,7 +497,7 @@ pub(crate) fn verified(
                 || !variant.flags.iter().any(|f| f == tag)
                 || el.centre()[0] <= f64::from(tile.box_or_default()[0] + tile.box_or_default()[2])
                 || el.centre()[1] <= last_y
-                || el.centre()[1] >= arrow.centre()[1]
+                || el.centre()[1] >= row_cy
             {
                 return false;
             }
@@ -499,7 +529,7 @@ pub(crate) fn verified(
         ix < tx + tw
             || iw >= tw * 0.65
             || iy < title.box_or_default()[1]
-            || iy + ih > arrow.box_or_default()[1]
+            || iy + ih > row_top
     }) {
         return false;
     }
@@ -509,7 +539,7 @@ pub(crate) fn verified(
         let [x, y] = item.centre();
         if x <= f64::from(tile.box_or_default()[0] + tile.box_or_default()[2])
             || y <= title.centre()[1]
-            || y >= arrow.centre()[1]
+            || y >= row_cy
         {
             return false;
         }

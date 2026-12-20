@@ -473,6 +473,65 @@ def cancel_control(view, state, option, frame=None):
     return cancel[0] if len(cancel) == 1 else None
 
 
+def _balance_row(view, title, execute):
+    """Locate the `(from_el, to_el, row_top, row_cy)` balance transition row.
+
+    Uses the sole `→` element when present. When OCR drops the thin `→` arrow,
+    accepts two horizontally adjacent same-row numeric buttons (`from_el` left
+    of `to_el`, same `y` and `h` within `0.02`, gap within `[-0.02, 0.02]`)
+    strictly between `title` and `execute` with no extra numeric elements on
+    that row.
+    """
+    arrows = [e for e in view.elements if norm(e.text) == "→"]
+    if len(arrows) > 1:
+        return None
+    if len(arrows) == 1:
+        arrow = arrows[0]
+        if not title.centre[1] < arrow.centre[1] < execute.centre[1]:
+            return None
+        amounts = sorted(
+            (e for e in view.elements if norm(e.text).isdigit()
+             and abs(e.centre[1] - arrow.centre[1]) < arrow.box[3] / 2),
+            key=lambda e: e.centre[0],
+        )
+        if len(amounts) != 2 or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]:
+            return None
+        return amounts[0], amounts[1], arrow.box[1], arrow.centre[1]
+    cands = sorted(
+        (
+            e for e in view.elements
+            if e.kind == "button"
+            and norm(e.text).isdigit()
+            and title.centre[1] < e.centre[1] < execute.centre[1]
+        ),
+        key=lambda e: e.centre[0],
+    )
+    if len(cands) != 2:
+        return None
+    from_el, to_el = cands
+    bx, by, bw, bh = from_el.box
+    ax, ay, _, ah = to_el.box
+    gap = ax - (bx + bw)
+    if not (
+        bx < ax
+        and from_el.centre[0] < to_el.centre[0]
+        and abs(by - ay) <= 0.02
+        and abs(bh - ah) <= 0.02
+        and abs(from_el.centre[1] - to_el.centre[1]) <= 0.02
+        and -0.02 <= gap <= 0.02
+    ):
+        return None
+    row_cy = (from_el.centre[1] + to_el.centre[1]) / 2
+    row_h = max(bh, ah)
+    row_nums = [
+        e for e in view.elements
+        if norm(e.text).isdigit() and abs(e.centre[1] - row_cy) < row_h / 2
+    ]
+    if len(row_nums) != 2:
+        return None
+    return from_el, to_el, min(by, ay), row_cy
+
+
 def verify(view, state, option, frame):
     from gk.agent import produce as p
 
@@ -488,28 +547,30 @@ def verify(view, state, option, frame):
             or cost <= 0 or cost > state.p_points or frame is None or view.dialog
             or p.inspect_produce_screen(view).danger.dangerous):
         return None
-    header, prompt, effect, title, arrow, execute = (
-        _only(view, k) for k in (HEADER, PROMPT, norm(option["option_label"]), "実行後", "→", "実行する"))
-    if not all((header, prompt, effect, title, arrow, execute)):
+    header, prompt, effect, title, execute = (
+        _only(view, k) for k in (HEADER, PROMPT, norm(option["option_label"]), "実行後", "実行する"))
+    if not all((header, prompt, effect, title, execute)):
         return None
+    row = _balance_row(view, title, execute)
+    if row is None:
+        return None
+    from_el, to_el, row_top, row_cy = row
     if (execute.kind != "button" or execute.state != "primary"
             or not ((effect.kind == "button" and effect.state == "primary")
                     or (effect.kind == "text" and not effect.state))
             or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1]
-            < arrow.centre[1] < execute.centre[1]):
+            < row_cy < execute.centre[1]):
         return None
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
     measured=_measured_cost(view,state,option,frame)
     lines=option["variant"]["lines"][1:] if measured else option["variant"]["lines"]
     if (len(tiles) != 1 or resolve.card_key(tiles[0].text) not in (name, name.removesuffix("+"))
             or training.tile_evidence(frame, tiles[0]) != (True, False)
-            or not title.centre[1] < tiles[0].centre[1] < arrow.centre[1]
-            or not training._preview_matches(view, tiles[0], name, lines, arrow.box[1], cost_icon=bool(measured))):
+            or not title.centre[1] < tiles[0].centre[1] < row_cy
+            or not training._preview_matches(view, tiles[0], name, lines, row_top, cost_icon=bool(measured))):
         return None
     fees = [norm(e.text) for e in view.elements if e.kind == "text" and e.text.isdigit()
             and prompt.centre[1] < e.centre[1] < title.centre[1] and effect.box[0] <= e.centre[0] <= effect.box[0]+effect.box[2]]
-    amounts = sorted((e for e in view.elements if norm(e.text).isdigit()
-                      and abs(e.centre[1]-arrow.centre[1]) < arrow.box[3]/2), key=lambda e:e.centre[0])
     signed = [e for e in view.elements if norm(e.text).startswith(("-", "−"))]
     blurred_debits = [e for e in view.elements if re.fullmatch(r"\*\d+P?", norm(e.text))]
     projections = signed + blurred_debits
@@ -523,10 +584,9 @@ def verify(view, state, option, frame):
         )
     )
     hud_balances = [norm(e.text) for e in _above_header_balance_cands(view, header)]
-    if (fees != [str(cost)] or not valid_projection or len(amounts) != 2
+    if (fees != [str(cost)] or not valid_projection
             or hud_balances != [str(state.p_points)]
-            or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]
-            or [norm(e.text) for e in amounts] != [str(state.p_points), str(state.p_points-cost)]):
+            or [norm(from_el.text), norm(to_el.text)] != [str(state.p_points), str(state.p_points-cost)]):
         return None
     cancel = [e for e in view.all("button") if norm(e.text) in ("メキャンセル", "キャンセル", "Xキャンセル", "×キャンセル")
               and e.state == "secondary" and e.centre[0] < execute.centre[0]
@@ -682,12 +742,29 @@ def _incomplete_debit(view, state=None):
     labels = {norm(e.text) for e in view.elements}
     if view.dialog or header_el is None:
         return False
-    if not {PROMPT, "実行後", "→"} <= labels:
+    if not {PROMPT, "実行後"} <= labels:
         return True
+    if "→" not in labels:
+        title_el = _only(view, "実行後")
+        execute_el = _only(view, "実行する")
+        if title_el is None or execute_el is None or _balance_row(view, title_el, execute_el) is None:
+            return True
     cands = _above_header_balance_cands(view, header_el)
     if not (len(cands) == 1 and norm(cands[0].text).isdigit()):
         return True
     return False
+
+
+def _preview_row_top(view):
+    arrow = _only(view, "→")
+    if arrow is not None:
+        return arrow.box[1]
+    title_el = _only(view, "実行後")
+    execute_el = _only(view, "実行する")
+    if title_el is None or execute_el is None:
+        return None
+    row = _balance_row(view, title_el, execute_el)
+    return row[2] if row is not None else None
 
 
 def _preview_needs_2x(view, state=None, frame=None) -> bool:
@@ -700,9 +777,9 @@ def _preview_needs_2x(view, state=None, frame=None) -> bool:
         if step is not None and verify(view, state, step, frame):
             return False
     cleaned = receipt_lines(view)
-    arrow = _only(cleaned, "→")
+    row_top = _preview_row_top(cleaned)
     tiles = [e for e in cleaned.all("tile") if e.tile_class == "card"]
-    if arrow is None or len(tiles) != 1 or tiles[0].centre[1] >= arrow.box[1]:
+    if row_top is None or len(tiles) != 1 or tiles[0].centre[1] >= row_top:
         return False
     tile = tiles[0]
     from gk.exam import customs
@@ -711,7 +788,7 @@ def _preview_needs_2x(view, state=None, frame=None) -> bool:
     right_texts = [
         e for e in cleaned.elements
         if e.kind == "text" and e.centre[0] > tile.box[0] + tile.box[2]
-        and tile.box[1] - 0.1 * tile.box[3] < e.centre[1] < arrow.box[1]
+        and tile.box[1] - 0.1 * tile.box[3] < e.centre[1] < row_top
     ]
     titles = [e for e in right_texts if (n := training.card_title(e.text)) and customs.fold(n) in catalog]
     if len(titles) != 1:
@@ -719,7 +796,7 @@ def _preview_needs_2x(view, state=None, frame=None) -> bool:
     name = training.card_title(titles[0].text)
     entry = catalog[customs.fold(name)]
     return not any(
-        training._preview_matches(cleaned, tile, name, variant["lines"], arrow.box[1])
+        training._preview_matches(cleaned, tile, name, variant["lines"], row_top)
         for variant in entry.get("variants") or ()
         if variant.get("lines")
     )
@@ -816,9 +893,9 @@ async def enrich_view(run, view, frame, state=None):
                             if left.centre[0] < fx + fw / 2 < right.centre[0]:
                                 arrow_el = El("button", (fx, fy, fw, fh), "→", state="secondary")
                                 view = replace(view, elements=[*view.elements, arrow_el])
-    arrow = _only(view, "→")
+    row_top = _preview_row_top(view)
     tiles = [e for e in view.all("tile") if e.tile_class == "card"]
-    if (arrow is not None and len(tiles) == 1 and tiles[0].centre[1] < arrow.box[1]
+    if (row_top is not None and len(tiles) == 1 and tiles[0].centre[1] < row_top
             and _preview_needs_2x(view, state, frame)):
         from gk.agent import road
         tile = tiles[0]
@@ -827,7 +904,7 @@ async def enrich_view(run, view, frame, state=None):
         rx = max(0, int(tile_right * W))
         ry = max(0, int(preview_top * H))
         rw = W - rx
-        rh = min(H, int(arrow.box[1] * H)) - ry
+        rh = min(H, int(row_top * H)) - ry
         if rw >= 16 and rh >= 16:
             ocr_out = await road.ocr_regions(run, frame, {"preview": (rx, ry, rw, rh, 2)})
             preview_texts = [
@@ -839,7 +916,7 @@ async def enrich_view(run, view, frame, state=None):
             if preview_texts:
                 kept = [
                     e for e in view.elements
-                    if not (e.kind in ("text", "icon") and e.centre[0] > tile_right and preview_top < e.centre[1] < arrow.box[1])
+                    if not (e.kind in ("text", "icon") and e.centre[0] > tile_right and preview_top < e.centre[1] < row_top)
                 ]
                 candidate = replace(view, elements=[*kept, *preview_texts])
                 if not _preview_needs_2x(candidate, state, frame):

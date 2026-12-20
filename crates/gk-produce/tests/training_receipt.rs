@@ -1169,3 +1169,111 @@ fn training_debit_accepts_wrapped_option_badge() {
     below_header[0].box_xywh = Some([0.0556, 0.25, 0.1, 0.03]);
     assert!(!check_training_tap(&below_header, "実行する", &r, &cat, &quote).allowed);
 }
+
+#[test]
+fn training_debit_accepts_adjacent_balance_buttons_without_arrow() {
+    let cat = catalog();
+    let Some(entry) = cat.get("止められない想い+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "止められない想い+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0],
+        option: "好印象+".into(),
+        next: vec![0, 1],
+        cost: 70,
+        balance: 270,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let items = vec![
+        SceneItem::with_box("button", "-70 P", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "好印象+", [0.4315, 0.2792, 0.1352, 0.026]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "270", [0.0741, 0.6604, 0.4852, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "200", [0.5593, 0.6604, 0.3667, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "36/45", [0.45, 0.051, 0.1463, 0.0302]),
+        SceneItem::with_box("text", "270", [0.5056, 0.0844, 0.1019, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8222, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "止められない想い+", [0.2907, 0.4021, 0.3463, 0.0271]),
+        SceneItem::with_box("text", "体力消費4", [0.3574, 0.4271, 0.1685, 0.0292]),
+        SceneItem::with_box("text", "やる気+4", [0.3648, 0.4531, 0.2185, 0.0312]),
+        SceneItem::with_box("text", "好印象+8", [0.4185, 0.4854, 0.1611, 0.025]),
+        SceneItem::with_box(
+            "text",
+            "スキルカード使用数追加+1",
+            [0.363, 0.5115, 0.4815, 0.0281],
+        ),
+        SceneItem::with_box("text", "重複不可", [0.2944, 0.5417, 0.14, 0.024]),
+        SceneItem::with_box("text", "レッスン中1回", [0.45, 0.5417, 0.21, 0.024]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.187, 0.8094, 0.6278, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "止められない想い", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+    let r = reason(&quote);
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrong balances or wrong cost must be rejected.
+    for (idx, bad_text) in [(4, "280"), (5, "210"), (3, "60")] {
+        let mut bad = items.clone();
+        bad[idx].text = bad_text.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "idx={idx} text={bad_text}"
+        );
+    }
+
+    // Reversed order (200 left of 270) must be rejected.
+    let mut swapped = items.clone();
+    swapped[4].text = "200".into();
+    swapped[5].text = "270".into();
+    assert!(!check_training_tap(&swapped, "実行する", &r, &cat, &quote).allowed);
+
+    // Missing `from` or missing `to` must be rejected.
+    for idx in [4, 5] {
+        let mut missing = items.clone();
+        missing.remove(idx);
+        assert!(
+            !check_training_tap(&missing, "実行する", &r, &cat, &quote).allowed,
+            "missing idx={idx}"
+        );
+    }
+
+    // Non-adjacent gap, misaligned y, or non-button kind must be rejected without `→`.
+    let mut gapped = items.clone();
+    gapped[5].box_xywh = Some([0.6333, 0.6604, 0.2926, 0.075]);
+    assert!(!check_training_tap(&gapped, "実行する", &r, &cat, &quote).allowed);
+
+    let mut shifted_y = items.clone();
+    shifted_y[5].box_xywh = Some([0.5593, 0.6904, 0.3667, 0.075]);
+    assert!(!check_training_tap(&shifted_y, "実行する", &r, &cat, &quote).allowed);
+
+    let mut text_kind = items.clone();
+    text_kind[5].kind = "text".into();
+    assert!(!check_training_tap(&text_kind, "実行する", &r, &cat, &quote).allowed);
+}

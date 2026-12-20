@@ -965,3 +965,115 @@ def test_wrapped_option_badge_and_transient_blurred_debit_pass_guard(monkeypatch
         lambda els: [replace(e, text="240") if e.text == "230" else e for e in els],
     ):
         assert debit.verify(replace(view, elements=mut(view.elements)), st, step, object()) is None
+
+
+def test_adjacent_balance_buttons_without_arrow_pass_guard(monkeypatch):
+    """When OCR drops `→`, horizontally adjacent same-row balance buttons pass end-to-end."""
+    from gk.agent import produce_guard
+
+    st = p.ProduceState(run_id="sample-tomerarenai", idol="葛城リーリヤ【白線】", plan="ロジック")
+    st.campaign_origin = "sample-tomerarenai"
+    st.final_visit_confirmed = True
+    st.week = st.total_weeks - 1
+    st.deck = ["止められない想い+", "オトメゴコロ+"]
+    st.p_points = 270
+    st.tokubetsu_target_card = "止められない想い+"
+    st.tokubetsu_target_option = "好印象+"
+    st.tokubetsu_selected_slot = [8, 6]
+    st.tokubetsu_pending_cost = 70
+    step, = (x for x in p._training_steps("止められない想い+", st) if x["option_label"] == "好印象+")
+    st.tokubetsu_pending_variant = step["record"]
+
+    view = p._as_view({
+        "ts": 520.0,
+        "elements": [
+            {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70 P", "state": "secondary"},
+            {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+            {"kind": "text", "box": [0.4093, 0.3198, 0.0333, 0.0187], "text": "P"},
+            {"kind": "text", "box": [0.4315, 0.2792, 0.1352, 0.026], "text": "好印象+"},
+            {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "70"},
+            {"kind": "button", "box": [0.0741, 0.6604, 0.4852, 0.075], "text": "270", "state": "secondary"},
+            {"kind": "button", "box": [0.5593, 0.6604, 0.3667, 0.075], "text": "200", "state": "secondary"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+            {"kind": "text", "box": [0.45, 0.051, 0.1463, 0.0302], "text": "36/45"},
+            {"kind": "text", "box": [0.5056, 0.0844, 0.1019, 0.0312], "text": "270"},
+            {"kind": "text", "box": [0.0852, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+            {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+            {"kind": "text", "box": [0.2907, 0.4021, 0.3463, 0.0271], "text": "止められない想い+"},
+            {"kind": "text", "box": [0.3574, 0.4271, 0.1685, 0.0292], "text": "体力消費4"},
+            {"kind": "text", "box": [0.3648, 0.4531, 0.2185, 0.0312], "text": "やる気+4"},
+            {"kind": "text", "box": [0.4185, 0.4854, 0.1611, 0.025], "text": "好印象+8"},
+            {"kind": "text", "box": [0.363, 0.5115, 0.4815, 0.0281], "text": "スキルカード使用数追加+1"},
+            {"kind": "text", "box": [0.2944, 0.5417, 0.3685, 0.024], "text": "重複不可レッスン中1回"},
+            {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+            {"kind": "text", "box": [0.187, 0.8094, 0.6278, 0.025], "text": "「メニュー>設定」からいつでも変更できます。"},
+            {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115]},
+            {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": "止められない想い"},
+        ],
+    })
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    assert debit._incomplete_debit(view, st) is False
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    second = replace(view, ts=view.ts + 1.0)
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", view.ts - 1.0, 270)
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 1.0))
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        scene=lambda *_: asyncio.sleep(0, result=second),
+    )
+    reviewed = asyncio.run(debit.continue_review(run, st, view, 16))
+    assert st.training_authorization is not None
+    rep = asyncio.run(debit.plan(run, reviewed, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(
+        reviewed,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+        tuple(rep["planned_tap"]["point"]),
+        st,
+        CONFIG.data,
+    )
+    assert dec["decision"] == "allow"
+
+    # Negative guards: wrong balance, wrong cost, reversed order (200 left of 270),
+    # missing from/to, non-adjacent gap, or misaligned y must reject.
+    for mut in (
+        lambda els: [replace(e, text="210") if e.kind == "button" and e.text == "200" else e for e in els],
+        lambda els: [replace(e, text="280") if e.kind == "button" and e.text == "270" else e for e in els],
+        lambda els: [replace(e, text="60") if e.kind == "text" and e.text == "70" else e for e in els],
+        lambda els: [
+            replace(e, text="200") if e.kind == "button" and e.text == "270"
+            else (replace(e, text="270") if e.kind == "button" and e.text == "200" else e)
+            for e in els
+        ],
+        lambda els: [e for e in els if not (e.kind == "button" and e.text == "270")],
+        lambda els: [e for e in els if not (e.kind == "button" and e.text == "200")],
+        lambda els: [
+            replace(e, box=(0.6333, 0.6604, 0.2926, 0.075)) if e.kind == "button" and e.text == "200" else e
+            for e in els
+        ],
+        lambda els: [
+            replace(e, box=(0.5593, 0.6904, 0.3667, 0.075)) if e.kind == "button" and e.text == "200" else e
+            for e in els
+        ],
+    ):
+        assert debit.verify(replace(view, elements=mut(view.elements)), st, step, object()) is None
+
+    # Non-adjacent or missing balance button without `→` is still treated as incomplete.
+    gapped = replace(
+        view,
+        elements=[
+            replace(e, box=(0.6333, 0.6604, 0.2926, 0.075)) if e.kind == "button" and e.text == "200" else e
+            for e in view.elements
+        ],
+    )
+    assert debit._incomplete_debit(gapped, st) is True
+    missing_to = replace(view, elements=[e for e in view.elements if not (e.kind == "button" and e.text == "200")])
+    assert debit._incomplete_debit(missing_to, st) is True
