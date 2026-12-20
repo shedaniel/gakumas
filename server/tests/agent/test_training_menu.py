@@ -733,3 +733,98 @@ def test_exhausted_training_grid_exits_when_p_points_zero_dropped_by_ocr(tmp_pat
     assert rep_live["recommendation"]["best"]["kind"] == "exit"
     assert rep_live["planned_tap"] is not None
     assert rep_live["planned_tap"]["label"] == "終了"
+
+
+@pytest.mark.parametrize("mutation", [None, "wrong_debit", "wrong_effect_delta", "wrong_effect_digit"])
+def test_w9_preview_accepts_small_kana_ocr_and_rejects_mismatches(monkeypatch, mutation):
+    """Exact W9 特別指導 本番前夜+ 好印象+ (-40P) preview with `ゃる気+4` small-kana OCR quirk."""
+    from gk.agent import training
+
+    raw_elements = [
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+        El("button", (0.2352, 0.075, 0.1519, 0.0292), "-40", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "120", "dim"),
+        El("icon", (0.2704, 0.4167, 0.2259, 0.0938), "レッスン中1回"),
+        El("text", (0.1037, 0.6781, 0.037, 0.0229), "?"),
+        El("text", (0.1167, 0.6396, 0.1593, 0.0281), "コスト値-"),
+        El("text", (0.1852, 0.6781, 0.0574, 0.024), "20"),
+        El("button", (0.363, 0.6281, 0.2741, 0.0708), "やる気+ ?", "primary"),
+        El("button", (0.6667, 0.6281, 0.2741, 0.0708), "好印象+ ?", "primary"),
+        El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+        El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", "dim"),
+        El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+        El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+        El("button", (0.7185, 0.9167, 0.1111, 0.0625), "+", "dim"),
+        El("text", (0.45, 0.0396, 0.15, 0.0292), "45/45"),
+        El("text", (0.263, 0.1302, 0.1926, 0.0292), "本番前夜+"),
+        El("text", (0.2667, 0.1698, 0.4037, 0.024), "レッスン開始時手札に入る", badge=True),
+        El("text", (0.387, 0.1969, 0.1667, 0.0281), "好印象+5"),
+        El("text", (0.3852, 0.2229, 0.1685, 0.0302), "やる気+4"),
+        El("text", (0.2704, 0.2552, 0.2241, 0.024), "レッスン中1回"),
+        El("text", (0.263, 0.3615, 0.1907, 0.0281), "本番前夜+"),
+        El("text", (0.2667, 0.399, 0.4037, 0.0271), "レッスン開始時手札に入る", badge=True),
+        El("text", (0.3907, 0.4271, 0.163, 0.0292), "好印象+6"),
+        El("text", (0.3352, 0.4542, 0.2185, 0.0302), "ゃる気+4"),
+        El("text", (0.3519, 0.5917, 0.2963, 0.0208), "カスタマイズメニュー"),
+        El("text", (0.1278, 0.6115, 0.1333, 0.0219), "あと1回"),
+        El("text", (0.437, 0.6125, 0.1315, 0.0208), "あと2回"),
+        El("text", (0.737, 0.6115, 0.137, 0.0219), "あと2回"),
+        El("text", (0.4889, 0.6781, 0.0593, 0.024), "40"),
+        El("text", (0.7963, 0.6802, 0.0519, 0.0208), "40"),
+        El("badge", (0.213, 0.1833, 0.0204, 0.0115), ""),
+        El("badge", (0.213, 0.4146, 0.0204, 0.0115), ""),
+        El("tile", (0.05, 0.1354, 0.2037, 0.1146), "本番前夜", tile_class="card"),
+        El("tile", (0.05, 0.3667, 0.2037, 0.1146), "本番前夜", tile_class="card"),
+    ]
+    v = View(raw_elements, 1797807254.3486445)
+    if mutation == "wrong_debit":
+        v.find("-40", ("button",)).text = "-70"
+    elif mutation == "wrong_effect_delta":
+        v.find("好印象+6", ("text",)).text = "好印象+5"
+    elif mutation == "wrong_effect_digit":
+        v.find("ゃる気+4", ("text",)).text = "ゃる気+5"
+
+    st = produce.ProduceState(
+        run_id="t-w9-small-kana-preview",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        midterm_week=10,
+        total_weeks=18,
+        stamina=45,
+        max_stamina=45,
+        p_points=120,
+        stats={"vo": 241, "da": 626, "vi": 1027},
+        deck=["本番前夜+"],
+        tokubetsu_target_card="本番前夜+",
+        tokubetsu_selected_slot=[6, 7],
+        tokubetsu_target_option="好印象+",
+        tokubetsu_pending_cost=40,
+    )
+    steps = produce._training_steps("本番前夜+", st)
+    target_step = next(s for s in steps if s["option_label"] == "好印象+")
+    st.tokubetsu_pending_variant = target_step["record"]
+
+    monkeypatch.setattr(training, "tile_evidence", lambda frame, tile: (True, False))
+    monkeypatch.setattr(vision, "tile_selected", lambda frame, box, margin=1: True)
+    monkeypatch.setattr(
+        produce,
+        "_rank_training",
+        lambda cfg, name, affordable, audit, deals, state=None: (target_step, 281.81),
+    )
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    rep = produce.scout_scene(v, st, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    if mutation is None:
+        assert best["kind"] == "tap_customize_confirm"
+        assert best["target"] == "本番前夜+"
+        assert best["option"] == "好印象+"
+        assert best["cost"] == 40
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "実行する"
+    else:
+        assert best["kind"] == "wait_training_grid"
+        assert best["reason"] == "training preview does not match the requested effect and debit"
+        assert rep["planned_tap"] is None

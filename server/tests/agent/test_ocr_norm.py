@@ -60,6 +60,9 @@ def test_strip_icon_glyphs_preserve_p_option():
         ("１ターン", "1ターン"),
         ("（SSR）", "(SSR)"),
         ("ｱﾄﾞﾘﾌﾞ+", "アドリブ+"),
+        ("ゃる気+4", "やる気+4"),
+        ("ャル気+4", "ヤル気+4"),
+        ("レッスン開始時", "レツスン開始時"),
     ],
 )
 def test_fold_jp_ocr_equivalences(a, b):
