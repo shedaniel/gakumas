@@ -209,23 +209,54 @@ def _commu_skip_target(v: View) -> El | None:
     return skip_el
 
 
+_COMMU_CANCEL_CUES = ("キャンセル", "閉じる", "いいえ")
+_COMMU_CONFIRM_PREFIXES = "→>＞✓✔○●・▶▷»"
+
+
+def _is_commu_cancel_label(text: str) -> bool:
+    t = norm(text)
+    return any(w in t for w in _COMMU_CANCEL_CUES)
+
+
+def _is_commu_skip_confirm_label(text: str) -> bool:
+    """True for `スキップする`, `スキップ`, `OK`, or icon-prefixed variants (excluding cancel/close)."""
+    t = norm(text)
+    if not t or _is_commu_cancel_label(t):
+        return False
+    stripped = t.lstrip(_COMMU_CONFIRM_PREFIXES)
+    if stripped.upper() == "OK" or (len(t) == 3 and t.upper().endswith("OK")):
+        return True
+    if stripped in ("スキップ", "スキップする", "はい"):
+        return True
+    return (len(t) == 5 and t.endswith("スキップ")) or (len(t) == 7 and t.endswith("スキップする"))
+
+
 def _commu_skip_confirm_button(v: View) -> El | None:
-    """Return the safe `OK`/`スキップ` button on a commu skip confirmation dialog, or None."""
+    """Return the safe confirm button on a commu skip confirmation dialog, or None."""
     d = v.dialog
     if d is None or _has_commu_forbidden_cue(v):
         return None
+    d_top, d_bottom = d.box[1], d.box[1] + d.box[3]
     has_skip_copy = "スキップ" in norm(d.text) or any(
-        e.kind == "text" and d.box[1] <= e.centre[1] < 0.85 and "スキップ" in norm(e.text)
+        e.kind == "text" and d_top <= e.centre[1] <= d_bottom and "スキップ" in norm(e.text)
         for e in v.elements
     )
     if not has_skip_copy:
         return None
-    for b in v.dialog_buttons():
-        if b.state == "dim":
-            continue
-        t = norm(b.text)
-        if t.upper() == "OK" or t == "スキップ":
+    buttons = [b for b in v.dialog_buttons() if b.state != "dim"]
+    for b in buttons:
+        if _is_commu_skip_confirm_label(b.text):
             return b
+    right_primaries = [
+        b
+        for b in buttons
+        if b.kind == "button"
+        and b.state == "primary"
+        and b.centre[0] > d.centre[0]
+        and not _is_commu_cancel_label(b.text)
+    ]
+    if right_primaries:
+        return max(right_primaries, key=lambda b: b.centre[0])
     return None
 
 

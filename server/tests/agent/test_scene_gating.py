@@ -248,3 +248,58 @@ def test_home_refuses_commu_skip_when_danger_spend_or_produce_cue_present(monkey
 
     taps = [m["payload"] for m in svc.sent if m.get("topic") == "input" and m["payload"].get("kind") == "tap"]
     assert taps == []
+
+
+@pytest.mark.parametrize(
+    ("confirm_label", "confirm_state"),
+    [
+        ("スキップする", "primary"),
+        ("→ スキップ", "primary"),
+        ("→ スキップする", "primary"),
+        ("✓ OK", "primary"),
+        ("決定", "primary"),  # right-side primary fallback on スキップ確認
+    ],
+)
+def test_home_confirms_commu_skip_dialog_variants_over_cancel(
+    monkeypatch, confirm_label: str, confirm_state: str
+):
+    ui = np.full((960, 540, 3), 120, dtype=np.uint8)
+    confirm_dialog = View(
+        [
+            El("dialog", (0.1, 0.36, 0.8, 0.24), "スキップ確認"),
+            El("text", (0.18, 0.44, 0.64, 0.05), "コミュをスキップしますか？"),
+            El("button", (0.16, 0.53, 0.3, 0.05), "×キャンセル", "secondary"),
+            El("button", (0.54, 0.53, 0.3, 0.05), confirm_label, confirm_state),
+        ],
+        0.0,
+    )
+    home_view = _home_view()
+
+    monkeypatch.setattr(actions, "SETTLE_AFTER_TAP", 0.0)
+    monkeypatch.setenv("GK_TAP_RING_DELAY", "0")
+
+    svc = _FakeService([ui], [confirm_dialog, home_view])
+    run = _make_run(svc)
+
+    got = asyncio.run(run.home())
+    assert got.is_home
+
+    taps = [m["payload"] for m in svc.sent if m.get("topic") == "input" and m["payload"].get("kind") == "tap"]
+    assert len(taps) == 1
+    confirm_el = next(e for e in confirm_dialog.elements if e.text == confirm_label)
+    assert taps[0]["x"] == pytest.approx(confirm_el.centre[0], abs=1e-4)
+    assert taps[0]["y"] == pytest.approx(confirm_el.centre[1], abs=1e-4)
+
+
+@pytest.mark.parametrize("forbidden_cue", ["中間まで", "最終まで", "リタイア", "ジュエル", "購入"])
+def test_commu_skip_confirm_refuses_dialog_with_forbidden_cue(forbidden_cue: str):
+    dialog = View(
+        [
+            El("dialog", (0.1, 0.36, 0.8, 0.24), "スキップ確認"),
+            El("text", (0.18, 0.44, 0.64, 0.05), f"{forbidden_cue}スキップしますか？"),
+            El("button", (0.16, 0.53, 0.3, 0.05), "×キャンセル", "secondary"),
+            El("button", (0.54, 0.53, 0.3, 0.05), "スキップする", "primary"),
+        ],
+        0.0,
+    )
+    assert actions._commu_skip_confirm_button(dialog) is None
