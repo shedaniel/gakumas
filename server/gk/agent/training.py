@@ -422,14 +422,14 @@ def plan_menu(v, cs, st, result, frame, deals):
 
 
 def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bool:
-    """True for a tiny adjacent stat-icon glyph (e.g. '😂', 'C', or 'M') left of a Japanese effect row."""
+    """True for a tiny adjacent stat-icon glyph (e.g. '😂', 'C', 'M', or '?') left of a Japanese effect row."""
     _ = cost_icon
     return ocr_norm.is_aligned_icon_glyph(
         el,
         peers,
         min_x=tile.box[0] + tile.box[2],
-        max_width=0.38 * tile.box[2],
-        max_height=0.36 * tile.box[3],
+        max_width=0.48 * tile.box[2],
+        max_height=0.48 * tile.box[3],
     )
 
 

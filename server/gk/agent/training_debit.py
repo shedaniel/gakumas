@@ -313,7 +313,7 @@ def receipt_lines(view):
         # (e.g. 'の' from the thumbs-up diamond) sitting directly left of a complete
         # catalogued effect line on the same visual baseline.
         if (len(joined) == 1 and not joined.isdigit() and joined not in ("+", "-", "−")
-                and first.box[2] < 0.38 * tile.box[2] and first.box[3] < 0.36 * tile.box[3]):
+                and first.box[2] < 0.48 * tile.box[2] and first.box[3] < 0.48 * tile.box[3]):
             if any(
                 id(peer) not in edits
                 and peer is not first

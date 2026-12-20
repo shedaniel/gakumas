@@ -1383,3 +1383,99 @@ def test_wait_produce_screen_timeout_and_birthday_commu_recovery(tmp_path):
             )
         )
     assert run_bad.taps == []
+
+
+def test_w9_confirm_modal_inline_stat_pictogram_box_passes_and_mutations_block(monkeypatch):
+    """Exact W9 本番前夜+ confirm modal with padded inline '?' stat-icon box passes; tampered modals stay blocked."""
+    from gk.agent import produce_guard, training
+    from gk.config import CONFIG
+
+    monkeypatch.setattr(training, "tile_evidence", lambda frame, tile: (True, False))
+
+    elements = [
+        {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-40", "state": "secondary"},
+        {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+        {"kind": "text", "box": [0.4315, 0.2792, 0.1352, 0.026], "text": "好印象+"},
+        {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "40"},
+        {"kind": "button", "box": [0.0741, 0.6604, 0.4926, 0.075], "text": "120", "state": "secondary"},
+        {"kind": "button", "box": [0.5667, 0.6604, 0.3593, 0.075], "text": "80", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.4593, 0.0531, 0.1352, 0.0271], "text": "45/45"},
+        {"kind": "text", "box": [0.413, 0.0948, 0.0241, 0.0125], "text": "P"},
+        {"kind": "text", "box": [0.5074, 0.0844, 0.1, 0.0312], "text": "120"},
+        {"kind": "text", "box": [0.0852, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+        {"kind": "text", "box": [0.2926, 0.4021, 0.1926, 0.0281], "text": "本番前夜+"},
+        {"kind": "text", "box": [0.2926, 0.4281, 0.4093, 0.0271], "text": "レッスン開始時手札に入る"},
+        {"kind": "text", "box": [0.4148, 0.4552, 0.1667, 0.0281], "text": "好印象+6"},
+        {"kind": "text", "box": [0.3556, 0.474, 0.0815, 0.0448], "text": "?"},
+        {"kind": "text", "box": [0.4185, 0.4854, 0.163, 0.025], "text": "やる気+4"},
+        {"kind": "text", "box": [0.2944, 0.5115, 0.2278, 0.0271], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "box": [0.1852, 0.8094, 0.6296, 0.025], "text": "「メ二ュ>設定」からいつでも変更できます。"},
+        {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+        {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "text": "本番前夜", "class": "card", "state": ""},
+    ]
+    view = p._as_view({"ts": 1797808255.044, "elements": elements})
+    st = p.ProduceState(
+        run_id="w9-confirm-pictogram",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=120,
+        deck=["本番前夜+"],
+    )
+    st.campaign_origin = "w9-confirm-pictogram"
+    st.tokubetsu_target_card = "本番前夜+"
+    st.tokubetsu_selected_slot = [1, 1]
+    st.history.append({
+        "week": 9,
+        "screen": "week_schedule",
+        "recommendation": {"kind": "special_guidance"},
+        "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+    })
+    step = next(s for s in p._training_steps("本番前夜+", st) if s["option_label"] == "好印象+")
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    reason = "confirm verified training at 40P 本番前夜+ 好印象+ 0,0,1"
+    guard = produce_guard.ProduceGuard()
+    st.training_execution = (view.ts, btn.centre, reason)
+    dec = guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # Negative safety checks: wrong debit, wrong after-balance, wrong card, wrong effect,
+    # and non-training modal header must be rejected by BOTH verify and guard.check_training.
+    mutations = [
+        ("wrong_debit", lambda els: [replace(e, text="50") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_after_balance", lambda els: [replace(e, text="90") if e.kind == "button" and e.text == "80" else e for e in els]),
+        ("wrong_card", lambda els: [replace(e, text="ひと呼吸+") if e.kind == "text" and e.text == "本番前夜+" else e for e in els]),
+        ("wrong_effect", lambda els: [replace(e, text="好印象+5") if e.kind == "text" and e.text == "好印象+6" else e for e in els]),
+        ("wrong_modal_header", lambda els: [replace(e, text="確認") if e.kind == "button" and e.text == "カスタマイズ実行確認" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view, elements=mut(view.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+    # Standalone or oversized '?' must NOT be treated as an inline stat pictogram and must stay blocked by the guard.
+    for label_mut, mut in (
+        ("standalone_question", lambda els: [replace(e, box=(0.3556, 0.545, 0.0815, 0.0448)) if e.text == "?" else e for e in els]),
+        ("oversized_question", lambda els: [replace(e, box=(0.315, 0.474, 0.11, 0.0448)) if e.text == "?" else e for e in els]),
+    ):
+        bad_view = replace(view, elements=mut(view.elements))
+        tile = next(e for e in bad_view.all("tile") if e.tile_class == "card")
+        q_el = next(e for e in bad_view.elements if e.text == "?")
+        assert not training.is_stat_pictogram(q_el, bad_view.elements, tile), f"is_stat_pictogram allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
