@@ -605,11 +605,16 @@ def quoted_step(state):
     return hits[0]
 
 
+class SupersededTrainingChoiceError(ValueError):
+    """Raised when a verified training debit modal is no longer the leading option."""
+
+
 def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None):
     """Bind a newly ranked training choice to two independent views of this debit."""
     from gk.agent import produce as p
 
     state.training_authorization = None
+    state.training_cancel_authorization = None
     if later.ts <= first.ts or (state.tokubetsu_customize_count >= p.TOKUBETSU_MAX_PER_VISIT
             and state.custom_card_slots.get(state.tokubetsu_target_card) != state.tokubetsu_selected_slot):
         raise ValueError("stale or exhausted training confirmation")
@@ -645,7 +650,7 @@ def authorize(state, first, later, frame, deals, *, first_frame=None, cache=None
         quote = p._rank_training(state.to_state_cfg(), state.tokubetsu_target_card,
                                  affordable, {"ranked": []}, budget_deals)
     if not quote or quote[0]["record"] != step["record"]:
-        raise ValueError("training choice no longer leads")
+        raise SupersededTrainingChoiceError("training choice no longer leads")
     state.training_authorization = (later.ts, two.centre, measured) if measured else (later.ts, two.centre)
 
 
@@ -955,6 +960,8 @@ async def plan(run, view, state, report):
     from gk.agent import produce as p
 
     authorization, state.training_authorization = state.training_authorization, None
+    cancel_auth = getattr(state, "training_cancel_authorization", None)
+    state.training_cancel_authorization = None
     report.update(screen="consult", screen_info={"cues":[HEADER], "summary":HEADER}, planned_tap=None)
     if not authorization or authorization[0] != view.ts or not present(view):
         if (not authorization and present(view) and state.tokubetsu_target_card
@@ -963,6 +970,28 @@ async def plan(run, view, state, report):
                 step = quoted_step(state)
             except (KeyError, ValueError, TypeError, AttributeError):
                 step = None
+            if step is not None and cancel_auth and cancel_auth[0] == view.ts:
+                frame = await run.frame() if hasattr(run, "frame") else None
+                cancel = cancel_control(view, state, step, frame)
+                if cancel is not None and cancel.centre == cancel_auth[1]:
+                    reason = f"cancel superseded training {state.tokubetsu_target_card} {step['option_label']}"
+                    report["parsed"]["training"] = {"budget": state.p_points, "deck_size": len(state.deck)}
+                    report["recommendation"] = {
+                        "best": {
+                            "kind": "cancel_superseded_training",
+                            "target": state.tokubetsu_target_card,
+                            "option": step["option_label"],
+                            "reason": reason,
+                        },
+                        "options": [],
+                    }
+                    report["planned_tap"] = {
+                        "label": cancel.text,
+                        "point": list(cancel.centre),
+                        "reason": reason,
+                        "allow_cancel": True,
+                    }
+                    return report
             if step is not None and not provable_step(state.tokubetsu_target_card, state, step):
                 frame = await run.frame() if hasattr(run, "frame") else None
                 cancel = cancel_control(view, state, step, frame)

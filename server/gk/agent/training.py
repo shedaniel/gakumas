@@ -651,13 +651,23 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         from gk.agent import vision
         last = next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")), {})
         ack = (last.get("recommendation") or {}).get("best") or {}
-        if (ack.get("kind") in ("cancel_unprovable_training", "ack_custom_receipt") and last.get("week") == st.week
+        if (ack.get("kind") in ("cancel_unprovable_training", "cancel_superseded_training", "ack_custom_receipt")
+                and last.get("week") == st.week
                 and st.tokubetsu_target_option is None and st.tokubetsu_pending_variant is None
-                and st.tokubetsu_pending_cost is None and len(previews) == 2 and fees != [step["cost"]]):
+                and st.tokubetsu_pending_cost is None and len(previews) == 2
+                and (fees != [step["cost"]] or ack.get("kind") == "cancel_superseded_training")):
             h, w = frame.shape[:2]
             box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
             if el.kind == "button":
-                can_switch = not vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
+                can_switch = (
+                    not vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
+                    and (
+                        fees != [step["cost"]]
+                        or not _changed_preview(
+                            v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1]
+                        )
+                    )
+                )
             else:
                 detected = produce._detect_training_picker_columns(v, frame)
                 col_boxes = detected[0] if detected is not None else []

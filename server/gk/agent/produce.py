@@ -2793,6 +2793,7 @@ class ProduceState:
     tokubetsu_pending_variant: dict[str, Any] | None = None
     tokubetsu_pending_cost: int | None = None
     training_authorization: tuple | None = None
+    training_cancel_authorization: tuple | None = None
     training_execution: tuple | None = None
     tokubetsu_pending_confirm: tuple[str, float, int] | None = None  # one frame, never restored
     setup_preset_cycles: dict[str, int] = field(default_factory=dict)
@@ -12402,8 +12403,9 @@ def _restore_training_menu(data_dir, state, source, views):
     idx = 0
     while idx < len(raw_steps):
         if (idx + 2 < len(raw_steps)
-                and [raw_steps[idx + k].get("kind") for k in range(3)]
-                == ["select_custom_option", "tap_customize_confirm", "cancel_unprovable_training"]
+                and raw_steps[idx].get("kind") == "select_custom_option"
+                and raw_steps[idx + 1].get("kind") == "tap_customize_confirm"
+                and raw_steps[idx + 2].get("kind") in ("cancel_unprovable_training", "cancel_superseded_training")
                 and raw_steps[idx].get("option") == raw_steps[idx + 1].get("option") == raw_steps[idx + 2].get("option")
                 and raw_steps[idx + 1].get("variant") == raw_steps[idx].get("variant")):
             idx += 3
@@ -13074,7 +13076,21 @@ async def produce_play(r: Run) -> str:
                 if training_debit.present(later):
                     step = training_debit.quoted_step(state)
                     if training_debit.provable_step(state.tokubetsu_target_card, state, step):
-                        await training_debit.authorize_async(r, state, first_view, later, later_frame, deals, first_frame=first_frame)
+                        try:
+                            await training_debit.authorize_async(r, state, first_view, later, later_frame, deals, first_frame=first_frame)
+                        except training_debit.SupersededTrainingChoiceError:
+                            cancel_first = training_debit.cancel_control(first_view, state, step, first_frame)
+                            cancel_later = training_debit.cancel_control(later, state, step, later_frame)
+                            if (
+                                cancel_first is None
+                                or cancel_later is None
+                                or any(
+                                    abs(cancel_first.centre[i] - cancel_later.centre[i]) > cancel_later.box[i + 2] / 10
+                                    for i in (0, 1)
+                                )
+                            ):
+                                raise ValueError("unverified superseded training modal")
+                            state.training_cancel_authorization = (later.ts, cancel_later.centre)
                     elif not (
                         training_debit.cancel_control(first_view, state, step, first_frame)
                         and training_debit.cancel_control(later, state, step, later_frame)
@@ -14432,12 +14448,13 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_cost = (
                                 int(cost) if isinstance(cost, int) else None
                             )
-                        elif bkind == "cancel_unprovable_training":
+                        elif bkind in ("cancel_unprovable_training", "cancel_superseded_training"):
                             state.tokubetsu_target_option = None
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                             state.tokubetsu_pending_confirm = None
                             state.training_authorization = None
+                            state.training_cancel_authorization = None
                             state.training_execution = None
                         elif bkind == "cancel_custom_picker":
                             if (

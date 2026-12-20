@@ -1077,3 +1077,45 @@ def test_adjacent_balance_buttons_without_arrow_pass_guard(monkeypatch):
     assert debit._incomplete_debit(gapped, st) is True
     missing_to = replace(view, elements=[e for e in view.elements if not (e.kind == "button" and e.text == "200")])
     assert debit._incomplete_debit(missing_to, st) is True
+
+
+def test_superseded_training_choice_cancels_safely_on_resume(payment, monkeypatch):
+    """When re-ranking on resume finds a different leading option, prelog cancels safely via ×キャンセル."""
+    from gk.agent import produce_guard
+
+    st, view = payment
+    step = debit.quoted_step(st)
+    second = replace(view, ts=view.ts + 1.0)
+    other = next(s for s in p._training_steps(st.tokubetsu_target_card, st) if s["record"] != step["record"])
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (other, 2.0))
+
+    with pytest.raises(debit.SupersededTrainingChoiceError, match="training choice no longer leads"):
+        debit.authorize(st, view, second, object(), 16, first_frame=object())
+    assert st.training_authorization is None
+    assert st.training_cancel_authorization is None
+
+    c1 = debit.cancel_control(view, st, step, object())
+    c2 = debit.cancel_control(second, st, step, object())
+    assert c1 is not None and c2 is not None and c1.centre == c2.centre
+
+    st.training_cancel_authorization = (second.ts, c2.centre)
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=object()))
+    rep = asyncio.run(debit.plan(run, second, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "cancel_superseded_training"
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == c2.text and tap["allow_cancel"] is True
+    assert st.training_cancel_authorization is None
+    assert st.training_execution is None
+
+    guard = produce_guard.ProduceGuard()
+    assert guard.check_tap(second, tap["label"], tap["reason"], allow_cancel=tap["allow_cancel"])["decision"] == "allow"
+
+    # Single-use: a second plan() without fresh authorization must wait.
+    rep2 = asyncio.run(debit.plan(run, second, st, {"parsed": {}}))
+    assert rep2["planned_tap"] is None
+
+    # Stale timestamp or shifted cancel button must not tap.
+    st.training_cancel_authorization = (second.ts - 1.0, c2.centre)
+    assert asyncio.run(debit.plan(run, second, st, {"parsed": {}}))["planned_tap"] is None
+    st.training_cancel_authorization = (second.ts, (c2.centre[0] + 0.05, c2.centre[1]))
+    assert asyncio.run(debit.plan(run, second, st, {"parsed": {}}))["planned_tap"] is None
