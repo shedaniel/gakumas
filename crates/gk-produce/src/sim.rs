@@ -3229,15 +3229,25 @@ impl<'a> SimState<'a> {
                         .max(1),
                 }
             };
+            let battle_model = if crate::pick::should_use_heuristic_for_deck(
+                Some(self.info.plan.as_str()),
+                &self.deck,
+                &self.env.cards,
+                &BTreeMap::new(),
+            ) {
+                None
+            } else {
+                self.model
+            };
             let s = if self.projecting && !self.activity_validation {
-                early_shop::future_deck::play(s, brng, self.model)
+                early_shop::future_deck::play(s, brng, battle_model)
             } else {
                 let probe = self
                     .battle_probe
                     .as_deref()
                     .filter(|p| !self.projecting && p.week == self.week);
                 if rollouts_per_decision == 0 {
-                    play_greedy_battle(s, brng, battle_seed, self.model, probe)
+                    play_greedy_battle(s, brng, battle_seed, battle_model, probe)
                 } else {
                     let adaptive = match self.inner_policy {
                         InnerPolicy::FastInner => AdaptiveRaceConfig::enabled(),
@@ -3249,7 +3259,7 @@ impl<'a> SimState<'a> {
                         battle_seed,
                         obj,
                         rollouts_per_decision,
-                        self.model,
+                        battle_model,
                         probe,
                         adaptive,
                     )

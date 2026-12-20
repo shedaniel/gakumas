@@ -681,6 +681,13 @@ pub(crate) fn rollout_resolved_decks_coupled(
         &merged_lib
     };
 
+    let plan = infer_plan(norm, &[], cards);
+    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
+        None
+    } else {
+        model
+    };
+
     // Fast direct delegation to `gk_exam::rollout_decks` when no drinks or lesson flags apply.
     if crate::sim::memo::active().is_none()
         && norm.drinks.is_empty()
@@ -996,6 +1003,13 @@ fn rollout_drinks_coupled(
         &merged_lib
     };
 
+    let plan = infer_plan(norm, &[], cards);
+    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
+        None
+    } else {
+        model
+    };
+
     let mut resolved_slots: Vec<Vec<Option<Arc<Drink>>>> = Vec::with_capacity(drink_lists.len());
     for dl in drink_lists {
         resolved_slots.push(resolve_drink_slots(dl, drinks)?);
@@ -1250,12 +1264,90 @@ pub fn infer_logic_specialty_from_deck(
     }
 }
 
+/// Return `true` when `deck` is a Logic Impression (`好印象`) deck, where `gk_exam::weights_for`
+/// (schedule- and finisher-aware heuristic playout) outperforms `q_v2.npz` (which underplays `%好印象`
+/// finishers) while leaving Sense, Anomaly, and Logic Motivation (`やる気`) on `q_v2.npz`.
+// POLICY[PICK-03] See docs/decision-policy.md.
+pub fn should_use_heuristic_for_deck(
+    plan: Option<&str>,
+    deck: &[String],
+    cards: &BTreeMap<String, Card>,
+    custom_cards: &BTreeMap<String, Card>,
+) -> bool {
+    plan == Some("ロジック")
+        && infer_logic_specialty_from_deck(deck, cards, custom_cards) == LogicSpecialty::Impression
+}
+
+/// Count specialty-matched finisher cards (`%好印象` for Impression, `%元気`/`%やる気` for Motivation)
+/// already present in `deck`.
+fn count_logic_finishers_in_deck(
+    specialty: LogicSpecialty,
+    deck: &[String],
+    cards: &BTreeMap<String, Card>,
+    custom_cards: &BTreeMap<String, Card>,
+) -> usize {
+    let lookup = |name: &str| custom_cards.get(name).or_else(|| cards.get(name));
+    deck.iter()
+        .filter(|name| {
+            if name.contains("の基本") {
+                return false;
+            }
+            let Some(card) = lookup(name) else {
+                return false;
+            };
+            if card.card_type == CardType::Trouble {
+                return false;
+            }
+            let mut is_finisher = false;
+            gk_rules::walk_effects(&card.effects, &mut |eff| match (specialty, eff) {
+                (
+                    LogicSpecialty::Impression,
+                    Effect::ScorePct {
+                        res: gk_rules::ValueSource::Impression,
+                        pct,
+                        ..
+                    },
+                ) if *pct > 0.0 => {
+                    is_finisher = true;
+                }
+                (
+                    LogicSpecialty::Motivation,
+                    Effect::ScorePct {
+                        res: gk_rules::ValueSource::Genki | gk_rules::ValueSource::Motivation,
+                        pct,
+                        ..
+                    },
+                ) if *pct > 0.0 => {
+                    is_finisher = true;
+                }
+                _ => {}
+            });
+            is_finisher
+        })
+        .count()
+}
+
 /// Derive upgraded non-unique R/SR Logic mature proxy cards directly from `cards`
 /// matching `specialty` (zero hardcoded Logic proxy card names).
 pub fn select_logic_mature_proxies<'a>(
     specialty: LogicSpecialty,
     cand_bases: &HashSet<&str>,
     cards: &'a BTreeMap<String, Card>,
+) -> Vec<String> {
+    let empty_custom = BTreeMap::new();
+    select_logic_mature_proxies_for_deck(specialty, &[], cand_bases, cards, &empty_custom)
+}
+
+/// Deficit-aware Logic mature proxy selection: pads builders so finisher candidates see mature
+/// resource stacks, and injects at most 1 finisher proxy *only* when the deck currently has 0
+/// finishers (preventing fake proxy finishers from saturating finisher slots and suppressing real
+/// finisher drafts in W1–W10).
+pub fn select_logic_mature_proxies_for_deck<'a>(
+    specialty: LogicSpecialty,
+    deck: &[String],
+    cand_bases: &HashSet<&str>,
+    cards: &'a BTreeMap<String, Card>,
+    custom_cards: &BTreeMap<String, Card>,
 ) -> Vec<String> {
     let mut imp_builders: Vec<(f64, &'a str, &'a Vec<Effect>)> = Vec::new();
     let mut imp_finishers: Vec<(f64, &'a str, &'a Vec<Effect>)> = Vec::new();
@@ -1351,15 +1443,17 @@ pub fn select_logic_mature_proxies<'a>(
         }
     };
 
+    let existing_finishers = count_logic_finishers_in_deck(specialty, deck, cards, custom_cards);
+    let finisher_proxy_cap = if existing_finishers == 0 { 1 } else { 0 };
     match specialty {
         LogicSpecialty::Impression => {
-            push_top(&imp_builders, 3);
-            push_top(&imp_finishers, 2);
+            push_top(&imp_builders, 4);
+            push_top(&imp_finishers, finisher_proxy_cap);
             push_top(&imp_builders, 5);
         }
         LogicSpecialty::Motivation => {
-            push_top(&mot_builders, 3);
-            push_top(&mot_finishers, 2);
+            push_top(&mot_builders, 4);
+            push_top(&mot_finishers, finisher_proxy_cap);
             push_top(&mot_builders, 5);
         }
         LogicSpecialty::Mixed => {
@@ -1519,7 +1613,13 @@ fn build_projected_mature_stage(
         "センス" => SENSE_MATURE_PROXIES.to_vec(),
         "ロジック" => {
             let spec = infer_logic_specialty_from_deck(&norm.deck, cards, &norm.custom_cards);
-            dynamic_logic = select_logic_mature_proxies(spec, &cand_bases, cards);
+            dynamic_logic = select_logic_mature_proxies_for_deck(
+                spec,
+                &norm.deck,
+                &cand_bases,
+                cards,
+                &norm.custom_cards,
+            );
             dynamic_logic.iter().map(String::as_str).collect()
         }
         "アノマリー" => ANOMALY_MATURE_PROXIES.to_vec(),

@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use gk_produce::pick::{
     LogicSpecialty, infer_logic_specialty_from_deck, is_plan_engine_card_for_specialty,
-    select_logic_mature_proxies,
+    select_logic_mature_proxies, select_logic_mature_proxies_for_deck,
+    should_use_heuristic_for_deck,
 };
 use gk_rules::{Card, Effect, Resource, ValueSource, load_cards};
 
@@ -188,4 +189,263 @@ fn is_plan_engine_card_respects_logic_specialty() {
         "ロジック",
         LogicSpecialty::Motivation
     ));
+}
+
+#[test]
+fn select_logic_mature_proxies_for_deck_avoids_finisher_saturation() {
+    let lib = load_cards(rules_dir()).expect("load cards");
+    let custom = BTreeMap::new();
+    let empty: HashSet<&str> = HashSet::new();
+
+    let count_pure_imp_fin = |names: &[String]| -> usize {
+        names
+            .iter()
+            .filter(|n| {
+                lib.get(n.as_str()).is_some_and(|c| {
+                    let mut has_fin = false;
+                    let mut has_bld = false;
+                    gk_rules::walk_effects(&c.effects, &mut |e| match e {
+                        Effect::ScorePct {
+                            res: ValueSource::Impression,
+                            pct,
+                            ..
+                        } if *pct > 0.0 => has_fin = true,
+                        Effect::Gain {
+                            res: Resource::Impression,
+                            amount,
+                            ..
+                        } if *amount > 0.0 => has_bld = true,
+                        _ => {}
+                    });
+                    has_fin && !has_bld
+                })
+            })
+            .count()
+    };
+
+    // Starter deck with 0 finishers -> at most 1 pure finisher proxy (4 builders + 1 finisher)
+    let starter_no_fin: Vec<String> = vec!["笑顔の基本".into(), "もう怖くないから".into()];
+    let p0 = select_logic_mature_proxies_for_deck(
+        LogicSpecialty::Impression,
+        &starter_no_fin,
+        &empty,
+        &lib,
+        &custom,
+    );
+    assert_eq!(p0.len(), 5, "expected 5 proxies: {p0:?}");
+    assert_eq!(
+        count_pure_imp_fin(&p0),
+        1,
+        "0-finisher deck should get exactly 1 pure finisher proxy: {p0:?}"
+    );
+
+    // Deck already holding a %Impression finisher (e.g. memory 手拍子+) -> 0 pure finisher proxies
+    let deck_with_fin: Vec<String> = vec![
+        "笑顔の基本".into(),
+        "もう怖くないから".into(),
+        "手拍子+".into(),
+    ];
+    let p1 = select_logic_mature_proxies_for_deck(
+        LogicSpecialty::Impression,
+        &deck_with_fin,
+        &empty,
+        &lib,
+        &custom,
+    );
+    assert_eq!(p1.len(), 5, "expected 5 proxies: {p1:?}");
+    assert_eq!(
+        count_pure_imp_fin(&p1),
+        0,
+        "deck with existing finisher should get 0 pure finisher proxies: {p1:?}"
+    );
+}
+
+#[test]
+fn should_use_heuristic_for_deck_targets_only_logic_impression() {
+    let lib = load_cards(rules_dir()).expect("load cards");
+    let custom = BTreeMap::new();
+
+    let imp_deck: Vec<String> = vec!["笑顔の基本".into(), "もう怖くないから".into()];
+    let mot_deck: Vec<String> = vec!["笑顔の基本".into(), "イメトレ+".into(), "元気な挨拶+".into()];
+    let basic_deck: Vec<String> = vec!["笑顔の基本".into(), "セリフの基本".into()];
+
+    assert!(should_use_heuristic_for_deck(
+        Some("ロジック"),
+        &imp_deck,
+        &lib,
+        &custom
+    ));
+    assert!(!should_use_heuristic_for_deck(
+        Some("ロジック"),
+        &mot_deck,
+        &lib,
+        &custom
+    ));
+    assert!(!should_use_heuristic_for_deck(
+        Some("ロジック"),
+        &basic_deck,
+        &lib,
+        &custom
+    ));
+    assert!(!should_use_heuristic_for_deck(
+        Some("センス"),
+        &imp_deck,
+        &lib,
+        &custom
+    ));
+    assert!(!should_use_heuristic_for_deck(
+        Some("アノマリー"),
+        &imp_deck,
+        &lib,
+        &custom
+    ));
+}
+
+#[test]
+#[ignore = "Wave 18D offline matched-seed benchmark across Hakusen, Agitato, and Logic Motivation"]
+fn wave18d_matched_produce_benchmark() {
+    use gk_exam::DistillModel;
+    use gk_produce::loadout::Inventory;
+    use gk_produce::loadout_search::candidates;
+    use gk_produce::pick::WeekHeuristicParams;
+    use gk_produce::sim::{ProduceSimConfig, ProduceSimEnv, run_batch};
+
+    let data_dir = std::env::var("GK_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data"));
+    let env = ProduceSimEnv::load(data_dir.join("master"), rules_dir()).expect("load ProduceSimEnv");
+    let model_path = data_dir.join("models/q_v2.npz");
+    let use_model = std::env::var("WAVE18D_NO_MODEL").is_err();
+    let model = if use_model {
+        let m = DistillModel::load(&model_path).ok();
+        assert!(m.is_some(), "expected q_v2.npz at {}", model_path.display());
+        m
+    } else {
+        None
+    };
+
+    let inv_dir = data_dir.join("inventory");
+    let inv = Inventory::load(&inv_dir).expect("load inventory");
+    let cats = env.catalogs.as_ref().expect("support catalogs");
+
+    let runs: usize = std::env::var("WAVE18D_RUNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(24);
+    let deals: usize = std::env::var("WAVE18D_DEALS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
+    let exam_rollouts: usize = std::env::var("WAVE18D_EXAM_ROLLOUTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
+    let seed0: u64 = 42;
+
+    let count_imp_finishers = |deck: &[String]| -> usize {
+        deck.iter()
+            .filter(|name| {
+                env.cards.get(name.as_str()).is_some_and(|c| {
+                    let mut hit = false;
+                    gk_rules::walk_effects(&c.effects, &mut |e| {
+                        if matches!(
+                            e,
+                            Effect::ScorePct {
+                                res: ValueSource::Impression,
+                                pct,
+                                ..
+                            } if *pct > 0.0
+                        ) {
+                            hit = true;
+                        }
+                    });
+                    hit
+                })
+            })
+            .count()
+    };
+
+    let run_arm = |label: &str, idol: &str, formation: Option<(&[&str], &[u32])>| {
+        let info = env.master.idol_plan(idol).expect("idol plan");
+        let support = formation.map(|(sids, mids)| {
+            let s_vec: Vec<String> = sids.iter().map(|s| s.to_string()).collect();
+            candidates(&env, cats, &inv, &info.plan)
+                .comparison_loadout(cats, &info.plan, &s_vec, mids, None)
+                .expect("comparison_loadout")
+        });
+        let cfg = ProduceSimConfig {
+            idol: idol.to_string(),
+            deals,
+            exam_rollouts: Some(exam_rollouts),
+            support,
+            week_params: WeekHeuristicParams::legend(),
+            ..ProduceSimConfig::default()
+        };
+        let (results, summary) =
+            run_batch(&env, &cfg, model.as_ref(), runs, seed0, 0).expect("run_batch");
+        let sss_count = results.iter().filter(|r| r.eval_score >= 20_000).count();
+        let ss_plus_count = results.iter().filter(|r| r.eval_score >= 18_000).count();
+        let mean_rank = results.iter().map(|r| r.final_rank as f64).sum::<f64>() / results.len() as f64;
+        let mean_fin = results
+            .iter()
+            .map(|r| count_imp_finishers(&r.final_deck) as f64)
+            .sum::<f64>()
+            / results.len() as f64;
+        let mean_stats = summary.mean_stats[0] + summary.mean_stats[1] + summary.mean_stats[2];
+        println!(
+            "[{label}] n={runs} eval: mean={:.1} p50={:.0} p90={:.0} | SS+={:.1}% SSS={:.1}% | mid_pass={:.1}% fin_pass={:.1}% | fin_pt={:.0} fin_rank={:.2} | stats={:.0} ({:.0}/{:.0}/{:.0}) | deck={:.1} imp_fin={:.2}",
+            summary.mean_eval,
+            summary.p50_eval,
+            summary.p90_eval,
+            100.0 * ss_plus_count as f64 / runs as f64,
+            100.0 * sss_count as f64 / runs as f64,
+            100.0 * summary.midterm_pass_rate,
+            100.0 * summary.final_pass_rate,
+            summary.mean_final_score,
+            mean_rank,
+            mean_stats,
+            summary.mean_stats[0],
+            summary.mean_stats[1],
+            summary.mean_stats[2],
+            summary.mean_deck_size,
+            mean_fin,
+        );
+    };
+
+    let only = std::env::var("WAVE18D_ONLY").unwrap_or_default();
+    if only.is_empty() || only == "hakusen" {
+        run_arm(
+            "Logic 白線 (loadout_hakusen)",
+            "i_card-kllj-3-000",
+            Some((
+                &[
+                    "s_card-3-0007",
+                    "s_card-3-0025",
+                    "s_card-3-0026",
+                    "s_card-3-0038",
+                    "s_card-3-0092",
+                ],
+                &[44, 67, 169, 171],
+            )),
+        );
+    }
+    if only.is_empty() || only == "agitato" {
+        run_arm(
+            "Sense Agitato (loadout)",
+            "i_card-kllj-3-022",
+            Some((
+                &[
+                    "s_card-3-0007",
+                    "s_card-3-0025",
+                    "s_card-3-0070",
+                    "s_card-3-0111",
+                    "s_card-3-0115",
+                ],
+                &[56, 82, 172, 174],
+            )),
+        );
+    }
+    if only.is_empty() || only == "motivation" {
+        run_arm("Logic やる気 (i_card-kllj-3-005)", "i_card-kllj-3-005", None);
+    }
 }
