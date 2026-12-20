@@ -1,8 +1,8 @@
 //! Compare two-tap event previews. Keep evidence for one uninterrupted
 //! controller sequence only. A pending tap is never proof of its effect.
 use crate::SceneItem;
-use crate::master::ProduceMaster;
-use crate::pick::{EventChoiceInput, EventChoiceScore, EventEvalState, rank_event_choices};
+use gk_produce::master::ProduceMaster;
+use gk_produce::pick::{EventChoiceInput, EventChoiceScore, EventEvalState, rank_event_choices};
 use crate::screen::{clean_text, ocr_similar, parse_event_choices};
 use serde::{Deserialize, Serialize};
 
@@ -191,7 +191,7 @@ pub fn decide(
                 if review
                     .previews[i]
                     .as_ref()
-                    .is_some_and(|old| crate::resolve::fold_key(old) != crate::resolve::fold_key(&tip))
+                    .is_some_and(|old| gk_produce::resolve::fold_key(old) != gk_produce::resolve::fold_key(&tip))
                 {
                     problem = Some("Event preview changed");
                 } else {

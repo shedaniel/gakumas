@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use crate::guard::{ElementInput, compose_dakuten, compose_handakuten, halfwidth_kana_to_full};
-use crate::master::sequence_matcher_ratio;
+use gk_produce::master::sequence_matcher_ratio;
 
 /// Unicode General Category `Sc` (Currency Symbol) and `So` (Other Symbol) inclusive ranges,
 /// matching `unicodedata.category(ch) in ("Sc", "So")`.

@@ -1,4 +1,4 @@
-use gk_produce::guard::{
+use gk_produce_ui::guard::{
     GuardPolicy, ProduceGuard, SceneItem, check_tap, classify_danger, norm_guard_text,
 };
 
@@ -2244,7 +2244,7 @@ fn step4_confirm_allows_challenge_p_items_while_blocking_boost_items() {
 
 #[test]
 fn card_reroll_is_allowed_only_on_the_free_offer_screen() {
-    use gk_produce::check_card_reroll_tap;
+    use gk_produce_ui::check_card_reroll_tap;
     let offer = |extra: Vec<SceneItem>| {
         let mut v = vec![
             SceneItem::with_box("button", "獲得ガイド", [0.746, 0.326, 0.176, 0.031]),
@@ -2277,7 +2277,7 @@ fn card_reroll_is_allowed_only_on_the_free_offer_screen() {
 
 #[test]
 fn reroll_confirm_requires_the_exact_count_and_no_other_terms() {
-    use gk_produce::guard::check_card_reroll_confirm;
+    use gk_produce_ui::guard::check_card_reroll_confirm;
     let mut items = vec![
         SceneItem::with_box("button", "スキルカード再抽選確認", [0.1, 0.22, 0.8, 0.1]),
         SceneItem::with_box("button", "X キャンセル", [0.1, 0.88, 0.3, 0.06]),
@@ -2302,7 +2302,7 @@ fn reroll_confirm_requires_the_exact_count_and_no_other_terms() {
 
 #[test]
 fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
-    use gk_produce::guard::check_card_reroll_confirm;
+    use gk_produce_ui::guard::check_card_reroll_confirm;
     let mut items = vec![
         SceneItem::with_box("button", "スキルカード再抽選確認", [0.037, 0.494, 0.769, 0.05]).with_state("dim"),
         SceneItem::with_box("button", "X キャンセル", [0.128, 0.876, 0.354, 0.063]).with_state("secondary"),
@@ -2345,7 +2345,7 @@ fn reroll_confirm_expanded_w12_requires_complete_free_allowance() {
 
 #[test]
 fn reroll_confirm_live_w5_w7_modal_bounds_and_safety_invariants() {
-    use gk_produce::guard::check_card_reroll_confirm;
+    use gk_produce_ui::guard::check_card_reroll_confirm;
 
     let scale_shift = |items: &[SceneItem], sx: f32, sy: f32, dy: f32| -> Vec<SceneItem> {
         items
@@ -2548,8 +2548,8 @@ fn reroll_confirm_live_w5_w7_modal_bounds_and_safety_invariants() {
 #[test]
 fn training_debit_never_accepts_reason_alone() {
     for (source, reason) in [
-        (include_str!("fixtures/training-debit.json"), "confirm verified training at 70P"),
-        (include_str!("fixtures/training-plus.json"), "confirm verified training at 40P 楽観的+ 好調+ 0,1,1"),
+        (include_str!("../../gk-produce/tests/fixtures/training-debit.json"), "confirm verified training at 70P"),
+        (include_str!("../../gk-produce/tests/fixtures/training-plus.json"), "confirm verified training at 40P 楽観的+ 好調+ 0,1,1"),
     ] {
         let items: Vec<SceneItem> = serde_json::from_str(source).unwrap();
         for why in ["", "training", reason] {

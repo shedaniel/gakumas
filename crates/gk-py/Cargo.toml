@@ -15,6 +15,7 @@ doctest = false
 gk-rules.workspace = true
 gk-exam.workspace = true
 gk-produce.workspace = true
+gk-produce-ui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true

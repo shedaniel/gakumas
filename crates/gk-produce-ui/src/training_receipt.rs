@@ -7,7 +7,7 @@ use crate::guard::{ElementInput, SceneItem, norm_guard_text as norm};
 use crate::ocr_norm::{
     collapse_double_plus, fold_jp_ocr, is_jp_char, norm_ocr, strip_icon_glyphs,
 };
-use crate::sim::CustomCatalog;
+use gk_produce::sim::CustomCatalog;
 use serde::Deserialize;
 
 /// Suffix of the `特別指導` customization completion popup message.

@@ -4,6 +4,7 @@ members = [
     "crates/gk-rules",
     "crates/gk-exam",
     "crates/gk-produce",
+    "crates/gk-produce-ui",
     "crates/gk-py",
 ]
 
@@ -20,6 +21,7 @@ thiserror = "2.0"
 gk-rules = { path = "crates/gk-rules" }
 gk-exam = { path = "crates/gk-exam" }
 gk-produce = { path = "crates/gk-produce" }
+gk-produce-ui = { path = "crates/gk-produce-ui" }
 
 [profile.release]
 opt-level = 3
@@ -29,5 +31,12 @@ panic = "unwind"
 
 [profile.dev-release]
 inherits = "release"
-lto = false
-codegen-units = 16
+lto = "off"
+codegen-units = 256
+incremental = true
+
+[profile.dev-release.package.gk-py]
+opt-level = 0
+
+[profile.dev-release.package.gk-produce-ui]
+opt-level = 0

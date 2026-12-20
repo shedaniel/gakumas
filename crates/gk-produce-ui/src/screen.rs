@@ -14,8 +14,8 @@ use crate::guard::{
     DangerReport, SceneItem, classify_danger, compose_dakuten, compose_handakuten, fix_ocr_char,
     halfwidth_kana_to_full, is_bare_home_scene, norm_guard_text,
 };
-use crate::master::{LEGEND_MIDTERM_WEEK, LEGEND_TOTAL_WEEKS, ProduceMaster, sequence_matcher_ratio};
-use crate::pick::DEFAULT_MAX_DRINK_SLOTS;
+use gk_produce::master::{LEGEND_MIDTERM_WEEK, LEGEND_TOTAL_WEEKS, ProduceMaster, sequence_matcher_ratio};
+use gk_produce::pick::DEFAULT_MAX_DRINK_SLOTS;
 
 // ───────────────────────────── constants ─────────────────────────────
 
@@ -1464,13 +1464,13 @@ fn char_edit_distance(a: &[char], b: &[char]) -> usize {
     prev[m]
 }
 
-/// Digit-strict OCR similarity over [`crate::resolve::fold_key`], keeping `< 5`-char labels exact.
+/// Digit-strict OCR similarity over [`gk_produce::resolve::fold_key`], keeping `< 5`-char labels exact.
 pub fn ocr_similar(a: &str, b: &str) -> bool {
     if ascii_digits(a) != ascii_digits(b) {
         return false;
     }
-    let fa = crate::resolve::fold_key(a);
-    let fb = crate::resolve::fold_key(b);
+    let fa = gk_produce::resolve::fold_key(a);
+    let fb = gk_produce::resolve::fold_key(b);
     if fa.is_empty() || fb.is_empty() {
         return false;
     }
@@ -1488,13 +1488,13 @@ pub fn ocr_similar(a: &str, b: &str) -> bool {
     (max_len <= 8 && d <= 1) || (max_len >= 9 && d <= 2 && sequence_matcher_ratio(&fa, &fb) >= 0.80)
 }
 
-/// Digit-strict 1-edit tolerance for whole `>= 4`-char UI tile labels over [`crate::resolve::fold_key`].
+/// Digit-strict 1-edit tolerance for whole `>= 4`-char UI tile labels over [`gk_produce::resolve::fold_key`].
 pub fn ocr_close_label(text: &str, expected: &str) -> bool {
     if ascii_digits(text) != ascii_digits(expected) {
         return false;
     }
-    let ft = crate::resolve::fold_key(text);
-    let fe = crate::resolve::fold_key(expected);
+    let ft = gk_produce::resolve::fold_key(text);
+    let fe = gk_produce::resolve::fold_key(expected);
     if ft.is_empty() || fe.is_empty() {
         return false;
     }
@@ -9906,7 +9906,7 @@ pub fn parse_result_screen(items: &[SceneItem]) -> ResultScreen {
             .filter_map(|t| t.replace(',', "").parse::<i32>().ok());
         if let (Some(value), None) = (totals.next(), totals.next()) {
             if score == Some(i64::from(value)) {
-                rank = Some(crate::rating::grade_for_eval(value).to_owned());
+                rank = Some(gk_produce::rating::grade_for_eval(value).to_owned());
             }
         }
     }

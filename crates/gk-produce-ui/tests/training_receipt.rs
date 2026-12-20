@@ -1,5 +1,6 @@
-use gk_produce::guard::{check_training_tap, SceneItem};
-use gk_produce::{sim::CustomCatalog, training_receipt::TrainingDebit};
+use gk_produce::sim::CustomCatalog;
+use gk_produce_ui::guard::{check_training_tap, SceneItem};
+use gk_produce_ui::training_receipt::TrainingDebit;
 use std::path::PathBuf;
 
 fn catalog() -> CustomCatalog {
@@ -10,7 +11,7 @@ fn catalog() -> CustomCatalog {
     if path.exists() {
         CustomCatalog::from_file(path).unwrap()
     } else {
-        CustomCatalog::from_json(include_str!("fixtures/training-catalog.json")).unwrap()
+        CustomCatalog::from_json(include_str!("../../gk-produce/tests/fixtures/training-catalog.json")).unwrap()
     }
 }
 
@@ -34,7 +35,7 @@ fn recorded_receipts_check_previous_pick_and_signed_projection() {
     let entry = cat.get(name).unwrap();
     for (source, previous, next, option, balance, cost, automatic_preview) in [
         (
-            include_str!("fixtures/training-debit.json"),
+            include_str!("../../gk-produce/tests/fixtures/training-debit.json"),
             [0, 0, 0],
             [0, 0, 1],
             "パラメータ追加",
@@ -43,7 +44,7 @@ fn recorded_receipts_check_previous_pick_and_signed_projection() {
             false,
         ),
         (
-            include_str!("fixtures/training-plus.json"),
+            include_str!("../../gk-produce/tests/fixtures/training-plus.json"),
             [0, 0, 1],
             [0, 1, 1],
             "好調+",
@@ -52,7 +53,7 @@ fn recorded_receipts_check_previous_pick_and_signed_projection() {
             false,
         ),
         (
-            include_str!("fixtures/training-retained.json"),
+            include_str!("../../gk-produce/tests/fixtures/training-retained.json"),
             [0, 1, 1],
             [0, 2, 1],
             "好調+",
@@ -179,7 +180,7 @@ fn simulated_second_card_receipts_match_exact_master_progression() {
         ),
     ] {
         let mut items: Vec<SceneItem> =
-            serde_json::from_str(include_str!("fixtures/training-plus.json")).unwrap();
+            serde_json::from_str(include_str!("../../gk-produce/tests/fixtures/training-plus.json")).unwrap();
         items.retain(|i| i.text != "集中+1");
         for i in &mut items {
             i.text = match i.text.as_str() {
@@ -284,7 +285,7 @@ fn simulated_second_card_receipts_match_exact_master_progression() {
 fn measured_zero_requires_matching_cost_effects_and_unchanged_flags() {
     let cat = catalog();
     let items: Vec<SceneItem> =
-        serde_json::from_str(include_str!("fixtures/training-zero.json")).unwrap();
+        serde_json::from_str(include_str!("../../gk-produce/tests/fixtures/training-zero.json")).unwrap();
     let name = "存在感+";
     // Measured independently inside the upgraded tile in the receipt image.
     let glyph = [0.23148148, 0.49166667, 0.024074074, 0.015625];
@@ -380,7 +381,7 @@ fn optimistic(
 fn w9_40p_receipt_uses_geometry_for_static_widgets() {
     // 20261213-120658 events[45], scene-013.png
     let items: Vec<SceneItem> =
-        serde_json::from_str(include_str!("fixtures/training-w9.json")).unwrap();
+        serde_json::from_str(include_str!("../../gk-produce/tests/fixtures/training-w9.json")).unwrap();
     let cat = catalog();
     let q = TrainingDebit {
         name: "エキサイト+".into(),
@@ -430,7 +431,7 @@ fn w9_40p_receipt_uses_geometry_for_static_widgets() {
 #[test]
 fn training_debit_requires_one_complete_p_only_receipt() {
     let items: Vec<SceneItem> =
-        serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
+        serde_json::from_str(include_str!("../../gk-produce/tests/fixtures/training-debit.json")).unwrap();
     let cat = catalog();
     let q = optimistic(&cat, "パラメータ追加", [0, 0, 1], 270, 70);
     let decision = |v: &[SceneItem], label| check_training_tap(v, label, &reason(&q), &cat, &q);
@@ -503,7 +504,7 @@ fn training_debit_requires_one_complete_p_only_receipt() {
 fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
     // Mutate the saved 70P dialog. These are contract cases, not observed purchases.
     let source: Vec<SceneItem> =
-        serde_json::from_str(include_str!("fixtures/training-debit.json")).unwrap();
+        serde_json::from_str(include_str!("../../gk-produce/tests/fixtures/training-debit.json")).unwrap();
     let cat = catalog();
     for (option, counts, after_good, after_focus, from, to) in [
         ("好調+", "0,1,1", "好調5ターン", "集中+1", "200", "160"),
@@ -589,7 +590,7 @@ fn repeated_training_checks_requested_option_levels_and_p_only_arithmetic() {
 #[test]
 fn live_short_training_label_requires_exact_levels_and_verified_balance() {
     let mut items: Vec<SceneItem> =
-        serde_json::from_str(include_str!("fixtures/training-plus.json")).unwrap();
+        serde_json::from_str(include_str!("../../gk-produce/tests/fixtures/training-plus.json")).unwrap();
     let cat = catalog();
     let first = "confirm verified training at 40P 楽観的+ 好調+ 0,1,1";
     let next = "confirm verified training at 40P 楽観的+ 好調+ 0,2,1";

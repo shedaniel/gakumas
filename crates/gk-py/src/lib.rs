@@ -903,7 +903,7 @@ pub(crate) struct PyLibrary {
     pub(crate) cards: Arc<BTreeMap<String, Card>>,
     pub(crate) items: BTreeMap<String, ItemRule>,
     pub(crate) drinks: Arc<BTreeMap<String, Drink>>,
-    pub(crate) catalog: Arc<gk_produce::ScreenCatalog>,
+    pub(crate) catalog: Arc<gk_produce_ui::ScreenCatalog>,
     base_pool: Arc<CardPool>,
 }
 
@@ -917,7 +917,7 @@ impl PyLibrary {
         let drinks = load_drinks(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let aliases = gk_rules::RuleAliases::load(dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let catalog = Arc::new(
-            gk_produce::ScreenCatalog::from_rules(&cards, &drinks, &items).with_aliases(&aliases),
+            gk_produce_ui::ScreenCatalog::from_rules(&cards, &drinks, &items).with_aliases(&aliases),
         );
         let base_pool = Arc::new(CardPool::from_lib(&cards));
         Ok(Self {

@@ -50,8 +50,10 @@ The [decision checklist](../docs/decision-policy.md#replacement-checklist) shows
                                                      │ • gk-rules (AST)   │
                                                      │ • gk-exam (sim,    │
                                                      │   race, beam, MLP) │
-                                                     │ • gk-produce (pick,│
-                                                     │   guard, screen)   │
+                                                     │ • gk-produce (sim, │
+                                                     │   pick, master)    │
+                                                     │ • gk-produce-ui    │
+                                                     │   (guard, screen)  │
                                                      │ • gk-py (bindings) │
                                                      └────────────────────┘
 ```

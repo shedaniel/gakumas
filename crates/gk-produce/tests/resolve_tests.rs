@@ -203,32 +203,3 @@ fn real_plan_filter_never_beats_a_strong_name() {
     assert_eq!(res.name, "気分転換");
     assert!(res.relaxed);
 }
-
-/// The pickers' `ScreenCatalog` returns the same canonical spelling the resolver does.
-#[test]
-fn real_screen_catalog_returns_canonical_spelling() {
-    let cards = gk_rules::load_cards(rules_dir()).unwrap();
-    let drinks = gk_rules::load_drinks(rules_dir()).unwrap();
-    let items = gk_rules::load_item_db(rules_dir()).unwrap();
-    let aliases = gk_rules::RuleAliases::load(rules_dir()).unwrap();
-    let cat = gk_produce::ScreenCatalog::from_rules(&cards, &drinks, &items).with_aliases(&aliases);
-    for (read, want) in [
-        ("POW!", "POW！"),
-        ("POW！", "POW！"),
-        ("ハッピー♪ +", "ハッピー♪+"),
-        ("コール&レスポンス", "コール＆レスポンス"),
-        ("なに聴いてるの?", "なに聴いてるの？"),
-        ("お姉ちゃんだもの!", "お姉ちゃんだもの！"),
-        ("全カサポート", "全力サポート"),
-    ] {
-        let got = cat.match_card(read, 0.6).map(|(n, _)| n);
-        assert_eq!(got.as_deref(), Some(want), "{read}");
-    }
-    // Every name the catalogue can return is a key of the rule DB the engine loads.
-    for key in cards.keys() {
-        if let Some((n, _)) = cat.match_card(key, 0.6) {
-            assert!(cards.contains_key(&n), "{key} → {n}");
-            assert!(!aliases.cards.contains_key(&n), "{key} → alias {n}");
-        }
-    }
-}

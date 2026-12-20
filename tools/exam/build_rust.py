@@ -2,7 +2,7 @@
 """Build the PyO3 Rust exam search extension (`libgk_py.so`) and verify loading.
 
     server/.venv/bin/python tools/exam/build_rust.py            # shipping release (ThinLTO, CGU=1)
-    server/.venv/bin/python tools/exam/build_rust.py --fast     # fast iteration (dev-release: opt-level=3, no LTO, CGU=16)
+    server/.venv/bin/python tools/exam/build_rust.py --fast     # fast iteration (dev-release: lto="off", CGU=256, incremental=true, -O0 UI/FFI)
     server/.venv/bin/python tools/exam/build_rust.py --profile dev-release
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--fast",
         action="store_true",
-        help="Shorthand for --profile dev-release (opt-level=3, lto=false, codegen-units=16).",
+        help="Shorthand for --profile dev-release (lto='off', codegen-units=256, incremental=true, -O0 for gk-py/gk-produce-ui).",
     )
     args = parser.parse_args(argv)
     if args.fast and args.profile == "release":
@@ -59,6 +59,9 @@ def main(argv: list[str] | None = None) -> None:
     cmd = ["cargo", "build", "--profile", profile, "-p", "gk-py"]
     env = os.environ.copy()
     env.setdefault("PYO3_PYTHON", sys.executable)
+    if profile == "dev-release":
+        # Avoid sccache IPC overhead on incremental dev-release builds (release keeps sccache).
+        env["RUSTC_WRAPPER"] = ""
     print(f"+ {' '.join(cmd)}")
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
     dt = time.perf_counter() - t0

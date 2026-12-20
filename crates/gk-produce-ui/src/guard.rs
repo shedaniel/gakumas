@@ -2506,7 +2506,7 @@ pub fn check_training_tap(
     items: &[SceneItem],
     label: &str,
     reason: &str,
-    catalog: &crate::sim::CustomCatalog,
+    catalog: &gk_produce::sim::CustomCatalog,
     quote: &crate::training_receipt::TrainingDebit,
 ) -> GuardDecision {
     check_tap_inner(items, label, reason, GuardPolicy::strict(), Some((catalog, quote)))
@@ -2865,7 +2865,7 @@ fn check_tap_inner(
     label: &str,
     reason: &str,
     policy: GuardPolicy,
-    transition: Option<(&crate::sim::CustomCatalog, &crate::training_receipt::TrainingDebit)>,
+    transition: Option<(&gk_produce::sim::CustomCatalog, &crate::training_receipt::TrainingDebit)>,
 ) -> GuardDecision {
     let (norm_items, dialog_indices) = prepare_items(items);
     let (mut report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);

@@ -637,7 +637,7 @@ pub(crate) fn norm_text(s: &str) -> String {
 }
 
 /// Exact Ratcliff–Obershelp similarity matching Python's `difflib.SequenceMatcher(None, a, b).ratio()`.
-pub(crate) fn sequence_matcher_ratio(a: &str, b: &str) -> f64 {
+pub fn sequence_matcher_ratio(a: &str, b: &str) -> f64 {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
     let total = ac.len() + bc.len();

@@ -144,7 +144,7 @@ The script is idempotent, verifies official SHA-256 digests, installs pinned `sc
 - `[env]`: `SCCACHE_DIR = "/media/gakumas/cache/sccache"` (if `/media/gakumas` exists and is writable, else `<HOME>/.cache/sccache`) and `SCCACHE_CACHE_SIZE = "10G"`
 - `[target.x86_64-unknown-linux-gnu]`: `linker = "clang"` and `rustflags = ["-C", "link-arg=-fuse-ld=<HOME>/.local/bin/mold"]`
 
-Workspace `Cargo.toml` defines `[profile.dev-release]` (`inherits = "release"`, `lto = false`, `codegen-units = 16`, retaining `opt-level = 3`, `debug = false`, `incremental = false` so `sccache` caches crates across git worktrees). Build and verify `gk_py` with:
+Workspace `Cargo.toml` defines `[profile.dev-release]` (`inherits = "release"`, `lto = "off"` — string `"off"` to actually disable local ThinLTO, `codegen-units = 256`, `incremental = true`, with per-package `opt-level = 0` overrides on `gk-py` and `gk-produce-ui` while keeping `gk-rules`, `gk-exam`, and `gk-produce` at `-O3`). When building `--profile dev-release` (or `--fast`), `tools/exam/build_rust.py` clears `RUSTC_WRAPPER=""` so incremental workspace crates bypass `sccache` IPC overhead while `--profile release` keeps `sccache` enabled. Build and verify `gk_py` with:
 
 ```sh
 server/.venv/bin/python tools/exam/build_rust.py --fast          # --profile dev-release (fast iteration)

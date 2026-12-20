@@ -1,0 +1,12 @@
+[package]
+name = "gk-produce-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OCR normalization, safety guardrails, screen parsing, and training receipt verification for Gakuen Idolmaster"
+
+[dependencies]
+gk-rules.workspace = true
+gk-produce.workspace = true
+serde.workspace = true
+serde_json.workspace = true

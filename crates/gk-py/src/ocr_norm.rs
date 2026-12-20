@@ -1,15 +1,15 @@
-//! PyO3 bindings exposing `gk-produce::ocr_norm` and pure `特別指導` OCR-box parsers to Python.
+//! PyO3 bindings exposing `gk-produce-ui::ocr_norm` and pure `特別指導` OCR-box parsers to Python.
 
-use gk_produce::ocr_norm::{
+use gk_produce_ui::ocr_norm::{
     IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, fold_dakuten,
     fold_jp_ocr, is_aligned_icon_glyph_f64, match_canonical, parse_pct_with_icon,
     strip_icon_glyphs,
 };
-use gk_produce::training_receipt::{
+use gk_produce_ui::training_receipt::{
     extract_training_success_lines, group_preview_rows, tokubetsu_card_title,
     tokubetsu_match_card_title, tokubetsu_option_label,
 };
-use gk_produce::ElementInput;
+use gk_produce_ui::ElementInput;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};

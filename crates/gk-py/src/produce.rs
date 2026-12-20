@@ -8,20 +8,23 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gk_exam::ScoreCurve;
 use gk_produce::pick::rank_customs;
 use gk_produce::{
-    DangerReport, EventChoiceInput, EventEvalState, GuardAuditEntry, GuardDecision, GuardPolicy,
-    InspectOptions, ProduceGuard, ProduceMaster, ProduceStageSpec, RolloutOptions, SceneItem,
-    ScreenCatalog, StatMap, WeekHeuristicParams, WeekOptionInput, WeekStatus, add_card_to_deck,
-    ChallengeLoadout, ChallengeTriggers, battle_utility_for_week, check_tap, classify_danger, default_turns, eval_deck,
-    extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks, fallback_stat_mults,
+    ChallengeLoadout, ChallengeTriggers, EventChoiceInput, EventEvalState, ProduceMaster,
+    ProduceStageSpec, RerollParams, RolloutOptions, StatMap, WeekHeuristicParams, WeekOptionInput,
+    WeekStatus, add_card_to_deck, battle_utility_for_week, decide_offer_reroll, default_turns,
+    eval_deck, fallback_stat_mults, idol_stat_weights, marginal_hp_eval, rank_cards, rank_deletes,
+    rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action, score_event_choice,
+};
+use gk_produce_ui::{
+    DangerReport, GuardAuditEntry, GuardDecision, GuardPolicy, InspectOptions, ProduceGuard,
+    SceneItem, ScreenCatalog, check_card_reroll_tap, check_tap, classify_danger,
+    extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks,
     find_consult_exit as rs_find_consult_exit,
-    find_supply_gift_target as rs_find_supply_gift_target, idol_stat_weights,
-    inspect_produce_screen as rs_inspect_produce_screen, marginal_hp_eval,
+    find_supply_gift_target as rs_find_supply_gift_target,
+    inspect_produce_screen as rs_inspect_produce_screen,
     parse_battle_hud as rs_parse_battle_hud, parse_card_offers as rs_parse_card_offers,
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
     parse_result_screen as rs_parse_result_screen, parse_week_status as rs_parse_week_status,
-    RerollParams, check_card_reroll_tap, decide_offer_reroll, rank_cards, rank_deletes, rank_drinks, rank_event_choices, rank_upgrades,
-    recommend_week_action, score_event_choice,
     score_overflow_row_text as rs_score_overflow_row_text,
 };
 use gk_rules::{Card, CardRule, Effect, TurnType};
@@ -846,7 +849,7 @@ pub fn guard_check_card_reroll<'py>(
 ) -> PyResult<Py<PyDict>> {
     let scene = py_items_to_scene(items);
     let dec = match prior_count {
-        Some(count) => gk_produce::guard::check_card_reroll_confirm(&scene, reason, count),
+        Some(count) => gk_produce_ui::guard::check_card_reroll_confirm(&scene, reason, count),
         None => check_card_reroll_tap(&scene, reason),
     };
     guard_decision_to_py(py, &dec)
@@ -1397,7 +1400,7 @@ pub fn produce_event_decision<'py>(
         .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
     let prior = prior_json.map(serde_json::from_str).transpose()
         .map_err(|e| PyValueError::new_err(format!("invalid prior_json: {e}")))?;
-    let decision = gk_produce::event::decide(
+    let decision = gk_produce_ui::event::decide(
         &scene, &state, master.map(|m| m.inner.as_ref()), prior, supported_scenario,
     );
     to_py_json(py, &decision)
@@ -1526,12 +1529,12 @@ pub fn guard_check_training<'py>(
     catalog_path: &str,
     quote_json: &str,
 ) -> PyResult<Py<PyDict>> {
-    let quote: gk_produce::training_receipt::TrainingDebit = serde_json::from_str(quote_json)
+    let quote: gk_produce_ui::training_receipt::TrainingDebit = serde_json::from_str(quote_json)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let catalog = gk_produce::CustomCatalog::from_file(catalog_path)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let scene = py_any_to_scene(items)?;
-    let dec = gk_produce::guard::check_training_tap(&scene, label, reason, &catalog, &quote);
+    let dec = gk_produce_ui::guard::check_training_tap(&scene, label, reason, &catalog, &quote);
     guard_decision_to_py(py, &dec)
 }
 

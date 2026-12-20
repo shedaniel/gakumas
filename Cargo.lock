@@ -37,11 +37,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gk-produce-ui"
+version = "0.1.0"
+dependencies = [
+ "gk-produce",
+ "gk-rules",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gk-py"
 version = "0.1.0"
 dependencies = [
  "gk-exam",
  "gk-produce",
+ "gk-produce-ui",
  "gk-rules",
  "pyo3",
  "serde",
