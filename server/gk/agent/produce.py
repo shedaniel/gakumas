@@ -10394,6 +10394,115 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
     return pick_idx, action
 
 
+def _pending_campaign_battle_entry(
+    state: ProduceState,
+    *,
+    include_current_history: bool = False,
+) -> Mapping[str, Any] | None:
+    """Return confirmed lesson/oikomi/exam metadata on `state.week` that has not yet handed off to battle."""
+    history = [*state.prior_history, *state.history] if include_current_history else list(state.prior_history)
+    end = len(history)
+    while end and _pre_lesson_transition(history[end - 1], state.week):
+        end -= 1
+    if end >= 2 and history[end - 1].get("screen") == "setup_modal":
+        modal = history[end - 1]
+        if (
+            not modal.get("dry_run")
+            and modal.get("week") in (state.week, None)
+            and (modal.get("planned_tap") or {}).get("label") in ("開始する", "挑戦する")
+        ):
+            end -= 1
+            while end and _pre_lesson_transition(history[end - 1], state.week):
+                end -= 1
+    if end < 1:
+        return None
+    last = history[end - 1]
+    if (
+        last.get("screen") != "week_schedule"
+        or last.get("dry_run")
+        or not last.get("planned_tap")
+        or last.get("week") not in (state.week, None)
+    ):
+        return None
+    rec = last.get("recommendation") or {}
+    if rec.get("kind") == "exam":
+        return {
+            "kind": "exam",
+            "label": rec.get("label") or (last.get("planned_tap") or {}).get("label"),
+        }
+    if rec.get("kind") != "confirm_selected":
+        return None
+    direct_action = rec.get("action")
+    if isinstance(direct_action, Mapping) and direct_action.get("kind") in ("lesson", "oikomi", "exam"):
+        return dict(direct_action)
+    pick_idx = end - 2
+    while (
+        pick_idx >= 0
+        and history[pick_idx].get("screen") == "week_schedule"
+        and not history[pick_idx].get("planned_tap")
+        and history[pick_idx].get("week") in (state.week, None)
+    ):
+        pick_idx -= 1
+    if pick_idx < 0:
+        return None
+    pick = history[pick_idx]
+    if (
+        pick.get("screen") != "week_schedule"
+        or pick.get("dry_run")
+        or not pick.get("planned_tap")
+        or pick.get("week") not in (state.week, None)
+    ):
+        return None
+    pick_rec = pick.get("recommendation") or {}
+    action = pick_rec.get("action")
+    if isinstance(action, Mapping) and action.get("kind") in ("lesson", "oikomi", "exam"):
+        return dict(action)
+    if pick_rec.get("kind") in ("lesson", "oikomi", "exam"):
+        return {
+            "kind": pick_rec.get("kind"),
+            "stat": pick_rec.get("stat"),
+            "sp": bool(pick_rec.get("sp")),
+            "label": pick_rec.get("label") or (pick.get("planned_tap") or {}).get("label"),
+        }
+    return None
+
+
+def _verify_pending_campaign_battle_entry(
+    view: View,
+    state: ProduceState,
+    *,
+    guard: ProduceGuard,
+) -> Mapping[str, Any] | None:
+    """Return pending battle metadata when `view` is a fresh Turn 1 `lesson_or_exam` matching `prior_history`."""
+    if view.dialog or guard.classify(view).dangerous:
+        return None
+    pending = _pending_campaign_battle_entry(state, include_current_history=False)
+    if pending is None:
+        return None
+    hud = parse_battle_hud(view)
+    kind = str(pending.get("kind") or "")
+    turns_left = hud.get("turns_left")
+    if kind in ("lesson", "oikomi"):
+        if hud.get("is_exam_cue"):
+            return None
+        lspec = produce_master.lesson_spec(
+            state.week,
+            sp=bool(pending.get("sp")),
+            family=state.family or state.specialty or None,
+        )
+        if turns_left is not None and lspec is not None and lspec.turns > 0 and int(turns_left) != lspec.turns:
+            return None
+        return pending
+    if kind == "exam":
+        if hud.get("is_lesson_cue"):
+            return None
+        espec = produce_master.exam_spec(_infer_exam_kind(view, state), idol=state.idol or None)
+        if turns_left is not None and espec is not None and espec.turns > 0 and int(turns_left) != espec.turns:
+            return None
+        return pending
+    return None
+
+
 _REOPEN_LABELS = {"プロデュース中", "プロデュース再開", "再開する"}
 
 
@@ -11183,6 +11292,30 @@ def _is_produce_hud_transition(v: View) -> bool:
         or ws.weeks_remaining is not None
         or ws.weeks_to_exam is not None
     )
+
+
+_BATTLE_ENTRY_TRANSITION_MARKERS: tuple[str, ...] = (
+    "残りターン",
+    "CLEARまで",
+    "目標",
+    "ターン後",
+)
+
+
+def _is_battle_entry_transition(v: View, state: ProduceState, *, danger: DangerReport) -> bool:
+    """Return True for lesson/exam intro frames (`目標`, `CLEARまで`, `残りターン数`) after a confirmed entry."""
+    if v.dialog or danger.dangerous:
+        return False
+    joined = " ".join(_all_texts(v))
+    if not joined:
+        return False
+    joined_upper = joined.upper()
+    if not (
+        any(tok in joined or tok in joined_upper for tok in _BATTLE_ENTRY_TRANSITION_MARKERS)
+        or re.search(r"残り[夕タ]", joined)
+    ):
+        return False
+    return _pending_campaign_battle_entry(state, include_current_history=True) is not None
 
 
 _ANDROID_STATUS_BAR_MAX_Y = 0.06
@@ -13171,7 +13304,24 @@ async def produce_play(r: Run) -> str:
                 if state.post_produce or state.week >= state.total_weeks:
                     state.post_produce = True
                     opening = "recovered_shop"
-            restored = opening in ("recovered_shop", "recovered_setup", "verified_receipt")
+            if opening == "lesson_or_exam" and not first_view.dialog and not guard.classify(first_view).dangerous:
+                try:
+                    campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                    return f"stopped safely: campaign verification failed ({exc})"
+                campaign_restored = True
+                pending_battle = _verify_pending_campaign_battle_entry(first_view, state, guard=guard)
+                if pending_battle is not None:
+                    if pending_battle.get("kind") in ("lesson", "oikomi"):
+                        state.resume_lesson = {
+                            **pending_battle,
+                            "trace_windows": [],
+                            "lesson_limit_up": 0,
+                            "sp": bool(pending_battle.get("sp")),
+                            "pre_lesson": True,
+                        }
+                    opening = "verified_battle_entry"
+            restored = opening in ("recovered_shop", "recovered_setup", "verified_receipt", "verified_battle_entry")
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"
             try:
@@ -13553,7 +13703,10 @@ async def produce_play(r: Run) -> str:
                 is_hud_transition = (
                     not is_post_produce_reveal
                     and not is_blank_or_loading
-                    and _is_produce_hud_transition(v)
+                    and (
+                        _is_produce_hud_transition(v)
+                        or _is_battle_entry_transition(v, state, danger=danger)
+                    )
                 )
                 sleep_s = UNKNOWN_RETRY_SLEEP_S
                 did_skip_tap = False

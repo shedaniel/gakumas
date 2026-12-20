@@ -13652,3 +13652,338 @@ def test_card_pick_support_toast_waits_for_reward_transition():
         "action": "wait_reward_transition",
         "reason": "support passive trigger toast",
     }
+
+
+def test_resume_campaign_allows_fresh_turn1_lesson_entry_and_hands_off(tmp_path: Path, monkeypatch):
+    """Live regression (`20261220-123525-初-legend-葛城リーリヤ_白線_`):
+    When a campaign stopped on `unknown` after confirming a W12 lesson (or exam) before
+    `handoff_battle`, `resume_campaign` accepts fresh Turn 1 `lesson_or_exam` and immediately
+    proceeds into `_run_battle_handoff`, while mid-battle / already-handed-off / unconfirmed
+    entries still fail closed.
+    """
+    v_turn1_lesson = _view(
+        _el("button", "残りターン数 8", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+        _el("button", "383", 0.7537, 0.0229, 0.2185, 0.0521, state="primary"),
+        _el("button", "155", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+        _el("button", "SKIP", 0.8704, 0.5813, 0.1037, 0.0583, state="secondary"),
+        _el("text", "CLEARまで", 0.4222, 0.0729, 0.1574, 0.0208),
+        _el("tile", "キセキの魔法", 0.0648, 0.6896, 0.2667, 0.1698),
+        _el("tile", "幸せのおまじない", 0.3648, 0.6896, 0.2685, 0.1688),
+        _el("tile", "幸せのおまじない", 0.6667, 0.6896, 0.2685, 0.1688),
+        ts=1000.0,
+    )
+    w12_entry_history = [
+        {
+            "ts": 900.0,
+            "week": 12,
+            "screen": "week_schedule",
+            "recommendation": {
+                "kind": "lesson",
+                "stat": "da",
+                "action": {"kind": "lesson", "stat": "da", "sp": False, "label": "Da.レッスン"},
+            },
+            "planned_tap": {"label": "Da.レッスン", "point": [0.499, 0.8443]},
+        },
+        {
+            "ts": 904.0,
+            "week": 12,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "confirm_selected", "reason": "locate tile above SELECT"},
+            "planned_tap": {"label": "SELECT", "point": [0.5, 0.7677]},
+        },
+        {"ts": 908.0, "week": 12, "screen": "unknown", "wait_kind": "unknown screen"},
+    ]
+
+    # 1. Positive: W12 fresh Turn 1 lesson (even with stale W10 midterm in last_battle_spec) hands off.
+    d_ok = tmp_path / "resume_w12_lesson_ok"
+    parent_ok = produce.ProduceState(
+        run_id="20261220-123525-w12-entry",
+        campaign_origin="20261220-123525-w12-entry",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        specialty="好印象",
+        family="review",
+        dry_run=False,
+        status="stopped",
+        week=12,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 449, "da": 383, "vi": 1230},
+        drinks=["厳選初星ブレンド"],
+        last_battle_spec={"kind": "midterm", "week": 10, "turns": 10},
+        history=w12_entry_history,
+    )
+    produce.save_run(d_ok, parent_ok)
+    captured: list[dict[str, object]] = []
+
+    async def fake_handoff(r, st, **kwargs):
+        captured.append({
+            "week": st.week,
+            "resume_lesson": dict(st.resume_lesson or {}),
+            "drinks": list(st.drinks),
+        })
+        return "battle_ok"
+
+    monkeypatch.setattr(produce, "_run_battle_handoff", fake_handoff)
+    r_ok = FakeProduceRun(
+        [v_turn1_lesson],
+        args={"dry_run": "0", "idol": parent_ok.idol, "resume_campaign": parent_ok.run_id, "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    out_ok = asyncio.run(produce.produce_play(r_ok))
+    assert not out_ok.startswith("stopped safely"), out_ok
+    assert len(captured) == 1
+    assert captured[0]["week"] == 12
+    assert captured[0]["drinks"] == ["厳選初星ブレンド"]
+    assert captured[0]["resume_lesson"]["pre_lesson"] is True
+    assert captured[0]["resume_lesson"]["stat"] == "da"
+    assert captured[0]["resume_lesson"]["sp"] is False
+
+    # 2. Negative: mid-battle (turns_left=4 != W12 8 turns) still fails closed.
+    v_mid_battle = _view(
+        _el("button", "残りターン数 4", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+        _el("button", "105", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+        _el("button", "SKIP", 0.8704, 0.5813, 0.1037, 0.0583, state="secondary"),
+        _el("text", "CLEARまで", 0.4222, 0.0729, 0.1574, 0.0208),
+        _el("tile", "キセキの魔法", 0.0648, 0.6896, 0.2667, 0.1698),
+        ts=1001.0,
+    )
+    d_mid = tmp_path / "resume_w12_mid_battle"
+    produce.save_run(d_mid, parent_ok)
+    r_mid = FakeProduceRun(
+        [v_mid_battle],
+        args={"dry_run": "0", "idol": parent_ok.idol, "resume_campaign": parent_ok.run_id, "max_steps": "1"},
+        data_dir=d_mid,
+    )
+    out_mid = asyncio.run(produce.produce_play(r_mid))
+    assert out_mid == "stopped safely: expected an in-Produce map or reward"
+
+    # 3. Negative: prior segment already handed off to `lesson_or_exam` fails closed.
+    d_handed = tmp_path / "resume_w12_already_handed_off"
+    parent_handed = produce.ProduceState.from_dict({
+        **parent_ok.to_dict(),
+        "run_id": "20261220-123525-handed",
+        "campaign_origin": "20261220-123525-handed",
+        "history": [
+            *w12_entry_history,
+            {"ts": 910.0, "week": 12, "screen": "lesson_or_exam", "recommendation": {"action": "handoff_battle"}},
+        ],
+    })
+    produce.save_run(d_handed, parent_handed)
+    r_handed = FakeProduceRun(
+        [v_turn1_lesson],
+        args={"dry_run": "0", "idol": parent_handed.idol, "resume_campaign": parent_handed.run_id, "max_steps": "1"},
+        data_dir=d_handed,
+    )
+    out_handed = asyncio.run(produce.produce_play(r_handed))
+    assert out_handed == "stopped safely: expected an in-Produce map or reward"
+
+    # 4. Negative: prior segment confirmed a non-battle activity (`outing`) fails closed.
+    d_outing = tmp_path / "resume_w12_outing"
+    parent_outing = produce.ProduceState.from_dict({
+        **parent_ok.to_dict(),
+        "run_id": "20261220-123525-outing",
+        "campaign_origin": "20261220-123525-outing",
+        "history": [
+            {
+                "ts": 900.0,
+                "week": 12,
+                "screen": "week_schedule",
+                "recommendation": {"kind": "outing", "action": {"kind": "outing", "label": "おでかけ"}},
+                "planned_tap": {"label": "おでかけ", "point": [0.38, 0.84]},
+            },
+            {
+                "ts": 904.0,
+                "week": 12,
+                "screen": "week_schedule",
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "SELECT", "point": [0.38, 0.83]},
+            },
+        ],
+    })
+    produce.save_run(d_outing, parent_outing)
+    r_outing = FakeProduceRun(
+        [v_turn1_lesson],
+        args={"dry_run": "0", "idol": parent_outing.idol, "resume_campaign": parent_outing.run_id, "max_steps": "1"},
+        data_dir=d_outing,
+    )
+    out_outing = asyncio.run(produce.produce_play(r_outing))
+    assert out_outing == "stopped safely: expected an in-Produce map or reward"
+
+    # 5. Positive: fresh Turn 1 midterm exam entry also accepted and hands off.
+    d_exam = tmp_path / "resume_w10_exam_ok"
+    parent_exam = produce.ProduceState.from_dict({
+        **parent_ok.to_dict(),
+        "run_id": "20261220-w10-exam-entry",
+        "campaign_origin": "20261220-w10-exam-entry",
+        "week": 10,
+        "history": [
+            {
+                "ts": 900.0,
+                "week": 10,
+                "screen": "week_schedule",
+                "recommendation": {"kind": "exam", "label": "中間試験"},
+                "planned_tap": {"label": "中間試験", "point": [0.5, 0.84]},
+            },
+            {"ts": 904.0, "week": 10, "screen": "unknown", "wait_kind": "unknown screen"},
+        ],
+    })
+    produce.save_run(d_exam, parent_exam)
+    v_turn1_exam = _view(
+        _el("button", "残りターン数 10", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+        _el("text", "中間試験", 0.35, 0.04, 0.30, 0.03),
+        _el("text", "1位", 0.42, 0.08, 0.16, 0.03),
+        _el("button", "SKIP", 0.8704, 0.5813, 0.1037, 0.0583, state="secondary"),
+        _el("tile", "キセキの魔法", 0.0648, 0.6896, 0.2667, 0.1698),
+        ts=1002.0,
+    )
+    captured.clear()
+    r_exam = FakeProduceRun(
+        [v_turn1_exam],
+        args={"dry_run": "0", "idol": parent_exam.idol, "resume_campaign": parent_exam.run_id, "max_steps": "1"},
+        data_dir=d_exam,
+    )
+    out_exam = asyncio.run(produce.produce_play(r_exam))
+    assert not out_exam.startswith("stopped safely"), out_exam
+    assert len(captured) == 1
+    assert captured[0]["week"] == 10
+
+
+def test_lesson_intro_battle_entry_frames_wait_as_in_produce_transition(tmp_path: Path, monkeypatch):
+    """Live regression (`20261220-123525` steps 61–64):
+    Battle-entry intro frames (`目標 155`, `残りターン数 8 | 383 | 155 | 3↑ | 4ターン後`, `CLEARまで`)
+    after a confirmed lesson/exam selection wait as `in-produce transition` (cap 24) rather than
+    tripping `UNKNOWN_STRICT_MAX_RETRIES = 4`. Without a confirmed battle selection, they stay strict.
+    """
+    guard = produce.ProduceGuard()
+    intro_frames = [
+        _view(_el("text", "目標 155", 0.36, 0.44, 0.28, 0.05), ts=2001.0),
+        _view(_el("text", "目標 155", 0.36, 0.44, 0.28, 0.05), ts=2002.0),
+        _view(
+            _el("button", "残りターン数 8", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+            _el("button", "383", 0.7537, 0.0229, 0.2185, 0.0521, state="primary"),
+            _el("button", "155", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+            _el("text", "3↑", 0.12, 0.11, 0.07, 0.03),
+            _el("text", "4ターン後", 0.20, 0.11, 0.12, 0.03),
+            ts=2003.0,
+        ),
+        _view(
+            _el("button", "残り夕ーン数 8", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+            _el("button", "155", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+            ts=2004.0,
+        ),
+        _view(
+            _el("text", "CLEARまで", 0.4222, 0.0729, 0.1574, 0.0208),
+            _el("button", "155", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+            ts=2005.0,
+        ),
+    ]
+    v_ready = _view(
+        _el("button", "残りターン数 8", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+        _el("button", "155", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+        _el("button", "SKIP", 0.8704, 0.5813, 0.1037, 0.0583, state="secondary"),
+        _el("text", "CLEARまで", 0.4222, 0.0729, 0.1574, 0.0208),
+        _el("tile", "キセキの魔法", 0.0648, 0.6896, 0.2667, 0.1698),
+        ts=2006.0,
+    )
+
+    # 1. Unit checks: no prior battle selection -> False; with confirmed lesson -> True; with dialog -> False.
+    empty_state = produce.ProduceState(run_id="empty", week=12)
+    danger_ok = guard.classify(intro_frames[0])
+    assert produce._is_battle_entry_transition(intro_frames[0], empty_state, danger=danger_ok) is False
+    assert produce._is_battle_entry_transition(intro_frames[2], empty_state, danger=danger_ok) is False
+
+    confirmed_state = produce.ProduceState(
+        run_id="after-lesson-confirm",
+        week=12,
+        history=[
+            {
+                "ts": 1995.0,
+                "week": 12,
+                "screen": "week_schedule",
+                "recommendation": {
+                    "kind": "lesson",
+                    "stat": "da",
+                    "action": {"kind": "lesson", "stat": "da", "sp": False, "label": "Da.レッスン"},
+                },
+                "planned_tap": {"label": "Da.レッスン", "point": [0.5, 0.84]},
+            },
+            {
+                "ts": 1998.0,
+                "week": 12,
+                "screen": "week_schedule",
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "SELECT", "point": [0.5, 0.77]},
+            },
+        ],
+    )
+    for frame in intro_frames:
+        assert produce._is_battle_entry_transition(frame, confirmed_state, danger=guard.classify(frame)) is True
+    v_with_dialog = _view(
+        _el("dialog", "確認", 0.1, 0.3, 0.8, 0.4),
+        _el("text", "目標 155", 0.36, 0.44, 0.28, 0.05),
+        ts=2007.0,
+    )
+    assert produce._is_battle_entry_transition(v_with_dialog, confirmed_state, danger=guard.classify(v_with_dialog)) is False
+
+    # 2. End-to-end loop: 5 consecutive lesson-intro frames (> UNKNOWN_STRICT_MAX_RETRIES=4)
+    # after confirmed lesson wait as `in-produce transition` and reach `_run_battle_handoff`.
+    d_loop = tmp_path / "lesson_intro_transition_loop"
+    parent = produce.ProduceState(
+        run_id="20261220-lesson-intro-parent",
+        campaign_origin="20261220-lesson-intro-parent",
+        idol="i_card-kllj-3-000",
+        plan="ロジック",
+        specialty="好印象",
+        family="review",
+        dry_run=False,
+        status="stopped",
+        week=12,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 449, "da": 383, "vi": 1230},
+        drinks=["厳選初星ブレンド"],
+        history=confirmed_state.history,
+    )
+    produce.save_run(d_loop, parent)
+    # Start on a valid `week_schedule`? Better: run from a 2-step schedule confirm into 5 intro frames + ready!
+    v_sched_pick = _view(
+        _el("button", "最終まで 6週", 0.04, 0.02, 0.22, 0.08, state="secondary"),
+        _el("text", "45/45", 0.45, 0.05, 0.14, 0.03),
+        _el("button", "Da.レッスン", 0.40, 0.83, 0.20, 0.03, state="secondary"),
+        ts=1999.0,
+    )
+    v_sched_sel = _view(
+        _el("button", "最終まで 6週", 0.04, 0.02, 0.22, 0.08, state="secondary"),
+        _el("text", "45/45", 0.45, 0.05, 0.14, 0.03),
+        _el("button", "Da.レッスン", 0.40, 0.83, 0.20, 0.03, state="selected"),
+        ts=2000.0,
+    )
+    handoffs = 0
+
+    async def fake_handoff(r, st, **kwargs):
+        nonlocal handoffs
+        handoffs += 1
+        return "battle_ok"
+
+    monkeypatch.setattr(produce, "_run_battle_handoff", fake_handoff)
+    r_loop = FakeProduceRun(
+        [v_sched_pick, v_sched_sel, *intro_frames, v_ready],
+        args={"dry_run": "0", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "8"},
+        data_dir=d_loop,
+    )
+    out_loop = asyncio.run(produce.produce_play(r_loop))
+    assert not out_loop.startswith("stopped safely"), out_loop
+    assert handoffs == 1
+    child_files = [p for p in sorted((d_loop / "produce" / "runs").glob("*.json")) if p.stem != parent.run_id]
+    assert len(child_files) == 1
+    latest_saved = json.loads(child_files[0].read_text())
+    intro_events = [ev for ev in latest_saved["history"] if ev.get("screen") == "unknown"]
+    assert len(intro_events) == len(intro_frames)
+    assert all(ev.get("wait_kind") == "in-produce transition" for ev in intro_events)
