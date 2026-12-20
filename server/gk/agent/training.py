@@ -63,7 +63,7 @@ def _training_eval_key(st, name: str, affordable: list[dict], deals: int) -> tup
         getattr(st, "idol", None),
         getattr(st, "difficulty", None),
         getattr(st, "midterm_week", None),
-        getattr(st, "midterm_result", None),
+        _canon_json(getattr(st, "midterm_result", None)),
         _canon_json(getattr(st, "growth_reading", None)),
         _canon_json(getattr(st, "challenge_triggers", None)),
         challenge_items,
