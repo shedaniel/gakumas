@@ -246,7 +246,11 @@ def receipt_lines(view):
                 ),
                 key=lambda e: (e.centre[1], e.centre[0]),
             )
-            if len(opt_frags) >= 2:
+            if 2 <= len(opt_frags) <= 3 and all(
+                0.0 <= opt_frags[i + 1].centre[1] - opt_frags[i].centre[1]
+                <= 2.2 * max(opt_frags[i].box[3], opt_frags[i + 1].box[3])
+                for i in range(len(opt_frags) - 1)
+            ):
                 joined_opt = "".join(ocr_norm.strip_icon_glyphs(f.text) for f in opt_frags)
                 if joined_opt in option_labels:
                     ux0 = min(f.box[0] for f in opt_frags)
@@ -484,7 +488,6 @@ def verify(view, state, option, frame):
             or cost <= 0 or cost > state.p_points or frame is None or view.dialog
             or p.inspect_produce_screen(view).danger.dangerous):
         return None
-    view = receipt_lines(view)
     header, prompt, effect, title, arrow, execute = (
         _only(view, k) for k in (HEADER, PROMPT, norm(option["option_label"]), "実行後", "→", "実行する"))
     if not all((header, prompt, effect, title, arrow, execute)):
@@ -665,8 +668,8 @@ def transition_wait(state, view):
     return None
 
 
-def _incomplete_debit(view):
-    """Missing fixed layout labels or a blurred HUD balance require fresh/2x OCR."""
+def _incomplete_debit(view, state=None):
+    """Missing fixed layout labels, blurred HUD balance, or blurred debit projection require fresh/2x OCR."""
     header_el = _only(view, HEADER)
     labels = {norm(e.text) for e in view.elements}
     if view.dialog or header_el is None:
@@ -674,7 +677,14 @@ def _incomplete_debit(view):
     if not {PROMPT, "実行後", "→"} <= labels:
         return True
     cands = _above_header_balance_cands(view, header_el)
-    return not (len(cands) == 1 and norm(cands[0].text).isdigit())
+    if not (len(cands) == 1 and norm(cands[0].text).isdigit()):
+        return True
+    if state is not None and not automatic_preview(state):
+        cost = getattr(state, "tokubetsu_pending_cost", None)
+        if isinstance(cost, int) and cost > 0:
+            if not any(norm(e.text).startswith(("-", "−")) for e in view.elements):
+                return True
+    return False
 
 
 def _preview_needs_2x(view, state=None, frame=None) -> bool:
@@ -842,7 +852,7 @@ async def continue_review(run, state, first, deals):
         return first
     first_frame = await run.frame()
     first = await enrich_view(run, first, first_frame, state=state)
-    if _incomplete_debit(first):
+    if _incomplete_debit(first, state):
         state.tokubetsu_pending_confirm = proof
         return first
     later = await run.scene(lambda v: v.ts > first.ts, "verify selected training debit")
@@ -851,7 +861,7 @@ async def continue_review(run, state, first, deals):
     later_frame = await run.frame()
     later = await enrich_view(run, later, later_frame, state=state)
     try:
-        if _incomplete_debit(later):
+        if _incomplete_debit(later, state):
             if verify(first, state, quoted_step(state), first_frame):
                 state.tokubetsu_pending_confirm = proof
             return later

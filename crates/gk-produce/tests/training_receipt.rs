@@ -997,3 +997,120 @@ fn training_debit_accepts_wrapped_effect_line_and_preview_icon() {
         .box_xywh = Some([0.1, 0.7, 0.05, 0.05]);
     assert!(!check_training_tap(&outside_icon, "実行する", &r, &cat, &quote).allowed);
 }
+
+#[test]
+fn training_debit_accepts_wrapped_option_badge() {
+    let cat = catalog();
+    let card_id = cat.get("ラブリーウインク+").unwrap().id.clone();
+    let quote = TrainingDebit {
+        name: "ラブリーウインク+".into(),
+        card_id,
+        previous: vec![0, 0, 0],
+        option: "好印象分パラメータ+".into(),
+        next: vec![0, 1, 0],
+        cost: 40,
+        balance: 270,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let items = vec![
+        SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "好印象分パラメー", [0.3796, 0.2708, 0.237, 0.025]),
+        SceneItem::with_box("text", "タ+", [0.4685, 0.2885, 0.0648, 0.0229]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "270", [0.0741, 0.6604, 0.4185, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4926, 0.6604, 0.1389, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "230", [0.6315, 0.6604, 0.2944, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4556, 0.0521, 0.1389, 0.0281]),
+        SceneItem::with_box("text", "270", [0.5056, 0.0844, 0.1019, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8204, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "ラブリーウインク+", [0.2944, 0.4021, 0.3426, 0.0281]),
+        SceneItem::with_box("text", "好印象+5", [0.4148, 0.426, 0.1667, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "好印象の115%分パラメータ上",
+            [0.4222, 0.4573, 0.4759, 0.024],
+        ),
+        SceneItem::with_box("text", "昇", [0.2926, 0.4854, 0.0444, 0.024]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.1852, 0.8094, 0.6296, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "ラブリーウインク", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0519, 0.9062, 0.0889, 0.0552])
+            .with_tile_class("drink"),
+    ];
+    let r = reason(&quote);
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrong wrapped option suffix must be rejected.
+    let mut bad_opt = items.clone();
+    bad_opt.iter_mut().find(|i| i.text == "タ+").unwrap().text = "タ-".into();
+    assert!(!check_training_tap(&bad_opt, "実行する", &r, &cat, &quote).allowed);
+
+    // Extra stray text in the option-badge area must be rejected.
+    let mut extra_opt = items.clone();
+    extra_opt.push(SceneItem::with_box("text", "追加", [0.55, 0.2885, 0.06, 0.0229]));
+    assert!(!check_training_tap(&extra_opt, "実行する", &r, &cat, &quote).allowed);
+
+    // Option fragment sitting below the fee must be rejected.
+    let mut below_fee = items.clone();
+    below_fee
+        .iter_mut()
+        .find(|i| i.text == "タ+")
+        .unwrap()
+        .box_xywh = Some([0.4685, 0.335, 0.0648, 0.0229]);
+    assert!(!check_training_tap(&below_fee, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrong card tile, wrong balance, wrong cost, or drink tile inside modal must reject.
+    let mut bad_card = items.clone();
+    bad_card
+        .iter_mut()
+        .find(|i| i.tile_class == "card")
+        .unwrap()
+        .text = "オトメゴコロ".into();
+    assert!(!check_training_tap(&bad_card, "実行する", &r, &cat, &quote).allowed);
+
+    let mut bad_balance = items.clone();
+    bad_balance
+        .iter_mut()
+        .find(|i| i.text == "230")
+        .unwrap()
+        .text = "240".into();
+    assert!(!check_training_tap(&bad_balance, "実行する", &r, &cat, &quote).allowed);
+
+    let mut bad_cost = items.clone();
+    bad_cost.iter_mut().find(|i| i.text == "40").unwrap().text = "50".into();
+    assert!(!check_training_tap(&bad_cost, "実行する", &r, &cat, &quote).allowed);
+
+    let mut drink_in_modal = items.clone();
+    drink_in_modal
+        .iter_mut()
+        .find(|i| i.tile_class == "drink")
+        .unwrap()
+        .box_xywh = Some([0.0778, 0.55, 0.0889, 0.0552]);
+    assert!(!check_training_tap(&drink_in_modal, "実行する", &r, &cat, &quote).allowed);
+}

@@ -810,3 +810,131 @@ def test_w9_select_badge_confirm_and_wrapped_preview_pass_guard(monkeypatch):
         elements=[replace(e, text="280") if e.text == "270" else e for e in view.elements],
     )
     assert debit.verify(bad_balance, st, step, object()) is None
+
+
+def test_wrapped_option_badge_and_transient_blurred_debit_pass_guard(monkeypatch):
+    """2-line wrapped option badge (好印象分パラメー + タ+) and transient *40 HUD blur pass end-to-end."""
+    from gk.agent import produce_guard
+
+    st = p.ProduceState(run_id="sample-lovely", idol="葛城リーリヤ【白線】", plan="ロジック")
+    st.campaign_origin = "sample-lovely"
+    st.final_visit_confirmed = False
+    st.week = st.midterm_week - 1
+    st.deck = ["ラブリーウインク+", "オトメゴコロ+"]
+    st.p_points = 270
+    st.tokubetsu_target_card = "ラブリーウインク+"
+    st.tokubetsu_target_option = "好印象分パラメータ+"
+    st.tokubetsu_selected_slot = [2, 7]
+    st.tokubetsu_pending_cost = 40
+    step, = (x for x in p._training_steps("ラブリーウインク+", st) if x["option_label"] == "好印象分パラメータ+")
+    st.tokubetsu_pending_variant = step["record"]
+    st.history = [
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.84]},
+        },
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "SELEC", "point": [0.5, 0.77]},
+        },
+        {
+            "week": st.week,
+            "screen": "consult",
+            "recommendation": {"best": {"kind": "tap_customize_confirm"}},
+            "planned_tap": {"label": "実行する", "point": [0.69, 0.85]},
+        },
+    ]
+
+    view = p._as_view({
+        "ts": 420.0,
+        "elements": [
+            {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-40", "state": "secondary"},
+            {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+            {"kind": "text", "box": [0.3796, 0.2708, 0.237, 0.025], "text": "好印象分パラメー"},
+            {"kind": "text", "box": [0.4685, 0.2885, 0.0648, 0.0229], "text": "タ+"},
+            {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "40"},
+            {"kind": "button", "box": [0.0741, 0.6604, 0.4185, 0.075], "text": "270", "state": "secondary"},
+            {"kind": "button", "box": [0.4926, 0.6604, 0.1389, 0.075], "text": "→", "state": "secondary"},
+            {"kind": "button", "box": [0.6315, 0.6604, 0.2944, 0.075], "text": "230", "state": "secondary"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+            {"kind": "text", "box": [0.4556, 0.0521, 0.1389, 0.0281], "text": "45/45"},
+            {"kind": "text", "box": [0.5056, 0.0844, 0.1019, 0.0312], "text": "270"},
+            {"kind": "text", "box": [0.0852, 0.2188, 0.8204, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+            {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+            {"kind": "text", "box": [0.2944, 0.4021, 0.3426, 0.0281], "text": "ラブリーウインク+"},
+            {"kind": "text", "box": [0.4148, 0.426, 0.1667, 0.0312], "text": "好印象+5"},
+            {"kind": "text", "box": [0.3648, 0.45, 0.063, 0.0365], "text": "に"},
+            {"kind": "text", "box": [0.4222, 0.4573, 0.4759, 0.024], "text": "好印象の115%分パラメータ上"},
+            {"kind": "text", "box": [0.2926, 0.4854, 0.0444, 0.024], "text": "昇"},
+            {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+            {"kind": "text", "box": [0.1852, 0.8094, 0.6296, 0.025], "text": "「メニュー>設定」からいつでも変更できます。"},
+            {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115]},
+            {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": "ラブリーウインク"},
+            {"kind": "tile", "box": [0.0519, 0.9062, 0.0889, 0.0552], "class": "drink", "text": "ブーストエキス"},
+        ],
+    })
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    # Transient blurred debit (*40) must not burn tokubetsu_pending_confirm.
+    blurred = replace(
+        view,
+        ts=419.0,
+        elements=[replace(e, text="*40") if e.text == "-40" else e for e in view.elements],
+    )
+    assert debit._incomplete_debit(blurred, st) is True
+    proof = ("tap_customize_confirm", 418.0, 270)
+    st.tokubetsu_pending_confirm = proof
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 1.0))
+    second = replace(view, ts=421.0)
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        scene=lambda *_: asyncio.sleep(0, result=second),
+    )
+    first_try = asyncio.run(debit.continue_review(run, st, blurred, 16))
+    assert first_try is blurred
+    assert st.tokubetsu_pending_confirm == proof
+    assert st.training_authorization is None
+
+    # Next two clean frames authorize and pass ProduceGuard.
+    reviewed = asyncio.run(debit.continue_review(run, st, view, 16))
+    assert st.training_authorization is not None
+    guard = produce_guard.ProduceGuard()
+    rep = asyncio.run(p._scout_live_scene(run, reviewed, st, 16, guard))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+    dec = guard.check_training(
+        reviewed,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+        tuple(rep["planned_tap"]["point"]),
+        st,
+        CONFIG.data,
+    )
+    assert dec["decision"] == "allow"
+
+    # Negative guards: wrong signed debit consumes pending confirm without authorizing.
+    wrong_debit = replace(
+        view,
+        elements=[replace(e, text="-80") if e.text == "-40" else e for e in view.elements],
+    )
+    assert debit._incomplete_debit(wrong_debit, st) is False
+    st.tokubetsu_pending_confirm = proof
+    asyncio.run(debit.continue_review(run, st, wrong_debit, 16))
+    assert st.tokubetsu_pending_confirm is None
+    assert st.training_authorization is None
+
+    # Negative guards: wrong option fragment, card tile, or balance must reject.
+    for mut in (
+        lambda els: [replace(e, text="タ-") if e.text == "タ+" else e for e in els],
+        lambda els: [replace(e, text="オトメゴコロ") if e.tile_class == "card" else e for e in els],
+        lambda els: [replace(e, text="240") if e.text == "230" else e for e in els],
+    ):
+        assert debit.verify(replace(view, elements=mut(view.elements)), st, step, object()) is None

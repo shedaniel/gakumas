@@ -272,20 +272,73 @@ pub(crate) fn verified(
             _ => return false,
         }
     }
-    if fields.iter().any(Option::is_none) {
-        return false;
-    }
     let [
-        header,
-        payment,
-        option,
-        result,
-        title,
-        tile,
-        arrow,
-        cancel,
-        confirm,
-    ] = fields.map(Option::unwrap);
+        Some(header),
+        Some(payment),
+        option_field,
+        Some(result),
+        Some(title),
+        Some(tile),
+        Some(arrow),
+        Some(cancel),
+        Some(confirm),
+    ] = fields
+    else {
+        return false;
+    };
+    let (opt_x0, opt_x1, opt_top_cy, opt_bot_cy) = if let Some(opt) = option_field {
+        let [ox, _, ow, _] = opt.box_or_default();
+        let cy = opt.centre()[1];
+        (ox, ox + ow, cy, cy)
+    } else {
+        let (mut opt_frags, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|(item, _)| {
+            let cy = item.centre()[1];
+            cy > payment.centre()[1] && cy < result.centre()[1]
+        });
+        effects = rest;
+        if !(2..=3).contains(&opt_frags.len()) {
+            return false;
+        }
+        opt_frags.sort_by(|a, b| {
+            a.0.centre()[1]
+                .total_cmp(&b.0.centre()[1])
+                .then_with(|| a.0.centre()[0].total_cmp(&b.0.centre()[0]))
+        });
+        let first_cx = opt_frags[0].0.centre()[0];
+        if !opt_frags
+            .iter()
+            .all(|(item, _)| (item.centre()[0] - first_cx).abs() < 0.25)
+            || !opt_frags.windows(2).all(|pair| {
+                let dy = pair[1].0.centre()[1] - pair[0].0.centre()[1];
+                let line_h = f64::from(pair[0].0.box_or_default()[3])
+                    .max(f64::from(pair[1].0.box_or_default()[3]));
+                dy >= 0.0 && dy <= 2.2 * line_h
+            })
+        {
+            return false;
+        }
+        let joined_option: String = opt_frags.iter().map(|(_, t)| t.as_str()).collect();
+        if joined_option != option {
+            return false;
+        }
+        let ux0 = opt_frags
+            .iter()
+            .map(|(it, _)| it.box_or_default()[0])
+            .fold(f32::INFINITY, f32::min);
+        let ux1 = opt_frags
+            .iter()
+            .map(|(it, _)| {
+                let b = it.box_or_default();
+                b[0] + b[2]
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        (
+            ux0,
+            ux1,
+            opt_frags[0].0.centre()[1],
+            opt_frags.last().unwrap().0.centre()[1],
+        )
+    };
     // Filter card-artwork stat badges anchored inside the upper half (or overlapping
     // the top-left corner) of the card tile while keeping the bottom-right cost zone
     // strictly validated as zero_tile.
@@ -325,13 +378,17 @@ pub(crate) fn verified(
     let [(before, from), (after, to)] = balances[..] else {
         return false;
     };
-    let ordered = [
-        hud, header, payment, option, fee, result, title, arrow, confirm,
-    ];
-    let [ox, _, ow, _] = option.box_or_default();
-    if !(ordered
+    let ordered_top = [hud, header, payment];
+    let ordered_bot = [fee, result, title, arrow, confirm];
+    if !(ordered_top
         .windows(2)
         .all(|p| p[0].centre()[1] < p[1].centre()[1])
+        && payment.centre()[1] < opt_top_cy
+        && opt_top_cy <= opt_bot_cy
+        && opt_bot_cy < fee.centre()[1]
+        && ordered_bot
+            .windows(2)
+            .all(|p| p[0].centre()[1] < p[1].centre()[1])
         && confirm.state == "primary"
         && cancel.state == "secondary"
         && currency.is_none_or(|p| {
@@ -362,7 +419,7 @@ pub(crate) fn verified(
         && tile.centre()[0] < title.centre()[0]
         && tile.centre()[1] > result.centre()[1]
         && tile.centre()[1] < arrow.centre()[1]
-        && (f64::from(ox)..=f64::from(ox + ow)).contains(&fee.centre()[0])
+        && (f64::from(opt_x0)..=f64::from(opt_x1)).contains(&fee.centre()[0])
         && balance == quote.balance
         && from == balance
         && cost == quote.cost
