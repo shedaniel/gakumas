@@ -3897,6 +3897,24 @@ def _is_protected_change_card(name: str | None) -> bool:
     return rarity in ("ssr", "legend") or "unique" in flags
 
 
+_SUPPORT_PASSIVE_TOAST_EFFECTS = ("上昇", "回復", "Pポイント", "スキルカード")
+
+
+def _is_support_passive_toast(v: View) -> bool:
+    """True when a transient support-card passive trigger toast is shown with no actionable picker UI."""
+    if v.dialog:
+        return False
+    if any(e.state == "primary" for e in v.all("button")):
+        return False
+    if any(e.tile_class == "card" for e in v.all("tile")):
+        return False
+    return any(
+        "時、" in t and any(eff in t for eff in _SUPPORT_PASSIVE_TOAST_EFFECTS)
+        for e in v.elements
+        if e.kind in ("button", "text") and (t := _clean(e.text))
+    )
+
+
 def _plan_deck_removal_pick(
     v: View,
     st: ProduceState,
@@ -4118,6 +4136,11 @@ def _plan_deck_removal_pick(
             "label": cancel_el.text,
             "point": list(cancel_el.centre),
             "reason": f"cancel {mode} picker (no visible deck candidate)",
+        }
+    elif not dp.candidates and _is_support_passive_toast(v):
+        result["recommendation"] = {
+            "action": "wait_reward_transition",
+            "reason": "support passive trigger toast",
         }
 
 
@@ -7423,6 +7446,11 @@ def scout_scene(
                             "point": list(chosen.point),
                             "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
                         }
+        elif cp.skip_el is None and _is_support_passive_toast(v):
+            result["recommendation"] = {
+                "action": "wait_reward_transition",
+                "reason": "support passive trigger toast",
+            }
         elif confirm_is_acquire and cp.confirm_el is not None:
             result["recommendation"] = {"pick": None, "action": "wait_reward_tiles",
                                         "reason": "no verified skill card tile"}
@@ -8216,6 +8244,11 @@ def scout_scene(
                 "label": cancel_el.text,
                 "point": list(cancel_el.centre),
                 "reason": "cancel upgrade picker (no upgradeable card left)",
+            }
+        elif not up.candidates and _is_support_passive_toast(v):
+            result["recommendation"] = {
+                "action": "wait_reward_transition",
+                "reason": "support passive trigger toast",
             }
         return result
 

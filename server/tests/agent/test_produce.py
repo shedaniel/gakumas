@@ -13570,3 +13570,85 @@ def test_popup_reward_memory_effect_resume_after_aborted_plan_does_not_wait_rewa
     assert st.deck.count("オトメゴコロ+") == 1
     el = produce._el_for_planned_tap(v, rep["planned_tap"])
     guard.check_tap(v, el, rep["planned_tap"]["reason"])
+
+
+def test_card_pick_support_toast_waits_for_reward_transition():
+    """Live regression (scene-082): transient support passive trigger toast must settle, not burn no-tap streak."""
+    st = produce.ProduceState(
+        run_id="r-support-toast",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        specialty="好印象",
+        week=1,
+        stamina=40,
+        max_stamina=45,
+        p_points=80,
+        stats={"vo": 210, "da": 192, "vi": 311},
+        deck=["笑顔の基本", "ゆるふわおしゃべり", "オトメゴコロ+"],
+    )
+    scene_082 = _view(
+        _el("button", "中間まで 週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "C", 0.687, 0.1865, 0.0722, 0.0417, state="secondary"),
+        _el("icon", "210", 0.237, 0.1865, 0.1241, 0.0906),
+        _el("icon", "192", 0.413, 0.1688, 0.1704, 0.1083),
+        _el("icon", "311", 0.6556, 0.1719, 0.1407, 0.1042),
+        _el(
+            "button",
+            "名前に「基本」を含むスキル カードチェンジ時、ビジュアル 上昇+39(プロデュース中3回)",
+            0.037,
+            0.3417,
+            0.6315,
+            0.0938,
+            state="secondary",
+        ),
+        _el("text", "40/45", 0.4537, 0.051, 0.1426, 0.0271),
+        _el("text", "80", 0.5407, 0.0854, 0.0667, 0.025),
+        El("tile", (0.0426, 0.9115, 0.0907, 0.051), "ブーストエキス", tile_class="drink"),
+    )
+    rep = produce.scout_scene(scene_082, st)
+    assert rep["screen"] == "card_pick"
+    assert rep["planned_tap"] is None
+    assert rep["recommendation"] == {
+        "action": "wait_reward_transition",
+        "reason": "support passive trigger toast",
+    }
+
+    # Fullwidth parentheses variant + deck-removal/upgrade picker helpers with zero tiles.
+    fullwidth_toast = _view(
+        _el("button", "中間まで 週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el(
+            "text",
+            "名前に「基本」を含むスキルカードチェンジ時、ビジュアル上昇+39（プロデュース中3回）",
+            0.037,
+            0.3417,
+            0.6315,
+            0.0938,
+        ),
+        _el("text", "40/45", 0.4537, 0.051, 0.1426, 0.0271),
+    )
+    assert produce._is_support_passive_toast(fullwidth_toast)
+    for mode in ("change", "delete"):
+        res = {"parsed": {}, "recommendation": None, "planned_tap": None}
+        produce._plan_deck_removal_pick(fullwidth_toast, st, res, mode=mode, deals=1)
+        assert res["planned_tap"] is None
+        assert res["recommendation"] == {
+            "action": "wait_reward_transition",
+            "reason": "support passive trigger toast",
+        }
+
+    upgrade_toast = _view(
+        _el("button", "中間まで 週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "スキルカード強化", 0.30, 0.28, 0.40, 0.04),
+        _el("text", "スキルカード強化時、ビジュアル上昇+10", 0.037, 0.3417, 0.6315, 0.0938),
+        _el("text", "40/45", 0.4537, 0.051, 0.1426, 0.0271),
+    )
+    rep_up = produce.scout_scene(upgrade_toast, st)
+    assert rep_up["screen"] == "upgrade_pick"
+    assert rep_up["planned_tap"] is None
+    assert rep_up["recommendation"] == {
+        "action": "wait_reward_transition",
+        "reason": "support passive trigger toast",
+    }
