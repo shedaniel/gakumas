@@ -42,6 +42,8 @@ log = logging.getLogger("gk.slot20")
 PLANS = ("センス", "ロジック", "アノマリー")
 FREE = "フリー"
 TARGET_PRESET = 20
+PRESET_SETTLE_TIMEOUT_S = 4.0
+PRESET_SETTLE_POLL_S = 0.4
 
 # Words a tap here must never carry. The inventory scrape's list (inv.FORBIDDEN_TAPS) minus what setting a
 # formation needs: 決定 (a picker's confirm), OK (only on the キャンセル確認 dialog, see `_cancel_picker`), and
@@ -724,14 +726,40 @@ class Writer:
     async def drag(self, x: float, y0: float, y1: float, why: str) -> None:
         await self.r.drag((x, y0), (x, y1), why, steps=20, duration=0.6, hold=0.4)
 
-    async def _cancel_picker(self, scene: dict, what: str) -> dict:
+    async def _settle_read(self, s: dict, ready: Callable[[dict], bool], what: str, *,
+                           allow_dialog: bool = False, timeout: float | None = None,
+                           poll_s: float | None = None) -> dict:
+        """Return `s` once `ready(s)` holds, retrying fresh reads on transient transition frames up to `timeout`."""
+        if ready(s):
+            return s
+        wait = PRESET_SETTLE_TIMEOUT_S if timeout is None else timeout
+        step = PRESET_SETTLE_POLL_S if poll_s is None else poll_s
+        deadline = time.monotonic() + wait
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return s
+            if step > 0:
+                await asyncio.sleep(min(step, remaining))
+            self.r.tapped_at = time.time() - 0.4
+            s = await self.read(lambda _: True, what, allow_dialog=allow_dialog, timeout=max(1.0, remaining))
+            if ready(s):
+                return s
+
+    async def _cancel_picker(self, scene: dict, what: str,
+                             returned: Callable[[dict], bool] | None = None) -> dict:
         """Leave a picker without saving: キャンセル, and on 「キャンセル確認 … 保存せずに戻ります」 its OK."""
         cancel, _ = picker_footer_buttons(scene)
         if cancel is None:
             raise Stop(f"no キャンセル on the {what}")
         await self.tap_el(scene, cancel, f"leave the {what} unchanged")
+        is_dialog = lambda sc: (any(e.get("kind") == "dialog" for e in sc.get("elements", []))  # noqa: E731
+                                or bool(find(sc, lambda t: "キャンセル確認" in t)))
         s = await self.read(lambda s: True, f"the screen after leaving the {what}", allow_dialog=True)
-        if any(e.get("kind") == "dialog" for e in s.get("elements", [])) or find(s, lambda t: "キャンセル確認" in t):
+        if returned is not None:
+            s = await self._settle_read(s, lambda sc: is_dialog(sc) or returned(sc),
+                                        f"the screen after leaving the {what}", allow_dialog=True)
+        if is_dialog(s):
             if not find(s, lambda t: "保存せず" in t):
                 raise Stop(f"unexpected dialog after leaving the {what}: {View.parse(s).name}")
             ok = first(find(s, lambda t: t.upper() == "OK", ("button",)))
@@ -742,6 +770,8 @@ class Writer:
             await self.r.tap(El("icon", (ok.cx - 0.01, ok.cy - 0.01, 0.02, 0.02), "OK"),
                              "discard the picker's unsaved selection (キャンセル確認)", point=(ok.cx, ok.cy))
             s = await self.read(lambda s: True, "the setup step")
+            if returned is not None:
+                s = await self._settle_read(s, returned, "the setup step")
         return s
 
     # ── Challenge P-items ──
@@ -769,7 +799,8 @@ class Writer:
                            f"{', '.join(chosen) or 'none'}")
             p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
             if not chosen:
-                s = await self._cancel_picker(p, "Challenge P-item picker")
+                s = await self._cancel_picker(p, "Challenge P-item picker",
+                                              returned=lambda sc: challenge_anchor(sc) is not None)
                 continue
             target = chosen[0]
             p = await self._select_challenge(p, target)
@@ -938,6 +969,7 @@ class Writer:
         return None
 
     async def _open_slot(self, s: dict, grid: SlotGrid, i: int, what: str, ready: Callable[[dict], bool]) -> dict:
+        s = await self._settle_read(s, lambda sc: preset_counter(sc) is not None, "the setup step")
         pc = preset_counter(s)
         if pc is None or pc[1] != TARGET_PRESET:
             raise Stop(f"not on preset {TARGET_PRESET} (read {pc[1] if pc else 'nothing'}): slot 20 only")
@@ -963,7 +995,8 @@ class Writer:
             res = resolve_name(name or "")
             current.append(res["id"] if res else None)
             await self.say(f"support slot {i + 1}: {name} → {res['id'] if res else 'unresolved'}")
-            s = await self._cancel_picker(p, "support picker")
+            s = await self._cancel_picker(p, "support picker",
+                                          returned=lambda sc: preset_counter(sc) is not None)
         keep: dict[int, str] = {}
         for i, cid in enumerate(current):
             if cid in want and cid not in keep.values():
@@ -1011,7 +1044,8 @@ class Writer:
             idx = await self._identify_memory(p, inventory, resolve_card)
             current.append(idx)
             await self.say(f"memory slot {i + 1}: {(memory_header(p) or {}).get('card')} → #{idx}")
-            s = await self._cancel_picker(await self.read(what="the memory picker"), "memory picker")
+            s = await self._cancel_picker(await self.read(what="the memory picker"), "memory picker",
+                                          returned=lambda sc: preset_counter(sc) is not None)
         want = [m["idx"] for m in targets]
         keep: dict[int, int] = {}
         for i, idx in enumerate(current):

@@ -589,3 +589,99 @@ def test_page_indicator_ignores_stat_212_on_page2_and_prefers_explicit_slash():
     }
     pi_mixed = z.page_indicator(mixed)
     assert pi_mixed is not None and pi_mixed.text == "1/2"
+
+
+# ── 2026-12-20 DMM/x11 regression: transient None preset_counter after ×キャンセル ──
+
+def test_cancel_picker_and_open_slot_retry_transient_empty_preset_counter(monkeypatch):
+    monkeypatch.setattr(z, "PRESET_SETTLE_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(z, "PRESET_SETTLE_POLL_S", 0.0)
+    blank = {"ts": 1.0, "elements": []}
+    step3_20 = scene("step3-memory-20-empty", ts=4.0)
+    picker = scene("memory-picker", ts=5.0)
+    queue = [blank, blank, step3_20, picker]
+    reads = 0
+    taps: list[str] = []
+
+    class FakeRun:
+        tapped_at = 0.0
+        service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+        async def tap(self, el, why, point=None):
+            taps.append(el.text)
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            nonlocal reads
+            reads += 1
+            s = queue.pop(0) if queue else step3_20
+            s = {**s, "ts": float(reads + 1)}
+            self.service.scene_raw = s
+            return View.parse(s)
+
+    w = z.Writer(FakeRun(), ProduceGuard(), "センス")
+    settled = asyncio.run(
+        w._cancel_picker(
+            _X11_MEMORY_PICKER_20261218,
+            "memory picker",
+            returned=lambda sc: z.preset_counter(sc) is not None,
+        )
+    )
+    assert z.preset_counter(settled) is not None and z.preset_counter(settled)[1] == 20
+    assert reads == 3  # 2 transient blank frames + settled step3
+
+    grid = z.setup_slot_grid(step3_20, memory=True)
+    assert grid is not None
+    # Even if _open_slot is handed a transient blank frame directly, it retries until preset 20 settles.
+    queue[:] = [blank, step3_20, picker]
+    opened = asyncio.run(w._open_slot(blank, grid, 0, "memory", lambda sc: z.memory_header(sc) is not None))
+    assert z.memory_header(opened) is not None
+    assert "memory1" in taps
+
+
+def test_open_slot_fails_immediately_on_wrong_preset_and_after_timeout_on_nothing(monkeypatch):
+    monkeypatch.setattr(z, "PRESET_SETTLE_TIMEOUT_S", 0.03)
+    monkeypatch.setattr(z, "PRESET_SETTLE_POLL_S", 0.005)
+    blank = {"ts": 1.0, "elements": []}
+    step3_5 = scene("step3-memory-5", ts=2.0)
+    grid = z.setup_slot_grid(scene("step3-memory-20-empty"), memory=True)
+    assert grid is not None
+
+    class CountingRun:
+        def __init__(self, scenes):
+            self.scenes = list(scenes)
+            self.reads = 0
+            self.taps = 0
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+        async def tap(self, el, why, point=None):
+            self.taps += 1
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            self.reads += 1
+            s = self.scenes.pop(0) if self.scenes else blank
+            s = {**s, "ts": float(self.reads + 10)}
+            self.service.scene_raw = s
+            return View.parse(s)
+
+    # Wrong preset (5/20) must fail immediately with zero retries and zero taps.
+    r_wrong = CountingRun([step3_5])
+    w_wrong = z.Writer(r_wrong, ProduceGuard(), "センス")
+    with pytest.raises(z.Stop, match=r"not on preset 20 \(read 5\): slot 20 only"):
+        asyncio.run(w_wrong._open_slot(step3_5, grid, 0, "memory", lambda sc: True))
+    assert r_wrong.reads == 0 and r_wrong.taps == 0
+
+    # Transient blank frame followed by wrong preset (5/20) must fail immediately once 5/20 is read.
+    r_late_wrong = CountingRun([step3_5, scene("step3-memory-20-empty")])
+    w_late_wrong = z.Writer(r_late_wrong, ProduceGuard(), "センス")
+    with pytest.raises(z.Stop, match=r"not on preset 20 \(read 5\): slot 20 only"):
+        asyncio.run(w_late_wrong._open_slot(blank, grid, 0, "memory", lambda sc: True))
+    assert r_late_wrong.reads == 1 and r_late_wrong.taps == 0
+
+    # Persistent None past timeout still fails with the original "read nothing" message and zero taps.
+    r_blank = CountingRun([])
+    w_blank = z.Writer(r_blank, ProduceGuard(), "センス")
+    with pytest.raises(z.Stop, match=r"not on preset 20 \(read nothing\): slot 20 only"):
+        asyncio.run(w_blank._open_slot(blank, grid, 0, "memory", lambda sc: True))
+    assert r_blank.reads >= 1 and r_blank.taps == 0
+
