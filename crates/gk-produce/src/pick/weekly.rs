@@ -3,7 +3,7 @@
 use super::{
     ExamCalibrationInput, STAT_PLAN_DEFAULT_SP_RATE, STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K,
     STAT_PLAN_RIVAL_MULT_FINAL, STAT_PLAN_RIVAL_MULT_MIDTERM, StatPlanInputs, StatPlanner,
-    calibrate_exam_k,
+    calibrate_exam_k_with_extra_draw,
 };
 use crate::{
     master::{LEGEND_FINAL_WEEK, LEGEND_MIDTERM_WEEK, LEGEND_STAT_CAP, ProduceMaster, StatMap},
@@ -40,7 +40,7 @@ pub struct Observation {
     #[serde(default)]
     pub challenge_items: Vec<String>,
     #[serde(default)]
-    pub challenge_triggers: ChallengeTriggers,
+    pub challenge_triggers: Option<ChallengeTriggers>,
     /// Optional point-in-time deck for dynamic `K` calibration (backward-compatible).
     #[serde(default)]
     pub deck: Vec<String>,
@@ -52,6 +52,8 @@ pub struct Observation {
     pub stamina: Option<i32>,
     #[serde(default)]
     pub max_stamina: Option<i32>,
+    #[serde(default)]
+    pub extra_draw: i32,
     #[serde(default)]
     pub custom_rules: BTreeMap<String, CardRule>,
     #[serde(default)]
@@ -133,7 +135,11 @@ fn resolve_item_effects(
         }
         effs_list
     };
-    let exam_buffs = obs.challenge_triggers.exam_effects(gear);
+    let exam_buffs = obs
+        .challenge_triggers
+        .as_ref()
+        .map(|tr| tr.exam_effects(gear))
+        .unwrap_or_default();
     if !exam_buffs.is_empty() {
         out.push(exam_buffs);
     }
@@ -192,10 +198,36 @@ pub fn project_with_context(
     {
         return None;
     }
-    let gear = ChallengeLoadout::from_items(obs.challenge_items.clone(), idol);
-    let confirmed = obs.challenge_triggers.rival_mult(&gear);
+    let gear = if !obs.challenge_items.is_empty() {
+        ChallengeLoadout::from_items(obs.challenge_items.clone(), idol)
+    } else if !obs.items.is_empty() {
+        let candidate = ChallengeLoadout::from_items(obs.items.clone(), idol);
+        if candidate.lesson_limit_up > 0
+            || candidate.rival_score_mult > 1.0
+            || candidate.school_end_exam_buff.is_some()
+            || candidate.every_3_cards_exam_buff.is_some()
+        {
+            candidate
+        } else {
+            ChallengeLoadout::disabled()
+        }
+    } else {
+        ChallengeLoadout::disabled()
+    };
+    let has_challenge_gear = gear.enabled
+        && (gear.lesson_limit_up > 0
+            || gear.rival_score_mult > 1.0
+            || gear.school_end_exam_buff.is_some()
+            || gear.every_3_cards_exam_buff.is_some());
+    let confirmed = obs
+        .challenge_triggers
+        .as_ref()
+        .map_or(1.0, |tr| tr.rival_mult(&gear));
     let mid_scale = STAT_PLAN_RIVAL_MULT_MIDTERM.max(confirmed);
-    let final_scale = if obs.week == master.final_week() && !obs.challenge_items.is_empty() {
+    let final_scale = if obs.week == master.final_week()
+        && has_challenge_gear
+        && obs.challenge_triggers.is_some()
+    {
         confirmed
     } else {
         notes.push("planner_rival_prior");
@@ -206,11 +238,13 @@ pub fn project_with_context(
     let mut score_spread = 1.0;
     let mut calibrated_final_k = None;
     let mut calibrated_midterm_k = None;
+    let mut empirical_final_scores: Option<Vec<f64>> = None;
 
     if let Some(ctx) = ctx.filter(|_| !obs.deck.is_empty()) {
         let item_effects = resolve_item_effects(obs, idol, &gear, ctx.items);
         let max_hp = obs.max_stamina.unwrap_or(idol.stamina.max(30));
         let hp = obs.stamina.unwrap_or(max_hp);
+        let extra_draw = obs.extra_draw.max(0);
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .clamp(1, 6);
@@ -225,7 +259,7 @@ pub fn project_with_context(
                 k_prior * (1.0 - maturity) + k_deck * maturity
             }
         };
-        if let Some(fin_cal) = calibrate_exam_k(
+        if let Some(fin_cal) = calibrate_exam_k_with_extra_draw(
             master,
             ExamCalibrationInput {
                 idol: &obs.idol,
@@ -239,11 +273,12 @@ pub fn project_with_context(
                 custom_instances: obs.custom_instances.clone(),
                 stamina: hp,
                 max_stamina: max_hp,
-                deals: if late_week { 12 } else { 8 },
+                deals: if late_week { 24 } else { 16 },
                 seed0: 0x574B_4649_4E4B_0001,
-                search_rollouts: if late_week { 128 } else { 32 },
+                search_rollouts: if late_week { 256 } else { 64 },
                 workers,
             },
+            extra_draw,
             ctx.cards,
             ctx.drinks,
             ctx.model,
@@ -264,10 +299,13 @@ pub fn project_with_context(
             notes.push("deck_calibrated_k");
             if obs.week == master.final_week() {
                 notes.push("empirical_deal_spread");
+                if !fin_cal.scores.is_empty() {
+                    empirical_final_scores = Some(fin_cal.scores);
+                }
             }
         }
         if obs.midterm.is_none() {
-            if let Some(mid_cal) = calibrate_exam_k(
+            if let Some(mid_cal) = calibrate_exam_k_with_extra_draw(
                 master,
                 ExamCalibrationInput {
                     idol: &obs.idol,
@@ -281,11 +319,12 @@ pub fn project_with_context(
                     custom_instances: obs.custom_instances.clone(),
                     stamina: hp,
                     max_stamina: max_hp,
-                    deals: 8,
+                    deals: 16,
                     seed0: 0x574B_4D49_444B_0001,
-                    search_rollouts: 32,
+                    search_rollouts: 64,
                     workers,
                 },
+                extra_draw,
                 ctx.cards,
                 ctx.drinks,
                 ctx.model,
@@ -353,33 +392,64 @@ pub fn project_with_context(
     let mut final_rng = Rng::seed_from_u64(0x5745454b46494e);
     let mut totals = Vec::new();
     let mut failures = 0;
-    for i in 0..planner.fin.factors.len() {
-        for &factor in &planner.fin.factors {
-            let (score, rank) = match obs.midterm {
-                Some(actual) => (actual.midterm_score, actual.midterm_rank),
-                None => {
-                    let m = planner.mid.as_ref()?;
-                    let score = (m.k * m.mult_sum(before) * m.factors[i]).round() as i64;
-                    (
-                        score,
-                        rank_against_rivals(score, &mid, mid_scale, &mut mid_rng).0,
-                    )
+    if obs.week == master.final_week() {
+        if let (Some(actual), Some(scores)) = (obs.midterm, empirical_final_scores.as_ref()) {
+            // Direct empirical W18 deal grading: pair each simulated Final Exam score
+            // against 32 resampled master rivals (24 deals × 32 = 768 evaluations),
+            // mirroring `retry.rs:price_retry` and eliminating residual fat-tail distortion.
+            notes.push("direct_empirical_final");
+            let base_stats = current.map(|s| s.floor() as i32);
+            totals.reserve(scores.len() * 32);
+            for &raw_score in scores {
+                let final_score = raw_score.round().max(0.0) as i64;
+                for _ in 0..32 {
+                    let (placement, _) =
+                        rank_against_rivals(final_score, &fin, final_scale, &mut final_rng);
+                    let after = apply_exam_rank_stat_bonus(base_stats, 0, placement);
+                    totals.push(
+                        eval_legend(
+                            after,
+                            actual.midterm_score,
+                            actual.midterm_rank,
+                            final_score,
+                            placement,
+                        )
+                        .total as f64,
+                    );
                 }
-            };
-            if rank as i32 > mid.rank_threshold || rank > 3 {
-                failures += 1;
-                totals.push(
-                    eval_legend(before.map(|s| s.floor() as i32), score, rank, 0, 0).total as f64,
-                );
-                continue;
             }
-            let j = rank as usize - 1;
-            let final_score = (multipliers[j] * factor).round() as i64;
-            let (placement, _) =
-                rank_against_rivals(final_score, &fin, final_scale, &mut final_rng);
-            let after =
-                apply_exam_rank_stat_bonus(stats[j].map(|s| s.floor() as i32), 0, placement);
-            totals.push(eval_legend(after, score, rank, final_score, placement).total as f64);
+        }
+    }
+    if totals.is_empty() {
+        for i in 0..planner.fin.factors.len() {
+            for &factor in &planner.fin.factors {
+                let (score, rank) = match obs.midterm {
+                    Some(actual) => (actual.midterm_score, actual.midterm_rank),
+                    None => {
+                        let m = planner.mid.as_ref()?;
+                        let score = (m.k * m.mult_sum(before) * m.factors[i]).round() as i64;
+                        (
+                            score,
+                            rank_against_rivals(score, &mid, mid_scale, &mut mid_rng).0,
+                        )
+                    }
+                };
+                if rank as i32 > mid.rank_threshold || rank > 3 {
+                    failures += 1;
+                    totals.push(
+                        eval_legend(before.map(|s| s.floor() as i32), score, rank, 0, 0).total
+                            as f64,
+                    );
+                    continue;
+                }
+                let j = rank as usize - 1;
+                let final_score = (multipliers[j] * factor).round() as i64;
+                let (placement, _) =
+                    rank_against_rivals(final_score, &fin, final_scale, &mut final_rng);
+                let after =
+                    apply_exam_rank_stat_bonus(stats[j].map(|s| s.floor() as i32), 0, placement);
+                totals.push(eval_legend(after, score, rank, final_score, placement).total as f64);
+            }
         }
     }
     totals.sort_unstable_by(f64::total_cmp);
@@ -399,6 +469,7 @@ pub fn project_with_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pick::calibrate_exam_k;
     use crate::sim::ProduceSimEnv;
     use std::path::Path;
 
@@ -533,6 +604,68 @@ mod tests {
                 s1.k,
                 w1.k
             );
+            assert_eq!(w1.scores.len(), 4);
+            assert_eq!(s1.scores.len(), 4);
         }
+    }
+
+    #[test]
+    fn w18_direct_empirical_grading_and_missing_triggers_preserve_items() {
+        let Some(env) = load_test_env() else { return };
+        let ctx = DeckContext {
+            cards: &env.cards,
+            drinks: &env.drinks,
+            items: &env.items,
+            model: None,
+        };
+        let deck: Vec<String> = [
+            "アピールの基本", "アピールの基本", "ポーズの基本", "ポーズの基本",
+            "表現の基本", "表現の基本", "深呼吸", "軽い足取り",
+        ]
+        .into_iter()
+        .filter(|c| env.cards.contains_key(*c))
+        .map(String::from)
+        .collect();
+        if deck.len() < 6 {
+            return;
+        }
+        let obs = Observation {
+            idol: "葛城リーリヤ【Agitato】".to_string(),
+            week: 18,
+            stats: StatMap::new(1200.0, 1200.0, 1200.0),
+            before_midterm: None,
+            midterm: Some(Midterm {
+                midterm_score: 35000,
+                midterm_rank: 1,
+            }),
+            growth_pct: None,
+            challenge_items: vec![
+                "メイクアップミラー".to_string(),
+                "はつぼし手鏡（紫）".to_string(),
+                "初星名刺ケース（橙）".to_string(),
+            ],
+            challenge_triggers: None,
+            deck,
+            drinks: Vec::new(),
+            items: Vec::new(),
+            stamina: Some(32),
+            max_stamina: Some(36),
+            extra_draw: 1,
+            custom_rules: BTreeMap::new(),
+            custom_instances: BTreeMap::new(),
+            item_effects: Vec::new(),
+        };
+        let d1 = project_with_context(&env.master, &obs, Some(&ctx)).unwrap();
+        let d2 = project_with_context(&env.master, &obs, Some(&ctx)).unwrap();
+        assert_eq!(d1, d2, "W18 direct empirical forecast must be deterministic");
+        assert_eq!(d1.n, 24 * 32, "24 empirical deals x 32 rival draws = 768");
+        assert!(d1.assumptions.contains(&"direct_empirical_final"));
+        assert!(d1.assumptions.contains(&"empirical_deal_spread"));
+        assert!(d1.assumptions.contains(&"deck_calibrated_k"));
+        assert!(
+            d1.assumptions.contains(&"planner_rival_prior"),
+            "missing challenge_triggers must fall back to planner_rival_prior without wiping items"
+        );
+        assert!(d1.p10 <= d1.mean && d1.mean <= d1.p90);
     }
 }

@@ -275,4 +275,54 @@ def test_deck_calibrated_weekly_forecast_tracks_dec16_and_stays_conservative_on_
     assert dec16_res["calibrated_final_k"] > 1200.0
     assert dec16_res["mean"] > stat_res["mean"] + 2000.0
     assert 18000.0 <= dec16_res["mean"] <= 20500.0
+    assert dec16_res["n"] == 768
+    assert "direct_empirical_final" in dec16_res["assumptions"]
     assert dec16_res == weekly.estimate(dec16_obs, "live")
+
+
+def test_missing_challenge_triggers_preserves_challenge_items_at_w18():
+    mid = dict(midterm_rank=1, midterm_score=36833)
+    equipped = ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+    obs = weekly.observation(
+        event(18, screen="lesson_or_exam"),
+        segment(),
+        [],
+        midterm=mid,
+        equipped=equipped,
+        triggers=None,
+        battle={"week": 18, "kind": "final"},
+    )
+    assert obs is not None
+    assert obs["challenge_items"] == equipped
+    assert "challenge_triggers" not in obs
+    assert "missing_challenge_counts" in obs["assumptions"]
+
+
+def test_deck_context_canonicalizes_drinks_and_threads_extra_draw():
+    ctx = weekly._deck_context({
+        "deck": ["アピールの基本", "深呼吸"],
+        "drinks": ["ルイボスティ一", "初星ホエイプロテイン"],
+        "extra_draw": 1,
+    })
+    assert ctx is not None
+    assert ctx["extra_draw"] == 1
+    assert "初星ホエイプロテイン" in ctx["drinks"]
+    assert len(ctx["drinks"]) == 2
+
+
+def test_w18_opening_refresh_updates_only_when_verified_opening_differs():
+    mid = dict(midterm_rank=1, midterm_score=36833)
+    ev = event(18, screen="lesson_or_exam", ts=100.0)
+    pre_battle = {"week": 18, "kind": "final", "deck": ["アピールの基本"], "drinks": []}
+    first = weekly.observation(ev, segment(), [], midterm=mid, battle=pre_battle)
+    assert first is not None
+    # Same opening state -> no-op refresh
+    same = weekly.observation(ev, segment(), [first], midterm=mid, battle=pre_battle, refresh_opening=True)
+    assert same is None
+    # Verified opening adds extra_draw + drink -> accepted with strictly newer as_of
+    verified = dict(pre_battle, drinks=["初星ホエイプロテイン"], extra_draw=1)
+    refreshed = weekly.observation(ev, segment(), [first], midterm=mid, battle=verified, refresh_opening=True)
+    assert refreshed is not None
+    assert refreshed["extra_draw"] == 1
+    assert refreshed["drinks"] == ["初星ホエイプロテイン"]
+    assert refreshed["as_of"] > first["as_of"]

@@ -127,7 +127,14 @@ def _deck_context(source, *, fallback=None):
     if drinks is None:
         drinks = _get(fallback, "drinks")
     if isinstance(drinks, (list, tuple)):
-        ctx["drinks"] = [str(d) for d in drinks if isinstance(d, str) and d]
+        clean_drinks = [str(d) for d in drinks if isinstance(d, str) and d]
+        if clean_drinks:
+            try:
+                from gk.exam import resolve
+                clean_drinks = resolve.canonical_list("drink", clean_drinks)
+            except Exception:
+                pass
+        ctx["drinks"] = clean_drinks
     items = _get(source, "items")
     if items is None:
         items = _get(fallback, "items")
@@ -139,6 +146,11 @@ def _deck_context(source, *, fallback=None):
             val = _get(fallback, hp_key)
         if type(val) is int and val > 0:
             ctx[hp_key] = val
+    extra_draw = _get(source, "extra_draw")
+    if extra_draw is None:
+        extra_draw = _get(fallback, "extra_draw")
+    if type(extra_draw) is int and extra_draw > 0:
+        ctx["extra_draw"] = extra_draw
     for map_key in ("custom_cards", "custom_card_slots", "custom_receipts"):
         val = _get(source, map_key)
         if not val:
@@ -220,7 +232,7 @@ def estimate(inputs, source):
 
 
 def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(), triggers=None,
-                battle=None, deck_state=None):
+                battle=None, deck_state=None, refresh_opening=False):
     """Only map decisions and verified exam entries, before rewards or results."""
     if (snapshot.get("scenario") != "初" or snapshot.get("difficulty") != "legend" or not snapshot.get("idol")
             or snapshot.get("dry_run") or not _valid_id(snapshot.get("run_id"))):
@@ -255,7 +267,11 @@ def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(
         return None
     if prior and prior[-1]["week"] > week:
         return None
-    if prior and prior[-1]["week"] == week and (screen != "week_schedule" or rec.get("kind") != "confirm_selected"):
+    is_opening_refresh = bool(
+        refresh_opening and screen == "lesson_or_exam" and prior and prior[-1]["week"] == week
+    )
+    if prior and prior[-1]["week"] == week and not is_opening_refresh and (
+            screen != "week_schedule" or rec.get("kind") != "confirm_selected"):
         return None
     stats = dict(event["stats"])
     if all(stats[k] == 100 for k in AXES):
@@ -266,17 +282,19 @@ def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(
             if stats[k] < old:
                 stats[k] = old
                 assumptions.append("last_observed_" + k)
-        if prior[-1]["week"] == week and prior[-1]["stats"] == stats:
+        if prior[-1]["week"] == week and prior[-1]["stats"] == stats and not is_opening_refresh:
             return None
-    entry = dict(week=week, as_of=ts, source_run=snapshot["run_id"], idol=snapshot["idol"], stats=stats,
+    if not equipped and isinstance(battle, dict) and battle.get("challenge_items"):
+        equipped = battle["challenge_items"]
+    as_of = max(ts, prior[-1]["as_of"] + 1e-3) if is_opening_refresh else ts
+    entry = dict(week=week, as_of=as_of, source_run=snapshot["run_id"], idol=snapshot["idol"], stats=stats,
                  assumptions=assumptions, challenge_items=list(equipped or ()))
     if isinstance(triggers, dict) and all(type(triggers.get(k)) is int and triggers[k] >= 0
                                           for k in ("slot1", "school_end", "every3")):
         entry["challenge_triggers"] = dict(triggers)
     elif week == 18 and equipped:
-        # Without a counter receipt a learned prior is safer than assuming
-        # that the player reached the final with zero Challenge triggers.
-        entry["challenge_items"] = []
+        # Preserve challenge_items so P-item exam effects are not wiped; Rust falls back
+        # to planner_rival_prior when challenge_triggers is omitted.
         assumptions.append("missing_challenge_counts")
     if growth:
         entry["growth_pct"] = growth
@@ -288,13 +306,26 @@ def observation(event, snapshot, prior, *, midterm=None, growth=None, equipped=(
     deck_ctx = _deck_context(battle if screen == "lesson_or_exam" else None, fallback=deck_state)
     if deck_ctx:
         entry.update(deck_ctx)
+    if is_opening_refresh:
+        prev = prior[-1]
+        if not any(
+            entry.get(k) != prev.get(k)
+            for k in ("deck", "drinks", "items", "extra_draw", "stamina", "max_stamina")
+        ):
+            return None
     return entry
 
 
 def _context(snapshot):
-    from gk.agent import growth
+    from gk.agent import growth, slot20
     reading = growth.validated(snapshot.get("growth_reading"), snapshot["idol"])
-    return (reading or {}).get("growth_pct"), snapshot.get("setup_challenge_equipped") or []
+    equipped = list(snapshot.get("setup_challenge_equipped") or ())
+    if not equipped:
+        lbs = snapshot.get("last_battle_spec") or {}
+        equipped = list(lbs.get("challenge_items") or ())
+    if not equipped and isinstance(snapshot.get("items"), list):
+        equipped = [it for it in snapshot["items"] if it in slot20.CHALLENGE_ITEMS]
+    return (reading or {}).get("growth_pct"), equipped
 
 
 def reconstruct(segments):
@@ -353,7 +384,7 @@ def load_segments(data, run_id):
     return chain
 
 
-def queue(r, state, data, event, *, battle=None):
+def queue(r, state, data, event, *, battle=None, refresh_opening=False):
     """Capture before an activity. The worker cannot tap, alter a decision or block the action loop."""
     if state.dry_run or state.post_produce or not event or state.status != "running":
         return
@@ -362,10 +393,14 @@ def queue(r, state, data, event, *, battle=None):
         identity = {key: getattr(state, key) for key in (
             "run_id", "campaign_origin", "idol", "scenario", "difficulty", "dry_run")}
         previous = getattr(state, "_weekly_inputs", state.weekly_forecasts)
+        equipped = state.setup_challenge_equipped or (
+            state.challenge_items() if callable(getattr(state, "challenge_items", None)) else ()
+        )
         point = observation(event, identity, previous, midterm=state.midterm_result,
                             growth=(state.growth_reading or {}).get("growth_pct"),
-                            equipped=state.setup_challenge_equipped, triggers=state.challenge_triggers,
-                            battle=battle, deck_state=_deck_context(state))
+                            equipped=equipped, triggers=state.challenge_triggers,
+                            battle=battle, deck_state=_deck_context(state),
+                            refresh_opening=refresh_opening)
         if not point:
             return
         state._weekly_inputs = [p for p in previous if p["week"] != point["week"]] + [point]

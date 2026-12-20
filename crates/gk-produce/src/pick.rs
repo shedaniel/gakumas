@@ -3210,12 +3210,14 @@ pub(crate) struct ExamCalibrationInput<'a> {
 }
 
 /// Result of probing a deck on an exam (`midterm` or `final`) to calibrate [`StatPlanner`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct CalibratedExamK {
-    /// Multiplier-normalized median exam score (`median_score / Σ_t mult_t`).
+    /// Multiplier-normalized mean exam score (`mean_score / Σ_t mult_t`).
     pub k: f64,
     /// Empirical deal-to-deal log-spread relative to `STAT_PLAN_*_RESIDUALS` (clamped to `[0.25, 1.0]`).
     pub deal_spread: f64,
+    /// Sorted simulated exam scores from the calibration probe (used for direct empirical W18 grading).
+    pub scores: Vec<f64>,
 }
 
 /// Calibrate multiplier-normalized deck exam power `K = median_score / Σ_t mult_t` directly from
@@ -3228,6 +3230,17 @@ pub(crate) struct CalibratedExamK {
 pub(crate) fn calibrate_exam_k(
     master: &ProduceMaster,
     input: ExamCalibrationInput<'_>,
+    cards: &BTreeMap<String, Card>,
+    drink_db: &BTreeMap<String, Drink>,
+    model: Option<&DistillModel>,
+) -> Option<CalibratedExamK> {
+    calibrate_exam_k_with_extra_draw(master, input, 0, cards, drink_db, model)
+}
+
+pub(crate) fn calibrate_exam_k_with_extra_draw(
+    master: &ProduceMaster,
+    input: ExamCalibrationInput<'_>,
+    extra_draw: i32,
     cards: &BTreeMap<String, Card>,
     drink_db: &BTreeMap<String, Drink>,
     model: Option<&DistillModel>,
@@ -3289,7 +3302,7 @@ pub(crate) fn calibrate_exam_k(
         deck,
         stamina: exam_hp,
         max_stamina: Some(max_hp),
-        extra_draw: 0,
+        extra_draw: extra_draw.max(0),
         mults: None,
         stats: Some(probe_stats),
         turns: Vec::new(),
@@ -3429,64 +3442,53 @@ pub(crate) fn calibrate_exam_k(
         Some(scores)
     };
 
-    let geom_mean = |xs: &[f64]| -> f64 {
-        let mut sum_ln = 0.0;
+    let arith_mean = |xs: &[f64]| -> f64 {
+        let mut sum = 0.0;
         let mut cnt = 0usize;
         for &v in xs {
-            if v > 0.0 && v.is_finite() {
-                sum_ln += v.ln();
+            if v >= 0.0 && v.is_finite() {
+                sum += v;
                 cnt += 1;
             }
         }
         if cnt == 0 {
             0.0
         } else {
-            (sum_ln / cnt as f64).exp()
+            sum / cnt as f64
         }
     };
 
     let (center_score, ref_scores) = if input.week < exam.week {
         let plan = infer_plan(&norm, &[], cards);
         let w = mature_blend_weight(&norm, plan, cards);
-        if search_rollouts > 0 {
-            // Single-pass probe for searched rollouts: use mature projection when deck is thin.
-            if w >= 0.25 {
-                if let Some(mature) = plan.and_then(|p| build_projected_mature_stage(&norm, p, &[], cards)) {
-                    if let Some(mat_scores) = eval_one(&mature, 0x1000) {
-                        (geom_mean(&mat_scores), mat_scores)
+        let raw_scores = eval_one(&norm, 0)?;
+        let raw_c = arith_mean(&raw_scores);
+        if w > 0.0 {
+            if let Some(mature) = plan.and_then(|p| build_projected_mature_stage(&norm, p, &[], cards)) {
+                if let Some(mat_scores) = eval_one(&mature, 0x1000) {
+                    let mat_c = arith_mean(&mat_scores);
+                    let blended_scores = if raw_scores.len() == mat_scores.len() {
+                        raw_scores
+                            .iter()
+                            .zip(&mat_scores)
+                            .map(|(&r, &m)| (1.0 - w) * r + w * m)
+                            .collect()
                     } else {
-                        let raw_scores = eval_one(&norm, 0)?;
-                        (geom_mean(&raw_scores), raw_scores)
-                    }
-                } else {
-                    let raw_scores = eval_one(&norm, 0)?;
-                    (geom_mean(&raw_scores), raw_scores)
-                }
-            } else {
-                let raw_scores = eval_one(&norm, 0)?;
-                (geom_mean(&raw_scores), raw_scores)
-            }
-        } else {
-            let raw_scores = eval_one(&norm, 0)?;
-            let raw_c = geom_mean(&raw_scores);
-            if w > 0.0 {
-                if let Some(mature) = plan.and_then(|p| build_projected_mature_stage(&norm, p, &[], cards)) {
-                    if let Some(mat_scores) = eval_one(&mature, 0x1000) {
-                        let mat_c = geom_mean(&mat_scores);
-                        ((1.0 - w) * raw_c + w * mat_c, mat_scores)
-                    } else {
-                        (raw_c, raw_scores)
-                    }
+                        mat_scores
+                    };
+                    ((1.0 - w) * raw_c + w * mat_c, blended_scores)
                 } else {
                     (raw_c, raw_scores)
                 }
             } else {
                 (raw_c, raw_scores)
             }
+        } else {
+            (raw_c, raw_scores)
         }
     } else {
         let raw_scores = eval_one(&norm, 0)?;
-        (geom_mean(&raw_scores), raw_scores)
+        (arith_mean(&raw_scores), raw_scores)
     };
 
     if !center_score.is_finite() || center_score <= 0.0 {
@@ -3502,6 +3504,7 @@ pub(crate) fn calibrate_exam_k(
     Some(CalibratedExamK {
         k,
         deal_spread,
+        scores: ref_scores,
     })
 }
 

@@ -10886,6 +10886,28 @@ async def _run_battle_handoff(
                                               battle_res.get("entry"), r.exam_resume_scope) if r.exam_resume_scope else None
         entry, started = original or (battle_res.get("entry"), battle_started)
         final_retry.capture(state, entry, battle_res, started)
+        if (not eff_lesson and isinstance(battle_spec, Mapping)
+                and battle_spec.get("kind") == "final"
+                and isinstance(entry, Mapping) and state.history):
+            opening_battle = dict(battle_spec)
+            if entry.get("deck"):
+                opening_battle["deck"] = list(entry["deck"])
+            if entry.get("drinks") is not None:
+                opening_battle["drinks"] = list(entry["drinks"])
+            if entry.get("item_names") is not None:
+                opening_battle["items"] = list(entry["item_names"])
+            elif entry.get("items") is not None and all(isinstance(x, str) for x in entry["items"]):
+                opening_battle["items"] = list(entry["items"])
+            if type(entry.get("extra_draw")) is int and entry["extra_draw"] > 0:
+                opening_battle["extra_draw"] = int(entry["extra_draw"])
+            if type(entry.get("hp")) is int and entry["hp"] > 0:
+                opening_battle["stamina"] = int(entry["hp"])
+            elif type(entry.get("stamina")) is int and entry["stamina"] > 0:
+                opening_battle["stamina"] = int(entry["stamina"])
+            if type(entry.get("max_stamina")) is int and entry["max_stamina"] > 0:
+                opening_battle["max_stamina"] = int(entry["max_stamina"])
+            weekly.queue(r, state, _data_dir_for(r), state.history[-1],
+                         battle=opening_battle, refresh_opening=True)
         if battle_res.get("drinks") is not None:
             state.drinks = resolve.canonical_list(
                 "drink", [str(d) for d in battle_res["drinks"]], plan=state.resolve_plan())
