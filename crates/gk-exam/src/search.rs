@@ -92,6 +92,10 @@ pub struct PlanWeights {
     /// Penalty scale for `no_genki` turns blocking motivation-scaled genki gains.
     #[serde(default)]
     pub no_genki: f64,
+    /// Expected `好印象` gained per future turn from deck cards & stage gimmicks
+    /// (projects future `好印象` for `%好印象` finishers & triggers).
+    #[serde(default)]
+    pub imp_rate: f64,
 }
 
 impl Default for PlanWeights {
@@ -132,6 +136,7 @@ impl PlanWeights {
             delayed: 0.0,
             trouble: 0.0,
             no_genki: 0.0,
+            imp_rate: 0.5,
         }
     }
 
@@ -165,6 +170,7 @@ impl PlanWeights {
             delayed: 0.5312,
             trouble: 12.8,
             no_genki: 0.0,
+            imp_rate: 0.5,
         }
     }
 
@@ -198,6 +204,7 @@ impl PlanWeights {
             delayed: 0.0,
             trouble: 0.0,
             no_genki: 0.0,
+            imp_rate: 0.5,
         }
     }
 
@@ -221,7 +228,7 @@ impl PlanWeights {
             timed: true,
             good_excess: 0.0,
             finisher: 0.95,
-            imp_finisher: 0.25,
+            imp_finisher: 0.90,
             mot_genki: 1.0,
             play: 1.0,
             turn_val: 40.0,
@@ -231,6 +238,7 @@ impl PlanWeights {
             delayed: 0.8,
             trouble: 14.0,
             no_genki: 1.0,
+            imp_rate: 0.5,
         }
     }
 
@@ -273,9 +281,297 @@ pub fn plan_of(s: &State) -> &str {
         .unwrap_or("")
 }
 
-/// Plan-fitted weights for `s` (`search.weights_for`).
+/// Deck- and schedule-derived mechanic profile computed once per battle/search in `weights_for`.
+#[derive(Debug, Default)]
+struct DeckProfile {
+    non_trouble: usize,
+    imp_gain_total: f64,
+    imp_once_pct: f64,
+    imp_rep_pct: f64,
+    imp_trig_pct: f64,
+    imp_amp: f64,
+    mot_genki_rate: f64,
+    genki_once_pct: f64,
+    genki_rep_pct: f64,
+    mot_once_pct: f64,
+    has_perfect: bool,
+    has_good_gimmick: bool,
+    has_mot_gimmick: bool,
+}
+
+fn scan_deck_effects(
+    effs: &[Effect],
+    once: bool,
+    play_weight: f64,
+    play_rate: f64,
+    p_once: f64,
+    turns_f: f64,
+    cond_scale: f64,
+    prof: &mut DeckProfile,
+) {
+    for e in effs {
+        match e {
+            Effect::Gain {
+                res,
+                amount,
+                mot_mult,
+                fixed,
+                ..
+            } => match res {
+                Resource::Impression if *amount > 0.0 => {
+                    prof.imp_gain_total += amount * play_weight * cond_scale;
+                }
+                Resource::Genki if !*fixed && *mot_mult > 0.0 => {
+                    prof.mot_genki_rate += mot_mult * play_rate * cond_scale;
+                }
+                Resource::Perfect if *amount > 0.0 => {
+                    prof.has_perfect = true;
+                }
+                _ => {}
+            },
+            Effect::ScorePct { res, pct, .. } if *pct > 0.0 => {
+                let frac = (pct / 100.0) * cond_scale;
+                match res {
+                    ValueSource::Impression => {
+                        if once {
+                            prof.imp_once_pct += frac;
+                        } else {
+                            prof.imp_rep_pct += frac;
+                        }
+                    }
+                    ValueSource::Genki => {
+                        if once {
+                            prof.genki_once_pct += frac;
+                        } else {
+                            prof.genki_rep_pct += frac;
+                        }
+                    }
+                    ValueSource::Motivation => {
+                        prof.mot_once_pct += frac;
+                    }
+                    _ => {}
+                }
+            }
+            Effect::Buff { kind, value, .. } => match kind.as_str() {
+                "boost_impression" | "gain_impression" => {
+                    prof.imp_amp += (value / 100.0) * p_once * cond_scale;
+                }
+                "impression_extra" => {
+                    prof.imp_amp += value * p_once * cond_scale;
+                }
+                _ => {}
+            },
+            Effect::MulRes {
+                res: Resource::Impression,
+                factor,
+            } if *factor > 1.0 => {
+                prof.imp_amp += (factor - 1.0) * p_once * cond_scale;
+            }
+            Effect::Trigger(tr) => {
+                let tc = if tr.cond.is_some() { 0.7 } else { 1.0 } * cond_scale;
+                for sub in &tr.then {
+                    match sub {
+                        Effect::Gain {
+                            res: Resource::Impression,
+                            amount,
+                            ..
+                        } if *amount > 0.0 => {
+                            prof.imp_gain_total += amount * 0.5 * turns_f * p_once * tc;
+                        }
+                        Effect::Gain {
+                            res: Resource::Genki,
+                            mot_mult,
+                            fixed,
+                            ..
+                        } if !*fixed && *mot_mult > 0.0 => {
+                            prof.mot_genki_rate += mot_mult * 0.5 * p_once * tc;
+                        }
+                        Effect::ScorePct {
+                            res: ValueSource::Impression,
+                            pct,
+                            ..
+                        } if *pct > 0.0 => {
+                            prof.imp_trig_pct += (pct / 100.0) * p_once * tc;
+                        }
+                        Effect::ScorePct {
+                            res: ValueSource::Genki,
+                            pct,
+                            ..
+                        } if *pct > 0.0 => {
+                            prof.genki_rep_pct += (pct / 100.0) * p_once * tc;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Effect::Delayed { then, .. } => {
+                scan_deck_effects(
+                    then,
+                    once,
+                    play_weight,
+                    play_rate,
+                    p_once,
+                    turns_f,
+                    cond_scale * 0.85,
+                    prof,
+                );
+            }
+            Effect::If { then, .. } => {
+                scan_deck_effects(
+                    then,
+                    once,
+                    play_weight,
+                    play_rate,
+                    p_once,
+                    turns_f,
+                    cond_scale * 0.75,
+                    prof,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn compute_deck_profile(s: &State) -> DeckProfile {
+    let mut prof = DeckProfile::default();
+    let turns_f = s.max_turns.max(1) as f64;
+    let non_trouble = s
+        .cards
+        .iter()
+        .filter(|&&cid| !s.pool.eval_info(cid).is_trouble)
+        .count()
+        .max(1);
+    prof.non_trouble = non_trouble;
+    let d_f = non_trouble as f64;
+    let p_once = (3.0 * turns_f / d_f).clamp(0.5, 1.0);
+    let p_rep_total = (1.5 * turns_f / d_f).min(turns_f);
+
+    for &cid in &s.cards {
+        if s.pool.eval_info(cid).is_trouble {
+            continue;
+        }
+        let card = s.pool.get(cid);
+        let play_weight = if card.once { p_once } else { p_rep_total };
+        let play_rate = play_weight / turns_f;
+        scan_deck_effects(
+            &card.effects,
+            card.once,
+            play_weight,
+            play_rate,
+            p_once,
+            turns_f,
+            1.0,
+            &mut prof,
+        );
+    }
+
+    // Account for scheduled stage gimmicks already installed in `s.delayed`.
+    for entry in &s.delayed {
+        if entry.at_turn > s.max_turns {
+            continue;
+        }
+        for e in entry.effects.iter() {
+            match e {
+                Effect::Gain {
+                    res: Resource::Impression,
+                    amount,
+                    ..
+                } if *amount > 0.0 => {
+                    prof.imp_gain_total += *amount;
+                }
+                Effect::If { cond, then } => {
+                    match cond {
+                        Cond::Res {
+                            res: ValueSource::Good,
+                            ..
+                        }
+                        | Cond::Active {
+                            res: Resource::Good,
+                        } => {
+                            prof.has_good_gimmick = true;
+                        }
+                        Cond::Res {
+                            res: ValueSource::Motivation,
+                            ..
+                        } => {
+                            prof.has_mot_gimmick = true;
+                        }
+                        _ => {}
+                    }
+                    for te in then {
+                        match te {
+                            Effect::Gain {
+                                res: Resource::Impression,
+                                amount,
+                                ..
+                            } if *amount > 0.0 => {
+                                prof.imp_gain_total += amount * 0.8;
+                            }
+                            Effect::Buff { kind, value, .. }
+                                if kind == "boost_impression" || kind == "gain_impression" =>
+                            {
+                                prof.imp_amp += (value / 100.0) * 0.8;
+                            }
+                            Effect::MulRes {
+                                res: Resource::Impression,
+                                factor,
+                            } if *factor > 1.0 => {
+                                prof.imp_amp += (factor - 1.0) * 0.8;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    prof
+}
+
+/// Plan- and deck-calculated weights for `s` (`search.weights_for`).
+///
+/// Computes marginal resource values (`imp_rate`, `imp`, `motivation`, `genki`, `mot_genki`,
+/// `no_genki`, `good_excess`) directly from the actual cards in `s.cards`, scheduled stage
+/// gimmicks in `s.delayed`, and remaining battle horizon `s.max_turns` once per search.
 pub fn weights_for(s: &State) -> PlanWeights {
-    PlanWeights::for_plan(plan_of(s))
+    let plan = plan_of(s);
+    let mut w = PlanWeights::for_plan(plan);
+    if !w.timed {
+        return w;
+    }
+    let prof = compute_deck_profile(s);
+    let turns_f = s.max_turns.max(1) as f64;
+    let d_f = prof.non_trouble.max(1) as f64;
+    let rep_cycles = (1.5 * turns_f / d_f).min(turns_f);
+
+    match plan {
+        "ロジック" => {
+            w.imp_rate = (prof.imp_gain_total / turns_f).clamp(0.5, 16.0);
+            w.imp_finisher = 0.90;
+            w.imp = (1.0 + 0.35 * prof.imp_amp + 0.30 * prof.imp_trig_pct).clamp(1.0, 1.8);
+            w.mot_genki = prof.mot_genki_rate.clamp(0.0, 1.5);
+            let genki_payoff =
+                prof.genki_once_pct + prof.genki_rep_pct * rep_cycles + prof.mot_once_pct;
+            w.motivation = (0.4
+                + 0.85 * w.mot_genki * genki_payoff
+                + if prof.has_mot_gimmick { 1.5 } else { 0.0 })
+            .clamp(0.4, 10.0);
+            w.genki = (0.35 + 0.12 * genki_payoff).clamp(0.35, 1.0);
+            w.no_genki = (0.2 + 0.15 * genki_payoff).clamp(0.2, 1.0);
+            if prof.imp_trig_pct > 0.0 {
+                w.trig = 1.0;
+            }
+        }
+        "センス" => {
+            if !prof.has_perfect && !prof.has_good_gimmick {
+                w.good_excess = 0.0;
+            }
+        }
+        _ => {}
+    }
+    w
 }
 
 // POLICY[BATTLE-04] Fallback prices for lesson resources.
@@ -502,6 +798,8 @@ fn eval_triggers_val(
     eff_avg_m: f64,
     w_foc: f64,
     w_mot_scale: f64,
+    w_imp: f64,
+    imp_rate: f64,
 ) -> f64 {
     let mut val = 0.0;
     let cur_t = if s.turn_over {
@@ -566,7 +864,7 @@ fn eval_triggers_val(
                         val += fires * amount * (rem_f * 0.5) * w_foc * avg_m;
                     }
                     Resource::Impression => {
-                        val += fires * amount * (rem_f * 0.5) * avg_m;
+                        val += fires * amount * (rem_f * 0.5) * w_imp * avg_m;
                     }
                     Resource::Good => {
                         val += fires * amount * 30.0 * avg_m;
@@ -604,7 +902,10 @@ fn eval_triggers_val(
                             * eff_avg_m;
                     }
                     ValueSource::Impression => {
-                        val += fires * (pct / 100.0) * s.impression as f64 * eff_avg_m;
+                        val += fires
+                            * (pct / 100.0)
+                            * (s.impression as f64 + 0.5 * imp_rate * rem_f)
+                            * eff_avg_m;
                     }
                     ValueSource::Motivation => {
                         val += fires * (pct / 100.0) * s.motivation as f64 * eff_avg_m;
@@ -676,6 +977,9 @@ fn eval_if_then_reward(
     tm_raw: f64,
     tm_eff: f64,
     max_m: f64,
+    w_imp: f64,
+    w_mot: f64,
+    imp_rate: f64,
 ) -> f64 {
     let mut rew = 0.0;
     let rem_f = rem_after as f64;
@@ -744,7 +1048,8 @@ fn eval_if_then_reward(
                                 * 1.5;
                         }
                         Resource::Impression => {
-                            rew += (factor - 1.0) * s.impression as f64 * rem_f * tm_raw;
+                            let proj_imp = s.impression as f64 + imp_rate * dist_f;
+                            rew += (factor - 1.0) * proj_imp * rem_f * w_imp * tm_raw;
                         }
                         _ => {}
                     }
@@ -758,7 +1063,7 @@ fn eval_if_then_reward(
                 ..
             } => match res {
                 Resource::Motivation => {
-                    rew += amount * (rem_after.min(12) as f64) * 8.0 * tm_raw;
+                    rew += amount * (rem_after.min(12) as f64) * w_mot.max(0.5) * tm_raw;
                 }
                 Resource::Focus => {
                     rew += amount * (rem_after.min(12) as f64) * 10.0 * tm_raw;
@@ -770,7 +1075,7 @@ fn eval_if_then_reward(
                     rew += amount * 35.0 * tm_raw;
                 }
                 Resource::Impression => {
-                    rew += amount * (rem_after.min(12) as f64) * 1.5 * tm_raw;
+                    rew += amount * (rem_after.min(12) as f64) * w_imp * tm_raw;
                 }
                 Resource::Genki => {
                     let g = amount
@@ -837,6 +1142,7 @@ fn eval_delayed_val(
     avg_m: f64,
     eff_avg_m: f64,
     max_m: f64,
+    w: &PlanWeights,
 ) -> f64 {
     let mut val = 0.0;
     let good_m = if s.good > 0 {
@@ -902,7 +1208,19 @@ fn eval_delayed_val(
                 Effect::If { cond, then } if is_future => {
                     let dist = entry.at_turn.saturating_sub(s.turn);
                     let rem_after = s.max_turns.saturating_sub(entry.at_turn) + 1;
-                    let rew = eval_if_then_reward(s, then, dist, rem_after, tm_raw, tm_eff, max_m);
+                    let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
+                    let rew = eval_if_then_reward(
+                        s,
+                        then,
+                        dist,
+                        rem_after,
+                        tm_raw,
+                        tm_eff,
+                        max_m,
+                        w.imp,
+                        w.motivation,
+                        imp_rate,
+                    );
                     if rew == 0.0 {
                         continue;
                     }
@@ -1037,11 +1355,12 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
             PctKind::ImpressionExtra => imp_extra_sum += entry.value,
             PctKind::BoostImpression => imp_boost_sum += entry.value,
             PctKind::Gain(res) if w.buff != 0.0 => {
+                let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
                 let kw = match res {
-                    Resource::Motivation => 20.0,
-                    Resource::Impression => 12.0,
-                    Resource::Genki => 18.0,
-                    Resource::Focus => 25.0,
+                    Resource::Motivation => (w.motivation * 2.0).max(2.0),
+                    Resource::Impression => (w.imp * imp_rate * 2.5).max(4.0),
+                    Resource::Genki => w.genki * 18.0,
+                    Resource::Focus => w.focus * 2.35,
                     _ => 0.0,
                 };
                 if kw != 0.0 {
@@ -1199,19 +1518,15 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
             }
         }
         if w.imp_finisher != 0.0 {
+            let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
+            let proj_imp = s.impression as f64 + imp_rate * future_turns as f64;
             if once_ipct > 0.0 {
-                v += w.imp_finisher
-                    * once_ipct
-                    * (s.impression as f64 + 0.5 * future_turns as f64)
-                    * max_eff_m;
+                v += w.imp_finisher * once_ipct * proj_imp * max_eff_m;
             }
             if rep_ipct > 0.0 {
-                v += w.imp_finisher
-                    * 0.5
-                    * rep_ipct
-                    * s.impression as f64
-                    * (n_f / 4.0)
-                    * eff_avg_m;
+                let mid_imp = s.impression as f64 + 0.5 * imp_rate * future_turns as f64;
+                let rep_draws = (future_draws as f64 / cycle as f64).min(future_turns as f64);
+                v += w.imp_finisher * 0.70 * rep_ipct * mid_imp * rep_draws * eff_avg_m;
             }
         }
         if w.trouble != 0.0 && troubles > 0 {
@@ -1290,6 +1605,7 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
 
     // Installed triggers & pending delayed effects
     if w.trig != 0.0 {
+        let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
         v += w.trig
             * eval_triggers_val(
                 s,
@@ -1298,10 +1614,12 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
                 eff_avg_m,
                 w.focus * 0.5,
                 w.mot_genki * 2.0,
+                w.imp,
+                imp_rate,
             );
     }
     if w.delayed != 0.0 {
-        v += w.delayed * eval_delayed_val(s, start, &eff_fut, avg_m, eff_avg_m, max_m);
+        v += w.delayed * eval_delayed_val(s, start, &eff_fut, avg_m, eff_avg_m, max_m, w);
     }
 
     let rem_drinks = s.remaining_drinks();

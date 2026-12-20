@@ -1112,13 +1112,13 @@ const SENSE_MATURE_PROXIES: &[&str] = &[
     "ハイタッチ+",
 ];
 
-const LOGIC_MATURE_PROXIES: &[&str] = &[
-    "イメトレ+",
-    "ふれあい+",
-    "やる気は満点+",
-    "可愛い仕草+",
-    "元気な挨拶+",
-];
+/// Logic sub-specialty inferred purely from deck card effects (zero idol-name hardcoding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicSpecialty {
+    Impression,
+    Motivation,
+    Mixed,
+}
 
 const ANOMALY_MATURE_PROXIES: &[&str] = &[
     "カウントダウン+",
@@ -1161,7 +1161,222 @@ pub(crate) fn infer_plan(
     }
 }
 
-fn is_plan_engine_card(card: &Card, plan: &str) -> bool {
+/// Infer Logic specialty (`Impression` / `Motivation` / `Mixed`) from the current deck's
+/// non-basic card effects (weighting idol-unique cards 3× so W1–W3 decks resolve cleanly).
+pub fn infer_logic_specialty_from_deck(
+    deck: &[String],
+    cards: &BTreeMap<String, Card>,
+    custom_cards: &BTreeMap<String, Card>,
+) -> LogicSpecialty {
+    let lookup = |name: &str| custom_cards.get(name).or_else(|| cards.get(name));
+    let mut imp_signal = 0.0_f64;
+    let mut mot_signal = 0.0_f64;
+
+    for name in deck {
+        if name.contains("の基本") {
+            continue;
+        }
+        let Some(card) = lookup(name) else {
+            continue;
+        };
+        if card.card_type == CardType::Trouble {
+            continue;
+        }
+        let w = if card.unique { 3.0 } else { 1.0 };
+        gk_rules::walk_effects(&card.effects, &mut |eff| match eff {
+            Effect::Gain {
+                res: Resource::Impression,
+                amount,
+                ..
+            } if *amount > 0.0 => {
+                imp_signal += w * amount;
+            }
+            Effect::ScorePct {
+                res: gk_rules::ValueSource::Impression,
+                pct,
+                ..
+            } if *pct > 0.0 => {
+                imp_signal += w * (pct / 25.0);
+            }
+            Effect::Buff { kind, .. }
+                if matches!(
+                    kind.as_str(),
+                    "boost_impression" | "gain_impression" | "impression_extra"
+                ) =>
+            {
+                imp_signal += w * 4.0;
+            }
+            Effect::MulRes {
+                res: Resource::Impression,
+                factor,
+            } if *factor > 1.0 => {
+                imp_signal += w * 6.0;
+            }
+            Effect::Gain {
+                res: Resource::Motivation,
+                amount,
+                ..
+            } if *amount > 0.0 => {
+                mot_signal += w * amount;
+            }
+            Effect::ScorePct {
+                res: gk_rules::ValueSource::Genki | gk_rules::ValueSource::Motivation,
+                pct,
+                ..
+            } if *pct > 0.0 => {
+                mot_signal += w * (pct / 25.0);
+            }
+            Effect::Buff { kind, .. }
+                if matches!(kind.as_str(), "gain_motivation" | "gain_genki") =>
+            {
+                mot_signal += w * 4.0;
+            }
+            Effect::MulRes {
+                res: Resource::Motivation | Resource::Genki,
+                factor,
+            } if *factor > 1.0 => {
+                mot_signal += w * 6.0;
+            }
+            _ => {}
+        });
+    }
+
+    if imp_signal > 0.0 && imp_signal > mot_signal * 1.25 {
+        LogicSpecialty::Impression
+    } else if mot_signal > 0.0 && mot_signal > imp_signal * 1.25 {
+        LogicSpecialty::Motivation
+    } else {
+        LogicSpecialty::Mixed
+    }
+}
+
+/// Derive upgraded non-unique R/SR Logic mature proxy cards directly from `cards`
+/// matching `specialty` (zero hardcoded Logic proxy card names).
+pub fn select_logic_mature_proxies<'a>(
+    specialty: LogicSpecialty,
+    cand_bases: &HashSet<&str>,
+    cards: &'a BTreeMap<String, Card>,
+) -> Vec<String> {
+    let mut imp_builders: Vec<(f64, &'a str, &'a Vec<Effect>)> = Vec::new();
+    let mut imp_finishers: Vec<(f64, &'a str, &'a Vec<Effect>)> = Vec::new();
+    let mut mot_builders: Vec<(f64, &'a str, &'a Vec<Effect>)> = Vec::new();
+    let mut mot_finishers: Vec<(f64, &'a str, &'a Vec<Effect>)> = Vec::new();
+
+    for (name, card) in cards {
+        if card.plan != "ロジック"
+            || !card.upgraded
+            || card.unique
+            || card.card_type == CardType::Trouble
+            || name.contains("の基本")
+            || !matches!(card.rarity.as_str(), "R" | "SR")
+        {
+            continue;
+        }
+        if cand_bases.contains(name.trim_end_matches('+')) {
+            continue;
+        }
+        let mut imp_b = 0.0_f64;
+        let mut imp_f = 0.0_f64;
+        let mut mot_b = 0.0_f64;
+        let mut mot_f = 0.0_f64;
+        gk_rules::walk_effects(&card.effects, &mut |eff| match eff {
+            Effect::Gain {
+                res: Resource::Impression,
+                amount,
+                ..
+            } if *amount > 0.0 => imp_b += *amount,
+            Effect::ScorePct {
+                res: gk_rules::ValueSource::Impression,
+                pct,
+                ..
+            } if *pct > 0.0 => imp_f += *pct / 100.0,
+            Effect::Gain {
+                res: Resource::Motivation,
+                amount,
+                ..
+            } if *amount > 0.0 => mot_b += *amount,
+            Effect::Gain {
+                res: Resource::Genki,
+                amount,
+                ..
+            } if *amount > 0.0 => mot_b += *amount * 0.35,
+            Effect::ScorePct {
+                res: gk_rules::ValueSource::Genki | gk_rules::ValueSource::Motivation,
+                pct,
+                ..
+            } if *pct > 0.0 => mot_f += *pct / 100.0,
+            _ => {}
+        });
+
+        if imp_b > 0.0 && mot_b == 0.0 && mot_f == 0.0 {
+            imp_builders.push((imp_b, name.as_str(), &card.effects));
+        }
+        if imp_f > 0.0 && mot_f == 0.0 {
+            imp_finishers.push((imp_f, name.as_str(), &card.effects));
+        }
+        if mot_b > 0.0 && imp_b == 0.0 && imp_f == 0.0 {
+            mot_builders.push((mot_b, name.as_str(), &card.effects));
+        }
+        if mot_f > 0.0 && imp_f == 0.0 {
+            mot_finishers.push((mot_f, name.as_str(), &card.effects));
+        }
+    }
+
+    let sort_desc = |v: &mut Vec<(f64, &str, &Vec<Effect>)>| {
+        v.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    };
+    sort_desc(&mut imp_builders);
+    sort_desc(&mut imp_finishers);
+    sort_desc(&mut mot_builders);
+    sort_desc(&mut mot_finishers);
+
+    let mut out: Vec<String> = Vec::with_capacity(5);
+    let mut seen_names: HashSet<&'a str> = HashSet::new();
+    let mut seen_effects: Vec<&'a Vec<Effect>> = Vec::new();
+    let mut push_top = |src: &[(f64, &'a str, &'a Vec<Effect>)], limit: usize| {
+        let mut taken = 0usize;
+        for &(_, name, effs) in src {
+            if taken >= limit || out.len() >= 5 {
+                break;
+            }
+            if !seen_names.insert(name) {
+                continue;
+            }
+            if seen_effects.iter().any(|prev| *prev == effs) {
+                continue;
+            }
+            seen_effects.push(effs);
+            out.push(name.to_string());
+            taken += 1;
+        }
+    };
+
+    match specialty {
+        LogicSpecialty::Impression => {
+            push_top(&imp_builders, 3);
+            push_top(&imp_finishers, 2);
+            push_top(&imp_builders, 5);
+        }
+        LogicSpecialty::Motivation => {
+            push_top(&mot_builders, 3);
+            push_top(&mot_finishers, 2);
+            push_top(&mot_builders, 5);
+        }
+        LogicSpecialty::Mixed => {
+            push_top(&imp_builders, 2);
+            push_top(&imp_finishers, 1);
+            push_top(&mot_builders, 1);
+            push_top(&mot_finishers, 1);
+        }
+    }
+    out
+}
+
+pub fn is_plan_engine_card_for_specialty(
+    card: &Card,
+    plan: &str,
+    logic_specialty: LogicSpecialty,
+) -> bool {
     if card.name.contains("の基本") {
         return false;
     }
@@ -1177,16 +1392,72 @@ fn is_plan_engine_card(card: &Card, plan: &str) -> bool {
         ) if *amount > 0.0 => {
             has_engine = true;
         }
-        (
-            "ロジック",
-            Effect::Gain {
-                res: Resource::Impression | Resource::Motivation | Resource::Genki,
-                amount,
-                ..
-            },
-        ) if *amount > 0.0 => {
-            has_engine = true;
-        }
+        ("ロジック", eff) => match (logic_specialty, eff) {
+            (
+                LogicSpecialty::Impression,
+                Effect::Gain {
+                    res: Resource::Impression,
+                    amount,
+                    ..
+                },
+            ) if *amount > 0.0 => {
+                has_engine = true;
+            }
+            (
+                LogicSpecialty::Impression,
+                Effect::ScorePct {
+                    res: gk_rules::ValueSource::Impression,
+                    pct,
+                    ..
+                },
+            ) if *pct > 0.0 => {
+                has_engine = true;
+            }
+            (LogicSpecialty::Impression, Effect::Buff { kind, .. })
+                if matches!(
+                    kind.as_str(),
+                    "boost_impression" | "gain_impression" | "impression_extra"
+                ) =>
+            {
+                has_engine = true;
+            }
+            (
+                LogicSpecialty::Motivation,
+                Effect::Gain {
+                    res: Resource::Motivation,
+                    amount,
+                    ..
+                },
+            ) if *amount > 0.0 => {
+                has_engine = true;
+            }
+            (
+                LogicSpecialty::Motivation,
+                Effect::ScorePct {
+                    res: gk_rules::ValueSource::Genki | gk_rules::ValueSource::Motivation,
+                    pct,
+                    ..
+                },
+            ) if *pct > 0.0 => {
+                has_engine = true;
+            }
+            (LogicSpecialty::Motivation, Effect::Buff { kind, .. })
+                if matches!(kind.as_str(), "gain_motivation" | "gain_genki") =>
+            {
+                has_engine = true;
+            }
+            (
+                LogicSpecialty::Mixed,
+                Effect::Gain {
+                    res: Resource::Impression | Resource::Motivation | Resource::Genki,
+                    amount,
+                    ..
+                },
+            ) if *amount > 0.0 => {
+                has_engine = true;
+            }
+            _ => {}
+        },
         (
             "アノマリー",
             Effect::Gain {
@@ -1219,10 +1490,17 @@ fn mature_blend_weight(
     };
     let size_deficit = ((16.0 - norm.deck.len() as f64) / 8.0).clamp(0.0, 1.0);
     let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
+    let logic_spec = if plan == "ロジック" {
+        infer_logic_specialty_from_deck(&norm.deck, cards, &norm.custom_cards)
+    } else {
+        LogicSpecialty::Mixed
+    };
     let engine_count = norm
         .deck
         .iter()
-        .filter(|name| lookup(name).is_some_and(|c| is_plan_engine_card(c, plan)))
+        .filter(|name| {
+            lookup(name).is_some_and(|c| is_plan_engine_card_for_specialty(c, plan, logic_spec))
+        })
         .count();
     let engine_deficit = ((4.0 - engine_count as f64) / 4.0).clamp(0.0, 1.0);
     let w = (0.70 * size_deficit.max(0.60 * engine_deficit)).clamp(0.0, 0.70);
@@ -1235,16 +1513,21 @@ fn build_projected_mature_stage(
     cands: &[String],
     cards: &BTreeMap<String, Card>,
 ) -> Option<NormalizedStage> {
-    let proxies = match plan {
-        "センス" => SENSE_MATURE_PROXIES,
-        "ロジック" => LOGIC_MATURE_PROXIES,
-        "アノマリー" => ANOMALY_MATURE_PROXIES,
+    let cand_bases: HashSet<&str> = cands.iter().map(|c| c.trim_end_matches('+')).collect();
+    let dynamic_logic: Vec<String>;
+    let proxies: Vec<&str> = match plan {
+        "センス" => SENSE_MATURE_PROXIES.to_vec(),
+        "ロジック" => {
+            let spec = infer_logic_specialty_from_deck(&norm.deck, cards, &norm.custom_cards);
+            dynamic_logic = select_logic_mature_proxies(spec, &cand_bases, cards);
+            dynamic_logic.iter().map(String::as_str).collect()
+        }
+        "アノマリー" => ANOMALY_MATURE_PROXIES.to_vec(),
         _ => return None,
     };
-    let cand_bases: HashSet<&str> = cands.iter().map(|c| c.trim_end_matches('+')).collect();
     let mut mature_deck = norm.deck.clone();
     let mut added = 0usize;
-    for &proxy in proxies {
+    for proxy in proxies {
         if cand_bases.contains(proxy.trim_end_matches('+')) {
             continue;
         }

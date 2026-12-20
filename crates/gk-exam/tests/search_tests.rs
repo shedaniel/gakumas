@@ -77,7 +77,11 @@ fn plan_weights_and_value_match_python_formulas() {
     let mut s = new_state(&deck, &[1.0, 2.0, 3.0, 4.0, 5.0], 30, &mut rng, None, None, true);
     assert_eq!(plan_of(&s), "センス");
     let w = weights_for(&s);
-    assert_eq!(w, PlanWeights::sense());
+    assert!(w.timed);
+    assert_eq!(w.focus, PlanWeights::sense().focus);
+    assert_eq!(w.good, PlanWeights::sense().good);
+    // Synthetic Sense deck has no 絶好調 cards or 好調 gimmicks, so good_excess is 0.
+    assert_eq!(w.good_excess, 0.0);
 
     s.score = 100;
     s.turn = 2;
@@ -177,7 +181,10 @@ fn logic_value_holds_once_finisher_and_tracks_stage_events() {
     let mut s = new_state(&deck, &mults, 40, &mut rng, None, None, true);
     assert_eq!(plan_of(&s), "ロジック");
     let w = weights_for(&s);
-    assert_eq!(w, PlanWeights::logic());
+    assert!(w.timed);
+    assert!(w.finisher >= 0.9, "expected genki finisher weight, got {}", w.finisher);
+    assert!(w.mot_genki > 0.5, "expected positive mot_genki from deck, got {}", w.mot_genki);
+    assert!(w.motivation > 2.0, "expected positive deck-derived motivation weight, got {}", w.motivation);
 
     // Put finisher (inst 0) and one builder (inst 1) in hand early (turn 2, low genki, high mot)
     s.turn = 2;
