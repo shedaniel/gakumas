@@ -5159,13 +5159,57 @@ pub fn inspect_produce_screen(
     let has_stamina_hud =
         find_stamina_re(&joined).is_some() || parse_stamina_from_elements(items).0.is_some();
     let has_produce_hud_bar = has_criteria_hud && has_stamina_hud;
+    let is_tokubetsu_shido_chrome = joined.contains("カスタマイズメニュー")
+        || joined.contains("カスタマイズ可能スキルカード")
+        || joined.contains("カスタマイズするスキルカード")
+        || is_tokubetsu_customize_confirm_text(&joined)
+        || joined.contains("特別指導終了確認")
+        || joined.contains("特別指導を終了")
+        || (joined.contains("特別指導")
+            && (joined.contains("カスタマイズ") || joined.contains("終了")));
+    let has_consult_or_picker_chrome = is_picker_modal_chrome(items, &joined)
+        || is_tokubetsu_shido_chrome
+        || [
+            "相談を終了",
+            "相談終了",
+            "相談終了確認",
+            "交換する",
+            "Pポイントと交換",
+            "スキルカードが選択されていません",
+            "スキルカード選択",
+            "スキルカード強化",
+            "スキルカード削除",
+            "スキルカードチェンジ",
+            "強化するスキルカード",
+            "削除するスキルカード",
+            "チェンジするスキルカード",
+            "Pドリンク選択",
+            "Pアイテム選択",
+        ]
+        .iter()
+        .any(|&w| joined.contains(w))
+        || matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
+        || matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
+        || matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
+        || items.iter().any(|e| {
+            e.kind == "button" && e.centre()[1] >= 0.78 && {
+                let ct = clean_text(&e.text);
+                ct.contains("キャンセル")
+                    || is_upgrade_confirm_text(&ct)
+                    || matches!(
+                        ct.as_str(),
+                        "削除" | "削除する" | "カスタマイズ" | "カスタマイズする"
+                    )
+                    || is_change_confirm_text(&ct)
+            }
+        });
     let has_pitem_reveal_context = popup_hits.is_empty()
         && !has_schedule_prompt
         && !has_fast_forward
         && week_action_els.is_empty()
         && receive_btn.is_none()
-        && !is_picker_modal_chrome(items, &joined)
-        && !["相談を終了", "交換する", "キャンセル", "受け取らない", "定期公演"]
+        && !has_consult_or_picker_chrome
+        && !["キャンセル", "受け取らない", "定期公演"]
             .iter()
             .any(|&w| joined.contains(w));
     let mut extracted_pitem: Option<String> = None;
@@ -5332,29 +5376,6 @@ pub fn inspect_produce_screen(
 
     let event_choices = parse_event_choices(items).choices;
     let mut extracted_card: Option<String> = None;
-    let has_consult_or_picker_chrome = is_picker_modal_chrome(items, &joined)
-        || [
-            "相談を終了",
-            "相談終了",
-            "交換する",
-            "Pポイントと交換",
-            "スキルカードが選択されていません",
-            "強化するスキルカード",
-            "削除するスキルカード",
-            "チェンジするスキルカード",
-            "スキルカードチェンジ",
-        ]
-        .iter()
-        .any(|&w| joined.contains(w))
-        || items.iter().any(|e| {
-            e.kind == "button" && e.centre()[1] >= 0.78 && {
-                let ct = clean_text(&e.text);
-                ["キャンセル", "強化", "削除", "チェンジ"]
-                    .iter()
-                    .any(|&w| ct.contains(w))
-                    || is_change_confirm_text(&ct)
-            }
-        });
     if popup_hits.is_empty()
         && !has_schedule_prompt
         && !has_consult_or_picker_chrome
@@ -5375,6 +5396,7 @@ pub fn inspect_produce_screen(
         && !has_week_action_y20
         && !has_fast_forward
         && receive_btn.is_none()
+        && !is_tokubetsu_shido_chrome
         && !is_picker_modal_chrome(items, &joined)
         && !matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
         && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])

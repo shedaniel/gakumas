@@ -3923,3 +3923,70 @@ fn real_screen_catalog_returns_canonical_spelling() {
         }
     }
 }
+
+#[test]
+fn test_w9_special_training_with_honban_zenya_not_misclassified_as_pitem_popup() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Exact OCR texts/boxes from saved W9 `特別指導` scene (`blocker_w9_special_scene.json`)
+    // where selecting `本番前夜+` displays `レッスン開始時手札に入る` (a P-item trigger phrase).
+    let w9_special = vec![
+        el_state("button", "特別指導", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基準 300", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "120", 0.3889, 0.0729, 0.2222, 0.0333, "dim"),
+        el_state("button", "コスト値- P 20", 0.0593, 0.3865, 0.2741, 0.0708, "primary"),
+        el_state("button", "やる気+ P 40", 0.363, 0.3865, 0.2741, 0.0708, "primary"),
+        el_state("button", "好印象+ P 40", 0.6667, 0.3865, 0.2741, 0.0708, "primary"),
+        el_state("button", "カスタマイズ", 0.3259, 0.8187, 0.35, 0.0583, "primary"),
+        el_state("button", "終了", 0.7852, 0.8167, 0.2148, 0.0625, "secondary"),
+        el_state("button", "国", 0.5852, 0.9167, 0.1111, 0.0625, "dim"),
+        el("text", "45/45", 0.4611, 0.0427, 0.1352, 0.025),
+        el("text", "本番前夜+", 0.2648, 0.1375, 0.1907, 0.0281),
+        el("text", "レッスン開始時手札に入る", 0.2704, 0.1771, 0.4, 0.024),
+        el("text", "好印象+5", 0.3926, 0.2042, 0.1574, 0.025),
+        el("text", "やる気+4", 0.3907, 0.2323, 0.1611, 0.025),
+        el("text", "レッスン中1回", 0.2685, 0.2604, 0.2278, 0.026),
+        el("text", "カスタマイズメニュー", 0.3519, 0.3573, 0.2944, 0.0177),
+        el("text", "カスタマイズ可能スキルカードあと1枚", 0.2463, 0.7854, 0.5111, 0.0177),
+        el("tile", "本番前夜", 0.05, 0.1417, 0.2037, 0.1146),
+        el("tile", "幸せのおまじない", 0.0667, 0.6208, 0.2, 0.1125),
+        el("tile", "手拍子", 0.0667, 0.4958, 0.2, 0.1125),
+        el("tile", "励まし", 0.7333, 0.6208, 0.2019, 0.1125),
+        el("tile", "冒険心", 0.7333, 0.4958, 0.2, 0.1125),
+        el("tile", "成長痛", 0.2889, 0.6208, 0.2019, 0.1125),
+        el("tile", "ファンシーチャーム", 0.5111, 0.4958, 0.2, 0.1125),
+        el("tile", "みんな大好き", 0.2889, 0.4958, 0.2, 0.1125),
+        el("tile", "本番前夜", 0.5111, 0.6208, 0.2019, 0.1125),
+    ];
+    let info = inspect_produce_screen(&w9_special, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::Consult);
+    assert!(!info.cues.iter().any(|c| c == "pitem_popup"));
+
+    // Forced `upgrade_pick` (no cancel button) previewing `本番前夜` (`レッスン開始時手札に入る`)
+    // must classify as `UpgradePick`, not `PopupReward` (`pitem_popup`).
+    let forced_upgrade = vec![
+        el_state("button", "スキルカード強化", 0.04, 0.02, 0.32, 0.06, "secondary"),
+        el("text", "本番前夜", 0.26, 0.14, 0.20, 0.03),
+        el("text", "レッスン開始時手札に入る", 0.27, 0.18, 0.40, 0.025),
+        el("tile", "本番前夜", 0.10, 0.50, 0.20, 0.11),
+        el_state("button", "強化する", 0.35, 0.82, 0.30, 0.06, "primary"),
+    ];
+    let up_info = inspect_produce_screen(&forced_upgrade, &cat, opts);
+    assert_eq!(up_info.kind, ScreenKind::UpgradePick);
+    assert!(!up_info.cues.iter().any(|c| c == "pitem_popup"));
+
+    // Genuine P-item popup whose effect text mentions `ランダムなスキルカードを強化` (even if
+    // boxed as `button` at y >= 0.78) must STILL classify as `PopupReward` (`pitem_popup`).
+    let real_pitem = vec![
+        el("button", "中間まで 9 週", 0.044, 0.029, 0.222, 0.092),
+        el("button", "300 審查基準", 0.735, 0.029, 0.222, 0.092),
+        el("text", "36/36", 0.45, 0.051, 0.159, 0.028),
+        el("button", "?美鈴からの贈り物", 0.294, 0.66, 0.602, 0.045),
+        el("text", "ボーカルSPレッスン終了時、ボーカルが400以上", 0.111, 0.713, 0.761, 0.027),
+        el("button", "ランダムなスキルカードを強化", 0.143, 0.771, 0.517, 0.024),
+    ];
+    let pi_info = inspect_produce_screen(&real_pitem, &cat, opts);
+    assert_eq!(pi_info.kind, ScreenKind::PopupReward);
+    assert!(pi_info.cues.iter().any(|c| c == "pitem_popup"));
+}

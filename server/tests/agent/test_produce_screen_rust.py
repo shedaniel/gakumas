@@ -976,3 +976,45 @@ def test_upgraded_card_reveal_popup_seq343_and_seq351_and_split_week_counter(mon
         assert rep2["recommendation"]["action"] == "wait_reward_transition"
         assert rep2["planned_tap"] is None
         assert st.deck.count("なりきりデビル+") == 1
+
+
+def test_w9_special_training_honban_zenya_not_pitem_popup(rust_mod: Any, rust_lib: Any) -> None:
+    """Exact saved W9 `特別指導` scene (`blocker_w9_special_scene.json`) where selecting
+    `本番前夜+` shows `レッスン開始時手札に入る` must classify as `consult` (with
+    `is_tokubetsu_shido=True`), never `popup_reward` (`pitem_popup`).
+    """
+    scene = _view(
+        _el("button", "特別指導", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 300", 0.7333, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("button", "120", 0.3889, 0.0729, 0.2222, 0.0333, state="dim"),
+        _el("button", "コスト値- P 20", 0.0593, 0.3865, 0.2741, 0.0708, state="primary"),
+        _el("button", "やる気+ P 40", 0.363, 0.3865, 0.2741, 0.0708, state="primary"),
+        _el("button", "好印象+ P 40", 0.6667, 0.3865, 0.2741, 0.0708, state="primary"),
+        _el("button", "カスタマイズ", 0.3259, 0.8187, 0.35, 0.0583, state="primary"),
+        _el("button", "終了", 0.7852, 0.8167, 0.2148, 0.0625, state="secondary"),
+        _el("button", "国", 0.5852, 0.9167, 0.1111, 0.0625, state="dim"),
+        _el("text", "45/45", 0.4611, 0.0427, 0.1352, 0.025),
+        _el("text", "本番前夜+", 0.2648, 0.1375, 0.1907, 0.0281),
+        _el("text", "レッスン開始時手札に入る", 0.2704, 0.1771, 0.4, 0.024),
+        _el("text", "好印象+5", 0.3926, 0.2042, 0.1574, 0.025),
+        _el("text", "やる気+4", 0.3907, 0.2323, 0.1611, 0.025),
+        _el("text", "レッスン中1回", 0.2685, 0.2604, 0.2278, 0.026),
+        _el("text", "カスタマイズメニュー", 0.3519, 0.3573, 0.2944, 0.0177),
+        _el("text", "カスタマイズ可能スキルカードあと1枚", 0.2463, 0.7854, 0.5111, 0.0177),
+        _el("tile", "本番前夜", 0.05, 0.1417, 0.2037, 0.1146),
+        _el("tile", "幸せのおまじない", 0.0667, 0.6208, 0.2, 0.1125),
+        _el("tile", "手拍子", 0.0667, 0.4958, 0.2, 0.1125),
+        _el("tile", "励まし", 0.7333, 0.6208, 0.2019, 0.1125),
+        _el("tile", "冒険心", 0.7333, 0.4958, 0.2, 0.1125),
+        _el("tile", "成長痛", 0.2889, 0.6208, 0.2019, 0.1125),
+        _el("tile", "ファンシーチャーム", 0.5111, 0.4958, 0.2, 0.1125),
+        _el("tile", "みんな大好き", 0.2889, 0.4958, 0.2, 0.1125),
+        _el("tile", "本番前夜", 0.5111, 0.6208, 0.2019, 0.1125),
+    )
+    py_info = produce.inspect_produce_screen(scene)
+    rs_info = rust_mod.inspect_produce_screen(scene, lib=rust_lib)
+    assert py_info.kind == "consult"
+    assert rs_info["kind"] == "consult"
+    assert "pitem_popup" not in py_info.cues
+    assert "pitem_popup" not in rs_info["cues"]
+    assert produce.parse_consult_screen(scene).is_tokubetsu_shido is True
