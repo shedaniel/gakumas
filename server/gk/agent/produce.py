@@ -7206,7 +7206,7 @@ def _confirmed_card_reveal_result(
         for e in v.elements
     ):
         return None
-    titles, bars = legend_reward.overlay_roles(v, tiles[0], lambda text: _clean(text) == _clean(name))
+    titles, bars = legend_reward.overlay_roles(v, tiles[0], lambda text: _matches_banner_title(text, name))
     if (not bars and len(titles) == 2 and titles[0].centre[1] != titles[1].centre[1]
             and all(t.centre[1] > tiles[0].centre[1]
                     and abs(t.centre[0] - tiles[0].centre[0]) <= tiles[0].box[2] / 2 for t in titles)):

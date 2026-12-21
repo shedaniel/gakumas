@@ -4281,3 +4281,81 @@ fn outing_event_choice_wide_trouble_badge_does_not_suppress_loose_5line_tooltip(
         assert_eq!(ev.tooltip_text.as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn test_w4_vi_lesson_ssr_card_reveal_single_line_criteria_hud_and_icon_banner() {
+    let cat = sample_catalog().with_card_names(&[
+        "輝くキミへ".to_string(),
+        "輝くキミへ+".to_string(),
+    ]);
+    let opts = InspectOptions::default();
+
+    // Exact live Run #2 Week 4 `Vi.レッスン` SSR acquired-card reveal (`20261221-224658`,
+    // seq=961 / seq=965): `審查基準` and `Vi.レッスン` are single-line `text` elements (not tall
+    // 2-row buttons), `45/45` OCRs as `"45145"`, tile OCRs as `"輝くキ三へ"`, and the rainbow
+    // title banner is a wide primary button `"因 輝くキミへ"` with a leading OCR icon glyph.
+    let seq_961 = vec![
+        el_state("button", "獲得ガイド", 0.7444, 0.326, 0.1778, 0.0312, "dim"),
+        el_state("button", "輝くキミへ", 0.35, 0.5969, 0.3019, 0.051, "secondary"),
+        el_state("button", "因 輝くキミへ", 0.1056, 0.6594, 0.7889, 0.0448, "primary"),
+        el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1537, 0.0208),
+        el("text", "45145", 0.4315, 0.0365, 0.1796, 0.0323),
+        el("text", "審查基準", 0.7833, 0.0271, 0.1204, 0.0208),
+        el("text", "80", 0.537, 0.0729, 0.0722, 0.0281),
+        el("text", "300", 0.7481, 0.0667, 0.063, 0.0187),
+        el("text", "の30%", 0.1574, 0.5177, 0.1, 0.0229),
+        el("text", "重複不", 0.1574, 0.5469, 0.0944, 0.0219),
+        el("text", "国", 0.3574, 0.5531, 0.0352, 0.0177),
+        el("text", "やる気消費4", 0.1833, 0.7135, 0.1981, 0.025),
+        el("text", "スキルカード使用数追加+1", 0.1907, 0.7427, 0.4759, 0.024),
+        el("text", "以降、スキルカード使用時、", 0.1426, 0.7688, 0.4648, 0.026),
+        el("text", "好印象の", 0.6778, 0.7688, 0.1463, 0.025),
+        el("text", "30％分パラメータ上昇", 0.1185, 0.799, 0.35, 0.024),
+        el("text", "重複不可レッスン中1回", 0.1148, 0.826, 0.3722, 0.025),
+        el("tile", "輝くキ三へ", 0.3444, 0.4208, 0.313, 0.1969),
+    ];
+
+    // Top-HUD slash-misread stamina `"45145"` must parse as `45/45` even with single-line `審查基準`.
+    let ws = parse_week_status(&seq_961, 18, 10);
+    assert_eq!(ws.stamina, Some(45));
+    assert_eq!(ws.max_stamina, Some(45));
+    assert_eq!(ws.p_points, Some(80));
+
+    let info = inspect_produce_screen(&seq_961, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info.acquired_card.as_deref(), Some("輝くキミへ"));
+
+    // Even if stamina OCR drops completely on the dimmed `獲得ガイド` SSR reveal overlay,
+    // `審査基準` + dimmed card reveal must still classify as `PopupReward`, never `EventChoice`.
+    let no_stamina: Vec<_> = seq_961
+        .iter()
+        .filter(|e| e.text != "45145")
+        .cloned()
+        .collect();
+    let info_no_stamina = inspect_produce_screen(&no_stamina, &cat, opts);
+    assert_eq!(info_no_stamina.kind, ScreenKind::PopupReward);
+    assert!(info_no_stamina.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info_no_stamina.acquired_card.as_deref(), Some("輝くキミへ"));
+
+    // Body-positioned `"45145"` under a single-line `審查基準` HUD must still NOT parse as stamina.
+    let body_45145 = vec![
+        el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1537, 0.0208),
+        el("text", "審查基準", 0.7833, 0.0271, 0.1204, 0.0208),
+        el("text", "45145", 0.4315, 0.5000, 0.1796, 0.0323),
+        el("text", "80", 0.537, 0.5400, 0.0722, 0.0281),
+    ];
+    assert_eq!(parse_week_status(&body_45145, 18, 10).stamina, None);
+
+    // Genuine `event_choice` screen with single-line `審查基準` HUD must remain `EventChoice`.
+    let real_event = vec![
+        el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1537, 0.0208),
+        el("text", "45145", 0.4315, 0.0365, 0.1796, 0.0323),
+        el("text", "審查基準", 0.7833, 0.0271, 0.1204, 0.0208),
+        el("text", "80", 0.537, 0.0729, 0.0722, 0.0281),
+        el_state("button", "もっと練習しよう", 0.0741, 0.5200, 0.8519, 0.0583, "secondary"),
+        el_state("button", "少し休憩しよう", 0.0741, 0.6000, 0.8519, 0.0583, "primary"),
+        el_state("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, "secondary"),
+    ];
+    assert_eq!(inspect_produce_screen(&real_event, &cat, opts).kind, ScreenKind::EventChoice);
+}

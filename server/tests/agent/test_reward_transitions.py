@@ -3722,3 +3722,97 @@ def test_consult_acquired_card_reveal_text_banner_over_dimmed_shop_bar():
     # Missing prior `confirm_exchange` history must reject.
     st_no_hist = p.ProduceState("w8-no-hist", week=8, p_points=75, deck=["前途洋々"])
     assert p._consult_purchase_receipt(seq_1765, st_no_hist) is None
+
+
+def test_w4_vi_lesson_ssr_card_reveal_icon_banner_dismiss_and_guard_20261221_224658():
+    """Exact Run #2 W4 `Vi.レッスン` SSR reveal (`seq=961`/`965`, `輝くキミへ`) must classify as
+    `popup_reward` (`dismiss_popup`, `receipt_only=True`) and pass `ProduceGuard.check_tap`,
+    while genuine `event_choice` screens remain `event_choice`."""
+    from gk.agent.produce_guard import ProduceGuard
+
+    seq_961 = p.View(
+        [
+            _el("button", "獲得ガイド", (0.7444, 0.326, 0.1778, 0.0312), "dim"),
+            _el("button", "輝くキミへ", (0.35, 0.5969, 0.3019, 0.051), "secondary"),
+            _el("button", "因 輝くキミへ", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+            _el("text", "Vi.レッスン", (0.0778, 0.0281, 0.1537, 0.0208)),
+            _el("text", "45145", (0.4315, 0.0365, 0.1796, 0.0323)),
+            _el("text", "審查基準", (0.7833, 0.0271, 0.1204, 0.0208)),
+            _el("text", "80", (0.537, 0.0729, 0.0722, 0.0281)),
+            _el("text", "300", (0.7481, 0.0667, 0.063, 0.0187)),
+            _el("text", "の30%", (0.1574, 0.5177, 0.1, 0.0229)),
+            _el("text", "重複不", (0.1574, 0.5469, 0.0944, 0.0219)),
+            _el("text", "国", (0.3574, 0.5531, 0.0352, 0.0177)),
+            _el("text", "やる気消費4", (0.1833, 0.7135, 0.1981, 0.025)),
+            _el("text", "スキルカード使用数追加+1", (0.1907, 0.7427, 0.4759, 0.024)),
+            _el("text", "以降、スキルカード使用時、", (0.1426, 0.7688, 0.4648, 0.026)),
+            _el("text", "好印象の", (0.6778, 0.7688, 0.1463, 0.025)),
+            _el("text", "30％分パラメータ上昇", (0.1185, 0.799, 0.35, 0.024)),
+            _el("text", "重複不可レッスン中1回", (0.1148, 0.826, 0.3722, 0.025)),
+            _el("tile", "輝くキ三へ", (0.3444, 0.4208, 0.313, 0.1969), tile_class="card"),
+        ],
+        ts=1797893500.8652432,
+    )
+
+    info = p.inspect_produce_screen(seq_961)
+    assert info.kind == "popup_reward"
+    assert "card_popup" in info.cues
+    assert info.acquired_card == "輝くキミへ"
+    assert p.classify_produce_screen(seq_961) == "popup_reward"
+
+    offer_deck = ["笑顔の基本", "本番前夜"]
+    st = p.ProduceState(
+        "20261221-224658-初-legend-葛城リーリヤ_白線_",
+        week=4,
+        p_points=80,
+        deck=[*offer_deck, "輝くキミへ"],
+        campaign_origin="20261221-222818-初-legend-葛城リーリヤ_白線_",
+        history=[
+            {
+                "ts": 1797893496.0,
+                "week": 4,
+                "screen": "card_pick",
+                "recommendation": {"action": "confirm_card", "pick": "輝くキミへ"},
+                "planned_tap": {"label": "受け取る", "point": [0.5, 0.85], "reason": "confirm card"},
+                "offer_deck": offer_deck,
+            }
+        ],
+    )
+
+    rep = p.scout_scene(seq_961, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["receipt_only"] is True
+    assert rep["recommendation"]["acquired_card"] == "輝くキミへ"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "輝くキミへ"
+    assert st.deck.count("輝くキミへ") == 1
+
+    guard = ProduceGuard()
+    check = guard.check_tap(seq_961, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert check["decision"] == "allow"
+
+    # `_confirmed_card_reveal_result` fallback also accepts the `因 輝くキミへ` primary banner.
+    fallback = p._confirmed_card_reveal_result(seq_961, st, {})
+    assert fallback is not None
+    assert fallback["screen"] == "popup_reward"
+    assert fallback["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "輝くキミへ",
+    }
+
+    # Genuine `event_choice` screen with single-line `審查基準` HUD stays `event_choice`.
+    real_event = p.View(
+        [
+            _el("text", "Vi.レッスン", (0.0778, 0.0281, 0.1537, 0.0208)),
+            _el("text", "45145", (0.4315, 0.0365, 0.1796, 0.0323)),
+            _el("text", "審查基準", (0.7833, 0.0271, 0.1204, 0.0208)),
+            _el("text", "80", (0.537, 0.0729, 0.0722, 0.0281)),
+            _el("button", "もっと練習しよう", (0.0741, 0.52, 0.8519, 0.0583), "secondary"),
+            _el("button", "少し休憩しよう", (0.0741, 0.60, 0.8519, 0.0583), "primary"),
+            _el("button", "早送り", (0.7889, 0.9187, 0.1741, 0.0375), "secondary"),
+        ],
+        ts=1797893505.0,
+    )
+    assert p.classify_produce_screen(real_event) == "event_choice"

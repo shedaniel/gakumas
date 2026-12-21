@@ -2129,6 +2129,27 @@ fn is_top_hud_bar_item(item: &SceneItem, items: &[SceneItem], upper_half_only: b
         }
     }
 
+    let has_pp_below = || {
+        items.iter().any(|other| {
+            if std::ptr::eq(item, other) {
+                return false;
+            }
+            let Some([ox, oy, ow, oh]) = other.box_xywh.map(|b| b.map(f64::from)) else {
+                return false;
+            };
+            if ow <= 0.0 || oh <= 0.0 {
+                return false;
+            }
+            let oct = clean_text(&other.text);
+            let ocx = ox + ow / 2.0;
+            let ocy = oy + oh / 2.0;
+            is_pure_int(&oct, 1, 4)
+                && (ocx - icx).abs() <= iw.max(ow) * 0.75
+                && ocy > icy
+                && ocy - icy <= ih.max(oh) * 3.0
+        })
+    };
+
     if hud_top.is_finite() && hud_bot > hud_top {
         let hud_h = hud_bot - hud_top;
         let horiz_ok = right_anchor_left.is_none_or(|rx| icx < rx)
@@ -2137,7 +2158,14 @@ fn is_top_hud_bar_item(item: &SceneItem, items: &[SceneItem], upper_half_only: b
             return false;
         }
         if upper_half_only {
-            return icy >= hud_top && icy <= hud_top + hud_h * 0.68;
+            if icy >= hud_top && icy <= hud_top + hud_h * 0.68 {
+                return true;
+            }
+            // When the only flanking HUD anchor is a single-line text label (e.g. `審査基準`
+            // read as `text` rather than the full 2-row HUD button), `hud_bot` only reaches
+            // the bottom of that top caption, whereas the stamina row sits slightly lower
+            // (overlapping `hud_top..=hud_bot`) with the P-point integer directly underneath.
+            return hud_h < ih * 1.5 && iy <= hud_bot && icy >= hud_top && has_pp_below();
         }
         return iy <= hud_bot && icy >= hud_top && icy <= hud_bot + hud_h * 0.25;
     }
@@ -2159,25 +2187,7 @@ fn is_top_hud_bar_item(item: &SceneItem, items: &[SceneItem], upper_half_only: b
     }
     // For slash-misread stamina without flanking HUD anchors, corroborate with an adjacent
     // P-point integer directly underneath or a multi-row scene where `item` is at the top.
-    let has_pp_below = items.iter().any(|other| {
-        if std::ptr::eq(item, other) {
-            return false;
-        }
-        let Some([ox, oy, ow, oh]) = other.box_xywh.map(|b| b.map(f64::from)) else {
-            return false;
-        };
-        if ow <= 0.0 || oh <= 0.0 {
-            return false;
-        }
-        let oct = clean_text(&other.text);
-        let ocx = ox + ow / 2.0;
-        let ocy = oy + oh / 2.0;
-        is_pure_int(&oct, 1, 4)
-            && (ocx - icx).abs() <= iw.max(ow) * 0.75
-            && ocy > icy
-            && ocy - icy <= ih.max(oh) * 3.0
-    });
-    has_pp_below
+    has_pp_below()
 }
 
 /// Matches `(?:体力\s*[:：]?\s*)?(\d{1,3})\s*[/／]\s*(\d{1,3})`.
@@ -5481,7 +5491,7 @@ pub fn inspect_produce_screen(
     let dimmed_card_reveal = is_dimmed_card_reveal_overlay(items, &joined);
 
     let has_card_reveal_context = popup_hits.is_empty()
-        && has_in_produce_hud
+        && (has_in_produce_hud || (dimmed_card_reveal && has_criteria_hud))
         && !has_schedule_prompt
         && !has_week_action_y20
         && !has_fast_forward
@@ -5516,14 +5526,35 @@ pub fn inspect_produce_screen(
                         let icon_stripped = crate::ocr_norm::strip_icon_glyphs(&c.text, false);
                         let ct = clean_text(&icon_stripped);
                         let stripped = strip_card_reveal_flags(&ct);
+                        let after_icon_prefix = c
+                            .text
+                            .trim()
+                            .split_once(char::is_whitespace)
+                            .and_then(|(head, tail)| {
+                                (head.chars().count() <= 2 && !tail.trim().is_empty()).then(|| {
+                                    clean_text(&crate::ocr_norm::strip_icon_glyphs(tail, false))
+                                })
+                            });
                         let folded_choice = crate::ocr_norm::fold_jp_ocr(stripped);
                         let folded_card = crate::ocr_norm::fold_jp_ocr(&card_popup_name);
                         let folded_base =
                             crate::ocr_norm::fold_jp_ocr(base_card_name(&card_popup_name));
+                        let prefix_matches_card = after_icon_prefix.as_deref().is_some_and(|tail| {
+                            let tail_stripped = strip_card_reveal_flags(tail);
+                            let folded_tail = crate::ocr_norm::fold_jp_ocr(tail_stripped);
+                            name_key(tail_stripped, true) == name_key(&card_popup_name, false)
+                                || name_key(tail_stripped, true)
+                                    == name_key(base_card_name(&card_popup_name), false)
+                                || folded_tail == folded_card
+                                || folded_tail == folded_base
+                                || match_trouble_card_name(tail_stripped)
+                                    == Some(card_popup_name.as_str())
+                        });
                         let ocr_similar_to_card = folded_choice.chars().count() >= 3
                             && (folded_choice.ends_with('+') == folded_card.ends_with('+'))
                             && sequence_matcher_ratio(&folded_choice, &folded_card) >= 0.80;
                         (!ct.is_empty() && stripped.is_empty())
+                            || prefix_matches_card
                             || name_key(stripped, true) == name_key(&card_popup_name, false)
                             || name_key(stripped, true)
                                 == name_key(base_card_name(&card_popup_name), false)
