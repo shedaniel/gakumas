@@ -3527,3 +3527,96 @@ fn produce_resume_cloud_saved_modal_allows_resume_but_blocks_retire_and_real_des
         );
     }
 }
+
+#[test]
+fn w3_change_pick_clipped_header_with_customize_preview_toggle_allows_tile_and_blocks_real_training() {
+    // Exact live Run #1 Week 3 `change_pick` frame (`20261221-191406-初-legend-葛城リーリヤ_白線_`,
+    // seq 17 / step 3): top-left header OCR-clipped to `チェン`, selected card `ゆるふわおしゃべり`
+    // shows read-only `強化確認` + `カスタマイズ確認` toggles below the preview tile, and bottom
+    // primary confirm button `チェンジ`.
+    let seq17_scene = vec![
+        SceneItem::with_box("button", "チェン", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("button", "強化確認", [0.0463, 0.2083, 0.2093, 0.0375]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.25, 0.2093, 0.0375]).with_state("secondary"),
+        SceneItem::with_box("button", "チェンジ", [0.3259, 0.8771, 0.35, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "ゆるふわおしゃべり", [0.2648, 0.0813, 0.3704, 0.0281]),
+        SceneItem::with_box("text", "体力消費4", [0.3296, 0.1198, 0.1685, 0.0281]),
+        SceneItem::with_box("text", "やる気+3", [0.3926, 0.1458, 0.1611, 0.0312]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2667, 0.2073, 0.2296, 0.024]),
+        SceneItem::with_box("tile", "アイドル宣言", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "盛り上げの基本", [0.3148, 0.3115, 0.1667, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "手拍子", [0.5204, 0.3115, 0.1648, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ゆるふわおしゃべり", [0.7241, 0.3115, 0.163, 0.0917]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0389, 0.9104, 0.0889, 0.0542]).with_tile_class("drink"),
+    ];
+
+    // Must allow tapping a card tile (`盛り上げの基本`) and confirming `チェンジ`,
+    // while keeping `in_consult_shop == false`.
+    let tile_dec = check_tap(
+        &seq17_scene,
+        "盛り上げの基本",
+        "change_pick select 盛り上げの基本",
+        GuardPolicy::strict(),
+    );
+    assert!(
+        tile_dec.allowed,
+        "change_pick with clipped `チェン` header and `カスタマイズ確認` toggle must allow card tile tap: {:?}",
+        tile_dec.block_reason
+    );
+    assert!(!tile_dec.in_consult_shop);
+
+    let confirm_dec = check_tap(
+        &seq17_scene,
+        "チェンジ",
+        "confirm change_pick",
+        GuardPolicy::strict(),
+    );
+    assert!(
+        confirm_dec.allowed,
+        "change_pick with clipped `チェン` header must allow `チェンジ`: {:?}",
+        confirm_dec.block_reason
+    );
+    assert!(!confirm_dec.in_consult_shop);
+
+    // Other clipped/prefixed header variants (`二 チェン`, `ニチェンジ`, `チエンジ`, `チエン`) also allow.
+    for hdr in ["二 チェン", "ニチェンジ", "チエンジ", "チエン"] {
+        let mut variant = seq17_scene.clone();
+        variant[0].text = hdr.into();
+        let d = check_tap(&variant, "盛り上げの基本", "select tile", GuardPolicy::strict());
+        assert!(d.allowed, "header {hdr:?} should allow tile tap: {:?}", d.block_reason);
+        assert!(!d.in_consult_shop);
+    }
+
+    // Real unverified 特別指導 (`カスタマイズ` / `実行する`) training confirm MUST still hard-block!
+    let mut real_training_exec = seq17_scene.clone();
+    real_training_exec.push(SceneItem::with_box("button", "実行する", [0.52, 0.87, 0.35, 0.06]).with_state("primary"));
+    let exec_dec = check_tap(
+        &real_training_exec,
+        "実行する",
+        "unverified training confirm",
+        GuardPolicy::strict(),
+    );
+    assert!(!exec_dec.allowed, "unverified 実行する with カスタマイズ確認 must block");
+    assert_eq!(exec_dec.category.as_deref(), Some("blind_confirm"));
+
+    let mut real_training_header = seq17_scene.clone();
+    real_training_header.push(SceneItem::with_box("text", "特別指導", [0.02, 0.02, 0.25, 0.04]));
+    let tokubetsu_dec = check_tap(
+        &real_training_header,
+        "盛り上げの基本",
+        "tap under 特別指導",
+        GuardPolicy::strict(),
+    );
+    assert!(!tokubetsu_dec.allowed, "特別指導 screen with カスタマイズ確認 must still block");
+    assert_eq!(tokubetsu_dec.category.as_deref(), Some("blind_confirm"));
+
+    let mut real_training_dialog = seq17_scene.clone();
+    real_training_dialog.push(SceneItem::with_box("dialog", "カスタマイズ実行確認", [0.1, 0.3, 0.8, 0.4]));
+    let dlg_dec = check_tap(
+        &real_training_dialog,
+        "チェンジ",
+        "tap with customize dialog",
+        GuardPolicy::strict(),
+    );
+    assert!(!dlg_dec.allowed, "customize confirm dialog must still block");
+}

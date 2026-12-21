@@ -1428,7 +1428,7 @@ fn strip_picker_header_prefix<'a>(nt: &'a str, verb: &'a str) -> &'a str {
     if let Some(prefix) = nt.strip_suffix(verb) {
         let mut chars = prefix.chars();
         if let (Some(first), None) = (chars.next(), chars.next()) {
-            if matches!(first, '区' | '図' | '回' | '口' | 'く' | 'レ')
+            if matches!(first, '区' | '図' | '回' | '口' | 'く' | 'レ' | '二' | 'ニ')
                 || (!first.is_alphanumeric() && !is_cjk_ideograph(first))
             {
                 return verb;
@@ -1481,8 +1481,17 @@ fn is_bottom_right_upgrade_confirm(it: &NormItem<'_>) -> bool {
     is_bottom_right_picker_confirm(it, &["強化", "強化する"])
 }
 
+const CHANGE_CONFIRM_LABELS: &[&str] = &[
+    "チェンジ",
+    "チェンジする",
+    "チエンジ",
+    "チエンジする",
+    "チェン",
+    "チエン",
+];
+
 fn is_bottom_right_change_confirm(it: &NormItem<'_>) -> bool {
-    is_bottom_right_picker_confirm(it, &["チェンジ", "チェンジする"])
+    is_bottom_right_picker_confirm(it, CHANGE_CONFIRM_LABELS)
 }
 
 fn is_bottom_center_upgrade_confirm(it: &NormItem<'_>) -> bool {
@@ -1503,7 +1512,7 @@ fn is_bottom_center_upgrade_confirm(it: &NormItem<'_>) -> bool {
 }
 
 fn is_bottom_center_change_confirm(it: &NormItem<'_>) -> bool {
-    if it.kind != "button" || !matches!(it.norm_text.as_str(), "チェンジ" | "チェンジする") {
+    if it.kind != "button" || !CHANGE_CONFIRM_LABELS.contains(&it.norm_text.as_str()) {
         return false;
     }
     let Some([x, y, w, h]) = it.box_xywh else {
@@ -2609,6 +2618,9 @@ fn is_consult_card_preview_toggle(
     let has_change_header = norm_items.iter().any(|other| {
         is_top_left_picker_header(other, "チェンジ")
             || is_top_left_picker_header(other, "スキルカードチェンジ")
+            || is_top_left_picker_header(other, "チェン")
+            || is_top_left_picker_header(other, "チエンジ")
+            || is_top_left_picker_header(other, "チエン")
     });
     let is_free_change_picker = !in_consult_shop
         && no_dialogs

@@ -7587,9 +7587,29 @@ fn extract_offers(
             continue;
         }
         let pt = e.centre();
-        // Exclude bottom HUD / held-drinks bar (`cy >= 0.88`): never a selectable offer.
-        if pt[1] >= 0.88 {
+        // Exclude top screen header chrome (`cy < 0.065`, or top-left header `button`)
+        // and bottom HUD / held-drinks bar (`cy >= 0.88`): never a selectable offer or card title.
+        // Prevents clipped headers like `チェン` / `チェンジ` from fuzzy-matching cards (`イメチェン`).
+        if pt[1] < 0.065 || pt[1] >= 0.88 || (e.kind == "button" && pt[1] < 0.12 && pt[0] < 0.45) {
             continue;
+        }
+        // Exclude deck-picker chrome headers/toggles in the upper preview band from card matching.
+        if kind == "card" && pt[1] < 0.30 {
+            let ct = clean_text(&e.text);
+            if matches!(
+                ct.as_str(),
+                "チェンジ"
+                    | "チェン"
+                    | "チエンジ"
+                    | "チエン"
+                    | "スキルカードチェンジ"
+                    | "削除"
+                    | "強化"
+                    | "強化確認"
+                    | "カスタマイズ確認"
+            ) {
+                continue;
+            }
         }
         let region = if kind == "card" && pt[1] < 0.30 {
             DescRegion::TopPreview

@@ -4177,3 +4177,63 @@ fn test_passive_acquire_trigger_toasts_not_misclassified_as_reward_pick() {
         ScreenKind::CardPick
     );
 }
+
+#[test]
+fn test_w3_change_pick_clipped_header_does_not_fuzzy_match_imechen_selected_name() {
+    // Exact live Run #1 Week 3 `change_pick` frame (`20261221-191406-初-legend-葛城リーリヤ_白線_`,
+    // seq 17 / step 3): top-left header `チェン` previously fuzzy-matched `イメチェン` (0.75 >= 0.68)
+    // and shadowed the real detail preview title `ゆるふわおしゃべり`.
+    let cat = sample_catalog().with_card_names(&[
+        "イメチェン".to_string(),
+        "ゆるふわおしゃべり".to_string(),
+        "盛り上げの基本".to_string(),
+        "手拍子".to_string(),
+        "アイドル宣言".to_string(),
+        "おまもりミラクル".to_string(),
+    ]);
+    let seq17 = vec![
+        el_state("button", "チェン", 0.0, 0.0219, 0.3944, 0.0437, "secondary"),
+        el_state("button", "強化確認", 0.0463, 0.2083, 0.2093, 0.0375, "secondary"),
+        el_state("button", "カスタマイズ確認", 0.0463, 0.25, 0.2093, 0.0375, "secondary"),
+        el_state("button", "チェンジ", 0.3259, 0.8771, 0.35, 0.0583, "primary"),
+        el("text", "ゆるふわおしゃべり", 0.2648, 0.0813, 0.3704, 0.0281),
+        el("text", "4", 0.8778, 0.0833, 0.0759, 0.0333),
+        el("text", "体力消費4", 0.3296, 0.1198, 0.1685, 0.0281),
+        el("text", "やる気+3", 0.3926, 0.1458, 0.1611, 0.0312),
+        el("text", "元気の60％分パラメータ上昇", 0.3926, 0.174, 0.4574, 0.0302),
+        el("text", "レッスン中1回", 0.2667, 0.2073, 0.2296, 0.024),
+        el("tile", "アイドル宣言", 0.05, 0.0854, 0.2, 0.1125),
+        el("tile", "盛り上げの基本", 0.3148, 0.3115, 0.1667, 0.0927),
+        el("tile", "手拍子", 0.5204, 0.3115, 0.1648, 0.0927),
+        el("tile", "ゆるふわおしゃべり", 0.7241, 0.3115, 0.163, 0.0917),
+    ];
+
+    let info = inspect_produce_screen(&seq17, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::ChangePick);
+
+    let dp = parse_deck_picker(&seq17, &cat, "change_pick");
+    assert_eq!(
+        dp.selected_name.as_deref(),
+        Some("ゆるふわおしゃべり"),
+        "top-left header `チェン` must never fuzzy-match `イメチェン` as selected_name"
+    );
+    assert_eq!(dp.selected_base_name.as_deref(), Some("ゆるふわおしゃべり"));
+    assert!(dp.confirm_enabled);
+
+    // Same protection if the top-left header is OCR'd as `text` or as `チェンジ` / `二 チェン`.
+    for (kind, hdr) in [
+        ("button", "チェンジ"),
+        ("button", "二 チェン"),
+        ("text", "チェン"),
+        ("text", "チェンジ"),
+    ] {
+        let mut variant = seq17.clone();
+        variant[0] = el_state(kind, hdr, 0.0, 0.0219, 0.3944, 0.0437, "secondary");
+        let dp_v = parse_deck_picker(&variant, &cat, "change_pick");
+        assert_eq!(
+            dp_v.selected_name.as_deref(),
+            Some("ゆるふわおしゃべり"),
+            "header ({kind}, {hdr:?}) must not shadow selected_name"
+        );
+    }
+}
