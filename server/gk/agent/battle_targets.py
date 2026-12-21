@@ -49,9 +49,10 @@ def status(frame: np.ndarray) -> tuple[int, int] | None:
 
     if lesson := lesson_boxes(frame):
         x, y, w, h = lesson["turn"][:4]
-        unit, baseline = w / .43, y + h
-        lane = x + w/2 - .35*unit
-        side = round(unit * .33)
+        unit = w / .43
+        # Skip the circular turn-event / no-event disc directly under 残りターン数
+        # so status detection starts at the diamond column, matching exam's baseline.
+        lane, baseline, side = x + w/2 - .38*unit, y + h + .60*unit, round(unit * .33)
     elif found := dial(frame):
         x, y, d = found
         lane, baseline, side = x - .19*d, y + 1.35*d, round(.55*d)

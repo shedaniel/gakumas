@@ -5216,3 +5216,65 @@ def test_play_ranked_drink_score_flicker_vs_changed_after_search(
         confirm.assert_not_awaited()
         assert r.road_drink_stale is True
         assert r.road_drink_refusal is not None
+
+
+def test_reconcile_drink_boost_extract_skips_lesson_event_icon_and_reads_half_cost(monkeypatch):
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import cv2
+    import numpy as np
+    from gk.agent import lesson_hud
+
+    # Post-ブーストエキス lesson frame: circular blue event icon at (39, 127) above
+    # the two real status diamonds at (31, 234) and (31, 280).
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    cv2.circle(frame, (39, 127), 18, (255, 180, 2), -1)
+    cv2.fillConvexPoly(frame, np.array([[31, 214], [51, 234], [31, 254], [11, 234]]), (255, 180, 2))
+    cv2.fillConvexPoly(frame, np.array([[31, 260], [51, 280], [31, 300], [11, 280]]), (255, 180, 2))
+    monkeypatch.setattr(lesson_hud, "lesson_boxes", lambda _f: {"turn": (52, 49, 53, 36, 3, 1)})
+
+    lib = road.load_cards()
+    before = road.Mirror(["ファンサの基本"], [1.0] * 8, 36, lib, drinks=["ブーストエキス", "リカバリドリンク"])
+    trial = road.Mirror(["ファンサの基本"], [1.0] * 8, 36, lib, drinks=["ブーストエキス", "リカバリドリンク"])
+    trial.play_drink(0)
+    assert trial.s.tbuff["half_cost"] == 3
+
+    poked: list[tuple[int, int]] = []
+    popup_pages = [[
+        {"box": [90, 220, 220, 24], "text": "パラメータ上昇量増加"},
+        {"box": [90, 248, 180, 22], "text": "30% 3ターン"},
+        {"box": [90, 300, 180, 24], "text": "消費体力減少"},
+        {"box": [90, 328, 120, 22], "text": "3ターン"},
+    ]]
+
+    async def fake_poke(x, y):
+        poked.append((x, y))
+
+    async def fake_read_popup_texts(r, max_scrolls, at, to_end=False):
+        # Poking the circular event icon opens the event popup (no statuses);
+        # only poking the real status diamond opens the status list popup.
+        assert poked and poked[-1][1] >= 200
+        return popup_pages
+
+    hud = dict(turns_left=8, hp=34, genki=0, score=0, skip=True, select=False, frame=frame)
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=hud))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "read_battle_drinks", lambda *a, **kw: [(0, "リカバリドリンク", (72, 900))])
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+    monkeypatch.setattr(road, "_wait_round_x", AsyncMock(return_value=(480, 820)))
+    monkeypatch.setattr(road, "read_popup_texts", fake_read_popup_texts)
+    monkeypatch.setattr(road, "close_popup", AsyncMock())
+    monkeypatch.setattr(road, "corroborate_statuses", AsyncMock())
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=Path("."))),
+        frame=AsyncMock(return_value=frame),
+        poke=fake_poke,
+        wheel=AsyncMock(),
+    )
+    asyncio.run(road.reconcile_drink(r, before, trial, [], hud, "ブーストエキス"))
+    assert len(poked) == 1
+    assert abs(poked[0][0] - 31) <= 3 and abs(poked[0][1] - 234) <= 3

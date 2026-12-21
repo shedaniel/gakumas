@@ -156,3 +156,32 @@ def test_read_statuses_scrolls_to_top_before_scanning(monkeypatch):
         ("close_popup",),
         ("corroborate", ["好調"]),
     ]
+
+
+def test_status_ignores_lesson_circular_event_icon(monkeypatch):
+    from gk.agent import lesson_hud
+    from gk.config import CONFIG
+
+    # Synthetic lesson HUD: circular blue event icon at (39, 127) directly below
+    # 残りターン数 (52, 49, 53, 36), and status diamonds starting at y=234.
+    f = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(f, (39, 127), 18, (255, 180, 2), -1)
+    monkeypatch.setattr(lesson_hud, "lesson_boxes", lambda _frame: {"turn": (52, 49, 53, 36, 3, 1)})
+    assert targets.status(f) is None
+
+    cv2.fillConvexPoly(f, np.array([[31, 214], [51, 234], [31, 254], [11, 234]]), (255, 180, 2))
+    cv2.fillConvexPoly(f, np.array([[31, 260], [51, 280], [31, 300], [11, 280]]), (255, 180, 2))
+    hit = targets.status(f)
+    assert hit is not None
+    assert abs(hit[0] - 31) <= 3 and abs(hit[1] - 234) <= 3
+
+    monkeypatch.undo()
+    ev_dir = CONFIG.data / "produce/evidence/20261221-192321-初-legend-葛城リーリヤ_白線_"
+    pre = ev_dir / "hud-006.png"
+    post = ev_dir / "hud-007.png"
+    if pre.is_file():
+        assert targets.status(cv2.imread(str(pre))) is None
+    if post.is_file():
+        post_hit = targets.status(cv2.imread(str(post)))
+        assert post_hit is not None
+        assert 220 <= post_hit[1] <= 248
