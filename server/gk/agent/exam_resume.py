@@ -325,17 +325,17 @@ async def verify(r, data_dir, state, guard, source):
     elif first.dialog or guard.classify(first).dangerous or not p.parse_battle_hud(first).get("is_exam_cue"):
         raise ValueError("not an exam or its inventory")
     r.road_produce, r.road_lesson = True, None
-    await r.scene(lambda v: not v.dialog and p.parse_battle_hud(v).get("is_exam_cue")
+    returned = await r.scene(lambda v: not v.dialog and p.parse_battle_hud(v).get("is_exam_cue")
                   and not guard.classify(v).dangerous, what="returned exam HUD")
     if state.dry_run:
         return None
     names = sorted(road.load_cards())
     frame = await r.frame()
     if battle_targets.tooltip(frame):
-        lifted = preview(frame, first, state.deck)
+        lifted = preview(frame, returned, state.deck)
         if not lifted:
             raise ValueError("unverified preview on exam entry")
-        fresh = await r.scene(lambda v: v.ts > first.ts, what="matching selected card")
+        fresh = await r.scene(lambda v: v.ts > returned.ts, what="matching selected card")
         other = preview(await r.frame(), fresh, state.deck)
         if (not other or other[0] != lifted[0] or abs(other[1]-lifted[1]) > frame.shape[1]*.04
                 or guard.classify(fresh).dangerous):

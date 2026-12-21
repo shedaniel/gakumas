@@ -3720,14 +3720,16 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
     # master aliases, keeping upgrade levels distinct and no fuzzy fallback here.
     if _norm_card_key(title) == _norm_card_key(meant):
         return "ok"
-    got, score = best_name(title, names)
+    norm_title = ocr_norm.collapse_double_plus(name_key(title))
+    norm_meant = ocr_norm.collapse_double_plus(name_key(meant))
+    got, score = best_name(norm_title, names)
     if got is None:
         return "unknown"
-    if name_key(got) == name_key(meant):
-        return "ok"
-    if name_key(got).rstrip("+") == name_key(meant).rstrip("+"):
+    if name_key(got) == norm_meant:
+        return "ok" if norm_title.endswith("+") == norm_meant.endswith("+") else "unknown"
+    if name_key(got).rstrip("+") == norm_meant.rstrip("+"):
         return "unknown"
-    mine = SequenceMatcher(None, name_key(title), name_key(meant)).ratio()
+    mine = SequenceMatcher(None, norm_title, norm_meant).ratio()
     return "wrong" if score >= 0.7 and mine < score - 0.15 else "unknown"
 
 
@@ -3833,9 +3835,9 @@ def recovered_lift_x(frame, view, hand, meant, title):
     panel = battle_targets.tooltip(frame)
     if not marker or not panel:
         return None
-    key = resolve.card_key(meant)
-    options = [resolve.card_key(n) for n, _ in hand]
-    if options.count(key) != 1 or title and resolve.rules_canonical("card", title) not in (None, key):
+    key = _norm_card_key(meant)
+    options = [_norm_card_key(n) for n, _ in hand]
+    if options.count(key) != 1 or title and resolve.rules_canonical("card", ocr_norm.collapse_double_plus(title)) not in (None, key):
         return None
     x = marker[0]
     if selected_label(frame, view, x, meant):
@@ -3846,12 +3848,12 @@ def recovered_lift_x(frame, view, hand, meant, title):
               and left < e.centre[0]*width < left+w and top < e.centre[1]*height < top+.10*w]
     if len(titles) != 1 or not titles[0].strip():
         return None
-    observed = resolve.card_key(titles[0])
-    if resolve.rules_canonical("card", titles[0]) not in (None, key) or observed.endswith("+") != key.endswith("+"):
+    observed = _norm_card_key(titles[0])
+    if resolve.rules_canonical("card", ocr_norm.collapse_double_plus(titles[0])) not in (None, key) or observed.endswith("+") != key.endswith("+"):
         return None
     strip = [e for e in view.elements if e.kind in ("text", "button", "icon")
              and abs(e.centre[0]*width-x) < .14*w and e.centre[1]*height > marker[1]
-             and resolve.card_key(e.text) == key]
+             and _norm_card_key(e.text) == key]
     match, similarity = best_name(observed, options)
     if (len(strip) == 1 and match == key and similarity >= .85
             and all(similarity - SequenceMatcher(None, name_key(observed), name_key(n)).ratio() >= .1
@@ -3936,19 +3938,37 @@ def exclude_mismatch(counts, decision, exc, recovery):
 
 async def reconsider_exam_lift(r, names, before, x):
     """A missing or unsupported tooltip must not become a play, including an upgraded variant."""
-    frame=await r.frame()
-    panel=battle_targets.tooltip(frame)
-    selected=battle_targets.selected_card(frame,None)
-    if panel or selected:
-        if x is None or not panel or not battle_targets.selected_card(frame,x):
+    from gk.agent.actions import Failed
+
+    async def _dismiss_lifted() -> str:
+        frame = await r.frame()
+        panel = battle_targets.tooltip(frame)
+        selected = battle_targets.selected_card(frame, None)
+        if not (panel or selected):
+            return "none"
+        if x is None or not panel or not battle_targets.selected_card(frame, x):
             live = await read_hud(r, names)
             if (not live.get("skip") or not live.get("deselect")
                     or not (live.get("select") or battle_targets.selected_card(live["frame"], None))
                     or not battle_targets.tooltip(live["frame"])
                     or any(live.get(k) is None or live[k] != before.get(k) for k in ("turns_left", "score", "hp"))):
-                return None
+                return "blocked"
         await _deselect_lift(r)
-    after=await observe_late_hud(r,names,prior=before)
+        return "dismissed"
+
+    state = await _dismiss_lifted()
+    if state == "blocked":
+        return None
+    try:
+        after = await observe_late_hud(r, names, prior=before)
+    except Failed as exc:
+        # A delayed lift tap can open the tooltip after our initial frame check;
+        # dismiss it once via the guarded stage anchor and re-observe cleanly.
+        if state == "dismissed" or "incomplete or selected hand" not in str(exc):
+            raise
+        if await _dismiss_lifted() != "dismissed":
+            raise
+        after = await observe_late_hud(r, names, prior=before)
     if not after:
         return "replan"
     if same_battle_decision(before,after):
@@ -6926,7 +6946,7 @@ async def play_battle(
                                 await r.step(f"{meant}: unchanged hand or delayed action, ranking again")
                                 ok=None
                                 break
-                        if exact_lift and (verdict != "ok" or resolve.card_key(title or "") != resolve.card_key(meant)):
+                        if exact_lift and (verdict != "ok" or _norm_card_key(title or "") != _norm_card_key(meant)):
                             from gk.agent.actions import Failed
 
                             raise trained_hand.CardReadMismatch(meant,x,f"cannot verify exact repeated or trouble card title: {meant}")

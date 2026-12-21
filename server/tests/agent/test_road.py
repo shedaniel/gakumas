@@ -5278,3 +5278,85 @@ def test_reconcile_drink_boost_extract_skips_lesson_event_icon_and_reads_half_co
     asyncio.run(road.reconcile_drink(r, before, trial, [], hud, "ブーストエキス"))
     assert len(poked) == 1
     assert abs(poked[0][0] - 31) <= 3 and abs(poked[0][1] - 234) <= 3
+
+
+def test_lift_verdict_double_plus_customized_card():
+    """Customized `++` lift titles match canonical `+` cards while rejecting wrong cards and base-vs-+ mismatches."""
+    both = ["リズミカル", "リズミカル+", "眠気"]
+    base_only = ["リズミカル", "眠気"]
+    assert road.lift_verdict("リズミカル++", "リズミカル+", both) == "ok"
+    assert road.lift_verdict("リズ三カル++", "リズミカル+", both) == "ok"
+    assert road.lift_verdict("眠気", "リズミカル+", both) == "wrong"
+    assert road.lift_verdict("リズミカル", "リズミカル+", both) == "unknown"
+    assert road.lift_verdict("リズミカル++", "リズミカル", both) == "unknown"
+    assert road.lift_verdict("リズミカル++", "リズミカル", base_only) == "unknown"
+
+
+def test_recovered_lift_x_matches_double_plus_tooltip_and_strip(monkeypatch):
+    """`recovered_lift_x` collapses `++` on both tooltip title and card strip without accepting base-vs-+ mismatches."""
+    import numpy as np
+    from gk.agent import battle_targets
+    from gk.agent.scene import View
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: (71, 439, 398, 189))
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (188, 724))
+    monkeypatch.setattr(road, "selected_label", lambda *a, **kw: None)
+
+    view = View.parse({
+        "ts": 1.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.8704, 0.5813, 0.1037, 0.0583], "text": "SKIP", "state": "secondary"},
+            {"kind": "text", "box": [0.3685, 0.4635, 0.2667, 0.0312], "text": "リズミカル++", "score": 0.99},
+            {"kind": "text", "box": [0.2593, 0.8604, 0.1741, 0.0219], "text": "リズミカル++", "score": 0.95},
+        ],
+    })
+    hand = [("リズミカル+", 188.0), ("眠気", 350.0)]
+    assert road.recovered_lift_x(frame, view, hand, "リズミカル+", None) == 188
+    assert road.recovered_lift_x(frame, view, [("リズミカル", 188.0), ("眠気", 350.0)], "リズミカル", None) is None
+    assert road.recovered_lift_x(frame, view, hand, "眠気", None) is None
+
+
+def test_reconsider_exam_lift_dismisses_late_selected_hand(monkeypatch):
+    """If a delayed tap lifts a card after the initial check, `reconsider_exam_lift` dismisses it once and recovers."""
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+    from gk.agent import battle_targets
+    from gk.agent.actions import Failed
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    before = {
+        "turns_left": 1, "hp": 5, "score": 158530, "genki": 13,
+        "type": "vi", "mult": 1998, "skip": True, "select": False,
+        "hand_partial": False, "hand": [("リズミカル+", 188.0), ("眠気", 350.0)], "frame": frame,
+    }
+    lifted_state = [False]
+    deselects = 0
+    obs_calls = 0
+
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: (71, 439, 398, 189) if lifted_state[0] else None)
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (188, 724) if lifted_state[0] else None)
+
+    async def fake_observe(r, names, *, prior=None, **kw):
+        nonlocal obs_calls
+        obs_calls += 1
+        if obs_calls == 1:
+            lifted_state[0] = True
+            raise Failed("battle observation unresolved without further input: incomplete or selected hand")
+        return dict(before)
+
+    async def fake_deselect(_r):
+        nonlocal deselects
+        deselects += 1
+        lifted_state[0] = False
+
+    monkeypatch.setattr(road, "observe_late_hud", fake_observe)
+    monkeypatch.setattr(road, "_deselect_lift", fake_deselect)
+
+    r = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+    outcome = asyncio.run(road.reconsider_exam_lift(r, ["リズミカル+", "眠気"], before, 188.0))
+    assert outcome == "exclude"
+    assert deselects == 1
+    assert obs_calls == 2

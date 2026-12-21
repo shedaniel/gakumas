@@ -297,3 +297,98 @@ def test_t9_neighboring_text_aligns_the_side_icon():
     slots = road.visible_exam_slots(view,frame,rack,deck=deck)
     assert slots[2][1] == view.find("エキサイト+").centre[0]*frame.shape[1]
     assert [n for n,_ in slots] == [n for n,_ in rack]
+
+
+def test_resume_exam_deselects_lifted_double_plus_preview_on_entry(monkeypatch, tmp_path):
+    """`exam_resume.verify` recognizes a lifted `リズミカル++` card on entry, deselects it cleanly, and resumes."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+    from gk.agent import battle_targets, campaign_state, road
+    from gk.agent.scene import View
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    lifted = [True]
+
+    def _make_view(ts: float) -> View:
+        return View.parse({
+            "ts": ts,
+            "size": [540, 960],
+            "elements": [
+                {"kind": "text", "box": [0.0093, 0.0021, 0.1519, 0.024], "text": "残りターン", "score": 0.98},
+                {"kind": "text", "box": [0.06, 0.05, 0.04, 0.04], "text": "1", "score": 0.99},
+                {"kind": "text", "box": [0.1685, 0.0437, 0.1222, 0.0208], "text": "ビジュアル", "score": 0.99},
+                {"kind": "text", "box": [0.1463, 0.0563, 0.1722, 0.0417], "text": "1998%", "score": 0.99},
+                {"kind": "text", "box": [0.3148, 0.0052, 0.063, 0.025], "text": "1st", "score": 0.99},
+                {"kind": "text", "box": [0.41, 0.0052, 0.063, 0.025], "text": "2nd", "score": 0.99},
+                {"kind": "text", "box": [0.5444, 0.0219, 0.0537, 0.0198], "text": "3rd", "score": 0.99},
+                {"kind": "text", "box": [0.7111, 0.0115, 0.0537, 0.0156], "text": "4th", "score": 0.99},
+                {"kind": "text", "box": [0.8889, 0.0052, 0.0759, 0.025], "text": "6th", "score": 0.98},
+                {"kind": "text", "box": [0.509, 0.1021, 0.174, 0.0281], "text": "158530", "score": 0.99},
+                {"kind": "button", "box": [0.8704, 0.5813, 0.1037, 0.0583], "text": "SKIP", "state": "secondary"},
+                {"kind": "text", "box": [0.3685, 0.4635, 0.2667, 0.0312], "text": "リズミカル++", "score": 0.99},
+                {"kind": "text", "box": [0.2593, 0.8604, 0.1741, 0.0219], "text": "リズミカル++", "score": 0.95},
+            ],
+        })
+
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: (71, 439, 398, 189) if lifted[0] else None)
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (188, 724) if lifted[0] else None)
+
+    v1 = _make_view(10.0)
+    assert exam_resume.preview(frame, v1, ["リズミカル+", "眠気"]) == ("リズミカル+", 188)
+    assert exam_resume.preview(frame, v1, ["眠気"]) is None
+    assert exam_resume.preview(frame, v1, ["リズミカル", "眠気"]) is None
+
+    deselects = 0
+
+    async def fake_deselect(_r):
+        nonlocal deselects
+        deselects += 1
+        lifted[0] = False
+
+    scenes = iter([v1, _make_view(11.0), _make_view(12.0), _make_view(13.0)])
+    steady_hud = {
+        "turns_left": 1, "hp": 5, "score": 158530, "skip": True, "select": False,
+        "hand": [("リズミカル+", 188.0), ("眠気", 350.0)],
+    }
+
+    monkeypatch.setattr(campaign_state, "restore", lambda *a, **kw: "run-1")
+    monkeypatch.setattr(exam_resume, "entry", lambda *a, **kw: {"week": 17})
+    monkeypatch.setattr(road, "load_cards", lambda: {"リズミカル+": {}, "眠気": {}})
+    monkeypatch.setattr(road, "status_overlay_close", lambda *a, **kw: None)
+    monkeypatch.setattr(road, "_deselect_lift", fake_deselect)
+    monkeypatch.setattr(exam_resume.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(exam_resume, "steady_exam", AsyncMock(return_value=steady_hud))
+    monkeypatch.setattr(road, "read_schedule", AsyncMock(return_value={"heading": "最終試験突破", "current": 12, "events": {}}))
+    monkeypatch.setattr(exam_resume, "identify", lambda *a, **kw: SimpleNamespace(kind="final", week=18))
+    monkeypatch.setattr(produce, "_parse_battle_mode", lambda *a, **kw: (None, None))
+    monkeypatch.setattr(produce, "inspect_produce_screen", lambda *a, **kw: SimpleNamespace(kind="lesson_or_exam"))
+
+    state = SimpleNamespace(
+        started_at=1.0, dry_run=False, deck=["リズミカル+", "眠気"], idol="葛城リーリヤ【白線】",
+        week=17, total_weeks=18, stamina=33, weeks_to_exam=1, weeks_remaining=1,
+        midterm_result={"midterm_score": 25739, "midterm_rank": 2}, retry_entry=False,
+        last_battle_spec={"kind": "final"},
+    )
+    guard = SimpleNamespace(classify=lambda _v: SimpleNamespace(dangerous=False))
+    async def fake_scene(pred, what=""):
+        return next(scenes)
+
+    async def fake_frame():
+        return frame
+
+    r = SimpleNamespace(
+        scene=fake_scene,
+        frame=fake_frame,
+        step=AsyncMock(),
+    )
+
+    result = asyncio.run(exam_resume.verify(r, tmp_path, state, guard, "run-1"))
+    assert deselects == 1
+    assert not lifted[0]
+    assert r.verified_preview == ("リズミカル+", 188)
+    assert r.verified_exam_hud == steady_hud
+    assert r.verified_exam[0] == "final"
+    assert state.week == 18 and state.stamina == 5
+    assert result.ts == 13.0
