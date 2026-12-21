@@ -825,7 +825,8 @@ fn rollout_decks_coupled(
     rollout_resolved_decks_coupled(norm, &resolved_decks, cards, drinks, opts, model)
 }
 
-/// All values use raw lesson stat units. Each slot remains tied to its original index.
+/// All values use true `評価値` (`E[Eval]`) units (including exam placement cliffs).
+/// Each slot remains tied to its original index.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DrinkReserve {
     pub exam_kind: String,
@@ -836,6 +837,10 @@ pub struct DrinkReserve {
     pub exam_values: Vec<f64>,
     pub drink_values: Vec<f64>,
     pub replacement_chance: Vec<f64>,
+    /// Sorted expected best-of-3 values of the scheduled future refill offers (for exact
+    /// submodular bag valuation when multiple drinks are considered in one lesson).
+    #[serde(default)]
+    pub refill_values: Vec<f64>,
 }
 
 /// For each slot compare the best bag at the exam with vs without this drink.
@@ -881,10 +886,89 @@ pub fn drink_reserve(
         master.map_or(LEGEND_MIDTERM_WEEK, ProduceMaster::midterm_week)
     });
     let final_exam = spec.exam_kind.as_deref().map_or(week > midterm, |k| k == "final");
-    let (exam_kind, exam_week, curve) = if final_exam {
-        ("final", master.map_or(LEGEND_TOTAL_WEEKS, ProduceMaster::total_weeks), ScoreCurve::legend_final())
+    let exam_kind = if final_exam { "final" } else { "midterm" };
+    let exam_week = if final_exam {
+        master.map_or(LEGEND_TOTAL_WEEKS, ProduceMaster::total_weeks)
     } else {
-        ("midterm", midterm, ScoreCurve::legend_midterm(0))
+        midterm
+    };
+    let rival_mult = spec
+        .challenge
+        .as_ref()
+        .map(|c| {
+            c.rival_mult_after(
+                spec.challenge_triggers.slot1,
+                spec.challenge_triggers.school_end,
+                spec.challenge_triggers.every3,
+            )
+        })
+        .unwrap_or(1.0);
+    let exam_spec_opt =
+        master.and_then(|m| m.exam_spec(exam_kind, spec.idol.as_deref(), None, None));
+    // Project current stats forward through the remaining scheduled lessons/classes in
+    // `week..exam_week` (including this lesson) so drinks are priced at actual upcoming exam
+    // multipliers & placement cliffs instead of depressed mid-campaign stats.
+    if let (Some(m), Some(ex), Some(cur_stats)) = (master, exam_spec_opt.as_ref(), spec.stats) {
+        if week > 0 && week < exam_week && !ex.curve.is_empty() && !norm.setup.turn_types.is_empty() {
+            let cap = m.stat_cap() as f64;
+            let mut proj = cur_stats.as_array();
+            let weights = ex.weights.as_array();
+            let w_sum = (weights[0] + weights[1] + weights[2]).max(1e-6);
+            let lesson_limit_up = spec.challenge.as_ref().map_or(0, |c| c.lesson_limit_up) as f64;
+            for wk in week..exam_week {
+                let Some(row) = m.week_schedule(wk) else {
+                    continue;
+                };
+                let add_total = if row.steps.iter().any(|s| s == "legend_lesson") {
+                    m.lesson_spec(Some(wk), false, None, None)
+                        .map(|ls| ls.perfect_score as f64 + lesson_limit_up)
+                        .unwrap_or(0.0)
+                } else if row.steps.iter().any(|s| s == "school") {
+                    match row.event_phase.as_deref().unwrap_or("early") {
+                        "final" => 200.0,
+                        "middle" => 150.0,
+                        _ => 100.0,
+                    }
+                } else {
+                    0.0
+                };
+                if add_total > 0.0 {
+                    for i in 0..3 {
+                        proj[i] = (proj[i] + add_total * (weights[i] / w_sum)).min(cap.max(proj[i]));
+                    }
+                }
+            }
+            let pm = ex.score_mults(proj[0], proj[1], proj[2]);
+            norm.setup.mult_by_type = pm.as_array();
+            norm.setup.mults = norm
+                .setup
+                .turn_types
+                .iter()
+                .map(|tt| match tt {
+                    TurnType::Vo => pm.vo,
+                    TurnType::Da => pm.da,
+                    TurnType::Vi => pm.vi,
+                })
+                .collect();
+        }
+    }
+    let rival_bands: Vec<(i64, i64)> = exam_spec_opt
+        .as_ref()
+        .map(|ex| exam_rival_bands(ex, rival_mult))
+        .unwrap_or_default();
+    let curve = if final_exam {
+        if rival_bands.is_empty() {
+            ScoreCurve::legend_final()
+        } else {
+            ScoreCurve::legend_final_for_rivals(&rival_bands)
+        }
+    } else if rival_bands.is_empty() {
+        ScoreCurve::legend_midterm(0)
+    } else {
+        ScoreCurve::legend_midterm_for_rivals(
+            &rival_bands,
+            gk_exam::state::LEGEND_MIDTERM_PASS_CONTINUATION,
+        )
     };
     let capacity = master.map_or(DEFAULT_MAX_DRINK_SLOTS, |m| {
         m.scenario.settings.drink_limit.max(DEFAULT_MAX_DRINK_SLOTS as i32) as usize
@@ -945,11 +1029,15 @@ pub fn drink_reserve(
     };
     let rows = rollout_drinks_coupled(&norm, &unique_bags, cards, drinks, opts, model)?;
     let delta = |with: usize, without: usize| {
-        let sum: f64 = rows[with].scores.iter().zip(&rows[without].scores)
-            .map(|(&a, &b)| curve.eval(a as i64) - curve.eval(b as i64)).sum();
-        // 評価値 awards 2.1 per stat. A drink with negative estimated impact
-        // can simply be left unused at the exam.
-        (sum / opts.deals.max(1) as f64 / 2.1).max(0.0)
+        let sum: f64 = rows[with]
+            .scores
+            .iter()
+            .zip(&rows[without].scores)
+            .map(|(&a, &b)| curve.eval(a as i64) - curve.eval(b as i64))
+            .sum();
+        // True E[Eval] (評価値) marginal value including Final/Midterm placement cliffs
+        // (not divided by 2.1). A drink with negative estimated impact can be left unused.
+        (sum / opts.deals.max(1) as f64).max(0.0)
     };
     let exam_values: Vec<_> = without_idx.iter().map(|&idx| delta(full_idx, idx)).collect();
     let prices: BTreeMap<_, _> = empty_idx.map_or_else(BTreeMap::new, |empty| {
@@ -959,17 +1047,42 @@ pub fn drink_reserve(
             .map(|(key, &idx)| (key, delta(idx, empty)))
             .collect()
     });
-    let worlds: Vec<Vec<f64>> = offers.iter().map(|world| world.iter().map(|offer| {
-        offer.iter().map(|key| prices[key]).fold(0.0, f64::max)
-    }).collect()).collect();
+    let worlds: Vec<Vec<f64>> = offers
+        .iter()
+        .map(|world| {
+            let mut vals: Vec<f64> = world
+                .iter()
+                .map(|offer| offer.iter().map(|key| prices[key]).fold(0.0, f64::max))
+                .collect();
+            vals.sort_unstable_by(|a, b| b.total_cmp(a));
+            vals
+        })
+        .collect();
+    let mut refill_values = vec![0.0; offer_weeks.len()];
+    if !worlds.is_empty() {
+        for w in &worlds {
+            for (k, &v) in w.iter().enumerate() {
+                if k < refill_values.len() {
+                    refill_values[k] += v / worlds.len() as f64;
+                }
+            }
+        }
+    }
     let (drink_values, replacement_chance) = if worlds.is_empty() {
         (exam_values.clone(), vec![0.0; exam_values.len()])
     } else {
         discount_drinks(&exam_values, capacity, &worlds)
     };
     Ok(DrinkReserve {
-        exam_kind: exam_kind.into(), offer_weeks, capacity, deals: opts.deals.max(1),
-        drinks: norm.drinks, exam_values, drink_values, replacement_chance,
+        exam_kind: exam_kind.into(),
+        offer_weeks,
+        capacity,
+        deals: opts.deals.max(1),
+        drinks: norm.drinks,
+        exam_values,
+        drink_values,
+        replacement_chance,
+        refill_values,
     })
 }
 
@@ -2861,6 +2974,258 @@ fn hp_recovery_eval(
     (gained as f64) * (sum / steps as f64)
 }
 
+/// Scale `ExamSpec::rivals` by `rival_mult` into `(lo, hi)` score bands for [`ScoreCurve`].
+pub fn exam_rival_bands(ex: &crate::master::ExamSpec, rival_mult: f64) -> Vec<(i64, i64)> {
+    let m = if rival_mult.is_finite() && rival_mult > 0.0 {
+        rival_mult
+    } else {
+        1.0
+    };
+    ex.rivals
+        .iter()
+        .map(|r| {
+            let lo = ((r.min as f64) * m).round() as i64;
+            let hi = ((r.max as f64) * m).round() as i64;
+            (lo.max(0), hi.max(lo).max(0))
+        })
+        .collect()
+}
+
+/// Piecewise continuation `E[Eval]` of surviving HP after a lesson at `week`.
+///
+/// Returns `(hp_free_cap, hp_eval_below_cap, hp_eval_above_cap)` derived from
+/// `marginal_hp_eval(week + 1, ...)` and the pre-exam `+70%` heal cap:
+/// - Immediately before an exam (W7..W9 before Midterm; W16..W17 before Final), HP above
+///   `max_stamina - floor(0.70 * max_stamina)` is completely erased by the pre-exam heal
+///   (`hp_eval_above_cap = 0.0`), while HP below `free_cap` carries modest exam-entry value.
+/// - Earlier lesson weeks (W3, W4, W12, W14) value surviving HP up to the remaining-drain
+///   cushion (`hp_eval_below_cap`) for rest avoidance & survival without ever overriding PERFECT.
+pub fn lesson_hp_continuation(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    max_stamina: i32,
+    rests_left: i32,
+) -> (i32, f64, f64) {
+    let max_hp = max_stamina.max(1);
+    let tw = total_weeks.max(2);
+    let mw = midterm_week.clamp(2, tw - 1);
+    let w_next = (week + 1).min(tw);
+    if w_next >= tw {
+        return (0, 0.0, 0.0);
+    }
+    let pre_exam_heal = ((max_hp as f64) * 0.70).floor() as i32;
+    let free_cap = (max_hp - pre_exam_heal).max(0);
+    let low_sample = (free_cap / 2).max(1);
+
+    if week < mw && mw - week <= 3 {
+        // W7..W9: 0 HP drain before W10 (+70% heal erases HP above `free_cap`).
+        let below = round2(
+            (0.06 * marginal_hp_eval(w_next, tw, mw, low_sample, max_hp, rests_left))
+                .clamp(0.4, 1.2),
+        );
+        return (free_cap, below, 0.0);
+    }
+    if week > mw && tw - week <= 2 {
+        // W16..W17: 0 HP drain before W18 (+70% heal erases HP above `free_cap`).
+        let below = round2(
+            (0.06 * marginal_hp_eval(w_next, tw, mw, low_sample, max_hp, rests_left))
+                .clamp(0.3, 1.0),
+        );
+        return (free_cap, below, 0.0);
+    }
+
+    // Earlier lesson weeks: price only the low-HP survival buffer (`free_cap`..`14`), with
+    // `0.0` marginal HP value at healthy HP so high-cost Sense cards never trade away a
+    // PERFECT clear (+300–900 Eval) to hoard HP that W5/W8/W13 outing/rest recovers cheaply.
+    let cap = if tw == 18 && mw == 10 && week >= 14 {
+        16.min(max_hp).max(free_cap) // W14: W15 class (-8) + W16 entry buffer
+    } else {
+        12.min(max_hp).max(free_cap)
+    };
+    let below_hp = (cap / 2).max(1);
+    let (scale_lo, max_lo) = if tw == 18 && mw == 10 && week >= 14 {
+        (0.04, 1.8)
+    } else {
+        (0.03, 1.2)
+    };
+    let below = round2(
+        (scale_lo * marginal_hp_eval(w_next, tw, mw, below_hp, max_hp, rests_left))
+            .clamp(0.4, max_lo),
+    );
+    (cap, below, 0.0)
+}
+
+/// Exact `2.1 * capped_stat_gain` (at `stat_cap`, default `LEGEND_STAT_CAP = 3000`) for one lesson
+/// earning `raw_gain` raw points with optional `equal_all_three` overflow split past `clear_score`.
+fn lesson_stat_eval_gain(
+    stats: [f64; 3],
+    growth_mult: [f64; 3],
+    stat_cap: f64,
+    trained: usize,
+    clear_score: i64,
+    overflow_split: bool,
+    raw_gain: i64,
+) -> f64 {
+    let raw = raw_gain.max(0);
+    let overflow = if overflow_split {
+        (raw - clear_score.max(0)).max(0)
+    } else {
+        0
+    };
+    let share = overflow / 3;
+    let cap = stat_cap.max(1.0);
+    let mut capped_gain = 0.0;
+    for i in 0..3 {
+        let base = if i == trained.min(2) {
+            raw - overflow + share
+        } else {
+            share
+        };
+        let g = (base as f64) * growth_mult[i].max(0.0);
+        let before = stats[i].clamp(0.0, cap);
+        let after = (stats[i] + g).clamp(0.0, cap);
+        capped_gain += (after - before).max(0.0);
+    }
+    2.1 * capped_gain
+}
+
+fn default_lesson_targets_for_week(week: i32, midterm_week: i32) -> (i64, i64) {
+    if week <= 3 {
+        (60, 120)
+    } else if week <= 5 {
+        (110, 220)
+    } else if week <= midterm_week {
+        (200, 350)
+    } else if week <= 13 {
+        (300, 550)
+    } else if week <= 15 {
+        (380, 680)
+    } else {
+        (455, 800)
+    }
+}
+
+/// Build a unified `E[Eval]` [`BattleUtility`] for a produce lesson using exact capped stat gain
+/// (`2.1 * capped_stat_gain` at `LEGEND_STAT_CAP = 3000`, zero marginal value for overkill past
+/// `perfect_score`), piecewise HP continuation value, and true `E[Eval]` drink carry-over pricing.
+#[allow(clippy::too_many_arguments)]
+pub fn battle_utility_for_lesson(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    max_stamina: i32,
+    rests_left: i32,
+    clear_score: Option<i64>,
+    perfect_score: Option<i64>,
+    stats: Option<[f64; 3]>,
+    growth_mult: Option<[f64; 3]>,
+    stat_cap: Option<i32>,
+    lesson_stat: Option<usize>,
+    overflow_split: bool,
+) -> BattleUtility {
+    let tw = total_weeks.max(2);
+    let mw = midterm_week.clamp(2, tw - 1);
+    let (def_c, def_p) = default_lesson_targets_for_week(week, mw);
+    let c = clear_score.filter(|&v| v > 0).unwrap_or(def_c);
+    let p = perfect_score.filter(|&v| v > 0).unwrap_or(def_p.max(c));
+    let cur_stats = stats.unwrap_or([0.0, 0.0, 0.0]);
+    let growth = growth_mult.unwrap_or([1.0, 1.0, 1.0]);
+    let cap = stat_cap.unwrap_or(LEGEND_STAT_CAP).max(1) as f64;
+    let trained = lesson_stat.unwrap_or(0).min(2);
+
+    let eval_delta_clear =
+        lesson_stat_eval_gain(cur_stats, growth, cap, trained, c, overflow_split, c);
+    let eval_delta_perfect =
+        lesson_stat_eval_gain(cur_stats, growth, cap, trained, c, overflow_split, p);
+    let fail_half_eval =
+        lesson_stat_eval_gain(cur_stats, growth, cap, trained, c, false, (c / 2).max(1));
+    let eval_fail_slope = if c > 0 {
+        fail_half_eval / c as f64
+    } else {
+        1.05
+    };
+    let (hp_free_cap, hp_eval_below_cap, hp_eval_above_cap) =
+        lesson_hp_continuation(week, tw, mw, max_stamina, rests_left);
+    // Realistic E[Eval] fallback per bottle when `drink_values` forecast is unavailable.
+    let default_drink_eval = if week > mw { 260.0 } else { 180.0 };
+
+    let lesson_eval = gk_exam::state::LessonUtility {
+        eval_delta_clear,
+        eval_delta_perfect,
+        eval_fail_slope,
+        hp_free_cap,
+        hp_eval_below_cap,
+        hp_eval_above_cap,
+        default_drink_eval,
+        drink_exam_values: Vec::new(),
+        refill_values: Vec::new(),
+        drink_capacity: DEFAULT_MAX_DRINK_SLOTS,
+    };
+    BattleUtility {
+        hp_weight: hp_eval_below_cap,
+        drink_weight: default_drink_eval,
+        drink_values: None,
+        score_curve: ScoreCurve::Linear,
+        clear_bonus: eval_delta_perfect,
+        lesson_eval: Some(lesson_eval),
+    }
+}
+
+/// Build a rival-aware multi-tier [`BattleUtility`] for W10 Midterm or W18 Final Exam in `E[Eval]`.
+pub fn battle_utility_for_exam(
+    week: i32,
+    total_weeks: i32,
+    rivals: &[(i64, i64)],
+    fail_score: i64,
+    clear_bonus: Option<f64>,
+) -> BattleUtility {
+    let tw = total_weeks.max(2);
+    if week >= tw {
+        let score_curve = if !rivals.is_empty() {
+            ScoreCurve::legend_final_for_rivals(rivals)
+        } else if fail_score > 0 {
+            let r3 = fail_score;
+            let r2 = ((r3 as f64) * 1.90).round() as i64;
+            let r1 = ((r3 as f64) * 2.90).round() as i64;
+            ScoreCurve::legend_final_with_thresholds(r3, r2, r1)
+        } else {
+            ScoreCurve::legend_final()
+        };
+        return BattleUtility {
+            hp_weight: 0.0,
+            drink_weight: 0.0,
+            drink_values: None,
+            score_curve,
+            clear_bonus: clear_bonus.unwrap_or(0.0),
+            lesson_eval: None,
+        };
+    }
+    let score_curve = if !rivals.is_empty() {
+        ScoreCurve::legend_midterm_for_rivals(
+            rivals,
+            gk_exam::state::LEGEND_MIDTERM_PASS_CONTINUATION,
+        )
+    } else {
+        ScoreCurve::legend_midterm(fail_score.max(0))
+    };
+    // Pass continuation + 1st/2nd/3rd stat bonuses are embedded inside `score_curve` whenever
+    // rivals or a positive `fail_score` are provided; avoid double-counting via `clear_bonus`.
+    let default_clear = if !rivals.is_empty() || fail_score > 0 {
+        0.0
+    } else {
+        504.0
+    };
+    BattleUtility {
+        hp_weight: 0.0,
+        drink_weight: 0.0,
+        drink_values: None,
+        score_curve,
+        clear_bonus: clear_bonus.unwrap_or(default_clear),
+        lesson_eval: None,
+    }
+}
+
 /// Build a week-aware [`BattleUtility`] for produce lessons, W10 Midterm, or W18 Final exams.
 #[allow(clippy::too_many_arguments)]
 // POLICY[PICK-07] See docs/decision-policy.md.
@@ -2875,44 +3240,24 @@ pub fn battle_utility_for_week(
     fail_score: i64,
     clear_bonus: Option<f64>,
 ) -> BattleUtility {
-    let tw = total_weeks.max(2);
+    let _ = stamina;
     if is_lesson {
-        // Surviving HP is not priced in lessons. At `marginal_hp_eval` (4–50 評価値 / HP) the lesson search kept
-        // HP instead of reaching PERFECT (W16 misses ended with 12–23 HP that the +70 % pre-final heal makes
-        // worthless); おでかけ / 休む buy HP back cheaper. 150 CRN runs per preset (seed 1000, `t3/stat-balance`):
-        // 0 beat `marginal_hp_eval` by +233 ± 155 (default) and +298 ± 193 (agitato-live), half of it by −42 / +108,
-        // and pricing the HP left at the next week's value by −93 / −31. The schedule still prices HP.
-        let _ = (midterm_week, rests_left, stamina, max_stamina);
-        let hp_weight = 0.0;
-        return BattleUtility {
-            hp_weight,
-            drink_weight: 200.0,
-            drink_values: None,
-            score_curve: ScoreCurve::Linear,
-            clear_bonus: clear_bonus.unwrap_or(0.0),
-        };
+        return battle_utility_for_lesson(
+            week,
+            total_weeks,
+            midterm_week,
+            max_stamina,
+            rests_left,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            true,
+        );
     }
-    if week >= tw {
-        return BattleUtility {
-            hp_weight: 0.0,
-            drink_weight: 0.0,
-            drink_values: None,
-            score_curve: ScoreCurve::legend_final(),
-            clear_bonus: clear_bonus.unwrap_or(1700.0),
-        };
-    }
-    // Midterm: score curve + clear bonus only. `produce_sim --compare-hp-opt` ablations
-    // (150 CRN runs, default and agitato-live presets) showed that pricing surviving HP
-    // (`marginal_hp_eval`, ~20-34 評価値/HP) and unused drinks (160) here made the search
-    // hoard them: Midterm score fell ~4.5k, pass rate 87% -> 72%, net about -1000 評価値.
-    // Zeroing both matched "no BattleUtility at Midterm" within noise.
-    BattleUtility {
-        hp_weight: 0.0,
-        drink_weight: 0.0,
-        drink_values: None,
-        score_curve: ScoreCurve::legend_midterm(fail_score.max(0)),
-        clear_bonus: clear_bonus.unwrap_or(504.0),
-    }
+    battle_utility_for_exam(week, total_weeks, &[], fail_score, clear_bonus)
 }
 
 // ───────────────────────────── stat value planner ─────────────────────────────
@@ -3437,21 +3782,17 @@ pub(crate) fn calibrate_exam_k_with_extra_draw(
     let search_rollouts = input.search_rollouts;
     let workers = input.workers.clamp(1, deals);
     let total_weeks = master.total_weeks() as i32;
-    let midterm_week = master.midterm_week() as i32;
     let exam_week_i = exam.week as i32;
     let fail_score = exam
         .rivals
         .get(exam.rank_threshold.saturating_sub(1) as usize)
         .map(|r| r.max as i64)
         .unwrap_or(0);
-    let exam_utility = battle_utility_for_week(
+    let rival_bands = exam_rival_bands(&exam, 1.0);
+    let exam_utility = battle_utility_for_exam(
         exam_week_i,
         total_weeks,
-        midterm_week,
-        false,
-        exam_hp,
-        max_hp,
-        0,
+        &rival_bands,
         fail_score,
         None,
     );

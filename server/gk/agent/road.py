@@ -30,10 +30,11 @@ import re
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import Mapping
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
@@ -4331,15 +4332,85 @@ def tile_answers(pre: sim.State, action: int, tapped: list) -> tuple:
                  for k in tapped)
 
 
-def start_choice(m: Mirror, a: int, budget: float, goal: float | None, objective: str) -> asyncio.Task | None:
+SEMIFAST_ROLLOUTS = 16
+STANDARD_ROLLOUTS = 64
+
+
+def is_final_exam_battle(
+    battle_spec: Mapping[str, Any] | None,
+    stage_key: str | None = None,
+    *,
+    is_lesson: bool = False,
+) -> bool:
+    """Return True when this battle is the W18 / final produce exam (`final_exam` / `week == total_weeks`)."""
+    if is_lesson:
+        return False
+    if stage_key == "produce-final":
+        return True
+    if not isinstance(battle_spec, Mapping):
+        return False
+    kind = str(battle_spec.get("kind") or "").strip().lower()
+    if kind in ("final", "final_exam"):
+        return True
+    week = battle_spec.get("week")
+    total_weeks = battle_spec.get("total_weeks") or 18
+    if week is not None:
+        try:
+            return int(week) >= int(total_weeks)
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def battle_search_rollouts(
+    r: Run | None,
+    battle_spec: Mapping[str, Any] | None,
+    *,
+    is_lesson: bool = False,
+    stage_key: str | None = None,
+) -> int | None:
+    """Resolve per-decision `max_rollouts` for `play_battle`.
+
+    Under `semifast` (`r.args["effort"]` or `GK_TERMINAL_EFFORT=semifast`), bumps W18 Final Exam
+    (`final_exam` / `week == total_weeks`) to `standard` (`r=64`) while keeping lessons and
+    Midterm fast (`r=16`). Outside `semifast`, returns `None` (time-budgeted search) unless
+    `r.args["max_rollouts"]` explicitly sets a positive rollout cap.
+    """
+    args = getattr(r, "args", None) or {}
+    explicit = args.get("max_rollouts")
+    if explicit is not None and str(explicit).strip() != "":
+        try:
+            val = int(explicit)
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    effort = str(args.get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
+    if effort == "semifast":
+        if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson):
+            return STANDARD_ROLLOUTS
+        return SEMIFAST_ROLLOUTS
+    return None
+
+
+def start_choice(
+    m: Mirror,
+    a: int,
+    budget: float,
+    goal: float | None,
+    objective: str,
+    *,
+    max_rollouts: int | None = None,
+) -> asyncio.Task | None:
     """decide_choice's race, started from the mirror before the play is tapped: the mirror does not change
     until the play has landed, so the race is the one decide_choice would run then, and it runs while the
     taps land (~1.5–2.5 s) instead of after. None for SKIP."""
     if a == sim.REST or sim.is_drink_action(a):
         return None
     pre = m.s.copy()
+    kw = {"max_rollouts": max_rollouts} if max_rollouts is not None else {}
     return asyncio.create_task(asyncio.to_thread(
-        lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective)))
+        lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective, **kw)))
 
 
 async def settle_task(task: asyncio.Task | None, wait: bool = False) -> None:
@@ -4355,7 +4426,8 @@ async def settle_task(task: asyncio.Task | None, wait: bool = False) -> None:
 
 
 async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float, goal: float | None,
-                        objective: str, job: asyncio.Task | None = None) -> tuple:
+                        objective: str, job: asyncio.Task | None = None,
+                        *, max_rollouts: int | None = None) -> tuple:
     """Before the mirror plays `a`: if the play meets a choice point with more than one answer (e.g. the P
     item 「アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製」), race every answer from the
     pre-play state with `budget` seconds each (search.evaluate_choices) and log 「copy: X (values …)」. The
@@ -4368,7 +4440,7 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
     pre = m.s.copy()
     with clock(r).span("think"), clock(r).phase("choice"):
         if job is None:
-            job = start_choice(m, a, budget, goal, objective)
+            job = start_choice(m, a, budget, goal, objective, max_rollouts=max_rollouts)
         rows = await job
     if not rows:
         return forced
@@ -5666,6 +5738,99 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     return True
 
 
+def _sync_drink_exam_cfg(exam: dict, config: dict, names: list[str]) -> dict:
+    """Update a lesson's `drink_exam_cfg` to match the live pile-scanned `config` deck, items,
+    and per-copy `custom_instances` (preventing stale index `ValueError` after W9 training)."""
+    inst_map = copy.deepcopy(config.get("custom_instances") or {})
+    inst_names = {
+        row["name"]
+        for row in inst_map.values()
+        if isinstance(row, dict) and row.get("name")
+    }
+    merged_custom = {
+        k: v
+        for k, v in {**exam.get("custom", {}), **config.get("custom", {})}.items()
+        if k not in inst_names
+    }
+    exam.pop("rules", None)
+    exam.update(deck=config["deck"], drinks=names, items=config["items"], custom=merged_custom)
+    if inst_map:
+        exam["custom_instances"] = inst_map
+    else:
+        exam.pop("custom_instances", None)
+    return exam
+
+
+def _enrich_battle_utility(
+    battle_spec: dict | None,
+    s: sim.State,
+    *,
+    is_lesson: bool,
+) -> dict | None:
+    """Upgrade `battle_spec['battle_utility']` with live lesson `E[Eval]` targets/stats or
+    exact rival-scaled multi-tier exam rank cliffs before attaching it to `s`."""
+    from gk.exam import produce_pick
+
+    if not isinstance(battle_spec, dict):
+        return None
+    utility = battle_spec.get("battle_utility")
+    if not isinstance(utility, dict):
+        return None
+    try:
+        week = int(battle_spec.get("week") or (18 if battle_spec.get("kind") == "final" else 10 if not is_lesson else 12))
+        total_weeks = int(battle_spec.get("total_weeks") or produce_pick.LEGEND_TOTAL_WEEKS)
+        midterm_week = int(battle_spec.get("midterm_week") or produce_pick.LEGEND_MIDTERM_WEEK)
+        if is_lesson:
+            exam_cfg = battle_spec.get("drink_exam_cfg")
+            stats = (
+                exam_cfg.get("stats")
+                if isinstance(exam_cfg, Mapping) and exam_cfg.get("stats")
+                else battle_spec.get("stats")
+            )
+            growth_pct = (
+                exam_cfg.get("growth_pct")
+                if isinstance(exam_cfg, Mapping) and exam_cfg.get("growth_pct")
+                else battle_spec.get("growth_pct")
+            )
+            growth_mult = None
+            if isinstance(growth_pct, Mapping):
+                growth_mult = {k: 1.0 + float(growth_pct.get(k, 0.0) or 0.0) / 100.0 for k in produce_pick.TYPES}
+            enriched = produce_pick.battle_utility_for_week(
+                week,
+                is_lesson=True,
+                stamina=int(s.stamina),
+                max_stamina=int(s.max_stamina),
+                clear_score=int(s.clear_score) if s.clear_score is not None else battle_spec.get("clear_score"),
+                perfect_score=int(s.perfect_score) if s.perfect_score is not None else battle_spec.get("perfect_score"),
+                stats=stats,
+                growth_mult=growth_mult,
+                lesson_stat=battle_spec.get("turn_type"),
+                total_weeks=total_weeks,
+                midterm_week=midterm_week,
+            )
+            if "drink_values" in utility:
+                enriched["drink_values"] = list(utility["drink_values"])
+            battle_spec["battle_utility"] = enriched
+            return enriched
+        if battle_spec.get("rivals"):
+            fail_score = int(battle_spec.get("pass_target_score") or utility.get("fail_score") or 0)
+            enriched = produce_pick.battle_utility_for_week(
+                week,
+                is_lesson=False,
+                stamina=int(s.stamina),
+                max_stamina=int(s.max_stamina),
+                fail_score=fail_score,
+                rivals=battle_spec["rivals"],
+                total_weeks=total_weeks,
+                midterm_week=midterm_week,
+            )
+            battle_spec["battle_utility"] = enriched
+            return enriched
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+        pass
+    return utility
+
+
 async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.State) -> None:
     """Value the actual remaining inventory once, after the piles and any trace resume."""
     from gk.exam import produce_pick
@@ -5675,8 +5840,7 @@ async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.
     names = [d.name for d in s.drinks if d is not None]
     if not exam or not isinstance(utility, dict) or not names:
         return
-    exam.update(deck=config["deck"], drinks=names, items=config["items"],
-                custom={**exam.get("custom", {}), **config.get("custom", {})})
+    _sync_drink_exam_cfg(exam, config, names)
     try:
         reserve = await asyncio.to_thread(produce_pick.drink_reserve, exam)
         if reserve["drinks"] != names or len(reserve["drink_values"]) != len(names):
@@ -5688,6 +5852,11 @@ async def _lesson_drink_reserve(r: Run, battle_spec: dict, config: dict, s: sim.
     # A replay keeps holes at consumed slots. Mirror.play_drink never compacts the list.
     values = iter(reserve["drink_values"])
     utility["drink_values"] = [next(values) if d is not None else 0.0 for d in s.drinks]
+    if isinstance(utility.get("lesson_eval"), dict) and len(reserve.get("exam_values") or ()) == len(names):
+        ex_iter = iter(reserve["exam_values"])
+        utility["lesson_eval"]["drink_exam_values"] = [next(ex_iter) if d is not None else 0.0 for d in s.drinks]
+        utility["lesson_eval"]["refill_values"] = list(reserve.get("refill_values") or [])
+        utility["lesson_eval"]["drink_capacity"] = int(reserve.get("capacity") or 3)
     battle_spec["drink_reserve"] = config["drink_reserve"] = reserve
     await r.step(f"drink forecast: {json.dumps(reserve, ensure_ascii=False)}")
 
@@ -6189,6 +6358,8 @@ async def play_battle(
     last_st, last_st_turn = st, m.s.turn
     if hud.get("lesson_dial"):
         m.s.score = hud["score"]
+    if battle_spec:
+        _enrich_battle_utility(battle_spec, m.s, is_lesson=is_lesson)
     if is_lesson and battle_spec:
         await _lesson_drink_reserve(r, battle_spec, config, m.s)
         if "drink_reserve" in config:
@@ -6199,11 +6370,20 @@ async def play_battle(
         config["battle_utility"] = dict(utility)
         save_stage(r, {"battle_utility": config["battle_utility"]})
         drink_value = utility.get("drink_values", utility.get("drink_weight", 0))
-        await r.step(
-            f"battle utility {utility.get('kind')}: hp {float(utility.get('hp_weight') or 0):.1f}/HP, "
-            f"drink {drink_value}, clear +{float(utility.get('clear_bonus') or 0):.0f}"
-            + (f", fail < {int(utility['fail_score']):,}" if utility.get("fail_score") else "")
-        )
+        le = utility.get("lesson_eval")
+        if isinstance(le, Mapping):
+            await r.step(
+                f"battle utility {utility.get('kind')} (E[Eval]): clear +{float(le.get('eval_delta_clear') or 0):.0f}, "
+                f"perfect +{float(le.get('eval_delta_perfect') or 0):.0f}, "
+                f"hp {float(le.get('hp_eval_below_cap') or 0):.1f}/{float(le.get('hp_eval_above_cap') or 0):.1f} "
+                f"(cap {int(le.get('hp_free_cap') or 0)}), drink {drink_value}"
+            )
+        else:
+            await r.step(
+                f"battle utility {utility.get('kind')}: hp {float(utility.get('hp_weight') or 0):.1f}/HP, "
+                f"drink {drink_value}, clear +{float(utility.get('clear_bonus') or 0):.0f}"
+                + (f", fail < {int(utility['fail_score']):,}" if utility.get("fail_score") else "")
+            )
     feed_source = "produce" if (is_lesson or drinks is not None or guard is not None) else "road"
     feed = LiveFeed(feed_source, config, stg, idol=r.args.get("idol"), stage_no=getattr(r, "road_stage", None),
                     send=r.service.send)  # the console's live assist (docs/architecture.md, Exam live feed)
@@ -6221,10 +6401,18 @@ async def play_battle(
     deal = await attach_deal(r, m, deck, [n for n, _ in hud["hand"]], now == 1 and not resumed)
     await feed.emit(feed.start, m.s)
     log.info("timing battle setup: %s", clock(r).line())
+    search_max_rollouts = battle_search_rollouts(r, battle_spec, is_lesson=is_lesson, stage_key=stage_key)
+    if search_max_rollouts is not None:
+        config["search_max_rollouts"] = search_max_rollouts
+        if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson) and search_max_rollouts == STANDARD_ROLLOUTS:
+            await r.step(f"battle search effort: W18 final exam bumped semifast -> standard (r={search_max_rollouts})")
+        else:
+            await r.step(f"battle search effort: max_rollouts={search_max_rollouts}")
+    eval_rollout_kw = {"max_rollouts": search_max_rollouts} if search_max_rollouts is not None else {}
     if old := getattr(r, "road_ahead", None):  # a search ahead left by a battle that failed mid-way
         await old.drop()
     ahead = r.road_ahead = Ahead(
-        lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o, solver=known_solver_for(st_))
+        lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o, solver=known_solver_for(st_), **eval_rollout_kw)
     )
     params = (budget, goal, objective)
     dry = None  # the guess's key at a turn change without the list: counted, not searched
@@ -6576,7 +6764,7 @@ async def play_battle(
                     if stats is None:
                         stats = await asyncio.to_thread(
                             lambda: search.evaluate(m.s, budget, target=goal, objective=objective,
-                                                    solver=known_solver_for(m.s))
+                                                    solver=known_solver_for(m.s), **eval_rollout_kw)
                         )
                         log.info("ahead: T%d searched now, %d rollouts", m.s.turn, rollouts(stats))
                     else:
@@ -6656,7 +6844,7 @@ async def play_battle(
             verified_slots.clear()
             continue
         sig = ([n for n, _ in hand], hud["turns_left"])
-        choice = start_choice(m, a, budget, goal, objective)  # raced while the taps land (decide_choice)
+        choice = start_choice(m, a, budget, goal, objective, max_rollouts=search_max_rollouts)  # raced while the taps land (decide_choice)
         lifts: list[list] = []  # per select tap: [x, the title read, lift_verdict] (the trace's `lifts`)
         verified = False  # the selected card's title read as the card meant before the playing tap
         refusal_why: str | None = None
@@ -6882,7 +7070,7 @@ async def play_battle(
             a = sim.REST
         misses = stale_reads = 0
         before = trace_state(m.s)
-        forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice)
+        forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice, max_rollouts=search_max_rollouts)
         check = (m.s.copy(), a)
         sure = verified
         m.s.forced, m.s.chosen = forced, ()

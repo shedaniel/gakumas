@@ -286,8 +286,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         &w8_none,
         3,
         &[
-            (3, &[11961, 9404], 0, 4667098380810321920),
-            (1, &[8679, 10892], 0, 4666605249845264384),
+            (3, &[12380, 8953], 0, 4667089584717299712),
+            (1, &[7972, 10225], 0, 4666227567601123328),
             (2, &[4425, 4497], 0, 4661626936072601600),
             (0, &[4052, 4123], 0, 4661206922630791168),
         ],
@@ -303,14 +303,14 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     assert_report_sig(
         "W13 none",
         &w13_none,
-        3,
+        1,
         &[
-            (3, &[11719, 10517], 0, 4667337799467270144),
-            (1, &[11475, 10635], 0, 4667303164850995200),
-            (4, &[11158, 10882], 0, 4667283923397509120),
-            (5, &[9755, 10857], 0, 4666891397746393088),
-            (2, &[10215, 10327], 0, 4666872156292907008),
-            (0, &[10090, 10437], 0, 4666868033124302848),
+            (1, &[12363, 12547], 0, 4668072822990438400),
+            (4, &[12393, 11066], 0, 4667673975147462656),
+            (5, &[11937, 10455], 0, 4667380680420753408),
+            (2, &[10186, 11749], 0, 4667255061217280000),
+            (3, &[10767, 10838], 0, 4667164351507988480),
+            (0, &[10074, 11179], 0, 4667067594484744192),
         ],
     );
 
@@ -347,8 +347,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
             &w8_m,
             3,
             &[
-                (3, &[9579, 9373], 0, 4666435100420866048),
-                (1, &[8754, 8735], 0, 4666032954043006976),
+                (3, &[7949, 10110], 0, 4666189634449965056),
+                (1, &[8845, 8735], 0, 4666057967932538880),
                 (2, &[4457, 4588], 0, 4661694556037709824),
                 (0, &[4090, 4187], 0, 4661272343572643840),
             ],
@@ -363,14 +363,14 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         assert_report_sig(
             "W13 model",
             &w13_m,
-            4,
+            2,
             &[
+                (2, &[11715, 12088], 0, 4667768533147451392),
                 (4, &[12153, 10861], 0, 4667551654478872576),
-                (1, &[12785, 10004], 0, 4667489806949810176),
-                (2, &[12002, 10776], 0, 4667486783292833792),
-                (5, &[11863, 10904], 0, 4667483759635857408),
-                (3, &[11863, 10763], 0, 4667445001850978304),
-                (0, &[9967, 10530], 0, 4666859786787094528),
+                (3, &[11068, 10763], 0, 4667226473914957824),
+                (5, &[11068, 10636], 0, 4667191564420775936),
+                (1, &[11038, 10004], 0, 4667009595246379008),
+                (0, &[10018, 10530], 0, 4666873805560348672),
             ],
         );
 
@@ -438,11 +438,11 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         drink_reserve(&dr_spec, &env.cards, &env.drinks, Some(&env.master), dr_opts, None).unwrap();
     assert_eq!(
         dr_none.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        vec![4597660522445005499, 4597660522445005499, 4602979059147804944]
+        vec![4602588747180099499, 4602588747180099499, 4607722850755301867]
     );
     assert_eq!(
         dr_none.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        vec![0, 0, 4596077560790266048]
+        vec![0, 0, 4600926637442623079]
     );
     if let Some(m) = model.as_ref() {
         let dr_m = drink_reserve(
@@ -456,11 +456,11 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         .unwrap();
         assert_eq!(
             dr_m.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            vec![4591183917266596506, 4591183917266596506, 4601177619296856745]
+            vec![4596013491724138581, 4596013491724138581, 4606056518893174783]
         );
         assert_eq!(
             dr_m.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            vec![0, 0, 4596640510743687356]
+            vec![0, 0, 4601517734893715455]
         );
     }
 
@@ -468,18 +468,18 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
     let expected = [
         (
             "センス",
-            (8014, (7907, 3), (13836, 6), [1829, 574, 901], 25usize),
+            (3748, (3276, 6), (0, 6), [725, 339, 378], 17usize),
             (8202, (15230, 2), (13796, 6), [1674, 545, 866], 24usize),
         ),
         (
             "ロジック",
-            (9162, (17034, 2), (28728, 6), [1882, 580, 905], 23usize),
-            (8052, (9359, 3), (19720, 6), [1729, 574, 901], 22usize),
+            (10207, (15647, 2), (37458, 6), [2280, 621, 954], 23usize),
+            (10450, (13599, 3), (40215, 6), [2347, 670, 1012], 23usize),
         ),
         (
             "アノマリー",
-            (10280, (10479, 3), (25577, 6), [2413, 717, 1041], 24usize),
-            (5568, (6423, 3), (3049, 6), [865, 584, 845], 21usize),
+            (8910, (19659, 2), (16603, 6), [1524, 801, 908], 23usize),
+            (5077, (7061, 3), (6067, 6), [1193, 500, 312], 23usize),
         ),
     ];
 
@@ -586,17 +586,17 @@ fn inner_policy_screen_and_fast_inner_determinism_all_plans_and_speedup() {
     };
     let t_full = Instant::now();
     let (r_full, rows_full) =
-        measure_inner_policy_run_rows(&env, &bench_cfg, None, 42, InnerPolicy::Full).unwrap();
+        measure_inner_policy_run_rows(&env, &bench_cfg, None, 107, InnerPolicy::Full).unwrap();
     let d_full = t_full.elapsed();
 
     let t_fast = Instant::now();
     let (r_fast, rows_fast) =
-        measure_inner_policy_run_rows(&env, &bench_cfg, None, 42, InnerPolicy::FastInner).unwrap();
+        measure_inner_policy_run_rows(&env, &bench_cfg, None, 107, InnerPolicy::FastInner).unwrap();
     let d_fast = t_fast.elapsed();
 
     let t_screen = Instant::now();
     let (r_screen, rows_screen) =
-        measure_inner_policy_run_rows(&env, &bench_cfg, None, 42, InnerPolicy::Screen).unwrap();
+        measure_inner_policy_run_rows(&env, &bench_cfg, None, 107, InnerPolicy::Screen).unwrap();
     let d_screen = t_screen.elapsed();
 
     eprintln!(

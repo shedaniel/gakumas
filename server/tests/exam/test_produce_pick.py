@@ -268,12 +268,32 @@ def test_drink_reserve_preserves_rust_slot_values_through_state_copy():
     assert result["offer_weeks"] == [14, 16]
     assert len(result["drink_values"]) == len(names)
     assert all(0 <= v <= raw for v, raw in zip(result["drink_values"], result["exam_values"]))
-    utility = produce_pick.battle_utility_for_week(14, is_lesson=True, stamina=25, max_stamina=36)
+    utility = produce_pick.battle_utility_for_week(
+        14, is_lesson=True, stamina=25, max_stamina=36, clear_score=380, perfect_score=680,
+    )
+    assert utility["lesson_eval"]["eval_delta_perfect"] > utility["lesson_eval"]["eval_delta_clear"] > 0
     utility["drink_values"] = result["drink_values"]
     s = sim.new_state([], [1.0] * 8, 25, random.Random(0), start=False, is_lesson=True,
                       drinks=[sim.load_drinks()[n] for n in names])
     sim.set_battle_utility(s, utility)
-    assert sim.battle_utility(s.copy())["drink_values"] == result["drink_values"]
+    copied = sim.battle_utility(s.copy())
+    assert copied["drink_values"] == result["drink_values"]
+    assert copied["lesson_eval"] == utility["lesson_eval"]
+
+    # Multi-tier Final Exam rival cliffs round-trip cleanly through PyExam
+    final_util = produce_pick.battle_utility_for_week(
+        18,
+        is_lesson=False,
+        stamina=36,
+        max_stamina=36,
+        rivals=[{"min": 320_000, "max": 376_000}, {"min": 208_000, "max": 248_000}, {"min": 78_000, "max": 176_000}],
+    )
+    assert final_util["kind"] == "final"
+    assert final_util["clear_bonus"] == 0.0
+    assert len(final_util["segments"]) > 5
+    sf = sim.new_state([], [1.0] * 12, 36, random.Random(0), start=False, is_lesson=False)
+    sim.set_battle_utility(sf, final_util)
+    assert sim.battle_utility(sf.copy())["segments"] == final_util["segments"]
 
 
 def test_rank_drink_picks_empty_slot_and_speed():

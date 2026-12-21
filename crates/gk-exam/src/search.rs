@@ -598,16 +598,61 @@ pub fn lesson_effective_end_hp(s: &State) -> i32 {
 fn lesson_drink_reserve(s: &State) -> Option<f64> {
     let u = s.utility()?;
     let values = u.drink_values.as_ref()?;
-    Some(s.drinks.iter().enumerate().filter(|(_, d)| d.is_some())
-        .map(|(i, _)| values.get(i).copied().unwrap_or(u.drink_weight))
-        .sum())
+    Some(
+        s.drinks
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.is_some())
+            .map(|(i, _)| values.get(i).copied().unwrap_or(u.drink_weight))
+            .sum(),
+    )
+}
+
+/// Exact `E[Eval]` continuation value of all surviving P-drinks in a unified `LessonUtility`.
+#[inline]
+fn lesson_drink_eval(s: &State, le: &crate::state::LessonUtility) -> f64 {
+    let values = s.utility().and_then(|u| u.drink_values.as_deref());
+    le.eval_drinks(&s.drinks, values)
 }
 
 // POLICY[BATTLE-04] Smooth progress toward the cap and reward held resources.
-/// Lesson interior heuristic value: preserves smooth score-progress gradients below `perfect_score`
-/// (avoiding saturation from large `v`) while rewarding remaining HP and unused P-drinks.
+/// Lesson interior heuristic value: in unified `E[Eval]` mode (`u.lesson_eval`), maps projected
+/// lesson score (capped smoothly at `perfect_score` with zero marginal value for overkill),
+/// piecewise surviving HP continuation value, and per-slot drink continuation value into a single
+/// common `評価値` unit so interior rollouts spend drinks only when CLEAR/PERFECT gain exceeds
+/// the drink's carry-over value.
 #[inline]
 fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
+    if let Some(le) = s.utility().and_then(|u| u.lesson_eval.as_ref()) {
+        let cap = s.perfect_score.or(s.clear_score);
+        let est = match cap {
+            Some(p) => {
+                let p_f = p as f64;
+                if s.score >= p {
+                    p_f
+                } else {
+                    let gap = (p_f - s.score as f64).max(0.0);
+                    let fut = if v <= 0.0 {
+                        v
+                    } else if v <= 0.85 * gap {
+                        v
+                    } else {
+                        let over = v - 0.85 * gap;
+                        0.85 * gap + 0.15 * gap * (over / (over + 0.30 * gap.max(1.0)))
+                    };
+                    (s.score as f64 + fut).clamp(0.0, p_f)
+                }
+            }
+            None => (s.score as f64 + v).max(0.0),
+        };
+        let end_hp = lesson_effective_end_hp(s);
+        let hp_tie = 1e-3 * (end_hp as f64 / (s.max_stamina.max(end_hp) as f64 + 1.0));
+        return le.eval_score_interior(est, s.clear_score, s.perfect_score)
+            + le.eval_hp(end_hp)
+            + lesson_drink_eval(s, le)
+            + hp_tie
+            + 1e-4 * rem_drinks as f64;
+    }
     let reserve = lesson_drink_reserve(s);
     let cap = s.perfect_score.or_else(|| reserve.and(s.clear_score));
     let est = match cap {
@@ -634,17 +679,37 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
 }
 
 // POLICY[BATTLE-04] Tier and carry preferences value the result beyond raw points.
-/// Terminal utility for produce lessons (`search.lesson_outcome` in Python):
-/// perfect > clear > raw score, rewarding effective post-lesson stamina (including
-/// `+2 HP` per remaining turn after early `PERFECT` completion, capped at `max_stamina`)
-/// and unused P-drinks (which carry over to midterm/final exams).
+/// Terminal utility for produce lessons (`search.lesson_outcome` in Python).
+///
+/// When `u.lesson_eval` is attached (unified `E[Eval]` mode), evaluates exact `評価値`:
+/// `eval_score(score)` (capped at `perfect_score` with 0 marginal value for overkill) +
+/// piecewise surviving HP continuation `eval_hp(effective_end_hp)` + per-slot `E[Eval]`
+/// drink continuation values, plus tiny (`<= 1e-3`) tie-breakers favoring more bottles, higher HP,
+/// and earlier PERFECT with fewer card plays.
 pub fn lesson_outcome(s: &State) -> f64 {
+    let rem_drinks = s.remaining_drinks() as f64;
+    if let Some(le) = s.utility().and_then(|u| u.lesson_eval.as_ref()) {
+        let end_hp = lesson_effective_end_hp(s);
+        let score_eval = le.eval_score(s.score, s.clear_score, s.perfect_score);
+        let hp_eval = le.eval_hp(end_hp);
+        let drink_eval = lesson_drink_eval(s, le);
+        // POLICY[BATTLE-05] Break equal E[Eval] outcomes by retained HP, bottles, timing and play count.
+        let hp_tie = 1e-3 * (end_hp as f64 / (s.max_stamina.max(end_hp) as f64 + 1.0));
+        let drink_tie = 1e-4 * rem_drinks;
+        let perfect_tie = if s.perfect_score.is_some_and(|p| s.score >= p) {
+            let rem_turns = s.max_turns.saturating_sub(s.turn) as f64;
+            let fewer_plays = 1.0 / (2.0 + s.cards_used.max(0) as f64);
+            1e-4 * (rem_turns + fewer_plays) / (s.max_turns as f64 + 1.0)
+        } else {
+            0.0
+        };
+        return score_eval + hp_eval + drink_eval + hp_tie + drink_tie + perfect_tie;
+    }
     let (hp_weight, drink_weight) = match s.utility() {
         Some(u) => (u.hp_weight, u.drink_weight),
         None => (LESSON_HP_WEIGHT, LESSON_DRINK_WEIGHT),
     };
     let goal = s.perfect_score.or(s.clear_score);
-    let rem_drinks = s.remaining_drinks() as f64;
     let reserve = lesson_drink_reserve(s);
     // When a paired exam forecast exists, both sides are in raw lesson stat points.
     // A tier bonus would dwarf the actual benefit of a one-point PERFECT upgrade.
@@ -781,7 +846,12 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
         v += w.perfect_good * pg * s.good.min(left) as f64;
     }
     let rem_drinks = s.remaining_drinks();
-    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0 || (s.is_lesson && u.drink_values.is_some())) {
+    if rem_drinks > 0
+        && !s.utility().is_some_and(|u| {
+            u.drink_weight > 0.0
+                || (s.is_lesson && (u.drink_values.is_some() || u.is_unified_lesson()))
+        })
+    {
         v += W_DRINK_HOLD * rem_drinks as f64;
     }
     if s.is_lesson {
@@ -1623,7 +1693,12 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     }
 
     let rem_drinks = s.remaining_drinks();
-    if rem_drinks > 0 && !s.utility().is_some_and(|u| u.drink_weight > 0.0 || (s.is_lesson && u.drink_values.is_some())) {
+    if rem_drinks > 0
+        && !s.utility().is_some_and(|u| {
+            u.drink_weight > 0.0
+                || (s.is_lesson && (u.drink_values.is_some() || u.is_unified_lesson()))
+        })
+    {
         v += W_DRINK_HOLD * rem_drinks as f64 * avg_m;
     }
     if s.is_lesson {
@@ -1638,20 +1713,22 @@ fn rng_unit_f64<R: ExamRng>(rng: &mut R) -> f64 {
     ((rng.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
 }
 
-// POLICY[BATTLE-06] Prefer non-drinks inside heuristic lesson rollouts.
+// POLICY[BATTLE-06] Legacy non-unified lessons suppress interior drinks; unified E[Eval]
+// lessons allow interior drinks during the late-lesson rescue window (`turns_left <= 3` while
+// still below `perfect_score`), where `lesson_heuristic_value` accurately reflects remaining
+// score and prices every bottle in exact E[Eval] without Turn-1/2 panic burning.
 /// Legal actions available inside interior rollout steps (`playout` / `playout_with_policy`).
-///
-/// In produce lessons (`s.is_lesson`), P-drinks carry over to later exams (midterm/final),
-/// whereas exam-trained rollout policies (`DistillModel`) treat drinks as free to consume.
-/// Filtering `Action::Drink` out of interior rollout steps (while keeping drinks as root
-/// candidates in `evaluate`/`beam_evaluate`) lets root search cleanly compare "spend a drink
-/// now" against "save all drinks" using the lesson objective and each slot’s opportunity cost.
 #[inline]
 fn rollout_actions(s: &State) -> SmallVec<[Action; 10]> {
-    crate::engine::action_list(s, !s.is_lesson)
+    let include_drinks = !s.is_lesson
+        || (s.utility().is_some_and(BattleUtility::is_unified_lesson)
+            && !s.is_lesson_perfect()
+            && s.turns_left() <= 3);
+    crate::engine::action_list(s, include_drinks)
 }
 
-// POLICY[BATTLE-06] Suppress interior drinks in lessons and positive-weight exams.
+// POLICY[BATTLE-06] Suppress interior drinks in qmode distilled rollouts (which output raw
+// exam logits without drink-continuation pricing) and positive-weight exams.
 // Rest is always present on a live turn, so drink filtering can happen before collection.
 #[inline]
 fn rollout_actions_distilled(s: &State) -> SmallVec<[Action; 10]> {
@@ -3130,8 +3207,8 @@ fn eval_model_interior(s: &State, model: &DistillModel, raw: f64) -> f64 {
 #[inline]
 fn rollout_actions_for_policy(s: &State, policy: RolloutPolicy<'_>) -> SmallVec<[Action; 10]> {
     match policy {
-        RolloutPolicy::Heuristic { .. } => rollout_actions(s),
-        RolloutPolicy::Distilled { .. } | RolloutPolicy::Leaf { .. } => rollout_actions_distilled(s),
+        RolloutPolicy::Heuristic { .. } | RolloutPolicy::Leaf { .. } => rollout_actions(s),
+        RolloutPolicy::Distilled { .. } => rollout_actions_distilled(s),
     }
 }
 
@@ -3946,14 +4023,16 @@ fn race_worker(
             // certain. Keep testing near-tied PERFECT lines against hidden draws
             // for up to 32 paired worlds, still respecting the search budget.
             // POLICY[BATTLE-08] Extend close Rest comparisons to 32 rounds when draws are hidden.
+            let is_unified = s.utility().is_some_and(BattleUtility::is_unified_lesson);
             let verify_rest = lesson_mode
                 && s.is_lesson
                 && s.perfect_score.is_some()
-                && s.utility().is_some_and(|u| u.hp_weight == 0.0)
+                && (is_unified || s.utility().is_some_and(|u| u.hp_weight == 0.0))
                 && cands[lead].action == Action::Rest
                 && s.turn < s.max_turns
                 && s.known < s.deck.len()
                 && rounds < 32;
+            let rest_margin = if is_unified { 5.0 } else { 0.1 };
             let alive_len = alive.len();
             let mut keep = Vec::with_capacity(alive_len);
             for &ci in &alive {
@@ -3966,7 +4045,7 @@ fn race_worker(
                             sum_d += ul[k] - up[k];
                         }
                         let m = sum_d / n as f64;
-                        if m > 0.0 && !(verify_rest && m < 0.1) {
+                        if m > 0.0 && !(verify_rest && m < rest_margin) {
                             let mut sum_sq = 0.0;
                             for k in 0..n {
                                 let diff = (ul[k] - up[k]) - m;

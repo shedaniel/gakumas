@@ -518,6 +518,150 @@ fn eval_segments_i64(segments: &[(i64, f64, f64)], score: i64) -> f64 {
     slope * score as f64 + intercept
 }
 
+/// Exact 定期公演『初』 レジェンド Midterm base score-to-評価値 curve (`0..=200k`).
+const LEGEND_MIDTERM_BASE_SEGMENTS: [(i64, f64, f64); 8] = [
+    (10_000, 0.11, 0.0),
+    (20_000, 0.08, 300.0),
+    (30_000, 0.05, 900.0),
+    (40_000, 0.008, 2160.0),
+    (50_000, 0.003, 2360.0),
+    (60_000, 0.002, 2410.0),
+    (200_000, 0.001, 2470.0),
+    (i64::MAX, 0.0, 2670.0),
+];
+
+/// Exact 定期公演『初』 レジェンド Final base score-to-評価値 curve (`0..=2M`).
+const LEGEND_FINAL_BASE_SEGMENTS: [(i64, f64, f64); 5] = [
+    (300_000, 0.015, 0.0),
+    (500_000, 0.01, 1500.0),
+    (600_000, 0.008, 2500.0),
+    (2_000_000, 0.001, 6700.0),
+    (i64::MAX, 0.0, 8700.0),
+];
+
+/// Real 定期公演『初』 レジェンド Final Exam placement cliffs in `評価値` (`rating.rs:70-98`):
+/// - 3rd place: `+500` rank bonus + `+40×3` stats (`2.1 × 120 = +252`) = `+752`
+/// - 2nd place: `+900` rank bonus + `+80×3` stats (`2.1 × 240 = +504`) = `+1,404` (`+652` over 3rd)
+/// - 1st place: `+1,700` rank bonus + `+160×3` stats (`2.1 × 480 = +1,008`) = `+2,708` (`+1,304` over 2nd)
+pub const LEGEND_FINAL_RANK3_EVAL: f64 = 752.0;
+pub const LEGEND_FINAL_RANK2_EVAL: f64 = 1404.0;
+pub const LEGEND_FINAL_RANK1_EVAL: f64 = 2708.0;
+
+/// Real 定期公演『初』 レジェンド Midterm placement stat bonuses (`2.1 × 3 × {20, 40, 80}`)
+/// plus W11–W18 pass continuation value (strictly dominating `0.22 × score` fail).
+pub const LEGEND_MIDTERM_PASS_CONTINUATION: f64 = 4000.0;
+pub const LEGEND_MIDTERM_RANK3_STAT_EVAL: f64 = 126.0;
+pub const LEGEND_MIDTERM_RANK2_STAT_EVAL: f64 = 252.0;
+pub const LEGEND_MIDTERM_RANK1_STAT_EVAL: f64 = 504.0;
+
+/// Default Challenge-boosted (`~2.01×`) Legend Final rival bands `(lo, hi)` for 3rd, 2nd, 1st.
+const DEFAULT_FINAL_RIVAL_BANDS: [(i64, i64); 3] = [
+    (78_000, 176_000),
+    (208_000, 248_000),
+    (322_000, 378_000),
+];
+
+/// Superimpose piecewise-linear / step placement tiers `(lo, hi, delta_eval)` onto `base`.
+///
+/// Each tier adds `0` below `lo`, ramps linearly across `[lo, hi]` when `hi > lo` (exact expected
+/// bonus against a uniform rival on `[lo, hi]`), or jumps sharply at `score >= lo` when `hi <= lo`.
+fn superimpose_rank_tiers(
+    base: &[(i64, f64, f64)],
+    tiers: &[(i64, i64, f64)],
+) -> Vec<(i64, f64, f64)> {
+    if tiers.is_empty() {
+        return base.to_vec();
+    }
+    let mut splits: Vec<i64> = Vec::with_capacity(base.len() + tiers.len() * 2);
+    for &(upper, _, _) in base {
+        if upper < i64::MAX {
+            splits.push(upper);
+        }
+    }
+    for &(lo, hi, delta) in tiers {
+        if delta == 0.0 {
+            continue;
+        }
+        let lo = lo.max(0);
+        let hi = hi.max(lo);
+        if hi > lo {
+            splits.push(lo);
+            splits.push(hi);
+        } else if lo > 0 {
+            splits.push(lo - 1);
+        }
+    }
+    splits.sort_unstable();
+    splits.dedup();
+    splits.push(i64::MAX);
+
+    let mut out: Vec<(i64, f64, f64)> = Vec::with_capacity(splits.len());
+    let mut prev_upper: Option<i64> = None;
+    for upper in splits {
+        // Sample point strictly inside `(prev_upper, upper]` (for integer scores, `prev_upper + 1`
+        // when bounded below, else `upper` when first interval).
+        let sample = match prev_upper {
+            Some(p) => p.saturating_add(1),
+            None => upper.min(0),
+        };
+        // Find base segment covering `sample` (specifically `<= upper`).
+        let (mut slope, mut intercept) = base
+            .iter()
+            .find(|&&(bu, _, _)| sample <= bu)
+            .map(|&(_, s, b)| (s, b))
+            .unwrap_or_else(|| {
+                let &(_, s, b) = base.last().unwrap();
+                (s, b)
+            });
+        for &(lo, hi, delta) in tiers {
+            if delta == 0.0 {
+                continue;
+            }
+            let lo = lo.max(0);
+            let hi = hi.max(lo);
+            if hi > lo {
+                if sample > lo && sample <= hi {
+                    let s = delta / (hi - lo) as f64;
+                    slope += s;
+                    intercept -= s * lo as f64;
+                } else if sample > hi {
+                    intercept += delta;
+                }
+            } else if sample >= lo {
+                intercept += delta;
+            }
+        }
+        if let Some(last) = out.last_mut() {
+            if (last.1 - slope).abs() < 1e-12 && (last.2 - intercept).abs() < 1e-9 {
+                last.0 = upper;
+                prev_upper = Some(upper);
+                continue;
+            }
+        }
+        out.push((upper, slope, intercept));
+        prev_upper = Some(upper);
+    }
+    out
+}
+
+/// Extract `(rank3_band, rank2_band, rank1_band)` from rival `(min, max)` entries (ordered 1st..5th).
+fn extract_top3_bands(rivals: &[(i64, i64)]) -> Option<[(i64, i64); 3]> {
+    if rivals.len() < 3 {
+        return None;
+    }
+    let mut sorted: Vec<(i64, i64)> = rivals
+        .iter()
+        .map(|&(lo, hi)| (lo.max(0), hi.max(lo).max(0)))
+        .collect();
+    sorted.sort_by(|a, b| (b.0 + b.1).cmp(&(a.0 + a.1)));
+    let r1 = sorted[0];
+    let r2 = sorted[1];
+    // 3rd-highest of 5 rivals lies in `[max_min_of_remaining, max_max_of_remaining]`.
+    let r3_lo = sorted[2..].iter().map(|r| r.0).max().unwrap_or(0);
+    let r3_hi = sorted[2..].iter().map(|r| r.1).max().unwrap_or(r3_lo);
+    Some([(r3_lo, r3_hi.max(r3_lo)), r2, r1])
+}
+
 /// Piecewise or linear score-to-評価値 curve used by [`BattleUtility`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum ScoreCurve {
@@ -531,37 +675,174 @@ pub enum ScoreCurve {
 }
 
 impl ScoreCurve {
-    /// Exact 定期公演『初』 レジェンド Midterm score curve (`0..=200k` diminishing returns).
-    pub fn legend_midterm(fail_score: i64) -> Self {
+    /// Exact 定期公演『初』 レジェンド Midterm base score curve without placement cliffs.
+    pub fn legend_midterm_base() -> Self {
         Self::Piecewise {
-            segments: vec![
-                (10_000, 0.11, 0.0),
-                (20_000, 0.08, 300.0),
-                (30_000, 0.05, 900.0),
-                (40_000, 0.008, 2160.0),
-                (50_000, 0.003, 2360.0),
-                (60_000, 0.002, 2410.0),
-                (200_000, 0.001, 2470.0),
-                (i64::MAX, 0.0, 2670.0),
-            ],
-            fail_score,
+            segments: LEGEND_MIDTERM_BASE_SEGMENTS.to_vec(),
+            fail_score: 0,
             fail_slope: 0.22,
         }
     }
 
-    /// Exact 定期公演『初』 レジェンド Final score curve (`0..=2M` diminishing returns).
-    pub fn legend_final() -> Self {
-        Self::Piecewise {
-            segments: vec![
-                (300_000, 0.015, 0.0),
-                (500_000, 0.01, 1500.0),
-                (600_000, 0.008, 2500.0),
-                (2_000_000, 0.001, 6700.0),
-                (i64::MAX, 0.0, 8700.0),
+    /// Exact 定期公演『初』 レジェンド Midterm curve with real pass continuation & 1st/2nd/3rd
+    /// stat bonuses (`+126 / +252 / +504` Eval) when `fail_score > 0`.
+    /// When `fail_score <= 0`, returns the base score-only curve (`0..=2670`).
+    pub fn legend_midterm(fail_score: i64) -> Self {
+        if fail_score <= 0 {
+            return Self::legend_midterm_base();
+        }
+        // Proportional 2nd/1st cutoffs from 3rd-place `fail_score` (matches `produce_hajime_legend.json`
+        // rival ratios: r2 ≈ 1.45× r3_max, r1 ≈ 2.22× r3_max).
+        let r3 = fail_score;
+        let r2 = ((r3 as f64) * 1.45).round() as i64;
+        let r1 = ((r3 as f64) * 2.22).round() as i64;
+        Self::legend_midterm_with_tiers(
+            r3,
+            &[
+                (r3, r3, LEGEND_MIDTERM_PASS_CONTINUATION + LEGEND_MIDTERM_RANK3_STAT_EVAL),
+                (
+                    r2,
+                    r2,
+                    LEGEND_MIDTERM_RANK2_STAT_EVAL - LEGEND_MIDTERM_RANK3_STAT_EVAL,
+                ),
+                (
+                    r1,
+                    r1,
+                    LEGEND_MIDTERM_RANK1_STAT_EVAL - LEGEND_MIDTERM_RANK2_STAT_EVAL,
+                ),
             ],
+        )
+    }
+
+    /// Midterm curve with explicit `fail_score` and placement tiers `(lo, hi, delta_eval)`.
+    pub fn legend_midterm_with_tiers(fail_score: i64, tiers: &[(i64, i64, f64)]) -> Self {
+        Self::Piecewise {
+            segments: superimpose_rank_tiers(&LEGEND_MIDTERM_BASE_SEGMENTS, tiers),
+            fail_score: fail_score.max(0),
+            fail_slope: 0.22,
+        }
+    }
+
+    /// Midterm curve parameterized directly by rival `(min, max)` bands (already scaled by `rival_mult`).
+    pub fn legend_midterm_for_rivals(rivals: &[(i64, i64)], pass_continuation: f64) -> Self {
+        let Some([r3, r2, r1]) = extract_top3_bands(rivals) else {
+            return Self::legend_midterm_base();
+        };
+        let pass_base = pass_continuation.max(0.0);
+        // Below `r3.0`, guaranteed fail (`0.22 * score`). Across `[r3.0, r3.1]`, linear ramp from
+        // `0.22 * r3.0` to `midterm_base(r3.1) + pass_base + 126` (exact expected pass probability),
+        // then `+126` across 2nd-place band and `+252` across 1st-place band.
+        let mut tiers = vec![
+            (r2.0, r2.1, LEGEND_MIDTERM_RANK2_STAT_EVAL - LEGEND_MIDTERM_RANK3_STAT_EVAL),
+            (r1.0, r1.1, LEGEND_MIDTERM_RANK1_STAT_EVAL - LEGEND_MIDTERM_RANK2_STAT_EVAL),
+        ];
+        if r3.1 > r3.0 {
+            let base_at_lo = eval_segments_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, r3.0);
+            let fail_at_lo = 0.22 * r3.0 as f64;
+            let base_at_hi = eval_segments_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, r3.1);
+            let pass_at_hi = base_at_hi + pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL;
+            // Start with pass_base + 126 above r3.1, and build the exact chord over [r3.0, r3.1].
+            let mut segs = superimpose_rank_tiers(
+                &LEGEND_MIDTERM_BASE_SEGMENTS,
+                &[
+                    (r3.1, r3.1, pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL),
+                    tiers[0],
+                    tiers[1],
+                ],
+            );
+            // Replace segments in `(r3.0, r3.1]` with the smooth continuous chord joining
+            // `(r3.0, fail_at_lo)` to `(r3.1, pass_at_hi)` (plus any overlapping r2/r1 ramps).
+            let chord_slope = (pass_at_hi - fail_at_lo) / (r3.1 - r3.0) as f64;
+            let chord_intercept = fail_at_lo - chord_slope * r3.0 as f64;
+            // Rebuild cleanly: below r3.0 is handled by `fail_score = r3.0`, over `(r3.0, r3.1]` use
+            // the chord + any r2/r1 contribution, above `r3.1` keep `segs`.
+            let _ = base_at_lo;
+            let mut merged: Vec<(i64, f64, f64)> = Vec::with_capacity(segs.len() + 2);
+            merged.push((r3.0, 0.22, 0.0));
+            merged.push((r3.1, chord_slope, chord_intercept));
+            for (u, s, b) in segs.drain(..) {
+                if u > r3.1 {
+                    merged.push((u, s, b));
+                }
+            }
+            return Self::Piecewise {
+                segments: merged,
+                fail_score: r3.0,
+                fail_slope: 0.22,
+            };
+        }
+        tiers.insert(0, (r3.0, r3.0, pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL));
+        Self::legend_midterm_with_tiers(r3.0, &tiers)
+    }
+
+    /// Exact 定期公演『初』 レジェンド Final base score curve (`0..=2M`, no rank bonuses).
+    pub fn legend_final_base() -> Self {
+        Self::Piecewise {
+            segments: LEGEND_FINAL_BASE_SEGMENTS.to_vec(),
             fail_score: 0,
             fail_slope: 0.0,
         }
+    }
+
+    /// Exact 定期公演『初』 レジェンド Final curve with explicit placement tiers `(lo, hi, delta_eval)`.
+    pub fn legend_final_with_tiers(tiers: &[(i64, i64, f64)]) -> Self {
+        Self::Piecewise {
+            segments: superimpose_rank_tiers(&LEGEND_FINAL_BASE_SEGMENTS, tiers),
+            fail_score: 0,
+            fail_slope: 0.0,
+        }
+    }
+
+    /// Final Exam curve with sharp placement cliffs at `(r3, r2, r1)` (`+752 / +1404 / +2708`).
+    pub fn legend_final_with_thresholds(r3: i64, r2: i64, r1: i64) -> Self {
+        Self::legend_final_with_tiers(&[
+            (r3.max(0), r3.max(0), LEGEND_FINAL_RANK3_EVAL),
+            (
+                r2.max(r3).max(0),
+                r2.max(r3).max(0),
+                LEGEND_FINAL_RANK2_EVAL - LEGEND_FINAL_RANK3_EVAL,
+            ),
+            (
+                r1.max(r2).max(r3).max(0),
+                r1.max(r2).max(r3).max(0),
+                LEGEND_FINAL_RANK1_EVAL - LEGEND_FINAL_RANK2_EVAL,
+            ),
+        ])
+    }
+
+    /// Final Exam curve parameterized by rival `(min, max)` bands (already scaled by `rival_mult`),
+    /// embedding exact `E[rank_bonus + stat_bonus_eval]` (`0 / +752 / +1,404 / +2,708`).
+    pub fn legend_final_for_rivals(rivals: &[(i64, i64)]) -> Self {
+        let Some([r3, r2, r1]) = extract_top3_bands(rivals) else {
+            return Self::legend_final();
+        };
+        Self::legend_final_with_tiers(&[
+            (r3.0, r3.1, LEGEND_FINAL_RANK3_EVAL),
+            (r2.0, r2.1, LEGEND_FINAL_RANK2_EVAL - LEGEND_FINAL_RANK3_EVAL),
+            (r1.0, r1.1, LEGEND_FINAL_RANK1_EVAL - LEGEND_FINAL_RANK2_EVAL),
+        ])
+    }
+
+    /// Exact 定期公演『初』 レジェンド Final score curve with real default rival placement cliffs
+    /// (`+752` at 3rd, `+1,404` at 2nd, `+2,708` at 1st; 4th+ gets base score Eval only).
+    pub fn legend_final() -> Self {
+        Self::legend_final_with_tiers(&[
+            (
+                DEFAULT_FINAL_RIVAL_BANDS[0].0,
+                DEFAULT_FINAL_RIVAL_BANDS[0].1,
+                LEGEND_FINAL_RANK3_EVAL,
+            ),
+            (
+                DEFAULT_FINAL_RIVAL_BANDS[1].0,
+                DEFAULT_FINAL_RIVAL_BANDS[1].1,
+                LEGEND_FINAL_RANK2_EVAL - LEGEND_FINAL_RANK3_EVAL,
+            ),
+            (
+                DEFAULT_FINAL_RIVAL_BANDS[2].0,
+                DEFAULT_FINAL_RIVAL_BANDS[2].1,
+                LEGEND_FINAL_RANK1_EVAL - LEGEND_FINAL_RANK2_EVAL,
+            ),
+        ])
     }
 
     /// Evaluate `(curve_value, cleared)` at integer `score`.
@@ -589,6 +870,184 @@ impl ScoreCurve {
     }
 }
 
+/// Unified `評価値` (`E[Eval]`) terminal & interior valuation for produce lessons.
+///
+/// Replaces fake `2*tier` lesson cliffs, hardcoded `hp_weight`, and flat `200` drink fallbacks
+/// with exact `E[Eval]` units:
+/// - `eval_delta_clear` / `eval_delta_perfect`: exact `2.1 * capped_stat_gain` (at `LEGEND_STAT_CAP`)
+///   with **0 marginal value for overkill past `perfect_score`**.
+/// - Piecewise HP continuation value (`hp_free_cap`, `hp_eval_below_cap`, `hp_eval_above_cap`)
+///   accounting for pre-exam `+70%` heal caps and remaining-week survival.
+/// - Submodular drink-bag continuation value: when `drink_exam_values` is populated, any subset
+///   of remaining drinks is valued as the sum of the top `drink_capacity` bottles from
+///   `{drink_exam_values[i] : slot i remaining} ∪ refill_values`, so spending 1 replaceable drink
+///   pays only the replacement margin while burning bottle #2/#3 pays full upcoming-exam `E[Eval]`.
+/// - `default_drink_eval`: fallback `E[Eval]` per surviving drink when no forecast is attached.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LessonUtility {
+    pub eval_delta_clear: f64,
+    pub eval_delta_perfect: f64,
+    #[serde(default)]
+    pub eval_fail_slope: f64,
+    #[serde(default)]
+    pub hp_free_cap: i32,
+    #[serde(default)]
+    pub hp_eval_below_cap: f64,
+    #[serde(default)]
+    pub hp_eval_above_cap: f64,
+    #[serde(default)]
+    pub default_drink_eval: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drink_exam_values: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refill_values: Vec<f64>,
+    #[serde(default)]
+    pub drink_capacity: usize,
+}
+
+impl LessonUtility {
+    /// Exact terminal lesson stat `E[Eval]` at integer `score`, with zero marginal value past
+    /// `perfect_score` and a tiny `1e-4` tie-breaker for higher score strictly below `perfect_score`.
+    #[inline]
+    pub fn eval_score(
+        &self,
+        score: i64,
+        clear_score: Option<i64>,
+        perfect_score: Option<i64>,
+    ) -> f64 {
+        let s = score.max(0);
+        match (clear_score, perfect_score) {
+            (Some(c), Some(p)) if p > 0 => {
+                let c = c.clamp(0, p);
+                if s >= p {
+                    // Zero marginal value for overkill past `perfect_score`.
+                    self.eval_delta_perfect + 1e-4
+                } else if c > 0 && s < c {
+                    let fail_eval = (s as f64 * self.eval_fail_slope).min(self.eval_delta_clear);
+                    fail_eval + 1e-4 * (s as f64 / p as f64)
+                } else if p > c {
+                    let frac = (s - c) as f64 / (p - c) as f64;
+                    let interp = self.eval_delta_clear
+                        + (self.eval_delta_perfect - self.eval_delta_clear) * frac;
+                    interp + 1e-4 * (s as f64 / p as f64)
+                } else {
+                    self.eval_delta_perfect + 1e-4
+                }
+            }
+            (None, Some(p)) if p > 0 => {
+                if s >= p {
+                    self.eval_delta_perfect + 1e-4
+                } else {
+                    let frac = s as f64 / p as f64;
+                    self.eval_delta_perfect * frac + 1e-4 * frac
+                }
+            }
+            (Some(c), None) if c > 0 => {
+                if s >= c {
+                    self.eval_delta_clear + 1e-4
+                } else {
+                    let fail_eval = (s as f64 * self.eval_fail_slope).min(self.eval_delta_clear);
+                    fail_eval + 1e-4 * (s as f64 / c as f64)
+                }
+            }
+            _ => s as f64 * self.eval_fail_slope.max(2.1),
+        }
+    }
+
+    /// Smooth continuous interior lesson score `E[Eval]` (0 at 0, `eval_delta_clear` at `clear`,
+    /// `eval_delta_perfect` at `perfect`, flat past `perfect`).
+    #[inline]
+    pub fn eval_score_interior(
+        &self,
+        est_score: f64,
+        clear_score: Option<i64>,
+        perfect_score: Option<i64>,
+    ) -> f64 {
+        let s = est_score.max(0.0);
+        match (clear_score, perfect_score) {
+            (Some(c), Some(p)) if p > 0 => {
+                let p_f = p as f64;
+                let c_f = c.clamp(0, p) as f64;
+                if s >= p_f {
+                    self.eval_delta_perfect + 1e-4
+                } else if c_f > 0.0 && s < c_f {
+                    self.eval_delta_clear * (s / c_f) + 1e-4 * (s / p_f)
+                } else if p_f > c_f {
+                    let frac = (s - c_f) / (p_f - c_f);
+                    self.eval_delta_clear
+                        + (self.eval_delta_perfect - self.eval_delta_clear) * frac
+                        + 1e-4 * (s / p_f)
+                } else {
+                    self.eval_delta_perfect + 1e-4
+                }
+            }
+            (None, Some(p)) if p > 0 => {
+                let frac = (s / p as f64).min(1.0);
+                self.eval_delta_perfect * frac + 1e-4 * frac
+            }
+            (Some(c), None) if c > 0 => {
+                let frac = (s / c as f64).min(1.0);
+                self.eval_delta_clear * frac + 1e-4 * frac
+            }
+            _ => s * self.eval_fail_slope.max(2.1),
+        }
+    }
+
+    /// Piecewise continuation `E[Eval]` of surviving lesson HP (`end_hp`).
+    #[inline]
+    pub fn eval_hp(&self, end_hp: i32) -> f64 {
+        let hp = end_hp.max(0);
+        let cap = self.hp_free_cap.max(0);
+        let below = hp.min(cap) as f64;
+        let above = (hp - cap).max(0) as f64;
+        below * self.hp_eval_below_cap + above * self.hp_eval_above_cap
+    }
+
+    /// Exact submodular `E[Eval]` continuation value of the surviving drink bag.
+    ///
+    /// When `drink_exam_values` is populated, combines the surviving slots' full exam values
+    /// with expected future `refill_values` and sums the top `drink_capacity` bottles (so losing
+    /// 1 bottle into a future refill is cheap, while burning bottle #2/#3 pays full exam `E[Eval]`).
+    #[inline]
+    pub fn eval_drinks(
+        &self,
+        drinks: &[Option<Arc<gk_rules::Drink>>],
+        drink_values: Option<&[f64]>,
+    ) -> f64 {
+        if !self.drink_exam_values.is_empty() {
+            let cap = self.drink_capacity.max(1);
+            let mut bag: SmallVec<[f64; 12]> = SmallVec::new();
+            for (i, d) in drinks.iter().enumerate() {
+                if d.is_some() {
+                    let v = self
+                        .drink_exam_values
+                        .get(i)
+                        .copied()
+                        .unwrap_or(self.default_drink_eval);
+                    bag.push(v.max(0.0));
+                }
+            }
+            for &r in &self.refill_values {
+                if r > 0.0 {
+                    bag.push(r);
+                }
+            }
+            bag.sort_unstable_by(|a, b| b.total_cmp(a));
+            return bag.iter().take(cap).sum();
+        }
+        drinks
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.is_some())
+            .map(|(i, _)| {
+                drink_values
+                    .and_then(|v| v.get(i).copied())
+                    .unwrap_or(self.default_drink_eval)
+            })
+            .sum()
+    }
+}
+
 /// One equipped support card's in-battle card upgrade (スキルカードサポート): each card entering
 /// the hand rolls `rng(0..1000) < permil` for every support not yet spent this turn, in support
 /// order; a success upgrades the card for this battle and spends the support for the turn.
@@ -611,12 +1070,16 @@ pub struct SupportUpgrade {
 pub struct BattleUtility {
     pub hp_weight: f64,
     pub drink_weight: f64,
-    /// Marginal next-exam value in raw lesson stat points by stable inventory slot.
-    /// None keeps legacy score-tier objectives. Exams never consult this vector.
+    /// Marginal next-exam value in true `E[Eval]` (`評価値`) when `lesson_eval` is `Some`,
+    /// or legacy raw lesson stat points when `lesson_eval` is `None`. Exams never consult this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drink_values: Option<Vec<f64>>,
     pub score_curve: ScoreCurve,
     pub clear_bonus: f64,
+    /// Unified `E[Eval]` lesson valuation (exact capped stat gain + piecewise HP continuation +
+    /// true `E[Eval]` drink values). When `Some`, replaces legacy fake `2*tier` lesson scoring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson_eval: Option<LessonUtility>,
 }
 
 impl Default for BattleUtility {
@@ -627,11 +1090,17 @@ impl Default for BattleUtility {
             drink_values: None,
             score_curve: ScoreCurve::Linear,
             clear_bonus: 0.0,
+            lesson_eval: None,
         }
     }
 }
 
 impl BattleUtility {
+    #[inline]
+    pub fn is_unified_lesson(&self) -> bool {
+        self.lesson_eval.is_some()
+    }
+
     #[inline]
     pub fn eval(&self, score: i64, end_hp: i32, rem_drinks: usize) -> f64 {
         let (curve_val, cleared) = self.score_curve.eval_with_clear(score);
@@ -657,7 +1126,11 @@ impl BattleUtility {
                     let pass_at_thr =
                         eval_segments_f64(segments, *fail_score as f64) + self.clear_bonus;
                     // POLICY[BATTLE-15] Smooth below-threshold value for interior exam positions.
-                    let eff_slope = (*fail_slope).min(pass_at_thr / (*fail_score as f64));
+                    let eff_slope = if pass_at_thr > *fail_slope * (*fail_score as f64) {
+                        pass_at_thr / (*fail_score as f64)
+                    } else {
+                        (*fail_slope).min(pass_at_thr / (*fail_score as f64))
+                    };
                     eff_slope * s
                 } else {
                     eval_segments_f64(segments, s) + self.clear_bonus

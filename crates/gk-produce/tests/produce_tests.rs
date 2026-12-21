@@ -1275,21 +1275,49 @@ fn marginal_hp_eval_and_battle_utility_for_week() {
         assert!(marginal_hp_eval(week, 18, 10, 4, 36, 0) >= low);
     }
 
-    // Lessons: no HP price (it made the search miss PERFECT), drink_weight 200, linear score.
+    // Lessons: unified LessonUtility in E[Eval] with piecewise HP continuation (not hardcoded 0/10)
+    // and E[Eval] drink fallback (not flat 200 against fake 2*tier cliffs).
     let lesson = battle_utility_for_week(12, 18, 10, true, 10, 36, 1, 0, None);
-    assert_eq!(lesson.hp_weight, 0.0);
-    assert_eq!(lesson.drink_weight, 200.0);
+    let le12 = lesson.lesson_eval.as_ref().expect("unified lesson_eval");
+    assert!(le12.eval_delta_perfect > le12.eval_delta_clear && le12.eval_delta_clear > 0.0);
+    assert!(le12.hp_eval_below_cap > le12.hp_eval_above_cap && le12.hp_eval_below_cap > 0.0);
     assert_eq!(lesson.score_curve, ScoreCurve::Linear);
 
-    // Midterm: legend_midterm curve with the fail threshold, +504 clear bonus, no HP/drink price.
+    // W16 lesson before W18 pre-exam +70% heal: excess HP above free_cap has 0.0 continuation value.
+    let w16 = gk_produce::pick::battle_utility_for_lesson(
+        16,
+        18,
+        10,
+        45,
+        2,
+        Some(455),
+        Some(800),
+        Some([2800.0, 2900.0, 2950.0]),
+        Some([1.0, 1.0, 1.0]),
+        Some(3000),
+        Some(1),
+        true,
+    );
+    let le16 = w16.lesson_eval.as_ref().expect("w16 lesson_eval");
+    assert_eq!(le16.hp_free_cap, 14); // 45 - floor(0.70 * 45) = 14
+    assert_eq!(le16.hp_eval_above_cap, 0.0);
+    assert!(le16.hp_eval_below_cap > 0.0);
+    // Stat capping at LEGEND_STAT_CAP=3000: Da has only 100 room, Vo 200, Vi 50 -> capped_gain < 800
+    assert!(le16.eval_delta_perfect <= 2.1 * 350.0 + 1e-6);
+
+    // Midterm: legend_midterm curve with real pass continuation + 3rd/2nd/1st stat bonuses.
     let mid = battle_utility_for_week(10, 18, 10, false, 20, 36, 2, 12_345, None);
     assert_eq!(mid.score_curve, ScoreCurve::legend_midterm(12_345));
-    assert_eq!(mid.clear_bonus, 504.0);
+    assert_eq!(mid.clear_bonus, 0.0);
+    assert!(mid.eval(12_345, 0, 0) > mid.eval(12_344, 0, 0) + 2_000.0);
     assert_eq!((mid.hp_weight, mid.drink_weight), (0.0, 0.0));
 
-    // Final: legend_final, HP and drinks worthless.
+    // Final: legend_final embeds real multi-tier placement cliffs (+752 / +1,404 / +2,708),
+    // no dead clear_bonus=1700, HP and drinks worthless.
     let fin = battle_utility_for_week(18, 18, 10, false, 20, 36, 2, 0, None);
     assert_eq!(fin.score_curve, ScoreCurve::legend_final());
+    assert_eq!(fin.clear_bonus, 0.0);
+    assert!(fin.eval(400_000, 0, 0) - ScoreCurve::legend_final_base().eval(400_000) > 2_700.0);
     assert_eq!((fin.hp_weight, fin.drink_weight), (0.0, 0.0));
 }
 

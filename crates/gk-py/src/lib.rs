@@ -165,6 +165,45 @@ fn py_to_forced_choice(obj: &Bound<'_, PyAny>) -> PyResult<ForcedChoice> {
     ))
 }
 
+pub(crate) fn parse_rival_bands_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(i64, i64)>> {
+    let items: Vec<Bound<'_, PyAny>> = if let Ok(list) = obj.downcast::<PyList>() {
+        list.iter().collect()
+    } else {
+        obj.extract::<Vec<Bound<'_, PyAny>>>()?
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if let Ok(d) = item.downcast::<PyDict>() {
+            let lo = d
+                .get_item("min")?
+                .and_then(|v| v.extract::<f64>().ok())
+                .or_else(|| {
+                    d.get_item("score")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.extract::<f64>().ok())
+                })
+                .unwrap_or(0.0)
+                .round() as i64;
+            let hi = d
+                .get_item("max")?
+                .and_then(|v| v.extract::<f64>().ok())
+                .unwrap_or(lo as f64)
+                .round() as i64;
+            out.push((lo.max(0), hi.max(lo).max(0)));
+        } else if let Ok((lo, hi)) = item.extract::<(f64, f64)>() {
+            let lo = lo.round() as i64;
+            let hi = hi.round() as i64;
+            out.push((lo.max(0), hi.max(lo).max(0)));
+        } else {
+            return Err(PyValueError::new_err(
+                "rivals entries must be (min, max) pairs or {min, max} dicts",
+            ));
+        }
+    }
+    Ok(out)
+}
+
 fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> {
     let kind: String = match dict.get_item("kind")? {
         Some(v) if !v.is_none() => v.extract::<String>()?,
@@ -186,23 +225,122 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
         Some(v) if !v.is_none() => v.extract::<f64>()?,
         _ => 0.0,
     };
-    let score_curve = match kind.trim().to_lowercase().as_str() {
-        "midterm" | "legend_midterm" => ScoreCurve::legend_midterm(fail_score.max(0)),
-        "final" | "legend_final" => ScoreCurve::legend_final(),
-        "lesson" | "linear" | "" => ScoreCurve::Linear,
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "unknown battle_utility kind `{other}`"
-            )));
+    let rivals = match dict.get_item("rivals")? {
+        Some(v) if !v.is_none() => parse_rival_bands_py(&v)?,
+        _ => Vec::new(),
+    };
+    let raw_segments: Option<Vec<(i64, f64, f64)>> = match dict.get_item("segments")? {
+        Some(v) if !v.is_none() => Some(v.extract()?),
+        _ => None,
+    };
+    let fail_slope: Option<f64> = match dict.get_item("fail_slope")? {
+        Some(v) if !v.is_none() => Some(v.extract()?),
+        _ => None,
+    };
+    let score_curve = if let Some(segments) = raw_segments {
+        let default_slope = if matches!(kind.trim().to_lowercase().as_str(), "midterm" | "legend_midterm") {
+            0.22
+        } else {
+            0.0
+        };
+        ScoreCurve::Piecewise {
+            segments,
+            fail_score: fail_score.max(0),
+            fail_slope: fail_slope.unwrap_or(default_slope),
+        }
+    } else {
+        match kind.trim().to_lowercase().as_str() {
+            "midterm" | "legend_midterm" => {
+                if !rivals.is_empty() {
+                    ScoreCurve::legend_midterm_for_rivals(
+                        &rivals,
+                        gk_exam::state::LEGEND_MIDTERM_PASS_CONTINUATION,
+                    )
+                } else {
+                    ScoreCurve::legend_midterm(fail_score.max(0))
+                }
+            }
+            "final" | "legend_final" => {
+                if !rivals.is_empty() {
+                    ScoreCurve::legend_final_for_rivals(&rivals)
+                } else if fail_score > 0 {
+                    let r3 = fail_score;
+                    let r2 = ((r3 as f64) * 1.90).round() as i64;
+                    let r1 = ((r3 as f64) * 2.90).round() as i64;
+                    ScoreCurve::legend_final_with_thresholds(r3, r2, r1)
+                } else {
+                    ScoreCurve::legend_final()
+                }
+            }
+            "lesson" | "linear" | "" => ScoreCurve::Linear,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown battle_utility kind `{other}`"
+                )));
+            }
         }
     };
     let drink_values = match dict.get_item("drink_values")? {
         Some(v) if !v.is_none() => {
             let values: Vec<f64> = v.extract()?;
             if values.iter().any(|v| !v.is_finite() || *v < 0.0) {
-                return Err(PyValueError::new_err("drink_values must be finite and nonnegative"));
+                return Err(PyValueError::new_err(
+                    "drink_values must be finite and nonnegative",
+                ));
             }
             Some(values)
+        }
+        _ => None,
+    };
+    let lesson_eval = match dict.get_item("lesson_eval")? {
+        Some(v) if !v.is_none() => {
+            let ld = v.downcast::<PyDict>()?;
+            let get_f = |key: &str, default: f64| -> PyResult<f64> {
+                match ld.get_item(key)? {
+                    Some(x) if !x.is_none() => x.extract::<f64>(),
+                    _ => Ok(default),
+                }
+            };
+            let get_i = |key: &str, default: i32| -> PyResult<i32> {
+                match ld.get_item(key)? {
+                    Some(x) if !x.is_none() => Ok(x.extract::<f64>()?.round() as i32),
+                    _ => Ok(default),
+                }
+            };
+            let drink_exam_values: Vec<f64> = match ld.get_item("drink_exam_values")? {
+                Some(x) if !x.is_none() => x.extract()?,
+                _ => Vec::new(),
+            };
+            let refill_values: Vec<f64> = match ld.get_item("refill_values")? {
+                Some(x) if !x.is_none() => x.extract()?,
+                _ => Vec::new(),
+            };
+            let drink_capacity: usize = match ld.get_item("drink_capacity")? {
+                Some(x) if !x.is_none() => x.extract::<usize>()?,
+                _ => 3,
+            };
+            let le = gk_exam::state::LessonUtility {
+                eval_delta_clear: get_f("eval_delta_clear", 0.0)?,
+                eval_delta_perfect: get_f("eval_delta_perfect", 0.0)?,
+                eval_fail_slope: get_f("eval_fail_slope", 1.05)?,
+                hp_free_cap: get_i("hp_free_cap", 0)?,
+                hp_eval_below_cap: get_f("hp_eval_below_cap", 0.0)?,
+                hp_eval_above_cap: get_f("hp_eval_above_cap", 0.0)?,
+                default_drink_eval: get_f("default_drink_eval", drink_weight)?,
+                drink_exam_values,
+                refill_values,
+                drink_capacity,
+            };
+            if !le.eval_delta_clear.is_finite()
+                || !le.eval_delta_perfect.is_finite()
+                || !le.eval_fail_slope.is_finite()
+                || !le.hp_eval_below_cap.is_finite()
+                || !le.hp_eval_above_cap.is_finite()
+                || !le.default_drink_eval.is_finite()
+            {
+                return Err(PyValueError::new_err("lesson_eval fields must be finite"));
+            }
+            Some(le)
         }
         _ => None,
     };
@@ -212,22 +350,33 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
         drink_weight,
         score_curve,
         clear_bonus,
+        lesson_eval,
     })
 }
 
-fn battle_utility_to_py<'py>(py: Python<'py>, u: &BattleUtility) -> PyResult<Py<PyDict>> {
+pub(crate) fn battle_utility_to_py<'py>(
+    py: Python<'py>,
+    u: &BattleUtility,
+    kind_override: Option<&str>,
+) -> PyResult<Py<PyDict>> {
     let d = PyDict::new(py);
-    let (kind, fail_score) = match &u.score_curve {
-        ScoreCurve::Linear => ("linear", 0i64),
-        ScoreCurve::Piecewise { fail_score, segments, .. } => {
-            if segments.last().is_some_and(|s| s.2 > 5000.0) {
+    let (inferred_kind, fail_score) = match &u.score_curve {
+        ScoreCurve::Linear => (if u.lesson_eval.is_some() { "lesson" } else { "linear" }, 0i64),
+        ScoreCurve::Piecewise {
+            fail_score,
+            fail_slope,
+            segments,
+        } => {
+            d.set_item("segments", segments)?;
+            d.set_item("fail_slope", *fail_slope)?;
+            if *fail_slope == 0.0 && segments.last().is_some_and(|s| s.2 > 5000.0) {
                 ("final", *fail_score)
             } else {
                 ("midterm", *fail_score)
             }
         }
     };
-    d.set_item("kind", kind)?;
+    d.set_item("kind", kind_override.unwrap_or(inferred_kind))?;
     d.set_item("fail_score", fail_score)?;
     d.set_item("hp_weight", u.hp_weight)?;
     d.set_item("drink_weight", u.drink_weight)?;
@@ -235,6 +384,26 @@ fn battle_utility_to_py<'py>(py: Python<'py>, u: &BattleUtility) -> PyResult<Py<
         d.set_item("drink_values", values)?;
     }
     d.set_item("clear_bonus", u.clear_bonus)?;
+    if let Some(le) = &u.lesson_eval {
+        let ld = PyDict::new(py);
+        ld.set_item("eval_delta_clear", le.eval_delta_clear)?;
+        ld.set_item("eval_delta_perfect", le.eval_delta_perfect)?;
+        ld.set_item("eval_fail_slope", le.eval_fail_slope)?;
+        ld.set_item("hp_free_cap", le.hp_free_cap)?;
+        ld.set_item("hp_eval_below_cap", le.hp_eval_below_cap)?;
+        ld.set_item("hp_eval_above_cap", le.hp_eval_above_cap)?;
+        ld.set_item("default_drink_eval", le.default_drink_eval)?;
+        if !le.drink_exam_values.is_empty() {
+            ld.set_item("drink_exam_values", &le.drink_exam_values)?;
+        }
+        if !le.refill_values.is_empty() {
+            ld.set_item("refill_values", &le.refill_values)?;
+        }
+        if le.drink_capacity > 0 {
+            ld.set_item("drink_capacity", le.drink_capacity)?;
+        }
+        d.set_item("lesson_eval", ld)?;
+    }
     Ok(d.unbind())
 }
 
@@ -1849,7 +2018,7 @@ impl PyExam {
     #[getter]
     fn battle_utility<'py>(&self, py: Python<'py>) -> PyResult<Option<Py<PyDict>>> {
         match self.state.utility() {
-            Some(u) => Ok(Some(battle_utility_to_py(py, u)?)),
+            Some(u) => Ok(Some(battle_utility_to_py(py, u, None)?)),
             None => Ok(None),
         }
     }

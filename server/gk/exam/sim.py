@@ -695,7 +695,8 @@ def turn_type(s: State, turn: int | None = None) -> str:
 
 def set_battle_utility(s: State, utility: Mapping[str, Any] | None) -> None:
     """Attach a `BattleUtility` (dict: `kind`, `fail_score`, `hp_weight`, `drink_weight`,
-    optional per-slot `drink_values`, `clear_bonus`) to `s`, or clear it with `None`. Copies and searches of `s` inherit it."""
+    optional per-slot `drink_values`, `clear_bonus`, unified `lesson_eval`, and multi-tier
+    `rivals`/`segments`) to `s`, or clear it with `None`. Copies and searches of `s` inherit it."""
     s._exam.set_battle_utility(dict(utility) if utility else None)
 
 

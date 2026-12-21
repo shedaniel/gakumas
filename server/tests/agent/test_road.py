@@ -4411,6 +4411,77 @@ def test_lesson_drink_reserve_uses_live_slots_and_preserves_holes(monkeypatch):
     assert s.drinks[0].name == names[0] and s.drinks[2].name == names[1]
 
 
+def test_lesson_drink_reserve_syncs_custom_instances_and_strips_stale_rules(monkeypatch):
+    """Overwriting `exam['deck']` with the live pile scan must also sync `custom_instances`
+    and drop stale `rules` so post-W9 trained decks never fail with stale index ValueError."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from gk.exam import produce_pick
+
+    seen = []
+    names = ["パワフル漢方ドリンク", "厳選初星ティー"]
+    result = {"exam_kind": "final", "drinks": names, "offer_weeks": [16], "capacity": 3, "deals": 8,
+              "exam_values": [320.0, 290.0], "replacement_chance": [0.0, 0.0], "drink_values": [320.0, 290.0]}
+
+    def forecast(cfg):
+        seen.append(cfg)
+        return result
+
+    async def step(text, *args):
+        pass
+
+    monkeypatch.setattr(produce_pick, "drink_reserve", forecast)
+    spec = {
+        "battle_utility": {"kind": "lesson"},
+        "drink_exam_cfg": {
+            "week": 16,
+            "drinks": ["old"],
+            "deck": ["old0", "本番前夜+"],
+            "custom": {"本番前夜+": {"effects": []}, "keep_me": ["x"]},
+            "custom_instances": {"1": {"name": "本番前夜+", "record": {"effects": []}}},
+            "rules": {"source": "stale"},
+        },
+    }
+    live_inst = {"0": {"name": "本番前夜+", "record": {"effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+9"}]}}}
+    cfg = {
+        "deck": ["本番前夜+", "ファンシーチャーム+"],
+        "items": ["好印象+1"],
+        "custom": {},
+        "custom_instances": live_inst,
+    }
+    s = SimpleNamespace(drinks=[SimpleNamespace(name=names[0]), SimpleNamespace(name=names[1])])
+    asyncio.run(road._lesson_drink_reserve(SimpleNamespace(step=step), spec, cfg, s))
+    assert len(seen) == 1
+    assert "rules" not in seen[0]
+    assert seen[0]["deck"] == cfg["deck"]
+    assert seen[0]["custom_instances"] == live_inst
+    assert "本番前夜+" not in seen[0]["custom"]
+    assert seen[0]["custom"] == {"keep_me": ["x"]}
+    assert spec["battle_utility"]["drink_values"] == [320.0, 290.0]
+
+
+def test_w18_final_exam_bumps_semifast_to_standard_rollouts(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+    r = SimpleNamespace(args={})
+    # W18 Final Exam bumps semifast (r=16) -> standard (r=64)
+    assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") == 64
+    assert road.battle_search_rollouts(r, {"kind": "final_exam", "week": 18, "total_weeks": 18}, is_lesson=False) == 64
+    assert road.battle_search_rollouts(r, {"week": 18, "total_weeks": 18}, is_lesson=False) == 64
+    # Lessons and Midterm stay fast under semifast (r=16)
+    assert road.battle_search_rollouts(r, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson") == 16
+    assert road.battle_search_rollouts(r, {"kind": "midterm", "week": 10}, is_lesson=False, stage_key="produce-midterm") == 16
+    # Outside semifast, time-budgeted search remains default (None)
+    monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
+    assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") is None
+    # Explicit r.args effort="semifast" also triggers the bump
+    r_semi = SimpleNamespace(args={"effort": "semifast"})
+    assert road.battle_search_rollouts(r_semi, {"kind": "final", "week": 18}, is_lesson=False) == 64
+    assert road.battle_search_rollouts(r_semi, {"kind": "midterm", "week": 10}, is_lesson=False) == 16
+
+
 def test_ocr_regions_2d_packs_compact_canvas_and_maps_boxes_with_ocr_only():
     """`ocr_regions` 2D-packs HUD + digit crops into a compact <=540x<960 canvas, passes `ocr_only=True`
     when supported (falling back on legacy reader signatures), and maps 2D boxes accurately back to frame pixels."""

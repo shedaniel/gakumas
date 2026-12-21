@@ -1501,6 +1501,7 @@ fn lesson_zero_hp_price_skips_only_when_perfect_preserves_resources() {
         drink_values: None,
         score_curve: ScoreCurve::Linear,
         clear_bonus: 0.0,
+        lesson_eval: None,
     }));
     s.hand = smallvec::smallvec![0];
     s.deck = smallvec::smallvec![1, 2, 3];
@@ -1576,20 +1577,25 @@ fn score_curve_legend_midterm_and_final_exact_knots() {
         assert!((at - lo) <= 0.12 && (hi - at) <= 0.12);
     }
 
-    // Fail cutoff: below fail_score uses fail_slope = 0.22 without clear_bonus
+    // Fail cutoff: below fail_score uses fail_slope = 0.22; passing embeds pass continuation
+    // (+4000) + 3rd/2nd/1st stat bonuses (+126 / +252 / +504) so passing strictly beats failing!
     let mid_fail = BattleUtility {
         hp_weight: 30.0,
         drink_weight: 150.0,
         drink_values: None,
         score_curve: ScoreCurve::legend_midterm(4_000),
-        clear_bonus: 504.0,
+        clear_bonus: 0.0,
+        lesson_eval: None,
     };
     assert!((mid_fail.eval(3_000, 0, 0) - 660.0).abs() < 1e-9);
-    assert!((mid_fail.eval(4_000, 0, 0) - (440.0 + 504.0)).abs() < 1e-9);
-    assert!((mid_fail.eval(30_200, 10, 2) - (2401.6 + 504.0 + 300.0 + 300.0)).abs() < 1e-9);
+    // Crossing fail_score = 4,000 strictly beats failing at 3,999 (unlike old +504 bug).
+    assert!(mid_fail.eval(4_000, 0, 0) > mid_fail.eval(3_999, 0, 0) + 3_000.0);
+    // 1st > 2nd > 3rd stat bonus tiers (+126 -> +252 -> +504 above pass continuation)
+    assert!((mid_fail.eval(4_000, 0, 0) - (440.0 + 4_000.0 + 126.0)).abs() < 1e-9);
+    assert!((mid_fail.eval(30_200, 10, 2) - (2401.6 + 4_000.0 + 504.0 + 300.0 + 300.0)).abs() < 1e-9);
 
-    // 2. Legend Final exact knots
-    let fin = ScoreCurve::legend_final();
+    // 2. Legend Final base exact knots (no rank bonuses)
+    let fin_base = ScoreCurve::legend_final_base();
     let fin_knots = [
         (0_i64, 0.0_f64),
         (100_000, 1500.0),
@@ -1603,18 +1609,107 @@ fn score_curve_legend_midterm_and_final_exact_knots() {
     ];
     let mut prev_f = -1.0;
     for (sc, exp) in fin_knots {
-        let got = fin.eval(sc);
+        let got = fin_base.eval(sc);
         assert!(
             (got - exp).abs() < 1e-9,
-            "final({sc}): got={got} expected={exp}"
+            "final_base({sc}): got={got} expected={exp}"
         );
         assert!(got >= prev_f, "final curve must be monotone non-decreasing at {sc}");
         prev_f = got;
     }
 
+    // 3. Legend Final multi-tier rank cliffs (+752 / +1,404 / +2,708)
+    let fin_tiers = ScoreCurve::legend_final_with_thresholds(120_000, 230_000, 350_000);
+    assert!((fin_tiers.eval(119_999) - fin_base.eval(119_999)).abs() < 1e-6);
+    assert!((fin_tiers.eval(120_000) - (fin_base.eval(120_000) + 752.0)).abs() < 1e-6);
+    assert!((fin_tiers.eval(230_000) - (fin_base.eval(230_000) + 1_404.0)).abs() < 1e-6);
+    assert!((fin_tiers.eval(350_000) - (fin_base.eval(350_000) + 2_708.0)).abs() < 1e-6);
+
+    // Default legend_final() embeds real multi-tier rival cliffs (not dead fail_score: 0)
+    let fin_def = ScoreCurve::legend_final();
+    assert!((fin_def.eval(50_000) - fin_base.eval(50_000)).abs() < 1e-6);
+    assert!((fin_def.eval(400_000) - (fin_base.eval(400_000) + 2_708.0)).abs() < 1e-6);
+    assert!(fin_def.eval(200_000) > fin_base.eval(200_000) + 700.0);
+
     // Linear default preserves exact raw score + HP/drink weights
     let lin = BattleUtility::default();
     assert_eq!(lin.eval(12_345, 20, 2), 12_345.0);
+}
+
+#[test]
+fn unified_lesson_utility_has_zero_overkill_and_allows_interior_drink_rescue() {
+    use gk_exam::state::LessonUtility;
+
+    let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
+    let drinks = load_drinks(&rules_dir).expect("load real drinks");
+
+    let le = LessonUtility {
+        eval_delta_clear: 955.5,    // 455 * 2.1
+        eval_delta_perfect: 1680.0, // 800 * 2.1
+        eval_fail_slope: 1.05,
+        hp_free_cap: 14,
+        hp_eval_below_cap: 4.0,
+        hp_eval_above_cap: 0.0,
+        default_drink_eval: 260.0,
+        drink_exam_values: Vec::new(),
+        refill_values: Vec::new(),
+        drink_capacity: 3,
+    };
+    // 1. Zero marginal value for overkill past perfect_score=800
+    assert!((le.eval_score(800, Some(455), Some(800)) - le.eval_score(1_025, Some(455), Some(800))).abs() < 1e-9);
+    // Strictly increasing below perfect_score
+    assert!(le.eval_score(800, Some(455), Some(800)) > le.eval_score(700, Some(455), Some(800)));
+    assert!(le.eval_score(455, Some(455), Some(800)) > le.eval_score(454, Some(455), Some(800)) + 400.0);
+    // Piecewise HP continuation: flat above hp_free_cap=14
+    assert!((le.eval_hp(14) - 56.0).abs() < 1e-9);
+    assert!((le.eval_hp(30) - 56.0).abs() < 1e-9);
+    assert!((le.eval_hp(10) - 40.0).abs() < 1e-9);
+
+    // 2. When Turn 1 already reaches PERFECT cleanly without drinking, unified E[Eval]
+    // conserves drinks instead of burning them on Turn 1.
+    let deck = vec![
+        mk_card("big_hit", "センス", 2, vec![score_eff(500)]),
+        mk_card("big_hit2", "センス", 2, vec![score_eff(500)]),
+        mk_card("filler", "センス", 0, vec![score_eff(10)]),
+    ];
+    let mut rng = Rng::seed_from_u64(41);
+    let mut s = new_state(&deck, &[1.0; 2], 25, &mut rng, Some(45), None, false);
+    s.set_lesson(Some(455), Some(800));
+    s.set_drinks(&[drinks["初星水"].clone()]);
+    s.set_utility(Some(BattleUtility {
+        hp_weight: le.hp_eval_below_cap,
+        drink_weight: le.default_drink_eval,
+        drink_values: Some(vec![300.0]),
+        score_curve: ScoreCurve::Linear,
+        clear_bonus: le.eval_delta_perfect,
+        lesson_eval: Some(le.clone()),
+    }));
+    s.hand = smallvec::smallvec![0];
+    s.deck = smallvec::smallvec![1, 2];
+    s.known = 2;
+    let cfg = SearchConfig {
+        max_rollouts: Some(48),
+        objective: Objective::Lesson,
+        seed: 7,
+        ..Default::default()
+    };
+    assert_eq!(
+        evaluate(&s, &cfg, None).best_action,
+        Action::Play(0),
+        "must conserve 300-Eval drink when cards already hit PERFECT"
+    );
+
+    // 3. When overkill is the only difference after reaching PERFECT, Rest beats wasting HP.
+    let mut s_done = s.clone();
+    s_done.score = 855;
+    s_done.stamina = 10; // below hp_free_cap=14
+    s_done.turn = 2;
+    s_done.hand = smallvec::smallvec![0];
+    assert_eq!(
+        evaluate(&s_done, &cfg, None).best_action,
+        Action::Rest,
+        "after PERFECT, must Rest to save HP instead of overkilling 855 -> 1355"
+    );
 }
 
 #[test]
@@ -1643,13 +1738,15 @@ fn midterm_utility_conserves_hp_and_drinks_past_30k_cliff_while_final_spends_all
         drink_values: None,
         score_curve: ScoreCurve::legend_midterm(4_000),
         clear_bonus: 504.0,
+        lesson_eval: None,
     };
     let final_util = BattleUtility {
         hp_weight: 0.0,
         drink_weight: 0.0,
         drink_values: None,
         score_curve: ScoreCurve::legend_final(),
-        clear_bonus: 1700.0,
+        clear_bonus: 0.0,
+        lesson_eval: None,
     };
 
     // 1. Heuristic + Distilled + Beam search with Midterm utility conserve HP & drink (choose Rest)
@@ -1759,6 +1856,7 @@ fn lesson_and_deck_rollouts_respect_custom_battle_utility() {
         drink_values: None,
         score_curve: ScoreCurve::Linear,
         clear_bonus: 0.0,
+        lesson_eval: None,
     }));
     let custom_out = lesson_outcome(&s_custom);
     // Difference is (50 - 10) * 24 = 960.0 (0 drinks)
@@ -1786,6 +1884,7 @@ fn lesson_and_deck_rollouts_respect_custom_battle_utility() {
         drink_values: None,
         score_curve: ScoreCurve::legend_midterm(0),
         clear_bonus: 504.0,
+        lesson_eval: None,
     };
     let rows_raw = rollout_decks(&lib, &[deck.clone()], &stage, 4, 42, true, 1, None);
     let rows_util = rollout_decks_with_utility(&lib, &[deck], &stage, 4, 42, true, 1, None, Some(&u));

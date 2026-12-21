@@ -496,7 +496,7 @@ def rank_deletions(
 
 
 def drink_reserve(state_cfg: Mapping[str, Any]) -> dict[str, Any]:
-    """Per-slot expected exam value after the intervening lesson rewards, in lesson points."""
+    """Per-slot expected exam value after the intervening lesson rewards, in true 評価値 (E[Eval])."""
     mod, lib, spec_json, rm = _stage_payload(state_cfg)
     model = _rust.resolve_policy_model(None, all_plans=True)
     return dict(mod.produce_drink_reserve(lib, spec_json, model=model, master=rm))
@@ -679,24 +679,66 @@ def battle_utility_for_week(
     fail_score: int = 0,
     total_weeks: int = LEGEND_TOTAL_WEEKS,
     midterm_week: int = LEGEND_MIDTERM_WEEK,
+    clear_score: int | None = None,
+    perfect_score: int | None = None,
+    stats: Mapping[str, float] | Sequence[float] | None = None,
+    growth_mult: Mapping[str, float] | Sequence[float] | None = None,
+    stat_cap: int | None = None,
+    lesson_stat: str | int | None = None,
+    overflow_split: bool = True,
+    rivals: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Week-aware battle terminal utility from Rust `gk_produce::battle_utility_for_week`.
 
     Returns the dict `gk_py.PyExam.set_battle_utility` accepts: `kind` (`lesson` / `midterm` /
-    `final`), `fail_score`, `hp_weight`, `drink_weight`, `clear_bonus`.
+    `final`), `fail_score`, `hp_weight`, `drink_weight`, `clear_bonus`, plus unified `lesson_eval`
+    (for lessons) or multi-tier `segments` (for rival-parameterized exams).
     """
-    return dict(
-        _rust.load().produce_battle_utility_for_week(
-            int(week),
-            total_weeks=int(total_weeks),
-            midterm_week=int(midterm_week),
-            is_lesson=bool(is_lesson),
-            stamina=int(stamina),
-            max_stamina=int(max_stamina),
-            rests_left=int(rests_left),
-            fail_score=int(fail_score or 0),
-        )
-    )
+    def _triplet(v: Mapping[str, float] | Sequence[float] | None) -> list[float] | None:
+        if v is None:
+            return None
+        if isinstance(v, Mapping):
+            return [float(v.get(k, v.get(k.upper(), 0.0)) or 0.0) for k in TYPES]
+        seq = [float(x) for x in v]
+        return seq[:3] if len(seq) >= 3 else None
+
+    stat_idx: int | None = None
+    if isinstance(lesson_stat, int):
+        stat_idx = max(0, min(2, lesson_stat))
+    elif isinstance(lesson_stat, str):
+        low = lesson_stat.strip().lower()
+        if low in TYPES:
+            stat_idx = TYPES.index(low)
+
+    kwargs: dict[str, Any] = {
+        "total_weeks": int(total_weeks),
+        "midterm_week": int(midterm_week),
+        "is_lesson": bool(is_lesson),
+        "stamina": int(stamina),
+        "max_stamina": int(max_stamina),
+        "rests_left": int(rests_left),
+        "fail_score": int(fail_score or 0),
+    }
+    if clear_score is not None:
+        kwargs["clear_score"] = int(clear_score)
+    if perfect_score is not None:
+        kwargs["perfect_score"] = int(perfect_score)
+    st_vec = _triplet(stats)
+    if st_vec is not None:
+        kwargs["stats"] = st_vec
+    gr_vec = _triplet(growth_mult)
+    if gr_vec is not None:
+        kwargs["growth_mult"] = gr_vec
+    if stat_cap is not None:
+        kwargs["stat_cap"] = int(stat_cap)
+    if stat_idx is not None:
+        kwargs["lesson_stat"] = stat_idx
+    if not overflow_split:
+        kwargs["overflow_split"] = False
+    if rivals:
+        kwargs["rivals"] = list(rivals)
+
+    return dict(_rust.load().produce_battle_utility_for_week(int(week), **kwargs))
 
 
 def score_event_choice(

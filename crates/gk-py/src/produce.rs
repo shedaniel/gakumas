@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use gk_exam::ScoreCurve;
 use gk_produce::pick::rank_customs;
 use gk_produce::{
     ChallengeLoadout, ChallengeTriggers, EventChoiceInput, EventEvalState, ProduceMaster,
@@ -1325,7 +1324,25 @@ pub fn produce_challenge_triggers<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (week, total_weeks=18, midterm_week=10, is_lesson=false, stamina=30, max_stamina=36, rests_left=2, fail_score=0, clear_bonus=None))]
+#[pyo3(signature = (
+    week,
+    total_weeks=18,
+    midterm_week=10,
+    is_lesson=false,
+    stamina=30,
+    max_stamina=36,
+    rests_left=2,
+    fail_score=0,
+    clear_bonus=None,
+    clear_score=None,
+    perfect_score=None,
+    stats=None,
+    growth_mult=None,
+    stat_cap=None,
+    lesson_stat=None,
+    overflow_split=true,
+    rivals=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub fn produce_battle_utility_for_week<'py>(
     py: Python<'py>,
@@ -1338,18 +1355,52 @@ pub fn produce_battle_utility_for_week<'py>(
     rests_left: i32,
     fail_score: i64,
     clear_bonus: Option<f64>,
+    clear_score: Option<i64>,
+    perfect_score: Option<i64>,
+    stats: Option<[f64; 3]>,
+    growth_mult: Option<[f64; 3]>,
+    stat_cap: Option<i32>,
+    lesson_stat: Option<usize>,
+    overflow_split: bool,
+    rivals: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyDict>> {
-    let util = battle_utility_for_week(
-        week,
-        total_weeks,
-        midterm_week,
-        is_lesson,
-        stamina,
-        max_stamina,
-        rests_left,
-        fail_score,
-        clear_bonus,
-    );
+    let util = if is_lesson {
+        gk_produce::pick::battle_utility_for_lesson(
+            week,
+            total_weeks,
+            midterm_week,
+            max_stamina,
+            rests_left,
+            clear_score,
+            perfect_score,
+            stats,
+            growth_mult,
+            stat_cap,
+            lesson_stat,
+            overflow_split,
+        )
+    } else if let Some(ref rv_obj) = rivals {
+        let rival_bands = crate::parse_rival_bands_py(rv_obj)?;
+        gk_produce::pick::battle_utility_for_exam(
+            week,
+            total_weeks,
+            &rival_bands,
+            fail_score,
+            clear_bonus,
+        )
+    } else {
+        battle_utility_for_week(
+            week,
+            total_weeks,
+            midterm_week,
+            false,
+            stamina,
+            max_stamina,
+            rests_left,
+            fail_score,
+            clear_bonus,
+        )
+    };
     let kind = if is_lesson {
         "lesson"
     } else if week >= total_weeks.max(2) {
@@ -1357,17 +1408,7 @@ pub fn produce_battle_utility_for_week<'py>(
     } else {
         "midterm"
     };
-    let eff_fail = match &util.score_curve {
-        ScoreCurve::Piecewise { fail_score, .. } => *fail_score,
-        ScoreCurve::Linear => 0,
-    };
-    let d = PyDict::new(py);
-    d.set_item("kind", kind)?;
-    d.set_item("fail_score", eff_fail)?;
-    d.set_item("hp_weight", util.hp_weight)?;
-    d.set_item("drink_weight", util.drink_weight)?;
-    d.set_item("clear_bonus", util.clear_bonus)?;
-    Ok(d.unbind())
+    crate::battle_utility_to_py(py, &util, Some(kind))
 }
 
 #[pyfunction]

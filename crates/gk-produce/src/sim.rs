@@ -53,7 +53,7 @@ use crate::master::{
 use crate::pick::{
     DEFAULT_MAX_DRINK_SLOTS, EventChoiceInput, EventEvalState, ExamCalibrationInput, ProduceError,
     ProduceStageSpec, RolloutOptions, STAT_PLAN_FINAL_K, STAT_PLAN_MIDTERM_K, WeekHeuristicParams,
-    WeekOptionInput, WeekStatus, add_card_to_deck, battle_utility_for_week, calibrate_exam_k,
+    WeekOptionInput, WeekStatus, add_card_to_deck, calibrate_exam_k,
     default_turns, exam_turns, idol_stat_weights_from_info, rank_cards, rank_customs,
     rank_deletes, rank_drinks, rank_event_choices, rank_upgrades, recommend_week_action,
 };
@@ -3440,16 +3440,31 @@ impl<'a> SimState<'a> {
         let mults = StatMap::uniform(1.0);
         let turn_types = default_turns(mults, ls.turns as usize);
         let util = if self.use_battle_utility {
-            let mut utility = battle_utility_for_week(
+            let growth_mult = [
+                1.0 + self.info.growth_rate_permil.vo as f64 / 1000.0
+                    + self.support.para_bonus_pct.vo / 100.0,
+                1.0 + self.info.growth_rate_permil.da as f64 / 1000.0
+                    + self.support.para_bonus_pct.da / 100.0,
+                1.0 + self.info.growth_rate_permil.vi as f64 / 1000.0
+                    + self.support.para_bonus_pct.vi / 100.0,
+            ];
+            let mut utility = crate::pick::battle_utility_for_lesson(
                 week as i32,
                 self.env.master.total_weeks() as i32,
                 self.env.master.midterm_week() as i32,
-                true,
-                self.stamina,
                 self.max_stamina,
                 self.rests_left(),
-                0,
-                None,
+                Some(eff_clear),
+                Some(eff_perfect),
+                Some([
+                    self.stats[0] as f64,
+                    self.stats[1] as f64,
+                    self.stats[2] as f64,
+                ]),
+                Some(growth_mult),
+                Some(self.stat_cap),
+                Some(chosen_idx),
+                ls.overflow_split == "equal_all_three",
             );
             if !self.projecting && !self.drinks.is_empty() && self.lesson_rollouts != Some(0) {
                 // Separate seed stream so forecasting never changes the actual
@@ -3464,9 +3479,18 @@ impl<'a> SimState<'a> {
                     workers: self.inner_workers.max(1),
                 };
                 if let Ok(reserve) = crate::pick::drink_reserve(
-                    &self.eval_stage_spec(week), &self.env.cards, &self.env.drinks,
-                    Some(&self.env.master), opts, self.model,
+                    &self.eval_stage_spec(week),
+                    &self.env.cards,
+                    &self.env.drinks,
+                    Some(&self.env.master),
+                    opts,
+                    self.model,
                 ) {
+                    if let Some(ref mut le) = utility.lesson_eval {
+                        le.drink_exam_values = reserve.exam_values;
+                        le.refill_values = reserve.refill_values;
+                        le.drink_capacity = reserve.capacity;
+                    }
                     utility.drink_values = Some(reserve.drink_values);
                 }
             }
@@ -4108,15 +4132,12 @@ impl<'a> SimState<'a> {
         } else {
             0
         };
+        let rival_bands = crate::pick::exam_rival_bands(&ex, rival_mult);
         let util = if self.use_battle_utility {
-            Some(battle_utility_for_week(
+            Some(crate::pick::battle_utility_for_exam(
                 week as i32,
                 self.env.master.total_weeks() as i32,
-                self.env.master.midterm_week() as i32,
-                false,
-                self.stamina,
-                self.max_stamina,
-                self.rests_left(),
+                &rival_bands,
                 fail_score,
                 None,
             ))
