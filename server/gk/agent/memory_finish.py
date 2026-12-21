@@ -247,14 +247,22 @@ def is_memory_generate_screen(v: View) -> bool:
 
 
 def is_generated_memory_detail(v: View) -> bool:
-    if v.dialog or has_reroll_comparison(v):
+    if v.dialog or has_reroll_comparison(v) or _find_cancel_button(v) is not None:
         return False
     comp = _compact(v)
+    if any(tok in comp.replace("消費体力", "") for tok in _MODAL_CUE_TOKENS):
+        return False
     if "獲得可能スキルカード" in comp:
         return True
-    return "アビリティ" in comp and any(
-        tok in comp for tok in ("再生成", "メモリー一覧", "メモリーー覧", "プロデュース履歴")
+    has_memory_footer = any(tok in comp for tok in ("再生成", "メモリー一覧", "メモリーー覧"))
+    has_history = any(tok in comp for tok in ("プロデュース履歴", "プロデース履歴", "プロデユース履歴"))
+    has_detail_tabs = (
+        _find_button(v, ("プロデュース",)) is not None
+        and _find_button(v, ("ステージ",)) is not None
     )
+    if "アビリティ" in comp and (has_memory_footer or has_history):
+        return True
+    return has_memory_footer and (has_detail_tabs or has_history)
 
 
 def _reroll_carousel_anchor(v: View) -> El | None:
@@ -703,10 +711,39 @@ async def _capture_memory_bundle(
     bundle_out: dict[str, dict[str, Any]] | None = None,
 ) -> View:
     """Save primary screenshot + OCR dump, scrolled ability list, and ステージ tab (including on comparison)."""
+    ab_el = next((e for e in v.elements if "アビリティ" in _clean(e.text)), None)
+    if (
+        ab_el is None
+        and "獲得可能スキルカード" not in _compact(v)
+        and hasattr(r, "frame")
+        and hasattr(r, "wheel")
+    ):
+        prod_tab = _find_button(v, ("プロデュース",))
+        stage_tab = _find_button(v, ("ステージ",))
+        if prod_tab is not None and stage_tab is not None:
+            frame = await r.frame()
+            h, w = frame.shape[:2]
+            top_y = max(prod_tab.box[1] + prod_tab.box[3], stage_tab.box[1] + stage_tab.box[3])
+            bot_y = _bottom_action_top_y(v, upper_anchor=prod_tab)
+            px_norm = 0.5 * (
+                min(prod_tab.box[0], stage_tab.box[0])
+                + max(prod_tab.box[0] + prod_tab.box[2], stage_tab.box[0] + stage_tab.box[2])
+            )
+            py_norm = top_y + 0.45 * (bot_y - top_y) if bot_y > top_y + 0.02 else min(0.95, top_y + 0.1)
+            await r.wheel(w * max(0.1, min(0.9, px_norm)), h * max(0.05, min(0.95, py_norm)), -8)
+            await asyncio.sleep(0.5)
+            v_top = await r.scene(what=f"top of {prefix} abilities")
+            if produce_guard.classify_danger(v_top).dangerous:
+                raise produce_guard.GuardBlocked(
+                    "danger appeared while restoring top of memory abilities",
+                    report=produce_guard.classify_danger(v_top),
+                )
+            v = v_top
+            ab_el = next((e for e in v.elements if "アビリティ" in _clean(e.text)), None)
+
     await _dump_scene_and_frame(r, v, prefix)
     if bundle_out is not None:
         bundle_out["main"] = _load_dumped_or_view(prefix, v)
-    ab_el = next((e for e in v.elements if "アビリティ" in _clean(e.text)), None)
     if ab_el is not None and hasattr(r, "frame") and hasattr(r, "wheel"):
         frame = await r.frame()
         h, w = frame.shape[:2]
@@ -1070,6 +1107,8 @@ _ABILITY_NOISE_TOKENS: frozenset[str] = frozenset({
     "メモリーー覧",
     "メモリー変換",
     "プロデュース履歴",
+    "プロデース履歴",
+    "プロデユース履歴",
 })
 
 
