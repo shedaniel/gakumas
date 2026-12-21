@@ -65,11 +65,7 @@ DEFAULT_DIFFICULTY = "legend"
 LEGEND_TOTAL_WEEKS = 18
 LEGEND_MIDTERM_WEEK = 10
 LEGEND_STAT_CAPS: dict[str, int] = {"vo": 3000, "da": 3000, "vi": 3000}
-# POLICY[DESKTOP-01] Fixed weekly spending and stamina thresholds.
-LEGEND_CONSULT_THRESHOLD = 180
-LEGEND_STAMINA_FLOOR_RATIO = 0.32
 TOKUBETSU_MAX_PER_VISIT = 2
-LEGEND_OIKOMI_FLOOR_RATIO = 0.55
 # 休む uses per produce (`scenario.max_refresh_count` in masterdata) when the master file is missing.
 LEGEND_DEFAULT_MAX_REFRESH = 4
 
@@ -3811,7 +3807,14 @@ def _stabilize_event_review(
     return v, prior
 
 
-def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, Any]) -> None:
+def _review_event(
+    v: View,
+    ev: EventScreen,
+    st: ProduceState,
+    result: dict[str, Any],
+    *,
+    deals: int = 32,
+) -> None:
     """Only the immediately preceding event step can supply preview evidence."""
     v = _separate_class_cost(v, ev, st)
     previous = st.history[-1] if st.history else {}
@@ -3827,6 +3830,100 @@ def _review_event(v: View, ev: EventScreen, st: ProduceState, result: dict[str, 
     )
     result["recommendation"] = rec
     _event_rows(ev.choices, rec["ranked"])
+    all_enabled_scored = (
+        rec["action"] in ("preview_choice", "confirm_choice")
+        and any(r.get("available") for r in rec["ranked"])
+        and not any(r.get("score") is None for r in rec["ranked"] if r.get("available"))
+    )
+    if st.terminal_version and all_enabled_scored:
+        from gk.agent import terminal
+
+        event_kind = None
+        if any(_clean(e.text) == "授業" for e in v.elements):
+            event_kind = "school"
+        elif any(_clean(e.text) in ("おでかけ", "お出かけ") for e in v.elements):
+            event_kind = "activity"
+        ev_decided = parse_event_screen(decide_v)
+        review_raw = rec.get("review")
+        if isinstance(review_raw, Mapping) and isinstance(review_raw.get("previews"), list) and len(review_raw["previews"]) == len(ev.choices):
+            previews: list[str | None] = list(review_raw["previews"])
+        else:
+            if (
+                isinstance(decide_prior, Mapping)
+                and isinstance(decide_prior.get("previews"), list)
+                and len(decide_prior["previews"]) == len(ev.choices)
+            ):
+                previews = list(decide_prior["previews"])
+            else:
+                previews = [None] * len(ev.choices)
+            sel_i = (
+                ev_decided.choices.index(ev_decided.selected_choice)
+                if ev_decided.selected_choice in ev_decided.choices
+                else None
+            )
+            if sel_i is not None and ev_decided.tooltip_text:
+                previews[sel_i] = _clean(ev_decided.tooltip_text)
+        try:
+            term_res = terminal.event_choices(
+                st,
+                ev.choices,
+                rec["ranked"],
+                previews,
+                deals,
+                event_kind=event_kind,
+            )
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+            result["recommendation"] = {
+                "action": "wait_event_effects",
+                "reason": f"campaign event unavailable: {exc}",
+                "ranked": rec["ranked"],
+            }
+            return
+        if term_res is not None:
+            ordered_indices, eval_by_choice, term_report = term_res
+            result["parsed"]["terminal"] = term_report
+            by_idx = {int(r["choice_index"]): r for r in rec["ranked"]}
+            reordered: list[dict[str, Any]] = []
+            for c_idx in ordered_indices:
+                row = dict(by_idx[c_idx])
+                est = eval_by_choice[c_idx]
+                row["score"] = round(float(est["mean_grade"]), 2)
+                row["mean_grade"] = round(float(est["mean_grade"]), 2)
+                row["delta_vs_base"] = round(float(est["delta_vs_base"]), 2)
+                row["paired_se_vs_base"] = round(float(est["paired_se_vs_base"]), 2)
+                row["win_rate_vs_base"] = round(float(est["win_rate_vs_base"]), 4)
+                row["terminal"] = True
+                reordered.append(row)
+            for r in rec["ranked"]:
+                if int(r["choice_index"]) not in eval_by_choice:
+                    reordered.append(r)
+            rec["ranked"] = reordered
+            best_idx = ordered_indices[0]
+            best_score = round(float(eval_by_choice[best_idx]["mean_grade"]), 2)
+            selected_idx = ev.choices.index(ev.selected_choice) if ev.selected_choice in ev.choices else None
+            rec["choice_index"] = best_idx
+            rec["score"] = best_score
+            if selected_idx == best_idx:
+                rec["action"] = "confirm_choice"
+                rec["review"] = None
+                rec["reason"] = "Selected answer verified by terminal E[Eval]"
+            else:
+                if isinstance(review_raw, Mapping):
+                    review_obj = dict(review_raw)
+                    review_obj["expected"] = best_idx
+                    review_obj["previews"] = previews
+                else:
+                    review_obj = {
+                        "week": st.week,
+                        "plan": st.resolve_plan() if hasattr(st, "resolve_plan") else st.plan,
+                        "labels": [_clean(c.text) for c in ev_decided.choices],
+                        "enabled": [c.state != "dim" for c in ev.choices],
+                        "previews": previews,
+                        "expected": best_idx,
+                    }
+                rec["action"] = "preview_choice"
+                rec["review"] = review_obj
+                rec["reason"] = "Select highest terminal E[Eval] answer for verification"
     if rec["action"] in ("preview_choice", "confirm_choice"):
         pick = ev.choices[rec["choice_index"]]
         rec["choice"] = pick.text
@@ -3842,11 +3939,20 @@ def choose_event_option(
     state: ProduceState,
     *,
     tooltips: Mapping[int, str] | None = None,
+    deals: int = 32,
 ) -> El | None:
     """A winner requires a score for every enabled answer."""
     rows = [r for r in _event_options(choices, state, tooltips) if r["available"]]
     if not rows or any(row["score"] is None for row in rows):
         return None
+    if state.terminal_version and len(rows) >= 2:
+        from gk.agent import terminal
+
+        previews = [(tooltips or {}).get(i) for i in range(len(choices))]
+        term_res = terminal.event_choices(state, choices, rows, previews, deals)
+        if term_res is not None:
+            ordered_indices, _, _ = term_res
+            return choices[ordered_indices[0]]
     return choices[rows[0]["choice_index"]]
 
 
@@ -3900,18 +4006,6 @@ def _picker_eval_state_cfg(
                 eval_deck[replace] = name
     cfg["deck"] = eval_deck
     return cfg
-
-
-# POLICY[DESKTOP-04] Protect rare or unique changes and require a margin to switch.
-def _is_protected_change_card(name: str | None) -> bool:
-    """Return True for high-value unique/SSR/Legend cards that `change_pick` must not blindly swap."""
-    if not name:
-        return False
-    db = rulelang.card_db()
-    meta = db.get(name) or db.get(_base_card_name(name)) or {}
-    rarity = str(meta.get("rarity") or "").lower()
-    flags = meta.get("flags") or ()
-    return rarity in ("ssr", "legend") or "unique" in flags
 
 
 _SUPPORT_PASSIVE_TOAST_EFFECTS = ("上昇", "回復", "Pポイント", "スキルカード")
@@ -4023,24 +4117,48 @@ def _plan_deck_removal_pick(
             else:
                 rank_cands = list(cand_names)
                 if sel_base and not any(_base_card_name(c) == sel_base for c in rank_cands):
-                    db = rulelang.card_db()
-                    sel_eval_name = (
-                        dp.selected_name
-                        if dp.selected_name in db
-                        else (sel_base if sel_base in db else None)
+                    if st.terminal_version:
+                        sel_deck_name = next(
+                            (
+                                n for n in (dp.selected_name, sel_base)
+                                if n and n in st.deck
+                            ),
+                            None,
+                        )
+                        if sel_deck_name is not None:
+                            rank_cands.append(sel_deck_name)
+                    else:
+                        db = rulelang.card_db()
+                        sel_eval_name = (
+                            dp.selected_name
+                            if dp.selected_name in db
+                            else (sel_base if sel_base in db else None)
+                        )
+                        if sel_eval_name is not None:
+                            rank_cands.append(sel_eval_name)
+                            eval_deck = list(eval_cfg.get("deck") or ())
+                            if sel_eval_name not in eval_deck:
+                                eval_deck.append(sel_eval_name)
+                                eval_cfg["deck"] = eval_deck
+                if st.terminal_version:
+                    from gk.agent import terminal
+                    try:
+                        ranked, result["parsed"]["terminal"] = terminal.deck_actions(
+                            st,
+                            [(n, n, dict(kind="change")) for n in rank_cands],
+                            deals,
+                            cancel_el is not None,
+                        )
+                    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
+                        result["recommendation"] = {"action": "wait_change", "reason": str(exc)}
+                        return
+                else:
+                    ranked = produce_pick.rank_deletions(
+                        eval_cfg,
+                        rank_cands,
+                        allow_skip=cancel_el is not None,
+                        deals=deals,
                     )
-                    if sel_eval_name is not None:
-                        rank_cands.append(sel_eval_name)
-                        eval_deck = list(eval_cfg.get("deck") or ())
-                        if sel_eval_name not in eval_deck:
-                            eval_deck.append(sel_eval_name)
-                            eval_cfg["deck"] = eval_deck
-                ranked = produce_pick.rank_deletions(
-                    eval_cfg,
-                    rank_cands,
-                    allow_skip=cancel_el is not None,
-                    deals=deals,
-                )
                 if (
                     ranked
                     and ranked[0].candidate is not None
@@ -4054,19 +4172,15 @@ def _plan_deck_removal_pick(
                         ),
                         None,
                     )
-                    sel_protected = _is_protected_change_card(dp.selected_name)
-                    best_protected = _is_protected_change_card(ranked[0].candidate)
-                    # POLICY[DESKTOP-04] Require a lead over both 150 points and one standard error.
                     if (
                         sel_eval is None
-                        or (sel_protected and not best_protected)
-                        or (ranked[0].mean_score - sel_eval.mean_score > max(150.0, ranked[0].se))
+                        or (ranked[0].mean_score - sel_eval.mean_score > max(0.0, ranked[0].se))
                     ):
                         wrong_selected = True
                     # Same-tile guard: if we would re-tap the exact tile coordinate we just tapped
-                    # on the previous step (e.g. glow-misread icon) and the previewed card is not
-                    # protected, confirm instead of looping on the same tile.
-                    if wrong_selected and st.last_change_pick_point is not None and not sel_protected:
+                    # on the previous step because its glowing icon was misread to a different card
+                    # name, confirm instead of looping on the same tile.
+                    if wrong_selected and st.last_change_pick_point is not None:
                         target_tile = next(
                             (
                                 c for c in selectable
@@ -4076,6 +4190,7 @@ def _plan_deck_removal_pick(
                         )
                         if (
                             target_tile is not None
+                            and _base_card_name(tile_deck_names.get(id(target_tile), target_tile.name)) != st.last_change_pick_base
                             and abs(target_tile.point[0] - st.last_change_pick_point[0]) < 0.05
                             and abs(target_tile.point[1] - st.last_change_pick_point[1]) < 0.05
                         ):
@@ -4094,13 +4209,15 @@ def _plan_deck_removal_pick(
             return
 
     if cand_names:
-        if ranked is None and st.terminal_version and not is_change:
+        if ranked is None and st.terminal_version:
             from gk.agent import terminal
+            action_kind = "change" if is_change else "delete"
+            wait_action = "wait_change" if is_change else "wait_delete"
             try:
                 ranked, result["parsed"]["terminal"] = terminal.deck_actions(
-                    st, [(n, n, dict(kind="delete")) for n in cand_names], deals, cancel_el is not None)
+                    st, [(n, n, dict(kind=action_kind)) for n in cand_names], deals, cancel_el is not None)
             except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
-                result["recommendation"] = {"action": "wait_delete", "reason": str(exc)}
+                result["recommendation"] = {"action": wait_action, "reason": str(exc)}
                 return
         if ranked is None:
             ranked = produce_pick.rank_deletions(
@@ -4329,12 +4446,8 @@ _DEFAULT_RANK_TRAINING = _rank_training
 def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     """Bind each training action to the grid, option rows or a single guarded transaction."""
     budget = st.p_points
-    # POLICY[DESKTOP-05] Initial training comparisons use at least 128 paired deals.
-    deals = (
-        training.training_deals(deals, terminal_version=st.terminal_version)
-        if hasattr(training, "training_deals")
-        else (deals if st.terminal_version else max(128, deals))
-    )
+    # POLICY[DESKTOP-05] Initial training comparisons use caller deals under terminal_version > 0, else >= 128 deals.
+    deals = training.training_deals(deals, terminal_version=st.terminal_version)
     audit = result["parsed"]["training"] = {
         "deals": deals,
         "budget": budget, "visible": [], "candidates": [], "deck_size": len(st.deck), "min_cost": None, "ranked": [],
@@ -4729,19 +4842,6 @@ _SCHEDULE_PARTIAL_BADGE_LABELS = _SCHEDULE_BADGE_LABELS | frozenset(("SEL", "SEI
 _TERMINAL_WEEK_KINDS = frozenset(("outing", "allowance", "consult", "rest", "class", "lesson"))
 
 
-def _is_unsupported_terminal_choice(exc: BaseException) -> bool:
-    """True only when an older gk-py binary rejects class/lesson choices."""
-    if not isinstance(exc, ValueError):
-        return False
-    msg = str(exc)
-    low = msg.lower()
-    return (
-        "unknown variant `lesson`" in msg
-        or "activity menu: unexpected schedule step" in msg
-        or "unsupported choice" in low
-    )
-
-
 def _schedule_badge(v: View) -> El | None:
     badges = [e for e in v.elements if _clean(e.text).upper() in _SCHEDULE_BADGE_LABELS
               and e.centre[1] >= 0.72]
@@ -4835,12 +4935,12 @@ def _week_pick_selection_evidence(
 
 
 def _is_skip_control_text(text: str) -> bool:
-    """True for `SKIP`, 1-char icon-prefixed `dSKIP`/`>SKIP`, or `スキップ`."""
+    """True for `SKIP`, 1-2 char icon-prefixed `DSKIP`/`dSKIP`/`>SKIP`, or `スキップ`."""
     ct = _clean(text)
     if not ct:
         return False
     u = ct.upper()
-    return u == "SKIP" or (len(u) == 5 and u.endswith("SKIP")) or "スキップ" in ct
+    return u == "SKIP" or (len(u) <= 6 and u.endswith("SKIP")) or "スキップ" in ct
 
 
 def _is_story_dialogue_control(e: El) -> bool:
@@ -7066,9 +7166,7 @@ def scout_scene(
         st.update_from_week(ws)
         if activity:
             result["parsed"] = ws.to_dict()
-            activity_schedule.plan(st, ws, v, result, deals=deals, consult_threshold=LEGEND_CONSULT_THRESHOLD,
-                                   stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
-                                   oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO)
+            activity_schedule.plan(st, ws, v, result, deals=deals)
             return result
         joined_ws = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_ws:
@@ -7240,18 +7338,12 @@ def scout_scene(
                 try:
                     rec, result["parsed"]["terminal"] = terminal.activity(st, options, deals)
                 except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
-                    if (kinds & {"class", "lesson"}) and _is_unsupported_terminal_choice(exc):
-                        rec = None
-                    else:
-                        result["recommendation"] = {"kind": "wait_activity", "reason": str(exc)}
-                        return result
+                    result["recommendation"] = {"kind": "wait_activity", "reason": str(exc)}
+                    return result
             if rec is None:
                 rec = produce_pick.recommend_week_action(
                     ws.to_status_dict(st),
                     pick_opts,
-                    consult_threshold=LEGEND_CONSULT_THRESHOLD,
-                    stamina_floor_ratio=LEGEND_STAMINA_FLOOR_RATIO,
-                    oikomi_floor_ratio=LEGEND_OIKOMI_FLOOR_RATIO,
                 )
             result["recommendation"] = {
                 "kind": rec.kind,
@@ -8247,7 +8339,7 @@ def scout_scene(
         if is_paid_upgrade and (
             confirm_ready
             or upgrade_receipt.debit_prompt(v)
-            or not ("強化できません" in joined_up and not upgradeable and not (pick_cands and not st.terminal_version))
+            or not ("強化できません" in joined_up and not upgradeable)
         ):
             result["recommendation"] = {"action": "wait_upgrade", "reason": "unreceipted paid upgrade_pick"}
             return result
@@ -8285,14 +8377,6 @@ def scout_scene(
                     "point": list(chosen.point),
                     "reason": f"upgrade {chosen.name} (delta={best.delta_vs_base:+.1f})",
                 }
-        elif pick_cands and not st.terminal_version:
-            first = pick_cands[0]
-            result["recommendation"] = {"upgrade": first.name, "delta_vs_base": 0.0, "ranked": [], "slot": _slot_key(first.point)}
-            result["planned_tap"] = {
-                "label": first.el.text,
-                "point": list(first.point),
-                "reason": f"upgrade {first.name}",
-            }
         elif (cancel_el := up.skip_el) is not None:
             st.consult_skip_actions.add("upgrade")
             result["recommendation"] = {"action": "cancel_upgrade", "upgrade": None}
@@ -8322,7 +8406,7 @@ def scout_scene(
         ev = parse_event_screen(v)
         result["parsed"] = ev.to_dict()
         if ev.choices:
-            _review_event(v, ev, st, result)
+            _review_event(v, ev, st, result, deals=deals)
         elif ev.skip_el is not None:
             result["recommendation"] = {"action": "skip"}
             result["planned_tap"] = {"label": ev.skip_el.text, "point": list(ev.skip_el.centre), "reason": "skip dialogue"}
@@ -11768,6 +11852,64 @@ def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
     )
 
 
+BENIGN_REPEAT_STRICT_LIMIT: int = 6
+BENIGN_REPEAT_HARD_CAP: int = 8
+BENIGN_REPEAT_MIN_ELAPSED_S: float = 4.0
+BENIGN_REPEAT_SETTLE_S: float = 0.90
+
+
+def _is_benign_advance_repeat_label(label: str) -> bool:
+    """True for benign advance/skip transition labels (`DSKIP`, `SKIP`, `TAPで次へ`)."""
+    ct = _clean(label)
+    if not ct:
+        return False
+    return _is_skip_control_text(ct) or any(sub in ct.upper() for sub in _TAP_TO_NEXT_SUBSTRINGS)
+
+
+def _tail_repeat_count(seq: Sequence[Any]) -> int:
+    if not seq:
+        return 0
+    last = seq[-1]
+    n = 0
+    for item in reversed(seq):
+        if item == last:
+            n += 1
+        else:
+            break
+    return n
+
+
+def _benign_repeat_grace(
+    loop_kind: str | None,
+    label_raw: str,
+    recent_strict: Sequence[tuple[str, tuple[str, ...], str, tuple[int, int]]],
+    recent_coarse: Sequence[tuple[str, str, tuple[int, int]]],
+    recent_ts: Sequence[float],
+) -> tuple[str | None, bool, bool]:
+    """Allow brief settle grace on repeated `DSKIP`/`SKIP`/`TAPで次へ` transition taps.
+
+    Returns `(effective_loop_kind, use_settle_grace, extra_nap)`.
+    """
+    if not _is_benign_advance_repeat_label(label_raw):
+        return loop_kind, False, False
+    strict_tail = _tail_repeat_count(recent_strict)
+    coarse_tail = _tail_repeat_count(recent_coarse)
+    tail_len = max(strict_tail, coarse_tail)
+    settle_grace = tail_len >= 2
+    if loop_kind != "1-step":
+        return loop_kind, settle_grace, False
+    elapsed_s = (
+        max(0.0, float(recent_ts[-1]) - float(recent_ts[-tail_len]))
+        if len(recent_ts) >= tail_len >= 2
+        else 0.0
+    )
+    if tail_len < BENIGN_REPEAT_STRICT_LIMIT or (
+        elapsed_s < BENIGN_REPEAT_MIN_ELAPSED_S and tail_len < BENIGN_REPEAT_HARD_CAP
+    ):
+        return None, True, True
+    return loop_kind, True, False
+
+
 def _detect_action_loop(
     recent_strict: Sequence[tuple[str, tuple[str, ...], str, tuple[int, int]]],
     recent_coarse: Sequence[tuple[str, str, tuple[int, int]]],
@@ -13598,6 +13740,7 @@ async def produce_play(r: Run) -> str:
     prev_sig: tuple[float, tuple[tuple[str, str], ...]] | None = None
     recent_strict_actions: list[tuple[str, tuple[str, ...], str, tuple[int, int]]] = []
     recent_coarse_actions: list[tuple[str, str, tuple[int, int]]] = []
+    recent_action_ts: list[float] = []
     unknown_streak = 0
     hud_transition_streak = 0
     animation_skip_streak = 0
@@ -13883,6 +14026,7 @@ async def produce_play(r: Run) -> str:
                         prev_sig = None
                         recent_strict_actions.clear()
                         recent_coarse_actions.clear()
+                        recent_action_ts.clear()
                         pending_view = recovered_view
                         continue
                 retry_btn = None if (dry_run or danger.dangerous) else await _resolve_retryable_comm_error_btn(r, v)
@@ -14015,6 +14159,7 @@ async def produce_play(r: Run) -> str:
                 supply_gift_streak = 0
                 recent_strict_actions.clear()
                 recent_coarse_actions.clear()
+                recent_action_ts.clear()
                 state.history.append(event)
                 # The JSON snapshot shows a handoff immediately. Append exactly one JSONL
                 # row when it resolves, including the forecast used by the saved Decisions panel.
@@ -14249,6 +14394,7 @@ async def produce_play(r: Run) -> str:
                     )
                 )
                 if planned is not None:
+                    benign_settle_grace = False
                     if is_intermediate_advance:
                         pt = planned.get("point") or [0.5, 0.5]
                         label_raw = str(planned.get("label") or "")
@@ -14260,11 +14406,21 @@ async def produce_play(r: Run) -> str:
                         coarse_label = f"{label_clean}@{res_tag}"
                         recent_strict_actions.append((screen, cues_with_progress, label_clean, coarse_pt))
                         recent_coarse_actions.append((screen, coarse_label, coarse_pt))
+                        recent_action_ts.append(float(getattr(v, "ts", 0.0) or time.monotonic()))
                         if len(recent_strict_actions) > 12:
                             recent_strict_actions.pop(0)
                         if len(recent_coarse_actions) > 12:
                             recent_coarse_actions.pop(0)
+                        if len(recent_action_ts) > 12:
+                            recent_action_ts.pop(0)
                         loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
+                        loop_kind, benign_settle_grace, benign_extra_nap = _benign_repeat_grace(
+                            loop_kind,
+                            label_raw,
+                            recent_strict_actions,
+                            recent_coarse_actions,
+                            recent_action_ts,
+                        )
                         if loop_kind is not None:
                             state.status = "done" if state.final_rank else "stopped"
                             if state.status == "stopped":
@@ -14282,6 +14438,8 @@ async def produce_play(r: Run) -> str:
                                 score_str = f"{state.final_score:,}" if state.final_score is not None else "?"
                                 return f"produce complete: rank {rank_str}, score {score_str} ({steps_taken} steps)"
                             return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
+                        if benign_extra_nap and BENIGN_REPEAT_SETTLE_S > 0:
+                            await nap(r, BENIGN_REPEAT_SETTLE_S)
                     el = _el_for_planned_tap(v, planned)
                     tap_hold = planned.get("hold")
                     tap_point = tuple(planned["point"])
@@ -14307,10 +14465,10 @@ async def produce_play(r: Run) -> str:
                         data_dir=data_dir,
                     )
                     if not dry_run:
-                        _apply_post_tap_settle(
-                            r,
-                            _post_tap_settle_s(screen, rec, planned, post_produce=state.post_produce),
-                        )
+                        settle_s = _post_tap_settle_s(screen, rec, planned, post_produce=state.post_produce)
+                        if benign_settle_grace:
+                            settle_s = max(settle_s, BENIGN_REPEAT_SETTLE_S)
+                        _apply_post_tap_settle(r, settle_s)
                 if is_intermediate_advance:
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)
@@ -14365,6 +14523,7 @@ async def produce_play(r: Run) -> str:
                 loading_streak = 0
                 no_tap_streak = 0
                 settling_streak = 0
+                benign_settle_grace = False
                 if not dry_run:
                     pt = planned.get("point") or [0.5, 0.5]
                     label_raw = str(planned.get("label") or "")
@@ -14412,11 +14571,21 @@ async def produce_play(r: Run) -> str:
                         coarse_label = label_clean
                     recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
                     recent_coarse_actions.append((screen, coarse_label, coarse_pt))
+                    recent_action_ts.append(float(getattr(v, "ts", 0.0) or time.monotonic()))
                     if len(recent_strict_actions) > 12:
                         recent_strict_actions.pop(0)
                     if len(recent_coarse_actions) > 12:
                         recent_coarse_actions.pop(0)
+                    if len(recent_action_ts) > 12:
+                        recent_action_ts.pop(0)
                     loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
+                    loop_kind, benign_settle_grace, benign_extra_nap = _benign_repeat_grace(
+                        loop_kind,
+                        label_raw,
+                        recent_strict_actions,
+                        recent_coarse_actions,
+                        recent_action_ts,
+                    )
                     if loop_kind is None and supply_gift_streak > SUPPLY_GIFT_MAX_STREAK:
                         loop_kind = "supply-cap"
                     if loop_kind is not None:
@@ -14436,6 +14605,8 @@ async def produce_play(r: Run) -> str:
                             "error",
                         )
                         return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
+                    if benign_extra_nap and BENIGN_REPEAT_SETTLE_S > 0:
+                        await nap(r, BENIGN_REPEAT_SETTLE_S)
                 el = _el_for_planned_tap(v, planned)
                 drag_to_raw = planned.get("drag_to")
                 drag_to = (float(drag_to_raw[0]), float(drag_to_raw[1])) if drag_to_raw else None
@@ -14459,10 +14630,10 @@ async def produce_play(r: Run) -> str:
                 if not dry_run:
                     tap_ts = float(getattr(r, "tapped_at", 0.0) or 0.0) if hasattr(r, "tapped_at") else 0.0
                     action_ts = _post_tap_ts(v.ts, tap_ts)
-                    _apply_post_tap_settle(
-                        r,
-                        _post_tap_settle_s(screen, report["recommendation"], planned, post_produce=state.post_produce),
-                    )
+                    settle_s = _post_tap_settle_s(screen, report["recommendation"], planned, post_produce=state.post_produce)
+                    if benign_settle_grace:
+                        settle_s = max(settle_s, BENIGN_REPEAT_SETTLE_S)
+                    _apply_post_tap_settle(r, settle_s)
                     rec = report["recommendation"] or {}
                     if screen == "popup_reward" and rec.get("action") == "start_victory_live":
                         post_final_mv_budget = True

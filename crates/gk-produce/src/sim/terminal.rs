@@ -73,6 +73,24 @@ pub struct Request {
     pub effort: Effort,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(untagged)]
+enum TroubleSpec {
+    Flag(bool),
+    Name(String),
+}
+
+impl TroubleSpec {
+    fn card_name(&self) -> Option<&str> {
+        match self {
+            Self::Flag(true) => Some("眠気"),
+            Self::Flag(false) => None,
+            Self::Name(s) if !s.is_empty() => Some(s.as_str()),
+            Self::Name(_) => None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Choice {
@@ -87,8 +105,14 @@ enum Choice {
         price: i32,
     },
     Change {
-        index: usize,
-        name: String,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        card: Option<String>,
+        #[serde(default)]
+        family: Option<String>,
     },
     Upgrade {
         index: usize,
@@ -125,12 +149,33 @@ enum Choice {
         price: i32,
     },
     Event {
+        #[allow(dead_code)]
         #[serde(default)]
+        label: Option<String>,
+        #[serde(default, alias = "stat_deltas")]
         stats: [i32; 3],
-        #[serde(default)]
+        #[serde(default, alias = "stamina_delta")]
         hp: i32,
         #[serde(default)]
+        stamina_pct: f64,
+        #[serde(default, alias = "p_points_delta")]
         points: i32,
+        #[serde(default)]
+        add_trouble: Option<TroubleSpec>,
+        #[serde(default)]
+        add_random_drink: bool,
+        #[serde(default)]
+        drink_sr_plus: bool,
+        #[serde(default)]
+        add_random_card: bool,
+        #[serde(default)]
+        card_family: Option<String>,
+        #[serde(default)]
+        card_change: bool,
+        #[serde(default)]
+        card_change_family: Option<String>,
+        #[serde(default)]
+        event_kind: Option<String>,
     },
 }
 
@@ -173,7 +218,96 @@ fn invalid(reason: &str) -> ProduceError {
     ProduceError::InvalidConfig(format!("terminal: {reason}"))
 }
 
+fn resolve_change_index(
+    deck: &[String],
+    index: Option<usize>,
+    card: Option<&str>,
+) -> Result<usize, ProduceError> {
+    match (index, card) {
+        (Some(i), Some(expected)) => {
+            if deck.get(i).is_some_and(|n| n == expected) {
+                Ok(i)
+            } else {
+                Err(invalid("change index does not match card"))
+            }
+        }
+        (Some(i), None) => {
+            if i < deck.len() {
+                Ok(i)
+            } else {
+                Err(invalid("change index out of bounds"))
+            }
+        }
+        (None, Some(expected)) => deck
+            .iter()
+            .position(|n| n == expected)
+            .ok_or_else(|| invalid("change card missing from deck")),
+        (None, None) => Err(invalid("change requires index or card")),
+    }
+}
+
+fn sample_change_replacement(
+    s: &mut SimState<'_>,
+    index: usize,
+    family: Option<&str>,
+) -> Result<String, ProduceError> {
+    let old = s
+        .deck
+        .get(index)
+        .ok_or_else(|| invalid("change index out of bounds"))?
+        .clone();
+    if s.env
+        .cards
+        .get(old.as_str())
+        .is_none_or(|c| c.card_type == CardType::Trouble)
+    {
+        return Err(invalid("trouble card cannot be changed"));
+    }
+    let old_base = base_name(&old);
+    let old_upgraded = old.ends_with('+');
+    let source = family.map_or(OfferSource::Plan, OfferSource::Family);
+    let offerings = s
+        .card_pools
+        .sample_3(&mut s.world_rng, source, &s.deck, &s.env.cards);
+    let picked_base = offerings
+        .iter()
+        .map(|cand| base_name(cand))
+        .find(|base| *base != old_base && s.env.cards.contains_key(*base))
+        .ok_or_else(|| invalid("unavailable change pool"))?;
+    if old_upgraded {
+        let plus = format!("{picked_base}+");
+        if s.env.cards.contains_key(&plus) {
+            return Ok(plus);
+        }
+    }
+    Ok(picked_base.to_string())
+}
+
 impl Choice {
+    fn is_simple_event(&self) -> bool {
+        match self {
+            Self::Event {
+                stamina_pct,
+                add_trouble,
+                add_random_drink,
+                drink_sr_plus,
+                add_random_card,
+                card_change,
+                event_kind,
+                ..
+            } => {
+                *stamina_pct == 0.0
+                    && add_trouble.as_ref().and_then(TroubleSpec::card_name).is_none()
+                    && !*add_random_drink
+                    && !*drink_sr_plus
+                    && !*add_random_card
+                    && !*card_change
+                    && event_kind.is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// Lower value = higher expected remaining work (more remaining P-points / follow-up
     /// shop/training branching), used for Longest-Processing-Time-First (LPT) scheduling.
     fn lpt_key(&self) -> i32 {
@@ -198,7 +332,8 @@ impl Choice {
 
     fn is_fast_root(&self) -> bool {
         match self {
-            Self::Save | Self::Change { .. } | Self::Item { .. } | Self::Event { .. } => true,
+            Self::Save | Self::Change { .. } | Self::Item { .. } => true,
+            Self::Event { .. } => self.is_simple_event(),
             Self::Card { price, .. }
             | Self::Upgrade { price, .. }
             | Self::Delete { price, .. }
@@ -234,10 +369,20 @@ impl Choice {
                 };
                 action.apply(s)?;
             }
-            Self::Change { index, name } => {
+            Self::Change {
+                index,
+                name,
+                card,
+                family,
+            } => {
+                let idx = resolve_change_index(&s.deck, *index, card.as_deref())?;
+                let replacement = match name {
+                    Some(n) => n.clone(),
+                    None => sample_change_replacement(s, idx, family.as_deref())?,
+                };
                 Action::Change {
-                    index: *index,
-                    card: name.clone(),
+                    index: idx,
+                    card: replacement,
                 }
                 .apply(s)?;
             }
@@ -355,12 +500,96 @@ impl Choice {
                     s.fire(MapEvent::ShopBuyDrink);
                 }
             }
-            Self::Event { stats, hp, points } if *points >= -s.p_points && *hp >= -s.stamina => {
+            Self::Event {
+                label: _,
+                stats,
+                hp,
+                stamina_pct,
+                points,
+                add_trouble,
+                add_random_drink,
+                drink_sr_plus,
+                add_random_card,
+                card_family,
+                card_change,
+                card_change_family,
+                event_kind,
+            } if *points >= -s.p_points && *hp >= -s.stamina && *stamina_pct >= 0.0 => {
+                let trouble_name = add_trouble.as_ref().and_then(TroubleSpec::card_name);
+                if let Some(t) = trouble_name {
+                    if !s.env.cards.contains_key(t) {
+                        return Err(invalid("unknown trouble card"));
+                    }
+                }
+                let change_plan = if *card_change {
+                    let has_non_trouble = s.deck.iter().any(|n| {
+                        s.env
+                            .cards
+                            .get(n.as_str())
+                            .is_some_and(|c| c.card_type != CardType::Trouble)
+                    });
+                    if !has_non_trouble {
+                        return Err(invalid("no changeable non-trouble card in deck"));
+                    }
+                    Some(
+                        s.event_change_replacement(week, card_change_family.as_deref(), false)
+                            .ok_or_else(|| invalid("unavailable event change pool"))?,
+                    )
+                } else {
+                    None
+                };
                 for (key, n) in ["vo", "da", "vi"].into_iter().zip(stats) {
                     s.add_stat(key, *n);
                 }
                 s.apply_stamina_delta(*hp);
+                if *stamina_pct > 0.0 {
+                    s.recover_pct(*stamina_pct);
+                }
                 s.p_points += points;
+                if let Some(t) = trouble_name {
+                    s.acquire_card_from(t, "event");
+                }
+                if *add_random_drink || *drink_sr_plus {
+                    let drinks = s.drink_pools.sample_3(&mut s.world_rng, *drink_sr_plus, false);
+                    if !drinks.is_empty() {
+                        s.pick_drink_from_3(week, &drinks);
+                    }
+                }
+                if let Some((pos, new_card)) = change_plan {
+                    s.change_card(pos, &new_card);
+                }
+                if *add_random_card {
+                    let source = card_family
+                        .as_deref()
+                        .map_or(OfferSource::Plan, OfferSource::Family);
+                    let page =
+                        s.card_pools
+                            .sample_3(&mut s.world_rng, source, &s.deck, &s.env.cards);
+                    if !page.is_empty() {
+                        s.log_offers(&page);
+                        s.pick_card_from_3(week, &page, true, Some(source));
+                    }
+                }
+                match event_kind.as_deref() {
+                    Some("school") => {
+                        s.fire(MapEvent::SchoolEnd);
+                        if let Some(ref sc_fam) = s.challenge.school_end_family.clone() {
+                            if s.triggers.on_school_end(&s.challenge) {
+                                let offers = s.offer_cards(OfferSource::Family(sc_fam));
+                                s.pick_card_from_3(
+                                    week,
+                                    &offers,
+                                    false,
+                                    Some(OfferSource::Family(sc_fam)),
+                                );
+                            }
+                        }
+                    }
+                    Some("activity") => {
+                        s.fire(MapEvent::ActivityEnd);
+                    }
+                    _ => {}
+                }
             }
             _ => return Err(invalid("invalid choice or insufficient resources")),
         }
@@ -381,7 +610,8 @@ enum CanonicalChoice {
     },
     Change {
         index: usize,
-        name: String,
+        name: Option<String>,
+        family: Option<String>,
     },
     Upgrade {
         index: usize,
@@ -416,6 +646,20 @@ enum CanonicalChoice {
         stats: [i32; 3],
         hp: i32,
         points: i32,
+    },
+    EventRich {
+        stats: [i32; 3],
+        hp: i32,
+        stamina_pct_bps: i32,
+        points: i32,
+        add_trouble: Option<String>,
+        add_random_drink: bool,
+        drink_sr_plus: bool,
+        add_random_card: bool,
+        card_family: Option<String>,
+        card_change: bool,
+        card_change_family: Option<String>,
+        event_kind: Option<String>,
     },
 }
 
@@ -475,7 +719,8 @@ impl Request {
         // trigger-free self-drink replacement).
         if final_exam_next {
             let deterministic_trigger_free = match choice {
-                Choice::Save | Choice::Event { .. } => true,
+                Choice::Save => true,
+                Choice::Event { .. } => choice.is_simple_event(),
                 Choice::Activity { name } if name == "rest" => {
                     !observed.has_active_trigger(MapEvent::Rest)
                 }
@@ -516,13 +761,31 @@ impl Request {
                     price: *price,
                 }
             }
-            Choice::Change { index: idx, name } => {
-                if *idx >= observed.deck.len() || !env.cards.contains_key(name) {
+            Choice::Change {
+                index: idx_opt,
+                name,
+                card,
+                family,
+            } => {
+                let Ok(idx) = resolve_change_index(&observed.deck, *idx_opt, card.as_deref()) else {
+                    return None;
+                };
+                if env
+                    .cards
+                    .get(observed.deck[idx].as_str())
+                    .is_none_or(|c| c.card_type == CardType::Trouble)
+                {
                     return None;
                 }
+                if let Some(n) = name {
+                    if !env.cards.contains_key(n) {
+                        return None;
+                    }
+                }
                 CanonicalChoice::Change {
-                    index: *idx,
+                    index: idx,
                     name: name.clone(),
+                    family: family.clone(),
                 }
             }
             Choice::Upgrade { index: idx, price } => {
@@ -615,18 +878,65 @@ impl Request {
                     price: *price,
                 }
             }
-            Choice::Event { stats, hp, points } => {
-                if *points < -observed.p_points || *hp < -observed.stamina {
+            Choice::Event {
+                label: _,
+                stats,
+                hp,
+                stamina_pct,
+                points,
+                add_trouble,
+                add_random_drink,
+                drink_sr_plus,
+                add_random_card,
+                card_family,
+                card_change,
+                card_change_family,
+                event_kind,
+            } => {
+                if *points < -observed.p_points || *hp < -observed.stamina || *stamina_pct < 0.0 {
                     return None;
                 }
-                let eff_hp = (observed.stamina + *hp).clamp(0, observed.max_stamina) - observed.stamina;
-                if *stats == [0, 0, 0] && eff_hp == 0 && *points == 0 {
-                    CanonicalChoice::Save
+                let trouble_name = add_trouble.as_ref().and_then(TroubleSpec::card_name);
+                if let Some(t) = trouble_name {
+                    if !env.cards.contains_key(t) {
+                        return None;
+                    }
+                }
+                if *card_change
+                    && !observed.deck.iter().any(|n| {
+                        env.cards
+                            .get(n.as_str())
+                            .is_some_and(|c| c.card_type != CardType::Trouble)
+                    })
+                {
+                    return None;
+                }
+                if choice.is_simple_event() {
+                    let eff_hp =
+                        (observed.stamina + *hp).clamp(0, observed.max_stamina) - observed.stamina;
+                    if *stats == [0, 0, 0] && eff_hp == 0 && *points == 0 {
+                        CanonicalChoice::Save
+                    } else {
+                        CanonicalChoice::Event {
+                            stats: *stats,
+                            hp: eff_hp,
+                            points: *points,
+                        }
+                    }
                 } else {
-                    CanonicalChoice::Event {
+                    CanonicalChoice::EventRich {
                         stats: *stats,
-                        hp: eff_hp,
+                        hp: *hp,
+                        stamina_pct_bps: (*stamina_pct * 100.0).round() as i32,
                         points: *points,
+                        add_trouble: trouble_name.map(str::to_string),
+                        add_random_drink: *add_random_drink,
+                        drink_sr_plus: *drink_sr_plus,
+                        add_random_card: *add_random_card,
+                        card_family: card_family.clone(),
+                        card_change: *card_change,
+                        card_change_family: card_change_family.clone(),
+                        event_kind: event_kind.clone(),
                     }
                 }
             }

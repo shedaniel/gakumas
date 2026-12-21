@@ -233,7 +233,7 @@ def test_delete_pick_upgraded_preview_matches_base_tile_and_rejects_mismatch():
     assert rep_both["planned_tap"] is None
 
 
-def test_w11_resume_onto_preselected_change_pick_reselects_tile_then_confirms():
+def test_w11_resume_onto_preselected_change_pick_reselects_tile_then_confirms(monkeypatch):
     """Live resume (`20261221-001239`): `pending_change` is `None` after `restore_inventory`,
     while `セリフの基本+` is already selected on screen with an active `チェンジ` button.
     Step 1 re-selects the `セリフの基本` grid tile to establish `pending_change` (instead of
@@ -241,6 +241,14 @@ def test_w11_resume_onto_preselected_change_pick_reselects_tile_then_confirms():
     st = _w11_logic_state()
     assert st.pending_change is None
     assert st.last_change_pick_base is None
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("セリフの基本", 15200.0, 400.0, 0.8, 30.0),
+            produce.produce_pick.PickEval("笑顔の基本", 15000.0, 200.0, 0.6, 30.0),
+        ],
+    )
 
     scene1 = View(_w11_change_scene_elements("セリフの基本+"), ts=100.0)
     rep1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene1, st, 1, produce.ProduceGuard()))

@@ -144,7 +144,7 @@ impl<'a> SimState<'a> {
             family: Some(family.into()),
             event_phase: Some(phase.into()),
         };
-        // POLICY[EVENT-01] Same pre-purchase utility and tie order as the controller.
+        // POLICY[EVENT-01] Inner rollout event menu proxy (live `event_choice` uses `produce_terminal`).
         let ranked = rank_event_choices(&choices, &state, Some(master));
         if ranked.len() != 3
             || ranked.iter().any(|r| {
@@ -172,6 +172,103 @@ impl<'a> SimState<'a> {
         Some(rows.remove(index))
     }
 
+    /// Sample legal replacements and rank post-change decks directly via coupled rollouts
+    /// (used by `terminal::Choice::Event { card_change: true, .. }`).
+    pub(super) fn event_change_replacement(
+        &mut self,
+        week: u32,
+        family: Option<&str>,
+        preserve_upgrade: bool,
+    ) -> Option<(usize, String)> {
+        let source = family.map_or(OfferSource::Plan, OfferSource::Family);
+        let offerings =
+            self.card_pools
+                .sample_3(&mut self.world_rng, source, &self.deck, &self.env.cards);
+        let mut seen = std::collections::HashSet::new();
+        let mut candidates: Vec<(usize, String)> = Vec::new();
+        for (idx, name) in self.deck.iter().enumerate() {
+            if !self
+                .env
+                .cards
+                .get(name.as_str())
+                .is_some_and(|c| c.card_type != CardType::Trouble)
+            {
+                continue;
+            }
+            let dedup_key = (name.as_str(), self.trained.contains_key(&idx));
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+            let old_base = base_name(name);
+            let Some(picked_base) = offerings
+                .iter()
+                .map(|s| base_name(s))
+                .find(|n| *n != old_base && self.env.cards.contains_key(*n))
+            else {
+                continue;
+            };
+            let replacement = if preserve_upgrade && name.ends_with('+') {
+                let plus = format!("{picked_base}+");
+                if self.env.cards.contains_key(&plus) {
+                    plus
+                } else {
+                    picked_base.to_string()
+                }
+            } else {
+                picked_base.to_string()
+            };
+            candidates.push((idx, replacement));
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        if candidates.len() == 1 {
+            return Some(candidates.remove(0));
+        }
+        let spec = self.eval_stage_spec(week);
+        let opts = self.rollout_opts();
+        let mut norm = crate::pick::normalize_stage_spec(&spec, Some(&self.env.master)).ok()?;
+        let projection = crate::pick::forecast::Projection::prepare(
+            &spec,
+            Some(&self.env.master),
+            &mut norm,
+            opts.seed0,
+        )
+        .ok()?;
+        let mut resolved_decks: Vec<Vec<Card>> = Vec::with_capacity(candidates.len());
+        for (idx, rep) in &candidates {
+            let mut deck = Vec::with_capacity(self.deck.len());
+            for (pos, name) in self.deck.iter().enumerate() {
+                if pos == *idx {
+                    deck.push(self.env.cards.get(rep.as_str())?.clone());
+                } else if let Some(custom_card) = norm.custom_instances.get(&pos) {
+                    deck.push(custom_card.clone());
+                } else if let Some(custom_card) = norm.custom_cards.get(name) {
+                    deck.push(custom_card.clone());
+                } else {
+                    deck.push(self.env.cards.get(name.as_str())?.clone());
+                }
+            }
+            resolved_decks.push(deck);
+        }
+        let mut rows = crate::pick::rollout_resolved_decks_coupled(
+            &norm,
+            &resolved_decks,
+            &self.env.cards,
+            &self.env.drinks,
+            opts,
+            self.model,
+        )
+        .ok()?;
+        crate::pick::forecast::grade_rows(projection.as_ref(), &mut rows, |_| false).ok()?;
+        let best_pos = rows
+            .iter()
+            .enumerate()
+            .max_by(|(i, a), (j, b)| a.mean.total_cmp(&b.mean).then_with(|| j.cmp(i)))
+            .map(|(i, _)| i)?;
+        Some(candidates.remove(best_pos))
+    }
+
     fn replacement(&mut self, week: u32, family: &str) -> Option<(usize, String)> {
         let candidates = self
             .deck
@@ -184,7 +281,7 @@ impl<'a> SimState<'a> {
             })
             .cloned()
             .collect::<Vec<_>>();
-        // POLICY[EVENT-02] Value the target before sampling its hidden replacement.
+        // POLICY[EVENT-02] Inner rollout change target proxy (live `change_pick` uses `produce_terminal`).
         let target = if candidates.len() == 1 {
             candidates.first()?.clone()
         } else {

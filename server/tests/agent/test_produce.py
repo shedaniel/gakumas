@@ -9171,7 +9171,8 @@ def test_result_tap_to_next_distinct_cards_do_not_false_loop_but_stuck_screen_br
     assert "produce complete: rank S+, score 15,893" in summary_ok
     assert [lbl for lbl, _, _ in run_ok.taps] == ["TAPで次へ", "TAPで次へ", "TAPで次へ", "TAPで次へ", "TAPで次へ", "完了"]
 
-    # 4 genuinely stuck identical screens (even with a ticking clock string) MUST still loop-break safely!
+    # 6 genuinely stuck identical `TAPで次へ` screens spanning >= 4s MUST still loop-break safely
+    # after benign advance settle grace (5 taps, breaking on the 6th identical screen).
     stuck_views = [
         _view(
             _el("text", "最終プロデュース評価", 0.22, 0.14, 0.56, 0.045),
@@ -9181,12 +9182,13 @@ def test_result_tap_to_next_distinct_cards_do_not_false_loop_but_stuck_screen_br
             _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
             ts=600.0 + i,
         )
-        for i in range(6)
+        for i in range(7)
     ]
+    monkeypatch.setattr(produce, "BENIGN_REPEAT_SETTLE_S", 0.0)
     run_stuck = FakeProduceRun(stuck_views, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "stuck")
     summary_stuck = asyncio.run(produce.produce_play(run_stuck))
     assert "produce complete: rank S+, score 15,893" in summary_stuck
-    assert len(run_stuck.taps) == 3  # 4th identical screen breaks before tapping a 4th time
+    assert len(run_stuck.taps) == 5  # 6th identical screen (>= 4s) breaks after benign grace
 
 
 def test_setup_and_rental_settle_durations():
@@ -14127,3 +14129,106 @@ def test_full_hp_event_recovery_modal_confirms_and_resumes(tmp_path):
     out_live = asyncio.run(produce.produce_play(r_live))
     assert not out_live.startswith("stopped safely"), out_live
     assert any(tap[0] == "選択する" for tap in r_live.taps), r_live.taps
+
+
+def test_dskip_and_tap_to_next_1step_repeat_settle_grace(tmp_path, monkeypatch):
+    """Wave 19C: `DSKIP` / `SKIP` / `TAPで次へ` allow brief settle grace across transient
+    animation delays (4-5 fast frames) before live concerts / auto `produce-memory`,
+    while permanently stuck screens still break safely after grace."""
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    naps: list[float] = []
+
+    async def fake_nap(r, seconds):
+        naps.append(float(seconds))
+
+    monkeypatch.setattr(produce, "nap", fake_nap)
+
+    # 1. 4 fast identical `DSKIP` frames (0.35s apart = 1.05s total) right before post-exam result:
+    #    previously aborted on frame 4! With grace it settles, taps through, and completes cleanly.
+    dskip_then_done = [
+        *[
+            _view(
+                _el("text", "葛城リーリヤ", 0.10, 0.72, 0.25, 0.03),
+                _el("text", "ライブ、頑張ります！", 0.10, 0.77, 0.55, 0.03),
+                _el("button", "DSKIP", 0.79, 0.92, 0.17, 0.04, state="secondary"),
+                ts=100.0 + i * 0.35,
+            )
+            for i in range(4)
+        ],
+        _view(
+            _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+            _el("text", "SS+", 0.43, 0.25, 0.14, 0.08),
+            _el("text", "19200", 0.36, 0.36, 0.28, 0.06),
+            _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+            ts=102.0,
+        ),
+    ]
+    r_dskip = FakeProduceRun(dskip_then_done, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "dskip_ok")
+    out_dskip = asyncio.run(produce.produce_play(r_dskip))
+    assert "produce complete" in out_dskip, out_dskip
+    assert "repeated screen loop" not in out_dskip
+    assert [lbl for lbl, _, _ in r_dskip.taps] == ["DSKIP", "DSKIP", "DSKIP", "DSKIP", "完了"]
+    assert naps and all(s >= 0.8 for s in naps)
+
+    # 2. 4 fast identical `TAPで次へ` frames (0.35s apart) right before `完了` / memory generation:
+    #    does NOT trip 1-step loop prematurely!
+    naps.clear()
+    tap_next_then_done = [
+        *[
+            _view(
+                _el("text", "最終プロデュース評価", 0.22, 0.14, 0.56, 0.045),
+                _el("text", "18500", 0.36, 0.36, 0.28, 0.06),
+                _el("text", "SS+", 0.43, 0.25, 0.14, 0.08),
+                _el("text", "TAPで次へ", 0.37, 0.88, 0.26, 0.04),
+                ts=200.0 + i * 0.35,
+            )
+            for i in range(4)
+        ],
+        _view(
+            _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+            _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+            ts=202.0,
+        ),
+    ]
+    r_next = FakeProduceRun(tap_next_then_done, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "next_ok")
+    out_next = asyncio.run(produce.produce_play(r_next))
+    assert "produce complete: rank SS+, score 18,500" in out_next, out_next
+    assert [lbl for lbl, _, _ in r_next.taps] == ["TAPで次へ", "TAPで次へ", "TAPで次へ", "TAPで次へ", "完了"]
+    assert naps and all(s >= 0.8 for s in naps)
+
+    # 3. Permanently stuck `DSKIP` (8 identical frames spanning >= 4s) STILL breaks safely.
+    stuck_dskip = [
+        _view(
+            _el("text", "葛城リーリヤ", 0.10, 0.72, 0.25, 0.03),
+            _el("text", "ライブ、頑張ります！", 0.10, 0.77, 0.55, 0.03),
+            _el("button", "DSKIP", 0.79, 0.92, 0.17, 0.04, state="secondary"),
+            ts=300.0 + i * 1.0,
+        )
+        for i in range(8)
+    ]
+    r_stuck = FakeProduceRun(stuck_dskip, args={"dry_run": "0", "max_steps": "20"}, data_dir=tmp_path / "dskip_stuck")
+    out_stuck = asyncio.run(produce.produce_play(r_stuck))
+    assert "stopped safely on repeated screen loop" in out_stuck
+    assert len(r_stuck.taps) == 5
+
+
+def test_upgrade_pick_retires_blind_first_candidate_fallback():
+    """Wave 19C: `upgrade_pick` with no upgradeable cards never blindly taps `pick_cands[0]`."""
+    st = produce.ProduceState(
+        run_id="t-no-blind-upgrade",
+        plan="センス",
+        deck=["ステップの基本+", "視線の基本+"],
+        terminal_version=0,
+    )
+    v = _view(
+        _el("text", "スキルカード強化", 0.1, 0.05),
+        _el("text", "強化するスキルカードを選択", 0.1, 0.12),
+        _el("tile", "ステップの基本+", 0.15, 0.45, 0.16, 0.09),
+        _el("tile", "視線の基本+", 0.55, 0.45, 0.16, 0.09),
+        _el("button", "キャンセル", 0.35, 0.85, state="secondary"),
+    )
+    rep = produce.scout_scene(v, st, deals=4)
+    assert rep["screen"] == "upgrade_pick"
+    assert rep["recommendation"]["action"] == "cancel_upgrade"
+    assert rep["planned_tap"]["label"] == "キャンセル"

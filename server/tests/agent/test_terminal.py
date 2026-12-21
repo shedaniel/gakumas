@@ -1386,3 +1386,273 @@ def test_scout_replans_on_transient_input_settle_and_fails_on_persistent_drift()
             asyncio.run(terminal.scout(run_drift, NS(ts=1.0, p_points=0), st_drift, 32, guard))
         assert st_drift.p_points == 0
         assert len(rust_p_points) == terminal._INPUT_CHANGE_REPLAN_LIMIT + 1
+
+
+def test_event_choice_routes_through_produce_terminal_and_rejects_sleepy():
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    # 1. `parse_event_choice_spec` converts master `おでかけ`/`授業` and screen tooltips cleanly,
+    #    and returns None (fail-closed fallback) on unsupported effects like `最大体力+4`.
+    master_sample = {
+        "events": {
+            "suggestions": [
+                {
+                    "id": "outing-get",
+                    "kind": "activity",
+                    "action": "get_parameter_buff",
+                    "p_point_cost": 80,
+                    "stamina_cost": 0,
+                    "effects": [
+                        {"type": "stamina_recover_pct", "pct": 40.0},
+                        {"type": "drink_select", "min_rarity": "SR"},
+                        {"type": "card_select", "family": "parameter_buff"},
+                    ],
+                },
+                {
+                    "id": "outing-change",
+                    "kind": "activity",
+                    "action": "change_lesson_buff",
+                    "p_point_cost": 0,
+                    "stamina_cost": 0,
+                    "effects": [
+                        {"type": "stamina_recover_pct", "pct": 40.0},
+                        {"type": "drink_select", "min_rarity": "SR"},
+                        {"type": "card_change", "count": 1, "family": "lesson_buff", "upgraded": False},
+                    ],
+                },
+            ]
+        }
+    }
+    clean_spec = terminal.parse_event_choice_spec(
+        {"matched_effect_id": "outing-get", "trouble_penalty": False},
+        "映画館に行こうかと",
+        master_data=master_sample,
+    )
+    assert clean_spec == {
+        "kind": "event",
+        "label": "映画館に行こうかと",
+        "stamina_pct": 40.0,
+        "points": -80,
+        "add_random_drink": True,
+        "drink_sr_plus": True,
+        "add_random_card": True,
+        "card_family": "parameter_buff",
+        "event_kind": "activity",
+    }
+    sleepy_spec = terminal.parse_event_choice_spec(
+        {"matched_effect_id": "outing-change", "trouble_penalty": True},
+        "ライブに行きます",
+        master_data=master_sample,
+    )
+    assert sleepy_spec == {
+        "kind": "event",
+        "label": "ライブに行きます",
+        "stamina_pct": 40.0,
+        "add_trouble": "眠気",
+        "add_random_drink": True,
+        "drink_sr_plus": True,
+        "card_change": True,
+        "card_change_family": "lesson_buff",
+        "event_kind": "activity",
+    }
+    screen_spec = terminal.parse_event_choice_spec(
+        {"matched_effect_id": None, "trouble_penalty": True},
+        "休む",
+        "体力+10 / トラブル追加",
+    )
+    assert screen_spec == {"kind": "event", "label": "休む", "hp": 10, "add_trouble": "眠気"}
+    assert terminal.parse_event_choice_spec({"matched_effect_id": None}, "特訓", "最大体力+4") is None
+
+    # 2. Live `_review_event` with `terminal_version=1`: overrides heuristic winner (option 1 with 眠気)
+    #    to option 0 (clean heal) when terminal E[Eval] prefers clean heal, preserving 2-tap review!
+    st = ProduceState(
+        run_id="t-ev-term",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=3,
+        stamina=10,
+        max_stamina=45,
+        p_points=120,
+        deck=["ステップの基本", "無自覚チャーム+"],
+        terminal_version=1,
+    )
+    v_sel1 = View(
+        [
+            El("button", (0.04, 0.02, 0.22, 0.05), "おでかけ", "secondary"),
+            El("button", (0.18, 0.42, 0.72, 0.06), "体力+25 / トラブル追加", "secondary"),
+            El("button", (0.07, 0.52, 0.85, 0.06), "しっかり休む", "secondary"),
+            El("button", (0.07, 0.60, 0.85, 0.06), "無理して続ける", "primary"),
+            El("button", (0.79, 0.92, 0.17, 0.04), "早送り", "primary"),
+        ],
+        ts=10.0,
+    )
+    st.history.append(
+        {
+            "screen": "event_choice",
+            "recommendation": {
+                "action": "preview_choice",
+                "review": {
+                    "week": 3,
+                    "plan": "センス",
+                    "labels": ["しっかり休む", "無理して続ける"],
+                    "enabled": [True, True],
+                    "previews": ["体力+10", None],
+                    "expected": 1,
+                },
+            },
+        }
+    )
+    fake_decide_rec = {
+        "action": "confirm_choice",
+        "reason": "Selected answer verified against all enabled alternatives",
+        "choice_index": 1,
+        "score": 55.0,
+        "ranked": [
+            {"choice_index": 1, "score": 55.0, "matched_effect_id": None, "trouble_penalty": True, "effect_source": "screen", "effect_summary": "体力+25 / トラブル追加"},
+            {"choice_index": 0, "score": 45.0, "matched_effect_id": None, "trouble_penalty": False, "effect_source": "screen", "effect_summary": "体力+10"},
+        ],
+        "review": None,
+    }
+    seen_choices: list[list[dict]] = []
+
+    def fake_eval(state, choices, deals):
+        seen_choices.append(choices)
+        assert choices[0]["hp"] == 10 and "add_trouble" not in choices[0]
+        assert choices[1]["hp"] == 25 and choices[1]["add_trouble"] == "眠気"
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": 0, "mean_grade": 18500.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5},
+                {"index": 1, "mean_grade": 17900.0, "delta_vs_base": -600.0, "paired_se_vs_base": 35.0, "win_rate_vs_base": 0.1},
+            ],
+        }
+
+    ev = produce.parse_event_screen(v_sel1)
+    assert len(ev.choices) == 2
+    result = {"parsed": ev.to_dict()}
+    real_rust = produce._rust.load()
+    fake_rust = NS(
+        parse_event_choices=real_rust.parse_event_choices,
+        produce_event_decision=lambda *a, **k: dict(fake_decide_rec, ranked=[dict(r) for r in fake_decide_rec["ranked"]]),
+    )
+    with (
+        patch.object(produce._rust, "load", return_value=fake_rust),
+        patch.object(terminal, "evaluate", fake_eval),
+    ):
+        produce._review_event(v_sel1, ev, st, result, deals=8)
+    assert len(seen_choices) == 1
+    rec = result["recommendation"]
+    # Option 1 was currently selected, so switching to option 0 must emit `preview_choice` with review.expected=0!
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 0
+    assert rec["review"] is not None and rec["review"]["expected"] == 0
+    assert result["planned_tap"]["label"] == "しっかり休む"
+
+    # Next frame: option 0 is now selected -> confirms option 0 directly!
+    st.history.append({"screen": "event_choice", "recommendation": rec})
+    v_sel0 = View(
+        [
+            El("button", (0.04, 0.02, 0.22, 0.05), "おでかけ", "secondary"),
+            El("button", (0.18, 0.42, 0.72, 0.06), "体力+10", "secondary"),
+            El("button", (0.07, 0.52, 0.85, 0.06), "しっかり休む", "primary"),
+            El("button", (0.07, 0.60, 0.85, 0.06), "無理して続ける", "secondary"),
+            El("button", (0.79, 0.92, 0.17, 0.04), "早送り", "primary"),
+        ],
+        ts=11.0,
+    )
+    ev0 = produce.parse_event_screen(v_sel0)
+    res0 = {"parsed": ev0.to_dict()}
+    with (
+        patch.object(produce._rust, "load", return_value=fake_rust),
+        patch.object(terminal, "evaluate", fake_eval),
+    ):
+        produce._review_event(v_sel0, ev0, st, res0, deals=8)
+    assert res0["recommendation"]["action"] == "confirm_choice"
+    assert res0["recommendation"]["choice_index"] == 0
+    assert res0["planned_tap"]["label"] == "しっかり休む"
+
+
+def test_change_pick_routes_through_terminal_deck_actions():
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    st = ProduceState(
+        run_id="t-change-term",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=5,
+        stamina=30,
+        max_stamina=45,
+        p_points=100,
+        deck=["ステップの基本", "無自覚チャーム+", "眠気"],
+        terminal_version=1,
+        campaign_origin="origin-1",
+    )
+    # 1. Unselected `change_pick`: routes through `terminal.deck_actions` with `kind="change"`.
+    v_unselected = View(
+        [
+            El("button", (0.0, 0.022, 0.396, 0.044), "チェンジ", "secondary"),
+            El("button", (0.324, 0.876, 0.354, 0.062), "チェンジ", "dim"),
+            El("text", (0.233, 0.177, 0.537, 0.021), "スキルカードが選択されていません"),
+            El("tile", (0.113, 0.311, 0.165, 0.093), "ステップの基本", tile_class="card"),
+            El("tile", (0.317, 0.311, 0.165, 0.093), "無自覚チャーム", tile_class="card"),
+            El("tile", (0.522, 0.311, 0.165, 0.093), "眠気", tile_class="card"),
+        ],
+        ts=100.0,
+    )
+    seen_eval_choices: list[list[dict]] = []
+
+    def fake_eval(state, choices, deals):
+        seen_eval_choices.append(choices)
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": 0, "mean_grade": 18200.0, "delta_vs_base": 0.0, "paired_se_vs_base": 20.0, "win_rate_vs_base": 0.8},
+                {"index": 1, "mean_grade": 17600.0, "delta_vs_base": -600.0, "paired_se_vs_base": 20.0, "win_rate_vs_base": 0.1},
+            ],
+        }
+
+    with patch.object(terminal, "evaluate", fake_eval):
+        rep = produce.scout_scene(v_unselected, st, deals=8)
+    assert rep["screen"] == "change_pick"
+    assert seen_eval_choices == [[{"kind": "change", "index": 0}, {"kind": "change", "index": 1}]]
+    assert rep["recommendation"]["change"] == "ステップの基本"
+    assert rep["planned_tap"]["label"] == "ステップの基本"
+
+    # 2. Pre-selected card (`無自覚チャーム+`) with a fresh state: switches via terminal E[Eval]
+    #    without any hardcoded rarity veto or 150.0 switch margin (even a 50pt lead > 20 SE switches!).
+    st.last_change_pick_base = None
+    st.last_change_pick_point = None
+    v_selected = View(
+        [
+            El("button", (0.0, 0.022, 0.396, 0.044), "チェンジ", "secondary"),
+            El("text", (0.27, 0.09, 0.32, 0.03), "無自覚チャーム+"),
+            El("button", (0.324, 0.876, 0.354, 0.062), "チェンジ", "primary"),
+            El("tile", (0.113, 0.311, 0.165, 0.093), "ステップの基本", tile_class="card"),
+            El("tile", (0.317, 0.311, 0.165, 0.093), "無自覚チャーム", tile_class="card"),
+        ],
+        ts=101.0,
+    )
+
+    def fake_eval_small_lead(state, choices, deals):
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": 0, "mean_grade": 18050.0, "delta_vs_base": 50.0, "paired_se_vs_base": 20.0, "win_rate_vs_base": 0.7},
+                {"index": 1, "mean_grade": 18000.0, "delta_vs_base": 0.0, "paired_se_vs_base": 20.0, "win_rate_vs_base": 0.5},
+            ],
+        }
+
+    with patch.object(terminal, "evaluate", fake_eval_small_lead):
+        rep_switch = produce.scout_scene(v_selected, st, deals=8)
+    assert rep_switch["recommendation"]["change"] == "ステップの基本"
+    assert rep_switch["planned_tap"]["label"] == "ステップの基本"
+    assert rep_switch["planned_tap"]["point"][1] < 0.85
+
+    # 3. Terminal failure on `change_pick` fails closed to `wait_change`.
+    st.last_change_pick_base = None
+    with patch.object(terminal, "evaluate", side_effect=RuntimeError("boom")):
+        rep_err = produce.scout_scene(v_unselected, st, deals=8)
+    assert rep_err["recommendation"] == {"action": "wait_change", "reason": "boom"}
+    assert rep_err["planned_tap"] is None

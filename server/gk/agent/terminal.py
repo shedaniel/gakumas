@@ -6,11 +6,12 @@ from contextvars import ContextVar
 from copy import copy, deepcopy
 import json
 import os
+import re
 import time
 from pathlib import Path
 
 from gk.agent import ocr_norm
-from gk.exam import _rust, instances, master, produce_pick, resolve, rulelang
+from gk.exam import _rust, instances, master, produce_master, produce_pick, resolve, rulelang
 
 
 _session = ContextVar("campaign_evaluation", default=None)
@@ -441,6 +442,284 @@ def deck_actions(state, actions, deals, skip):
     report = evaluate(state, choices, deals)
     return [produce_pick.PickEval(labels[r["index"]], r["mean_grade"], r["delta_vs_base"],
             r["win_rate_vs_base"], r["paired_se_vs_base"]) for r in report["ranked"]], report
+
+
+_EVENT_FAMILY_MARKERS = (
+    ("好印象", "review"),
+    ("やる気", "card_play_aggressive"),
+    ("好調", "parameter_buff"),
+    ("集中", "lesson_buff"),
+    ("全力", "full_power"),
+    ("強気", "concentration"),
+)
+_EVENT_UNSUPPORTED_MARKERS = (
+    "最大体力",
+    "Pアイテム",
+    "スキルカードを強化",
+    "スキルカード強化",
+    "スキルカードを削除",
+    "スキルカード削除",
+    "トラブルカードを削除",
+    "コピー",
+    "消費体力",
+    "成功確率",
+    "成功率",
+)
+_FW_DIGITS = str.maketrans("０１２３４５６７８９＋−－％", "0123456789+--%")
+
+
+def _norm_event_spec_text(text: str) -> str:
+    t = re.sub(r"\s+", "", str(text or "").translate(_FW_DIGITS))
+    return (
+        t.replace("体カ", "体力")
+        .replace("トラプル", "トラブル")
+        .replace("チエンジ", "チェンジ")
+        .replace("（", "(")
+        .replace("）", ")")
+    )
+
+
+def _detect_event_family(text: str) -> str | None:
+    for jp, fam in _EVENT_FAMILY_MARKERS:
+        if f"{jp}関係" in text or f"「{jp}」" in text:
+            return fam
+    return None
+
+
+def parse_event_choice_spec(
+    row: dict,
+    choice_text: str,
+    tooltip: str | None = None,
+    *,
+    event_kind: str | None = None,
+    master_data: dict | None = None,
+) -> dict | None:
+    """Convert a verified event choice (master suggestion or parsed tooltip) into a Rust `Choice::Event`."""
+    matched_id = row.get("matched_effect_id")
+    if matched_id:
+        data = master_data if master_data is not None else produce_master.load_hajime_legend()
+        suggestions = ((data or {}).get("events") or {}).get("suggestions") or ()
+        rec = next((s for s in suggestions if s.get("id") == matched_id), None)
+        if rec is None:
+            return None
+        stats = [0, 0, 0]
+        hp = -int(rec.get("stamina_cost") or 0)
+        points = -int(rec.get("p_point_cost") or 0)
+        stamina_pct = 0.0
+        add_random_drink = False
+        drink_sr_plus = False
+        add_random_card = False
+        card_family = None
+        card_change = False
+        card_change_family = None
+        for eff in rec.get("effects") or ():
+            etype = eff.get("type")
+            if etype == "stat_gain":
+                axis = str(eff.get("stat") or "").lower()
+                amt = int(eff.get("max") or eff.get("min") or 0)
+                if axis == "vo":
+                    stats[0] += amt
+                elif axis == "da":
+                    stats[1] += amt
+                elif axis == "vi":
+                    stats[2] += amt
+                else:
+                    return None
+            elif etype == "stamina_recover_pct":
+                stamina_pct += float(eff.get("pct") or 0.0)
+            elif etype == "drink_select":
+                add_random_drink = True
+                if str(eff.get("min_rarity") or "").upper() in ("SR", "SSR"):
+                    drink_sr_plus = True
+            elif etype == "card_select":
+                add_random_card = True
+                card_family = eff.get("family") or card_family
+            elif etype == "card_change":
+                card_change = True
+                card_change_family = eff.get("family") or card_change_family
+            else:
+                return None
+        granted = rec.get("granted_card_id")
+        has_trouble = bool(
+            row.get("trouble_penalty")
+            or granted == "p_card-00-acc-0_002"
+            or (granted is None and str(rec.get("action") or "").startswith("change_"))
+        )
+        spec: dict = {"kind": "event"}
+        if choice_text:
+            spec["label"] = choice_text
+        if any(stats):
+            spec["stats"] = stats
+        if hp:
+            spec["hp"] = hp
+        if stamina_pct > 0.0:
+            spec["stamina_pct"] = stamina_pct
+        if points:
+            spec["points"] = points
+        if has_trouble:
+            spec["add_trouble"] = "眠気"
+        if add_random_drink:
+            spec["add_random_drink"] = True
+        if drink_sr_plus:
+            spec["drink_sr_plus"] = True
+        if add_random_card:
+            spec["add_random_card"] = True
+            if card_family:
+                spec["card_family"] = str(card_family)
+        if card_change:
+            spec["card_change"] = True
+            if card_change_family:
+                spec["card_change_family"] = str(card_change_family)
+        kind = rec.get("kind") or event_kind
+        if kind in ("school", "activity"):
+            spec["event_kind"] = kind
+        return spec
+
+    raw_src = tooltip if (tooltip and not _norm_event_spec_text(tooltip).startswith(("体力-", "Pポイント-"))) else ""
+    combined_raw = f"{choice_text} / {tooltip}" if tooltip else choice_text
+    text = _norm_event_spec_text(raw_src or combined_raw)
+    full_text = _norm_event_spec_text(combined_raw)
+    if not text or any(m in full_text for m in _EVENT_UNSUPPORTED_MARKERS):
+        return None
+
+    stats = [0, 0, 0]
+    hp = 0
+    stamina_pct = 0.0
+    points = 0
+    parsed_any = False
+
+    for m in re.finditer(r"(?:全ステータス|全パラメータ|Vo[・/]Da[・/]Vi)(?:上昇)?\+(\d+)", full_text, flags=re.I):
+        amt = int(m.group(1))
+        stats[0] += amt
+        stats[1] += amt
+        stats[2] += amt
+        parsed_any = True
+    for idx, pat in (
+        (0, r"(?:ボーカル|Vo)(?:上昇)?\+(\d+)"),
+        (1, r"(?:ダンス|Da)(?:上昇)?\+(\d+)"),
+        (2, r"(?:ビジュアル|Vi)(?:上昇)?\+(\d+)"),
+    ):
+        for m in re.finditer(pat, full_text, flags=re.I):
+            stats[idx] += int(m.group(1))
+            parsed_any = True
+    for m in re.finditer(r"(?:最大体力の|体力)(\d+(?:\.\d+)?)%分?回復", full_text):
+        stamina_pct += float(m.group(1))
+        parsed_any = True
+    for m in re.finditer(r"(?:体力回復\+?(\d+)|体力\+(\d+))", full_text):
+        hp += int(m.group(1) or m.group(2))
+        parsed_any = True
+    for m in re.finditer(r"(?:体力消費(\d+)|体力-(\d+))", full_text):
+        hp -= int(m.group(1) or m.group(2))
+        parsed_any = True
+    for m in re.finditer(r"Pポイント\+(\d+)", full_text, flags=re.I):
+        points += int(m.group(1))
+        parsed_any = True
+    for m in re.finditer(r"(?:Pポイント消費(\d+)|Pポイント-(\d+))", full_text, flags=re.I):
+        points -= int(m.group(1) or m.group(2))
+        parsed_any = True
+
+    has_trouble = bool(
+        row.get("trouble_penalty")
+        or "トラブル追加" in full_text
+        or "眠気" in full_text
+    )
+    if has_trouble:
+        parsed_any = True
+
+    add_random_drink = "Pドリンク" in full_text and "獲得" in full_text
+    drink_sr_plus = add_random_drink and ("SR" in full_text.upper() or "SSR" in full_text.upper())
+    if add_random_drink:
+        parsed_any = True
+
+    card_change = "スキルカード" in full_text and "チェンジ" in full_text
+    card_change_family = _detect_event_family(full_text) if card_change else None
+    if card_change:
+        parsed_any = True
+
+    add_random_card = (
+        "スキルカード" in full_text
+        and "獲得" in full_text
+        and not card_change
+    )
+    card_family = _detect_event_family(full_text) if add_random_card else None
+    if add_random_card:
+        parsed_any = True
+
+    if not parsed_any:
+        return None
+    # Reject screen text that mentions stamina/stat gain without a concrete number or percentage.
+    if ("体力回復" in full_text or "分回復" in full_text) and hp == 0 and stamina_pct == 0.0:
+        return None
+    if ("上昇" in full_text or "ステータス" in full_text) and not any(stats):
+        return None
+
+    spec = {"kind": "event"}
+    if choice_text:
+        spec["label"] = choice_text
+    if any(stats):
+        spec["stats"] = stats
+    if hp:
+        spec["hp"] = hp
+    if stamina_pct > 0.0:
+        spec["stamina_pct"] = stamina_pct
+    if points:
+        spec["points"] = points
+    if has_trouble:
+        spec["add_trouble"] = "眠気"
+    if add_random_drink:
+        spec["add_random_drink"] = True
+    if drink_sr_plus:
+        spec["drink_sr_plus"] = True
+    if add_random_card:
+        spec["add_random_card"] = True
+        if card_family:
+            spec["card_family"] = card_family
+    if card_change:
+        spec["card_change"] = True
+        if card_change_family:
+            spec["card_change_family"] = card_change_family
+    if event_kind in ("school", "activity"):
+        spec["event_kind"] = event_kind
+    return spec
+
+
+def event_choices(state, choices_els, ranked_rows, previews, deals, *, event_kind=None, master_data=None):
+    """Evaluate all enabled event choices through `produce_terminal` (`E[Eval]`).
+
+    Returns `(ordered_choice_indices, eval_by_choice_index, report)` or `None` when
+    any enabled choice cannot be parsed into a structured `Choice::Event` (or <2 enabled).
+    """
+    enabled_rows = sorted(
+        (r for r in ranked_rows if r.get("available")),
+        key=lambda r: int(r["choice_index"]),
+    )
+    if len(enabled_rows) < 2:
+        return None
+    choice_indices: list[int] = []
+    specs: list[dict] = []
+    for row in enabled_rows:
+        idx = int(row["choice_index"])
+        text = choices_els[idx].text if idx < len(choices_els) else str(row.get("target") or "")
+        tip = previews[idx] if (previews and idx < len(previews)) else None
+        spec = parse_event_choice_spec(
+            row,
+            text,
+            tip,
+            event_kind=event_kind,
+            master_data=master_data,
+        )
+        if spec is None:
+            return None
+        choice_indices.append(idx)
+        specs.append(spec)
+    report = evaluate(state, specs, deals)
+    eval_by_choice: dict[int, dict] = {}
+    ordered_indices: list[int] = []
+    for est in report["ranked"]:
+        c_idx = choice_indices[int(est["index"])]
+        eval_by_choice[c_idx] = est
+        ordered_indices.append(c_idx)
+    return ordered_indices, eval_by_choice, report
 
 
 def _activity_choice(option: dict) -> dict:
