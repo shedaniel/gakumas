@@ -1177,3 +1177,32 @@ def test_produce_resume_cloud_saved_modal_allows_resume_and_blocks_retire():
         guard.check_tap(data_discard, "決定", "discard data")
 
 
+def test_consult_acquired_card_reveal_dismiss_allowed_over_dimmed_shop_bar():
+    """Guard allows dismissing `seq=1765` `前途洋々` reveal over dimmed `相談` controls."""
+    reveal = View(
+        [
+            El(kind="button", box=(0.0444, 0.0187, 0.2222, 0.0917), text="相談", state="secondary"),
+            El(kind="button", box=(0.7333, 0.0187, 0.2222, 0.0917), text="審查基準 300", state="secondary"),
+            El(kind="button", box=(0.0667, 0.3031, 0.2074, 0.0385), text="カスタマイズ確認", state="secondary"),
+            El(kind="text", box=(0.4463, 0.6667, 0.1537, 0.0281), text="前途洋々"),
+            El(kind="text", box=(0.1426, 0.7135, 0.2593, 0.025), text="パラメータ+8"),
+            El(kind="text", box=(0.2389, 0.7396, 0.1333, 0.0292), text="元気+7"),
+            El(kind="button", box=(0.0815, 0.8063, 0.1407, 0.025), text="あと1回", state="dim"),
+            El(kind="button", box=(0.0259, 0.8313, 0.2537, 0.0312), text="リフレッシュ", state="secondary"),
+            El(kind="button", box=(0.3333, 0.8167, 0.3333, 0.0625), text="交換する", state="dim"),
+            El(kind="button", box=(0.7852, 0.8167, 0.2148, 0.0625), text="終了", state="dim"),
+            El(kind="tile", box=(0.3556, 0.4292, 0.2907, 0.1854), text="前途洋々", tile_class="card"),
+        ],
+        ts=1797883106.8092027,
+    )
+    rep = classify_danger(reveal)
+    assert rep.dangerous is False
+    assert rep.in_consult_shop is True
+    assert rep.categories == ()
+
+    guard = ProduceGuard()
+    audit = guard.check_tap(reveal, "前途洋々", "acknowledge confirmed 相談 card 前途洋々")
+    assert audit["decision"] == "allow"
+    assert audit["in_consult_shop"] is True
+
+

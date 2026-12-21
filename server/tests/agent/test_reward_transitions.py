@@ -3604,3 +3604,121 @@ def test_passive_pitem_acquire_toast_not_misclassified_as_drink_pick():
         rep_t = p.scout_scene(v, p.ProduceState("w2-toast", week=2))
         assert rep_t["screen"] == "unknown", rep_t
         assert rep_t["planned_tap"] is None
+
+
+def test_consult_acquired_card_reveal_text_banner_over_dimmed_shop_bar():
+    """Exact Run #1 W8 `seq=1765` (`前途洋々`): 2-line card reveal with `text` gold banner."""
+    seq_1765 = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "-35", (0.2352, 0.075, 0.1519, 0.0292), "secondary"),
+            _el("button", "カスタマイズ確認", (0.0667, 0.3031, 0.2074, 0.0385), "secondary"),
+            _el("button", "75", (0.0833, 0.6271, 0.1907, 0.026), "dim"),
+            _el("text", "+", (0.1278, 0.6771, 0.0148, 0.0083)),
+            _el("text", "パラメータ+8", (0.1426, 0.7135, 0.2593, 0.025)),
+            _el("text", "元気+7", (0.2389, 0.7396, 0.1333, 0.0292)),
+            _el("text", "前途洋々", (0.4463, 0.6667, 0.1537, 0.0281)),
+            _el("button", "あと1回", (0.0815, 0.8063, 0.1407, 0.025), "dim"),
+            _el("button", "リフレッシュ", (0.0259, 0.8313, 0.2537, 0.0312), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "dim"),
+            _el("text", "32/36", (0.4481, 0.0396, 0.1519, 0.0292)),
+            _el("text", "75", (0.5352, 0.0708, 0.0759, 0.0333)),
+            _el("text", "前途洋々", (0.2815, 0.1344, 0.1667, 0.0312)),
+            _el("text", "パラメータ+8", (0.313, 0.1719, 0.2593, 0.0271)),
+            _el("text", "元気+7", (0.4056, 0.201, 0.1333, 0.0292)),
+            _el("text", "強化確認", (0.1056, 0.2656, 0.1278, 0.026)),
+            _el("text", "前途洋々", (0.4333, 0.6125, 0.1315, 0.026)),
+            _el("tile", "ノートの端の決意", (0.7333, 0.376, 0.1759, 0.099), tile_class="card"),
+            _el("tile", "前途洋々", (0.0667, 0.1385, 0.2056, 0.1146), tile_class="card"),
+            _el("tile", "ルイボスティ一", (0.7315, 0.5219, 0.1796, 0.099), tile_class="drink"),
+            _el("tile", "前途洋々", (0.3556, 0.4292, 0.2907, 0.1854), tile_class="card"),
+            _el("tile", "ブーストエキス", (0.0907, 0.5229, 0.1648, 0.0969), tile_class="drink"),
+            _el("tile", "前途洋々", (0.087, 0.376, 0.1796, 0.1), tile_class="card"),
+        ],
+        ts=1797883106.8092027,
+    )
+    st = p.ProduceState(
+        "w8-consult-text-banner",
+        week=8,
+        plan="ロジック",
+        dry_run=False,
+        p_points=75,
+        deck=["笑顔の基本", "前途洋々"],
+        history=[
+            {
+                "week": 8,
+                "ts": 1797883088.545352,
+                "screen": "consult",
+                "recommendation": {
+                    "best": {"kind": "confirm_exchange", "item_kind": "buy_card", "target": "前途洋々", "price": 35}
+                },
+                "planned_tap": {"label": "交換"},
+            }
+        ],
+    )
+
+    got = p._consult_purchase_receipt(seq_1765, st)
+    assert got is not None
+    banner, card_name, item_kind = got
+    assert card_name == "前途洋々" and item_kind == "buy_card"
+    # Must target the gold banner (`y≈0.68075`), not the card-bottom label (`y≈0.6255`).
+    assert banner.box == (0.4463, 0.6667, 0.1537, 0.0281)
+
+    rep = p.scout_scene(seq_1765, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "前途洋々",
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "前途洋々"
+    assert abs(rep["planned_tap"]["point"][1] - 0.68075) < 1e-4
+    assert st.deck.count("前途洋々") == 1
+
+    # Active `相談` shop screen (no oversized reveal tile, active `交換する`/`終了`) must NOT match.
+    active_shop = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "75", (0.5352, 0.0708, 0.0759, 0.0333)),
+            _el("text", "前途洋々", (0.2815, 0.1344, 0.1667, 0.0312)),
+            _el("text", "パラメータ+8", (0.313, 0.1719, 0.2593, 0.0271)),
+            _el("text", "元気+7", (0.4056, 0.201, 0.1333, 0.0292)),
+            _el("tile", "前途洋々", (0.087, 0.376, 0.1796, 0.1), tile_class="card"),
+            _el("tile", "ノートの端の決意", (0.7333, 0.376, 0.1759, 0.099), tile_class="card"),
+            _el("button", "リフレッシュ", (0.0259, 0.8313, 0.2537, 0.0312), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "primary"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=1797883107.5,
+    )
+    assert p._consult_purchase_receipt(active_shop, st) is None
+    assert p.inspect_produce_screen(active_shop).kind == "consult"
+
+    # Active `primary` `交換する` even with the reveal elements present must still reject.
+    active_confirm_overlay = deepcopy(seq_1765)
+    active_confirm_overlay.find("交換する").state = "primary"
+    assert p._consult_purchase_receipt(active_confirm_overlay, st) is None
+
+    # `交換確認` confirm-purchase modal must NOT be misclassified as `popup_reward`.
+    exchange_confirm = p.View(
+        [
+            _el("dialog", "交換確認", (0.08, 0.28, 0.84, 0.44)),
+            _el("text", "Pポイントを消費してスキルカードと交換しますか？", (0.14, 0.45, 0.72, 0.04)),
+            _el("text", "前途洋々", (0.4463, 0.6667, 0.1537, 0.0281)),
+            _el("text", "パラメータ+8", (0.1426, 0.7135, 0.2593, 0.025)),
+            _el("text", "元気+7", (0.2389, 0.7396, 0.1333, 0.0292)),
+            _el("button", "キャンセル", (0.12, 0.82, 0.34, 0.06), "secondary"),
+            _el("button", "交換する", (0.54, 0.82, 0.34, 0.06), "primary"),
+        ],
+        ts=1797883108.0,
+    )
+    assert p._consult_purchase_receipt(exchange_confirm, st) is None
+    assert p.inspect_produce_screen(exchange_confirm).kind == "consult"
+
+    # Missing prior `confirm_exchange` history must reject.
+    st_no_hist = p.ProduceState("w8-no-hist", week=8, p_points=75, deck=["前途洋々"])
+    assert p._consult_purchase_receipt(seq_1765, st_no_hist) is None

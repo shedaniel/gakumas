@@ -6284,12 +6284,23 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
         if t.tile_class == "card" and 0.30 <= t.centre[0] <= 0.70 and 0.35 <= t.centre[1] <= 0.65
         and t.box[2] >= 0.22 and resolve.rules_canonical("card", t.text) in (name, name.removesuffix("+"))
     ]
+    if len(reveal_tiles) != 1:
+        return None
+    reveal_tile = reveal_tiles[0]
     banners = [
         e for e in v.all("button")
         if e.box[2] >= 0.45 and 0.55 <= e.centre[1] <= 0.75
         and resolve.rules_canonical("card", e.text) in (name, name.removesuffix("+"))
     ]
-    if (len(reveal_tiles) != 1 or len(banners) != 1
+    if not banners:
+        tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
+        banners = [
+            e for e in v.all("text")
+            if e.box[1] > tile_bottom + 0.015 and 0.62 <= e.centre[1] <= 0.75
+            and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
+            and resolve.rules_canonical("card", e.text) in (name, name.removesuffix("+"))
+        ]
+    if (len(banners) != 1
             or any(e != banners[0] and e.state == "primary" for e in v.all("button"))):
         return None
     banner = banners[0]
