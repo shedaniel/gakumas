@@ -264,3 +264,117 @@ def test_safety_guards_remain_fail_closed(monkeypatch):
     with pytest.raises(actions.Failed, match="unexpected modal"):
         asyncio.run(memory_finish.run_auto_memory(run, mode="reroll"))
     assert [lbl for lbl, _, _ in run.taps] == ["キャンセル"]
+
+
+def test_seq933_memory_a_detail_with_card_cost_and_ocr_variants(monkeypatch):
+    """Regression test for live seq=933 (20261221-221210): Memory A detail with `やる気消費4`,
+    `kind='icon'` 再生成, and OCR variants (`メモリー変换`, `SPI .日日 メモリーー覧`)."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    seq933 = _view(
+        _el("button", "メモリー変换", 0.0, 0.3167, 1.0, 0.0573, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "中間試験/1次オーディション後に獲得", 0.4204, 0.526, 0.5167, 0.025, state="primary"),
+        _el("button", "ロジックのみ", 0.3333, 0.5969, 0.2259, 0.026, state="dim"),
+        _el("button", "初期Pポイント+40", 0.0963, 0.7969, 0.8185, 0.0677, state="secondary"),
+        _el("icon", "再生成", 0.1167, 0.826, 0.1222, 0.0927),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        _el("button", "SPI .日日 メモリーー覧", 0.6019, 0.8719, 0.3204, 0.0521, state="primary"),
+        _el("text", "白線", 0.1648, 0.3823, 0.0796, 0.024),
+        _el("text", "プロデース履歴", 0.7222, 0.3906, 0.2352, 0.024),
+        _el("text", "葛城リーリヤ", 0.163, 0.4031, 0.287, 0.0312),
+        _el("text", "獲得可能スキルカード", 0.0574, 0.5208, 0.3407, 0.026),
+        _el("text", "輝くキ三へ+", 0.2722, 0.5531, 0.2352, 0.0302),
+        _el("text", "やる気消費4", 0.3352, 0.6323, 0.2074, 0.0271),
+        _el("text", "スキルカード使用数追加+1", 0.3463, 0.6625, 0.4796, 0.0208),
+        _el("text", "以降、スキルカード使用時、", 0.3093, 0.6917, 0.4537, 0.0208),
+        _el("text", "好印象", 0.8389, 0.6896, 0.1148, 0.026),
+        _el("text", "の50％分パラメータ上昇", 0.2759, 0.7177, 0.3833, 0.025),
+        _el("text", "重複不可レッスン中1回", 0.2778, 0.7469, 0.3704, 0.024),
+        _el("text", "アビリティ", 0.0574, 0.7635, 0.1741, 0.0281),
+        _el("text", "あと1回可能", 0.0278, 0.8583, 0.1815, 0.025),
+        _el("text", "ボーカルレッスン開始時、40％の確率で", 0.2241, 0.9521, 0.6204, 0.026),
+        _el("text", "元気+2", 0.2537, 0.9812, 0.1593, 0.0177),
+        ts=1797891403.0408576,
+    )
+
+    assert memory_finish.is_generated_memory_detail(seq933) is True
+    assert memory_finish._has_unverified_modal_cues(seq933) is False
+    reroll_btn = memory_finish._find_reroll_button(seq933)
+    assert reroll_btn is not None
+    assert reroll_btn.kind == "icon"
+    assert reroll_btn.text == "再生成"
+    assert memory_finish._reroll_remaining_count(seq933) == 1
+
+    # OCR footer noise (`SPI .日日 メモリーー覧`) must not leak into extracted abilities.
+    prof = memory_finish.extract_memory_profile({"main": seq933}, plan="ロジック")
+    assert all("メモリー" not in line for line in prof["abilities"])
+
+    # Genuine unexpected modal without `v.dialog` (e.g. generic `消費: 100` + `OK`) still aborts fail-closed.
+    dialogless_spend_modal = _view(
+        _el("text", "アイテムを消費して実行します", 0.10, 0.50, 0.80, 0.04),
+        _el("button", "OK", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=200.0,
+    )
+    assert memory_finish.is_generated_memory_detail(dialogless_spend_modal) is False
+    assert memory_finish._has_unverified_modal_cues(dialogless_spend_modal) is True
+
+    # OCR variant `メモリー変换` on a real confirmation modal remains hard-blocked.
+    ocr_convert_modal = _view(
+        _el("dialog", "メモリー再生成確認", 0.05, 0.35, 0.90, 0.55),
+        _el("text", "メモリー変换を実行しますか？", 0.10, 0.50, 0.80, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "再生成する", 0.52, 0.87, 0.35, 0.06, state="primary"),
+    )
+    allowed, _, _ = memory_finish.assess_reroll_confirm_safety(ocr_convert_modal)
+    assert allowed is False
+
+    # Replaying seq=933 through run_auto_memory(mode="reroll") taps 再生成 (not aborting on unexpected modal).
+    class _Seq933Run:
+        def __init__(self, views):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = {"plan": "ロジック", "idol": "葛城リーリヤ【白線】"}
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, point, why))
+
+    stage_tab_view = _view(
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="primary"),
+        ts=1797891404.0,
+    )
+    seq933_after_stage = _view(*seq933.elements, ts=1797891405.0)
+    jewel_modal = _view(
+        _el("dialog", "メモリー再生成確認", 0.05, 0.35, 0.90, 0.55),
+        _el("text", "無償ジュエル50個を消費して再生成しますか？", 0.10, 0.50, 0.80, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "再生成する", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=1797891406.0,
+    )
+    home_view = _view(
+        _el("button", "ミッション", 0.80, 0.26, 0.15, 0.05),
+        _el("button", "プロデュース", 0.35, 0.76, 0.30, 0.08, state="primary"),
+        ts=1797891408.0,
+    )
+    run = _Seq933Run([seq933, stage_tab_view, seq933_after_stage, jewel_modal, seq933_after_stage, home_view])
+    res = asyncio.run(memory_finish.run_auto_memory(run, mode="reroll"))
+    assert res["rerolled"] is False
+    assert [lbl for lbl, _, _ in run.taps] == ["ステージ", "プロデュース", "再生成", "キャンセル", "次へ"]

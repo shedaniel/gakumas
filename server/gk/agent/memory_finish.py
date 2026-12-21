@@ -81,8 +81,26 @@ _STANDALONE_AP_RE = re.compile(r"(?<![A-Za-z])AP(?![A-Za-z])")
 _TAP_NEXT_TOKENS: tuple[str, ...] = ("TAPで次", "タップで次", "タップして次", "TAPTONEXT")
 
 
+_OCR_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("変换", "変換"),
+    ("ー覧", "一覧"),
+)
+_CARD_EFFECT_COST_RE = re.compile(
+    r"(?:消費体力|(?:体力|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費)"
+)
+
+
 def _clean(text: str) -> str:
-    return norm(fix_ocr(text or ""))
+    cleaned = norm(fix_ocr(text or ""))
+    for src, dst in _OCR_REPLACEMENTS:
+        if src in cleaned:
+            cleaned = cleaned.replace(src, dst)
+    return cleaned
+
+
+def _strip_card_effect_cost_cues(comp: str) -> str:
+    """Strip in-battle skill-card cost text (e.g. `消費体力`, `やる気消費4`) before modal-cue checks."""
+    return _CARD_EFFECT_COST_RE.sub("", comp)
 
 
 def _all_texts(v: View) -> list[str]:
@@ -250,11 +268,14 @@ def is_generated_memory_detail(v: View) -> bool:
     if v.dialog or has_reroll_comparison(v) or _find_cancel_button(v) is not None:
         return False
     comp = _compact(v)
-    if any(tok in comp.replace("消費体力", "") for tok in _MODAL_CUE_TOKENS):
+    if any(tok in _strip_card_effect_cost_cues(comp) for tok in _MODAL_CUE_TOKENS):
         return False
     if "獲得可能スキルカード" in comp:
         return True
-    has_memory_footer = any(tok in comp for tok in ("再生成", "メモリー一覧", "メモリーー覧"))
+    has_memory_footer = (
+        _find_reroll_button(v) is not None
+        or any(tok in comp for tok in ("再生成", "メモリー一覧"))
+    )
     has_history = any(tok in comp for tok in ("プロデュース履歴", "プロデース履歴", "プロデユース履歴"))
     has_detail_tabs = (
         _find_button(v, ("プロデュース",)) is not None
@@ -421,7 +442,7 @@ def _has_unverified_modal_cues(v: View) -> bool:
     """True when `v` shows a dialog, cancel control, or unverified confirmation/spend prompt."""
     if v.dialog or _find_cancel_button(v) is not None:
         return True
-    comp = _compact(v)
+    comp = _strip_card_effect_cost_cues(_compact(v))
     return any(tok in comp for tok in _MODAL_CUE_TOKENS)
 
 
@@ -589,7 +610,7 @@ def _bottom_action_top_y(v: View, *, upper_anchor: El | None = None) -> float:
         ct = _clean(e.text).lstrip("→>＞ ")
         if not ct:
             continue
-        if ct in _BOTTOM_FOOTER_LABELS or re.search(r"あと\s*\d+\s*回", ct):
+        if ct in _BOTTOM_FOOTER_LABELS or "メモリー一覧" in ct or re.search(r"あと\s*\d+\s*回", ct):
             footer_tops.append(e.box[1])
     if footer_tops:
         return min(footer_tops)
@@ -1285,7 +1306,12 @@ def _collect_ability_texts(payload: Any) -> list[str]:
         if kind not in ("text", "button", "icon"):
             continue
         ct = _clean(str(e.get("text") or ""))
-        if not ct or ct in _ABILITY_NOISE_TOKENS or re.search(r"再生成\d+回目|あと\s*\d+\s*回", ct):
+        if (
+            not ct
+            or ct in _ABILITY_NOISE_TOKENS
+            or any(tok in ct for tok in ("メモリー一覧", "メモリー変換"))
+            or re.search(r"再生成\d+回目|あと\s*\d+\s*回", ct)
+        ):
             continue
         eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
         ex, ey = float(eb[0]), float(eb[1])
@@ -1988,8 +2014,9 @@ async def run_auto_memory(
     )
 
     want_reroll = mode == "reroll"
-    plan = str(getattr(state, "plan", "") or "")
-    idol = str(getattr(state, "idol", "") or "")
+    r_args = getattr(r, "args", None) or {}
+    plan = str(getattr(state, "plan", "") or r_args.get("plan", "") or "")
+    idol = str(getattr(state, "idol", "") or r_args.get("idol", "") or "")
 
     photo_picked = False
     reroll_opened = False

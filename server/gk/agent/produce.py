@@ -15907,6 +15907,8 @@ def procedures(make, param) -> list:
                     ("current", "auto", "before", "after"),
                 ),
                 param("photo_index", "1-based sorted 自動撮影 cell to select", "6"),
+                param("plan", "Optional produce plan for EV scoring (センス/ロジック/アノマリー)", ""),
+                param("idol", "Optional idol name for EV scoring (e.g. 葛城リーリヤ【白線】)", ""),
             ),
         ),
     ]
