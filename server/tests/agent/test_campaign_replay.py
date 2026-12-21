@@ -258,6 +258,7 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
     monkeypatch.setattr(terminal, "scout", observe)
     monkeypatch.setattr(terminal, "evaluate", evaluate)
     monkeypatch.setattr(p.road, "play_battle", battle)
+    monkeypatch.setattr(p, "_is_post_produce_memory_screen", lambda *_a, **_kw: False)
     reason = asyncio.run(p.produce_play(run))
     path, = p.runs_dir(tmp_path).glob("*.json")
     doc = json.loads(path.read_text())

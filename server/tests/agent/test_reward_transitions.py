@@ -42,6 +42,11 @@ def reader():
 class Replay(FakeProduceRun):
     """Run._scene applies the real freshness gate. Every output must hit the observed label."""
 
+    _pre_tap_thumb = None
+
+    async def _wait_non_blank(self, *_a, **_kw):
+        return None, None
+
     def __init__(self, tmp_path, frames, steps, reader):
         super().__init__([], args=dict(dry_run="0", max_steps=steps, deals=4, loadout="none"), data_dir=tmp_path)
         self.frames = iter(frames)
@@ -3419,7 +3424,7 @@ def test_single_card_reveal_thrilling_post_lesson_and_banner_icon_matching():
         ],
         ts=10.0,
     )
-    assert p.inspect_produce_screen(thrilling_view).kind == "event_choice"
+    assert p.inspect_produce_screen(thrilling_view).kind == "popup_reward"
     st = p.ProduceState(
         "w14-thrilling",
         campaign_origin="origin",
@@ -3446,9 +3451,10 @@ def test_single_card_reveal_thrilling_post_lesson_and_banner_icon_matching():
         "action": "dismiss_popup",
         "acquired_card": "スリリング",
         "receipt_only": True,
+        "cues": ["card_popup"],
     }
     tap = report["planned_tap"]
-    assert tap is not None and tap["label"] == "因スリリング"
+    assert tap is not None and tap["label"] == "スリリング"
     assert p._anchored_tap(thrilling_view, tap)
     assert guard.check_tap(thrilling_view, tap["label"], tap["reason"])["decision"] == "allow"
 

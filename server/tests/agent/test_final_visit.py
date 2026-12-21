@@ -175,3 +175,27 @@ def test_legacy_forecast_supplies_deck_indices_and_compatible_titles(monkeypatch
     request = final_visit.forecast(st, False, 4)
     assert request["custom_slots"] == {"0": [1, 0]}
     assert request["custom_picks"] == {"静かな意志+": [1, 0]}
+
+
+def test_indexed_forecast_rejects_non_finite_grades(monkeypatch):
+    from gk.agent import terminal
+
+    st = state()
+    st.max_stamina = 36
+    st.stamina = 17
+    st.terminal_version = 1
+    st.week = 17
+    monkeypatch.setattr(
+        terminal,
+        "evaluate",
+        lambda *_a, **_kw: {
+            "ranked": [
+                {"index": 0, "grades": [10.0, 10.0]},
+                {"index": 1, "grades": [float("nan"), 40.0]},
+                {"index": 2, "grades": [80.0, 80.0]},
+            ],
+            "seeds": [0, 1],
+        },
+    )
+    with pytest.raises(ValueError, match="incomplete venue comparison"):
+        final_visit.indexed_forecast(st, False, 2)

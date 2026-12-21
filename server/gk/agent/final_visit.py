@@ -36,7 +36,9 @@ def indexed_forecast(st, rest_available, deals):
     report = terminal.evaluate(st, choices, count)
     rows = report["ranked"]
     if (sorted(r["index"] for r in rows) != list(range(len(kinds))) or
-            any(len(r.get("grades") or ()) < 2 for r in rows)):
+            any(len(r.get("grades") or ()) < 2 for r in rows) or
+            any(not math.isfinite(float(g)) for r in rows for g in r["grades"]) or
+            any("mean_grade" in r and not math.isfinite(float(r["mean_grade"])) for r in rows)):
         raise ValueError("incomplete venue comparison")
     # The unchanged reference is a measurement, not a selectable venue.
     ranked = sorted(
@@ -129,7 +131,8 @@ def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deal
     if st.final_visit_confirmed:
         return hold("waiting for confirmed visit to open")
 
-    if not hasattr(_rust.load(), "produce_final_visit"):
+    required_fn = "produce_terminal" if getattr(st, "terminal_version", 0) else "produce_final_visit"
+    if not hasattr(_rust.load(), required_fn):
         return hold("final visit requires updated gk-py")
 
     tiles = {}

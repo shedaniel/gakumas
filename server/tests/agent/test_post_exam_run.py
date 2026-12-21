@@ -87,6 +87,7 @@ class Offline:
 
 
 def recorded_retry(tmp_path,monkeypatch):
+    monkeypatch.setattr(p, "_is_post_produce_memory_screen", lambda *_a, **_kw: False)
     original=json.loads(checkpoint("193028").read_text())
     saved=json.loads(checkpoint("193519").read_text())
     recorded=saved["history"][0]["final_retry"]

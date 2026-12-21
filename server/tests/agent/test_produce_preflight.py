@@ -22,10 +22,21 @@ def test_candidate_guard_and_disposable_camera(monkeypatch):
     # An offline worktree may use a separately built release. Verify that the
     # production check rejects it before using that build for the five probes.
     override = os.environ.get("GK_PY_SO")
+    profile_env = (os.environ.get("GK_PY_PROFILE") or "").strip().lower()
     if override and Path(override).resolve() not in (APP["SO"], APP["TERMINAL_SO"]):
         with pytest.raises(ValueError, match="unexpected native library"):
             APP["safety"]()
         monkeypatch.setitem(APP["safety"].__globals__, "SO", Path(override).resolve())
+        monkeypatch.setitem(APP["safety"].__globals__, "TERMINAL_SO", Path(override).resolve())
+    elif profile_env and profile_env != "release":
+        from gk.exam import _rust
+
+        active_so = Path(_rust.load().__file__).resolve()
+        if active_so not in (APP["SO"], APP["TERMINAL_SO"]):
+            with pytest.raises(ValueError, match="unexpected native library"):
+                APP["safety"]()
+            monkeypatch.setitem(APP["safety"].__globals__, "SO", active_so)
+            monkeypatch.setitem(APP["safety"].__globals__, "TERMINAL_SO", active_so)
     elif not override and APP["SO"].is_symlink():
         monkeypatch.setitem(APP["safety"].__globals__, "SO", APP["SO"].resolve())
     assert APP["candidate"]()["memories"] == [174,4,172,81]

@@ -118,7 +118,7 @@ def price(state, ranked, cards, deletes, deals, slot_key):
     except (RuntimeError, ValueError, TypeError) as exc:
         return [], {"unavailable": str(exc)}
     if not forecast or not forecast.get("plans"):
-        return ranked, forecast
+        return [], forecast
 
     def match(action):
         return next((r for r in observed if all(r[k] == action[k] for k in ("kind", "target", "price"))), None)

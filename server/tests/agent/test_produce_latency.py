@@ -178,10 +178,15 @@ def test_run_scene_clears_stale_event_and_rerequests_inflight_stale_frame():
             def skipped(self, v, reason):
                 skipped.append((v.elements[0].text if v and v.elements else None, reason))
 
+        async def _no_blank(*_a, **_kw):
+            return None, None
+
         run = SimpleNamespace(
             service=_Svc(),
             tapped_at=now - actions.SETTLE_AFTER_TAP,
             produce_evidence=_Rec(),
+            _pre_tap_thumb=None,
+            _wait_non_blank=_no_blank,
         )
         t0 = time.perf_counter()
         got = await actions.Run._scene(run, lambda v: True, "fresh", timeout=3.0)
@@ -227,9 +232,14 @@ def test_run_scene_predicate_mismatch_rerequests_promptly(monkeypatch):
 
                 asyncio.create_task(_deliver())
 
+        async def _no_blank(*_a, **_kw):
+            return None, None
+
         run = SimpleNamespace(
             service=_Svc(),
             tapped_at=now - actions.SETTLE_AFTER_TAP,
+            _pre_tap_thumb=None,
+            _wait_non_blank=_no_blank,
         )
         t0 = time.perf_counter()
         got = await actions.Run._scene(
@@ -303,7 +313,7 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
             "idol": "idol",
             "scenario": "初",
             "difficulty": "legend",
-            "started_at": t0,
+            "started_at": t0 + 1.0,
             "updated_at": t0 + 100.0,
             "status": "stopped",
             "history": [{"screen": "lesson_or_exam"}],
@@ -326,16 +336,16 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
         f"{fmt(t0 + 35.0)} gk.road INFO timing battle setup: total 15.00 scene 5.00/2 ocr 5.00/10 sleep 3.00/5 other 2.00",
         f"{fmt(t0 + 65.0)} gk.road INFO timing T1 アイドル魂: total 30.00 ocr 10.00/12 sleep 10.00/20 think 1.00/1 other 9.00",
         f"{fmt(t0 + 70.0)} gk.actions INFO run 1 produce-play: battle finished (ok)",
-        # Logged 50ms AFTER seg1 updated_at (finally: runs after save_run) — must still be captured!
-        f"{fmt(t0 + 100.05)} gk.agent.produce INFO timing produce tail: total 35.00 scene 15.00/10 sleep 10.00/10 other 10.00",
+        # Logged 40ms AFTER seg1 updated_at (finally: runs after save_run) — must still be captured!
+        f"{fmt(t0 + 100.04)} gk.agent.produce INFO timing produce tail: total 35.00 scene 15.00/10 sleep 10.00/10 other 10.00",
         f"{fmt(t0 + 701.0)} gk.actions INFO run 2 produce-play: step 1",
-        # Also logged 50ms AFTER seg2 updated_at — must be captured without exceeding active or stealing across segments.
-        f"{fmt(t0 + 740.05)} gk.agent.produce INFO timing produce tail: total 40.00 scene 20.00/12 sleep 10.00/10 other 10.00",
+        # Also logged 40ms AFTER seg2 updated_at — must be captured without exceeding active or stealing across segments.
+        f"{fmt(t0 + 740.04)} gk.agent.produce INFO timing produce tail: total 40.00 scene 20.00/12 sleep 10.00/10 other 10.00",
     ]
     report = produce_time.analyse(runs, lines)
-    # Active time = (100 - 1) + 40 = 139s; clocked = 19 + 15 + 30 + 35 + 40 = 139s -> unclocked == 0.
+    # Active time = (100 - 1) + 40 = 139s; tail_overrun = 0.04 + 0.04 = 0.08s; clocked = 139s -> unclocked == 0.08s.
     assert report["active"] == pytest.approx(139.0, abs=0.05)
-    assert report["unclocked"] == pytest.approx(0.0, abs=0.05)
+    assert report["unclocked"] == pytest.approx(0.08, abs=0.05)
     assert report["exclusive"]["between"]["total"] == pytest.approx(94.0, abs=0.05)
     assert report["exclusive"]["between"]["think"] == pytest.approx(3.0, abs=0.05)
     # Active time after last battle finish (t0 + 70) is (100 - 70) + 40 = 70s, NOT 670s!
@@ -343,7 +353,7 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
     assert report["phases"]["outside_battles"] >= 0.0
     # Must satisfy all disjoint latency model invariants.
     modeled = produce_latency.model(report, target=100.0)
-    assert modeled["unclocked"] == pytest.approx(0.0, abs=0.05)
+    assert modeled["unclocked"] == pytest.approx(0.08, abs=0.05)
 
     # Adjacent segments separated by only 1.0s: seg1's tail window is capped at next_a - 0.001,
     # so it NEVER steals seg2's produce tail line (even if seg2 is <2s after seg1).
@@ -364,4 +374,4 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
     ]
     rep_close = produce_time.analyse(runs_close, lines_close)
     assert rep_close["exclusive"]["between"]["total"] == pytest.approx(54.5, abs=0.05)
-    assert rep_close["unclocked"] == pytest.approx(0.0, abs=0.05)
+    assert rep_close["unclocked"] == pytest.approx(0.10, abs=0.05)

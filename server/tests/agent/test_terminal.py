@@ -1277,6 +1277,19 @@ def test_terminal_setup_null_rental_support_and_missing_optional_fields(tmp_path
     )
     st.run_data_dir = tmp_path
 
+    # `setup_for` normalizes the saved origin setup cleanly without touching masterdata.
+    loaded_setup = terminal.setup_for(st)
+    assert len(loaded_setup["supports"]) == 5
+    assert "rental_support" not in loaded_setup
+    assert "challenge" not in loaded_setup
+
+    from gk.exam import _rust, master
+    if (
+        not (master.master_dir() / "produce_hajime_legend.json").is_file()
+        or _rust.resolve_policy_model(None, all_plans=True) is None
+    ):
+        pytest.skip("requires local data/master/produce_hajime_legend.json and rollout model")
+
     # Real Rust `gk_py.produce_terminal` parses the normalized setup (and raw `rental_support: null`) cleanly.
     report = terminal.evaluate(st, [{"kind": "save"}, {"kind": "drink", "name": "初星ブーストエナジー"}], deals=1)
     assert "ranked" in report and len(report["ranked"]) == 2

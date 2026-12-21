@@ -297,8 +297,9 @@ def test_terminal_scout_shop_visit_cache_and_changed_balance_guard():
         return {"best_index": ranked[0]["index"], "ranked": ranked}
 
     async def fake_scout_live_scene(run, view, trial, deals, guard):
-        if getattr(view, "drop_balance", False):
-            trial.p_points -= 10
+        drop = int(getattr(view, "drop_balance", 0) or 0)
+        if drop:
+            trial.p_points -= drop
         cs, cards = _make_shop_fixtures(card_pt=(view.card_x, 0.42), del_pt=(view.del_x, 0.75))
         best, rep, opts = terminal.shop(trial, cs, cards, [], deals, list)
         top = best[0]
@@ -326,8 +327,12 @@ def test_terminal_scout_shop_visit_cache_and_changed_balance_guard():
         assert want(v)
         return v
 
+    drift_calls = 0
+
     async def fresh_changed_balance(want, what):
-        v = NS(ts=time.time() + 1, card_x=0.20, del_x=0.71, drop_balance=True)
+        nonlocal drift_calls
+        drift_calls += 1
+        v = NS(ts=time.time() + drift_calls, card_x=0.20, del_x=0.71, drop_balance=10 * drift_calls)
         assert want(v)
         return v
 
@@ -355,7 +360,7 @@ def test_terminal_scout_shop_visit_cache_and_changed_balance_guard():
         assert rep3["recommendation"]["best"]["target"] == "存在感"
         assert rep3["planned_tap"]["point"][0] == pytest.approx(0.21)
 
-        # Step 4: changed balance during a slow cold evaluation still raises Failed without recalculating!
+        # Step 4: persistent balance drift past replan limit raises Failed without mutating st_bad!
         st_bad = ProduceState(
             "scout-shop-bad",
             week=13,
@@ -368,7 +373,7 @@ def test_terminal_scout_shop_visit_cache_and_changed_balance_guard():
         with pytest.raises(Failed):
             asyncio.run(terminal.scout(run_bad, v1, st_bad, 8, guard))
         assert st_bad.p_points == 250
-        assert len(rust_calls) == 2  # only the initial pass ran; fresh balance change did NOT recalculate
+        assert len(rust_calls) == 1 + 1 + terminal._INPUT_CHANGE_REPLAN_LIMIT
 
 
 # ───────────────────────────── Task 2: batched 特別指導 ranking ─────────────────────────────

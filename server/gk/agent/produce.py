@@ -1595,6 +1595,58 @@ def inspect_produce_screen(
     ):
         cues = ("所持メモリー", "memory_picker")
         summary = "setup wizard (memory_picker)"
+    acquired_item = raw.get("acquired_item")
+    acquired_card = raw.get("acquired_card")
+    if (
+        not danger.dangerous
+        and kind == "card_pick"
+        and cues == ("スキルカードチェンジ",)
+        and v.dialog is None
+        and not any(
+            e.kind == "button"
+            and e.centre[1] >= 0.78
+            and any(
+                tok in _clean(e.text)
+                for tok in ("キャンセル", "チェンジ", "強化", "削除", "獲得", "受け取", "カスタマイズ", "終了")
+            )
+            for e in v.elements
+        )
+        and not any(
+            "スキルカードチェンジ" in _clean(e.text) and "スキルカードチェンジ時" not in _clean(e.text)
+            for e in v.elements
+        )
+    ):
+        tiles = [e for e in v.elements if e.kind == "tile"]
+        if not tiles:
+            pitem_hits = [
+                item
+                for e in v.elements
+                if e.kind == "button"
+                and e.state == "primary"
+                and 0.50 <= e.centre[1] <= 0.80
+                and e.box[2] >= 0.40
+                and (item := resolve.rules_canonical("item", _clean(e.text)))
+            ]
+            if len(pitem_hits) == 1:
+                kind = "popup_reward"
+                cues = ("pitem_popup",)
+                summary = "reward popup (pitem_popup)"
+                acquired_item = pitem_hits[0]
+            elif any("終了時" in _clean(e.text) or "発動" in _clean(e.text) for e in v.elements):
+                kind = "popup_reward"
+                cues = ("pitem_popup",)
+                summary = "reward popup (pitem_popup)"
+        elif len(tiles) == 1 and tiles[0].tile_class == "card":
+            tile_card = resolve.rules_canonical("card", _clean(tiles[0].text))
+            if tile_card and any(
+                e.kind in ("text", "button")
+                and e.state != "dim"
+                and resolve.rules_canonical("card", _clean(e.text)) == tile_card
+                for e in v.elements
+            ):
+                kind = "unknown"
+                cues = ()
+                summary = "unknown"
     return ScreenInfo(
         kind=kind,
         danger=danger,
@@ -1606,8 +1658,8 @@ def inspect_produce_screen(
             else raw.get("setup_step")
         ),
         modal_title=raw.get("modal_title"),
-        acquired_item=raw.get("acquired_item"),
-        acquired_card=raw.get("acquired_card"),
+        acquired_item=acquired_item,
+        acquired_card=acquired_card,
         supply_gift_target=_el_from_target(v, raw.get("supply_gift_target")),
         is_produce_complete=bool(raw.get("is_produce_complete", False)),
         is_generated_memory_detail=bool(raw.get("is_generated_memory_detail", False)),
@@ -4995,7 +5047,14 @@ def _anchored_home_resume_control(v: View, tap: Mapping[str, Any]) -> bool:
 
 def _dialogue_line(v: View) -> El | None:
     """Pick the longest safe dialogue body line when no skip/fast-forward control is anchored."""
-    if v.dialog:
+    if v.dialog or any(e.kind == "tile" for e in v.elements):
+        return None
+    if any(
+        e.kind in ("text", "button")
+        and 0.60 <= e.centre[1] <= 0.75
+        and resolve.rules_canonical("drink", _clean(e.text)) is not None
+        for e in v.elements
+    ):
         return None
     candidates = [
         e for e in v.elements

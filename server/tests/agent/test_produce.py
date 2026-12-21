@@ -9104,7 +9104,8 @@ def test_delete_requires_matching_preview_and_immediate_confirmation(tmp_path, m
     valid = modal("ステップの基本")
     for i, (screens, expected) in enumerate([
         ([grid(None, 1), good, valid], ["ステップの基本", "削除", "削除"]),
-        ([grid(None, 1), grid("ステップの基本+", 2)], ["ステップの基本"]),
+        # Free delete_pick accepts `ステップの基本+` preview when deck has no `ステップの基本+` (4d4b4552).
+        ([grid(None, 1), grid("ステップの基本+", 2)], ["ステップの基本", "削除"]),
         ([grid(None, 1), grid("待ち望んだ瞬間", 2)], ["ステップの基本"]),
         ([grid(None, 1), grid("ステップの基本", 1)], ["ステップの基本"]),
         ([grid(None, 1), good, modal("思考の基本")], ["ステップの基本", "削除"]),
@@ -9117,6 +9118,20 @@ def test_delete_requires_matching_preview_and_immediate_confirmation(tmp_path, m
         assert [tap[0] for tap in run.taps] == expected, i
         saved = json.loads(next((tmp_path / str(i) / "produce/runs").glob("*.json")).read_text())
         assert saved["consult_delete_count"] == (1 if i == 0 else 0)
+
+    # Safety: when both `ステップの基本` and `ステップの基本+` exist in deck, `ステップの基本+` preview must still reject.
+    st_both = produce.ProduceState(
+        run_id="delete-both",
+        plan="センス",
+        dry_run=False,
+        deck=["ステップの基本", "ステップの基本+", "視線の基本", "思考の基本"],
+    )
+    st_both.pending_delete = ("ステップの基本", "preview", 1.0)
+    rep_both = asyncio.run(
+        produce._scout_live_scene(SimpleNamespace(), grid("ステップの基本+", 2), st_both, 1, produce.ProduceGuard())
+    )
+    assert rep_both["recommendation"]["action"] == "stop_unverified_delete"
+    assert rep_both["planned_tap"] is None
 
 
 def test_projected_deck_still_protects_the_matching_signature_card():

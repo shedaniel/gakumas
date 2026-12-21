@@ -48,11 +48,17 @@ def _training_eval_key(st, name: str, affordable: list[dict], deals: int) -> tup
             challenge_items = _canon_json(ch_fn())
         except Exception:
             challenge_items = None
+    term_ver = int(getattr(st, "terminal_version", 0) or 0)
+    effort = ""
+    if term_ver > 0:
+        from gk.agent import terminal
+        effort = terminal.terminal_effort()
     return (
         getattr(st, "run_id", None),
         st.week,
         st.p_points,
-        int(getattr(st, "terminal_version", 0) or 0),
+        term_ver,
+        effort,
         int(deals),
         name,
         state_cfg,
@@ -104,6 +110,11 @@ def _reuse_grid_history_eval(
         if ev_training.get("deals") != deals or ev_training.get("budget") != st.p_points:
             continue
         if ev_training.get("deck") != list(st.deck):
+            continue
+        if int(getattr(st, "terminal_version", 0) or 0) > 0 and not isinstance(ev_training.get("terminal"), dict):
+            continue
+        ev_stats = event.get("stats")
+        if isinstance(ev_stats, dict) and ev_stats != getattr(st, "stats", None):
             continue
         ranked = ev_training.get("ranked")
         if not isinstance(ranked, list):

@@ -153,3 +153,18 @@ def test_real_w13_release_forecast_respects_budget_and_activation():
             assert all(plan["price"] <= budget for plan in report["plans"])
         else:
             assert not report["plans"]
+
+
+def test_shop_target_price_fails_closed_when_forecast_has_no_plans(monkeypatch):
+    from gk.agent import shop_target
+
+    st = state()
+    st.week = 13
+    st.midterm_result = {"midterm_score": 36833, "midterm_rank": 1}
+    tile = _el("tile", "静かな意志", .25, .39, .12, .12)
+    shelf = [produce.OfferCandidate("静かな意志", tile.text, 1., tile.box, tile.centre, tile, 110)]
+    ranked = [{"kind": "buy_card", "target": "静かな意志", "price": 110, "delta_vs_base": 50.0}]
+    monkeypatch.setattr(produce.produce_pick, "shop_forecast", lambda *a, **k: {"plans": [], "recommended": None})
+    chosen, audit = shop_target.price(st, ranked, shelf, [], 10, produce._slot_key)
+    assert chosen == []
+    assert audit == {"plans": [], "recommended": None}

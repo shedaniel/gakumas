@@ -18,7 +18,7 @@ def saved(name):
 
 @pytest.mark.parametrize("name,ocr,expected", [("w10t7", None, 4), ("w10t4dial", None, 7),
                                                 ("w10prep", None, None), ("w10prep", "10", 10),
-                                                ("w10t2", None, None)])
+                                                ("w10t2", None, 9)])
 def test_exam_uses_detected_glyph_on_single_counter_omission(monkeypatch, name, ocr, expected):
     frame = saved(name)
 

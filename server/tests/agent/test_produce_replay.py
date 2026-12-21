@@ -59,6 +59,9 @@ def capture(tmp_path,monkeypatch):
 
 
 def test_actual_full_capture_is_replayable_and_pinned(tmp_path,monkeypatch):
+    monkeypatch.setattr(produce, "LEGEND_CONSULT_THRESHOLD", 180, raising=False)
+    monkeypatch.setattr(produce, "LEGEND_STAMINA_FLOOR_RATIO", 0.32, raising=False)
+    monkeypatch.setattr(produce, "LEGEND_OIKOMI_FLOOR_RATIO", 0.55, raising=False)
     path = capture(tmp_path,monkeypatch)
     a = replay.replay(tmp_path,"offline")
     b = replay.replay(tmp_path,"latest",a["manifest"])
@@ -119,6 +122,9 @@ def test_campaign_and_observed_draw():
 
 
 def test_missing_trace_or_older_capture_version_is_reported(tmp_path,monkeypatch):
+    monkeypatch.setattr(produce, "LEGEND_CONSULT_THRESHOLD", 180, raising=False)
+    monkeypatch.setattr(produce, "LEGEND_STAMINA_FLOOR_RATIO", 0.32, raising=False)
+    monkeypatch.setattr(produce, "LEGEND_OIKOMI_FLOOR_RATIO", 0.55, raising=False)
     path = capture(tmp_path,monkeypatch)
     stream = tmp_path/"produce/evidence/offline/events.jsonl"
     events = [json.loads(l) for l in stream.read_text().splitlines()]

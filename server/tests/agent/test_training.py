@@ -439,4 +439,37 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
     assert calls == 4
     assert best6 == (steps[0], 200.0)
 
+    # 7. Changing GK_TERMINAL_EFFORT invalidates cache -> runs fresh sim!
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "fast")
+    audit7 = {"ranked": []}
+    best7 = training._rank_training_cached(st, name, steps, audit7, deals=32)
+    assert calls == 5
+    assert best7 == (steps[0], 200.0)
+    monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
+
+    # 8. Terminal mode refuses to reuse a legacy non-terminal grid history entry.
+    training.clear_rank_cache()
+    st_term = produce.ProduceState(
+        run_id="t-term-only",
+        week=9,
+        p_points=120,
+        stats={"vo": 300, "da": 300, "vi": 300},
+        deck=[name],
+        terminal_version=1,
+    )
+    st_term.history.append({
+        "screen": "consult",
+        "week": 9,
+        "p_points": 120,
+        "recommendation": {"best": {"kind": "select_custom_card", "target": name}},
+        "training": {
+            "deals": 32,
+            "budget": 120,
+            "deck": list(st_term.deck),
+            "ranked": ranked_rows,
+            # Intentionally missing "terminal" dict (legacy non-terminal eval)
+        },
+    })
+    assert training._reuse_grid_history_eval(st_term, name, steps, deals=32) is None
+
     training.clear_rank_cache()

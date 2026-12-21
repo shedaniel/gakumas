@@ -202,7 +202,7 @@ def test_play_loop_reprices_before_any_play(tmp_path, monkeypatch, mode, retry):
     monkeypatch.setattr(road, "read_statuses", lambda *_: asyncio.sleep(0, result={"好調": {"turns": 5}}))
     monkeypatch.setattr(road, "wait_ready", lambda *_a, **_k: asyncio.sleep(0, result=deepcopy_hud(current)))
     monkeypatch.setattr(road, "master_check", lambda r, cfg: asyncio.sleep(0, result=cfg))
-    monkeypatch.setattr(road, "start_choice", lambda *_: None)
+    monkeypatch.setattr(road, "start_choice", lambda *_, **__: None)
     monkeypatch.setattr(road, "_confirm_lift", lambda *_: pytest.fail("played before repricing"))
     spec = None if mode == "road" else {"kind": "lesson" if lesson else "midterm", "turns": left}
     with pytest.raises(Repriced):

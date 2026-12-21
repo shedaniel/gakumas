@@ -224,12 +224,12 @@ def test_week_schedule_routes_class_and_lesson_to_terminal_with_narrow_fallback(
     assert rep["recommendation"]["reason"] == "mean final evaluation"
     assert "terminal" in rep["parsed"]
 
-    # 2. When an older Rust binary raises unsupported-choice ValueError, cleanly fall back to recommend_week_action.
+    # 2. When an older Rust binary raises unsupported-choice ValueError, fail closed to wait_activity (no heuristic fallback).
     st_fb = ProduceState("w16-fb", week=16, stamina=45, max_stamina=45, p_points=240, terminal_version=1)
     with patch.object(terminal, "evaluate", side_effect=ValueError("unknown variant `lesson`, expected one of `save`")):
         rep_fb = produce.scout_scene(lesson_view, st_fb, deals=8)
-    assert rep_fb["recommendation"]["kind"] == "lesson"
-    assert rep_fb["planned_tap"] is not None
+    assert rep_fb["recommendation"]["kind"] == "wait_activity"
+    assert rep_fb["planned_tap"] is None
     assert "terminal" not in rep_fb["parsed"]
 
     # 3. Non-unsupported errors (e.g. missing campaign origin) must NOT silently fall back.
@@ -266,8 +266,8 @@ def test_terminal_evaluate_rolls_back_session_miss_on_unsupported_choice_fallbac
             terminal._rust, "load", return_value=fake_rust):
         out_v, rep = asyncio.run(terminal.scout(run, lesson_view, st, 8, ProduceGuard()))
     assert out_v is lesson_view
-    assert rep["recommendation"]["kind"] == "lesson"
-    assert rep["planned_tap"] is not None
+    assert rep["recommendation"]["kind"] == "wait_activity"
+    assert rep["planned_tap"] is None
 
 
 # ───────────────────────────── Task 3: upgrade_receipt preview price pill ─────────────────────────────

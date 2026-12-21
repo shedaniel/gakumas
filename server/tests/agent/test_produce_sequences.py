@@ -5,7 +5,17 @@ from pathlib import Path
 import pytest
 
 
+from gk.agent import actions
+
 module = runpy.run_path(str(Path(__file__).resolve().parents[3] / "tools/agent/produce_sequences.py"))
+module["Tape"]._pre_tap_thumb = None
+
+
+async def _no_blank_wait(self, *_a, **_kw):
+    return None, None
+
+
+module["Tape"]._wait_non_blank = _no_blank_wait
 cases, replay = module["CASES"], module["replay"]
 
 
