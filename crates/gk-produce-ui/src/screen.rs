@@ -4037,12 +4037,16 @@ fn is_generated_memory_detail_view(items: &[SceneItem], joined: &str) -> bool {
     if find_bottom_next_el(items).is_none() {
         return false;
     }
+    let has_memory_footer = ["メモリー一覧", "メモリーー覧", "再生成"]
+        .iter()
+        .any(|&w| joined.contains(w));
+    let has_detail_tabs = items.iter().any(|e| clean_text(&e.text) == "プロデュース")
+        && items.iter().any(|e| clean_text(&e.text) == "ステージ");
     joined.contains("獲得可能スキルカード")
         || joined.contains("プロデュース履歴")
-        || (joined.contains("アビリティ")
-            && ["メモリー一覧", "メモリーー覧", "再生成"]
-                .iter()
-                .any(|&w| joined.contains(w)))
+        || joined.contains("プロデース履歴")
+        || joined.contains("プロデユース履歴")
+        || (has_memory_footer && (joined.contains("アビリティ") || has_detail_tabs))
 }
 
 fn is_produce_complete_view(items: &[SceneItem], joined: &str) -> bool {

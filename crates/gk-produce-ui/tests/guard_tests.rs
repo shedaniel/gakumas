@@ -946,6 +946,92 @@ fn generated_memory_detail_allows_next_but_blocks_convert_regenerate_and_confirm
 }
 
 #[test]
+fn scrolled_generated_memory_detail_with_ocr_garbled_history_allows_read_but_blocks_real_danger() {
+    // Exact live OCR boxes from scrolled Memory A detail where 獲得可能スキルカード and アビリティ
+    // scrolled off the top and プロデュース履歴 was OCR'd as プロデース履歴.
+    let scrolled_mem_detail = vec![
+        SceneItem::with_box("button", "メモリー変換", [0.0, 0.3167, 1.0, 0.0573]),
+        SceneItem::with_box("button", "プロデュース", [0.1315, 0.4667, 0.3667, 0.0396]),
+        SceneItem::with_box("button", "ステージ", [0.5037, 0.4667, 0.3667, 0.0396]),
+        SceneItem::with_box(
+            "button",
+            "ダンスSPレッスン開始時、70％の確率で 消費体力減少2ターン",
+            [0.0963, 0.5188, 0.8204, 0.0677],
+        ),
+        SceneItem::with_box("button", "日 初期ボーカル上昇+10", [0.0963, 0.7438, 0.8185, 0.0677]),
+        SceneItem::with_box("icon", "再生成", [0.1167, 0.8323, 0.1222, 0.0865]),
+        SceneItem::with_box("button", "次へ", [0.3352, 0.8771, 0.3315, 0.0583]),
+        SceneItem::with_box("text", "5", [0.1093, 0.2375, 0.0407, 0.0219]),
+        SceneItem::with_box("text", "č+", [0.0852, 0.2552, 0.0667, 0.0271]),
+        SceneItem::with_box("text", "白線", [0.1611, 0.3802, 0.087, 0.0281]),
+        SceneItem::with_box("text", "プロデース履歴", [0.7222, 0.3906, 0.2352, 0.024]),
+        SceneItem::with_box("text", "葛城リーリヤ", [0.163, 0.4031, 0.2889, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "【ロジック専用】ボーカルSPレッスン開始",
+            [0.2426, 0.6, 0.637, 0.024],
+        ),
+        SceneItem::with_box("text", "時、50％の確率で", [0.2222, 0.625, 0.2944, 0.0312]),
+        SceneItem::with_box("text", "好印象+3", [0.563, 0.6271, 0.1611, 0.0281]),
+        SceneItem::with_box("text", "初期ダンス上昇+15", [0.2278, 0.6896, 0.3056, 0.024]),
+        SceneItem::with_box("text", "初期Pポイント+20", [0.2259, 0.8396, 0.2963, 0.025]),
+        SceneItem::with_box("text", "あと1回可能", [0.0296, 0.8604, 0.1741, 0.0219]),
+        SceneItem::with_box("text", "メモリーー覧", [0.7278, 0.8938, 0.1833, 0.025]),
+        SceneItem::with_box("tile", "キラメキ", [0.0389, 0.2375, 0.1167, 0.0656]),
+    ];
+
+    let rep = classify_danger(&scrolled_mem_detail);
+    assert!(
+        !rep.dangerous,
+        "scrolled Memory A detail must not false-positive danger: {:?}",
+        rep.matches
+    );
+
+    // Even if プロデース履歴 is completely dropped by OCR, プロデュース+ステージ tabs + footer keep it safe.
+    let no_history: Vec<SceneItem> = scrolled_mem_detail
+        .iter()
+        .filter(|it| it.text != "プロデース履歴")
+        .cloned()
+        .collect();
+    assert!(
+        !classify_danger(&no_history).dangerous,
+        "scrolled Memory A detail with tabs+footer must remain safe"
+    );
+
+    // Destructive taps on the scrolled Memory A detail MUST remain hard-blocked.
+    for label in ["メモリー変換", "再生成", "変換", "変換する", "削除", "売却"] {
+        let dec = check_tap(
+            &scrolled_mem_detail,
+            label,
+            "must block destructive tap on scrolled memory",
+            GuardPolicy::strict(),
+        );
+        assert!(!dec.allowed, "expected block for `{label}`");
+        assert_eq!(dec.category.as_deref(), Some("destructive_action"));
+    }
+
+    // Real メモリー変換 confirmation dialog over scrolled Memory A MUST still hard-block.
+    let mut convert_modal = scrolled_mem_detail.clone();
+    convert_modal.push(SceneItem::with_box("dialog", "メモリー変換確認", [0.04, 0.45, 0.92, 0.45]));
+    convert_modal.push(SceneItem::with_box("button", "キャンセル", [0.13, 0.87, 0.35, 0.06]));
+    convert_modal.push(SceneItem::with_box("button", "変換する", [0.52, 0.87, 0.35, 0.06]));
+    let modal_rep = classify_danger(&convert_modal);
+    assert!(modal_rep.dangerous);
+    assert!(modal_rep.categories.iter().any(|c| c == "destructive_action"));
+
+    // Real ジュエル spend modal over scrolled Memory A MUST still hard-block.
+    let mut jewel_modal = scrolled_mem_detail.clone();
+    jewel_modal.push(SceneItem::with_box(
+        "text",
+        "ジュエルを50個消費して再生成しますか？",
+        [0.10, 0.50, 0.80, 0.05],
+    ));
+    let jewel_rep = classify_danger(&jewel_modal);
+    assert!(jewel_rep.dangerous);
+    assert!(jewel_rep.categories.iter().any(|c| c == "jewel_spend"));
+}
+
+#[test]
 fn live_clipped_home_screen_safe_for_produce_but_blocks_shop_pass_jewel_and_modals() {
     // Exact live Home-screen OCR capture where RapidOCR clipped `ホーム` -> `ホー`,
     // `ガシャ` -> `ガシ`, and dropped `コミュ`.

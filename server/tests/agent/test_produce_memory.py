@@ -304,6 +304,96 @@ def test_capture_memory_bundle_inspects_stage_tab_on_comparison_without_tapping_
     assert out_v.ts == 202.0
 
 
+def test_capture_memory_bundle_allows_scrolled_memory_a_detail_and_blocks_real_danger_modal(monkeypatch):
+    import numpy as np
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    class ScrollableMemoryRun(FakeMemoryRun):
+        def __init__(self, views: list[View]):
+            super().__init__(views)
+            self.wheels: list[tuple[float, float, int]] = []
+
+        async def frame(self):
+            return np.zeros((960, 540, 3), dtype=np.uint8)
+
+        async def wheel(self, x: float, y: float, delta: int) -> None:
+            self.wheels.append((x, y, delta))
+
+    mem_a_top = _view(
+        _el("button", "メモリー変換", 0.0, 0.3167, 1.0, 0.0573, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("text", "獲得可能スキルカード", 0.061, 0.524, 0.335, 0.021),
+        _el("text", "アビリティ", 0.057, 0.714, 0.174, 0.027),
+        _el("icon", "再生成", 0.1167, 0.8323, 0.1222, 0.0865),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        _el("text", "プロデース履歴", 0.7222, 0.3906, 0.2352, 0.024),
+        _el("text", "メモリーー覧", 0.7278, 0.8938, 0.1833, 0.025),
+        ts=300.0,
+    )
+    # Exact OCR boxes from blocker_memory_danger_scene.json (scrolled Memory A detail).
+    mem_a_scrolled = _view(
+        _el("button", "メモリー変換", 0.0, 0.3167, 1.0, 0.0573, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ダンスSPレッスン開始時、70％の確率で 消費体力減少2ターン", 0.0963, 0.5188, 0.8204, 0.0677, state="secondary"),
+        _el("button", "日 初期ボーカル上昇+10", 0.0963, 0.7438, 0.8185, 0.0677, state="secondary"),
+        _el("icon", "再生成", 0.1167, 0.8323, 0.1222, 0.0865),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        _el("text", "5", 0.1093, 0.2375, 0.0407, 0.0219),
+        _el("text", "č+", 0.0852, 0.2552, 0.0667, 0.0271),
+        _el("text", "白線", 0.1611, 0.3802, 0.087, 0.0281),
+        _el("text", "プロデース履歴", 0.7222, 0.3906, 0.2352, 0.024),
+        _el("text", "葛城リーリヤ", 0.163, 0.4031, 0.2889, 0.0312),
+        _el("text", "【ロジック専用】ボーカルSPレッスン開始", 0.2426, 0.6, 0.637, 0.024),
+        _el("text", "時、50％の確率で", 0.2222, 0.625, 0.2944, 0.0312),
+        _el("text", "好印象+3", 0.563, 0.6271, 0.1611, 0.0281),
+        _el("text", "初期ダンス上昇+15", 0.2278, 0.6896, 0.3056, 0.024),
+        _el("text", "初期Pポイント+20", 0.2259, 0.8396, 0.2963, 0.025),
+        _el("text", "あと1回可能", 0.0296, 0.8604, 0.1741, 0.0219),
+        _el("text", "メモリーー覧", 0.7278, 0.8938, 0.1833, 0.025),
+        _el("tile", "キラメキ", 0.0389, 0.2375, 0.1167, 0.0656),
+        ts=301.0,
+    )
+    mem_a_restored = _view(*mem_a_top.elements, ts=302.0)
+    mem_a_stage = _view(
+        _el("button", "メモリー変換", 0.0, 0.3167, 1.0, 0.0573, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("text", "プロデース履歴", 0.7222, 0.3906, 0.2352, 0.024),
+        _el("icon", "再生成", 0.1167, 0.8323, 0.1222, 0.0865),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        _el("text", "メモリーー覧", 0.7278, 0.8938, 0.1833, 0.025),
+        ts=303.0,
+    )
+    mem_a_after_stage = _view(*mem_a_top.elements, ts=304.0)
+
+    run = ScrollableMemoryRun([mem_a_scrolled, mem_a_restored, mem_a_stage, mem_a_after_stage])
+    bundle: dict = {}
+    out_v = asyncio.run(memory_finish._capture_memory_bundle(run, mem_a_top, "memory_a", bundle_out=bundle))
+    assert "main" in bundle and "scroll" in bundle and "stage" in bundle
+    assert [d for _, _, d in run.wheels] == [6, -8]
+    assert [lbl for lbl, _, _ in run.taps] == ["ステージ", "プロデュース"]
+    assert out_v.ts == 304.0
+
+    # Negative test: a real メモリー変換 confirmation modal appearing during scroll MUST still block.
+    danger_modal_scrolled = _view(
+        *mem_a_scrolled.elements,
+        _el("dialog", "メモリー変換確認", 0.04, 0.45, 0.92, 0.45),
+        _el("button", "キャンセル", 0.13, 0.87, 0.35, 0.06),
+        _el("button", "変換する", 0.52, 0.87, 0.35, 0.06),
+        ts=305.0,
+    )
+    bad_run = ScrollableMemoryRun([danger_modal_scrolled])
+    with pytest.raises(GuardBlocked, match="danger appeared while reading scrolled memory abilities"):
+        asyncio.run(memory_finish._capture_memory_bundle(bad_run, mem_a_top, "memory_a", bundle_out={}))
+
+
 def test_compare_memories_produce_ev_and_stage_idol_road_tiebreaker():
     # 1. Clear Produce EV advantage (SSR + 初期Pポイント+40 + rainbow param bonus) wins via produce_ev.
     weak_a = {

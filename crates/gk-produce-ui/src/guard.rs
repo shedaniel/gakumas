@@ -1893,12 +1893,16 @@ fn is_generated_memory_detail_screen(
     if !items.iter().any(is_bottom_next_button) {
         return false;
     }
+    let has_memory_footer = joined.contains("メモリー一覧")
+        || joined.contains("メモリーー覧")
+        || joined.contains("再生成");
+    let has_detail_tabs = items.iter().any(|it| it.norm_text == "プロデュース")
+        && items.iter().any(|it| it.norm_text == "ステージ");
     joined.contains("獲得可能スキルカード")
         || joined.contains("プロデュース履歴")
-        || (joined.contains("アビリティ")
-            && (joined.contains("メモリー一覧")
-                || joined.contains("メモリーー覧")
-                || joined.contains("再生成")))
+        || joined.contains("プロデース履歴")
+        || joined.contains("プロデユース履歴")
+        || (has_memory_footer && (joined.contains("アビリティ") || has_detail_tabs))
 }
 
 fn is_passive_generated_memory_convert(
