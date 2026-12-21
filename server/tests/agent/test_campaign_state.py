@@ -223,3 +223,124 @@ def test_conflicting_event_and_parent_links_are_not_used(tmp_path):
     p.save_run(tmp_path, st)
     with pytest.raises(ValueError, match="conflicting campaign"):
         cs.restore(tmp_path, state("third"), expected_id=st.run_id)
+
+
+def test_restore_seeds_stat_filters_and_blocks_wave18e_post_resume_dip(tmp_path):
+    from gk.agent import weekly
+
+    hakusen = "葛城リーリヤ【白線】"
+    prior = p.ProduceState(
+        "20261220-220347-prev",
+        idol=hakusen,
+        dry_run=False,
+        campaign_origin="20261220-220347-prev",
+        week=4,
+        stamina=39,
+        max_stamina=45,
+        p_points=0,
+        stats={"vo": 110, "da": 222, "vi": 540},
+        deck=["笑顔の基本", "目線の基本", "眠気"],
+        drinks=[],
+    )
+    p.save_run(tmp_path, prior)
+
+    resumed = p.ProduceState("20261220-223221-next", idol=hakusen, dry_run=False)
+    assert cs.restore(tmp_path, resumed, expected_id=prior.run_id) == prior.run_id
+    assert all(resumed._stat_filter.seeded(k) for k in ("vo", "da", "vi"))
+    assert resumed._stat_filter.confirmed("vi") == 540
+    assert resumed._weekly_stat_filter.confirmed("vi") == 540
+
+    # Wave 18E W5 steps 14-16: post-resume Vi misreads 10 -> 1 -> 10 must hold 540.
+    for bad_vi in (10, 1, 10):
+        resumed.update_from_week(p.WeekStatus(week=5, stats={"vo": 171, "da": 403, "vi": bad_vi}))
+        assert resumed.stats == {"vo": 171, "da": 403, "vi": 540}
+        assert resumed.stats_suspect["vi"] == bad_vi
+
+    # Weekly forecast filter also rejects a first-frame post-resume Vi: 540 -> 10 dip.
+    w5_event = {
+        "screen": "week_schedule",
+        "week": 5,
+        "ts": resumed.started_at + 10.0,
+        "stats": {"vo": 171, "da": 403, "vi": 10},
+        "planned_tap": {"label": "休む"},
+        "recommendation": {"kind": "rest"},
+    }
+    obs = weekly.observation(
+        w5_event,
+        resumed.to_dict(),
+        [],
+        stat_filter=resumed._weekly_stat_filter,
+    )
+    assert obs is not None
+    assert obs["stats"] == {"vo": 171, "da": 403, "vi": 540}
+    assert "filtered_drop_vi" in obs["assumptions"]
+
+    # Step 17: subsequent valid gain 540 -> 638 commits immediately and clears pending.
+    resumed.update_from_week(p.WeekStatus(week=5, stats={"vo": 171, "da": 403, "vi": 638}))
+    assert resumed.stats == {"vo": 171, "da": 403, "vi": 638}
+    assert "vi" not in resumed.stats_suspect
+
+    # Genuine 3-frame consistent lower value still recovers if saved state was an overestimate.
+    over = p.ProduceState("20261220-223222-over", idol=hakusen, dry_run=False)
+    assert cs.restore(tmp_path, over, expected_id=prior.run_id) == prior.run_id
+    for _ in range(2):
+        over.update_from_week(p.WeekStatus(week=5, stats={"vo": 171, "da": 403, "vi": 320}))
+        assert over.stats["vi"] == 540
+    over.update_from_week(p.WeekStatus(week=5, stats={"vo": 171, "da": 403, "vi": 320}))
+    assert over.stats["vi"] == 320
+
+
+def test_restore_validates_saved_stats_and_resets_stale_stat_filter(tmp_path):
+    # Corrupted/zero axes stay unseeded rather than acting as a hard floor.
+    bad = checkpoint(tmp_path)
+    bad.stats = {"vo": 810, "da": 0, "vi": 9999}
+    p.save_run(tmp_path, bad)
+    fresh = state("after-bad")
+    assert cs.restore(tmp_path, fresh, expected_id=bad.run_id) == bad.run_id
+    assert fresh._stat_filter.confirmed("vo") == 810
+    assert not fresh._stat_filter.seeded("da")
+    assert not fresh._stat_filter.seeded("vi")
+    fresh.update_from_week(p.WeekStatus(week=10, stats={"vo": 10, "da": 415, "vi": 716}))
+    assert fresh.stats == {"vo": 810, "da": 415, "vi": 716}
+
+    # Placeholder {100, 100, 100} leaves filters unseeded.
+    placeholder = state(
+        "placeholder",
+        campaign_origin="placeholder",
+        week=1,
+        stamina=30,
+        max_stamina=36,
+        p_points=0,
+        stats={"vo": 100, "da": 100, "vi": 100},
+        deck=["楽観的+", "眠気"],
+        drinks=[],
+    )
+    p.save_run(tmp_path, placeholder)
+    fresh_ph = state("after-placeholder")
+    assert cs.restore(tmp_path, fresh_ph, expected_id=placeholder.run_id) == placeholder.run_id
+    assert all(not fresh_ph._stat_filter.seeded(k) for k in ("vo", "da", "vi"))
+    assert all(not fresh_ph._weekly_stat_filter.seeded(k) for k in ("vo", "da", "vi"))
+
+    # Reused target with stale filter state is cleanly reset to the restored campaign stats,
+    # and a saved real 100 on one axis is seeded when the other axes have moved.
+    early = state(
+        "early",
+        campaign_origin="early",
+        week=4,
+        stamina=30,
+        max_stamina=36,
+        p_points=0,
+        stats={"vo": 100, "da": 222, "vi": 540},
+        deck=["楽観的+", "眠気"],
+        drinks=[],
+    )
+    p.save_run(tmp_path, early)
+    reused = state("reused", stats={"vo": 2200, "da": 2200, "vi": 2200})
+    reused.update_from_week(p.WeekStatus(week=10, stats={"vo": 1200, "da": 2200, "vi": 2200}))
+    assert reused._stat_filter.pending("vo") is not None
+    assert cs.restore(tmp_path, reused, expected_id=early.run_id) == early.run_id
+    assert reused._stat_filter.confirmed("vo") == 100
+    assert reused._stat_filter.confirmed("vi") == 540
+    assert reused._stat_filter.pending("vo") is None
+    reused.update_from_week(p.WeekStatus(week=10, stats={"vo": 10, "da": 222, "vi": 10}))
+    assert reused.stats == {"vo": 100, "da": 222, "vi": 540}

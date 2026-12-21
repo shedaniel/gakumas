@@ -141,6 +141,22 @@ def _lineage(records, target):
     return lineage
 
 
+def _seed_stat_filters(target, stats):
+    """Reset and seed runtime stat filters from committed campaign stats."""
+    from gk.agent.stat_filter import StatFilter
+
+    sf = getattr(target, "_stat_filter", None)
+    if isinstance(sf, StatFilter):
+        sf.seed_all(stats, ignore_placeholder=True)
+    wsf = getattr(target, "_weekly_stat_filter", None)
+    if isinstance(wsf, StatFilter):
+        wsf.seed_all(stats, ignore_placeholder=True)
+    elif isinstance(sf, StatFilter):
+        wsf = StatFilter()
+        wsf.seed_all(stats, ignore_placeholder=True)
+        target._weekly_stat_filter = wsf
+
+
 def attach_shop(data, state, sources):
     """The shop verifier already reconciled balances, deck and counters against a receipt."""
     records = segments(data, state)[-len(sources):]
@@ -154,6 +170,7 @@ def attach_shop(data, state, sources):
                 "custom_card_slots", "custom_receipts", "setup_rental_picked", "setup_challenge_items_done"):
         if key in records[-1]:
             setattr(state, key, deepcopy(records[-1][key]))
+    _seed_stat_filters(state, getattr(state, "stats", None))
 
 
 def restore_inventory(target, restored, latest):
@@ -173,6 +190,7 @@ def restore_inventory(target, restored, latest):
         if key in latest:
             setattr(target, key, deepcopy(getattr(restored, key)))
     target.drinks = list(restored.drinks)
+    _seed_stat_filters(target, target.stats if "stats" in latest else None)
 
 
 def reconcile_opening(tracked, observed):

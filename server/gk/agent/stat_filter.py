@@ -1,12 +1,13 @@
 """Bounded-step + multi-read stat OCR filter for produce runs.
 
 Prevents two live OCR failure modes without adding lag to real stat gains:
-1. Single-frame downward OCR dips (e.g. Vi 428 -> 128 -> 542): ignored
-   immediately and only self-corrected downward once >= 3 consecutive
-   independent frames agree within +/-15.
+1. Single-frame downward OCR dips (e.g. Vi 428 -> 128 -> 542, or post-resume
+   W5 Vi 540 -> 10 -> 1 -> 10): ignored immediately and only self-corrected
+   downward once >= 3 consecutive independent frames agree within bounded
+   tolerance (<= +/-15 and <= 10% of the smaller reading).
 2. Single-frame upward OCR spikes (e.g. W05 vo 110 -> 2751): jumps > 450 in a
    single step are held as a pending candidate and committed once 2 consecutive
-   independent frames agree within +/-15. Plausible gains (0 < delta <= 450)
+   independent frames agree within tolerance. Plausible gains (0 < delta <= 450)
    and initial seeds (<= 3000) commit immediately with zero lag.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ EXTREME_UP_CONFIRM_READS = 5
 DOWN_CONFIRM_READS = 3
 AGREE_TOLERANCE = 15
 DEFAULT_MAX_STAT = 3000
+PLACEHOLDER_STAT = 100
 
 
 @dataclass
@@ -89,6 +91,9 @@ class StatFilter:
             "count": st.pending_count,
         }
 
+    def reset(self) -> None:
+        self._axes = {k: _AxisState() for k in AXES}
+
     def seed(self, axis: str, value: int, *, max_stat: int | None = None) -> None:
         cap = self.max_stat if max_stat is None else int(max_stat)
         if type(value) is not int or not (0 < value <= cap):
@@ -96,6 +101,34 @@ class StatFilter:
         st = self._state(axis)
         st.confirmed = value
         st.clear_pending()
+
+    def seed_all(
+        self,
+        stats: Mapping[str, int] | None,
+        *,
+        max_stat: int | None = None,
+        ignore_placeholder: bool = False,
+    ) -> dict[str, int]:
+        """Reset and seed axes from committed stats, skipping invalid/zero values."""
+        self.reset()
+        if not isinstance(stats, Mapping):
+            return {}
+        if ignore_placeholder and all(
+            type(stats.get(k)) is int and stats.get(k) == PLACEHOLDER_STAT for k in AXES
+        ):
+            return {}
+        cap = self.max_stat if max_stat is None else int(max_stat)
+        seeded: dict[str, int] = {}
+        for k in AXES:
+            val = stats.get(k)
+            if type(val) is int and 0 < val <= cap:
+                self.seed(k, val, max_stat=cap)
+                seeded[k] = val
+        return seeded
+
+    def _agrees(self, a: int, b: int) -> bool:
+        tol = min(self.agree_tol, min(a, b) // 10)
+        return abs(a - b) <= tol
 
     def update(
         self,
@@ -144,7 +177,7 @@ class StatFilter:
             if (
                 st.pending_dir == "up"
                 and st.pending_value is not None
-                and abs(raw_value - st.pending_value) <= self.agree_tol
+                and self._agrees(raw_value, st.pending_value)
             ):
                 st.pending_count += 1
                 st.pending_value = raw_value
@@ -162,7 +195,7 @@ class StatFilter:
         if (
             st.pending_dir == "down"
             and st.pending_value is not None
-            and abs(raw_value - st.pending_value) <= self.agree_tol
+            and self._agrees(raw_value, st.pending_value)
         ):
             st.pending_count += 1
             st.pending_value = raw_value

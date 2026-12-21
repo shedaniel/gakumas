@@ -116,3 +116,72 @@ def test_produce_state_accept_stat_uses_bounded_step_filter():
     assert st.stats["vi"] == 1347
     st.update_from_week(produce.WeekStatus(stats={"vo": 275, "da": 259, "vi": 400}))
     assert st.stats["vi"] == 400
+
+
+def test_wave18e_w5_post_resume_dip_540_to_10_rejected_and_recovers_to_638():
+    # Exact Wave 18E W4->W5 resume (`20261220-220347` -> `20261220-223221` steps 14-17):
+    # committed W4 stats were {vo: 110, da: 222, vi: 540}, then W5 clock-OCR fallback read
+    # Vi as 10 -> 1 -> 10 before recovering to real 638.
+    sf = StatFilter()
+    assert sf.seed_all({"vo": 110, "da": 222, "vi": 540}, ignore_placeholder=True) == {
+        "vo": 110,
+        "da": 222,
+        "vi": 540,
+    }
+    # Step 14: single-frame post-resume dip 540 -> 10 is rejected (holds 540).
+    assert sf.update("vi", 10) == (540, "pending_drop")
+    assert sf.confirmed("vi") == 540
+    assert sf.pending("vi") == {"dir": "down", "value": 10, "count": 1}
+
+    # Steps 15-16: oscillating small noise 10 -> 1 -> 10 must NOT agree across a 10x ratio.
+    assert sf.update("vi", 1) == (540, "pending_drop")
+    assert sf.pending("vi") == {"dir": "down", "value": 1, "count": 1}
+    assert sf.update("vi", 10) == (540, "pending_drop")
+    assert sf.pending("vi") == {"dir": "down", "value": 10, "count": 1}
+
+    # Step 17: subsequent valid stat gain 540 -> 638 (+98) commits immediately.
+    assert sf.update("vi", 638) == (638, "accepted")
+    assert sf.confirmed("vi") == 638
+    assert sf.pending("vi") is None
+
+
+def test_seeded_overestimate_still_recovers_on_three_consistent_lower_frames():
+    sf = StatFilter()
+    sf.seed_all({"vo": 110, "da": 222, "vi": 540}, ignore_placeholder=True)
+
+    # Consistent 3-frame lower value recovers even at low magnitude.
+    assert sf.update("vi", 10) == (540, "pending_drop")
+    assert sf.update("vi", 10) == (540, "pending_drop")
+    assert sf.update("vi", 10) == (10, "confirmed_drop")
+    assert sf.confirmed("vi") == 10
+    assert sf.pending("vi") is None
+
+    # Consistent 3-frame realistic overestimate recovery within +/-15 tolerance.
+    sf2 = StatFilter()
+    sf2.seed_all({"vo": 110, "da": 222, "vi": 540}, ignore_placeholder=True)
+    assert sf2.update("vi", 400) == (540, "pending_drop")
+    assert sf2.update("vi", 405) == (540, "pending_drop")
+    assert sf2.update("vi", 398) == (398, "confirmed_drop")
+    assert sf2.confirmed("vi") == 398
+
+
+def test_seed_all_validates_stats_and_resets_stale_state():
+    sf = StatFilter({"vo": 900, "da": 900, "vi": 900})
+    sf.update("vi", 300)
+    assert sf.pending("vi") == {"dir": "down", "value": 300, "count": 1}
+
+    # Uninitialized placeholder {100, 100, 100} leaves axes unseeded and clears stale state.
+    assert sf.seed_all({"vo": 100, "da": 100, "vi": 100}, ignore_placeholder=True) == {}
+    assert all(not sf.seeded(k) and sf.pending(k) is None for k in ("vo", "da", "vi"))
+
+    # Corrupted / zero / bool values are ignored so they never become a hard floor.
+    seeded = sf.seed_all({"vo": 0, "da": True, "vi": 9999}, ignore_placeholder=True)
+    assert seeded == {}
+    assert sf.update("vo", 150) == (150, "seed")
+    assert sf.update("da", 220) == (220, "seed")
+    assert sf.update("vi", 540) == (540, "seed")
+
+    # Real early save where only one axis is 100 still seeds all three axes.
+    seeded_early = sf.seed_all({"vo": 100, "da": 222, "vi": 540}, ignore_placeholder=True)
+    assert seeded_early == {"vo": 100, "da": 222, "vi": 540}
+    assert sf.update("vo", 10) == (100, "pending_drop")
