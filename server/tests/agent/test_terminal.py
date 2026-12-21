@@ -1728,3 +1728,139 @@ def test_change_pick_routes_through_terminal_deck_actions():
         rep_err = produce.scout_scene(v_unselected, st, deals=8)
     assert rep_err["recommendation"] == {"action": "wait_change", "reason": "boom"}
     assert rep_err["planned_tap"] is None
+
+
+def test_outing_event_choice_w3_seq834_wide_trouble_badge_and_5line_preview():
+    """Exact live Run #2 Week 3 `おでかけ` replay (`seq=826/830/834`): wide right-corner
+    `トラブル追加` / `トラプル追加` dim badge must not suppress the 5-line loose tooltip, so
+    `review.previews[2]` populates, `parse_event_choice_spec` emits the structured
+    `card_change_family='review'` + `add_trouble='眠気'` spec, and `scout_scene` evaluates
+    all 3 choices via `terminal.event_choices` and plans the winning tap."""
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    prior_review = {
+        "enabled": [True, True, True],
+        "expected": 2,
+        "labels": [
+            "切磋琢磨できていますね",
+            "仲良しなんですね",
+            "上手くやれているようですね",
+        ],
+        "plan": "ロジック",
+        "previews": [
+            "最大体力の40%分回復Pドリンク(SR以上)を選択して獲得好印象関係のスキルカードを選択して獲得",
+            "最大体力の40%分回復Pドリンク(SR以上)を選択して獲得やる気関係のスキルカードを選択して獲得",
+            None,
+        ],
+        "week": 3,
+    }
+
+    def _seq834_view(badge_text: str = "トラブル追加", bx: float = 0.5833, bw: float = 0.363) -> View:
+        return View(
+            [
+                El("button", (0.0444, 0.0292, 0.2222, 0.0917), "おでかけ", "secondary"),
+                El("button", (0.2593, 0.049, 0.1519, 0.0292), "+5", "secondary"),
+                El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基準 300", "secondary"),
+                El("icon", (0.213, 0.1865, 0.15, 0.1073), "210"),
+                El("icon", (0.437, 0.1844, 0.1444, 0.1073), "292"),
+                El("icon", (0.6556, 0.1865, 0.1481, 0.1052), "302"),
+                El("button", (0.0741, 0.5167, 0.8519, 0.0583), "切磋琢磨できていますね", "secondary"),
+                El("icon", (0.813, 0.5125, 0.1111, 0.0948), "-80"),
+                El("button", (0.0741, 0.5958, 0.8519, 0.0583), "仲良しなんですね", "secondary"),
+                El("button", (bx, 0.6562, bw, 0.0344), badge_text, "dim"),
+                El("button", (0.0556, 0.675, 0.8889, 0.0583), "上手くやれているようですね", "primary"),
+                El("button", (0.7889, 0.9187, 0.1741, 0.0375), "Ⅷ早送り", "primary"),
+                El("text", (0.4444, 0.0479, 0.1556, 0.0323), "40/45"),
+                El("text", (0.5389, 0.0833, 0.0704, 0.0292), "80"),
+                El("text", (0.2407, 0.2896, 0.0981, 0.0187), "13000"),
+                El("text", (0.463, 0.2896, 0.0963, 0.0177), "3000"),
+                El("text", (0.6796, 0.2875, 0.1037, 0.0219), "/3000"),
+                El("text", (0.1074, 0.324, 0.3926, 0.0271), "最大体力の40%分回復"),
+                El("text", (0.1074, 0.3573, 0.6352, 0.024), "Pドリンク（SR以上）を選択して獲得"),
+                El("text", (0.1167, 0.3906, 0.7556, 0.024), "トラブルカード以外のスキルカードを選択し"),
+                El("text", (0.113, 0.4229, 0.7519, 0.025), "て異なる好印象関係のスキルカードにチェン"),
+                El("text", (0.1074, 0.4542, 0.05, 0.0271), "ジ"),
+                El("text", (0.8667, 0.5062, 0.0519, 0.0198), "80"),
+                El("text", (0.8019, 0.5833, 0.0426, 0.0219), "P"),
+                El("text", (0.1, 0.7615, 0.4333, 0.0292), "いいですね。葛城さんは、"),
+                El("text", (0.1037, 0.7917, 0.3074, 0.0271), "クラスの皆さんと-"),
+            ],
+            ts=1797600500.0,
+        )
+
+    for badge_text, bx, bw in [
+        ("トラブル追加", 0.5074, 0.4389),  # seq 826
+        ("トラプル追加", 0.5685, 0.3778),  # seq 830
+        ("トラブル追加", 0.5833, 0.363),   # seq 834
+    ]:
+        st = ProduceState(
+            run_id="20261221-222818-seq834",
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            known_plan="ロジック",
+            family="review",
+            week=3,
+            stamina=40,
+            max_stamina=45,
+            p_points=80,
+            stats={"vo": 210, "da": 292, "vi": 302},
+            drinks=["ブーストエキス"],
+            deck=["笑顔の基本", "ファンサの基本+", "もう怖くないから", "みんな大好き+", "眠気"],
+            terminal_version=1,
+        )
+        st.history.append({
+            "screen": "event_choice",
+            "recommendation": {
+                "action": "preview_choice",
+                "choice_index": 2,
+                "review": dict(prior_review, previews=list(prior_review["previews"])),
+            },
+        })
+        seen_choices: list[list[dict]] = []
+
+        def fake_eval(state, choices, deals):
+            seen_choices.append(choices)
+            return {
+                "best_index": 0,
+                "ranked": [
+                    {"index": 0, "mean_grade": 19100.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5},
+                    {"index": 1, "mean_grade": 18850.0, "delta_vs_base": -250.0, "paired_se_vs_base": 40.0, "win_rate_vs_base": 0.2},
+                    {"index": 2, "mean_grade": 18600.0, "delta_vs_base": -500.0, "paired_se_vs_base": 45.0, "win_rate_vs_base": 0.1},
+                ],
+            }
+
+        with patch.object(terminal, "evaluate", fake_eval):
+            rep = produce.scout_scene(_seq834_view(badge_text, bx, bw), st, deals=8, guard=produce.ProduceGuard())
+
+        assert rep["screen"] == "event_choice"
+        rec = rep["recommendation"]
+        assert rec["action"] == "preview_choice"
+        assert rec["choice_index"] == 0
+        assert rec["review"] is not None
+        assert rec["review"]["previews"][2] == (
+            "最大体力の40%分回復Pドリンク(SR以上)を選択して獲得"
+            "トラブルカード以外のスキルカードを選択して異なる好印象関係のスキルカードにチェンジ"
+        )
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "切磋琢磨できていますね"
+        assert len(seen_choices) == 1
+        assert len(seen_choices[0]) == 3
+        assert seen_choices[0][2] == {
+            "kind": "event",
+            "label": "上手くやれているようですね",
+            "stamina_pct": 40.0,
+            "add_trouble": "眠気",
+            "add_random_drink": True,
+            "drink_sr_plus": True,
+            "card_change": True,
+            "card_change_family": "review",
+            "event_kind": "activity",
+        }
+        row2 = next(r for r in rec["ranked"] if r["choice_index"] == 2)
+        assert row2["effect_source"] == "master"
+        assert row2["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-activity-early-plan2-change_review"
+        assert row2["trouble_penalty"] is True
+        assert row2["terminal"] is True

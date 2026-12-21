@@ -9591,8 +9591,8 @@ fn assemble_loose_event_tooltip(
             continue;
         }
         let b = e.box_or_default();
-        if (b[0] as f64) >= 0.58
-            && (b[2] as f64) <= 0.35
+        if (b[0] as f64) >= 0.48
+            && (b[2] as f64) <= 0.48
             && (b[3] as f64) <= 0.055
             && (cy - min_choice_top).abs() < 0.04
         {
@@ -9633,7 +9633,7 @@ fn assemble_loose_event_tooltip(
         group.sort_by(|&a, &b| {
             items[a].box_or_default()[0].total_cmp(&items[b].box_or_default()[0])
         });
-        if (items[group[0]].box_or_default()[0] as f64) >= 0.58 {
+        if (items[group[0]].box_or_default()[0] as f64) >= 0.48 {
             continue;
         }
         let row_top = group
@@ -9762,8 +9762,8 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         let b = e.box_or_default();
         if e.state != "primary"
             && (0.44..=0.78).contains(&cy)
-            && (b[0] as f64) >= 0.58
-            && (b[2] as f64) <= 0.35
+            && (b[0] as f64) >= 0.48
+            && (b[2] as f64) <= 0.48
             && (b[3] as f64) <= 0.055
         {
             right_badge_indices.push(i);

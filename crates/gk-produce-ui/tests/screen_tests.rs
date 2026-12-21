@@ -4237,3 +4237,47 @@ fn test_w3_change_pick_clipped_header_does_not_fuzzy_match_imechen_selected_name
         );
     }
 }
+
+#[test]
+fn outing_event_choice_wide_trouble_badge_does_not_suppress_loose_5line_tooltip() {
+    // Exact live Run #2 Week 3 `おでかけ` frames (`20261221-222818-初-legend-葛城リーリヤ_白線_`,
+    // seq 826 / 830 / 834): the right-corner `トラブル追加` / `トラプル追加` dim badge had
+    // wider bounding boxes (`x=0.5074..0.5833`, `w=0.363..0.4389`), which previously escaped
+    // `right_badge_indices`, landed in `tooltip_indices`, and suppressed `assemble_loose_event_tooltip`.
+    let expected = "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得 トラブルカード以外のスキルカードを選択し て異なる好印象関係のスキルカードにチェン ジ";
+    for (badge_text, bx, bw) in [
+        ("トラブル追加", 0.5074_f32, 0.4389_f32), // seq 826
+        ("トラプル追加", 0.5685_f32, 0.3778_f32), // seq 830
+        ("トラブル追加", 0.5833_f32, 0.3630_f32), // seq 834
+    ] {
+        let items = vec![
+            el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+            el_state("button", "審查基準 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+            el("text", "13000", 0.2407, 0.2896, 0.0981, 0.0187),
+            el("text", "3000", 0.4630, 0.2896, 0.0963, 0.0177),
+            el("text", "/3000", 0.6796, 0.2875, 0.1037, 0.0219),
+            el("text", "最大体力の40%分回復", 0.1074, 0.3240, 0.3926, 0.0271),
+            el("text", "Pドリンク（SR以上）を選択して獲得", 0.1074, 0.3573, 0.6352, 0.0240),
+            el("text", "トラブルカード以外のスキルカードを選択し", 0.1167, 0.3906, 0.7556, 0.0240),
+            el("text", "て異なる好印象関係のスキルカードにチェン", 0.1130, 0.4229, 0.7519, 0.0250),
+            el("text", "ジ", 0.1074, 0.4542, 0.0500, 0.0271),
+            el("text", "80", 0.8667, 0.5062, 0.0519, 0.0198),
+            el_state("button", "切磋琢磨できていますね", 0.0741, 0.5167, 0.8519, 0.0583, "secondary"),
+            el_state("button", "仲良しなんですね", 0.0741, 0.5958, 0.8519, 0.0583, "secondary"),
+            el_state("button", badge_text, bx, 0.6562, bw, 0.0344, "dim"),
+            el_state("button", "上手くやれているようですね", 0.0556, 0.6750, 0.8889, 0.0583, "primary"),
+            el_state("button", "Ⅷ早送り", 0.7889, 0.9187, 0.1741, 0.0375, "primary"),
+            el("text", "いいですね。葛城さんは、", 0.1000, 0.7615, 0.4333, 0.0292),
+            el("text", "クラスの皆さんと-", 0.1037, 0.7917, 0.3074, 0.0271),
+        ];
+        let ev = parse_event_choices(&items);
+        assert_eq!(ev.choices.len(), 3);
+        assert_eq!(ev.selected_index, Some(2));
+        assert_eq!(
+            ev.choice_tooltips.get(&2).map(String::as_str),
+            Some(expected),
+            "badge ({badge_text:?}, x={bx}, w={bw}) must not suppress 5-line loose tooltip"
+        );
+        assert_eq!(ev.tooltip_text.as_deref(), Some(expected));
+    }
+}
