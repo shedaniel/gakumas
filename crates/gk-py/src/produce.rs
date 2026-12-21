@@ -585,6 +585,57 @@ impl PyProduceMaster {
         let s = gk_produce::exam_score_mults(&curve, crit, vo, da, vi);
         stat_map_to_py(py, s)
     }
+
+    /// Evaluate two candidate memories in true `評価値` (`E[Eval]`) via paired CRN exam
+    /// rollouts + `StatPlanner` stat-trajectory delta + resource valuation.
+    #[staticmethod]
+    #[pyo3(signature = (lib, cand_a_json, cand_b_json, plan="", idol="", deals=24, seed0=5000, workers=1, model=None, master=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_memories<'py>(
+        py: Python<'py>,
+        lib: &PyLibrary,
+        cand_a_json: &str,
+        cand_b_json: &str,
+        plan: &str,
+        idol: &str,
+        deals: usize,
+        seed0: u64,
+        workers: usize,
+        model: Option<&PyDistillModel>,
+        master: Option<&PyProduceMaster>,
+    ) -> PyResult<Py<PyAny>> {
+        let cand_a: gk_produce::MemoryEvalCandidate = serde_json::from_str(cand_a_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid cand_a_json: {e}")))?;
+        let cand_b: gk_produce::MemoryEvalCandidate = serde_json::from_str(cand_b_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid cand_b_json: {e}")))?;
+        let opts = RolloutOptions {
+            deals: deals.max(1),
+            seed0,
+            workers: workers.max(1),
+        };
+        let plan_s = plan.to_string();
+        let idol_s = idol.to_string();
+        let cards = Arc::clone(&lib.cards);
+        let drinks = Arc::clone(&lib.drinks);
+        let model_arc = model.map(|m| Arc::clone(&m.inner));
+        let master_arc = master.map(|m| Arc::clone(&m.inner));
+        let res = py
+            .allow_threads(move || {
+                gk_produce::eval_memory_pair(
+                    &cand_a,
+                    &cand_b,
+                    &plan_s,
+                    &idol_s,
+                    &cards,
+                    &drinks,
+                    master_arc.as_deref(),
+                    opts,
+                    model_arc.as_deref(),
+                )
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        to_py_json(py, &res)
+    }
 }
 
 // ───────────────────────────── Produce pick functions ─────────────────────────────

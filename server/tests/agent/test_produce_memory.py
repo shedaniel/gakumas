@@ -542,10 +542,12 @@ def test_compare_memories_produce_ev_and_stage_idol_road_tiebreaker():
             _el("text", "ビジュアルパラメータボーナス+2.8%", 0.10, 0.52, 0.75, 0.03),
         ),
     }
-    res_ev = memory_finish.compare_memories(weak_a, strong_b)
+    res_ev = memory_finish.compare_memories(weak_a, strong_b, plan="センス")
     assert res_ev["pick"] == "after"
     assert res_ev["decided_by"] == "produce_ev"
-    assert res_ev["produce_score_b"] > res_ev["produce_score_a"] + memory_finish.PRODUCE_EV_TIE_MARGIN
+    assert res_ev["produce_diff"] > res_ev["tie_margin"]
+    assert res_ev["within_noise_band"] is False
+    assert res_ev["paired_se"] >= 0.0
 
     # 2. Tied Produce EV -> ステージ tab upgraded `+` & customized cards break the tie for Idol Road.
     same_prod = _view(

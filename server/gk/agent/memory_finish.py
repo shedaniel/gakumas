@@ -1080,15 +1080,10 @@ def _find_choice_option(v: View, target_label: str) -> El | None:
     return cands[0]
 
 
-PRODUCE_EV_TIE_MARGIN = 120.0
+PRODUCE_EV_TIE_Z = 1.645
+MEMORY_EVAL_DEFAULT_DEALS = 24
+MEMORY_EVAL_DEFAULT_SEED0 = 5000
 
-_RARITY_PRODUCE_EV: dict[str, float] = {
-    "SSR": 420.0,
-    "SR": 200.0,
-    "R": 70.0,
-    "N": 0.0,
-    "": 0.0,
-}
 _RARITY_STAGE_SCORE: dict[str, float] = {
     "SSR": 60.0,
     "SR": 35.0,
@@ -1561,6 +1556,8 @@ def extract_memory_profile(bundle: Mapping[str, Any], *, plan: str = "") -> dict
             seen_triggers.add(key)
             triggers.append({"kind": kind, "prob": prob, "effect": eff, "text": line})
 
+    max_stamina_bonus = sum(int(m.group(1)) for m in re.finditer(r"最大体力上昇\+(\d+)", joined_ab))
+    hp_recovery_bonus = sum(int(m.group(1)) for m in re.finditer(r"体力回復\+(\d+)", joined_ab))
     hp_bonuses = len(re.findall(r"(?:最大体力上昇|体力回復)\+\d+", joined_ab))
     stage_info = _extract_stage_info(stage_payload, plan=plan) if stage_payload is not None else {
         "cards": [],
@@ -1580,7 +1577,134 @@ def extract_memory_profile(bundle: Mapping[str, Any], *, plan: str = "") -> dict
         "init_stats": sorted(init_stats.keys()),
         "triggers": triggers,
         "hp_bonuses": hp_bonuses,
+        "max_stamina_bonus": max_stamina_bonus,
+        "hp_recovery_bonus": hp_recovery_bonus,
         "stage": stage_info,
+    }
+
+
+_STAT_NAME_TO_IDX: dict[str, int] = {
+    "ボーカル": 0,
+    "vo": 0,
+    "ダンス": 1,
+    "da": 1,
+    "ビジュアル": 2,
+    "vi": 2,
+}
+
+
+def _profile_to_eval_candidate(profile: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert an extracted memory profile into the JSON payload for `gk_produce::MemoryEvalCandidate`."""
+    param_pct = [0.0, 0.0, 0.0]
+    for stat, pct in profile.get("param_bonuses") or ():
+        pct_f = float(pct)
+        key = str(stat or "all").strip().lower()
+        idx = _STAT_NAME_TO_IDX.get(str(stat)) if str(stat) in _STAT_NAME_TO_IDX else _STAT_NAME_TO_IDX.get(key)
+        if idx is not None:
+            param_pct[idx] += pct_f
+        else:
+            for i in range(3):
+                param_pct[i] += pct_f
+
+    sp_pct = [0.0, 0.0, 0.0]
+    for stat, pct in profile.get("sp_lesson_rates") or ():
+        pct_f = float(pct)
+        key = str(stat or "all").strip().lower()
+        idx = _STAT_NAME_TO_IDX.get(str(stat)) if str(stat) in _STAT_NAME_TO_IDX else _STAT_NAME_TO_IDX.get(key)
+        if idx is not None:
+            sp_pct[idx] += pct_f
+        else:
+            for i in range(3):
+                sp_pct[i] += pct_f
+
+    init_stats = [0, 0, 0]
+    for stat, val in profile.get("init_stats") or ():
+        val_i = int(val)
+        key = str(stat or "").strip().lower()
+        idx = _STAT_NAME_TO_IDX.get(str(stat)) if str(stat) in _STAT_NAME_TO_IDX else _STAT_NAME_TO_IDX.get(key)
+        if idx is not None:
+            init_stats[idx] += val_i
+
+    abilities = [str(line) for line in (profile.get("abilities") or ()) if str(line).strip()]
+    joined_ab = "\n".join(abilities)
+    max_stamina = int(profile.get("max_stamina_bonus") or 0)
+    if max_stamina == 0 and joined_ab:
+        max_stamina = sum(int(m.group(1)) for m in re.finditer(r"最大体力上昇\+(\d+)", joined_ab))
+    hp_recovery = int(profile.get("hp_recovery_bonus") or 0)
+    if hp_recovery == 0 and joined_ab:
+        hp_recovery = sum(int(m.group(1)) for m in re.finditer(r"体力回復\+(\d+)", joined_ab))
+    if max_stamina == 0 and hp_recovery == 0 and int(profile.get("hp_bonuses") or 0) > 0:
+        max_stamina = int(profile.get("hp_bonuses") or 0) * 2
+
+    return {
+        "produce_card": str(profile.get("produce_card") or ""),
+        "phase": str(profile.get("phase") or ""),
+        "init_p_points": int(profile.get("init_p_points") or 0),
+        "param_bonus_pct": param_pct,
+        "sp_rate_bonus_pct": sp_pct,
+        "init_stats": init_stats,
+        "max_stamina_bonus": max_stamina,
+        "hp_recovery_bonus": hp_recovery,
+        "abilities": abilities,
+    }
+
+
+def _eval_memory_pair_rust(
+    prof_a: Mapping[str, Any],
+    prof_b: Mapping[str, Any],
+    *,
+    plan: str = "",
+    idol: str = "",
+    deals: int = MEMORY_EVAL_DEFAULT_DEALS,
+    seed0: int = MEMORY_EVAL_DEFAULT_SEED0,
+) -> dict[str, Any]:
+    """Run Rust `gk-produce` paired CRN `E[Eval]` evaluation for two candidate memories."""
+    from gk.exam import _rust, produce_master
+
+    mod = _rust.load()
+    lib = _rust.library()
+    master = produce_master._rust_master(None)
+    model = None
+    try:
+        model = _rust.load_distill_model()
+    except Exception:
+        model = None
+
+    cand_a_json = json.dumps(_profile_to_eval_candidate(prof_a), ensure_ascii=False)
+    cand_b_json = json.dumps(_profile_to_eval_candidate(prof_b), ensure_ascii=False)
+    return dict(
+        mod.PyProduceMaster.eval_memories(
+            lib,
+            cand_a_json,
+            cand_b_json,
+            plan=str(plan or ""),
+            idol=str(idol or ""),
+            deals=max(1, int(deals)),
+            seed0=int(seed0),
+            workers=_rust.rust_workers(),
+            model=model,
+            master=master,
+        )
+    )
+
+
+def _format_produce_detail(profile: Mapping[str, Any], breakdown: Mapping[str, Any], *, plan: str, idol: str) -> dict[str, Any]:
+    return {
+        "total": float(breakdown.get("total_eval", 0.0)),
+        "base_eval": float(breakdown.get("base_eval", 0.0)),
+        "exam_eval": float(breakdown.get("exam_eval", 0.0)),
+        "exam_pt_mean": float(breakdown.get("exam_pt_mean", 0.0)),
+        "stat_eval": float(breakdown.get("stat_eval", 0.0)),
+        "resource_eval": float(breakdown.get("resource_eval", 0.0)),
+        "plan": plan,
+        "idol": idol,
+        "produce_card": str(breakdown.get("resolved_card") or profile.get("produce_card") or ""),
+        "produce_card_rarity": str(profile.get("produce_card_rarity") or "").upper(),
+        "produce_card_upgraded": bool(profile.get("produce_card_upgraded")),
+        "card_in_plan": bool(breakdown.get("card_in_plan", False)),
+        "card_resolved": bool(breakdown.get("card_resolved", False)),
+        "phase": str(profile.get("phase") or ""),
+        "init_p_points": int(profile.get("init_p_points") or 0),
     }
 
 
@@ -1589,94 +1713,16 @@ def score_memory_produce(
     *,
     plan: str = "",
     idol: str = "",
+    deals: int = MEMORY_EVAL_DEFAULT_DEALS,
+    seed0: int = MEMORY_EVAL_DEFAULT_SEED0,
 ) -> tuple[float, dict[str, Any]]:
-    """Score a memory's expected Produce EV from its produce skill card and abilities."""
-    del plan, idol  # reserved for future plan-specific weightings / produce_sim hooks
-    rarity = str(profile.get("produce_card_rarity") or "").upper()
-    card_score = _RARITY_PRODUCE_EV.get(rarity, 0.0)
-    if profile.get("produce_card_upgraded"):
-        card_score += 130.0
-    if profile.get("phase") == "start":
-        card_score += 60.0
-
-    init_p = int(profile.get("init_p_points") or 0)
-    p_score = init_p * 7.5
-
-    param_score = 0.0
-    rainbow = gold = silver = 0
-    if init_p >= 40:
-        rainbow += 1
-    elif init_p >= 30:
-        gold += 1
-    elif init_p > 0:
-        silver += 1
-
-    for _stat, pct in profile.get("param_bonuses") or ():
-        pct_f = float(pct)
-        param_score += pct_f * 75.0
-        if pct_f >= 2.8:
-            rainbow += 1
-        elif pct_f >= 2.0:
-            gold += 1
-        else:
-            silver += 1
-
-    sp_score = 0.0
-    for _stat, pct in profile.get("sp_lesson_rates") or ():
-        pct_f = float(pct)
-        sp_score += pct_f * 65.0
-        if pct_f >= 3.5:
-            rainbow += 1
-        elif pct_f >= 2.5:
-            gold += 1
-        else:
-            silver += 1
-
-    init_stat_score = 0.0
-    for _stat, val in profile.get("init_stats") or ():
-        val_i = int(val)
-        init_stat_score += val_i * 4.0
-        if val_i >= 30:
-            rainbow += 1
-        elif val_i >= 15:
-            gold += 1
-        else:
-            silver += 1
-
-    trigger_score = 0.0
-    for trig in profile.get("triggers") or ():
-        prob = int(trig.get("prob") or 0)
-        eff = str(trig.get("effect") or "other")
-        eff_weight = 90.0 if eff in ("好調", "集中", "好印象", "やる気") else (65.0 if eff in ("元気", "体力") else 50.0)
-        trigger_score += (prob / 100.0) * eff_weight
-        if prob >= 70:
-            rainbow += 1
-        elif prob >= 50:
-            gold += 1
-        else:
-            silver += 1
-
-    hp_score = int(profile.get("hp_bonuses") or 0) * 55.0
-    tier_score = rainbow * 70.0 + gold * 30.0 + silver * 10.0
-
-    total = round(card_score + p_score + param_score + sp_score + init_stat_score + trigger_score + hp_score + tier_score, 2)
-    return total, {
-        "total": total,
-        "produce_card": profile.get("produce_card") or "",
-        "produce_card_rarity": rarity,
-        "produce_card_upgraded": bool(profile.get("produce_card_upgraded")),
-        "phase": profile.get("phase") or "",
-        "card_score": round(card_score, 2),
-        "init_p_points": init_p,
-        "p_score": round(p_score, 2),
-        "param_score": round(param_score, 2),
-        "sp_score": round(sp_score, 2),
-        "init_stat_score": round(init_stat_score, 2),
-        "trigger_score": round(trigger_score, 2),
-        "hp_score": round(hp_score, 2),
-        "tier_score": round(tier_score, 2),
-        "tiers": {"rainbow": rainbow, "gold": gold, "silver": silver},
-    }
+    """Score a memory's expected Produce `評価値` (`E[Eval]`) via the Rust simulator."""
+    pair = _eval_memory_pair_rust(profile, {}, plan=plan, idol=idol, deals=deals, seed0=seed0)
+    cand_a = pair["cand_a"]
+    resolved_plan = str(pair.get("plan") or plan)
+    resolved_idol = str(pair.get("idol") or idol)
+    detail = _format_produce_detail(profile, cand_a, plan=resolved_plan, idol=resolved_idol)
+    return float(detail["total"]), detail
 
 
 def score_memory_stage(profile: Mapping[str, Any]) -> tuple[float, dict[str, Any]]:
@@ -1728,13 +1774,17 @@ def compare_memories(
     *,
     plan: str = "",
     idol: str = "",
-    tie_margin: float = PRODUCE_EV_TIE_MARGIN,
+    tie_margin: float | None = None,
+    deals: int = MEMORY_EVAL_DEFAULT_DEALS,
+    seed0: int = MEMORY_EVAL_DEFAULT_SEED0,
 ) -> dict[str, Any]:
     """Deterministically pick `'before'` (Memory A) or `'after'` (Memory B).
 
-    1. Compare Produce EV (`score_memory_produce`).
-    2. If `abs(score_b - score_a) <= tie_margin` (tied / within uncertainty noise),
-       break the tie using the captured `ステージ` tab Idol Road score (`score_memory_stage`).
+    1. Compare plan/idol-aware simulated Produce `E[Eval]` via Rust `gk-produce`
+       paired CRN exam rollouts + `StatPlanner` stat trajectory + resource valuation.
+    2. When `abs(delta_eval) <= tie_band` (where `tie_band = max(1.645 * paired_se, 1.0)`
+       unless overridden via `tie_margin`), break the tie using the captured `ステージ`
+       tab Idol Road score (`score_memory_stage`).
     """
     prof_a = (
         bundle_or_profile_a
@@ -1746,47 +1796,74 @@ def compare_memories(
         if "produce_card" in bundle_or_profile_b and "stage" in bundle_or_profile_b
         else extract_memory_profile(bundle_or_profile_b, plan=plan)
     )
-    prod_a, prod_detail_a = score_memory_produce(prof_a, plan=plan, idol=idol)
-    prod_b, prod_detail_b = score_memory_produce(prof_b, plan=plan, idol=idol)
+
+    pair = _eval_memory_pair_rust(prof_a, prof_b, plan=plan, idol=idol, deals=deals, seed0=seed0)
+    resolved_plan = str(pair.get("plan") or plan)
+    resolved_idol = str(pair.get("idol") or idol)
+    prod_detail_a = _format_produce_detail(prof_a, pair["cand_a"], plan=resolved_plan, idol=resolved_idol)
+    prod_detail_b = _format_produce_detail(prof_b, pair["cand_b"], plan=resolved_plan, idol=resolved_idol)
+    prod_a = float(prod_detail_a["total"])
+    prod_b = float(prod_detail_b["total"])
+    prod_diff = float(pair["delta_eval"])
+    paired_se = float(pair["paired_se"])
+    tie_band = float(pair["tie_band"])
+    win_rate_b = float(pair["win_rate_b"])
+    eff_tie_margin = round(float(tie_margin), 2) if tie_margin is not None else tie_band
+    within_noise_band = abs(prod_diff) <= eff_tie_margin
+
     stage_a, stage_detail_a = score_memory_stage(prof_a)
     stage_b, stage_detail_b = score_memory_stage(prof_b)
-
-    prod_diff = round(prod_b - prod_a, 2)
     stage_diff = round(stage_b - stage_a, 2)
-    if prod_diff > tie_margin:
+
+    if prod_diff > eff_tie_margin:
         pick = "after"
         decided_by = "produce_ev"
-        reason = f"Memory B leads Produce EV ({prod_b:.1f} vs {prod_a:.1f}, +{prod_diff:.1f})"
-    elif -prod_diff > tie_margin:
+        reason = (
+            f"Memory B leads Produce E[Eval] ({prod_b:.1f} vs {prod_a:.1f}, "
+            f"+{prod_diff:.1f} ± {paired_se:.1f} SE, band ±{eff_tie_margin:.1f})"
+        )
+    elif -prod_diff > eff_tie_margin:
         pick = "before"
         decided_by = "produce_ev"
-        reason = f"Memory A leads Produce EV ({prod_a:.1f} vs {prod_b:.1f}, +{-prod_diff:.1f})"
+        reason = (
+            f"Memory A leads Produce E[Eval] ({prod_a:.1f} vs {prod_b:.1f}, "
+            f"+{-prod_diff:.1f} ± {paired_se:.1f} SE, band ±{eff_tie_margin:.1f})"
+        )
     elif stage_diff > 0:
         pick = "after"
         decided_by = "stage_tiebreaker"
         reason = (
-            f"Produce EV tied within ±{tie_margin:.0f} ({prod_a:.1f} vs {prod_b:.1f}); "
+            f"Produce E[Eval] within ±{eff_tie_margin:.1f} noise band "
+            f"({prod_a:.1f} vs {prod_b:.1f}, SE {paired_se:.1f}); "
             f"Memory B wins ステージ tiebreaker ({stage_b:.1f} vs {stage_a:.1f})"
         )
     elif stage_diff < 0:
         pick = "before"
         decided_by = "stage_tiebreaker"
         reason = (
-            f"Produce EV tied within ±{tie_margin:.0f} ({prod_a:.1f} vs {prod_b:.1f}); "
+            f"Produce E[Eval] within ±{eff_tie_margin:.1f} noise band "
+            f"({prod_a:.1f} vs {prod_b:.1f}, SE {paired_se:.1f}); "
             f"Memory A wins ステージ tiebreaker ({stage_a:.1f} vs {stage_b:.1f})"
         )
     else:
         pick = "after" if prod_diff >= 0 else "before"
         decided_by = "default_after"
-        reason = f"Produce EV and ステージ tied ({prod_a:.1f} vs {prod_b:.1f}); keeping {pick}"
+        reason = f"Produce E[Eval] and ステージ tied ({prod_a:.1f} vs {prod_b:.1f}); keeping {pick}"
 
     return {
         "pick": pick,
         "decided_by": decided_by,
+        "plan": resolved_plan,
+        "idol": resolved_idol,
+        "deals": int(pair.get("deals", deals)),
         "produce_score_a": prod_a,
         "produce_score_b": prod_b,
         "produce_diff": prod_diff,
-        "tie_margin": tie_margin,
+        "paired_se": paired_se,
+        "tie_band": tie_band,
+        "tie_margin": eff_tie_margin,
+        "win_rate_b": win_rate_b,
+        "within_noise_band": within_noise_band,
         "stage_score_a": stage_a,
         "stage_score_b": stage_b,
         "stage_diff": stage_diff,
@@ -2325,7 +2402,12 @@ async def _run_choose(r: Run, pick: str) -> str:
             if pick == "auto":
                 if auto_comparison is None:
                     v, bundle_a, bundle_b, carousel_known_side = await _ensure_comparison_bundles(r, v, bundle_a, bundle_b)
-                    auto_comparison = compare_memories(bundle_a, bundle_b)
+                    auto_comparison = compare_memories(
+                        bundle_a,
+                        bundle_b,
+                        plan=str(r.args.get("plan", "")),
+                        idol=str(r.args.get("idol", "")),
+                    )
                     pick = str(auto_comparison["pick"])
                     await r.step(f"auto memory compare picked {pick}: {auto_comparison['reason']}")
 

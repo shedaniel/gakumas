@@ -16,6 +16,7 @@
 
 pub mod formation;
 pub mod master;
+pub mod memory_eval;
 pub mod pick;
 pub mod shop_forecast;
 pub mod rating;
@@ -37,6 +38,10 @@ pub use master::{
     ScenarioSettings, StatInts, StatMap, WeekScheduleEntry, challenge_p_item_r_fallback,
     PRODUCE_EXAM_MULT_SCALE, exam_score_mults, interp_curve, recommend_challenge_p_items,
     specialty_to_family,
+};
+pub use memory_eval::{
+    MEMORY_EVAL_TIE_FLOOR, MEMORY_EVAL_TIE_Z, MemoryCandidateBreakdown, MemoryEvalCandidate,
+    MemoryPairEval, eval_memory_pair,
 };
 pub use pick::{
     DEFAULT_CONSULT_THRESHOLD, DEFAULT_DEALS, DEFAULT_MAX_DRINK_SLOTS, DEFAULT_MIDTERM_WEEK,
