@@ -11606,6 +11606,8 @@ IN_PRODUCE_TRANSITION_MAX_RETRIES = 24  # ~20s budget at ~0.8s/poll for multi-st
 ANIMATION_SKIP_MAX_STREAK = 6
 ANIMATION_SKIP_SLEEP_S = 0.40
 UNKNOWN_STRICT_MAX_RETRIES = 4
+UNKNOWN_POST_LOADING_MIN_ELAPSED_S = 8.0
+UNKNOWN_POST_LOADING_MAX_RETRIES = 12
 UNKNOWN_RETRY_SLEEP_S = 0.45
 NO_PLANNED_TAP_MAX_STREAK = 4
 SETTLE_DIALOGUE_S = 0.15
@@ -14020,6 +14022,7 @@ async def produce_play(r: Run) -> str:
     recent_coarse_actions: list[tuple[str, str, tuple[int, int]]] = []
     recent_action_ts: list[float] = []
     unknown_streak = 0
+    unknown_streak_start_ts: float | None = None
     hud_transition_streak = 0
     animation_skip_streak = 0
     loading_streak = 0
@@ -14272,6 +14275,7 @@ async def produce_play(r: Run) -> str:
                     if interrupt_btn is not None:
                         title_recovery_streak += 1
                         unknown_streak = 0
+                        unknown_streak_start_ts = None
                         loading_streak = 0
                         try:
                             recovered_view = await day_reset.recover(r, data_dir, state, guard, None, v)
@@ -14331,6 +14335,7 @@ async def produce_play(r: Run) -> str:
                 if retry_btn is not None and comm_retry_streak < 3:
                     comm_retry_streak += 1
                     unknown_streak = 0
+                    unknown_streak_start_ts = None
                     await guarded_tap(
                         r,
                         guard,
@@ -14385,6 +14390,7 @@ async def produce_play(r: Run) -> str:
                 did_skip_tap = False
                 if (is_post_produce_reveal or is_blank_or_loading) and not dry_run:
                     unknown_streak = 0
+                    unknown_streak_start_ts = None
                     hud_transition_streak = 0
                     animation_skip_streak = 0
                     loading_streak += 1
@@ -14400,26 +14406,57 @@ async def produce_play(r: Run) -> str:
                         else "loading/transition"
                     )
                     sleep_s = UNKNOWN_LOADING_RETRY_SLEEP_S
+                    reached_limit = attempts >= limit
                 elif is_hud_transition:
                     hud_transition_streak += 1
                     attempts, limit = hud_transition_streak, IN_PRODUCE_TRANSITION_MAX_RETRIES
                     wait_kind = "in-produce transition"
+                    reached_limit = attempts >= limit
                 else:
                     animation_skip_streak = 0
+                    if unknown_streak == 0:
+                        unknown_streak_start_ts = v.ts
                     unknown_streak += 1
-                    attempts, limit = unknown_streak, UNKNOWN_STRICT_MAX_RETRIES
-                    wait_kind = "unknown screen"
+                    unknown_elapsed_s = (
+                        max(0.0, v.ts - unknown_streak_start_ts)
+                        if unknown_streak_start_ts is not None
+                        else 0.0
+                    )
+                    post_loading_grace = (
+                        loading_streak > 0
+                        and not dry_run
+                        and not danger.dangerous
+                        and v.dialog is None
+                        and (
+                            unknown_streak < UNKNOWN_STRICT_MAX_RETRIES
+                            or unknown_elapsed_s > 0.0
+                        )
+                    )
+                    if post_loading_grace:
+                        attempts, limit = unknown_streak, UNKNOWN_POST_LOADING_MAX_RETRIES
+                        wait_kind = "post-loading transition"
+                        reached_limit = (
+                            unknown_streak >= UNKNOWN_POST_LOADING_MAX_RETRIES
+                            or (
+                                unknown_streak >= UNKNOWN_STRICT_MAX_RETRIES
+                                and unknown_elapsed_s >= UNKNOWN_POST_LOADING_MIN_ELAPSED_S
+                            )
+                        )
+                    else:
+                        attempts, limit = unknown_streak, UNKNOWN_STRICT_MAX_RETRIES
+                        wait_kind = "unknown screen"
+                        reached_limit = attempts >= limit
 
                 event["wait_kind"] = wait_kind
                 summary = str((report.get("screen_info") or {}).get("summary") or ((report.get("recommendation") or {}).get("best") or {}).get("reason") or screen)
-                if attempts >= limit:
+                if reached_limit:
                     state.status = "stopped"
                     state.guard_audit = list(guard.audit_log)
                     event["reason"] = f"{wait_kind.capitalize()} limit reached ({attempts}/{limit}) · {summary}"
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 await r.step(f"step {step_idx}: {wait_kind} ({attempts}/{limit}): {summary}")
-                if attempts >= limit:
+                if reached_limit:
                     return f"stopped safely on unknown screen after {steps_taken} step(s)"
                 await _emit_produce_live(
                     r,
@@ -14446,6 +14483,7 @@ async def produce_play(r: Run) -> str:
                 continue
 
             unknown_streak = 0
+            unknown_streak_start_ts = None
             comm_retry_streak = 0
             hud_transition_streak = 0
             animation_skip_streak = 0

@@ -14252,3 +14252,112 @@ def test_upgrade_pick_retires_blind_first_candidate_fallback():
     assert rep["screen"] == "upgrade_pick"
     assert rep["recommendation"]["action"] == "cancel_upgrade"
     assert rep["planned_tap"]["label"] == "キャンセル"
+
+
+def test_post_loading_unknown_fade_in_waits_for_min_elapsed_before_stopping(tmp_path: Path, monkeypatch):
+    """Regression (`20261221-230544` W5->6): 4 rapid classroom fade-in `unknown` frames within
+    2.5s right after `NOW LOADING..` must not stop prematurely; prolonged post-loading `unknown`
+    spanning >= 8.0s (or hitting the 12-frame ceiling) and non-post-loading `unknown` still stop safely."""
+    async def _no_nap(_r, _secs: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce, "nap", _no_nap)
+
+    def _loading(ts: float) -> View:
+        return _view(_el("text", "NOW LOADING..", 0.35, 0.88, 0.30, 0.04), ts=ts)
+
+    def _classroom_fade(ts: float) -> View:
+        return _view(
+            _el("text", "明日までに", 0.12, 0.28, 0.22, 0.03),
+            _el("text", "提出！", 0.14, 0.32, 0.15, 0.03),
+            _el("text", "16:00", 0.68, 0.30, 0.12, 0.03),
+            _el("text", "17:00", 0.68, 0.35, 0.12, 0.03),
+            ts=ts,
+        )
+
+    week_view = _view(
+        _el("text", "中間試験まであと5週", 0.05, 0.04),
+        _el("text", "体力 26/36", 0.65, 0.04),
+        _el("text", "Pポイント 120", 0.65, 0.08),
+        _el("text", "Vo 320", 0.08, 0.12),
+        _el("text", "Da 260", 0.38, 0.12),
+        _el("text", "Vi 240", 0.68, 0.12),
+        _el("button", "SPボーカルレッスン", 0.08, 0.72),
+        _el("button", "ダンスレッスン", 0.40, 0.72),
+        _el("button", "休む", 0.72, 0.72),
+        ts=103.1,
+    )
+    result_view = _view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("text", "S+", 0.43, 0.25, 0.14, 0.08),
+        _el("text", "14,520", 0.36, 0.36, 0.28, 0.06),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=104.0,
+    )
+
+    # 1. 4 rapid classroom fade-in frames in 2.5s right after `NOW LOADING..` do NOT stop,
+    #    and proceed cleanly when frame 5 is `week_schedule`.
+    r_ok = FakeProduceRun(
+        [
+            _loading(99.5),
+            _classroom_fade(100.0),
+            _classroom_fade(100.8),
+            _classroom_fade(101.6),
+            _classroom_fade(102.5),
+            week_view,
+            result_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "fade_in_ok",
+    )
+    r_ok.tapped_at = 0.0
+    summary_ok = asyncio.run(produce.produce_play(r_ok))
+    assert "produce complete: rank S+, score 14,520" in summary_ok, summary_ok
+    assert [lbl for lbl, _, _ in r_ok.taps] == ["SPボーカルレッスン", "完了"]
+
+    # 2. Prolonged post-loading unknown frames spanning >= 8.0s stop safely once >= 4 frames & >= 8s.
+    r_prolonged = FakeProduceRun(
+        [
+            _loading(199.0),
+            _classroom_fade(200.0),
+            _classroom_fade(202.5),
+            _classroom_fade(205.0),
+            _classroom_fade(207.5),
+            _classroom_fade(208.5),  # 5th unknown, elapsed=8.5s >= 8.0s -> stops here
+            _classroom_fade(209.5),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_loading_prolonged",
+    )
+    r_prolonged.tapped_at = 0.0
+    summary_prolonged = asyncio.run(produce.produce_play(r_prolonged))
+    assert summary_prolonged == "stopped safely on unknown screen after 6 step(s)"
+    assert r_prolonged.taps == []
+
+    # 3. Rapidly advancing post-loading unknown frames (< 8s total) still hit the 12-frame ceiling.
+    r_ceiling = FakeProduceRun(
+        [_loading(299.0), *(_classroom_fade(300.0 + i * 0.25) for i in range(15))],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "post_loading_ceiling",
+    )
+    r_ceiling.tapped_at = 0.0
+    summary_ceiling = asyncio.run(produce.produce_play(r_ceiling))
+    assert summary_ceiling == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_POST_LOADING_MAX_RETRIES} step(s)"
+    assert r_ceiling.taps == []
+
+    # 4. Without recent `loading`, 4 rapid unknown frames within 2.5s still stop tightly at 4.
+    r_no_load = FakeProduceRun(
+        [
+            _classroom_fade(400.0),
+            _classroom_fade(400.8),
+            _classroom_fade(401.6),
+            _classroom_fade(402.5),
+            week_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "no_loading_strict",
+    )
+    r_no_load.tapped_at = 0.0
+    summary_no_load = asyncio.run(produce.produce_play(r_no_load))
+    assert summary_no_load == f"stopped safely on unknown screen after {produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert r_no_load.taps == []
