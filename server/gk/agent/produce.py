@@ -9926,7 +9926,7 @@ def scout_scene(
         failed = "不合格" in info.cues
         options = [e for e in v.all("button") if _clean(e.text) in ("次へ", "終了", "完了")
                    and e.state not in ("disabled", "dim")]
-        next_btn = options[0] if len(options) == 1 else None
+        next_btn = options[0] if len(options) == 1 else (None if options else final_retry._primary_next_fallback(v))
         result["parsed"] = {"failed": failed}
         result["recommendation"] = {
             "action": "advance_exam_ranking",

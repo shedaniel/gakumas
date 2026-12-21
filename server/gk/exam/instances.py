@@ -32,9 +32,22 @@ def config(deck, records, receipts, *, slots=None, pile_texts=None):
         if (len(indices) == 1 and not receipt and name not in (slots or {})):
             ordinary[name] = record  # legacy, single-title deck
             continue
-        if (not _valid(name, receipt) or len(indices) != receipt["copies"] or receipt["variant"] != record
+        if (not _valid(name, receipt) or receipt["variant"] != record
                 or slots is not None and receipt["slot"] != slots.get(name)):
             uncertain.append(name)
+            continue
+        if len(indices) != receipt["copies"]:
+            # An un-upgraded or newly acquired copy can raise the count after
+            # training. Accept only when pile OCR verifies every copy's exact text.
+            if not (len(indices) > receipt["copies"] and pile_texts and len(pile_texts) == len(deck)):
+                uncertain.append(name)
+                continue
+            verdicts = [(i, matches(name, record, pile_texts[i])) for i in indices]
+            if sum(v is True for _, v in verdicts) != 1 or any(v is None for _, v in verdicts):
+                uncertain.append(name)
+                continue
+            idx = next(i for i, v in verdicts if v is True)
+            instances[str(idx)] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "pile_text"}
             continue
         idx = indices[0]
         basis = "exchangeable"

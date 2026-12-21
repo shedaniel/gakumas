@@ -137,6 +137,18 @@ def _passing_laurel_badge(view: View, rank: int) -> bool:
     return digit is None or int(digit) == rank
 
 
+def _primary_next_fallback(view: View):
+    """Accept a unique primary '次' button below the ranking log row when OCR drops 'へ'."""
+    if view.dialog:
+        return None
+    logs = _log_elements(view)
+    if len(logs) != 1:
+        return None
+    hits = [b for b in view.all("button")
+            if norm(b.text) == "次" and b.state == "primary" and b.centre[1] > logs[0].centre[1]]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _ranking(view: View, context):
     # Never substitute the mirror score or an off-screen rank. The Rust
     # evaluator can bound a clipped failure from the visible opponents.
@@ -389,6 +401,8 @@ async def review(r, root, state, guard, view, report):
             if button is not None:
                 ordinary.append(button)
                 fresh.elements.append(button)
+        if not ordinary and not modal and (fallback := _primary_next_fallback(fresh)) is not None:
+            ordinary.append(fallback)
         if len(ordinary) != 1 or ordinary[0].state in ("dim", "disabled"):
             return hold("no verified next control to keep the final result")
         report["recommendation"] = {"action": "keep_final", "reason": ctx["summary"]}

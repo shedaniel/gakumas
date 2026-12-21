@@ -89,6 +89,15 @@ def test_no_name_only_fallback_and_stale_receipts():
     assert opts["custom_instances"]["1"]["basis"] == "pile_text"
     assert instances.config([NAME, NAME], {NAME: rec}, {NAME: receipt},
                             pile_texts=[texts[1]]*2)["custom_unresolved"] == [NAME]
+    # Extra uncustomized copy added/upgraded after training (copies=1 -> 2):
+    # resolves ONLY when pile_texts verifies every copy's exact text (1 trained + rest base).
+    stale_one = dict(variant=rec, copies=1, slot=[4, 6])
+    resolved = instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]}, pile_texts=texts)
+    assert not resolved.get("custom_unresolved")
+    assert resolved["custom_instances"]["1"]["basis"] == "pile_text"
+    for bad_texts in ([texts[1], ""], [texts[0], texts[0]], [texts[1], texts[1]]):
+        assert instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one},
+                                slots={NAME: [4, 6]}, pile_texts=bad_texts)["custom_unresolved"] == [NAME]
 
 
 def test_tooltip_matches_full_effect_and_marker(monkeypatch):

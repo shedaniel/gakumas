@@ -17,7 +17,7 @@ async def recover(run, root, state, source, first, guard):
         if (last.get("screen") == "exam_ranking" and rows[-2].get("screen") == "lesson_or_exam"):
             if last.get("reason") == "unverified final ranking":
                 return await _passing_read(run, root, state, saved, first, guard)
-            if last.get("reason") == "incomplete opening deck scan":
+            if last.get("reason") in ("incomplete opening deck scan", "incomplete final rules"):
                 return await _archived_review_read(run, root, state, saved, first, guard)
         return first
     review = last["final_retry"]
@@ -176,6 +176,48 @@ def passing_review(root, state, saved):
     return archived_review(root, state, saved, allow_failed=False)
 
 
+def _resolve_upgraded_customs(cfg, state, saved):
+    """Resolve an archived unverified training copy when extra X+ copies match upgraded base X."""
+    from gk.exam import compiler, instances
+
+    unresolved = list(cfg.get("custom_unresolved") or ())
+    if not unresolved:
+        return cfg
+    cfg_deck = cfg.get("deck") or []
+    saved_deck = saved.get("deck") or []
+    existing = dict(cfg.get("custom_instances") or {})
+    existing_names = {r["name"] for r in existing.values()}
+    remaining = []
+    changed = False
+    for name in unresolved:
+        receipt = state.custom_receipts.get(name)
+        record = state.custom_cards.get(name)
+        base = name[:-1] if name.endswith("+") else ""
+        if (not base or name in existing_names or not instances._valid(name, receipt)
+                or receipt["variant"] != record or receipt["slot"] != state.custom_card_slots.get(name)
+                or saved_deck.count(name) != receipt["copies"]):
+            remaining.append(name)
+            continue
+        extra = cfg_deck.count(name) - receipt["copies"]
+        if extra <= 0 or extra > saved_deck.count(base) - cfg_deck.count(base):
+            remaining.append(name)
+            continue
+        idx = cfg_deck.index(name)
+        existing[str(idx)] = {"name": name, "record": receipt["variant"], "slot": receipt["slot"],
+                              "basis": "exchangeable"}
+        existing_names.add(name)
+        changed = True
+    if not changed:
+        return cfg
+    rebuilt = dict(cfg, custom_instances=existing)
+    if remaining:
+        rebuilt["custom_unresolved"] = remaining
+    else:
+        rebuilt.pop("custom_unresolved", None)
+    rebuilt.pop("rules", None)
+    return compiler.compile_stage(rebuilt)
+
+
 def archived_review(root, state, saved, *, allow_failed=False):
     from collections import Counter
 
@@ -237,6 +279,7 @@ def archived_review(root, state, saved, *, allow_failed=False):
             or {k: len(v) for k, v in zones.items()} != read["counts"]
             or Counter(n for zone in zones.values() for n in zone) != Counter(cfg["deck"])):
         raise ValueError("unverified initial inventory")
+    cfg = _resolve_upgraded_customs(cfg, state, saved)
     records = {r["name"]:(r["record"],r["slot"]) for r in cfg.get("custom_instances",{}).values()}
     if records != {name:(r["variant"],r["slot"]) for name,r in state.custom_receipts.items()}:
         raise ValueError("training records changed")
