@@ -1666,3 +1666,96 @@ def test_w9_lv2_merged_option_pill_and_blocker_scene_verify_and_block_mutations(
     st_stale.training_execution = (later.ts, btn_later.centre, reason)
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(later, btn_later.text, reason, btn_later.centre, st_stale, CONFIG.data)
+
+
+def test_w17_kirameki_wrapped_option_confusable_and_mutations_block(monkeypatch):
+    """Exact W17 キラメキ+ 好印象分パラメータ+ (40P, 290->250) with wrapped '好印象分パラメー'+'夕+' passes; mutations stay blocked."""
+    from gk.agent import produce_guard, training
+    from gk.config import CONFIG
+
+    monkeypatch.setattr(training, "tile_evidence", lambda frame, tile: (True, False))
+
+    elements = [
+        {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+        {"kind": "text", "box": [0.3796, 0.2708, 0.237, 0.025], "text": "好印象分パラメー"},
+        {"kind": "text", "box": [0.4685, 0.2885, 0.0648, 0.0229], "text": "夕+"},
+        {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "40"},
+        {"kind": "button", "box": [0.0741, 0.6604, 0.4148, 0.075], "text": "290", "state": "secondary"},
+        {"kind": "button", "box": [0.4889, 0.6604, 0.1444, 0.075], "text": "→", "state": "secondary"},
+        {"kind": "button", "box": [0.6333, 0.6604, 0.2926, 0.075], "text": "250", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.463, 0.0531, 0.1296, 0.0271], "text": "25/45"},
+        {"kind": "text", "box": [0.5056, 0.0844, 0.1019, 0.0302], "text": "290"},
+        {"kind": "text", "box": [0.0852, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+        {"kind": "text", "box": [0.2907, 0.4021, 0.1944, 0.0281], "text": "キラメキ+"},
+        {"kind": "text", "box": [0.2259, 0.4125, 0.0315, 0.0208], "text": "5"},
+        {"kind": "text", "box": [0.3667, 0.424, 0.1833, 0.0344], "text": "元気+5"},
+        {"kind": "text", "box": [0.3241, 0.4604, 0.0315, 0.0187], "text": "↓"},
+        {"kind": "text", "box": [0.4204, 0.4573, 0.4778, 0.024], "text": "好印象の285%分パラメータ上"},
+        {"kind": "text", "box": [0.2907, 0.4844, 0.0481, 0.0271], "text": "昇"},
+        {"kind": "text", "box": [0.4204, 0.5125, 0.3315, 0.0281], "text": "消費体力增加2ターン"},
+        {"kind": "text", "box": [0.4185, 0.5417, 0.1611, 0.025], "text": "好印象+2"},
+        {"kind": "text", "box": [0.2963, 0.5719, 0.3667, 0.0208], "text": "重複不可レッスン中1回"},
+        {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "box": [0.1852, 0.8094, 0.6296, 0.025], "text": "「メニュー>設定」からいつでも変更できます。"},
+        {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+        {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "text": "キラメキ", "class": "card", "state": ""},
+    ]
+    view = p._as_view({"ts": 1797814133.3496044, "elements": elements})
+    prior_variant = {
+        "effects": [{"kind": "add", "to": "好印象+2", "after": "消費体力増加2ターン"}],
+        "source": "master",
+        "picks": ["好印象追加"],
+        "pick_counts": [0, 1, 0],
+    }
+    st = p.ProduceState(
+        run_id="w17-kirameki-wrapped-opt",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        total_weeks=18,
+        p_points=290,
+        deck=["キラメキ+"],
+        custom_cards={"キラメキ+": prior_variant},
+        custom_card_slots={"キラメキ+": [8, 7]},
+        custom_receipts={"キラメキ+": {"variant": prior_variant, "slot": [8, 7], "copies": 1}},
+        tokubetsu_customize_count=1,
+        final_visit_confirmed=True,
+    )
+    st.campaign_origin = "w17-kirameki-wrapped-opt"
+    st.tokubetsu_target_card = "キラメキ+"
+    st.tokubetsu_selected_slot = [8, 7]
+
+    step = next(s for s in p._training_steps("キラメキ+", st) if s["option_label"] == "好印象分パラメータ+")
+    assert step["cost"] == 40 and step["record"]["pick_counts"] == [0, 1, 1]
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    reason = "confirm verified training at 40P キラメキ+ 好印象分パラメータ+ 0,1,1"
+    guard = produce_guard.ProduceGuard()
+    st.training_execution = (view.ts, btn.centre, reason)
+    dec = guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # Negative checks: wrong debit, wrong after-balance, wrong option, and wrong effect must all be rejected.
+    mutations = [
+        ("wrong_debit", lambda els: [replace(e, text="70") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_after_balance", lambda els: [replace(e, text="220") if e.kind == "button" and e.text == "250" else e for e in els]),
+        ("wrong_option", lambda els: [replace(e, text="元気") if e.text == "好印象分パラメー" else (replace(e, text="+") if e.text == "夕+" else e) for e in els]),
+        ("wrong_option_sign", lambda els: [replace(e, text="夕-") if e.text == "夕+" else e for e in els]),
+        ("wrong_effect", lambda els: [replace(e, text="好印象の250%分パラメータ上") if e.text == "好印象の285%分パラメータ上" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view, elements=mut(view.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)

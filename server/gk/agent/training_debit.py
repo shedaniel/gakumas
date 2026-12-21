@@ -224,6 +224,15 @@ def receipt_lines(view):
                 if union > 0 and inter / union >= 0.85:
                     edits[id(e)] = []
     if prompt_el is not None and after_el is not None:
+        def _match_option_label(candidate: str) -> str | None:
+            if candidate in option_labels:
+                return candidate
+            folded = ocr_norm.fold_jp_ocr(candidate)
+            if not folded:
+                return None
+            matches = [lbl for lbl in option_labels if ocr_norm.fold_jp_ocr(lbl) == folded]
+            return matches[0] if len(matches) == 1 else None
+
         fee_cands = [
             e for e in view.elements
             if e.kind == "text" and norm(e.text).isdigit()
@@ -247,19 +256,25 @@ def receipt_lines(view):
                 ),
                 key=lambda e: (e.centre[1], e.centre[0]),
             )
-            if 2 <= len(opt_frags) <= 3 and all(
+            if len(opt_frags) == 1:
+                single_opt = ocr_norm.strip_icon_glyphs(opt_frags[0].text)
+                canonical_opt = _match_option_label(single_opt)
+                if canonical_opt is not None and norm(opt_frags[0].text) != canonical_opt:
+                    edits[id(opt_frags[0])] = [replace(opt_frags[0], text=canonical_opt)]
+            elif 2 <= len(opt_frags) <= 3 and all(
                 0.0 <= opt_frags[i + 1].centre[1] - opt_frags[i].centre[1]
                 <= 2.2 * max(opt_frags[i].box[3], opt_frags[i + 1].box[3])
                 for i in range(len(opt_frags) - 1)
             ):
                 joined_opt = "".join(ocr_norm.strip_icon_glyphs(f.text) for f in opt_frags)
-                if joined_opt in option_labels:
+                canonical_opt = _match_option_label(joined_opt)
+                if canonical_opt is not None:
                     ux0 = min(f.box[0] for f in opt_frags)
                     uy0 = min(f.box[1] for f in opt_frags)
                     ux1 = max(f.box[0] + f.box[2] for f in opt_frags)
                     uy1 = max(f.box[1] + f.box[3] for f in opt_frags)
                     edits[id(opt_frags[0])] = [
-                        replace(opt_frags[0], text=joined_opt, box=(ux0, uy0, ux1 - ux0, uy1 - uy0))
+                        replace(opt_frags[0], text=canonical_opt, box=(ux0, uy0, ux1 - ux0, uy1 - uy0))
                     ]
                     for part in opt_frags[1:]:
                         edits[id(part)] = []
@@ -275,17 +290,17 @@ def receipt_lines(view):
                 pill_text = unicodedata.normalize("NFKC", pill.text).strip()
                 m = re.fullmatch(r"(.+?)\s*(\d+)", pill_text)
                 if m is not None and bw > 0 and bh > 0:
-                    opt_text = norm(m.group(1))
+                    canonical_opt = _match_option_label(norm(m.group(1)))
                     cost_text = norm(m.group(2))
                     half_h = bh / 2
                     if (
-                        opt_text in option_labels
+                        canonical_opt is not None
                         and cost_text.isdigit()
                         and int(cost_text) > 0
                         and prompt_el.centre[1] < by + half_h * 0.5 < by + bh * 0.75 < after_el.centre[1]
                     ):
                         edits[id(pill)] = [
-                            replace(pill, text=opt_text, box=(bx, by, bw, half_h)),
+                            replace(pill, text=canonical_opt, box=(bx, by, bw, half_h)),
                             El("text", (bx, by + half_h, bw, half_h), cost_text),
                         ]
     for e in view.elements:
