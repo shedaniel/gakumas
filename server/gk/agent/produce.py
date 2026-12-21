@@ -6516,9 +6516,22 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         ok = bool(previous and previous[1] == expected and 0 < v.ts - previous[2] <= 30)
         if previous and preview:
             name = report["parsed"].get("selected_name")
+            prev_key = resolve.card_key(previous[0])
+            name_key = resolve.card_key(name) if name else ""
+            matches_prev = bool(
+                name_key == prev_key
+                or (
+                    not state.consult_delete_request
+                    and not prev_key.endswith("+")
+                    and name_key == f"{prev_key}+"
+                    and state._deck_index(name_key) is None
+                )
+            )
             ok = bool(ok and name and name not in report["parsed"].get("incompatible_tiles", ())
-                      and resolve.card_key(name) == resolve.card_key(previous[0])
+                      and matches_prev
                       and any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements))
+            if ok and name_key != prev_key:
+                rec["delete"] = previous[0]
         if previous and modal:
             label = _clean(str((report.get("planned_tap") or {}).get("label") or ""))
             cost = _verified_delete_receipt(v, previous[0], state, label)

@@ -14,13 +14,28 @@ _PASSIVE_SELECT_DESC_RE = re.compile(
 _CHANGE_BLOCKED_WORDS = ("選択", "決定", "キャンセル", "受け取", "交換", "購入", "捨てる", "ますか")
 
 
+def _preview_matches_old(state, old: str, candidate: str) -> bool:
+    """Match `old` exactly, or `old+` when the grid tile emitted the base name and `old+` is not separately in `state.deck`."""
+    cand = resolve.card_key(candidate)
+    if cand == old:
+        return True
+    return (
+        not old.endswith("+")
+        and cand == f"{old}+"
+        and state._deck_index(cand) is None
+    )
+
+
 def remember(state, view, rec):
     """Only called after a guarded input. Never persist authority to submit a replacement."""
     name = rec.get("change")
     state.pending_change = None
     if name:
+        key = resolve.card_key(name)
+        if state._deck_index(key) is None and key.endswith("+") and state._deck_index(key[:-1]) is not None:
+            key = key[:-1]
         phase = "receipt" if rec.get("action") == "confirm_change" else "preview"
-        state.pending_change = (resolve.card_key(name), phase, view.ts, tuple(state.deck))
+        state.pending_change = (key, phase, view.ts, tuple(state.deck))
 
 
 def _source(state, view, phase):
@@ -52,10 +67,14 @@ def confirmation(state, view, report):
     if modal:
         return (view.dialog is not None and norm(view.dialog.text) in MODALS
                 and norm(buttons[0].text) in ("決定", "チェンジ", "はい", "OK")
-                and not titles - {old} and any("スキルカードをチェンジしますか" in norm(e.text) for e in view.elements))
+                and all(_preview_matches_old(state, old, t) for t in titles)
+                and any("スキルカードをチェンジしますか" in norm(e.text) for e in view.elements))
     selected = report["parsed"].get("selected_name")
-    return (not view.dialog and selected and old == resolve.card_key(selected)
-            and old in titles and norm(buttons[0].text) in ("チェンジ", "チェンジする"))
+    if not selected:
+        return False
+    sel_key = resolve.card_key(selected)
+    return (not view.dialog and _preview_matches_old(state, old, sel_key)
+            and sel_key in titles and norm(buttons[0].text) in ("チェンジ", "チェンジする"))
 
 
 def receipt(state, view):
@@ -73,6 +92,11 @@ def receipt(state, view):
     for a, b in zip(dialogue, dialogue[1:]):
         if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
             candidates.append((norm(a.text) + norm(b.text), b))
+    old_variants = (
+        (old, f"{old}+")
+        if not old.endswith("+") and state._deck_index(f"{old}+") is None
+        else (old,)
+    )
     for text, el in candidates:
         m = re.fullmatch(r"(.*?)(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?", text)
         if not m:
@@ -80,10 +104,14 @@ def receipt(state, view):
         lines.append(el)
         prefix = m[1].lstrip("「")
         for particle in ("が", "を"):
-            for old_cand in (old, f"{old}」"):
-                if prefix.startswith(old_cand + particle):
-                    prefix = prefix[len(old_cand + particle):]
-                    break
+            for variant in old_variants:
+                for old_cand in (variant, f"{variant}」"):
+                    if prefix.startswith(old_cand + particle):
+                        prefix = prefix[len(old_cand + particle):]
+                        break
+                else:
+                    continue
+                break
             else:
                 continue
             break
@@ -96,13 +124,13 @@ def receipt(state, view):
     if len(lines) != 1 or lines[0].state in ("dim", "disabled"):
         return None
     for e in view.elements:
-        if e.kind in ("text", "button") and (name := resolve.rules_canonical("card", e.text)) and name != old:
+        if e.kind in ("text", "button") and (name := resolve.rules_canonical("card", e.text)) and name not in old_variants:
             replacement.add(name)
     if len(replacement) != 1:
         return None
     new = replacement.pop()
     db = rulelang.card_db()
-    if (new == old or new not in db or not slot20.plan_allows(state.plan, db[new].get("plan"))
+    if (new in old_variants or new not in db or not slot20.plan_allows(state.plan, db[new].get("plan"))
             or any(e.state == "primary" and e != lines[0] and resolve.card_key(e.text) != new
                    for e in view.all("button"))):
         return None
