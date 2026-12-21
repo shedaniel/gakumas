@@ -455,17 +455,66 @@ _EVENT_FAMILY_MARKERS = (
 _EVENT_UNSUPPORTED_MARKERS = (
     "最大体力",
     "Pアイテム",
-    "スキルカードを強化",
-    "スキルカード強化",
-    "スキルカードを削除",
-    "スキルカード削除",
-    "トラブルカードを削除",
+    "強化",
+    "削除",
     "コピー",
     "消費体力",
     "成功確率",
     "成功率",
+    "上昇量",
+    "回復量",
+    "獲得量",
+    "%",
 )
-_FW_DIGITS = str.maketrans("０１２３４５６７８９＋−－％", "0123456789+--%")
+_EVENT_RESIDUAL_EFFECT_KEYWORDS = (
+    "スキルカード",
+    "Pドリンク",
+    "Pポイント",
+    "体力",
+    "ステータス",
+    "パラメータ",
+    "ボーカル",
+    "ダンス",
+    "ビジュアル",
+    "獲得",
+    "上昇",
+    "回復",
+    "チェンジ",
+    "トラブル",
+    "アイテム",
+    "効果",
+    "カード",
+    "ドリンク",
+    "レッスン",
+    "試験",
+)
+_FW_DIGITS = str.maketrans("０１２３４５６７８９＋−－％／", "0123456789+--%/")
+_EVENT_ALL_STAT_RE = re.compile(r"(?:全ステータス|全パラメータ|Vo[・/]Da[・/]Vi)(?:上昇)?\+(\d+)(?!%)", flags=re.I)
+_EVENT_SINGLE_STAT_RES = (
+    (0, re.compile(r"(?:ボーカル|Vo)(?:上昇)?\+(\d+)(?!%)", flags=re.I)),
+    (1, re.compile(r"(?:ダンス|Da)(?:上昇)?\+(\d+)(?!%)", flags=re.I)),
+    (2, re.compile(r"(?:ビジュアル|Vi)(?:上昇)?\+(\d+)(?!%)", flags=re.I)),
+)
+_EVENT_STAMINA_PCT_RE = re.compile(r"(?:最大体力の|体力)(\d+(?:\.\d+)?)%分?回復")
+_EVENT_HP_GAIN_RE = re.compile(r"(?:体力回復\+?(\d+)|体力\+(\d+))(?!%)")
+_EVENT_HP_COST_RE = re.compile(r"(?:体力消費(\d+)|体力-(\d+))(?!%)")
+_EVENT_POINTS_GAIN_RE = re.compile(r"Pポイント\+(\d+)(?!%)", flags=re.I)
+_EVENT_POINTS_COST_RE = re.compile(r"(?:Pポイント消費(\d+)|Pポイント-(\d+))(?!%)", flags=re.I)
+_EVENT_CARD_CHANGE_RE = re.compile(
+    r"(?:トラブルカード以外の)?(?:(?:好印象|やる気|好調|集中|全力|強気)関係の|「(?:好印象|やる気|好調|集中|全力|強気)」)?"
+    r"スキルカード(?:を)?(?:1枚)?(?:選択して)?(?:異なる)?"
+    r"(?:(?:好印象|やる気|好調|集中|全力|強気)関係の|「(?:好印象|やる気|好調|集中|全力|強気)」)?"
+    r"(?:スキルカードに)?チェンジ"
+)
+_EVENT_DRINK_RE = re.compile(r"(?:ランダムな)?Pドリンク(\((?:SR|SSR)以上\))?(?:を)?(?:1[つ本個])?(?:選択して)?獲得", flags=re.I)
+_EVENT_CARD_GAIN_RE = re.compile(
+    r"(?:ランダムな)?(?:(?:好印象|やる気|好調|集中|全力|強気)関係の|「(?:好印象|やる気|好調|集中|全力|強気)」)?"
+    r"スキルカード(?:を)?(?:1枚)?(?:選択して)?獲得"
+)
+_EVENT_TROUBLE_RE = re.compile(
+    r"(?:トラブルカード(?:「眠気」)?(?:を)?(?:1枚)?追加|トラブル追加|眠気(?:を)?(?:1枚)?(?:追加|獲得)?)"
+)
+_EVENT_SEP_RE = re.compile(r"[\s/・、。,.!！:：;；()（）\[\]「」]+")
 
 
 def _norm_event_spec_text(text: str) -> str:
@@ -484,6 +533,146 @@ def _detect_event_family(text: str) -> str | None:
         if f"{jp}関係" in text or f"「{jp}」" in text:
             return fam
     return None
+
+
+def _parse_event_effects_text(raw_text: str, *, strict_residual: bool, skip_hp_cost: bool = False, skip_points_cost: bool = False) -> dict | None:
+    """Parse structured event effects from normalized text, masking consumed spans to prevent double-counting."""
+    working = raw_text
+    stats = [0, 0, 0]
+    hp = 0
+    hp_cost = 0
+    stamina_pct = 0.0
+    points = 0
+    points_cost = 0
+    has_trouble = False
+    add_random_drink = False
+    drink_sr_plus = False
+    add_random_card = False
+    card_family: str | None = None
+    card_change = False
+    card_change_family: str | None = None
+    parsed_any = False
+
+    def _consume(pattern: re.Pattern[str], handler) -> None:
+        nonlocal working, parsed_any
+
+        def _repl(match: re.Match[str]) -> str:
+            nonlocal parsed_any
+            handler(match)
+            parsed_any = True
+            return " "
+
+        working = pattern.sub(_repl, working)
+
+    # 1. Stamina percent recovery first so valid `最大体力の40%分回復` is consumed before checking `最大体力`/`%`.
+    def _on_stamina_pct(m: re.Match[str]) -> None:
+        nonlocal stamina_pct
+        stamina_pct += float(m.group(1))
+
+    _consume(_EVENT_STAMINA_PCT_RE, _on_stamina_pct)
+
+    # 2. All-stat gains before single-stat gains so `Vo/Da/Vi+N` cannot also match `Vi+N`.
+    def _on_all_stat(m: re.Match[str]) -> None:
+        amt = int(m.group(1))
+        stats[0] += amt
+        stats[1] += amt
+        stats[2] += amt
+
+    _consume(_EVENT_ALL_STAT_RE, _on_all_stat)
+
+    for idx, pat in _EVENT_SINGLE_STAT_RES:
+        def _on_single_stat(m: re.Match[str], i: int = idx) -> None:
+            stats[i] += int(m.group(1))
+
+        _consume(pat, _on_single_stat)
+
+    def _on_hp_gain(m: re.Match[str]) -> None:
+        nonlocal hp
+        hp += int(m.group(1) or m.group(2))
+
+    _consume(_EVENT_HP_GAIN_RE, _on_hp_gain)
+
+    def _on_hp_cost(m: re.Match[str]) -> None:
+        nonlocal hp, hp_cost
+        amt = int(m.group(1) or m.group(2))
+        hp_cost += amt
+        if not skip_hp_cost:
+            hp -= amt
+
+    _consume(_EVENT_HP_COST_RE, _on_hp_cost)
+
+    def _on_points_gain(m: re.Match[str]) -> None:
+        nonlocal points
+        points += int(m.group(1))
+
+    _consume(_EVENT_POINTS_GAIN_RE, _on_points_gain)
+
+    def _on_points_cost(m: re.Match[str]) -> None:
+        nonlocal points, points_cost
+        amt = int(m.group(1) or m.group(2))
+        points_cost += amt
+        if not skip_points_cost:
+            points -= amt
+
+    _consume(_EVENT_POINTS_COST_RE, _on_points_cost)
+
+    # 3. Card change before trouble so `トラブルカード以外の...にチェンジ` is not treated as trouble.
+    def _on_card_change(m: re.Match[str]) -> None:
+        nonlocal card_change, card_change_family
+        card_change = True
+        card_change_family = _detect_event_family(m.group(0)) or card_change_family
+
+    _consume(_EVENT_CARD_CHANGE_RE, _on_card_change)
+
+    def _on_drink(m: re.Match[str]) -> None:
+        nonlocal add_random_drink, drink_sr_plus
+        add_random_drink = True
+        if m.group(1) and ("SR" in m.group(1).upper() or "SSR" in m.group(1).upper()):
+            drink_sr_plus = True
+
+    _consume(_EVENT_DRINK_RE, _on_drink)
+
+    def _on_card_gain(m: re.Match[str]) -> None:
+        nonlocal add_random_card, card_family
+        add_random_card = True
+        card_family = _detect_event_family(m.group(0)) or card_family
+
+    _consume(_EVENT_CARD_GAIN_RE, _on_card_gain)
+
+    def _on_trouble(_m: re.Match[str]) -> None:
+        nonlocal has_trouble
+        has_trouble = True
+
+    _consume(_EVENT_TROUBLE_RE, _on_trouble)
+
+    residual = _EVENT_SEP_RE.sub("", working)
+    if any(m in residual for m in _EVENT_UNSUPPORTED_MARKERS):
+        return None
+    if strict_residual:
+        if residual:
+            return None
+    elif residual and (
+        re.search(r"[+\-\d%]", residual)
+        or any(kw in residual for kw in _EVENT_RESIDUAL_EFFECT_KEYWORDS)
+    ):
+        return None
+
+    return {
+        "parsed_any": parsed_any,
+        "stats": stats,
+        "hp": hp,
+        "hp_cost": hp_cost,
+        "stamina_pct": stamina_pct,
+        "points": points,
+        "points_cost": points_cost,
+        "has_trouble": has_trouble,
+        "add_random_drink": add_random_drink,
+        "drink_sr_plus": drink_sr_plus,
+        "add_random_card": add_random_card,
+        "card_family": card_family,
+        "card_change": card_change,
+        "card_change_family": card_change_family,
+    }
 
 
 def parse_event_choice_spec(
@@ -575,83 +764,81 @@ def parse_event_choice_spec(
             spec["event_kind"] = kind
         return spec
 
-    raw_src = tooltip if (tooltip and not _norm_event_spec_text(tooltip).startswith(("体力-", "Pポイント-"))) else ""
-    combined_raw = f"{choice_text} / {tooltip}" if tooltip else choice_text
-    text = _norm_event_spec_text(raw_src or combined_raw)
-    full_text = _norm_event_spec_text(combined_raw)
-    if not text or any(m in full_text for m in _EVENT_UNSUPPORTED_MARKERS):
+    norm_tip = _norm_event_spec_text(tooltip) if tooltip else ""
+    norm_choice = _norm_event_spec_text(choice_text)
+
+    if norm_tip:
+        choice_check = _EVENT_STAMINA_PCT_RE.sub(" ", norm_choice)
+        if any(m in choice_check for m in _EVENT_UNSUPPORTED_MARKERS):
+            return None
+        parsed = _parse_event_effects_text(norm_tip, strict_residual=True)
+        if parsed is None:
+            return None
+        tip_only_cost = (
+            not any(parsed["stats"])
+            and parsed["stamina_pct"] == 0.0
+            and parsed["hp"] <= 0
+            and parsed["points"] <= 0
+            and not parsed["has_trouble"]
+            and not parsed["add_random_drink"]
+            and not parsed["add_random_card"]
+            and not parsed["card_change"]
+        )
+        if tip_only_cost and norm_choice and norm_choice != norm_tip:
+            extra = _parse_event_effects_text(
+                norm_choice,
+                strict_residual=False,
+                skip_hp_cost=parsed["hp_cost"] > 0,
+                skip_points_cost=parsed["points_cost"] > 0,
+            )
+            if extra is None:
+                return None
+            for i in range(3):
+                parsed["stats"][i] += extra["stats"][i]
+            parsed["hp"] += extra["hp"]
+            parsed["stamina_pct"] += extra["stamina_pct"]
+            parsed["points"] += extra["points"]
+            parsed["has_trouble"] = parsed["has_trouble"] or extra["has_trouble"]
+            parsed["add_random_drink"] = parsed["add_random_drink"] or extra["add_random_drink"]
+            parsed["drink_sr_plus"] = parsed["drink_sr_plus"] or extra["drink_sr_plus"]
+            parsed["add_random_card"] = parsed["add_random_card"] or extra["add_random_card"]
+            parsed["card_family"] = parsed["card_family"] or extra["card_family"]
+            parsed["card_change"] = parsed["card_change"] or extra["card_change"]
+            parsed["card_change_family"] = parsed["card_change_family"] or extra["card_change_family"]
+            parsed["parsed_any"] = parsed["parsed_any"] or extra["parsed_any"]
+        elif norm_choice and norm_choice != norm_tip:
+            if parsed["hp_cost"] == 0:
+                for m in _EVENT_HP_COST_RE.finditer(norm_choice):
+                    parsed["hp"] -= int(m.group(1) or m.group(2))
+                    parsed["parsed_any"] = True
+            if parsed["points_cost"] == 0:
+                for m in _EVENT_POINTS_COST_RE.finditer(norm_choice):
+                    parsed["points"] -= int(m.group(1) or m.group(2))
+                    parsed["parsed_any"] = True
+            if not parsed["has_trouble"] and _EVENT_TROUBLE_RE.search(norm_choice):
+                parsed["has_trouble"] = True
+                parsed["parsed_any"] = True
+    else:
+        if not norm_choice:
+            return None
+        parsed = _parse_event_effects_text(norm_choice, strict_residual=False)
+        if parsed is None:
+            return None
+
+    has_trouble = bool(row.get("trouble_penalty") or parsed["has_trouble"])
+    if not parsed["parsed_any"] and not has_trouble:
         return None
 
-    stats = [0, 0, 0]
-    hp = 0
-    stamina_pct = 0.0
-    points = 0
-    parsed_any = False
-
-    for m in re.finditer(r"(?:全ステータス|全パラメータ|Vo[・/]Da[・/]Vi)(?:上昇)?\+(\d+)", full_text, flags=re.I):
-        amt = int(m.group(1))
-        stats[0] += amt
-        stats[1] += amt
-        stats[2] += amt
-        parsed_any = True
-    for idx, pat in (
-        (0, r"(?:ボーカル|Vo)(?:上昇)?\+(\d+)"),
-        (1, r"(?:ダンス|Da)(?:上昇)?\+(\d+)"),
-        (2, r"(?:ビジュアル|Vi)(?:上昇)?\+(\d+)"),
-    ):
-        for m in re.finditer(pat, full_text, flags=re.I):
-            stats[idx] += int(m.group(1))
-            parsed_any = True
-    for m in re.finditer(r"(?:最大体力の|体力)(\d+(?:\.\d+)?)%分?回復", full_text):
-        stamina_pct += float(m.group(1))
-        parsed_any = True
-    for m in re.finditer(r"(?:体力回復\+?(\d+)|体力\+(\d+))", full_text):
-        hp += int(m.group(1) or m.group(2))
-        parsed_any = True
-    for m in re.finditer(r"(?:体力消費(\d+)|体力-(\d+))", full_text):
-        hp -= int(m.group(1) or m.group(2))
-        parsed_any = True
-    for m in re.finditer(r"Pポイント\+(\d+)", full_text, flags=re.I):
-        points += int(m.group(1))
-        parsed_any = True
-    for m in re.finditer(r"(?:Pポイント消費(\d+)|Pポイント-(\d+))", full_text, flags=re.I):
-        points -= int(m.group(1) or m.group(2))
-        parsed_any = True
-
-    has_trouble = bool(
-        row.get("trouble_penalty")
-        or "トラブル追加" in full_text
-        or "眠気" in full_text
-    )
-    if has_trouble:
-        parsed_any = True
-
-    add_random_drink = "Pドリンク" in full_text and "獲得" in full_text
-    drink_sr_plus = add_random_drink and ("SR" in full_text.upper() or "SSR" in full_text.upper())
-    if add_random_drink:
-        parsed_any = True
-
-    card_change = "スキルカード" in full_text and "チェンジ" in full_text
-    card_change_family = _detect_event_family(full_text) if card_change else None
-    if card_change:
-        parsed_any = True
-
-    add_random_card = (
-        "スキルカード" in full_text
-        and "獲得" in full_text
-        and not card_change
-    )
-    card_family = _detect_event_family(full_text) if add_random_card else None
-    if add_random_card:
-        parsed_any = True
-
-    if not parsed_any:
-        return None
-    # Reject screen text that mentions stamina/stat gain without a concrete number or percentage.
-    if ("体力回復" in full_text or "分回復" in full_text) and hp == 0 and stamina_pct == 0.0:
-        return None
-    if ("上昇" in full_text or "ステータス" in full_text) and not any(stats):
-        return None
+    stats = parsed["stats"]
+    hp = parsed["hp"]
+    stamina_pct = parsed["stamina_pct"]
+    points = parsed["points"]
+    add_random_drink = parsed["add_random_drink"]
+    drink_sr_plus = parsed["drink_sr_plus"]
+    add_random_card = parsed["add_random_card"]
+    card_family = parsed["card_family"]
+    card_change = parsed["card_change"]
+    card_change_family = parsed["card_change_family"]
 
     spec = {"kind": "event"}
     if choice_text:

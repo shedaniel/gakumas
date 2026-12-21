@@ -1464,6 +1464,65 @@ def test_event_choice_routes_through_produce_terminal_and_rejects_sleepy():
     assert screen_spec == {"kind": "event", "label": "休む", "hp": 10, "add_trouble": "眠気"}
     assert terminal.parse_event_choice_spec({"matched_effect_id": None}, "特訓", "最大体力+4") is None
 
+    # Critic 19R-C regressions:
+    # (a) All-stat `Vo/Da/Vi+N` must NOT double-count trailing `Vi+N`.
+    assert terminal.parse_event_choice_spec({}, "特訓", "Vo/Da/Vi+20") == {
+        "kind": "event",
+        "label": "特訓",
+        "stats": [20, 20, 20],
+    }
+    assert terminal.parse_event_choice_spec({}, "特訓", "ボーカル+10 / Vo/Da/Vi+20") == {
+        "kind": "event",
+        "label": "特訓",
+        "stats": [30, 20, 20],
+    }
+    # (b) Duplicate `choice_text` and `tooltip` must NOT double-count, while omitted cost
+    #     prefixes in `choice_text` are preserved.
+    assert terminal.parse_event_choice_spec({}, "ボーカル+20", "ボーカル+20") == {
+        "kind": "event",
+        "label": "ボーカル+20",
+        "stats": [20, 0, 0],
+    }
+    assert terminal.parse_event_choice_spec({}, "体力-5 / ボーカル+20", "ボーカル+20") == {
+        "kind": "event",
+        "label": "体力-5 / ボーカル+20",
+        "stats": [20, 0, 0],
+        "hp": -5,
+    }
+    assert terminal.parse_event_choice_spec({}, "体力-5 / ボーカル+20", "体力-5 / ボーカル+20") == {
+        "kind": "event",
+        "label": "体力-5 / ボーカル+20",
+        "stats": [20, 0, 0],
+        "hp": -5,
+    }
+    assert terminal.parse_event_choice_spec({}, "Pポイント-80 映画館に行こうかと", "最大体力の40%分回復") == {
+        "kind": "event",
+        "label": "Pポイント-80 映画館に行こうかと",
+        "stamina_pct": 40.0,
+        "points": -80,
+    }
+    # (c) Mixed screen tooltips with unsupported or unparsed clauses must fail closed to None.
+    assert terminal.parse_event_choice_spec({}, "休む", "体力+10 / スキルカード1枚を強化") is None
+    assert terminal.parse_event_choice_spec({}, "特訓", "ボーカル+20 / パラメータ上昇量+10%") is None
+    assert terminal.parse_event_choice_spec({}, "特訓", "体力+10 / ランダムに1枚削除") is None
+    assert terminal.parse_event_choice_spec({}, "特訓", "体力+10 / 未知の追加効果") is None
+    assert terminal.parse_event_choice_spec({}, "体力+10 / スキルカード1枚を強化", None) is None
+    assert terminal.parse_event_choice_spec({}, "ボーカル+20 / パラメータ上昇量+10%", None) is None
+    # Valid master-style multi-clause tooltip still parses cleanly with zero residual.
+    assert terminal.parse_event_choice_spec(
+        {},
+        "ライブに行きます",
+        "最大体力の40%分回復 / Pドリンク(SR以上)を選択して獲得 / トラブルカード以外のスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+    ) == {
+        "kind": "event",
+        "label": "ライブに行きます",
+        "stamina_pct": 40.0,
+        "add_random_drink": True,
+        "drink_sr_plus": True,
+        "card_change": True,
+        "card_change_family": "lesson_buff",
+    }
+
     # 2. Live `_review_event` with `terminal_version=1`: overrides heuristic winner (option 1 with 眠気)
     #    to option 0 (clean heal) when terminal E[Eval] prefers clean heal, preserving 2-tap review!
     st = ProduceState(
