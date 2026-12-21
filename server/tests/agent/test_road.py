@@ -4473,6 +4473,8 @@ def test_w18_final_exam_bumps_semifast_to_standard_rollouts(monkeypatch):
     # Lessons and Midterm stay fast under semifast (r=16)
     assert road.battle_search_rollouts(r, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson") == 16
     assert road.battle_search_rollouts(r, {"kind": "midterm", "week": 10}, is_lesson=False, stage_key="produce-midterm") == 16
+    # Non-produce Idol Road battles (`battle_spec is None`) are NOT capped under semifast
+    assert road.battle_search_rollouts(r, None, is_lesson=False, stage_key="road-10") is None
     # Outside semifast, time-budgeted search remains default (None)
     monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
     assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") is None

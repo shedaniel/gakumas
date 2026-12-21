@@ -737,26 +737,21 @@ impl ScoreCurve {
             (r1.0, r1.1, LEGEND_MIDTERM_RANK1_STAT_EVAL - LEGEND_MIDTERM_RANK2_STAT_EVAL),
         ];
         if r3.1 > r3.0 {
-            let base_at_lo = eval_segments_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, r3.0);
             let fail_at_lo = 0.22 * r3.0 as f64;
             let base_at_hi = eval_segments_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, r3.1);
-            let pass_at_hi = base_at_hi + pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL;
-            // Start with pass_base + 126 above r3.1, and build the exact chord over [r3.0, r3.1].
+            // Clamp so passing at `r3.1` is always >= failing at `r3.0` (`chord_slope >= 0.0`).
+            let pass_eff = (pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL)
+                .max((fail_at_lo - base_at_hi).max(0.0));
+            let pass_at_hi = base_at_hi + pass_eff;
+            // Start with `pass_eff` above r3.1, and build the exact chord over [r3.0, r3.1].
             let mut segs = superimpose_rank_tiers(
                 &LEGEND_MIDTERM_BASE_SEGMENTS,
-                &[
-                    (r3.1, r3.1, pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL),
-                    tiers[0],
-                    tiers[1],
-                ],
+                &[(r3.1, r3.1, pass_eff), tiers[0], tiers[1]],
             );
             // Replace segments in `(r3.0, r3.1]` with the smooth continuous chord joining
             // `(r3.0, fail_at_lo)` to `(r3.1, pass_at_hi)` (plus any overlapping r2/r1 ramps).
-            let chord_slope = (pass_at_hi - fail_at_lo) / (r3.1 - r3.0) as f64;
+            let chord_slope = ((pass_at_hi - fail_at_lo) / (r3.1 - r3.0) as f64).max(0.0);
             let chord_intercept = fail_at_lo - chord_slope * r3.0 as f64;
-            // Rebuild cleanly: below r3.0 is handled by `fail_score = r3.0`, over `(r3.0, r3.1]` use
-            // the chord + any r2/r1 contribution, above `r3.1` keep `segs`.
-            let _ = base_at_lo;
             let mut merged: Vec<(i64, f64, f64)> = Vec::with_capacity(segs.len() + 2);
             merged.push((r3.0, 0.22, 0.0));
             merged.push((r3.1, chord_slope, chord_intercept));
@@ -1119,18 +1114,14 @@ impl BattleUtility {
             ScoreCurve::Piecewise {
                 segments,
                 fail_score,
-                fail_slope,
+                fail_slope: _,
             } => {
                 let s = est_score.max(0.0);
                 if *fail_score > 0 && s < *fail_score as f64 {
                     let pass_at_thr =
                         eval_segments_f64(segments, *fail_score as f64) + self.clear_bonus;
                     // POLICY[BATTLE-15] Smooth below-threshold value for interior exam positions.
-                    let eff_slope = if pass_at_thr > *fail_slope * (*fail_score as f64) {
-                        pass_at_thr / (*fail_score as f64)
-                    } else {
-                        (*fail_slope).min(pass_at_thr / (*fail_score as f64))
-                    };
+                    let eff_slope = pass_at_thr / (*fail_score as f64);
                     eff_slope * s
                 } else {
                     eval_segments_f64(segments, s) + self.clear_bonus

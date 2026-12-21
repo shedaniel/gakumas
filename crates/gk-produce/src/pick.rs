@@ -1010,43 +1010,84 @@ pub fn drink_reserve(
         }
     };
     let full_idx = intern_bag(norm.drinks.clone());
-    let without_idx: Vec<usize> = (0..norm.drinks.len())
-        .map(|i| {
-            let mut other = norm.drinks.clone();
-            other.remove(i);
-            intern_bag(other)
-        })
+    let empty_idx = intern_bag(Vec::new());
+    let solo_idx: Vec<usize> = norm
+        .drinks
+        .iter()
+        .map(|name| intern_bag(vec![name.clone()]))
         .collect();
-    let (empty_idx, cand_idx) = if !candidates.is_empty() {
-        let empty_idx = intern_bag(Vec::new());
-        let cand_idx: Vec<usize> = candidates
-            .iter()
-            .map(|name| intern_bag(vec![name.clone()]))
-            .collect();
-        (Some(empty_idx), cand_idx)
-    } else {
-        (None, Vec::new())
-    };
+    let cand_idx: Vec<usize> = candidates
+        .iter()
+        .map(|name| intern_bag(vec![name.clone()]))
+        .collect();
     let rows = rollout_drinks_coupled(&norm, &unique_bags, cards, drinks, opts, model)?;
+    // Project remaining deck-maturity growth and smooth across future-week exam uncertainty so
+    // early-campaign drinks are priced on realistic W10/W18 score distributions without
+    // immature-deck cliff spikes or single-deal step jitter.
+    let weeks_left = if week > 0 {
+        exam_week.saturating_sub(week)
+    } else {
+        0
+    };
+    let deck_mult = if final_exam {
+        (1.0 + 0.08 * weeks_left.saturating_sub(1) as f64).min(1.50)
+    } else {
+        (1.0 + 0.10 * weeks_left.saturating_sub(1) as f64).min(1.65)
+    };
+    let spread = if weeks_left == 0 {
+        0.0
+    } else {
+        (0.12 + 0.03 * weeks_left as f64).min(0.32)
+    };
+    let eval_smoothed = |raw_score: f64| -> f64 {
+        let base = (raw_score * deck_mult).max(0.0);
+        if spread <= 1e-9 {
+            return curve.eval(base.round() as i64);
+        }
+        const OFFSETS: [f64; 5] = [-1.25, -0.60, 0.0, 0.60, 1.25];
+        const WEIGHTS: [f64; 5] = [0.12, 0.23, 0.30, 0.23, 0.12];
+        let mut acc = 0.0;
+        for (&off, &w) in OFFSETS.iter().zip(&WEIGHTS) {
+            let s = (base * (1.0 + off * spread)).max(0.0).round() as i64;
+            acc += w * curve.eval(s);
+        }
+        acc
+    };
     let delta = |with: usize, without: usize| {
         let sum: f64 = rows[with]
             .scores
             .iter()
             .zip(&rows[without].scores)
-            .map(|(&a, &b)| curve.eval(a as i64) - curve.eval(b as i64))
+            .map(|(&a, &b)| eval_smoothed(a) - eval_smoothed(b))
             .sum();
         // True E[Eval] (評価値) marginal value including Final/Midterm placement cliffs
         // (not divided by 2.1). A drink with negative estimated impact can be left unused.
         (sum / opts.deals.max(1) as f64).max(0.0)
     };
-    let exam_values: Vec<_> = without_idx.iter().map(|&idx| delta(full_idx, idx)).collect();
-    let prices: BTreeMap<_, _> = empty_idx.map_or_else(BTreeMap::new, |empty| {
-        candidates
-            .iter()
-            .zip(&cand_idx)
-            .map(|(key, &idx)| (key, delta(idx, empty)))
-            .collect()
-    });
+    // Symmetric basis for held bottles AND future refills: evaluate every single bottle against
+    // `empty_idx`, then apply the shared bag-concavity factor `eff_bag_total / sum_solo` to BOTH
+    // held bottles and refill candidates so an identical bottle in inventory vs refill pool always
+    // has the exact same value and total held value conserves `eff_bag_total`.
+    let solo_vals: Vec<f64> = solo_idx.iter().map(|&idx| delta(idx, empty_idx)).collect();
+    let bag_total = delta(full_idx, empty_idx);
+    let max_solo = solo_vals.iter().copied().fold(0.0_f64, f64::max);
+    let eff_bag_total = bag_total.max(max_solo);
+    let sum_solo: f64 = solo_vals.iter().sum();
+    let bag_scale = if norm.drinks.len() <= 1 || sum_solo <= 1e-6 {
+        1.0
+    } else {
+        (eff_bag_total / sum_solo).clamp(1.0 / norm.drinks.len() as f64, 1.5)
+    };
+    let exam_values: Vec<f64> = if sum_solo <= 1e-6 && bag_total > 0.0 && !norm.drinks.is_empty() {
+        vec![bag_total / norm.drinks.len() as f64; norm.drinks.len()]
+    } else {
+        solo_vals.iter().map(|&v| v * bag_scale).collect()
+    };
+    let prices: BTreeMap<_, _> = candidates
+        .iter()
+        .zip(&cand_idx)
+        .map(|(key, &idx)| (key, delta(idx, empty_idx) * bag_scale))
+        .collect();
     let worlds: Vec<Vec<f64>> = offers
         .iter()
         .map(|world| {
@@ -3056,9 +3097,9 @@ pub fn lesson_hp_continuation(
     (cap, below, 0.0)
 }
 
-/// Exact `2.1 * capped_stat_gain` (at `stat_cap`, default `LEGEND_STAT_CAP = 3000`) for one lesson
-/// earning `raw_gain` raw points with optional `equal_all_three` overflow split past `clear_score`.
-fn lesson_stat_eval_gain(
+/// Exact per-stat capped gain vector `[d_vo, d_da, d_vi]` for one lesson earning `raw_gain` raw
+/// points with optional `equal_all_three` overflow split past `clear_score`.
+fn lesson_stat_gain_vec(
     stats: [f64; 3],
     growth_mult: [f64; 3],
     stat_cap: f64,
@@ -3066,7 +3107,7 @@ fn lesson_stat_eval_gain(
     clear_score: i64,
     overflow_split: bool,
     raw_gain: i64,
-) -> f64 {
+) -> [f64; 3] {
     let raw = raw_gain.max(0);
     let overflow = if overflow_split {
         (raw - clear_score.max(0)).max(0)
@@ -3075,7 +3116,7 @@ fn lesson_stat_eval_gain(
     };
     let share = overflow / 3;
     let cap = stat_cap.max(1.0);
-    let mut capped_gain = 0.0;
+    let mut out = [0.0; 3];
     for i in 0..3 {
         let base = if i == trained.min(2) {
             raw - overflow + share
@@ -3085,9 +3126,52 @@ fn lesson_stat_eval_gain(
         let g = (base as f64) * growth_mult[i].max(0.0);
         let before = stats[i].clamp(0.0, cap);
         let after = (stats[i] + g).clamp(0.0, cap);
-        capped_gain += (after - before).max(0.0);
+        out[i] = (after - before).max(0.0);
     }
-    2.1 * capped_gain
+    out
+}
+
+/// Full `E[Eval]` value of lesson stat gains: direct `2.1 * capped_stat_gain` PLUS exam-multiplier
+/// marginal `E[Eval]` (exact via `StatPlanner` when supplied, or smooth Legend multiplier lift
+/// when no master/planner is available).
+fn lesson_stat_eval_gain(
+    week: i32,
+    midterm_week: i32,
+    stats: [f64; 3],
+    growth_mult: [f64; 3],
+    stat_cap: f64,
+    trained: usize,
+    clear_score: i64,
+    overflow_split: bool,
+    raw_gain: i64,
+    planner: Option<(&StatPlanner, f64)>,
+) -> f64 {
+    let gain = lesson_stat_gain_vec(
+        stats,
+        growth_mult,
+        stat_cap,
+        trained,
+        clear_score,
+        overflow_split,
+        raw_gain,
+    );
+    let direct = 2.1 * (gain[0] + gain[1] + gain[2]);
+    if let Some((sp, base_j)) = planner {
+        return (sp.value_after(stats, gain) - base_j).max(direct);
+    }
+    // Analytical Legend exam-multiplier lift when `StatPlanner` is unavailable:
+    // +1 stat boosts Final (and pre-midterm, Midterm) turn multipliers, tapering near `stat_cap`.
+    let cap = stat_cap.max(1.0);
+    let base_mult_lift = if week < midterm_week { 1.6 } else { 1.2 };
+    let mut exam_lift = 0.0;
+    for i in 0..3 {
+        if gain[i] > 0.0 {
+            let mid_stat = (stats[i] + 0.5 * gain[i]).clamp(0.0, cap);
+            let taper = (1.0 - 0.5 * (mid_stat / cap)).max(0.25);
+            exam_lift += gain[i] * base_mult_lift * taper;
+        }
+    }
+    direct + exam_lift
 }
 
 fn default_lesson_targets_for_week(week: i32, midterm_week: i32) -> (i64, i64) {
@@ -3106,11 +3190,12 @@ fn default_lesson_targets_for_week(week: i32, midterm_week: i32) -> (i64, i64) {
     }
 }
 
-/// Build a unified `E[Eval]` [`BattleUtility`] for a produce lesson using exact capped stat gain
-/// (`2.1 * capped_stat_gain` at `LEGEND_STAT_CAP = 3000`, zero marginal value for overkill past
+/// Build a unified `E[Eval]` [`BattleUtility`] for a produce lesson using full `E[Eval]` stat
+/// gains (direct `2.1 * capped_stat_gain` at `LEGEND_STAT_CAP = 3000` plus exam-multiplier
+/// continuation from `planner` when supplied, zero marginal value for overkill past
 /// `perfect_score`), piecewise HP continuation value, and true `E[Eval]` drink carry-over pricing.
 #[allow(clippy::too_many_arguments)]
-pub fn battle_utility_for_lesson(
+pub fn battle_utility_for_lesson_with_planner(
     week: i32,
     total_weeks: i32,
     midterm_week: i32,
@@ -3123,6 +3208,7 @@ pub fn battle_utility_for_lesson(
     stat_cap: Option<i32>,
     lesson_stat: Option<usize>,
     overflow_split: bool,
+    planner: Option<&StatPlanner>,
 ) -> BattleUtility {
     let tw = total_weeks.max(2);
     let mw = midterm_week.clamp(2, tw - 1);
@@ -3133,13 +3219,44 @@ pub fn battle_utility_for_lesson(
     let growth = growth_mult.unwrap_or([1.0, 1.0, 1.0]);
     let cap = stat_cap.unwrap_or(LEGEND_STAT_CAP).max(1) as f64;
     let trained = lesson_stat.unwrap_or(0).min(2);
+    let planner_base = planner.map(|sp| (sp, sp.value(cur_stats)));
 
-    let eval_delta_clear =
-        lesson_stat_eval_gain(cur_stats, growth, cap, trained, c, overflow_split, c);
-    let eval_delta_perfect =
-        lesson_stat_eval_gain(cur_stats, growth, cap, trained, c, overflow_split, p);
-    let fail_half_eval =
-        lesson_stat_eval_gain(cur_stats, growth, cap, trained, c, false, (c / 2).max(1));
+    let eval_delta_clear = lesson_stat_eval_gain(
+        week,
+        mw,
+        cur_stats,
+        growth,
+        cap,
+        trained,
+        c,
+        overflow_split,
+        c,
+        planner_base,
+    );
+    let eval_delta_perfect = lesson_stat_eval_gain(
+        week,
+        mw,
+        cur_stats,
+        growth,
+        cap,
+        trained,
+        c,
+        overflow_split,
+        p,
+        planner_base,
+    );
+    let fail_half_eval = lesson_stat_eval_gain(
+        week,
+        mw,
+        cur_stats,
+        growth,
+        cap,
+        trained,
+        c,
+        false,
+        (c / 2).max(1),
+        planner_base,
+    );
     let eval_fail_slope = if c > 0 {
         fail_half_eval / c as f64
     } else {
@@ -3170,6 +3287,40 @@ pub fn battle_utility_for_lesson(
         clear_bonus: eval_delta_perfect,
         lesson_eval: Some(lesson_eval),
     }
+}
+
+/// Build a unified `E[Eval]` [`BattleUtility`] for a produce lesson without an explicit
+/// [`StatPlanner`] (uses direct `2.1 * capped_stat_gain` plus analytical exam-multiplier lift).
+#[allow(clippy::too_many_arguments)]
+pub fn battle_utility_for_lesson(
+    week: i32,
+    total_weeks: i32,
+    midterm_week: i32,
+    max_stamina: i32,
+    rests_left: i32,
+    clear_score: Option<i64>,
+    perfect_score: Option<i64>,
+    stats: Option<[f64; 3]>,
+    growth_mult: Option<[f64; 3]>,
+    stat_cap: Option<i32>,
+    lesson_stat: Option<usize>,
+    overflow_split: bool,
+) -> BattleUtility {
+    battle_utility_for_lesson_with_planner(
+        week,
+        total_weeks,
+        midterm_week,
+        max_stamina,
+        rests_left,
+        clear_score,
+        perfect_score,
+        stats,
+        growth_mult,
+        stat_cap,
+        lesson_stat,
+        overflow_split,
+        None,
+    )
 }
 
 /// Build a rival-aware multi-tier [`BattleUtility`] for W10 Midterm or W18 Final Exam in `E[Eval]`.

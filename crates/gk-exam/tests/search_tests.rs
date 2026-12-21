@@ -1710,6 +1710,64 @@ fn unified_lesson_utility_has_zero_overkill_and_allows_interior_drink_rescue() {
         Action::Rest,
         "after PERFECT, must Rest to save HP instead of overkilling 855 -> 1355"
     );
+
+    // 4. Interior drink rescue: 2-turn lesson where Turn 1 + Turn 2 cards alone score 450
+    // (5 short of CLEAR=455 -> FAIL ~579 Eval), while using `初星水` (+10 score) inside the
+    // Turn-2 rollout crosses CLEAR=460 (~1022 Eval >> 50 Eval drink cost).
+    let clear_rescue_deck = vec![
+        mk_card("hit_225", "センス", 2, vec![score_eff(225)]),
+        mk_card("hit_225b", "センス", 2, vec![score_eff(225)]),
+        mk_card("filler0", "センス", 0, vec![score_eff(0)]),
+    ];
+    let mut rng_c = Rng::seed_from_u64(101);
+    let mut s_clear = new_state(&clear_rescue_deck, &[1.0; 2], 25, &mut rng_c, Some(45), None, false);
+    s_clear.set_lesson(Some(455), Some(800));
+    s_clear.set_drinks(&[drinks["初星水"].clone()]);
+    let mut le_res = le.clone();
+    le_res.default_drink_eval = 50.0;
+    s_clear.set_utility(Some(BattleUtility {
+        hp_weight: le_res.hp_eval_below_cap,
+        drink_weight: le_res.default_drink_eval,
+        drink_values: Some(vec![50.0]),
+        score_curve: ScoreCurve::Linear,
+        clear_bonus: le_res.eval_delta_perfect,
+        lesson_eval: Some(le_res),
+    }));
+    s_clear.hand = smallvec::smallvec![0];
+    s_clear.deck = smallvec::smallvec![1, 2];
+    s_clear.known = 2;
+    // `ActionStats.mean` reports raw score: Play(0) (225) + interior `初星水` (+10) + Play(1) (225)
+    // = 460 (crosses CLEAR=455), whereas legacy non-unified suppresses interior drinks and stalls at 450.
+    let res_clear = evaluate(&s_clear, &cfg, None);
+    let play0_clear = res_clear
+        .actions
+        .iter()
+        .find(|a| a.action == Action::Play(0))
+        .expect("Play(0) must be evaluated")
+        .mean;
+    assert!(
+        play0_clear >= 455.0,
+        "unified T1 Play(0) rollout must rescue CLEAR (460) on T2 via interior drink, got {play0_clear:.1}"
+    );
+    let mut s_legacy = s_clear.clone();
+    s_legacy.set_utility(Some(BattleUtility {
+        hp_weight: 0.0,
+        drink_weight: 50.0,
+        drink_values: Some(vec![50.0]),
+        score_curve: ScoreCurve::Linear,
+        clear_bonus: 0.0,
+        lesson_eval: None,
+    }));
+    let play0_legacy = evaluate(&s_legacy, &cfg, None)
+        .actions
+        .iter()
+        .find(|a| a.action == Action::Play(0))
+        .expect("Play(0) must be evaluated")
+        .mean;
+    assert!(
+        play0_legacy < 455.0,
+        "legacy non-unified lesson rollout suppresses interior drink (expected 450, got {play0_legacy:.1})"
+    );
 }
 
 #[test]

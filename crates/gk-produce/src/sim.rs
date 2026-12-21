@@ -3448,7 +3448,54 @@ impl<'a> SimState<'a> {
                 1.0 + self.info.growth_rate_permil.vi as f64 / 1000.0
                     + self.support.para_bonus_pct.vi / 100.0,
             ];
-            let mut utility = crate::pick::battle_utility_for_lesson(
+            let planner = {
+                let wp = if self.projecting {
+                    self.week_params
+                } else {
+                    self.calibrated_week_params(week)
+                };
+                let sp_rate = match self.support.sp_rate_by_stat {
+                    Some(b) => StatMap::new(
+                        (0.25 + b.vo / 100.0).clamp(0.0, 1.0),
+                        (0.25 + b.da / 100.0).clamp(0.0, 1.0),
+                        (0.25 + b.vi / 100.0).clamp(0.0, 1.0),
+                    ),
+                    None => StatMap::uniform(
+                        (0.25 + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0),
+                    ),
+                };
+                let rival_mult_mid = if self.challenge.enabled {
+                    crate::pick::STAT_PLAN_RIVAL_MULT_MIDTERM
+                } else {
+                    1.0
+                };
+                let rival_mult_fin = if self.challenge.enabled {
+                    crate::pick::STAT_PLAN_RIVAL_MULT_FINAL
+                } else {
+                    1.0
+                };
+                crate::pick::StatPlanner::new(
+                    &self.env.master,
+                    Some(self.info.id.as_str()),
+                    crate::pick::StatPlanInputs {
+                        week,
+                        cap: self.stat_cap as f64,
+                        growth_pct: StatMap::new(
+                            (growth_mult[0] - 1.0) * 100.0,
+                            (growth_mult[1] - 1.0) * 100.0,
+                            (growth_mult[2] - 1.0) * 100.0,
+                        ),
+                        sp_rate,
+                        lesson_limit_up: self.challenge.lesson_limit_up as f64,
+                        rival_mult_midterm: rival_mult_mid,
+                        rival_mult_final: rival_mult_fin,
+                        midterm_k: wp.stat_plan_midterm_k,
+                        final_k: wp.stat_plan_final_k,
+                        score_spread: wp.stat_plan_score_spread,
+                    },
+                )
+            };
+            let mut utility = crate::pick::battle_utility_for_lesson_with_planner(
                 week as i32,
                 self.env.master.total_weeks() as i32,
                 self.env.master.midterm_week() as i32,
@@ -3465,6 +3512,7 @@ impl<'a> SimState<'a> {
                 Some(self.stat_cap),
                 Some(chosen_idx),
                 ls.overflow_split == "equal_all_three",
+                planner.as_ref(),
             );
             if !self.projecting && !self.drinks.is_empty() && self.lesson_rollouts != Some(0) {
                 // Separate seed stream so forecasting never changes the actual

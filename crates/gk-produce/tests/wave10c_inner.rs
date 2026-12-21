@@ -286,8 +286,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         &w8_none,
         3,
         &[
-            (3, &[12380, 8953], 0, 4667089584717299712),
-            (1, &[7972, 10225], 0, 4666227567601123328),
+            (3, &[12725, 8047], 0, 4666935378211504128),
+            (1, &[8619, 10750], 0, 4666549724508061696),
             (2, &[4425, 4497], 0, 4661626936072601600),
             (0, &[4052, 4123], 0, 4661206922630791168),
         ],
@@ -303,14 +303,14 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     assert_report_sig(
         "W13 none",
         &w13_none,
-        1,
+        4,
         &[
-            (1, &[12363, 12547], 0, 4668072822990438400),
-            (4, &[12393, 11066], 0, 4667673975147462656),
-            (5, &[11937, 10455], 0, 4667380680420753408),
-            (2, &[10186, 11749], 0, 4667255061217280000),
-            (3, &[10767, 10838], 0, 4667164351507988480),
-            (0, &[10074, 11179], 0, 4667067594484744192),
+            (4, &[12393, 14144], 1, 4668520049345036288),
+            (1, &[12436, 11101], 0, 4667695415624204288),
+            (5, &[12809, 10430], 0, 4667613502007934976),
+            (2, &[10230, 11858], 0, 4667297117537042432),
+            (0, &[9826, 12144], 0, 4667264681944023040),
+            (3, &[10455, 10712], 0, 4667043954984747008),
         ],
     );
 
@@ -347,8 +347,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
             &w8_m,
             3,
             &[
-                (3, &[7949, 10110], 0, 4666189634449965056),
-                (1, &[8845, 8735], 0, 4666057967932538880),
+                (3, &[11858, 9866], 1, 4667197061978914816),
+                (1, &[10513, 8735], 0, 4666516464281321472),
                 (2, &[4457, 4588], 0, 4661694556037709824),
                 (0, &[4090, 4187], 0, 4661272343572643840),
             ],
@@ -365,12 +365,12 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
             &w13_m,
             2,
             &[
-                (2, &[11715, 12088], 0, 4667768533147451392),
-                (4, &[12153, 10861], 0, 4667551654478872576),
+                (2, &[11715, 12328], 0, 4667834503845117952),
+                (4, &[12153, 11201], 0, 4667645112967233536),
                 (3, &[11068, 10763], 0, 4667226473914957824),
                 (5, &[11068, 10636], 0, 4667191564420775936),
-                (1, &[11038, 10004], 0, 4667009595246379008),
-                (0, &[10018, 10530], 0, 4666873805560348672),
+                (1, &[10979, 10004], 0, 4666993377449869312),
+                (0, &[9967, 10530], 0, 4666859786787094528),
             ],
         );
 
@@ -438,11 +438,11 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         drink_reserve(&dr_spec, &env.cards, &env.drinks, Some(&env.master), dr_opts, None).unwrap();
     assert_eq!(
         dr_none.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        vec![4602588747180099499, 4602588747180099499, 4607722850755301867]
+        vec![4604405166160721303, 4604405166160721303, 4609747777076845732]
     );
     assert_eq!(
         dr_none.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        vec![0, 0, 4600926637442623079]
+        vec![0, 0, 4603263376080616187]
     );
     if let Some(m) = model.as_ref() {
         let dr_m = drink_reserve(
@@ -456,11 +456,11 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         .unwrap();
         assert_eq!(
             dr_m.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            vec![4596013491724138581, 4596013491724138581, 4606056518893174783]
+            vec![4598485097603795512, 4598485097603795512, 4608190534374526291]
         );
         assert_eq!(
             dr_m.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            vec![0, 0, 4601517734893715455]
+            vec![0, 0, 4603652785795879776]
         );
     }
 
@@ -468,18 +468,18 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
     let expected = [
         (
             "センス",
-            (3748, (3276, 6), (0, 6), [725, 339, 378], 17usize),
-            (8202, (15230, 2), (13796, 6), [1674, 545, 866], 24usize),
+            (8583, (19920, 2), (4474, 6), [1712, 560, 882], 25usize),
+            (8447, (15230, 2), (10612, 6), [1733, 582, 909], 24usize),
         ),
         (
             "ロジック",
             (10207, (15647, 2), (37458, 6), [2280, 621, 954], 23usize),
-            (10450, (13599, 3), (40215, 6), [2347, 670, 1012], 23usize),
+            (8277, (13870, 3), (20454, 6), [1408, 511, 1206], 25usize),
         ),
         (
             "アノマリー",
             (8910, (19659, 2), (16603, 6), [1524, 801, 908], 23usize),
-            (5077, (7061, 3), (6067, 6), [1193, 500, 312], 23usize),
+            (5643, (9224, 3), (5297, 6), [1133, 569, 465], 21usize),
         ),
     ];
 
@@ -586,17 +586,17 @@ fn inner_policy_screen_and_fast_inner_determinism_all_plans_and_speedup() {
     };
     let t_full = Instant::now();
     let (r_full, rows_full) =
-        measure_inner_policy_run_rows(&env, &bench_cfg, None, 107, InnerPolicy::Full).unwrap();
+        measure_inner_policy_run_rows(&env, &bench_cfg, None, 42, InnerPolicy::Full).unwrap();
     let d_full = t_full.elapsed();
 
     let t_fast = Instant::now();
     let (r_fast, rows_fast) =
-        measure_inner_policy_run_rows(&env, &bench_cfg, None, 107, InnerPolicy::FastInner).unwrap();
+        measure_inner_policy_run_rows(&env, &bench_cfg, None, 42, InnerPolicy::FastInner).unwrap();
     let d_fast = t_fast.elapsed();
 
     let t_screen = Instant::now();
     let (r_screen, rows_screen) =
-        measure_inner_policy_run_rows(&env, &bench_cfg, None, 107, InnerPolicy::Screen).unwrap();
+        measure_inner_policy_run_rows(&env, &bench_cfg, None, 42, InnerPolicy::Screen).unwrap();
     let d_screen = t_screen.elapsed();
 
     eprintln!(

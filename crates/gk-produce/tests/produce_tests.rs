@@ -507,9 +507,18 @@ fn drink_reserve_forecasts_scheduled_rewards_and_respects_capacity() {
     assert_eq!(full.drinks, spec.drinks);
     assert_eq!(full, price(&spec));
     assert!(full.exam_values.iter().any(|v| *v > 0.0));
+    assert_eq!(full.refill_values.len(), full.offer_weeks.len());
+    assert!(full.refill_values.iter().all(|&v| v >= 0.0));
     assert!(full.drink_values.iter().zip(&full.exam_values).all(|(v, raw)| *v >= 0.0 && *v <= *raw + 1e-9));
     assert!(full.drink_values.iter().zip(&full.exam_values).any(|(v, raw)| *v < *raw));
     assert!(full.replacement_chance.iter().any(|p| *p > 0.0));
+    // Symmetric basis: duplicate drinks get bit-identical exam_values and strong drinks stay positive.
+    let mut dup_spec = spec.clone();
+    dup_spec.drinks = vec!["ブーストエキス".into(), "ブーストエキス".into(), "初星水".into()];
+    let dup = price(&dup_spec);
+    assert_eq!(dup.exam_values[0].to_bits(), dup.exam_values[1].to_bits());
+    assert_eq!(dup.drink_values[0].to_bits(), dup.drink_values[1].to_bits());
+    assert!(dup.exam_values[0] > 0.0, "strong held drink must not collapse to 0");
 }
 
 #[test]
@@ -1302,8 +1311,10 @@ fn marginal_hp_eval_and_battle_utility_for_week() {
     assert_eq!(le16.hp_free_cap, 14); // 45 - floor(0.70 * 45) = 14
     assert_eq!(le16.hp_eval_above_cap, 0.0);
     assert!(le16.hp_eval_below_cap > 0.0);
-    // Stat capping at LEGEND_STAT_CAP=3000: Da has only 100 room, Vo 200, Vi 50 -> capped_gain < 800
-    assert!(le16.eval_delta_perfect <= 2.1 * 350.0 + 1e-6);
+    // Stat capping at LEGEND_STAT_CAP=3000: overflow 345 splits 115/115/115 -> Vo +115, Da +100 (capped),
+    // Vi +50 (capped) = 265 capped stats. Full E[Eval] includes direct 2.1 * 265 PLUS exam-multiplier lift.
+    assert!(le16.eval_delta_perfect > 2.1 * 265.0);
+    assert!(le16.eval_delta_perfect < 2.1 * 800.0);
 
     // Midterm: legend_midterm curve with real pass continuation + 3rd/2nd/1st stat bonuses.
     let mid = battle_utility_for_week(10, 18, 10, false, 20, 36, 2, 12_345, None);

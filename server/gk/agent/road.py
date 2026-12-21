@@ -4386,7 +4386,7 @@ def battle_search_rollouts(
         except (TypeError, ValueError):
             pass
     effort = str(args.get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
-    if effort == "semifast":
+    if effort == "semifast" and battle_spec is not None:
         if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson):
             return STANDARD_ROLLOUTS
         return SEMIFAST_ROLLOUTS
