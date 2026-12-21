@@ -3549,3 +3549,58 @@ def test_single_card_reveal_rejects_missing_header_blocked_controls_or_missing_r
 
     # 3. Missing prior `confirm_card` receipt.
     assert p._single_card_reveal(p.View(with_header, ts=10.0), _state(with_receipt=False)) is None
+
+
+def test_passive_pitem_acquire_toast_not_misclassified_as_drink_pick():
+    """Exact Run #1 W2 `seq=726` (`scene-229.png`): passive `Pアイテム獲得時` toast must not be `drink_pick`."""
+    seq_726 = p.View(
+        [
+            _el("button", "中間まで 8週", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("icon", "210", (0.213, 0.1719, 0.1481, 0.1052)),
+            _el("icon", "192", (0.4333, 0.1719, 0.1481, 0.1052)),
+            _el("icon", "302", (0.6815, 0.1854, 0.1185, 0.0896)),
+            _el(
+                "button",
+                "Pアイテム獲得時、ビジュアル 上昇+11（プロデュース中6 回)",
+                (0.037, 0.3417, 0.6315, 0.0938),
+                "secondary",
+            ),
+            _el("button", "広", (0.0556, 0.7083, 0.3926, 0.0333), "dim"),
+            _el("text", "31/36", (0.4481, 0.05, 0.1537, 0.0292)),
+            _el("text", "80", (0.5407, 0.0823, 0.0685, 0.0292)),
+            _el("text", "C", (0.6889, 0.1906, 0.0667, 0.0365)),
+            _el("text", "/3000", (0.2315, 0.274, 0.1093, 0.0219)),
+            _el("text", "/3000", (0.4519, 0.274, 0.1093, 0.0219)),
+            _el("text", "/3000", (0.6667, 0.2729, 0.1204, 0.025)),
+            _el("text", "……ふふ、明日は筋肉痛で動けないね。", (0.1222, 0.7656, 0.6333, 0.024)),
+            _el("text", "+'", (0.8889, 0.9333, 0.037, 0.0177)),
+        ],
+        ts=1797878239.074624,
+    )
+    info = p.inspect_produce_screen(seq_726)
+    assert info.kind == "unknown", info
+    rep = p.scout_scene(seq_726, p.ProduceState("w2-pitem-toast", week=2))
+    assert rep["screen"] == "unknown", rep
+    assert rep["planned_tap"] is None
+
+    for toast in (
+        "Pドリンク獲得時、ボーカル上昇+7",
+        "スキルカード獲得時、ダンス上昇+5",
+        "メンタルスキルカード獲得 時、 ビジュアル上昇+2",
+    ):
+        v = p.View(
+            [
+                _el("button", "中間まで 8週", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", toast, (0.037, 0.3417, 0.6315, 0.0938), "secondary"),
+                _el("button", "広", (0.0556, 0.7083, 0.3926, 0.0333), "dim"),
+                _el("text", "31/36", (0.4481, 0.05, 0.1537, 0.0292)),
+                _el("text", "80", (0.5407, 0.0823, 0.0685, 0.0292)),
+            ],
+            ts=1797878240.0,
+        )
+        assert p.inspect_produce_screen(v).kind == "unknown", toast
+        rep_t = p.scout_scene(v, p.ProduceState("w2-toast", week=2))
+        assert rep_t["screen"] == "unknown", rep_t
+        assert rep_t["planned_tap"] is None

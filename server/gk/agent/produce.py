@@ -7937,6 +7937,7 @@ def scout_scene(
                     and e.state != "dim"
                     and 0.25 <= e.centre[1] <= 0.80
                     and any(m in _clean(e.text) for m in ("Pドリンク獲得", "Pアイテム獲得"))
+                    and "獲得時" not in _clean(e.text)
                     and "受け取らない" not in _clean(e.text)
                 ),
                 None,

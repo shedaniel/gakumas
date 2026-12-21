@@ -3694,7 +3694,7 @@ fn detect_rental_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
         || has_setup_wizard_chrome(items, joined)
         || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
             .iter()
-            .any(|&w| joined.contains(&clean_text(w)))
+            .any(|&w| contains_acquire_header(joined, &clean_text(w)))
     {
         return None;
     }
@@ -3824,7 +3824,7 @@ fn detect_challenge_item_picker(items: &[SceneItem], joined: &str) -> Option<Str
         "保存せず",
     ]
     .iter()
-    .any(|&w| joined.contains(&clean_text(w)))
+    .any(|&w| contains_acquire_header(joined, &clean_text(w)))
     {
         return None;
     }
@@ -3874,7 +3874,7 @@ fn detect_support_picker_title(items: &[SceneItem], joined: &str) -> Option<Stri
         || has_setup_wizard_chrome(items, joined)
         || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
             .iter()
-            .any(|&w| joined.contains(&clean_text(w)))
+            .any(|&w| contains_acquire_header(joined, &clean_text(w)))
     {
         return None;
     }
@@ -3923,7 +3923,7 @@ fn detect_memory_picker_title(items: &[SceneItem], joined: &str) -> Option<Strin
         || has_setup_wizard_chrome(items, joined)
         || RENTAL_PICKER_IN_PRODUCE_EXCLUSIONS
             .iter()
-            .any(|&w| joined.contains(&clean_text(w)))
+            .any(|&w| contains_acquire_header(joined, &clean_text(w)))
         || ["メモリー生成", "メモリー獲得", "メモリーにするフォト"]
             .iter()
             .any(|&w| joined.contains(&clean_text(w)))
@@ -4076,9 +4076,30 @@ fn is_produce_complete_view(items: &[SceneItem], joined: &str) -> bool {
     false
 }
 
+/// Return true if `haystack` contains `needle`, rejecting passive ability trigger
+/// toasts where a `...獲得` token is immediately followed by `'時'`
+/// (e.g. `"Pアイテム獲得時、ビジュアル上昇+11"` must never match `"Pアイテム獲得"`).
+fn contains_acquire_header(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    if !needle.ends_with("獲得") {
+        return haystack.contains(needle);
+    }
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let after = start + pos + needle.len();
+        if !haystack[after..].starts_with('時') {
+            return true;
+        }
+        start = after;
+    }
+    false
+}
+
 fn is_acquire_confirm_text(text: &str) -> bool {
     let ct = clean_text(text);
-    if ct.is_empty() || ct.contains("ガイド") || ct.contains("ない") {
+    if ct.is_empty() || ct.contains("ガイド") || ct.contains("ない") || ct.contains("獲得時") {
         return false;
     }
     ct.contains("受け取る") || ct.contains("獲得する") || ct.contains("獲得")
@@ -5354,7 +5375,7 @@ pub fn inspect_produce_screen(
         "選択肢",
     ]
     .iter()
-    .any(|&w| joined.contains(w))
+    .any(|&w| contains_acquire_header(&joined, w))
         || items.iter().any(|e| {
             let ct = clean_text(&e.text);
             let up = ct.to_uppercase();
@@ -5987,7 +6008,7 @@ pub fn inspect_produce_screen(
     const PITEM_PICK_WORDS: &[&str] = &["受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得"];
     let mut pitem_hits: Vec<String> = PITEM_PICK_WORDS
         .iter()
-        .filter(|&&w| joined.contains(&clean_text(w)))
+        .filter(|&&w| contains_acquire_header(&joined, &clean_text(w)))
         .map(|&w| w.to_string())
         .collect();
     if pitem_hits.is_empty()
@@ -6015,7 +6036,7 @@ pub fn inspect_produce_screen(
     ];
     let mut drink_hits: Vec<String> = DRINK_PICK_WORDS
         .iter()
-        .filter(|&&w| joined.contains(&clean_text(w)))
+        .filter(|&&w| contains_acquire_header(&joined, &clean_text(w)))
         .map(|&w| w.to_string())
         .collect();
     if drink_hits.is_empty()
@@ -6063,7 +6084,7 @@ pub fn inspect_produce_screen(
     let mut card_hits: Vec<String> = CARD_PICK_WORDS
         .iter()
         .filter(|&&w| !(dimmed_card_reveal && w == "獲得ガイド"))
-        .filter(|&&w| joined.contains(&clean_text(w)))
+        .filter(|&&w| contains_acquire_header(&joined, &clean_text(w)))
         .map(|&w| w.to_string())
         .collect();
     if card_hits.is_empty()
@@ -8308,7 +8329,8 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
             let cw = clean_text(w);
             for &bi in &bottom_btns {
                 let ct = clean_text(&items[bi].text);
-                if ct.contains(&cw) && !ct.contains("ガイド") && !ct.contains("ない") {
+                if contains_acquire_header(&ct, &cw) && !ct.contains("ガイド") && !ct.contains("ない")
+                {
                     confirm_idx = Some(bi);
                     break 'contains_loop;
                 }
@@ -8317,7 +8339,8 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
     }
     if confirm_idx.is_none() {
         if let Some(cand) = find_any(items, CONFIRM_WORDS, BUTTON_ONLY_KINDS) {
-            if !clean_text(&items[cand].text).contains("ない") {
+            let ct = clean_text(&items[cand].text);
+            if !ct.contains("ない") && !ct.contains("獲得時") {
                 confirm_idx = Some(cand);
             }
         }
@@ -8368,10 +8391,15 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
         all_cands.clone()
     };
 
+    let joined_no_passive_pitem = joined.replace("Pアイテム獲得時", "");
     let explicit_pitem = ["受け取るPアイテム", "Pアイテム選択", "Pアイテム獲得", "Pアイテム"]
         .iter()
-        .any(|&w| joined.contains(w))
-        || matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"]);
+        .any(|&w| joined_no_passive_pitem.contains(w))
+        || matches_receive_pick_prompt(
+            &joined_no_passive_pitem,
+            8,
+            &["Pアイテム", "アイテム", "アイテ"],
+        );
     let explicit_drink = ["Pドリンク", "Pドリン", "ドリンク"]
         .iter()
         .any(|&w| joined.contains(w))

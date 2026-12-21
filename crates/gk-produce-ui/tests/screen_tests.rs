@@ -4082,3 +4082,98 @@ fn test_w13_supply_ssr_card_reveal_with_icon_prefix_and_kana_confusable() {
         assert_eq!(info.acquired_card.as_deref(), Some("輝くキミへ+"), "banner={banner_text}");
     }
 }
+
+#[test]
+fn test_passive_acquire_trigger_toasts_not_misclassified_as_reward_pick() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Exact Run #1 W2 `seq=726` (`scene-229.png`): passive support-card ability toast
+    // `Pアイテム獲得時、ビジュアル 上昇+11（プロデュース中6 回)` during post-reward transition
+    // must NOT be classified as `DrinkPick` (and must not set `is_pitem` or `has_confirm`).
+    let seq_726 = vec![
+        el_state("button", "中間まで 8週", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el("icon", "210", 0.213, 0.1719, 0.1481, 0.1052),
+        el("icon", "192", 0.4333, 0.1719, 0.1481, 0.1052),
+        el("icon", "302", 0.6815, 0.1854, 0.1185, 0.0896),
+        el_state(
+            "button",
+            "Pアイテム獲得時、ビジュアル 上昇+11（プロデュース中6 回)",
+            0.037,
+            0.3417,
+            0.6315,
+            0.0938,
+            "secondary",
+        ),
+        el_state("button", "広", 0.0556, 0.7083, 0.3926, 0.0333, "dim"),
+        el("text", "31/36", 0.4481, 0.05, 0.1537, 0.0292),
+        el("text", "80", 0.5407, 0.0823, 0.0685, 0.0292),
+        el("text", "C", 0.6889, 0.1906, 0.0667, 0.0365),
+        el("text", "/3000", 0.2315, 0.274, 0.1093, 0.0219),
+        el("text", "/3000", 0.4519, 0.274, 0.1093, 0.0219),
+        el("text", "/3000", 0.6667, 0.2729, 0.1204, 0.025),
+        el("text", "……ふふ、明日は筋肉痛で動けないね。", 0.1222, 0.7656, 0.6333, 0.024),
+        el("text", "+'", 0.8889, 0.9333, 0.037, 0.0177),
+    ];
+    let info = inspect_produce_screen(&seq_726, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::Unknown, "info={info:?}");
+    let dp = parse_drink_offers(&seq_726, &cat);
+    assert!(!dp.is_pitem, "dp={dp:?}");
+    assert!(!dp.has_confirm, "dp={dp:?}");
+
+    // Same guard for Pドリンク獲得時 and スキルカード獲得時 toasts with body chrome
+    // (must never classify as `DrinkPick` or `CardPick`).
+    for toast in [
+        "Pアイテム獲得時、ビジュアル 上昇+11（プロデュース中6 回)",
+        "Pドリンク獲得時、ボーカル上昇+7",
+        "スキルカード獲得時、ダンス上昇+5",
+        "メンタルスキルカード獲得 時、 ビジュアル上昇+2",
+    ] {
+        let scene = vec![
+            el_state("button", "中間まで 8週", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+            el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+            el_state("button", toast, 0.037, 0.3417, 0.6315, 0.0938, "secondary"),
+            el_state("button", "広", 0.0556, 0.7083, 0.3926, 0.0333, "dim"),
+            el("text", "31/36", 0.4481, 0.05, 0.1537, 0.0292),
+            el("text", "80", 0.5407, 0.0823, 0.0685, 0.0292),
+        ];
+        let inf = inspect_produce_screen(&scene, &cat, opts);
+        assert_eq!(inf.kind, ScreenKind::Unknown, "toast={toast} inf={inf:?}");
+    }
+
+    // Genuine reward offer headers MUST still classify even when a passive `獲得時` toast coexists.
+    let real_pitem_offer = vec![
+        el("text", "Pアイテム獲得", 0.30, 0.08, 0.40, 0.04),
+        el_state(
+            "button",
+            "Pアイテム獲得時、ビジュアル 上昇+11（プロデュース中6 回)",
+            0.037,
+            0.3417,
+            0.6315,
+            0.0938,
+            "secondary",
+        ),
+        el_state("button", "受け取る", 0.32, 0.83, 0.36, 0.06, "primary"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&real_pitem_offer, &cat, opts),
+        ScreenKind::DrinkPick
+    );
+    let real_drink_offer = vec![
+        el("text", "Pドリンク獲得", 0.30, 0.08, 0.40, 0.04),
+        el_state("button", "Pドリンク獲得時、ボーカル上昇+7", 0.037, 0.3417, 0.6315, 0.0938, "secondary"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&real_drink_offer, &cat, opts),
+        ScreenKind::DrinkPick
+    );
+    let real_card_offer = vec![
+        el("text", "スキルカード獲得", 0.30, 0.08, 0.40, 0.04),
+        el_state("button", "スキルカード獲得時、ダンス上昇+5", 0.037, 0.3417, 0.6315, 0.0938, "secondary"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&real_card_offer, &cat, opts),
+        ScreenKind::CardPick
+    );
+}
