@@ -14,8 +14,8 @@ use crate::state::{
     DIRTY_DELAYED, DIRTY_DISCARD, DIRTY_DRINKS, DIRTY_HAND, DIRTY_HELD, DIRTY_MODS, DIRTY_MULTS,
     DIRTY_PCT, DIRTY_REMOVED, DIRTY_TRIGGERS, DOUBLE_COST_MULT, DRAW_PER_TURN, DelayedEntry,
     FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FULLPOWER_AT, FiredRecord, ForcedChoice,
-    GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN, PctKind,
-    REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
+    GOOD_MULT, HALF_COST_MULT, HAND_MAX, MetaPhase, OptionKey, PERFECT_PER_TURN, PctEntry,
+    PctKind, REST_HEAL, RepeatEntry, State, TURN_BUFF_COUNT, TriggerEntry, TurnBuff, WHIM_COSTS,
     is_debuff_kind, stance_cost_mult, stance_index, stance_score_mult,
 };
 
@@ -883,24 +883,68 @@ pub fn upgrade_inst(s: &mut State, inst: usize) {
     }
 }
 
+const CARD_IMPRESSION_MOD_ALL: &str = "add_card_impression";
+const CARD_IMPRESSION_MOD_INST_PREFIX: &str = "add_card_impression:";
+
+fn add_card_impression_mod(s: &mut State, target: Option<usize>, delta: i32, dirty: &mut u16) {
+    if delta == 0 {
+        return;
+    }
+    *dirty |= DIRTY_PCT;
+    if let Some(inst) = target {
+        let key = format!("{CARD_IMPRESSION_MOD_INST_PREFIX}{inst}");
+        for e in &mut s.pct {
+            if let PctKind::Other(ref k) = e.kind {
+                if k == &key {
+                    e.value += delta as f64;
+                    return;
+                }
+            }
+        }
+        s.pct.push(PctEntry {
+            kind: PctKind::Other(key),
+            value: delta as f64,
+            turns: None,
+            fresh: false,
+        });
+    } else {
+        for e in &mut s.pct {
+            if let PctKind::Other(ref k) = e.kind {
+                if k == CARD_IMPRESSION_MOD_ALL {
+                    e.value += delta as f64;
+                    return;
+                }
+            }
+        }
+        s.pct.push(PctEntry {
+            kind: PctKind::Other(CARD_IMPRESSION_MOD_ALL.to_string()),
+            value: delta as f64,
+            turns: None,
+            fresh: false,
+        });
+    }
+}
+
 fn apply_card_mod(s: &mut State, inst: usize, field: &str, delta: i32, dirty: &mut u16) {
-    let m = &mut s.mods[inst];
     match field {
         "param" => {
-            m.param += delta;
+            s.mods[inst].param += delta;
             *dirty |= DIRTY_MODS;
         }
         "times" => {
-            m.times += delta;
+            s.mods[inst].times += delta;
             *dirty |= DIRTY_MODS;
         }
         "cost" | "stamina_cost" => {
-            m.cost += delta;
+            s.mods[inst].cost += delta;
             *dirty |= DIRTY_MODS;
         }
         "genki" => {
-            m.genki += delta;
+            s.mods[inst].genki += delta;
             *dirty |= DIRTY_MODS;
+        }
+        "impression" => {
+            add_card_impression_mod(s, Some(inst), delta, dirty);
         }
         other => {
             s.record_skip(&format!("CardMod:{other}"));
@@ -1672,12 +1716,29 @@ fn apply_gain<R: ExamRng>(
             if !s.pct.is_empty() {
                 let mut gain_pct = 0.0;
                 let mut add_val = 0.0;
+                let mut card_imp_mod = 0.0;
+                let check_card_imp =
+                    res == Resource::Impression && !fixed && direct && inst.is_some();
                 for e in &s.pct {
                     match e.kind {
                         PctKind::Gain(r) if r == res => gain_pct += e.value,
                         PctKind::Add(r) if r == res => add_val += e.value,
+                        PctKind::Other(ref name) if check_card_imp => {
+                            if name == CARD_IMPRESSION_MOD_ALL {
+                                card_imp_mod += e.value;
+                            } else if let Some(rest) =
+                                name.strip_prefix(CARD_IMPRESSION_MOD_INST_PREFIX)
+                            {
+                                if rest.parse::<usize>().ok() == inst {
+                                    card_imp_mod += e.value;
+                                }
+                            }
+                        }
                         _ => {}
                     }
+                }
+                if card_imp_mod != 0.0 {
+                    amt = (amt + card_imp_mod).max(0.0);
                 }
                 if gain_pct != 0.0 || add_val != 0.0 {
                     amt = amt * (1.0 + gain_pct / 100.0) + add_val;
@@ -2249,9 +2310,13 @@ fn run_effects_inner<R: ExamRng>(
                 }
             }
             Effect::CardMod(cm) => {
-                let targets = scope_instances(s, &cm.scope, inst);
-                for target in targets {
-                    apply_card_mod(s, target, &cm.field, cm.delta, dirty);
+                if cm.field == "impression" && cm.scope == "all" {
+                    add_card_impression_mod(s, None, cm.delta, dirty);
+                } else {
+                    let targets = scope_instances(s, &cm.scope, inst);
+                    for target in targets {
+                        apply_card_mod(s, target, &cm.field, cm.delta, dirty);
+                    }
                 }
             }
             Effect::Zone {
