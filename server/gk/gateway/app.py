@@ -36,6 +36,8 @@ log = logging.getLogger("gk.gateway")
 
 WEB_DIST = CONFIG.root / "web" / "dist"
 LOOPBACK = {"127.0.0.1", "::1"}
+WS_PING_INTERVAL = 30.0
+WS_PING_TIMEOUT = 60.0
 
 
 def _clear(q: asyncio.Queue) -> None:
@@ -164,22 +166,35 @@ class Hub:
         self.last_exam_live: dict | None = None  # the latest exam-live message (a real battle's assist feed)
         self.last_produce: dict | None = None  # the latest produce live telemetry snapshot from gk-actions
 
+    RPC_SEND_TIMEOUT = 2.0  # drop a stalled browser /ws/rpc socket instead of blocking bus forwarding
+    LAYER_SEND_TIMEOUT = 5.0  # bound loopback layer writes so one wedged layer cannot stall another
+
+    async def _send_browser(self, ws: WebSocket, text: str) -> WebSocket | None:
+        try:
+            await asyncio.wait_for(ws.send_text(text), timeout=self.RPC_SEND_TIMEOUT)
+            return None
+        except Exception:
+            return ws
+
     async def to_browsers(self, text: str) -> None:
-        dead = []
-        for ws in list(self.rpc):
-            try:
-                await ws.send_text(text)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.rpc.discard(ws)
+        clients = list(self.rpc)
+        if not clients:
+            return
+        results = await asyncio.gather(*(self._send_browser(ws, text) for ws in clients))
+        for ws in results:
+            if ws is not None:
+                self.rpc.discard(ws)
+                try:
+                    await asyncio.wait_for(ws.close(code=1011), timeout=0.5)
+                except Exception:
+                    pass
 
     async def to_layer(self, role: str, text: str) -> bool:
         ws = self.layers.get(role)
         if ws is None:
             return False
         try:
-            await ws.send_text(text)
+            await asyncio.wait_for(ws.send_text(text), timeout=self.LAYER_SEND_TIMEOUT)
             return True
         except Exception:
             return False
@@ -923,7 +938,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     log.info("gateway on http://%s:%d", CONFIG.gateway_host, CONFIG.gateway_port)
     uvicorn.run(app, host=CONFIG.gateway_host, port=CONFIG.gateway_port, log_level="warning",
-                ws_max_size=64 * 1024 * 1024, ws_per_message_deflate=False)
+                ws_max_size=64 * 1024 * 1024, ws_per_message_deflate=False,
+                ws_ping_interval=WS_PING_INTERVAL, ws_ping_timeout=WS_PING_TIMEOUT)
 
 
 if __name__ == "__main__":

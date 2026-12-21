@@ -43,6 +43,8 @@ BLANK_WAIT_CAP_S = 1.5  # seconds; max local wait on pure black/white transition
 DEFAULT_TAP_RING_DELAY_S = 0.05  # seconds; brief console tap-ring delay (override via GK_TAP_RING_DELAY)
 SCENE_PREDICATE_RETRY_S = 0.15  # seconds before re-requesting a read after a fresh scene fails `want`
 WAIT = 12.0  # seconds a step waits for the screen it expects
+BUS_PING_INTERVAL = 30.0  # seconds between client keepalive pings on loopback /ws/bus
+BUS_PING_TIMEOUT = 60.0  # tolerate heavy local CPU bursts without spurious 1011 disconnects
 
 
 def is_blank_transition_frame(frame: np.ndarray | None) -> bool:
@@ -1042,6 +1044,7 @@ class Actions:
         self.view: View | None = None
         self.scene_raw: dict = {}  # the latest scene as sent (tile names, scores), for procedures that need it
         self.scene_event = asyncio.Event()
+        self._read_pending = False
         self.hints: dict[str, str] = {}
         self.current: Run | None = None
         self.game: dict = {}  # the game host's latest game status: state, pid
@@ -1068,12 +1071,21 @@ class Actions:
     async def run(self) -> None:
         while True:
             try:
-                async with websockets.connect(f"{self.cfg.bus_url}?role=actions", compression=None,
-                                              max_size=None) as ws:
+                async with websockets.connect(
+                    f"{self.cfg.bus_url}?role=actions",
+                    compression=None,
+                    max_size=None,
+                    ping_interval=BUS_PING_INTERVAL,
+                    ping_timeout=BUS_PING_TIMEOUT,
+                ) as ws:
                     self.ws = ws
                     log.info("connected to gateway")
                     await self.publish_catalogue()
                     await self.publish_queue()
+                    if self.current is not None and self._is_busy():
+                        await self.publish_run(self.current)
+                        if self._read_pending:
+                            await self.request_read()
                     async for raw in ws:
                         if isinstance(raw, str):
                             await self._on(json.loads(raw))
@@ -1083,15 +1095,24 @@ class Actions:
             await asyncio.sleep(1)
 
     async def send(self, text: str) -> bool:
-        if self.ws:
-            await self.ws.send(text)
+        ws = self.ws
+        if ws is None:
+            return False
+        try:
+            await ws.send(text)
             return True
-        return False
+        except (OSError, websockets.WebSocketException) as e:
+            log.warning("bus send failed: %s", e)
+            if self.ws is ws:
+                self.ws = None
+            return False
 
-    async def request_read(self) -> None:
+    async def request_read(self) -> bool:
         recorder = getattr(self.current, "produce_evidence", None)
         request = recorder.request() if recorder else None
-        await self.send(envelope("perceive", {"produce_evidence": request} if request else {}))
+        sent = await self.send(envelope("perceive", {"produce_evidence": request} if request else {}))
+        self._read_pending = not sent
+        return sent
 
     def catalogue(self) -> list[dict]:
         """The procedures as the console lists them. Each param's `options` are read from the data dir now,
@@ -1190,6 +1211,7 @@ class Actions:
                 r.abort = f"the game {self.game.get('state', 'stopped')} during the run"
                 self.task.cancel()
         elif topic == "scene":
+            self._read_pending = False
             self.view = View.parse(p)
             self.scene_raw = p
             self.scene_event.set()

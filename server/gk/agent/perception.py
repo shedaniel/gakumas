@@ -36,6 +36,8 @@ RESTLESS = 3.0  # seconds a screen may stay unreadable before it is read anyway:
 FORCE_RESTLESS = 1.5  # shorter restless cap when an action explicitly requested `perceive`
 CHANGED = 2.5  # change from the last read frame that makes it worth reading again
 REREAD_AFTER = 15.0  # seconds; timers and badges change without the picture moving much
+BUS_PING_INTERVAL = 30.0  # seconds between client keepalive pings on loopback /ws/bus
+BUS_PING_TIMEOUT = 60.0  # tolerate local OCR bursts without spurious 1011 disconnects
 
 
 def thumb(bgr: np.ndarray) -> np.ndarray:
@@ -100,8 +102,13 @@ class Perception:
         asyncio.create_task(self._watch())
         while True:
             try:
-                async with websockets.connect(f"{self.cfg.bus_url}?role=perception", compression=None,
-                                              max_size=None) as ws:
+                async with websockets.connect(
+                    f"{self.cfg.bus_url}?role=perception",
+                    compression=None,
+                    max_size=None,
+                    ping_interval=BUS_PING_INTERVAL,
+                    ping_timeout=BUS_PING_TIMEOUT,
+                ) as ws:
                     self.ws = ws
                     log.info("connected to gateway")
                     async for raw in ws:
