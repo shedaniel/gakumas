@@ -203,8 +203,10 @@ def receipt_lines(view):
     after_el = _only(view, "実行後")
     arrow_el = _only(view, "→")
     execute_el = _only(view, "実行する")
+    preview_bottom = _preview_row_top(view)
+    if preview_bottom is None and execute_el is not None:
+        preview_bottom = execute_el.box[1]
     if after_el is not None and execute_el is not None:
-        preview_bottom = arrow_el.box[1] if arrow_el is not None else execute_el.box[1]
         for e in view.elements:
             t = norm(e.text)
             if (e.kind == "icon" and not e.state and e.box[0] >= right
@@ -350,25 +352,29 @@ def receipt_lines(view):
         if (target := ocr_norm.match_canonical(first.text, effects)) and supply.effect_matches(first.text, target):
             edits[id(first)] = [replace(first, text=target)]
             continue
-        # Drop a tiny 1-char non-numeric OCR misread of an inline stat pictogram
-        # (e.g. 'の' from the thumbs-up diamond) sitting directly left of a complete
-        # catalogued effect line on the same visual baseline.
-        if (len(joined) == 1 and not joined.isdigit() and joined not in ("+", "-", "−")
-                and first.box[2] < 0.48 * tile.box[2] and first.box[3] < 0.48 * tile.box[3]):
+        # Drop a tiny 1-char OCR misread of an inline stat pictogram
+        # (e.g. 'の' or '6' from the thumbs-up diamond) sitting directly left of a
+        # catalogued effect line (or the start of a wrapped catalogued effect line)
+        # on the same visual baseline.
+        if (len(joined) == 1 and joined not in ("+", "-", "−", "0")
+                and first.box[2] < 0.48 * tile.box[2] and first.box[3] < 0.48 * tile.box[3]
+                and (preview_bottom is None or first.centre[1] < preview_bottom)):
+            def _starts_catalog_effect(peer_text: str) -> bool:
+                if peer_text in effects:
+                    return True
+                cand = ocr_norm.match_canonical(peer_text, effects)
+                if cand and supply.effect_matches(peer_text, cand):
+                    return True
+                return len(peer_text) >= 2 and any(eff.startswith(peer_text) for eff in effects)
+
             if any(
                 id(peer) not in edits
                 and peer is not first
                 and abs(peer.centre[1] - first.centre[1]) <= max(first.box[3], peer.box[3]) / 2
                 and first.centre[0] < peer.centre[0]
                 and -0.35 * first.box[2] <= peer.box[0] - (first.box[0] + first.box[2]) <= 1.2 * first.box[2]
-                and (
-                    (pn := norm(peer.text)) in effects
-                    or (
-                        (cand := ocr_norm.match_canonical(peer.text, effects))
-                        and supply.effect_matches(peer.text, cand)
-                    )
-                )
-                and joined + pn not in effects
+                and _starts_catalog_effect(pn := norm(peer.text))
+                and not any(eff.startswith(joined + pn) for eff in effects)
                 for peer in fragments
             ):
                 edits[id(first)] = []
@@ -628,7 +634,7 @@ def verify(view, state, option, frame):
     )
     hud_balances = [norm(e.text) for e in _above_header_balance_cands(view, header)]
     if (fees != [str(cost)] or not valid_projection
-            or hud_balances != [str(state.p_points)]
+            or (hud_balances and hud_balances != [str(state.p_points)])
             or [norm(from_el.text), norm(to_el.text)] != [str(state.p_points), str(state.p_points-cost)]):
         return None
     cancel = [e for e in view.all("button") if norm(e.text) in ("メキャンセル", "キャンセル", "Xキャンセル", "×キャンセル")
@@ -798,7 +804,7 @@ def _incomplete_debit(view, state=None):
         if title_el is None or execute_el is None or _balance_row(view, title_el, execute_el) is None:
             return True
     cands = _above_header_balance_cands(view, header_el)
-    if not (len(cands) == 1 and norm(cands[0].text).isdigit()):
+    if cands and not (len(cands) == 1 and norm(cands[0].text).isdigit()):
         return True
     return False
 

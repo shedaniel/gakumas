@@ -1598,3 +1598,122 @@ fn masterdata_fuzz_all_provable_cards_under_ocr_perturbations() {
         "masterdata_fuzz: cards_checked={cards_checked}, transitions_checked={transitions_checked}, negative_checks={negative_checks}"
     );
 }
+
+#[test]
+fn w9_otomegokoro_missing_blurred_hud_balance_and_split_balance_row() {
+    // Live W9 特別指導 modal (`20261221-201058`): blurred top HUD balance `75` dropped by OCR,
+    // `75 -> 5` split into two horizontally adjacent buttons without `→`, wrapped effect line,
+    // blurred `-70` header button, and top-center `P` glyph.
+    let cat = catalog();
+    let Some(entry) = cat.get("オトメゴコロ+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "オトメゴコロ+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0],
+        next: vec![0, 1],
+        option: "好印象+".into(),
+        cost: 70,
+        balance: 75,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+    let items = vec![
+        SceneItem::with_box("button", "-70", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "32/36", [0.45, 0.051, 0.1463, 0.0302]),
+        SceneItem::with_box("text", "P", [0.413, 0.0948, 0.0241, 0.0135]),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8204, 0.0208],
+        ),
+        SceneItem::with_box("text", "好印象+", [0.4315, 0.2792, 0.1352, 0.026]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("tile", "オトメゴコロ", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("text", "オトメゴコロ+", [0.2944, 0.4042, 0.2648, 0.025]),
+        SceneItem::with_box("icon", "@", [0.3685, 0.424, 0.0981, 0.0854]),
+        SceneItem::with_box("text", "やる気消費3", [0.3593, 0.4292, 0.1981, 0.025]),
+        SceneItem::with_box("text", "好印象+7", [0.4167, 0.4552, 0.163, 0.0281]),
+        SceneItem::with_box(
+            "text",
+            "スキルカード使用数追加+1",
+            [0.4148, 0.4875, 0.4278, 0.0208],
+        ),
+        SceneItem::with_box(
+            "text",
+            "好印象が10以上の場合、",
+            [0.4185, 0.5125, 0.3722, 0.0271],
+        ),
+        SceneItem::with_box("text", "好", [0.8648, 0.5125, 0.0481, 0.0271]),
+        SceneItem::with_box("text", "印象+4", [0.287, 0.5396, 0.1296, 0.0292]),
+        SceneItem::with_box("text", "重複不可", [0.2926, 0.5698, 0.1426, 0.025]),
+        SceneItem::with_box("button", "75", [0.0741, 0.6604, 0.4963, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "5", [0.5704, 0.6604, 0.3556, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メ二ュ>設定」からいつでも変更できます。",
+            [0.1852, 0.8094, 0.6296, 0.025],
+        ),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+    ];
+
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Also passes when `P` is dropped along with the blurred HUD balance.
+    let mut no_p = items.clone();
+    no_p.retain(|i| i.text != "P");
+    assert!(check_training_tap(&no_p, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 1: wrong arithmetic `75 -> 0` must be blocked.
+    let mut wrong_after = items.clone();
+    wrong_after
+        .iter_mut()
+        .find(|i| i.kind == "button" && i.text == "5")
+        .unwrap()
+        .text = "0".into();
+    assert!(!check_training_tap(&wrong_after, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 2: wrong card must be blocked.
+    let mut wrong_card = items.clone();
+    wrong_card
+        .iter_mut()
+        .find(|i| i.kind == "tile")
+        .unwrap()
+        .text = "楽観的".into();
+    assert!(!check_training_tap(&wrong_card, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 3: conflicting blurred HUD balance `80` above header must be blocked.
+    let mut wrong_hud = items.clone();
+    wrong_hud.push(SceneItem::with_box(
+        "text",
+        "80",
+        [0.5333, 0.0708, 0.0778, 0.0333],
+    ));
+    assert!(!check_training_tap(&wrong_hud, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 4: stray `P` inside the modal body must be blocked when HUD balance is missing.
+    let mut stray_p = no_p.clone();
+    stray_p.push(SceneItem::with_box(
+        "text",
+        "P",
+        [0.413, 0.30, 0.0241, 0.0135],
+    ));
+    assert!(!check_training_tap(&stray_p, "実行する", &r, &cat, &quote).allowed);
+}

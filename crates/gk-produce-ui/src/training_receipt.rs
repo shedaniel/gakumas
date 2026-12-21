@@ -403,8 +403,12 @@ pub(crate) fn verified(
     };
     balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
     other.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
-    let [(hud, balance), (fee, cost)] = other[..] else {
-        return false;
+    let (hud_opt, balance, fee, cost) = match other[..] {
+        [(hud, balance), (fee, cost)] => (Some(hud), balance, fee, cost),
+        // The dimmed/blurred top HUD balance behind the modal can drop completely in 1x OCR;
+        // the unblurred modal still proves cost, from == quote.balance, and from - to == cost.
+        [(fee, cost)] if fee.centre()[1] > payment.centre()[1] => (None, quote.balance, fee, cost),
+        _ => return false,
     };
     let [(before, from), (after, to)] = balances[..] else {
         return false;
@@ -427,7 +431,6 @@ pub(crate) fn verified(
             && (-0.02..=0.02).contains(&gap);
         (by.min(ay), (before.centre()[1] + after.centre()[1]) / 2.0, ok)
     };
-    let ordered_top = [hud, header, payment];
     let ordered_bot = [
         fee.centre()[1],
         result.centre()[1],
@@ -435,9 +438,8 @@ pub(crate) fn verified(
         row_cy,
         confirm.centre()[1],
     ];
-    if !(ordered_top
-        .windows(2)
-        .all(|p| p[0].centre()[1] < p[1].centre()[1])
+    if !(header.centre()[1] < payment.centre()[1]
+        && hud_opt.is_none_or(|hud| hud.centre()[1] < header.centre()[1])
         && payment.centre()[1] < opt_top_cy
         && opt_top_cy <= opt_bot_cy
         && opt_bot_cy < fee.centre()[1]
@@ -445,20 +447,29 @@ pub(crate) fn verified(
         && confirm.state == "primary"
         && cancel.state == "secondary"
         && currency.is_none_or(|p| {
-            if aligned(hud, p) && p.centre()[0] < hud.centre()[0] {
-                return true;
-            }
-            // A segmented HUD background can group the P glyph with the HP row.
-            // It must sit between the signed projection and the actual balance.
             let [x, y, w, h] = p.box_or_default();
-            !projection_has_p
-                && projection.is_some_and(|fee| {
-                    let [fx, _, fw, _] = fee.box_or_default();
-                    (fx + fw - x).abs() < w * 0.1 && aligned(fee, p)
-                }) && x + w < hud.box_or_default()[0]
-                && w < hud.box_or_default()[2]
-                && (f64::from(y)..=f64::from(y + h)).contains(&hud.centre()[1])
-                && y + h < header.box_or_default()[1]
+            if let Some(hud) = hud_opt {
+                if aligned(hud, p) && p.centre()[0] < hud.centre()[0] {
+                    return true;
+                }
+                // A segmented HUD background can group the P glyph with the HP row.
+                // It must sit between the signed projection and the actual balance.
+                !projection_has_p
+                    && projection.is_some_and(|fee| {
+                        let [fx, _, fw, _] = fee.box_or_default();
+                        (fx + fw - x).abs() < w * 0.1 && aligned(fee, p)
+                    }) && x + w < hud.box_or_default()[0]
+                    && w < hud.box_or_default()[2]
+                    && (f64::from(y)..=f64::from(y + h)).contains(&hud.centre()[1])
+                    && y + h < header.box_or_default()[1]
+            } else {
+                // When the blurred HUD balance next to `P` was dropped by OCR, `P` must still
+                // sit in the top-center HUD band strictly above the modal header.
+                y + h < header.box_or_default()[1]
+                    && (0.28..=0.72).contains(&p.centre()[0])
+                    && w < 0.10
+                    && h < 0.08
+            }
         })
         && cancel.centre()[0] < confirm.centre()[0]
         && aligned(confirm, cancel)

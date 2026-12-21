@@ -1759,3 +1759,132 @@ def test_w17_kirameki_wrapped_option_confusable_and_mutations_block(monkeypatch)
         st.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+
+def test_w9_otomegokoro_missing_hud_balance_and_digit_pictogram_receipt(monkeypatch):
+    """Live regression (20261221-201058 W9 特別指導): blurred HUD balance `75` dropped by OCR,
+    `75 -> 5` split into two adjacent buttons without `→`, wrapped effect line (`好印象が10以上の場合、` + `好` + `印象+4`),
+    and inline stat diamond OCR'd as `'6'` left of the wrapped effect line."""
+    import asyncio
+    from dataclasses import replace
+    from gk.agent import produce_guard, training, training_debit as debit
+    from gk.config import CONFIG
+
+    monkeypatch.setattr(training, "tile_evidence", lambda frame, tile: (True, False))
+
+    elements = [
+        {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70", "state": "secondary"},
+        {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+        {"kind": "text", "box": [0.4315, 0.2792, 0.1352, 0.026], "text": "好印象+"},
+        {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "70"},
+        {"kind": "icon", "box": [0.3685, 0.424, 0.0981, 0.0854], "text": "@"},
+        {"kind": "button", "box": [0.0741, 0.6604, 0.4963, 0.075], "text": "75", "state": "secondary"},
+        {"kind": "button", "box": [0.5704, 0.6604, 0.3556, 0.075], "text": "5", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.45, 0.051, 0.1463, 0.0302], "text": "32/36"},
+        {"kind": "text", "box": [0.413, 0.0948, 0.0241, 0.0135], "text": "P"},
+        {"kind": "text", "box": [0.0852, 0.2188, 0.8204, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+        {"kind": "text", "box": [0.2944, 0.4042, 0.2648, 0.025], "text": "オトメゴコロ+"},
+        {"kind": "text", "box": [0.3593, 0.4292, 0.1981, 0.025], "text": "やる気消費3"},
+        {"kind": "text", "box": [0.3704, 0.4573, 0.0593, 0.025], "text": "の"},
+        {"kind": "text", "box": [0.4167, 0.4552, 0.163, 0.0281], "text": "好印象+7"},
+        {"kind": "text", "box": [0.4148, 0.4875, 0.4278, 0.0208], "text": "スキルカード使用数追加+1"},
+        {"kind": "text", "box": [0.3593, 0.499, 0.0759, 0.0469], "text": "6"},
+        {"kind": "text", "box": [0.4185, 0.5125, 0.3722, 0.0271], "text": "好印象が10以上の場合、"},
+        {"kind": "text", "box": [0.8648, 0.5125, 0.0481, 0.0271], "text": "好"},
+        {"kind": "text", "box": [0.287, 0.5396, 0.1296, 0.0292], "text": "印象+4"},
+        {"kind": "text", "box": [0.2926, 0.5698, 0.1426, 0.025], "text": "重複不可"},
+        {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "box": [0.1852, 0.8094, 0.6296, 0.025], "text": "「メ二ュ>設定」からいつでも変更できます。"},
+        {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+        {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "text": "オトメゴコロ", "class": "card", "state": ""},
+    ]
+    view = p._as_view({"ts": 1797884062.0818152, "elements": elements})
+    st = p.ProduceState(
+        run_id="w9-otomegokoro-missing-hud",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=75,
+        deck=["オトメゴコロ+"],
+        prior_history=[
+            {
+                "week": 9,
+                "screen": "week_schedule",
+                "dry_run": False,
+                "planned_tap": {"label": "特別指導", "point": [0.2, 0.6]},
+                "recommendation": {"kind": "special_guidance"},
+            },
+            {
+                "week": 9,
+                "screen": "consult",
+                "dry_run": False,
+                "p_points": 75,
+                "planned_tap": {"label": "実行する", "point": [0.69, 0.85]},
+                "recommendation": {"best": {"kind": "tap_customize_confirm", "target": "オトメゴコロ+", "option": "好印象+", "cost": 70}},
+            },
+        ],
+    )
+    st.campaign_origin = "w9-otomegokoro-missing-hud"
+    st.tokubetsu_target_card = "オトメゴコロ+"
+    st.tokubetsu_selected_slot = [6, 6]
+
+    step = next(s for s in p._training_steps("オトメゴコロ+", st) if s["option_label"] == "好印象+")
+    assert step["cost"] == 70 and step["record"]["pick_counts"] == [0, 1]
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    # Positive: not incomplete, verifies cleanly, and Rust guard allows `実行する`.
+    assert debit._incomplete_debit(view, st) is False
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    reason = "confirm verified training at 70P オトメゴコロ+ 好印象+ 0,1"
+    guard = produce_guard.ProduceGuard()
+    st.training_execution = (view.ts, btn.centre, reason)
+    dec = guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # Positive: plan() with fresh authorization plans `実行する` cleanly.
+    class _FakeRun:
+        async def frame(self):
+            return object()
+
+    st.training_authorization = (view.ts, btn.centre)
+    rep = asyncio.run(debit.plan(_FakeRun(), view, st, {"parsed": {}}))
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert rep["planned_tap"]["reason"] == reason
+
+    # Negative 1: missing authorization / prior confirm history emits wait_training_grid, never blind confirm.
+    st.training_authorization = None
+    rep_unauth = asyncio.run(debit.plan(_FakeRun(), view, st, {"parsed": {}}))
+    assert rep_unauth["planned_tap"] is None
+    assert rep_unauth["recommendation"]["best"]["kind"] == "wait_training_grid"
+
+    # Negative 2: 75 -> 0 wrong arithmetic, wrong card, wrong HUD balance all blocked.
+    mutations = [
+        ("wrong_after_balance_0", lambda els: [replace(e, text="0") if e.kind == "button" and e.text == "5" else e for e in els]),
+        ("wrong_card", lambda els: [replace(e, text="楽観的") if e.tile_class == "card" else e for e in els]),
+        ("wrong_hud_balance", lambda els: [*els, p.El("text", (0.5333, 0.0708, 0.0778, 0.0333), "80")]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view, elements=mut(view.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+    # Negative 3: missing prior confirmed visit history is blocked.
+    st_no_hist = replace(st, prior_history=[], history=[])
+    assert debit.verify(view, st_no_hist, step, object()) is None
+    st_no_hist.training_execution = (view.ts, btn.centre, reason)
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(view, btn.text, reason, btn.centre, st_no_hist, CONFIG.data)
