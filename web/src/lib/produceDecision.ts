@@ -165,6 +165,7 @@ export type Comparison = {
   subject?: DecisionSubject;
   metric: "priority" | "gain" | "battle" | "lesson";
   rows: Option[];
+  terminal?: boolean;
   lowestOffer?: boolean;
   eventAction?: string;
   reason?: string | null;
@@ -173,6 +174,321 @@ export type Comparison = {
   pending?: boolean;
   forecast?: DrinkForecast;
 };
+
+const activityLabels: Record<string, string> = {
+  rest: "休む",
+  consult: "相談",
+  class: "授業",
+  outing: "おでかけ",
+  allowance: "活動支給",
+  oikomi: "追い込みレッスン",
+  training: "特別指導",
+};
+
+const activitySubjects: Record<string, DecisionSubject> = {
+  rest: "rest",
+  consult: "consult",
+  class: "class",
+  outing: "outing",
+  allowance: "allowance",
+  oikomi: "lesson",
+};
+
+type TerminalReport = {
+  best_index: number;
+  choices: Fields[];
+  ranked: Fields[];
+};
+
+function extractTerminalReport(ev: ProduceEvent): TerminalReport | null {
+  const candidates = [
+    object(ev.terminal),
+    object(object(ev.parsed)?.terminal),
+    object(object(ev.training)?.terminal),
+    object(object(ev.recommendation)?.shop_forecast),
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const choices = Array.isArray(raw.choices) ? raw.choices.map(object).filter((c): c is Fields => c !== null) : [];
+    const ranked = Array.isArray(raw.ranked) ? raw.ranked.map(object).filter((r): r is Fields => r !== null) : [];
+    if (!choices.length || !ranked.length) continue;
+    const validRanked = ranked.filter(r => {
+      const idx = num(r.index);
+      return idx != null && Number.isInteger(idx) && idx >= 0 && idx < choices.length
+        && num(r.mean_grade) != null && num(r.delta_vs_base) != null;
+    });
+    if (!validRanked.length) continue;
+    const bestRaw = num(raw.best_index);
+    const best_index = bestRaw != null && Number.isInteger(bestRaw) && bestRaw >= 0 && bestRaw < choices.length
+      ? bestRaw : Number(validRanked[0].index);
+    return { best_index, choices, ranked: validRanked };
+  }
+  return null;
+}
+
+function saveLabelFor(screen: string | null | undefined): string {
+  if (screen === "card_pick" || screen === "drink_pick") return "スキップ";
+  if (screen === "change_pick" || screen === "upgrade_pick" || screen === "delete_pick") return "温存 / キャンセル";
+  if (screen === "consult") return "温存";
+  return "スキップ";
+}
+
+function summarizeEventSpec(choice: Fields): string | null {
+  const parts: string[] = [];
+  const stats = Array.isArray(choice.stats) ? choice.stats : null;
+  if (stats && stats.length === 3) {
+    const names = ["Vo", "Da", "Vi"];
+    for (let i = 0; i < 3; i++) {
+      const v = num(stats[i]);
+      if (v) parts.push(`${names[i]}${v > 0 ? "+" : ""}${v}`);
+    }
+  }
+  const hp = num(choice.hp);
+  if (hp) parts.push(`体力${hp > 0 ? "+" : ""}${hp}`);
+  const pct = num(choice.stamina_pct);
+  if (pct && pct > 0) parts.push(`体力+${pct}%`);
+  const pts = num(choice.points);
+  if (pts) parts.push(`P${pts > 0 ? "+" : ""}${pts}`);
+  if (choice.add_random_card) parts.push("カード獲得");
+  if (choice.add_random_drink) parts.push(choice.drink_sr_plus ? "ドリンク(SR+)" : "ドリンク獲得");
+  if (choice.card_change) parts.push("カードチェンジ");
+  if (choice.add_trouble) parts.push("トラブル");
+  return parts.length ? parts.join(" · ") : null;
+}
+
+function terminalComparison(ev: ProduceEvent, report: TerminalReport): Comparison | null {
+  const rec = object(ev.recommendation);
+  const screen = ev.screen;
+  const best = object(rec?.best);
+  const key = rec ? pickKeys.find(k => k in rec) : undefined;
+  const event = screen === "event_choice";
+  const rolling = rec?.action === "reroll_offer";
+  const waiting = str(rec?.action)?.startsWith("wait_") || str(rec?.kind)?.startsWith("wait_");
+  const recRanked = Array.isArray(rec?.ranked) ? rec.ranked.map(object).filter((r): r is Fields => r !== null) : [];
+  const recOptions = Array.isArray(rec?.options) ? rec.options.map(object).filter((r): r is Fields => r !== null) : [];
+  const shopContext = screen === "consult";
+
+  const rows: Option[] = [];
+  const rowIndices: number[] = [];
+
+  for (const r of report.ranked) {
+    const idx = Number(r.index);
+    const choice = report.choices[idx];
+    const kind = str(choice.kind) ?? "unknown";
+    const mean = num(r.mean_grade);
+    const value = num(r.delta_vs_base);
+    if (mean == null || value == null) continue;
+    const rawSe = num(r.paired_se_vs_base);
+    const se = rawSe != null && rawSe >= 0 ? rawSe : null;
+    const price = num(choice.price);
+    const eliminated = r.eliminated === true;
+    const seeds = num(r.seeds_evaluated);
+
+    let subject: DecisionSubject | undefined;
+    let label = "";
+    let matches = false;
+    let extraDetail: string | null = null;
+
+    if (kind === "reroll") {
+      subject = "reroll";
+      label = "再抽選";
+      if (str(choice.family)) extraDetail = str(choice.family);
+      matches = rolling;
+    } else if (kind === "save") {
+      subject = "skip";
+      label = saveLabelFor(screen);
+      if (shopContext) {
+        matches = kindOf(best ?? {}) === "exit" || rec?.action === "exit";
+      } else if (key && rec) {
+        matches = !rolling && (rec[key] === null || Boolean(str(rec.action)?.startsWith("cancel_")));
+      }
+    } else if (kind === "card") {
+      const name = str(choice.name)?.replaceAll("＋", "+") ?? "カード";
+      subject = { kind: "card", name };
+      label = shopContext ? "購入 " + name : name;
+      if (shopContext) {
+        matches = kindOf(best ?? {}) === "buy_card" && str(best?.target)?.replaceAll("＋", "+") === name;
+      } else {
+        matches = !rolling && !!key && str(rec?.[key])?.replaceAll("＋", "+") === name;
+      }
+    } else if (kind === "drink") {
+      const name = str(choice.name)?.replaceAll("＋", "+") ?? "ドリンク";
+      const slotIdx = num(choice.index);
+      const matchedRec = slotIdx != null
+        ? recRanked.find(rr => str(rr.candidate)?.replaceAll("＋", "+") === name && num(rr.replace_slot) === slotIdx)
+        : undefined;
+      const replaced = str(choice.replaced) ?? str(matchedRec?.replaced);
+      subject = { kind: "drink", name };
+      if (shopContext) {
+        label = "購入 " + name;
+        matches = kindOf(best ?? {}) === "buy_drink" && str(best?.target)?.replaceAll("＋", "+") === name;
+      } else {
+        label = slotIdx != null
+          ? `${name} · ${replaced ? replaced + "と入替" : "枠" + (slotIdx + 1) + "と入替"}`
+          : name;
+        matches = !rolling && !!key && str(rec?.[key])?.replaceAll("＋", "+") === name &&
+          (!("replace_slot" in (rec ?? {})) || num(rec?.replace_slot) === slotIdx);
+      }
+    } else if (kind === "item") {
+      const name = str(choice.name)?.replaceAll("＋", "+") ?? "Pアイテム";
+      subject = { kind: "item", name };
+      label = name;
+      matches = !rolling && !!key && str(rec?.[key])?.replaceAll("＋", "+") === name;
+    } else if (kind === "change" || kind === "upgrade" || kind === "delete") {
+      const optTarget = idx < recOptions.length ? str(recOptions[idx]?.target) : null;
+      const name = (str(choice.card_name) ?? str(choice.name) ?? str(choice.card) ?? optTarget)?.replaceAll("＋", "+") ?? null;
+      const prefix = kind === "upgrade" ? "強化 " : kind === "delete" ? "削除 " : "チェンジ ";
+      if (name) subject = { kind: "card", name };
+      const fallbackId = num(choice.index) != null ? `#${Number(choice.index) + 1}` : "";
+      label = shopContext
+        ? `${prefix}${name ?? fallbackId}`.trim()
+        : (name ?? `${prefix}${fallbackId}`.trim());
+      if (shopContext) {
+        matches = kindOf(best ?? {}) === kind && !!name && str(best?.target)?.replaceAll("＋", "+") === name;
+      } else if (key && rec) {
+        matches = !!name && str(rec[key])?.replaceAll("＋", "+") === name;
+      }
+    } else if (kind === "training") {
+      const name = (str(choice.card_name) ?? str(choice.name))?.replaceAll("＋", "+") ?? null;
+      const picks = Array.isArray(choice.picks) ? choice.picks.map(num).filter((n): n is number => n != null) : [];
+      const stepLabel = str(choice.step_label) ?? (picks.length ? "Lv " + picks.join("/") : null);
+      if (name) subject = { kind: "card", name };
+      const base = name ?? (num(choice.index) != null ? `#${Number(choice.index) + 1}` : "カード");
+      label = `カスタマイズ ${base}${stepLabel ? ` (${stepLabel})` : ""}`;
+      matches = kindOf(best ?? {}) === "customize" && !!name && str(best?.target)?.replaceAll("＋", "+") === name &&
+        (!stepLabel || !str(best?.step_label) || str(best?.step_label) === stepLabel);
+    } else if (kind === "lesson") {
+      const stat = str(choice.stat)?.toLowerCase();
+      const sp = choice.sp === true;
+      subject = "lesson";
+      label = `${sp ? "SP " : ""}レッスン${stat ? " " + title(stat) : ""}`;
+      const recSp = object(rec?.action)?.sp;
+      matches = rec?.kind === "lesson" && str(rec?.stat)?.toLowerCase() === stat &&
+        (recSp == null || Boolean(recSp) === sp);
+    } else if (kind === "activity") {
+      const act = str(choice.name) ?? "activity";
+      subject = activitySubjects[act];
+      label = activityLabels[act] ?? title(act);
+      matches = rec?.kind === act;
+    } else if (kind === "event") {
+      const rawLabel = str(choice.label);
+      const matchedEvent = rawLabel ? recRanked.find(rr => str(rr.target) === rawLabel) : undefined;
+      label = rawLabel ?? summarizeEventSpec(choice) ?? `選択肢 #${idx + 1}`;
+      extraDetail = str(matchedEvent?.effect_summary) ?? summarizeEventSpec(choice);
+      if (rec?.action !== "wait_event_effects") {
+        if (matchedEvent && num(rec?.choice_index) != null && num(matchedEvent.choice_index) === num(rec?.choice_index)) {
+          matches = true;
+        } else if (rawLabel && str(rec?.choice) === rawLabel) {
+          matches = true;
+        }
+      }
+    } else {
+      const name = str(choice.name) ?? str(choice.label) ?? str(choice.target);
+      label = [title(kind), name].filter(Boolean).join(" ");
+    }
+
+    const detail = [
+      price != null && price > 0 && `${price} P`,
+      extraDetail,
+      eliminated && (seeds != null ? `早期除外 (${seeds} seeds)` : "早期除外"),
+    ].filter(Boolean).join(" · ");
+
+    rows.push({
+      subject,
+      label,
+      detail,
+      value,
+      mean,
+      se,
+      chosen: !waiting && matches && !rows.some(o => o.chosen),
+    });
+    rowIndices.push(idx);
+  }
+
+  if (!rows.length) return null;
+
+  // Preserve unavailable event choices from rec.ranked below evaluated terminal choices.
+  if (event && recRanked.length) {
+    for (const rr of recRanked) {
+      if (rr.available !== false) continue;
+      rows.push({
+        label: str(rr.target) ?? "Unknown choice",
+        detail: str(rr.effect_summary) ?? str(rr.reason)?.replaceAll("; ", " · ") ?? "",
+        value: null,
+        unavailable: true,
+        chosen: false,
+      });
+      rowIndices.push(-1);
+    }
+  }
+
+  // Fallback to terminal.best_index when no explicit recommendation matched and not waiting.
+  const missingExchange = !rows.some(r => r.chosen) && best?.kind === "tap_exchange";
+  if (!waiting && !missingExchange && !rows.some(r => r.chosen)) {
+    const bestRowIdx = rowIndices.indexOf(report.best_index);
+    if (bestRowIdx >= 0) rows[bestRowIdx].chosen = true;
+  }
+
+  const selected = rows.find(row => row.chosen);
+  const info = parseRecommendation(rec);
+  const lowestOffer = rec?.action === "select_pitem_slot";
+  return {
+    id: String(ev.step ?? ev.ts),
+    context: [ev.week != null && "W" + ev.week, lowestOffer ? "P-item" : title(screen ?? "decision"), ev.step != null && "#" + ev.step]
+      .filter(Boolean).join(" · "),
+    choice: rec?.action === "wait_event_effects" ? "Event effects"
+      : selected?.label ?? (rolling ? "再抽選" : info?.summary ?? ev.planned_tap?.label ?? "Unrecorded"),
+    subject: selected ? selected.subject : rolling ? "reroll" : best ? targetSubject(best)
+      : key && str(rec?.[key]) ? pickSubject(screen, rec?.action, rec?.[key]) : undefined,
+    metric: "gain",
+    terminal: true,
+    rows,
+    lowestOffer,
+    eventAction: event ? str(rec?.action) ?? undefined : undefined,
+    reason: missingExchange ? "Selected item missing from this ranking" : !selected?.detail ? info?.reason : null,
+    reroll: null,
+  };
+}
+
+function memoryFinishComparison(ev: ProduceEvent, rec: Fields): Comparison | null {
+  if (rec.action !== "auto_memory_finish") return null;
+  const cmp = object(rec.comparison);
+  if (!cmp) return null;
+  const scoreA = num(cmp.produce_score_a);
+  const scoreB = num(cmp.produce_score_b);
+  if (scoreA == null || scoreB == null) return null;
+  const diff = num(cmp.produce_diff) ?? (scoreB - scoreA);
+  const rawSe = num(cmp.paired_se);
+  const se = rawSe != null && rawSe >= 0 ? rawSe : null;
+  const picked = str(rec.picked) ?? str(cmp.pick);
+  const rows: Option[] = [
+    {
+      label: "再生成後 (Memory B)",
+      value: diff,
+      mean: scoreB,
+      se,
+      chosen: picked === "after",
+    },
+    {
+      label: "再生成前 (Memory A)",
+      value: 0,
+      mean: scoreA,
+      se: 0,
+      chosen: picked === "before",
+    },
+  ];
+  rows.sort((a, b) => (b.mean ?? -Infinity) - (a.mean ?? -Infinity));
+  const selected = rows.find(r => r.chosen);
+  return {
+    id: String(ev.step ?? ev.ts),
+    context: [ev.week != null && "W" + ev.week, "Memory", ev.step != null && "#" + ev.step].filter(Boolean).join(" · "),
+    choice: selected?.label ?? "Memory finish",
+    metric: "gain",
+    terminal: true,
+    rows,
+    reason: str(cmp.reason),
+  };
+}
 
 export function comparison(ev: ProduceEvent): Comparison | null {
   if (ev.screen === "lesson_or_exam" && ev.drink_reserve) {
@@ -183,8 +499,15 @@ export function comparison(ev: ProduceEvent): Comparison | null {
       choice: "Drink forecast", metric: "battle", rows: [], forecast,
     };
   }
+  const term = extractTerminalReport(ev);
+  if (term) {
+    const built = terminalComparison(ev, term);
+    if (built) return built;
+  }
   const rec = ev.recommendation;
   if (!rec) return null;
+  const mem = memoryFinishComparison(ev, rec);
+  if (mem) return mem;
   const list = Array.isArray(rec.ranked) ? rec.ranked : rec.options;
   if (!Array.isArray(list) || !list.length) return null;
   const best = object(rec.best);
@@ -449,7 +772,7 @@ export function decisionScale(entry: Comparison) {
 }
 
 /** The score and gain are rounded separately. Reject inconsistent implied baselines. */
-export function gainScale({ rows, lowestOffer }: Comparison) {
+export function gainScale({ rows, lowestOffer, terminal }: Comparison) {
   const bases: number[] = [];
   let recorded: number | undefined;
   let extent = 0;
@@ -460,11 +783,14 @@ export function gainScale({ rows, lowestOffer }: Comparison) {
     if (r.se != null && r.se > 0) hasError = true;
     if (r.mean == null) continue;
     bases.push(r.mean - r.value);
-    if (r.value === 0 && (r.subject === "skip" || lowestOffer)) recorded = r.mean;
+    if (r.value === 0 && (r.subject === "skip" || lowestOffer || terminal)) recorded = r.mean;
   }
   const consistent = bases.length && Math.max(...bases) - Math.min(...bases) <= 0.020001;
   const baseline = consistent ? recorded ?? bases[0] : null;
-  return { kind: "gain" as const, low: -extent, high: extent, hasError, baseline, approximate: recorded == null, label: lowestOffer ? "Lowest offer" : "Unchanged" };
+  const label = terminal
+    ? (rows.some(r => r.subject === "skip" && r.value === 0) ? "Unchanged" : "Baseline")
+    : lowestOffer ? "Lowest offer" : "Unchanged";
+  return { kind: "gain" as const, low: -extent, high: extent, hasError, baseline, approximate: recorded == null, label, terminal: !!terminal };
 }
 
 /** Only complete readings from this run. Zero is the parser's missing-stat placeholder. */

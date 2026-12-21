@@ -377,3 +377,260 @@ test("shared scale includes adjacent A+ and S on W14, but preserves tight compar
   assert.deepEqual(scale(27000, 27000).markers, []);
   assert.deepEqual(scale(0, 30000).markers, grades);
 });
+
+test("terminal card_pick surfaces reroll (再抽選), skip (スキップ), and all cards with ±1 SE", () => {
+  const terminal = {
+    best_index: 4,
+    choices: [
+      { kind: "save" },
+      { kind: "card", name: "天真爛漫" },
+      { kind: "card", name: "仕切り直し" },
+      { kind: "card", name: "覚醒" },
+      { kind: "reroll", allow_skip: true },
+    ],
+    ranked: [
+      { index: 4, mean_grade: 18350.5, delta_vs_base: 240.5, paired_se_vs_base: 42.1, win_rate_vs_base: 0.75 },
+      { index: 1, mean_grade: 18290.0, delta_vs_base: 180.0, paired_se_vs_base: 38.4, win_rate_vs_base: 0.6875 },
+      { index: 2, mean_grade: 18150.25, delta_vs_base: 40.25, paired_se_vs_base: 31.0, win_rate_vs_base: 0.5625 },
+      { index: 0, mean_grade: 18110.0, delta_vs_base: 0.0, paired_se_vs_base: 0.0, win_rate_vs_base: 0.5 },
+      { index: 3, mean_grade: 17980.0, delta_vs_base: -130.0, paired_se_vs_base: 50.2, win_rate_vs_base: 0.25, eliminated: true, seeds_evaluated: 8 },
+    ],
+  };
+
+  // When reroll wins: 再抽選 is chosen and all 5 choices render with E[Eval], delta, and ±1 SE.
+  const rerollWon = comparison({
+    screen: "card_pick", step: 10, week: 6, terminal,
+    recommendation: {
+      pick: null, action: "reroll_offer",
+      reroll: { action: "reroll", reason: "highest mean final evaluation", rerolls_left: 4 },
+      ranked: [{ candidate: "天真爛漫", delta_vs_base: 180.0, mean_score: 18290.0, se: 38.4 }],
+    },
+  });
+  assert.equal(rerollWon.terminal, true);
+  assert.equal(rerollWon.choice, "再抽選");
+  assert.equal(rerollWon.subject, "reroll");
+  assert.equal(rerollWon.rows.length, 5);
+  assert.deepEqual(rerollWon.rows.map(r => r.label), ["再抽選", "天真爛漫", "仕切り直し", "スキップ", "覚醒"]);
+  assert.deepEqual(rerollWon.rows.map(r => r.chosen), [true, false, false, false, false]);
+  assert.deepEqual(rerollWon.rows.map(r => r.subject), [
+    "reroll",
+    { kind: "card", name: "天真爛漫" },
+    { kind: "card", name: "仕切り直し" },
+    "skip",
+    { kind: "card", name: "覚醒" },
+  ]);
+  assert.equal(rerollWon.rows[0].mean, 18350.5);
+  assert.equal(rerollWon.rows[0].value, 240.5);
+  assert.equal(rerollWon.rows[0].se, 42.1);
+  assert.match(rerollWon.rows[4].detail, /早期除外 \(8 seeds\)/);
+  const scale = gainScale(rerollWon);
+  assert.equal(scale.terminal, true);
+  assert.equal(scale.hasError, true);
+  assert.equal(scale.baseline, 18110.0);
+  assert.equal(scale.approximate, false);
+
+  // When a card wins: 再抽選 is STILL surfaced as a non-chosen row!
+  const cardWon = comparison({
+    screen: "card_pick", step: 11, week: 6,
+    terminal: { ...terminal, best_index: 1 },
+    recommendation: {
+      pick: "天真爛漫", action: "select_card",
+      ranked: [{ candidate: "天真爛漫", delta_vs_base: 180.0, mean_score: 18290.0, se: 38.4 }],
+    },
+  });
+  assert.equal(cardWon.choice, "天真爛漫");
+  assert.equal(cardWon.rows.length, 5);
+  assert.ok(cardWon.rows.some(r => r.label === "再抽選" && !r.chosen && r.se === 42.1));
+  assert.ok(cardWon.rows.some(r => r.label === "スキップ" && !r.chosen));
+});
+
+test("terminal drink_pick, deck pickers, schedule, event, consult, training, and memory_finish surface all choices", () => {
+  // 1. drink_pick with slot replacement + skip
+  const drink = comparison({
+    screen: "drink_pick", step: 12, week: 7,
+    recommendation: { pick: "初星水", replace_slot: 1, replaced: "プロテイン", ranked: [] },
+    terminal: {
+      best_index: 2,
+      choices: [
+        { kind: "save" },
+        { kind: "drink", name: "初星水", index: 0, replaced: "初星ブレンド" },
+        { kind: "drink", name: "初星水", index: 1, replaced: "プロテイン" },
+      ],
+      ranked: [
+        { index: 2, mean_grade: 18400, delta_vs_base: 120, paired_se_vs_base: 22 },
+        { index: 1, mean_grade: 18310, delta_vs_base: 30, paired_se_vs_base: 18 },
+        { index: 0, mean_grade: 18280, delta_vs_base: 0, paired_se_vs_base: 0 },
+      ],
+    },
+  });
+  assert.deepEqual(drink.rows.map(r => r.label), [
+    "初星水 · プロテインと入替",
+    "初星水 · 初星ブレンドと入替",
+    "スキップ",
+  ]);
+  assert.deepEqual(drink.rows.map(r => r.chosen), [true, false, false]);
+
+  // 2. change_pick / upgrade_pick / delete_pick with save (温存 / キャンセル)
+  for (const [screen, kind, key] of [
+    ["change_pick", "change", "change"],
+    ["upgrade_pick", "upgrade", "upgrade"],
+    ["delete_pick", "delete", "delete"],
+  ]) {
+    const picker = comparison({
+      screen, step: 13, week: 8,
+      recommendation: { [key]: null, action: `cancel_${kind}` },
+      terminal: {
+        best_index: 0,
+        choices: [{ kind: "save" }, { kind, index: 0, card_name: "表情の基本" }],
+        ranked: [
+          { index: 0, mean_grade: 18200, delta_vs_base: 0, paired_se_vs_base: 0 },
+          { index: 1, mean_grade: 18150, delta_vs_base: -50, paired_se_vs_base: 14 },
+        ],
+      },
+    });
+    assert.deepEqual(picker.rows.map(r => r.label), ["温存 / キャンセル", "表情の基本"]);
+    assert.deepEqual(picker.rows.map(r => r.chosen), [true, false]);
+    assert.equal(picker.rows[1].se, 14);
+  }
+
+  // 3. week_schedule with lesson (normal + SP) and activities
+  const sched = comparison({
+    screen: "week_schedule", step: 14, week: 9,
+    recommendation: { kind: "lesson", stat: "vo", action: { sp: true } },
+    terminal: {
+      best_index: 0,
+      choices: [
+        { kind: "lesson", stat: "vo", sp: true },
+        { kind: "lesson", stat: "da", sp: false },
+        { kind: "activity", name: "consult" },
+        { kind: "activity", name: "rest" },
+      ],
+      ranked: [
+        { index: 0, mean_grade: 18600, delta_vs_base: 0, paired_se_vs_base: 0 },
+        { index: 2, mean_grade: 18510, delta_vs_base: -90, paired_se_vs_base: 25 },
+        { index: 1, mean_grade: 18420, delta_vs_base: -180, paired_se_vs_base: 30 },
+        { index: 3, mean_grade: 18300, delta_vs_base: -300, paired_se_vs_base: 35 },
+      ],
+    },
+  });
+  assert.equal(sched.metric, "gain");
+  assert.equal(sched.terminal, true);
+  assert.deepEqual(sched.rows.map(r => r.label), ["SP レッスン Vo", "相談", "レッスン Da", "休む"]);
+  assert.deepEqual(sched.rows.map(r => r.chosen), [true, false, false, false]);
+  assert.equal(gainScale(sched).label, "Baseline");
+
+  // 4. event_choice with terminal + unavailable choice preserved
+  const ev = comparison({
+    screen: "event_choice", step: 15, week: 10,
+    recommendation: {
+      action: "confirm_choice", choice_index: 1, choice: "ダンスを練習",
+      ranked: [
+        { choice_index: 0, kind: "event", target: "ボーカルを練習", available: true, effect_summary: "Vo+30" },
+        { choice_index: 1, kind: "event", target: "ダンスを練習", available: true, effect_summary: "Da+40" },
+        { choice_index: 2, kind: "event", target: "特別な選択", available: false, reason: "体力不足" },
+      ],
+    },
+    terminal: {
+      best_index: 1,
+      choices: [
+        { kind: "event", label: "ボーカルを練習", stats: [30, 0, 0] },
+        { kind: "event", label: "ダンスを練習", stats: [0, 40, 0] },
+      ],
+      ranked: [
+        { index: 1, mean_grade: 18750, delta_vs_base: 85, paired_se_vs_base: 19 },
+        { index: 0, mean_grade: 18665, delta_vs_base: 0, paired_se_vs_base: 0 },
+      ],
+    },
+  });
+  assert.equal(ev.choice, "ダンスを練習");
+  assert.deepEqual(ev.rows.map(r => [r.label, r.chosen, !!r.unavailable]), [
+    ["ダンスを練習", true, false],
+    ["ボーカルを練習", false, false],
+    ["特別な選択", false, true],
+  ]);
+
+  // 5. consult shop even when exit wins and options is empty (reads shop_forecast inline!)
+  const shopExit = comparison({
+    screen: "consult", step: 16, week: 11,
+    recommendation: {
+      best: { kind: "exit", reason: "saving points maximizes mean final evaluation" },
+      options: [],
+      shop_forecast: {
+        best_index: 0,
+        choices: [
+          { kind: "save" },
+          { kind: "card", name: "国民的アイドル", price: 120 },
+          { kind: "drink", name: "特製ハブ茶", price: 60 },
+          { kind: "upgrade", index: 0, card_name: "表情の基本", price: 100 },
+          { kind: "delete", index: 1, card_name: "目線の基本", price: 100 },
+        ],
+        ranked: [
+          { index: 0, mean_grade: 18800, delta_vs_base: 0, paired_se_vs_base: 0 },
+          { index: 1, mean_grade: 18770, delta_vs_base: -30, paired_se_vs_base: 21 },
+          { index: 3, mean_grade: 18740, delta_vs_base: -60, paired_se_vs_base: 18 },
+          { index: 2, mean_grade: 18710, delta_vs_base: -90, paired_se_vs_base: 15 },
+          { index: 4, mean_grade: 18680, delta_vs_base: -120, paired_se_vs_base: 20 },
+        ],
+      },
+    },
+  });
+  assert.equal(shopExit.choice, "温存");
+  assert.deepEqual(shopExit.rows.map(r => r.label), [
+    "温存",
+    "購入 国民的アイドル",
+    "強化 表情の基本",
+    "購入 特製ハブ茶",
+    "削除 目線の基本",
+  ]);
+  assert.deepEqual(shopExit.rows.map(r => r.chosen), [true, false, false, false, false]);
+
+  // 6. training (特別指導) with inline training.terminal
+  const train = comparison({
+    screen: "consult", step: 17, week: 12,
+    recommendation: { best: { kind: "customize", target: "国民的アイドル", step_label: "好調+2" } },
+    training: {
+      terminal: {
+        best_index: 1,
+        choices: [
+          { kind: "save" },
+          { kind: "training", index: 0, card_name: "国民的アイドル", step_label: "好調+2", picks: [1], price: 100 },
+          { kind: "upgrade", index: 1, card_name: "表情の基本", price: 100 },
+        ],
+        ranked: [
+          { index: 1, mean_grade: 19050, delta_vs_base: 150, paired_se_vs_base: 28 },
+          { index: 0, mean_grade: 18900, delta_vs_base: 0, paired_se_vs_base: 0 },
+          { index: 2, mean_grade: 18870, delta_vs_base: -30, paired_se_vs_base: 16 },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(train.rows.map(r => r.label), [
+    "カスタマイズ 国民的アイドル (好調+2)",
+    "温存",
+    "強化 表情の基本",
+  ]);
+  assert.deepEqual(train.rows.map(r => r.chosen), [true, false, false]);
+
+  // 7. memory_finish comparison
+  const mem = comparison({
+    screen: "lobby", step: 99, week: 18,
+    recommendation: {
+      action: "auto_memory_finish",
+      picked: "after",
+      comparison: {
+        pick: "after",
+        produce_score_a: 18100.0,
+        produce_score_b: 18320.5,
+        produce_diff: 220.5,
+        paired_se: 34.2,
+        reason: "Memory B leads Produce E[Eval]",
+      },
+    },
+  });
+  assert.equal(mem.choice, "再生成後 (Memory B)");
+  assert.equal(mem.terminal, true);
+  assert.deepEqual(mem.rows.map(r => [r.label, r.chosen, r.value, r.se]), [
+    ["再生成後 (Memory B)", true, 220.5, 34.2],
+    ["再生成前 (Memory A)", false, 0, 0],
+  ]);
+});

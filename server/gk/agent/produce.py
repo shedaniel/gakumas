@@ -3618,6 +3618,7 @@ def build_live_payload(
     eff_tap = planned_tap
     if eff_tap is None and isinstance(last_ev, Mapping) and isinstance(last_ev.get("planned_tap"), Mapping):
         eff_tap = last_ev["planned_tap"]
+    eff_term = last_ev.get("terminal") if isinstance(last_ev, Mapping) and isinstance(last_ev.get("terminal"), Mapping) else None
 
     tail = (state.prior_history[-max_recent:] + state.history[-max_recent:])[-max_recent:]
     recent = [_compact_recent_step(ev) for ev in tail if isinstance(ev, Mapping)]
@@ -3665,6 +3666,7 @@ def build_live_payload(
         "step": int(eff_step),
         "recommendation": dict(eff_rec) if isinstance(eff_rec, Mapping) else None,
         "planned_tap": dict(eff_tap) if isinstance(eff_tap, Mapping) else None,
+        "terminal": dict(eff_term) if isinstance(eff_term, Mapping) else None,
         "recent_steps": recent,
         "final_rank": state.final_rank,
         "final_score": state.final_score,
@@ -14202,6 +14204,26 @@ async def produce_play(r: Run) -> str:
                 return "stopped safely: " + event["reason"]
             if screen == "consult" and (training := report["parsed"].get("training")):
                 event["training"] = training
+            parsed_report = report.get("parsed") if isinstance(report.get("parsed"), Mapping) else {}
+            rec_report = report.get("recommendation") if isinstance(report.get("recommendation"), Mapping) else {}
+            training_report = parsed_report.get("training") if isinstance(parsed_report.get("training"), Mapping) else {}
+            raw_terminal = (
+                parsed_report.get("terminal")
+                or training_report.get("terminal")
+                or parsed_report.get("shop_forecast")
+                or rec_report.get("shop_forecast")
+            )
+            if isinstance(raw_terminal, Mapping):
+                from gk.gateway import produceweb
+                compact_term = produceweb.compact_terminal_report(
+                    dict(raw_terminal),
+                    deck=state.deck,
+                    drinks=state.drinks,
+                    shop_options=rec_report.get("options") if isinstance(rec_report.get("options"), list) else None,
+                    training_ranked=training_report.get("ranked") if isinstance(training_report.get("ranked"), list) else None,
+                )
+                if compact_term is not None:
+                    event["terminal"] = compact_term
             if exam_id and step_idx == 1:
                 event["resume_exam"] = exam_id
                 if screen != "lesson_or_exam":

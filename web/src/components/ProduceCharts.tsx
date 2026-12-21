@@ -65,10 +65,11 @@ function baseline(scale: Scale) {
 
 export function EstimateAxis({ scale }: { scale: Scale }) {
   const evaluation = scale.kind === "evaluation";
+  const terminal = scale.kind === "gain" && scale.terminal;
   return (
     <div className="space-y-1 border-b px-2 py-1 text-[11px] text-muted-foreground">
       <div className="flex flex-wrap items-center justify-between gap-x-2">
-        <span>{evaluation ? "Predicted mean" : "Exam points"}
+        <span>{evaluation ? "Predicted mean" : terminal ? "Projected E[Eval]" : "Exam points"}
           {!evaluation && scale.baseline != null && <> · {scale.label} <b className="text-foreground">{baseline(scale)}</b></>}
         </span>
         {(evaluation || scale.hasError) && <span className="inline-flex items-center gap-1">
@@ -92,6 +93,7 @@ export function EstimatePlot({ row, scale }: { row: Option; scale: Scale }) {
   const [open, setOpen] = useState(false);
   const { value, mean, se, evaluation: f } = row;
   const exam = scale.kind === "gain";
+  const terminal = exam && scale.terminal;
   if (!exam && !f) return null;
   const point = f?.mean ?? value;
   if (point == null) return null;
@@ -114,8 +116,8 @@ export function EstimatePlot({ row, scale }: { row: Option; scale: Scale }) {
     ["Outcome grades", outcomes?.grades],
   ] : [
     [exam ? scale.label : "", baseline(scale)],
-    ["Projected exam points", mean != null ? number(mean) : null],
-    ["Avg. gain", signed(point)],
+    [terminal ? "Projected E[Eval]" : "Projected exam points", mean != null ? (terminal ? gradeAt(mean).grade + " · " + number(mean) : number(mean)) : null],
+    [terminal ? "E[Eval] gain" : "Avg. gain", signed(point)],
     ["Gain standard error", se != null ? number(se) : null],
   ]).filter(([, n]) => n != null);
   return (
@@ -145,7 +147,9 @@ export function EstimatePlot({ row, scale }: { row: Option; scale: Scale }) {
             <span className={cn("font-medium", gradeAt(low) !== gradeAt(high) && "text-primary")}>{range}</span>
             <span>95% CI {interval}</span>
           </span>}
-          {!f && mean != null && <span className="block text-right text-muted-foreground">Projected {number(mean)}</span>}
+          {!f && mean != null && <span className="block text-right text-muted-foreground">
+            {terminal ? `E[Eval] ${gradeAt(mean).grade} · ${number(mean)}` : `Projected ${number(mean)}`}
+          </span>}
         </button>
       </HoverCardTrigger>
       <HoverCardContent side="top" className="w-72 max-w-[calc(100vw-1rem)] space-y-1 text-xs tabular-nums motion-reduce:animate-none">

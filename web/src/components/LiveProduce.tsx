@@ -332,7 +332,7 @@ export function LiveProduce({
         <ProduceDecisions
           key={live.run_id}
           events={run?.events.length ? run.events : run?.snapshot.history ?? []}
-          current={{ step: live.step, week: live.week, stats: live.stats, screen: live.screen, recommendation: live.recommendation, planned_tap: live.planned_tap }}
+          current={{ step: live.step, week: live.week, stats: live.stats, screen: live.screen, recommendation: live.recommendation, planned_tap: live.planned_tap, terminal: live.terminal }}
           exam={live.active && live.in_battle ? exam : null}
         />
 

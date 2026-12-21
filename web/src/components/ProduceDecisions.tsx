@@ -58,7 +58,9 @@ export function Scores({ entry }: { entry: Comparison }) {
     : entry.eventAction === "wait_event_effects" ? "Waiting" : entry.eventAction === "confirm_choice" ? "Confirmation"
     : entry.eventAction === "choose" ? "Recorded choice" : null;
   const hasDetails = !scale && rows.some(r => r.mean != null || r.se != null);
-  const [heading, help] = metrics[metric];
+  const [heading, help] = entry.terminal && metric === "gain"
+    ? ["E[Eval] gain", "Estimated change in final Produce E[Eval] relative to the baseline option across paired campaign simulations."]
+    : metrics[metric];
   const explanation = evaluation
     ? "95% CI for simulated mean. Simulated play may differ from live play. Dashed lines mark grade cutoffs. Outcome percentiles describe individual runs."
     : [
@@ -72,7 +74,7 @@ export function Scores({ entry }: { entry: Comparison }) {
   const low = Math.min(0, ...rows.map(r => r.value ?? 0));
   const span = Math.max(0, ...rows.map(r => r.value ?? 0)) - low || 1;
   const zero = -low / span * 100;
-  const visible = expanded ? rows : rows.filter((r, i) => i < 4 || r.chosen);
+  const visible = expanded ? rows : rows.filter((r, i) => i < 6 || r.chosen);
   const gap = !evaluation && entry.eventAction !== "preview_choice" && picked?.value != null && other?.value != null && available.every(r => r.value != null)
     ? picked.value - other.value : null;
   const precise = metric === "lesson" && gap != null && gap !== 0 && Math.abs(gap) < 0.01;

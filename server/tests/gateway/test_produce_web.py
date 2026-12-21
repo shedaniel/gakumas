@@ -345,3 +345,170 @@ def test_produce_live_idle_bus_cache_and_rpc_replay(monkeypatch, tmp_path):
             assert seen_produce["payload"]["run_id"] == live_payload["run_id"]
             assert seen_produce["payload"]["idol"] == "花海咲季"
             assert seen_produce["payload"]["screen"] == "card_pick"
+
+
+def test_run_detail_enriches_terminal_choices_from_evidence_and_inline(tmp_path: Path):
+    data = tmp_path / "data"
+    run_id = "20261222-070000-初-legend-花海咲季"
+    rdir = data / "produce" / "runs"
+    edir = data / "produce" / "evidence" / run_id
+
+    _write_json(rdir / f"{run_id}.json", {
+        "run_id": run_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": "花海咲季",
+        "plan": "センス",
+        "dry_run": False,
+        "status": "done",
+        "week": 8,
+        "deck": ["表情の基本", "国民的アイドル"],
+        "drinks": ["初星ブレンド", "プロテイン"],
+        "history": [
+            {"ts": 1.0, "step": 1, "screen": "card_pick", "week": 4, "recommendation": {"action": "reroll_offer", "pick": None, "ranked": []}},
+        ],
+    })
+    _write_jsonl(rdir / f"{run_id}.jsonl", [
+        {
+            "ts": 1.0,
+            "step": 1,
+            "screen": "card_pick",
+            "week": 4,
+            "recommendation": {"action": "reroll_offer", "pick": None, "ranked": [{"candidate": "天真爛漫", "delta_vs_base": 100.0}]},
+        },
+        {
+            "ts": 2.0,
+            "step": 2,
+            "screen": "drink_pick",
+            "week": 5,
+            "recommendation": {"pick": "初星水", "replace_slot": 1, "ranked": []},
+        },
+        {
+            "ts": 3.0,
+            "step": 3,
+            "screen": "upgrade_pick",
+            "week": 6,
+            "recommendation": {"upgrade": "表情の基本", "ranked": []},
+        },
+        {
+            "ts": 4.0,
+            "step": 4,
+            "screen": "consult",
+            "week": 7,
+            "recommendation": {
+                "best": {"kind": "exit"},
+                "options": [],
+                "shop_forecast": {
+                    "best_index": 0,
+                    "choices": [{"kind": "save"}, {"kind": "upgrade", "index": 0, "price": 100}],
+                    "ranked": [
+                        {"index": 0, "mean_grade": 18200.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "grades": [18200] * 16},
+                        {"index": 1, "mean_grade": 18150.0, "delta_vs_base": -50.0, "paired_se_vs_base": 12.5, "grades": [18150] * 16},
+                    ],
+                },
+            },
+        },
+        {
+            "ts": 5.0,
+            "step": 5,
+            "screen": "consult",
+            "week": 8,
+            "recommendation": {"best": {"kind": "customize", "target": "国民的アイドル", "step_label": "好調+2"}},
+            "training": {
+                "ranked": [
+                    {"target": "国民的アイドル", "candidate": "好調+2", "cost": 100, "mean_score": 18500.0, "delta_vs_base": 120.0},
+                ],
+                "terminal": {
+                    "best_index": 1,
+                    "choices": [{"kind": "save"}, {"kind": "training", "index": 1, "picks": [1], "price": 100}],
+                    "ranked": [
+                        {"index": 1, "mean_grade": 18500.0, "delta_vs_base": 120.0, "paired_se_vs_base": 24.0, "grades": [18500] * 16},
+                        {"index": 0, "mean_grade": 18380.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "grades": [18380] * 16},
+                    ],
+                },
+            },
+        },
+    ])
+    _write_jsonl(edir / "events.jsonl", [
+        "{bad json line",
+        {
+            "event": "decision",
+            "step": 1,
+            "screen": "card_pick",
+            "before_dispatch": {"deck": ["表情の基本"], "drinks": ["初星ブレンド"]},
+            "parsed": {
+                "terminal": {
+                    "best_index": 2,
+                    "choices": [{"kind": "save"}, {"kind": "card", "name": "天真爛漫"}, {"kind": "reroll", "allow_skip": True}],
+                    "ranked": [
+                        {"index": 2, "mean_grade": 18400.123, "delta_vs_base": 200.123, "paired_se_vs_base": 33.456, "win_rate_vs_base": 0.75, "grades": [18400] * 32},
+                        {"index": 1, "mean_grade": 18300.0, "delta_vs_base": 100.0, "paired_se_vs_base": 25.0, "win_rate_vs_base": 0.625, "grades": [18300] * 32},
+                        {"index": 0, "mean_grade": 18200.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5, "grades": [18200] * 32},
+                    ],
+                },
+            },
+        },
+        {
+            "event": "decision",
+            "step": 2,
+            "screen": "drink_pick",
+            "before_dispatch": {"deck": ["表情の基本"], "drinks": ["初星ブレンド", "プロテイン"]},
+            "parsed": {
+                "terminal": {
+                    "best_index": 1,
+                    "choices": [{"kind": "save"}, {"kind": "drink", "name": "初星水", "index": 1}],
+                    "ranked": [
+                        {"index": 1, "mean_grade": 18350.0, "delta_vs_base": 90.0, "paired_se_vs_base": 18.0, "grades": [18350] * 16},
+                        {"index": 0, "mean_grade": 18260.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "grades": [18260] * 16},
+                    ],
+                },
+            },
+        },
+        {
+            "event": "decision",
+            "step": 3,
+            "screen": "upgrade_pick",
+            "before_dispatch": {"deck": ["表情の基本", "国民的アイドル"], "drinks": []},
+            "parsed": {
+                "terminal": {
+                    "best_index": 1,
+                    "choices": [{"kind": "save"}, {"kind": "upgrade", "index": 0}],
+                    "ranked": [
+                        {"index": 1, "mean_grade": 18420.0, "delta_vs_base": 70.0, "paired_se_vs_base": 15.0, "grades": [18420] * 16},
+                        {"index": 0, "mean_grade": 18350.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "grades": [18350] * 16},
+                    ],
+                },
+            },
+        },
+    ])
+
+    detail = produceweb.run_detail(data, run_id)
+    assert detail is not None
+    evs = {e["step"]: e for e in detail["events"]}
+
+    # Step 1: card_pick enriched from evidence with reroll preserved and bulky grades stripped
+    t1 = evs[1]["terminal"]
+    assert t1["best_index"] == 2
+    assert [c["kind"] for c in t1["choices"]] == ["save", "card", "reroll"]
+    assert "grades" not in t1["ranked"][0]
+    assert t1["ranked"][0]["paired_se_vs_base"] == 33.46
+    # Snapshot history also enriched
+    assert detail["snapshot"]["history"][0]["terminal"]["best_index"] == 2
+
+    # Step 2: drink_pick slot index resolved to replaced drink name
+    t2 = evs[2]["terminal"]
+    assert t2["choices"][1]["replaced"] == "プロテイン"
+
+    # Step 3: upgrade_pick deck index resolved to card_name
+    t3 = evs[3]["terminal"]
+    assert t3["choices"][1]["card_name"] == "表情の基本"
+
+    # Step 4: consult shop_forecast enriched inline without needing evidence
+    t4 = evs[4]["terminal"]
+    assert t4["choices"][1]["card_name"] == "表情の基本"
+    assert "grades" not in t4["ranked"][0]
+
+    # Step 5: training terminal enriched inline with card_name + step_label
+    t5 = evs[5]["terminal"]
+    assert t5["choices"][1]["card_name"] == "国民的アイドル"
+    assert t5["choices"][1]["step_label"] == "好調+2"
