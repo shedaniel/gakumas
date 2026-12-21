@@ -3326,6 +3326,45 @@ fn is_week_action_item(e: &SceneItem, min_y: f64) -> bool {
             .any(|&w| ct.contains(&clean_text(w)))
 }
 
+const CARD_REVEAL_FLAG_TOKENS: &[&str] = &[
+    "レッスン中1回",
+    "レッスン中2回",
+    "重複不可",
+    "使用時、消去",
+    "使用時消去",
+    "消去",
+];
+
+fn strip_card_reveal_flags(s: &str) -> &str {
+    let mut cur = s.trim_matches(is_pitem_title_trim_char).trim();
+    loop {
+        let mut changed = false;
+        let next = strip_trailing_badge_suffix(cur)
+            .trim_matches(is_pitem_title_trim_char)
+            .trim();
+        if next.len() != cur.len() {
+            cur = next;
+            changed = true;
+        }
+        for &tok in CARD_REVEAL_FLAG_TOKENS {
+            if let Some(rest) = cur.strip_suffix(tok) {
+                cur = rest.trim_matches(is_pitem_title_trim_char).trim();
+                changed = true;
+                break;
+            }
+            if let Some(rest) = cur.strip_prefix(tok) {
+                cur = rest.trim_matches(is_pitem_title_trim_char).trim();
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    cur
+}
+
 fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<String> {
     let mut best_name: Option<String> = None;
     let mut best_score = 0.0f64;
@@ -3345,28 +3384,44 @@ fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opti
         }
         let stripped = raw.trim_matches(is_pitem_title_trim_char).trim();
         let stripped = strip_trailing_badge_suffix(stripped).trim();
-        if stripped.chars().count() < 2 {
-            continue;
-        }
+        let cleaned = clean_text(raw);
+        let flag_stripped = strip_card_reveal_flags(&cleaned);
         let desc = collect_nearby_desc(items, idx, DescRegion::RewardPopup);
-        if let Some((matched, score)) = match_catalogue_with_desc(
-            stripped,
-            desc.as_deref(),
-            &catalog.card_entries,
-            &catalog.card_descs,
-            0.75,
-        ) {
-            if score > best_score {
-                best_name = Some(matched);
-                best_score = score;
+
+        let mut matched_catalog = false;
+        for cand_str in [stripped, flag_stripped] {
+            if cand_str.chars().count() < 2 {
+                continue;
             }
+            if let Some((matched, score)) = match_catalogue_with_desc(
+                cand_str,
+                desc.as_deref(),
+                &catalog.card_entries,
+                &catalog.card_descs,
+                0.75,
+            ) {
+                if score > best_score {
+                    best_name = Some(matched);
+                    best_score = score;
+                }
+                matched_catalog = true;
+                break;
+            }
+        }
+        if matched_catalog {
             continue;
         }
-        if let Some(cand) = match_trouble_card_name(stripped) {
-            if fallback_trouble.is_none()
-                || (fallback_trouble.as_deref() == Some("トラブル") && cand != "トラブル")
-            {
-                fallback_trouble = Some(cand.to_string());
+        for cand_str in [stripped, flag_stripped] {
+            if cand_str.chars().count() < 2 {
+                continue;
+            }
+            if let Some(cand) = match_trouble_card_name(cand_str) {
+                if fallback_trouble.is_none()
+                    || (fallback_trouble.as_deref() == Some("トラブル") && cand != "トラブル")
+                {
+                    fallback_trouble = Some(cand.to_string());
+                }
+                break;
             }
         }
     }
@@ -5424,9 +5479,8 @@ pub fn inspect_produce_screen(
                     && (has_card_effect_cue || has_new_badge)
                     && event_choices.iter().all(|c| {
                         let ct = clean_text(&c.text);
-                        let stripped = ct.trim_matches(is_pitem_title_trim_char).trim();
-                        let stripped = strip_trailing_badge_suffix(stripped).trim();
-                        matches!(ct.as_str(), "レッスン中1回" | "重複不可" | "消去")
+                        let stripped = strip_card_reveal_flags(&ct);
+                        (!ct.is_empty() && stripped.is_empty())
                             || name_key(stripped, true) == name_key(&card_popup_name, false)
                             || name_key(stripped, true)
                                 == name_key(base_card_name(&card_popup_name), false)

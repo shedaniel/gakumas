@@ -1018,3 +1018,47 @@ def test_w9_special_training_honban_zenya_not_pitem_popup(rust_mod: Any, rust_li
     assert "pitem_popup" not in py_info.cues
     assert "pitem_popup" not in rs_info["cues"]
     assert produce.parse_consult_screen(scene).is_tokubetsu_shido is True
+
+
+def test_w11_outing_nemuke_merged_banner_popup_reward_and_dismiss(rust_mod: Any, rust_lib: Any) -> None:
+    """Exact saved W11 `おでかけ` `眠気` scene (`blocker_w11_nemuke_scene.json`) where the
+    merged banner button `眠気 レッスン中1回` previously triggered `event_choice` must
+    classify as `popup_reward` (`card_popup`) and plan a safe anchored dismiss tap.
+    """
+    scene = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 950", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "10", 0.337, 0.3354, 0.1111, 0.0688, state="dim"),
+        _el("button", "眠気 レッスン中1回", 0.1, 0.6573, 0.7981, 0.0917, state="secondary"),
+        _el("text", "25/45", 0.4463, 0.0479, 0.1537, 0.0312),
+        _el("text", "10", 0.5389, 0.0833, 0.0704, 0.0281),
+        _el("text", "0", 0.5722, 0.5813, 0.0389, 0.0177),
+        _el("text", "眠気", 0.4667, 0.6073, 0.0685, 0.0229),
+        _el("tile", "", 0.3667, 0.4375, 0.2685, 0.1646),
+        ts=100.0,
+    )
+    py_info = produce.inspect_produce_screen(scene)
+    rs_info = rust_mod.inspect_produce_screen(scene, lib=rust_lib)
+    assert py_info.kind == "popup_reward"
+    assert rs_info["kind"] == "popup_reward"
+    assert "card_popup" in py_info.cues
+    assert "card_popup" in rs_info["cues"]
+    assert py_info.acquired_card == "眠気"
+    assert rs_info["acquired_card"] == "眠気"
+
+    st = produce.ProduceState(run_id="w11-nemuke-reveal", week=11, plan="ロジック", dry_run=False)
+    guard = produce.ProduceGuard()
+    rep = produce.scout_scene(scene, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["parsed"]["acquired_card"] == "眠気"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "眠気"
+    assert produce._anchored_tap(scene, rep["planned_tap"])
+    assert guard.check_tap(scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    st.history.append({**rep, "week": st.week})
+    rep2 = produce.scout_scene(View(scene.elements, ts=scene.ts + 1.0), st, guard=guard)
+    assert rep2["screen"] == "popup_reward"
+    assert rep2["recommendation"]["action"] == "wait_reward_transition"
+    assert rep2["planned_tap"] is None

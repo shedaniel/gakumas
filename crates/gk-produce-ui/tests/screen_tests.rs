@@ -3990,3 +3990,55 @@ fn test_w9_special_training_with_honban_zenya_not_misclassified_as_pitem_popup()
     assert_eq!(pi_info.kind, ScreenKind::PopupReward);
     assert!(pi_info.cues.iter().any(|c| c == "pitem_popup"));
 }
+
+#[test]
+fn test_w11_outing_nemuke_merged_banner_classifies_as_popup_reward() {
+    let cat = sample_catalog();
+    let opts = InspectOptions::default();
+
+    // Exact saved W11 `おでかけ` `眠気` reveal (`blocker_w11_nemuke_scene.json`):
+    // the card info banner merges card name + flag into one wide secondary button
+    // (`眠気 レッスン中1回`) which `parse_event_choices` picks up as a single choice.
+    let w11_nemuke = vec![
+        el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "10", 0.337, 0.3354, 0.1111, 0.0688, "dim"),
+        el_state("button", "眠気 レッスン中1回", 0.1, 0.6573, 0.7981, 0.0917, "secondary"),
+        el("text", "25/45", 0.4463, 0.0479, 0.1537, 0.0312),
+        el("text", "10", 0.5389, 0.0833, 0.0704, 0.0281),
+        el("text", "0", 0.5722, 0.5813, 0.0389, 0.0177),
+        el("text", "眠気", 0.4667, 0.6073, 0.0685, 0.0229),
+        el("tile", "", 0.3667, 0.4375, 0.2685, 0.1646),
+    ];
+    let info = inspect_produce_screen(&w11_nemuke, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info.acquired_card.as_deref(), Some("眠気"));
+
+    // Variant where OCR misses the separate `眠気` text and reads flag-first (`レッスン中1回 眠気`).
+    let w11_nemuke_flag_first = vec![
+        el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "レッスン中1回 眠気", 0.1, 0.6573, 0.7981, 0.0917, "secondary"),
+        el("text", "25/45", 0.4463, 0.0479, 0.1537, 0.0312),
+        el("tile", "", 0.3667, 0.4375, 0.2685, 0.1646),
+    ];
+    let info_rev = inspect_produce_screen(&w11_nemuke_flag_first, &cat, opts);
+    assert_eq!(info_rev.kind, ScreenKind::PopupReward);
+    assert!(info_rev.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info_rev.acquired_card.as_deref(), Some("眠気"));
+
+    // Real W11 `おでかけ` event choices must STILL classify as `EventChoice`.
+    let w11_outing_choices = vec![
+        el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el("text", "25/45", 0.4463, 0.0479, 0.1537, 0.0312),
+        el_state("button", "応援してます", 0.10, 0.50, 0.80, 0.06, "dim"),
+        el_state("button", "ファンです！", 0.10, 0.59, 0.80, 0.06, "dim"),
+        el_state("button", "一言ください!", 0.10, 0.68, 0.80, 0.06, "secondary"),
+    ];
+    assert_eq!(
+        classify_produce_screen(&w11_outing_choices, &cat, opts),
+        ScreenKind::EventChoice
+    );
+}
