@@ -267,3 +267,62 @@ def test_read_piles_gives_28_card_deck_scroll_headroom(monkeypatch):
     piles = asyncio.run(road.read_piles(r, names, []))
     assert seen_limits == [50]
     assert piles["deck_read"]["complete"] is True
+
+
+def test_inventory_modal_handles_white_square_prefix_and_scrolled_bottom_zones():
+    """W12 live regression (seq=351): `□ 所持スキルカド` (U+25A1 + dropped `ー`) scrolled to `捨札`/`除外`."""
+    from gk.agent import produce
+
+    for ok_title in ("□ 所持スキルカド", "■ 所持スキルカード", "所持スキル力一ド", "所持スキルカト"):
+        assert pile_scan.is_card_inventory_title(ok_title), ok_title
+    for ok_item in ("所持Pアイテム", "□ 所持Pアイテム", "口 所持Pアイテム"):
+        assert pile_scan.is_item_inventory_title(ok_item), ok_item
+    for bad_item in ("所持スキルカード", "Pアイテム", "所持P"):
+        assert not pile_scan.is_item_inventory_title(bad_item), bad_item
+
+    bottom_view = View(
+        elements=[
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "□ 所持スキルカド", state="secondary"),
+            El("button", (0.7926, 0.0344, 0.1741, 0.0312), "獲得ガイド", state="dim"),
+            El("text", (0.0352, 0.5604, 0.1963, 0.0354), "+捨札 (0)"),
+            El("icon", (0.0315, 0.5833, 0.1981, 0.1052), "+除外 (0)"),
+            El("icon", (0.8407, 0.7396, 0.1185, 0.0312), "view-list"),
+            El("button", (0.037, 0.7885, 0.4889, 0.0583), "スキルカード(24)", state="secondary"),
+            El("button", (0.5259, 0.7885, 0.437, 0.0583), "Pアイテム", state="secondary"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "閉じる", state="secondary"),
+        ],
+        ts=15.0,
+    )
+    assert pile_scan.tab_count(bottom_view) == 24
+    assert pile_scan.card_panel(bottom_view) is True
+    assert pile_scan.panel_evidence(bottom_view)["title"] == ["□ 所持スキルカド"]
+    assert road._confirmed_pile_list(bottom_view, 10.0, 24) is True
+    anchor = pile_scan.scroll_anchor(bottom_view, (540, 960))
+    assert 200 <= anchor[0] <= 350 and 100 <= anchor[1] <= 750
+    close = produce._interrupted_inventory_close(bottom_view)
+    assert close is not None and close.text == "閉じる"
+
+    # P-item tab with white-square prefix is also recognized by scroll_anchor and interrupted close.
+    item_view = View(
+        elements=[
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "□ 所持Pアイテム", state="secondary"),
+            El("button", (0.037, 0.7885, 0.4889, 0.0583), "スキルカード(24)", state="secondary"),
+            El("button", (0.5259, 0.7885, 0.437, 0.0583), "Pアイテム", state="secondary"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "閉じる", state="secondary"),
+        ],
+        ts=16.0,
+    )
+    assert pile_scan.scroll_anchor(item_view, (540, 960)) == anchor
+    assert produce._interrupted_inventory_close(item_view) is not None
+
+    # Map inventory (no battle zone headers on card tab) must still be rejected.
+    map_view = View(
+        elements=[
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "□ 所持スキルカド", state="secondary"),
+            El("button", (0.037, 0.7885, 0.4889, 0.0583), "スキルカード(24)", state="secondary"),
+            El("button", (0.5259, 0.7885, 0.437, 0.0583), "Pアイテム", state="secondary"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "閉じる", state="secondary"),
+        ],
+        ts=17.0,
+    )
+    assert produce._interrupted_inventory_close(map_view) is None

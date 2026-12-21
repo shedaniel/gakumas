@@ -12952,9 +12952,13 @@ def _interrupted_inventory_close(v: View) -> El | None:
     from gk.agent import pile_scan
 
     labels = [_clean(e.text) for e in v.elements]
-    if (v.dialog or not any(pile_scan.is_card_inventory_title(t) for t in labels)
+    has_card_title = any(pile_scan.is_card_inventory_title(t) for t in labels)
+    has_item_title = any(pile_scan.is_item_inventory_title(t) for t in labels)
+    has_zone = any(z in t for t in labels for z in pile_scan.ZONES)
+    if (v.dialog or not (has_card_title or has_item_title)
             or not any(pile_scan.card_tab_count(t) is not None for t in labels)
-            or "Pアイテム" not in labels or not any("手札" in t or "山札" in t for t in labels)):
+            or "Pアイテム" not in labels
+            or not (has_zone or has_item_title)):
         return None
     found = [e for e in v.all("button") if _clean(e.text) == "閉じる" and e.state != "dim"]
     return found[0] if len(found) == 1 else None

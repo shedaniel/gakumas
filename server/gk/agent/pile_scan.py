@@ -7,6 +7,7 @@ import re
 import cv2
 import numpy as np
 
+from gk.agent import ocr_norm
 from gk.agent.scene import El, View, norm
 
 ZONES = ("手札", "山札", "捨札", "除外")
@@ -17,10 +18,27 @@ def _is_subseq(sub: str, full: str) -> bool:
     return all(ch in it for ch in sub)
 
 
+def _clean_inventory_title(text: str) -> str:
+    """Strip leading icon glyphs/confusables and fold JP OCR variants for inventory headers."""
+    cleaned = ocr_norm.strip_icon_glyphs(text, strip_p=False)
+    cleaned = ocr_norm.fold_jp_ocr(cleaned)
+    return cleaned.lstrip("口ロ+＋").strip()
+
+
 def is_card_inventory_title(text: str) -> bool:
-    """Whether an OCR element is the `所持スキルカード` modal heading (tolerating dropped katakana)."""
-    cleaned = norm(text).lstrip("口◇◇◆★☆✦✧+＋").strip()
-    return len(cleaned) >= 4 and cleaned.startswith("所持") and _is_subseq(cleaned, "所持スキルカード")
+    """Whether an OCR element is the `所持スキルカード` modal heading (tolerating dropped katakana/icons)."""
+    cleaned = _clean_inventory_title(text)
+    return len(cleaned) >= 4 and cleaned.startswith("所持") and _is_subseq(
+        cleaned, ocr_norm.fold_jp_ocr("所持スキルカード")
+    )
+
+
+def is_item_inventory_title(text: str) -> bool:
+    """Whether an OCR element is the `所持Pアイテム` modal heading (tolerating dropped katakana/icons)."""
+    cleaned = _clean_inventory_title(text)
+    return len(cleaned) >= 5 and cleaned.startswith("所持P") and _is_subseq(
+        cleaned, ocr_norm.fold_jp_ocr("所持Pアイテム")
+    )
 
 
 def card_tab_count(text: str) -> int | None:
@@ -65,7 +83,7 @@ def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
 
     title = next(
         (e for e in view.elements
-         if is_card_inventory_title(e.text) or norm(e.text).lstrip("口").startswith("所持Pアイテム")),
+         if is_card_inventory_title(e.text) or is_item_inventory_title(e.text)),
         None,
     )
     right = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
@@ -230,7 +248,7 @@ def permanent_inventory(deck: list[str], report: dict, tracked: list[str]) -> tu
 def panel_evidence(view: View) -> dict:
     """Retain the actual OCR anchors, whether or not they resolved a valid panel."""
     return {"ts": view.ts, "dialog": view.dialog.text if view.dialog else None,
-            "title": [e.text for e in view.elements if norm(e.text).lstrip("口").startswith("所持")],
+            "title": [e.text for e in view.elements if _clean_inventory_title(e.text).startswith("所持")],
             "card_tab": [e.text for e in view.all("button")
                          if card_tab_count(e.text) is not None or norm(e.text).startswith("スキルカード")],
             "item_tab": [e.text for e in view.all("button") if norm(e.text).startswith("Pアイテム")],
