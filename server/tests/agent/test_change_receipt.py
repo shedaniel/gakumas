@@ -231,3 +231,42 @@ def test_delete_pick_upgraded_preview_matches_base_tile_and_rejects_mismatch():
     rep_both = asyncio.run(produce._scout_live_scene(SimpleNamespace(), _delete_pick_scene("セリフの基本+"), st_both, 1, produce.ProduceGuard()))
     assert rep_both["recommendation"]["action"] == "stop_unverified_delete"
     assert rep_both["planned_tap"] is None
+
+
+def test_w11_resume_onto_preselected_change_pick_reselects_tile_then_confirms():
+    """Live resume (`20261221-001239`): `pending_change` is `None` after `restore_inventory`,
+    while `セリフの基本+` is already selected on screen with an active `チェンジ` button.
+    Step 1 re-selects the `セリフの基本` grid tile to establish `pending_change` (instead of
+    deadlocking on `wait_change`), and Step 2 confirms `チェンジ`."""
+    st = _w11_logic_state()
+    assert st.pending_change is None
+    assert st.last_change_pick_base is None
+
+    scene1 = View(_w11_change_scene_elements("セリフの基本+"), ts=100.0)
+    rep1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene1, st, 1, produce.ProduceGuard()))
+    assert rep1["screen"] == "change_pick"
+    assert rep1["recommendation"] == {"action": "select_change", "change": "セリフの基本"}
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == "セリフの基本"
+    assert rep1["planned_tap"]["point"][1] > 0.30  # grid tile, never top preview tile
+    assert produce._anchored_tap(scene1, rep1["planned_tap"])
+
+    # Controller records the guarded tile tap into `pending_change`.
+    card_change.remember(st, scene1, rep1["recommendation"])
+    assert st.pending_change is not None
+    assert st.pending_change[0] == "セリフの基本"
+    assert st.pending_change[1] == "preview"
+
+    # Step 2: same screen after tap -> now authorized to confirm `チェンジ`.
+    scene2 = View(_w11_change_scene_elements("セリフの基本+"), ts=102.0)
+    rep2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene2, st, 1, produce.ProduceGuard()))
+    assert rep2["screen"] == "change_pick"
+    assert rep2["recommendation"]["action"] == "confirm_change"
+    assert rep2["planned_tap"]["label"] == "チェンジ"
+
+    # Negative: custom card pre-selected on resume must NOT be re-selected or confirmed.
+    st_custom = _w11_logic_state()
+    st_custom.custom_cards["セリフの基本"] = {"effects": []}
+    rep_custom = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene1, st_custom, 1, produce.ProduceGuard()))
+    assert rep_custom["recommendation"] == {"action": "wait_change", "reason": "missing matching change preview"}
+    assert rep_custom["planned_tap"] is None

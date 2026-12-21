@@ -77,6 +77,58 @@ def confirmation(state, view, report):
             and sel_key in titles and norm(buttons[0].text) in ("チェンジ", "チェンジする"))
 
 
+def reselect_for_resume(state, view, report):
+    """When resuming onto a `change_pick` screen with a card already selected (`pending_change is None`),
+    return `(deck_key, tile_el)` to tap in the grid so a guarded tap establishes `pending_change`."""
+    if state.pending_change is not None or view.dialog or report.get("screen") != "change_pick":
+        return None
+    rec = report.get("recommendation") or {}
+    if rec.get("action") != "confirm_change":
+        return None
+    selected = (report.get("parsed") or {}).get("selected_name") or rec.get("change")
+    if not selected:
+        return None
+    sel_key = resolve.card_key(selected)
+    if state._deck_index(sel_key) is not None:
+        deck_key = sel_key
+    elif sel_key.endswith("+") and state._deck_index(sel_key[:-1]) is not None:
+        deck_key = sel_key[:-1]
+    else:
+        return None
+    if deck_key not in rulelang.card_db():
+        return None
+    if any(resolve.card_key(k).removesuffix("+") == deck_key.removesuffix("+") for k in state.custom_cards):
+        return None
+    titles = {name for e in view.elements if e.kind == "text"
+              and (name := resolve.rules_canonical("card", e.text))}
+    if sel_key not in titles:
+        return None
+    from gk.agent import produce as p
+    dp = p.parse_change_pick(view)
+    if dp.is_confirm_modal or not dp.confirm_enabled:
+        return None
+    base = deck_key.removesuffix("+")
+    plus = f"{base}+"
+    both_in_deck = state._deck_index(base) is not None and state._deck_index(plus) is not None
+    badges = view.all("badge")
+    for c in dp.selectable_candidates:
+        if c.el.kind != "tile" or c.el.state in ("dim", "disabled"):
+            continue
+        c_key = resolve.card_key(c.name)
+        if c_key.removesuffix("+") != base:
+            continue
+        if both_in_deck:
+            has_badge = any(
+                c.el.box[0] < b.centre[0] <= c.el.box[0] + c.el.box[2] * 1.15
+                and c.el.box[1] <= b.centre[1] <= c.el.box[1] + c.el.box[3]
+                for b in badges
+            )
+            if (c_key.endswith("+") or has_badge) != sel_key.endswith("+"):
+                continue
+        return deck_key, c.el
+    return None
+
+
 def receipt(state, view):
     """An observed replacement is one for one. Preserve duplicate multiplicity and exact upgrades."""
     old = _source(state, view, "receipt")

@@ -6474,6 +6474,18 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                                      "reason": "advance result via independently verified 次へ"}
     from gk.agent import card_change
     if not card_change.confirmation(state, v, report):
+        reselect = card_change.reselect_for_resume(state, v, report)
+        if reselect is not None:
+            deck_key, tile_el = reselect
+            state.last_change_pick_base = _base_card_name(deck_key)
+            state.last_change_pick_point = (float(tile_el.centre[0]), float(tile_el.centre[1]))
+            report["recommendation"] = {"action": "select_change", "change": deck_key}
+            report["planned_tap"] = {
+                "label": tile_el.text,
+                "point": list(tile_el.centre),
+                "reason": f"re-select preselected {deck_key} before confirm",
+            }
+            return report
         report["recommendation"] = {"action": "wait_change", "reason": "missing matching change preview"}
         report["planned_tap"] = None
         return report
