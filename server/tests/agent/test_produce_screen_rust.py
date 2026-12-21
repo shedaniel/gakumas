@@ -1062,3 +1062,64 @@ def test_w11_outing_nemuke_merged_banner_popup_reward_and_dismiss(rust_mod: Any,
     assert rep2["screen"] == "popup_reward"
     assert rep2["recommendation"]["action"] == "wait_reward_transition"
     assert rep2["planned_tap"] is None
+
+
+@pytest.mark.parametrize("banner_text", ["輝くキミへ+", "£ 輝くキミヘ+"])
+def test_w13_supply_ssr_card_reveal_popup_reward_and_dismiss(
+    banner_text: str,
+    rust_mod: Any,
+    rust_lib: Any,
+) -> None:
+    """Exact saved W13 `活動支給` SSR reveal (`blocker_w13_cardreveal_scene.json`)
+    must classify as `popup_reward` (`card_popup`) and plan a safe anchored dismiss tap
+    for both `"輝くキミへ+"` and icon-prefixed `"£ 輝くキミヘ+"`.
+    """
+    scene = _view(
+        _el("button", "審查基準", 0.7333, 0.0187, 0.2241, 0.1083, state="secondary"),
+        _el("button", "獲得ガイド", 0.7444, 0.326, 0.1778, 0.0312, state="dim"),
+        _el("button", banner_text, 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("button", "国", 0.5852, 0.9167, 0.1111, 0.0833, state="dim"),
+        _el("button", "+", 0.7185, 0.9167, 0.113, 0.0625, state="dim"),
+        _el("text", "活動支給", 0.0963, 0.0281, 0.1204, 0.0219),
+        _el("text", "45/45", 0.4537, 0.0396, 0.1593, 0.0302),
+        _el("text", "270", 0.5074, 0.0719, 0.1, 0.0312),
+        _el("text", "950", 0.7481, 0.0667, 0.063, 0.0187),
+        _el("text", "やる", 0.2259, 0.4344, 0.0648, 0.0187),
+        _el("text", "の50%", 0.1574, 0.5177, 0.1, 0.0229),
+        _el("text", "輝くキミヘ+", 0.4019, 0.6208, 0.1963, 0.025),
+        _el("text", "やる気消費4", 0.1815, 0.7135, 0.2, 0.025),
+        _el("text", "スキルカード使用数追加+1", 0.187, 0.7396, 0.4815, 0.0281),
+        _el("text", "以降、スキルカード使用時、", 0.1444, 0.7708, 0.463, 0.024),
+        _el("text", "好印象の", 0.6796, 0.7698, 0.1463, 0.025),
+        _el("text", "50％分パラメータ上昇", 0.1185, 0.799, 0.35, 0.024),
+        _el("text", "重複不可レッスン中1回", 0.1148, 0.826, 0.3722, 0.025),
+        _el("tile", "輝くキ三へ", 0.3407, 0.4188, 0.3167, 0.2),
+        ts=200.0,
+    )
+    py_info = produce.inspect_produce_screen(scene)
+    rs_info = rust_mod.inspect_produce_screen(scene, lib=rust_lib)
+    assert py_info.kind == "popup_reward"
+    assert rs_info["kind"] == "popup_reward"
+    assert "card_popup" in py_info.cues
+    assert "card_popup" in rs_info["cues"]
+    assert py_info.acquired_card == "輝くキミへ+"
+    assert rs_info["acquired_card"] == "輝くキミへ+"
+
+    st = produce.ProduceState(run_id="w13-ssr-reveal", week=13, plan="ロジック", dry_run=False)
+    guard = produce.ProduceGuard()
+    rep = produce.scout_scene(scene, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["parsed"]["acquired_card"] == "輝くキミへ+"
+    assert st.deck.count("輝くキミへ+") == 1
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "輝くキミヘ+"
+    assert produce._anchored_tap(scene, rep["planned_tap"])
+    assert guard.check_tap(scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    st.history.append({**rep, "week": st.week})
+    rep2 = produce.scout_scene(View(scene.elements, ts=scene.ts + 1.0), st, guard=guard)
+    assert rep2["screen"] == "popup_reward"
+    assert rep2["recommendation"]["action"] == "wait_reward_transition"
+    assert rep2["planned_tap"] is None
+    assert st.deck.count("輝くキミへ+") == 1

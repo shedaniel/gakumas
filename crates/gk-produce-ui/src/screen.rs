@@ -3382,9 +3382,10 @@ fn extract_card_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opti
         if raw.is_empty() {
             continue;
         }
-        let stripped = raw.trim_matches(is_pitem_title_trim_char).trim();
+        let icon_stripped = crate::ocr_norm::strip_icon_glyphs(raw, false);
+        let stripped = icon_stripped.trim_matches(is_pitem_title_trim_char).trim();
         let stripped = strip_trailing_badge_suffix(stripped).trim();
-        let cleaned = clean_text(raw);
+        let cleaned = clean_text(&icon_stripped);
         let flag_stripped = strip_card_reveal_flags(&cleaned);
         let desc = collect_nearby_desc(items, idx, DescRegion::RewardPopup);
 
@@ -5287,9 +5288,18 @@ pub fn inspect_produce_screen(
             && items.iter().any(|e| {
                 e.centre()[1] < 0.15 && {
                     let ct = clean_text(&e.text);
-                    ["授業", "中間まで", "最終まで", "お出かけ", "おでかけ", "相談"]
-                        .iter()
-                        .any(|&w| ct.contains(w))
+                    [
+                        "授業",
+                        "中間まで",
+                        "最終まで",
+                        "お出かけ",
+                        "おでかけ",
+                        "相談",
+                        "活動支給",
+                        "差し入れ",
+                    ]
+                    .iter()
+                    .any(|&w| ct.contains(w))
                 }
             }));
     let has_week_action_y20 = !week_action_els.is_empty()
@@ -5478,12 +5488,23 @@ pub fn inspect_produce_screen(
                 || (has_centered_tile
                     && (has_card_effect_cue || has_new_badge)
                     && event_choices.iter().all(|c| {
-                        let ct = clean_text(&c.text);
+                        let icon_stripped = crate::ocr_norm::strip_icon_glyphs(&c.text, false);
+                        let ct = clean_text(&icon_stripped);
                         let stripped = strip_card_reveal_flags(&ct);
+                        let folded_choice = crate::ocr_norm::fold_jp_ocr(stripped);
+                        let folded_card = crate::ocr_norm::fold_jp_ocr(&card_popup_name);
+                        let folded_base =
+                            crate::ocr_norm::fold_jp_ocr(base_card_name(&card_popup_name));
+                        let ocr_similar_to_card = folded_choice.chars().count() >= 3
+                            && (folded_choice.ends_with('+') == folded_card.ends_with('+'))
+                            && sequence_matcher_ratio(&folded_choice, &folded_card) >= 0.80;
                         (!ct.is_empty() && stripped.is_empty())
                             || name_key(stripped, true) == name_key(&card_popup_name, false)
                             || name_key(stripped, true)
                                 == name_key(base_card_name(&card_popup_name), false)
+                            || folded_choice == folded_card
+                            || folded_choice == folded_base
+                            || ocr_similar_to_card
                             || match_trouble_card_name(stripped)
                                 == Some(card_popup_name.as_str())
                     }));

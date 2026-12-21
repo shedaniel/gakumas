@@ -4042,3 +4042,43 @@ fn test_w11_outing_nemuke_merged_banner_classifies_as_popup_reward() {
         ScreenKind::EventChoice
     );
 }
+
+#[test]
+fn test_w13_supply_ssr_card_reveal_with_icon_prefix_and_kana_confusable() {
+    let cat = sample_catalog().with_card_names(&[
+        "輝くキミへ".to_string(),
+        "輝くキミへ+".to_string(),
+    ]);
+    let opts = InspectOptions::default();
+
+    // Exact saved W13 `活動支給` SSR reveal (`blocker_w13_cardreveal_scene.json`),
+    // tested with both plain `"輝くキミへ+"` and icon-prefixed `"£ 輝くキミヘ+"`
+    // (leading `£` glyph + katakana `ヘ` vs hiragana `へ`, plus tile `"輝くキ三へ"`).
+    for banner_text in ["輝くキミへ+", "£ 輝くキミヘ+"] {
+        let scene = vec![
+            el_state("button", "審查基準", 0.7333, 0.0187, 0.2241, 0.1083, "secondary"),
+            el_state("button", "獲得ガイド", 0.7444, 0.326, 0.1778, 0.0312, "dim"),
+            el_state("button", banner_text, 0.1056, 0.6594, 0.7889, 0.0448, "primary"),
+            el_state("button", "国", 0.5852, 0.9167, 0.1111, 0.0833, "dim"),
+            el_state("button", "+", 0.7185, 0.9167, 0.113, 0.0625, "dim"),
+            el("text", "活動支給", 0.0963, 0.0281, 0.1204, 0.0219),
+            el("text", "45/45", 0.4537, 0.0396, 0.1593, 0.0302),
+            el("text", "270", 0.5074, 0.0719, 0.1, 0.0312),
+            el("text", "950", 0.7481, 0.0667, 0.063, 0.0187),
+            el("text", "やる", 0.2259, 0.4344, 0.0648, 0.0187),
+            el("text", "の50%", 0.1574, 0.5177, 0.1, 0.0229),
+            el("text", "輝くキミヘ+", 0.4019, 0.6208, 0.1963, 0.025),
+            el("text", "やる気消費4", 0.1815, 0.7135, 0.2, 0.025),
+            el("text", "スキルカード使用数追加+1", 0.187, 0.7396, 0.4815, 0.0281),
+            el("text", "以降、スキルカード使用時、", 0.1444, 0.7708, 0.463, 0.024),
+            el("text", "好印象の", 0.6796, 0.7698, 0.1463, 0.025),
+            el("text", "50％分パラメータ上昇", 0.1185, 0.799, 0.35, 0.024),
+            el("text", "重複不可レッスン中1回", 0.1148, 0.826, 0.3722, 0.025),
+            el("tile", "輝くキ三へ", 0.3407, 0.4188, 0.3167, 0.2),
+        ];
+        let info = inspect_produce_screen(&scene, &cat, opts);
+        assert_eq!(info.kind, ScreenKind::PopupReward, "banner={banner_text}");
+        assert!(info.cues.iter().any(|c| c == "card_popup"), "banner={banner_text}");
+        assert_eq!(info.acquired_card.as_deref(), Some("輝くキミへ+"), "banner={banner_text}");
+    }
+}

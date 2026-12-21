@@ -33,6 +33,8 @@ _JP_OCR_CONFUSABLES = str.maketrans({
     "力": "カ",
     "口": "ロ",
     "夕": "タ",
+    # Visually identical hiragana/katakana HE glyphs.
+    "ヘ": "へ",
     "查": "査",
     "准": "準",
     "别": "別",

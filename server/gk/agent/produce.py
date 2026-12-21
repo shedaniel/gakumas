@@ -5232,7 +5232,11 @@ def _single_card_popup_match(v: View, report: Mapping[str, Any]) -> tuple[El, st
                 if e.kind in ("text", "button")
                 and e.state != "dim"
                 and e is not primary[0]
-                and (resolve.rules_canonical("card", e.text) == name or _clean(e.text) == _clean(name))
+                and (
+                    resolve.rules_canonical("card", e.text) == name
+                    or _clean(e.text) == _clean(name)
+                    or ocr_norm.fold_jp_ocr(e.text) == ocr_norm.fold_jp_ocr(name)
+                )
             ]
         else:
             banner_ok = _matches_banner_title(primary[0].text, name)
@@ -5241,7 +5245,10 @@ def _single_card_popup_match(v: View, report: Mapping[str, Any]) -> tuple[El, st
                 if e.kind in ("text", "button")
                 and e.state != "dim"
                 and e is not primary[0]
-                and _clean(e.text) == _clean(name)
+                and (
+                    _clean(e.text) == _clean(name)
+                    or ocr_norm.fold_jp_ocr(e.text) == ocr_norm.fold_jp_ocr(name)
+                )
             ]
         if len(titles) == 1 and banner_ok and _card_reveal_effects_match(v, primary[0], name):
             return titles[0], name
