@@ -1000,6 +1000,21 @@ async def continue_review(run, state, first, deals):
                 state.tokubetsu_pending_confirm = proof
             return later
         await authorize_async(run, state, first, later, later_frame, deals, first_frame=first_frame)
+    except SupersededTrainingChoiceError:
+        step = quoted_step(state)
+        cancel_first = cancel_control(first, state, step, first_frame)
+        cancel_later = cancel_control(later, state, step, later_frame)
+        if (
+            cancel_first is None
+            or cancel_later is None
+            or any(
+                abs(cancel_first.centre[i] - cancel_later.centre[i]) > cancel_later.box[i + 2] / 10
+                for i in (0, 1)
+            )
+        ):
+            return first
+        state.training_cancel_authorization = (later.ts, cancel_later.centre)
+        return later
     except (KeyError, ValueError, TypeError):
         return first
     return later

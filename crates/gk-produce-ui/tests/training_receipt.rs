@@ -1774,3 +1774,131 @@ fn training_receipt_folds_kanji_yu_for_katakana_ta_in_option_label() {
         .text = "集中追加".into();
     assert!(!check_training_tap(&wrong_opt, "実行する", &r, &cat, &quote).allowed);
 }
+
+#[test]
+fn training_receipt_allows_inline_icon_noise_and_single_kana_wrap_drop() {
+    let cat = catalog();
+    let name = "思い出し笑い+";
+    let entry = cat.get(name).unwrap();
+    let quote = TrainingDebit {
+        name: name.into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![1, 0, 0],
+        option: "好印象+".into(),
+        balance: 270,
+        cost: 40,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+
+    // Exact live Run #2 W9 `カスタマイズ実行確認` modal on `思い出し笑い+`:
+    // `'に'` icon noise left of `'好印象が3以上の場合、'` and dropped `'や'` on wrapped `'る気+3'`.
+    let items = vec![
+        SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "45/45", [0.4556, 0.051, 0.1389, 0.0302]),
+        SceneItem::with_box("text", "270", [0.5019, 0.0823, 0.1074, 0.0344]),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8222, 0.0208],
+        ),
+        SceneItem::with_box("text", "好印象+", [0.4315, 0.2781, 0.1352, 0.026]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("text", "実行後", [0.0741, 0.3573, 0.1222, 0.0302]),
+        SceneItem::with_box("tile", "思い出し笑い", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("text", "思い出し笑い+", [0.2889, 0.4, 0.2759, 0.0323]),
+        SceneItem::with_box("text", "好印象+5", [0.4167, 0.4271, 0.1648, 0.0292]),
+        SceneItem::with_box("text", "に", [0.3648, 0.45, 0.063, 0.0365]),
+        SceneItem::with_box(
+            "text",
+            "好印象が3以上の場合、",
+            [0.4185, 0.4562, 0.3519, 0.0271],
+        ),
+        SceneItem::with_box("text", "る気+3", [0.2926, 0.4854, 0.1204, 0.026]),
+        SceneItem::with_box("button", "270", [0.0741, 0.6604, 0.4185, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4926, 0.6604, 0.1389, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "230", [0.6315, 0.6604, 0.2944, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.1852, 0.8083, 0.6296, 0.026],
+        ),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0519, 0.9062, 0.087, 0.0552])
+            .with_tile_class("drink"),
+    ];
+
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 1: wrong number on wrapped line (`+2` vs `+3`) must be blocked.
+    let mut wrong_num = items.clone();
+    wrong_num
+        .iter_mut()
+        .find(|i| i.text == "る気+3")
+        .unwrap()
+        .text = "る気+2".into();
+    assert!(!check_training_tap(&wrong_num, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 2: wrong condition threshold (`4以上` vs `3以上`) must be blocked.
+    let mut wrong_cond = items.clone();
+    wrong_cond
+        .iter_mut()
+        .find(|i| i.text == "好印象が3以上の場合、")
+        .unwrap()
+        .text = "好印象が4以上の場合、".into();
+    assert!(!check_training_tap(&wrong_cond, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 3: two missing characters (`気+3`) must be blocked.
+    let mut two_dropped = items.clone();
+    two_dropped
+        .iter_mut()
+        .find(|i| i.text == "る気+3")
+        .unwrap()
+        .text = "気+3".into();
+    assert!(!check_training_tap(&two_dropped, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 4: wrong cost (`50` vs `40`) must be blocked.
+    let mut wrong_cost = items.clone();
+    wrong_cost
+        .iter_mut()
+        .find(|i| i.kind == "text" && i.text == "40")
+        .unwrap()
+        .text = "50".into();
+    assert!(!check_training_tap(&wrong_cost, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 5: wrong card must be blocked.
+    let mut wrong_card = items.clone();
+    wrong_card
+        .iter_mut()
+        .find(|i| i.kind == "tile" && i.tile_class == "card")
+        .unwrap()
+        .text = "楽観的".into();
+    assert!(!check_training_tap(&wrong_card, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 6: wrong after-balance (`220` vs `230`) must be blocked.
+    let mut wrong_bal = items.clone();
+    wrong_bal
+        .iter_mut()
+        .find(|i| i.kind == "button" && i.text == "230")
+        .unwrap()
+        .text = "220".into();
+    assert!(!check_training_tap(&wrong_bal, "実行する", &r, &cat, &quote).allowed);
+}

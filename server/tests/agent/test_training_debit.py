@@ -101,10 +101,18 @@ def test_immediate_selection_rechecked_before_debit(payment, monkeypatch, case):
     result = asyncio.run(debit.continue_review(run, st, view, 32))
     assert st.tokubetsu_pending_confirm is None
     assert bool(st.training_authorization) == (case == "good")
+    assert bool(st.training_cancel_authorization) == (case == "changed_leader")
     payment = asyncio.run(debit.plan(run, result, st, {"parsed":{}}))
     assert payment["screen_info"]["cues"] == [debit.HEADER]
-    assert bool(payment["planned_tap"]) == (case == "good")
+    if case == "good":
+        assert payment["planned_tap"] and payment["planned_tap"]["label"] == "実行する"
+    elif case == "changed_leader":
+        assert payment["recommendation"]["best"]["kind"] == "cancel_superseded_training"
+        assert payment["planned_tap"] and payment["planned_tap"]["allow_cancel"] is True
+    else:
+        assert payment["planned_tap"] is None
     assert st.training_authorization is None
+    assert st.training_cancel_authorization is None
 
 
 def test_only_proven_customization_slots_restore():
@@ -1989,3 +1997,122 @@ def test_training_menu_picker_and_receipt_fold_kanji_yu_for_katakana_ta(monkeypa
     cleaned_modal = debit.receipt_lines(p._as_view({"ts": 1797895302.0, "elements": modal_elements}))
     assert any(e.text == "好印象分パラメータ追加" for e in cleaned_modal.elements)
     assert any(e.kind == "text" and e.text == "70" for e in cleaned_modal.elements)
+
+
+def test_w9_omoidashiwarai_receipt_and_superseded_continue_review(monkeypatch):
+    """Run #2 W9 regression: `思い出し笑い+` modal (`に` icon noise + dropped `や` at wrap)
+    verifies cleanly, blocks numeric/card/balance mutations, and cancels cleanly when
+    `continue_review` raises `SupersededTrainingChoiceError`."""
+    import asyncio
+    from dataclasses import replace
+    from gk.agent import produce_guard, training
+
+    st = p.ProduceState(
+        run_id="w9-omoidashiwarai",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=270,
+        deck=["手拍子+", "みんな大好き+", "オトメゴコロ+", "思い出し笑い+", "ふれあい+", "星屑センセーション+"],
+        prior_history=[
+            {
+                "week": 9,
+                "screen": "week_schedule",
+                "dry_run": False,
+                "planned_tap": {"label": "特別指導", "point": [0.2, 0.6]},
+                "recommendation": {"kind": "special_guidance"},
+            }
+        ],
+    )
+    st.campaign_origin = "w9-omoidashiwarai"
+    st.tokubetsu_target_card = "思い出し笑い+"
+    st.tokubetsu_selected_slot = [8, 6]
+
+    steps = p._training_steps("思い出し笑い+", st)
+    step = next(s for s in steps if s["option_label"] == "好印象+")
+    assert step["cost"] == 40
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    elements = [
+        {"kind": "button", "state": "secondary", "text": "-40", "box": [0.0556, 0.025, 0.3963, 0.099]},
+        {"kind": "text", "text": "45/45", "box": [0.4556, 0.051, 0.1389, 0.0302]},
+        {"kind": "text", "text": "270", "box": [0.5019, 0.0823, 0.1074, 0.0344]},
+        {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.037, 0.1417, 0.7667, 0.049]},
+        {"kind": "text", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.0852, 0.2188, 0.8222, 0.0208]},
+        {"kind": "text", "text": "好印象+", "box": [0.4315, 0.2781, 0.1352, 0.026]},
+        {"kind": "text", "text": "40", "box": [0.4889, 0.3167, 0.0593, 0.025]},
+        {"kind": "text", "text": "実行後", "box": [0.0741, 0.3573, 0.1222, 0.0302]},
+        {"kind": "tile", "class": "card", "text": "思い出し笑い", "box": [0.0778, 0.4031, 0.2, 0.1125]},
+        {"kind": "badge", "text": "", "box": [0.237, 0.45, 0.0204, 0.0115]},
+        {"kind": "text", "text": "思い出し笑い+", "box": [0.2889, 0.4, 0.2759, 0.0323]},
+        {"kind": "text", "text": "好印象+5", "box": [0.4167, 0.4271, 0.1648, 0.0292]},
+        {"kind": "text", "text": "に", "box": [0.3648, 0.45, 0.063, 0.0365]},
+        {"kind": "text", "text": "好印象が3以上の場合、", "box": [0.4185, 0.4562, 0.3519, 0.0271]},
+        {"kind": "text", "text": "る気+3", "box": [0.2926, 0.4854, 0.1204, 0.026]},
+        {"kind": "button", "state": "secondary", "text": "270", "box": [0.0741, 0.6604, 0.4185, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "→", "box": [0.4926, 0.6604, 0.1389, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "230", "box": [0.6315, 0.6604, 0.2944, 0.075]},
+        {"kind": "text", "text": "次回以降表示しない", "box": [0.3574, 0.7708, 0.3148, 0.024]},
+        {"kind": "text", "text": "「メニュー>設定」からいつでも変更できます。", "box": [0.1852, 0.8083, 0.6296, 0.026]},
+        {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0625]},
+        {"kind": "button", "state": "primary", "text": "実行する", "box": [0.5222, 0.8771, 0.35, 0.0583]},
+        {"kind": "tile", "class": "drink", "text": "ブーストエキス", "box": [0.0519, 0.9062, 0.087, 0.0552]},
+    ]
+    view = p._as_view({"ts": 1797896271.6, "elements": elements})
+    later = p._as_view({"ts": 1797896273.3, "elements": elements})
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+
+    # Positive 1: verify + ProduceGuard.check_training + plan() allow `実行する`.
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+    levels = ",".join(map(str, step["record"]["pick_counts"]))
+    reason = f"confirm verified training at {step['cost']}P {st.tokubetsu_target_card} {step['option_label']} {levels}"
+    guard = produce_guard.ProduceGuard()
+    st.training_execution = (view.ts, btn.centre, reason)
+    assert guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)["decision"] == "allow"
+
+    class _FakeRun:
+        async def frame(self):
+            return object()
+
+        async def scene(self, _pred, _msg):
+            return later
+
+    st.training_authorization = (view.ts, btn.centre)
+    rep = asyncio.run(debit.plan(_FakeRun(), view, st, {"parsed": {}}))
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert rep["planned_tap"]["reason"] == reason
+
+    # Positive 2: continue_review authorizes `cancel_superseded_training` instead of stalling
+    # when re-ranking raises `SupersededTrainingChoiceError`.
+    other_step = next(s for s in steps if s["option_label"] == "好印象分パラメータ追加")
+    monkeypatch.setattr(p, "_rank_training", lambda *_, **__: (other_step, 966.0))
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", 1797896270.9, 270)
+    returned = asyncio.run(debit.continue_review(_FakeRun(), st, view, 16))
+    assert returned.ts == later.ts
+    assert st.training_cancel_authorization is not None
+    cancel_rep = asyncio.run(debit.plan(_FakeRun(), returned, st, {"parsed": {}}))
+    assert cancel_rep["recommendation"]["best"]["kind"] == "cancel_superseded_training"
+    assert cancel_rep["planned_tap"]["label"] == "×キャンセル"
+    assert cancel_rep["planned_tap"]["allow_cancel"] is True
+
+    # Negative mutations: wrong number (`+2` vs `+3`), wrong cost, wrong card, wrong balance -> blocked.
+    mutations = [
+        ("wrong_number", lambda els: [replace(e, text="る気+2") if e.text == "る気+3" else e for e in els]),
+        ("wrong_cost", lambda els: [replace(e, text="50") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_card", lambda els: [replace(e, text="楽観的") if e.tile_class == "card" else e for e in els]),
+        ("wrong_balance", lambda els: [replace(e, text="220") if e.kind == "button" and e.text == "230" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view, elements=mut(view.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)

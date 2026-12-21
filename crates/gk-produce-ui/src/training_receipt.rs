@@ -257,6 +257,7 @@ pub(crate) fn verified(
             ("text", "重複不可") if unique.is_none() => unique = Some(item),
             ("text", "レッスン中1回") if once.is_none() => once = Some(item),
             ("text", "M") if focus_icon.is_none() => focus_icon = Some(item),
+            ("text", "M") => return false,
             ("text", "0") if quote.zero_tile.is_some() && glyph.is_none() => glyph = Some(item),
             ("badge", "")
             | (
@@ -587,6 +588,7 @@ pub(crate) fn verified(
     if rows.len() < visible.len() {
         return false;
     }
+    let expected_norm: Vec<String> = visible.iter().map(|line| norm(line)).collect();
     let mut row_texts: Vec<String> = Vec::with_capacity(rows.len());
     let mut row_cy: Vec<f64> = Vec::with_capacity(rows.len());
     let mut row_h: Vec<f64> = Vec::with_capacity(rows.len());
@@ -598,6 +600,31 @@ pub(crate) fn verified(
         {
             return false;
         }
+        // Drop a tiny 1-char OCR misread of an inline stat pictogram (e.g. `に` from the
+        // thumbs-up diamond) sitting directly left of a catalogued effect line on the same
+        // visual baseline.
+        if row.len() >= 2 {
+            let (first_item, first_text) = &row[0];
+            let (peer_item, peer_text) = &row[1];
+            let [fx, _, fw, fh] = first_item.box_or_default();
+            let gap = peer_item.box_or_default()[0] - (fx + fw);
+            let combined_prefix = format!("{first_text}{peer_text}");
+            if first_text.chars().count() == 1
+                && !matches!(first_text.as_str(), "+" | "-" | "−" | "0")
+                && fw < 0.48 * tw
+                && fh < 0.48 * th
+                && (-0.35 * fw..=1.2 * fw).contains(&gap)
+                && peer_text.chars().count() >= 2
+                && expected_norm
+                    .iter()
+                    .any(|eff| eff == peer_text || eff.starts_with(peer_text.as_str()))
+                && !expected_norm
+                    .iter()
+                    .any(|eff| eff.starts_with(&combined_prefix))
+            {
+                row.remove(0);
+            }
+        }
         row_texts.push(row.iter().map(|(_, t)| t.as_str()).collect());
         let cy = row.iter().map(|(it, _)| it.centre()[1]).sum::<f64>() / (row.len() as f64);
         let max_h = row
@@ -607,9 +634,57 @@ pub(crate) fn verified(
         row_cy.push(cy);
         row_h.push(max_h);
     }
-    let expected_norm: Vec<String> = visible.iter().map(|line| norm(line)).collect();
     if row_texts.len() == expected_norm.len() {
         return row_texts == expected_norm;
+    }
+    fn is_kana(c: char) -> bool {
+        ('\u{3040}'..='\u{30ff}').contains(&c)
+    }
+    fn wrapped_line_matches(parts: &[String], expected: &str) -> bool {
+        let joined: String = parts.iter().map(String::as_str).collect();
+        if joined == expected {
+            return true;
+        }
+        if parts.len() < 2 || expected.chars().count() < 6 {
+            return false;
+        }
+        // Allow a single non-digit Japanese kana dropped at an inline-icon line wrap
+        // (e.g. `好印象が3以上の場合、` + `る気+3` for `好印象が3以上の場合、やる気+3`).
+        // All digits, signs, ASCII, and kanji must still match verbatim.
+        for split in 1..parts.len() {
+            let prefix: String = parts[..split].iter().map(String::as_str).collect();
+            let suffix: String = parts[split..].iter().map(String::as_str).collect();
+            if let Some(gap) = expected
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(&suffix))
+            {
+                let mut chars = gap.chars();
+                if chars.next().is_some_and(is_kana) && chars.next().is_none() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn wrapped_prefix_plausible(parts: &[String], expected: &str) -> bool {
+        let joined: String = parts.iter().map(String::as_str).collect();
+        if expected.starts_with(&joined) {
+            return true;
+        }
+        if parts.len() < 2 {
+            return false;
+        }
+        for split in 1..parts.len() {
+            let prefix: String = parts[..split].iter().map(String::as_str).collect();
+            let suffix: String = parts[split..].iter().map(String::as_str).collect();
+            if let Some(rest) = expected.strip_prefix(&prefix) {
+                let mut chars = rest.chars();
+                if chars.next().is_some_and(is_kana) && chars.as_str().starts_with(&suffix) {
+                    return true;
+                }
+            }
+        }
+        false
     }
     fn match_wrapped(
         row_idx: usize,
@@ -626,7 +701,6 @@ pub(crate) fn verified(
             return false;
         }
         let max_span = (row_texts.len() - row_idx).min(3);
-        let mut joined = String::new();
         for span in 1..=max_span {
             let cur = row_idx + span - 1;
             if span > 1 {
@@ -636,8 +710,8 @@ pub(crate) fn verified(
                     break;
                 }
             }
-            joined.push_str(&row_texts[cur]);
-            if joined == expected[vis_idx]
+            let slice = &row_texts[row_idx..row_idx + span];
+            if wrapped_line_matches(slice, &expected[vis_idx])
                 && match_wrapped(
                     row_idx + span,
                     vis_idx + 1,
@@ -649,7 +723,7 @@ pub(crate) fn verified(
             {
                 return true;
             }
-            if !expected[vis_idx].starts_with(&joined) {
+            if !wrapped_prefix_plausible(slice, &expected[vis_idx]) {
                 break;
             }
         }
