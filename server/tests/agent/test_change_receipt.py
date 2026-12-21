@@ -278,3 +278,218 @@ def test_w11_resume_onto_preselected_change_pick_reselects_tile_then_confirms(mo
     rep_custom = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene1, st_custom, 1, produce.ProduceGuard()))
     assert rep_custom["recommendation"] == {"action": "wait_change", "reason": "missing matching change preview"}
     assert rep_custom["planned_tap"] is None
+
+
+def _w3_dup_change_scene(*, preview_title: str | None, ts: float) -> View:
+    """Reproduces Run #1 W3 `change_pick` (seqs 355-379) where two tiles are labeled `盛り上げの基本`:
+    tile 1 `[0.3148, 0.3104]` (actually `ファンサの基本`) and tile 2 `[0.5185, 0.5396]` (real `盛り上げの基本`)."""
+    els: list[El] = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "二 チェン", "secondary"),
+        El("button", (0.3259, 0.8771, 0.35, 0.0583), "チェンジ", "primary" if preview_title else "dim"),
+        El("tile", (0.3148, 0.3104, 0.1667, 0.0938), "盛り上げの基本", tile_class="card"),
+        El("tile", (0.5185, 0.5396, 0.1648, 0.0927), "盛り上げの基本", tile_class="card"),
+        El("tile", (0.7241, 0.3115, 0.1648, 0.0927), "ゆるふわおしゃべり", tile_class="card"),
+        El("tile", (0.3167, 0.5396, 0.1667, 0.0927), "笑顔の基本", tile_class="card"),
+    ]
+    if preview_title is None:
+        els.append(El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"))
+    else:
+        els.append(El("text", (0.2648, 0.0802, 0.2963, 0.0312), preview_title))
+        els.append(El("tile", (0.05, 0.0854, 0.2, 0.1125), preview_title, tile_class="card"))
+    return View(els, ts=ts)
+
+
+def test_change_pick_duplicate_tile_skips_disproved_tile_and_confirms_second(monkeypatch):
+    """Run #1 W3 regression (seqs 355-379): tile 1 previews `ファンサの基本` instead of `盛り上げの基本`
+    (even when `ファンサの基本` is within 1 SE of `ranked[0]`, which previously stalled on `wait_change`).
+    The controller records tile 1 as disproved, immediately taps tile 2, verifies preview, and confirms."""
+    st = _w11_logic_state(extra_deck=("ファンサの基本",))
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("盛り上げの基本", 13330.75, 0.0, 0.5, 250.0),
+            produce.produce_pick.PickEval("ファンサの基本", 13199.25, -131.5, 0.5, 137.5),
+            produce.produce_pick.PickEval("ゆるふわおしゃべり", 13248.0, -82.75, 0.56, 208.1),
+        ],
+    )
+
+    # Step 1: unselected -> taps tile 1 `[0.3148, 0.3104]` (centre ~[0.398, 0.357]).
+    s1 = _w3_dup_change_scene(preview_title=None, ts=100.0)
+    r1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s1, st, 1, produce.ProduceGuard()))
+    assert r1["screen"] == "change_pick"
+    assert r1["recommendation"]["change"] == "盛り上げの基本"
+    assert r1["planned_tap"] is not None
+    assert abs(r1["planned_tap"]["point"][0] - 0.39815) < 0.01
+    produce.record_picker_tap(st, "change_pick", r1["recommendation"], r1["planned_tap"])
+    card_change.remember(st, s1, r1["recommendation"])
+
+    # Step 2: preview shows `ファンサの基本` (wrong card, within 1 SE of ranked[0]) ->
+    # must NOT stall on `wait_change` and must skip disproved tile 1 to tap tile 2 `[0.5185, 0.5396]`.
+    s2 = _w3_dup_change_scene(preview_title="ファンサの基本", ts=102.0)
+    r2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s2, st, 1, produce.ProduceGuard()))
+    assert r2["screen"] == "change_pick"
+    assert r2["recommendation"].get("action") != "confirm_change"
+    assert r2["recommendation"].get("action") != "wait_change"
+    assert r2["recommendation"]["change"] == "盛り上げの基本"
+    assert r2["planned_tap"] is not None
+    assert abs(r2["planned_tap"]["point"][0] - 0.6009) < 0.01
+    assert abs(r2["planned_tap"]["point"][1] - 0.58595) < 0.01
+    produce.record_picker_tap(st, "change_pick", r2["recommendation"], r2["planned_tap"])
+    card_change.remember(st, s2, r2["recommendation"])
+
+    # Step 3: preview now shows `盛り上げの基本` -> verifies preview, confirms `チェンジ`, clears disproved state.
+    s3 = _w3_dup_change_scene(preview_title="盛り上げの基本", ts=104.0)
+    r3 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s3, st, 1, produce.ProduceGuard()))
+    assert r3["screen"] == "change_pick"
+    assert r3["recommendation"]["action"] == "confirm_change"
+    assert r3["planned_tap"]["label"] == "チェンジ"
+    assert not st.picker_disproved_tiles
+
+
+def test_change_pick_fails_closed_when_all_candidate_tiles_disproved(monkeypatch):
+    """When every tile labeled `盛り上げの基本` previews a different card, fail closed safely
+    (never tap `チェンジ` and never loop on disproved tiles)."""
+    st = _w11_logic_state(extra_deck=("ファンサの基本",))
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("盛り上げの基本", 13330.75, 0.0, 0.5, 10.0),
+            produce.produce_pick.PickEval("ゆるふわおしゃべり", 13000.0, -330.75, 0.4, 10.0),
+        ],
+    )
+
+    s1 = _w3_dup_change_scene(preview_title=None, ts=100.0)
+    r1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s1, st, 1, produce.ProduceGuard()))
+    produce.record_picker_tap(st, "change_pick", r1["recommendation"], r1["planned_tap"])
+    card_change.remember(st, s1, r1["recommendation"])
+
+    # Tile 1 disproved -> switches to tile 2.
+    s2 = _w3_dup_change_scene(preview_title="ファンサの基本", ts=102.0)
+    r2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s2, st, 1, produce.ProduceGuard()))
+    assert r2["planned_tap"] is not None
+    assert abs(r2["planned_tap"]["point"][0] - 0.6009) < 0.01
+    produce.record_picker_tap(st, "change_pick", r2["recommendation"], r2["planned_tap"])
+    card_change.remember(st, s2, r2["recommendation"])
+
+    # Tile 2 also previews a wrong card -> all matching tiles disproved -> fail closed safely.
+    s3 = _w3_dup_change_scene(preview_title="笑顔の基本", ts=104.0)
+    r3 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s3, st, 1, produce.ProduceGuard()))
+    assert r3["screen"] == "change_pick"
+    assert r3["recommendation"]["action"] == "wait_change"
+    assert "disproved" in r3["recommendation"]["reason"]
+    assert r3["planned_tap"] is None
+
+
+def test_change_pick_disproved_state_resets_when_leaving_screen(monkeypatch):
+    """Disproved-tile tracking is scoped to the current picker visit and resets on leaving `change_pick`."""
+    st = _w11_logic_state(extra_deck=("ファンサの基本",))
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("盛り上げの基本", 13330.75, 0.0, 0.5, 10.0),
+        ],
+    )
+
+    s1 = _w3_dup_change_scene(preview_title=None, ts=100.0)
+    r1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), s1, st, 1, produce.ProduceGuard()))
+    produce.record_picker_tap(st, "change_pick", r1["recommendation"], r1["planned_tap"])
+    card_change.remember(st, s1, r1["recommendation"])
+
+    s2 = _w3_dup_change_scene(preview_title="ファンサの基本", ts=102.0)
+    asyncio.run(produce._scout_live_scene(SimpleNamespace(), s2, st, 1, produce.ProduceGuard()))
+    assert st.picker_disproved_tiles.get("change_pick")
+
+    # Leaving `change_pick` (e.g., to a modal) clears disproved-tile tracking cleanly.
+    modal = View(
+        [
+            El("dialog", (0.037, 0.350, 0.928, 0.560), "チェンジ確認"),
+            El("text", (0.083, 0.450, 0.780, 0.030), "スキルカードをチェンジしますか？"),
+            El("button", (0.130, 0.876, 0.352, 0.060), "キャンセル", "secondary"),
+            El("button", (0.520, 0.877, 0.354, 0.059), "決定", "primary"),
+        ],
+        ts=104.0,
+    )
+    produce.scout_scene(modal, st, deals=1, guard=produce.ProduceGuard())
+    assert not st.picker_disproved_tiles
+    assert st.picker_last_tap is None
+
+
+def test_upgrade_pick_and_delete_pick_skip_disproved_tile_and_fail_closed(monkeypatch):
+    """`upgrade_pick` and `delete_pick` also skip disproved duplicate tiles and fail closed if all are disproved."""
+    # 1. `upgrade_pick` with two tiles labeled `笑顔の基本`.
+    st_up = _w11_logic_state(extra_deck=("ファンサの基本",))
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_upgrades",
+        lambda *a, **kw: [produce.produce_pick.PickEval("笑顔の基本", 14000.0, 200.0, 0.7, 10.0)],
+    )
+
+    def _up_scene(preview: str | None, ts: float) -> View:
+        els = [
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "強化", "secondary"),
+            El("button", (0.3259, 0.8771, 0.35, 0.0583), "強化", "primary" if preview else "dim"),
+            El("tile", (0.113, 0.5396, 0.1648, 0.0927), "笑顔の基本", tile_class="card"),
+            El("tile", (0.5185, 0.5396, 0.1648, 0.0927), "笑顔の基本", tile_class="card"),
+        ]
+        if preview is None:
+            els.append(El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"))
+        else:
+            els.append(El("text", (0.2648, 0.0802, 0.2963, 0.0312), preview))
+        return View(els, ts=ts)
+
+    u1 = produce.scout_scene(_up_scene(None, 200.0), st_up, deals=1, guard=produce.ProduceGuard())
+    assert u1["screen"] == "upgrade_pick"
+    assert abs(u1["planned_tap"]["point"][0] - 0.1954) < 0.01
+    produce.record_picker_tap(st_up, "upgrade_pick", u1["recommendation"], u1["planned_tap"])
+
+    u2 = produce.scout_scene(_up_scene("ファンサの基本", 202.0), st_up, deals=1, guard=produce.ProduceGuard())
+    assert u2["recommendation"].get("action") != "confirm_upgrade"
+    assert u2["planned_tap"] is not None
+    assert abs(u2["planned_tap"]["point"][0] - 0.6009) < 0.01
+    produce.record_picker_tap(st_up, "upgrade_pick", u2["recommendation"], u2["planned_tap"])
+
+    u3 = produce.scout_scene(_up_scene("ポーズの基本", 204.0), st_up, deals=1, guard=produce.ProduceGuard())
+    assert u3["recommendation"]["action"] == "wait_upgrade"
+    assert u3["planned_tap"] is None
+
+    # 2. `delete_pick` with two tiles labeled `笑顔の基本`.
+    st_del = _w11_logic_state(extra_deck=("ファンサの基本",))
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [produce.produce_pick.PickEval("笑顔の基本", 14000.0, 200.0, 0.7, 10.0)],
+    )
+
+    def _del_scene(preview: str | None, ts: float) -> View:
+        els = [
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "削除", "secondary"),
+            El("button", (0.12, 0.8771, 0.35, 0.0583), "キャンセル", "secondary"),
+            El("button", (0.52, 0.8771, 0.35, 0.0583), "削除", "primary" if preview else "dim"),
+            El("tile", (0.113, 0.5396, 0.1648, 0.0927), "笑顔の基本", tile_class="card"),
+            El("tile", (0.5185, 0.5396, 0.1648, 0.0927), "笑顔の基本", tile_class="card"),
+        ]
+        if preview is None:
+            els.append(El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"))
+        else:
+            els.append(El("text", (0.2648, 0.0802, 0.2963, 0.0312), preview))
+        return View(els, ts=ts)
+
+    d1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), _del_scene(None, 300.0), st_del, 1, produce.ProduceGuard()))
+    assert d1["screen"] == "delete_pick"
+    assert abs(d1["planned_tap"]["point"][0] - 0.1954) < 0.01
+    produce.record_picker_tap(st_del, "delete_pick", d1["recommendation"], d1["planned_tap"])
+    st_del.pending_delete = ("笑顔の基本", "preview", 300.0)
+
+    d2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), _del_scene("ファンサの基本", 302.0), st_del, 1, produce.ProduceGuard()))
+    assert d2["recommendation"].get("action") != "confirm_delete"
+    assert d2["planned_tap"] is not None
+    assert abs(d2["planned_tap"]["point"][0] - 0.6009) < 0.01
+    produce.record_picker_tap(st_del, "delete_pick", d2["recommendation"], d2["planned_tap"])
+    st_del.pending_delete = ("笑顔の基本", "preview", 302.0)
+
+    d3 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), _del_scene("ポーズの基本", 304.0), st_del, 1, produce.ProduceGuard()))
+    assert d3["recommendation"]["action"] in ("wait_delete", "stop_unverified_delete")
+    assert d3["planned_tap"] is None

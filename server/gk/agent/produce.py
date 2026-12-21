@@ -2906,6 +2906,14 @@ class ProduceState:
     pending_delete: tuple[str, str, float] | None = None  # target, expected next control, scene timestamp
     last_change_pick_base: str | None = None
     last_change_pick_point: tuple[float, float] | None = None
+    # Per-visit deck-picker (`change_pick`, `upgrade_pick`, `delete_pick`) disproved-tile tracking.
+    # Runtime only; cleared when leaving the picker screen kind or confirming/cancelling.
+    picker_last_tap: tuple[str, str, tuple[float, float]] | None = field(
+        default=None, init=False, repr=False
+    )
+    picker_disproved_tiles: dict[str, dict[str, set[tuple[int, int]]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
     resume_lesson: dict[str, Any] | None = None
     terminal_version: int = 0
     # Runtime only. Never accept a filesystem root from a saved campaign.
@@ -4078,6 +4086,123 @@ def _is_support_passive_toast(v: View) -> bool:
     )
 
 
+def _picker_tile_key(point: Sequence[float]) -> tuple[int, int]:
+    """Quantize a normalized deck-picker tile centre to its grid slot key."""
+    key = _slot_key(point)
+    return (int(key[0]), int(key[1]))
+
+
+def _clear_picker_visit_state(st: ProduceState, *, keep_kind: str | None = None) -> None:
+    """Clear transient deck-picker disproved-tile tracking except for `keep_kind`."""
+    if st.picker_last_tap is not None and st.picker_last_tap[0] != keep_kind:
+        st.picker_last_tap = None
+    if keep_kind is None:
+        st.picker_disproved_tiles.clear()
+    else:
+        for k in list(st.picker_disproved_tiles):
+            if k != keep_kind:
+                del st.picker_disproved_tiles[k]
+
+
+def _picker_preview_matches(
+    st: ProduceState,
+    screen_kind: str,
+    wanted_name: str,
+    selected_name: str,
+) -> bool:
+    """Whether a picker's top preview `selected_name` matches the tapped `wanted_name`."""
+    wanted_key = resolve.card_key(wanted_name)
+    sel_key = resolve.card_key(selected_name)
+    if sel_key == wanted_key:
+        return True
+    if screen_kind in ("change_pick", "delete_pick"):
+        return (
+            not wanted_key.endswith("+")
+            and sel_key == f"{wanted_key}+"
+            and st._deck_index(sel_key) is None
+        )
+    return False
+
+
+def record_picker_tap(
+    state: ProduceState,
+    screen: str,
+    rec: Mapping[str, Any] | None,
+    planned: Mapping[str, Any] | None,
+) -> None:
+    """Record an executed guarded tile tap on a deck picker (`change_pick`, `upgrade_pick`, `delete_pick`)."""
+    if screen not in ("change_pick", "upgrade_pick", "delete_pick") or not rec:
+        return
+    act = rec.get("action")
+    if act in (
+        "confirm_change", "cancel_change",
+        "confirm_delete", "cancel_delete",
+        "confirm_upgrade", "cancel_upgrade",
+    ):
+        state.picker_last_tap = None
+        return
+    rec_key = "change" if screen == "change_pick" else ("delete" if screen == "delete_pick" else "upgrade")
+    target = rec.get(rec_key)
+    point = (planned or {}).get("point")
+    if target and isinstance(point, (list, tuple)) and len(point) >= 2:
+        state.picker_last_tap = (
+            screen,
+            resolve.card_key(str(target)),
+            (float(point[0]), float(point[1])),
+        )
+
+
+def _record_picker_disproved_if_mismatched(
+    st: ProduceState,
+    screen_kind: str,
+    selected_name: str | None,
+) -> bool:
+    """If the last executed tile tap in `screen_kind` yielded a mismatched non-empty preview,
+    record its quantized slot as disproved for the wanted card.
+
+    Returns True when a prior executed tap for `screen_kind` was disproved.
+    """
+    if not selected_name:
+        return False
+    if st.picker_last_tap is not None and st.picker_last_tap[0] == screen_kind:
+        _, wanted_key, last_point = st.picker_last_tap
+        st.picker_last_tap = None
+        if not _picker_preview_matches(st, screen_kind, wanted_key, selected_name):
+            st.picker_disproved_tiles.setdefault(screen_kind, {}).setdefault(wanted_key, set()).add(
+                _picker_tile_key(last_point)
+            )
+            return True
+        return False
+    if (
+        screen_kind == "change_pick"
+        and st.pending_change is not None
+        and st.pending_change[1] == "preview"
+        and st.last_change_pick_base is not None
+        and st.last_change_pick_point is not None
+    ):
+        wanted_key = resolve.card_key(st.pending_change[0])
+        if not _picker_preview_matches(st, screen_kind, wanted_key, selected_name):
+            st.picker_disproved_tiles.setdefault(screen_kind, {}).setdefault(wanted_key, set()).add(
+                _picker_tile_key(st.last_change_pick_point)
+            )
+            return _base_card_name(selected_name) != _base_card_name(wanted_key)
+    return False
+
+
+def _is_picker_tile_disproved(
+    st: ProduceState,
+    screen_kind: str,
+    wanted_name: str,
+    point: Sequence[float],
+) -> bool:
+    """Return True if the tile at `point` was already disproved for `wanted_name` on this visit."""
+    by_card = st.picker_disproved_tiles.get(screen_kind)
+    if not by_card:
+        return False
+    disproved = by_card.get(resolve.card_key(wanted_name))
+    return bool(disproved and _picker_tile_key(point) in disproved)
+
+
 def _plan_deck_removal_pick(
     v: View,
     st: ProduceState,
@@ -4094,6 +4219,7 @@ def _plan_deck_removal_pick(
     confirm button once active.
     """
     is_change = mode == "change"
+    screen_kind = "change_pick" if is_change else "delete_pick"
     rec_key = "change" if is_change else "delete"
     confirm_action = "confirm_change" if is_change else "confirm_delete"
     cancel_action = "cancel_change" if is_change else "cancel_delete"
@@ -4101,6 +4227,7 @@ def _plan_deck_removal_pick(
     dp = parse_change_pick(v) if is_change else parse_delete_pick(v)
     cancel_el = dp.skip_el
     result["parsed"] = dp.to_dict()
+    just_disproved = _record_picker_disproved_if_mismatched(st, screen_kind, dp.selected_name)
     visible = dp.candidates
     selectable = dp.selectable_candidates
     if not is_change:
@@ -4159,8 +4286,25 @@ def _plan_deck_removal_pick(
 
     ranked: list[produce_pick.PickEval] | None = None
     if confirm_ready and dp.confirm_el is not None:
-        wrong_selected = False
-        if is_change and dp.selected_name is not None and cand_names:
+        wrong_selected = just_disproved
+        pending_diff_card = False
+        if (
+            is_change
+            and dp.selected_name is not None
+            and st.pending_change is not None
+            and st.pending_change[1] == "preview"
+        ):
+            pending_old = st.pending_change[0]
+            sel_base = dp.selected_base_name or _base_card_name(dp.selected_name)
+            if (
+                not _picker_preview_matches(st, screen_kind, pending_old, dp.selected_name)
+                and sel_base != _base_card_name(pending_old)
+            ):
+                # `card_change.confirmation` will reject confirming a different card than `pending_change`;
+                # immediately treat it as wrong_selected so we select the right tile instead of stalling on wait_change.
+                pending_diff_card = True
+                wrong_selected = True
+        if not wrong_selected and is_change and dp.selected_name is not None and cand_names:
             sel_base = dp.selected_base_name or _base_card_name(dp.selected_name)
             if st.last_change_pick_base is not None and sel_base == st.last_change_pick_base:
                 # We just tapped this exact card on the previous step: confirm immediately
@@ -4232,11 +4376,12 @@ def _plan_deck_removal_pick(
                     # Same-tile guard: if we would re-tap the exact tile coordinate we just tapped
                     # on the previous step because its glowing icon was misread to a different card
                     # name, confirm instead of looping on the same tile.
-                    if wrong_selected and st.last_change_pick_point is not None:
+                    if wrong_selected and not pending_diff_card and st.last_change_pick_point is not None:
                         target_tile = next(
                             (
                                 c for c in selectable
                                 if tile_deck_names.get(id(c), c.name) == ranked[0].candidate
+                                and not _is_picker_tile_disproved(st, screen_kind, ranked[0].candidate, c.point)
                             ),
                             None,
                         )
@@ -4251,6 +4396,7 @@ def _plan_deck_removal_pick(
             if is_change:
                 st.last_change_pick_base = None
                 st.last_change_pick_point = None
+            _clear_picker_visit_state(st, keep_kind=None)
             picked_name = dp.selected_name or (dp.candidates[0].name if dp.candidates else None)
             result["recommendation"] = {"action": confirm_action, rec_key: picked_name}
             result["planned_tap"] = {
@@ -4290,6 +4436,7 @@ def _plan_deck_removal_pick(
                 st.last_change_pick_point = None
             else:
                 st.consult_skip_actions.add("delete")
+            _clear_picker_visit_state(st, keep_kind=None)
             result["recommendation"]["action"] = cancel_action
             result["planned_tap"] = {
                 "label": cancel_el.text,
@@ -4297,8 +4444,15 @@ def _plan_deck_removal_pick(
                 "reason": "skip card change" if is_change else "skip card deletion",
             }
         else:
+            matching_tiles = [
+                c for c in selectable
+                if tile_deck_names.get(id(c), c.name) == best.candidate
+            ]
             chosen = next(
-                (c for c in selectable if tile_deck_names.get(id(c), c.name) == best.candidate),
+                (
+                    c for c in matching_tiles
+                    if not _is_picker_tile_disproved(st, screen_kind, best.candidate, c.point)
+                ),
                 None,
             )
             if chosen is not None:
@@ -4311,12 +4465,25 @@ def _plan_deck_removal_pick(
                     "point": list(chosen.point),
                     "reason": f"{mode} {chosen_name} (delta={best.delta_vs_base:+.1f})",
                 }
+            elif matching_tiles:
+                # All matching tiles for `best.candidate` were disproved by preview; fail closed safely.
+                if is_change:
+                    st.last_change_pick_base = None
+                    st.last_change_pick_point = None
+                st.picker_last_tap = None
+                result["recommendation"] = {
+                    "action": "wait_change" if is_change else "wait_delete",
+                    rec_key: best.candidate,
+                    "reason": f"all candidate tiles disproved for {best.candidate}",
+                }
+                result["planned_tap"] = None
     elif cancel_el is not None:
         if is_change:
             st.last_change_pick_base = None
             st.last_change_pick_point = None
         else:
             st.consult_skip_actions.add("delete")
+        _clear_picker_visit_state(st, keep_kind=None)
         result["recommendation"] = {"action": cancel_action, rec_key: None}
         result["planned_tap"] = {
             "label": cancel_el.text,
@@ -6668,6 +6835,18 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     if (previous and previous[1] == "preview" and rec.get("action") == "cancel_delete"
             and (report.get("planned_tap") or {}).get("missing_delete_target")):
         return report
+    if (
+        previous
+        and previous[1] == "preview"
+        and not payment
+        and not state.consult_delete_request
+        and report["screen"] == "delete_pick"
+        and rec.get("action") is None
+        and rec.get("delete")
+        and report.get("planned_tap") is not None
+        and state.picker_disproved_tiles.get("delete_pick")
+    ):
+        return report
     if payment and not modal and previous and previous[1] == "modal" and state.consult_delete_request:
         buttons = [e for e in v.all("button") if _clean(e.text) == "削除" and e.state == "primary"]
         if len(buttons) == 1 and not v.dialog:
@@ -7106,6 +7285,10 @@ def scout_scene(
         if info.kind != "change_pick":
             st.last_change_pick_base = None
             st.last_change_pick_point = None
+        _clear_picker_visit_state(
+            st,
+            keep_kind=info.kind if info.kind in ("change_pick", "upgrade_pick", "delete_pick") else None,
+        )
         if info.kind != "week_schedule":
             st.last_week_pick = None
             if info.kind != "setup_modal":
@@ -8386,6 +8569,7 @@ def scout_scene(
                 st.consult_unupgradeable_slots.append(list(st.consult_last_upgrade_slot))
             st.consult_last_upgrade_slot = None
         eval_cfg = _picker_eval_state_cfg(st, up.candidates)
+        just_disproved = _record_picker_disproved_if_mismatched(st, "upgrade_pick", up.selected_name)
         confirm_ready = up.confirm_enabled and "強化できません" not in joined_up
         unup_set = {tuple(s) for s in st.consult_unupgradeable_slots}
         avail_cands = [c for c in up.candidates if tuple(_slot_key(c.point)) not in unup_set]
@@ -8403,7 +8587,8 @@ def scout_scene(
         ):
             result["recommendation"] = {"action": "wait_upgrade", "reason": "unreceipted paid upgrade_pick"}
             return result
-        if confirm_ready and up.confirm_el is not None:
+        if confirm_ready and up.confirm_el is not None and not just_disproved:
+            _clear_picker_visit_state(st, keep_kind=None)
             picked_name = up.selected_name or (up.candidates[0].name if up.candidates else None)
             result["recommendation"] = {"action": "confirm_upgrade", "upgrade": picked_name}
             result["planned_tap"] = {
@@ -8424,7 +8609,14 @@ def scout_scene(
             else:
                 ranked = produce_pick.rank_upgrades(eval_cfg, upgradeable, deals=deals)
             best = ranked[0]
-            chosen = next((c for c in pick_cands if c.name == best.candidate), None)
+            matching_tiles = [c for c in pick_cands if c.name == best.candidate]
+            chosen = next(
+                (
+                    c for c in matching_tiles
+                    if not _is_picker_tile_disproved(st, "upgrade_pick", best.candidate, c.point)
+                ),
+                None,
+            )
             result["recommendation"] = {
                 "upgrade": best.candidate,
                 "delta_vs_base": round(best.delta_vs_base, 2),
@@ -8437,8 +8629,17 @@ def scout_scene(
                     "point": list(chosen.point),
                     "reason": f"upgrade {chosen.name} (delta={best.delta_vs_base:+.1f})",
                 }
+            elif matching_tiles:
+                st.picker_last_tap = None
+                result["recommendation"] = {
+                    "action": "wait_upgrade",
+                    "upgrade": best.candidate,
+                    "reason": f"all candidate tiles disproved for {best.candidate}",
+                }
+                result["planned_tap"] = None
         elif (cancel_el := up.skip_el) is not None:
             st.consult_skip_actions.add("upgrade")
+            _clear_picker_visit_state(st, keep_kind=None)
             result["recommendation"] = {"action": "cancel_upgrade", "upgrade": None}
             result["planned_tap"] = {
                 "label": cancel_el.text,
@@ -14911,6 +15112,7 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
                     elif screen == "upgrade_pick":
+                        record_picker_tap(state, screen, rec, planned)
                         if state.consult_upgrade_request:
                             from gk.agent import upgrade_receipt
                             upgrade_receipt.record(state, rec, action_ts)
@@ -14924,6 +15126,7 @@ async def produce_play(r: Run) -> str:
                             state.consult_last_upgrade_slot = None
                             state.consult_skip_actions.add("upgrade")
                     elif screen == "delete_pick":
+                        record_picker_tap(state, screen, rec, planned)
                         if rec.get("delete"):
                             phase = "modal" if rec.get("action") == "confirm_delete" else "preview"
                             state.pending_delete = (str(rec["delete"]), phase, action_ts)
@@ -14941,6 +15144,7 @@ async def produce_play(r: Run) -> str:
                             state.consult_delete_count += 1
                             state.p_points -= rec["delete_cost"]
                     elif screen == "change_pick":
+                        record_picker_tap(state, screen, rec, planned)
                         from gk.agent import card_change
                         card_change.remember(state, v, rec)
             else:
