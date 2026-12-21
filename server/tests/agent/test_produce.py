@@ -1767,13 +1767,16 @@ def test_run_battle_handoff_lesson_and_exam_masterdata_fallback(monkeypatch):
     assert captured[0]["perfect_score"] == float(expected_w4.perfect_score)
     assert captured[0]["battle_spec"]["turns"] == expected_w4.turns
     assert captured[0]["battle_spec"]["sp"] is False
-    # Lessons do not price surviving HP (it made the search miss PERFECT) and keep drinks for the exams.
+    # Lessons use the unified E[Eval] BattleUtility (stat delta, rest-cap HP pricing, and exam drink value).
     util_w4 = captured[0]["battle_spec"]["battle_utility"]
-    assert util_w4["kind"] == "lesson"
-    assert util_w4["drink_weight"] == 200.0
-    assert util_w4["hp_weight"] == produce_pick.battle_utility_for_week(
+    expected_util_w4 = produce_pick.battle_utility_for_week(
         4, is_lesson=True, stamina=30, max_stamina=40, rests_left=st.rests_left()
-    )["hp_weight"] == 0.0
+    )
+    assert util_w4 == expected_util_w4
+    assert util_w4["kind"] == "lesson"
+    assert util_w4["drink_weight"] == expected_util_w4["lesson_eval"]["default_drink_eval"] > 0.0
+    assert util_w4["hp_weight"] == expected_util_w4["lesson_eval"]["hp_eval_below_cap"] > 0.0
+    assert util_w4["lesson_eval"]["eval_delta_perfect"] > util_w4["lesson_eval"]["eval_delta_clear"] > 0.0
 
     # 2. Week 7 SP lesson with missing HUD targets -> both clear & perfect fall back to masterdata.
     st.week = 7
@@ -1816,9 +1819,10 @@ def test_run_battle_handoff_lesson_and_exam_masterdata_fallback(monkeypatch):
         util = got["battle_utility"]
         assert util["kind"] == kind
         assert util["hp_weight"] == 0.0 and util["drink_weight"] == 0.0
+        assert util["clear_bonus"] == 0.0
+        assert len(util["segments"]) > 5
         if kind == "midterm":
             assert util["fail_score"] == espec.target_score(espec.rank_threshold)
-            assert util["clear_bonus"] == 504.0
         else:
             assert util["fail_score"] == 0
 
@@ -8902,8 +8906,9 @@ def test_rest_weeks_feed_rests_left_and_battle_utility_round_trips():
     assert sim.battle_utility(s) is None
     sim.set_battle_utility(s, util)
     got = sim.battle_utility(s.copy())
-    assert got is not None and got["kind"] == "linear"
-    assert got["hp_weight"] == util["hp_weight"] and got["drink_weight"] == 200.0
+    assert got is not None and got["kind"] == "lesson"
+    assert got["hp_weight"] == util["hp_weight"] and got["drink_weight"] == util["drink_weight"]
+    assert got["lesson_eval"] == util["lesson_eval"]
     sim.set_battle_utility(s, None)
     assert sim.battle_utility(s) is None
 
