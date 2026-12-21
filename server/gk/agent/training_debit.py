@@ -292,7 +292,7 @@ def receipt_lines(view):
                 pill_text = unicodedata.normalize("NFKC", pill.text).strip()
                 m = re.fullmatch(r"(.+?)\s*(\d+)", pill_text)
                 if m is not None and bw > 0 and bh > 0:
-                    canonical_opt = _match_option_label(norm(m.group(1)))
+                    canonical_opt = _match_option_label(ocr_norm.strip_icon_glyphs(m.group(1)))
                     cost_text = norm(m.group(2))
                     half_h = bh / 2
                     if (

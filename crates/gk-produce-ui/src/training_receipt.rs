@@ -167,6 +167,17 @@ pub(crate) fn verified(
         return false;
     };
     let option = norm(&quote.option);
+    let option_folded = fold_jp_ocr(&quote.option);
+    let option_fold_unique = !option_folded.is_empty()
+        && entry
+            .options
+            .iter()
+            .filter(|op| fold_jp_ocr(&op.label) == option_folded)
+            .count()
+            == 1;
+    let option_matches = |candidate: &str| -> bool {
+        candidate == option || (option_fold_unique && fold_jp_ocr(candidate) == option_folded)
+    };
     let required = [
         ("button", "カスタマイズ実行確認"),
         ("text", "Pポイントを消費して以下のカスタマイズを実行します"),
@@ -226,7 +237,7 @@ pub(crate) fn verified(
             }
             continue;
         }
-        if item.kind == "button" && text == option {
+        if item.kind == "button" && option_matches(&text) {
             option_buttons.push(item);
             continue;
         }
@@ -308,7 +319,7 @@ pub(crate) fn verified(
         let cy = opt.centre()[1];
         (ox, ox + ow, cy, cy)
     } else if opt_frags.len() == 1 {
-        if opt_frags[0].1 != option {
+        if !option_matches(&opt_frags[0].1) {
             return false;
         }
         let opt = opt_frags[0].0;
@@ -338,7 +349,7 @@ pub(crate) fn verified(
             return false;
         }
         let joined_option: String = opt_frags.iter().map(|(_, t)| t.as_str()).collect();
-        if joined_option != option {
+        if !option_matches(&joined_option) {
             return false;
         }
         let ux0 = opt_frags

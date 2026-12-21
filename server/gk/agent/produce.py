@@ -4718,15 +4718,20 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                 or not any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements)):
             return wait("unverified training picker identity")
         steps = _training_steps(name, st)
+        entry = _custom_entry_for_card(name, customs.master_customs())
+        all_labels = [opt["label"] for opt in (entry or {}).get("options") or () if opt.get("label")]
         rows = {}
         for row in cs.custom_options:
             label = training.option_label(row.text)
-            matches = [s for s in steps if label in (_clean(s["option_label"]), _clean(s["step_label"]))]
+            matches = [
+                s for s in steps
+                if training._option_label_matches(label, s["option_label"], all_labels)
+                or training._option_label_matches(label, s["step_label"], all_labels)
+            ]
             if matches:
                 label = _clean(matches[0]["option_label"])
-            if not matches and row.dimmed and not row.selected:
-                entry = _custom_entry_for_card(name, customs.master_customs())
-                if any(_clean(opt["label"]) == label for opt in entry["options"]):
+            if not matches and row.dimmed and not row.selected and entry:
+                if any(training._option_label_matches(label, opt["label"], all_labels) for opt in entry["options"]):
                     continue  # maxed level without a next variant
             if (len(matches) != 1 or label in rows or not row.cost or row.cost != matches[0]["cost"]
                     or not row.el or not training.price_matches(v, row.el, row.cost)):

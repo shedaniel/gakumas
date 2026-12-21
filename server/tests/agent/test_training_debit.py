@@ -1888,3 +1888,104 @@ def test_w9_otomegokoro_missing_hud_balance_and_digit_pictogram_receipt(monkeypa
     st_no_hist.training_execution = (view.ts, btn.centre, reason)
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(view, btn.text, reason, btn.centre, st_no_hist, CONFIG.data)
+
+
+def test_training_menu_picker_and_receipt_fold_kanji_yu_for_katakana_ta(monkeypatch):
+    """Run #2 W9 regression: `'好印象分パラメー 夕追加 P 70'` (kanji 夕 U+5915) matches `好印象分パラメータ追加`."""
+    import numpy as np
+    from gk.agent import training, vision
+
+    st = p.ProduceState(
+        run_id="w9-hoshikuzu-yu-ta",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=340,
+        deck=["手拍子+", "みんな大好き+", "オトメゴコロ+", "思い出し笑い+", "ふれあい+", "星屑センセーション+", "ラブリーウインク+", "思い出し笑い+"],
+        prior_history=[
+            {
+                "week": 9,
+                "screen": "week_schedule",
+                "dry_run": False,
+                "planned_tap": {"label": "特別指導", "point": [0.2, 0.6]},
+                "recommendation": {"kind": "special_guidance"},
+            }
+        ],
+    )
+    st.campaign_origin = "w9-hoshikuzu-yu-ta"
+    st.tokubetsu_target_card = "星屑センセーション+"
+    st.tokubetsu_selected_slot = [4, 7]
+
+    steps = p._training_steps("星屑センセーション+", st)
+    param_step = next(s for s in steps if s["option_label"] == "好印象分パラメータ追加")
+    assert param_step["cost"] == 70
+
+    # 1. Menu verification (`training.plan_menu`) on the exact W9 seq=1437 scene elements.
+    menu_elements = [
+        {"kind": "button", "state": "secondary", "text": "特別指導", "box": [0.0444, 0.0187, 0.2222, 0.0917]},
+        {"kind": "button", "state": "dim", "text": "340", "box": [0.3889, 0.0729, 0.2222, 0.0333]},
+        {"kind": "button", "state": "primary", "text": "好印象+ P 70", "box": [0.0593, 0.3865, 0.2741, 0.0708]},
+        {"kind": "button", "state": "primary", "text": "好印象分パラメー 夕追加 P 70", "box": [0.363, 0.3865, 0.2741, 0.0708]},
+        {"kind": "button", "state": "primary", "text": "カスタマイズ", "box": [0.3259, 0.8187, 0.35, 0.0583]},
+        {"kind": "button", "state": "secondary", "text": "終了", "box": [0.7852, 0.8167, 0.2148, 0.0625]},
+        {"kind": "text", "text": "星屑センセーション+", "box": [0.2685, 0.1385, 0.3796, 0.024]},
+        {"kind": "text", "text": "やる気消費3", "box": [0.3185, 0.174, 0.187, 0.0271]},
+        {"kind": "text", "text": "好印象+7", "box": [0.3796, 0.2021, 0.1407, 0.0219]},
+        {"kind": "text", "text": "スキルカード使用数追加+1", "box": [0.3333, 0.2281, 0.4278, 0.0208]},
+        {"kind": "text", "text": "スキルカードを引く", "box": [0.2907, 0.2521, 0.3111, 0.024]},
+        {"kind": "text", "text": "好印象が10以上の場合、", "box": [0.3796, 0.2771, 0.3315, 0.024]},
+        {"kind": "text", "text": "好印象增加", "box": [0.7796, 0.275, 0.163, 0.0271]},
+        {"kind": "text", "text": "量增加+50%(5夕ーン)", "box": [0.2667, 0.3042, 0.3333, 0.0208]},
+        {"kind": "text", "text": "重複不可レッスン中1回", "box": [0.2648, 0.3281, 0.3333, 0.0208]},
+        {"kind": "text", "text": "カスタマイズメニュー", "box": [0.3519, 0.3552, 0.2981, 0.0208]},
+        {"kind": "text", "text": "カスタマイズ可能スキルカードあと2枚", "box": [0.2426, 0.7833, 0.5185, 0.0208]},
+        {"kind": "tile", "class": "card", "text": "星屑センセーション", "box": [0.05, 0.1417, 0.2037, 0.1146]},
+        {"kind": "tile", "class": "card", "text": "星屑センセーション", "box": [0.2889, 0.6208, 0.2, 0.1125]},
+    ]
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+    monkeypatch.setattr(vision, "tile_selected", lambda _f, box, margin=1: box[0] > 100 and box[1] > 500)
+    monkeypatch.setattr(p, "_rank_training", lambda *_, **__: (param_step, 807.19))
+
+    view = p._as_view({"ts": 1797895300.0, "elements": menu_elements})
+    cs = p.parse_consult_screen(view)
+    res = {"parsed": {"training": {"deals": 16, "budget": 340, "visible": [], "candidates": [], "deck_size": len(st.deck), "min_cost": None, "ranked": []}}}
+    out = training.plan_menu(view, cs, st, res, frame, 16)
+    assert out["planned_tap"] is not None
+    assert out["planned_tap"]["label"] == "カスタマイズ"
+    assert out["recommendation"]["best"]["kind"] == "tap_customize"
+    assert out["recommendation"]["best"]["option"] == "好印象分パラメータ追加"
+    assert out["recommendation"]["best"]["cost"] == 70
+
+    # Negative: wrong cost (`80`) or wrong label still blocks.
+    for bad_text in ("好印象分パラメー 夕追加 P 80", "好印象分パラメー 夕削除 P 70"):
+        bad_els = [dict(e, text=bad_text) if e["text"] == "好印象分パラメー 夕追加 P 70" else e for e in menu_elements]
+        bad_view = p._as_view({"ts": 1797895301.0, "elements": bad_els})
+        bad_res = {"parsed": {"training": {"deals": 16, "budget": 340, "visible": [], "candidates": [], "deck_size": len(st.deck), "min_cost": None, "ranked": []}}}
+        bad_out = training.plan_menu(bad_view, p.parse_consult_screen(bad_view), st, bad_res, frame, 16)
+        assert bad_out["planned_tap"] is None
+        assert bad_out["recommendation"]["best"]["reason"] == "training menu effect or price differs from master"
+
+    # 2. Confirm-modal receipt pill with `夕` + `P` normalizes cleanly to canonical `好印象分パラメータ追加`.
+    st.tokubetsu_target_option = param_step["option_label"]
+    st.tokubetsu_pending_variant = param_step["record"]
+    st.tokubetsu_pending_cost = param_step["cost"]
+    modal_elements = [
+        {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.22, 0.14, 0.56, 0.04]},
+        {"kind": "text", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.08, 0.21, 0.84, 0.025]},
+        {"kind": "button", "state": "primary", "text": "好印象分パラメー 夕追加 P 70", "box": [0.28, 0.26, 0.44, 0.08]},
+        {"kind": "text", "text": "実行後", "box": [0.08, 0.36, 0.12, 0.03]},
+        {"kind": "tile", "class": "card", "text": "星屑センセーション", "box": [0.08, 0.40, 0.20, 0.11]},
+        {"kind": "text", "text": "星屑センセーション+", "box": [0.29, 0.40, 0.38, 0.025]},
+        {"kind": "button", "state": "secondary", "text": "340", "box": [0.07, 0.66, 0.49, 0.07]},
+        {"kind": "button", "state": "secondary", "text": "270", "box": [0.57, 0.66, 0.35, 0.07]},
+        {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.12, 0.87, 0.35, 0.06]},
+        {"kind": "button", "state": "primary", "text": "実行する", "box": [0.52, 0.87, 0.35, 0.06]},
+    ]
+    cleaned_modal = debit.receipt_lines(p._as_view({"ts": 1797895302.0, "elements": modal_elements}))
+    assert any(e.text == "好印象分パラメータ追加" for e in cleaned_modal.elements)
+    assert any(e.kind == "text" and e.text == "70" for e in cleaned_modal.elements)

@@ -245,6 +245,22 @@ def option_label(text: str) -> str:
     return re.sub(r"(?:ポイント)?\d+$", "", ocr_norm.strip_icon_glyphs(text), flags=re.I)
 
 
+def _option_label_matches(observed: str, target: str, all_labels) -> bool:
+    """Match a 特別指導 option label, allowing unique JP OCR confusable folds (e.g. `夕`↔`タ`)."""
+    obs_norm = norm(observed)
+    tgt_norm = norm(target)
+    if not obs_norm or not tgt_norm:
+        return False
+    if obs_norm == tgt_norm:
+        return True
+    obs_folded = ocr_norm.fold_jp_ocr(obs_norm)
+    tgt_folded = ocr_norm.fold_jp_ocr(tgt_norm)
+    if not obs_folded or obs_folded != tgt_folded:
+        return False
+    unique_labels = {norm(lbl) for lbl in all_labels if lbl}
+    return sum(1 for lbl in unique_labels if ocr_norm.fold_jp_ocr(lbl) == tgt_folded) == 1
+
+
 def price_matches(v: View, control: El, cost: int, *, below: bool = False) -> bool:
     """Reject guessed master defaults and contradictory neighbouring price readings."""
     x, y, w, h = control.box
@@ -383,16 +399,25 @@ def plan_menu(v, cs, st, result, frame, deals):
             or tile_evidence(frame, selected[0]) != (True, False)):
         return wait("training menu bracket does not match the selected slot")
     steps = produce._training_steps(name, st)
+    all_labels = [opt["label"] for opt in entry.get("options") or () if opt.get("label")]
     menu = [e for e in v.elements if header.centre[1] < e.centre[1] < min(t.box[1] for t in grid)]
     hits = []
     for step in steps:
-        expected = re.escape(norm(step["option_label"]))
-        controls = [e for e in menu if e.kind=="button" and e.state in ("primary","dim")
-                    and re.fullmatch(rf"{expected}{step['cost']}", ocr_norm.strip_icon_glyphs(e.text))]
+        cost_str = str(step["cost"])
+        controls = [
+            e for e in menu
+            if e.kind == "button" and e.state in ("primary", "dim")
+            and (cleaned := ocr_norm.strip_icon_glyphs(e.text)).endswith(cost_str)
+            and _option_label_matches(cleaned[:-len(cost_str)], step["option_label"], all_labels)
+        ]
         if not controls:
-            controls = [e for e in menu if e.kind=="text" and norm(ocr_norm.strip_icon_glyphs(e.text))==norm(step["option_label"])
-                        and [norm(x.text) for x in menu if x.centre[1]>e.centre[1] and norm(x.text).isdigit()
-                             and e.box[0] <= x.centre[0] <= e.box[0]+e.box[2]] == [str(step["cost"])]]
+            controls = [
+                e for e in menu
+                if e.kind == "text"
+                and _option_label_matches(ocr_norm.strip_icon_glyphs(e.text), step["option_label"], all_labels)
+                and [norm(x.text) for x in menu if x.centre[1] > e.centre[1] and norm(x.text).isdigit()
+                     and e.box[0] <= x.centre[0] <= e.box[0] + e.box[2]] == [cost_str]
+            ]
         if not controls:
             # A long option name like パラメータ上昇回数+ can wrap across two stacked text lines.
             texts = sorted((e for e in menu if e.kind == "text" and not norm(e.text).isdigit()), key=lambda e: e.centre[1])
@@ -400,12 +425,16 @@ def plan_menu(v, cs, st, result, frame, deals):
                 a for a in texts for b in texts
                 if a is not b and a.centre[1] < b.centre[1]
                 and abs(a.centre[0] - b.centre[0]) < max(a.box[2], b.box[2]) * 0.6
-                and norm(ocr_norm.strip_icon_glyphs(a.text) + ocr_norm.strip_icon_glyphs(b.text)) == norm(step["option_label"])
+                and _option_label_matches(
+                    ocr_norm.strip_icon_glyphs(a.text) + ocr_norm.strip_icon_glyphs(b.text),
+                    step["option_label"],
+                    all_labels,
+                )
                 and [
                     norm(x.text) for x in menu
                     if x.centre[1] > b.centre[1] and norm(x.text).isdigit()
                     and min(a.box[0], b.box[0]) <= x.centre[0] <= max(a.box[0] + a.box[2], b.box[0] + b.box[2])
-                ] == [str(step["cost"])]
+                ] == [cost_str]
             ]
         if len(controls)!=1 or controls[0].state=="dim" and step["cost"]<=st.p_points:
             return wait("training menu effect or price differs from master")
@@ -604,6 +633,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         return wait("missing training option levels")
     if sum(norm(e.text) == f"合計あと{entry['max']-sum(counts)}回" for e in rows) != 1:
         return wait("training total level not verified")
+    all_labels = [opt["label"] for opt in entry.get("options") or () if opt.get("label")]
     hits = {}
     for level, step in zip(levels, steps):
         idx = step["option_index"]
@@ -612,13 +642,23 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             return wait("training level discrepancy")
         column = [e for e in rows if e.centre[1] > level.centre[1]
                   and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
-        options = [e for e in column if norm(ocr_norm.strip_icon_glyphs(e.text)) == norm(step["option_label"]) and e.state not in ("dim", "disabled")]
+        options = [
+            e for e in column
+            if _option_label_matches(ocr_norm.strip_icon_glyphs(e.text), step["option_label"], all_labels)
+            and e.state not in ("dim", "disabled")
+        ]
         values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
-            merged = [e for e in column if e.kind == "button" and e.state == "primary"
-                      and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
-                      and norm(re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text))) == norm(step["option_label"])]
+            merged = [
+                e for e in column if e.kind == "button" and e.state == "primary"
+                and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
+                and _option_label_matches(
+                    re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text)),
+                    step["option_label"],
+                    all_labels,
+                )
+            ]
             if len(merged) == 1:
                 options, values = merged, [str(step["cost"])]
         if not options and values == [str(step["cost"])]:
@@ -627,7 +667,11 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                  and norm(ocr_norm.strip_icon_glyphs(e.text))),
                 key=lambda e: e.centre[1],
             )
-            if parts and "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts) == norm(step["option_label"]):
+            if parts and _option_label_matches(
+                "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts),
+                step["option_label"],
+                all_labels,
+            ):
                 options = [parts[0]]
         if len(options) != 1 or values != [str(step["cost"])]:
             return wait("training price or label not corroborated")

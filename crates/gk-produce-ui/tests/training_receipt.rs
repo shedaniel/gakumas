@@ -1717,3 +1717,60 @@ fn w9_otomegokoro_missing_blurred_hud_balance_and_split_balance_row() {
     ));
     assert!(!check_training_tap(&stray_p, "実行する", &r, &cat, &quote).allowed);
 }
+
+#[test]
+fn training_receipt_folds_kanji_yu_for_katakana_ta_in_option_label() {
+    let cat = catalog();
+    let name = "楽観的+";
+    let entry = cat.get(name).unwrap();
+    let base_items: Vec<SceneItem> = serde_json::from_str(include_str!(
+        "../../gk-produce/tests/fixtures/training-debit.json"
+    ))
+    .unwrap();
+    let quote = TrainingDebit {
+        name: name.into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![0, 0, 1],
+        option: "パラメータ追加".into(),
+        balance: 270,
+        cost: 70,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+
+    // Kanji `夕` (U+5915) misread for katakana `タ` (U+30BF) in option button.
+    let mut yu_btn = base_items.clone();
+    yu_btn
+        .iter_mut()
+        .find(|i| i.text == "パラメータ追加")
+        .unwrap()
+        .text = "パラメー夕追加".into();
+    assert!(check_training_tap(&yu_btn, "実行する", &r, &cat, &quote).allowed);
+
+    // Wrapped two-line option text fragments with kanji `夕`.
+    let mut yu_wrapped = base_items.clone();
+    let idx = yu_wrapped
+        .iter()
+        .position(|i| i.text == "パラメータ追加")
+        .unwrap();
+    let [ox, oy, ow, oh] = yu_wrapped[idx].box_or_default();
+    yu_wrapped.splice(
+        idx..=idx,
+        [
+            SceneItem::with_box("text", "パラメー", [ox, oy, ow, oh * 0.45]),
+            SceneItem::with_box("text", "夕追加", [ox, oy + oh * 0.50, ow, oh * 0.45]),
+        ],
+    );
+    assert!(check_training_tap(&yu_wrapped, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative: a different option label must still be blocked.
+    let mut wrong_opt = base_items.clone();
+    wrong_opt
+        .iter_mut()
+        .find(|i| i.text == "パラメータ追加")
+        .unwrap()
+        .text = "集中追加".into();
+    assert!(!check_training_tap(&wrong_opt, "実行する", &r, &cat, &quote).allowed);
+}
