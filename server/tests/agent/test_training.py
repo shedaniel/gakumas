@@ -1039,8 +1039,10 @@ def test_resumed_scored_training_exit_confirmation_allowed():
 
 
 def test_unverified_training_exit_confirmation_still_blocked():
-    """Unverified `特別指導終了確認` with remaining-cards warning must remain blocked."""
+    """Unverified `特別指導終了確認` with remaining-cards warning must never confirm `終了する`;
+    when an unscored exit reached the modal, cancel back to the grid (or wait if cancel is missing)."""
     confirm_v = _make_training_exit_confirm_view(ts=1797899555.8)
+    guard = ProduceGuard()
 
     # 1. No prior exit at all -> missing or stale training confirmation evidence.
     st_none = _make_declined_exit_state(include_exit=False)
@@ -1049,22 +1051,35 @@ def test_unverified_training_exit_confirmation_still_blocked():
     assert rep_none["recommendation"]["best"]["kind"] == "wait_training_grid"
     assert rep_none["recommendation"]["best"]["reason"] == "missing or stale training confirmation evidence"
 
-    # 2. Unscored pending exit with no declined customization -> conflicts with remaining choices.
+    # 2. Unscored pending exit with no declined customization -> cancel back to grid (never 終了する).
     st_unscored = _make_auto_preview_omoidashi_state()
     st_unscored.tokubetsu_pending_confirm = ("exit", confirm_v.ts - 1.0, st_unscored.p_points)
-    rep_unscored = produce.scout_scene(confirm_v, st_unscored)
-    assert rep_unscored["planned_tap"] is None
-    assert rep_unscored["recommendation"]["best"]["kind"] == "wait_training_grid"
-    assert rep_unscored["recommendation"]["best"]["reason"] == "training exit conflicts with remaining choices"
+    rep_unscored = produce.scout_scene(confirm_v, st_unscored, guard=guard)
+    assert rep_unscored["recommendation"]["best"]["kind"] == "cancel_exit_confirm"
+    assert rep_unscored["planned_tap"] is not None
+    assert rep_unscored["planned_tap"]["label"] == "キャンセル"
+    assert guard.check_tap(
+        confirm_v, rep_unscored["planned_tap"]["label"], rep_unscored["planned_tap"]["reason"]
+    )["decision"] == "allow"
 
-    # 3. Prior cancel for maxed card (not declined) + unscored exit -> conflicts with remaining choices.
+    # 3. Prior cancel for maxed card (not declined) + unscored exit -> cancel back to grid.
     st_maxed = _make_declined_exit_state(
         include_exit=True, scored=False, cancel_reason="verified maximum levels on this card",
     )
-    rep_maxed = produce.scout_scene(confirm_v, st_maxed)
-    assert rep_maxed["planned_tap"] is None
-    assert rep_maxed["recommendation"]["best"]["kind"] == "wait_training_grid"
-    assert rep_maxed["recommendation"]["best"]["reason"] == "training exit conflicts with remaining choices"
+    rep_maxed = produce.scout_scene(confirm_v, st_maxed, guard=guard)
+    assert rep_maxed["recommendation"]["best"]["kind"] == "cancel_exit_confirm"
+    assert rep_maxed["planned_tap"] is not None
+    assert rep_maxed["planned_tap"]["label"] == "キャンセル"
+
+    # 3b. Same unscored exit when キャンセル button is absent -> fail closed on wait_training_grid.
+    no_cancel_v = View(
+        ts=confirm_v.ts,
+        elements=[e for e in confirm_v.elements if "キャンセル" not in e.text],
+    )
+    rep_no_cancel = produce.scout_scene(no_cancel_v, st_maxed)
+    assert rep_no_cancel["planned_tap"] is None
+    assert rep_no_cancel["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_no_cancel["recommendation"]["best"]["reason"] == "training exit conflicts with remaining choices"
 
     # 4. Stale in-run history exit (>30s old) -> missing or stale training confirmation evidence.
     st_stale = _make_declined_exit_state(include_exit=True, scored=True)
@@ -1856,3 +1871,318 @@ def test_tokubetsu_shido_ambiguous_upgrade_mark_fails_closed_when_base_and_upgra
     assert rep_uncustom["recommendation"]["best"]["kind"] == "wait_training_grid"
     assert rep_uncustom["recommendation"]["best"]["reason"] == "unresolved upgrade mark for ゆるふわおしゃべり"
     training.clear_rank_cache()
+
+
+def _make_w17_open_slot_state(*, include_exit: bool = False, declined_tebyoushi: bool = False) -> produce.ProduceState:
+    tebyoushi_var = {
+        "effects": [{"kind": "value", "line": "好印象の200%分パラメータ上昇", "to": "好印象の235%分パラメータ上昇"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1"],
+        "pick_counts": [1, 0, 0],
+    }
+    minna_var = {
+        "effects": [{"kind": "value", "line": "好印象の120%分パラメータ上昇", "to": "好印象の200%分パラメータ上昇"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ+"],
+        "pick_counts": [1, 0],
+    }
+    prior = [
+        {
+            "ts": 1797914800.0,
+            "step": 1,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 530,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_customize",
+                    "target": "手拍子+",
+                    "option": "好印象分パラメータ+",
+                    "variant": tebyoushi_var,
+                    "cost": 40,
+                }
+            },
+            "planned_tap": {"label": "実行する", "point": [0.7, 0.9]},
+        },
+        {
+            "ts": 1797914810.0,
+            "step": 2,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 490,
+            "dry_run": False,
+            "recommendation": {
+                "best": {"kind": "ack_custom_receipt", "target": "手拍子+", "cost": 40, "balance": 490}
+            },
+            "planned_tap": {"label": "手拍子+をカスタマイズしました", "point": [0.5, 0.77]},
+        },
+        {
+            "ts": 1797914923.0,
+            "step": 6,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 490,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_customize",
+                    "target": "みんな大好き+",
+                    "option": "好印象分パラメータ+",
+                    "variant": minna_var,
+                    "cost": 70,
+                }
+            },
+            "planned_tap": {"label": "実行する", "point": [0.7, 0.9]},
+        },
+        {
+            "ts": 1797914933.7,
+            "step": 9,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 420,
+            "dry_run": False,
+            "recommendation": {
+                "best": {"kind": "ack_custom_receipt", "target": "みんな大好き+", "cost": 70, "balance": 420}
+            },
+            "planned_tap": {"label": "みんな大好き+をカスタマイズしました", "point": [0.5, 0.77]},
+        },
+        {
+            "ts": 1797914940.6,
+            "step": 11,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 420,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "cancel_custom_picker",
+                    "target": "みんな大好き+",
+                    "reason": "verified maximum levels on this card",
+                }
+            },
+            "planned_tap": {"label": "一覧に戻る", "point": [0.297, 0.848]},
+        },
+    ]
+    if declined_tebyoushi:
+        prior.append({
+            "ts": 1797914942.0,
+            "step": 12,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 420,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "cancel_custom_picker",
+                    "target": "手拍子+",
+                    "reason": "no further positive training effect",
+                }
+            },
+            "planned_tap": {"label": "一覧に戻る", "point": [0.297, 0.848]},
+        })
+    if include_exit:
+        prior.append({
+            "ts": 1797914945.9,
+            "step": 12,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 420,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "exit",
+                    "reason": "both customizations acknowledged and no further cards available",
+                    "scored": False,
+                }
+            },
+            "planned_tap": {"label": "× 終了", "point": [0.893, 0.848]},
+        })
+    return produce.ProduceState(
+        run_id="t-w17-open-slot",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        p_points=420,
+        stamina=45,
+        max_stamina=45,
+        stats={"vo": 1100, "da": 1068, "vi": 2389},
+        deck=["手拍子+", "ゆるふわおしゃべり+", "みんな大好き+", "オトメゴコロ+"],
+        custom_cards={"手拍子+": tebyoushi_var, "みんな大好き+": minna_var},
+        custom_card_slots={"手拍子+": [2, 6], "みんな大好き+": [6, 6]},
+        custom_receipts={
+            "手拍子+": {"variant": tebyoushi_var, "slot": [2, 6], "copies": 1},
+            "みんな大好き+": {"variant": minna_var, "slot": [6, 6], "copies": 1},
+        },
+        tokubetsu_customize_count=2,
+        final_visit_confirmed=True,
+        campaign_origin="t-w17-open-slot",
+        prior_history=prior,
+        dry_run=False,
+    )
+
+
+def _make_w17_step12_grid_view(ts: float = 1797914941.3) -> View:
+    """Week 17 grid after みんな大好き+ hits カスタマイズ上限 while 手拍子+ still has カスタマイズ中."""
+    return View(
+        ts=ts,
+        elements=[
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "420", "dim"),
+            El("tile", (0.0593, 0.145, 0.2037, 0.1146), "みんな大好き", tile_class="card"),
+            El("text", (0.2759, 0.145, 0.2519, 0.025), "みんな大好き+"),
+            El("text", (0.33, 0.175, 0.20, 0.024), "やる気消費2"),
+            El("text", (0.33, 0.205, 0.50, 0.024), "好印象の200%分パラメータ上昇"),
+            El("text", (0.33, 0.235, 0.42, 0.024), "スキルカード使用数追加+1"),
+            El("text", (0.35, 0.355, 0.30, 0.0208), "カスタマイズメニュー"),
+            El("text", (0.08, 0.455, 0.26, 0.0208), "カスタマイズ上限"),
+            El("text", (0.37, 0.455, 0.26, 0.0208), "カスタマイズ上限"),
+            El("tile", (0.0759, 0.4969, 0.1815, 0.1104), "手拍子", tile_class="card"),
+            El("text", (0.085, 0.545, 0.16, 0.02), "カスタマイズ中"),
+            El("tile", (0.2926, 0.4969, 0.1926, 0.1104), "ゆるふわおしゃべり", "dim", tile_class="card"),
+            El("tile", (0.5148, 0.4969, 0.1926, 0.1104), "オトメゴコロ", "dim", tile_class="card"),
+            El("text", (0.2444, 0.7833, 0.5167, 0.0208), "カスタマイズ可能スキルカードあと0枚"),
+            El("button", (0.3222, 0.8208, 0.3556, 0.0625), "カスタマイズ", "dim"),
+            El("button", (0.7852, 0.8167, 0.2148, 0.0625), "× 終了", "secondary"),
+        ],
+    )
+
+
+def _make_w17_live_exit_confirm_view(ts: float = 1797914951.7, *, include_cancel: bool = True) -> View:
+    """Live Week 17 `特別指導終了確認` modal with `X キャンセル` OCR prefix."""
+    els = [
+        El("button", (0.037, 0.7073, 0.7667, 0.049), "特別指導終了確認", state="dim"),
+        El("button", (0.5222, 0.8771, 0.3519, 0.0583), "終了する", state="primary"),
+        El("text", (0.2759, 0.15, 0.2519, 0.024), "みんな大好き+"),
+        El("text", (0.0833, 0.7854, 0.7315, 0.0208), "まだカスタマイズ可能なスキルカードがあります"),
+        El("text", (0.0815, 0.8135, 0.563, 0.0208), "特別指導を終了してよろしいですか?"),
+    ]
+    if include_cancel:
+        els.insert(1, El("button", (0.1259, 0.875, 0.3556, 0.0625), "X キャンセル", state="secondary"))
+    return View(ts=ts, elements=els)
+
+
+def test_exhausted_grid_false_when_visit_card_still_has_open_slot(monkeypatch):
+    """With 2 distinct cards customized (あと0枚), exhausted_grid must return False and
+    the grid must select the remaining カスタマイズ中 card (手拍子+) instead of tapping × 終了."""
+    training.clear_rank_cache()
+    st = _make_w17_open_slot_state(include_exit=False)
+    grid = _make_w17_step12_grid_view()
+    cs = produce.parse_consult_screen(grid)
+
+    assert training.has_remaining_customizing_target(grid, cs, st) is True
+    assert training.exhausted_grid(grid, cs, st) is False
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (False, False) if tile.text == "手拍子" else (True, True),
+    )
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 330.0 if (card_name == "手拍子+" and s["step_label"] == "好印象追加") else 40.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 15000.0 + delta,
+                "delta_vs_base": delta,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        return max(scored, key=lambda x: x[1]) if scored else None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(grid, st, deals=16, guard=guard, training_frame=frame)
+    assert rep["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep["recommendation"]["best"]["target"] == "手拍子+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "手拍子"
+    assert guard.check_tap(grid, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Once 手拍子+ has been explicitly declined, exhausted_grid becomes True and exits scored=True.
+    st_declined = _make_w17_open_slot_state(include_exit=False, declined_tebyoushi=True)
+    assert training.has_remaining_customizing_target(grid, cs, st_declined) is False
+    assert training.exhausted_grid(grid, cs, st_declined) is True
+    rep_exit = produce.scout_scene(grid, st_declined, deals=16, guard=guard, training_frame=frame)
+    assert rep_exit["recommendation"]["best"]["kind"] == "exit"
+    assert rep_exit["recommendation"]["best"]["scored"] is True
+    assert rep_exit["planned_tap"]["label"] == "× 終了"
+    training.clear_rank_cache()
+
+
+def test_restore_and_cancel_premature_exit_confirm_returns_to_grid(tmp_path):
+    """Resuming onto `特別指導終了確認` after an unscored `exit` with `まだカスタマイズ可能`
+    must be accepted by `_restore_training_menu`, tap `X キャンセル` (`allow`), and keep
+    `completed_grid` valid on return to the card grid."""
+    from gk.agent import campaign_state
+
+    st_src = _make_w17_open_slot_state(include_exit=True)
+    # Persist a minimal campaign checkpoint for _restore_training_menu.
+    run_id = st_src.run_id
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    snap = st_src.to_dict()
+    snap["history"] = list(st_src.prior_history)
+    snap["updated_at"] = 1797914950.0
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+    (runs_dir / f"{run_id}.jsonl").write_text(
+        "\n".join(json.dumps(ev, ensure_ascii=False) for ev in st_src.prior_history) + "\n"
+    )
+
+    v1 = _make_w17_live_exit_confirm_view(ts=1797914951.7)
+    v2 = _make_w17_live_exit_confirm_view(ts=1797914953.5)
+    resumed = produce.ProduceState(
+        "resumed-w17",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    produce._restore_training_menu(tmp_path, resumed, run_id, (v1, v2))
+    assert resumed.tokubetsu_pending_confirm is not None
+    assert resumed.tokubetsu_pending_confirm[0] == "exit"
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v2, resumed, guard=guard)
+    assert rep["recommendation"]["best"]["kind"] == "cancel_exit_confirm"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "X キャンセル"
+    assert guard.check_tap(v2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # After tapping cancel, returning to the step 12 grid still recognizes completed_grid.
+    resumed.history.append({
+        "ts": v2.ts,
+        "step": 1,
+        "screen": "consult",
+        "week": resumed.week,
+        "p_points": resumed.p_points,
+        "dry_run": False,
+        "recommendation": rep["recommendation"],
+        "planned_tap": rep["planned_tap"],
+    })
+    grid = _make_w17_step12_grid_view(ts=1797914955.0)
+    assert training.completed_grid(grid, produce.parse_consult_screen(grid), resumed) is True
+
+    # Without a cancel button on the modal, _restore_training_menu must still reject unscored exit.
+    v1_bad = _make_w17_live_exit_confirm_view(ts=1797914951.7, include_cancel=False)
+    v2_bad = _make_w17_live_exit_confirm_view(ts=1797914953.5, include_cancel=False)
+    resumed_bad = produce.ProduceState(
+        "resumed-w17-bad",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    with pytest.raises(ValueError, match="unverified training exit confirmation"):
+        produce._restore_training_menu(tmp_path, resumed_bad, run_id, (v1_bad, v2_bad))

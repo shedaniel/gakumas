@@ -380,13 +380,19 @@ def plan_menu(v, cs, st, result, frame, deals):
         return None
     wait = lambda reason: produce._training_wait(result, reason)
     name, slot = st.tokubetsu_target_card, st.tokubetsu_selected_slot
+    repeated = bool(
+        name and slot and name in st.custom_cards and confirmed_copy(st, name)
+        and st.custom_card_slots.get(name) == slot and name in visit_targets(st)
+    )
     button = cs.customize_el
     if (len(headers) != 1 or frame is None or not name or not slot or not name.endswith("+")
             or name not in st.deck or st.week not in (st.midterm_week-1, st.total_weeks-1)
             or not button or button.state != "primary" or norm(button.text) != "カスタマイズ"
-            or cs.p_points != st.p_points or st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT
+            or cs.p_points != st.p_points
+            or (not repeated and st.tokubetsu_customize_count >= produce.TOKUBETSU_MAX_PER_VISIT)
             or cs.selected_name and resolve.card_key(cs.selected_name) != name
-            or name in st.custom_cards or any(st.deck.count(k) > 1 and not confirmed_copy(st,k) for k in st.custom_cards)):
+            or (name in st.custom_cards and not repeated)
+            or any(st.deck.count(k) > 1 and not confirmed_copy(st,k) for k in st.custom_cards)):
         return wait("unverified training menu context")
     header = headers[0]
     remaining = [int(m[1]) for e in v.elements
@@ -401,9 +407,11 @@ def plan_menu(v, cs, st, result, frame, deals):
             or tile_evidence(frame, preview[0]) != (True, False)):
         return wait("training menu preview lacks a unique upgraded title")
     entry = produce._custom_entry_for_card(name, customs.master_customs())
+    counts = produce._current_custom_pick_counts(entry, st.custom_cards.get(name)) if (entry and repeated) else None
+    current = next((c for c in entry["variants"] if c["picks"] == counts), None) if (entry and repeated) else entry
     # An unchanged 40P price can also describe the second level. Check the
-    # displayed card text against the original effects before assuming level zero.
-    if not entry or not _preview_matches(v, preview[0], name, entry["lines"], header.box[1]):
+    # displayed card text against the current effects before assuming a level.
+    if not current or not _preview_matches(v, preview[0], name, current["lines"], header.box[1]):
         return wait("training menu effect level unverified")
     height, width = frame.shape[:2]
     selected = []
@@ -967,6 +975,29 @@ def visit_count(state) -> int:
     return max(int(getattr(state, "tokubetsu_customize_count", 0) or 0), len(visit_targets(state)))
 
 
+def declined_targets(state) -> set[str]:
+    """Cards whose further customization was intentionally declined during this week's 特別指導 visit."""
+    declined: set[str] = set()
+    for ev in reversed((*getattr(state, "prior_history", ()), *getattr(state, "history", ()))):
+        if not isinstance(ev, dict) or not ev.get("planned_tap"):
+            continue
+        if ev.get("week") != state.week or ev.get("screen") != "consult":
+            break
+        best = (ev.get("recommendation") or {}).get("best") or {}
+        kind = best.get("kind")
+        if kind == "confirm_exit":
+            break
+        if (
+            kind == "cancel_custom_picker"
+            and not ev.get("dry_run")
+            and norm((ev.get("planned_tap") or {}).get("label") or "") == "一覧に戻る"
+            and best.get("reason") in _DECLINED_PICKER_REASONS
+            and best.get("target")
+        ):
+            declined.add(str(best["target"]))
+    return declined
+
+
 def declined_remaining_custom(state) -> bool:
     """True when this week's 特別指導 visit intentionally declined further card customization."""
     for ev in reversed((*getattr(state, "prior_history", ()), *getattr(state, "history", ()))):
@@ -985,6 +1016,43 @@ def declined_remaining_custom(state) -> bool:
             and best.get("reason") in _DECLINED_PICKER_REASONS
         ):
             return True
+    return False
+
+
+def has_remaining_customizing_target(view, cs, st) -> bool:
+    """True when an already-customizing card from this visit still has an open affordable slot."""
+    from gk.agent import produce
+
+    declined = declined_targets(st)
+    tried_slots = list(getattr(st, "tokubetsu_tried_slots", ()) or ())
+    custom_cards = getattr(st, "custom_cards", None) or {}
+    custom_slots = getattr(st, "custom_card_slots", None) or {}
+    active = visit_targets(st) or set(custom_cards)
+    p_points = int(getattr(st, "p_points", 0) or 0)
+    for name in active:
+        if name not in custom_cards or name in declined:
+            continue
+        slot = custom_slots.get(name)
+        if slot is not None and slot in tried_slots:
+            continue
+        steps = produce._training_steps(name, st)
+        if steps and any(int(s["cost"]) <= p_points for s in steps):
+            return True
+    for card in getattr(cs, "cards", ()) or ():
+        el = getattr(card, "el", None)
+        if el is None or el.state == "dim" or not has_customizing_badge(view, el):
+            continue
+        slot = produce._slot_key(card.point)
+        if slot in tried_slots:
+            continue
+        matched = next((k for k, v in custom_slots.items() if v == slot), None)
+        if matched and matched in declined:
+            continue
+        if matched:
+            steps = produce._training_steps(matched, st)
+            if not steps or not any(int(s["cost"]) <= p_points for s in steps):
+                continue
+        return True
     return False
 
 
@@ -1031,7 +1099,8 @@ def exhausted_grid(view, cs, st):
     if (view.dialog or not cs.is_tokubetsu_shido or not p_ok or cs.upgrade_el or
             visit_count(st) != produce.TOKUBETSU_MAX_PER_VISIT or not cs.exit_el
             or len(st.custom_receipts) < produce.TOKUBETSU_MAX_PER_VISIT
-            or any(not confirmed_copy(st, name) for name in st.custom_receipts)):
+            or any(not confirmed_copy(st, name) for name in st.custom_receipts)
+            or has_remaining_customizing_target(view, cs, st)):
         return False
     remaining=[int(m[1]) for e in view.elements if (m:=re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚",norm(e.text)))]
     return (remaining==[0] and cs.exit_el.state!="dim" and norm(cs.exit_el.text) in ("×終了","X終了","メ終了","終了")
@@ -1069,7 +1138,19 @@ def completed_grid(view, cs, st):
             or any(norm(e.text) in ("実行する", "一覧に戻る") for e in view.all("button"))):
         return False
     name = resolve.card_key(cs.selected_name)
-    last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
+    last = {}
+    for ev in reversed([*st.prior_history, *st.history]):
+        if not ev.get("planned_tap"):
+            continue
+        ev_best = (ev.get("recommendation") or {}).get("best") or {}
+        if (
+            ev_best.get("kind") in ("exit", "cancel_exit_confirm")
+            and ev.get("week") == st.week
+            and ev.get("p_points") == st.p_points
+        ):
+            continue
+        last = ev
+        break
     best = (last.get("recommendation") or {}).get("best") or {}
     if (best.get("kind") != "cancel_custom_picker" or best.get("target") != name
             or last.get("p_points") != st.p_points

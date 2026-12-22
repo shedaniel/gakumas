@@ -4664,6 +4664,23 @@ def _rank_training(cfg, name, steps, audit, deals, state=None):
 _DEFAULT_RANK_TRAINING = _rank_training
 
 
+def _exit_confirm_cancel_el(v: View, cs: ConsultScreen) -> El | None:
+    """Return the unique secondary キャンセル button on a 特別指導終了確認 modal."""
+    labels = ("キャンセル", "×キャンセル", "Xキャンセル", "メキャンセル")
+    if (
+        cs.cancel_el is not None
+        and cs.cancel_el.state != "dim"
+        and cs.cancel_el in v.elements
+        and _clean(cs.cancel_el.text) in labels
+    ):
+        return cs.cancel_el
+    matches = [
+        e for e in v.all("button")
+        if e.state == "secondary" and _clean(e.text) in labels
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     """Bind each training action to the grid, option rows or a single guarded transaction."""
     budget = st.p_points
@@ -4701,9 +4718,16 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             proof = training.verified_exit_confirm_proof(st, now=v.ts)
         if not proof or not cs.confirm_el or cs.confirm_el.state != "primary":
             return wait("missing or stale training confirmation evidence")
-        if (not cs.is_tokubetsu_shido or _clean(cs.confirm_el.text) not in ("終了する", "終了", "はい", "決定", "決定する")
-                or (proof != "exit_scored" and any("まだカスタマイズ可能" in _clean(e.text)
-                                                    for e in v.elements))):
+        if not cs.is_tokubetsu_shido or _clean(cs.confirm_el.text) not in ("終了する", "終了", "はい", "決定", "決定する"):
+            return wait("training exit conflicts with remaining choices")
+        if proof != "exit_scored" and any("まだカスタマイズ可能" in _clean(e.text) for e in v.elements):
+            cancel_el = _exit_confirm_cancel_el(v, cs)
+            if cancel_el is not None:
+                return tap(
+                    cancel_el,
+                    "cancel_exit_confirm",
+                    "cancel premature 特別指導 exit confirmation",
+                )
             return wait("training exit conflicts with remaining choices")
         return tap(cs.confirm_el, "confirm_exit", "confirm verified 特別指導 exit")
 
@@ -4781,12 +4805,13 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     if len(remaining) > 1 or (remaining and max(remaining) > TOKUBETSU_MAX_PER_VISIT - st.tokubetsu_customize_count):
         return wait("training visit counter disagrees")
     if remaining == {0} or st.tokubetsu_customize_count >= TOKUBETSU_MAX_PER_VISIT:
-        return tap(
-            cs.exit_el,
-            "exit",
-            "特別指導 visit cap reached",
-            scored=training.declined_remaining_custom(st),
-        )
+        if not training.has_remaining_customizing_target(v, cs, st):
+            return tap(
+                cs.exit_el,
+                "exit",
+                "特別指導 visit cap reached",
+                scored=training.declined_remaining_custom(st),
+            )
 
     upgrade = cs.upgrade_el if "upgrade" not in st.consult_skip_actions else None
     if upgrade and upgrade.state == "dim":
@@ -4849,7 +4874,14 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         if _slot_key(card.point) not in st.tokubetsu_tried_slots:
             # A standard one-title confirmation tracks levels on the card.
             # A W17 receipt instead binds one specific copy and its menu.
-            if card.name not in st.custom_cards or (
+            continuing_visit_card = (
+                card.name in training.visit_targets(st)
+                and card.name not in training.declined_targets(st)
+                and training.confirmed_copy(st, card.name)
+                and st.custom_card_slots.get(card.name) == _slot_key(card.point)
+                and bool(_training_steps(card.name, st))
+            )
+            if card.name not in st.custom_cards or continuing_visit_card or (
                 not st.final_visit_confirmed and st.deck.count(card.name) == 1
                 and card.name not in st.custom_card_slots and card.name not in st.custom_receipts
             ):
@@ -12937,7 +12969,11 @@ def _restore_training_menu(data_dir, state, source, views):
             and cs.confirm_el is not None
             and cs.confirm_el.state == "primary"
             and _clean(cs.confirm_el.text) in ("終了する", "終了", "はい", "決定", "決定する")
-            and (proof == "exit_scored" or not any("まだカスタマイズ可能" in _clean(e.text) for e in v.elements))
+            and (
+                proof == "exit_scored"
+                or not any("まだカスタマイズ可能" in _clean(e.text) for e in v.elements)
+                or _exit_confirm_cancel_el(v, cs) is not None
+            )
             for v in views
         ):
             raise ValueError("unverified training exit confirmation")
@@ -15251,6 +15287,8 @@ async def produce_play(r: Run) -> str:
                             state.consult_selected_target = None
                         elif bkind == "confirm_exit":
                             state.clear_consult_visit()
+                        elif bkind == "cancel_exit_confirm":
+                            state.tokubetsu_pending_confirm = None
                         elif bkind == "select_custom_card":
                             slot = best_c.get("slot")
                             state.tokubetsu_selected_slot = list(slot) if slot is not None else None
