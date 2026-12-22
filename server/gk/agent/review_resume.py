@@ -151,22 +151,39 @@ async def confirm_free(run, root, state, source, first, guard):
     return later
 
 
-def _final_archive(root, segment):
+def _final_trace_digests(events):
+    digests = {}
+    for row in events:
+        if row.get("event") != "trace_digest" or "-produce-final-" not in row.get("file", ""):
+            continue
+        name = row["file"]
+        if Path(name).name != name:
+            raise ValueError("invalid trace path")
+        digests[name] = row
+    return digests
+
+
+def _final_archive(root, segment, *, appended=None):
     """Use only the unique trace and immutable config linked by the evidence recorder."""
     import hashlib
     with (root/"produce/evidence"/segment/"events.jsonl").open() as log:
         events = list(map(json.loads, log))
     files = {}
-    for row in events:
-        if row["event"] != "trace_digest" or "-produce-final-" not in row["file"]:
-            continue
-        name = row["file"]
-        if Path(name).name != name:
-            raise ValueError("invalid trace path")
+    for name, row in _final_trace_digests(events).items():
         raw = (root/"road/traces"/name).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != row["sha256"]:
-            raise ValueError("changed final trace")
-        files[name] = raw
+        if appended and name.endswith(".jsonl") and appended.get("file") == name:
+            size = row.get("bytes")
+            if (type(size) is not int or not 0 < size <= len(raw)
+                    or type(appended.get("bytes")) is not int or appended["bytes"] != len(raw)
+                    or hashlib.sha256(raw).hexdigest() != appended.get("sha256")
+                    or (size < len(raw) and not raw[:size].endswith(b"\n"))
+                    or hashlib.sha256(raw[:size]).hexdigest() != row["sha256"]):
+                raise ValueError("changed final trace")
+            files[name] = raw[:size]
+        else:
+            if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+                raise ValueError("changed final trace")
+            files[name] = raw
     path, = [n for n in files if n.endswith(".jsonl")]
     cfg = json.loads(files[path.removesuffix(".jsonl")+".config.json"])
     return cfg, list(map(json.loads, files[path].splitlines())), events
@@ -235,9 +252,18 @@ def archived_review(root, state, saved, *, allow_failed=False):
         if (before["campaign_origin"] != state.campaign_origin or before["status"] != "failed"
                 or before["last_battle_spec"]["kind"] != "final" or before["idol"] != state.idol):
             raise ValueError("unlinked original final")
-        cfg, plays, events = _final_archive(root, parent)
-        current, rows, _ = _final_archive(root, source)
-        combined = plays + rows[:-1]
+        current, rows, child_events = _final_archive(root, source)
+        child_jsonl = [row for row in _final_trace_digests(child_events).values() if row["file"].endswith(".jsonl")]
+        with (root / "produce/evidence" / parent / "events.jsonl").open() as log:
+            parent_digests = _final_trace_digests(map(json.loads, log))
+        if len(child_jsonl) == 1 and child_jsonl[0]["file"] in parent_digests:
+            cfg, plays, events = _final_archive(root, parent, appended=child_jsonl[0])
+            if not plays or len(rows) < 2 or rows[:len(plays)] != plays:
+                raise ValueError("changed final trace")
+            combined = [row for row in rows[:-1] if row.get("kind") != "resume"]
+        else:
+            cfg, plays, events = _final_archive(root, parent)
+            combined = [row for row in (plays + rows[:-1]) if row.get("kind") != "resume"]
     else:
         before = saved
         cfg, archive_rows, events = _final_archive(root, source)

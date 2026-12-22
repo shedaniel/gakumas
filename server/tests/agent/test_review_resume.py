@@ -159,3 +159,151 @@ def test_w18_incomplete_final_rules_resume_and_single_char_next_control(monkeypa
     st_bad = produce.ProduceState.from_dict(bad_saved)
     with pytest.raises(ValueError, match="training records changed"):
         review_resume.archived_review(root, st_bad, bad_saved, allow_failed=True)
+
+
+def test_final_archive_resume_exam_append_and_tamper(tmp_path):
+    """Parent prefix sha256 + child full-file sha256 verify an appended resume_exam trace,
+    while any tamper in the parent prefix, appended tail, boundary, or config fails closed."""
+    import hashlib
+
+    traces_dir = tmp_path / "road/traces"
+    traces_dir.mkdir(parents=True)
+    name = "葛城リーリヤ【白線】-produce-final-1797917540.jsonl"
+    cfg_name = name.removesuffix(".jsonl") + ".config.json"
+
+    prefix_lines = [
+        {"turn": 1, "turns_left": 12, "play": "drink:おしゃれハーブティー"},
+        {"turn": 1, "turns_left": 12, "play": "究極スマイル"},
+    ]
+    suffix_lines = [
+        {"kind": "resume", "turn": 1, "turns_left": 12},
+        {"turn": 1, "turns_left": 12, "play": "SKIP"},
+        {"kind": "final", "turn": 13, "result": "合格", "score": 185549, "rank": 3},
+    ]
+    prefix_bytes = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in prefix_lines).encode()
+    suffix_bytes = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in suffix_lines).encode()
+    full_bytes = prefix_bytes + suffix_bytes
+    cfg_bytes = json.dumps({"idol": "葛城リーリヤ【白線】", "from_turn": 1}).encode()
+
+    trace_path = traces_dir / name
+    cfg_path = traces_dir / cfg_name
+    trace_path.write_bytes(full_bytes)
+    cfg_path.write_bytes(cfg_bytes)
+
+    def write_events(seg, trace_bytes_len, trace_sha, cfg_sha):
+        ev_dir = tmp_path / "produce/evidence" / seg
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {"event": "trace_digest", "file": name, "bytes": trace_bytes_len, "sha256": trace_sha},
+            {"event": "trace_digest", "file": cfg_name, "bytes": len(cfg_bytes), "sha256": cfg_sha},
+        ]
+        (ev_dir / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return rows[0]
+
+    parent_sha = hashlib.sha256(prefix_bytes).hexdigest()
+    child_sha = hashlib.sha256(full_bytes).hexdigest()
+    cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
+
+    write_events("parent-seg", len(prefix_bytes), parent_sha, cfg_sha)
+    child_digest = write_events("child-seg", len(full_bytes), child_sha, cfg_sha)
+
+    # Without appended child digest, parent's pre-append digest still fails closed against the longer file.
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume._final_archive(tmp_path, "parent-seg")
+
+    # With verified child digest, parent prefix and child full file both verify cleanly.
+    cfg_p, plays_p, _ = review_resume._final_archive(tmp_path, "parent-seg", appended=child_digest)
+    cfg_c, rows_c, _ = review_resume._final_archive(tmp_path, "child-seg")
+    assert cfg_p == cfg_c
+    assert plays_p == prefix_lines
+    assert rows_c == prefix_lines + suffix_lines
+
+    # Tampered parent prefix fails closed even if child's full-file sha256 is recomputed.
+    tampered_prefix = prefix_bytes.replace(b"12", b"11", 1) + suffix_bytes
+    trace_path.write_bytes(tampered_prefix)
+    forged_child = write_events(
+        "child-seg", len(tampered_prefix), hashlib.sha256(tampered_prefix).hexdigest(), cfg_sha
+    )
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume._final_archive(tmp_path, "parent-seg", appended=forged_child)
+
+    # Tampered appended tail fails closed even though the parent prefix is untouched.
+    tampered_tail = prefix_bytes + suffix_bytes.replace(b"185549", b"185548", 1)
+    trace_path.write_bytes(tampered_tail)
+    write_events("child-seg", len(full_bytes), child_sha, cfg_sha)
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume._final_archive(tmp_path, "child-seg")
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume._final_archive(tmp_path, "parent-seg", appended=child_digest)
+
+    # Mid-line prefix boundary (not ending in newline) fails closed.
+    trace_path.write_bytes(full_bytes)
+    bad_len = len(prefix_bytes) - 1
+    write_events("parent-seg", bad_len, hashlib.sha256(full_bytes[:bad_len]).hexdigest(), cfg_sha)
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume._final_archive(tmp_path, "parent-seg", appended=child_digest)
+
+
+def test_resume_exam_appended_same_trace_review_and_tamper(monkeypatch, tmp_path):
+    """Reproduce 20261222-054105 (resume_exam child appending to 20261222-053004's final trace)."""
+    import hashlib
+    import shutil
+
+    root = CONFIG.data
+    parent = "20261222-053004-初-legend-葛城リーリヤ_白線_"
+    source = "20261222-054105-初-legend-葛城リーリヤ_白線_"
+    trace_name = "葛城リーリヤ【白線】-produce-final-1797917540.jsonl"
+    cfg_name = trace_name.removesuffix(".jsonl") + ".config.json"
+
+    if not (root / "produce/runs" / f"{source}.json").exists():
+        pytest.skip("local 20261222-054105 appended resume_exam run absent")
+
+    for rel in (
+        f"produce/runs/{parent}.json",
+        f"produce/runs/{source}.json",
+        f"produce/evidence/{parent}/events.jsonl",
+        f"produce/evidence/{source}/events.jsonl",
+        f"road/traces/{trace_name}",
+        f"road/traces/{cfg_name}",
+    ):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / rel, dst)
+
+    saved = json.loads((tmp_path / f"produce/runs/{source}.json").read_text())
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: tmp_path / "unused.json")
+
+    state = produce.ProduceState.from_dict(saved)
+    state.campaign_parent = source
+    terminal = review_resume.archived_review(tmp_path, state, saved, allow_failed=True)
+    assert terminal["result"] == "合格"
+    assert terminal["rank"] == 3
+    assert terminal["score"] == 185549
+    assert state.retry_context is not None
+    assert state.retry_context["restriction"] is None
+    assert state.retry_context["passing_trace"] == terminal
+
+    # Tampering 1 byte in the appended tail must still raise changed final trace.
+    trace_path = tmp_path / "road/traces" / trace_name
+    orig_bytes = trace_path.read_bytes()
+    tampered_tail = orig_bytes[:-2] + (b"0" if orig_bytes[-2:-1] != b"0" else b"1") + orig_bytes[-1:]
+    trace_path.write_bytes(tampered_tail)
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+
+    # Tampering 1 byte in the parent prefix (keeping valid JSON) must fail even if child's trace_digest is rewritten.
+    tampered_prefix = orig_bytes.replace(b'"turns_left": 12', b'"turns_left": 11', 1)
+    assert tampered_prefix != orig_bytes
+    trace_path.write_bytes(tampered_prefix)
+    child_ev_path = tmp_path / f"produce/evidence/{source}/events.jsonl"
+    child_sha = hashlib.sha256(tampered_prefix).hexdigest()
+    updated_lines = []
+    for line in child_ev_path.read_text().splitlines():
+        row = json.loads(line)
+        if row.get("event") == "trace_digest" and row.get("file") == trace_name:
+            row["sha256"] = child_sha
+            row["bytes"] = len(tampered_prefix)
+        updated_lines.append(json.dumps(row, ensure_ascii=False))
+    child_ev_path.write_text("\n".join(updated_lines) + "\n")
+    with pytest.raises(ValueError, match="changed final trace"):
+        review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
