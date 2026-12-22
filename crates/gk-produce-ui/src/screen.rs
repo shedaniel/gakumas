@@ -3295,6 +3295,60 @@ fn extract_pitem_popup_name(items: &[SceneItem], catalog: &ScreenCatalog) -> Opt
     best_name
 }
 
+fn extract_drink_popup_match(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<(usize, String)> {
+    let mut best: Option<(usize, String, f64)> = None;
+    for (idx, e) in items.iter().enumerate() {
+        // Only match the wide primary reveal banner (same geometry as SSR card reveals) so
+        // non-button text reveals continue through their existing receipt verification path.
+        if e.kind != "button" || e.state != "primary" {
+            continue;
+        }
+        let Some([_, _, w, _]) = e.box_xywh else {
+            continue;
+        };
+        if f64::from(w) < 0.40 {
+            continue;
+        }
+        let cy = e.centre()[1];
+        if !(0.56..=0.75).contains(&cy) {
+            continue;
+        }
+        let raw = e.text.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        // Require corroborating effect description lines below the banner so bare drink names
+        // in event choices never trigger `drink_popup`.
+        let Some(desc) = collect_nearby_desc(items, idx, DescRegion::RewardPopup) else {
+            continue;
+        };
+        let icon_stripped = crate::ocr_norm::strip_icon_glyphs(raw, false);
+        let stripped = icon_stripped.trim_matches(is_pitem_title_trim_char).trim();
+        let after_first_char = stripped
+            .char_indices()
+            .nth(1)
+            .map(|(byte_idx, _)| stripped[byte_idx..].trim());
+        for cand_str in [Some(stripped), after_first_char].into_iter().flatten() {
+            if cand_str.chars().count() < 2 {
+                continue;
+            }
+            if let Some((matched, score)) = match_catalogue_with_desc(
+                cand_str,
+                Some(desc.as_str()),
+                &catalog.drink_entries,
+                &catalog.drink_descs,
+                0.75,
+            ) {
+                if best.as_ref().is_none_or(|(_, _, prev)| score > *prev) {
+                    best = Some((idx, matched, score));
+                }
+                break;
+            }
+        }
+    }
+    best.map(|(idx, name, _)| (idx, name))
+}
+
 fn match_trouble_card_name(stripped: &str) -> Option<&'static str> {
     let key = name_key(stripped, true);
     if let Some(&cand) = TROUBLE_CARD_NAMES
@@ -5594,6 +5648,63 @@ pub fn inspect_produce_screen(
             });
             if has_effect_below_tile {
                 popup_hits.push("card_popup".to_string());
+            }
+        }
+    }
+
+    if popup_hits.is_empty()
+        && has_in_produce_hud
+        && !has_schedule_prompt
+        && !has_week_action_y20
+        && !has_fast_forward
+        && receive_btn.is_none()
+        && !is_tokubetsu_shido_chrome
+        && !is_picker_modal_chrome(items, &joined)
+        && !matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
+        && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
+        && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
+        && !has_picker_or_battle_chrome
+        && !matches_event_delta_re(&joined)
+        && !items.iter().any(|e| e.kind == "dialog")
+        && ![
+            "使う",
+            "選択",
+            "決定",
+            "キャンセル",
+            "受け取",
+            "交換",
+            "捨てる",
+            "再抽選",
+            "獲得Pポ",
+        ]
+        .iter()
+        .any(|&w| joined.contains(w))
+    {
+        if let Some((banner_idx, drink_name)) = extract_drink_popup_match(items, catalog) {
+            let banner = &items[banner_idx];
+            let has_other_primary = items.iter().enumerate().any(|(i, e)| {
+                i != banner_idx && e.kind == "button" && e.state == "primary"
+            });
+            let body_tiles: Vec<&SceneItem> = items
+                .iter()
+                .filter(|e| e.kind == "tile" && (0.25..=0.85).contains(&e.centre()[1]))
+                .collect();
+            let tiles_ok = body_tiles.is_empty()
+                || (body_tiles.len() == 1 && banner.centre()[1] > body_tiles[0].centre()[1]);
+            let choices_are_only_banner = event_choices.is_empty()
+                || (event_choices.len() == 1 && {
+                    let c = &event_choices[0];
+                    let icon_stripped = crate::ocr_norm::strip_icon_glyphs(&c.text, false);
+                    let ct = clean_text(&icon_stripped);
+                    let banner_clean =
+                        clean_text(&crate::ocr_norm::strip_icon_glyphs(&banner.text, false));
+                    ct == banner_clean
+                        || name_key(&ct, true) == name_key(&drink_name, false)
+                        || crate::ocr_norm::fold_jp_ocr(&ct)
+                            == crate::ocr_norm::fold_jp_ocr(&drink_name)
+                });
+            if !has_other_primary && tiles_ok && choices_are_only_banner {
+                popup_hits.push("drink_popup".to_string());
             }
         }
     }

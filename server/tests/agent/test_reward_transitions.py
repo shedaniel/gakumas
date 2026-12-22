@@ -4323,3 +4323,107 @@ def test_card_pick_drink_reveal_overlay_over_support_toast_20261222_022700(tmp_p
     out_resume = asyncio.run(p.produce_play(r))
     assert "reached max_steps=1" in out_resume
     assert [t[0] for t in r.taps] == ["ザブーストエキス"]
+
+
+def test_odekake_pdrink_reveal_primary_banner_20261222_223934_step191(tmp_path):
+    """Live regression (`20261222-223934-初-legend-葛城リーリヤ_白線_` week 3 `おでかけ`, step 191):
+    After confirming P-drink `特製ハツボシエキス` (`受け取る`, step 186), the P-drink reveal overlay
+    shows a single wide primary banner `特製ハツボシエキス` at `y=0.6594` with wrapped 3-fragment
+    effect text below (`次に使用する` + `アクティブスキルカードの効果` + `をもう1回発動(1回・1ターン)`).
+    It must classify as `popup_reward` (`drink_popup`), match in `supply.drink_effects`, plan an
+    allowed tap on `特製ハツボシエキス`, and resume cleanly via `resume_campaign`."""
+    guard = p.ProduceGuard()
+
+    def _step_191_view(ts: float = 1797979865.8757207, last_line: str = "消費体力增加1タン") -> p.View:
+        return p.View(
+            [
+                _el("button", "おでかけ", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "特製ハツボシエキス", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("text", "45/45", (0.4481, 0.049, 0.1519, 0.0292)),
+                _el("text", "40", (0.5407, 0.0854, 0.0667, 0.025)),
+                _el("text", "次に使用する", (0.1093, 0.7115, 0.2222, 0.0271)),
+                _el("text", "アクティブスキルカードの効果", (0.3778, 0.7135, 0.4815, 0.024)),
+                _el("text", "をもう1回発動(1回・1ターン)", (0.1167, 0.7406, 0.4833, 0.024)),
+                _el("text", "固定体力消費2", (0.1833, 0.7698, 0.2296, 0.025)),
+                _el("text", last_line, (0.1759, 0.7948, 0.3352, 0.0302)),
+                _el("text", "国", (0.7426, 0.9146, 0.0685, 0.0396)),
+            ],
+            ts=ts,
+        )
+
+    for last_line in ("消費体力增加1タン", "消费体力增加1タン"):
+        v = _step_191_view(last_line=last_line)
+        info = p.inspect_produce_screen(v, guard=guard)
+        assert info.kind == "popup_reward"
+        assert "drink_popup" in info.cues
+
+        st = p.ProduceState(
+            run_id="w3-pdrink-reveal-191",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            week=3,
+            drinks=["ブーストエキス", "特製ハツボシエキス"],
+        )
+        rep = p.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "特製ハツボシエキス"}
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "特製ハツボシエキス"
+        assert rep["planned_tap"]["point"] == pytest.approx([0.1056 + 0.7889 / 2, 0.6594 + 0.0448 / 2], abs=1e-4)
+        assert st.drinks.count("特製ハツボシエキス") == 1
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative safety: missing effect text below banner must block `_standalone_drink_reveal`.
+    v_no_effects = p.View([e for e in _step_191_view().elements if e.centre[1] <= 0.70], ts=1797979865.8757207)
+    assert p._standalone_drink_reveal(v_no_effects) is None
+
+    # Self-contained `resume_campaign` replay onto step 191.
+    syn_root = tmp_path / "w3_pdrink_reveal_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261222-223934-初-legend-葛城リーリヤ_白線_"
+    prior_confirm = {
+        "ts": 1797979859.6237862,
+        "step": 186,
+        "week": 3,
+        "screen": "drink_pick",
+        "recommendation": {
+            "pick": "特製ハツボシエキス",
+            "action": "confirm_drink",
+            "resulting_drinks": ["ブーストエキス", "特製ハツボシエキス"],
+        },
+        "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547], "reason": "confirm selected P-drink (特製ハツボシエキス)"},
+    }
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=3,
+        p_points=40,
+        drinks=["ブーストエキス", "特製ハツボシエキス"],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1797979500.0,
+        updated_at=1797979867.0,
+        history=[deepcopy(prior_confirm)],
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [_step_191_view(ts=1797979870.0)],
+        args={
+            "idol": "葛城リーリヤ【白線】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["特製ハツボシエキス"]

@@ -7554,7 +7554,10 @@ def scout_scene(
                 return result
         if (
             info.kind in ("event_choice", "unknown")
-            or (info.kind == "popup_reward" and "pitem_popup" in info.cues and not info.acquired_item)
+            or (
+                info.kind == "popup_reward"
+                and ("drink_popup" in info.cues or ("pitem_popup" in info.cues and not info.acquired_item))
+            )
         ) and (drink_reveal := _standalone_drink_reveal(v)):
             title, name = drink_reveal
             if state is not None and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:

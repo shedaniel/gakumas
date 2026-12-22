@@ -141,14 +141,30 @@ def drink_effects(elements, title, lines):
         if not ocr_norm.is_aligned_icon_glyph(e, raw_below, allow_after=True, max_gap_ratio=2.0)
     ]
     readings = [e.text for e in below]
-    for a, b in zip(below, below[1:]):
-        max_h = max(a.box[3], b.box[3])
-        dy = abs(b.centre[1] - a.centre[1])
-        if dy <= 0.5 * max_h:
-            left, right = (a, b) if a.centre[0] <= b.centre[0] else (b, a)
-            readings.append(left.text + right.text)
-        elif dy < 2 * max_h:
-            readings.append(a.text + b.text)
+    rows: list[list[El]] = []
+    for e in below:
+        if rows:
+            prev_row = rows[-1]
+            row_y = sum(item.centre[1] for item in prev_row) / len(prev_row)
+            max_h = max(max(item.box[3] for item in prev_row), e.box[3])
+            if abs(e.centre[1] - row_y) <= 0.5 * max_h:
+                prev_row.append(e)
+                continue
+        rows.append([e])
+    row_items: list[tuple[float, float, str]] = []
+    for row in rows:
+        row.sort(key=lambda item: item.centre[0])
+        text = "".join(item.text for item in row)
+        if len(row) > 1:
+            readings.append(text)
+        row_items.append((
+            sum(item.centre[1] for item in row) / len(row),
+            max(item.box[3] for item in row),
+            text,
+        ))
+    for (ay, ah, atext), (by, bh, btext) in zip(row_items, row_items[1:]):
+        if abs(by - ay) < 2 * max(ah, bh):
+            readings.append(atext + btext)
     return bool(lines) and all(any(effect_matches(text, line) for text in readings) for line in lines)
 
 

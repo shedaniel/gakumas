@@ -4359,3 +4359,53 @@ fn test_w4_vi_lesson_ssr_card_reveal_single_line_criteria_hud_and_icon_banner() 
     ];
     assert_eq!(inspect_produce_screen(&real_event, &cat, opts).kind, ScreenKind::EventChoice);
 }
+
+#[test]
+fn pdrink_reveal_primary_banner_classifies_as_popup_reward_not_event_choice() {
+    // Live regression (`20261222-223934-初-legend-葛城リーリヤ_白線_` week 3 `おでかけ`, step 191):
+    // single wide primary banner `特製ハツボシエキス` at `y=0.6594` with wrapped effect lines below
+    // must classify as `PopupReward` (`drink_popup`), never `EventChoice`.
+    let cat = ScreenCatalog::from_names(&[], &["特製ハツボシエキス".to_string()], &[]);
+    let opts = InspectOptions::default();
+
+    let step_191 = vec![
+        el_state("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "特製ハツボシエキス", 0.1056, 0.6594, 0.7889, 0.0448, "primary"),
+        el("text", "45/45", 0.4481, 0.049, 0.1519, 0.0292),
+        el("text", "40", 0.5407, 0.0854, 0.0667, 0.025),
+        el("text", "次に使用する", 0.1093, 0.7115, 0.2222, 0.0271),
+        el("text", "アクティブスキルカードの効果", 0.3778, 0.7135, 0.4815, 0.024),
+        el("text", "をもう1回発動(1回・1ターン)", 0.1167, 0.7406, 0.4833, 0.024),
+        el("text", "固定体力消費2", 0.1833, 0.7698, 0.2296, 0.025),
+        el("text", "消費体力增加1タン", 0.1759, 0.7948, 0.3352, 0.0302),
+        el("text", "国", 0.7426, 0.9146, 0.0685, 0.0396),
+    ];
+
+    let info = inspect_produce_screen(&step_191, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "drink_popup"));
+
+    // Negative safety: removing the effect lines below the banner must NOT classify as `drink_popup`.
+    let no_effects: Vec<_> = step_191
+        .iter()
+        .filter(|e| e.centre()[1] <= 0.70)
+        .cloned()
+        .collect();
+    let info_no_effects = inspect_produce_screen(&no_effects, &cat, opts);
+    assert_ne!(info_no_effects.kind, ScreenKind::PopupReward);
+
+    // Negative safety: a multi-button `event_choice` layout must still classify as `EventChoice`.
+    let mut multi_choice = step_191.clone();
+    multi_choice.push(el_state(
+        "button",
+        "別の選択肢を選ぶ",
+        0.0741,
+        0.5800,
+        0.8519,
+        0.0583,
+        "secondary",
+    ));
+    let info_multi = inspect_produce_screen(&multi_choice, &cat, opts);
+    assert_eq!(info_multi.kind, ScreenKind::EventChoice);
+}
