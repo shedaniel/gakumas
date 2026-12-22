@@ -357,18 +357,26 @@ def is_post_memory_completion(v: View) -> bool:
     return any(tok in comp for tok in ("獲得アイテム", "ファン数", "親愛度", "プロデューサーLv", "ミッション達成"))
 
 
-def _find_button(v: View, labels: tuple[str, ...], *, kinds: tuple[str, ...] = ("button", "text")) -> El | None:
+def _find_button(
+    v: View,
+    labels: tuple[str, ...],
+    *,
+    kinds: tuple[str, ...] = ("button", "text"),
+    min_y: float = 0.0,
+) -> El | None:
     clean_targets = tuple(_clean(lbl) for lbl in labels)
     cands: list[tuple[int, int, El]] = []
     for e in v.elements:
         if e.kind not in kinds or e.state == "dim":
+            continue
+        if e.centre[1] < min_y:
             continue
         ct = _clean(e.text).lstrip("→>＞ ")
         if not ct:
             continue
         for idx, target in enumerate(clean_targets):
             if ct == target:
-                cands.append((idx, 0 if e.kind == "button" else 1, e))
+                cands.append((0 if e.kind == "button" else 1, idx, e))
                 break
     if not cands:
         return None
@@ -1987,6 +1995,80 @@ async def _ensure_comparison_bundles(
     return v, bundle_a, bundle_b, known_side
 
 
+_POST_MEMORY_ACTION_MIN_Y = 0.70
+_SUMMARY_UPPER_TOKENS: tuple[str, ...] = (
+    "獲得アイテム",
+    "ファン数",
+    "親愛度",
+    "プロデューサーLV",
+    "PLV",
+    "ミッション達成",
+)
+_SUMMARY_HISTORY_TOKENS: tuple[str, ...] = (
+    "プロデュース履歴",
+    "プロデース履歴",
+    "プロデユース履歴",
+    "プース履歴",
+)
+_MAX_UNCHANGED_TAP_STREAK = 4
+_MAX_REPEATED_TAP_STREAK = 8
+
+
+def _is_produce_summary_screen(v: View) -> bool:
+    """True on the post-memory `プロデュース 完了` summary screen (non-modal, non-detail)."""
+    if (
+        v.dialog
+        or _has_unverified_modal_cues(v)
+        or is_generated_memory_detail(v)
+        or has_reroll_comparison(v)
+    ):
+        return False
+    if is_post_memory_completion(v):
+        return True
+    comp_upper = _compact(v).upper()
+    return any(tok in comp_upper for tok in _SUMMARY_UPPER_TOKENS) or any(
+        tok in comp_upper for tok in _SUMMARY_HISTORY_TOKENS
+    )
+
+
+async def _find_summary_next_pill(r: Run, v: View) -> El | None:
+    """Dynamically locate the orange `次へ` pill on `プロデュース 完了` when OCR drops it."""
+    if not _is_produce_summary_screen(v) or not hasattr(r, "frame"):
+        return None
+    from gk.agent import produce
+
+    upper_bottoms: list[float] = []
+    history_tops: list[float] = []
+    for e in v.elements:
+        ct = _clean(e.text)
+        ct_upper = ct.upper()
+        if not ct:
+            continue
+        if any(tok in ct_upper for tok in _SUMMARY_UPPER_TOKENS) and e.box[1] + e.box[3] < 0.75:
+            upper_bottoms.append(e.box[1] + e.box[3])
+        elif any(tok in ct for tok in _SUMMARY_HISTORY_TOKENS):
+            history_tops.append(max(0.0, e.box[1] - 2.0 * e.box[3]))
+    if upper_bottoms:
+        below = max(upper_bottoms)
+    elif history_tops:
+        below = min(history_tops)
+    else:
+        return None
+    return await produce._next_pill(r, v, below)
+
+
+def _view_signature(v: View) -> tuple[tuple[str, str, float, float], ...]:
+    """Compact screen fingerprint for detecting repeated taps that make no progress."""
+    sig = tuple(
+        (e.kind, _clean(e.text), round(e.box[0], 2), round(e.box[1], 2))
+        for e in v.elements
+        if _clean(e.text)
+    )
+    if sig:
+        return sig
+    return tuple((e.kind, "", round(e.box[0], 2), round(e.box[1], 2)) for e in v.elements)
+
+
 async def run_auto_memory(
     r: Run,
     *,
@@ -2037,6 +2119,56 @@ async def run_auto_memory(
     left_memory_detail = False
     pending_view: View | None = initial_view
     reroll_confirm_wait_streak = 0
+    last_tap_target: tuple[str, str, float, float] | None = None
+    last_tap_screen: tuple[tuple[str, str, float, float], ...] | None = None
+    same_target_streak = 0
+    same_screen_tap_streak = 0
+
+    async def _tap(
+        v_cur: View,
+        el: El,
+        reason: str,
+        *,
+        point: tuple[float, float] | None = None,
+        hold: float | None = None,
+        allow_cancel: bool = False,
+    ) -> None:
+        nonlocal last_tap_target, last_tap_screen, same_target_streak, same_screen_tap_streak
+        pt = point or el.centre
+        target_key = (reason, _clean(el.text), round(pt[0], 2), round(pt[1], 2))
+        screen_sig = _view_signature(v_cur)
+        if target_key == last_tap_target:
+            same_target_streak += 1
+            if screen_sig == last_tap_screen:
+                same_screen_tap_streak += 1
+            else:
+                same_screen_tap_streak = 1
+                last_tap_screen = screen_sig
+        else:
+            last_tap_target = target_key
+            last_tap_screen = screen_sig
+            same_target_streak = 1
+            same_screen_tap_streak = 1
+        if same_screen_tap_streak > _MAX_UNCHANGED_TAP_STREAK:
+            raise Failed(
+                f"auto produce-memory aborted: repeated tap {el.text!r} ({reason}) "
+                f"made no progress on unchanged screen ({same_screen_tap_streak - 1}x)"
+            )
+        if same_target_streak > _MAX_REPEATED_TAP_STREAK:
+            raise Failed(
+                f"auto produce-memory aborted: repeated tap {el.text!r} ({reason}) "
+                f"looped without progress ({same_target_streak - 1}x)"
+            )
+        await _guarded_tap(
+            r,
+            v_cur,
+            el,
+            reason,
+            guard=guard,
+            point=point,
+            hold=hold,
+            allow_cancel=allow_cancel,
+        )
 
     def _result(summary: str) -> dict[str, Any]:
         return {
@@ -2096,8 +2228,8 @@ async def run_auto_memory(
                 skip_reroll_reason = reason
                 reroll_opened = False
                 if cancel_btn := _find_cancel_button(v):
-                    await _guarded_tap(
-                        r, v, cancel_btn, "cancel disallowed 再生成 modal", guard=guard, allow_cancel=True
+                    await _tap(
+                        v, cancel_btn, "cancel disallowed 再生成 modal", allow_cancel=True
                     )
                     continue
                 raise Failed(f"disallowed 再生成 modal without cancel control: {_joined(v)[:140]!r}")
@@ -2116,7 +2248,7 @@ async def run_auto_memory(
                 skip_reroll_reason = reason
                 reroll_opened = False
                 if cancel_btn := _find_cancel_button(v):
-                    await _guarded_tap(r, v, cancel_btn, "cancel unsafe 再生成 modal", guard=guard, allow_cancel=True)
+                    await _tap(v, cancel_btn, "cancel unsafe 再生成 modal", allow_cancel=True)
                 continue
             cost_observed = cost_txt
             confirm_btn = _find_reroll_confirm_button(v)
@@ -2160,8 +2292,8 @@ async def run_auto_memory(
                     effective_side = side if side is not None else carousel_known_side
                     if effective_side is not None and effective_side != pick:
                         arrow = _carousel_arrow_target(v, anchor, pick)
-                        await _guarded_tap(
-                            r, v, arrow, f"switch memory carousel from {effective_side} to {pick}", guard=guard
+                        await _tap(
+                            v, arrow, f"switch memory carousel from {effective_side} to {pick}"
                         )
                         carousel_known_side = pick
                         chosen_tab_tapped = True
@@ -2169,7 +2301,7 @@ async def run_auto_memory(
                         continue
                     if effective_side is None and not chosen_tab_tapped and pick == "before":
                         arrow = _carousel_arrow_target(v, anchor, "before")
-                        await _guarded_tap(r, v, arrow, "switch memory carousel to before", guard=guard)
+                        await _tap(v, arrow, "switch memory carousel to before")
                         carousel_known_side = "before"
                         chosen_tab_tapped = True
                         await asyncio.sleep(0.4)
@@ -2177,7 +2309,7 @@ async def run_auto_memory(
                 if confirm_btn is None:
                     raise Failed("could not find 決定 button on memory comparison screen")
                 await r.step(f"verified {pick} memory selected; tapping 「{confirm_btn.text}」")
-                await _guarded_tap(r, v, confirm_btn, f"confirm {pick} memory choice", guard=guard)
+                await _tap(v, confirm_btn, f"confirm {pick} memory choice")
                 confirmed_choice = True
                 left_memory_detail = True
                 continue
@@ -2189,13 +2321,13 @@ async def run_auto_memory(
                 raise Failed(f"could not locate {target_text!r} on comparison screen")
             confirm_btn = _find_button(v, ("このメモリーにする", "選択する", "決定する", "決定", "次へ"))
             if not chosen_tab_tapped and target_el.state != "selected":
-                await _guarded_tap(r, v, target_el, f"select {target_text}", guard=guard)
+                await _tap(v, target_el, f"select {target_text}")
                 chosen_tab_tapped = True
                 await asyncio.sleep(0.4)
                 continue
             if confirm_btn is None:
                 raise Failed(f"could not find confirm/次へ button for {target_text} on comparison screen")
-            await _guarded_tap(r, v, confirm_btn, f"confirm {target_text}", guard=guard)
+            await _tap(v, confirm_btn, f"confirm {target_text}")
             confirmed_choice = True
             left_memory_detail = True
             continue
@@ -2206,12 +2338,12 @@ async def run_auto_memory(
             comp = _compact(v)
             if any(tok in comp for tok in _HARD_FORBIDDEN_REROLL_TOKENS) or _PRICE_RE.search(_joined(v)):
                 if cbtn := _find_cancel_button(v):
-                    await _guarded_tap(r, v, cbtn, "cancel unsafe choose modal", guard=guard, allow_cancel=True)
+                    await _tap(v, cbtn, "cancel unsafe choose modal", allow_cancel=True)
                 raise Failed(f"aborted choose modal due to forbidden/spend cue: {_joined(v)[:140]!r}")
             dlg_confirm = _find_button(v, ("決定", "決定する", "選択する", "OK", "はい"))
             if dlg_confirm is not None and any(tok in comp for tok in ("獲得", "選択", "メモリー")):
                 await r.step(f"verified memory selection modal: {_joined(v)[:120]}")
-                await _guarded_tap(r, v, dlg_confirm, f"confirm {chosen_pick or 'selected'} memory selection modal", guard=guard)
+                await _tap(v, dlg_confirm, f"confirm {chosen_pick or 'selected'} memory selection modal")
                 continue
             raise Failed(f"unexpected modal during auto memory choose: {v.dialog.text!r}")
 
@@ -2219,7 +2351,7 @@ async def run_auto_memory(
             wait_streak = 0
             btn = _find_button(v, ("決定", "決定する"))
             assert btn is not None
-            await _guarded_tap(r, v, btn, "confirm end-of-produce memory photo save", guard=guard)
+            await _tap(v, btn, "confirm end-of-produce memory photo save")
             continue
 
         if is_photo_select_screen(v):
@@ -2230,7 +2362,7 @@ async def run_auto_memory(
                     idx = max(0, min(photo_index - 1, len(cells) - 1))
                     badge, pt = cells[idx]
                     await r.step(f"selected 自動撮影 photo cell {idx + 1}/{len(cells)} at {pt}")
-                    await _guarded_tap(r, v, badge, f"select 自動撮影 photo #{idx + 1}", guard=guard, point=pt)
+                    await _tap(v, badge, f"select 自動撮影 photo #{idx + 1}", point=pt)
                     photo_picked = True
                     await asyncio.sleep(0.4)
                     continue
@@ -2243,7 +2375,7 @@ async def run_auto_memory(
                 r.tapped_at = v.ts
                 await asyncio.sleep(0.5)
                 continue
-            await _guarded_tap(r, v, next_btn, "advance selected memory photo", guard=guard)
+            await _tap(v, next_btn, "advance selected memory photo")
             continue
 
         if is_memory_generate_screen(v):
@@ -2254,7 +2386,7 @@ async def run_auto_memory(
             pt = retry_pt if gen_attempts > 0 and retry_pt != primary_pt else primary_pt
             hold = MEMORY_GENERATE_RETRY_HOLD_S if gen_attempts > 0 else MEMORY_GENERATE_TAP_HOLD_S
             gen_attempts += 1
-            await _guarded_tap(r, v, gen_el, "generate produce memory", guard=guard, point=pt, hold=hold)
+            await _tap(v, gen_el, "generate produce memory", point=pt, hold=hold)
             await asyncio.sleep(0.6)
             continue
 
@@ -2283,7 +2415,7 @@ async def run_auto_memory(
                 next_btn = await _next_button(r, v)
                 if next_btn is None:
                     raise Failed(f"could not find 次へ on generated memory detail ({v.name})")
-                await _guarded_tap(r, v, next_btn, f"keep {chosen_pick} memory and continue", guard=guard)
+                await _tap(v, next_btn, f"keep {chosen_pick} memory and continue")
                 left_memory_detail = True
                 continue
 
@@ -2320,33 +2452,35 @@ async def run_auto_memory(
             memory_generated = True
             tap_el = _find_tap_advance(v)
             assert tap_el is not None
-            await _guarded_tap(r, v, tap_el, "advance memory reveal", guard=guard)
+            await _tap(v, tap_el, "advance memory reveal")
             continue
 
         if not v.dialog and (tap_el := _find_tap_advance(v)):
             wait_streak = 0
-            await _guarded_tap(r, v, tap_el, "advance post-memory screen", guard=guard)
+            await _tap(v, tap_el, "advance post-memory screen")
             continue
 
-        ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
-        if v.dialog or (ok_btn is not None and _has_unverified_modal_cues(v)):
+        modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
+        if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
             wait_streak = 0
             if cancel_btn := _find_cancel_button(v):
-                await _guarded_tap(
-                    r,
+                await _tap(
                     v,
                     cancel_btn,
                     "cancel unexpected modal during auto memory",
-                    guard=guard,
                     allow_cancel=True,
                 )
             raise Failed(f"aborted auto produce-memory on unexpected modal: {_joined(v)[:140]!r}")
+
+        ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"), min_y=_POST_MEMORY_ACTION_MIN_Y)
+        if ok_btn is None and not _has_unverified_modal_cues(v):
+            ok_btn = await _find_summary_next_pill(r, v)
 
         if ok_btn is not None and not _has_unverified_modal_cues(v):
             if "履歴" not in _clean(ok_btn.text):
                 wait_streak = 0
                 is_terminal_btn = _clean(ok_btn.text) in ("完了", "終了")
-                await _guarded_tap(r, v, ok_btn, "advance post-memory result", guard=guard)
+                await _tap(v, ok_btn, "advance post-memory result")
                 left_memory_detail = True
                 if is_terminal_btn and not hasattr(r, "home"):
                     return _result(f"finished produce-memory ({chosen_pick or 'current'})")

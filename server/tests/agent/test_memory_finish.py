@@ -378,3 +378,164 @@ def test_seq933_memory_a_detail_with_card_cost_and_ocr_variants(monkeypatch):
     res = asyncio.run(memory_finish.run_auto_memory(run, mode="reroll"))
     assert res["rerolled"] is False
     assert [lbl for lbl, _, _ in run.taps] == ["ステージ", "プロデュース", "再生成", "キャンセル", "次へ"]
+
+
+def test_post_memory_summary_never_taps_top_header_kanryou_and_prefers_button(monkeypatch):
+    """Regression test for live loop on `プロデュース 完了`: top-right header `text '完了'`
+    at y=0.0469 must never be tapped, and `kind == 'button'` must beat plain `text`."""
+    summary_header_only = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "PLv", 0.5352, 0.0844, 0.0722, 0.025),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("text", "獲得アイテム", 0.5370, 0.4104, 0.2389, 0.0281),
+        _el("button", "プロデュース履歴", 0.7037, 0.8896, 0.25, 0.0312, state="secondary"),
+        ts=100.0,
+    )
+    assert (
+        memory_finish._find_button(
+            summary_header_only,
+            ("完了", "OK", "終了", "次へ"),
+            min_y=memory_finish._POST_MEMORY_ACTION_MIN_Y,
+        )
+        is None
+    )
+
+    # Even when plain `text '完了'` appears in the lower band, `button '次へ'` wins over plain text.
+    button_over_text = _view(
+        _el("text", "完了", 0.6815, 0.75, 0.1278, 0.0458),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=101.0,
+    )
+    picked = memory_finish._find_button(
+        button_over_text,
+        ("完了", "OK", "終了", "次へ"),
+        min_y=memory_finish._POST_MEMORY_ACTION_MIN_Y,
+    )
+    assert picked is not None
+    assert picked.kind == "button"
+    assert picked.text == "次へ"
+
+
+def test_post_memory_summary_uses_next_pill_fallback_when_ocr_drops_next(monkeypatch):
+    """When OCR misses the bottom orange `次へ` button on `プロデュース 完了` and only reads
+    the top-right header `完了`, `run_auto_memory` locates the orange pill via `produce._next_pill`."""
+    import cv2
+    import numpy as np
+    from gk.agent import road
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    # Build a synthetic 960x540 BGR frame with an orange `次へ` pill at the real summary location.
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    hsv_pill = np.full((60, 192, 3), (14, 220, 245), dtype=np.uint8)
+    bgr_pill = cv2.cvtColor(hsv_pill, cv2.COLOR_HSV2BGR)
+    frame[840:900, 174:366] = bgr_pill
+
+    async def _fake_ocr_regions(r, img, regions):
+        return {"next": [{"text": "次へ", "box": (174 + 64, 840, 96, 60)}]}
+
+    monkeypatch.setattr(road, "ocr_regions", _fake_ocr_regions)
+
+    summary_missing_next = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "PLV", 0.5352, 0.0844, 0.0722, 0.025),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("text", "獲得アイテム", 0.5370, 0.4104, 0.2389, 0.0281),
+        _el("button", "プロデース履歴", 0.7037, 0.8896, 0.25, 0.0312, state="secondary"),
+        ts=200.0,
+    )
+    home_view = _view(
+        _el("button", "ミッション", 0.80, 0.26, 0.15, 0.05),
+        _el("button", "プロデュース", 0.35, 0.76, 0.30, 0.08, state="primary"),
+        ts=201.0,
+    )
+
+    class _SummaryRun:
+        def __init__(self, views):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = {}
+            self.service = SimpleNamespace(cfg=None, reader=object())
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def frame(self):
+            return frame
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, el.centre, why))
+
+    run = _SummaryRun([summary_missing_next, home_view])
+    res = asyncio.run(memory_finish.run_auto_memory(run, mode="finish"))
+    assert "finished produce-memory" in res["summary"]
+    assert len(run.taps) == 1
+    lbl, centre, why = run.taps[0]
+    assert lbl == "次へ"
+    assert why == "advance post-memory result"
+    assert centre[1] >= 0.85
+
+
+def test_run_auto_memory_aborts_on_repeated_no_progress_taps(monkeypatch):
+    """Repeated taps on an unchanged (or OCR-jittering) screen abort cleanly instead of looping."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    class _LoopRun:
+        def __init__(self, view_fn):
+            self.view_fn = view_fn
+            self.calls = 0
+            self.taps = []
+            self.steps = []
+            self.args = {}
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            self.calls += 1
+            return self.view_fn(self.calls)
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, point, why))
+
+    # 1. Exact unchanged screen aborts after _MAX_UNCHANGED_TAP_STREAK taps (never 60+).
+    stuck = _view(
+        _el("text", "プロデュース結果", 0.30, 0.10, 0.40, 0.04),
+        _el("button", "次へ", 0.335, 0.877, 0.332, 0.058, state="primary"),
+        ts=300.0,
+    )
+    run_same = _LoopRun(lambda i: _view(*stuck.elements, ts=300.0 + i))
+    with pytest.raises(actions.Failed, match="made no progress on unchanged screen"):
+        asyncio.run(memory_finish.run_auto_memory(run_same, mode="finish"))
+    assert len(run_same.taps) == memory_finish._MAX_UNCHANGED_TAP_STREAK
+
+    # 2. Minor OCR jitter on the same screen still aborts after _MAX_REPEATED_TAP_STREAK taps.
+    run_jitter = _LoopRun(
+        lambda i: _view(
+            _el("text", f"OCRノイズ{i}", 0.30, 0.10, 0.40, 0.04),
+            _el("button", "次へ", 0.335, 0.877, 0.332, 0.058, state="primary"),
+            ts=400.0 + i,
+        )
+    )
+    with pytest.raises(actions.Failed, match="looped without progress"):
+        asyncio.run(memory_finish.run_auto_memory(run_jitter, mode="finish"))
+    assert len(run_jitter.taps) == memory_finish._MAX_REPEATED_TAP_STREAK
