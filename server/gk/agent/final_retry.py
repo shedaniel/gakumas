@@ -106,6 +106,7 @@ def _sixth_below_rivals(view, names, log, rivals):
 
 _LOG_ROW = re.compile(r"(?:^|\s|pt)ログ$", re.IGNORECASE)
 _ORDINAL_RE = re.compile(r"(?<![0-9a-z])(1st|2nd|3rd|4th|5th)(?![a-z])", re.IGNORECASE)
+_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd", 4: "th", 5: "th"}
 _WREATH_RE = re.compile(r"^([1-6])?位$")
 
 
@@ -122,19 +123,64 @@ def _row_ordinal_ranks(view: View, log_el) -> set[int]:
     return ranks
 
 
+def _top_laurel_badges(view: View) -> list[re.Match[str]]:
+    pt_tops = [e.box[1] for e in view.elements if road.PT.search(norm(e.text))]
+    if not pt_tops:
+        return []
+    first_row_top = min(pt_tops)
+    return [m for e in view.elements if e.centre[1] < first_row_top
+            and (m := _WREATH_RE.fullmatch(norm(e.text)))]
+
+
 def _passing_laurel_badge(view: View, rank: int) -> bool:
     if rank not in (1, 2, 3):
         return False
-    pt_tops = [e.box[1] for e in view.elements if road.PT.search(norm(e.text))]
-    if not pt_tops:
-        return False
-    first_row_top = min(pt_tops)
-    badges = [m for e in view.elements if e.centre[1] < first_row_top
-              and (m := _WREATH_RE.fullmatch(norm(e.text)))]
+    badges = _top_laurel_badges(view)
     if len(badges) != 1:
         return False
     digit = badges[0].group(1)
     return digit is None or int(digit) == rank
+
+
+def _passing_ranking_rows_verified(view: View, log_el, rank: int, score: int | None, rivals: list[int]) -> bool:
+    """When OCR drops both '合格' and the top-left laurel wreath, accept a passing
+    1st–3rd ranking only if all 5 visible rows are vertically distinct,
+    monotonically non-increasing in Pt, and every row carries its exact ordinal
+    (or, for a non-player row strictly between two exact-ordinal rows, its
+    dropped-digit suffix such as 'nd' between '1st' and '3rd')."""
+    if rank not in (1, 2, 3) or score is None or len(rivals) < 4 or _top_laurel_badges(view):
+        return False
+    rows = sorted(((e.centre[1], e.box[3], int(m.group(1).replace(",", "")))
+                   for e in view.elements if (m := road.PT.search(norm(e.text)))), key=lambda x: x[0])
+    if len(rows) != 1 + len(rivals) or len(rows) < 5:
+        return False
+    if any(y2 - y1 <= (h1 + h2) / 2 for (y1, h1, _), (y2, h2, _) in zip(rows, rows[1:])):
+        return False
+    if any(p1 < p2 for (_, _, p1), (_, _, p2) in zip(rows, rows[1:])):
+        return False
+    own_y, own_h, own_pt = rows[rank - 1]
+    if own_pt != score or abs(own_y - log_el.centre[1]) > max((own_h + log_el.box[3]) / 2, 0.04):
+        return False
+    status: list[str] = []
+    for k, (row_y, row_h, _) in enumerate(rows, 1):
+        row_els = [e for e in view.elements
+                   if abs(e.centre[1] - row_y) <= max((row_h + e.box[3]) / 2, 0.04)]
+        explicit = {int(m.group(1)[0]) for e in row_els for m in _ORDINAL_RE.finditer(norm(e.text))}
+        if explicit:
+            if explicit != {k}:
+                return False
+            status.append("exact")
+        else:
+            suffix = _ORDINAL_SUFFIX.get(k)
+            if k != rank and suffix and any(norm(e.text).lower() == suffix for e in row_els):
+                status.append("suffix")
+            else:
+                return False
+    for idx, kind in enumerate(status):
+        if kind == "suffix":
+            if idx == 0 or idx == len(status) - 1 or status[idx - 1] != "exact" or status[idx + 1] != "exact":
+                return False
+    return True
 
 
 def _primary_next_fallback(view: View):
@@ -185,9 +231,15 @@ def _ranking(view: View, context):
                 return None
         else:
             # Passing W18 final ranking displays a top-left laurel wreath (`1位`–`3位`,
-            # whose stylized digit OCR may drop to `'位'`) instead of `"合格"`.
-            # Require unambiguous wreath + player-row ordinal agreement with score rank.
-            if not rank or row_ranks != {rank} or not _passing_laurel_badge(view, rank):
+            # whose stylized digit OCR may drop to `'位'` or drop entirely) instead of `"合格"`.
+            # Require unambiguous wreath (when detected) or full 5-row monotonic ordinal
+            # corroboration, plus player-row ordinal agreement with score rank.
+            if not rank or row_ranks != {rank}:
+                return None
+            if _top_laurel_badges(view):
+                if not _passing_laurel_badge(view, rank):
+                    return None
+            elif not _passing_ranking_rows_verified(view, logs[0], rank, score, rivals):
                 return None
     if not 3 <= len(rivals) <= 5 or not any("1st" in t.lower() or "1位" in t for t in labels):
         return None

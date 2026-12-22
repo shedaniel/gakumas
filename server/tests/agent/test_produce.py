@@ -13411,9 +13411,13 @@ def test_final_ranking_laurel_digit_dropped_and_merged_player_row_verified(monke
     )
     assert final_retry._ranking(v_no_ord, ctx) is None
 
-    # (d) Missing both `"合格"` and top-left `"位"` laurel badge -> refused.
+    # (d) Missing both `"合格"` and top-left `"位"` laurel badge:
+    #     - Complete 5-row monotonically descending table (`1st`..`5th`) is verified.
+    #     - Incomplete table (e.g. dropped rival ordinal without badge) stays refused.
     v_no_badge = _view(*[e for e in v_merged.elements if e.text != "位"], ts=105.0)
-    assert final_retry._ranking(v_no_badge, ctx) is None
+    assert final_retry._ranking(v_no_badge, ctx) == obs_merged
+    v_no_badge_missing_ord = _view(*[e for e in v_no_badge.elements if e.text != "5th"], ts=105.5)
+    assert final_retry._ranking(v_no_badge_missing_ord, ctx) is None
 
     # (e) Ambiguous duplicate `ログ` rows -> refused.
     v_dup_log = _view(*v_merged.elements, _el("text", "ログ", 0.84, 0.35, 0.07, 0.026), ts=106.0)
@@ -13421,6 +13425,104 @@ def test_final_ranking_laurel_digit_dropped_and_merged_player_row_verified(monke
 
     # (f) Outcome mismatch (`不合格` expected vs passing 1st-place screen) -> refused.
     assert final_retry._ranking(v_merged, dict(ctx, outcome="不合格")) is None
+
+
+def test_final_ranking_dropped_wreath_and_nd_ordinal_seq1649(monkeypatch):
+    """Live regression from Run #2 W18 Final Exam 3rd-place `exam_ranking` (`seq=1649` of
+    `20261222-012549-初-legend-葛城リーリヤ_白線_`):
+
+    1. OCR dropped both the glowing top-left `3位` laurel wreath (no `'位'` element) and
+       the `'2'` in `2nd` (read as `'nd'` between `1st` and `3rd`). `final_retry._ranking`
+       verifies rank=3 (`143,261Pt`) and rivals `[388630, 258947, 137401, 122890]` without
+       needing `passing_trace`, while failing closed if rival scores/ordinals are missing
+       or non-monotonic.
+    2. `scout_scene` classifies `seq=1649` as `exam_ranking`; `produce._ranking_next`
+       recovers the orange `次へ` button when OCR drops it (so `keep_final` can advance),
+       and `ProduceGuard` allows tapping the recovered `次へ` button.
+    """
+    import cv2
+    import numpy as np
+    from types import SimpleNamespace
+    from gk.agent import final_retry
+
+    ctx = {"character": "葛城リーリヤ", "outcome": "合格", "stats": [817, 1562, 1962]}
+    guard = ProduceGuard()
+
+    # Exact `seq=1649` scene from `20261222-012549-初-legend-葛城リーリヤ_白線_/events.jsonl`.
+    v_seq1649 = _view(
+        _el("button", "3rd 葛城リーリヤ 143,261pt", 0.037, 0.4302, 0.6333, 0.1042, state="dim"),
+        _el("button", "ログ", 0.6704, 0.4302, 0.2926, 0.1042, state="dim"),
+        _el("button", "4th 篠澤広 137,401pt", 0.037, 0.5427, 0.9259, 0.1042, state="dim"),
+        _el("button", "5th", 0.037, 0.6552, 0.2056, 0.1042, state="dim"),
+        _el("button", "122,890Pt 春野 しおり", 0.2426, 0.6552, 0.7204, 0.1042, state="dim"),
+        _el("button", "赤羽カオリ", 0.037, 0.7677, 0.9259, 0.0656, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8625, 0.2556, 0.0437, state="secondary"),
+        _el("text", "1st", 0.037, 0.2281, 0.1556, 0.0656),
+        _el("text", "紫雲 清夏", 0.2926, 0.2219, 0.1741, 0.0344),
+        _el("text", "388,630Pt", 0.2944, 0.2615, 0.1981, 0.0271),
+        _el("text", "有村麻央", 0.2963, 0.3375, 0.1704, 0.0292),
+        _el("text", "nd", 0.1056, 0.3677, 0.0759, 0.024),
+        _el("text", "258,947Pt", 0.2963, 0.376, 0.1963, 0.025),
+        _el("text", "本日あと1回無料", 0.0296, 0.8385, 0.2259, 0.024),
+        ts=1797903285.7425346,
+    )
+
+    obs = final_retry._ranking(v_seq1649, ctx)
+    assert obs is not None
+    assert obs["rank"] == 3
+    assert obs["score"] == 143261
+    assert obs["rivals"] == [388630, 258947, 137401, 122890]
+    assert final_retry._payment(v_seq1649) == {"currency": "free", "amount": 0, "display": final_retry.FREE}
+    retry_btn = final_retry._control(v_seq1649, False)
+    assert retry_btn is not None and retry_btn.text == "再挑戦"
+
+    # `scout_scene` classifies cleanly, and `_ranking_next` recovers the orange `次へ` pill.
+    rep = produce.scout_scene(v_seq1649, guard=guard)
+    assert rep["screen"] == "exam_ranking"
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    cv2.rectangle(frame, (174, 820), (366, 880), (66, 109, 255), -1)
+
+    async def _fake_frame():
+        return frame
+
+    async def _fake_ocr(r, img, boxes):
+        return {"next": [{"text": "次へ"}]}
+
+    monkeypatch.setattr(produce.road, "ocr_regions", _fake_ocr)
+    recovered = asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame), v_seq1649))
+    assert recovered is not None
+    assert recovered.text == "次へ" and recovered.state == "primary"
+    assert guard.check_tap(v_seq1649, recovered, "keep final exam ranking")["decision"] == "allow"
+
+    # Fail-closed checks without wreath:
+    # (a) Dropping `'nd'` completely leaves row 2 uncorroborated -> refused.
+    v_missing_nd = _view(*[e for e in v_seq1649.elements if e.text != "nd"], ts=200.0)
+    assert final_retry._ranking(v_missing_nd, ctx) is None
+
+    # (b) Non-monotonic rival scores (`258,947Pt` -> `458,947Pt` above `1st` 388,630Pt) -> refused.
+    v_non_mono = _view(
+        *[_el("text", "458,947Pt", *e.box) if e.text == "258,947Pt" else e for e in v_seq1649.elements],
+        ts=201.0,
+    )
+    assert final_retry._ranking(v_non_mono, ctx) is None
+
+    # (c) Wrong suffix on row 2 (`th` instead of `nd`) -> refused.
+    v_bad_suffix = _view(
+        *[_el("text", "th", *e.box) if e.text == "nd" else e for e in v_seq1649.elements],
+        ts=202.0,
+    )
+    assert final_retry._ranking(v_bad_suffix, ctx) is None
+
+    # (d) Contradictory top-left laurel badge (`2位` vs 3rd place) -> refused.
+    v_bad_wreath = _view(*v_seq1649.elements, _el("text", "2位", 0.14, 0.11, 0.08, 0.04), ts=203.0)
+    assert final_retry._ranking(v_bad_wreath, ctx) is None
+
+    # (e) Missing 5th row score (only 4 rows visible) -> refused.
+    v_four_rows = _view(
+        *[e for e in v_seq1649.elements if "122,890Pt" not in e.text and e.text != "5th"],
+        ts=204.0,
+    )
+    assert final_retry._ranking(v_four_rows, ctx) is None
 
 
 def test_victory_live_mv_tap_to_start_post_produce():
