@@ -357,3 +357,146 @@ fn loadout_fast_shortlists_logic_memories_over_filler() {
         "expected Logic memory cards (idx 0..4) to outrank fillers, got {chosen_idxs:?}"
     );
 }
+
+#[test]
+fn fast_search_keeps_high_impact_after_midterm_memories() {
+    let Some(master_dir) = find_master_dir() else {
+        eprintln!("skipping: no masterdata extract");
+        return;
+    };
+    let env = ProduceSimEnv::load(&master_dir, repo_root().join("server/gk/exam/rules"))
+        .expect("load env");
+
+    // Use a Logic Impression idol (葛城リーリヤ【白線】) from masterdata.
+    let logic_idol = "葛城リーリヤ【白線】".to_string();
+    if env.master.idol_plan(&logic_idol).is_none() {
+        return;
+    }
+
+    // Synthetic Logic inventory with:
+    // - 3 high-impact after_midterm memories (輝くキミへ+, 私がスター, ラブリーウインク+)
+    // - 1 strong ProduceStart memory (みんな大好き+)
+    // - 4 weak/off-specialty ProduceStart memories (がむしゃら+, アピールの基本, ポーズの基本, 表現の基本)
+    // The shortlist & coordinate search must NOT drop the after_midterm engines below weak early cards.
+    let dir = std::env::temp_dir().join(format!(
+        "gk-after-midterm-loadout-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("supports.json"), r#"{"supports":[]}"#).unwrap();
+
+    let memories_json = json!({
+        "memories": [
+            {
+                "idx": 35,
+                "plan": "ロジック",
+                "phase": "EndAuditionMid",
+                "abilities": [],
+                "cards": [{"name": "輝くキミへ+", "upgraded": true, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 38,
+                "plan": "ロジック",
+                "phase": "EndAuditionMid",
+                "abilities": [],
+                "cards": [{"name": "私がスター", "upgraded": false, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 33,
+                "plan": "ロジック",
+                "phase": "EndAuditionMid",
+                "abilities": [],
+                "cards": [{"name": "ラブリーウインク+", "upgraded": true, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 112,
+                "plan": "ロジック",
+                "phase": "ProduceStart",
+                "abilities": [],
+                "cards": [{"name": "みんな大好き+", "upgraded": true, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 54,
+                "plan": "ロジック",
+                "phase": "ProduceStart",
+                "abilities": [],
+                "cards": [{"name": "がむしゃら+", "upgraded": true, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 201,
+                "plan": "ロジック",
+                "phase": "ProduceStart",
+                "abilities": [],
+                "cards": [{"name": "アピールの基本", "upgraded": false, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 202,
+                "plan": "ロジック",
+                "phase": "ProduceStart",
+                "abilities": [],
+                "cards": [{"name": "ポーズの基本", "upgraded": false, "produce": true}],
+                "items": []
+            },
+            {
+                "idx": 203,
+                "plan": "ロジック",
+                "phase": "ProduceStart",
+                "abilities": [],
+                "cards": [{"name": "表現の基本", "upgraded": false, "produce": true}],
+                "items": []
+            }
+        ]
+    });
+    std::fs::write(
+        dir.join("memories.json"),
+        serde_json::to_string_pretty(&memories_json).unwrap(),
+    )
+    .unwrap();
+
+    let inv = Inventory::load(&dir).expect("load synthetic after_midterm inventory");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let base = ProduceSimConfig {
+        idol: logic_idol,
+        deals: 1,
+        exam_rollouts: Some(2),
+        lesson_rollouts: Some(2),
+        ..ProduceSimConfig::default()
+    };
+    let opts = SearchOptions {
+        first_rung_runs: 2,
+        rungs: 1,
+        final_runs: 1,
+        workers: 2,
+        search_deals: 1,
+        ..SearchOptions::default()
+    };
+    let report = fast_search_loadout(
+        &env,
+        &inv,
+        &base,
+        None,
+        ("empty".to_string(), SupportLoadout::default()),
+        opts,
+    )
+    .expect("fast_search_loadout with after_midterm engines");
+
+    // Step 0's initial top-4 quartet must contain all 3 after_midterm engines + みんな大好き+
+    // rather than dropping them for weak ProduceStart cards.
+    let step0_label = report.steps[0].chosen.as_deref().unwrap_or("");
+    assert!(
+        step0_label.contains("35") && step0_label.contains("38") && step0_label.contains("33"),
+        "expected initial top-4 shortlist to include after_midterm engines #35, #38, #33, got step0={step0_label}"
+    );
+    assert_eq!(report.memories.len(), 4);
+}

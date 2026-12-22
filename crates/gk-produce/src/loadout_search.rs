@@ -799,8 +799,8 @@ fn search_impl(
         // POLICY[LOADOUT-04] Cap battle effort during the fast race.
         s.base.exam_rollouts = Some(base.exam_rollouts.unwrap_or(24).min(24));
         s.base.lesson_rollouts = Some(base.lesson_rollouts.unwrap_or(8).min(8));
-        let (winner, step) = s.fast_race(info)?;
-        steps.push(step);
+        let (winner, fast_steps) = s.fast_race(info)?;
+        steps.extend(fast_steps);
         (winner, 0, 0)
     } else {
         (Combo::default(), OWN_SUPPORT_SLOTS.min(cands.supports.len()), MEMORY_SLOTS.min(cands.memories.len()))

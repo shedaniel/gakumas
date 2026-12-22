@@ -411,9 +411,9 @@ fn fast_search_bounds_work_and_scores_on_fresh_seeds() {
     let preset = SupportLoadout::agitato_live_preset();
     let r = fast_search_loadout(&env, &inv, &base, None, ("preset".into(), preset.clone()), opts)
         .expect("fast search");
-    assert_eq!(r.steps.len(), 1);
-    assert!(r.steps[0].candidates <= 6);
-    assert_eq!(r.search_runs, r.steps[0].candidates * 2);
+    assert!(r.steps.len() >= 1 && r.steps.len() <= 5);
+    assert!(r.steps[0].candidates <= 2);
+    assert!(r.search_runs <= (r.steps.iter().map(|s| s.candidates).sum::<usize>()) * 2);
     assert_eq!(r.final_runs, 6);
     assert_eq!(r.supports.len(), 5);
     assert_eq!(r.memories.len(), 4);
