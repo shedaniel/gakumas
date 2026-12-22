@@ -11,21 +11,37 @@ async def recover(run, root, state, source, first, guard):
     if not source or source!=state.campaign_parent or Path(source).name != source:
         raise ValueError("unlinked review")
     saved = json.loads((root/"produce"/"runs"/(source+".json")).read_text())
-    rows = saved["history"]
+    seen = {source}
+    while (not saved.get("history")
+           and saved.get("status") == "failed"
+           and not saved.get("dry_run")
+           and saved.get("campaign_origin") == state.campaign_origin
+           and saved.get("idol") == state.idol
+           and saved.get("week") == state.total_weeks):
+        parent = saved.get("campaign_parent")
+        if (not parent or parent in seen or Path(parent).name != parent
+                or parent not in state.campaign_sources):
+            break
+        seen.add(parent)
+        saved = json.loads((root/"produce"/"runs"/(parent+".json")).read_text())
+    rows = saved.get("history") or []
+    if not rows:
+        return first
     last = rows[-1]
     if not last.get("final_retry"):
-        if (last.get("screen") == "exam_ranking" and rows[-2].get("screen") == "lesson_or_exam"):
+        if (len(rows) >= 2 and last.get("screen") == "exam_ranking" and rows[-2].get("screen") == "lesson_or_exam"):
             if last.get("reason") == "unverified final ranking":
                 return await _passing_read(run, root, state, saved, first, guard)
             if last.get("reason") in ("incomplete opening deck scan", "incomplete final rules"):
                 return await _archived_review_read(run, root, state, saved, first, guard)
         return first
     review = last["final_retry"]
+    payment = review.get("payment") or {}
     if (last.get("planned_tap") or last.get("screen")!="exam_ranking" or len(rows)<2
             or rows[-2].get("screen")!="lesson_or_exam" or saved["status"]!="stopped"
             or saved["last_battle_spec"]["kind"]!="final" or saved["campaign_origin"]!=state.campaign_origin
             or retry._claim_path(root,state.campaign_origin).exists()
-            or review["payment"]["currency"]!="free" or review["payment"]["amount"]!=0):
+            or payment.get("currency")!="free" or payment.get("amount")!=0):
         raise ValueError("not an interrupted unspent final review")
     recorded = p.ProduceState.from_dict(saved)
     stage_path=root/"road"/"stages"/(state.idol+"-produce-final.json")

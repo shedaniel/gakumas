@@ -426,7 +426,7 @@ async def review(r, root, state, guard, view, report):
             if payment!=ctx["payment"] or ctx.get("free_receipt",proof[1:])!=proof[1:]:
                 return hold("free retry balance changed")
             ctx["free_receipt"]=proof[1:]
-        elif (payment["currency"] != ctx["payment"]["currency"] or payment["amount"] != 1
+        elif (not ctx.get("payment") or payment["currency"] != ctx["payment"]["currency"] or payment["amount"] != 1
                 or not 0 < view.ts - ctx["sent"] <= 30
                 or (ctx["payment"].get("balance") is not None and payment.get("balance") != ctx["payment"]["balance"])):
             return hold("ticket confirmation changed")

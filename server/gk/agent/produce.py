@@ -13618,6 +13618,11 @@ async def _recover_paid_delete_pick(
     return later
 
 
+def _retry_review_step_message(review: Mapping[str, Any]) -> str:
+    payment_display = (review.get("payment") or {}).get("display") or "no free retry"
+    return f"final retry · {review['summary']} · {payment_display}"
+
+
 # A full campaign includes many animation-only observations and can exceed
 # 200 steps before the midterm. Explicit shorter limits still take precedence.
 DEFAULT_PRODUCE_STEPS = 3000
@@ -14386,7 +14391,7 @@ async def produce_play(r: Run) -> str:
 
             if review := report.get("retry_review"):
                 event["final_retry"] = review
-                await r.step(f"final retry · {review['summary']} · {review['payment']['display']}")
+                await r.step(_retry_review_step_message(review))
             if (report.get("recommendation") or {}).get("action") in (
                     "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite", "hold_supervised_start"):
                 state.status = "stopped"

@@ -395,7 +395,37 @@ def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(m
     assert report["recommendation"]["action"] == "keep_final"
     assert report["planned_tap"]["label"] == "次へ"
     assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次へ").centre)
+    assert report["retry_review"]["payment"] is None
+    assert produce._retry_review_step_message(report["retry_review"]).endswith("· no free retry")
     assert not (tmp_path / "unused-claim.json").exists()
+
+    # 1b) Resuming via a failed empty-history attempt (e.g. crash before first history append)
+    #     walks back to the parent exam_ranking segment and recovers cleanly.
+    failed_id = "20261222-061201-初-legend-葛城リーリヤ_白線_"
+    failed_seg = dict(
+        saved,
+        run_id=failed_id,
+        status="failed",
+        history=[],
+        campaign_parent=source,
+        campaign_sources=[*saved.get("campaign_sources", []), source],
+        started_at=saved["updated_at"] + 10.0,
+        updated_at=saved["updated_at"] + 20.0,
+    )
+    (tmp_path / f"produce/runs/{failed_id}.json").write_text(json.dumps(failed_seg, ensure_ascii=False))
+    st_after_fail = produce.ProduceState.from_dict(failed_seg)
+    st_after_fail.campaign_parent = failed_id
+    st_after_fail.campaign_sources = [*failed_seg["campaign_sources"], failed_id]
+    run_after_fail = Fresh([live_ranking_scene(), live_ranking_scene()])
+    later_after_fail = asyncio.run(
+        review_resume.recover(run_after_fail, tmp_path, st_after_fail, failed_id, live_ranking_scene(), ProduceGuard())
+    )
+    assert st_after_fail.retry_context is not None
+    assert st_after_fail.retry_context.get("keep_only") is True
+    report_after_fail = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    asyncio.run(final_retry.review(run_after_fail, tmp_path, st_after_fail, ProduceGuard(), later_after_fail, report_after_fail))
+    assert report_after_fail["recommendation"]["action"] == "keep_final"
+    assert produce._retry_review_step_message(report_after_fail["retry_review"]).endswith("· no free retry")
 
     # 2) Even if _evaluate strongly recommends retry_final, it MUST be blocked when _payment is None.
     st_retry = produce.ProduceState.from_dict(saved)
@@ -442,3 +472,47 @@ def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(m
     }
     with pytest.raises(GuardBlocked):
         final_retry.authorize(tmp_path, st_auth, ProduceGuard(), v_auth, btn, btn.centre)
+
+
+def test_retry_review_step_message_and_recover_handle_none_payment(tmp_path):
+    """Formatting and review_resume.recover must not crash when review['payment'] is None."""
+    import asyncio
+    from gk.agent.produce_guard import ProduceGuard
+
+    assert produce._retry_review_step_message(
+        {"summary": "keep: lower net gain -118.8", "payment": None}
+    ) == "final retry · keep: lower net gain -118.8 · no free retry"
+    assert produce._retry_review_step_message(
+        {"summary": "retry", "payment": {"display": final_retry.FREE}}
+    ) == f"final retry · retry · {final_retry.FREE}"
+
+    source = "20261222-054105-test-none-payment"
+    run_dir = tmp_path / "produce" / "runs"
+    run_dir.mkdir(parents=True)
+    saved = {
+        "run_id": source,
+        "status": "stopped",
+        "idol": "葛城リーリヤ【白線】",
+        "scenario": "初",
+        "difficulty": "legend",
+        "plan": "ロジック",
+        "week": 18,
+        "total_weeks": 18,
+        "campaign_origin": "origin-1",
+        "campaign_parent": None,
+        "campaign_sources": [],
+        "last_battle_spec": {"kind": "final", "week": 18, "turns": 12},
+        "history": [
+            {"screen": "lesson_or_exam"},
+            {
+                "screen": "exam_ranking",
+                "planned_tap": None,
+                "final_retry": {"payment": None, "summary": "keep", "observed": {}, "forecast": {}},
+            },
+        ],
+    }
+    (run_dir / f"{source}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    st = produce.ProduceState.from_dict(saved)
+    st.campaign_parent = source
+    with pytest.raises(ValueError, match="not an interrupted unspent final review"):
+        asyncio.run(review_resume.recover(None, tmp_path, st, source, None, ProduceGuard()))
