@@ -2167,15 +2167,15 @@ mod tests {
         b.rests_used = 2;
         b.min_hp_reached = 36;
         assert_eq!(
-            WeekKey::from_state(&a, 0.25, None),
-            WeekKey::from_state(&b, 0.25, None)
+            WeekKey::from_state(&a, DEFAULT_BASE_SP_RATE, None),
+            WeekKey::from_state(&b, DEFAULT_BASE_SP_RATE, None)
         );
 
         // If pre-exam recovery does not saturate both to the same HP, keys must differ.
         b.stamina = 1;
         assert_ne!(
-            WeekKey::from_state(&a, 0.25, None),
-            WeekKey::from_state(&b, 0.25, None)
+            WeekKey::from_state(&a, DEFAULT_BASE_SP_RATE, None),
+            WeekKey::from_state(&b, DEFAULT_BASE_SP_RATE, None)
         );
     }
 
@@ -2192,16 +2192,16 @@ mod tests {
         fast.inner_policy = InnerPolicy::FastInner;
 
         assert_ne!(
-            WeekKey::from_state(&full, 0.25, None),
-            WeekKey::from_state(&screen, 0.25, None)
+            WeekKey::from_state(&full, DEFAULT_BASE_SP_RATE, None),
+            WeekKey::from_state(&screen, DEFAULT_BASE_SP_RATE, None)
         );
         assert_ne!(
-            WeekKey::from_state(&full, 0.25, None),
-            WeekKey::from_state(&fast, 0.25, None)
+            WeekKey::from_state(&full, DEFAULT_BASE_SP_RATE, None),
+            WeekKey::from_state(&fast, DEFAULT_BASE_SP_RATE, None)
         );
         assert_ne!(
-            WeekKey::from_state(&screen, 0.25, None),
-            WeekKey::from_state(&fast, 0.25, None)
+            WeekKey::from_state(&screen, DEFAULT_BASE_SP_RATE, None),
+            WeekKey::from_state(&fast, DEFAULT_BASE_SP_RATE, None)
         );
 
         assert_ne!(

@@ -16,10 +16,11 @@
 
 Read the [third Agitato campaign review](agitato-third-review.md) for the SS+ result, the near miss at SSS and the next scoring tests.
 
-## Recent Produce milestones (Waves 14C–15)
+## Recent Produce milestones (Waves 14C–21C)
 
 - **Wave 14C Agitato (`葛城リーリヤ【Agitato】`, Sense):** Completed **`SS 16,031`** in **89.3 min** active time (**1.36×** faster overall), with a **3.11× Battle OCR speedup** (`1,045 s → 336 s`), campaign interruptions reduced **`36 → 24`**, and Dynamic-K W18 forecast **`16,375`** vs actual **`16,031`** (`dynamic_stat_plan_k` kept `false` on CRN evidence; see [agitato-simulator.md](agitato-simulator.md#wave-14c-agitato-benchmark--wave-15-first-logic-白線-milestone)).
 - **Wave 15 First Logic run (`葛城リーリヤ【白線】`, `初` Legend, `好印象`):** Completed **`SS 16,543`** (Midterm 1st **`49,928 Pt`**, Final 3rd **`207,781 Pt`** with **`0` in-battle interruptions and `0` deck/item retries in the W18 Final Exam** after W10–W14 fixes landed, final stats **`Vo 1,309 / Da 832 / Vi 2,820`**), and auto-picked Memory B via the `ステージ` tiebreaker (**`514.6 vs 274.8`**).
+- **Waves 21A–C `produce_sim` live-parity calibration (`葛城リーリヤ【白線】`):** Added live account/idol-training bonuses (`max_stamina = 45`), `--loadout` + `--rental-support` CLI flags, opening memory `CardGet` triggers, source-specific offer `+` upgrade rates, W8/W10 signature P-item `+` upgrade, and calibrated `base_sp_rate = 0.10` (wired consistently across `gk-produce` with `0.25` retained under `legacy_mechanics`). On the 50-run `白線` parity benchmark (`loadout_hakusen.json` + rental `s_card-3-0099:60:4`, `--runs 50 --deals 8 --seed 42`), `produce_sim` reached **`評価値` mean `15,388` (`p50 15,212`, `p90 17,592`, `>=SS 32%`, `>=SS+ 8%`, `SSS 2%`)**, Midterm **`100%` (`48,128 Pt`)**, Final **`58%` (`173,751 Pt`)**, pre-final stat sum **`4,605`**, **`3.22 / 5`** SP lessons chosen, and **`R+ >= 21`** (`remove_basic` trigger) in **`64%`** of runs (see [docs/architecture.md](../docs/architecture.md#wave-21ac-live-vs-sim-parity-calibration--50-run-白線-benchmark-2026-12-22)).
 
 ## Which decisions still rely on estimates?
 

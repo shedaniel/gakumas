@@ -194,7 +194,7 @@ mod tests {
                             .any(|name| env.items.get(name).is_some_and(removes_basics))
                     });
                 let start = Instant::now();
-                let run = finish_run(sim, config.base_sp_rate, true, reward, None).unwrap();
+                let run = finish_run(sim, config.effective_base_sp_rate(), true, reward, None).unwrap();
                 elapsed[rebuild as usize] += start.elapsed().as_secs_f64();
                 results.push(serde_json::to_value(run).unwrap());
             }

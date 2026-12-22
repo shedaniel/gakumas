@@ -538,7 +538,7 @@ pub fn evaluate(
     compare(
         &s,
         &obs.actions,
-        cfg.base_sp_rate,
+        cfg.effective_base_sp_rate(),
         obs.midterm_result,
         design,
     )

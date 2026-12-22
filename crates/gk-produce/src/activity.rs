@@ -268,9 +268,10 @@ pub fn audit(
         week,
         observed: None,
     };
+    let base_sp_rate = cfg.effective_base_sp_rate();
     finish_observed(
         sim,
-        cfg.base_sp_rate,
+        base_sp_rate,
         false,
         reward,
         None,
@@ -279,7 +280,7 @@ pub fn audit(
     recorder
         .observed
         .as_ref()
-        .map(|s| compare(s, cfg.base_sp_rate, sample_seed, repeats))
+        .map(|s| compare(s, base_sp_rate, sample_seed, repeats))
         .transpose()
 }
 

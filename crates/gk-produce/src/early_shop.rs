@@ -119,9 +119,10 @@ pub fn run(
             seed,
         )?
     };
+    let base_sp_rate = cfg.effective_base_sp_rate();
     let mut trial = Trial {
         policy,
-        base_sp_rate: cfg.base_sp_rate,
+        base_sp_rate,
         week: None,
         rare: 0,
         points: 0,
@@ -130,7 +131,7 @@ pub fn run(
         chosen: None,
         projection: None,
     };
-    let run = finish_run(sim, cfg.base_sp_rate, true, reward, Some(&mut trial))?;
+    let run = finish_run(sim, base_sp_rate, true, reward, Some(&mut trial))?;
     let final_rare = final_rare(env, &run);
     let reward = reward.filter(|_| final_rare.is_some());
     Ok(Report {

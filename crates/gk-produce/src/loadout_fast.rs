@@ -78,7 +78,7 @@ impl Search<'_> {
                     &self.plan,
                     crate::loadout::AccountBonus::none(),
                 )?;
-                let v = priority(&lo, share, 100.0 * (1.0 - self.base.base_sp_rate));
+                let v = priority(&lo, share, 100.0 * (1.0 - self.base.effective_base_sp_rate()));
                 if v > best_value {
                     best = Some(next);
                     best_value = v;

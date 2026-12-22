@@ -747,7 +747,7 @@ impl Request {
                     probe.week = next_week;
                     return Some(PreSimKey::FinalExam(Box::new(memo::WeekKey::from_state(
                         &probe,
-                        self.config.base_sp_rate,
+                        self.config.effective_base_sp_rate(),
                         None,
                     ))));
                 }
@@ -1231,7 +1231,7 @@ fn run_batch<'a>(
             let mut branch = s.clone();
             r.apply_root(choice_idx, &mut branch)?;
             let slot = cache.roots.slot(continuation_key(&branch));
-            slot.get_or_init(|| finish_outcome(branch, r.config.base_sp_rate, *reward))
+            slot.get_or_init(|| finish_outcome(branch, r.config.effective_base_sp_rate(), *reward))
                 .clone()
         })
     };
@@ -2181,7 +2181,7 @@ mod tests {
         let r = w8();
         let expected = finish_run(
             r.observed(&env, None).unwrap(),
-            r.config.base_sp_rate,
+            r.config.effective_base_sp_rate(),
             false,
             r.config.midterm_item.as_deref(),
             None,
@@ -2305,7 +2305,7 @@ mod tests {
         let obs = r.observed(&env, None).unwrap();
         let memo = Arc::new(memo::Memo::default());
         let (a_score, a_pass) = memo::enter(memo.clone(), || {
-            finish_outcome(obs.clone(), r.config.base_sp_rate, None).unwrap()
+            finish_outcome(obs.clone(), r.config.effective_base_sp_rate(), None).unwrap()
         });
         assert_eq!(memo.weeks.len(), 1);
 
@@ -2315,7 +2315,7 @@ mod tests {
         converged.stamina = 36; // saturates to same W18 HP (36) as stamina=17
         converged.p_points = 0;
         let (b_score, b_pass) = memo::enter(memo.clone(), || {
-            finish_outcome(converged, r.config.base_sp_rate, None).unwrap()
+            finish_outcome(converged, r.config.effective_base_sp_rate(), None).unwrap()
         });
         assert_eq!((a_score, a_pass), (b_score, b_pass));
         assert_eq!(

@@ -1459,7 +1459,8 @@ pub struct ProduceSimConfig {
     pub reward_policy: RewardPolicy,
     /// Pre-W1 start choice (`BoostExtract` vs `ProducePoints80` vs `Auto`).
     pub start_choice: StartChoice,
-    /// Base SP lesson occurrence probability before `support.sp_rate_bonus_pct` (`0.25` default).
+    /// Base SP lesson occurrence probability before `support.sp_rate_bonus_pct`
+    /// (`DEFAULT_BASE_SP_RATE = 0.10`; `LEGACY_BASE_SP_RATE = 0.25` when `legacy_mechanics` is true).
     pub base_sp_rate: f64,
     /// Coupled deals per `rank_cards` / `rank_drinks` / `rank_upgrades` / `rank_deletes` / `rank_customs` call.
     pub deals: usize,
@@ -1486,11 +1487,32 @@ pub struct ProduceSimConfig {
     pub producer_level: u32,
 }
 
+/// Default base SP lesson occurrence probability before support SP bonuses.
+/// Calibrated from live 白線 runs (30 lesson weeks: Vo 13.3% / Da 30.0% / Vi 43.3%
+/// with support bonuses +0% / +21% / +42%).
+pub const DEFAULT_BASE_SP_RATE: f64 = 0.10;
+
+/// Legacy pre-Wave-21C base SP lesson occurrence probability retained for `legacy_mechanics`.
+pub const LEGACY_BASE_SP_RATE: f64 = 0.25;
+
 /// The user's producer level (2026-12-12).
 pub const DEFAULT_PRODUCER_LEVEL: u32 = 60;
 
 fn default_producer_level() -> u32 {
     DEFAULT_PRODUCER_LEVEL
+}
+
+impl ProduceSimConfig {
+    /// Effective base SP lesson probability: returns [`LEGACY_BASE_SP_RATE`] (`0.25`) when
+    /// `legacy_mechanics` is enabled and `base_sp_rate` is at [`DEFAULT_BASE_SP_RATE`] (`0.10`),
+    /// otherwise returns `self.base_sp_rate`.
+    pub fn effective_base_sp_rate(&self) -> f64 {
+        if self.legacy_mechanics && (self.base_sp_rate - DEFAULT_BASE_SP_RATE).abs() < 1e-12 {
+            LEGACY_BASE_SP_RATE
+        } else {
+            self.base_sp_rate
+        }
+    }
 }
 
 impl Default for ProduceSimConfig {
@@ -1508,7 +1530,7 @@ impl Default for ProduceSimConfig {
             offer_rerolls: 0,
             reward_policy: RewardPolicy::default(),
             start_choice: StartChoice::default(),
-            base_sp_rate: 0.25,
+            base_sp_rate: DEFAULT_BASE_SP_RATE,
             deals: 8,
             inner_workers: 1,
             week_params: WeekHeuristicParams::legend(),
@@ -2265,6 +2287,7 @@ struct SimState<'a> {
     use_battle_utility: bool,
     // Only independent, short continuations use the inexpensive policy.
     projecting: bool,
+    base_sp_rate: f64,
     activity_sp: Option<f64>,
     deck_sp: Option<f64>,
     activity_validation: bool,
@@ -3425,6 +3448,19 @@ impl<'a> SimState<'a> {
         final_stat_gain
     }
 
+    fn sp_rate_map(&self) -> StatMap {
+        match self.support.sp_rate_by_stat {
+            Some(b) => StatMap::new(
+                (self.base_sp_rate + b.vo / 100.0).clamp(0.0, 1.0),
+                (self.base_sp_rate + b.da / 100.0).clamp(0.0, 1.0),
+                (self.base_sp_rate + b.vi / 100.0).clamp(0.0, 1.0),
+            ),
+            None => StatMap::uniform(
+                (self.base_sp_rate + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0),
+            ),
+        }
+    }
+
     fn execute_lesson_week(&mut self, week: u32, base_sp_rate: f64) -> (String, String) {
         // SP rolls: one shared roll for a legacy preset, one per stat for real support cards.
         let sp_flags: [bool; 3] = match self.support.sp_rate_by_stat {
@@ -3546,16 +3582,7 @@ impl<'a> SimState<'a> {
                 } else {
                     self.calibrated_week_params(week)
                 };
-                let sp_rate = match self.support.sp_rate_by_stat {
-                    Some(b) => StatMap::new(
-                        (0.25 + b.vo / 100.0).clamp(0.0, 1.0),
-                        (0.25 + b.da / 100.0).clamp(0.0, 1.0),
-                        (0.25 + b.vi / 100.0).clamp(0.0, 1.0),
-                    ),
-                    None => StatMap::uniform(
-                        (0.25 + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0),
-                    ),
-                };
+                let sp_rate = self.sp_rate_map();
                 let rival_mult_mid = if self.challenge.enabled {
                     crate::pick::STAT_PLAN_RIVAL_MULT_MIDTERM
                 } else {
@@ -4348,14 +4375,7 @@ impl<'a> SimState<'a> {
                 self.info.growth_rate_permil.da as f64 / 10.0 + self.support.para_bonus_pct.da,
                 self.info.growth_rate_permil.vi as f64 / 10.0 + self.support.para_bonus_pct.vi,
             )),
-            sp_rate: Some(match self.support.sp_rate_by_stat {
-                Some(b) => StatMap::new(
-                    (0.25 + b.vo / 100.0).clamp(0.0, 1.0),
-                    (0.25 + b.da / 100.0).clamp(0.0, 1.0),
-                    (0.25 + b.vi / 100.0).clamp(0.0, 1.0),
-                ),
-                None => StatMap::uniform((0.25 + self.support.sp_rate_bonus_pct / 100.0).clamp(0.0, 1.0)),
-            }),
+            sp_rate: Some(self.sp_rate_map()),
             lesson_limit_up: Some(self.challenge.lesson_limit_up as f64),
             rival_mult_midterm: (!self.challenge.enabled).then_some(1.0),
             rival_mult_final: (!self.challenge.enabled).then_some(1.0),
@@ -4968,8 +4988,11 @@ fn initial_state<'a>(
         week_params,
         use_battle_utility: config.use_battle_utility,
         projecting: false,
-        activity_sp: (config.plan_activities && !config.legacy_mechanics).then_some(config.base_sp_rate),
-        deck_sp: (config.plan_deck && !config.legacy_mechanics).then_some(config.base_sp_rate),
+        base_sp_rate: config.effective_base_sp_rate(),
+        activity_sp: (config.plan_activities && !config.legacy_mechanics)
+            .then_some(config.effective_base_sp_rate()),
+        deck_sp: (config.plan_deck && !config.legacy_mechanics)
+            .then_some(config.effective_base_sp_rate()),
         activity_validation: false,
         activity_decision: None,
         exam_rollouts: config.exam_rollouts,
@@ -5159,7 +5182,13 @@ fn finish_campaign(sim: SimState<'_>, config: &ProduceSimConfig) -> Result<Produ
     let seed = sim.seed;
     let reward = midterm_reward(&env.items, &sim.info.plan, config.midterm_item.as_deref(), seed)?
         .filter(|_| !sim.support.support_items.iter().any(|name| env.items.get(name).is_some_and(removes_basics)));
-    finish_run(sim, config.base_sp_rate, config.record_trace, reward, None)
+    finish_run(
+        sim,
+        config.effective_base_sp_rate(),
+        config.record_trace,
+        reward,
+        None,
+    )
 }
 
 fn finish_run(
@@ -5677,6 +5706,68 @@ mod offer_tests {
         assert!(future.deck_sp.is_none() && future.activity_sp.is_none());
         cfg.legacy_mechanics = true;
         assert!(initial_state(&env, &cfg, None, 7).unwrap().deck_sp.is_none());
+    }
+
+    #[test]
+    fn base_sp_rate_calibration_and_legacy_mechanics() {
+        // Default config uses Wave 21C calibrated base_sp_rate = 0.10.
+        let def = ProduceSimConfig::default();
+        assert!((def.base_sp_rate - DEFAULT_BASE_SP_RATE).abs() < 1e-12);
+        assert!((def.effective_base_sp_rate() - 0.10).abs() < 1e-12);
+
+        // legacy_mechanics restores 0.25 when base_sp_rate is at the default,
+        // while preserving explicit caller overrides.
+        let leg = ProduceSimConfig {
+            legacy_mechanics: true,
+            ..Default::default()
+        };
+        assert!((leg.effective_base_sp_rate() - LEGACY_BASE_SP_RATE).abs() < 1e-12);
+        let leg_custom = ProduceSimConfig {
+            legacy_mechanics: true,
+            base_sp_rate: 0.15,
+            ..Default::default()
+        };
+        assert!((leg_custom.effective_base_sp_rate() - 0.15).abs() < 1e-12);
+
+        let Some(env) = load_env() else { return };
+
+        // Live 白線 support SP bonuses: Vo +0%, Da +21%, Vi +42%.
+        let mut sup = SupportLoadout::default();
+        sup.sp_rate_by_stat = Some(StatMap::new(0.0, 21.0, 42.0));
+
+        let cfg = ProduceSimConfig {
+            idol: "葛城リーリヤ【白線】".to_string(),
+            support: Some(sup.clone()),
+            ..Default::default()
+        };
+        let s = initial_state(&env, &cfg, None, 42).unwrap();
+        let sp = s.sp_rate_map();
+        assert!((sp.vo - 0.10).abs() < 1e-9, "vo sp_rate {}", sp.vo);
+        assert!((sp.da - 0.31).abs() < 1e-9, "da sp_rate {}", sp.da);
+        assert!((sp.vi - 0.52).abs() < 1e-9, "vi sp_rate {}", sp.vi);
+        // week_status must propagate the exact same per-stat SP rate map (no hardcoded 0.25).
+        let ws = s.week_status(1);
+        let ws_sp = ws.sp_rate.expect("week_status.sp_rate");
+        assert!((ws_sp.vo - 0.10).abs() < 1e-9);
+        assert!((ws_sp.da - 0.31).abs() < 1e-9);
+        assert!((ws_sp.vi - 0.52).abs() < 1e-9);
+
+        // legacy_mechanics = true restores 0.25 -> Vo 25%, Da 46%, Vi 67%.
+        let leg_cfg = ProduceSimConfig {
+            idol: "葛城リーリヤ【白線】".to_string(),
+            support: Some(sup),
+            legacy_mechanics: true,
+            ..Default::default()
+        };
+        let s_leg = initial_state(&env, &leg_cfg, None, 42).unwrap();
+        let sp_leg = s_leg.sp_rate_map();
+        assert!((sp_leg.vo - 0.25).abs() < 1e-9, "legacy vo {}", sp_leg.vo);
+        assert!((sp_leg.da - 0.46).abs() < 1e-9, "legacy da {}", sp_leg.da);
+        assert!((sp_leg.vi - 0.67).abs() < 1e-9, "legacy vi {}", sp_leg.vi);
+        let ws_leg = s_leg.week_status(1).sp_rate.expect("legacy week_status.sp_rate");
+        assert!((ws_leg.vo - 0.25).abs() < 1e-9);
+        assert!((ws_leg.da - 0.46).abs() < 1e-9);
+        assert!((ws_leg.vi - 0.67).abs() < 1e-9);
     }
 
     #[test]
