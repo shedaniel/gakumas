@@ -344,3 +344,324 @@ def test_restore_validates_saved_stats_and_resets_stale_stat_filter(tmp_path):
     assert reused._stat_filter.pending("vo") is None
     reused.update_from_week(p.WeekStatus(week=10, stats={"vo": 10, "da": 222, "vi": 10}))
     assert reused.stats == {"vo": 100, "da": 222, "vi": 540}
+
+
+def _hakusen_state(name, **kw):
+    return p.ProduceState(
+        name,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        scenario="初",
+        difficulty="legend",
+        dry_run=False,
+        **kw,
+    )
+
+
+def test_restore_rolls_back_unacked_confirm_custom_after_data_update(tmp_path):
+    from gk.agent import training, training_debit
+
+    v1 = {
+        "effects": [{"kind": "value", "line": "好印象の200%分パラメータ上昇", "to": "好印象の235%分パラメータ上昇"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1"],
+        "pick_counts": [1, 0, 0],
+    }
+    v2 = {
+        "effects": [
+            {"kind": "value", "line": "好印象の200%分パラメータ上昇", "to": "好印象の235%分パラメータ上昇"},
+            {"kind": "add", "to": "好印象+2", "after": "好印象の235%分パラメータ上昇"},
+        ],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1 + 好印象追加"],
+        "pick_counts": [1, 0, 1],
+    }
+    other_v = {
+        "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+8"}],
+        "source": "master",
+        "picks": ["好印象+"],
+        "pick_counts": [0, 1],
+    }
+
+    parent = _hakusen_state(
+        "seg-1",
+        campaign_origin="seg-1",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=490,
+        stats={"vo": 1100, "da": 1068, "vi": 2389},
+        deck=["手拍子+", "止められない想い+", "眠気"],
+        drinks=["初星スペシャル青汁"],
+        custom_cards={"手拍子+": v1, "止められない想い+": other_v},
+        custom_card_slots={"手拍子+": [2, 6], "止められない想い+": [8, 6]},
+        custom_receipts={
+            "手拍子+": {"variant": v1, "slot": [2, 6], "copies": 1},
+            "止められない想い+": {"variant": other_v, "slot": [8, 6], "copies": 1},
+        },
+        tokubetsu_customize_count=1,
+        history=[
+            {
+                "step": 1,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 490,
+                "planned_tap": {"label": "手拍子+をカスタマイズしました"},
+                "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "手拍子+", "cost": 40, "balance": 490}},
+            }
+        ],
+    )
+    p.save_run(tmp_path, parent)
+
+    seg2 = _hakusen_state(
+        "seg-2",
+        campaign_origin="seg-1",
+        campaign_parent="seg-1",
+        campaign_sources=["seg-1"],
+        status="stopped",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=420,
+        stats={"vo": 1100, "da": 1068, "vi": 2389},
+        deck=["手拍子+", "止められない想い+", "眠気"],
+        drinks=["初星スペシャル青汁"],
+        custom_cards={"手拍子+": v2, "止められない想い+": other_v},
+        custom_card_slots={"手拍子+": [2, 6], "止められない想い+": [8, 6]},
+        custom_receipts={
+            "手拍子+": {"variant": v1, "slot": [2, 6], "copies": 1},
+            "止められない想い+": {"variant": other_v, "slot": [8, 6], "copies": 1},
+        },
+        tokubetsu_customize_count=1,
+        history=[
+            {
+                "step": 1,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 490,
+                "planned_tap": {"label": "実行する"},
+                "recommendation": {"best": {"kind": "tap_customize_confirm", "target": "手拍子+", "cost": 70}},
+                "training": {"budget": 490},
+            },
+            {
+                "step": 2,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 490,
+                "planned_tap": {"label": "実行する"},
+                "recommendation": {
+                    "best": {
+                        "kind": "confirm_customize",
+                        "target": "手拍子+",
+                        "option": "好印象追加",
+                        "variant": v2,
+                        "cost": 70,
+                    }
+                },
+                "training": {"budget": 490},
+            },
+            {
+                "step": 3,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 420,
+                "planned_tap": None,
+                "recommendation": {"best": {"kind": "wait_training_grid"}},
+            },
+            {
+                "step": 4,
+                "screen": "unknown",
+                "week": 17,
+                "p_points": 420,
+                "planned_tap": None,
+                "recommendation": None,
+                "reason": "In-produce transition limit reached (24/24) · server data update modal (データ更新)",
+            },
+        ],
+    )
+    p.save_run(tmp_path, seg2)
+
+    resumed = _hakusen_state("seg-3")
+    assert cs.restore(tmp_path, resumed, expected_id="seg-2") == "seg-2"
+    assert resumed.p_points == 490
+    assert resumed.custom_cards["手拍子+"] == v1
+    assert resumed.custom_receipts["手拍子+"]["variant"] == v1
+    assert resumed.custom_cards["止められない想い+"] == other_v
+    assert resumed.tokubetsu_customize_count == 1
+    assert resumed.resume_evidence["unacked_confirm_custom_rollback"] == {
+        "segment": "seg-2",
+        "card": "手拍子+",
+        "cost": 70,
+        "p_points_restored": 490,
+        "had_prior_receipt": True,
+    }
+    assert (training_debit.last_training_action(resumed) or {}).get("kind") != "confirm_customize"
+    assert training.visit_count(resumed) == 1
+
+
+def test_restore_rolls_back_first_time_unacked_confirm_custom_and_visit_count(tmp_path):
+    from gk.agent import training
+
+    v1 = {
+        "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+8"}],
+        "source": "master",
+        "picks": ["好印象+"],
+        "pick_counts": [0, 1],
+    }
+    parent = _hakusen_state(
+        "first-1",
+        campaign_origin="first-1",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=300,
+        stats={"vo": 1100, "da": 1068, "vi": 2389},
+        deck=["止められない想い+", "眠気"],
+        drinks=[],
+        custom_cards={},
+        custom_card_slots={},
+        custom_receipts={},
+        tokubetsu_customize_count=0,
+    )
+    p.save_run(tmp_path, parent)
+
+    seg2 = _hakusen_state(
+        "first-2",
+        campaign_origin="first-1",
+        campaign_parent="first-1",
+        campaign_sources=["first-1"],
+        status="stopped",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=230,
+        stats={"vo": 1100, "da": 1068, "vi": 2389},
+        deck=["止められない想い+", "眠気"],
+        drinks=[],
+        custom_cards={"止められない想い+": v1},
+        custom_card_slots={"止められない想い+": [8, 6]},
+        custom_receipts={},
+        tokubetsu_customize_count=1,
+        history=[
+            {
+                "step": 1,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 300,
+                "planned_tap": {"label": "実行する"},
+                "recommendation": {
+                    "best": {
+                        "kind": "confirm_customize",
+                        "target": "止められない想い+",
+                        "option": "好印象+",
+                        "variant": v1,
+                        "cost": 70,
+                    }
+                },
+                "training": {"budget": 300},
+            },
+            {
+                "step": 2,
+                "screen": "unknown",
+                "week": 17,
+                "p_points": 230,
+                "planned_tap": None,
+                "reason": "server data update modal (データ更新)",
+            },
+        ],
+    )
+    p.save_run(tmp_path, seg2)
+
+    resumed = _hakusen_state("first-3")
+    assert cs.restore(tmp_path, resumed, expected_id="first-2") == "first-2"
+    assert resumed.p_points == 300
+    assert resumed.custom_cards == {}
+    assert resumed.custom_card_slots == {}
+    assert resumed.custom_receipts == {}
+    assert resumed.tokubetsu_customize_count == 0
+    assert training.visit_count(resumed) == 0
+
+
+@pytest.mark.parametrize("case", [
+    "no_confirm_history",
+    "different_target",
+    "already_acked",
+    "wrong_p_points",
+    "not_interrupted",
+    "second_card_corrupted",
+])
+def test_restore_rejects_genuine_custom_receipts_mismatch(tmp_path, case):
+    v1 = {"effects": [{"kind": "value", "line": "A", "to": "B"}], "source": "master", "picks": ["p1"], "pick_counts": [1, 0, 0]}
+    v2 = {"effects": [{"kind": "value", "line": "A", "to": "C"}], "source": "master", "picks": ["p2"], "pick_counts": [1, 0, 1]}
+    other1 = {"effects": [{"kind": "value", "line": "X", "to": "Y"}], "source": "master", "picks": ["x1"], "pick_counts": [0, 1]}
+    other2 = {"effects": [{"kind": "value", "line": "X", "to": "Z"}], "source": "master", "picks": ["x2"], "pick_counts": [0, 2]}
+
+    custom_cards = {"手拍子+": v2, "止められない想い+": other1}
+    custom_slots = {"手拍子+": [2, 6], "止められない想い+": [8, 6]}
+    custom_receipts = {
+        "手拍子+": {"variant": v1, "slot": [2, 6], "copies": 1},
+        "止められない想い+": {"variant": other1, "slot": [8, 6], "copies": 1},
+    }
+    p_points = 420
+    confirm_ev = {
+        "step": 1,
+        "screen": "consult",
+        "week": 17,
+        "p_points": 490,
+        "planned_tap": {"label": "実行する"},
+        "recommendation": {"best": {"kind": "confirm_customize", "target": "手拍子+", "variant": v2, "cost": 70}},
+    }
+    unknown_ev = {"step": 2, "screen": "unknown", "week": 17, "p_points": 420, "planned_tap": None, "reason": "データ更新"}
+    history = [confirm_ev, unknown_ev]
+
+    if case == "no_confirm_history":
+        history = [unknown_ev]
+    elif case == "different_target":
+        confirm_ev["recommendation"]["best"]["target"] = "止められない想い+"
+    elif case == "already_acked":
+        history = [
+            confirm_ev,
+            {
+                "step": 2,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 420,
+                "planned_tap": {"label": "手拍子+をカスタマイズしました"},
+                "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "手拍子+", "cost": 70, "balance": 420}},
+            },
+            unknown_ev,
+        ]
+    elif case == "wrong_p_points":
+        p_points = 490
+    elif case == "not_interrupted":
+        history = [
+            confirm_ev,
+            {"step": 2, "screen": "consult", "week": 17, "p_points": 420, "planned_tap": None, "reason": "stopped"},
+        ]
+    elif case == "second_card_corrupted":
+        custom_cards["止められない想い+"] = other2
+
+    seg = _hakusen_state(
+        f"bad-{case}",
+        campaign_origin=f"bad-{case}",
+        status="stopped",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=p_points,
+        stats={"vo": 1100, "da": 1068, "vi": 2389},
+        deck=["手拍子+", "止められない想い+", "眠気"],
+        drinks=[],
+        custom_cards=custom_cards,
+        custom_card_slots=custom_slots,
+        custom_receipts=custom_receipts,
+        tokubetsu_customize_count=1,
+        history=history,
+    )
+    p.save_run(tmp_path, seg)
+
+    target = _hakusen_state(f"res-{case}")
+    initial = target.to_dict()
+    with pytest.raises(ValueError, match="inconsistent saved custom_receipts"):
+        cs.restore(tmp_path, target, expected_id=seg.run_id)
+    assert target.to_dict() == initial

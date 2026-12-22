@@ -352,6 +352,112 @@ def _verified_banner_duplicate(data, lineage, state):
     return None
 
 
+def _rollback_unacked_confirm_custom(lineage, latest):
+    """Roll back a single unacknowledged speculative confirm_customize when the
+    segment stopped on a server data update (データ更新) or unknown screen
+    before receiving ack_custom_receipt.
+
+    Returns `(cleaned_latest, trimmed_history, rollback_evidence)` when proven,
+    or `None` otherwise so genuine mismatches still raise in `restore_inventory`.
+    """
+    history = latest.get("history") or []
+    if not history:
+        return None
+    idx = None
+    for i in range(len(history) - 1, -1, -1):
+        if history[i].get("planned_tap"):
+            idx = i
+            break
+    if idx is None:
+        return None
+    ev = history[idx]
+    best = (ev.get("recommendation") or {}).get("best") or {}
+    tap = ev.get("planned_tap") or {}
+    if (ev.get("screen") != "consult" or ev.get("week") != latest.get("week")
+            or best.get("kind") != "confirm_customize" or tap.get("label") != "実行する"):
+        return None
+    tail = history[idx + 1:]
+    last = history[-1]
+    last_reason = str(last.get("reason") or "")
+    interrupted = (
+        last.get("screen") == "unknown"
+        or "データ更新" in last_reason
+        or "server data update" in last_reason.lower()
+    )
+    if not interrupted:
+        return None
+    for after in tail:
+        after_best = (after.get("recommendation") or {}).get("best") or {}
+        if after.get("planned_tap") or after_best.get("kind") == "ack_custom_receipt":
+            return None
+        if after.get("screen") not in ("unknown", "consult"):
+            return None
+    name = best.get("target")
+    variant = best.get("variant")
+    cost = best.get("cost")
+    before = ev.get("p_points")
+    if (not isinstance(name, str) or not name or not isinstance(variant, dict)
+            or type(cost) is not int or cost <= 0
+            or type(before) is not int or before < cost
+            or latest.get("p_points") != before - cost):
+        return None
+    raw_cards = latest.get("custom_cards")
+    raw_slots = latest.get("custom_card_slots")
+    raw_receipts = latest.get("custom_receipts")
+    if (not isinstance(raw_cards, dict) or not isinstance(raw_slots, dict)
+            or not isinstance(raw_receipts, dict)):
+        return None
+    if raw_cards.get(name) != variant:
+        return None
+    for other, receipt in raw_receipts.items():
+        if other == name:
+            continue
+        if (other not in raw_cards or not isinstance(receipt, dict)
+                or receipt.get("variant") != raw_cards[other]
+                or receipt.get("slot") != raw_slots.get(other)
+                or type(receipt.get("copies")) is not int or receipt["copies"] <= 0):
+            return None
+
+    parent = lineage[-2] if len(lineage) >= 2 else None
+    cleaned = deepcopy(latest)
+    prior_receipt = raw_receipts.get(name)
+    if prior_receipt is not None:
+        if (not isinstance(prior_receipt, dict) or not isinstance(prior_receipt.get("variant"), dict)
+                or prior_receipt["variant"] == variant
+                or prior_receipt.get("slot") != raw_slots.get(name)
+                or type(prior_receipt.get("copies")) is not int or prior_receipt["copies"] <= 0):
+            return None
+        cleaned["custom_cards"][name] = deepcopy(prior_receipt["variant"])
+    else:
+        if parent is not None and name in (parent.get("custom_cards") or {}):
+            return None
+        cleaned["custom_cards"].pop(name, None)
+        if parent is None or name not in (parent.get("custom_card_slots") or {}):
+            cleaned["custom_card_slots"].pop(name, None)
+
+    cleaned["p_points"] = before
+    cur_count = int(latest.get("tokubetsu_customize_count") or 0)
+    earlier_ack = any(
+        ((h.get("recommendation") or {}).get("best") or {}).get("kind") == "ack_custom_receipt"
+        for h in history[:idx]
+    )
+    if parent is not None and parent.get("week") == latest.get("week") and not earlier_ack:
+        parent_count = int(parent.get("tokubetsu_customize_count") or 0)
+        if cur_count == parent_count + 1:
+            cleaned["tokubetsu_customize_count"] = parent_count
+    elif prior_receipt is None and cur_count > 0:
+        cleaned["tokubetsu_customize_count"] = cur_count - 1
+
+    evidence = {
+        "segment": latest["run_id"],
+        "card": name,
+        "cost": cost,
+        "p_points_restored": before,
+        "had_prior_receipt": prior_receipt is not None,
+    }
+    return cleaned, history[:idx], evidence
+
+
 def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupted_battle: bool = False):
     """Restore the exact latest matching live segment. Raise before changing
     target if any required identity, boundary or lineage check fails."""
@@ -377,21 +483,26 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
             or any(latest.get(k) is None for k in ("week", "p_points", "stamina", "max_stamina", "items", "drinks"))):
         raise ValueError("incomplete campaign checkpoint")
     lineage = _lineage(records, target)
-    restored = ProduceState.from_dict(latest)
+    rollback = _rollback_unacked_confirm_custom(lineage, latest)
+    effective_latest = rollback[0] if rollback else latest
+    restored = ProduceState.from_dict(effective_latest)
     from gk.agent import legend_reward
     correction = legend_reward.repair_duplicate(lineage, restored)
     banner = _verified_banner_duplicate(data_dir, lineage, restored)
     proof = None
     if latest.get("campaign_origin") and not latest.get("campaign_parent") and "campaign_sources" not in latest:
         proof = _repair_legacy_deck(data_dir, lineage, restored)
-    restore_inventory(target, restored, latest)
+    restore_inventory(target, restored, effective_latest)
     # Only an original launch or authenticated shop receipt establishes retry identity.
     target.campaign_origin = latest.get("campaign_origin")
     from gk.agent import weekly
     target.weekly_forecasts = weekly.read_saved(data_dir, latest)
     target.campaign_parent = latest["run_id"]
     target.campaign_sources = [r["run_id"] for r in lineage]
-    target.prior_history = [h for r in lineage for h in r.get("history", [])]
+    if rollback:
+        target.prior_history = [h for r in lineage[:-1] for h in r.get("history", [])] + list(rollback[1])
+    else:
+        target.prior_history = [h for r in lineage for h in r.get("history", [])]
     for row in target.prior_history:
         rec = row.get("recommendation") or {}
         week = row.get("week")
@@ -423,4 +534,6 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
     if correction:
         target.resume_evidence["unique_receipt"] = correction
         target.resume_evidence["challenge_triggers"] = "replayed_single_receipt"
+    if rollback:
+        target.resume_evidence["unacked_confirm_custom_rollback"] = rollback[2]
     return latest["run_id"]
