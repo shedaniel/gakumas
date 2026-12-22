@@ -478,3 +478,122 @@ def test_open_idol_tab_starting_from_memory_detail_without_back_icon_uses_home_p
         ("イドル", "open the アイドル tab"),
     ]
     assert inv.memory_button(out) is not None
+
+
+def _split_memory_menu_overlay_scene(
+    ts: float = 30.0,
+    *,
+    with_header: bool = True,
+    header_texts: tuple[str, ...] = ("メモリーー", "賢"),
+    with_sibling: bool = True,
+    with_card: bool = True,
+    with_dialog: bool = False,
+) -> dict:
+    """メモリー一覧 overlay where OCR splits `メモリー一覧` into `メモリーー` (84, 351) + `賢` (134, 351)."""
+    els = [
+        {"kind": "button", "box": [0.0889, 0.7135, 0.2444, 0.0583], "text": "メモリ"},
+        {"kind": "button", "box": [0.3556, 0.7125, 0.2593, 0.0635], "text": "サポー カード"},
+        {"kind": "text", "box": [0.7963, 0.8625, 0.1037, 0.0469], "text": "ガシャ"},
+        {"kind": "text", "box": [0.4574, 0.926, 0.0852, 0.0187], "text": "ホーム"},
+    ]
+    if with_header:
+        xs = (84, 134)
+        for idx, txt in enumerate(header_texts):
+            els.append({"kind": "text", "box": _box_centred(xs[min(idx, len(xs) - 1)], 351, 56, 26), "text": txt})
+    if with_card:
+        els.append({"kind": "text", "box": _box_centred(118, 488, 84, 28), "text": "メモリー"})
+    if with_sibling:
+        els.extend([
+            {"kind": "button", "box": _box_centred(274, 466, 140, 60), "text": "HIF"},
+            {"kind": "text", "box": _box_centred(274, 500, 88, 28), "text": "選抜試験"},
+        ])
+    if with_dialog:
+        els.append({"kind": "dialog", "box": [0.1, 0.3, 0.8, 0.3], "text": "確認"})
+    return {"ts": ts, "elements": els}
+
+
+def test_is_memory_menu_overlay_handles_ocr_split_and_guards():
+    assert inv.is_memory_menu_overlay(scene("idol-memory-menu"))
+    split = _split_memory_menu_overlay_scene()
+    assert inv.is_memory_menu_overlay(split)
+    assert not inv.is_idol_tab(split)
+
+    # Header alone (メモリーー + 賢, or 賢 alone) or sibling HIF/選抜試験 alone suffices
+    assert inv.is_memory_menu_overlay(_split_memory_menu_overlay_scene(with_sibling=False))
+    assert inv.is_memory_menu_overlay(_split_memory_menu_overlay_scene(with_sibling=False, header_texts=("賢",)))
+    assert inv.is_memory_menu_overlay(_split_memory_menu_overlay_scene(with_header=False, with_sibling=True))
+
+    # Reject when dialog open, when メモリー card is absent, or when neither header nor sibling is present
+    assert not inv.is_memory_menu_overlay(_split_memory_menu_overlay_scene(with_dialog=True))
+    assert not inv.is_memory_menu_overlay(_split_memory_menu_overlay_scene(with_card=False))
+    assert not inv.is_memory_menu_overlay(_split_memory_menu_overlay_scene(with_header=False, with_sibling=False))
+
+    # Reject unrelated screens
+    assert not inv.is_memory_menu_overlay(_live_idol_tab_scene())
+    assert not inv.is_memory_menu_overlay(_home_scene())
+    assert not inv.is_memory_menu_overlay(scene("memory-list"))
+    assert not inv.is_memory_menu_overlay(_memory_detail_scene())
+
+
+def _run_scrape_memories_with_scenes(scenes: list[dict], tmp_path: Path, monkeypatch):
+    queue = list(scenes)
+    taps: list[tuple[str, str]] = []
+    service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path), queue=[])
+
+    async def read_scene(want, what="", timeout=12.0):
+        assert queue, f"no more scenes while waiting for {what}"
+        raw = queue.pop(0)
+        service.scene_raw = raw
+        return View.parse(raw)
+
+    async def tap(el, why, point=None):
+        taps.append((el.text, why))
+
+    async def step(msg, level="info"):
+        pass
+
+    async def frame(box=None):
+        return inv.np.zeros((inv.H, inv.W, 3), dtype=inv.np.uint8)
+
+    async def noop_sweep(self, geom, visit, limit=0):
+        return 0
+
+    async def noop_go_home(self):
+        pass
+
+    monkeypatch.setattr(inv, "_filter_ring", lambda f: None)
+    monkeypatch.setattr(inv.Scraper, "sweep", noop_sweep)
+    monkeypatch.setattr(inv.Scraper, "go_home", noop_go_home)
+
+    run = SimpleNamespace(
+        service=service, args={"limit": "1"}, scene=read_scene, tap=tap, step=step, frame=frame, tapped_at=0.0,
+    )
+    asyncio.run(inv.scrape_memories(run))
+    return taps
+
+
+def test_scrape_memories_accepts_split_memory_menu_overlay(tmp_path, monkeypatch):
+    idol = _live_idol_tab_scene(1.0)
+    split_overlay = _split_memory_menu_overlay_scene(2.0)
+    mem_list = {**scene("memory-list"), "ts": 3.0}
+    # initial peek (idol) -> open_idol_tab peek (idol) -> tap メモリ -> wait overlay (split) -> tap メモリー -> list
+    taps = _run_scrape_memories_with_scenes([idol, idol, split_overlay, mem_list], tmp_path, monkeypatch)
+    assert taps == [
+        ("メモリ", "open the memory menu"),
+        ("メモリー", "open the memory list (the menu's left card)"),
+    ]
+
+
+@pytest.mark.parametrize("overlay_factory", [
+    lambda: _split_memory_menu_overlay_scene(1.0),
+    lambda: {**scene("idol-memory-menu"), "ts": 1.0},
+])
+def test_scrape_memories_starting_on_memory_menu_overlay_taps_card_directly(tmp_path, monkeypatch, overlay_factory):
+    async def fail_open_idol_tab(self, need=None):
+        raise AssertionError("open_idol_tab must be skipped when already on the メモリー一覧 overlay")
+
+    monkeypatch.setattr(inv.Scraper, "open_idol_tab", fail_open_idol_tab)
+    overlay = overlay_factory()
+    mem_list = {**scene("memory-list"), "ts": 2.0}
+    taps = _run_scrape_memories_with_scenes([overlay, mem_list], tmp_path, monkeypatch)
+    assert taps == [("メモリー", "open the memory list (the menu's left card)")]

@@ -817,11 +817,25 @@ def memory_menu_button(scene: dict) -> dict | None:
     return min(matches, key=lambda e: _centre(e["box"])[0]) if matches else None
 
 
+def is_memory_menu_overlay(scene: dict) -> bool:
+    """True when `scene` is the メモリー一覧 overlay (no dialog, メモリー card in y=420..580, and
+    either the header in y=340..400 or the sibling HIF/選抜試験 card in y=420..580)."""
+    if View.parse(scene).dialog is not None:
+        return False
+    if not memory_menu_button(scene):
+        return False
+    return bool(
+        find_el(scene, ("覧", "賢", "メモリー"), (340, 400))
+        or find_el(scene, ("HIF", "選抜試験"), (420, 580))
+    )
+
+
 def is_idol_tab(scene: dict) -> bool:
     """True when `scene` is the アイドル tab (no dialog, not a list sub-screen or メモリー一覧 overlay)."""
     return (not View.parse(scene).dialog
             and not find_el(scene, "詳細を見る")
             and not find_el(scene, "覧", (340, 400))
+            and not is_memory_menu_overlay(scene)
             and bool(support_card_button(scene) or memory_button(scene)))
 
 
@@ -1173,12 +1187,14 @@ async def scrape_memories(r: Run) -> str:
     crops = root / "crops"
     raw_dir.mkdir(parents=True, exist_ok=True)
     crops.mkdir(parents=True, exist_ok=True)
-    s = await sc.open_idol_tab(memory_button)
-    btn = memory_button(s)
-    if not btn:
-        raise Failed("no メモリー button on the アイドル tab")
-    await sc.tap_el(s, btn, "open the memory menu")
-    s = await sc.read(lambda s: bool(sc.find_el(s, "覧", (340, 400))), "the メモリー一覧 menu")
+    s = await sc.read(what="the current screen", allow_dialog=True)
+    if not is_memory_menu_overlay(s):
+        s = await sc.open_idol_tab(memory_button)
+        btn = memory_button(s)
+        if not btn:
+            raise Failed("no メモリー button on the アイドル tab")
+        await sc.tap_el(s, btn, "open the memory menu")
+        s = await sc.read(is_memory_menu_overlay, "the メモリー一覧 menu")
     card = memory_menu_button(s)
     if not card:
         raise Failed("no メモリー card in the メモリー一覧 menu")
