@@ -1487,3 +1487,156 @@ def test_dim_home_resume_control_unambiguous_after_day_reset():
     )
     plain_btn = plain_dim.find("プロデュース")
     assert not produce._anchored_home_resume_control(plain_dim, {"label": "プロデュース", "point": list(plain_btn.centre)})
+
+
+def test_wednesday_gakumas_day_login_bonus_recovery_and_jewel_modal_blocks(tmp_path, monkeypatch):
+    """Exact `seq: 41906` / `41911` 「学マ水曜日」(毎週水曜日は学マスの日) free 250-jewel login bonus
+    is safely recognized and dismissed via its OCR-anchored header (even across `每`/`毎` and
+    `ジエル`/`ジュエル` jitter), both in `day_reset.recover` and when `produce_play` starts already
+    parked on it — while all jewel-spend / gacha / shop / button / dialog modals with `開催期間`
+    remain strictly blocked."""
+    import asyncio
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce.asyncio, "sleep", _fast_sleep)
+
+    def _wed_41906(ts: float = 1.0) -> View:
+        return View(
+            [
+                El("text", (0.5667, 0.0708, 0.2444, 0.0208), "每週水曜日は学マスの日"),
+                El("text", (0.2352, 0.1677, 0.5315, 0.024), "開催期間:2026/12/3004:59まで"),
+                El("text", (0.5111, 0.5448, 0.0778, 0.0219), "250"),
+                El("text", (0.4296, 0.5938, 0.137, 0.024), "ジエル"),
+                El("text", (0.1407, 0.0292, 0.4352, 0.1385), "学冰"),
+                El("text", (0.5019, 0.0792, 0.3481, 0.0875), "曜日m"),
+            ],
+            ts=ts,
+        )
+
+    def _wed_41911(ts: float = 2.0) -> View:
+        return View(
+            [
+                El("text", (0.1407, 0.0292, 0.4352, 0.1385), "学水"),
+                El("text", (0.5019, 0.0792, 0.3481, 0.0875), "曜日m"),
+                El("text", (0.5667, 0.0708, 0.2444, 0.0208), "毎週水曜日は学マスの日"),
+                El("text", (0.2352, 0.1677, 0.5315, 0.024), "開催期間:2026/12/3004:59まで"),
+                El("text", (0.5111, 0.5448, 0.0778, 0.0219), "250"),
+                El("text", (0.4259, 0.5917, 0.1481, 0.0271), "ジュエル"),
+            ],
+            ts=ts,
+        )
+
+    guard = produce.ProduceGuard()
+    for v, expected_label in ((_wed_41906(1.0), "每週水曜日は学マスの日"), (_wed_41911(2.0), "毎週水曜日は学マスの日")):
+        rep = guard.classify(v)
+        assert not rep.dangerous
+        info = produce.inspect_produce_screen(v, guard=guard)
+        assert info.kind == "unknown"
+        ev = reset.step(v)
+        assert ev is not None and ev[0] == "login" and ev[1].text == expected_label
+        assert guard.check_tap(v, ev[1].text, "return from interruption to Home")["decision"] == "allow"
+
+    # Missing either required anchor (`毎週水曜日は学マスの日` or `開催期間`) disables both step() and jewel exemption.
+    no_header = _wed_41911(3.0)
+    no_header.elements = [e for e in no_header.elements if "学マスの日" not in e.text]
+    assert reset.step(no_header) is None
+    assert guard.classify(no_header).dangerous
+
+    no_period = _wed_41911(3.5)
+    no_period.elements = [e for e in no_period.elements if "開催期間" not in e.text]
+    assert reset.step(no_period) is None
+    assert guard.classify(no_period).dangerous
+
+    # Strict negative safety: gacha / shop / jewel-spend / confirm modals with `開催期間` stay 100% blocked.
+    for blocked_word in ("購入", "消費", "交換", "引く", "ガシャ", "ショップ", "実行", "AP回復", "決定", "有償ジュエル", "ジュエル消費"):
+        modal_with_period = View(
+            [
+                El("text", (0.20, 0.12, 0.60, 0.04), "開催期間:2026/12/30 04:59まで"),
+                El("text", (0.35, 0.45, 0.30, 0.04), "ジュエル"),
+                El("text", (0.25, 0.60, 0.50, 0.04), blocked_word),
+            ],
+            ts=4.0,
+        )
+        assert reset.step(modal_with_period) is None
+        assert guard.classify(modal_with_period).dangerous
+
+        # Even if a spoofed/hybrid screen also contains `毎週水曜日は学マスの日`, any blocked keyword disqualifies it.
+        spoofed = View(list(_wed_41911(4.5).elements) + [El("text", (0.25, 0.75, 0.50, 0.04), blocked_word)], ts=4.5)
+        assert reset.step(spoofed) is None
+        assert guard.classify(spoofed).dangerous
+
+    # Any dialog or button element on a screen with `毎週水曜日は学マスの日` + `ジュエル` stays blocked.
+    with_dialog = View(list(_wed_41911(5.0).elements) + [El("dialog", (0.05, 0.2, 0.9, 0.6), "確認")], ts=5.0)
+    assert reset.step(with_dialog) is None
+    assert guard.classify(with_dialog).dangerous
+
+    with_button = View(list(_wed_41911(5.5).elements) + [El("button", (0.3, 0.8, 0.4, 0.06), "閉じる", "secondary")], ts=5.5)
+    assert reset.step(with_button) is None
+    assert guard.classify(with_button).dangerous
+
+    # End-to-end: `produce_play` started while ALREADY parked on `seq: 41906` -> verifies `seq: 41911`
+    # across `每`/`毎` + `ジエル`/`ジュエル` jitter, dismisses cleanly, lands on Home, and taps `プロデュース`.
+    def _home_view(ts: float) -> View:
+        return View(
+            [
+                El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+                El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+                El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+            ],
+            ts=ts,
+        )
+
+    setup_v = View(
+        [
+            El("text", (0.1, 0.04, 0.4, 0.04), "1.プロデュースアイドル選択"),
+            El("button", (0.65, 0.88, 0.3, 0.06), "次へ", "primary"),
+        ],
+        ts=20.0,
+    )
+
+    class _RunStub:
+        def __init__(self, views, *, args=None):
+            self.views = list(views)
+            self.taps = []
+            self.args = dict(args or {})
+            self.steps = []
+
+        async def scene(self, pred=None, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred is None or pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+    entry_root = tmp_path / "wednesday_entry"
+    monkeypatch.setenv("GK_DATA", str(entry_root))
+    run_entry = _RunStub(
+        [
+            _wed_41906(1.0),   # entry screen already parked on 学マ水曜日 (`每` + `ジエル`)
+            _wed_41911(2.0),   # fresh verify frame inside day_reset.recover (`毎` + `ジュエル`)
+            _home_view(5.0),   # returned from day_reset.recover -> step 1 taps プロデュース
+            setup_v,
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【白線】",
+            "plan": "ロジック",
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+    )
+    res_entry = asyncio.run(produce.produce_play(run_entry))
+    assert "stopped safely" not in res_entry
+    assert [t[0] for t in run_entry.taps] == ["毎週水曜日は学マスの日", "プロデュース"]

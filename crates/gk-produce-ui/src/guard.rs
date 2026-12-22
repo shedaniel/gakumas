@@ -2029,6 +2029,87 @@ fn is_step1_idol_badge_yen_misread(it: &NormItem<'_>, step1_idol: bool) -> bool 
     has_digit
 }
 
+const WEDNESDAY_LOGIN_DISQUALIFIERS: &[&str] = &[
+    "購入",
+    "消費",
+    "交換",
+    "引く",
+    "ガシャ",
+    "ガチャ",
+    "ショップ",
+    "実行",
+    "AP回復",
+    "課金",
+    "決定",
+    "削除",
+    "破棄",
+    "リタイア",
+    "有償",
+    "無償ジュエル",
+    "有償ジュエル",
+    "ジュエル購入",
+    "ジュエル消費",
+    "ジュエル交換",
+    "ジュエル回復",
+    "ジュエル不足",
+    "ジュエル使用",
+    "ジュエルで",
+    "決済",
+    "パス",
+    "パック",
+    "DMMポイント",
+    "DMMPOINT",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "年齢確認",
+    "メモリー",
+    "円",
+    "¥",
+    "￥",
+];
+
+/// Returns true only on the verified non-dialog, buttonless `学マ水曜日`
+/// (`毎週水曜日は学マスの日` + `開催期間`) free login bonus overlay, with zero
+/// spend/purchase/gacha/shop/confirm/billing cues anywhere on screen.
+fn is_wednesday_login_bonus_screen(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    if items.iter().any(|it| it.kind == "button") {
+        return false;
+    }
+    let has_modal_ctrl = items.iter().any(|it| {
+        HOME_MODAL_CANCEL_LABELS
+            .iter()
+            .any(|c| it.norm_text.contains(c))
+            || HOME_MODAL_CONFIRM_LABELS
+                .iter()
+                .any(|c| it.norm_text.contains(c))
+    });
+    if has_modal_ctrl {
+        return false;
+    }
+    if WEDNESDAY_LOGIN_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+    {
+        return false;
+    }
+    let has_wednesday_header = items.iter().any(|it| {
+        matches!(it.kind, "text" | "icon")
+            && it.norm_text.replace('每', "毎").contains("毎週水曜日は学マスの日")
+    });
+    let has_period = items
+        .iter()
+        .any(|it| matches!(it.kind, "text" | "icon") && it.norm_text.contains("開催期間"));
+    has_wednesday_header && has_period
+}
+
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
@@ -2050,6 +2131,7 @@ fn classify_prepared(
     let produce_resume_modal = is_produce_resume_modal(items, &joined);
     let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);
     let step1_idol = is_step1_idol_select_screen(items, dialog_indices, &joined);
+    let wednesday_login_bonus = is_wednesday_login_bonus_screen(items, dialog_indices, &joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -2075,6 +2157,8 @@ fn classify_prepared(
         // Passive Home-screen chrome exemptions (only on verified bare Home screen, strictly bounded by position).
         let is_home_promo = is_home && is_home_promo_banner(it);
         let is_passive_home_jewel = is_home_promo;
+        let is_passive_wednesday_login_jewel =
+            wednesday_login_bonus && it.kind == "text" && nt == "ジュエル";
         let is_passive_home_gacha = is_home
             && (((nt == "ガシャ" || nt == "ガシ")
                 && (it.box_xywh.is_none() || is_home_bottom_nav_box(it.box_xywh, 0.84, 800.0)))
@@ -2083,7 +2167,7 @@ fn classify_prepared(
             is_home && ((nt == "ショップ" && is_home_right_shop_box(it.box_xywh)) || is_home_promo);
 
         // Jewels
-        if !is_passive_home_jewel {
+        if !is_passive_home_jewel && !is_passive_wednesday_login_jewel {
             for pat in JEWEL_EXACT {
                 if nt.contains(pat) {
                     add(

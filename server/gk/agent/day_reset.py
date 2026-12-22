@@ -95,6 +95,34 @@ def is_title(v):
 
 _POPUP_BLOCKED = ("購入", "消費", "交換", "ガシャ", "ジュエル", "課金", "決定", "削除", "破棄", "リタイア")
 _POPUP_NOTICE = ("お知らせ", "開催期間", "キャンペーン", "ログインボーナス", "イベント", "受け取りました", "獲得")
+_WEDNESDAY_LOGIN_BLOCKED = (
+    "購入", "消費", "交換", "引く", "ガシャ", "ガチャ", "ショップ", "実行",
+    "AP回復", "課金", "決定", "削除", "破棄", "リタイア", "キャンセル", "確認",
+    "有償", "無償ジュエル", "有償ジュエル", "ジュエル購入", "ジュエル消費",
+    "ジュエル交換", "ジュエル回復", "ジュエル不足", "ジュエル使用", "ジュエルで",
+    "決済", "パス", "パック", "DMMポイント", "DMMPOINT",
+    "特定商取引法", "特商法", "資金決済法", "年齢確認", "メモリー",
+    "円", "¥", "￥",
+)
+
+
+def _norm_wednesday(text: str) -> str:
+    return norm(text).replace("每", "毎")
+
+
+def _wednesday_login_anchor(v):
+    if v.dialog or v.all("button"):
+        return None
+    labels = [norm(e.text) for e in v.elements]
+    if any(w in t for t in labels for w in _WEDNESDAY_LOGIN_BLOCKED):
+        return None
+    if not any("開催期間" in t for t in labels):
+        return None
+    headers = [
+        e for e in v.elements
+        if e.kind in ("text", "icon") and "毎週水曜日は学マスの日" in _norm_wednesday(e.text)
+    ]
+    return headers[0] if len(headers) == 1 else None
 
 
 def step(v):
@@ -111,6 +139,8 @@ def step(v):
     if (len(bonuses)==1 and has_login_cue
             and not v.dialog and not any("購入" in t or "消費" in t or "交換" in t for t in labels)):
         return "login",bonuses[0]
+    if (wed_anchor := _wednesday_login_anchor(v)) is not None:
+        return "login", wed_anchor
     if not v.dialog:
         choices=[e for e in v.elements if norm(e.text).upper().strip("+◇✦◆・⋆*/") in
                  ("タップしてスタート","TAPTOSTART","タップでスタート")]
@@ -326,6 +356,10 @@ async def recover(r,root,st,guard,source,view):
                 and norm(again[1].text).upper().replace("ヘ","へ").lstrip("×Xメ")
                 == norm(target.text).upper().replace("ヘ","へ").lstrip("×Xメ")
                 if label=="reset"
+                else (
+                    again is not None
+                    and _norm_wednesday(again[1].text) == _norm_wednesday(target.text)
+                ) if label=="login"
                 else (again is not None and norm(again[1].text)==norm(target.text))
             )
             if (not again or again[0]!=label or (label!="title" and not same_text)

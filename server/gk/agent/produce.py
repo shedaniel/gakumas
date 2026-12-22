@@ -7512,13 +7512,13 @@ def scout_scene(
             }
             return result
 
-    if info.kind == "unknown" and "ログインボーナス" in info.cues:
+    if info.kind == "unknown":
         from gk.agent import day_reset
         if (login_ev := day_reset.step(v)) is not None and login_ev[0] == "login":
             login_el = login_ev[1]
             result["recommendation"] = {
                 "action": "dismiss_login_bonus",
-                "reason": "login bonus (ログインボーナス)",
+                "reason": f"login bonus ({login_el.text})",
             }
             result["planned_tap"] = {
                 "label": login_el.text,
