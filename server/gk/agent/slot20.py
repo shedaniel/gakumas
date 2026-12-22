@@ -75,12 +75,193 @@ def plan_allows(idol_plan: str, entry_plan: str | None) -> bool:
     return bool(entry_plan) and (entry_plan == idol_plan or entry_plan == FREE)
 
 
-def load_winner(path: Path, inventory_dir: Path) -> Winner:
+def _card_id_origin(card_id: str) -> str:
+    """The id segment telling where a skill card comes from (`act`, `men`, `sup`, `ido`, `acc`)."""
+    parts = card_id.split("-")
+    return parts[2] if len(parts) > 2 else ""
+
+
+def _base_card_name(name: str | None) -> str:
+    return (name or "").strip().rstrip("+＋").strip()
+
+
+@dataclass(frozen=True)
+class _MemoryMasterCatalog:
+    idols_by_id: dict[str, dict]
+    idol_by_sig_id: dict[str, dict]
+    idol_by_sig_name: dict[str, dict]
+    cards_by_id: dict[str, dict]
+    card_id_by_name: dict[str, str]
+
+    def card_row(self, card: dict | None) -> dict | None:
+        if not isinstance(card, dict):
+            return None
+        cid = str(card.get("id") or "").strip()
+        if cid and cid in self.cards_by_id:
+            return self.cards_by_id[cid]
+        base = _base_card_name(card.get("name"))
+        if base and base in self.card_id_by_name:
+            return self.cards_by_id.get(self.card_id_by_name[base])
+        return None
+
+
+_EMPTY_MASTER_CATALOG = _MemoryMasterCatalog({}, {}, {}, {}, {})
+_MASTER_CATALOG_CACHE: dict[tuple[str, float | None, float | None], _MemoryMasterCatalog] = {}
+
+
+def _default_master_dir(inventory_dir: Path | None = None) -> Path | None:
+    if inventory_dir is not None:
+        sibling = inventory_dir.parent / "master"
+        if (sibling / "cards.json").is_file() or (sibling / "produce_hajime_legend.json").is_file():
+            return sibling
+    try:
+        from gk.config import Config
+        cand = Config().data / "master"
+        if (cand / "cards.json").is_file() or (cand / "produce_hajime_legend.json").is_file():
+            return cand
+    except Exception:
+        return None
+    return None
+
+
+def _memory_master_catalog(master_dir: Path | None = None) -> _MemoryMasterCatalog:
+    mdir = master_dir if master_dir is not None else _default_master_dir()
+    if mdir is None:
+        return _EMPTY_MASTER_CATALOG
+    legend_p = mdir / "produce_hajime_legend.json"
+    cards_p = mdir / "cards.json"
+    leg_mtime = legend_p.stat().st_mtime if legend_p.is_file() else None
+    cards_mtime = cards_p.stat().st_mtime if cards_p.is_file() else None
+    key = (str(mdir), leg_mtime, cards_mtime)
+    cached = _MASTER_CATALOG_CACHE.get(key)
+    if cached is not None:
+        return cached
+    idols_by_id: dict[str, dict] = {}
+    idol_by_sig_id: dict[str, dict] = {}
+    idol_by_sig_name: dict[str, dict] = {}
+    if leg_mtime is not None:
+        try:
+            raw_idols = json.loads(legend_p.read_text()).get("idols") or {}
+            if isinstance(raw_idols, dict):
+                for iid in sorted(raw_idols):
+                    idol = raw_idols[iid]
+                    if not isinstance(idol, dict):
+                        continue
+                    idols_by_id[iid] = idol
+                    sid = str(idol.get("signature_card_id") or "").strip()
+                    sname = str(idol.get("signature_card_name") or "").strip()
+                    if sid:
+                        idol_by_sig_id.setdefault(sid, idol)
+                    if sname:
+                        idol_by_sig_name.setdefault(sname, idol)
+        except (OSError, ValueError) as e:
+            log.warning("master produce_hajime_legend.json unreadable: %s", e)
+    cards_by_id: dict[str, dict] = {}
+    card_id_by_name: dict[str, str] = {}
+    if cards_mtime is not None:
+        try:
+            raw_cards = json.loads(cards_p.read_text())
+            if isinstance(raw_cards, list):
+                for row in raw_cards:
+                    if not isinstance(row, dict) or not row.get("id"):
+                        continue
+                    cid = str(row["id"])
+                    cur = cards_by_id.get(cid)
+                    if cur is None or int(row.get("upgrade") or 0) < int(cur.get("upgrade") or 0):
+                        cards_by_id[cid] = row
+                for cid in sorted(cards_by_id):
+                    name = str(cards_by_id[cid].get("name") or "").strip()
+                    if name:
+                        card_id_by_name.setdefault(name, cid)
+        except (OSError, ValueError) as e:
+            log.warning("master cards.json unreadable: %s", e)
+    cat = _MemoryMasterCatalog(idols_by_id, idol_by_sig_id, idol_by_sig_name, cards_by_id, card_id_by_name)
+    _MASTER_CATALOG_CACHE[key] = cat
+    return cat
+
+
+def infer_memory_idol_and_plan(
+    m: dict,
+    *,
+    master_dir: Path | None = None,
+    loadout_plan: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Infer a scraped memory's authoritative `(idol_card_id, idol_name, plan)`, matching Rust
+    `crates/gk-produce/src/loadout.rs::infer_memory_idol_and_plan`:
+    1. Unique idol signature card (`-ido-` / `signature_card_id` or `signature_card_name`) in `m['cards']`.
+    2. Unanimous plan-exclusive cards (non-フリー entries in `master/cards.json`) in `m['cards']`.
+    3. Fallback to `m['idol_card_id']`'s master plan, else scraped `m['plan']`, else `loadout_plan`."""
+    cat = _memory_master_catalog(master_dir)
+    cards = m.get("cards") or []
+
+    # 1. Unique idol signature card in `m["cards"]`.
+    sig_idols: dict[str, dict] = {}
+    for c in cards:
+        if not isinstance(c, dict):
+            continue
+        base_name = _base_card_name(c.get("name"))
+        card_id = str(c.get("id") or "").strip() or (cat.card_id_by_name.get(base_name) if base_name else None)
+        matched = None
+        if card_id and _card_id_origin(card_id) == "ido":
+            matched = cat.idol_by_sig_id.get(card_id)
+        if matched is None and card_id:
+            matched = cat.idol_by_sig_id.get(card_id)
+        if matched is None:
+            name = base_name or (str(cat.cards_by_id.get(card_id, {}).get("name") or "").strip() if card_id else "")
+            if name:
+                matched = cat.idol_by_sig_name.get(name)
+        if matched and str(matched.get("plan") or "").strip():
+            sig_idols[str(matched.get("id") or "")] = matched
+    if len(sig_idols) == 1:
+        idol = next(iter(sig_idols.values()))
+        idol_id = str(idol.get("id") or "").strip() or m.get("idol_card_id")
+        idol_name = str(idol.get("full_name") or "").strip() or m.get("idol_name")
+        return idol_id, idol_name, str(idol.get("plan") or "").strip()
+
+    # 2. Unanimous plan-exclusive cards in `m["cards"]`.
+    card_plans: set[str] = set()
+    for c in cards:
+        row = cat.card_row(c)
+        if row is not None:
+            p = str(row.get("plan") or "").strip()
+            if p and p != FREE:
+                card_plans.add(p)
+    if len(card_plans) == 1:
+        return m.get("idol_card_id"), m.get("idol_name"), next(iter(card_plans))
+
+    # 3. Fallback: scraped idol_card_id -> master idol plan, else scraped plan, else loadout plan.
+    oid = str(m.get("idol_card_id") or "").strip()
+    master_plan = str(cat.idols_by_id.get(oid, {}).get("plan") or "").strip() if oid else ""
+    scraped_plan = str(m.get("plan") or "").strip()
+    fallback_plan = str(loadout_plan or "").strip()
+    return m.get("idol_card_id"), m.get("idol_name"), (master_plan or scraped_plan or fallback_plan or None)
+
+
+def infer_memory_plan(
+    m: dict,
+    *,
+    master_dir: Path | None = None,
+    loadout_plan: str | None = None,
+) -> str | None:
+    """Authoritative plan inferred for a memory record (matching Rust `resolve_memory`)."""
+    return infer_memory_idol_and_plan(m, master_dir=master_dir, loadout_plan=loadout_plan)[2]
+
+
+def memory_produce_card_plan(m: dict, *, master_dir: Path | None = None) -> str | None:
+    """Master plan of the produce card a memory brings into a produce (`None` if unknown)."""
+    row = _memory_master_catalog(master_dir).card_row(memory_card(m))
+    if row is None:
+        return None
+    return str(row.get("plan") or "").strip() or None
+
+
+def load_winner(path: Path, inventory_dir: Path, *, master_dir: Path | None = None) -> Winner:
     """The loadout search's report (`produce_sim --search-loadout --out`, `SearchReport`) joined with the scraped
     inventory. Supports by `supports[].id` (a string list works too), memories by `memories[].idx` (or ints)."""
     rep = json.loads(Path(path).read_text())
     sup_inv = {s.get("id"): s for s in json.loads((inventory_dir / "supports.json").read_text())["supports"]}
     mem_inv = {m.get("idx"): m for m in json.loads((inventory_dir / "memories.json").read_text())["memories"]}
+    mdir = master_dir if master_dir is not None else _default_master_dir(inventory_dir)
     notes: list[str] = []
     sups = []
     for s in rep.get("supports") or []:
@@ -94,18 +275,30 @@ def load_winner(path: Path, inventory_dir: Path) -> Winner:
     mems = []
     for m in rep.get("memories") or []:
         idx = m if isinstance(m, int) else m.get("idx")
+        rep_plan = None if isinstance(m, int) else m.get("plan")
         rec = mem_inv.get(idx)
         if rec is None:
             notes.append(f"memory #{idx} is not in memories.json")
-            rec = {"idx": idx, "plan": None if isinstance(m, int) else m.get("plan"), "cards": []}
+            rec = {"idx": idx, "plan": rep_plan, "cards": []}
+        else:
+            rec = dict(rec)
+            idol_id, idol_name, resolved_plan = infer_memory_idol_and_plan(
+                rec, master_dir=mdir, loadout_plan=rep_plan
+            )
+            if idol_id:
+                rec["idol_card_id"] = idol_id
+            if idol_name:
+                rec["idol_name"] = idol_name
+            if resolved_plan:
+                rec["plan"] = resolved_plan
         mems.append(rec)
     return Winner(idol=str(rep.get("idol") or ""), plan=str(rep.get("plan") or ""), supports=sups,
                   memories=mems, source=str(path), notes=notes)
 
 
-def plan_problems(w: Winner, idol_plan: str) -> list[str]:
+def plan_problems(w: Winner, idol_plan: str, *, master_dir: Path | None = None) -> list[str]:
     """Why this winner must not be written for an idol of `idol_plan` (empty: fine). The plan guard: every
-    support and memory must be the idol's plan or フリー (memories carry a plan, never フリー)."""
+    support, memory, and memory produce card must be the idol's plan or フリー."""
     out = list(w.notes)
     if not idol_plan:
         out.append("the idol's plan is unknown")
@@ -122,9 +315,13 @@ def plan_problems(w: Winner, idol_plan: str) -> list[str]:
         if not plan_allows(idol_plan, s.get("plan")):
             out.append(f"support {s.get('name') or s.get('id')} is {s.get('plan') or 'of unknown plan'}")
     for m in w.memories:
-        if not plan_allows(idol_plan, m.get("plan")):
+        m_plan = infer_memory_plan(m, master_dir=master_dir)
+        if not plan_allows(idol_plan, m_plan):
             out.append(f"memory #{m.get('idx')} ({memory_card(m).get('name')}) is "
-                       f"{m.get('plan') or 'of unknown plan'}")
+                       f"{m_plan or 'of unknown plan'}")
+        pc_plan = memory_produce_card_plan(m, master_dir=master_dir)
+        if pc_plan and not plan_allows(idol_plan, pc_plan):
+            out.append(f"memory #{m.get('idx')} produce card {memory_card(m).get('name')} is {pc_plan}")
     return out
 
 
@@ -693,6 +890,7 @@ class Writer:
     guard: ProduceGuard
     idol_plan: str
     log_step: Callable[[str], Any] | None = None
+    master_dir: Path | None = None
     taps: int = 0
     scraper: inv.Scraper = field(init=False)
 
@@ -1077,8 +1275,13 @@ class Writer:
             hdr = memory_header(hit) or {}
             if hdr.get("plan") and not plan_allows(self.idol_plan, hdr["plan"]):
                 raise Stop(f"plan guard: memory #{m['idx']} reads {hdr['plan']}のみ, the idol is {self.idol_plan}")
-            if not plan_allows(self.idol_plan, m.get("plan")):
-                raise Stop(f"plan guard: memory #{m['idx']} is {m.get('plan')}, the idol is {self.idol_plan}")
+            m_plan = infer_memory_plan(m, master_dir=self.master_dir)
+            if not plan_allows(self.idol_plan, m_plan):
+                raise Stop(f"plan guard: memory #{m['idx']} is {m_plan}, the idol is {self.idol_plan}")
+            pc_plan = memory_produce_card_plan(m, master_dir=self.master_dir)
+            if pc_plan and not plan_allows(self.idol_plan, pc_plan):
+                raise Stop(f"plan guard: memory #{m['idx']} produce card {memory_card(m).get('name')} is {pc_plan}, "
+                           f"the idol is {self.idol_plan}")
             _, confirm = picker_footer_buttons(hit)
             if confirm is None:
                 raise Stop("no 決定 on the memory picker")
@@ -1105,7 +1308,8 @@ class Writer:
             if str(c["name"]).rstrip("+＋") == base and up == hdr["upgraded"]:
                 if hdr.get("phase") and m.get("phase") and hdr["phase"] != m["phase"]:
                     continue
-                if hdr.get("plan") and m.get("plan") and hdr["plan"] != m["plan"]:
+                m_plan = infer_memory_plan(m, master_dir=self.master_dir)
+                if hdr.get("plan") and hdr["plan"] != FREE and m_plan and hdr["plan"] != m_plan:
                     continue
                 cands.append(m)
         if len(cands) <= 1:

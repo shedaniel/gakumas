@@ -12481,8 +12481,9 @@ async def _slot20_hook(
             f"no loadout winner at {path}: run `produce_sim --search-loadout --out {path}` "
             "(docs/setup.md, Loadout search), or pass loadout=keep"
         )
-    winner = slot20.load_winner(path, data_dir / "inventory")
-    problems = slot20.plan_problems(winner, state.plan)
+    master_dir = data_dir / "master"
+    winner = slot20.load_winner(path, data_dir / "inventory", master_dir=master_dir)
+    problems = slot20.plan_problems(winner, state.plan, master_dir=master_dir)
     if winner.idol and state.idol and _norm_idol_text(winner.idol) != _norm_idol_text(state.idol):
         problems.append(f"the loadout is for {winner.idol}, this run is {state.idol}")
     if problems:
@@ -12500,7 +12501,7 @@ async def _slot20_hook(
         state.slot20_done[step] = True
         return "slot20_dry_run"
     await r.step(f"writing preset 20 {step} from {path.name}: {', '.join(names)}")
-    w = slot20.Writer(r, guard, state.plan, log_step=say)
+    w = slot20.Writer(r, guard, state.plan, log_step=say, master_dir=master_dir)
     if is_mem:
         inv_mems = json.loads((data_dir / "inventory" / "memories.json").read_text())["memories"]
         await w.write_memories(

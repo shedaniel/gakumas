@@ -685,3 +685,305 @@ def test_open_slot_fails_immediately_on_wrong_preset_and_after_timeout_on_nothin
         asyncio.run(w_blank._open_slot(blank, grid, 0, "memory", lambda sc: True))
     assert r_blank.reads >= 1 and r_blank.taps == 0
 
+
+# ── memory plan inference & strict plan guard (Wave 22D parity with Rust resolve_memory) ──
+
+def _write_synthetic_master(tmp: Path) -> Path:
+    mdir = tmp / "master"
+    mdir.mkdir(parents=True, exist_ok=True)
+    (mdir / "produce_hajime_legend.json").write_text(json.dumps({
+        "idols": {
+            "i_card-fktn-1-001": {
+                "id": "i_card-fktn-1-001", "full_name": "藤田ことね【初声】", "plan": "センス",
+                "signature_card_id": "p_card-01-ido-1_001", "signature_card_name": "初声ダミー",
+            },
+            "i_card-fktn-3-000": {
+                "id": "i_card-fktn-3-000", "full_name": "藤田ことね【世界一可愛い私】", "plan": "ロジック",
+                "signature_card_id": "p_card-02-ido-3_015", "signature_card_name": "よそ見はダメ♪",
+            },
+            "i_card-kllj-1-001": {
+                "id": "i_card-kllj-1-001", "full_name": "葛城リーリヤ【初心】", "plan": "センス",
+                "signature_card_id": "p_card-01-ido-1_002", "signature_card_name": "初心ダミー",
+            },
+            "i_card-kllj-3-000": {
+                "id": "i_card-kllj-3-000", "full_name": "葛城リーリヤ【白線】", "plan": "ロジック",
+                "signature_card_id": "p_card-02-ido-3_019", "signature_card_name": "もう怖くないから",
+            },
+            "i_card-hume-1-001": {
+                "id": "i_card-hume-1-001", "full_name": "花海佑芽【初陣】", "plan": "センス",
+                "signature_card_id": "p_card-01-ido-1_003", "signature_card_name": "初陣ダミー",
+            },
+            "i_card-hume-2-000": {
+                "id": "i_card-hume-2-000", "full_name": "花海佑芽【The Rolling Riceball】", "plan": "ロジック",
+                "signature_card_id": "p_card-02-ido-2_083", "signature_card_name": "打倒お姉ちゃん",
+            },
+            "i_card-hkne-3-000": {
+                "id": "i_card-hkne-3-000", "full_name": "倉本千奈【Wonder Scale】", "plan": "センス",
+                "signature_card_id": "p_card-01-ido-3_011", "signature_card_name": "センス固有",
+            },
+            "i_card-shro-3-022": {
+                "id": "i_card-shro-3-022", "full_name": "篠澤広【め】", "plan": "アノマリー",
+                "signature_card_id": "p_card-03-ido-3_099", "signature_card_name": "アノマリー固有",
+            },
+        }
+    }))
+    (mdir / "cards.json").write_text(json.dumps([
+        {"id": "p_card-02-act-3_050", "name": "輝くキミへ", "upgrade": 0, "plan": "ロジック"},
+        {"id": "p_card-02-men-3_002", "name": "私がスター", "upgrade": 0, "plan": "ロジック"},
+        {"id": "p_card-02-men-3_042", "name": "虹色ドリーマー", "upgrade": 0, "plan": "ロジック"},
+        {"id": "p_card-00-men-3_005", "name": "仕切り直し", "upgrade": 0, "plan": "フリー"},
+        {"id": "p_card-02-act-3_039", "name": "届いて！", "upgrade": 0, "plan": "ロジック"},
+        {"id": "p_card-01-men-3_011", "name": "国民的アイドル", "upgrade": 0, "plan": "センス"},
+        {"id": "p_card-01-men-3_020", "name": "無自覚チャーム", "upgrade": 0, "plan": "センス"},
+        {"id": "p_card-03-men-2_010", "name": "忍耐力", "upgrade": 0, "plan": "アノマリー"},
+    ]))
+    return mdir
+
+
+def test_mis_tagged_portrait_fallback_logic_memories_pass_plan_guard(tmp_path):
+    mdir = _write_synthetic_master(tmp_path)
+    inv_dir = tmp_path / "inventory"
+    inv_dir.mkdir()
+    (inv_dir / "supports.json").write_text(json.dumps({"supports": [
+        {"id": "s_card-3-0007", "name": "まるで王子様みたいな", "plan": "フリー", "level": 40},
+        {"id": "s_card-3-0026", "name": "もうっ！　冷たいよ！", "plan": "ロジック", "level": 40},
+    ]}))
+    # All 4 memories have stale default-R portrait fallback `plan: "センス"` in memories.json,
+    # matching Live Run #4 (#35, #38, #116, #121).
+    (inv_dir / "memories.json").write_text(json.dumps({"memories": [
+        {
+            "idx": 35, "idol_card_id": "i_card-fktn-1-001", "idol_name": "藤田ことね【初声】", "plan": "センス",
+            "cards": [
+                {"id": "p_card-02-act-3_050", "name": "輝くキミへ+", "upgraded": True, "produce": True},
+                {"id": "p_card-02-ido-3_015", "name": "よそ見はダメ♪+", "upgraded": True},
+            ],
+        },
+        {
+            "idx": 38, "idol_card_id": "i_card-fktn-1-001", "idol_name": "藤田ことね【初声】", "plan": "センス",
+            "cards": [
+                {"id": "p_card-02-men-3_002", "name": "私がスター", "upgraded": False, "produce": True},
+                {"id": "p_card-02-ido-3_015", "name": "よそ見はダメ♪+", "upgraded": True},
+            ],
+        },
+        {
+            "idx": 116, "idol_card_id": "i_card-kllj-1-001", "idol_name": "葛城リーリヤ【初心】", "plan": "センス",
+            "cards": [
+                {"id": "p_card-02-men-3_042", "name": "虹色ドリーマー", "upgraded": False, "produce": True},
+                {"id": "p_card-02-ido-3_019", "name": "もう怖くないから+", "upgraded": True},
+            ],
+        },
+        {
+            "idx": 121, "idol_card_id": "i_card-hume-1-001", "idol_name": "花海佑芽【初陣】", "plan": "センス",
+            "cards": [
+                {"id": "p_card-00-men-3_005", "name": "仕切り直し+", "upgraded": True, "produce": True},
+                {"id": "p_card-02-ido-2_083", "name": "打倒お姉ちゃん+", "upgraded": True},
+            ],
+        },
+        # No signature card, unanimous Logic exclusive card overrides wrong Anomaly portrait fallback.
+        {
+            "idx": 52, "idol_card_id": "i_card-shro-3-022", "idol_name": "篠澤広【め】", "plan": "アノマリー",
+            "cards": [
+                {"id": "p_card-00-men-3_005", "name": "仕切り直し+", "upgraded": True},
+                {"id": "p_card-02-act-3_039", "name": "届いて！+", "upgraded": True, "produce": True},
+            ],
+        },
+    ]}))
+    rep = tmp_path / "loadout_hakusen.json"
+    rep.write_text(json.dumps({
+        "idol": "葛城リーリヤ【白線】",
+        "plan": "ロジック",
+        "preset_slot": 20,
+        "supports": [{"id": "s_card-3-0007"}, {"id": "s_card-3-0026"}],
+        "memories": [
+            {"idx": 35, "plan": "ロジック"},
+            {"idx": 38, "plan": "ロジック"},
+            {"idx": 116, "plan": "ロジック"},
+            {"idx": 121, "plan": "ロジック"},
+        ],
+    }))
+    w = z.load_winner(rep, inv_dir, master_dir=mdir)
+    assert [m["plan"] for m in w.memories] == ["ロジック", "ロジック", "ロジック", "ロジック"]
+    assert z.plan_problems(w, "ロジック", master_dir=mdir) == []
+
+    # Unanimous plan-exclusive card fallback (no signature card) also resolves to ロジック.
+    rep2 = tmp_path / "loadout_cards_only.json"
+    rep2.write_text(json.dumps({
+        "idol": "葛城リーリヤ【白線】", "plan": "ロジック",
+        "supports": [{"id": "s_card-3-0007"}],
+        "memories": [{"idx": 52, "plan": "ロジック"}],
+    }))
+    w2 = z.load_winner(rep2, inv_dir, master_dir=mdir)
+    assert w2.memories[0]["plan"] == "ロジック"
+    assert z.plan_problems(w2, "ロジック", master_dir=mdir) == []
+
+
+def test_true_sense_and_anomaly_memories_still_refused_for_logic(tmp_path):
+    mdir = _write_synthetic_master(tmp_path)
+    inv_dir = tmp_path / "inventory"
+    inv_dir.mkdir()
+    (inv_dir / "supports.json").write_text(json.dumps({"supports": [
+        {"id": "s_card-3-0007", "name": "まるで王子様みたいな", "plan": "フリー", "level": 40},
+    ]}))
+    (inv_dir / "memories.json").write_text(json.dumps({"memories": [
+        {
+            "idx": 21, "idol_card_id": "i_card-hkne-3-000", "idol_name": "倉本千奈【Wonder Scale】", "plan": "センス",
+            "cards": [
+                {"id": "p_card-01-men-3_011", "name": "国民的アイドル+", "upgraded": True, "produce": True},
+                {"id": "p_card-01-ido-3_011", "name": "センス固有+", "upgraded": True},
+            ],
+        },
+        {
+            "idx": 22, "idol_card_id": "i_card-kllj-3-000", "idol_name": "葛城リーリヤ【白線】", "plan": "ロジック",
+            "cards": [
+                {"id": "p_card-01-men-3_020", "name": "無自覚チャーム+", "upgraded": True, "produce": True},
+            ],
+        },
+        {
+            "idx": 23, "idol_card_id": "i_card-shro-3-022", "idol_name": "篠澤広【め】", "plan": "アノマリー",
+            "cards": [
+                {"id": "p_card-03-men-2_010", "name": "忍耐力+", "upgraded": True, "produce": True},
+                {"id": "p_card-03-ido-3_099", "name": "アノマリー固有+", "upgraded": True},
+            ],
+        },
+    ]}))
+    # Even if a loadout report claims plan="ロジック", real センス / アノマリー memories MUST be refused.
+    rep = tmp_path / "bad_loadout.json"
+    rep.write_text(json.dumps({
+        "idol": "葛城リーリヤ【白線】",
+        "plan": "ロジック",
+        "supports": [{"id": "s_card-3-0007"}],
+        "memories": [
+            {"idx": 21, "plan": "ロジック"},
+            {"idx": 22, "plan": "ロジック"},
+            {"idx": 23, "plan": "ロジック"},
+        ],
+    }))
+    w = z.load_winner(rep, inv_dir, master_dir=mdir)
+    probs = z.plan_problems(w, "ロジック", master_dir=mdir)
+    assert any("memory #21" in p and "センス" in p for p in probs)
+    assert any("memory #22" in p and "センス" in p for p in probs)
+    assert any("memory #23" in p and "アノマリー" in p for p in probs)
+
+
+def test_live_hakusen_memories_resolve_to_logic_when_data_present():
+    data_dir = Path("/media/gakumas/data")
+    loadout_path = data_dir / "produce" / "loadout_hakusen.json"
+    inv_dir = data_dir / "inventory"
+    master_dir = data_dir / "master"
+    if not (loadout_path.is_file() and (inv_dir / "memories.json").is_file() and (master_dir / "cards.json").is_file()):
+        pytest.skip("live /media/gakumas/data not present")
+    w = z.load_winner(loadout_path, inv_dir, master_dir=master_dir)
+    assert [m["idx"] for m in w.memories] == [35, 38, 116, 121]
+    assert [m["plan"] for m in w.memories] == ["ロジック", "ロジック", "ロジック", "ロジック"]
+    assert z.plan_problems(w, "ロジック", master_dir=master_dir) == []
+
+
+def test_identify_memory_uses_inferred_plan_and_allows_free_header(tmp_path):
+    mdir = _write_synthetic_master(tmp_path)
+    inv_mems = [
+        {
+            "idx": 35, "idol_card_id": "i_card-fktn-1-001", "plan": "センス", "phase": "EndAuditionMid",
+            "cards": [
+                {"id": "p_card-02-act-3_050", "name": "輝くキミへ+", "upgraded": True, "produce": True},
+                {"id": "p_card-02-ido-3_015", "name": "よそ見はダメ♪+", "upgraded": True},
+            ],
+        },
+        {
+            "idx": 121, "idol_card_id": "i_card-hume-1-001", "plan": "センス", "phase": "EndAuditionMid",
+            "cards": [
+                {"id": "p_card-00-men-3_005", "name": "仕切り直し+", "upgraded": True, "produce": True},
+                {"id": "p_card-02-ido-2_083", "name": "打倒お姉ちゃん+", "upgraded": True},
+            ],
+        },
+    ]
+    w = z.Writer(SimpleNamespace(), ProduceGuard(), "ロジック", master_dir=mdir)
+    # Header reading ロジックのみ matches #35 despite stale scraped plan="センス".
+    hdr_35 = {
+        "ts": 1.0,
+        "elements": [
+            {"kind": "text", "text": "獲得可能スキルカード", "box": [0.05, 0.20, 0.35, 0.03]},
+            {"kind": "text", "text": "中間試験後に獲得", "box": [0.42, 0.20, 0.30, 0.03]},
+            {"kind": "text", "text": "輝くキミへ+", "box": [0.05, 0.24, 0.30, 0.03]},
+            {"kind": "text", "text": "ロジックのみ", "box": [0.05, 0.28, 0.20, 0.03]},
+        ],
+    }
+    assert asyncio.run(w._identify_memory(hdr_35, inv_mems, lambda t: {"name": t})) == 35
+    # Header reading プラン制限なし (フリー) matches #121 (仕切り直し+, plan=ロジック).
+    hdr_121 = {
+        "ts": 2.0,
+        "elements": [
+            {"kind": "text", "text": "獲得可能スキルカード", "box": [0.05, 0.20, 0.35, 0.03]},
+            {"kind": "text", "text": "中間試験後に獲得", "box": [0.42, 0.20, 0.30, 0.03]},
+            {"kind": "text", "text": "仕切り直し+", "box": [0.05, 0.24, 0.30, 0.03]},
+            {"kind": "text", "text": "プラン制限なし", "box": [0.05, 0.28, 0.25, 0.03]},
+        ],
+    }
+    assert asyncio.run(w._identify_memory(hdr_121, inv_mems, lambda t: {"name": t})) == 121
+
+
+def test_produce_play_starts_cleanly_when_already_parked_on_step2_support_20(tmp_path):
+    mdir = _write_synthetic_master(tmp_path)
+    inv_dir = tmp_path / "inventory"
+    inv_dir.mkdir()
+    (inv_dir / "supports.json").write_text(json.dumps({"supports": [
+        {"id": "s_card-3-0007", "name": "まるで王子様みたいな", "plan": "フリー", "level": 40},
+        {"id": "s_card-3-0026", "name": "もうっ！　冷たいよ！", "plan": "ロジック", "level": 40},
+    ]}))
+    (inv_dir / "memories.json").write_text(json.dumps({"memories": [
+        {
+            "idx": 35, "idol_card_id": "i_card-fktn-1-001", "idol_name": "藤田ことね【初声】", "plan": "センス",
+            "cards": [
+                {"id": "p_card-02-act-3_050", "name": "輝くキミへ+", "upgraded": True, "produce": True},
+                {"id": "p_card-02-ido-3_015", "name": "よそ見はダメ♪+", "upgraded": True},
+            ],
+        },
+    ]}))
+    loadout_path = tmp_path / "produce" / "loadout_hakusen.json"
+    loadout_path.parent.mkdir(parents=True, exist_ok=True)
+    loadout_path.write_text(json.dumps({
+        "idol": "葛城リーリヤ【白線】",
+        "plan": "ロジック",
+        "preset_slot": 20,
+        "supports": [{"id": "s_card-3-0007"}, {"id": "s_card-3-0026"}],
+        "memories": [{"idx": 35, "plan": "ロジック"}],
+    }))
+    step2 = scene("step2-support-20", ts=10.0)
+    steps: list[str] = []
+
+    class ParkedRun:
+        def __init__(self):
+            self.args = {
+                "dry_run": "1",
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": "葛城リーリヤ【白線】",
+                "plan": "ロジック",
+                "loadout": str(loadout_path),
+                "max_steps": "2",
+            }
+            self.service = SimpleNamespace(
+                cfg=SimpleNamespace(data=tmp_path),
+                scene_raw=step2,
+                publish=lambda *a, **k: None,
+            )
+            self.ts = 10.0
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            self.ts += 1.0
+            s = {**step2, "ts": self.ts}
+            self.service.scene_raw = s
+            return View.parse(s)
+
+        async def step(self, text, kind="info"):
+            steps.append(str(text))
+
+        async def tap(self, *a, **k):
+            raise AssertionError("dry_run must not tap")
+
+    r = ParkedRun()
+    summary = asyncio.run(produce.produce_play(r))
+    assert "plan guard refused" not in summary
+    assert any("would equip Challenge P-items" in s for s in steps)
+    assert any("would write preset 20 step2_support" in s for s in steps)
+
+
