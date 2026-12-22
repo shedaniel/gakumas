@@ -79,11 +79,19 @@ async def steady_exam(r, names, previous=None):
                 and hud.get("score") is None and hud.get("frame") is not None):
             raw = await asyncio.to_thread(r.service.reader,hud["frame"])
             hud["score"] = full_score(hud["frame"], View.parse({**raw,"ts":captured}))
-        if (hud.get("turns_left") and hud.get("skip") and hud.get("hand") and not hud.get("select")
+        if (hud.get("turns_left") and hud.get("skip") and not hud.get("select")
                 and hud.get("hp") is not None and hud.get("score") is not None):
-            if not previous or (all(hud[k] == previous[k] for k in ("turns_left", "hp", "score"))
+            hand_ready = bool(hud.get("hand"))
+            if not hand_ready:
+                hand_ready = bool(hud.get("empty_hand")) or (
+                    r is not None and await road.empty_hand(r, frame=hud.get("frame"))
+                )
+                if hand_ready:
+                    hud["empty_hand"] = True
+            if hand_ready and (
+                    not previous or (all(hud[k] == previous[k] for k in ("turns_left", "hp", "score"))
                     and [resolve.card_key(n) for n, _ in hud["hand"]]
-                    == [resolve.card_key(n) for n, _ in previous["hand"]]):
+                    == [resolve.card_key(n) for n, _ in previous["hand"]])):
                 return hud
         await asyncio.sleep(.33 if previous else .16)
     keys = ("turns_left", "hp", "score", "hand", "select", "skip")

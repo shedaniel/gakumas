@@ -3555,8 +3555,8 @@ def battle_over(v: View) -> bool:
     return lesson_over(v)
 
 
-async def empty_hand(r: Run) -> bool:
-    f = await r.frame()
+async def empty_hand(r: Run, *, frame=None) -> bool:
+    f = frame if frame is not None else await r.frame()
     with clock(r).span("ocr"):
         scene = await asyncio.to_thread(_read_ocr_only, r.service.reader, f)
     return any("手札" in norm(e.get("text") or "") and "0枚" in norm(e["text"]) for e in scene["elements"])
@@ -5698,7 +5698,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
                 # Still before input. Never use a slot from the preceding animation.
                 return withheld(f"battle changed after search ({changed or ['hand']})", stale=True)
             raise Failed(f"{name}: battle changed or incomplete after search")
-        if not current.get("hand"):
+        if expected_hand and not current.get("hand"):
             if attempt < 2:
                 await nap(r, .15)
                 continue
@@ -6000,7 +6000,8 @@ async def play_battle(
     CATALOGUE[:] = catalogue
     zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
-    hud = await wait_ready(r, catalogue)
+    resuming_exam = bool(getattr(r, "verified_exam", None))
+    hud = await wait_ready(r, catalogue, allow_empty=resuming_exam)
     opening_hud = hud
     if getattr(r, "road_inventory", None) and hud and hud.get("frame") is not None:
         icons, full = battle_drink_read(hud, hud, r.service.cfg.data / "zukan")
@@ -6128,7 +6129,7 @@ async def play_battle(
     if is_lesson:
         r.road_lesson["perfect_score"] = perfect_score
     if verified_drinks is None:
-        hud = piles.pop("verified_hud", None) or await wait_ready(r, names)
+        hud = piles.pop("verified_hud", None) or await wait_ready(r, names, allow_empty=resuming_exam)
     tapped_after_setup_hud = getattr(r, "tapped_at", 0) or 0
     if drinks is not None:
         if verified_drinks is not None:
@@ -6451,7 +6452,7 @@ async def play_battle(
     status_turn, status_reads, status_skips = now, 1, 0
     low_reads = 0  # HUD score reads in a row below the mirror's
     fresh = True
-    played = False  # a card already played this turn: only then can the hand really be empty
+    played = bool(is_resumed and not hud.get("hand"))  # a card already played this turn: only then can the hand really be empty
     play_idx = 0  # 0-based play index within the current turn (for scripted multi-play turns)
     fresh_status = True  # `st` was read this turn (for the trace)
     misses = 0  # rounds of taps in a row that did not land

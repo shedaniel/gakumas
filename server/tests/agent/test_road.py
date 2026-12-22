@@ -5360,3 +5360,85 @@ def test_reconsider_exam_lift_dismisses_late_selected_hand(monkeypatch):
     assert outcome == "exclude"
     assert deselects == 1
     assert obs_calls == 2
+
+
+def test_play_ranked_drink_allows_empty_hand_when_expected_empty(monkeypatch):
+    """Drinking 初星スペシャル青汁 with an empty hand succeeds when expected_hand is empty,
+    while non-empty expected_hand vs empty current hand still withholds as stale."""
+    import asyncio
+    import time
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+    from gk.agent.scene import View
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    icons = [
+        (0, "初星スペシャル青汁", (44, 900)),
+        (1, "初星ホエイプロテイン", (110, 900)),
+    ]
+    hud_empty = dict(
+        turns_left=12, hp=41, genki=4, score=200, type="vi",
+        skip=True, select=False, hand=[], frame=frame,
+    )
+
+    async def fake_scene(*_a, **_kw):
+        return View([], time.time())
+
+    # 1. Expected empty hand + observed empty hand: drink succeeds on first attempt.
+    m_empty = road.Mirror(
+        ["止められない想い+", "星屑センセーション", "究極スマイル"],
+        [20.0] * 12,
+        41,
+        road.load_cards(),
+        drinks=["初星スペシャル青汁", "初星ホエイプロテイン"],
+    )
+    m_empty.sync_hand([])
+    a = sim.drink_action(0)
+    confirm = AsyncMock(return_value=True)
+    reconcile = AsyncMock()
+    reads_empty = AsyncMock(return_value=hud_empty)
+    monkeypatch.setattr(road, "read_hud", reads_empty)
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "use_drink", confirm)
+    monkeypatch.setattr(road, "reconcile_drink", reconcile)
+    monkeypatch.setattr(road, "read_battle_drinks", lambda source, **kw: icons)
+    monkeypatch.setattr(road, "drink_screen_coord", lambda drinks, slot, live_drinks=None: (slot, (44, 900)))
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+
+    r_ok = SimpleNamespace(
+        road_produce=True,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=Path("."))),
+        _scene=fake_scene,
+    )
+    assert asyncio.run(road.play_ranked_drink(r_ok, m_empty, a, {a: (1.0, 1)}, hud_empty, [], None)) is True
+    assert reads_empty.await_count == 1
+    assert confirm.await_count == 1
+    assert reconcile.await_count == 1
+    assert r_ok.road_drink_state == "confirmed"
+    assert r_ok.road_drink_refusal is None
+
+    # 2. Expected non-empty hand + observed empty hand: still retries 3x and withholds as stale.
+    m_nonempty = road.Mirror(
+        ["止められない想い+", "星屑センセーション", "究極スマイル"],
+        [20.0] * 12,
+        41,
+        road.load_cards(),
+        drinks=["初星スペシャル青汁", "初星ホエイプロテイン"],
+    )
+    m_nonempty.sync_hand(["止められない想い+"])
+    hud_nonempty = {**hud_empty, "hand": [("止められない想い+", 271.0)]}
+    confirm.reset_mock()
+    reads_stale = AsyncMock(return_value=hud_empty)
+    monkeypatch.setattr(road, "read_hud", reads_stale)
+    r_stale = SimpleNamespace(
+        road_produce=True,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=Path("."))),
+        _scene=fake_scene,
+    )
+    assert asyncio.run(road.play_ranked_drink(r_stale, m_nonempty, a, {a: (1.0, 1)}, hud_nonempty, [], None)) is False
+    assert reads_stale.await_count == 3
+    assert r_stale.road_drink_stale is True
+    assert r_stale.road_drink_refusal == "battle changed after search (['hand'])"
+    confirm.assert_not_awaited()

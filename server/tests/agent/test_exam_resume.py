@@ -392,3 +392,37 @@ def test_resume_exam_deselects_lifted_double_plus_preview_on_entry(monkeypatch, 
     assert r.verified_exam[0] == "final"
     assert state.week == 18 and state.stamina == 5
     assert result.ts == 13.0
+
+
+def test_steady_exam_accepts_verified_empty_hand(monkeypatch):
+    """steady_exam accepts an empty hand only when empty_hand confirms 手札のスキルカードが0枚です."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+    from gk.agent import road
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    empty_hud = dict(turns_left=12, hp=41, score=200, hand=[], select=False, skip=True, frame=frame)
+    r = SimpleNamespace(tapped_at=0.0)
+
+    # 1. Verified empty hand passes both initial read and post-schedule re-read.
+    empty_check = AsyncMock(return_value=True)
+    monkeypatch.setattr(road, "empty_hand", empty_check)
+    monkeypatch.setattr(road, "read_hud", AsyncMock(side_effect=[dict(empty_hud), dict(empty_hud)]))
+    monkeypatch.setattr(exam_resume.asyncio, "sleep", AsyncMock())
+
+    first = asyncio.run(exam_resume.steady_exam(r, []))
+    assert first["hand"] == [] and first["empty_hand"] is True
+    second = asyncio.run(exam_resume.steady_exam(r, [], first))
+    assert second["hand"] == [] and second["empty_hand"] is True
+    assert empty_check.await_count == 2
+
+    # 2. Transient empty hand (empty_hand=False) is NOT accepted; keeps polling until cards appear.
+    nonempty_hud = dict(empty_hud, hand=[("止められない想い+", 271.0)])
+    monkeypatch.setattr(road, "empty_hand", AsyncMock(return_value=False))
+    reads = AsyncMock(side_effect=[dict(empty_hud), dict(nonempty_hud)])
+    monkeypatch.setattr(road, "read_hud", reads)
+    got = asyncio.run(exam_resume.steady_exam(r, []))
+    assert got["hand"] == [("止められない想い+", 271.0)]
+    assert reads.await_count == 2
