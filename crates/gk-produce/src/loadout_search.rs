@@ -19,8 +19,9 @@ use gk_exam::{DistillModel, quantile_sorted};
 use serde::{Deserialize, Serialize};
 
 use crate::loadout::{
-    Inventory, LoadoutCatalogs, LoadoutSpec, MEMORY_SLOTS, OWN_SUPPORT_SLOTS, OwnedMemory,
-    OwnedSupport, build_loadout, plan_allows, resolve_memory, resolve_support,
+    AccountBonus, Inventory, LoadoutCatalogs, LoadoutSpec, MEMORY_SLOTS, OWN_SUPPORT_SLOTS,
+    OwnedMemory, OwnedSupport, build_loadout_with_account, plan_allows,
+    resolve_memory, resolve_support,
 };
 use crate::pick::ProduceError;
 use crate::sim::{ProduceRunResult, ProduceSimConfig, ProduceSimEnv, SupportLoadout, simulate_produce_run};
@@ -56,6 +57,8 @@ pub struct SearchOptions {
     pub search_deals: usize,
     /// Optional rental support card (the game's sixth, rental-only slot), always equipped.
     pub rental: Option<OwnedSupport>,
+    /// Account-wide / idol-training bonuses applied to every candidate loadout.
+    pub account_bonus: AccountBonus,
 }
 
 impl Default for SearchOptions {
@@ -73,6 +76,7 @@ impl Default for SearchOptions {
             workers: 0,
             search_deals: 2,
             rental: None,
+            account_bonus: AccountBonus::default(),
         }
     }
 }
@@ -255,8 +259,21 @@ impl Candidates {
         indices: &[u32],
         rental: Option<&OwnedSupport>,
     ) -> Result<SupportLoadout, ProduceError> {
+        self.comparison_loadout_with_account(cats, plan, ids, indices, rental, AccountBonus::default())
+    }
+
+    /// Build a saved formation with an explicit [`AccountBonus`].
+    pub fn comparison_loadout_with_account(
+        &self,
+        cats: &LoadoutCatalogs,
+        plan: &str,
+        ids: &[String],
+        indices: &[u32],
+        rental: Option<&OwnedSupport>,
+        account: AccountBonus,
+    ) -> Result<SupportLoadout, ProduceError> {
         let combo = formation_indices(self, (ids, indices))?;
-        build_loadout(cats, &self.spec(&combo, rental), plan)
+        build_loadout_with_account(cats, &self.spec(&combo, rental), plan, account)
     }
 }
 
@@ -466,7 +483,12 @@ impl<'a> Search<'a> {
         if let Some(l) = self.loadouts.get(c) {
             return Ok(l.clone());
         }
-        let l = Arc::new(build_loadout(self.cats, &self.spec(c), &self.plan)?);
+        let l = Arc::new(build_loadout_with_account(
+            self.cats,
+            &self.spec(c),
+            &self.plan,
+            self.opts.account_bonus,
+        )?);
         self.loadouts.insert(c.clone(), l.clone());
         Ok(l)
     }
@@ -1111,7 +1133,12 @@ pub fn noise_study(
     let combo = formation_indices(&cands, base_spec)?;
     let sup = &combo.sup;
     let build = |combo: &Combo| {
-        build_loadout(cats, &cands.spec(combo, opts.rental.as_ref()), &info.plan)
+        build_loadout_with_account(
+            cats,
+            &cands.spec(combo, opts.rental.as_ref()),
+            &info.plan,
+            opts.account_bonus,
+        )
     };
     let base_lo = build(&combo)?;
     let mut variants: Vec<(String, SupportLoadout)> = Vec::new();

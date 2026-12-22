@@ -4801,9 +4801,9 @@ fn initial_state<'a>(
             source: "start".to_string(),
         })
         .collect();
-    // Recorded starts acquire the memory before the opening drink. Apply
-    // support and challenge triggers in sequence on the initialized state.
-    let acquire_opening = config.opening_deck.is_some() && !config.legacy_mechanics;
+    // Acquire opening memory cards before the opening drink so support CardGet
+    // triggers and challenge card-acquisition counters match live W1 state.
+    let acquire_opening = !config.legacy_mechanics;
     for mc in support.memory_cards.iter().filter(|_| !acquire_opening) {
         if env.cards.contains_key(mc) {
             deck = add_card_to_deck(&deck, mc, &env.cards, &BTreeMap::new());
@@ -4935,7 +4935,10 @@ fn initial_state<'a>(
     if acquire_opening {
         for mc in &support.memory_cards {
             if !env.cards.contains_key(mc) {
-                return Err(ProduceError::InvalidConfig(format!("unknown memory card {mc}")));
+                if config.opening_deck.is_some() {
+                    return Err(ProduceError::InvalidConfig(format!("unknown memory card {mc}")));
+                }
+                continue;
             }
             sim.acquire_card_from(mc, "memory");
         }
@@ -6021,6 +6024,212 @@ mod offer_tests {
         custom_sim.week_params.stat_plan_final_k = 1234.5;
         let p3 = custom_sim.calibrated_week_params(12);
         assert_eq!(p3.stat_plan_final_k, 1234.5);
+    }
+
+    #[test]
+    fn wave21a_hakusen_exact_w1_opening_state() {
+        let Some(env) = load_env() else { return };
+        let cats = env.catalogs.as_ref().expect("catalogs");
+        let rental = crate::loadout::parse_rental_support(cats, "s_card-3-0099:60:4").unwrap();
+        let loadout_path = Path::new("/media/gakumas/data/produce/loadout_hakusen.json");
+        let support = if loadout_path.is_file() {
+            crate::loadout::load_saved_loadout(
+                loadout_path,
+                cats,
+                "ロジック",
+                Some(&rental),
+                crate::loadout::AccountBonus::live_default(),
+            )
+            .unwrap()
+        } else {
+            // Portable fallback fixture matching loadout_hakusen.json when /media is absent.
+            let inv_supports = [
+                "s_card-3-0007",
+                "s_card-3-0025",
+                "s_card-3-0026",
+                "s_card-3-0038",
+                "s_card-3-0092",
+            ];
+            let mut supports: Vec<_> = inv_supports
+                .iter()
+                .map(|id| {
+                    crate::loadout::resolve_support(
+                        cats,
+                        &crate::loadout::InvSupport {
+                            id: Some((*id).into()),
+                            level: Some(40),
+                            limit_break: Some(0),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+                })
+                .collect();
+            supports.push(rental);
+            let mem = |idx, card: &str, abs: &[&str]| crate::loadout::OwnedMemory {
+                idx,
+                idol_card_id: None,
+                idol_name: None,
+                plan: "ロジック".into(),
+                rank: None,
+                card: Some(crate::loadout::MemoryCard {
+                    id: None,
+                    name: card.into(),
+                    custom_picks: vec![],
+                    custom_labels: vec![],
+                    after_midterm: false,
+                }),
+                abilities: abs.iter().map(|s| (*s).into()).collect(),
+                ability_texts: vec![],
+                notes: vec![],
+            };
+            let spec = crate::loadout::LoadoutSpec {
+                supports,
+                memories: vec![
+                    mem(44, "手拍子+", &[
+                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-visual_growth_rate_addition-02-001",
+                        "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-01-001",
+                    ]),
+                    mem(67, "ゆるふわおしゃべり", &[
+                        "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-dance_growth_rate_addition-02-001",
+                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-visual_growth_rate_addition-02-001",
+                        "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-produce_point_addition_disable_trigger-01-001",
+                    ]),
+                    mem(169, "みんな大好き+", &[
+                        "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+                        "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
+                    ]),
+                    mem(171, "オトメゴコロ+", &[
+                        "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+                        "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
+                    ]),
+                ],
+            };
+            crate::loadout::build_loadout(cats, &spec, "ロジック").unwrap()
+        };
+
+        let cfg = ProduceSimConfig {
+            idol: "葛城リーリヤ【白線】".into(),
+            support: Some(support),
+            start_choice: StartChoice::BoostExtract,
+            ..ProduceSimConfig::default()
+        };
+        let sim = initial_state(&env, &cfg, None, 42).unwrap();
+        let growth = [
+            sim.info.growth_rate_permil.vo as f64 / 10.0 + sim.support.para_bonus_pct.vo,
+            sim.info.growth_rate_permil.da as f64 / 10.0 + sim.support.para_bonus_pct.da,
+            sim.info.growth_rate_permil.vi as f64 / 10.0 + sim.support.para_bonus_pct.vi,
+        ];
+        assert_eq!(sim.stats, [110, 192, 257], "exact W1 Vo/Da/Vi including +8 Vi from opening memory CardGet");
+        assert!((growth[0] - 18.0).abs() < 1e-9, "Vo growth {}", growth[0]);
+        assert!((growth[1] - 22.1).abs() < 1e-9, "Da growth {}", growth[1]);
+        assert!((growth[2] - 35.2).abs() < 1e-9, "Vi growth {}", growth[2]);
+        assert_eq!((sim.stamina, sim.max_stamina), (45, 45));
+        assert_eq!(sim.p_points, 80);
+        assert_eq!(sim.triggers.cards_acquired, 4);
+        assert_eq!(sim.triggers.every3, 1);
+    }
+
+    #[test]
+    fn opening_memory_triggers_fire_without_double_count() {
+        let Some(env) = load_env() else { return };
+        let cats = env.catalogs.as_ref().expect("catalogs");
+        let s_active = crate::loadout::resolve_support(
+            cats,
+            &crate::loadout::InvSupport {
+                id: Some("s_card-3-0025".into()),
+                level: Some(40),
+                limit_break: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let s_mental = crate::loadout::resolve_support(
+            cats,
+            &crate::loadout::InvSupport {
+                id: Some("s_card-3-0007".into()),
+                level: Some(40),
+                limit_break: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mem = |idx, card: &str| crate::loadout::OwnedMemory {
+            idx,
+            idol_card_id: None,
+            idol_name: None,
+            plan: "ロジック".into(),
+            rank: None,
+            card: Some(crate::loadout::MemoryCard {
+                id: None,
+                name: card.into(),
+                custom_picks: vec![],
+                custom_labels: vec![],
+                after_midterm: false,
+            }),
+            abilities: vec![],
+            ability_texts: vec![],
+            notes: vec![],
+        };
+        let support = crate::loadout::build_loadout_with_account(
+            cats,
+            &crate::loadout::LoadoutSpec {
+                supports: vec![s_active, s_mental],
+                memories: vec![
+                    mem(1, "手拍子+"),
+                    mem(2, "ゆるふわおしゃべり"),
+                    mem(3, "みんな大好き+"),
+                    mem(4, "オトメゴコロ+"),
+                ],
+            },
+            "ロジック",
+            crate::loadout::AccountBonus::none(),
+        )
+        .unwrap();
+
+        // 1) Normal run (opening_deck = None): fires CardGet (+8 Vi) and on_card_acquired (4, every3=1).
+        let cfg_none = ProduceSimConfig {
+            idol: "葛城リーリヤ【白線】".into(),
+            support: Some(support.clone()),
+            opening_deck: None,
+            start_choice: StartChoice::BoostExtract,
+            ..ProduceSimConfig::default()
+        };
+        let sim_none = initial_state(&env, &cfg_none, None, 42).unwrap();
+        // Base Vi 65 + 52 (0025) + 52 (0007) + 8 (3 active + 1 mental CardGet) = 177.
+        assert_eq!(sim_none.stats[2], 177);
+        assert_eq!(sim_none.triggers.cards_acquired, 4);
+        assert_eq!(sim_none.triggers.every3, 1);
+
+        // 2) Recorded start (opening_deck = Some): identical, must NOT double-fire.
+        let info = env.master.idol_plan("葛城リーリヤ【白線】").unwrap();
+        let mut opening: Vec<String> = legend_starter_deck(&info.plan, &info.family)
+            .iter()
+            .filter(|c| env.cards.contains_key(**c))
+            .map(|c| (*c).to_string())
+            .collect();
+        opening = add_card_to_deck(&opening, &info.signature_card_name, &env.cards, &BTreeMap::new());
+        let cfg_some = ProduceSimConfig {
+            opening_deck: Some(opening),
+            ..cfg_none.clone()
+        };
+        let sim_some = initial_state(&env, &cfg_some, None, 42).unwrap();
+        assert_eq!(sim_some.stats, sim_none.stats);
+        assert_eq!(sim_some.triggers.cards_acquired, 4);
+        assert_eq!(sim_some.triggers.every3, 1);
+        assert_eq!(sim_some.deck.len(), sim_none.deck.len());
+
+        // 3) legacy_mechanics = true: skips opening memory triggers.
+        let cfg_legacy = ProduceSimConfig {
+            legacy_mechanics: true,
+            ..cfg_none
+        };
+        let sim_legacy = initial_state(&env, &cfg_legacy, None, 42).unwrap();
+        assert_eq!(sim_legacy.stats[2], 169);
+        assert_eq!(sim_legacy.triggers.cards_acquired, 0);
+        assert_eq!(sim_legacy.triggers.every3, 0);
     }
 
     #[test]

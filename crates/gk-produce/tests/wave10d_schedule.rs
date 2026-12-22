@@ -11,7 +11,9 @@
 //!   vs `Fast` vs `TurboFast` wall/CPU time, Stage-1/Stage-2 breakdown, and true EV regret
 
 use gk_exam::DistillModel;
-use gk_produce::loadout::{InvSupport, LoadoutSpec, build_loadout, resolve_support};
+use gk_produce::loadout::{
+    AccountBonus, InvSupport, LoadoutSpec, build_loadout_with_account, resolve_support,
+};
 use gk_produce::pick::paired_stats;
 use gk_produce::sim::terminal::{self, Effort, Report, Request};
 use gk_produce::sim::{InnerPolicy, ProduceSimEnv};
@@ -158,7 +160,7 @@ fn w8_request(workers: usize) -> Value {
 
 fn w13_shop_request(env: &ProduceSimEnv, workers: usize, reversed_prices: bool) -> Value {
     let cats = env.catalogs.as_ref().unwrap();
-    let trig_support = build_loadout(
+    let trig_support = build_loadout_with_account(
         cats,
         &LoadoutSpec {
             supports: vec![
@@ -175,6 +177,7 @@ fn w13_shop_request(env: &ProduceSimEnv, workers: usize, reversed_prices: bool) 
             memories: vec![],
         },
         "センス",
+        AccountBonus::none(),
     )
     .unwrap();
     let choices = if reversed_prices {

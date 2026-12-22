@@ -1,5 +1,7 @@
 //! Archived Agitato inputs. The HUD is an independent cross-check, never an extra bonus.
-use crate::loadout::{build_loadout, resolve_support, InvSupport, LoadoutSpec, OwnedMemory};
+use crate::loadout::{
+    build_loadout, resolve_support, AccountBonus, InvSupport, LoadoutSpec, OwnedMemory,
+};
 use crate::sim::{ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout};
 use crate::ProduceError::{self, InvalidConfig};
 use serde::Deserialize;
@@ -30,16 +32,11 @@ fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, ProduceError> {
 }
 
 /// Apply the common difference between both dated openings and the base idol
-/// plus six supports and four reconstructed memories. Only call on a fresh build.
-pub fn with_account(mut s: SupportLoadout) -> SupportLoadout {
-    s.initial_stats.vo += 25;
-    s.initial_stats.da += 45;
-    s.initial_stats.vi += 50;
-    s.para_bonus_pct.vo += 4.0;
-    s.para_bonus_pct.da += 4.0;
-    s.bonus_max_stamina += 8;
-    s.initial_p_points += 30;
-    s
+/// plus six supports and four reconstructed memories. Only call on a raw build
+/// (e.g. `build_loadout_with_account(..., AccountBonus::none())`); `build_loadout`
+/// already applies [`AccountBonus::live_default()`].
+pub fn with_account(s: SupportLoadout) -> SupportLoadout {
+    AccountBonus::live_default().apply(s)
 }
 
 /// Inferred identities, phase and ability corrections shared by replay and candidate tests.
@@ -80,7 +77,7 @@ fn load(env: &ProduceSimEnv, json: &str) -> Result<ProduceSimConfig, ProduceErro
     {
         return Err(InvalidConfig("Agitato memory or deck mismatch".into()));
     }
-    let s = with_account(build_loadout(cats, &spec, &info.plan)?);
+    let s = build_loadout(cats, &spec, &info.plan)?;
     let base = &info.base_stats;
     let growth = &info.growth_rate_permil;
     let stats = [

@@ -1381,6 +1381,167 @@ pub fn resolve_memory(
 
 // ───────────────────────────── loadout building ─────────────────────────────
 
+/// Account-wide / idol-training bonuses applied on top of idol base + support cards + memories.
+///
+/// Live observed values (verified across archived Agitato runs and live Hakusen runs):
+/// +25/+45/+50 initial Vo/Da/Vi, +4.0%/+4.0%/+0.0% Vo/Da/Vi growth, +8 max stamina, +30 initial P.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AccountBonus {
+    pub initial_stats: StatInts,
+    pub para_bonus_pct: StatMap,
+    pub bonus_max_stamina: i32,
+    pub initial_p_points: i32,
+}
+
+impl AccountBonus {
+    /// Zero bonus (raw idol + supports + memories only; for pure unit tests or explicit opt-out).
+    pub const fn none() -> Self {
+        Self {
+            initial_stats: StatInts { vo: 0, da: 0, vi: 0 },
+            para_bonus_pct: StatMap { vo: 0.0, da: 0.0, vi: 0.0 },
+            bonus_max_stamina: 0,
+            initial_p_points: 0,
+        }
+    }
+
+    /// Observed live account / idol-training bonuses.
+    pub const fn live_default() -> Self {
+        Self {
+            initial_stats: StatInts { vo: 25, da: 45, vi: 50 },
+            para_bonus_pct: StatMap { vo: 4.0, da: 4.0, vi: 0.0 },
+            bonus_max_stamina: 8,
+            initial_p_points: 30,
+        }
+    }
+
+    /// Apply these bonuses to a freshly built `SupportLoadout`.
+    pub fn apply(&self, mut s: SupportLoadout) -> SupportLoadout {
+        s.initial_stats.vo += self.initial_stats.vo;
+        s.initial_stats.da += self.initial_stats.da;
+        s.initial_stats.vi += self.initial_stats.vi;
+        s.para_bonus_pct.vo += self.para_bonus_pct.vo;
+        s.para_bonus_pct.da += self.para_bonus_pct.da;
+        s.para_bonus_pct.vi += self.para_bonus_pct.vi;
+        s.bonus_max_stamina += self.bonus_max_stamina;
+        s.initial_p_points += self.initial_p_points;
+        s
+    }
+}
+
+impl Default for AccountBonus {
+    fn default() -> Self {
+        Self::live_default()
+    }
+}
+
+/// Saved loadout JSON schema (compatible with both `SearchReport` output and plain `LoadoutSpec`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SavedLoadoutFile {
+    #[serde(default)]
+    pub idol: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub supports: Vec<OwnedSupport>,
+    #[serde(default)]
+    pub rental_support: Option<OwnedSupport>,
+    #[serde(default)]
+    pub memories: Vec<OwnedMemory>,
+}
+
+/// Parse a CLI rental support spec `<id>[:level[:limit_break]]` against the support catalog.
+/// Defaults to max level (`u32::MAX`, clamped to the limit-break cap) and `limit_break = 4`.
+pub fn parse_rental_support(cats: &LoadoutCatalogs, spec: &str) -> Result<OwnedSupport, ProduceError> {
+    let mut it = spec.split(':');
+    let id = it.next().unwrap_or("").trim().to_string();
+    let level = match it.next() {
+        Some(x) if !x.is_empty() => Some(x.parse::<u32>().map_err(|e| {
+            ProduceError::InvalidConfig(format!("invalid rental level `{x}` in `{spec}`: {e}"))
+        })?),
+        _ => None,
+    };
+    let lb = match it.next() {
+        Some(x) if !x.is_empty() => Some(x.parse::<u32>().map_err(|e| {
+            ProduceError::InvalidConfig(format!("invalid rental limit_break `{x}` in `{spec}`: {e}"))
+        })?),
+        _ => None,
+    };
+    resolve_support(
+        cats,
+        &InvSupport {
+            id: Some(id.clone()),
+            level: level.or(Some(u32::MAX)),
+            limit_break: lb.or(Some(4)),
+            ..Default::default()
+        },
+    )
+    .ok_or_else(|| ProduceError::InvalidConfig(format!("rental support `{id}` not in supports.json")))
+}
+
+/// Load a saved loadout JSON (`SearchReport` or `LoadoutSpec`) and build a [`SupportLoadout`].
+/// If `rental_override` is `Some`, it attaches/replaces the file's `rental_support`.
+pub fn load_saved_loadout(
+    path: impl AsRef<Path>,
+    cats: &LoadoutCatalogs,
+    plan: &str,
+    rental_override: Option<&OwnedSupport>,
+    account: AccountBonus,
+) -> Result<SupportLoadout, ProduceError> {
+    let p = path.as_ref();
+    let text = fs::read_to_string(p).map_err(|e| {
+        ProduceError::InvalidConfig(format!("failed to read loadout {}: {e}", p.display()))
+    })?;
+    let saved: SavedLoadoutFile = serde_json::from_str(&text).map_err(|e| {
+        ProduceError::InvalidConfig(format!("failed to parse loadout {}: {e}", p.display()))
+    })?;
+    let mut supports = saved.supports;
+    if let Some(r) = rental_override.or(saved.rental_support.as_ref()) {
+        supports.push(r.clone());
+    }
+    let spec = LoadoutSpec {
+        supports,
+        memories: saved.memories,
+    };
+    build_loadout_with_account(cats, &spec, plan, account)
+}
+
+/// Attach a rental support card to an existing preset [`SupportLoadout`] without adding
+/// account bonuses a second time.
+pub fn attach_rental_to_loadout(
+    cats: &LoadoutCatalogs,
+    base: &mut SupportLoadout,
+    rental: &OwnedSupport,
+    plan: &str,
+) -> Result<(), ProduceError> {
+    let spec = LoadoutSpec {
+        supports: vec![rental.clone()],
+        memories: Vec::new(),
+    };
+    let extra = build_loadout_with_account(cats, &spec, plan, AccountBonus::none())?;
+    base.initial_stats.vo += extra.initial_stats.vo;
+    base.initial_stats.da += extra.initial_stats.da;
+    base.initial_stats.vi += extra.initial_stats.vi;
+    base.initial_p_points += extra.initial_p_points;
+    base.bonus_max_stamina += extra.bonus_max_stamina;
+    base.para_bonus_pct.vo += extra.para_bonus_pct.vo;
+    base.para_bonus_pct.da += extra.para_bonus_pct.da;
+    base.para_bonus_pct.vi += extra.para_bonus_pct.vi;
+    if let Some(extra_sp) = extra.sp_rate_by_stat {
+        let base_sp = base
+            .sp_rate_by_stat
+            .get_or_insert(StatMap::uniform(base.sp_rate_bonus_pct));
+        base_sp.vo += extra_sp.vo;
+        base_sp.da += extra_sp.da;
+        base_sp.vi += extra_sp.vi;
+    }
+    base.battle_upgrades.extend(extra.battle_upgrades);
+    base.triggers.extend(extra.triggers);
+    base.events.extend(extra.events);
+    base.drink_discount_pct += extra.drink_discount_pct;
+    base.notes.extend(extra.notes);
+    Ok(())
+}
+
 /// A concrete formation: own support cards (plus an optional rental) and memories.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LoadoutSpec {
@@ -1553,12 +1714,26 @@ fn event_effects(cats: &LoadoutCatalogs, ev: &MasterSupportEvent) -> (Vec<EventE
     (out, notes)
 }
 
-/// Build the simulator loadout of `spec` for an idol of `plan`. Every support card and memory
-/// must pass [`plan_allows`]; a wrong-plan entry is an error, never silently used.
+/// Build the simulator loadout of `spec` for an idol of `plan`, applying the default live
+/// [`AccountBonus`]. Every support card and memory must pass [`plan_allows`]; a wrong-plan
+/// entry is an error, never silently used.
+///
+/// Use [`build_loadout_with_account`] with [`AccountBonus::none()`] for raw-base math without
+/// account/idol-training bonuses.
 pub fn build_loadout(
     cats: &LoadoutCatalogs,
     spec: &LoadoutSpec,
     plan: &str,
+) -> Result<SupportLoadout, ProduceError> {
+    build_loadout_with_account(cats, spec, plan, AccountBonus::default())
+}
+
+/// Build the simulator loadout of `spec` for an idol of `plan` with an explicit [`AccountBonus`].
+pub fn build_loadout_with_account(
+    cats: &LoadoutCatalogs,
+    spec: &LoadoutSpec,
+    plan: &str,
+    account: AccountBonus,
 ) -> Result<SupportLoadout, ProduceError> {
     let mut out = base_loadout();
     let mut seen = HashSet::new();
@@ -1693,7 +1868,7 @@ pub fn build_loadout(
             }
         }
     }
-    Ok(out)
+    Ok(account.apply(out))
 }
 
 #[cfg(test)]
@@ -1816,9 +1991,15 @@ mod tests {
     #[test]
     fn support_levels_and_effects() {
         let cats = fixture_cats();
-        // Level 60: all skills at top level, all 3 events.
+        // Level 60: all skills at top level, all 3 events (raw base without account bonus).
         let s = owned(&cats, "s_card-3-9001", Some(60), Some(4));
-        let l = build_loadout(&cats, &LoadoutSpec { supports: vec![s], memories: vec![] }, "センス").unwrap();
+        let l = build_loadout_with_account(
+            &cats,
+            &LoadoutSpec { supports: vec![s], memories: vec![] },
+            "センス",
+            AccountBonus::none(),
+        )
+        .unwrap();
         assert!((l.para_bonus_pct.vi - 6.5).abs() < 1e-9);
         assert_eq!(l.initial_stats.vi, 20);
         assert!((l.sp_rate_by_stat.unwrap().vi - 10.5).abs() < 1e-9);
@@ -1839,7 +2020,13 @@ mod tests {
         // Level unknown → 1: only level-1 skills, event 1 only.
         let s = owned(&cats, "s_card-3-9001", None, None);
         assert_eq!(s.level, 1);
-        let l = build_loadout(&cats, &LoadoutSpec { supports: vec![s], memories: vec![] }, "センス").unwrap();
+        let l = build_loadout_with_account(
+            &cats,
+            &LoadoutSpec { supports: vec![s], memories: vec![] },
+            "センス",
+            AccountBonus::none(),
+        )
+        .unwrap();
         assert!((l.para_bonus_pct.vi - 2.5).abs() < 1e-9);
         assert_eq!(l.events.len(), 1);
         assert!(l.sp_rate_by_stat.unwrap().vi.abs() < 1e-9);
@@ -1881,7 +2068,13 @@ mod tests {
         assert_eq!(m.card.as_ref().unwrap().name, "シュプレヒコール+");
         assert_eq!(m.abilities, vec!["ab-2", "ab-1", "ab-3"]);
         assert!(m.notes.iter().any(|n| n.contains("読めない")));
-        let l = build_loadout(&cats, &LoadoutSpec { supports: vec![], memories: vec![m] }, "センス").unwrap();
+        let l = build_loadout_with_account(
+            &cats,
+            &LoadoutSpec { supports: vec![], memories: vec![m] },
+            "センス",
+            AccountBonus::none(),
+        )
+        .unwrap();
         assert_eq!(l.memory_cards, vec!["シュプレヒコール+"]);
         assert!((l.para_bonus_pct.vi - 3.0).abs() < 1e-9);
         // ab-3 is NIA-only (produce_group-002): not active in 初.
@@ -1938,5 +2131,26 @@ mod tests {
         assert!(pool.contains("魅惑のパフォーマンス"));
         assert!(!pool.contains("お姉ちゃんだもの！"));
         assert!(!pool.contains("ステップの基本"));
+    }
+
+    #[test]
+    fn account_bonus_applied_by_default_and_opt_out() {
+        let cats = fixture_cats();
+        let spec = LoadoutSpec::default();
+        let with_acct = build_loadout(&cats, &spec, "センス").unwrap();
+        assert_eq!(with_acct.initial_stats, StatInts::new(25, 45, 50));
+        assert!((with_acct.para_bonus_pct.vo - 4.0).abs() < 1e-9);
+        assert!((with_acct.para_bonus_pct.da - 4.0).abs() < 1e-9);
+        assert!(with_acct.para_bonus_pct.vi.abs() < 1e-9);
+        assert_eq!(with_acct.bonus_max_stamina, 8);
+        assert_eq!(with_acct.initial_p_points, 30);
+
+        let raw = build_loadout_with_account(&cats, &spec, "センス", AccountBonus::none()).unwrap();
+        assert_eq!(raw.initial_stats, StatInts::new(0, 0, 0));
+        assert!(raw.para_bonus_pct.vo.abs() < 1e-9);
+        assert!(raw.para_bonus_pct.da.abs() < 1e-9);
+        assert!(raw.para_bonus_pct.vi.abs() < 1e-9);
+        assert_eq!(raw.bonus_max_stamina, 0);
+        assert_eq!(raw.initial_p_points, 0);
     }
 }

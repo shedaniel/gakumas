@@ -15,7 +15,14 @@ fn owned_sp_items_upgrade_once_per_qualifying_lesson() {
     let pool = candidates(&env, cats, &inv, "センス");
     let ids = ["s_card-2-0001", "s_card-2-0013", "s_card-3-0003"].map(String::from);
     let support = pool
-        .comparison_loadout(cats, "センス", &ids, &[172], None)
+        .comparison_loadout_with_account(
+            cats,
+            "センス",
+            &ids,
+            &[172],
+            None,
+            crate::loadout::AccountBonus::none(),
+        )
         .unwrap();
     assert!(support.support_items.is_empty());
     let cfg = ProduceSimConfig {

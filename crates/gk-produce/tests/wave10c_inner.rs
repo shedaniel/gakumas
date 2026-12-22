@@ -7,7 +7,9 @@
 //! - `Memo` isolation between `InnerPolicy::Full`, `Screen`, and `FastInner`
 
 use gk_exam::DistillModel;
-use gk_produce::loadout::{InvSupport, LoadoutSpec, build_loadout, resolve_support};
+use gk_produce::loadout::{
+    AccountBonus, InvSupport, LoadoutSpec, build_loadout_with_account, resolve_support,
+};
 use gk_produce::pick::drink_reserve;
 use gk_produce::sim::terminal::{self, Report, Request};
 use gk_produce::sim::{
@@ -147,7 +149,7 @@ fn w8_request(workers: usize) -> Value {
 
 fn w13_shop_request(env: &ProduceSimEnv, workers: usize) -> Value {
     let cats = env.catalogs.as_ref().unwrap();
-    let trig_support = build_loadout(
+    let trig_support = build_loadout_with_account(
         cats,
         &LoadoutSpec {
             supports: vec![
@@ -164,6 +166,7 @@ fn w13_shop_request(env: &ProduceSimEnv, workers: usize) -> Value {
             memories: vec![],
         },
         "センス",
+        AccountBonus::none(),
     )
     .unwrap();
     json!({

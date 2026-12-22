@@ -7,7 +7,9 @@ use std::process;
 use gk_exam::DistillModel;
 use gk_produce::pick::WeekHeuristicParams;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
-use gk_produce::loadout::{InvSupport, Inventory, resolve_support};
+use gk_produce::loadout::{
+    AccountBonus, Inventory, attach_rental_to_loadout, load_saved_loadout, parse_rental_support,
+};
 use gk_produce::loadout_search::{
     SearchOptions, SearchReport, candidates, fast_search_loadout, noise_study,
     search_loadout,
@@ -57,6 +59,8 @@ struct CliArgs {
     rules_dir: Option<PathBuf>,
     preset: SupportPreset,
     preset_explicit: bool,
+    loadout_path: Option<PathBuf>,
+    no_account_bonus: bool,
     trace: bool,
     search_loadout: bool,
     slow_loadout: bool,
@@ -107,9 +111,12 @@ OPTIONS:
     --data-dir <PATH>        Path to data/ or data/master/ containing produce_hajime_legend.json
     --rules-dir <PATH>       Path to rules/ containing cards.json/drinks.json/items.json
     --preset <NAME>          Support preset: default | agitato-live (default: default)
+    --loadout <PATH>         Load a saved loadout JSON (SearchReport or LoadoutSpec)
+    --rental-support <SPEC>  Equip a 6th rental support: <id>[:level[:limit_break]]
+    --no-account-bonus       Disable live account/idol-training bonuses on loaded/searched loadouts
     --trace                  Print the 18-week trace for run 0
     --card-rewards <POLICY>  Skip eligibility: observed (default), legacy or mandatory
-    --offer-rerolls <N>      Scenario budget for ordinary card reward redraws (default: 0)
+    --offer-rerolls <N>      Scenario budget for ordinary card reward redraws (default: 5)
     --midterm-item <NAME>    Replay a specific midterm reward (default: rotate by seed)
     --no-challenge-items     Disable +90 Challenge P-items (ablation mode)
     --no-hp-opt              Disable BattleUtility & dynamic v_hp (baseline ablation mode)
@@ -163,6 +170,8 @@ fn parse_args() -> Result<CliArgs, String> {
         rules_dir: None,
         preset: SupportPreset::Default,
         preset_explicit: false,
+        loadout_path: None,
+        no_account_bonus: false,
         trace: false,
         search_loadout: false,
         slow_loadout: slow,
@@ -182,7 +191,7 @@ fn parse_args() -> Result<CliArgs, String> {
         out: None,
         no_challenge_items: false,
         midterm_item: None,
-        offer_rerolls: 0,
+        offer_rerolls: 5,
         reward_policy: RewardPolicy::default(),
         no_hp_opt: false,
         compare_hp_opt: false,
@@ -203,6 +212,7 @@ fn parse_args() -> Result<CliArgs, String> {
                 process::exit(0);
             }
             "--trace" => cfg.trace = true,
+            "--no-account-bonus" => cfg.no_account_bonus = true,
             "--no-challenge-items" => cfg.no_challenge_items = true,
             "--no-hp-opt" => cfg.no_hp_opt = true,
             "--compare-hp-opt" => cfg.compare_hp_opt = true,
@@ -213,7 +223,7 @@ fn parse_args() -> Result<CliArgs, String> {
             "--slow-loadout" | "--search-loadout" => cfg.search_loadout = true,
             "--noise-study" => cfg.noise_study = true,
             flag @ ("--idol" | "--runs" | "--deals" | "--seed" | "--workers" | "--model"
-            | "--data-dir" | "--rules-dir" | "--preset" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
+            | "--data-dir" | "--rules-dir" | "--preset" | "--loadout" | "--dump" | "--exam-rollouts" | "--lesson-rollouts"
             | "--compare-formation" | "--inventory" | "--rental-support" | "--final-runs" | "--search-deals" | "--first-rung"
             | "--rungs" | "--swap-rounds" | "--out" | "--confirm-runs" | "--noise-base"
             | "--noise-swaps" | "--plv" | "--midterm-item" | "--offer-rerolls" | "--card-rewards") => {
@@ -267,6 +277,7 @@ fn parse_args() -> Result<CliArgs, String> {
                         cfg.preset = SupportPreset::from_str(val)?;
                         cfg.preset_explicit = true;
                     }
+                    "--loadout" => cfg.loadout_path = Some(PathBuf::from(val)),
                     "--compare-formation" => cfg.compare_formation = Some(val.clone()),
                     "--inventory" => cfg.inventory = Some(PathBuf::from(val)),
                     "--rental-support" => cfg.rental_support = Some(val.clone()),
@@ -303,6 +314,9 @@ fn parse_args() -> Result<CliArgs, String> {
     if cfg.compare_formation.is_some() && (!cfg.search_loadout || cfg.preset_explicit || cfg.noise_study) {
         return Err("--compare-formation replaces --preset in a loadout search".into());
     }
+    if cfg.loadout_path.is_some() && cfg.preset_explicit {
+        return Err("--loadout cannot be combined with an explicit --preset".into());
+    }
     Ok(cfg)
 }
 
@@ -326,6 +340,7 @@ fn resolve_master_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
         cands.push(PathBuf::from(gk));
     }
     cands.push(PathBuf::from("data/master"));
+    cands.push(PathBuf::from("/media/gakumas/data/master"));
     cands.push(PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/master"));
 
     for c in &cands {
@@ -372,6 +387,7 @@ fn resolve_model_path(explicit: Option<&Path>) -> Option<PathBuf> {
         cands.push(PathBuf::from(gk).join("models/q_v2.npz"));
     }
     cands.push(PathBuf::from("data/models/q_v2.npz"));
+    cands.push(PathBuf::from("/media/gakumas/data/models/q_v2.npz"));
     cands.push(PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz"));
     if let Ok(home) = env::var("HOME") {
         cands.push(PathBuf::from(home).join(".cache/gk-research/q_v2.npz"));
@@ -420,9 +436,71 @@ fn main() {
         }
     });
 
-    let support = match args.preset {
-        SupportPreset::Default => None,
-        SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
+    let account_bonus = if args.no_account_bonus {
+        AccountBonus::none()
+    } else {
+        AccountBonus::live_default()
+    };
+    let (support, loadout_label) = if args.search_loadout || args.noise_study {
+        let s = match args.preset {
+            SupportPreset::Default => None,
+            SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
+        };
+        (s, args.preset.label().to_string())
+    } else if let Some(path) = &args.loadout_path {
+        let Some(cats) = env.catalogs.as_ref() else {
+            eprintln!("error: supports.json / memories.json missing in the master dir; rerun tools/exam/masterdata.py");
+            process::exit(1);
+        };
+        let Some(info) = env.master.idol_plan(&args.idol) else {
+            eprintln!("error: unknown idol `{}`", args.idol);
+            process::exit(2);
+        };
+        let rental = args.rental_support.as_ref().map(|spec| {
+            parse_rental_support(cats, spec).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                process::exit(2);
+            })
+        });
+        let lo = load_saved_loadout(path, cats, &info.plan, rental.as_ref(), account_bonus)
+            .unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                process::exit(2);
+            });
+        let lbl = match &rental {
+            Some(r) => format!("{} + rental {} {} Lv{}", path.display(), r.id, r.name, r.level),
+            None => path.display().to_string(),
+        };
+        (Some(lo), lbl)
+    } else if let Some(spec) = &args.rental_support {
+        let Some(cats) = env.catalogs.as_ref() else {
+            eprintln!("error: supports.json / memories.json missing in the master dir; rerun tools/exam/masterdata.py");
+            process::exit(1);
+        };
+        let Some(info) = env.master.idol_plan(&args.idol) else {
+            eprintln!("error: unknown idol `{}`", args.idol);
+            process::exit(2);
+        };
+        let rental = parse_rental_support(cats, spec).unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            process::exit(2);
+        });
+        let mut lo = match args.preset {
+            SupportPreset::Default => SupportLoadout::for_idol(info),
+            SupportPreset::AgitatoLive => SupportLoadout::agitato_live_preset(),
+        };
+        if let Err(e) = attach_rental_to_loadout(cats, &mut lo, &rental, &info.plan) {
+            eprintln!("error: {e}");
+            process::exit(2);
+        }
+        let lbl = format!("{} + rental {} {} Lv{}", args.preset.label(), rental.id, rental.name, rental.level);
+        (Some(lo), lbl)
+    } else {
+        let s = match args.preset {
+            SupportPreset::Default => None,
+            SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
+        };
+        (s, args.preset.label().to_string())
     };
     let base_cfg = ProduceSimConfig {
         idol: args.idol.clone(),
@@ -524,7 +602,7 @@ fn main() {
 
         println!("=== 初 レジェンド CRN A/B Ablation ({title}) ===");
         println!("Idol:      {}", res_opt.first().map(|r| r.idol.as_str()).unwrap_or(&args.idol));
-        println!("Preset:    {}", args.preset.label());
+        println!("Preset:    {loadout_label}");
         println!("Policy:    {policy_label}");
         println!("Challenge: {challenge_label}");
         println!(
@@ -591,7 +669,7 @@ fn main() {
 
     println!("=== 初 レジェンド Produce Simulator ===");
     println!("Idol:      {}", results.first().map(|r| r.idol.as_str()).unwrap_or(&args.idol));
-    println!("Preset:    {}", args.preset.label());
+    println!("Preset:    {loadout_label}");
     println!(
         "Mode:      {}",
         if base_cfg.use_battle_utility {
@@ -753,25 +831,10 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
         process::exit(1);
     };
     let rental = args.rental_support.as_ref().map(|spec| {
-        let mut it = spec.split(':');
-        let id = it.next().unwrap_or("").to_string();
-        let level = it.next().and_then(|x| x.parse().ok());
-        let lb = it.next().and_then(|x| x.parse().ok());
-        match resolve_support(
-            cats,
-            &InvSupport {
-                id: Some(id.clone()),
-                level: level.or(Some(u32::MAX)),
-                limit_break: lb.or(Some(4)),
-                ..Default::default()
-            },
-        ) {
-            Some(o) => o,
-            None => {
-                eprintln!("error: rental support `{id}` not in supports.json");
-                process::exit(2);
-            }
-        }
+        parse_rental_support(cats, spec).unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            process::exit(2);
+        })
     });
     let info = match env.master.idol_plan(&args.idol) {
         Some(i) => i,
@@ -779,6 +842,11 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
             eprintln!("error: unknown idol `{}`", args.idol);
             process::exit(2);
         }
+    };
+    let account_bonus = if args.no_account_bonus {
+        AccountBonus::none()
+    } else {
+        AccountBonus::live_default()
     };
     let preset = if let Some(spec) = &args.compare_formation {
         let Some((sup, mem)) = spec.split_once(':') else {
@@ -793,7 +861,7 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
             })
         }).collect();
         let lo = candidates(env, cats, &inv, &info.plan)
-            .comparison_loadout(cats, &info.plan, &ids, &indices, rental.as_ref())
+            .comparison_loadout_with_account(cats, &info.plan, &ids, &indices, rental.as_ref(), account_bonus)
             .unwrap_or_else(|e| {
                 eprintln!("comparison formation: {e}");
                 process::exit(2);
@@ -817,6 +885,7 @@ fn run_search(args: &CliArgs, env: &ProduceSimEnv, model: Option<&DistillModel>,
         search_deals: args.search_deals.max(1),
         confirm_runs: args.confirm_runs,
         rental,
+        account_bonus,
         ..SearchOptions::default()
     };
     if args.noise_study {

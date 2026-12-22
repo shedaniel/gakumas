@@ -1,7 +1,7 @@
 //! One offline Dance early neighborhood trial. The Python driver freezes the design.
 use gk_exam::DistillModel;
 use gk_produce::{
-    formation::{inferred_memories, second, with_account},
+    formation::{inferred_memories, second},
     loadout::{resolve_support, InvSupport, Inventory},
     loadout_search::candidates,
     sim::{
@@ -80,13 +80,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     indices[3] = memory;
     challenge[0] = item;
     cfg.challenge = Some(ChallengeLoadout::from_items(challenge.into(), idol));
-    cfg.support = Some(with_account(pool.comparison_loadout(
+    cfg.support = Some(pool.comparison_loadout(
         cats,
         &idol.plan,
         &ids,
         &indices,
         Some(&rental),
-    )?));
+    )?);
     if request == "config" {
         println!("{}", serde_json::to_string(&cfg)?);
     } else {

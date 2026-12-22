@@ -403,3 +403,30 @@ fn cli_compares_with_the_same_rental_and_rejects_duplicates() {
         assert!(String::from_utf8_lossy(&bad.stderr).contains("equipped twice"));
     }
 }
+
+#[test]
+fn cli_loadout_and_rental_support_in_normal_mode() {
+    use std::process::Command;
+
+    let Some(master) = find_master_dir() else { return };
+    let loadout = PathBuf::from("/media/gakumas/data/produce/loadout_hakusen.json");
+    if !loadout.is_file() {
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_produce_sim"))
+        .arg("--data-dir").arg(&master)
+        .arg("--rules-dir").arg(repo_root().join("server/gk/exam/rules"))
+        .args([
+            "--idol", "葛城リーリヤ【白線】",
+            "--loadout", loadout.to_str().unwrap(),
+            "--rental-support", "s_card-3-0099:60:4",
+            "--runs", "1", "--deals", "1", "--workers", "1",
+            "--exam-rollouts", "2", "--lesson-rollouts", "2", "--trace",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("s_card-3-0099"), "banner missing rental: {stdout}");
+    assert!(stdout.contains("/45"), "W1 trace missing max_stamina 45: {stdout}");
+}

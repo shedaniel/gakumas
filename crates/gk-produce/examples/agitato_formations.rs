@@ -1,7 +1,7 @@
 //! Offline, no-spend formation comparison. Emits one JSON row per arm and stage.
 use gk_exam::DistillModel;
 use gk_produce::{
-    formation::{inferred_memories, second, with_account},
+    formation::{inferred_memories, second},
     loadout::{resolve_support, InvSupport, Inventory},
     loadout_search::{candidates, eval_stats, paired_delta, run_jobs},
     sim::{ProduceRunResult, ProduceSimEnv},
@@ -105,7 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (_, ids, memories) = arms.iter().find(|(n, _, _)| *n == formation).unwrap();
         cfg.plan_activities = matches!(arm.as_str(), "Weekly" | "Combined");
         cfg.plan_deck = matches!(arm.as_str(), "Deck" | "Combined");
-        let s = with_account(pool.comparison_loadout(cats, plan, *ids, memories, Some(&rental))?);
+        let s = pool.comparison_loadout(cats, plan, *ids, memories, Some(&rental))?;
         cfg.support = Some(s);
         let request = env::args().nth(2).ok_or("expected config or seed")?;
         if request == "config" {
@@ -133,13 +133,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if row.rental != rental.id {
                 return Err("rental mismatch".into());
             }
-            let s = Arc::new(with_account(pool.comparison_loadout(
+            let s = Arc::new(pool.comparison_loadout(
                 cats,
                 plan,
                 &row.supports,
                 &row.memories,
                 Some(&rental),
-            )?));
+            )?);
             for (j, score) in row.evaluation.into_iter().enumerate() {
                 if score >= 18_000. {
                     jobs.push((s.clone(), row.seed_start + j as u64));
@@ -170,7 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             let s =
-                with_account(pool.comparison_loadout(cats, plan, *ids, memories, Some(&rental))?);
+                pool.comparison_loadout(cats, plan, *ids, memories, Some(&rental))?;
             if i == 0 && Some(&s) != cfg.support.as_ref() {
                 return Err("control failed to reconstruct archived opening".into());
             }

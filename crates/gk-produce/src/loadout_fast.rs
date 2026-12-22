@@ -72,7 +72,12 @@ impl Search<'_> {
                     continue;
                 }
                 let next = cur.with_sup(i);
-                let lo = crate::loadout::build_loadout(self.cats, &self.spec(&next), &self.plan)?;
+                let lo = crate::loadout::build_loadout_with_account(
+                    self.cats,
+                    &self.spec(&next),
+                    &self.plan,
+                    crate::loadout::AccountBonus::none(),
+                )?;
                 let v = priority(&lo, share, 100.0 * (1.0 - self.base.base_sp_rate));
                 if v > best_value {
                     best = Some(next);
@@ -92,7 +97,12 @@ impl Search<'_> {
                 supports: vec![],
                 memories: vec![mem.clone()],
             };
-            let lo = crate::loadout::build_loadout(self.cats, &spec, &self.plan)?;
+            let lo = crate::loadout::build_loadout_with_account(
+                self.cats,
+                &spec,
+                &self.plan,
+                crate::loadout::AccountBonus::none(),
+            )?;
             let mut v = priority(&lo, share, 100.0);
             if let Some(c) = &mem.card {
                 if let Some(card) = self.env.cards.get(&c.name) {
