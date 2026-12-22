@@ -1243,21 +1243,42 @@ async def scrape_memories(r: Run) -> str:
     if start and (prev := root / "memories.json").exists():  # resume: keep what an earlier run read before `start`
         out = [m for m in json.loads(prev.read_text())["memories"] if m["idx"] < start]
     last = {"scene": s}
+    is_prod = lambda s: bool(sc.find_el(s, "ステ", (440, 545))) and bool(
+        sc.find_el(s, "アビリティ") or sc.find_el(s, "獲得可能"))
+    on_page = lambda s: bool(sc.find_el(s, "ステ", (440, 545)))  # scrolled: the headings may be gone
+    is_list_or_detail = lambda s: is_list(s) or is_memory_detail(s)
 
-    async def visit(tile, frame, n):
+    async def back_to_list(bk: dict | None = None) -> None:
+        if bk is None or not on_page(bk):
+            bk = await sc.read(on_page, "the memory page")
+        back = next((e for e in bk.get("elements", []) if e.get("kind") == "icon" and e.get("text") == "back"),
+                    None)
+        if back:
+            await sc.tap_el(bk, back, "back to the list")
+        else:
+            await sc.tap(bk, 213, 912, "back", "back to the list (by position)")
+        last["scene"] = await sc.read(is_list, "the memory list")
+        await asyncio.sleep(0.3)
+
+    async def visit(tile, frame, n, *, selected: bool = False, detail_scene: dict | None = None):
         if n < start:
             return
         x, y, w, h = tile
-        if not is_selected(frame, tile):
-            before = await r.frame(MEMORY_LIST.header)
-            await sc.tap(last["scene"], x + w / 2, y + h / 2, "メモリー tile", f"select memory #{n + 1}")
-            await r.still(MEMORY_LIST.header, hold=0.15, timeout=2.0, moved_from=before)
-        ls = await sc.read(is_list, "the memory list")
-        det = sc.find_el(ls, "詳細を見る")
-        await sc.tap_el(ls, det, f"open memory #{n + 1}")
-        is_prod = lambda s: bool(sc.find_el(s, "ステ", (460, 545))) and bool(
-            sc.find_el(s, "アビリティ") or sc.find_el(s, "獲得可能"))
-        p1 = await sc.read(is_prod, "the memory page")
+        if detail_scene is not None:
+            p1 = detail_scene if is_prod(detail_scene) else await sc.read(is_prod, "the memory page")
+        else:
+            if not selected and not is_selected(frame, tile):
+                before = await r.frame(MEMORY_LIST.header)
+                await sc.tap(last["scene"], x + w / 2, y + h / 2, "メモリー tile", f"select memory #{n + 1}")
+                await r.still(MEMORY_LIST.header, hold=0.15, timeout=2.0, moved_from=before)
+            ls = await sc.read(is_list_or_detail, "the memory list or memory page")
+            if is_memory_detail(ls):
+                # Tapping an already-selected tile opens the memory detail page directly.
+                p1 = ls if is_prod(ls) else await sc.read(is_prod, "the memory page")
+            else:
+                det = sc.find_el(ls, "詳細を見る")
+                await sc.tap_el(ls, det, f"open memory #{n + 1}")
+                p1 = await sc.read(is_prod, "the memory page")
         for _ in range(3):  # a notification banner over the header: wait it out
             if not overlay_on_top(p1):
                 break
@@ -1269,12 +1290,11 @@ async def scrape_memories(r: Run) -> str:
         await r.wheel(270, 700, 10)
         await r.still((0, 515, W, 365), hold=0.25, timeout=2.0)
         r.tapped_at = time.time() - 0.4
-        on_page = lambda s: bool(sc.find_el(s, "ステ", (460, 545)))  # scrolled: the headings may be gone
         p2 = await sc.read(on_page, "the memory page, scrolled")
-        # the tab itself (x 273–459; y 474–510, or ~18 px lower when the header carries a badge such as
+        # the tab itself (x 273–459; y 466–510, or ~18 px lower when the header carries a badge such as
         # プロデュースゼミ), not an ability line that scrolled up behind the word ステージ
         tabs = [e for e in p2.get("elements", []) if "ステ" in norm(e.get("text") or "")
-                and 460 < _centre(e["box"])[1] < 545 and _centre(e["box"])[0] > 280 and _px(e["box"])[2] < 220]
+                and 440 < _centre(e["box"])[1] < 545 and _centre(e["box"])[0] > 280 and _px(e["box"])[2] < 220]
         if tabs:
             await sc.tap_el(p2, min(tabs, key=lambda e: e["box"][1]), "the ステージ tab")
         else:
@@ -1328,15 +1348,7 @@ async def scrape_memories(r: Run) -> str:
         if n % 10 == 9:
             _write(root / "memories.partial.json", {"scraped_at": _now(), "memories": out})
         # back to the list
-        bk = await sc.read(on_page, "the memory page")
-        back = next((e for e in bk.get("elements", []) if e.get("kind") == "icon" and e.get("text") == "back"),
-                    None)
-        if back:
-            await sc.tap_el(bk, back, "back to the list")
-        else:
-            await sc.tap(bk, 213, 912, "back", "back to the list (by position)")
-        last["scene"] = await sc.read(is_list, "the memory list")
-        await asyncio.sleep(0.3)
+        await back_to_list()
 
     count = 0
     if r.args.get("fill") == "1":
@@ -1355,11 +1367,16 @@ async def scrape_memories(r: Run) -> str:
 
         async def fill_visit(tile, frame, k):
             x, y, w, h = tile
+            detail_scene = None
             if not is_selected(frame, tile):
                 before = await r.frame(MEMORY_LIST.header)
                 await sc.tap(last["scene"], x + w / 2, y + h / 2, "メモリー tile", f"select memory #{k + 1}")
                 await r.still(MEMORY_LIST.header, hold=0.25, timeout=2.0, moved_from=before)
-                last["scene"] = await sc.read(is_list, "the memory list")
+                s_after = await sc.read(is_list_or_detail, "the memory list or memory page")
+                if is_memory_detail(s_after):
+                    detail_scene = s_after
+                else:
+                    last["scene"] = s_after
             d = art_desc(await r.frame())
             expect = k - len(found_new)
             cands = [j for j in range(max(0, expect - 5), min(len(previous), expect + 6))
@@ -1368,10 +1385,12 @@ async def scrape_memories(r: Run) -> str:
             best = max(sims, key=lambda j: (sims[j], -abs(j - expect)), default=None)
             if best is not None and sims[best] >= 0.85:
                 used[best] = k
+                if detail_scene is not None:
+                    await back_to_list(detail_scene)
                 return
             await r.step(f"#{k + 1} matches no record (best {max(sims.values(), default=0):.2f}): reading it")
             found_new.append(k)
-            await visit(tile, await r.frame(), FILL_BASE + k)
+            await visit(tile, await r.frame(), FILL_BASE + k, selected=True, detail_scene=detail_scene)
 
         try:
             count = await sc.sweep(MEMORY_LIST, fill_visit)

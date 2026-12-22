@@ -741,3 +741,225 @@ def test_sweep_fails_safely_when_screen_left_list(tmp_path, monkeypatch):
     with pytest.raises(Failed, match="lost track of the list while scrolling"):
         asyncio.run(sc.sweep(inv.MEMORY_LIST, visit))
 
+
+def _c_rank_memory_detail_scene(ts: float = 40.0) -> dict:
+    """Memory detail page matching the live #13 C-rank failed-read.json layout."""
+    return {
+        "ts": ts,
+        "elements": [
+            {"kind": "button", "box": [0.0315, 0.3271, 0.2426, 0.0385], "text": "メモリー合成"},
+            {"kind": "button", "box": [0.2889, 0.3292, 0.3185, 0.0323], "text": "プロデュース振り返り"},
+            {"kind": "button", "box": [0.6259, 0.3271, 0.2407, 0.0385], "text": "メモリー変換"},
+            {"kind": "button", "box": [0.1315, 0.4667, 0.3667, 0.0396], "text": "プロデュース"},
+            {"kind": "button", "box": [0.5019, 0.4635, 0.3722, 0.0458], "text": "ステージ"},
+            {"kind": "text", "box": [0.1593, 0.3792, 0.1389, 0.0292], "text": "Agitato"},
+            {"kind": "text", "box": [0.7222, 0.3885, 0.2352, 0.025], "text": "プロデュース履歴"},
+            {"kind": "text", "box": [0.1593, 0.401, 0.2944, 0.0344], "text": "葛城リーリヤ"},
+            {"kind": "text", "box": [0.0593, 0.5219, 0.3407, 0.024], "text": "獲得可能スキルカード"},
+            {"kind": "text", "box": [0.0574, 0.7135, 0.1778, 0.0281], "text": "アビリティ"},
+            {"kind": "text", "box": [0.2222, 0.7635, 0.5556, 0.0281], "text": "ボーカルパラメータボーナス+2.1％"},
+            {"kind": "icon", "box": [0.3741, 0.925, 0.0815, 0.0458], "text": "back"},
+            {"kind": "icon", "box": [0.0815, 0.925, 0.0778, 0.0458], "text": "home"},
+        ],
+    }
+
+
+def _memory_list_scene(ts: float = 10.0) -> dict:
+    return {**scene("memory-list"), "ts": ts}
+
+
+def _stage_scene_with_back(name: str, ts: float) -> dict:
+    base = scene(name)
+    return {
+        **base,
+        "ts": ts,
+        "elements": base["elements"] + [
+            {"kind": "button", "box": [0.5019, 0.4635, 0.3722, 0.0458], "text": "ステージ"},
+            {"kind": "text", "box": [0.0833, 0.6125, 0.1963, 0.024], "text": "スキルカード"},
+            {"kind": "icon", "box": [0.3741, 0.925, 0.0815, 0.0458], "text": "back"},
+        ],
+    }
+
+
+def _make_art_frame(seed: int) -> inv.np.ndarray:
+    rng = inv.np.random.default_rng(seed)
+    f = inv.np.full((inv.H, inv.W, 3), 240, dtype=inv.np.uint8)
+    x, y, w, h = inv.ART_BOX
+    small = rng.integers(20, 220, size=(8, 12, 3), dtype=inv.np.uint8)
+    f[y:y + h, x:x + w] = inv.cv2.resize(small, (w, h), interpolation=inv.cv2.INTER_LINEAR)
+    return f
+
+
+def _run_memory_scrape_flow(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    scenes: list[dict],
+    args: dict[str, str],
+    frame_img: inv.np.ndarray,
+    tile_index: int = 0,
+):
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(inv, "_filter_ring", lambda f: None)
+    monkeypatch.setattr(inv, "is_selected", lambda f, t: False)
+
+    queue = list(scenes)
+    taps: list[tuple[str, str]] = []
+    steps: list[str] = []
+    service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path), queue=[])
+
+    async def read_scene(want, what="", timeout=12.0):
+        assert queue, f"no more scenes while waiting for {what}"
+        raw = queue.pop(0)
+        service.scene_raw = raw
+        return View.parse(raw)
+
+    async def tap(el, why, point=None):
+        taps.append((el.text, why))
+
+    async def step(msg, level="info"):
+        steps.append(msg)
+
+    async def frame(part=None):
+        if part is not None:
+            x, y, w, h = part
+            return frame_img[y:y + h, x:x + w]
+        return frame_img
+
+    async def still(region, hold=0.12, timeout=3.0, moved_from=None):
+        x, y, w, h = region
+        return frame_img[y:y + h, x:x + w]
+
+    async def wheel(x, y, delta):
+        pass
+
+    async def single_tile_sweep(self, geom, visit_fn, limit=0):
+        await visit_fn((37, 375, 152, 86), frame_img, tile_index)
+        return 1
+
+    async def noop_go_home(self):
+        pass
+
+    monkeypatch.setattr(inv.Scraper, "sweep", single_tile_sweep)
+    monkeypatch.setattr(inv.Scraper, "go_home", noop_go_home)
+    monkeypatch.setattr(inv, "memory_record", lambda n, *a, **kw: {
+        "idx": n, "rank": "C", "idol_name": "葛城リーリヤ", "stats": {"vo": 100, "da": 100, "vi": 100},
+        "abilities": [], "cards": [], "items": [], "confidence": 0.99,
+    })
+
+    run = SimpleNamespace(
+        service=service, args=args, scene=read_scene, tap=tap, step=step,
+        frame=frame, still=still, wheel=wheel, tapped_at=0.0,
+    )
+    summary = asyncio.run(inv.scrape_memories(run))
+    return summary, taps, steps
+
+
+def test_fill_visit_does_not_double_tap_selected_tile_when_is_selected_false(tmp_path, monkeypatch):
+    """Regression for #13: fill=1 selects tile once; visit must not re-tap メモリー tile."""
+    root = tmp_path / "inventory"
+    (root / "raw" / "memories").mkdir(parents=True)
+    # Existing record #0 has completely different art, so tile #13 won't match.
+    inv.cv2.imwrite(str(root / "raw" / "memories" / "000-page.jpg"), _make_art_frame(seed=1))
+    (root / "memories.json").write_text(json.dumps({"memories": [{"idx": 0, "idol_name": "Old"}]}))
+
+    overlay = _split_memory_menu_overlay_scene(1.0)
+    mem_list = _memory_list_scene(2.0)
+    detail = _c_rank_memory_detail_scene(3.0)
+    st1 = _stage_scene_with_back("memory-stage", 4.0)
+    st2 = _stage_scene_with_back("memory-stage-end", 5.0)
+    scenes = [
+        overlay,    # initial screen check
+        mem_list,   # after tapping メモリー card -> list
+        mem_list,   # fill_visit: after tapping tile -> list
+        mem_list,   # visit(selected=True): read list before 詳細を見る
+        detail,     # after tapping 詳細を見る -> p1
+        detail,     # after wheel -> p2
+        st1,        # after tapping ステージ -> s1
+        st2,        # after wheel -> s2
+        detail,     # back_to_list -> read on_page
+        mem_list,   # after tapping back -> list
+    ]
+    _, taps, _ = _run_memory_scrape_flow(
+        tmp_path, monkeypatch, scenes=scenes, args={"fill": "1"}, frame_img=_make_art_frame(seed=99),
+        tile_index=12,
+    )
+    tile_taps = [t for t in taps if t[0] == "メモリー tile"]
+    assert tile_taps == [("メモリー tile", "select memory #13")]
+    assert ("詳細を見る", "open memory #913") in taps
+    assert ("back", "back to the list") in taps
+
+
+def test_visit_proceeds_directly_when_tile_tap_opens_memory_detail(tmp_path, monkeypatch):
+    """If tapping an already-selected tile lands directly on the memory detail page, read it without timing out."""
+    overlay = _split_memory_menu_overlay_scene(1.0)
+    mem_list = _memory_list_scene(2.0)
+    detail = _c_rank_memory_detail_scene(3.0)
+    st1 = _stage_scene_with_back("memory-stage", 4.0)
+    st2 = _stage_scene_with_back("memory-stage-end", 5.0)
+    assert inv.is_memory_detail(detail)
+
+    scenes = [
+        overlay,    # initial screen check
+        mem_list,   # after tapping メモリー card -> list
+        detail,     # visit tapped already-selected tile -> landed directly on memory detail!
+        detail,     # after wheel -> p2
+        st1,        # after tapping ステージ -> s1
+        st2,        # after wheel -> s2
+        detail,     # back_to_list -> read on_page
+        mem_list,   # after tapping back -> list
+    ]
+    _, taps, _ = _run_memory_scrape_flow(
+        tmp_path, monkeypatch, scenes=scenes, args={"limit": "1"}, frame_img=_make_art_frame(seed=42),
+    )
+    assert ("メモリー tile", "select memory #1") in taps
+    assert not any(label == "詳細を見る" for label, _ in taps)
+    assert ("ステージ", "the ステージ tab") in taps
+    assert ("back", "back to the list") in taps
+
+
+def test_fill_visit_handles_tile_tap_opening_detail_for_unmatched_and_matched(tmp_path, monkeypatch):
+    """In fill=1, if tapping a tile opens the detail page directly, unmatched reads it and matched backs out."""
+    # Case 1: unmatched -> reads the already-open detail page directly without tapping 詳細を見る
+    art_new = _make_art_frame(seed=77)
+    root1 = tmp_path / "case_unmatched"
+    (root1 / "inventory" / "raw" / "memories").mkdir(parents=True)
+    inv.cv2.imwrite(str(root1 / "inventory" / "raw" / "memories" / "000-page.jpg"), _make_art_frame(seed=1))
+    (root1 / "inventory" / "memories.json").write_text(json.dumps({"memories": [{"idx": 0, "idol_name": "Old"}]}))
+
+    overlay = _split_memory_menu_overlay_scene(1.0)
+    mem_list = _memory_list_scene(2.0)
+    detail = _c_rank_memory_detail_scene(3.0)
+    st1 = _stage_scene_with_back("memory-stage", 4.0)
+    st2 = _stage_scene_with_back("memory-stage-end", 5.0)
+    _, taps1, _ = _run_memory_scrape_flow(
+        root1, monkeypatch,
+        scenes=[overlay, mem_list, detail, detail, st1, st2, detail, mem_list],
+        args={"fill": "1"}, frame_img=art_new,
+    )
+    assert [t for t in taps1 if t[0] == "メモリー tile"] == [("メモリー tile", "select memory #1")]
+    assert not any(label == "詳細を見る" for label, _ in taps1)
+    assert ("ステージ", "the ステージ tab") in taps1
+    assert ("back", "back to the list") in taps1
+
+    # Case 2: matched -> backs out to the list without reading the detail page
+    art_same = _make_art_frame(seed=55)
+    root2 = tmp_path / "case_matched"
+    (root2 / "inventory" / "raw" / "memories").mkdir(parents=True)
+    inv.cv2.imwrite(str(root2 / "inventory" / "raw" / "memories" / "000-page.jpg"), art_same)
+    (root2 / "inventory" / "memories.json").write_text(json.dumps({"memories": [{"idx": 0, "idol_name": "Same"}]}))
+
+    _, taps2, _ = _run_memory_scrape_flow(
+        root2, monkeypatch,
+        scenes=[overlay, mem_list, detail, mem_list],
+        args={"fill": "1"}, frame_img=art_same,
+    )
+    assert [t for t in taps2 if t[0] == "メモリー tile"] == [("メモリー tile", "select memory #1")]
+    assert not any(label == "詳細を見る" for label, _ in taps2)
+    assert not any(label == "ステージ" for label, _ in taps2)
+    assert ("back", "back to the list") in taps2
+
+
