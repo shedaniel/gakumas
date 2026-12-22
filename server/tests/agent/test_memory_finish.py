@@ -539,3 +539,227 @@ def test_run_auto_memory_aborts_on_repeated_no_progress_taps(monkeypatch):
     with pytest.raises(actions.Failed, match="looped without progress"):
         asyncio.run(memory_finish.run_auto_memory(run_jitter, mode="finish"))
     assert len(run_jitter.taps) == memory_finish._MAX_REPEATED_TAP_STREAK
+
+
+def _live_memory_confirm_modal(*, body: str = "再生成前の内容でメモリーを生成します。", ts: float = 500.0, active_confirm: bool = True) -> View:
+    els = [
+        _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+        _el("text", body, 0.10, 0.74, 0.80, 0.04),
+        _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+    ]
+    if active_confirm:
+        els.append(_el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"))
+    else:
+        els.append(_el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="dim"))
+    return _view(*els, ts=ts)
+
+
+def test_run_choose_confirms_button_secondary_memory_confirm_modal_and_finishes_summary(monkeypatch):
+    """Regression test for Run #3: `_run_choose` handles `メモリー確定確認` parsed as
+    `button secondary` (no `v.dialog`) with `生成する`, waits for it to clear, advances
+    through `プロデュース 完了`, and verifies Home."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    modal_1 = _live_memory_confirm_modal(ts=500.0)
+    modal_2_clearing = _live_memory_confirm_modal(ts=501.0)
+    modal_3_dimmed = _live_memory_confirm_modal(ts=502.0, active_confirm=False)
+    summary_view = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("text", "獲得アイテム", 0.5370, 0.4104, 0.2389, 0.0281),
+        _el("button", "プロデュース履歴", 0.7037, 0.8896, 0.25, 0.0312, state="secondary"),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=503.0,
+    )
+    home_view = _view(
+        _el("button", "ミッション", 0.80, 0.26, 0.15, 0.05),
+        _el("button", "プロデュース", 0.35, 0.76, 0.30, 0.08, state="primary"),
+        ts=504.0,
+    )
+
+    assert modal_1.dialog is None
+    assert memory_finish._is_memory_confirm_modal(modal_1) is True
+    assert memory_finish.is_memory_generate_screen(modal_1) is False
+    assert memory_finish.has_reroll_comparison(modal_1) is False
+
+    class _ChooseRun:
+        def __init__(self, views):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.home_calls = 0
+            self.tapped_at = 0.0
+            self.args = {}
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, why))
+
+        async def home(self):
+            self.home_calls += 1
+            return home_view
+
+    run = _ChooseRun([modal_1, modal_2_clearing, modal_3_dimmed, summary_view, home_view])
+    res = asyncio.run(memory_finish._run_choose(run, pick="before"))
+    assert "finished produce-memory (before); Home verified" in res
+    assert [lbl for lbl, _ in run.taps] == ["生成する", "次へ"]
+    assert run.home_calls == 0
+
+
+def test_memory_confirm_modal_safety_guards_reject_spend_and_mismatch(monkeypatch):
+    """`メモリー確定確認` safety checks fail closed on spend/jewel cues, missing choice cues,
+    pick mismatch, or unexpected modals with `生成する`."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    # 1. Jewel / spend / price cues on メモリー確定確認 are blocked.
+    for bad_body in (
+        "無償ジュエル50個を消費して再生成前の内容でメモリーを生成します。",
+        "50消費して再生成前の内容でメモリーを生成します。",
+        "¥480で再生成前の内容でメモリーを生成します。",
+        "よく分からない確認メッセージ",
+    ):
+        modal = _live_memory_confirm_modal(body=bad_body)
+        safe, btn, _ = memory_finish._assess_memory_confirm_safety(modal, pick="before")
+        assert safe is False
+        assert btn is None
+
+    # 2. Pick mismatch (requested before, modal says 再生成後) is blocked and cancels safely.
+    mismatch = _live_memory_confirm_modal(body="再生成後の内容でメモリーを生成します。")
+    safe, btn, reason = memory_finish._assess_memory_confirm_safety(mismatch, pick="before")
+    assert safe is False
+    assert btn is None
+    assert "再生成後" in reason
+
+    class _UnsafeChooseRun:
+        def __init__(self, views):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = {}
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, why))
+
+    spend_modal = _live_memory_confirm_modal(body="50消費して再生成前の内容でメモリーを生成します。")
+    run = _UnsafeChooseRun([spend_modal])
+    with pytest.raises(actions.Failed, match="aborted choose modal"):
+        asyncio.run(memory_finish._run_choose(run, pick="before"))
+    assert [lbl for lbl, _ in run.taps] == ["×キャンセル"]
+
+    # 3. Unexpected modal with `生成する` + `×キャンセル` (no `メモリー確定確認`) is not treated
+    #    as `is_memory_generate_screen` or `_is_memory_confirm_modal`.
+    unexpected_gen = _view(
+        _el("text", "メモリーを生成しますか？", 0.10, 0.70, 0.80, 0.04),
+        _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ts=510.0,
+    )
+    assert memory_finish._is_memory_confirm_modal(unexpected_gen) is False
+    assert memory_finish.is_memory_generate_screen(unexpected_gen) is False
+
+
+def test_run_auto_memory_waits_for_memory_confirm_modal_to_clear_without_double_tap_or_home_cancel(monkeypatch):
+    """Regression test for Run #3 in `run_auto_memory`: after confirming `決定` on the comparison
+    screen and tapping `生成する` on `メモリー確定確認`, `run_auto_memory` must NOT double-tap
+    `生成する` or invoke `home()` (which would tap `×キャンセル`) while `メモリー確定確認` is still visible."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    compare_view = _view(
+        _el("text", "獲得するメモリーを選択してください", 0.12, 0.10, 0.76, 0.04),
+        _el("button", "再生成前", 0.12, 0.22, 0.30, 0.05, state="selected"),
+        _el("button", "再生成後", 0.52, 0.22, 0.30, 0.05, state="secondary"),
+        _el("button", "決定", 0.33, 0.87, 0.34, 0.06, state="primary"),
+        ts=600.0,
+    )
+    modal_1 = _live_memory_confirm_modal(ts=601.0)
+    modal_2_still_up = _live_memory_confirm_modal(ts=602.0)
+    modal_3_dimmed = _live_memory_confirm_modal(ts=603.0, active_confirm=False)
+    summary_view = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=604.0,
+    )
+    home_view = _view(
+        _el("button", "ミッション", 0.80, 0.26, 0.15, 0.05),
+        _el("button", "プロデュース", 0.35, 0.76, 0.30, 0.08, state="primary"),
+        ts=605.0,
+    )
+
+    async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
+        return v, {"main": v}, {"main": v}, "before"
+
+    monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
+    monkeypatch.setattr(
+        memory_finish,
+        "compare_memories",
+        lambda a, b, **kw: {"pick": "before", "reason": "test pick before"},
+    )
+
+    class _AutoConfirmRun:
+        def __init__(self, views):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.home_called_on_idx = []
+            self.tapped_at = 0.0
+            self.args = {"plan": "ロジック"}
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, why))
+
+        async def home(self):
+            self.home_called_on_idx.append(self.idx)
+            return home_view
+
+    run = _AutoConfirmRun([compare_view, modal_1, modal_2_still_up, modal_3_dimmed, summary_view, home_view])
+    res = asyncio.run(memory_finish.run_auto_memory(run, mode="reroll"))
+    assert "finished produce-memory (before); Home verified" in res["summary"]
+    assert [lbl for lbl, _ in run.taps] == ["決定", "生成する", "次へ"]
+    assert run.home_called_on_idx == []

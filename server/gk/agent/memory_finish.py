@@ -257,9 +257,11 @@ def is_photo_save_confirm(v: View) -> bool:
 
 
 def is_memory_generate_screen(v: View) -> bool:
-    if v.dialog:
+    if v.dialog or _is_memory_confirm_modal(v) or _find_cancel_button(v) is not None:
         return False
     comp = _compact(v)
+    if any(tok in _strip_card_effect_cost_cues(comp) for tok in _MODAL_CUE_TOKENS):
+        return False
     gen = _find_generate_control(v)
     return gen is not None and ("メモリー生成" in comp or "MEMORY" in comp.upper() or "メモリー" in comp)
 
@@ -337,7 +339,10 @@ def has_reroll_comparison(v: View) -> bool:
     if v.dialog:
         return False
     comp = _compact(v)
-    if any(tok in comp for tok in ("再生成確認", "再生成しますか", "再生成する", "メモリー再生成チケット")):
+    if any(
+        tok in comp
+        for tok in ("再生成確認", "再生成しますか", "再生成する", "メモリー再生成チケット", "メモリー確定確認", "メモリー確定")
+    ):
         return False
     if "獲得するメモリーを選択" in comp or _reroll_carousel_anchor(v) is not None:
         return True
@@ -349,7 +354,7 @@ def has_reroll_comparison(v: View) -> bool:
 def is_post_memory_completion(v: View) -> bool:
     from gk.agent.actions import _is_completion_screen
 
-    if v.dialog or is_generated_memory_detail(v) or has_reroll_comparison(v):
+    if v.dialog or _is_memory_confirm_modal(v) or is_generated_memory_detail(v) or has_reroll_comparison(v):
         return False
     if _is_completion_screen(v):
         return True
@@ -441,6 +446,68 @@ def _is_reroll_confirm_modal(v: View) -> bool:
     has_cancel = _find_cancel_button(v) is not None
     has_confirm = _find_reroll_confirm_button(v) is not None
     return has_reroll and has_prompt and has_cancel and has_confirm
+
+
+def _is_memory_confirm_modal(v: View) -> bool:
+    """True on the final `メモリー確定確認` modal (whether parsed as `v.dialog`, `button`, or `text`)."""
+    if _is_reroll_confirm_modal(v):
+        return False
+    comp = _compact(v)
+    return "メモリー確定確認" in comp or (
+        v.dialog is not None and "メモリー確定" in _clean(v.dialog.text)
+    )
+
+
+def _assess_memory_confirm_safety(
+    v: View,
+    *,
+    pick: str | None = None,
+) -> tuple[bool, El | None, str]:
+    """Verify a memory-choice confirmation modal (`メモリー確定確認` or clean choice dialog) is safe.
+
+    Returns `(safe, confirm_button, reason)`.
+    Hard-blocks any jewel, real-money, AP, spend (`消費`), shop, or destructive cue.
+    Requires explicit `メモリー確定確認` + safe choice cues (`再生成前`/`再生成後`) or a clean
+    `v.dialog` choice confirmation modal.
+    """
+    joined = _joined(v)
+    comp = _compact(v)
+
+    for tok in _HARD_FORBIDDEN_REROLL_TOKENS:
+        if tok in comp:
+            return False, None, f"forbidden token {tok!r}"
+    if _PRICE_RE.search(joined):
+        return False, None, "real-currency price cue"
+    if _STANDALONE_STONE_RE.search(comp):
+        return False, None, "stone/jewel cue"
+    if _STANDALONE_AP_RE.search(comp):
+        return False, None, "AP cue"
+    if "消費" in _strip_card_effect_cost_cues(comp):
+        return False, None, "spend/cost cue (消費)"
+    report = produce_guard.classify_danger(v)
+    if report.dangerous:
+        return False, None, f"guard danger ({', '.join(report.categories)})"
+
+    if _is_memory_confirm_modal(v):
+        has_before = "再生成前" in comp
+        has_after = "再生成後" in comp
+        if not (has_before or has_after):
+            return False, None, "missing 再生成前/再生成後 cue on メモリー確定確認"
+        if pick == "before" and has_after and not has_before:
+            return False, None, "modal says 再生成後 but requested pick=before"
+        if pick == "after" and has_before and not has_after:
+            return False, None, "modal says 再生成前 but requested pick=after"
+    elif not (v.dialog and any(tok in comp for tok in ("獲得", "選択", "メモリー"))):
+        return False, None, "missing expected memory confirmation cues"
+
+    confirm_btn = _find_button(
+        v,
+        ("生成する", "決定", "決定する", "選択する", "OK", "はい"),
+        kinds=("button",),
+    )
+    if confirm_btn is None:
+        return True, None, "confirm button not currently active"
+    return True, confirm_btn, "verified safe memory confirm modal"
 
 
 _MODAL_CUE_TOKENS = ("確認", "ますか", "消費", "ジュエル", "破棄", "削除", "購入", "不足")
@@ -855,6 +922,7 @@ async def _guarded_tap(
     point: tuple[float, float] | None = None,
     hold: float | None = None,
     allow_cancel: bool = False,
+    allow_unknown_dialog: bool = False,
 ) -> None:
     report = produce_guard.classify_danger(v)
     if report.dangerous and not allow_cancel:
@@ -866,9 +934,21 @@ async def _guarded_tap(
             report=report,
         )
     if guard is not None:
-        guard.check_tap(v, el.text, reason, allow_cancel=allow_cancel)
+        guard.check_tap(
+            v,
+            el.text,
+            reason,
+            allow_cancel=allow_cancel,
+            allow_unknown_dialog=allow_unknown_dialog,
+        )
     else:
-        produce_guard.check_tap(v, el.text, reason, allow_cancel=allow_cancel)
+        produce_guard.check_tap(
+            v,
+            el.text,
+            reason,
+            allow_cancel=allow_cancel,
+            allow_unknown_dialog=allow_unknown_dialog,
+        )
     if hold is not None:
         try:
             await r.tap(el, reason, point=point, hold=hold)
@@ -2116,6 +2196,8 @@ async def run_auto_memory(
     chosen_tab_tapped = False
     carousel_known_side: str | None = None
     confirmed_choice = False
+    memory_confirm_tapped = False
+    memory_confirm_wait_streak = 0
     left_memory_detail = False
     pending_view: View | None = initial_view
     reroll_confirm_wait_streak = 0
@@ -2132,6 +2214,7 @@ async def run_auto_memory(
         point: tuple[float, float] | None = None,
         hold: float | None = None,
         allow_cancel: bool = False,
+        allow_unknown_dialog: bool = False,
     ) -> None:
         nonlocal last_tap_target, last_tap_screen, same_target_streak, same_screen_tap_streak
         pt = point or el.centre
@@ -2168,6 +2251,7 @@ async def run_auto_memory(
             point=point,
             hold=hold,
             allow_cancel=allow_cancel,
+            allow_unknown_dialog=allow_unknown_dialog,
         )
 
     def _result(summary: str) -> dict[str, Any]:
@@ -2267,6 +2351,43 @@ async def run_auto_memory(
                 report=report,
             )
 
+        if _is_memory_confirm_modal(v) or (v.dialog and confirmed_choice):
+            wait_streak = 0
+            if memory_confirm_tapped:
+                memory_confirm_wait_streak += 1
+                if memory_confirm_wait_streak >= 10:
+                    raise Failed("メモリー確定確認 modal persisted after confirm")
+                await r.step(
+                    f"waiting for メモリー確定確認 modal to clear ({memory_confirm_wait_streak}/10)"
+                )
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
+            await _dump_scene_and_frame(r, v, "choose_confirm")
+            safe, dlg_confirm, reason = _assess_memory_confirm_safety(v, pick=chosen_pick)
+            if not safe:
+                if cbtn := _find_cancel_button(v):
+                    await _tap(v, cbtn, "cancel unsafe choose modal", allow_cancel=True)
+                raise Failed(f"aborted choose modal ({reason}): {_joined(v)[:140]!r}")
+            if dlg_confirm is not None:
+                await r.step(f"verified memory selection modal: {_joined(v)[:120]}")
+                confirmed_choice = True
+                memory_confirm_tapped = True
+                memory_confirm_wait_streak = 0
+                await _tap(
+                    v,
+                    dlg_confirm,
+                    f"confirm {chosen_pick or 'selected'} memory selection modal",
+                    allow_unknown_dialog=True,
+                )
+                continue
+            memory_confirm_wait_streak += 1
+            if memory_confirm_wait_streak >= 6:
+                raise Failed(f"memory confirm modal missing active confirm button: {_joined(v)[:140]!r}")
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
+
         if has_reroll_comparison(v):
             wait_streak = 0
             memory_generated = True
@@ -2311,7 +2432,8 @@ async def run_auto_memory(
                 await r.step(f"verified {pick} memory selected; tapping 「{confirm_btn.text}」")
                 await _tap(v, confirm_btn, f"confirm {pick} memory choice")
                 confirmed_choice = True
-                left_memory_detail = True
+                memory_confirm_tapped = False
+                memory_confirm_wait_streak = 0
                 continue
 
             # Case B: Tabbed `再生成前` / `再生成後` comparison screen.
@@ -2329,23 +2451,9 @@ async def run_auto_memory(
                 raise Failed(f"could not find confirm/次へ button for {target_text} on comparison screen")
             await _tap(v, confirm_btn, f"confirm {target_text}")
             confirmed_choice = True
-            left_memory_detail = True
+            memory_confirm_tapped = False
+            memory_confirm_wait_streak = 0
             continue
-
-        if v.dialog and confirmed_choice:
-            wait_streak = 0
-            await _dump_scene_and_frame(r, v, "choose_confirm")
-            comp = _compact(v)
-            if any(tok in comp for tok in _HARD_FORBIDDEN_REROLL_TOKENS) or _PRICE_RE.search(_joined(v)):
-                if cbtn := _find_cancel_button(v):
-                    await _tap(v, cbtn, "cancel unsafe choose modal", allow_cancel=True)
-                raise Failed(f"aborted choose modal due to forbidden/spend cue: {_joined(v)[:140]!r}")
-            dlg_confirm = _find_button(v, ("決定", "決定する", "選択する", "OK", "はい"))
-            if dlg_confirm is not None and any(tok in comp for tok in ("獲得", "選択", "メモリー")):
-                await r.step(f"verified memory selection modal: {_joined(v)[:120]}")
-                await _tap(v, dlg_confirm, f"confirm {chosen_pick or 'selected'} memory selection modal")
-                continue
-            raise Failed(f"unexpected modal during auto memory choose: {v.dialog.text!r}")
 
         if is_photo_save_confirm(v):
             wait_streak = 0
@@ -2497,7 +2605,12 @@ async def run_auto_memory(
                 return _result(f"finished produce-memory ({chosen_pick or 'current'}); Home verified ({plain_btn.text!r})")
             return _result(f"finished produce-memory ({chosen_pick or 'current'})")
 
-        if left_memory_detail and hasattr(r, "home"):
+        if (
+            left_memory_detail
+            and hasattr(r, "home")
+            and not _is_memory_confirm_modal(v)
+            and not _has_unverified_modal_cues(v)
+        ):
             home_v = await _safe_home(r)
             plain_ok, plain_btn = _is_verified_plain_home(home_v)
             if plain_ok and plain_btn is not None:
@@ -2519,6 +2632,8 @@ async def _run_choose(r: Run, pick: str) -> str:
     chosen_tab_tapped = False
     carousel_known_side: str | None = None
     confirmed_choice = False
+    memory_confirm_tapped = False
+    memory_confirm_wait_streak = 0
     left_memory_detail = False
     auto_comparison: dict[str, Any] | None = None
     bundle_a: dict[str, dict[str, Any]] = {}
@@ -2540,7 +2655,7 @@ async def _run_choose(r: Run, pick: str) -> str:
             v = await _resume_from_home(r, home_v)
             continue
 
-        if v.is_home and left_memory_detail:
+        if v.is_home and (left_memory_detail or confirmed_choice):
             from gk.agent.produce import _find_home_produce_controls
             active_btn, plain_btn = _find_home_produce_controls(v)
             if active_btn is not None:
@@ -2556,6 +2671,43 @@ async def _run_choose(r: Run, pick: str) -> str:
                 category=report.categories[0] if report.categories else "danger",
                 report=report,
             )
+
+        if _is_memory_confirm_modal(v) or (v.dialog and confirmed_choice):
+            if memory_confirm_tapped:
+                memory_confirm_wait_streak += 1
+                if memory_confirm_wait_streak >= 10:
+                    raise Failed("メモリー確定確認 modal persisted after confirm")
+                await r.step(
+                    f"waiting for メモリー確定確認 modal to clear ({memory_confirm_wait_streak}/10)"
+                )
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
+            await _dump_scene_and_frame(r, v, "choose_confirm")
+            safe, dlg_confirm, reason = _assess_memory_confirm_safety(v, pick=pick)
+            if not safe:
+                if cbtn := _find_cancel_button(v):
+                    await _guarded_tap(r, v, cbtn, "cancel unsafe choose modal", allow_cancel=True)
+                raise Failed(f"aborted choose modal ({reason}): {_joined(v)[:140]!r}")
+            if dlg_confirm is not None:
+                await r.step(f"verified memory selection modal: {_joined(v)[:120]}")
+                confirmed_choice = True
+                memory_confirm_tapped = True
+                memory_confirm_wait_streak = 0
+                await _guarded_tap(
+                    r,
+                    v,
+                    dlg_confirm,
+                    f"confirm {pick} memory selection modal",
+                    allow_unknown_dialog=True,
+                )
+                continue
+            memory_confirm_wait_streak += 1
+            if memory_confirm_wait_streak >= 6:
+                raise Failed(f"memory confirm modal missing active confirm button: {_joined(v)[:140]!r}")
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
 
         if has_reroll_comparison(v):
             if pick == "current":
@@ -2600,6 +2752,8 @@ async def _run_choose(r: Run, pick: str) -> str:
                 await r.step(f"verified {pick} memory selected on carousel; tapping 「{confirm_btn.text}」")
                 await _guarded_tap(r, v, confirm_btn, f"confirm {pick} memory choice")
                 confirmed_choice = True
+                memory_confirm_tapped = False
+                memory_confirm_wait_streak = 0
                 continue
 
             # Case B: Tabbed `再生成前` / `再生成後` comparison screen.
@@ -2612,6 +2766,8 @@ async def _run_choose(r: Run, pick: str) -> str:
             if v.dialog and confirm_btn is not None:
                 await _guarded_tap(r, v, confirm_btn, f"confirm {target_text} choice")
                 confirmed_choice = True
+                memory_confirm_tapped = False
+                memory_confirm_wait_streak = 0
                 continue
             if not chosen_tab_tapped or target_el.state != "selected":
                 await _guarded_tap(r, v, target_el, f"select {target_text}")
@@ -2621,23 +2777,10 @@ async def _run_choose(r: Run, pick: str) -> str:
             if confirm_btn is not None:
                 await _guarded_tap(r, v, confirm_btn, f"confirm {target_text}")
                 confirmed_choice = True
+                memory_confirm_tapped = False
+                memory_confirm_wait_streak = 0
                 continue
             raise Failed(f"could not find confirm/次へ button for {target_text} on comparison screen")
-
-        if v.dialog and confirmed_choice:
-            await _dump_scene_and_frame(r, v, "choose_confirm")
-            # Confirm ONLY a clean choice confirmation dialog with zero jewel/money/destructive cues.
-            comp = _compact(v)
-            if any(tok in comp for tok in _HARD_FORBIDDEN_REROLL_TOKENS) or _PRICE_RE.search(_joined(v)):
-                if cbtn := _find_cancel_button(v):
-                    await _guarded_tap(r, v, cbtn, "cancel unsafe choose modal", allow_cancel=True)
-                raise Failed(f"aborted choose modal due to forbidden/spend cue: {_joined(v)[:140]!r}")
-            dlg_confirm = _find_button(v, ("決定", "決定する", "選択する", "OK", "はい"))
-            if dlg_confirm is not None and any(tok in comp for tok in ("獲得", "選択", "メモリー")):
-                await r.step(f"verified memory selection modal: {_joined(v)[:120]}")
-                await r.tap(dlg_confirm, f"confirm {pick} memory selection modal")
-                continue
-            raise Failed(f"unexpected modal during choose: {v.dialog.text!r}")
 
         if is_generated_memory_detail(v):
             if pick == "before" and not confirmed_choice:
@@ -2651,22 +2794,47 @@ async def _run_choose(r: Run, pick: str) -> str:
             left_memory_detail = True
             continue
 
-        if tap_el := _find_tap_advance(v):
+        if not v.dialog and (tap_el := _find_tap_advance(v)):
             await _guarded_tap(r, v, tap_el, "advance post-memory screen")
             continue
 
+        modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
+        if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
+            if cbtn := _find_cancel_button(v):
+                await _guarded_tap(r, v, cbtn, "cancel unexpected modal during choose", allow_cancel=True)
+            raise Failed(f"aborted choose on unexpected modal: {_joined(v)[:140]!r}")
+
+        ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"), min_y=_POST_MEMORY_ACTION_MIN_Y)
+        if ok_btn is None and not _has_unverified_modal_cues(v):
+            ok_btn = await _find_summary_next_pill(r, v)
+
+        if ok_btn is not None and not _has_unverified_modal_cues(v):
+            if "履歴" not in _clean(ok_btn.text):
+                await _guarded_tap(r, v, ok_btn, "advance post-memory result")
+                left_memory_detail = True
+                continue
+
         if is_post_memory_completion(v):
             left_memory_detail = True
-            home_v = await _safe_home(r)
-            from gk.agent.produce import _find_home_produce_controls
-            active_btn, plain_btn = _find_home_produce_controls(home_v)
-            if active_btn is not None:
-                raise Failed(f"returned to Home, but プロデュース中 still active ({active_btn.text!r})")
-            if plain_btn is None:
-                raise Failed(f"on Home without プロデュース button ({home_v.name})")
-            return f"finished produce-memory ({pick}); Home verified ({plain_btn.text!r})"
+            if hasattr(r, "home"):
+                home_v = await _safe_home(r)
+                from gk.agent.produce import _find_home_produce_controls
+                active_btn, plain_btn = _find_home_produce_controls(home_v)
+                if active_btn is not None:
+                    raise Failed(f"returned to Home, but プロデュース中 still active ({active_btn.text!r})")
+                if plain_btn is None:
+                    raise Failed(f"on Home without プロデュース button ({home_v.name})")
+                return f"finished produce-memory ({pick}); Home verified ({plain_btn.text!r})"
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
 
-        if left_memory_detail:
+        if (
+            left_memory_detail
+            and hasattr(r, "home")
+            and not _is_memory_confirm_modal(v)
+            and not _has_unverified_modal_cues(v)
+        ):
             home_v = await _safe_home(r)
             from gk.agent.produce import _find_home_produce_controls
             active_btn, plain_btn = _find_home_produce_controls(home_v)
