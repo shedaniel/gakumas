@@ -14463,3 +14463,186 @@ def test_post_loading_unknown_fade_in_waits_for_min_elapsed_before_stopping(tmp_
     summary_no_load = asyncio.run(produce.produce_play(r_no_load))
     assert summary_no_load == f"stopped safely on unknown screen after {produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
     assert r_no_load.taps == []
+
+
+def test_post_skip_support_commu_splash_waits_within_grace_and_keeps_guards(tmp_path: Path, monkeypatch):
+    """Regression (`20261222-004232` step 91 & `20261222-031345` step 134): immediately after
+    `tap 「SKIP」 · skip dialogue`, a 2.0-2.1s 4-frame support-commu title splash (`盛り上げ上手`)
+    must wait within the 8.0s / 12-frame grace window and resume on `week_schedule`, while still
+    stopping at >= 8.0s, at 12 frames, on non-advancing timestamps, or immediately on
+    `danger.dangerous` / `v.dialog`."""
+    async def _no_nap(_r, _secs: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce, "nap", _no_nap)
+
+    def _commu_skip(ts: float) -> View:
+        return _view(
+            _el("text", "葛城リーリヤ", 0.10, 0.72, 0.25, 0.03),
+            _el("text", "今日もレッスン頑張ろうね！", 0.10, 0.77, 0.65, 0.04),
+            _el("button", "SKIP", 0.24, 0.92, 0.14, 0.05),
+            _el("button", "AUTO", 0.44, 0.92, 0.14, 0.05),
+            ts=ts,
+        )
+
+    def _splash(ts: float, *, dialog: str | None = None) -> View:
+        els = [_el("text", "盛り上げ上手", 0.32, 0.46, 0.36, 0.05)]
+        if dialog is not None:
+            els.append(_el("dialog", dialog, 0.10, 0.25, 0.80, 0.40))
+        return _view(*els, ts=ts)
+
+    def _week_view(ts: float) -> View:
+        return _view(
+            _el("text", "最終試験まであと7週", 0.05, 0.04),
+            _el("text", "体力 26/36", 0.65, 0.04),
+            _el("text", "Pポイント 120", 0.65, 0.08),
+            _el("text", "Vo 320", 0.08, 0.12),
+            _el("text", "Da 260", 0.38, 0.12),
+            _el("text", "Vi 240", 0.68, 0.12),
+            _el("button", "SPボーカルレッスン", 0.08, 0.72),
+            _el("button", "ダンスレッスン", 0.40, 0.72),
+            _el("button", "休む", 0.72, 0.72),
+            ts=ts,
+        )
+
+    result_view = _view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("text", "S+", 0.43, 0.25, 0.14, 0.08),
+        _el("text", "14,520", 0.36, 0.36, 0.28, 0.06),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=104.0,
+    )
+
+    # 1. Exact 2.1s 4-frame `盛り上げ上手` splash right after `SKIP` does NOT stop,
+    #    and resumes cleanly when frame 5 settles onto `week_schedule`.
+    r_ok = FakeProduceRun(
+        [
+            _commu_skip(99.4),
+            _splash(100.0),
+            _splash(100.7),
+            _splash(101.4),
+            _splash(102.1),
+            _week_view(102.8),
+            result_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_splash_ok",
+    )
+    r_ok.tapped_at = 0.0
+    summary_ok = asyncio.run(produce.produce_play(r_ok))
+    assert "produce complete: rank S+, score 14,520" in summary_ok, summary_ok
+    assert [lbl for lbl, _, _ in r_ok.taps] == ["SKIP", "SPボーカルレッスン", "完了"]
+
+    # 2. Grace flag clears once a non-unknown screen (`week_schedule`) is reached:
+    #    subsequent 4 rapid unknown frames stop tightly at 4.
+    r_cleared = FakeProduceRun(
+        [
+            _commu_skip(150.0),
+            _week_view(151.0),
+            _splash(152.0),
+            _splash(152.7),
+            _splash(153.4),
+            _splash(154.1),
+            _week_view(154.8),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_cleared",
+    )
+    r_cleared.tapped_at = 0.0
+    summary_cleared = asyncio.run(produce.produce_play(r_cleared))
+    assert summary_cleared == f"stopped safely on unknown screen after {2 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert [lbl for lbl, _, _ in r_cleared.taps] == ["SKIP", "SPボーカルレッスン"]
+
+    # 3. Prolonged post-SKIP unknown frames spanning >= 8.0s stop safely once >= 4 frames & >= 8.0s.
+    r_prolonged = FakeProduceRun(
+        [
+            _commu_skip(199.0),
+            _splash(200.0),
+            _splash(202.5),
+            _splash(205.0),
+            _splash(207.5),
+            _splash(208.5),  # 5th unknown, elapsed=8.5s >= 8.0s -> stops here
+            _splash(209.5),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_prolonged",
+    )
+    r_prolonged.tapped_at = 0.0
+    summary_prolonged = asyncio.run(produce.produce_play(r_prolonged))
+    assert summary_prolonged == "stopped safely on unknown screen after 6 step(s)"
+    assert [lbl for lbl, _, _ in r_prolonged.taps] == ["SKIP"]
+
+    # 4. Rapidly advancing post-SKIP unknown frames (< 8.0s total) still hit the 12-frame ceiling.
+    r_ceiling = FakeProduceRun(
+        [_commu_skip(299.0), *(_splash(300.0 + i * 0.25) for i in range(15))],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "post_skip_ceiling",
+    )
+    r_ceiling.tapped_at = 0.0
+    summary_ceiling = asyncio.run(produce.produce_play(r_ceiling))
+    assert summary_ceiling == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_POST_LOADING_MAX_RETRIES} step(s)"
+    assert [lbl for lbl, _, _ in r_ceiling.taps] == ["SKIP"]
+
+    # 5. Non-advancing timestamps after `SKIP` never extend past strict 4.
+    r_stale_ts = FakeProduceRun(
+        [_commu_skip(399.0), _splash(400.0), _splash(400.0), _splash(400.0), _splash(400.0), _week_view(401.0)],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_stale_ts",
+    )
+    r_stale_ts.tapped_at = 0.0
+    summary_stale = asyncio.run(produce.produce_play(r_stale_ts))
+    assert summary_stale == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert [lbl for lbl, _, _ in r_stale_ts.taps] == ["SKIP"]
+
+    # 6. `v.dialog` appearing on frame 5 (after 4 splash frames) stops immediately on that frame.
+    r_dialog = FakeProduceRun(
+        [
+            _commu_skip(499.0),
+            _splash(500.0),
+            _splash(500.7),
+            _splash(501.4),
+            _splash(502.1),
+            _splash(502.8, dialog="確認"),
+            _week_view(503.5),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_dialog",
+    )
+    r_dialog.tapped_at = 0.0
+    summary_dialog = asyncio.run(produce.produce_play(r_dialog))
+    assert summary_dialog == "stopped safely on unknown screen after 6 step(s)"
+    assert [lbl for lbl, _, _ in r_dialog.taps] == ["SKIP"]
+
+    # 7. `danger.dangerous` after `SKIP` still raises `GuardBlocked` immediately.
+    danger_view = _view(
+        _el("text", "ジュエル購入", 0.30, 0.30, 0.40, 0.05),
+        _el("button", "購入する", 0.35, 0.70, 0.30, 0.06, state="primary"),
+        ts=600.0,
+    )
+    r_danger = FakeProduceRun(
+        [_commu_skip(599.0), danger_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_danger",
+    )
+    r_danger.tapped_at = 0.0
+    with pytest.raises(produce.GuardBlocked):
+        asyncio.run(produce.produce_play(r_danger))
+    assert [lbl for lbl, _, _ in r_danger.taps] == ["SKIP"]
+
+    # 8. `dry_run=1` after `SKIP` never extends past strict 4.
+    r_dry = FakeProduceRun(
+        [
+            _commu_skip(699.0),
+            _view(_el("text", "盛り上げ上手 1", 0.32, 0.46, 0.36, 0.05), ts=700.0),
+            _view(_el("text", "盛り上げ上手 2", 0.32, 0.46, 0.36, 0.05), ts=700.7),
+            _view(_el("text", "盛り上げ上手 3", 0.32, 0.46, 0.36, 0.05), ts=701.4),
+            _view(_el("text", "盛り上げ上手 4", 0.32, 0.46, 0.36, 0.05), ts=702.1),
+            _week_view(702.8),
+        ],
+        args={"dry_run": "1", "max_steps": "15"},
+        data_dir=tmp_path / "post_skip_dry_run",
+    )
+    r_dry.tapped_at = 0.0
+    summary_dry = asyncio.run(produce.produce_play(r_dry))
+    assert summary_dry == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert r_dry.taps == []
