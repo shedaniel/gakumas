@@ -258,13 +258,86 @@ fn ocr_memory_plan_never_overrides_the_idol_card() {
         cats,
         env.customs.as_ref(),
         &env.cards,
-        |id| env.master.idols.get(id).map(|i| i.plan.clone()),
+        &env.master.idols,
         inv.memories.memories.iter().find(|m| m.idx == Some(6)).unwrap(),
         6,
     )
     .unwrap();
     assert_eq!(resolved.plan, "ロジック");
     assert!(resolved.notes.iter().any(|n| n.contains("differs")), "{:?}", resolved.notes);
+}
+
+#[test]
+fn live_inventory_recovers_logic_memories_without_false_positives() {
+    let Some(env) = load_env() else {
+        eprintln!("skipping: no masterdata extract");
+        return;
+    };
+    let Some(inv_dir) = std::env::var("GK_DATA")
+        .ok()
+        .map(|d| PathBuf::from(d).join("inventory"))
+        .filter(|p| p.join("memories.json").is_file())
+    else {
+        eprintln!("skipping: no $GK_DATA/inventory/memories.json");
+        return;
+    };
+    let cats = env.catalogs.as_ref().unwrap();
+    let inv = Inventory::load(&inv_dir).unwrap();
+
+    let mut logic_count = 0usize;
+    let mut by_idx = std::collections::BTreeMap::new();
+    for (i, m) in inv.memories.memories.iter().enumerate() {
+        let resolved = gk_produce::loadout::resolve_memory(
+            cats,
+            env.customs.as_ref(),
+            &env.cards,
+            &env.master.idols,
+            m,
+            i as u32,
+        )
+        .expect("live memory should resolve");
+        if resolved.plan == "ロジック" {
+            logic_count += 1;
+            // Zero false positives: no センス or アノマリー exclusive card may appear in a ロジック memory.
+            for c in &m.cards {
+                if let Some(row) = c.id.as_deref().and_then(|id| cats.cards.by_id.get(id)) {
+                    assert!(
+                        row.plan.is_empty() || row.plan == "フリー" || row.plan == "ロジック",
+                        "memory #{} resolved as ロジック but carries {} ({})",
+                        resolved.idx,
+                        row.name,
+                        row.plan
+                    );
+                }
+            }
+        }
+        by_idx.insert(resolved.idx, resolved);
+    }
+
+    assert!(
+        logic_count >= 100,
+        "expected >= 100 Logic memories recovered from live inventory, got {logic_count}"
+    );
+    // All 葛城リーリヤ【白線】 memories with もう怖くないから+ recover their true idol & ロジック plan.
+    for idx in [0u32, 1, 3, 18, 37] {
+        let m = &by_idx[&idx];
+        assert_eq!(m.plan, "ロジック", "memory #{idx} should be ロジック");
+        assert_eq!(
+            m.idol_name.as_deref(),
+            Some("葛城リーリヤ【白線】"),
+            "memory #{idx} should resolve to 葛城リーリヤ【白線】"
+        );
+    }
+    // 藤田ことね Logic memories with アルバイター also recover ロジック.
+    for idx in [112u32, 113] {
+        let m = &by_idx[&idx];
+        assert_eq!(m.plan, "ロジック", "memory #{idx} should be ロジック");
+        assert!(
+            m.idol_name.as_deref().unwrap_or("").starts_with("藤田ことね"),
+            "memory #{idx} should resolve to 藤田ことね, got {:?}",
+            m.idol_name
+        );
+    }
 }
 
 #[test]

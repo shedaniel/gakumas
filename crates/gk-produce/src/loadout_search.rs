@@ -166,7 +166,6 @@ pub fn candidates(
     }
     out.supports = best.into_values().collect();
 
-    let idol_plan = |id: &str| env.master.idols.get(id).map(|i| i.plan.clone());
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
     for (i, m) in inv.memories.memories.iter().enumerate() {
         let label = format!(
@@ -174,7 +173,14 @@ pub fn candidates(
             m.idx.unwrap_or(i as u32),
             m.idol_name.as_deref().unwrap_or("")
         );
-        let Some(o) = resolve_memory(cats, env.customs.as_ref(), &env.cards, idol_plan, m, i as u32)
+        let Some(o) = resolve_memory(
+            cats,
+            env.customs.as_ref(),
+            &env.cards,
+            &env.master.idols,
+            m,
+            i as u32,
+        )
         else {
             out.rejected.push(Rejected {
                 kind: "memory".into(),
@@ -183,6 +189,11 @@ pub fn candidates(
             });
             continue;
         };
+        let label = format!(
+            "memory #{} {}",
+            o.idx,
+            o.idol_name.as_deref().unwrap_or("")
+        );
         if !plan_allows(plan, &o.plan) {
             out.rejected.push(Rejected {
                 kind: "memory".into(),

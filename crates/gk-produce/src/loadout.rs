@@ -10,7 +10,7 @@
 //! The plan filter is hard: [`build_loadout`] refuses any support card or memory whose plan is
 //! neither the idol's nor `フリー` ([`plan_allows`]).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -18,7 +18,7 @@ use gk_rules::{Card, CardModData, CardType, Effect, Resource, StanceKind};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::master::{StatInts, StatMap};
+use crate::master::{IdolPlanInfo, StatInts, StatMap};
 use crate::pick::ProduceError;
 use crate::resolve::fold_key;
 use crate::sim::{CustomCatalog, SupportLoadout};
@@ -1292,26 +1292,205 @@ fn custom_picks(
     }
 }
 
-/// Resolve one scraped memory. Its plan is the idol card's from `idol_plan` (the master), else
-/// the scraped one (a differing scrape is a note); `None` without either.
+/// Authoritative idol identity and plan inferred for a scraped memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InferredMemoryPlan {
+    pub idol_card_id: Option<String>,
+    pub idol_name: Option<String>,
+    pub plan: String,
+    pub notes: Vec<String>,
+}
+
+/// Infer a scraped memory's authoritative `idol_card_id`, `idol_name`, and `plan` from its cards
+/// and masterdata.
+///
+/// Priority:
+/// 1. Unique idol signature card (`-ido-` / [`IdolPlanInfo::signature_card_id`] or
+///    [`IdolPlanInfo::signature_card_name`]) present in `inv.cards` overrides a conflicting
+///    scraped portrait / default-R fallback.
+/// 2. Unanimous plan-exclusive cards (non-`フリー` entries in `cats.cards`) present in `inv.cards`
+///    determine `plan` when no unique signature card matched.
+/// 3. Fallback to the scraped `idol_card_id`'s master plan in `idols`, else the scraped `plan`.
+pub fn infer_memory_idol_and_plan(
+    cats: &LoadoutCatalogs,
+    idols: &BTreeMap<String, IdolPlanInfo>,
+    inv: &InvMemory,
+) -> Option<InferredMemoryPlan> {
+    let mut notes = Vec::new();
+    let scraped_plan = inv
+        .plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+
+    // 1. Check for a unique idol signature card in `inv.cards`.
+    let mut sig_idols: BTreeMap<&str, &IdolPlanInfo> = BTreeMap::new();
+    for c in &inv.cards {
+        let base_name = c
+            .name
+            .as_deref()
+            .map(|n| n.trim_end_matches(['+', '＋']).trim())
+            .filter(|n| !n.is_empty());
+        let card_id = c
+            .id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or_else(|| base_name.and_then(|n| cats.cards.id_by_name.get(n).map(String::as_str)));
+        let matched = card_id
+            .filter(|id| card_id_origin(id) == "ido")
+            .and_then(|cid| {
+                idols
+                    .values()
+                    .find(|i| !i.signature_card_id.is_empty() && i.signature_card_id == cid)
+            })
+            .or_else(|| {
+                card_id.and_then(|cid| {
+                    idols
+                        .values()
+                        .find(|i| !i.signature_card_id.is_empty() && i.signature_card_id == cid)
+                })
+            })
+            .or_else(|| {
+                let name = base_name.or_else(|| card_id.and_then(|id| cats.cards.name_of(id)))?;
+                idols
+                    .values()
+                    .find(|i| !i.signature_card_name.is_empty() && i.signature_card_name == name)
+            });
+        if let Some(idol) = matched {
+            if !idol.plan.trim().is_empty() {
+                sig_idols.insert(idol.id.as_str(), idol);
+            }
+        }
+    }
+    if sig_idols.len() == 1 {
+        let idol = *sig_idols.values().next().unwrap();
+        let plan = idol.plan.trim().to_string();
+        if let Some(old_id) = inv.idol_card_id.as_deref().filter(|id| !id.is_empty()) {
+            if old_id != idol.id {
+                notes.push(format!(
+                    "scraped idol card {old_id} differs from signature card {}'s {} ({plan}); using {}",
+                    idol.signature_card_name, idol.id, idol.id
+                ));
+            }
+        }
+        if let Some(p) = scraped_plan.as_deref() {
+            if p != plan {
+                notes.push(format!(
+                    "scraped plan {p} differs from signature card {}'s {plan}; using {plan}",
+                    idol.signature_card_name
+                ));
+            }
+        }
+        let idol_name = if !idol.full_name.trim().is_empty() {
+            Some(idol.full_name.clone())
+        } else {
+            inv.idol_name.clone()
+        };
+        return Some(InferredMemoryPlan {
+            idol_card_id: Some(idol.id.clone()),
+            idol_name,
+            plan,
+            notes,
+        });
+    }
+
+    // 2. Unanimous plan-exclusive cards in `inv.cards`.
+    let mut card_plans: BTreeSet<&str> = BTreeSet::new();
+    for c in &inv.cards {
+        let row = c
+            .id
+            .as_deref()
+            .and_then(|id| cats.cards.by_id.get(id))
+            .or_else(|| {
+                let base = c
+                    .name
+                    .as_deref()
+                    .map(|n| n.trim_end_matches(['+', '＋']).trim())
+                    .filter(|n| !n.is_empty())?;
+                cats.cards
+                    .id_by_name
+                    .get(base)
+                    .and_then(|id| cats.cards.by_id.get(id))
+            });
+        if let Some(row) = row {
+            let p = row.plan.trim();
+            if !p.is_empty() && p != "フリー" {
+                card_plans.insert(p);
+            }
+        }
+    }
+    if card_plans.len() == 1 {
+        let plan = card_plans.into_iter().next().unwrap().to_string();
+        if let Some(old_id) = inv.idol_card_id.as_deref().filter(|id| !id.is_empty()) {
+            if let Some(old_plan) = idols
+                .get(old_id)
+                .map(|i| i.plan.trim())
+                .filter(|p| !p.is_empty())
+            {
+                if old_plan != plan {
+                    notes.push(format!(
+                        "scraped idol card {old_id}'s plan {old_plan} differs from plan-exclusive cards' {plan}; using {plan}"
+                    ));
+                }
+            }
+        }
+        if let Some(p) = scraped_plan.as_deref() {
+            if p != plan {
+                notes.push(format!(
+                    "scraped plan {p} differs from plan-exclusive cards' {plan}; using {plan}"
+                ));
+            }
+        }
+        return Some(InferredMemoryPlan {
+            idol_card_id: inv.idol_card_id.clone(),
+            idol_name: inv.idol_name.clone(),
+            plan,
+            notes,
+        });
+    }
+
+    // 3. Fallback: scraped idol_card_id -> master idol plan, else scraped plan.
+    let master_plan = inv
+        .idol_card_id
+        .as_deref()
+        .and_then(|id| idols.get(id))
+        .map(|i| i.plan.trim().to_string())
+        .filter(|p| !p.is_empty());
+    if let (Some(p), Some(ip), Some(id)) = (
+        scraped_plan.as_deref(),
+        master_plan.as_deref(),
+        inv.idol_card_id.as_deref(),
+    ) {
+        if ip != p {
+            notes.push(format!(
+                "scraped plan {p} differs from idol card {id}'s {ip}; using {ip}"
+            ));
+        }
+    }
+    let plan = master_plan.or(scraped_plan)?;
+    Some(InferredMemoryPlan {
+        idol_card_id: inv.idol_card_id.clone(),
+        idol_name: inv.idol_name.clone(),
+        plan,
+        notes,
+    })
+}
+
+/// Resolve one scraped memory. Its idol card and plan are inferred via
+/// [`infer_memory_idol_and_plan`] (unique signature card → unanimous plan-exclusive cards →
+/// scraped `idol_card_id` master plan → scraped `plan`); `None` without any resolvable plan.
 pub fn resolve_memory(
     cats: &LoadoutCatalogs,
     customs: Option<&CustomCatalog>,
     rules_cards: &BTreeMap<String, Card>,
-    idol_plan: impl Fn(&str) -> Option<String>,
+    idols: &BTreeMap<String, IdolPlanInfo>,
     inv: &InvMemory,
     fallback_idx: u32,
 ) -> Option<OwnedMemory> {
-    let mut notes = Vec::new();
-    // The master idol card's plan wins over the OCR'd one; the scrape is only a fallback.
-    let master_plan = inv.idol_card_id.as_deref().and_then(&idol_plan);
-    let scraped = inv.plan.clone().filter(|p| !p.trim().is_empty());
-    if let (Some(p), Some(ip), Some(id)) = (scraped.as_deref(), master_plan.as_deref(), inv.idol_card_id.as_deref()) {
-        if ip != p {
-            notes.push(format!("scraped plan {p} differs from idol card {id}'s {ip}; using {ip}"));
-        }
-    }
-    let plan = master_plan.or(scraped)?;
+    let inferred = infer_memory_idol_and_plan(cats, idols, inv)?;
+    let mut notes = inferred.notes;
+    let plan = inferred.plan;
     let pick = inv
         .cards
         .iter()
@@ -1368,8 +1547,8 @@ pub fn resolve_memory(
     }
     Some(OwnedMemory {
         idx: inv.idx.unwrap_or(fallback_idx),
-        idol_card_id: inv.idol_card_id.clone(),
-        idol_name: inv.idol_name.clone(),
+        idol_card_id: inferred.idol_card_id,
+        idol_name: inferred.idol_name,
         plan,
         rank: inv.rank.clone(),
         card,
@@ -2062,8 +2241,17 @@ mod tests {
                 "items":null,"locked":null,"confidence":0.8,"ocr":null}"#,
         )
         .unwrap();
-        let plan_of = |id: &str| (id == "i_card-kllj-3-000").then(|| "センス".to_string());
-        let m = resolve_memory(&cats, None, &rules, plan_of, &inv, 0).unwrap();
+        let mut idols = BTreeMap::new();
+        idols.insert(
+            "i_card-kllj-3-000".to_string(),
+            IdolPlanInfo {
+                id: "i_card-kllj-3-000".into(),
+                full_name: "葛城リーリヤ【テスト】".into(),
+                plan: "センス".into(),
+                ..Default::default()
+            },
+        );
+        let m = resolve_memory(&cats, None, &rules, &idols, &inv, 0).unwrap();
         assert_eq!(m.plan, "センス");
         assert_eq!(m.card.as_ref().unwrap().name, "シュプレヒコール+");
         assert_eq!(m.abilities, vec!["ab-2", "ab-1", "ab-3"]);
@@ -2083,7 +2271,133 @@ mod tests {
         assert_eq!(l.battle_enchants[0].effects, vec![gain(Resource::Good, 3.0)]);
         // A memory without a plan or idol card is not resolvable.
         let bare = InvMemory::default();
-        assert!(resolve_memory(&cats, None, &rules, |_| None, &bare, 0).is_none());
+        assert!(resolve_memory(&cats, None, &rules, &BTreeMap::new(), &bare, 0).is_none());
+    }
+
+    #[test]
+    fn memory_signature_card_overrides_wrong_default_r_idol() {
+        let cards = r#"[
+          {"id":"p_card-00-men-3_012","name":"テレビ出演","upgrade":0,"plan":"フリー","type":"mental","rarity":"SSR"},
+          {"id":"p_card-02-ido-3_019","name":"もう怖くないから","upgrade":0,"plan":"ロジック","type":"active","rarity":"SSR"},
+          {"id":"p_card-02-act-3_050","name":"輝くキミへ","upgrade":0,"plan":"ロジック","type":"active","rarity":"SSR"}
+        ]"#;
+        let cats = LoadoutCatalogs::from_json(
+            r#"{"supports":[]}"#,
+            r#"{"abilities":[]}"#,
+            cards,
+        )
+        .unwrap();
+        let mut idols = BTreeMap::new();
+        idols.insert(
+            "i_card-kllj-1-001".to_string(),
+            IdolPlanInfo {
+                id: "i_card-kllj-1-001".into(),
+                full_name: "葛城リーリヤ【初心】".into(),
+                plan: "センス".into(),
+                signature_card_id: "p_card-01-ido-1_001".into(),
+                signature_card_name: "初心のポーズ".into(),
+                ..Default::default()
+            },
+        );
+        idols.insert(
+            "i_card-kllj-3-000".to_string(),
+            IdolPlanInfo {
+                id: "i_card-kllj-3-000".into(),
+                full_name: "葛城リーリヤ【白線】".into(),
+                plan: "ロジック".into(),
+                signature_card_id: "p_card-02-ido-3_019".into(),
+                signature_card_name: "もう怖くないから".into(),
+                ..Default::default()
+            },
+        );
+        let mut rules = BTreeMap::new();
+        let mut tv = test_card("テレビ出演");
+        tv.plan = "フリー".into();
+        rules.insert("テレビ出演".to_string(), tv);
+
+        let inv: InvMemory = serde_json::from_str(
+            r#"{"idx":0,"idol_card_id":"i_card-kllj-1-001","idol_name":"葛城リーリヤ【初心】","plan":"センス",
+                "cards":[
+                  {"id":"p_card-00-men-3_012","name":"テレビ出演","upgraded":false,"produce":true},
+                  {"id":"p_card-02-ido-3_019","name":"もう怖くないから+","upgraded":true},
+                  {"id":"p_card-02-act-3_050","name":"輝くキミへ+","upgraded":true}
+                ]}"#,
+        )
+        .unwrap();
+        let m = resolve_memory(&cats, None, &rules, &idols, &inv, 0).unwrap();
+        assert_eq!(m.idol_card_id.as_deref(), Some("i_card-kllj-3-000"));
+        assert_eq!(m.idol_name.as_deref(), Some("葛城リーリヤ【白線】"));
+        assert_eq!(m.plan, "ロジック");
+        assert!(m.notes.iter().any(|n| n.contains("signature card")));
+
+        // Also works when signature card has name only (id is null).
+        let inv_name_only: InvMemory = serde_json::from_str(
+            r#"{"idx":1,"idol_card_id":"i_card-kllj-1-001","idol_name":"葛城リーリヤ【初心】","plan":"センス",
+                "cards":[
+                  {"id":null,"name":"もう怖くないから+","upgraded":true}
+                ]}"#,
+        )
+        .unwrap();
+        let inf = infer_memory_idol_and_plan(&cats, &idols, &inv_name_only).unwrap();
+        assert_eq!(inf.idol_card_id.as_deref(), Some("i_card-kllj-3-000"));
+        assert_eq!(inf.idol_name.as_deref(), Some("葛城リーリヤ【白線】"));
+        assert_eq!(inf.plan, "ロジック");
+    }
+
+    #[test]
+    fn memory_plan_exclusive_cards_fallback_without_signature_card() {
+        let cards = r#"[
+          {"id":"p_card-00-men-3_012","name":"テレビ出演","upgrade":0,"plan":"フリー","type":"mental","rarity":"SSR"},
+          {"id":"p_card-02-act-3_039","name":"届いて！","upgrade":0,"plan":"ロジック","type":"active","rarity":"SSR"},
+          {"id":"p_card-01-act-2_001","name":"シュプレヒコール","upgrade":0,"plan":"センス","type":"active","rarity":"SR"}
+        ]"#;
+        let cats = LoadoutCatalogs::from_json(
+            r#"{"supports":[]}"#,
+            r#"{"abilities":[]}"#,
+            cards,
+        )
+        .unwrap();
+        let mut idols = BTreeMap::new();
+        idols.insert(
+            "i_card-shro-3-022".to_string(),
+            IdolPlanInfo {
+                id: "i_card-shro-3-022".into(),
+                full_name: "篠澤広【め】".into(),
+                plan: "アノマリー".into(),
+                signature_card_id: "p_card-03-ido-3_099".into(),
+                signature_card_name: "ダミー".into(),
+                ..Default::default()
+            },
+        );
+        let mut rules = BTreeMap::new();
+        let mut reach = test_card("届いて！+");
+        reach.plan = "ロジック".into();
+        rules.insert("届いて！+".to_string(), reach);
+
+        // No signature card, unanimous Logic exclusive card overrides wrong Anomaly portrait.
+        let inv: InvMemory = serde_json::from_str(
+            r#"{"idx":52,"idol_card_id":"i_card-shro-3-022","idol_name":"篠澤広【め】","plan":"アノマリー",
+                "cards":[
+                  {"id":"p_card-00-men-3_012","name":"テレビ出演","upgraded":false},
+                  {"id":"p_card-02-act-3_039","name":"届いて！+","upgraded":true,"produce":true}
+                ]}"#,
+        )
+        .unwrap();
+        let m = resolve_memory(&cats, None, &rules, &idols, &inv, 52).unwrap();
+        assert_eq!(m.plan, "ロジック");
+        assert!(m.notes.iter().any(|n| n.contains("plan-exclusive cards")));
+
+        // Mixed-plan cards (ambiguous) fall back to scraped idol_card_id -> master plan.
+        let mixed: InvMemory = serde_json::from_str(
+            r#"{"idx":53,"idol_card_id":"i_card-shro-3-022","idol_name":"篠澤広【め】","plan":"アノマリー",
+                "cards":[
+                  {"id":"p_card-02-act-3_039","name":"届いて！+","upgraded":true},
+                  {"id":"p_card-01-act-2_001","name":"シュプレヒコール","upgraded":false}
+                ]}"#,
+        )
+        .unwrap();
+        let inf = infer_memory_idol_and_plan(&cats, &idols, &mixed).unwrap();
+        assert_eq!(inf.plan, "アノマリー");
     }
 
     #[test]
