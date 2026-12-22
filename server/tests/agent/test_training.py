@@ -2186,3 +2186,153 @@ def test_restore_and_cancel_premature_exit_confirm_returns_to_grid(tmp_path):
     )
     with pytest.raises(ValueError, match="unverified training exit confirmation"):
         produce._restore_training_menu(tmp_path, resumed_bad, run_id, (v1_bad, v2_bad))
+
+
+def _make_w17_tebyoshi_selected_menu_view(
+    ts: float = 1797915608.0,
+    *,
+    include_badge: bool = True,
+) -> View:
+    """Live Week 17 `カスタマイズメニュー` with `手拍子+` selected and `カスタマイズ中` occluding `+`."""
+    els = [
+        El("button", (0.0444, 0.0292, 0.2222, 0.0917), "特別指導", "secondary"),
+        El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基準 950", "secondary"),
+        El("button", (0.3889, 0.0833, 0.2222, 0.0333), "420", "dim"),
+        El("button", (0.0593, 0.3865, 0.2741, 0.0708), "好印象分パラメー タ+ P 40", "primary"),
+        El("button", (0.363, 0.3865, 0.2741, 0.0708), "コスト値- P 20", "primary"),
+        El("button", (0.6667, 0.3865, 0.2741, 0.0708), "好印象追加 70", "primary"),
+        El("button", (0.3259, 0.8187, 0.35, 0.0583), "カスタマイズ", "primary"),
+        El("button", (0.7852, 0.8167, 0.2148, 0.0625), "×終了", "secondary"),
+        El("text", (0.263, 0.1365, 0.1556, 0.0292), "手拍子+"),
+        El("text", (0.3944, 0.175, 0.5074, 0.026), "好印象の235％分パラメータ上昇"),
+        El("text", (0.2685, 0.2052, 0.2259, 0.024), "レッスン中1回"),
+        El("text", (0.3519, 0.3552, 0.2981, 0.0208), "カスタマイズメニュー"),
+        El("text", (0.2463, 0.7854, 0.5111, 0.0177), "カスタマイズ可能スキルカード あと0枚"),
+        El("tile", (0.05, 0.1417, 0.2037, 0.1146), "手拍子", tile_class="card"),
+        El("tile", (0.0667, 0.4969, 0.2, 0.1125), "手拍子", tile_class="card"),
+        El("tile", (0.2889, 0.4958, 0.2, 0.1125), "ゆるふわおしゃべり", tile_class="card"),
+        El("tile", (0.5111, 0.4958, 0.2, 0.1125), "オトメゴコロ", tile_class="card"),
+    ]
+    if include_badge:
+        els.append(El("text", (0.0833, 0.5437, 0.1704, 0.0177), "カスタマイズ中"))
+    return View(ts=ts, elements=els)
+
+
+def test_training_menu_accepts_customizing_occluded_selected_tile_and_restore(tmp_path, monkeypatch):
+    """Live Run #3 Week 17 (`20261222-045957`): when `手拍子+` is selected in `カスタマイズメニュー`
+    for a repeated customization and `カスタマイズ中` occludes its `+` mark (`tile_evidence == (False, False)`),
+    both `_restore_training_menu` and `training.menu` must accept it and plan `カスタマイズ` (`allow`),
+    while still rejecting dimmed tiles `(False, True)` and ambiguous base+upgraded decks."""
+    from gk.agent import vision
+    import copy
+
+    training.clear_rank_cache()
+    st_src = _make_w17_open_slot_state(include_exit=False)
+    st_src.prior_history.append({
+        "screen": "consult",
+        "week": 17,
+        "p_points": 420,
+        "planned_tap": {
+            "label": "手拍子",
+            "point": [0.1667, 0.55315],
+            "reason": "特別指導 select 手拍子+ (好印象追加)",
+        },
+        "recommendation": {
+            "best": {
+                "kind": "select_custom_card",
+                "reason": "特別指導 select 手拍子+ (好印象追加)",
+                "target": "手拍子+",
+                "option": "好印象追加",
+                "step_label": "好印象追加",
+                "cost": 70,
+                "delta_vs_base": 620.1875,
+                "slot": [2, 6],
+            }
+        },
+    })
+    run_id = st_src.run_id
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    snap = st_src.to_dict()
+    snap["history"] = list(st_src.prior_history)
+    snap["updated_at"] = 1797915605.0
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+    (runs_dir / f"{run_id}.jsonl").write_text(
+        "\n".join(json.dumps(ev, ensure_ascii=False) for ev in st_src.prior_history) + "\n"
+    )
+
+    v1 = _make_w17_tebyoshi_selected_menu_view(ts=1797915608.0)
+    v2 = _make_w17_tebyoshi_selected_menu_view(ts=1797915610.35)
+    resumed = produce.ProduceState(
+        "resumed-w17-tebyoshi",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    produce._restore_training_menu(tmp_path, resumed, run_id, (v1, v2))
+    assert resumed.tokubetsu_target_card == "手拍子+"
+    assert resumed.tokubetsu_selected_slot == [2, 6]
+    assert resumed.tokubetsu_customize_count == 2
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(
+        vision,
+        "tile_selected",
+        lambda _f, box, margin=0: box[0] < 100 and box[1] > 400,
+    )
+    # Preview tile (y < 0.35) shows +, grid tile (y > 0.35) has + occluded by カスタマイズ中.
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (True, False) if tile.centre[1] < 0.35 else (False, False),
+    )
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 620.19 if (card_name == "手拍子+" and s["step_label"] == "好印象追加") else 40.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 15000.0 + delta,
+                "delta_vs_base": delta,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        return max(scored, key=lambda x: x[1]) if scored else None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v1, resumed, deals=16, guard=guard, training_frame=frame)
+    assert rep["recommendation"]["best"]["kind"] == "tap_customize"
+    assert rep["recommendation"]["best"]["target"] == "手拍子+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "カスタマイズ"
+    assert guard.check_tap(v1, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Dimmed/unavailable tile (False, True) must still be rejected.
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (True, False) if tile.centre[1] < 0.35 else (False, True),
+    )
+    rep_dim = produce.scout_scene(v1, resumed, deals=16, guard=guard, training_frame=frame)
+    assert rep_dim["planned_tap"] is None
+    assert rep_dim["recommendation"]["best"]["reason"] == "training menu bracket does not match the selected slot"
+
+    # Ambiguous deck containing both base 手拍子 and 手拍子+ must still fail closed.
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (True, False) if tile.centre[1] < 0.35 else (False, False),
+    )
+    resumed_ambig = copy.deepcopy(resumed)
+    resumed_ambig.deck.append("手拍子")
+    rep_ambig = produce.scout_scene(v1, resumed_ambig, deals=16, guard=guard, training_frame=frame)
+    assert rep_ambig["planned_tap"] is None
+    assert rep_ambig["recommendation"]["best"]["reason"] == "training menu bracket does not match the selected slot"
+    training.clear_rank_cache()

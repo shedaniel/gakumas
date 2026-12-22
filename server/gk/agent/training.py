@@ -420,9 +420,16 @@ def plan_menu(v, cs, st, result, frame, deals):
         box = tuple(round(a*b) for a,b in zip(e.box, (width,height,width,height)))
         if vision.tile_selected(frame, box, margin=max(1, round(box[2]*.07))):
             selected.append(e)
+    selected_ev = tile_evidence(frame, selected[0]) if len(selected) == 1 else None
+    selected_ok = selected_ev == (True, False) or (
+        selected_ev == (False, False)
+        and name.endswith("+")
+        and name[:-1] not in st.deck
+        and (name in st.custom_cards or has_customizing_badge(v, selected[0]))
+    )
     if (len(selected) != 1 or produce._slot_key(selected[0].centre) != slot
             or resolve.card_key(selected[0].text).removesuffix("+") != name[:-1]
-            or tile_evidence(frame, selected[0]) != (True, False)):
+            or not selected_ok):
         return wait("training menu bracket does not match the selected slot")
     steps = produce._training_steps(name, st)
     all_labels = [opt["label"] for opt in entry.get("options") or () if opt.get("label")]

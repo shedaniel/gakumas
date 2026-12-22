@@ -13061,8 +13061,13 @@ def _restore_training_menu(data_dir, state, source, views):
         raise ValueError("interrupted training sequence")
     choice = steps[0]
     name, slot = choice.get("target"), choice.get("slot")
+    repeated = bool(
+        name and slot and name in state.custom_cards and training.confirmed_copy(state, name)
+        and state.custom_card_slots.get(name) == slot and name in training.visit_targets(state)
+    )
     if (not name or name not in state.deck or not slot or not choice.get("option")
-            or name in state.custom_cards or any(not training.confirmed_copy(state, k) for k in state.custom_cards)
+            or (name in state.custom_cards and not repeated)
+            or any(not training.confirmed_copy(state, k) for k in state.custom_cards)
             or _slot_key(chain[0]["planned_tap"]["point"]) != slot
             or any(ev.get("screen") != "consult" or ev.get("week") != state.week
                    or ev.get("p_points") != state.p_points for ev in chain)
