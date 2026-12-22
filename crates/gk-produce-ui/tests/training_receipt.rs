@@ -1902,3 +1902,165 @@ fn training_receipt_allows_inline_icon_noise_and_single_kana_wrap_drop() {
         .text = "220".into();
     assert!(!check_training_tap(&wrong_bal, "実行する", &r, &cat, &quote).allowed);
 }
+
+#[test]
+fn inline_kana_button_on_wrapped_effect_tail_is_verified_strictly() {
+    let cat = catalog();
+    let name = "思い出し笑い+";
+    let entry = cat.get(name).unwrap();
+    let quote = TrainingDebit {
+        name: name.into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![0, 0, 1],
+        option: "好印象分パラメータ追加".into(),
+        balance: 270,
+        cost: 70,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+
+    // Exact live Run #2 W9 seq=33 (`20261221-235935-初-legend-葛城リーリヤ_白線_/events.jsonl`):
+    // `[やる気icon] や` at the wrap tail of `好印象が3以上の場合、やる気+3` detected as a tiny
+    // primary button (`box=[0.8259, 0.4594, 0.0593, 0.0229]`), alongside wrapped option
+    // `好印象分パラメー` + `夕追加` and `-70 P` header.
+    let items = vec![
+        SceneItem::with_box("button", "-70 P", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "好印象分パラメー", [0.3796, 0.2708, 0.237, 0.025]),
+        SceneItem::with_box("text", "夕追加", [0.45, 0.2875, 0.1019, 0.025]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "や", [0.8259, 0.4594, 0.0593, 0.0229])
+            .with_state("primary"),
+        SceneItem::with_box("button", "270", [0.0741, 0.6604, 0.4148, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4889, 0.6604, 0.1444, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "200", [0.6333, 0.6604, 0.2926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4556, 0.0521, 0.1389, 0.0292]),
+        SceneItem::with_box("text", "270", [0.5056, 0.0844, 0.1019, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0833, 0.2167, 0.8241, 0.024],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "思い出し笑い+", [0.2889, 0.4, 0.2778, 0.0323]),
+        SceneItem::with_box("text", "好印象+4", [0.4167, 0.4271, 0.1648, 0.0292]),
+        SceneItem::with_box(
+            "text",
+            "好印象が3以上の場合、",
+            [0.4185, 0.4562, 0.3537, 0.0271],
+        ),
+        SceneItem::with_box("text", "る気+3", [0.2907, 0.4823, 0.1241, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "好印象の60%分パラメータ上昇",
+            [0.4167, 0.5125, 0.4926, 0.0271],
+        ),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.1852, 0.8083, 0.6296, 0.026],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "思い出し笑い", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0519, 0.9062, 0.087, 0.0552])
+            .with_tile_class("drink"),
+    ];
+
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Also verify post-`receipt_lines` merged form where option + effect are pre-merged
+    // while the inline `button 'や'` remains in the scene.
+    let mut merged = items.clone();
+    merged.retain(|i| i.text != "夕追加" && i.text != "る気+3");
+    merged
+        .iter_mut()
+        .find(|i| i.text == "好印象分パラメー")
+        .unwrap()
+        .text = "好印象分パラメータ追加".into();
+    merged
+        .iter_mut()
+        .find(|i| i.text == "好印象が3以上の場合、")
+        .unwrap()
+        .text = "好印象が3以上の場合、やる気+3".into();
+    assert!(check_training_tap(&merged, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 1: wrong kana on the inline button (`あ` vs `や`) must be blocked in both forms.
+    for base in [&items, &merged] {
+        let mut wrong_kana = base.clone();
+        wrong_kana
+            .iter_mut()
+            .find(|i| i.kind == "button" && i.text == "や")
+            .unwrap()
+            .text = "あ".into();
+        assert!(!check_training_tap(&wrong_kana, "実行する", &r, &cat, &quote).allowed);
+    }
+
+    // Negative 2: non-kana or real action label on that button must be blocked.
+    for bad_label in ["買", "1", "+", "OK", "決定", "実行する"] {
+        let mut bad = items.clone();
+        bad.iter_mut()
+            .find(|i| i.kind == "button" && i.text == "や")
+            .unwrap()
+            .text = bad_label.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "bad_label={bad_label}"
+        );
+    }
+
+    // Negative 3: moving the kana button outside the card preview must be blocked.
+    for bad_box in [
+        [0.8259, 0.72, 0.0593, 0.0229],   // below balance row
+        [0.8259, 0.25, 0.0593, 0.0229],   // above card title
+        [0.10, 0.4594, 0.0593, 0.0229],   // over card tile
+        [0.8259, 0.4594, 0.20, 0.05],     // real-button size
+    ] {
+        let mut moved = items.clone();
+        moved
+            .iter_mut()
+            .find(|i| i.kind == "button" && i.text == "や")
+            .unwrap()
+            .box_xywh = Some(bad_box);
+        assert!(!check_training_tap(&moved, "実行する", &r, &cat, &quote).allowed);
+    }
+
+    // Negative 4: duplicating the inline kana button must be blocked.
+    let mut dup_btn = items.clone();
+    dup_btn.push(
+        SceneItem::with_box("button", "や", [0.85, 0.4594, 0.04, 0.0229]).with_state("primary"),
+    );
+    assert!(!check_training_tap(&dup_btn, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 5: wrong effect digit, cost, or after-balance must still be blocked.
+    for (from, to) in [
+        ("る気+3", "る気+2"),
+        ("好印象の60%分パラメータ上昇", "好印象の50%分パラメータ上昇"),
+        ("70", "60"),
+        ("200", "201"),
+        ("-70 P", "-60 P"),
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "{from} -> {to}"
+        );
+    }
+}

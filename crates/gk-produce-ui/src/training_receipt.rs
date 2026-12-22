@@ -125,6 +125,10 @@ fn aligned(a: &SceneItem, b: &SceneItem) -> bool {
     (a.centre()[1] - b.centre()[1]).abs() < f64::from(a.box_or_default()[3]) / 2.0
 }
 
+fn is_kana(c: char) -> bool {
+    ('\u{3040}'..='\u{30ff}').contains(&c)
+}
+
 /// Match every nondecorative element against the quoted transaction. The sole
 /// action is the enabled control next to Cancel, never the price description.
 pub(crate) fn verified(
@@ -192,6 +196,7 @@ pub(crate) fn verified(
     let mut option_buttons = Vec::new();
     let mut nums = Vec::new();
     let mut effects = Vec::new();
+    let mut inline_effect_buttons = Vec::new();
     let mut preview_icons = Vec::new();
     let mut drink_tiles = Vec::new();
     let mut currency = None;
@@ -288,6 +293,9 @@ pub(crate) fn verified(
                 }) =>
             {
                 preview_icons.push(item);
+            }
+            ("button", s) if s.chars().count() == 1 && s.chars().all(is_kana) => {
+                inline_effect_buttons.push((item, text));
             }
             ("text", s) if !s.is_empty() => effects.push((item, text)),
             _ => return false,
@@ -570,6 +578,54 @@ pub(crate) fn verified(
     }) {
         return false;
     }
+    let expected_norm: Vec<String> = visible.iter().map(|line| norm(line)).collect();
+    if !inline_effect_buttons.is_empty() {
+        let [_, _, confirm_w, confirm_h] = confirm.box_or_default();
+        let base_effects_len = effects.len();
+        let mut matched_btn_peers: HashSet<usize> = HashSet::new();
+        for (btn, ch_text) in inline_effect_buttons {
+            let [bx, by, bw, bh] = btn.box_or_default();
+            let [bcx, bcy] = btn.centre();
+            if bx <= tx + tw
+                || bcy <= title.centre()[1]
+                || bcy >= row_cy
+                || by + bh > row_top
+                || bw >= tw * 0.50
+                || bh >= th * 0.45
+                || bw >= confirm_w * 0.40
+                || bh >= confirm_h * 0.65
+            {
+                return false;
+            }
+            // A tiny single-kana button aligned right of an effect line inside the card
+            // preview is an inline stat-icon + wrap-tail kana (e.g. `[やる気icon] や` in
+            // `好印象が3以上の場合、やる気+3`) misclassified as a button by perception.
+            let Some((peer_idx, (peer, peer_text))) = effects[..base_effects_len]
+                .iter()
+                .enumerate()
+                .filter(|(_, (item, _))| aligned(item, btn) && item.centre()[0] < bcx)
+                .max_by(|(_, (a, _)), (_, (b, _))| a.centre()[0].total_cmp(&b.centre()[0]))
+            else {
+                return false;
+            };
+            let [px, _, pw, _] = peer.box_or_default();
+            let gap = bx - (px + pw);
+            if !(-0.02..=tw * 0.60).contains(&gap) || !matched_btn_peers.insert(peer_idx) {
+                return false;
+            }
+            let combined = format!("{peer_text}{ch_text}");
+            if expected_norm.iter().any(|eff| eff.starts_with(&combined)) {
+                effects.push((btn, ch_text));
+            } else if expected_norm
+                .iter()
+                .any(|eff| eff == peer_text && eff.contains(ch_text.as_str()))
+            {
+                // Already merged into the complete catalogued effect line by `receipt_lines`.
+            } else {
+                return false;
+            }
+        }
+    }
     effects.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
     let mut rows: Vec<Vec<(&SceneItem, String)>> = Vec::new();
     for (item, text) in effects {
@@ -588,7 +644,6 @@ pub(crate) fn verified(
     if rows.len() < visible.len() {
         return false;
     }
-    let expected_norm: Vec<String> = visible.iter().map(|line| norm(line)).collect();
     let mut row_texts: Vec<String> = Vec::with_capacity(rows.len());
     let mut row_cy: Vec<f64> = Vec::with_capacity(rows.len());
     let mut row_h: Vec<f64> = Vec::with_capacity(rows.len());
@@ -636,9 +691,6 @@ pub(crate) fn verified(
     }
     if row_texts.len() == expected_norm.len() {
         return row_texts == expected_norm;
-    }
-    fn is_kana(c: char) -> bool {
-        ('\u{3040}'..='\u{30ff}').contains(&c)
     }
     fn wrapped_line_matches(parts: &[String], expected: &str) -> bool {
         let joined: String = parts.iter().map(String::as_str).collect();
