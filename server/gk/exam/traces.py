@@ -474,6 +474,10 @@ def snapshot_path(p: Path) -> Path:
     return p.with_name(p.name[: -len(".jsonl")] + ".config.json")
 
 
+def state_snapshot_path(p: Path) -> Path:
+    return p.with_name(p.name[: -len(".jsonl")] + ".state.json")
+
+
 def resumes(rows: list[dict], marks: list[dict] = ()) -> list[int]:
     """Row indexes where the battle went on after a cut (game exit, a restart): a resume mark before the row,
     or, for traces without marks, a gap of RESUME_GAP s or more since the last row, or the turn going back."""

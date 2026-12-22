@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -7,16 +7,16 @@ use gk_exam::{
     Action, BattleUtility, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry,
     DistillModel, ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord, ForcedChoice,
     MetaPhase, Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry,
-    Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State, TriggerEntry,
-    TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate, begin,
-    choice_points, close_turn, draw_cards, end_turn, evaluate, evaluate_choices, evaluate_spread,
-    legal_actions, new_state, new_state_with_pool, playable, playout_with_policy, projection,
-    rollout_decks, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst, value, variants,
-    weights_for,
+    Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State, SupportUpgrade,
+    TriggerEntry, TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate,
+    begin, choice_points, close_turn, draw_cards, end_turn, evaluate, evaluate_choices,
+    evaluate_spread, legal_actions, new_state, new_state_with_pool, playable, playout_with_policy,
+    projection, rollout_decks, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst, value,
+    variants, weights_for,
 };
 use gk_rules::{
-    Card, CardRule, CardType, Drink, DrinkRule, Effect, ItemRule, StanceKind, TriggerData,
-    TurnType, load_cards, load_drinks, load_item_db, render_effect, render_effects,
+    Card, CardFlag, CardRule, CardType, Cost, Drink, DrinkRule, Effect, ItemRule, StanceKind,
+    TriggerData, TurnType, load_cards, load_drinks, load_item_db, render_effect, render_effects,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -195,6 +195,15 @@ pub(crate) fn parse_rival_bands_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(i64,
             let lo = lo.round() as i64;
             let hi = hi.round() as i64;
             out.push((lo.max(0), hi.max(lo).max(0)));
+        } else if let Ok(pair) = item.extract::<Vec<f64>>() {
+            if pair.len() != 2 {
+                return Err(PyValueError::new_err(
+                    "rivals entries must be (min, max) pairs or {min, max} dicts",
+                ));
+            }
+            let lo = pair[0].round() as i64;
+            let hi = pair[1].round() as i64;
+            out.push((lo.max(0), hi.max(lo).max(0)));
         } else {
             return Err(PyValueError::new_err(
                 "rivals entries must be (min, max) pairs or {min, max} dicts",
@@ -230,7 +239,29 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
         _ => Vec::new(),
     };
     let raw_segments: Option<Vec<(i64, f64, f64)>> = match dict.get_item("segments")? {
-        Some(v) if !v.is_none() => Some(v.extract()?),
+        Some(v) if !v.is_none() => {
+            let rows: Vec<Bound<'_, PyAny>> = v.extract()?;
+            let mut segs = Vec::with_capacity(rows.len());
+            for row in rows {
+                if let Ok(triple) = row.extract::<(i64, f64, f64)>() {
+                    segs.push(triple);
+                } else {
+                    let items: Vec<Bound<'_, PyAny>> = row.extract()?;
+                    if items.len() != 3 {
+                        return Err(PyValueError::new_err(
+                            "battle_utility segments entries must have 3 elements (cap, slope, intercept)",
+                        ));
+                    }
+                    let cap = items[0]
+                        .extract::<i64>()
+                        .or_else(|_| items[0].extract::<f64>().map(|f| f.round() as i64))?;
+                    let slope = items[1].extract::<f64>()?;
+                    let intercept = items[2].extract::<f64>()?;
+                    segs.push((cap, slope, intercept));
+                }
+            }
+            Some(segs)
+        }
         _ => None,
     };
     let fail_slope: Option<f64> = match dict.get_item("fail_slope")? {
@@ -556,7 +587,7 @@ fn parse_stage_json(
     Ok((deck, custom_cards, setup))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct StateSnapshot {
     #[serde(default)]
     card_names: Vec<String>,
@@ -677,6 +708,14 @@ struct StateSnapshot {
     clear_score: Option<i64>,
     #[serde(default)]
     perfect_score: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    skipped: BTreeMap<String, u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utility: Option<BattleUtility>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    support_upgrades: Vec<SupportUpgrade>,
+    #[serde(default)]
+    support_spent: (usize, u32),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -923,7 +962,7 @@ fn build_state_from_snapshot(
     s.fresh_res = 0;
     s.fresh_tbuff = 0;
     s.fresh_no_tag.clear();
-    let mut fresh_pct_from: HashMap<String, usize> = HashMap::new();
+    let mut fresh_pct: HashSet<(String, usize)> = HashSet::new();
     for f in &snap.fresh {
         match f.as_str() {
             "good" => s.fresh_res |= FRESH_GOOD,
@@ -933,10 +972,7 @@ fn build_state_from_snapshot(
                 if let Some(rest) = other.strip_prefix("pct:") {
                     if let Some((key, idx_str)) = rest.rsplit_once(':') {
                         if let Ok(idx) = idx_str.parse::<usize>() {
-                            fresh_pct_from
-                                .entry(key.to_string())
-                                .and_modify(|cur| *cur = (*cur).min(idx))
-                                .or_insert(idx);
+                            fresh_pct.insert((key.to_string(), idx));
                         }
                     }
                 } else if let Some(tb) = TurnBuff::from_name(other) {
@@ -951,13 +987,12 @@ fn build_state_from_snapshot(
     s.pct.clear();
     for (k, entries) in snap.pct {
         if let Some(kind) = PctKind::from_name(&k) {
-            let fresh_from = fresh_pct_from.get(&k).copied();
             for (idx, (val, turns)) in entries.into_iter().enumerate() {
                 s.pct.push(PctEntry {
                     kind: kind.clone(),
                     value: val,
                     turns,
-                    fresh: fresh_from.is_some_and(|from| idx >= from),
+                    fresh: fresh_pct.contains(&(k.clone(), idx)),
                 });
             }
         }
@@ -1045,7 +1080,250 @@ fn build_state_from_snapshot(
     s.clear_score = snap.clear_score;
     s.perfect_score = snap.perfect_score;
     s.is_lesson = snap.is_lesson || snap.clear_score.is_some() || snap.perfect_score.is_some();
+    s.skipped = snap.skipped;
+    s.set_utility(snap.utility);
+    if !snap.support_upgrades.is_empty() {
+        s.set_support_upgrades(&snap.support_upgrades);
+        s.support_spent = snap.support_spent;
+    }
     Ok(s)
+}
+
+fn card_to_rule_snapshot(c: &Card) -> CardRule {
+    let mut flags = Vec::new();
+    if c.once {
+        flags.push(CardFlag::Once);
+    }
+    if c.unique {
+        flags.push(CardFlag::Unique);
+    }
+    if c.start_in_hand {
+        flags.push(CardFlag::StartInHand);
+    }
+    let search_tag = if c.tags.contains("idol-unique") {
+        "idol-unique".to_string()
+    } else {
+        String::new()
+    };
+    CardRule {
+        search_tag,
+        plan: c.plan.clone(),
+        card_type: c.card_type,
+        rarity: c.rarity.clone(),
+        upgraded: c.upgraded,
+        cost: Cost {
+            stamina: c.cost,
+            direct: c.direct,
+            resources: c.res_costs.iter().copied().collect(),
+        },
+        flags,
+        use_if: c.conds.clone(),
+        rules: c.effects.clone(),
+        rule_text: None,
+        source_text: c.lines.clone(),
+        status: None,
+        icon: None,
+        alias_of: None,
+    }
+}
+
+fn state_to_snapshot(lib: &BTreeMap<String, Card>, s: &State) -> StateSnapshot {
+    const ALL_TBUFFS: [TurnBuff; 15] = [
+        TurnBuff::HalfCost,
+        TurnBuff::DoubleCost,
+        TurnBuff::NoGenki,
+        TurnBuff::NoHeal,
+        TurnBuff::StanceLock,
+        TurnBuff::Pride,
+        TurnBuff::EnthusiasmExtend,
+        TurnBuff::NoActive,
+        TurnBuff::NoMental,
+        TurnBuff::NoCard,
+        TurnBuff::Bad,
+        TurnBuff::Anxiety,
+        TurnBuff::Whim,
+        TurnBuff::Slump,
+        TurnBuff::ResCostUp,
+    ];
+    let mut card_names = Vec::with_capacity(s.cards.len());
+    let mut card_overrides = HashMap::new();
+    let sleepy = sleepy_card();
+    for (idx, &cid) in s.cards.iter().enumerate() {
+        let c = s.pool.get(cid);
+        card_names.push(c.name.clone());
+        let matches_base = if c.name == "眠気" && *c == sleepy {
+            true
+        } else {
+            lib.get(&c.name).is_some_and(|base| base == c)
+        };
+        if !matches_base {
+            card_overrides.insert(idx, card_to_rule_snapshot(c));
+        }
+    }
+
+    let mut stance_counts = HashMap::new();
+    for (name, count) in [
+        ("strength", s.stance_counts[0]),
+        ("preserve", s.stance_counts[1]),
+        ("fullpower", s.stance_counts[2]),
+        ("leisure", s.stance_counts[3]),
+    ] {
+        if count > 0 {
+            stance_counts.insert(name.to_string(), count);
+        }
+    }
+
+    let mut tbuff = HashMap::new();
+    for tb in ALL_TBUFFS {
+        let v = s.tbuff(tb);
+        if v != 0 {
+            tbuff.insert(tb.as_str().to_string(), v);
+        }
+    }
+    for (tag, v) in &s.no_tag_buffs {
+        if *v != 0 {
+            tbuff.insert(format!("no_tag:{tag}"), *v);
+        }
+    }
+
+    let mut fresh = Vec::new();
+    if s.fresh_res & FRESH_GOOD != 0 {
+        fresh.push("good".to_string());
+    }
+    if s.fresh_res & FRESH_PERFECT != 0 {
+        fresh.push("perfect".to_string());
+    }
+    if s.fresh_res & FRESH_IMPRESSION != 0 {
+        fresh.push("impression".to_string());
+    }
+    for tb in ALL_TBUFFS {
+        if s.fresh_tbuff & (1u16 << (tb as usize)) != 0 {
+            fresh.push(tb.as_str().to_string());
+        }
+    }
+    for tag in &s.fresh_no_tag {
+        fresh.push(format!("no_tag:{tag}"));
+    }
+
+    let mut pct: HashMap<String, Vec<(f64, Option<i32>)>> = HashMap::new();
+    for e in &s.pct {
+        let name = e.kind.to_name();
+        let vec = pct.entry(name.clone()).or_default();
+        let idx = vec.len();
+        vec.push((e.value, e.turns));
+        if e.fresh {
+            fresh.push(format!("pct:{name}:{idx}"));
+        }
+    }
+
+    let triggers = s
+        .triggers
+        .iter()
+        .map(|t| TriggerSnapshot {
+            trigger: (*t.trigger).clone(),
+            left: t.left,
+            expiry: t.expiry,
+            count: t.count,
+            owner: t.owner,
+            per_turn: t.per_turn,
+            fired_this_turn: t.fired_this_turn,
+            replay_self: t.replay_self,
+        })
+        .collect();
+
+    StateSnapshot {
+        card_names,
+        card_overrides,
+        mods: s.mods.iter().map(|m| [m.param, m.times, m.cost, m.genki]).collect(),
+        deck: s.deck.to_vec(),
+        hand: s.hand.to_vec(),
+        discard: s.discard.to_vec(),
+        removed: s.removed.to_vec(),
+        held: s.held.to_vec(),
+        turn: s.turn,
+        max_turns: s.max_turns,
+        mults: s.mults.to_vec(),
+        turn_types: s
+            .turn_types
+            .iter()
+            .map(|t| t.map(|x| x.as_str().to_string()).unwrap_or_default())
+            .collect(),
+        score: s.score,
+        stamina: s.stamina,
+        max_stamina: s.max_stamina,
+        genki: s.genki,
+        impression: s.impression,
+        focus: s.focus,
+        motivation: s.motivation,
+        good: s.good,
+        perfect: s.perfect,
+        fullpower: s.fullpower,
+        fullpower_total: s.fullpower_total,
+        enthusiasm: s.enthusiasm,
+        consumed_genki: s.consumed_genki,
+        consumed_impression: s.consumed_impression,
+        consumed_stamina: s.consumed_stamina,
+        stance: s.stance.map(|x| x.as_str().to_string()).unwrap_or_default(),
+        stance_level: s.stance_level,
+        stance_counts,
+        stance_changes: s.stance_changes,
+        tbuff,
+        cost_cut: s.cost_cut,
+        debuff_immune: s.debuff_immune,
+        debuff_order: s.debuff_order.to_vec(),
+        pct,
+        fresh,
+        unfresh: s.unfresh,
+        whim: s.whim.to_vec(),
+        plays_left: s.plays_left,
+        cards_used: s.cards_used,
+        turn_uses: s.turn_uses,
+        turn_active_uses: s.turn_active_uses,
+        turn_mental_uses: s.turn_mental_uses,
+        delayed: s
+            .delayed
+            .iter()
+            .map(|d| (d.at_turn, d.at_end, d.effects.to_vec()))
+            .collect(),
+        triggers: Some(triggers),
+        repeat: s
+            .repeat
+            .iter()
+            .map(|r| (r.n, r.active_only, r.uses, r.turns))
+            .collect(),
+        next_cost: s.next_cost,
+        next_cost_filter: s.next_cost_filter.clone(),
+        turn_over: s.turn_over,
+        done: s.done,
+        trouble: s.trouble,
+        last_type: s.last_type.map(|x| x.as_str().to_string()).unwrap_or_default(),
+        extra_draw: s.extra_draw,
+        meta: serde_json::json!(s.meta as u8),
+        meta_half: s.meta_half,
+        known: s.known,
+        reshuffle_u: s
+            .reshuffle_u
+            .as_deref()
+            .map(|u| u.to_vec())
+            .unwrap_or_default(),
+        reshuffle_pos: s.reshuffle_pos,
+        drinks: s
+            .drinks
+            .iter()
+            .map(|slot| slot.as_ref().map(|d| d.name.clone()))
+            .collect(),
+        is_lesson: s.is_lesson,
+        clear_score: s.clear_score,
+        perfect_score: s.perfect_score,
+        skipped: s.skipped.clone(),
+        utility: s.utility.as_deref().cloned(),
+        support_upgrades: s
+            .support_upgrades
+            .as_deref()
+            .map(|u| u.to_vec())
+            .unwrap_or_default(),
+        support_spent: s.support_spent,
+    }
 }
 
 // ───────────────────────────── Python API ─────────────────────────────
@@ -1274,6 +1552,13 @@ impl PyExam {
             state,
             rng: Rng::seed_from_u64(seed),
         })
+    }
+
+    /// Serialize the full `State` to a JSON snapshot suitable for `PyExam.from_snapshot`.
+    fn to_snapshot_json(&self, lib: &PyLibrary) -> PyResult<String> {
+        let snap = state_to_snapshot(&lib.cards, &self.state);
+        serde_json::to_string(&snap)
+            .map_err(|e| PyValueError::new_err(format!("failed to serialize snapshot: {e}")))
     }
 
     /// Construct an empty `PyExam` (0 cards, 0 turns, 0 stamina) for bare `State.__new__`.

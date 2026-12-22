@@ -426,3 +426,311 @@ def test_steady_exam_accepts_verified_empty_hand(monkeypatch):
     got = asyncio.run(exam_resume.steady_exam(r, []))
     assert got["hand"] == [("止められない想い+", 271.0)]
     assert reads.await_count == 2
+
+
+def test_full_sim_state_snapshot_roundtrip_and_resume_reconciliation(tmp_path):
+    """Mid-battle resume persists and restores the ENTIRE SimState (all pct buffs, triggers, delayed,
+    mods, play counts, piles, utility, etc.) and reconciles HUD-observed fields on top without wiping."""
+    import asyncio
+    import json
+    import random
+    from types import SimpleNamespace
+    from gk.agent import road
+    from gk.exam import sim, traces
+    from gk.exam.compiler import compile_stage
+    from gk.exam.rulelang import load_cards, stage_rules
+
+    lib = load_cards()
+    deck = [
+        "究極スマイル", "星屑センセーション", "止められない想い+",
+        "ラブリーウインク+", "みんな大好き+", "手拍子+", "ゆるふわおしゃべり+",
+        "ファンサの基本+", "笑顔の基本+", "セリフの基本",
+    ]
+    cfg = compile_stage({
+        "idol": "葛城リーリヤ【白線】",
+        "stage": None,
+        "stage_key": "produce-final",
+        "saved": 1797917534.0,
+        "stamina": 45,
+        "max_stamina": 45,
+        "pass_rank": 3,
+        "from_turn": 1,
+        "mults": {"vo": 10.08, "da": 10.47, "vi": 20.0},
+        "turns": ["vi", "vo", "vi", "da", "vo", "da", "vi", "vi", "da", "vo", "da", "vi"],
+        "events": {"2": "好印象+8"},
+        "items": ["ターン内にスキルカードを2回使用時、好印象+2好印象強化+25%（試験・ステージ内1回）"],
+        "extra_draw": 0,
+        "deck": deck,
+        "drinks": ["初星スペシャル青汁", "初星ホエイプロテイン"],
+        "custom": {},
+        "battle_utility": {
+            "kind": "final",
+            "segments": [[88202, 0.015, 0.0], [422744, 0.0308, -4593.96], [9223372036854775807, 0.0, 11408.0]],
+            "fail_slope": 0.0,
+            "fail_score": 0,
+            "hp_weight": 0.0,
+            "drink_weight": 0.0,
+            "clear_bonus": 0.0,
+        },
+    })
+    ev_rules, item_rules, cards = stage_rules(cfg)
+    mults = [cfg["mults"][t] for t in cfg["turns"]]
+
+    m = road.Mirror(deck, mults, 45, lib, cards, drinks=cfg["drinks"])
+    m.rng = random.Random(0)
+    m.s.turn = 1
+    sim.init_observed_stage(m.s, cfg, ev_rules, item_rules, cfg["turns"], 0, m.rng)
+    sim.set_battle_utility(m.s, cfg["battle_utility"])
+
+    # Populate rich non-HUD simulator state: pct buffs, delayed, mods, counters, stance, plays_left.
+    m.s.score = 200
+    m.s.stamina = 41
+    m.s.genki = 4
+    m.s.impression = 43
+    m.s.motivation = 6
+    m.s.plays_left = 2
+    m.s.cards_used = 3
+    m.s.turn_uses = 3
+    m.s.turn_mental_uses = 3
+    m.s.consumed_genki = 6
+    m.s.consumed_stamina = 4
+    m.s.pct = {
+        "score_boost": ((15.0, None),),
+        "boost_impression": ((100.0, None), (25.0, None)),
+        "add_card_impression": ((6.0, None),),
+        "gain_impression": ((50.0, 5),),
+    }
+    m.s.mods[0] = (12, 1, -2, 3)
+    m.s.delayed.append((3, False, ()))
+    m.sync_hand(["止められない想い+"])
+
+    # Direct SimState snapshot round-trip preserves EVERY field.
+    snap = m.s.to_snapshot()
+    restored_direct = sim.State.from_snapshot(snap, lib=lib)
+    assert restored_direct.pct == m.s.pct
+    assert restored_direct.mods[0] == (12, 1, -2, 3)
+    assert restored_direct.cards_used == 3 and restored_direct.turn_uses == 3
+    assert restored_direct.turn_mental_uses == 3 and restored_direct.consumed_genki == 6
+    assert restored_direct.plays_left == 2 and len(restored_direct.delayed) == len(m.s.delayed)
+    assert len(restored_direct.triggers) == len(m.s.triggers)
+    assert restored_direct.hand == m.s.hand and restored_direct.deck == m.s.deck
+
+    # Persist via save_battle_state alongside a trace row, then resume into a fresh Mirror.
+    traces_dir = tmp_path / "data" / "road" / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_file = "葛城リーリヤ【白線】-produce-final-1797917540.jsonl"
+    row_t = 1797917568.705585
+    row = {
+        "t": row_t, "turn": 1, "turns_left": 12, "type": "vi", "mult": 2000,
+        "hud": {"hp": 45, "genki": 4, "score": 200, "rivals": []},
+        "statuses": None, "hand": ["止められない想い+"], "hand_count": 1, "hand_partial": False,
+        "play": "止められない想い+", "sim_before": road.trace_state(m.s), "sim_after": road.trace_state(m.s),
+    }
+    (traces_dir / trace_file).write_text(json.dumps(row, ensure_ascii=False) + "\n")
+    traces.snapshot_path(traces_dir / trace_file).write_text(json.dumps(cfg, ensure_ascii=False))
+
+    steps: list[tuple[str, str]] = []
+    async def _step(msg, level="info"):
+        steps.append((msg, level))
+
+    run = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "data")),
+        road_trace=trace_file,
+        step=_step,
+    )
+    road.save_battle_state(run, m.s, last_row_t=row_t, turns_left=12)
+    assert traces.state_snapshot_path(traces_dir / trace_file).is_file()
+
+    # Fresh mirror built on resume (no buffs yet).
+    m2 = road.Mirror(deck, mults, 41, lib, cards, drinks=cfg["drinks"])
+    m2.rng = random.Random(0)
+    m2.s.turn = 1
+    sim.init_observed_stage(m2.s, cfg, ev_rules, item_rules, cfg["turns"], 0, m2.rng)
+    assert "add_card_impression" not in m2.s.pct
+    assert "gain_impression" not in m2.s.pct
+
+    # Resume + OCR status sync (matching Run #3 Final Exam ev05 HUD statuses).
+    ev05_hud = {"turns_left": 12, "score": 200, "hp": 41, "genki": 4,
+                "held_drinks": ["初星スペシャル青汁", "初星ホエイプロテイン"]}
+    ev05_statuses = {
+        "好印象": {"line": "35ターン", "turns": 35, "n": 35},
+        "やる気": {"line": "6", "n": 6},
+        "パラメータ上昇量増加": {"line": "15%", "pct": 15, "n": 15, "stacks": [[15, None]]},
+        "好印象強化": {"line": "125%", "pct": 125, "n": 125, "stacks": [[125, None]]},
+    }
+    asyncio.run(road.resume_from_trace(run, m2, cfg, 1, ev05_hud))
+    m2.sync_status(ev05_statuses, ev05_hud["hp"], ev05_hud["genki"])
+
+    # Full non-HUD simulator state survived intact, while HUD-observed fields were reconciled.
+    assert m2.s.pct["add_card_impression"] == ((6.0, None),)
+    assert m2.s.pct["gain_impression"] == ((50.0, 5),)
+    assert m2.s.pct["boost_impression"] == ((125.0, None),)
+    assert m2.s.pct["score_boost"] == ((15.0, None),)
+    assert m2.s.impression == 35  # reconciled from HUD OCR
+    assert m2.s.motivation == 6
+    assert m2.s.stamina == 41 and m2.s.genki == 4 and m2.s.score == 200
+    assert m2.s.mods[0] == (12, 1, -2, 3)
+    assert m2.s.cards_used == 3 and m2.s.turn_uses == 3 and m2.s.plays_left == 2
+    assert len(m2.s.delayed) == len(m.s.delayed)
+    mark = json.loads((traces_dir / trace_file).read_text().splitlines()[-1])
+    assert mark["kind"] == "resume" and mark["config"] == "state_snapshot" and mark["note"] is None
+
+
+def test_live_trace_1797917540_ev03_to_ev05_preserves_pct_buffs(tmp_path):
+    """Replay the exact Live Run #3 Final Exam 1797917540.jsonl ev01..ev04 -> ev05 resume scenario
+    (even without a .state.json sidecar, where JSON battle_utility segments previously threw TypeError)."""
+    import asyncio
+    import json
+    import random
+    import shutil
+    from types import SimpleNamespace
+    from gk.agent import road
+    from gk.exam import sim, traces
+    from gk.exam.rulelang import load_cards, stage_rules
+
+    src_trace = CONFIG.data / "road/traces/葛城リーリヤ【白線】-produce-final-1797917540.jsonl"
+    src_cfg = traces.snapshot_path(src_trace)
+    if not (src_trace.is_file() and src_cfg.is_file()):
+        pytest.skip("requires live Run #3 trace 1797917540.jsonl")
+
+    # Copy only ev01..ev04 (before the failed ev05 resume mark) into tmp_path.
+    traces_dir = tmp_path / "data" / "road" / "traces"
+    traces_dir.mkdir(parents=True)
+    dst_trace = traces_dir / src_trace.name
+    raw_lines = src_trace.read_text().splitlines()
+    dst_trace.write_text("\n".join(raw_lines[:4]) + "\n")
+    shutil.copyfile(src_cfg, traces.snapshot_path(dst_trace))
+
+    ev05_row = json.loads(raw_lines[5])
+    cfg = traces.compiled(json.loads(src_cfg.read_text()))
+    lib = load_cards()
+    ev_rules, item_rules, cards = stage_rules(cfg)
+    mults = [cfg["mults"][t] for t in cfg["turns"]]
+
+    m = road.Mirror(cfg["deck"], mults, ev05_row["hud"]["hp"], lib, cards, drinks=ev05_row["drink_slots"])
+    m.rng = random.Random(0)
+    m.s.turn = 1
+    sim.init_observed_stage(m.s, cfg, ev_rules, item_rules, cfg["turns"], 0, m.rng)
+
+    steps: list[tuple[str, str]] = []
+    async def _step(msg, level="info"):
+        steps.append((msg, level))
+
+    run = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "data")),
+        road_trace=src_trace.name,
+        step=_step,
+    )
+    hud = {
+        "turns_left": ev05_row["turns_left"],
+        "score": ev05_row["hud"]["score"],
+        "hp": ev05_row["hud"]["hp"],
+        "genki": ev05_row["hud"]["genki"],
+        "held_drinks": ev05_row["drink_slots"],
+    }
+    asyncio.run(road.resume_from_trace(run, m, cfg, 1, hud))
+    m.sync_status(ev05_row["statuses"], hud["hp"], hud["genki"])
+
+    mark = json.loads(dst_trace.read_text().splitlines()[-1])
+    assert mark["kind"] == "resume" and mark["replayed"] == 4 and mark["note"] is None
+    assert m.s.pct.get("add_card_impression") == ((6.0, None),)
+    assert m.s.pct.get("gain_impression") == ((50.0, 5),)
+    assert m.s.pct.get("boost_impression") == ((125.0, None),)
+    assert m.s.pct.get("score_boost") == ((15.0, None),)
+    assert m.s.impression == 35 and m.s.motivation == 6 and m.s.stamina == 41 and m.s.genki == 4
+
+
+def test_state_snapshot_turn_advance_and_stale_fallback(tmp_path):
+    """Restoring a Turn 1 state snapshot on Turn 2 advances turns cleanly (ticking timed pct buffs while
+    keeping permanent buffs), and a stale snapshot (mismatched last_row_t) falls back to trace replay."""
+    import asyncio
+    import json
+    import random
+    from types import SimpleNamespace
+    from gk.agent import road
+    from gk.exam import sim, traces
+    from gk.exam.compiler import compile_stage
+    from gk.exam.rulelang import load_cards, stage_rules
+
+    lib = load_cards()
+    deck = ["究極スマイル", "星屑センセーション", "止められない想い+", "ラブリーウインク+", "ファンサの基本+"]
+    cfg = compile_stage({
+        "idol": "葛城リーリヤ【白線】",
+        "stage": None,
+        "stage_key": "produce-final",
+        "saved": 1000.0,
+        "stamina": 45,
+        "max_stamina": 45,
+        "pass_rank": 3,
+        "from_turn": 1,
+        "mults": {"vo": 10.0, "da": 10.0, "vi": 20.0},
+        "turns": ["vi", "vo", "vi", "da"],
+        "events": {},
+        "items": [],
+        "extra_draw": 0,
+        "deck": deck,
+        "drinks": [],
+        "custom": {},
+    })
+    ev_rules, item_rules, cards = stage_rules(cfg)
+    mults = [cfg["mults"][t] for t in cfg["turns"]]
+
+    m1 = road.Mirror(deck, mults, 45, lib, cards, drinks=[])
+    m1.rng = random.Random(0)
+    m1.s.turn = 1
+    sim.init_observed_stage(m1.s, cfg, ev_rules, item_rules, cfg["turns"], 0, m1.rng)
+    m1.s.pct = {
+        "add_card_impression": ((6.0, None),),
+        "gain_impression": ((50.0, 5),),
+    }
+
+    traces_dir = tmp_path / "data" / "road" / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_file = "葛城リーリヤ【白線】-produce-final-1000.jsonl"
+    row_t = 1010.0
+    row = {
+        "t": row_t, "turn": 1, "turns_left": 4, "type": "vi", "mult": 2000,
+        "hud": {"hp": 45, "genki": 0, "score": 0, "rivals": []},
+        "statuses": {}, "hand": ["究極スマイル", "星屑センセーション", "ファンサの基本+"],
+        "hand_count": 3, "hand_partial": False,
+        "play": "究極スマイル", "sim_before": {}, "sim_after": {},
+    }
+    (traces_dir / trace_file).write_text(json.dumps(row, ensure_ascii=False) + "\n")
+    traces.snapshot_path(traces_dir / trace_file).write_text(json.dumps(cfg, ensure_ascii=False))
+
+    steps: list[tuple[str, str]] = []
+    async def _step(msg, level="info"):
+        steps.append((msg, level))
+
+    run = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "data")),
+        road_trace=trace_file,
+        step=_step,
+    )
+    road.save_battle_state(run, m1.s, last_row_t=row_t, turns_left=4)
+
+    # 1. Resume on Turn 2: snapshot is restored and end_turn() ticks gain_impression 5 -> 4, keeping permanent +6.
+    m2 = road.Mirror(deck, mults, 45, lib, cards, drinks=[])
+    m2.rng = random.Random(0)
+    m2.s.turn = 2
+    sim.init_observed_stage(m2.s, cfg, ev_rules, item_rules, cfg["turns"], 0, m2.rng)
+    asyncio.run(road.resume_from_trace(run, m2, cfg, 2, {"turns_left": 3, "score": 100, "held_drinks": []}))
+    assert m2.s.turn == 2 and m2.s.score == 100
+    assert m2.s.pct.get("add_card_impression") == ((6.0, None),)
+    assert m2.s.pct.get("gain_impression") == ((50.0, 4),)
+    mark = json.loads((traces_dir / trace_file).read_text().splitlines()[-1])
+    assert mark["config"] == "state_snapshot"
+
+    # 2. Stale snapshot (mismatched last_row_t): safely falls back to trace replay (config == "snapshot").
+    stale_path = traces.state_snapshot_path(traces_dir / trace_file)
+    stale = json.loads(stale_path.read_text())
+    stale["last_row_t"] = row_t - 99.0
+    stale_path.write_text(json.dumps(stale, ensure_ascii=False))
+    m3 = road.Mirror(deck, mults, 45, lib, cards, drinks=[])
+    m3.rng = random.Random(0)
+    m3.s.turn = 2
+    sim.init_observed_stage(m3.s, cfg, ev_rules, item_rules, cfg["turns"], 0, m3.rng)
+    asyncio.run(road.resume_from_trace(run, m3, cfg, 2, {"turns_left": 3, "score": 100, "held_drinks": []}))
+    assert m3.s.turn == 2 and m3.s.pct.get("add_card_impression") == ((6.0, None),)
+    mark2 = json.loads((traces_dir / trace_file).read_text().splitlines()[-1])
+    assert mark2["config"] == "snapshot" and mark2["replayed"] == 1

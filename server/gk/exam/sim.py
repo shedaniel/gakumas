@@ -428,6 +428,54 @@ class State:
         self._flush()
         return self._exam.clone_exam(int(seed) & _U64_MASK)
 
+    def to_snapshot(self) -> dict[str, Any]:
+        """Serialize the entire Rust `State` to a JSON-compatible dict for full-state persistence."""
+        self._flush()
+        return json.loads(self._exam.to_snapshot_json(_rust.library()))
+
+    @classmethod
+    def from_snapshot(
+        cls,
+        snapshot: Mapping[str, Any] | str,
+        *,
+        lib: dict[str, Card] | None = None,
+        custom_cards: Mapping[str, Card] | None = None,
+        seed: int = 0,
+    ) -> "State":
+        """Restore a full `State` from a `to_snapshot()` dict or JSON string."""
+        if isinstance(snapshot, str):
+            snap_json = snapshot
+            snap_dict = json.loads(snapshot)
+        else:
+            snap_dict = dict(snapshot)
+            snap_json = json.dumps(snap_dict, ensure_ascii=False)
+        custom_json = (
+            json.dumps({n: card_to_rule(c) for n, c in custom_cards.items()}, ensure_ascii=False)
+            if custom_cards
+            else None
+        )
+        exam = _rust.load().PyExam.from_snapshot(
+            _rust.library(), snap_json, custom_json, int(seed) & _U64_MASK
+        )
+        lib_dict = dict(lib) if lib is not None else load_cards()
+        if custom_cards:
+            lib_dict.update(custom_cards)
+        s = cls._wrap(exam, lib_dict, [], [])
+        s._cards_stale = True
+        s._drinks_stale = True
+        s._sync_cards()
+        overrides = snap_dict.get("card_overrides") or {}
+        if overrides:
+            from .rulelang import card_from_rule
+
+            names = snap_dict.get("card_names") or []
+            for raw_idx, rule in overrides.items():
+                idx = int(raw_idx)
+                if 0 <= idx < len(s._cards) and idx < len(names):
+                    list.__setitem__(s._cards, idx, card_from_rule(names[idx], rule))
+        s._sync_drinks()
+        return s
+
     # ── tuple properties (immutable values) ──
 
     @property

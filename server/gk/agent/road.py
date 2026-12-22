@@ -2625,6 +2625,38 @@ def trace(r: Run, row: dict) -> None:
             log.warning("battle trace evidence unavailable (%s)", type(exc).__name__)
 
 
+def save_battle_state(
+    r: Run,
+    s: sim.State,
+    *,
+    last_row_t: float | None = None,
+    turns_left: int | None = None,
+) -> None:
+    """Atomically persist the full Rust `sim.State` snapshot next to the battle trace (`<trace>.state.json`)
+    so mid-battle `resume_exam` / `resume_lesson` restores every field (pct buffs, triggers, delayed effects,
+    card mods, piles, play counts, support upgrades, etc.) without reconstructing from a blank state."""
+    name = getattr(r, "road_trace", None)
+    if not name:
+        return
+    try:
+        root = r.service.cfg.data / "road" / "traces"
+        root.mkdir(parents=True, exist_ok=True)
+        path = traces.state_snapshot_path(root / name)
+        payload = {
+            "version": 1,
+            "t": time.time(),
+            "turn": int(s.turn),
+            "turns_left": turns_left,
+            "last_row_t": last_row_t,
+            "state": s.to_snapshot(),
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False))
+        os.replace(tmp, path)
+    except Exception as exc:
+        log.warning("battle state snapshot save failed (%s: %s)", type(exc).__name__, exc)
+
+
 def save_stage(r: Run, fields: dict) -> None:
     """Keep the stage as read (turns, events, items, deck, customised cards) under data/road/stages/, for the
     emulator (gk.exam.stage) to rebuild it without the game. Called twice: the read, then 応援."""
@@ -3346,55 +3378,117 @@ def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int
     return len(rows)
 
 
+def restore_state_snapshot(
+    m: Mirror,
+    snap_meta: dict,
+    rows: list[dict],
+    now: int,
+    left: int | None = None,
+) -> int | None:
+    """Restore the ENTIRE `sim.State` from a persisted `<trace>.state.json` snapshot if it aligns with
+    `rows` up to `(now, left)`. Advances turns via `m.end_turn()` when resuming on a later turn, reconciles
+    turn schedule length, and leaves HUD-observed fields for the caller to reconcile on top.
+    Returns the aligned row count (`>= 0`) on success, or `None` when the snapshot is stale/mismatched."""
+    if not isinstance(snap_meta, dict) or not isinstance(snap_meta.get("state"), dict):
+        return None
+    lead_rows, at = resume_rows(rows, now, left)
+    snap_turn = snap_meta.get("turn")
+    if not isinstance(snap_turn, int) or snap_turn < 1 or snap_turn > at:
+        return None
+    if rows:
+        if len(lead_rows) != len(rows) or snap_meta.get("last_row_t") != lead_rows[-1].get("t"):
+            return None
+    elif snap_meta.get("last_row_t") is not None or snap_turn != at:
+        return None
+    read = m.s
+    s = sim.State.from_snapshot(snap_meta["state"], lib=read.lib)
+    m.s = s
+    try:
+        while s.turn < at and not s.done:
+            m.end_turn()
+    except Exception:
+        m.s = read
+        raise
+    total = max(read.max_turns, s.max_turns, at)
+    if read.mults:
+        tail_mult = read.mults[-1]
+        if len(s.mults) < total:
+            s.mults = list(s.mults) + [tail_mult] * (total - len(s.mults))
+    if read.turn_types and len(s.turn_types) < total:
+        tail_type = read.turn_types[-1]
+        s.turn_types = list(s.turn_types) + [tail_type] * (total - len(s.turn_types))
+    s.max_turns, s.turn, s.done, s.turn_over = total, at, False, False
+    return len(lead_rows)
+
+
 async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict) -> None:
-    """A battle resumed in trace r.road_trace: replay its rows into the mirror (resume_mirror, from the trace's
-    config snapshot, else this read's `config`) and write the trace's resume mark."""
+    """A battle resumed in trace r.road_trace: prefer restoring the full persisted `sim.State` snapshot
+    (`<trace>.state.json`) when aligned with the trace, falling back to replaying its rows into the mirror
+    (`resume_mirror`, from `<trace>.config.json` or `config`), and write the trace's resume mark."""
     p = r.service.cfg.data / "road" / "traces" / r.road_trace
     rows, n, source, note = [], 0, None, None
+    restored = False
     read = m.s
     try:
         rows, marks = traces.read_file(p) if p.is_file() else ([], [])
         snap = traces.snapshot_path(p)
-        source = "snapshot" if snap.is_file() else "read"
+        state_snap = traces.state_snapshot_path(p)
         if traces.final_mark(marks):
             note = "the trace has a final mark (a finished battle): not replayed"
         else:
             cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
             if config.get("max_stamina") and not cfg.get("max_stamina"):
                 cfg = dict(cfg, max_stamina=config["max_stamina"])
-            n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
-            if n and source == "snapshot" and (cfg.get("custom_instances") or cfg.get("custom")):
-                # Replay restored the opening cards, even when a later OCR pass
+            if state_snap.is_file():
+                try:
+                    snap_meta = json.loads(state_snap.read_text())
+                    got = restore_state_snapshot(m, snap_meta, rows, now, hud.get("turns_left"))
+                    if got is not None:
+                        n = got
+                        source = "state_snapshot"
+                        restored = True
+                except Exception as exc:
+                    m.s = read
+                    log.warning("state snapshot restore failed, falling back to trace replay (%s: %s)",
+                                type(exc).__name__, exc)
+            if not restored:
+                source = "snapshot" if snap.is_file() else "read"
+                n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
+                restored = bool(n)
+            if restored and snap.is_file() and (cfg.get("custom_instances") or cfg.get("custom")):
+                # Replay/snapshot restored the opening cards, even when a later OCR pass
                 # named one duplicate incorrectly. Require their previews too.
                 from gk.agent import trained_hand
                 m.replayed_training = trained_hand.lift_targets(cfg)
                 m.replayed_custom = trained_hand.mixed(cfg)
-                if n==len(rows):
-                    m.last_verified_row = rows[n-1]
-            if rows and not n:
+                if n and n == len(rows):
+                    m.last_verified_row = rows[n - 1]
+            if not restored and rows:
                 note = (f"the trace starts at turn {rows[0]['turn']} ({rows[0].get('turns_left')} left), "
                         f"past turn {now} ({hud.get('turns_left')} left): not replayed")
-            elif n < len(rows):
+            elif restored and n < len(rows):
                 note = f"{len(rows) - n} rows past the resume not replayed"
     except Exception as e:  # never stops the battle: the mirror stays as read
-        m.s, n = read, 0
+        m.s, n, restored = read, 0, False
         note = f"replay failed: {type(e).__name__}: {e}"
-    # The trace rebuilds delayed effects but its opening inventory can already have
-    # been spent. Only the current frame supplies remaining drinks after a replay.
-    if n and "drinks" in config:
+    # The trace/snapshot rebuilds delayed effects and buffs, but its drink inventory can already
+    # have changed. Only the current frame supplies remaining drinks after a resume.
+    if restored and "drinks" in config:
         m.s.drinks = resolve_drinks(hud.get("held_drinks") or [])
-    if n and hud.get("score") is not None:
+    if restored and hud.get("score") is not None:
         # the score as read, as a fresh mirror takes it on the first read (play_battle keeps a mirror score
         # more than 10% above the HUD's, and the replay can be off by more: a misplay, a turn not traced)
         m.s.score = hud["score"]
-    if n:
-        await r.step(f"resume: {n} rows of {r.road_trace} replayed into the mirror ({source} config; "
+    if restored:
+        verb = "restored full state snapshot" if source == "state_snapshot" else f"{n} rows replayed"
+        await r.step(f"resume: {verb} for {r.road_trace} ({source} config; "
                      f"{len(m.s.triggers)} triggers, {len(m.s.delayed)} delayed effects)" + (f"; {note}" if note else ""))
     else:
         await r.step(f"resume: mirror rebuilt from the reads only ({note or 'the trace has no rows'})",
                      "warn" if note else "info")
     trace(r, {"kind": "resume", "t": time.time(), "turn": now, "turns_left": hud.get("turns_left"),
-              "replayed": n, "config": source if n else None, "note": note, "prev_landed": None})
+              "replayed": n, "config": source if restored else None, "note": note, "prev_landed": None})
+    r._road_last_traced_t = rows[-1].get("t") if rows else None
 
 
 def tap_landed(tapped: tuple[str, list[str]] | None, misplay: dict | None, hand: list[str] | None) -> bool | None:
@@ -6419,6 +6513,9 @@ async def play_battle(
              "trace": r.road_trace, "t": time.time()}, ensure_ascii=False))
     except OSError:
         pass
+    last_traced_t: float | None = getattr(r, "_road_last_traced_t", None) if resumed else None
+    if not resumed:
+        save_battle_state(r, m.s, last_row_t=None, turns_left=hud.get("turns_left"))
     deal = await attach_deal(r, m, deck, [n for n, _ in hud["hand"]], now == 1 and not resumed)
     await feed.emit(feed.start, m.s)
     log.info("timing battle setup: %s", clock(r).line())
@@ -6602,6 +6699,7 @@ async def play_battle(
             if st is not None:
                 was = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
             m.sync_status(st, hud["hp"], hud["genki"])
+            save_battle_state(r, m.s, last_row_t=last_traced_t, turns_left=hud.get("turns_left"))
             if st is not None:
                 last_st, last_st_turn = st, m.s.turn
                 now_st = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
@@ -6843,7 +6941,7 @@ async def play_battle(
                 await r.step(f"{drink_label}: {refused[drink_label]}, replanning", "warn")
                 continue
             await feed.emit(feed.played, m.s, a, pre_state)
-            trace(r, {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
+            drink_row = {"t": time.time(), "turn": m.s.turn, "turns_left": hud["turns_left"], "type": hud["type"],
                       "mult": hud["mult"], "hud": {k: hud[k] for k in ("hp", "genki", "score", "rivals")},
                       "statuses": st if fresh_status else None, "hand": [n for n, _ in hand],
                       "hand_count": hud.get("hand_count", len(hand)), "hand_partial": bool(hud.get("hand_partial")),
@@ -6855,7 +6953,10 @@ async def play_battle(
                       "prev_landed": prev_landed,
                       "best_final": round(max(finals)) if finals else None, "target": target,
                       "sim_before": before, "sim_after": trace_state(m.s),
-                      **({"misplay": misplay} if misplay else {})})
+                      **({"misplay": misplay} if misplay else {})}
+            trace(r, drink_row)
+            last_traced_t = drink_row["t"]
+            save_battle_state(r, m.s, last_row_t=last_traced_t, turns_left=hud.get("turns_left"))
             log.info("timing T%d %s: %s", m.s.turn, drink_label, clock(r).line())
             check = tapped = None
             misplay = prev_landed = None
@@ -7122,6 +7223,8 @@ async def play_battle(
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),
                   **({"choices": [[k, choice_label(got)] for k, _, got in r.road_taken]} if r.road_taken else {})}
         trace(r, played_row)
+        last_traced_t = played_row["t"]
+        save_battle_state(r, m.s, last_row_t=last_traced_t, turns_left=hud.get("turns_left"))
         if proof and verified and a != sim.REST and m.s.plays_left > 0 and not m.s.turn_over:
             m.last_verified_row = played_row
         log.info("timing T%d %s: %s", m.s.turn, "SKIP" if a == sim.REST else m.s.cards[a].name, clock(r).line())

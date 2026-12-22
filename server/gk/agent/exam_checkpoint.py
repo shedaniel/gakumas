@@ -74,7 +74,8 @@ def validate_hud(before, hud, cfg, verified):
 def verify_history(cfg, rows, marks, now, hud, live_drinks):
     """Replay only actions grounded in the current draw pool, never the tolerant mirror's repairs."""
     require(rows and rows[0]["turn"] == 1 and keys(rows[0]["hand"]) == keys(cfg["deck_read"]["zones"]["手札"])
-            and all(m["kind"] == "resume" and m["replayed"] == m["at"] and m.get("config") == "snapshot"
+            and all(m["kind"] == "resume" and m["replayed"] == m["at"]
+                    and m.get("config") in ("snapshot", "state_snapshot")
                     and not m.get("note") for m in marks), "missing, superseded or finished trace")
     remaining = list(cfg["drinks"])
     for row in rows:
