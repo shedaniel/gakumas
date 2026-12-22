@@ -1038,20 +1038,24 @@ def exhausted_grid(view, cs, st):
             and not any(e.state=="primary" and norm(e.text)=="実行する" for e in view.elements))
 
 
+def has_customizing_badge(v: View, tile: El) -> bool:
+    """True when the green カスタマイズ中 badge overlays `tile` (tolerating minor OCR drops)."""
+    x, y, w, h = tile.box
+    return any(
+        e.kind in ("text", "button")
+        and bool(re.fullmatch(r"カスタマ[イズス]?[ズス]?中", norm(e.text)))
+        and x <= e.centre[0] <= x + w
+        and y <= e.centre[1] <= y + h
+        for e in v.elements
+    )
+
+
 def occluded_customizing_card(v: View, tile: El, base_name: str, slot: list[int], st) -> str | None:
     """Recover an upgraded card name when the カスタマイズ中 badge covers its + mark."""
     upgraded = base_name.removesuffix("+") + "+"
     if not confirmed_copy(st, upgraded) or st.custom_card_slots.get(upgraded) != slot:
         return None
-    x, y, w, h = tile.box
-    has_badge = any(
-        e.kind in ("text", "button")
-        and norm(e.text) == "カスタマイズ中"
-        and x <= e.centre[0] <= x + w
-        and y <= e.centre[1] <= y + h
-        for e in v.elements
-    )
-    return upgraded if has_badge else None
+    return upgraded if has_customizing_badge(v, tile) else None
 
 
 def completed_grid(view, cs, st):

@@ -1577,3 +1577,151 @@ def test_seq39_auto_preview_switches_to_text_only_option_when_column_swallows_or
     assert rep_confirm["planned_tap"]["label"] == "実行する"
     assert guard.check_tap(v_after, rep_confirm["planned_tap"]["label"], rep_confirm["planned_tap"]["reason"])["decision"] == "allow"
     training.clear_rank_cache()
+
+
+def _make_seq60_w17_tokubetsu_grid_view(*, badge_text: str | None = "カスタマイ中") -> View:
+    """Build the live Run #3 Week 17 seq=60 特別指導 grid where 手拍子+ has a green カスタマイズ中 banner."""
+    elements = [
+        El("button", (0.0444, 0.0292, 0.2222, 0.0917), "特別指導 Lワ", "secondary"),
+        El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基准 950", "secondary"),
+        El("button", (0.3222, 0.8167, 0.3556, 0.0625), "カスタマイズ", "dim"),
+        El("button", (0.7852, 0.8167, 0.2148, 0.0625), "×終了", "secondary"),
+        El("text", (0.4519, 0.05, 0.1481, 0.0292), "45/45"),
+        El("text", (0.5056, 0.0813, 0.1074, 0.0344), "490"),
+        El("text", (0.1074, 0.2917, 0.787, 0.0208), "カスタマイズするスキルカードを1つ選んでください"),
+        El("text", (0.2444, 0.7833, 0.5148, 0.0208), "カスタマイズ可能スキルカードあと1枚"),
+        El("tile", (0.0667, 0.4958, 0.2019, 0.1125), "手拍子", tile_class="card"),
+        El("tile", (0.2889, 0.4958, 0.2, 0.1125), "ゆるふわおしゃべり", tile_class="card"),
+        El("tile", (0.5111, 0.4958, 0.2, 0.1125), "みんな大好き", tile_class="card"),
+        El("tile", (0.7333, 0.4958, 0.2, 0.1125), "オトメゴコロ", tile_class="card"),
+    ]
+    if badge_text is not None:
+        elements.append(El("text", (0.0796, 0.5417, 0.1815, 0.0208), badge_text))
+    return View(elements, 200.0)
+
+
+def _make_seq60_w17_state(*, deck: list[str], with_slot: bool = True) -> produce.ProduceState:
+    variant = {
+        "effects": [{"kind": "value", "line": "好印象の200%分パラメータ上昇", "to": "好印象の235%分パラメータ上昇"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1"],
+        "pick_counts": [1, 0, 0],
+    }
+    return produce.ProduceState(
+        run_id="t-seq60-tebyoushi-occluded",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=490,
+        deck=list(deck),
+        custom_cards={"手拍子+": variant},
+        custom_card_slots={"手拍子+": [2, 6]} if with_slot else {},
+        custom_receipts={"手拍子+": {"variant": variant, "slot": [2, 6], "copies": 1}} if with_slot else {},
+        tokubetsu_customize_count=1,
+        final_visit_confirmed=True,
+    )
+
+
+def test_tokubetsu_shido_occluded_upgrade_mark_resolves_tebyoushi_customizing_banner(monkeypatch):
+    """Live Run #3 Week 17 seq=60 regression: 手拍子+ has the green カスタマイズ中 banner
+    (OCR'd as カスタマイ中) covering its red + mark. When 手拍子 is absent from st.deck and
+    手拍子+ is in st.deck + st.custom_cards (or has the banner), scout_scene resolves it to
+    手拍子+ and selects the winning remaining grid card instead of stalling."""
+    training.clear_rank_cache()
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (False, False) if tile.text == "手拍子" else (True, False),
+    )
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 650.0 if (card_name == "みんな大好き+" and s is steps[0]) else -50.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 15000.0 + delta,
+                "delta_vs_base": delta,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            if delta > 0:
+                scored.append((s, delta))
+        return max(scored, key=lambda x: x[1]) if scored else None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    deck = ["手拍子+", "ゆるふわおしゃべり+", "みんな大好き+", "オトメゴコロ+"]
+    guard = ProduceGuard()
+
+    # Case 1: exact seq=60 OCR drop ("カスタマイ中") + confirmed slot.
+    v_noisy = _make_seq60_w17_tokubetsu_grid_view(badge_text="カスタマイ中")
+    st_slot = _make_seq60_w17_state(deck=deck, with_slot=True)
+    rep = produce.scout_scene(v_noisy, st_slot, deals=16, guard=guard, training_frame=frame)
+    assert rep["screen"] == "consult"
+    assert "手拍子+" in rep["parsed"]["training"]["visible"]
+    assert rep["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep["recommendation"]["best"]["target"] == "みんな大好き+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "みんな大好き"
+    assert guard.check_tap(v_noisy, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Case 2: banner OCR missed completely and no slot binding, but 手拍子 is absent from deck
+    # while 手拍子+ is unambiguously in st.deck and st.custom_cards.
+    v_no_badge = _make_seq60_w17_tokubetsu_grid_view(badge_text=None)
+    st_no_slot = _make_seq60_w17_state(deck=deck, with_slot=False)
+    rep2 = produce.scout_scene(v_no_badge, st_no_slot, deals=16, guard=guard, training_frame=frame)
+    assert "手拍子+" in rep2["parsed"]["training"]["visible"]
+    assert rep2["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep2["recommendation"]["best"]["target"] == "みんな大好き+"
+    assert rep2["planned_tap"] is not None
+    assert guard.check_tap(v_no_badge, rep2["planned_tap"]["label"], rep2["planned_tap"]["reason"])["decision"] == "allow"
+    training.clear_rank_cache()
+
+
+def test_tokubetsu_shido_ambiguous_upgrade_mark_fails_closed_when_base_and_upgraded_in_deck(monkeypatch):
+    """When BOTH base (手拍子) and upgraded (手拍子+) exist in st.deck without a confirmed
+    slot binding, an occluded + mark is genuinely ambiguous and must fail closed."""
+    training.clear_rank_cache()
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (False, False) if tile.text == "手拍子" else (True, False),
+    )
+
+    v = _make_seq60_w17_tokubetsu_grid_view(badge_text="カスタマイ中")
+    st = _make_seq60_w17_state(
+        deck=["手拍子", "手拍子+", "ゆるふわおしゃべり+", "みんな大好き+", "オトメゴコロ+"],
+        with_slot=False,
+    )
+    rep = produce.scout_scene(v, st, deals=16, training_frame=frame)
+    assert rep["planned_tap"] is None
+    assert rep["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep["recommendation"]["best"]["reason"] == "unresolved upgrade mark for 手拍子"
+
+    # Also verify an uncustomized card without a banner still fails closed even if only '+' is in deck.
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (False, False) if tile.text == "ゆるふわおしゃべり" else (True, False),
+    )
+    st_unambig = _make_seq60_w17_state(
+        deck=["手拍子+", "ゆるふわおしゃべり+", "みんな大好き+", "オトメゴコロ+"],
+        with_slot=True,
+    )
+    rep_uncustom = produce.scout_scene(v, st_unambig, deals=16, training_frame=frame)
+    assert rep_uncustom["planned_tap"] is None
+    assert rep_uncustom["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_uncustom["recommendation"]["best"]["reason"] == "unresolved upgrade mark for ゆるふわおしゃべり"
+    training.clear_rank_cache()

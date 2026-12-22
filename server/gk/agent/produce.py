@@ -4820,6 +4820,15 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                     v, card.el, _base_card_name(card.name), _slot_key(card.point), st,
                 )
             )
+            if not plus and not occluded and not card.name.endswith("+"):
+                base = _base_card_name(card.name)
+                upgraded = base + "+"
+                if (
+                    base not in st.deck
+                    and upgraded in st.deck
+                    and (upgraded in st.custom_cards or training.has_customizing_badge(v, card.el))
+                ):
+                    occluded = upgraded
             if (dim and not shaded) or (card.name.endswith("+") and not plus and not occluded):
                 return wait("contradictory training tile")
             dim = shaded
