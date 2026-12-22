@@ -602,6 +602,35 @@ def _changed_preview(v, tile, name, old_lines, new_lines, bottom):
     return costs==["0"] and _preview_matches(v,tile,name,remaining,bottom)
 
 
+def _picker_column_selected(
+    frame: np.ndarray,
+    col_box: tuple[int, int, int, int],
+    *,
+    ref_h: int | None = None,
+) -> bool:
+    """True when a visually segmented 特別指導 option column carries the orange selection bracket.
+
+    `_detect_training_picker_columns` segments cards with `sat > 55`, so the selected column's
+    box can expand outward to swallow the inner edge of its orange glow and top `あとN回` pill.
+    Checking both the raw column box and an inset body box keeps the orange bracket inside the
+    outer ring sampled by `vision.tile_selected`.
+    """
+    from gk.agent import vision
+
+    cx, cy, cw, ch = col_box
+    if vision.tile_selected(frame, (cx, cy, cw, ch), margin=max(1, round(0.09 * cw))):
+        return True
+    dx = max(1, round(0.03 * cw))
+    dy_top = max(1, round(0.06 * ch))
+    dy_bot = max(1, round(0.03 * ch))
+    if ref_h is not None and ch > ref_h:
+        dy_top = max(dy_top, ch - ref_h)
+    iw, ih = cw - 2 * dx, ch - dy_top - dy_bot
+    if iw < 8 or ih < 8:
+        return False
+    return vision.tile_selected(frame, (cx + dx, cy + dy_top, iw, ih), margin=max(1, round(0.09 * iw)))
+
+
 def _picker(v, cs, st, result, frame, deals, header, execute):
     """The horizontal option picker after Customize. Clicking an effect only previews it."""
     from gk.agent import produce
@@ -785,22 +814,23 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         from gk.agent import vision
         last = next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")), {})
         ack = (last.get("recommendation") or {}).get("best") or {}
+        preview_matches = (
+            len(previews) == 2
+            and _changed_preview(
+                v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1]
+            )
+        )
         if (ack.get("kind") in ("cancel_unprovable_training", "cancel_superseded_training", "ack_custom_receipt")
                 and last.get("week") == st.week
                 and st.tokubetsu_target_option is None and st.tokubetsu_pending_variant is None
                 and st.tokubetsu_pending_cost is None and len(previews) == 2
-                and (fees != [step["cost"]] or ack.get("kind") == "cancel_superseded_training")):
+                and (fees != [step["cost"]] or not preview_matches)):
             h, w = frame.shape[:2]
             box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
             if el.kind == "button":
                 can_switch = (
                     not vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
-                    and (
-                        fees != [step["cost"]]
-                        or not _changed_preview(
-                            v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1]
-                        )
-                    )
+                    and (fees != [step["cost"]] or not preview_matches)
                 )
             else:
                 detected = produce._detect_training_picker_columns(v, frame)
@@ -812,18 +842,26 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 ]
                 if len(matched_cols) == 1 and matched_cols[0][4] == "primary":
                     cx, cy, cw, ch, _ = matched_cols[0]
-                    self_selected = vision.tile_selected(frame, (cx, cy, cw, ch), margin=max(1, round(.09 * cw)))
+                    ref_h = min(c[3] for c in col_boxes)
+                    self_selected = _picker_column_selected(frame, (cx, cy, cw, ch), ref_h=ref_h)
                     other_selected = any(
                         (ocx, ocy, ocw, och) != (cx, cy, cw, ch)
-                        and vision.tile_selected(frame, (ocx, ocy, ocw, och), margin=max(1, round(.09 * ocw)))
+                        and _picker_column_selected(frame, (ocx, ocy, ocw, och), ref_h=ref_h)
                         for ocx, ocy, ocw, och, _ in col_boxes
+                    ) or any(
+                        other is not el
+                        and other.kind == "button"
+                        and vision.tile_selected(
+                            frame,
+                            (obox := tuple(round(a * b) for a, b in zip(other.box, (w, h, w, h)))),
+                            margin=max(1, round(0.09 * obox[2])),
+                        )
+                        for other in hits.values()
                     )
                     can_switch = (
                         not self_selected
                         and other_selected
-                        and not _changed_preview(
-                            v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1]
-                        )
+                        and not preview_matches
                     )
                 else:
                     can_switch = False
@@ -879,10 +917,10 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             option_selected = (
                 len(matched_cols) == 1
                 and matched_cols[0][4] == "primary"
-                and vision.tile_selected(
+                and _picker_column_selected(
                     frame,
                     matched_cols[0][:4],
-                    margin=max(1, round(.09 * matched_cols[0][2])),
+                    ref_h=min(c[3] for c in col_boxes),
                 )
             )
         if not option_selected:

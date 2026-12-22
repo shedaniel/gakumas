@@ -1360,3 +1360,220 @@ def test_restore_training_menu_after_cancel_superseded_training_with_primary_exe
     )
     with pytest.raises(ValueError, match="unexpected training execution state"):
         produce._restore_training_menu(tmp_path, resumed_plain, st_plain.run_id, (v1, v2))
+
+
+def _make_seq37_tebyoushi_picker_view(
+    *,
+    ts: float = 1797911661.8415651,
+    preview_kouinshou_add: bool = False,
+    fee_text: str | None = None,
+) -> View:
+    """Exact Run #3 Week 17 seq=37–39 特別指導 picker on 手拍子+ after 1st customization.
+
+    Slot 1 (`好印象分パラメータ+`) is auto-previewed (`235% -> 270%`, `実行する` primary, no fee
+    overlay), while slot 3 (`好印象追加`, `70`) is detected as plain `text` elements.
+    """
+    elements = [
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特别指導", state="secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 950", state="secondary"),
+        El("button", (0.0593, 0.6281, 0.2741, 0.0708), "好印象分パラメー タ+ ?", state="primary"),
+        El("button", (0.363, 0.6281, 0.2741, 0.0708), "コスト値- ?", state="primary"),
+        El("text", (0.713, 0.6802, 0.0352, 0.0198), "?"),
+        El("text", (0.7148, 0.6406, 0.1778, 0.025), "好印象追加"),
+        El("text", (0.7926, 0.6781, 0.0593, 0.024), "70"),
+        El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", state="secondary"),
+        El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", state="dim"),
+        El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", state="secondary"),
+        El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", state="primary"),
+        El("text", (0.45, 0.0385, 0.15, 0.0312), "45/45"),
+        El("text", (0.5056, 0.0708, 0.1074, 0.0344), "490"),
+        El("text", (0.2611, 0.1281, 0.1593, 0.0323), "手拍子+"),
+        El("text", (0.3889, 0.1698, 0.513, 0.024), "好印象の235％分パラメータ上昇"),
+        El("text", (0.2685, 0.199, 0.2278, 0.024), "レッスン中1回"),
+        El("text", (0.263, 0.3594, 0.1574, 0.0323), "手拍子+"),
+        El("text", (0.3519, 0.5938, 0.2944, 0.0177), "カスタマイズメニュー"),
+        El("text", (0.1352, 0.6135, 0.1241, 0.0177), "あと2回"),
+        El("text", (0.437, 0.6125, 0.1315, 0.0208), "あと1回"),
+        El("text", (0.7389, 0.6115, 0.1333, 0.0219), "あと1回"),
+        El("text", (0.1889, 0.6792, 0.0519, 0.0219), "40"),
+        El("text", (0.4889, 0.6781, 0.0593, 0.024), "20"),
+        El("tile", (0.05, 0.1354, 0.2037, 0.1146), "手拍子", tile_class="card"),
+        El("tile", (0.05, 0.3667, 0.2037, 0.1146), "手拍子", tile_class="card"),
+    ]
+    if preview_kouinshou_add:
+        elements.extend([
+            El("text", (0.3907, 0.4, 0.513, 0.026), "好印象の235％分パラメータ上昇"),
+            El("text", (0.3907, 0.43, 0.2, 0.026), "好印象+2"),
+            El("text", (0.2667, 0.46, 0.2259, 0.024), "レッスン中1回"),
+        ])
+    else:
+        elements.extend([
+            El("text", (0.3907, 0.4, 0.513, 0.026), "好印象の270％分パラメータ上昇"),
+            El("text", (0.2667, 0.4302, 0.2259, 0.024), "レッスン中1回"),
+        ])
+    if fee_text is not None:
+        elements.append(El("text", (0.263, 0.0729, 0.0889, 0.0312), fee_text))
+    return View(elements, ts)
+
+
+def _make_seq37_tebyoushi_state() -> produce.ProduceState:
+    variant_lv1 = {
+        "effects": [{"kind": "value", "line": "好印象の200%分パラメータ上昇", "to": "好印象の235%分パラメータ上昇"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1"],
+        "pick_counts": [1, 0, 0],
+    }
+    return produce.ProduceState(
+        run_id="20261222-035357-seq39",
+        campaign_origin="20261222-035357-seq39",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        p_points=490,
+        deck=["笑顔の基本+", "手拍子+"],
+        custom_cards={"手拍子+": variant_lv1},
+        custom_card_slots={"手拍子+": [2, 6]},
+        custom_receipts={"手拍子+": {"variant": variant_lv1, "slot": [2, 6], "copies": 1}},
+        tokubetsu_customize_count=1,
+        tokubetsu_target_card="手拍子+",
+        tokubetsu_selected_slot=[2, 6],
+        terminal_version=1,
+        dry_run=False,
+        prior_history=[
+            {
+                "ts": 1797911645.0,
+                "week": 17,
+                "screen": "consult",
+                "p_points": 530,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "confirm_customize",
+                        "target": "手拍子+",
+                        "cost": 40,
+                        "variant": variant_lv1,
+                    },
+                },
+                "planned_tap": {"label": "実行する", "point": [0.69, 0.85]},
+            },
+            {
+                "ts": 1797911653.6,
+                "week": 17,
+                "screen": "consult",
+                "p_points": 490,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "ack_custom_receipt",
+                        "target": "手拍子+",
+                        "cost": 40,
+                        "balance": 490,
+                        "reason": "training completed",
+                    },
+                },
+                "planned_tap": {"label": "手拍子+をカスタマイズしました", "point": [0.437, 0.772]},
+            },
+        ],
+    )
+
+
+def _make_swallowed_orange_picker_frame(selected_col: int | None) -> np.ndarray:
+    """Synthetic 540x960 picker frame whose selected column's orange ring is swallowed by col segmentation."""
+    frame = np.full((960, 540, 3), 210, dtype=np.uint8)
+    # Three bright white option cards at the exact live column positions.
+    cards = [
+        (32, 603, 148, 68),
+        (196, 603, 148, 68),
+        (360, 603, 148, 68),
+    ]
+    for x, y, w, h in cards:
+        frame[y:y + h, x:x + w] = (250, 250, 250)
+    if selected_col is not None:
+        # Draw a 4px orange selection border (HSV hue ~14, sat=255, val=255 -> BGR (0, 120, 255))
+        # right around the selected card body. `_detect_training_picker_columns` expands the
+        # selected column box to include this border, so raw `tile_selected(col_box)` is False
+        # while `_picker_column_selected` (inset body) and `tile_selected(button_box)` are True.
+        x, y, w, h = cards[selected_col]
+        b = 4
+        orange_bgr = (0, 120, 255)
+        frame[y - b:y, x - b:x + w + b] = orange_bgr
+        frame[y + h:y + h + b, x - b:x + w + b] = orange_bgr
+        frame[y:y + h, x - b:x] = orange_bgr
+        frame[y:y + h, x + w:x + w + b] = orange_bgr
+    return frame
+
+
+def test_seq39_auto_preview_switches_to_text_only_option_when_column_swallows_orange_ring(monkeypatch):
+    """Exact Run #3 Week 17 seq=37–39 regression: after 1st customization on 手拍子+, slot 1
+    (好印象分パラメータ+) is auto-previewed while ranked #1 is text-only slot 3 (好印象追加).
+    Even when `_detect_training_picker_columns` swallows slot 1's orange border into its column
+    box (so raw `tile_selected(col_box)` is False), `_picker` switches cleanly to 好印象追加
+    instead of stalling on preview/debit mismatch, and never taps 実行する on a mismatched preview."""
+    from gk.agent import vision
+
+    training.clear_rank_cache()
+    v = _make_seq37_tebyoushi_picker_view()
+    st = _make_seq37_tebyoushi_state()
+    frame = _make_swallowed_orange_picker_frame(selected_col=0)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+
+    # Confirm the synthetic frame reproduces the exact column-swallowing geometry:
+    # raw segmented col 0 returns False, while inset `_picker_column_selected` returns True.
+    detected = produce._detect_training_picker_columns(v, frame)
+    assert detected is not None
+    col_boxes = detected[0]
+    assert len(col_boxes) == 3
+    assert vision.tile_selected(frame, col_boxes[0][:4], margin=max(1, round(0.09 * col_boxes[0][2]))) is False
+    assert training._picker_column_selected(frame, col_boxes[0][:4], ref_h=min(c[3] for c in col_boxes)) is True
+    assert training._picker_column_selected(frame, col_boxes[2][:4], ref_h=min(c[3] for c in col_boxes)) is False
+
+    def rank_kouinshou_add(_cfg, card_name, steps, audit, _deals, **_kw):
+        winner = next(s for s in steps if s["option_label"] == "好印象追加")
+        for s in steps:
+            delta = 881.19 if s is winner else 840.06
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 14517.19 + delta,
+                "delta_vs_base": delta,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+        return (winner, 881.19)
+
+    monkeypatch.setattr(produce, "_rank_training", rank_kouinshou_add)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert best["kind"] == "select_custom_option"
+    assert best["target"] == "手拍子+"
+    assert best["option"] == "好印象追加"
+    assert best["cost"] == 70
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "好印象追加"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Safety negative: if no other column carries the orange bracket, never tap 実行する or switch.
+    frame_none = _make_swallowed_orange_picker_frame(selected_col=None)
+    rep_none = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame_none)
+    assert rep_none["planned_tap"] is None
+    assert rep_none["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_none["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+    # Follow-up: once 好印象追加 (text-only slot 3) IS selected with matching preview & -70 fee,
+    # `_picker` confirms 実行する cleanly even when slot 3's segmented column swallows its orange ring.
+    st_selected = _make_seq37_tebyoushi_state()
+    st_selected.tokubetsu_target_option = "好印象追加"
+    st_selected.tokubetsu_pending_cost = 70
+    st_selected.tokubetsu_pending_variant = dict(best["variant"])
+    v_after = _make_seq37_tebyoushi_picker_view(preview_kouinshou_add=True, fee_text="-70")
+    frame_slot3 = _make_swallowed_orange_picker_frame(selected_col=2)
+    rep_confirm = produce.scout_scene(v_after, st_selected, deals=16, guard=guard, training_frame=frame_slot3)
+    assert rep_confirm["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_confirm["planned_tap"] is not None
+    assert rep_confirm["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v_after, rep_confirm["planned_tap"]["label"], rep_confirm["planned_tap"]["reason"])["decision"] == "allow"
+    training.clear_rank_cache()
