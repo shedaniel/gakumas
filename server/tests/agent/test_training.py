@@ -473,3 +473,163 @@ def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change
     assert training._reuse_grid_history_eval(st_term, name, steps, deals=32) is None
 
     training.clear_rank_cache()
+
+
+def _make_post_receipt_omoidashi_picker_view(*, ts: float = 200.0, with_second_preview: bool = False) -> View:
+    """Build the live Week 9 post-receipt picker for 思い出し笑い+ (0,0,1) from run 20261222-000910.
+
+    After adding 好印象分パラメータ追加, the 3rd effect line sits below tile.box[1] + tile.box[3]
+    (0.2500) with no restriction line (重複不可 / レッスン中1回).
+    """
+    elements = [
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特别指導", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "200", "dim"),
+        El("text", (0.4519, 0.0396, 0.1481, 0.0292), "45/45"),
+        El("text", (0.263, 0.1302, 0.2722, 0.0281), "思い出し笑い+"),
+        El("text", (0.2944, 0.1719, 0.0407, 0.0219), "↓"),
+        El("text", (0.3852, 0.1677, 0.1685, 0.0281), "好印象+4"),
+        El("text", (0.2963, 0.2, 0.0333, 0.0208), "↓"),
+        El("text", (0.3889, 0.1969, 0.3556, 0.0281), "好印象が3以上の場合、"),
+        El("text", (0.8111, 0.1958, 0.1222, 0.0292), "やる気"),
+        El("text", (0.263, 0.226, 0.0574, 0.026), "+3"),
+        # 3rd effect line sits below tile bottom (0.1354 + 0.1146 = 0.2500) with no restriction line.
+        El("text", (0.3907, 0.2542, 0.4889, 0.024), "好印象の60％分パラメータ上昇"),
+        El("tile", (0.05, 0.1354, 0.2037, 0.1146), "思い出し笑い", tile_class="card"),
+        El("text", (0.3519, 0.5917, 0.2981, 0.0208), "カスタマイズメニュー"),
+        El("text", (0.1296, 0.6115, 0.1333, 0.0219), "あと3回"),
+        El("text", (0.1259, 0.6385, 0.1389, 0.0292), "好印象+"),
+        El("text", (0.1833, 0.6781, 0.0611, 0.024), "40"),
+        El("text", (0.437, 0.6125, 0.1333, 0.0208), "あと3回"),
+        El("button", (0.363, 0.6281, 0.2741, 0.0708), "やる気+", "primary"),
+        El("text", (0.4889, 0.6781, 0.0593, 0.024), "40"),
+        El("button", (0.6667, 0.6281, 0.2741, 0.0708), "好印象分パラメー 夕追加 ? 70", "dim"),
+        El("text", (0.6704, 0.6958, 0.2648, 0.0208), "カスタマイズ上限"),
+        El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+        El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", "dim"),
+        El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+        El("button", (0.513, 0.8167, 0.3537, 0.0625), "実行する", "primary" if with_second_preview else "dim"),
+    ]
+    if with_second_preview:
+        elements.extend([
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "思い出し笑い", tile_class="card"),
+            El("text", (0.2611, 0.3594, 0.2759, 0.0302), "思い出し笑い+"),
+            El("text", (0.3852, 0.399, 0.1685, 0.0292), "好印象+5"),
+            El("text", (0.3926, 0.4281, 0.3519, 0.0271), "好印象が3以上の場合、"),
+            El("text", (0.813, 0.4271, 0.1204, 0.0292), "やる気"),
+            El("text", (0.263, 0.4573, 0.0574, 0.025), "+3"),
+            El("text", (0.3907, 0.485, 0.4889, 0.024), "好印象の60％分パラメータ上昇"),
+        ])
+    else:
+        elements.append(El("text", (0.2833, 0.4562, 0.4352, 0.0208), "メニューを選択してください"))
+    return View(elements, ts)
+
+
+@pytest.mark.parametrize("via_prior_history", [False, True])
+@pytest.mark.parametrize("positive_delta", [False, True])
+def test_post_receipt_picker_matches_below_tile_effect_without_restriction(
+    monkeypatch, via_prior_history, positive_delta
+):
+    """After ack_custom_receipt on 思い出し笑い+ (0,0,1), its new 3rd effect line sits below
+    tile.box[1] + tile.box[3] with no restriction line. _picker must verify the updated
+    (0,0,1) level instead of stalling on 'training original level changed', including when
+    resumed via prior_history."""
+    variant = {
+        "effects": [{"kind": "add", "to": "好印象の60%分パラメータ上昇", "after": "好印象が3以上の場合、やる気+3"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ追加"],
+        "pick_counts": [0, 0, 1],
+    }
+    ack_event = {
+        "ts": 190.0,
+        "week": 9,
+        "screen": "consult",
+        "p_points": 200,
+        "recommendation": {
+            "best": {"kind": "ack_custom_receipt", "target": "思い出し笑い+", "cost": 70, "balance": 200},
+        },
+        "planned_tap": {"label": "思い出し笑い+をカスタマイズしました", "point": [0.49, 0.77]},
+    }
+    st = produce.ProduceState(
+        run_id="t-post-receipt-below-tile",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=200,
+        deck=["笑顔の基本", "思い出し笑い+", "思い出し笑い+", "思い出し笑い+"],
+        custom_cards={"思い出し笑い+": variant},
+        custom_card_slots={"思い出し笑い+": [8, 6]},
+        custom_receipts={"思い出し笑い+": {"variant": variant, "slot": [8, 6], "copies": 3}},
+        tokubetsu_customize_count=2,
+        tokubetsu_target_card=None if via_prior_history else "思い出し笑い+",
+        tokubetsu_selected_slot=None if via_prior_history else [8, 6],
+        prior_history=[ack_event] if via_prior_history else [],
+        history=[] if via_prior_history else [ack_event],
+    )
+    v = _make_post_receipt_omoidashi_picker_view(with_second_preview=False)
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _tile: (True, False))
+
+    def fake_rank(_cfg, _card_name, steps, audit, _deals, **_kwargs):
+        if positive_delta:
+            s = steps[0]
+            audit["ranked"].append({
+                "target": "思い出し笑い+",
+                "candidate": s["step_label"],
+                "mean_score": 16000.0,
+                "delta_vs_base": 250.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            return (s, 250.0)
+        return None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert rep["planned_tap"] is not None
+    if positive_delta:
+        assert best["kind"] == "select_custom_option"
+        assert best["target"] == "思い出し笑い+"
+        assert rep["planned_tap"]["label"] == "好印象+"
+    else:
+        assert best["kind"] == "cancel_custom_picker"
+        assert best["target"] == "思い出し笑い+"
+        assert rep["planned_tap"]["label"] == "一覧に戻る"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_post_receipt_picker_two_previews_excludes_second_preview_title(monkeypatch):
+    """When two stacked card previews are visible and the top card has an effect line below
+    its tile artwork with no restriction line, _picker verifies the top card cleanly without
+    bleeding into the second preview's title."""
+    variant = {
+        "effects": [{"kind": "add", "to": "好印象の60%分パラメータ上昇", "after": "好印象が3以上の場合、やる気+3"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ追加"],
+        "pick_counts": [0, 0, 1],
+    }
+    st = produce.ProduceState(
+        run_id="t-post-receipt-two-previews",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=200,
+        deck=["笑顔の基本", "思い出し笑い+"],
+        custom_cards={"思い出し笑い+": variant},
+        custom_card_slots={"思い出し笑い+": [8, 6]},
+        custom_receipts={"思い出し笑い+": {"variant": variant, "slot": [8, 6], "copies": 1}},
+        tokubetsu_customize_count=2,
+        tokubetsu_target_card="思い出し笑い+",
+        tokubetsu_selected_slot=[8, 6],
+    )
+    v = _make_post_receipt_omoidashi_picker_view(with_second_preview=True)
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _tile: (True, False))
+    monkeypatch.setattr(produce, "_rank_training", lambda *_a, **_kw: None)
+
+    rep = produce.scout_scene(v, st, deals=16, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert best["reason"] != "training original level changed"

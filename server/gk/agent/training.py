@@ -350,10 +350,11 @@ def plan_menu(v, cs, st, result, frame, deals):
     execute = [e for e in v.all("button") if norm(e.text) == "実行する"]
     if len(headers) == 1 and execute and any(norm(e.text) == "一覧に戻る" for e in v.all("button")):
         if not st.tokubetsu_target_card:
-            previous = next((e for e in reversed(st.history) if e.get("planned_tap")), {})
+            previous = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
             ack = (previous.get("recommendation") or {}).get("best") or {}
             target = ack.get("target")
             if (ack.get("kind") == "ack_custom_receipt" and ack.get("balance") == st.p_points
+                    and previous.get("week") == st.week
                     and confirmed_copy(st, target)):
                 st.tokubetsu_target_card = target
                 st.tokubetsu_selected_slot = list(st.custom_card_slots[target])
@@ -611,12 +612,27 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         return wait("missing customization table")
     counts = produce._current_custom_pick_counts(entry, st.custom_cards.get(name))
     current = next((c for c in entry["variants"] if c["picks"] == counts), None) if repeated else entry
-    # Long cards print their last effect below the artwork but above the restriction line.
-    bottom = tile.box[1] + tile.box[3]
-    limit = previews[1].box[1] if len(previews) > 1 else header.box[1]
+    # Long cards print their last effect below the artwork (with or without a
+    # restriction line), staying above the second preview or empty-preview prompt.
+    tile_bottom = tile.box[1] + tile.box[3]
+    limit = (
+        previews[1].box[1] - 0.1 * previews[1].box[3]
+        if len(previews) > 1
+        else min(
+            [
+                header.box[1],
+                *(
+                    e.box[1]
+                    for e in v.all("text")
+                    if norm(e.text) == "メニューを選択してください" and e.centre[1] > tile.box[1]
+                ),
+            ]
+        )
+    )
+    bottom = min(limit, tile_bottom + tile.box[3])
     restrictions = [e for e in v.all("text")
                     if norm(e.text) in ("重複不可", "レッスン中1回", "重複不可レッスン中1回")
-                    and bottom < e.centre[1] < min(limit, bottom + tile.box[3])]
+                    and tile_bottom < e.centre[1] < bottom]
     if restrictions:
         bottom = max(e.centre[1] for e in restrictions)
     if not current or not _verified_current(v,frame,tile,name,current["lines"],bottom):
