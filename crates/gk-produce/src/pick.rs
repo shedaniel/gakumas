@@ -1824,70 +1824,6 @@ fn build_projected_mature_stage(
     Some(mature)
 }
 
-/// Once the last exam is the only scoring horizon and the current deck is
-/// developed enough to simulate directly, the full battle already prices the
-/// specific copy's draw, reshuffle, resource costs and pile-size conditions.
-/// A second price based on rarity or mental count can reverse that estimate.
-/// Keep the existing development priors for lessons, projected decks, and
-/// earlier or unknown horizons.
-fn direct_final_value(spec: &ProduceStageSpec, norm: &NormalizedStage, projected: bool) -> bool {
-    !norm.is_lesson
-        && !projected
-        && match spec.exam_kind.as_deref().filter(|k| !k.is_empty()) {
-            Some(kind) => kind == "final",
-            None => spec.week.is_some_and(|wk| wk > spec.midterm_week.unwrap_or(LEGEND_MIDTERM_WEEK)),
-        }
-}
-
-// POLICY[PICK-04] See docs/decision-policy.md.
-fn apply_mental_diminishing_returns(
-    cand: &str,
-    norm: &NormalizedStage,
-    cards: &BTreeMap<String, Card>,
-    base_mean: f64,
-    delta: f64,
-) -> f64 {
-    let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
-    let Some(card) = lookup(cand) else {
-        return delta;
-    };
-    if card.card_type != CardType::Mental {
-        return delta;
-    }
-    let cand_base = cand.trim_end_matches('+');
-    let mut same_base_copies = 0usize;
-    let mut mental_count = 0usize;
-    for existing in &norm.deck {
-        if existing.trim_end_matches('+') == cand_base {
-            same_base_copies += 1;
-        }
-        if lookup(existing).is_some_and(|c| c.card_type == CardType::Mental) {
-            mental_count += 1;
-        }
-    }
-    let deck_len = norm.deck.len().max(1);
-    let mental_ratio = mental_count as f64 / deck_len as f64;
-    let ref_scale = base_mean.abs().max(50.0);
-
-    let mut adj = delta;
-    if same_base_copies >= 2 {
-        let extra = (same_base_copies - 1) as i32;
-        if adj > 0.0 {
-            adj *= 0.35_f64.powi(extra);
-        }
-        adj -= 0.06 * (extra as f64) * ref_scale;
-    }
-    if mental_ratio >= 0.50 {
-        let excess = (mental_ratio - 0.50).max(0.0);
-        let damp = (1.0 - 1.5 * excess).clamp(0.25, 1.0);
-        if adj > 0.0 {
-            adj *= damp;
-        }
-        adj -= 0.15 * excess * ref_scale;
-    }
-    adj
-}
-
 /// Rank adding each candidate skill card vs skipping (`None`) via coupled-deal rollouts.
 #[allow(clippy::too_many_arguments)]
 pub fn rank_cards(
@@ -1993,10 +1929,6 @@ pub fn rank_cards(
             mean_score = base_mean + delta_vs_base;
             win_rate_vs_base = (1.0 - w) * win_rate_vs_base + w * m_wr;
             se = (((1.0 - w) * se).powi(2) + (w * m_se * scale.abs()).powi(2)).sqrt();
-        }
-        if !direct_final_value(spec, &norm, mature_eval.is_some()) {
-            delta_vs_base = apply_mental_diminishing_returns(&c, &norm, cards, base_mean, delta_vs_base);
-            mean_score = base_mean + delta_vs_base;
         }
         ranked.push(PickEval {
             produce_forecast: projection.as_ref().and_then(|p| p.estimate(&bare_rows[idx + 1].scores, decks[idx + 1].len() > norm.deck.len())),
