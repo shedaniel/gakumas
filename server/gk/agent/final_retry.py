@@ -22,6 +22,7 @@ BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充",
          "アイドルへの道", "一覧に戻る", "あきらめる", "リタイア", "￥", "¥", "円", "あと0回")
 TICKET_LINE = re.compile(r"再挑戦チケット(?:を)?(?:[x×]1|1枚)(?:消費(?:して再挑戦しますか[?]?)?)?[?。]?")
 TICKET_BALANCE = re.compile(r"(?:所持(?:数|枚数)?[:：]?|所持チケット[:：]?)([0-9]+)枚?")
+PAID_REMAINING = re.compile(r"^あと[1-9]回$")
 
 
 def _texts(view):
@@ -74,6 +75,19 @@ def _control(view, modal):
         words = ("再挑戦",)
     buttons = [e for e in view.all("button") if norm(e.text) in words]
     return buttons[0] if len(buttons) == 1 and buttons[0].state in ("primary", "secondary") else None
+
+
+def _unmodalized_paid_retry(view: View) -> bool:
+    """True when an unmodalized exam_ranking shows only remaining retry count (e.g. あと3回)
+    with no free badge, no ticket/cost terms, and no blocked words."""
+    if view.dialog or _payment(view) is not None or not _control(view, False):
+        return False
+    labels = _texts(view)
+    if any(word in "".join(labels) for word in BLOCK):
+        return False
+    if any(any(tok in t for tok in ("チケット", "消費", "無料")) for t in labels):
+        return False
+    return sum(bool(PAID_REMAINING.fullmatch(t)) for t in labels) == 1
 
 
 def _sixth_below_rivals(view, names, log, rivals):
@@ -399,10 +413,11 @@ async def review(r, root, state, guard, view, report):
         return hold(ctx["restriction"])
     payment = _payment(view)
     button = _control(view, modal)
+    keep_only = bool(ctx.get("keep_only") and not modal and payment is None and _unmodalized_paid_retry(view))
     if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
             or not 0 <= time.time() - ctx["finished"] <= 90 or guard.classify(view).dangerous):
         return hold("stale or unsafe final result")
-    if not payment or not button:
+    if (not payment and not keep_only) or not button:
         return hold("unverified retry button or payment")
     if modal:
         from gk.agent.review_resume import free_dialog
@@ -438,6 +453,7 @@ async def review(r, root, state, guard, view, report):
         if not proof or proof[1:]!=ctx["free_receipt"]:
             return hold("free retry receipt changed")
     if (not target or guard.classify(fresh).dangerous or _payment(fresh) != payment
+            or (keep_only and not _unmodalized_paid_retry(fresh))
             or not view.ts < fresh.ts or not since <= fresh.ts <= time.time()
             or (not modal and _ranking(fresh, ctx) != ctx["observation"])):
         return hold("final ranking or payment changed")
@@ -461,6 +477,8 @@ async def review(r, root, state, guard, view, report):
         report["planned_tap"] = {"label": ordinary[0].text, "point": list(ordinary[0].centre),
                                  "reason": ctx["summary"]}
         return fresh
+    if keep_only or not payment:
+        return hold("unverified retry button or payment")
     report["recommendation"] = {"action": "confirm_final_ticket" if modal else "retry_final",
                                 "reason": ctx["summary"], "payment": payment}
     report["planned_tap"] = {"label": target.text, "point": list(target.centre),
@@ -477,6 +495,7 @@ def authorize(root, state, guard, view, el, point):
     danger = guard.classify(view)
     if (not ctx or not target or target is not el or tuple(point) != target.centre or state.dry_run
             or ctx.get("phase") not in ("request", "confirm") or ctx.get("restriction")
+            or ctx.get("keep_only") or not ctx.get("payment")
             or state.campaign_origin != ctx["origin"] or state.idol != ctx["idol"]
             or state.post_produce or danger.dangerous or ctx["verified"] != view.ts
             or not 0 <= time.time() - view.ts <= 5 or not _positive(ctx["decision"])

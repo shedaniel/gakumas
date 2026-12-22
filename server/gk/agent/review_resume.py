@@ -331,14 +331,25 @@ async def _passing_read(run, root, state, saved, first, guard):
 
 async def _archived_review_read(run, root, state, saved, first, guard):
     terminal = archived_review(root, state, saved, allow_failed=True)
-    later = await run.scene(lambda v: v.ts > first.ts, "verify final ranking and free retry", timeout=18)
+    later = await run.scene(lambda v: v.ts > first.ts, "verify final ranking and retry terms", timeout=18)
+    terms: set[str] = set()
     for view in (first, later):
-        if (guard.classify(view).dangerous or not retry._control(view, False)
-                or (retry._payment(view) or {}).get("currency") != "free"):
+        if guard.classify(view).dangerous or not retry._control(view, False):
+            raise ValueError("final result or retry terms changed")
+        payment = retry._payment(view)
+        if (payment or {}).get("currency") == "free":
+            terms.add("free")
+        elif payment is None and retry._unmodalized_paid_retry(view):
+            terms.add("keep_only")
+        else:
             raise ValueError("final result or retry terms changed")
         obs = retry._ranking(view, state.retry_context)
         if not obs:
             raise ValueError("final result or retry terms changed")
         if terminal["result"] == "不合格" and (obs["rank"] <= 3 or obs["rivals"] != terminal["rivals"]):
             raise ValueError("failed ranking not corroborated")
+    if len(terms) != 1:
+        raise ValueError("final result or retry terms changed")
+    if "keep_only" in terms:
+        state.retry_context["keep_only"] = True
     return later

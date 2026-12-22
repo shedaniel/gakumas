@@ -307,3 +307,138 @@ def test_resume_exam_appended_same_trace_review_and_tamper(monkeypatch, tmp_path
     child_ev_path.write_text("\n".join(updated_lines) + "\n")
     with pytest.raises(ValueError, match="changed final trace"):
         review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+
+
+def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(monkeypatch, tmp_path):
+    """Unmodalized exam_ranking with あと3回 + 再挑戦 (no 無料, _payment is None) still
+    verifies ranking and allows keep_final (次へ), while strictly blocking retry_final."""
+    import asyncio
+    import shutil
+    import time
+    from gk.agent.produce_guard import GuardBlocked, ProduceGuard
+    from test_final_retry import Fresh
+
+    root = CONFIG.data
+    parent = "20261222-053004-初-legend-葛城リーリヤ_白線_"
+    source = "20261222-054105-初-legend-葛城リーリヤ_白線_"
+    trace_name = "葛城リーリヤ【白線】-produce-final-1797917540.jsonl"
+    cfg_name = trace_name.removesuffix(".jsonl") + ".config.json"
+
+    if not (root / "produce/runs" / f"{source}.json").exists():
+        pytest.skip("local 20261222-054105 appended resume_exam run absent")
+
+    for rel in (
+        f"produce/runs/{parent}.json",
+        f"produce/runs/{source}.json",
+        f"produce/evidence/{parent}/events.jsonl",
+        f"produce/evidence/{source}/events.jsonl",
+        f"road/traces/{trace_name}",
+        f"road/traces/{cfg_name}",
+    ):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / rel, dst)
+
+    saved = json.loads((tmp_path / f"produce/runs/{source}.json").read_text())
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: tmp_path / "unused-claim.json")
+
+    def live_ranking_scene(badge="あと3回"):
+        return produce._as_view({
+            "ms": 712, "size": [540, 960], "misses": 11, "ts": time.time(),
+            "elements": [
+                {"kind": "text", "box": [0.0352, 0.2271, 0.1593, 0.0688], "text": "1st", "score": 0.985},
+                {"kind": "text", "box": [0.2926, 0.2219, 0.1741, 0.0344], "text": "紫雲 清夏", "score": 0.927},
+                {"kind": "text", "box": [0.2963, 0.2635, 0.1963, 0.025], "text": "394,099Pt", "score": 0.984},
+                {"kind": "text", "box": [0.2981, 0.3375, 0.1685, 0.0292], "text": "有村 麻央", "score": 0.961},
+                {"kind": "text", "box": [0.1056, 0.3677, 0.0759, 0.024], "text": "nd", "score": 0.93},
+                {"kind": "text", "box": [0.2926, 0.3729, 0.2, 0.0302], "text": "251,199Pt", "score": 0.99},
+                {"kind": "text", "box": [0.0444, 0.4531, 0.1481, 0.0625], "text": "3rd", "score": 0.959},
+                {"kind": "text", "box": [0.2963, 0.4479, 0.2444, 0.0323], "text": "葛城リーリヤ", "score": 0.998},
+                {"kind": "text", "box": [0.2981, 0.4885, 0.1944, 0.024], "text": "185,549pt", "score": 0.947},
+                {"kind": "text", "box": [0.8481, 0.474, 0.0611, 0.0198], "text": "ログ", "score": 0.995},
+                {"kind": "button", "box": [0.037, 0.5427, 0.9259, 0.1042], "text": "4th 篠澤広 158,426Pt", "score": 1.0, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.6552, 0.2074, 0.1042], "text": "5th", "score": 0.978, "state": "dim"},
+                {"kind": "button", "box": [0.2444, 0.6552, 0.7185, 0.1042], "text": "春野 しおり 132,972Pt", "score": 0.928, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.7677, 0.9259, 0.0656], "text": "赤羽カオリ", "score": 0.99, "state": "dim"},
+                {"kind": "button", "box": [0.0278, 0.8615, 0.2556, 0.0448], "text": "再挑戦", "score": 0.97, "state": "secondary"},
+                {"kind": "button", "box": [0.3259, 0.8562, 0.3519, 0.0583], "text": "次へ", "score": 1.0, "state": "primary"},
+                *([{"kind": "text", "box": [0.0278, 0.8375, 0.1241, 0.026], "text": badge, "score": 0.994}] if badge else []),
+            ],
+        })
+
+    # 1) _payment is None on あと3回, recover verifies ranking and sets keep_only=True,
+    #    and keep_final (次へ) is allowed.
+    state = produce.ProduceState.from_dict(saved)
+    state.campaign_parent = source
+    first = live_ranking_scene()
+    assert final_retry._payment(first) is None
+    assert final_retry._unmodalized_paid_retry(first) is True
+
+    run = Fresh([live_ranking_scene(), live_ranking_scene()])
+    later = asyncio.run(review_resume.recover(run, tmp_path, state, source, first, ProduceGuard()))
+    assert state.retry_context is not None
+    assert state.retry_context.get("keep_only") is True
+    obs = final_retry._ranking(later, state.retry_context)
+    assert obs is not None and obs["score"] == 185549 and obs["rank"] == 3
+
+    monkeypatch.setattr(
+        final_retry, "_evaluate",
+        lambda c, o: {
+            "retry": False, "reason": "keep: lower net gain -118.8", "semantics": "last",
+            "delta": 350.25, "lower_gain": -118.8, "midterm_included": True,
+            "current_evaluation": 15515, "score_is_bound": False,
+            "scenarios": [{"ss_plus_probability": 0.04, "worse_probability": 0.29}],
+        },
+    )
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(final_retry.review(run, tmp_path, state, ProduceGuard(), later, report))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"]["label"] == "次へ"
+    assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次へ").centre)
+    assert not (tmp_path / "unused-claim.json").exists()
+
+    # 2) Even if _evaluate strongly recommends retry_final, it MUST be blocked when _payment is None.
+    st_retry = produce.ProduceState.from_dict(saved)
+    st_retry.campaign_parent = source
+    run_retry = Fresh([live_ranking_scene(), live_ranking_scene()])
+    later_retry = asyncio.run(
+        review_resume.recover(run_retry, tmp_path, st_retry, source, live_ranking_scene(), ProduceGuard())
+    )
+    monkeypatch.setattr(
+        final_retry, "_evaluate",
+        lambda c, o: {
+            "retry": True, "reason": "positive lower bound", "semantics": "last",
+            "delta": 900.0, "lower_gain": 330.0, "midterm_included": True,
+            "current_evaluation": 15515, "score_is_bound": False,
+            "scenarios": [{"ss_plus_probability": 0.4, "worse_probability": 0.1}],
+        },
+    )
+    report_retry = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    asyncio.run(final_retry.review(run_retry, tmp_path, st_retry, ProduceGuard(), later_retry, report_retry))
+    assert report_retry["recommendation"]["action"] == "stop_final_retry"
+    assert report_retry["planned_tap"] is None
+    assert st_retry.retry_context is None
+    assert not (tmp_path / "unused-claim.json").exists()
+
+    # 3) Mixed retry terms across first/later frames must fail closed.
+    st_mix = produce.ProduceState.from_dict(saved)
+    st_mix.campaign_parent = source
+    with pytest.raises(ValueError, match="final result or retry terms changed"):
+        asyncio.run(review_resume.recover(
+            Fresh([live_ranking_scene(final_retry.FREE)]), tmp_path, st_mix, source,
+            live_ranking_scene("あと3回"), ProduceGuard(),
+        ))
+
+    # 4) authorize() must also refuse any keep_only / payment=None context.
+    st_auth = produce.ProduceState.from_dict(saved)
+    st_auth.campaign_parent = source
+    v_auth = live_ranking_scene()
+    btn = final_retry._control(v_auth, False)
+    st_auth.retry_context = {
+        "origin": st_auth.campaign_origin, "idol": st_auth.idol, "phase": "request",
+        "keep_only": True, "payment": None, "verified": v_auth.ts,
+        "decision": {"retry": True, "semantics": "last", "delta": 900.0, "lower_gain": 330.0},
+        "observation": obs, "character": "葛城リーリヤ", "outcome": "合格", "stats": [1100, 1068, 2389],
+    }
+    with pytest.raises(GuardBlocked):
+        final_retry.authorize(tmp_path, st_auth, ProduceGuard(), v_auth, btn, btn.centre)
