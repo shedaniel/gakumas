@@ -784,3 +784,162 @@ def test_post_receipt_auto_preview_picker_still_waits_with_pending_debit_overlay
     assert rep["planned_tap"] is None
     assert rep["recommendation"]["best"]["kind"] == "wait_training_grid"
     assert rep["recommendation"]["best"]["reason"] == "no verified positive training option"
+
+
+def _make_training_exit_confirm_view(ts: float = 1797899555.8) -> View:
+    """Live Run #2 Week 9 `特別指導終了確認` dialog with remaining-customization warning."""
+    return View(
+        ts=ts,
+        elements=[
+            El("button", (0.037, 0.7073, 0.7667, 0.049), "特別指導終了確認", state="dim"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "キャンセル", state="secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "終了する", state="primary"),
+            El("text", (0.5241, 0.0875, 0.0741, 0.024), "160"),
+            El("text", (0.2815, 0.149, 0.2463, 0.024), "思い出し笑い+"),
+            El("text", (0.0852, 0.7854, 0.7315, 0.0208), "まだカスタマイズ可能なスキルカードがあります"),
+            El("text", (0.0815, 0.8135, 0.563, 0.0208), "特別指導を終了してよろしいですか?"),
+        ],
+    )
+
+
+def _make_declined_exit_state(*, include_exit: bool = True, scored: bool | None = None,
+                              cancel_reason: str = "no further positive training effect") -> produce.ProduceState:
+    st = _make_auto_preview_omoidashi_state()
+    st.tokubetsu_target_card = None
+    st.tokubetsu_selected_slot = None
+    st.tokubetsu_target_option = None
+    st.tokubetsu_pending_variant = None
+    st.tokubetsu_pending_cost = None
+    st.prior_history = [
+        {
+            "ts": 1797899547.2,
+            "step": 1,
+            "screen": "consult",
+            "week": 9,
+            "p_points": 160,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "cancel_custom_picker",
+                    "target": "思い出し笑い+",
+                    "reason": cancel_reason,
+                },
+            },
+            "planned_tap": {"label": "一覧に戻る", "point": [0.297, 0.848]},
+        },
+    ]
+    if include_exit:
+        exit_best = {
+            "kind": "exit",
+            "reason": "both customizations acknowledged and no further cards available",
+        }
+        if scored is not None:
+            exit_best["scored"] = scored
+        st.prior_history.append({
+            "ts": 1797899550.2,
+            "step": 2,
+            "screen": "consult",
+            "week": 9,
+            "p_points": 160,
+            "dry_run": False,
+            "recommendation": {"best": exit_best},
+            "planned_tap": {"label": "× 終了", "point": [0.893, 0.848]},
+        })
+    return st
+
+
+def test_exhausted_grid_marks_exit_scored_after_declined_picker_and_confirms():
+    """After intentionally declining negative-EV sub-customization, exhausted_grid marks exit scored
+    and `特別指導終了確認` with remaining-cards warning cleanly confirms `終了する`."""
+    st = _make_declined_exit_state(include_exit=False)
+    grid = View(
+        ts=1797899550.0,
+        elements=[
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "160"),
+            El("button", (0.7852, 0.8167, 0.2148, 0.0625), "× 終了", state="secondary"),
+            El("text", (0.2444, 0.7833, 0.5167, 0.0208), "カスタマイズ可能スキルカードあと0枚"),
+        ],
+    )
+    guard = ProduceGuard()
+    rep_grid = produce.scout_scene(grid, st, guard=guard)
+    assert rep_grid["recommendation"]["best"]["kind"] == "exit"
+    assert rep_grid["recommendation"]["best"]["scored"] is True
+    assert rep_grid["planned_tap"]["label"] == "× 終了"
+
+    st.tokubetsu_pending_confirm = ("exit_scored", grid.ts, st.p_points)
+    confirm_v = _make_training_exit_confirm_view(ts=grid.ts + 2.0)
+    rep_confirm = produce.scout_scene(confirm_v, st, guard=guard)
+    assert rep_confirm["recommendation"]["best"]["kind"] == "confirm_exit"
+    assert rep_confirm["planned_tap"] is not None
+    assert rep_confirm["planned_tap"]["label"] == "終了する"
+    assert guard.check_tap(
+        confirm_v, rep_confirm["planned_tap"]["label"], rep_confirm["planned_tap"]["reason"]
+    )["decision"] == "allow"
+
+
+def test_resumed_declined_training_exit_confirmation_allowed():
+    """Resumed campaign whose `prior_history` ends with `cancel_custom_picker` + `exit`
+    cleanly confirms `特別指導終了確認` via `終了する` even without `tokubetsu_pending_confirm`."""
+    st = _make_declined_exit_state(include_exit=True, scored=None)
+    confirm_v = _make_training_exit_confirm_view(ts=1797901000.0)
+    guard = ProduceGuard()
+    rep = produce.scout_scene(confirm_v, st, guard=guard)
+    assert rep["recommendation"]["best"]["kind"] == "confirm_exit"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "終了する"
+    assert guard.check_tap(
+        confirm_v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"]
+    )["decision"] == "allow"
+
+
+def test_resumed_scored_training_exit_confirmation_allowed():
+    """Resumed campaign whose `prior_history` ends with a `scored=True` exit cleanly confirms `終了する`."""
+    st = _make_declined_exit_state(include_exit=True, scored=True)
+    st.prior_history = [st.prior_history[-1]]
+    confirm_v = _make_training_exit_confirm_view(ts=1797901000.0)
+    guard = ProduceGuard()
+    rep = produce.scout_scene(confirm_v, st, guard=guard)
+    assert rep["recommendation"]["best"]["kind"] == "confirm_exit"
+    assert rep["planned_tap"]["label"] == "終了する"
+    assert guard.check_tap(
+        confirm_v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"]
+    )["decision"] == "allow"
+
+
+def test_unverified_training_exit_confirmation_still_blocked():
+    """Unverified `特別指導終了確認` with remaining-cards warning must remain blocked."""
+    confirm_v = _make_training_exit_confirm_view(ts=1797899555.8)
+
+    # 1. No prior exit at all -> missing or stale training confirmation evidence.
+    st_none = _make_declined_exit_state(include_exit=False)
+    rep_none = produce.scout_scene(confirm_v, st_none)
+    assert rep_none["planned_tap"] is None
+    assert rep_none["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_none["recommendation"]["best"]["reason"] == "missing or stale training confirmation evidence"
+
+    # 2. Unscored pending exit with no declined customization -> conflicts with remaining choices.
+    st_unscored = _make_auto_preview_omoidashi_state()
+    st_unscored.tokubetsu_pending_confirm = ("exit", confirm_v.ts - 1.0, st_unscored.p_points)
+    rep_unscored = produce.scout_scene(confirm_v, st_unscored)
+    assert rep_unscored["planned_tap"] is None
+    assert rep_unscored["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_unscored["recommendation"]["best"]["reason"] == "training exit conflicts with remaining choices"
+
+    # 3. Prior cancel for maxed card (not declined) + unscored exit -> conflicts with remaining choices.
+    st_maxed = _make_declined_exit_state(
+        include_exit=True, scored=False, cancel_reason="verified maximum levels on this card",
+    )
+    rep_maxed = produce.scout_scene(confirm_v, st_maxed)
+    assert rep_maxed["planned_tap"] is None
+    assert rep_maxed["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_maxed["recommendation"]["best"]["reason"] == "training exit conflicts with remaining choices"
+
+    # 4. Stale in-run history exit (>30s old) -> missing or stale training confirmation evidence.
+    st_stale = _make_declined_exit_state(include_exit=True, scored=True)
+    st_stale.history = list(st_stale.prior_history)
+    st_stale.prior_history = []
+    rep_stale = produce.scout_scene(_make_training_exit_confirm_view(ts=1797899600.0), st_stale)
+    assert rep_stale["planned_tap"] is None
+    assert rep_stale["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_stale["recommendation"]["best"]["reason"] == "missing or stale training confirmation evidence"

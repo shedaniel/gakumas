@@ -4689,20 +4689,33 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         # Only training_debit.plan can bind execution to the typed receipt.
         return wait("typed training receipt required")
     if cs.is_exit_confirm:
-        if (not pending or pending[0] not in ("exit", "exit_scored")
-                or not 0 < v.ts - pending[1] <= 30 or pending[2] != budget
-                or not cs.confirm_el or cs.confirm_el.state != "primary"):
+        proof = None
+        if pending and pending[0] in ("exit", "exit_scored"):
+            if 0 < v.ts - pending[1] <= 30 and pending[2] == budget:
+                proof = (
+                    "exit_scored"
+                    if pending[0] == "exit_scored" or training.declined_remaining_custom(st)
+                    else "exit"
+                )
+        elif pending is None:
+            proof = training.verified_exit_confirm_proof(st, now=v.ts)
+        if not proof or not cs.confirm_el or cs.confirm_el.state != "primary":
             return wait("missing or stale training confirmation evidence")
         if (not cs.is_tokubetsu_shido or _clean(cs.confirm_el.text) not in ("終了する", "終了", "はい", "決定", "決定する")
-                or (pending[0] != "exit_scored" and any("まだカスタマイズ可能" in _clean(e.text)
-                                                         for e in v.elements))):
+                or (proof != "exit_scored" and any("まだカスタマイズ可能" in _clean(e.text)
+                                                    for e in v.elements))):
             return wait("training exit conflicts with remaining choices")
         return tap(cs.confirm_el, "confirm_exit", "confirm verified 特別指導 exit")
 
     if pending or v.dialog or any("カスタマイズ確認" in _clean(e.text) for e in v.elements):
         return wait("unresolved training dialog")
     if training.exhausted_grid(v, cs, st):
-        return tap(cs.exit_el, "exit", "both customizations acknowledged and no further cards available")
+        return tap(
+            cs.exit_el,
+            "exit",
+            "both customizations acknowledged and no further cards available",
+            scored=training.declined_remaining_custom(st),
+        )
     if cs.p_points is None:
         return wait("unknown training balance")
     completed = training.completed_grid(v, cs, st)
@@ -4768,7 +4781,12 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     if len(remaining) > 1 or (remaining and max(remaining) > TOKUBETSU_MAX_PER_VISIT - st.tokubetsu_customize_count):
         return wait("training visit counter disagrees")
     if remaining == {0} or st.tokubetsu_customize_count >= TOKUBETSU_MAX_PER_VISIT:
-        return tap(cs.exit_el, "exit", "特別指導 visit cap reached")
+        return tap(
+            cs.exit_el,
+            "exit",
+            "特別指導 visit cap reached",
+            scored=training.declined_remaining_custom(st),
+        )
 
     upgrade = cs.upgrade_el if "upgrade" not in st.consult_skip_actions else None
     if upgrade and upgrade.state == "dim":
@@ -12819,6 +12837,23 @@ def _restore_training_menu(data_dir, state, source, views):
         if not all(training.completed_grid(v,parse_consult_screen(v),state) or training.exhausted_grid(v,parse_consult_screen(v),state) for v in views):
             raise ValueError("unverified completed training grid")
         state.tokubetsu_customize_count = training.visit_count(state)
+        return
+    if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind") == "exit":
+        proof = training.verified_exit_confirm_proof(state)
+        if not proof or not all(
+            not inspect_produce_screen(v).danger.dangerous
+            and (cs := parse_consult_screen(v)).is_tokubetsu_shido
+            and cs.is_exit_confirm
+            and cs.p_points in (None, state.p_points)
+            and cs.confirm_el is not None
+            and cs.confirm_el.state == "primary"
+            and _clean(cs.confirm_el.text) in ("終了する", "終了", "はい", "決定", "決定する")
+            and (proof == "exit_scored" or not any("まだカスタマイズ可能" in _clean(e.text) for e in v.elements))
+            for v in views
+        ):
+            raise ValueError("unverified training exit confirmation")
+        state.tokubetsu_customize_count = training.visit_count(state)
+        state.tokubetsu_pending_confirm = (proof, max(views[0].ts, views[1].ts - 1.0), state.p_points)
         return
     for idx, event in enumerate(recent[:3]):
         receipt = (event.get("recommendation") or {}).get("best") or {}

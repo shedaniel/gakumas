@@ -22,6 +22,12 @@ _MUTATING_CONSULT_KINDS = frozenset({
     "confirm_delete",
     "confirm_change",
 })
+_DECLINED_PICKER_REASONS = frozenset({
+    "no further positive training effect",
+    "no provable positive training option",
+    "no positive affordable verified training option",
+})
+_TRAINING_EXIT_LABELS = frozenset({"×終了", "X終了", "メ終了", "終了"})
 
 
 def clear_rank_cache() -> None:
@@ -887,6 +893,63 @@ def visit_targets(state) -> set[str]:
 def visit_count(state) -> int:
     """Distinct cards customized during the current week's 特別指導 visit."""
     return max(int(getattr(state, "tokubetsu_customize_count", 0) or 0), len(visit_targets(state)))
+
+
+def declined_remaining_custom(state) -> bool:
+    """True when this week's 特別指導 visit intentionally declined further card customization."""
+    for ev in reversed((*getattr(state, "prior_history", ()), *getattr(state, "history", ()))):
+        if not isinstance(ev, dict) or not ev.get("planned_tap"):
+            continue
+        if ev.get("week") != state.week or ev.get("screen") != "consult":
+            break
+        best = (ev.get("recommendation") or {}).get("best") or {}
+        kind = best.get("kind")
+        if kind == "confirm_exit":
+            break
+        if (
+            kind == "cancel_custom_picker"
+            and not ev.get("dry_run")
+            and norm((ev.get("planned_tap") or {}).get("label") or "") == "一覧に戻る"
+            and best.get("reason") in _DECLINED_PICKER_REASONS
+        ):
+            return True
+    return False
+
+
+def verified_exit_confirm_proof(state, *, now: float | None = None) -> str | None:
+    """Return 'exit_scored' or 'exit' when the latest tap is a verified same-visit 特別指導 exit."""
+    prior = list(getattr(state, "prior_history", ()) or ())
+    current = list(getattr(state, "history", ()) or ())
+    last = None
+    from_prior = False
+    for ev in reversed(current):
+        if isinstance(ev, dict) and ev.get("planned_tap"):
+            last = ev
+            break
+    if last is None:
+        for ev in reversed(prior):
+            if isinstance(ev, dict) and ev.get("planned_tap"):
+                last = ev
+                from_prior = True
+                break
+    if last is None:
+        return None
+    if (
+        last.get("screen") != "consult"
+        or last.get("week") != state.week
+        or last.get("p_points") != state.p_points
+        or last.get("dry_run")
+    ):
+        return None
+    best = (last.get("recommendation") or {}).get("best") or {}
+    if best.get("kind") != "exit":
+        return None
+    if norm((last.get("planned_tap") or {}).get("label") or "") not in _TRAINING_EXIT_LABELS:
+        return None
+    if not from_prior and now is not None and isinstance(last.get("ts"), (int, float)):
+        if not 0 < float(now) - float(last["ts"]) <= 30:
+            return None
+    return "exit_scored" if (best.get("scored") or declined_remaining_custom(state)) else "exit"
 
 
 def exhausted_grid(view, cs, st):
