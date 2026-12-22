@@ -220,3 +220,166 @@ def test_open_idol_tab_when_already_on_idol_tab_does_not_retap(tmp_path, need):
     assert out is idol
     assert taps == []
     assert need(out) is not None
+
+
+def _box_centred(cx: float, cy: float, w: float, h: float) -> list[float]:
+    return [(cx - w / 2) / inv.W, (cy - h / 2) / inv.H, w / inv.W, h / inv.H]
+
+
+def _support_list_scene(ts: float = 10.0, *, with_back: bool = True, with_home: bool = False) -> dict:
+    """Support list scene matching the live #7 layout: 上限解放可能 badges + サポート変換 at y=710."""
+    els = [
+        {"kind": "text", "box": _box_centred(110, 260, 120, 24), "text": "センス限定"},
+        {"kind": "icon", "box": _box_centred(272, 356, 88, 28), "text": "上限解放可能"},
+        {"kind": "icon", "box": _box_centred(272, 582, 88, 28), "text": "上限解放可能"},
+        {"kind": "text", "box": _box_centred(110, 582, 60, 24), "text": "驿放可"},
+        {"kind": "button", "box": _box_centred(78, 710, 108, 32), "text": "サポート変換"},
+        {"kind": "button", "box": _box_centred(270, 820, 178, 54), "text": "詳細を見る"},
+    ]
+    if with_back:
+        els.append({"kind": "icon", "box": _box_centred(213, 912, 42, 42), "text": "back"})
+    if with_home:
+        els.append({"kind": "icon", "box": _box_centred(60, 912, 42, 42), "text": "home"})
+    if not with_back and not with_home:
+        els.append({"kind": "button", "box": [0.0352, 0.9219, 0.4389, 0.0583], "text": "L"})
+    return {"ts": ts, "elements": els}
+
+
+def test_support_list_masks_passive_badges_and_shifted_convert_pill(tmp_path):
+    s = _support_list_scene()
+    assert pg.classify_danger(s).dangerous
+    masked = inv.mask_chrome(s)
+    texts = [e.get("text") for e in masked["elements"]]
+    assert "サポート変換" not in texts
+    assert "上限解放可能" not in texts
+    assert "詳細を見る" in texts
+    assert not pg.classify_danger(masked).dangerous
+
+    # Tapping any forbidden action remains strictly blocked even on a masked support list
+    sc, taps = _fake_scraper([s], tmp_path)
+    for bad in ("上限解放", "上限解放可能", "サポート変換", "Lv強化", "売却"):
+        with pytest.raises(inv.Blocked):
+            asyncio.run(sc.tap(s, 78, 710, bad, f"try {bad}"))
+    assert taps == []
+
+
+def test_real_limit_break_and_convert_modals_remain_blocked():
+    # 1. Dialog open over support list: mask_chrome must NOT strip anything
+    dlg_convert = {
+        **_support_list_scene(),
+        "elements": _support_list_scene()["elements"] + [
+            {"kind": "dialog", "box": [0.08, 0.25, 0.84, 0.45], "text": "サポート変換確認"},
+            {"kind": "button", "box": _box_centred(360, 620, 120, 44), "text": "決定"},
+        ],
+    }
+    assert inv.mask_chrome(dlg_convert) is dlg_convert
+    assert pg.classify_danger(inv.mask_chrome(dlg_convert)).dangerous
+
+    # 2. Dialog open for limit-break confirmation: nothing masked and guard blocks confirm tap
+    dlg_lb = {
+        "ts": 11.0,
+        "elements": [
+            {"kind": "dialog", "box": [0.08, 0.25, 0.84, 0.45], "text": "上限解放確認"},
+            {"kind": "text", "box": _box_centred(272, 356, 120, 28), "text": "上限解放可能"},
+            {"kind": "button", "box": _box_centred(360, 620, 120, 44), "text": "上限解放"},
+        ],
+    }
+    assert inv.mask_chrome(dlg_lb) is dlg_lb
+    with pytest.raises(pg.GuardBlocked):
+        pg.check_tap(inv.mask_chrome(dlg_lb), "決定", "blind confirm")
+
+    # 3. Without 詳細を見る (e.g. a convert screen or modal where YOLO missed dialog): NOT masked
+    no_detail = {
+        "ts": 12.0,
+        "elements": [
+            {"kind": "text", "box": _box_centred(272, 356, 88, 28), "text": "上限解放可能"},
+            {"kind": "button", "box": _box_centred(78, 710, 108, 32), "text": "サポート変換"},
+        ],
+    }
+    masked_no_detail = inv.mask_chrome(no_detail)
+    assert [e["text"] for e in masked_no_detail["elements"]] == ["上限解放可能", "サポート変換"]
+    assert pg.classify_danger(masked_no_detail).dangerous
+
+    # 4. Non-badge 上限解放 button or misplaced サポート変換 even with 詳細を見る: NOT masked
+    unsafe_even_with_detail = {
+        "ts": 13.0,
+        "elements": [
+            {"kind": "button", "box": _box_centred(272, 500, 120, 40), "text": "上限解放"},
+            {"kind": "button", "box": _box_centred(270, 540, 140, 40), "text": "サポート変換"},
+            {"kind": "button", "box": _box_centred(270, 820, 178, 54), "text": "詳細を見る"},
+        ],
+    }
+    masked_unsafe = inv.mask_chrome(unsafe_even_with_detail)
+    assert "上限解放" in [e["text"] for e in masked_unsafe["elements"]]
+    assert "サポート変換" in [e["text"] for e in masked_unsafe["elements"]]
+    assert pg.classify_danger(masked_unsafe).dangerous
+
+
+def test_open_idol_tab_starting_from_support_list_with_back_icon(tmp_path):
+    sup_list = _support_list_scene(1.0, with_back=True)
+    idol = _live_idol_tab_scene(2.0)
+    sc, taps = _fake_scraper([sup_list, idol], tmp_path)
+    out = asyncio.run(sc.open_idol_tab(inv.support_card_button))
+    assert out is idol
+    assert taps == [("back", "back from list to the アイドル tab")]
+    assert inv.support_card_button(out) is not None
+
+
+def test_open_idol_tab_starting_from_support_list_via_home_pill(tmp_path, monkeypatch):
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    sup_list = _support_list_scene(1.0, with_back=False, with_home=False)
+    home = _home_scene(2.0, idol_label="イドル")
+    idol = _live_idol_tab_scene(3.0)
+    # initial read (sup_list) -> go_home read (sup_list, taps nav pill home) -> go_home read (home)
+    # -> open_idol_tab read (home, taps イドル) -> read (idol)
+    sc, taps = _fake_scraper([sup_list, sup_list, home, home, idol], tmp_path)
+    out = asyncio.run(sc.open_idol_tab(inv.support_card_button))
+    assert out is idol
+    assert taps == [
+        ("home", "back to home (nav pill anchor)"),
+        ("イドル", "open the アイドル tab"),
+    ]
+    assert inv.support_card_button(out) is not None
+
+
+def test_scrape_supports_interrupted_preserves_supports_json(tmp_path, monkeypatch):
+    root = tmp_path / "inventory"
+    root.mkdir(parents=True)
+    good = {"scraped_at": "2026-12-12T00:00:00+0900", "supports": [{"id": "old-1", "name": "Old"}]}
+    (root / "supports.json").write_text(json.dumps(good))
+
+    idol = _live_idol_tab_scene(1.0)
+    sup_list = _support_list_scene(2.0, with_back=True)
+    home = _home_scene(3.0)
+    queue = [idol, sup_list, sup_list, home]
+    service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path), queue=[])
+
+    async def read_scene(want, what="", timeout=12.0):
+        raw = queue.pop(0)
+        service.scene_raw = raw
+        return View.parse(raw)
+
+    async def tap(el, why, point=None):
+        pass
+
+    async def step(msg, level="info"):
+        pass
+
+    run = SimpleNamespace(service=service, args={}, scene=read_scene, tap=tap, step=step, tapped_at=0.0)
+
+    async def failing_sweep(self, geom, visit, limit=0):
+        raise RuntimeError("boom at #7")
+
+    monkeypatch.setattr(inv, "_support_master", lambda: {})
+    monkeypatch.setattr(inv.Scraper, "sweep", failing_sweep)
+
+    with pytest.raises(RuntimeError, match="boom at #7"):
+        asyncio.run(inv.scrape_supports(run))
+
+    # Existing supports.json must be untouched; partial progress goes to supports.partial.json
+    assert json.loads((root / "supports.json").read_text()) == good
+    assert (root / "supports.partial.json").exists()
+    assert json.loads((root / "supports.partial.json").read_text())["supports"] == []

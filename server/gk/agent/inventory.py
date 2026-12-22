@@ -56,9 +56,10 @@ FORBIDDEN_TAPS = ("強化", "上限解放", "限界突破", "特訓", "レベル
 # only with no dialog open; tapping them stays forbidden.
 _CONVERT = ("変換", "变换", "変换", "変換", "合成")
 CHROME = (((380, 530, 795, 850), _CONVERT),  # memory list: メモリー変換, bottom right
-          ((15, 165, 730, 785), _CONVERT),  # support list: サポート変換, bottom left
           ((0, 540, 325, 395), _CONVERT),  # memory page: the pill row (メモリー合成 is not always there)
           ((410, 510, 815, 885), ("ガシャ",)))  # the bottom bar's ガシャ tab label
+SUPPORT_CONVERT_BOX = (15, 165, 690, 790)  # support list: サポート変換, bottom left (y ~ 710–770)
+SUPPORT_GRID_BOX = (30, 510, 340, 740)  # support list grid: passive 上限解放可能 tile badges
 
 
 def _px(box) -> tuple[float, float, float, float]:
@@ -72,15 +73,27 @@ def _centre(box) -> tuple[float, float]:
 
 
 def mask_chrome(scene: dict) -> dict:
-    """The scene without the fixed 変換 / 合成 entry buttons of the inventory screens (see module doc)."""
+    """The scene without the fixed 変換 / 合成 entry buttons and passive support-list tile badges
+    (see module doc). Never masks anything when a dialog is open."""
     els = scene.get("elements", [])
     if any(e.get("kind") == "dialog" for e in els):
         return scene
+    on_support_list = bool(find_el(scene, "詳細を見る"))
 
     def chrome(e: dict) -> bool:
         cx, cy = _centre(e["box"])
-        return any(x0 <= cx <= x1 and y0 <= cy <= y1 and any(w in (e.get("text") or "") for w in words)
-                   for (x0, x1, y0, y1), words in CHROME)
+        text = e.get("text") or ""
+        if any(x0 <= cx <= x1 and y0 <= cy <= y1 and any(w in text for w in words)
+               for (x0, x1, y0, y1), words in CHROME):
+            return True
+        if on_support_list:
+            x0, x1, y0, y1 = SUPPORT_CONVERT_BOX
+            if x0 <= cx <= x1 and y0 <= cy <= y1 and any(w in text for w in _CONVERT):
+                return True
+            gx0, gx1, gy0, gy1 = SUPPORT_GRID_BOX
+            if gx0 <= cx <= gx1 and gy0 <= cy <= gy1 and norm(text) == "上限解放可能":
+                return True
+        return False
     return {**scene, "elements": [e for e in els if not chrome(e)]}
 
 
@@ -891,9 +904,23 @@ class Scraper:
                 await self.tap_el(s, close, f"close {v.name}")
             elif tab := self.find_el(s, "ホーム", (800, H)):
                 await self.tap_el(s, tab, "back to home")
-            elif (any(e.get("kind") == "icon" and e.get("text") == "back" for e in s.get("elements", []))
-                  or self.find_el(s, "詳細を見る") or self.find_el(s, "履歴")):  # this scrape's own sub-screens
-                await self.tap(s, 60, 912, "home", "back to home (the nav pill's home button)")
+            elif home_icon := next((e for e in s.get("elements", [])
+                                    if e.get("kind") == "icon" and e.get("text") == "home"
+                                    and _centre(e["box"])[1] > 800), None):
+                await self.tap_el(s, home_icon, "back to home (nav home icon)")
+            elif back_icon := next((e for e in s.get("elements", [])
+                                    if e.get("kind") == "icon" and e.get("text") == "back"
+                                    and _centre(e["box"])[1] > 800), None):
+                await self.tap_el(s, back_icon, "back from sub-screen")
+            elif self.find_el(s, "詳細を見る") or self.find_el(s, "履歴"):  # this scrape's own sub-screens
+                pill = next((e for e in s.get("elements", [])
+                             if e.get("kind") == "button" and _px(e["box"])[1] > 850
+                             and _px(e["box"])[0] < 80 and _px(e["box"])[2] > 120), None)
+                if pill:
+                    px, py, _, ph = _px(pill["box"])
+                    await self.tap(s, px + 41, py + ph / 2, "home", "back to home (nav pill anchor)")
+                else:
+                    await self.tap(s, 60, 912, "home", "back to home (the nav pill's home button)")
             else:
                 await asyncio.sleep(1.0)  # mid-transition: read again
                 self.r.tapped_at = time.time() - 0.4
@@ -907,6 +934,15 @@ class Scraper:
         s = await self.read(what="home", allow_dialog=True)
         if ready(s):
             return s
+        if not View.parse(s).dialog and self.find_el(s, "詳細を見る"):
+            back = next((e for e in s.get("elements", [])
+                         if e.get("kind") == "icon" and e.get("text") == "back"
+                         and _centre(e["box"])[1] > 800), None)
+            if back:
+                await self.tap_el(s, back, "back from list to the アイドル tab")
+                s = await self.read(what="the アイドル tab", allow_dialog=True)
+                if ready(s):
+                    return s
         if not is_idol_tab(s):
             await self.go_home()
             s = await self.read(what="home")
@@ -1080,9 +1116,13 @@ async def scrape_supports(r: Run) -> str:
         found[rec["id"] or f"unresolved-{n}"] = rec
         await r.step(f"#{n + 1} {rec['rarity']} {rec['name']} Lv{rec['level']} LB{rec['limit_break']} "
                      f"({rec['confidence']:.2f})")
+        if n % 10 == 9:
+            _write(root / "supports.partial.json", {"scraped_at": _now(), "supports": list(found.values())})
 
+    completed = False
     try:
         count = await sc.sweep(SUPPORT_LIST, visit, limit)
+        completed = True
     finally:
         fixed = check_levels_by_sort(list(found.values()))
         data = {"scraped_at": _now(), "supports": list(found.values())}
@@ -1090,8 +1130,17 @@ async def scrape_supports(r: Run) -> str:
             log.info("%d support levels checked against the list's Lv sort", fixed)
         if dupes:
             data["repeats"] = dupes
-        _write(root / ("supports.json" if not limit else "supports.partial.json"), data)
-        await sc.go_home()
+        if completed and not limit:
+            _write(root / "supports.json", data)
+        else:
+            _write(root / "supports.partial.json", data)
+        if completed:
+            await sc.go_home()
+        else:
+            try:
+                await sc.go_home()
+            except Exception as e:
+                log.warning("go_home after interrupted support scrape failed: %s", e)
     low = sum(1 for s in found.values() if s["confidence"] < 0.8)
     return f"{len(found)} support cards ({count} tiles, {low} low confidence, {sc.taps} taps)"
 
