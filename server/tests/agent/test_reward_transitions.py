@@ -4173,3 +4173,153 @@ def test_w1_jugyo_card_popup_icon_title_banner_dismiss_and_resume_20261222_02075
     out = asyncio.run(p.produce_play(r))
     assert "reached max_steps=1" in out
     assert [t[0] for t in r.taps] == ["私がスター"]
+
+
+def test_card_pick_drink_reveal_overlay_over_support_toast_20261222_022700(tmp_path):
+    """Exact Run #3 W7 `seq=3479` (`ブーストエキス`): P-drink reveal overlay over dimmed `card_pick` + support toast.
+
+    When a support passive triggered by skill-card acquisition grants a P-drink (`元気効果のスキルカード獲得時、
+    ビジュアルが200以上の場合`), the support toast remains visible above the tap-to-dismiss P-drink reveal
+    banner (`硚ブーストエキス` / `ザブーストエキス`). The early `スキルカード獲得時` transition wait must not
+    shadow `_card_pick_drink_overlay` when a verified drink banner + effect lines are present.
+    """
+    from gk.agent import campaign_state
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _seq_3479_view(ts: float = 1797907515.0180345, banner_text: str = "硚ブーストエキス") -> p.View:
+        return p.View(
+            [
+                _el("icon", "340", (0.4833, 0.0375, 0.1278, 0.0667)),
+                p.El("button", (0.4444, 0.4698, 0.113, 0.1281), "ooSt", "secondary", True),
+                _el("button", banner_text, (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("button", "あと2回", (0.7796, 0.8146, 0.137, 0.025), "dim"),
+                _el("button", "ード除去", (0.0778, 0.8365, 0.2037, 0.0385), "dim"),
+                _el("button", "受け取る", (0.3222, 0.825, 0.3556, 0.0615), "dim"),
+                _el("button", "再抽選", (0.7741, 0.8385, 0.1519, 0.0365), "secondary"),
+                _el("button", "国", (0.5852, 0.9167, 0.1111, 0.0625), "dim"),
+                _el("text", "Vi.レッスン", (0.0778, 0.0281, 0.1537, 0.0208)),
+                _el("text", "45/45", (0.4241, 0.0354, 0.1889, 0.0354)),
+                _el("text", "審查基準", (0.7833, 0.0271, 0.1204, 0.0208)),
+                _el("text", "69", (0.1241, 0.0552, 0.0722, 0.0271)),
+                _el("text", "300", (0.7481, 0.0667, 0.063, 0.0187)),
+                _el("text", "元気効果のスキルカード獲得時、ビジュアルが200以上", (0.2778, 0.349, 0.6056, 0.0177)),
+                _el("text", "の場合", (0.2278, 0.3688, 0.0833, 0.0177)),
+                _el("text", "パラメータ上昇量増加30％(3ターン)", (0.1852, 0.7135, 0.5815, 0.024)),
+                _el("text", "消費体力減少3ターン", (0.1815, 0.7396, 0.3278, 0.0271)),
+                _el("text", "固定体力消費2", (0.1833, 0.7708, 0.2296, 0.024)),
+                _el("text", "あと1回", (0.1185, 0.8135, 0.1296, 0.026)),
+                _el("badge", "", (0.5204, 0.5385, 0.0167, 0.0083)),
+                _el("badge", "", (0.4481, 0.5635, 0.0241, 0.0115)),
+            ],
+            ts=ts,
+        )
+
+    guard = ProduceGuard()
+
+    # 1. In-run replay for both `seq=3479` (`硚ブーストエキス`) and live `/api/scene` (`ザブーストエキス`).
+    for banner_text in ("硚ブーストエキス", "ザブーストエキス"):
+        v = _seq_3479_view(banner_text=banner_text)
+        st = p.ProduceState(
+            "w7-boost-drink-overlay",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=7,
+            p_points=260,
+            drinks=["ブーストエキス", "厳選初星ティー", "厳選初星ティー"],
+            campaign_origin="20261222-020756-初-legend-葛城リーリヤ_白線_",
+        )
+        rep = p.scout_scene(v, st)
+        assert rep["screen"] == "popup_reward"
+        assert rep["parsed"] == {"drink": "ブーストエキス"}
+        assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "ブーストエキス"}
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == banner_text
+        assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+        assert st.drinks == ["ブーストエキス", "厳選初星ティー", "厳選初星ティー"]
+        check = guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+        assert check["decision"] == "allow"
+
+    # 2. Negative safety checks:
+    #    a) Modal/confirm/spend buttons must block `_card_pick_drink_overlay` and fall back to wait.
+    base_v = _seq_3479_view(banner_text="ザブーストエキス")
+    st_neg = p.ProduceState("w7-boost-neg", idol="葛城リーリヤ【白線】", plan="ロジック", week=7)
+    for blocker_text in ("決定", "キャンセル", "交換する", "購入", "使う", "捨てる", "再抽選する"):
+        blocked = p.View(
+            [*base_v.elements, _el("button", blocker_text, (0.35, 0.88, 0.30, 0.05), "secondary")],
+            ts=base_v.ts,
+        )
+        assert p._card_pick_drink_overlay(blocked, p.parse_card_offers(blocked)) is None
+        rep_b = p.scout_scene(blocked, st_neg)
+        assert rep_b["planned_tap"] is None
+        assert (rep_b.get("recommendation") or {}).get("action") != "dismiss_popup"
+
+    #    b) Missing below-banner effect lines must block the overlay dismiss.
+    no_effects = p.View([e for e in base_v.elements if not (0.70 <= e.centre[1] <= 0.80)], ts=base_v.ts)
+    rep_ne = p.scout_scene(no_effects, st_neg)
+    assert rep_ne["screen"] == "popup_reward"
+    assert rep_ne["recommendation"] == {"action": "wait_reward_transition"}
+    assert rep_ne["planned_tap"] is None
+
+    #    c) Pure support-passive toast without a drink reveal banner must still wait.
+    toast_only = p.View(
+        [e for e in base_v.elements if e.text != "ザブーストエキス" and not (0.70 <= e.centre[1] <= 0.80)],
+        ts=base_v.ts,
+    )
+    rep_to = p.scout_scene(toast_only, st_neg)
+    assert rep_to["screen"] == "popup_reward"
+    assert rep_to["recommendation"] == {"action": "wait_reward_transition"}
+    assert rep_to["planned_tap"] is None
+
+    # 3. Self-contained `resume_campaign` replay via `campaign_state.restore` + `scout_scene` + `produce_play`.
+    syn_root = tmp_path / "w7_boost_drink_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261222-022700-初-legend-葛城リーリヤ_白線_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=7,
+        p_points=260,
+        drinks=["ブーストエキス", "厳選初星ティー", "厳選初星ティー"],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1797906420.0,
+        updated_at=1797907516.0,
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    restored = p.ProduceState(
+        run_id="resume-check",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        dry_run=False,
+    )
+    campaign_state.restore(syn_root, restored, expected_id=syn_id)
+    v_live = _seq_3479_view(ts=1797907520.0, banner_text="ザブーストエキス")
+    rep_resumed = p.scout_scene(v_live, restored)
+    assert rep_resumed["screen"] == "popup_reward"
+    assert rep_resumed["recommendation"] == {"action": "dismiss_popup", "drink": "ブーストエキス"}
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "ザブーストエキス"
+    assert guard.check_tap(v_live, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    r = FakeProduceRun(
+        [_seq_3479_view(ts=1797907525.0, banner_text="ザブーストエキス")],
+        args={
+            "idol": "葛城リーリヤ【白線】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out_resume = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out_resume
+    assert [t[0] for t in r.taps] == ["ザブーストエキス"]

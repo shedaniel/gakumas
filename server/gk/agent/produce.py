@@ -6464,11 +6464,47 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
         return None
     title, name = titles[0]
     effect = rulelang.drink_db()[name].get("source_text", [])
-    if not effect or any(e is not title and e.state == "primary" for e in v.all("button")):
+    if (
+        not effect
+        or any(e is not title and e.state == "primary" for e in v.all("button"))
+        or any(
+            e is not title
+            and e.state not in ("dim", "disabled")
+            and any(word in _clean(e.text) for word in ("決定", "キャンセル", "交換する", "購入", "使う", "捨てる", "再抽選する"))
+            for e in v.all("button")
+        )
+    ):
         return None
     if not supply.drink_effects(v.all("text"), title, effect):
         return None
     return title, name
+
+
+def _card_pick_drink_overlay_result(
+    v: View,
+    st: ProduceState,
+    cp: CardPickScreen,
+    result: dict,
+    *,
+    mutate_state: bool,
+) -> dict | None:
+    drink_overlay = _card_pick_drink_overlay(v, cp)
+    if not drink_overlay:
+        return None
+    title, name = drink_overlay
+    if mutate_state and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+        st.drinks.append(name)
+    result.update(
+        screen="popup_reward",
+        parsed={"drink": name},
+        recommendation={"action": "dismiss_popup", "drink": name},
+        planned_tap={
+            "label": title.text,
+            "point": list(title.centre),
+            "reason": f"dismiss P-drink reveal overlay ({name})",
+        },
+    )
+    return result
 
 
 def _selected_drink_receive_receipt(v: View, state: ProduceState) -> tuple[El, str] | None:
@@ -7724,6 +7760,10 @@ def scout_scene(
                     for e in v.elements if (t := norm(e.text))
                 )
                 and any(norm(e.text) == "受け取る" and e.state == "dim" for e in v.all("button"))):
+            if overlay_res := _card_pick_drink_overlay_result(
+                v, st, parse_card_offers(v), result, mutate_state=state is not None
+            ):
+                return overlay_res
             result.update(screen="popup_reward", recommendation={"action": "wait_reward_transition"})
             return result
         if "reroll_confirm" in info.cues:
@@ -7821,21 +7861,8 @@ def scout_scene(
                                   planned_tap={"label": seen[0].text, "point": list(seen[0].centre),
                                                "reason": "advance matching earned card receipt"})
                     return result
-            if drink_overlay := _card_pick_drink_overlay(v, cp):
-                title, name = drink_overlay
-                if state is not None and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
-                    st.drinks.append(name)
-                result.update(
-                    screen="popup_reward",
-                    parsed={"drink": name},
-                    recommendation={"action": "dismiss_popup", "drink": name},
-                    planned_tap={
-                        "label": title.text,
-                        "point": list(title.centre),
-                        "reason": f"dismiss P-drink reveal overlay ({name})",
-                    },
-                )
-                return result
+            if overlay_res := _card_pick_drink_overlay_result(v, st, cp, result, mutate_state=state is not None):
+                return overlay_res
         cand_names = [c.name for c in cp.candidates]
         if linger_res := _confirmed_card_linger_result(v, st, cp, result):
             return linger_res
