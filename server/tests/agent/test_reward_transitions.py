@@ -3816,3 +3816,217 @@ def test_w4_vi_lesson_ssr_card_reveal_icon_banner_dismiss_and_guard_20261221_224
         ts=1797893505.0,
     )
     assert p.classify_produce_screen(real_event) == "event_choice"
+
+
+def test_w17_consult_tall_card_reveal_occluded_controls_and_resume_20261222_011049(tmp_path, monkeypatch):
+    """Exact Run #2 W17 `相談` tall acquired-card reveal (`seq=654`/`655`, `キセキの魔法`) where the
+    7-line effect box covers `リフレッシュ`/`交換する` and clips `終了` to a `text` element must
+    classify as `popup_reward` (`dismiss_popup`, `receipt_only=True`), pass `ProduceGuard.check_tap`,
+    and recover cleanly on `resume_campaign` with `confirm_exchange` in `prior_history`."""
+    from unittest.mock import patch
+    from gk.agent import terminal
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _seq_654_view(ts: float = 1797902070.5709734) -> p.View:
+        return p.View(
+            [
+                _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基准 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "カスタマイズ確認", (0.0667, 0.3031, 0.2074, 0.0385), "secondary"),
+                _el("icon", "SALE", (0.1389, 0.4, 0.0852, 0.0865)),
+                _el("button", "P", (0.0833, 0.6271, 0.0815, 0.026), "dim"),
+                _el("button", "70", (0.1648, 0.6271, 0.1093, 0.026), "dim"),
+                _el("icon", "SALE 1007", (0.1222, 0.5635, 0.0926, 0.0854)),
+                _el("button", "キセキの魔法", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("icon", "2枚以上の場合、", (0.1167, 0.75, 0.2444, 0.101)),
+                _el("text", "39/45", (0.4463, 0.0396, 0.1519, 0.0292)),
+                _el("text", "160", (0.513, 0.074, 0.0944, 0.0271)),
+                _el("text", "キセキの魔法", (0.2852, 0.1365, 0.2407, 0.0281)),
+                _el("text", "-4", (0.8796, 0.1406, 0.0481, 0.0198)),
+                _el("text", "体力消費4", (0.3444, 0.175, 0.1481, 0.0219)),
+                _el("text", "好印象が10以上の場合、使用可", (0.3426, 0.201, 0.437, 0.0208)),
+                _el("text", "好印象の400％分パラメータ上昇", (0.3556, 0.226, 0.5037, 0.0208)),
+                _el("text", "除外以外にあるトラブルカードが", (0.3111, 0.25, 0.5556, 0.024)),
+                _el("text", "強化確認", (0.1074, 0.2656, 0.1259, 0.025)),
+                _el("text", "2枚以上の場合、", (0.2833, 0.275, 0.2222, 0.024)),
+                _el("text", "好印象の400％分パラ", (0.5222, 0.2771, 0.3537, 0.0208)),
+                _el("text", "メータ上昇", (0.2852, 0.3021, 0.1574, 0.0219)),
+                _el("text", "重複不可レッスン中1回", (0.2852, 0.3281, 0.3352, 0.0208)),
+                _el("text", "P", (0.0963, 0.4865, 0.0241, 0.0146)),
+                _el("text", "100", (0.1259, 0.4865, 0.0574, 0.0156)),
+                _el("text", "110", (0.8148, 0.4844, 0.0556, 0.0187)),
+                _el("text", "キセキの魔法", (0.3981, 0.6219, 0.2074, 0.025)),
+                _el("text", "5", (0.8352, 0.6344, 0.0167, 0.0094)),
+                _el("text", "体力消費4", (0.1833, 0.7135, 0.1648, 0.025)),
+                _el("text", "好印象が10以上の場合、使用可", (0.1796, 0.7406, 0.487, 0.025)),
+                _el("text", "好印象の400％分パラメータ上昇", (0.1907, 0.7708, 0.563, 0.024)),
+                _el("text", "除外以外にあるＴトラブルカードが", (0.1463, 0.8, 0.6111, 0.0208)),
+                _el("text", "好印象の400％分パラメータ", (0.4315, 0.826, 0.4444, 0.025)),
+                _el("text", "終了", (0.887, 0.8292, 0.0889, 0.0354)),
+                _el("text", "上昇", (0.1148, 0.8531, 0.0796, 0.0271)),
+                _el("text", "重複不可レッスン中1回", (0.1185, 0.8844, 0.3667, 0.0208)),
+                _el("tile", "キセキの魔法", (0.3407, 0.4177, 0.3185, 0.201), tile_class="card"),
+                _el("tile", "キセキの魔法", (0.0667, 0.1385, 0.2037, 0.1146), tile_class="card"),
+                _el("tile", "本番前夜", (0.7352, 0.376, 0.1759, 0.1), tile_class="card"),
+                _el("tile", "リスタート", (0.0907, 0.376, 0.1759, 0.1), tile_class="card"),
+                _el("tile", "らしさ", (0.6741, 0.5177, 0.237, 0.1031), tile_class="drink"),
+                _el("tile", "特製ハツボシエキス", (0.0889, 0.5219, 0.1667, 0.0969), tile_class="drink"),
+            ],
+            ts=ts,
+        )
+
+    confirm_ts = 1797902035.927931
+    prior_confirm = {
+        "ts": confirm_ts,
+        "step": 45,
+        "screen": "consult",
+        "week": 17,
+        "dry_run": False,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_card",
+                "target": "キセキの魔法",
+                "slot": [6, 4],
+                "price": 100,
+            },
+            "options": [],
+        },
+        "planned_tap": {
+            "label": "交换",
+            "point": [0.69815, 0.90625],
+            "reason": "confirm 相談 P-point exchange (キセキの魔法)",
+        },
+    }
+
+    seq_654 = _seq_654_view()
+    st = p.ProduceState(
+        "w17-tall-card-reveal",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=17,
+        p_points=160,
+        deck=["笑顔の基本", "キセキの魔法"],
+        prior_history=[deepcopy(prior_confirm)],
+    )
+
+    got = p._consult_purchase_receipt(seq_654, st)
+    assert got is not None
+    banner, card_name, item_kind = got
+    assert banner.text == "キセキの魔法"
+    assert banner.box == (0.1056, 0.6594, 0.7889, 0.0448)
+    assert card_name == "キセキの魔法"
+    assert item_kind == "buy_card"
+
+    rep = p.scout_scene(seq_654, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "キセキの魔法",
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "キセキの魔法"
+    assert st.deck.count("キセキの魔法") == 1
+    assert st.p_points == 160
+
+    guard = ProduceGuard()
+    check = guard.check_tap(seq_654, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert check["decision"] == "allow"
+
+    # Without prior `confirm_exchange` history, must reject and remain `unknown`.
+    st_no_hist = p.ProduceState(
+        "w17-no-hist",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=17,
+        p_points=160,
+        deck=["笑顔の基本", "キセキの魔法"],
+    )
+    assert p._consult_purchase_receipt(seq_654, st_no_hist) is None
+    assert p.scout_scene(seq_654, st_no_hist)["screen"] == "unknown"
+
+    # Without `相談` header, `unknown` scene must not route into `_consult_purchase_receipt_result`.
+    no_header = p.View([e for e in seq_654.elements if e.text not in ("相談", "強化確認")], ts=seq_654.ts)
+    assert p.classify_produce_screen(no_header) == "unknown"
+    assert p.scout_scene(no_header, st)["screen"] == "unknown"
+
+    # Self-contained `resume_campaign` replay on two consecutive `seq=654` frames -> returned `相談` shop.
+    syn_root = tmp_path / "w17_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_origin = "20261221-222818-初-legend-葛城リーリヤ_白線_"
+    syn_parent = "20261222-011049-初-legend-葛城リーリヤ_白線_"
+    base_st = p.ProduceState(
+        run_id=syn_origin,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=1,
+        p_points=260,
+        deck=["笑顔の基本"],
+        campaign_origin=syn_origin,
+        terminal_version=1,
+        started_at=1797890000.0,
+        updated_at=1797901000.0,
+        history=[{"ts": 1797890010.0, "step": 1, "week": 1, "screen": "week_schedule"}],
+    )
+    (syn_runs / f"{syn_origin}.json").write_text(json.dumps(base_st.to_dict()), encoding="utf-8")
+    parent_st = p.ProduceState(
+        run_id=syn_parent,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        p_points=160,
+        deck=["笑顔の基本", "キセキの魔法"],
+        campaign_origin=syn_origin,
+        campaign_parent=syn_origin,
+        campaign_sources=[syn_origin],
+        terminal_version=1,
+        started_at=1797901849.876,
+        updated_at=1797902073.807,
+        history=[deepcopy(prior_confirm)],
+    )
+    (syn_runs / f"{syn_parent}.json").write_text(json.dumps(parent_st.to_dict()), encoding="utf-8")
+
+    s1 = _seq_654_view(1797902070.5709734)
+    s2 = _seq_654_view(1797902072.1000000)
+    s_shop = p.View(
+        [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "160", (0.3889, 0.0729, 0.2222, 0.0333), "dim"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3352, 0.0625), "dim"),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), "secondary"),
+        ],
+        ts=1797902075.0,
+    )
+    seen_states = []
+    orig_scout = p.scout_scene
+
+    def spy_scout(view, state, **kwargs):
+        seen_states.append((list(state.consult_bought_slots), state.deck.count("キセキの魔法"), state.p_points))
+        return orig_scout(view, state, **kwargs)
+
+    monkeypatch.setattr(p, "scout_scene", spy_scout)
+    r = FakeProduceRun(
+        [s1, s2, s_shop],
+        args={
+            "idol": "葛城リーリヤ【白線】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_parent,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "2",
+        },
+        data_dir=syn_root,
+    )
+    with patch.object(terminal, "shop", return_value=([], None, [])):
+        out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=2" in out
+    assert [t[0] for t in r.taps] == ["キセキの魔法", "終了"]
+    assert seen_states[0] == ([[6, 4]], 1, 160)

@@ -6330,14 +6330,57 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
         return None
     banner = banners[0]
     effect = rulelang.card_db()[name].get("source_text", [])
-    below = [
-        e for e in v.elements
-        if e.kind in ("text", "button") and e is not banner
-        and banner.box[1] + banner.box[3] <= e.centre[1] <= 0.88
-    ]
-    if effect and sum(1 for line in effect if any(supply.effect_matches(e.text, line) for e in below)) < min(len(effect), 2):
+    below = sorted(
+        (
+            e for e in v.elements
+            if e.kind in ("text", "button") and e is not banner
+            and banner.box[1] + banner.box[3] <= e.centre[1] <= 0.90
+        ),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    readings = [e.text for e in below]
+    readings.extend(
+        a.text + b.text
+        for a, b in zip(below, below[1:])
+        if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3], 0.015)
+    )
+    if (
+        effect
+        and sum(1 for line in effect if any(supply.effect_matches(text, line) for text in readings)) < min(len(effect), 2)
+        and not _card_reveal_effects_match(v, banner, name, require_below_banner=True)
+    ):
         return None
     return banner, name, "buy_card"
+
+
+def _consult_purchase_receipt_result(
+    v: View,
+    state: ProduceState,
+    result: dict[str, Any],
+    cs: Any | None = None,
+) -> dict[str, Any] | None:
+    """Apply a verified 相談 drink/card purchase reveal overlay onto `result`."""
+    receipt = _consult_purchase_receipt(v, state, cs)
+    if not receipt:
+        return None
+    title, name, item_kind = receipt
+    rec: dict[str, Any] = {"action": "dismiss_popup", "receipt_only": True}
+    if item_kind == "buy_drink":
+        rec["drink"] = name
+        why = f"acknowledge confirmed 相談 drink {name}"
+    else:
+        rec["acquired_card"] = name
+        why = f"acknowledge confirmed 相談 card {name}"
+    result.update(
+        screen="popup_reward",
+        recommendation=rec,
+        planned_tap={
+            "label": title.text,
+            "point": list(title.centre),
+            "reason": why,
+        },
+    )
+    return result
 
 
 def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str] | None:
@@ -7397,6 +7440,12 @@ def scout_scene(
     if info.kind in ("event_choice", "unknown", "popup_reward"):
         if legend_reward.reveal(v, st, result):
             return result
+        if (
+            info.kind == "unknown"
+            and info.danger.in_consult_shop
+            and (consult_res := _consult_purchase_receipt_result(v, st, result)) is not None
+        ):
+            return consult_res
         if info.kind in ("event_choice", "unknown") and (reveal_res := _confirmed_card_reveal_result(v, st, result)):
             return reveal_res
         if info.kind == "popup_reward" and "pitem_popup" in info.cues and not info.acquired_item:
@@ -8249,25 +8298,8 @@ def scout_scene(
             if pending_ts > 0 and float(v.ts) - pending_ts > 6.0:
                 st.consult_pending_confirm = None
 
-        if receipt := _consult_purchase_receipt(v, st, cs):
-            title, name, item_kind = receipt
-            rec: dict[str, Any] = {"action": "dismiss_popup", "receipt_only": True}
-            if item_kind == "buy_drink":
-                rec["drink"] = name
-                why = f"acknowledge confirmed 相談 drink {name}"
-            else:
-                rec["acquired_card"] = name
-                why = f"acknowledge confirmed 相談 card {name}"
-            result.update(
-                screen="popup_reward",
-                recommendation=rec,
-                planned_tap={
-                    "label": title.text,
-                    "point": list(title.centre),
-                    "reason": why,
-                },
-            )
-            return result
+        if (consult_res := _consult_purchase_receipt_result(v, st, result, cs)) is not None:
+            return consult_res
         last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), None)
         last_rec = (last.get("recommendation") or {}) if last is not None else {}
         last_best = (last_rec.get("best") or {}) if last is not None else {}
@@ -13899,6 +13931,20 @@ async def produce_play(r: Run) -> str:
                         opening = inspect_produce_screen(first_view, guard=guard).kind
                         if opening == "result" and state.week >= state.total_weeks:
                             opening = "recovered_shop"
+                    elif (
+                        inspect_produce_screen(first_view, guard=guard).danger.in_consult_shop
+                        and _consult_purchase_receipt(first_view, state)
+                    ):
+                        later = await r.scene(lambda v: v.ts > first_view.ts, "second 相談 verification observation")
+                        if not (
+                            inspect_produce_screen(later, guard=guard).danger.in_consult_shop
+                            and _consult_purchase_receipt(later, state)
+                        ):
+                            raise ValueError("inconsistent 相談 purchase receipt")
+                        _replay_consult_bookkeeping(state)
+                        state.consult_pending_confirm = None
+                        state.consult_upgrade_request = None
+                        first_view, opening = later, "recovered_shop"
                     else:
                         def _matched_receipt(view: View) -> bool:
                             return bool(
