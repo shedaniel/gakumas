@@ -917,7 +917,7 @@ fn rank_cards_penalizes_third_duplicate_mental_card_vs_active_finisher() {
 }
 
 #[test]
-fn rank_deletes_protects_unique_ssr_signature_card_over_basic_cards() {
+fn rank_deletes_uses_raw_crn_eval_without_hardcoded_delete_protection() {
     let cards = load_cards(&rules_dir()).unwrap();
     let drinks = load_drinks(&rules_dir()).unwrap();
     let deck: Vec<String> = [
@@ -959,33 +959,45 @@ fn rank_deletes_protects_unique_ssr_signature_card_over_basic_cards() {
     };
 
     let ranked =
-        rank_deletes(&spec, Some(&removable), false, &cards, &drinks, None, opts, None).unwrap();
+        rank_deletes(&spec, Some(&removable), true, &cards, &drinks, None, opts, None).unwrap();
     assert!(!ranked.is_empty());
-    let top = ranked[0].candidate.as_deref().unwrap();
+    let base_mean = ranked
+        .iter()
+        .find(|r| r.candidate.is_none())
+        .unwrap()
+        .mean_score;
+    let top_delete = ranked
+        .iter()
+        .find(|r| r.candidate.is_some())
+        .unwrap()
+        .candidate
+        .as_deref()
+        .unwrap();
     assert_ne!(
-        top, "無自覚チャーム",
-        "unique SSR signature card must never be #1 deletion/change candidate: {ranked:?}"
+        top_delete, "無自覚チャーム",
+        "raw CRN evaluation should naturally prefer deleting a Basic card over 無自覚チャーム: {ranked:?}"
     );
     assert!(
-        top.contains("の基本"),
-        "expected a Basic card as #1 deletion/change candidate, got {top} ({ranked:?})"
+        top_delete.contains("の基本"),
+        "expected a Basic card as #1 deletion candidate, got {top_delete} ({ranked:?})"
     );
-    let sig_delta = ranked
+    let sig_row = ranked
         .iter()
         .find(|r| r.candidate.as_deref() == Some("無自覚チャーム"))
-        .unwrap()
-        .delta_vs_base;
-    for row in &ranked {
-        if row.candidate.as_deref().is_some_and(|n| n.contains("の基本")) {
-            assert!(
-                row.delta_vs_base > sig_delta,
-                "expected {} ({:.2}) to rank ahead of 無自覚チャーム ({:.2}) for deletion",
-                row.candidate.as_deref().unwrap(),
-                row.delta_vs_base,
-                sig_delta
-            );
-        }
-    }
+        .unwrap();
+    assert!(
+        sig_row.delta_vs_base > -0.25 * base_mean.abs().max(200.0),
+        "expected raw CRN delta without hardcoded -0.55*ref_scale delete-protection penalty, got {:.2} (base {:.2})",
+        sig_row.delta_vs_base,
+        base_mean
+    );
+    assert!(
+        (sig_row.mean_score - (base_mean + sig_row.delta_vs_base)).abs() < 1e-6,
+        "mean_score ({:.4}) should equal base_mean ({:.4}) + delta_vs_base ({:.4})",
+        sig_row.mean_score,
+        base_mean,
+        sig_row.delta_vs_base
+    );
 }
 
 #[test]

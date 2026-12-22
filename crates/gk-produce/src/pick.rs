@@ -2236,41 +2236,6 @@ pub fn rank_customs(
     Ok(ranked)
 }
 
-// POLICY[PICK-05] See docs/decision-policy.md.
-fn apply_delete_protection(
-    cand: &str,
-    norm: &NormalizedStage,
-    cards: &BTreeMap<String, Card>,
-    base_mean: f64,
-    delta: f64,
-) -> f64 {
-    let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
-    let Some(card) = lookup(cand) else {
-        return delta;
-    };
-    if card.card_type == CardType::Trouble || card.name.contains("の基本") {
-        return delta;
-    }
-    let ref_scale = base_mean.abs().max(200.0);
-    let is_legend = card.rarity.eq_ignore_ascii_case("legend");
-    let is_ssr = card.rarity.eq_ignore_ascii_case("ssr");
-    let penalty = if is_legend {
-        0.65 * ref_scale
-    } else if card.unique && is_ssr {
-        0.55 * ref_scale
-    } else if card.unique {
-        0.30 * ref_scale
-    } else {
-        0.0
-    };
-    if penalty > 0.0 {
-        let adj = if delta > 0.0 { delta * 0.25 } else { delta };
-        adj - penalty
-    } else {
-        delta
-    }
-}
-
 /// Rank removing one copy of each card (`removable`) vs keeping the deck unchanged (`None`).
 #[allow(clippy::too_many_arguments)]
 pub fn rank_deletes(
@@ -2413,10 +2378,6 @@ pub fn rank_deletes(
             mean_score = base_mean + delta_vs_base;
             win_rate_vs_base = (1.0 - w) * win_rate_vs_base + w * m_wr;
             se = (((1.0 - w) * se).powi(2) + (w * m_se * scale.abs()).powi(2)).sqrt();
-        }
-        if !direct_final_value(spec, &norm, mature_eval.is_some()) {
-            delta_vs_base = apply_delete_protection(&name, &norm, cards, base_mean, delta_vs_base);
-            mean_score = base_mean + delta_vs_base;
         }
         ranked.push(PickEval {
             produce_forecast: projection.as_ref().and_then(|p| p.estimate(&bare_rows[idx + 1].scores, false)),
