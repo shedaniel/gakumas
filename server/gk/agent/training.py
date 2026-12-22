@@ -307,13 +307,13 @@ def confirmed_copy(st, name):
                 and st.deck.count(name) == receipt.get("copies"))
 
 
-def _return_to_grid(v, st, result, name, reason):
+def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False):
     from gk.agent import produce
 
     buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
     if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
-            or any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements)
-            or any(re.fullmatch(r"[-−]\d+P?",norm(e.text)) for e in v.elements)):
+            or (not allow_preview and any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements))
+            or any(re.fullmatch(r"[-−]\d+P?", norm(e.text)) for e in v.elements)):
         return produce._training_wait(result, "await verified return to training list")
     result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
                                 "options": result["parsed"]["training"]["ranked"]}
@@ -699,17 +699,52 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     affordable = [s for s in provable if s["cost"] <= st.p_points]
     best = _rank_training_cached(st, name, affordable, audit, deals)
     if not best:
-        if repeated and len(previews) == 1 and execute[0].state == "dim":
-            return _return_to_grid(v, st, result, name, "no further positive training effect")
-        if not repeated and st.tokubetsu_pending_variant is None and not v.dialog:
+        fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))]
+        can_leave = (
+            not v.dialog
+            and st.tokubetsu_pending_variant is None
+            and st.tokubetsu_pending_cost is None
+            and not fees
+            and (not repeated or confirmed_copy(st, name))
+        )
+        if can_leave:
+            reason = "no further positive training effect" if repeated else "no provable positive training option"
             back = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
             if len(back) == 1:
-                reason = "no provable positive training option"
+                if repeated:
+                    return _return_to_grid(
+                        v,
+                        st,
+                        result,
+                        name,
+                        reason,
+                        allow_preview=(len(previews) == 2 and execute[0].state == "primary"),
+                    )
                 result["recommendation"] = {
                     "best": {"kind": "cancel_custom_picker", "target": name, "reason": reason},
                     "options": audit["ranked"],
                 }
                 result["planned_tap"] = {"label": back[0].text, "point": list(back[0].centre), "reason": reason}
+                return result
+            if (
+                cs.exit_el is not None
+                and cs.exit_el.state != "dim"
+                and norm(cs.exit_el.text) in ("×終了", "X終了", "メ終了", "終了")
+            ):
+                result["recommendation"] = {
+                    "best": {
+                        "kind": "exit",
+                        "target": name,
+                        "reason": reason,
+                        "scored": bool(audit["ranked"]),
+                    },
+                    "options": audit["ranked"],
+                }
+                result["planned_tap"] = {
+                    "label": cs.exit_el.text,
+                    "point": list(cs.exit_el.centre),
+                    "reason": reason,
+                }
                 return result
         return wait("no verified positive training option")
     step, delta = best

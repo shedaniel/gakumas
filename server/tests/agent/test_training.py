@@ -633,3 +633,154 @@ def test_post_receipt_picker_two_previews_excludes_second_preview_title(monkeypa
     rep = produce.scout_scene(v, st, deals=16, training_frame=frame)
     best = rep["recommendation"]["best"]
     assert best["reason"] != "training original level changed"
+    assert best["kind"] == "cancel_custom_picker"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "一覧に戻る"
+
+
+def _make_auto_preview_omoidashi_picker_view(*, ts: float = 200.0, back_state: str = "secondary") -> View:
+    """Build the live Week 9 post-receipt 思い出し笑い+ (1,0,1) picker with auto-previewed 好印象+.
+
+    Matches `20261222-002154` seq=48: two card previews (好印象+5 current -> 好印象+6 auto-previewed),
+    primary 実行する, no -XXP debit overlay, 合計あと1回, 160P, 一覧に戻る and ×終了 visible.
+    """
+    return View([
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "160", "dim"),
+        El("tile", (0.05, 0.1354, 0.2037, 0.1146), "思い出し笑い", tile_class="card"),
+        El("text", (0.2648, 0.1302, 0.2704, 0.0281), "思い出し笑い+"),
+        El("text", (0.3852, 0.1677, 0.1685, 0.0281), "好印象+5"),
+        El("text", (0.3889, 0.1969, 0.3556, 0.0271), "好印象が3以上の場合、"),
+        El("text", (0.8111, 0.1958, 0.1222, 0.0292), "やる気"),
+        El("text", (0.263, 0.226, 0.0574, 0.026), "+3"),
+        El("text", (0.387, 0.2542, 0.4926, 0.024), "好印象の60％分パラメータ上昇"),
+        El("tile", (0.05, 0.3667, 0.2037, 0.1146), "思い出し笑い", tile_class="card"),
+        El("text", (0.2611, 0.3594, 0.2759, 0.0302), "思い出し笑い+"),
+        El("text", (0.3352, 0.3979, 0.2204, 0.0323), "好印象+6"),
+        El("text", (0.3907, 0.4281, 0.3537, 0.0281), "好印象が3以上の場合、"),
+        El("text", (0.813, 0.4271, 0.1204, 0.0292), "やる気"),
+        El("text", (0.2593, 0.4531, 0.063, 0.0312), "+3"),
+        El("text", (0.3407, 0.4833, 0.5426, 0.0281), "好印象の60％分パラメータ上昇"),
+        El("text", (0.35, 0.5917, 0.3, 0.0208), "カスタマイズメニュー"),
+        El("text", (0.1278, 0.6115, 0.1352, 0.0219), "あと2回"),
+        El("text", (0.1241, 0.6365, 0.1407, 0.0312), "好印象+"),
+        El("text", (0.1852, 0.6781, 0.0574, 0.024), "40"),
+        El("text", (0.437, 0.6125, 0.1333, 0.0208), "あと3回"),
+        El("button", (0.363, 0.6281, 0.2741, 0.0708), "やる気+", "primary"),
+        El("text", (0.4889, 0.6781, 0.0593, 0.024), "40"),
+        El("button", (0.6667, 0.6281, 0.2741, 0.0708), "好印象分パラメー 夕追加 ? 70", "dim"),
+        El("text", (0.6722, 0.6969, 0.2648, 0.0208), "カスタマイズ上限"),
+        El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+        El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+        El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", back_state),
+        El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+    ], ts)
+
+
+def _make_auto_preview_omoidashi_state() -> produce.ProduceState:
+    variant = {
+        "effects": [
+            {"kind": "value", "line": "好印象+4", "to": "好印象+5"},
+            {"kind": "add", "to": "好印象の60%分パラメータ上昇", "after": "好印象が3以上の場合、やる気+3"},
+        ],
+        "source": "master",
+        "picks": ["好印象+ Lv1 + 好印象分パラメータ追加"],
+        "pick_counts": [1, 0, 1],
+    }
+    return produce.ProduceState(
+        run_id="t-auto-preview-no-positive",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=160,
+        deck=["笑顔の基本", "思い出し笑い+", "思い出し笑い+", "思い出し笑い+"],
+        custom_cards={"思い出し笑い+": variant},
+        custom_card_slots={"思い出し笑い+": [8, 6]},
+        custom_receipts={"思い出し笑い+": {"variant": variant, "slot": [8, 6], "copies": 3}},
+        tokubetsu_customize_count=2,
+        tokubetsu_target_card="思い出し笑い+",
+        tokubetsu_selected_slot=[8, 6],
+    )
+
+
+def test_post_receipt_auto_preview_picker_returns_to_grid_when_no_positive_option(monkeypatch):
+    """When the picker auto-previews an option after receipt (two previews, primary 実行する,
+    no pending debit) and no remaining option has positive gain, tap 一覧に戻る instead of
+    deadlocking on wait_training_grid."""
+    st = _make_auto_preview_omoidashi_state()
+    v = _make_auto_preview_omoidashi_picker_view()
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _tile: (True, False))
+
+    def fake_rank(_cfg, _card_name, steps, audit, _deals, **_kwargs):
+        for s in steps:
+            audit["ranked"].append({
+                "target": "思い出し笑い+",
+                "candidate": s["step_label"],
+                "mean_score": 14043.38,
+                "delta_vs_base": -11.94,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+        return None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert best["kind"] == "cancel_custom_picker"
+    assert best["target"] == "思い出し笑い+"
+    assert best["reason"] == "no further positive training effect"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "一覧に戻る"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_post_receipt_auto_preview_picker_falls_back_to_exit_when_back_unavailable(monkeypatch):
+    """If 一覧に戻る is unavailable (dim) when no remaining picker option has positive gain,
+    fall back to ×終了 instead of stalling."""
+    st = _make_auto_preview_omoidashi_state()
+    v = _make_auto_preview_omoidashi_picker_view(back_state="dim")
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _tile: (True, False))
+
+    def fake_rank(_cfg, _card_name, steps, audit, _deals, **_kwargs):
+        for s in steps:
+            audit["ranked"].append({
+                "target": "思い出し笑い+",
+                "candidate": s["step_label"],
+                "mean_score": 14043.38,
+                "delta_vs_base": -11.94,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+        return None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert best["kind"] == "exit"
+    assert best["target"] == "思い出し笑い+"
+    assert best["scored"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "×終了"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_post_receipt_auto_preview_picker_still_waits_with_pending_debit_overlay(monkeypatch):
+    """If a -40P debit overlay is visible on the picker, keep waiting rather than cancelling."""
+    st = _make_auto_preview_omoidashi_state()
+    v = _make_auto_preview_omoidashi_picker_view()
+    v.elements.append(El("text", (0.52, 0.08, 0.08, 0.03), "-40P"))
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _tile: (True, False))
+    monkeypatch.setattr(produce, "_rank_training", lambda *_a, **_kw: None)
+
+    rep = produce.scout_scene(v, st, deals=16, training_frame=frame)
+    assert rep["planned_tap"] is None
+    assert rep["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep["recommendation"]["best"]["reason"] == "no verified positive training option"
