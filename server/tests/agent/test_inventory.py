@@ -597,3 +597,147 @@ def test_scrape_memories_starting_on_memory_menu_overlay_taps_card_directly(tmp_
     mem_list = {**scene("memory-list"), "ts": 2.0}
     taps = _run_scrape_memories_with_scenes([overlay, mem_list], tmp_path, monkeypatch)
     assert taps == [("メモリー", "open the memory list (the menu's left card)")]
+
+
+def _synthetic_list_canvas(seed: int = 7, height: int = 1600):
+    rng = inv.np.random.default_rng(seed)
+    canvas = inv.np.full((height, inv.W, 3), 245, dtype=inv.np.uint8)
+    for row in range(12):
+        y = 375 + row * 91
+        if y + 86 >= height:
+            break
+        for cx0, cx1 in inv.MEMORY_LIST.cols:
+            # Structured low-frequency art per tile (like real memory art, not white pixel noise).
+            small = rng.integers(30, 215, size=(6, 10, 3), dtype=inv.np.uint8)
+            tile = inv.cv2.resize(small, (cx1 - cx0, 86), interpolation=inv.cv2.INTER_LINEAR)
+            canvas[y:y + 86, cx0:cx1] = tile
+    return canvas
+
+
+def _viewport_frame(canvas, geom: inv.ListGeom, offset: int):
+    y0, y1 = geom.band
+    frame = inv.np.full((inv.H, inv.W, 3), 245, dtype=inv.np.uint8)
+    frame[y0:y1] = canvas[y0 + offset:y1 + offset]
+    return frame
+
+
+@pytest.mark.parametrize("dy", [0, 134, 173, 194, 210])
+def test_measure_shift_tracks_memory_list_across_drag_and_overshoot(dy):
+    canvas = _synthetic_list_canvas()
+    before = _viewport_frame(canvas, inv.MEMORY_LIST, 0)
+    after = _viewport_frame(canvas, inv.MEMORY_LIST, dy)
+    assert inv.measure_shift(before, after, inv.MEMORY_LIST) == dy
+
+
+def test_measure_shift_handles_mild_blur_and_rejects_unrelated_screen():
+    canvas = _synthetic_list_canvas(seed=11)
+    before = _viewport_frame(canvas, inv.MEMORY_LIST, 0)
+    after = _viewport_frame(canvas, inv.MEMORY_LIST, 134)
+    # Mild blur + noise simulates sub-pixel ScrollRect settling (correlation ~0.85-0.89).
+    rng = inv.np.random.default_rng(99)
+    blurred = inv.cv2.GaussianBlur(after, (5, 5), 1.4).astype(inv.np.int16)
+    noisy = inv.np.clip(blurred + rng.integers(-28, 29, size=after.shape), 0, 255).astype(inv.np.uint8)
+    dy = inv.measure_shift(before, noisy, inv.MEMORY_LIST)
+    assert dy is not None and abs(dy - 134) <= 1
+
+    # Completely different screen (left the list): must still fail safely with None.
+    other = inv.np.full((inv.H, inv.W, 3), 40, dtype=inv.np.uint8)
+    other[200:700, 60:480] = rng.integers(50, 200, size=(500, 420, 3), dtype=inv.np.uint8)
+    assert inv.measure_shift(before, other, inv.MEMORY_LIST) is None
+
+
+def test_sweep_scales_drag_to_band_and_retries_settle(tmp_path, monkeypatch):
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    canvas = _synthetic_list_canvas(seed=5)
+    f0 = _viewport_frame(canvas, inv.MEMORY_LIST, 0)
+    f1 = _viewport_frame(canvas, inv.MEMORY_LIST, 134)
+    transient = inv.np.full((inv.H, inv.W, 3), 30, dtype=inv.np.uint8)
+    state = {"current": f0, "pending": []}
+    drags: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    still_calls = 0
+
+    async def get_frame(part=None):
+        f = state["pending"].pop(0) if state["pending"] else state["current"]
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    async def drag(start, end, why, **kw):
+        drags.append((start, end))
+        if len(drags) == 1:
+            # First post-drag frame is still mid-transition; retry settle sees f1.
+            state["pending"] = [transient]
+            state["current"] = f1
+
+    async def still(region, hold=0.12, timeout=3.0, moved_from=None):
+        nonlocal still_calls
+        still_calls += 1
+        cur = state["current"]
+        return cur[region[1]:region[1] + region[3], region[0]:region[0] + region[2]]
+
+    run = SimpleNamespace(
+        service=SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path)),
+        frame=get_frame,
+        drag=drag,
+        still=still,
+    )
+    sc = inv.Scraper(run)
+    visited = []
+
+    async def visit(tile, frame, n):
+        visited.append((n, tile))
+
+    count = asyncio.run(sc.sweep(inv.MEMORY_LIST, visit))
+    # 6 tiles on f0 (rows 0-1) + 6 newly revealed tiles on f1 at offset=134 (rows 2-3) = 12
+    assert count == len(visited) == 12
+    # MEMORY_LIST band_h = 284 -> drag_px = 142 (half = 71 px, vs 180 px on SUPPORT_LIST)
+    start, end = drags[0]
+    drag_dy_px = (start[1] - end[1]) * (inv.H - 1)
+    assert drag_dy_px == pytest.approx(142.0, abs=1.0)
+    # First drag needed a second still() call to recover from the transient frame
+    assert still_calls == len(drags) + 1
+
+
+def test_sweep_fails_safely_when_screen_left_list(tmp_path, monkeypatch):
+    from gk.agent.actions import Failed
+
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    f0 = _viewport_frame(_synthetic_list_canvas(seed=1), inv.MEMORY_LIST, 0)
+    other = inv.np.full((inv.H, inv.W, 3), 40, dtype=inv.np.uint8)
+    state = {"current": f0}
+
+    async def get_frame(part=None):
+        f = state["current"]
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    async def drag(start, end, why, **kw):
+        state["current"] = other
+
+    async def still(region, hold=0.12, timeout=3.0, moved_from=None):
+        cur = state["current"]
+        return cur[region[1]:region[1] + region[3], region[0]:region[0] + region[2]]
+
+    run = SimpleNamespace(
+        service=SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path)),
+        frame=get_frame,
+        drag=drag,
+        still=still,
+    )
+    sc = inv.Scraper(run)
+
+    async def visit(tile, frame, n):
+        pass
+
+    with pytest.raises(Failed, match="lost track of the list while scrolling"):
+        asyncio.run(sc.sweep(inv.MEMORY_LIST, visit))
+

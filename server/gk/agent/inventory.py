@@ -432,6 +432,7 @@ class ListGeom:
     pitch: int = 91  # row pitch, px
     header: tuple[int, int, int, int] = (0, 40, 540, 300)  # the selected item's header (changes on select)
     cols: tuple[tuple[int, int], ...] = ((37, 189), (194, 346), (351, 503))  # tile columns, x px
+    drag_px: int | None = None  # vertical drag length, px (defaults to min(180, band height // 2))
 
 
 SUPPORT_LIST = ListGeom(band=(342, 738), drag_at=(270, 560))
@@ -484,11 +485,12 @@ def measure_shift(before: np.ndarray, after: np.ndarray, geom: ListGeom, max_shi
     g0 = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
     g1 = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
     band_h = y1 - y0
-    strip_h = min(60, max(36, band_h // 5))
-    stride = max(18, strip_h // 2)
-    margin = min(10, max(4, band_h // 40))
-    votes = []
-    for top in range(y1 - strip_h - margin, y0 + margin, -stride):
+    strip_h = min(48, max(28, band_h // 6))
+    stride = max(12, strip_h // 3)
+    margin = min(8, max(4, band_h // 50))
+    strict: list[int] = []
+    relaxed: list[tuple[float, int]] = []
+    for top in range(y1 - strip_h - margin, y0 + margin - 1, -stride):
         strip = g0[top:top + strip_h, 40:500]
         if strip.std() < 8:
             continue
@@ -498,13 +500,27 @@ def measure_shift(before: np.ndarray, after: np.ndarray, geom: ListGeom, max_shi
             continue
         r = cv2.matchTemplate(area, strip, cv2.TM_CCOEFF_NORMED)[:, 0]
         j = int(np.argmax(r))
-        if r[j] > 0.9:
-            votes.append(top - (lo + j))
-    if len(votes) < 2:
-        return None
-    med = int(np.median(votes))
-    agree = [v for v in votes if abs(v - med) <= 2]
-    return med if len(agree) * 2 >= len(votes) else None
+        score = float(r[j])
+        shift = top - (lo + j)
+        if score > 0.9:
+            strict.append(shift)
+        if score > 0.8:
+            relaxed.append((score, shift))
+
+    def _consensus(votes: list[int], min_votes: int, min_ratio: float) -> int | None:
+        if len(votes) < min_votes:
+            return None
+        med = int(np.median(votes))
+        agree = [v for v in votes if abs(v - med) <= 2]
+        return med if len(agree) >= min_votes and len(agree) >= len(votes) * min_ratio else None
+
+    if (dy := _consensus(strict, min_votes=2, min_ratio=0.5)) is not None:
+        return dy
+    # Sub-pixel scroll settling or mild tile shimmer can nudge correlation just below 0.9;
+    # require stronger consensus and at least one high-confidence strip before accepting.
+    if relaxed and max(sc for sc, _ in relaxed) >= 0.84:
+        return _consensus([v for _, v in relaxed], min_votes=3, min_ratio=2 / 3)
+    return None
 
 
 def is_selected(frame: np.ndarray, tile: tuple[int, int, int, int]) -> bool:
@@ -1012,19 +1028,29 @@ class Scraper:
                 f = await self.r.frame()
             before = await self.r.frame()
             # A slow drag held before release (no fling) moves the list by its length less ~8 px of touch slop
-            # (180 → 172–173 px), two rows: less than the band, so every row shows whole once. The ADB wheel
-            # is not usable here: 5 notches (200 px) scrolled the support list ~430 px.
+            # (180 → 172–173 px on SUPPORT_LIST; scaled to <= half the band height on shorter bands like
+            # MEMORY_LIST so >= 50% of the band overlaps for shift tracking and every row shows whole once).
+            # The ADB wheel is not usable here: 5 notches (200 px) scrolled the support list ~430 px.
             x0, y0 = geom.drag_at
-            await self.r.drag((x0 / (W - 1), (y0 + 90) / (H - 1)), (x0 / (W - 1), (y0 - 90) / (H - 1)),
+            band_h = geom.band[1] - geom.band[0]
+            drag_px = geom.drag_px if geom.drag_px is not None else min(180, band_h // 2)
+            half = drag_px / 2
+            await self.r.drag((x0 / (W - 1), (y0 + half) / (H - 1)), (x0 / (W - 1), (y0 - half) / (H - 1)),
                               "scroll the list", steps=20, duration=0.6, hold=0.4)
-            band = (0, geom.band[0], W, geom.band[1] - geom.band[0])
+            band = (0, geom.band[0], W, band_h)
             await self.r.still(band, hold=0.25, timeout=2.5, moved_from=before[geom.band[0]:geom.band[1]])
             await asyncio.sleep(0.2)
             f = await self.r.frame()
             dy = measure_shift(before, f, geom)
             if dy is None:
+                # The list may still be settling from inertia or a transient frame: wait once more before failing.
+                await self.r.still(band, hold=0.35, timeout=2.0)
+                await asyncio.sleep(0.2)
+                f = await self.r.frame()
+                dy = measure_shift(before, f, geom)
+            if dy is None:
                 raise Failed("lost track of the list while scrolling")
-            if dy == 0:
+            if dy <= 2:
                 still += 1
                 if still >= 2:
                     return n
