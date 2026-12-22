@@ -4427,3 +4427,121 @@ def test_odekake_pdrink_reveal_primary_banner_20261222_223934_step191(tmp_path):
     out = asyncio.run(p.produce_play(r))
     assert "reached max_steps=1" in out
     assert [t[0] for t in r.taps] == ["特製ハツボシエキス"]
+
+
+def test_card_pick_drink_reveal_garbled_effect_w16_step606(tmp_path):
+    """Exact Run #4 W16 `Da.レッスン SP` step 606 (`初星ホエイプロテイン`):
+    A support passive (`アクティブスキルカード獲得時、...`) displays the P-drink reveal overlay
+    on top of the dimmed `card_pick` screen (`力ード除去` dim, `受け取る` dim, `再抽選` secondary),
+    with 0 visible skill-card tiles and garbled effect OCR (`スド使用数追加+1`) emitted either as
+    an attached `primary` button (step 606) or as `text` (live `/api/scene` seq=44233).
+    The exact wide primary P-drink banner must be recognized, allowed by `ProduceGuard`,
+    and dismissed cleanly both in-run and via `resume_campaign`.
+    """
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _step_606_view(ts: float = 1797982669.239267, *, effect_as_button: bool = True) -> p.View:
+        effect_el = (
+            _el("button", "スド使用数追加+1", (0.1611, 0.7042, 0.7389, 0.0458), "primary")
+            if effect_as_button
+            else _el("text", "スド使用数追加+1", (0.1611, 0.7042, 0.7389, 0.0458))
+        )
+        return p.View(
+            [
+                _el("button", "Da.レッスン asP", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基準 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "初星ホエイプロテイン", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                effect_el,
+                _el("button", "力ード除去", (0.0759, 0.8365, 0.2093, 0.0385), "dim"),
+                _el("button", "受け取る", (0.3222, 0.825, 0.3556, 0.0615), "dim"),
+                _el("button", "再抽選", (0.7722, 0.8385, 0.1537, 0.0365), "secondary"),
+                _el("text", "45/45", (0.4537, 0.0406, 0.1426, 0.0281)),
+                _el("text", "610", (0.513, 0.074, 0.0963, 0.0271)),
+                _el("text", "アクティブスキルカ", (0.2296, 0.3583, 0.3148, 0.0302)),
+                _el("text", "得時、ビジ", (0.1667, 0.3875, 0.1796, 0.0292)),
+                _el("text", "200以上", (0.7833, 0.449, 0.1037, 0.0187)),
+                _el("text", "あと1回", (0.1185, 0.8135, 0.1296, 0.026)),
+                _el("text", "あと1回", (0.7833, 0.8125, 0.1315, 0.0292)),
+            ],
+            ts=ts,
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Both exact step 606 (effect box as primary button) and live seq=44233 (effect as text).
+    for effect_as_button in (True, False):
+        v = _step_606_view(effect_as_button=effect_as_button)
+        st = p.ProduceState(
+            run_id="w16-step606-protein-overlay",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=16,
+            p_points=610,
+            drinks=["厳選初星ブレンド", "ホットコーヒー"],
+            campaign_origin="20261222-223934-初-legend-葛城リーリヤ_白線_",
+        )
+        rep = p.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["parsed"] == {"drink": "初星ホエイプロテイン"}
+        assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "初星ホエイプロテイン"}
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "初星ホエイプロテイン"
+        assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+        assert "初星ホエイプロテイン" in st.drinks
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Negative safety checks: danger/confirm buttons and unrelated primary buttons still block.
+    base_v = _step_606_view(effect_as_button=True)
+    for blocker_text in ("決定", "キャンセル", "交換する", "購入", "使う", "捨てる", "再抽選する"):
+        blocked = p.View(
+            [*base_v.elements, _el("button", blocker_text, (0.35, 0.88, 0.30, 0.05), "secondary")],
+            ts=base_v.ts,
+        )
+        assert p._card_pick_drink_overlay(blocked, p.parse_card_offers(blocked)) is None
+    unrelated_primary = p.View(
+        [*base_v.elements, _el("button", "次へ", (0.35, 0.50, 0.30, 0.05), "primary")],
+        ts=base_v.ts,
+    )
+    assert p._card_pick_drink_overlay(unrelated_primary, p.parse_card_offers(unrelated_primary)) is None
+
+    # 3. Self-contained `resume_campaign` replay onto parked step 606.
+    syn_root = tmp_path / "w16_step606_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261222-230221-初-legend-葛城リーリヤ_白線_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=16,
+        stamina=45,
+        max_stamina=45,
+        p_points=610,
+        stats={"vo": 754, "da": 813, "vi": 2109},
+        deck=["止められない想い+", "前途洋々"],
+        drinks=["厳選初星ブレンド", "ホットコーヒー"],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1797981000.0,
+        updated_at=1797982670.0,
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [_step_606_view(ts=1797982680.0, effect_as_button=True)],
+        args={
+            "idol": "葛城リーリヤ【白線】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["初星ホエイプロテイン"]

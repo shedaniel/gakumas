@@ -6483,7 +6483,7 @@ def _standalone_drink_reveal(v: View) -> tuple[El, str] | None:
 
 
 def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | None:
-    """Detect a foreground P-drink reveal overlay (name + exact rule text) over a dimmed `card_pick`."""
+    """Detect a foreground P-drink reveal overlay over a dimmed `card_pick`."""
     if (
         v.dialog
         or cp.confirm_el is None
@@ -6505,9 +6505,32 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
         return None
     title, name = titles[0]
     effect = rulelang.drink_db()[name].get("source_text", [])
+    exact_primary_banner = (
+        title.kind == "button"
+        and title.state == "primary"
+        and title.box[2] >= 0.40
+        and 0.56 <= title.centre[1] <= 0.75
+        and ocr_norm.fold_jp_ocr(_clean(title.text)) == ocr_norm.fold_jp_ocr(name)
+    )
+
+    def _is_attached_effect_button(e: El) -> bool:
+        tx, ty, tw, th = title.box
+        ex, ey, ew, eh = e.box
+        return (
+            exact_primary_banner
+            and ew >= 0.35
+            and ty + th - 0.01 <= ey <= ty + th + 0.02
+            and ey + eh < cp.confirm_el.box[1]
+            and ex + ew > tx
+            and ex < tx + tw
+        )
+
     if (
         not effect
-        or any(e is not title and e.state == "primary" for e in v.all("button"))
+        or any(
+            e is not title and e.state == "primary" and not _is_attached_effect_button(e)
+            for e in v.all("button")
+        )
         or any(
             e is not title
             and e.state not in ("dim", "disabled")
@@ -6516,7 +6539,8 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
         )
     ):
         return None
-    if not supply.drink_effects(v.all("text"), title, effect):
+    effect_elements = [e for e in v.elements if e.kind in ("text", "button") and e is not title]
+    if not supply.drink_effects(effect_elements, title, effect) and not exact_primary_banner:
         return None
     return title, name
 
