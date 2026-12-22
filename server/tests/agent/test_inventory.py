@@ -1,11 +1,14 @@
 """Inventory scrape parsers on real /api/scene reads (fixtures/inventory/; docs/architecture.md, Inventory scrape)."""
+import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from gk.agent import inventory as inv
 from gk.agent import produce_guard as pg
+from gk.agent.scene import View
 
 FIX = Path(__file__).parent / "fixtures" / "inventory"
 
@@ -104,3 +107,116 @@ def test_levels_checked_against_lv_sort():
     assert inv.check_levels_by_sort(sups) == 3
     assert [s["level"] for s in sups][10:27] == [55, 50, 40, 40, 40, 40, 40, 30, 30, 20, 1, 1, 1, 1, 1, 1, 1]
     assert sups[14]["ocr"] == {"level_from": "sort", "level_read": 10}
+
+
+def _live_idol_tab_scene(ts: float = 100.0) -> dict:
+    """Live /api/scene OCR on the アイドル tab where サポートカード→サポー カード, メモリー→メモリ, アイドル→イドル."""
+    return {
+        "ts": ts,
+        "elements": [
+            {"kind": "text", "box": [0.51, 0.01, 0.10, 0.03], "text": "89/100"},
+            {"kind": "text", "box": [0.70, 0.07, 0.18, 0.03], "text": "1,930"},
+            {"kind": "button", "box": [0.12, 0.65, 0.44, 0.03], "text": "プロデュース編成・スキルカード"},
+            {"kind": "button", "box": [0.09, 0.71, 0.24, 0.06], "text": "メモリ"},
+            {"kind": "button", "box": [0.36, 0.71, 0.26, 0.06], "text": "サポー カード"},
+            {"kind": "button", "box": [0.05, 0.92, 0.10, 0.05], "text": "On"},
+            {"kind": "text", "box": [0.51, 0.04, 0.09, 0.02], "text": "03:20"},
+            {"kind": "text", "box": [0.09, 0.08, 0.03, 0.02], "text": "P"},
+            {"kind": "text", "box": [0.12, 0.08, 0.04, 0.02], "text": "LV"},
+            {"kind": "text", "box": [0.09, 0.10, 0.04, 0.03], "text": "6"},
+            {"kind": "text", "box": [0.13, 0.10, 0.04, 0.03], "text": "0"},
+            {"kind": "text", "box": [0.82, 0.66, 0.08, 0.02], "text": "NEW"},
+            {"kind": "text", "box": [0.69, 0.71, 0.19, 0.03], "text": "Pアイドル"},
+            {"kind": "text", "box": [0.74, 0.73, 0.09, 0.03], "text": "育成"},
+            {"kind": "text", "box": [0.80, 0.86, 0.10, 0.05], "text": "ガシャ"},
+            {"kind": "text", "box": [0.26, 0.90, 0.12, 0.04], "text": "イドル"},
+            {"kind": "text", "box": [0.46, 0.92, 0.09, 0.02], "text": "ホーム"},
+            {"kind": "text", "box": [0.61, 0.90, 0.14, 0.04], "text": "コンテスト"},
+            {"kind": "icon", "box": [0.87, 0.93, 0.07, 0.04], "text": "menu"},
+        ],
+    }
+
+
+def _home_scene(ts: float = 99.0, *, idol_label: str = "イドル") -> dict:
+    return {
+        "ts": ts,
+        "elements": [
+            {"kind": "button", "box": [0.65, 0.74, 0.28, 0.08], "text": "プロデュース"},
+            {"kind": "text", "box": [0.05, 0.60, 0.15, 0.03], "text": "ミッション"},
+            {"kind": "text", "box": [0.05, 0.68, 0.15, 0.03], "text": "プレゼント"},
+            {"kind": "text", "box": [0.26, 0.90, 0.12, 0.04], "text": idol_label},
+            {"kind": "text", "box": [0.46, 0.92, 0.09, 0.02], "text": "ホーム"},
+            {"kind": "text", "box": [0.80, 0.86, 0.10, 0.05], "text": "ガシャ"},
+        ],
+    }
+
+
+def _fake_scraper(scenes: list[dict], tmp_path: Path):
+    queue = list(scenes)
+    taps: list[tuple[str, str]] = []
+    service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path))
+
+    async def read_scene(want, what="", timeout=12.0):
+        assert queue, f"no more scenes while waiting for {what}"
+        raw = queue.pop(0)
+        service.scene_raw = raw
+        return View.parse(raw)
+
+    async def tap(el, why, point=None):
+        taps.append((el.text, why))
+
+    run = SimpleNamespace(service=service, scene=read_scene, tap=tap, tapped_at=0.0)
+    return inv.Scraper(run), taps
+
+
+def test_idol_tab_matchers_tolerate_live_ocr_variants():
+    s = _live_idol_tab_scene()
+    assert not pg.classify_danger(inv.mask_chrome(s)).dangerous
+    assert inv.is_idol_tab(s)
+    assert inv.support_card_button(s)["text"] == "サポー カード"
+    assert inv.memory_button(s)["text"] == "メモリ"
+    assert inv.idol_tab_button(s)["text"] == "イドル"
+
+
+def test_idol_tab_matchers_respect_bands_and_reject_unsafe_screens():
+    # サポート変換 on the support list sits in y=(730..785) and must never match support_card_button
+    support_list = {
+        "ts": 1.0,
+        "elements": [
+            {"kind": "button", "box": [0.05, 0.76, 0.25, 0.04], "text": "サポート変換"},
+            {"kind": "button", "box": [0.05, 0.76, 0.25, 0.04], "text": "サポー变换"},
+            {"kind": "button", "box": [0.65, 0.30, 0.25, 0.04], "text": "詳細を見る"},
+            {"kind": "text", "box": [0.69, 0.71, 0.19, 0.03], "text": "Pアイドル"},
+        ],
+    }
+    assert inv.support_card_button(support_list) is None
+    assert inv.idol_tab_button(support_list) is None
+    assert not inv.is_idol_tab(support_list)
+
+    # メモリー一覧 overlay is not the bare アイドル tab, and memory_menu_button picks its left card
+    menu = scene("idol-memory-menu")
+    assert not inv.is_idol_tab(menu)
+    card = inv.memory_menu_button(menu)
+    assert card is not None and card["text"] == "メモリー" and inv._centre(card["box"])[0] < 190
+
+
+@pytest.mark.parametrize("need", [inv.support_card_button, inv.memory_button])
+def test_open_idol_tab_from_home_with_ocr_variants(tmp_path, need):
+    home = _home_scene(1.0, idol_label="イドル")
+    idol = _live_idol_tab_scene(2.0)
+    # read initial (home), go_home read (home), read home before tapping イドル, read アイドル tab
+    sc, taps = _fake_scraper([home, home, home, idol], tmp_path)
+    out = asyncio.run(sc.open_idol_tab(need))
+    assert out is idol
+    assert taps == [("イドル", "open the アイドル tab")]
+    assert need(out) is not None
+
+
+@pytest.mark.parametrize("need", [inv.support_card_button, inv.memory_button])
+def test_open_idol_tab_when_already_on_idol_tab_does_not_retap(tmp_path, need):
+    idol = _live_idol_tab_scene(1.0)
+    sc, taps = _fake_scraper([idol], tmp_path)
+    out = asyncio.run(sc.open_idol_tab(need))
+    assert out is idol
+    assert taps == []
+    assert need(out) is not None

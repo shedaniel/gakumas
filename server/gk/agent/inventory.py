@@ -755,6 +755,63 @@ class Blocked(Exception):
     pass
 
 
+def _is_forbidden_text(text: str) -> bool:
+    t = norm(text)
+    return bool(forbidden_label(t)) or any(w in t for w in _CONVERT)
+
+
+def find_el(scene: dict, words: str | tuple[str, ...], y_range=(0, H),
+            kinds=("button", "text", "icon"), *, exclude_forbidden: bool = False) -> dict | None:
+    targets = (words,) if isinstance(words, str) else words
+    els = [e for e in scene.get("elements", []) if e.get("kind") in kinds
+           and y_range[0] <= _centre(e["box"])[1] <= y_range[1]]
+    for word in targets:
+        w = norm(word)
+        found = [e for e in els if w in norm(e.get("text") or "")
+                 and (not exclude_forbidden or not _is_forbidden_text(e.get("text") or ""))]
+        exact = [e for e in found if norm(e.get("text") or "") == w]
+        if exact or found:
+            return (exact or found)[0]
+    return None
+
+
+def idol_tab_button(scene: dict) -> dict | None:
+    """The bottom nav's アイドル tab (tolerates OCR dropping ア → イドル)."""
+    return find_el(scene, ("アイドル", "イドル"), (800, H), exclude_forbidden=True)
+
+
+def support_card_button(scene: dict) -> dict | None:
+    """The アイドル tab's サポートカード tile (tolerates OCR dropping ト → サポー カード)."""
+    return find_el(scene, ("サポートカード", "サポート", "サポー"), (650, 780), exclude_forbidden=True)
+
+
+def memory_button(scene: dict) -> dict | None:
+    """The アイドル tab's メモリー tile (tolerates OCR dropping ー → メモリ)."""
+    matches = [e for e in scene.get("elements", []) if e.get("kind") in ("button", "text", "icon")
+               and 650 <= _centre(e["box"])[1] <= 780
+               and "メモリ" in norm(e.get("text") or "")
+               and not _is_forbidden_text(e.get("text") or "")]
+    return min(matches, key=lambda e: _centre(e["box"])[0]) if matches else None
+
+
+def memory_menu_button(scene: dict) -> dict | None:
+    """The メモリー一覧 menu's left メモリー card (tolerates OCR dropping ー → メモリ)."""
+    matches = [e for e in scene.get("elements", []) if e.get("kind") in ("button", "text", "icon")
+               and 420 <= _centre(e["box"])[1] <= 580
+               and "メモリ" in norm(e.get("text") or "")
+               and "覧" not in norm(e.get("text") or "")
+               and not _is_forbidden_text(e.get("text") or "")]
+    return min(matches, key=lambda e: _centre(e["box"])[0]) if matches else None
+
+
+def is_idol_tab(scene: dict) -> bool:
+    """True when `scene` is the アイドル tab (no dialog, not a list sub-screen or メモリー一覧 overlay)."""
+    return (not View.parse(scene).dialog
+            and not find_el(scene, "詳細を見る")
+            and not find_el(scene, "覧", (340, 400))
+            and bool(support_card_button(scene) or memory_button(scene)))
+
+
 @dataclass
 class Scraper:
     r: Run
@@ -811,11 +868,9 @@ class Scraper:
         cx, cy = _centre(el["box"])
         await self.tap(scene, cx, cy, el.get("text") or "?", why)
 
-    def find_el(self, scene: dict, word: str, y_range=(0, H), kinds=("button", "text", "icon")) -> dict | None:
-        found = [e for e in scene.get("elements", []) if e.get("kind") in kinds
-                 and word in norm(e.get("text") or "") and y_range[0] <= _centre(e["box"])[1] <= y_range[1]]
-        exact = [e for e in found if norm(e.get("text") or "") == norm(word)]
-        return (exact or found or [None])[0]
+    def find_el(self, scene: dict, word: str | tuple[str, ...], y_range=(0, H),
+                kinds=("button", "text", "icon"), *, exclude_forbidden: bool = False) -> dict | None:
+        return find_el(scene, word, y_range, kinds, exclude_forbidden=exclude_forbidden)
 
     # navigation
 
@@ -847,17 +902,20 @@ class Scraper:
         from gk.agent.actions import Failed
         raise Failed("could not get back home")
 
-    async def open_idol_tab(self) -> dict:
+    async def open_idol_tab(self, need: Callable[[dict], dict | None] | None = None) -> dict:
+        ready = lambda s: is_idol_tab(s) and (need is None or bool(need(s)))
         s = await self.read(what="home", allow_dialog=True)
-        if View.parse(s).dialog or not self.find_el(s, "サポート", (650, 780)):
+        if ready(s):
+            return s
+        if not is_idol_tab(s):
             await self.go_home()
             s = await self.read(what="home")
-            tab = self.find_el(s, "アイドル", (800, H))
+            tab = idol_tab_button(s)
             if not tab:
                 from gk.agent.actions import Failed
                 raise Failed("no アイドル tab on home")
             await self.tap_el(s, tab, "open the アイドル tab")
-        return await self.read(lambda s: bool(self.find_el(s, "サポート", (650, 780))), "the アイドル tab")
+        return await self.read(ready, "the アイドル tab")
 
     # list sweeping
 
@@ -973,8 +1031,11 @@ async def scrape_supports(r: Run) -> str:
     raw_dir = root / "raw" / "supports"
     raw_dir.mkdir(parents=True, exist_ok=True)
     master = _support_master()
-    s = await sc.open_idol_tab()
-    btn = sc.find_el(s, "サポート", (650, 780))
+    s = await sc.open_idol_tab(support_card_button)
+    btn = support_card_button(s)
+    if not btn:
+        from gk.agent.actions import Failed
+        raise Failed("no サポートカード button on the アイドル tab")
     await sc.tap_el(s, btn, "open the support card list")
     s = await sc.read(lambda s: bool(sc.find_el(s, "詳細を見る")) and bool(sc.find_el(s, "サポ", (650, 790))),
                       "the support card list")
@@ -1045,16 +1106,16 @@ async def scrape_memories(r: Run) -> str:
     crops = root / "crops"
     raw_dir.mkdir(parents=True, exist_ok=True)
     crops.mkdir(parents=True, exist_ok=True)
-    s = await sc.open_idol_tab()
-    left = lambda s, ys: next((e for e in s.get("elements", []) if "メモリ" in norm(e.get("text") or "")
-                               and ys[0] < _centre(e["box"])[1] < ys[1] and _centre(e["box"])[0] < 190), None)
-    btn = left(s, (650, 780))
-    if btn:
-        await sc.tap_el(s, btn, "open the memory menu")
-    else:
-        await sc.tap(s, 113, 712, "メモリー", "open the memory menu (by position)")
+    s = await sc.open_idol_tab(memory_button)
+    btn = memory_button(s)
+    if not btn:
+        raise Failed("no メモリー button on the アイドル tab")
+    await sc.tap_el(s, btn, "open the memory menu")
     s = await sc.read(lambda s: bool(sc.find_el(s, "覧", (340, 400))), "the メモリー一覧 menu")
-    await sc.tap(s, 118, 478, "メモリー", "open the memory list (the menu's left card)")
+    card = memory_menu_button(s)
+    if not card:
+        raise Failed("no メモリー card in the メモリー一覧 menu")
+    await sc.tap_el(s, card, "open the memory list (the menu's left card)")
     is_list = lambda s: bool(sc.find_el(s, "詳細を見る")) and bool(sc.find_el(s, "所持数"))
     s = await sc.read(is_list, "the memory list")
     total = None
