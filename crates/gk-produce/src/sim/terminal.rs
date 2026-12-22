@@ -348,15 +348,16 @@ impl Choice {
         match self {
             Self::Save => {}
             Self::Reroll { family, allow_skip } if s.rerolls_left > 0 => {
-                let source = family
-                    .as_deref()
-                    .map_or(OfferSource::Plan, OfferSource::Family);
-                let offers = s.offer_cards(source);
+                let (source, origin) = match family.as_deref() {
+                    Some(f) => (OfferSource::Family(f), OfferOrigin::School),
+                    None => (OfferSource::Plan, OfferOrigin::LessonOrConsult),
+                };
+                let offers = s.offer_cards_from(source, origin);
                 if offers.len() != 3 {
                     return Err(invalid("unavailable redraw pool"));
                 }
                 s.rerolls_left -= 1;
-                s.pick_card_from_3(week, &offers, *allow_skip, None);
+                s.pick_card_from_3_with_origin(week, &offers, *allow_skip, None, origin);
             }
             Self::Card { name, price } => {
                 let action = if *price == 0 {
@@ -559,15 +560,24 @@ impl Choice {
                     s.change_card(pos, &new_card);
                 }
                 if *add_random_card {
+                    let origin = match event_kind.as_deref() {
+                        Some("school") => OfferOrigin::School,
+                        Some("activity") => OfferOrigin::Activity,
+                        _ => OfferOrigin::LessonOrConsult,
+                    };
                     let source = card_family
                         .as_deref()
                         .map_or(OfferSource::Plan, OfferSource::Family);
-                    let page =
-                        s.card_pools
-                            .sample_3(&mut s.world_rng, source, &s.deck, &s.env.cards);
+                    let page = s.card_pools.sample_3_with_upgrade_p(
+                        &mut s.world_rng,
+                        source,
+                        &s.deck,
+                        &s.env.cards,
+                        origin.upgraded_p(s.legacy_mechanics),
+                    );
                     if !page.is_empty() {
                         s.log_offers(&page);
-                        s.pick_card_from_3(week, &page, true, Some(source));
+                        s.pick_card_from_3_with_origin(week, &page, true, Some(source), origin);
                     }
                 }
                 match event_kind.as_deref() {
@@ -575,12 +585,16 @@ impl Choice {
                         s.fire(MapEvent::SchoolEnd);
                         if let Some(ref sc_fam) = s.challenge.school_end_family.clone() {
                             if s.triggers.on_school_end(&s.challenge) {
-                                let offers = s.offer_cards(OfferSource::Family(sc_fam));
-                                s.pick_card_from_3(
+                                let offers = s.offer_cards_from(
+                                    OfferSource::Family(sc_fam),
+                                    OfferOrigin::School,
+                                );
+                                s.pick_card_from_3_with_origin(
                                     week,
                                     &offers,
                                     false,
                                     Some(OfferSource::Family(sc_fam)),
+                                    OfferOrigin::School,
                                 );
                             }
                         }

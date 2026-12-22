@@ -1708,8 +1708,49 @@ pub struct BatchSummary {
 /// 2026-12-11 were offered (R 15 / SR 22 / SSR 4); assumption, not master data.
 pub const OFFER_RARITY_WEIGHTS: [f64; 3] = [0.35, 0.55, 0.10];
 
-/// Chance an offered card comes already upgraded (`+`). Fitted: 4 of 41 live offers; assumption.
+/// Base chance an offered card comes already upgraded (`+`), by offer source.
+///
+/// Fitted across 6 live `初` Legend campaigns (`葛城リーリヤ【白線】`):
+/// - Lesson (`W4, 7, 12, 14, 16`) & Consult: 10% (live 9/119 = 7.6%)
+/// - School (`授業` + Challenge `school_end`): 50% (live 80/150 = 53.3%)
+/// - Activity / Allowance (`おでかけ` / `活動支給`): 55% (live 35/61 = 57.4%)
+/// - Midterm Legend (`W10` reward): 0% (never `+`, handled by `legend_offer`)
 pub const OFFER_UPGRADED_P: f64 = 0.10;
+pub const OFFER_UPGRADED_P_SCHOOL: f64 = 0.50;
+pub const OFFER_UPGRADED_P_ACTIVITY: f64 = 0.55;
+pub const OFFER_UPGRADED_P_MIDTERM_LEGEND: f64 = 0.0;
+
+/// Week at which the idol's signature P-item upgrades to `+` during a produce run.
+///
+/// In 6/6 live `初` Legend runs, the idol's signature P-item (`夢へのライフログ` →
+/// `夢へのライフログ+`) upgrades between W7 and W10 before Midterm. Upgrading at W8
+/// (with a W10 Midterm fallback for mid-run snapshots resumed at W9) keeps W4/W7
+/// lessons on the base item while Midterm and Final exams use the `+` signature item.
+pub const SIGNATURE_ITEM_UPGRADE_WEEK: u32 = 8;
+
+/// Origin of a skill-card offer, which controls its `+` upgrade probability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferOrigin {
+    /// Lesson rewards, 相談 shelf, support-event 「基本」 change (`OFFER_UPGRADED_P` = 0.10).
+    LessonOrConsult,
+    /// 授業 menu card reward and Challenge `school_end` pick (`OFFER_UPGRADED_P_SCHOOL` = 0.50).
+    School,
+    /// おでかけ menu card reward and 活動支給 card reward (`OFFER_UPGRADED_P_ACTIVITY` = 0.55).
+    Activity,
+}
+
+impl OfferOrigin {
+    pub const fn upgraded_p(self, legacy_mechanics: bool) -> f64 {
+        if legacy_mechanics {
+            return OFFER_UPGRADED_P;
+        }
+        match self {
+            Self::LessonOrConsult => OFFER_UPGRADED_P,
+            Self::School => OFFER_UPGRADED_P_SCHOOL,
+            Self::Activity => OFFER_UPGRADED_P_ACTIVITY,
+        }
+    }
+}
 
 /// Where an offer comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1914,6 +1955,18 @@ impl CardPools {
         deck: &[String],
         cards: &BTreeMap<String, Card>,
     ) -> Vec<String> {
+        self.sample_3_with_upgrade_p(rng, source, deck, cards, OFFER_UPGRADED_P)
+    }
+
+    /// Like `sample_3`, with an explicit source-specific `+` upgrade probability.
+    fn sample_3_with_upgrade_p(
+        &self,
+        rng: &mut Rng,
+        source: OfferSource,
+        deck: &[String],
+        cards: &BTreeMap<String, Card>,
+        upgraded_p: f64,
+    ) -> Vec<String> {
         let pools = match source {
             OfferSource::Family(f) => self
                 .by_family
@@ -1949,7 +2002,7 @@ impl CardPools {
                 continue;
             }
             let up = format!("{cand}+");
-            if rng.next_f64() < OFFER_UPGRADED_P && cards.contains_key(&up) {
+            if rng.next_f64() < upgraded_p && cards.contains_key(&up) {
                 picked.push(up);
             } else {
                 picked.push(cand);
@@ -2302,6 +2355,13 @@ impl<'a> SimState<'a> {
         self.rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 0));
         self.world_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 1));
         self.proc_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 4));
+        if !self.legacy_mechanics
+            && !self.signature_item_upgraded
+            && !self.info.signature_item_upgraded_name.is_empty()
+            && (week == SIGNATURE_ITEM_UPGRADE_WEEK || week == self.env.master.midterm_week())
+        {
+            self.signature_item_upgraded = true;
+        }
         if let Some(evs) = self.event_weeks.get(&week).cloned() {
             for i in evs {
                 // Events draw (random upgrade / change) from their own stream.
@@ -2531,8 +2591,20 @@ impl<'a> SimState<'a> {
 
     /// Three reward cards from `source`'s pool (world stream), logged as offers.
     fn offer_cards(&mut self, source: OfferSource) -> Vec<String> {
+        self.offer_cards_from(source, OfferOrigin::LessonOrConsult)
+    }
+
+    /// Three reward cards from `source`'s pool using `origin`'s `+` upgrade probability.
+    fn offer_cards_from(&mut self, source: OfferSource, origin: OfferOrigin) -> Vec<String> {
         let env = self.env;
-        let offers = self.card_pools.sample_3(&mut self.world_rng, source, &self.deck, &env.cards);
+        let upgraded_p = origin.upgraded_p(self.legacy_mechanics);
+        let offers = self.card_pools.sample_3_with_upgrade_p(
+            &mut self.world_rng,
+            source,
+            &self.deck,
+            &env.cards,
+            upgraded_p,
+        );
         self.log_offers(&offers);
         offers
     }
@@ -2918,6 +2990,17 @@ impl<'a> SimState<'a> {
         allow_skip: bool,
         source: Option<OfferSource<'_>>,
     ) {
+        self.pick_card_from_3_with_origin(week, cands, allow_skip, source, OfferOrigin::LessonOrConsult);
+    }
+
+    fn pick_card_from_3_with_origin(
+        &mut self,
+        week: u32,
+        cands: &[String],
+        allow_skip: bool,
+        source: Option<OfferSource<'_>>,
+        origin: OfferOrigin,
+    ) {
         if cands.is_empty() {
             return;
         }
@@ -2959,8 +3042,11 @@ impl<'a> SimState<'a> {
                 // The page sampler enforces PLv, family, uniqueness, rarity and
                 // upgrades. Do not condition on just the current page's rarities.
                 // Each page ranks on the same deals and its own mature projection.
-                let draw =
-                    |rng: &mut Rng| self.card_pools.sample_3(rng, pool, &self.deck, &env.cards);
+                let upgraded_p = origin.upgraded_p(self.legacy_mechanics);
+                let draw = |rng: &mut Rng| {
+                    self.card_pools
+                        .sample_3_with_upgrade_p(rng, pool, &self.deck, &env.cards, upgraded_p)
+                };
                 let mut estimate_rng = Rng::seed_from_u64(mix_seed(opts.seed0, 0, 101));
                 let sample: Vec<_> = (0..reroll_sample_pages)
                     .filter_map(|_| {
@@ -3305,8 +3391,14 @@ impl<'a> SimState<'a> {
         let mut extra_detail = String::new();
         if let Some(ref sc_fam) = self.challenge.school_end_family.clone() {
             if self.triggers.on_school_end(&self.challenge) {
-                let offers = self.offer_cards(OfferSource::Family(sc_fam));
-                self.pick_card_from_3(week, &offers, false, Some(OfferSource::Family(sc_fam)));
+                let offers = self.offer_cards_from(OfferSource::Family(sc_fam), OfferOrigin::School);
+                self.pick_card_from_3_with_origin(
+                    week,
+                    &offers,
+                    false,
+                    Some(OfferSource::Family(sc_fam)),
+                    OfferOrigin::School,
+                );
                 extra_detail = format!(" + challenge school_end(#{})", self.triggers.school_end);
             }
         }
@@ -3604,13 +3696,14 @@ impl<'a> SimState<'a> {
         self.p_points += 180;
         let drink_cands = self.drink_pools.sample_3(&mut self.world_rng, false, false);
         self.pick_drink_from_3(week, &drink_cands);
-        let card_cands = self.offer_cards(OfferSource::Plan);
+        let card_cands = self.offer_cards_from(OfferSource::Plan, OfferOrigin::Activity);
         // 活動支給 shows a separate, limited カード除去, never a free decline.
-        self.pick_card_from_3(
+        self.pick_card_from_3_with_origin(
             week,
             &card_cands,
             self.reward_policy.can_skip(true),
             Some(OfferSource::Plan),
+            OfferOrigin::Activity,
         );
         ("活動支給".to_string(), format!("+180P (P={}), drink+card", self.p_points))
     }
@@ -5687,6 +5780,150 @@ mod offer_tests {
             for o in pools.sample_3(&mut rng, OfferSource::Family("好調"), &[], &env.cards) {
                 assert!(pb_all.contains(&base_name(&o).to_string()), "{o} not 好調");
             }
+        }
+    }
+
+    #[test]
+    fn source_specific_offer_upgrade_rates_and_midterm_legend() {
+        let Some(env) = load_env() else {
+            eprintln!("skipping: no masterdata extract");
+            return;
+        };
+        let pools = CardPools::build(
+            "ロジック",
+            "review",
+            &env.cards,
+            &env.master,
+            env.card_index.as_ref(),
+            999,
+        );
+        let n = 4000;
+        let sample_rate = |source: OfferSource<'_>, origin: OfferOrigin, legacy: bool, seed: u64| {
+            let mut rng = Rng::seed_from_u64(seed);
+            let p = origin.upgraded_p(legacy);
+            let (mut up, mut total) = (0usize, 0usize);
+            for _ in 0..n {
+                for card in pools.sample_3_with_upgrade_p(&mut rng, source, &[], &env.cards, p) {
+                    up += usize::from(card.ends_with('+'));
+                    total += 1;
+                }
+            }
+            up as f64 / total as f64
+        };
+
+        let lesson_rate = sample_rate(OfferSource::Plan, OfferOrigin::LessonOrConsult, false, 11);
+        let school_rate = sample_rate(OfferSource::Family("好印象"), OfferOrigin::School, false, 22);
+        let activity_rate = sample_rate(OfferSource::Plan, OfferOrigin::Activity, false, 33);
+        let legacy_school_rate =
+            sample_rate(OfferSource::Family("好印象"), OfferOrigin::School, true, 44);
+        let legacy_activity_rate =
+            sample_rate(OfferSource::Plan, OfferOrigin::Activity, true, 55);
+
+        assert!(
+            (lesson_rate - OFFER_UPGRADED_P).abs() < 0.025,
+            "Lesson/Consult + rate {lesson_rate:.3} vs {OFFER_UPGRADED_P}"
+        );
+        assert!(
+            (school_rate - OFFER_UPGRADED_P_SCHOOL).abs() < 0.025,
+            "School + rate {school_rate:.3} vs {OFFER_UPGRADED_P_SCHOOL}"
+        );
+        assert!(
+            (activity_rate - OFFER_UPGRADED_P_ACTIVITY).abs() < 0.025,
+            "Activity/Allowance + rate {activity_rate:.3} vs {OFFER_UPGRADED_P_ACTIVITY}"
+        );
+        assert!(
+            (legacy_school_rate - OFFER_UPGRADED_P).abs() < 0.025,
+            "legacy School + rate {legacy_school_rate:.3} vs {OFFER_UPGRADED_P}"
+        );
+        assert!(
+            (legacy_activity_rate - OFFER_UPGRADED_P).abs() < 0.025,
+            "legacy Activity + rate {legacy_activity_rate:.3} vs {OFFER_UPGRADED_P}"
+        );
+
+        // Midterm Legend offers must never come pre-upgraded (0%).
+        let legend_offers = pools.legend_offer(&[], &env.cards, 1);
+        assert!(!legend_offers.is_empty(), "expected non-empty legend pool");
+        assert!(
+            legend_offers.iter().all(|c| !c.ends_with('+')),
+            "midterm legend offers must be un-upgraded: {legend_offers:?}"
+        );
+    }
+
+    #[test]
+    fn signature_item_upgrades_before_midterm_and_respects_resumed_state() {
+        let Some(env) = load_env() else {
+            eprintln!("skipping: no masterdata extract");
+            return;
+        };
+        let cfg = ProduceSimConfig {
+            idol: "葛城リーリヤ【白線】".into(),
+            deals: 2,
+            ..Default::default()
+        };
+        let mut s = initial_state(&env, &cfg, None, 101).unwrap();
+        assert_eq!(s.info.signature_item_name, "夢へのライフログ");
+        assert_eq!(s.info.signature_item_upgraded_name, "夢へのライフログ+");
+        assert!(!s.signature_item_upgraded, "must start un-upgraded at W0");
+
+        let base_item_effects = env.items[&s.info.signature_item_name]
+            .rules
+            .iter()
+            .filter(|e| !matches!(e, Effect::Unknown { .. }))
+            .cloned()
+            .collect::<Vec<_>>();
+        let upgraded_item_effects = env.items[&s.info.signature_item_upgraded_name]
+            .rules
+            .iter()
+            .filter(|e| !matches!(e, Effect::Unknown { .. }))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_ne!(base_item_effects, upgraded_item_effects);
+
+        // W1..W7 stay on base signature P-item.
+        for w in 1..SIGNATURE_ITEM_UPGRADE_WEEK {
+            s.begin_week(w);
+            assert!(
+                !s.signature_item_upgraded,
+                "signature item should still be base at W{w}"
+            );
+            assert_eq!(s.battle_item_effects(false)[0], base_item_effects);
+        }
+
+        // At W8 (and through W10 Midterm & W18 Final), signature item is upgraded to `+`.
+        s.begin_week(SIGNATURE_ITEM_UPGRADE_WEEK);
+        assert!(s.signature_item_upgraded, "signature item must upgrade at W{SIGNATURE_ITEM_UPGRADE_WEEK}");
+        s.begin_week(env.master.midterm_week());
+        assert!(s.signature_item_upgraded);
+        assert_eq!(s.battle_item_effects(true)[0], upgraded_item_effects);
+        s.begin_week(env.master.final_week());
+        assert!(s.signature_item_upgraded);
+        assert_eq!(s.battle_item_effects(true)[0], upgraded_item_effects);
+
+        // Legacy mode does not auto-upgrade the signature P-item.
+        let legacy_cfg = ProduceSimConfig {
+            legacy_mechanics: true,
+            ..cfg.clone()
+        };
+        let mut legacy = initial_state(&env, &legacy_cfg, None, 101).unwrap();
+        for w in 1..=env.master.final_week() {
+            legacy.begin_week(w);
+            assert!(!legacy.signature_item_upgraded);
+        }
+
+        // Mid-run snapshot resumed at W9 without `+` upgrades upon entering W10 Midterm.
+        let mut resumed_w9 = initial_state(&env, &cfg, None, 101).unwrap();
+        resumed_w9.week = 9;
+        resumed_w9.signature_item_upgraded = false;
+        resumed_w9.begin_week(env.master.midterm_week());
+        assert!(resumed_w9.signature_item_upgraded);
+
+        // Mid-run snapshot resumed post-midterm (W11+) preserves its observed state.
+        let mut resumed_w11 = initial_state(&env, &cfg, None, 101).unwrap();
+        resumed_w11.week = 11;
+        resumed_w11.signature_item_upgraded = false;
+        for w in 12..=env.master.final_week() {
+            resumed_w11.begin_week(w);
+            assert!(!resumed_w11.signature_item_upgraded);
         }
     }
 

@@ -348,11 +348,20 @@ impl<'a> SimState<'a> {
         } else {
             None
         };
+        let origin = if kind == "school" {
+            OfferOrigin::School
+        } else {
+            OfferOrigin::Activity
+        };
         let source = OfferSource::Family(choice.family);
         let card_page = if change.is_none() {
-            let page =
-                self.card_pools
-                    .sample_3(&mut self.world_rng, source, &self.deck, &self.env.cards);
+            let page = self.card_pools.sample_3_with_upgrade_p(
+                &mut self.world_rng,
+                source,
+                &self.deck,
+                &self.env.cards,
+                origin.upgraded_p(self.legacy_mechanics),
+            );
             if page.is_empty() {
                 return None;
             }
@@ -378,7 +387,7 @@ impl<'a> SimState<'a> {
             format!("change+眠気 {old}→{new}")
         } else {
             self.log_offers(&card_page);
-            self.pick_card_from_3(week, &card_page, true, Some(source));
+            self.pick_card_from_3_with_origin(week, &card_page, true, Some(source), origin);
             "card_pick".into()
         };
         Some(match choice.stat {
