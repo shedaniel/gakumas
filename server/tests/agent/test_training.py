@@ -943,3 +943,420 @@ def test_unverified_training_exit_confirmation_still_blocked():
     assert rep_stale["planned_tap"] is None
     assert rep_stale["recommendation"]["best"]["kind"] == "wait_training_grid"
     assert rep_stale["recommendation"]["best"]["reason"] == "missing or stale training confirmation evidence"
+
+
+def _make_seq315_lovely_wink_picker_view(
+    *,
+    ts: float = 1797908413.933947,
+    fee_text: str = "-40",
+    after_effect_text: str = "好印象の115％分パラメータ上昇",
+) -> View:
+    """Exact Run #3 Week 9 seq=315 特別指導 picker after `cancel_superseded_training`."""
+    return View(
+        ts=ts,
+        elements=[
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特别指導", state="secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", state="secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "270", state="dim"),
+            El("button", (0.0593, 0.6281, 0.2741, 0.0708), "好印象+ ?", state="primary"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "好印象分パラメー タ+", state="primary"),
+            El("button", (0.6667, 0.6281, 0.2741, 0.0708), "コスト値-", state="primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", state="secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", state="dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", state="secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", state="primary"),
+            El("button", (0.7185, 0.9167, 0.1111, 0.0625), "+", state="dim"),
+            El("text", (0.1333, 0.0469, 0.0259, 0.0135), "1"),
+            El("text", (0.45, 0.0396, 0.15, 0.0292), "45/45"),
+            El("text", (0.263, 0.0729, 0.0889, 0.0312), fee_text),
+            El("text", (0.2667, 0.1302, 0.3444, 0.0281), "ラブリーウインク+"),
+            El("text", (0.3352, 0.1656, 0.2204, 0.0323), "好印象+5"),
+            El("text", (0.3889, 0.1969, 0.4926, 0.0271), "好印象の80％分パラメータ上昇"),
+            El("text", (0.2667, 0.3615, 0.3463, 0.0281), "ラブリーウインク+"),
+            El("text", (0.3333, 0.3958, 0.2241, 0.0354), "好印象+5"),
+            El("text", (0.3926, 0.4281, 0.5111, 0.0271), after_effect_text),
+            El("text", (0.3519, 0.5917, 0.2981, 0.0208), "カスタマイズメニュー"),
+            El("text", (0.1296, 0.6115, 0.1315, 0.0219), "あと2回"),
+            El("text", (0.4389, 0.6135, 0.137, 0.0177), "あと2回"),
+            El("text", (0.737, 0.6115, 0.137, 0.0219), "あと1回"),
+            El("text", (0.1833, 0.6781, 0.0611, 0.024), "40"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "40"),
+            El("text", (0.7093, 0.6781, 0.0407, 0.0229), "?"),
+            El("text", (0.7907, 0.6781, 0.0611, 0.025), "20"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ラブリーウインク", tile_class="card"),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ラブリーウインク", tile_class="card"),
+        ],
+    )
+
+
+def _make_seq315_state(*, include_cancel: bool = True, cancel_option: str = "好印象分パラメータ+") -> produce.ProduceState:
+    name = "ラブリーウインク+"
+    variant_done = {
+        "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+8"}],
+        "source": "master",
+        "picks": ["好印象+"],
+        "pick_counts": [0, 1],
+    }
+    variant_param = {
+        "effects": [{"kind": "value", "line": "好印象の80%分パラメータ上昇", "to": "好印象の115%分パラメータ上昇"}],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1"],
+        "pick_counts": [0, 1, 0],
+    }
+    deck = ["笑顔の基本", "止められない想い+", name]
+    stale_ranked = [
+        {
+            "target": name,
+            "candidate": "好印象分パラメータ+ Lv1",
+            "mean_score": 14322.38,
+            "delta_vs_base": 36.56,
+            "win_rate_vs_base": 0.5,
+            "se": 192.49,
+            "cost": 40,
+            "effects": variant_param["effects"],
+        },
+        {
+            "target": name,
+            "candidate": "好印象+ Lv1",
+            "mean_score": 14108.17,
+            "delta_vs_base": -167.0,
+            "win_rate_vs_base": 0.6667,
+            "se": 481.62,
+            "cost": 40,
+            "effects": [{"kind": "value", "line": "好印象+5", "to": "好印象+6"}],
+        },
+    ]
+    history = [
+        {
+            "ts": 1797908300.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "ts": 1797908302.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "ts": 1797908385.0,
+            "week": 9,
+            "screen": "consult",
+            "p_points": 270,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_card",
+                    "target": name,
+                    "slot": [2, 7],
+                    "option": "好印象分パラメータ+",
+                    "step_label": "好印象分パラメータ+ Lv1",
+                    "cost": 40,
+                    "delta_vs_base": 36.56,
+                },
+            },
+            "planned_tap": {"label": "ラブリーウインク", "point": [0.1667, 0.6771]},
+            "training": {
+                "deals": 16,
+                "budget": 270,
+                "deck": list(deck),
+                "ranked": stale_ranked,
+                "terminal": {name: {"best_index": 8, "effort": "semifast"}},
+            },
+        },
+        {
+            "ts": 1797908390.0,
+            "week": 9,
+            "screen": "consult",
+            "p_points": 270,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "tap_customize",
+                    "target": name,
+                    "slot": [2, 7],
+                    "option": "好印象分パラメータ+",
+                    "step_label": "好印象分パラメータ+ Lv1",
+                    "cost": 40,
+                    "delta_vs_base": 36.56,
+                },
+            },
+            "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.8479]},
+        },
+    ]
+    if include_cancel:
+        history.extend([
+            {
+                "ts": 1797908391.9,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 270,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "target": name,
+                        "option": "好印象分パラメータ+",
+                        "step_label": "好印象分パラメータ+ Lv1",
+                        "cost": 40,
+                        "variant": variant_param,
+                        "delta_vs_base": 36.56,
+                    },
+                },
+                "planned_tap": {"label": "好印象分パラメー タ+", "point": [0.5001, 0.6635]},
+            },
+            {
+                "ts": 1797908394.5,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 270,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "tap_customize_confirm",
+                        "target": name,
+                        "option": "好印象分パラメータ+",
+                        "step_label": "好印象分パラメータ+ Lv1",
+                        "cost": 40,
+                        "variant": variant_param,
+                        "delta_vs_base": 36.56,
+                    },
+                },
+                "planned_tap": {"label": "実行する", "point": [0.6899, 0.8469]},
+            },
+            {
+                "ts": 1797908408.6,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 270,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "cancel_superseded_training",
+                        "target": name,
+                        "option": cancel_option,
+                        "reason": f"cancel superseded training {name} {cancel_option}",
+                    },
+                },
+                "planned_tap": {"label": "×キャンセル", "point": [0.3037, 0.9063], "allow_cancel": True},
+            },
+        ])
+    return produce.ProduceState(
+        run_id="20261222-025700-seq315",
+        campaign_origin="20261222-025700-seq315",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=9,
+        p_points=270,
+        deck=deck,
+        custom_cards={"止められない想い+": variant_done},
+        custom_card_slots={"止められない想い+": [8, 6]},
+        custom_receipts={"止められない想い+": {"variant": variant_done, "slot": [8, 6], "copies": 1}},
+        tokubetsu_customize_count=1,
+        tokubetsu_target_card=name,
+        tokubetsu_selected_slot=[2, 7],
+        terminal_version=1,
+        dry_run=False,
+        history=history,
+    )
+
+
+def test_picker_after_cancel_superseded_training_invalidates_stale_cache_and_switches(monkeypatch):
+    """Exact Run #3 seq=315: after `cancel_superseded_training`, `_rank_training_cached` must
+    not reuse the superseded pre-cancel cache/grid history; when fresh ranking picks `好印象+`,
+    `_picker` switches to it cleanly instead of stalling on preview/debit mismatch."""
+    from gk.agent import vision
+
+    training.clear_rank_cache()
+    v = _make_seq315_lovely_wink_picker_view()
+    st_before = _make_seq315_state(include_cancel=False)
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    # Middle button (`好印象分パラメー タ+`, x=196) is selected; left button (`好印象+ ?`, x=32) is not.
+    monkeypatch.setattr(vision, "tile_selected", lambda _f, box, **_kw: box[0] > 150)
+
+    calls = 0
+
+    def spy_rank(_cfg, card_name, steps, audit, _deals, state=None):
+        nonlocal calls
+        calls += 1
+        winner = next(s for s in steps if s["option_label"] == "好印象+")
+        for s in steps:
+            delta = 80.56 if s is winner else 36.56
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 14285.81 + delta,
+                "delta_vs_base": delta,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+        audit.setdefault("terminal", {})[card_name] = {"calls": calls}
+        return (winner, 80.56)
+
+    monkeypatch.setattr(produce, "_rank_training", spy_rank)
+    monkeypatch.setattr(produce, "_DEFAULT_RANK_TRAINING", spy_rank)
+
+    # Prime the cache BEFORE cancel_superseded_training using the stale grid history (+36.56).
+    steps = [s for s in produce._training_steps("ラブリーウインク+", st_before) if s["option_label"] != "コスト値-"]
+    pre_audit = {"ranked": []}
+    pre_best = training._rank_training_cached(st_before, "ラブリーウインク+", steps, pre_audit, deals=16)
+    assert calls == 0
+    assert pre_best[0]["option_label"] == "好印象分パラメータ+"
+    assert pre_audit["reused_eval"] == "grid_history"
+
+    # Now replay exact seq=315 right after cancel_superseded_training.
+    st_after = _make_seq315_state(include_cancel=True)
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st_after, deals=16, guard=guard, training_frame=frame)
+    assert calls == 1, "must bypass stale pre-cancel cache and grid history"
+    best = rep["recommendation"]["best"]
+    assert best["kind"] == "select_custom_option"
+    assert best["target"] == "ラブリーウインク+"
+    assert best["option"] == "好印象+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "好印象+ ?"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+    training.clear_rank_cache()
+
+
+def test_picker_after_cancel_superseded_training_same_winner_confirms_and_keeps_safety_checks(monkeypatch):
+    """When fresh ranking after `cancel_superseded_training` still selects the already-previewed
+    option (`好印象分パラメータ+`), `_picker` plans `実行する` only if debit, preview effect,
+    bracket, and cancelled option all match."""
+    from gk.agent import vision
+
+    training.clear_rank_cache()
+    v = _make_seq315_lovely_wink_picker_view()
+    st = _make_seq315_state(include_cancel=True)
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(vision, "tile_selected", lambda _f, box, **_kw: 150 < box[0] < 300)
+
+    def same_winner(_cfg, card_name, steps, audit, _deals, **_kw):
+        winner = next(s for s in steps if s["option_label"] == "好印象分パラメータ+")
+        audit["ranked"].append({
+            "target": card_name,
+            "candidate": winner["step_label"],
+            "mean_score": 15423.69,
+            "delta_vs_base": 555.12,
+            "cost": winner["cost"],
+            "effects": winner["record"]["effects"],
+        })
+        return (winner, 555.12)
+
+    monkeypatch.setattr(produce, "_rank_training", same_winner)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert best["kind"] == "tap_customize_confirm"
+    assert best["target"] == "ラブリーウインク+"
+    assert best["option"] == "好印象分パラメータ+"
+    assert best["cost"] == 40
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative 1: wrong debit bubble (-20 vs 40) -> blocked.
+    bad_fee = produce.scout_scene(
+        _make_seq315_lovely_wink_picker_view(fee_text="-20"), st, deals=16, training_frame=frame,
+    )
+    assert bad_fee["planned_tap"] is None
+    assert bad_fee["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+    # Negative 2: wrong preview effect text -> blocked.
+    bad_eff = produce.scout_scene(
+        _make_seq315_lovely_wink_picker_view(after_effect_text="好印象の110％分パラメータ上昇"),
+        st,
+        deals=16,
+        training_frame=frame,
+    )
+    assert bad_eff["planned_tap"] is None
+    assert bad_eff["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+    # Negative 3: wrong cancelled option in history -> blocked.
+    st_wrong_opt = _make_seq315_state(include_cancel=True, cancel_option="好印象+")
+    bad_opt = produce.scout_scene(v, st_wrong_opt, deals=16, training_frame=frame)
+    assert bad_opt["planned_tap"] is None
+    assert bad_opt["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+    # Negative 4: missing orange selection bracket -> blocked.
+    monkeypatch.setattr(vision, "tile_selected", lambda *_a, **_kw: False)
+    bad_bracket = produce.scout_scene(v, st, deals=16, training_frame=frame)
+    assert bad_bracket["planned_tap"] is None
+    assert bad_bracket["recommendation"]["best"]["reason"] == "training option bracket missing"
+
+
+def test_picker_after_cancel_superseded_training_no_positive_returns_to_grid(monkeypatch):
+    """If fresh re-ranking after `cancel_superseded_training` finds no positive option,
+    `_picker` returns to the grid via `一覧に戻る` despite the residual `-40` preview bubble."""
+    training.clear_rank_cache()
+    v = _make_seq315_lovely_wink_picker_view()
+    st = _make_seq315_state(include_cancel=True)
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(produce, "_rank_training", lambda *_a, **_kw: None)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+    assert rep["recommendation"]["best"]["kind"] == "cancel_custom_picker"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "一覧に戻る"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_restore_training_menu_after_cancel_superseded_training_with_primary_execute(tmp_path):
+    """Resuming a stopped run on exact seq=315 (primary `実行する` retained after
+    `cancel_superseded_training`) restores the picker selection cleanly, while a plain
+    `tap_customize` without a cancelled preview still rejects primary `実行する`."""
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    v1 = _make_seq315_lovely_wink_picker_view(ts=1797908412.3)
+    v2 = _make_seq315_lovely_wink_picker_view(ts=1797908413.9)
+
+    st_cancelled = _make_seq315_state(include_cancel=True)
+    saved = st_cancelled.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{st_cancelled.run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    resumed = produce.ProduceState(
+        "resumed",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    produce._restore_training_menu(tmp_path, resumed, st_cancelled.run_id, (v1, v2))
+    assert resumed.tokubetsu_target_card == "ラブリーウインク+"
+    assert resumed.tokubetsu_selected_slot == [2, 7]
+    assert resumed.tokubetsu_target_option is None
+    assert resumed.tokubetsu_pending_variant is None
+    assert resumed.tokubetsu_pending_cost is None
+
+    # Negative: plain [select_custom_card, tap_customize] without cancelled preview still rejects primary 実行する.
+    st_plain = _make_seq315_state(include_cancel=False)
+    st_plain.run_id = "20261222-025700-plain"
+    st_plain.campaign_origin = st_plain.run_id
+    saved_plain = st_plain.to_dict()
+    saved_plain["status"] = "stopped"
+    (runs_dir / f"{st_plain.run_id}.json").write_text(json.dumps(saved_plain, ensure_ascii=False))
+
+    resumed_plain = produce.ProduceState(
+        "resumed-plain",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    with pytest.raises(ValueError, match="unexpected training execution state"):
+        produce._restore_training_menu(tmp_path, resumed_plain, st_plain.run_id, (v1, v2))

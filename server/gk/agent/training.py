@@ -21,6 +21,8 @@ _MUTATING_CONSULT_KINDS = frozenset({
     "confirm_buy",
     "confirm_delete",
     "confirm_change",
+    "cancel_superseded_training",
+    "cancel_unprovable_training",
 })
 _DECLINED_PICKER_REASONS = frozenset({
     "no further positive training effect",
@@ -59,6 +61,14 @@ def _training_eval_key(st, name: str, affordable: list[dict], deals: int) -> tup
     if term_ver > 0:
         from gk.agent import terminal
         effort = terminal.terminal_effort()
+    cancel_count = sum(
+        1
+        for ev in (*getattr(st, "prior_history", ()), *getattr(st, "history", ()))
+        if isinstance(ev, dict)
+        and ev.get("week") == st.week
+        and ((ev.get("recommendation") or {}).get("best") or {}).get("kind")
+        in ("cancel_superseded_training", "cancel_unprovable_training")
+    )
     return (
         getattr(st, "run_id", None),
         st.week,
@@ -67,6 +77,7 @@ def _training_eval_key(st, name: str, affordable: list[dict], deals: int) -> tup
         effort,
         int(deals),
         name,
+        cancel_count,
         state_cfg,
         tuple(st.deck),
         _canon_json(getattr(st, "stats", None) or {}),
@@ -313,13 +324,13 @@ def confirmed_copy(st, name):
                 and st.deck.count(name) == receipt.get("copies"))
 
 
-def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False):
+def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False, allow_fee: bool = False):
     from gk.agent import produce
 
     buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
     if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
             or (not allow_preview and any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements))
-            or any(re.fullmatch(r"[-−]\d+P?", norm(e.text)) for e in v.elements)):
+            or (not allow_fee and any(re.fullmatch(r"[-−]\d+P?", norm(e.text)) for e in v.elements))):
         return produce._training_wait(result, "await verified return to training list")
     result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
                                 "options": result["parsed"]["training"]["ranked"]}
@@ -706,11 +717,21 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     best = _rank_training_cached(st, name, affordable, audit, deals)
     if not best:
         fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))]
+        last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
+        ack = (last.get("recommendation") or {}).get("best") or {}
+        cancelled_preview_leave = bool(
+            ack.get("kind") in ("cancel_unprovable_training", "cancel_superseded_training")
+            and ack.get("target") == name
+            and last.get("week") == st.week
+            and last.get("p_points") == st.p_points
+            and len(previews) == 2
+            and execute[0].state == "primary"
+        )
         can_leave = (
             not v.dialog
             and st.tokubetsu_pending_variant is None
             and st.tokubetsu_pending_cost is None
-            and not fees
+            and (not fees or cancelled_preview_leave)
             and (not repeated or confirmed_copy(st, name))
         )
         if can_leave:
@@ -725,6 +746,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                         name,
                         reason,
                         allow_preview=(len(previews) == 2 and execute[0].state == "primary"),
+                        allow_fee=cancelled_preview_leave,
                     )
                 result["recommendation"] = {
                     "best": {"kind": "cancel_custom_picker", "target": name, "reason": reason},
@@ -821,11 +843,23 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                          and not st.tokubetsu_pending_variant and not st.tokubetsu_target_option
                          and ack.get("kind")=="ack_custom_receipt" and ack.get("target")==name
                          and ack.get("balance")==st.p_points and last.get("week")==st.week)
+        retained_after_cancel = bool(
+            not st.tokubetsu_pending_cost
+            and not st.tokubetsu_pending_variant
+            and not st.tokubetsu_target_option
+            and ack.get("kind") == "cancel_superseded_training"
+            and ack.get("target") == name
+            and ack.get("option") == step["option_label"]
+            and last.get("week") == st.week
+            and last.get("p_points") == st.p_points
+        )
 
-
-        if (len(previews) != 2 or (not automatic and (
-                fees != [step["cost"]] or st.tokubetsu_pending_cost != step["cost"]
-                or st.tokubetsu_pending_variant != step["record"] or st.tokubetsu_target_option != step["option_label"]))
+        if (len(previews) != 2
+                or (not automatic and fees != [step["cost"]])
+                or (not automatic and not retained_after_cancel and (
+                    st.tokubetsu_pending_cost != step["cost"]
+                    or st.tokubetsu_pending_variant != step["record"]
+                    or st.tokubetsu_target_option != step["option_label"]))
                 or resolve.card_key(previews[1].text).removesuffix("+") != name.removesuffix("+")
                 or tile_evidence(frame, previews[1]) != (True, False)
                 or not _changed_preview(v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1])):

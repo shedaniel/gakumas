@@ -12998,6 +12998,11 @@ def _restore_training_menu(data_dir, state, source, views):
         steps.append(raw_steps[idx])
         idx += 1
     chosen = len(steps) - 1
+    cancelled_preview = bool(
+        chosen == 1
+        and len(raw_steps) > len(steps)
+        and raw_steps[-1].get("kind") in ("cancel_unprovable_training", "cancel_superseded_training")
+    )
     sequence = ["select_custom_card", "tap_customize", "select_custom_option", "tap_customize_confirm"]
     if chosen < 0 or [step.get("kind") for step in steps] != (sequence + sequence[1:])[:len(steps)]:
         raise ValueError("interrupted training sequence")
@@ -13046,7 +13051,8 @@ def _restore_training_menu(data_dir, state, source, views):
             raise ValueError("training identity or available points changed")
         if chosen:
             run = [e for e in view.all("button") if _clean(e.text) == "実行する"]
-            if len(run) != 1 or run[0].state != ("dim" if chosen == 1 else "primary"):
+            allowed_states = ("dim", "primary") if cancelled_preview else (("dim",) if chosen == 1 else ("primary",))
+            if len(run) != 1 or run[0].state not in allowed_states:
                 raise ValueError("unexpected training execution state")
         elif not cs.customize_el or cs.customize_el.state != "primary" or cs.is_custom_picker:
             raise ValueError("unverified customize control")
