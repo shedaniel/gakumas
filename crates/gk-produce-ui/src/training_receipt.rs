@@ -129,6 +129,28 @@ fn is_kana(c: char) -> bool {
     ('\u{3040}'..='\u{30ff}').contains(&c)
 }
 
+/// Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
+/// for a blurred top-HUD P-balance token. Requires at least one real ASCII digit so
+/// pure letters (e.g. `"P"`, `"S"`, `"M"`) are never folded.
+fn fold_blurred_hud_digits(s: &str) -> Option<i32> {
+    if s.is_empty() || !s.is_ascii() || !s.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut buf = String::with_capacity(s.len());
+    for b in s.bytes() {
+        let ch = match b {
+            b'0'..=b'9' => b as char,
+            b'S' => '5',
+            b'O' => '0',
+            b'I' | b'l' => '1',
+            b'B' => '8',
+            _ => return None,
+        };
+        buf.push(ch);
+    }
+    buf.parse::<i32>().ok().filter(|&n| n >= 0)
+}
+
 /// Match every nondecorative element against the quoted transaction. The sole
 /// action is the enabled control next to Cancel, never the price description.
 pub(crate) fn verified(
@@ -314,6 +336,24 @@ pub(crate) fn verified(
     else {
         return false;
     };
+    // Fold classic digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`) ONLY for
+    // a blurred top-center HUD balance token strictly above `header` (`0.28..=0.72`)
+    // when the folded value equals `quote.balance`. Any conflicting token (e.g. `S40`)
+    // stays in `effects` and is rejected.
+    let header_top = header.box_or_default()[1];
+    let mut remaining_effects = Vec::with_capacity(effects.len());
+    for (item, text) in effects {
+        let [_, y, _, h] = item.box_or_default();
+        if y + h < header_top
+            && (0.28..=0.72).contains(&item.centre()[0])
+            && fold_blurred_hud_digits(&text) == Some(quote.balance)
+        {
+            nums.push((item, quote.balance));
+        } else {
+            remaining_effects.push((item, text));
+        }
+    }
+    effects = remaining_effects;
     let (mut opt_frags, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|(item, _)| {
         let cy = item.centre()[1];
         cy > payment.centre()[1] && cy < result.centre()[1]
@@ -380,8 +420,9 @@ pub(crate) fn verified(
         )
     };
     // Filter card-artwork stat badges anchored inside the upper half (or overlapping
-    // the top-left corner) of the card tile while keeping the bottom-right cost zone
-    // strictly validated as zero_tile.
+    // the top-left corner) of the card tile, plus at most one non-zero bottom-right
+    // card cost glyph that strictly matches `variant`'s stamina/resource cost (when
+    // `quote.zero_tile` is not in use).
     let [tx, ty, tw, th] = tile.box_or_default();
     let in_tile_stat_badge = |item: &SceneItem| {
         if item.kind != "text" || item.text == "0" {
@@ -405,11 +446,40 @@ pub(crate) fn verified(
             && h < th * 0.45;
         inside || top_left_corner
     };
+    let matches_variant_cost = |n: i32| {
+        n > 0
+            && (variant.stamina == Some(n)
+                || variant.force_stamina == Some(n)
+                || matches!(&variant.cost, Some((_, c)) if *c == n))
+    };
+    let mut tile_cost_glyph_seen = false;
+    let mut in_tile_cost_badge = |item: &SceneItem, n: i32| {
+        if tile_cost_glyph_seen
+            || quote.zero_tile.is_some()
+            || item.kind != "text"
+            || !matches_variant_cost(n)
+        {
+            return false;
+        }
+        let [x, y, w, h] = item.box_or_default();
+        let in_cost_corner = x > tx + tw * 0.65
+            && y > ty + th * 0.65
+            && x + w <= tx + tw
+            && y + h <= ty + th
+            && (0.04..0.25).contains(&(w / tw))
+            && (0.06..0.28).contains(&(h / th));
+        if in_cost_corner {
+            tile_cost_glyph_seen = true;
+            true
+        } else {
+            false
+        }
+    };
     // Locate the transaction row by its arrow, or by two horizontally adjacent
     // same-row numeric buttons when OCR drops the thin `→` glyph.
     let filtered_nums: Vec<_> = nums
         .into_iter()
-        .filter(|(item, _)| !in_tile_stat_badge(item))
+        .filter(|&(item, n)| !in_tile_stat_badge(item) && !in_tile_cost_badge(item, n))
         .collect();
     let (mut balances, mut other): (Vec<_>, Vec<_>) = if let Some(arrow) = arrow_field {
         filtered_nums

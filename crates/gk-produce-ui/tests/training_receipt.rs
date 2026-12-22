@@ -2064,3 +2064,135 @@ fn inline_kana_button_on_wrapped_effect_tail_is_verified_strictly() {
         );
     }
 }
+
+#[test]
+fn w17_tebyoshi_blurred_hud_s30_and_tile_stamina_cost_verified_strictly() {
+    let cat = catalog();
+    let name = "手拍子+";
+    let entry = cat.get(name).unwrap();
+    let quote = TrainingDebit {
+        name: name.into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![1, 0, 0],
+        option: "好印象分パラメータ+".into(),
+        balance: 530,
+        cost: 40,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+
+    // Exact live Run #3 W17 seq=3321 (`20261222-032410-初-legend-葛城リーリヤ_白線_/events.jsonl`,
+    // post-`receipt_lines` view): blurred top-center P-balance `530` OCR'd as `'S30'`,
+    // `530 → 490` as two adjacent buttons without `→`, and bottom-right card stamina cost `'5'`.
+    let items = vec![
+        SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "好印象分パラメータ+", [0.3796, 0.2708, 0.237, 0.0406]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "530", [0.0741, 0.6604, 0.4852, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "490", [0.5593, 0.6604, 0.3667, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4574, 0.0531, 0.137, 0.0271]),
+        SceneItem::with_box("text", "P", [0.413, 0.0938, 0.0259, 0.0146]),
+        SceneItem::with_box("text", "S30", [0.5056, 0.0844, 0.1019, 0.0302]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8204, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "手拍子+", [0.287, 0.399, 0.1611, 0.0333]),
+        SceneItem::with_box(
+            "text",
+            "好印象の235%分パラメータ上昇",
+            [0.4185, 0.4281, 0.4815, 0.0271],
+        ),
+        SceneItem::with_box("text", "5", [0.237, 0.4896, 0.0259, 0.0135]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2963, 0.4854, 0.2259, 0.025]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.1852, 0.8083, 0.6296, 0.026],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "手拍子", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+
+    // Positive: exact seq=3321 allows.
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Positive: other classic confusables for 530 (e.g. `53O`, `S3O`) in the top-center HUD band also allow.
+    for hud_tok in ["53O", "S3O", "530"] {
+        let mut ok_hud = items.clone();
+        ok_hud
+            .iter_mut()
+            .find(|i| i.text == "S30")
+            .unwrap()
+            .text = hud_tok.into();
+        assert!(
+            check_training_tap(&ok_hud, "実行する", &r, &cat, &quote).allowed,
+            "hud_tok={hud_tok}"
+        );
+    }
+
+    // Negative 1: conflicting blurred or numeric top-HUD balances (`S40`, `630`, `53I`, `B30`, `S`) must be rejected.
+    for bad_hud in ["S40", "630", "53I", "B30", "S", "SOO"] {
+        let mut bad = items.clone();
+        bad.iter_mut()
+            .find(|i| i.text == "S30")
+            .unwrap()
+            .text = bad_hud.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "bad_hud={bad_hud}"
+        );
+    }
+
+    // Negative 2: moving `'S30'` outside the top-center HUD band (x < 0.28, x > 0.72, or below header) must be rejected.
+    for bad_box in [
+        [0.10, 0.0844, 0.1019, 0.0302],
+        [0.75, 0.0844, 0.1019, 0.0302],
+        [0.5056, 0.20, 0.1019, 0.0302],
+    ] {
+        let mut moved = items.clone();
+        moved
+            .iter_mut()
+            .find(|i| i.text == "S30")
+            .unwrap()
+            .box_xywh = Some(bad_box);
+        assert!(!check_training_tap(&moved, "実行する", &r, &cat, &quote).allowed);
+    }
+
+    // Negative 3: modal balance/cost/projection/effect mismatches must stay strictly rejected.
+    for (from, to) in [
+        ("530", "S30"),
+        ("530", "520"),
+        ("490", "480"),
+        ("40", "50"),
+        ("-40", "-50"),
+        ("好印象の235%分パラメータ上昇", "好印象の270%分パラメータ上昇"),
+        ("5", "4"),
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "{from} -> {to}"
+        );
+    }
+}
