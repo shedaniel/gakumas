@@ -297,6 +297,137 @@ def test_restore_training_menu_accepts_unmaxed_grid_after_cancel_picker(tmp_path
     assert resumed.tokubetsu_target_card is None
 
 
+def test_restore_training_menu_accepts_unselected_grid_with_nonzero_count(tmp_path):
+    """Resuming onto an unselected 特別指導 card grid succeeds for tokubetsu_customize_count > 0
+    when the remaining count matches, and fails closed on count/modal/state mismatch."""
+    run_id = "20261222-042754-test-unselected"
+    st = _make_state(customized=True, with_cancel_history=False)
+    st.run_id = run_id
+    st.campaign_origin = run_id
+    st.dry_run = False
+    st.p_points = 490
+    st.tokubetsu_customize_count = 1
+    st.history = [
+        {
+            "ts": 10.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "ts": 11.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "ts": 20.0,
+            "week": 9,
+            "screen": "consult",
+            "p_points": 490,
+            "dry_run": False,
+            "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "楽観的+", "cost": 40, "balance": 490}},
+            "planned_tap": {"label": "楽観的+をカスタマイズしました", "point": [0.44, 0.77]},
+        },
+        {
+            "ts": 30.0,
+            "week": 9,
+            "screen": "lobby",
+            "dry_run": False,
+            "planned_tap": {"label": "プロデュース中 9週目", "point": [0.44, 0.79]},
+        },
+        {
+            "ts": 31.0,
+            "week": 9,
+            "screen": "setup_modal",
+            "dry_run": False,
+            "planned_tap": {"label": "再開する", "point": [0.70, 0.91]},
+        },
+    ]
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    saved = st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    def unselected_grid(
+        ts: float,
+        *,
+        remaining_text: str = "カスタマイズ可能スキルカード あと1枚",
+        p_text: str = "490",
+        customize_state: str = "dim",
+        extra_elements: list[dict] | None = None,
+    ):
+        els = [
+            {"kind": "button", "box": [0.04, 0.02, 0.22, 0.09], "text": "特別指導", "state": "secondary"},
+            {"kind": "text", "box": [0.40, 0.07, 0.19, 0.03], "text": p_text},
+            {"kind": "text", "box": [0.11, 0.29, 0.78, 0.02], "text": "カスタマイズするスキルカードを1つ選んでください"},
+            {"kind": "tile", "box": [0.10, 0.35, 0.20, 0.14], "text": "スポットライト+", "tile_class": "card", "state": "primary"},
+            {"kind": "text", "box": [0.24, 0.78, 0.52, 0.02], "text": remaining_text},
+            {"kind": "button", "box": [0.32, 0.82, 0.35, 0.06], "text": "カスタマイズ", "state": customize_state},
+            {"kind": "button", "box": [0.72, 0.90, 0.20, 0.06], "text": "×終了", "state": "secondary"},
+        ]
+        if extra_elements:
+            els.extend(extra_elements)
+        return produce._as_view({"ts": ts, "elements": els})
+
+    def fresh_state(name: str) -> produce.ProduceState:
+        s = produce.ProduceState(
+            name,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+        )
+        s.tokubetsu_target_card = "stale"
+        s.tokubetsu_selected_slot = [1, 2]
+        s.tokubetsu_target_option = "stale_opt"
+        s.tokubetsu_pending_variant = {"effects": []}
+        s.tokubetsu_pending_cost = 40
+        return s
+
+    resumed = fresh_state("resumed-ok")
+    produce._restore_training_menu(tmp_path, resumed, run_id, (unselected_grid(100.0), unselected_grid(101.0)))
+    assert resumed.tokubetsu_customize_count == 1
+    assert resumed.tokubetsu_target_card is None
+    assert resumed.tokubetsu_selected_slot is None
+    assert resumed.tokubetsu_target_option is None
+    assert resumed.tokubetsu_pending_variant is None
+    assert resumed.tokubetsu_pending_cost is None
+
+    # Mismatch: HUD claims あと2枚 while state has tokubetsu_customize_count == 1 -> must fail closed.
+    with pytest.raises(ValueError):
+        produce._restore_training_menu(
+            tmp_path,
+            fresh_state("resumed-mismatch"),
+            run_id,
+            (
+                unselected_grid(100.0, remaining_text="カスタマイズ可能スキルカード あと2枚"),
+                unselected_grid(101.0, remaining_text="カスタマイズ可能スキルカード あと2枚"),
+            ),
+        )
+
+    # Active customize button or modal/menu present must still fail closed.
+    for tag, bad_kwargs in (
+        ("primary", {"customize_state": "primary"}),
+        ("points", {"p_text": "450"}),
+        ("menu", {"extra_elements": [{"kind": "text", "box": [0.35, 0.35, 0.30, 0.02], "text": "カスタマイズメニュー"}]}),
+        ("exit_confirm", {"extra_elements": [{"kind": "text", "box": [0.30, 0.35, 0.40, 0.03], "text": "特別指導終了確認"}]}),
+    ):
+        with pytest.raises(ValueError):
+            produce._restore_training_menu(
+                tmp_path,
+                fresh_state(f"resumed-{tag}"),
+                run_id,
+                (unselected_grid(100.0), unselected_grid(101.0, **bad_kwargs)),
+            )
+
+
 def test_training_rank_cache_reuses_grid_history_and_invalidates_on_state_change(monkeypatch):
     """`_rank_training_cached` losslessly reuses grid-screen training evaluations and invalidates on any change."""
     training.clear_rank_cache()

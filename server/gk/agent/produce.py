@@ -12892,26 +12892,34 @@ def _restore_training_menu(data_dir, state, source, views):
     ):
         _reconcile_unreceipted_training_after_reopen(data_dir, state, views[1])
     actions = [e for e in state.prior_history if e.get("planned_tap")]
-    if not state.tokubetsu_customize_count and not any(
-        e.get("screen") == "consult" and e.get("week") == state.week for e in actions
-    ):
+    if 0 <= state.tokubetsu_customize_count <= TOKUBETSU_MAX_PER_VISIT:
+        remaining = TOKUBETSU_MAX_PER_VISIT - state.tokubetsu_customize_count
         if all(
             not view.dialog
             and not inspect_produce_screen(view).danger.dangerous
             and not training_debit.present(view)
             and not training_debit.success(view)
-            and not any(_clean(e.text) in ("カスタマイズメニュー", "実行する") for e in view.elements)
+            and not any(
+                _clean(e.text) in ("カスタマイズメニュー", "実行する", "カスタマイズ実行確認", "特別指導終了確認")
+                for e in view.elements
+            )
             and (cs := parse_consult_screen(view)).is_tokubetsu_shido
             and not cs.is_custom_picker
             and not cs.is_customize_confirm
+            and not cs.is_exit_confirm
             and cs.p_points == state.p_points
             and cs.cards
             and cs.customize_el is not None
             and cs.customize_el.state == "dim"
             and {int(m[1]) for e in view.elements
-                 if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {TOKUBETSU_MAX_PER_VISIT}
+                 if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {remaining}
             for view in views
         ):
+            state.tokubetsu_target_card = None
+            state.tokubetsu_selected_slot = None
+            state.tokubetsu_target_option = None
+            state.tokubetsu_pending_variant = None
+            state.tokubetsu_pending_cost = None
             return
     recent = list(reversed(actions))
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
