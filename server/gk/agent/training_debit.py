@@ -139,6 +139,42 @@ def _measured_cost(view, state, step, frame):
     return training.zero_cost_glyph(frame,tiles[0])
 
 
+def _fold_blurred_hud_digits(text: str) -> int | None:
+    """Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
+    for a blurred top-HUD P-balance token. Requires at least one real ASCII digit so
+    pure letters (e.g. `"P"`, `"S"`, `"M"`) are never folded. Mirrors Rust
+    `training_receipt::fold_blurred_hud_digits`."""
+    if not text or not text.isascii() or not any("0" <= c <= "9" for c in text):
+        return None
+    out = []
+    for c in text:
+        if "0" <= c <= "9":
+            out.append(c)
+        elif c == "S":
+            out.append("5")
+        elif c == "O":
+            out.append("0")
+        elif c in ("I", "l"):
+            out.append("1")
+        elif c == "B":
+            out.append("8")
+        else:
+            return None
+    val = int("".join(out))
+    return val if val >= 0 else None
+
+
+def _hud_balance_matches(el: El, expected: int) -> bool:
+    """True when an above-header HUD balance element matches `expected` verbatim,
+    or via blurred top-center HUD digit confusable folding."""
+    t = norm(el.text)
+    if t.isdigit():
+        return t == str(expected)
+    if el.kind == "text" and 0.28 <= el.centre[0] <= 0.72:
+        return _fold_blurred_hud_digits(t) == expected
+    return False
+
+
 def _above_header_balance_cands(view, header_el):
     """Elements strictly above `header_el` representing the blurred HUD balance."""
     cands = []
@@ -632,9 +668,12 @@ def verify(view, state, option, frame):
             in (f"-{cost}", f"-{cost}P", f"*{cost}", f"*{cost}P")
         )
     )
-    hud_balances = [norm(e.text) for e in _above_header_balance_cands(view, header)]
+    hud_cands = _above_header_balance_cands(view, header)
+    hud_ok = not hud_cands or (
+        len(hud_cands) == 1 and _hud_balance_matches(hud_cands[0], state.p_points)
+    )
     if (fees != [str(cost)] or not valid_projection
-            or (hud_balances and hud_balances != [str(state.p_points)])
+            or not hud_ok
             or [norm(from_el.text), norm(to_el.text)] != [str(state.p_points), str(state.p_points-cost)]):
         return None
     cancel = [e for e in view.all("button") if norm(e.text) in ("メキャンセル", "キャンセル", "Xキャンセル", "×キャンセル")
@@ -804,8 +843,14 @@ def _incomplete_debit(view, state=None):
         if title_el is None or execute_el is None or _balance_row(view, title_el, execute_el) is None:
             return True
     cands = _above_header_balance_cands(view, header_el)
-    if cands and not (len(cands) == 1 and norm(cands[0].text).isdigit()):
-        return True
+    if cands:
+        if len(cands) != 1:
+            return True
+        if state is not None:
+            if not _hud_balance_matches(cands[0], state.p_points):
+                return True
+        elif not norm(cands[0].text).isdigit():
+            return True
     return False
 
 
@@ -872,6 +917,7 @@ async def enrich_view(run, view, frame, state=None):
     if header_el is not None:
         cands = _above_header_balance_cands(view, header_el)
         if (len(cands) == 1 and cands[0].kind == "text" and not norm(cands[0].text).isdigit()
+                and not (state is not None and _hud_balance_matches(cands[0], state.p_points))
                 and re.search(r"\d", norm(cands[0].text)) and 1 <= len(norm(cands[0].text)) <= 6):
             target = cands[0]
             x, y, w, h = target.box
@@ -902,7 +948,7 @@ async def enrich_view(run, view, frame, state=None):
                         for e in (out.get("elements") or [])
                         if norm(e.get("text") or "").isdigit()
                     ]
-                    if len(hits) == 1:
+                    if len(hits) == 1 and (state is None or hits[0] == str(state.p_points)):
                         view = replace(
                             view,
                             elements=[replace(e, text=hits[0]) if e is target else e for e in view.elements],

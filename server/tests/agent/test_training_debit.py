@@ -2116,3 +2116,142 @@ def test_w9_omoidashiwarai_receipt_and_superseded_continue_review(monkeypatch):
         st.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+
+def test_w17_tebyoshi_lv2_seq76_blurred_hud_wrap_and_enrich_guard(monkeypatch):
+    """Run #3 W17 regression (seq 63/76): `手拍子+ 好印象分パラメータ+ Lv2` (`40P`, `350 -> 310`)
+    with wrapped option pill, wrapped effect line, arrowless balance row, and blurred HUD `3S0`
+    verifies in both Python and Rust, resists wrong 2x OCR digits in `enrich_view`, and rejects
+    every card/option/cost/balance/effect/HUD mutation."""
+    import numpy as np
+    from gk.agent import produce_guard, training
+
+    st = p.ProduceState(
+        run_id="w17-tebyoshi-lv2",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=350,
+        deck=["手拍子+", "みんな大好き+", "止められない想い+", "ラブリーウインク+"],
+    )
+    st.campaign_origin = "w17-tebyoshi-lv2"
+    st.final_visit_confirmed = True
+    st.tokubetsu_target_card = "手拍子+"
+    st.tokubetsu_selected_slot = [2, 6]
+    # State after Lv1 + 好印象追加 (`pick_counts = [1, 0, 1]`), now quoting Lv2 (`[2, 0, 1]`).
+    lv1_plus_add = {
+        "effects": [
+            {"kind": "value", "line": "好印象の200%分パラメータ上昇", "to": "好印象の235%分パラメータ上昇"},
+            {"kind": "add", "to": "好印象+2", "after": "好印象の235%分パラメータ上昇"},
+        ],
+        "source": "master",
+        "picks": ["好印象分パラメータ+ Lv1 + 好印象追加"],
+        "pick_counts": [1, 0, 1],
+    }
+    st.custom_cards["手拍子+"] = dict(lv1_plus_add)
+    st.custom_card_slots["手拍子+"] = [2, 6]
+    st.custom_receipts["手拍子+"] = {"variant": dict(lv1_plus_add), "slot": [2, 6], "copies": 1}
+    st.tokubetsu_customize_count = 2
+
+    step = next(
+        s for s in p._training_steps("手拍子+", st)
+        if s["option_label"] == "好印象分パラメータ+"
+    )
+    assert step["cost"] == 40
+    assert step["record"]["pick_counts"] == [2, 0, 1]
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    def make_elements(hud_text: str):
+        return [
+            {"kind": "button", "state": "secondary", "text": "-40", "box": [0.0556, 0.0344, 0.3963, 0.099]},
+            {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.037, 0.1417, 0.7667, 0.049]},
+            {"kind": "text", "text": "好印象分パラメー", "box": [0.3796, 0.2708, 0.237, 0.025]},
+            {"kind": "text", "text": "タ+", "box": [0.4685, 0.2885, 0.0648, 0.0229]},
+            {"kind": "text", "text": "40", "box": [0.4889, 0.3167, 0.0593, 0.025]},
+            {"kind": "button", "state": "secondary", "text": "350", "box": [0.0741, 0.6604, 0.4852, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "310", "box": [0.5593, 0.6604, 0.3667, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0625]},
+            {"kind": "button", "state": "primary", "text": "実行する", "box": [0.5222, 0.8771, 0.3519, 0.0583]},
+            {"kind": "text", "text": "45/45", "box": [0.4481, 0.0646, 0.1481, 0.025]},
+            {"kind": "text", "text": hud_text, "box": [0.5019, 0.0948, 0.1056, 0.0302]},
+            {"kind": "text", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.0852, 0.2188, 0.8204, 0.0208]},
+            {"kind": "text", "text": "実行後", "box": [0.0759, 0.3573, 0.1204, 0.0302]},
+            {"kind": "text", "text": "手拍子+", "box": [0.287, 0.4, 0.1593, 0.0323]},
+            {"kind": "text", "text": "好印象の270%分パラメータ上", "box": [0.4185, 0.4281, 0.4815, 0.0271]},
+            {"kind": "text", "text": "昇", "box": [0.2907, 0.4552, 0.05, 0.0281]},
+            {"kind": "text", "text": "好印象+2", "box": [0.3648, 0.4844, 0.2167, 0.0281]},
+            {"kind": "text", "text": "レッスン中1回", "box": [0.2963, 0.5135, 0.2278, 0.025]},
+            {"kind": "text", "text": "次回以降表示しない", "box": [0.3593, 0.7729, 0.3111, 0.0208]},
+            {"kind": "text", "text": "「メ二ュー>設定」からいつでも変更できます。", "box": [0.187, 0.8104, 0.6259, 0.0229]},
+            {"kind": "badge", "text": "", "box": [0.237, 0.45, 0.0204, 0.0115]},
+            {"kind": "tile", "class": "card", "text": "手拍子", "box": [0.0778, 0.4031, 0.2, 0.1125]},
+        ]
+
+    view_seq63 = p._as_view({"ts": 1797916422.14, "elements": make_elements("3S0")})
+    view_seq76 = p._as_view({"ts": 1797916428.55, "elements": make_elements("350")})
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+    monkeypatch.setattr(p, "_rank_training", lambda *_, **__: (step, 460.62))
+
+    # 1. Both seq 63 (`3S0`) and seq 76 (`350`) verify cleanly in Python and Rust.
+    levels = ",".join(map(str, step["record"]["pick_counts"]))
+    reason = f"confirm verified training at {step['cost']}P {st.tokubetsu_target_card} {step['option_label']} {levels}"
+    guard = produce_guard.ProduceGuard()
+    for view in (view_seq63, view_seq76):
+        assert not debit._incomplete_debit(view, st)
+        btn = debit.verify(view, st, step, object())
+        assert btn is not None and btn.text == "実行する"
+        st.training_execution = (view.ts, btn.centre, reason)
+        assert guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)["decision"] == "allow"
+
+    # 2. continue_review on seq 63 (`3S0`) -> seq 76 (`350`) authorizes cleanly even if 2x OCR
+    #    would return a bogus digit string (`380`), and plan() emits `confirm_customize`.
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    fake_run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        scene=lambda _pred, _msg: asyncio.sleep(0, result=view_seq76),
+        service=SimpleNamespace(reader=lambda _img: {"elements": [{"text": "380"}]}),
+    )
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", view_seq63.ts - 1.0, 350)
+    returned = asyncio.run(debit.continue_review(fake_run, st, view_seq63, 16))
+    assert returned.ts == view_seq76.ts
+    assert st.training_authorization is not None
+    rep = asyncio.run(debit.plan(fake_run, returned, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert rep["planned_tap"]["reason"] == reason
+
+    # 3. A non-foldable blurred HUD (`3?0`) where 2x OCR returns a wrong digit (`380`)
+    #    must stay incomplete and preserve `tokubetsu_pending_confirm` instead of burning proof.
+    view_garbled = p._as_view({"ts": 1797916422.50, "elements": make_elements("3?0")})
+    proof = ("tap_customize_confirm", view_garbled.ts - 1.0, 350)
+    st.tokubetsu_pending_confirm = proof
+    ret_garbled = asyncio.run(debit.continue_review(fake_run, st, view_garbled, 16))
+    assert ret_garbled.ts == view_garbled.ts
+    assert st.tokubetsu_pending_confirm == proof
+    assert st.training_authorization is None
+
+    # 4. Negative mutations: wrong HUD, off-center HUD, pure letter, wrong cost/balance/effect/card.
+    btn = debit.verify(view_seq76, st, step, object())
+    mutations = [
+        ("hud_wrong_fold", lambda els: [replace(e, text="S40") if e.kind == "text" and e.text == "350" else e for e in els]),
+        ("hud_wrong_digits", lambda els: [replace(e, text="340") if e.kind == "text" and e.text == "350" else e for e in els]),
+        ("hud_pure_letter", lambda els: [replace(e, text="S") if e.kind == "text" and e.text == "350" else e for e in els]),
+        ("hud_off_center", lambda els: [replace(e, text="3S0", box=(0.80, 0.0948, 0.1056, 0.0302)) if e.kind == "text" and e.text == "350" else e for e in els]),
+        ("wrong_cost", lambda els: [replace(e, text="50") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_balance", lambda els: [replace(e, text="300") if e.kind == "button" and e.text == "310" else e for e in els]),
+        ("wrong_effect_pct", lambda els: [replace(e, text="好印象の260%分パラメータ上") if e.text == "好印象の270%分パラメータ上" else e for e in els]),
+        ("wrong_effect_add", lambda els: [replace(e, text="好印象+3") if e.text == "好印象+2" else e for e in els]),
+        ("wrong_card", lambda els: [replace(e, text="楽観的") if e.tile_class == "card" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view_seq76, elements=mut(view_seq76.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
