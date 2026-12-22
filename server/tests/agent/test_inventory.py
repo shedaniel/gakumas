@@ -383,3 +383,98 @@ def test_scrape_supports_interrupted_preserves_supports_json(tmp_path, monkeypat
     assert json.loads((root / "supports.json").read_text()) == good
     assert (root / "supports.partial.json").exists()
     assert json.loads((root / "supports.partial.json").read_text())["supports"] == []
+
+
+def _memory_detail_scene(ts: float = 20.0, *, with_back: bool = True, with_dialog: bool = False) -> dict:
+    """Memory detail page (#903 Agitato SS) with メモリー合成/変換 pills at y_center=324.48 px."""
+    els = [
+        {"kind": "text", "box": [0.05, 0.02, 0.28, 0.03], "text": "メモリー詳細"},
+        {"kind": "button", "box": [0.0, 0.302, 0.276, 0.072], "text": "メモリー合成"},
+        {"kind": "button", "box": [0.622, 0.302, 0.378, 0.072], "text": "メモリー変換"},
+        {"kind": "text", "box": [0.18, 0.41, 0.20, 0.025], "text": "Agitato"},
+        {"kind": "text", "box": [0.18, 0.435, 0.25, 0.03], "text": "葛城リーリヤ"},
+        {"kind": "button", "box": [0.15, 0.494, 0.34, 0.038], "text": "プロデュース"},
+        {"kind": "button", "box": [0.51, 0.494, 0.34, 0.038], "text": "コンテスト"},
+    ]
+    if with_back:
+        els.append({"kind": "icon", "box": _box_centred(213, 912, 42, 42), "text": "back"})
+    else:
+        els.append({"kind": "button", "box": [0.0352, 0.9219, 0.4407, 0.0583], "text": "<"})
+    if with_dialog:
+        els.extend([
+            {"kind": "dialog", "box": [0.08, 0.25, 0.84, 0.45], "text": "メモリー変換確認"},
+            {"kind": "button", "box": _box_centred(360, 620, 120, 44), "text": "決定"},
+        ])
+    return {"ts": ts, "elements": els}
+
+
+def test_memory_detail_chrome_mask_at_y_center_324_48_and_modal_blocked(tmp_path):
+    detail = _memory_detail_scene()
+    # Verify exact y_center = 324.48 px from the #903 failure
+    pills = [e for e in detail["elements"] if e["text"] in ("メモリー合成", "メモリー変換")]
+    assert len(pills) == 2
+    assert all(pytest.approx(inv._centre(e["box"])[1], abs=1e-6) == 324.48 for e in pills)
+
+    assert pg.classify_danger(detail).dangerous
+    masked = inv.mask_chrome(detail)
+    assert not any(e["text"] in ("メモリー合成", "メモリー変換") for e in masked["elements"])
+    assert not pg.classify_danger(masked).dangerous
+
+    # Tapping 合成/変換 remains forbidden even when masked
+    sc, taps = _fake_scraper([detail], tmp_path)
+    for bad in ("メモリー合成", "メモリー変換"):
+        with pytest.raises(inv.Blocked):
+            asyncio.run(sc.tap(detail, 100, 324.48, bad, f"try {bad}"))
+    assert taps == []
+
+    # When a dialog is open, mask_chrome must NOT strip anything and the modal stays blocked
+    dlg = _memory_detail_scene(with_dialog=True)
+    assert inv.mask_chrome(dlg) is dlg
+    assert pg.classify_danger(inv.mask_chrome(dlg)).dangerous
+    with pytest.raises(pg.GuardBlocked):
+        pg.check_tap(inv.mask_chrome(dlg), "決定", "confirm convert")
+
+
+def test_open_idol_tab_starting_from_memory_detail_backs_out_to_idol_tab(tmp_path):
+    detail = _memory_detail_scene(1.0, with_back=True)
+    base_list = scene("memory-list")
+    mem_list = {
+        **base_list,
+        "ts": 2.0,
+        "elements": base_list["elements"] + [
+            {"kind": "icon", "box": _box_centred(213, 912, 42, 42), "text": "back"},
+        ],
+    }
+    idol = _live_idol_tab_scene(3.0)
+    assert inv.is_memory_detail(detail)
+    assert not inv.is_memory_detail(mem_list)
+    assert not inv.is_memory_detail(_home_scene())
+
+    sc, taps = _fake_scraper([detail, mem_list, idol], tmp_path)
+    out = asyncio.run(sc.open_idol_tab(inv.memory_button))
+    assert out is idol
+    assert taps == [
+        ("back", "back from memory detail to list"),
+        ("back", "back from list to the アイドル tab"),
+    ]
+    assert inv.memory_button(out) is not None
+
+
+def test_open_idol_tab_starting_from_memory_detail_without_back_icon_uses_home_pill(tmp_path, monkeypatch):
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    detail = _memory_detail_scene(1.0, with_back=False)
+    home = _home_scene(2.0, idol_label="イドル")
+    idol = _live_idol_tab_scene(3.0)
+    # initial read (detail) -> go_home read (detail, taps nav pill home) -> go_home read (home)
+    # -> open_idol_tab read (home, taps イドル) -> read (idol)
+    sc, taps = _fake_scraper([detail, detail, home, home, idol], tmp_path)
+    out = asyncio.run(sc.open_idol_tab(inv.memory_button))
+    assert out is idol
+    assert taps == [
+        ("home", "back to home (nav pill anchor)"),
+        ("イドル", "open the アイドル tab"),
+    ]
+    assert inv.memory_button(out) is not None

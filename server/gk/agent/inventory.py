@@ -56,7 +56,7 @@ FORBIDDEN_TAPS = ("強化", "上限解放", "限界突破", "特訓", "レベル
 # only with no dialog open; tapping them stays forbidden.
 _CONVERT = ("変換", "变换", "変换", "変換", "合成")
 CHROME = (((380, 530, 795, 850), _CONVERT),  # memory list: メモリー変換, bottom right
-          ((0, 540, 325, 395), _CONVERT),  # memory page: the pill row (メモリー合成 is not always there)
+          ((0, 540, 305, 395), _CONVERT),  # memory page: the pill row (メモリー合成 is not always there)
           ((410, 510, 815, 885), ("ガシャ",)))  # the bottom bar's ガシャ tab label
 SUPPORT_CONVERT_BOX = (15, 165, 690, 790)  # support list: サポート変換, bottom left (y ~ 710–770)
 SUPPORT_GRID_BOX = (30, 510, 340, 740)  # support list grid: passive 上限解放可能 tile badges
@@ -825,6 +825,17 @@ def is_idol_tab(scene: dict) -> bool:
             and bool(support_card_button(scene) or memory_button(scene)))
 
 
+def is_memory_detail(scene: dict) -> bool:
+    """True when `scene` is a memory detail page (no dialog, not home, no 詳細を見る)."""
+    v = View.parse(scene)
+    if v.dialog or v.is_home or find_el(scene, "詳細を見る"):
+        return False
+    return bool(find_el(scene, "メモリー詳細")
+                or (find_el(scene, "プロデュース", (440, 580))
+                    and (find_el(scene, "ステ", (440, 580)) or find_el(scene, "コンテスト", (440, 580))))
+                or find_el(scene, "履歴", (380, 480)))
+
+
 @dataclass
 class Scraper:
     r: Run
@@ -912,7 +923,7 @@ class Scraper:
                                     if e.get("kind") == "icon" and e.get("text") == "back"
                                     and _centre(e["box"])[1] > 800), None):
                 await self.tap_el(s, back_icon, "back from sub-screen")
-            elif self.find_el(s, "詳細を見る") or self.find_el(s, "履歴"):  # this scrape's own sub-screens
+            elif self.find_el(s, "詳細を見る") or self.find_el(s, "履歴") or is_memory_detail(s):  # this scrape's own sub-screens
                 pill = next((e for e in s.get("elements", [])
                              if e.get("kind") == "button" and _px(e["box"])[1] > 850
                              and _px(e["box"])[0] < 80 and _px(e["box"])[2] > 120), None)
@@ -934,15 +945,22 @@ class Scraper:
         s = await self.read(what="home", allow_dialog=True)
         if ready(s):
             return s
-        if not View.parse(s).dialog and self.find_el(s, "詳細を見る"):
+        for _ in range(3):
+            if View.parse(s).dialog:
+                break
+            on_detail = is_memory_detail(s)
+            if not on_detail and not self.find_el(s, "詳細を見る"):
+                break
             back = next((e for e in s.get("elements", [])
                          if e.get("kind") == "icon" and e.get("text") == "back"
                          and _centre(e["box"])[1] > 800), None)
-            if back:
-                await self.tap_el(s, back, "back from list to the アイドル tab")
-                s = await self.read(what="the アイドル tab", allow_dialog=True)
-                if ready(s):
-                    return s
+            if not back:
+                break
+            why = "back from memory detail to list" if on_detail else "back from list to the アイドル tab"
+            await self.tap_el(s, back, why)
+            s = await self.read(what="the アイドル tab", allow_dialog=True)
+            if ready(s):
+                return s
         if not is_idol_tab(s):
             await self.go_home()
             s = await self.read(what="home")
