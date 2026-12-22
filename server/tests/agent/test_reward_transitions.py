@@ -4030,3 +4030,146 @@ def test_w17_consult_tall_card_reveal_occluded_controls_and_resume_20261222_0110
     assert "reached max_steps=2" in out
     assert [t[0] for t in r.taps] == ["キセキの魔法", "終了"]
     assert seen_states[0] == ([[6, 4]], 1, 160)
+
+
+def test_w1_jugyo_card_popup_icon_title_banner_dismiss_and_resume_20261222_020756(tmp_path):
+    """Exact Run #3 W1 `授業` `私がスター` `card_popup` (`seq=508`, plus `seq=502`/`505` hyphen OCR)
+    where the floating card's title strip is classified as `icon` instead of `text`/`button` must
+    plan a dismiss tap on the detected primary banner, pass `ProduceGuard.check_tap`, preserve all
+    modal/action/dialog safety guards, and recover cleanly on `resume_campaign`."""
+    from gk.agent import campaign_state
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _seq_508_view(ts: float = 1797905498.8003368, *, banner_text: str = "私がスター") -> p.View:
+        return p.View(
+            [
+                _el("button", "授業 三", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("icon", "私がスター", (0.4093, 0.5396, 0.1722, 0.1094)),
+                _el("button", banner_text, (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("text", "40/45", (0.4537, 0.05, 0.1444, 0.0292)),
+                _el("text", "80", (0.5389, 0.0833, 0.0722, 0.0292)),
+                _el("text", "好印象消費2", (0.1815, 0.7135, 0.1981, 0.025)),
+                _el("text", "ターン追加+1", (0.1907, 0.7396, 0.2778, 0.0281)),
+                _el("text", "スド使用数追加+1", (0.1907, 0.7698, 0.4759, 0.024)),
+                _el("text", "重複不可レッスン中1回", (0.1167, 0.799, 0.3722, 0.024)),
+                _el("tile", "私がスター", (0.3407, 0.4177, 0.3185, 0.2021), tile_class="card"),
+            ],
+            ts=ts,
+        )
+
+    seq_508 = _seq_508_view()
+    info = p.inspect_produce_screen(seq_508)
+    assert info.kind == "popup_reward"
+    assert "card_popup" in info.cues
+    assert info.acquired_card == "私がスター"
+
+    offer_deck = ["笑顔の基本", "手拍子+", "オトメゴコロ+"]
+    prior_confirm = {
+        "ts": 1797905494.0,
+        "step": 84,
+        "week": 1,
+        "screen": "card_pick",
+        "recommendation": {"pick": "私がスター", "action": "confirm_card"},
+        "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547], "reason": "confirm selected skill card (私がスター)"},
+        "offer_deck": offer_deck,
+    }
+    st = p.ProduceState(
+        run_id="20261222-020756-初-legend-葛城リーリヤ_白線_",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=1,
+        p_points=80,
+        deck=[*offer_deck, "私がスター"],
+        campaign_origin="20261222-020756-初-legend-葛城リーリヤ_白線_",
+        history=[deepcopy(prior_confirm)],
+    )
+
+    rep = p.scout_scene(seq_508, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["card_popup"],
+        "acquired_card": "私がスター",
+        "receipt_only": True,
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "私がスター"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert st.deck.count("私がスター") == 1
+
+    guard = ProduceGuard()
+    check = guard.check_tap(seq_508, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert check["decision"] == "allow"
+
+    # OCR prolonged-sound hyphen (`私がスタ-`) on the banner (`seq=502`) also matches cleanly.
+    seq_502 = _seq_508_view(ts=1797905496.636604, banner_text="私がスタ-")
+    rep_502 = p.scout_scene(seq_502, st)
+    assert rep_502["planned_tap"] is not None
+    assert rep_502["planned_tap"]["label"] == "私がスタ-"
+    assert guard.check_tap(seq_502, rep_502["planned_tap"]["label"], rep_502["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Modal/action/spend buttons or missing below-banner effects must still block the banner fallback.
+    for blocker_text in ("決定", "キャンセル", "受け取る", "選択", "交換する"):
+        blocked = p.View(
+            [*seq_508.elements, _el("button", blocker_text, (0.35, 0.88, 0.30, 0.05), "secondary")],
+            ts=seq_508.ts,
+        )
+        assert p._reward_line(blocked, rep) is None
+    no_effects = p.View(
+        [e for e in seq_508.elements if e.centre[1] <= 0.70],
+        ts=seq_508.ts,
+    )
+    assert p._single_card_popup_match(no_effects, rep) is None
+
+    # Self-contained `resume_campaign` replay via `campaign_state.restore` + `produce_play`.
+    syn_root = tmp_path / "w1_card_popup_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261222-020756-初-legend-葛城リーリヤ_白線_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=1,
+        p_points=80,
+        deck=[*offer_deck, "私がスター"],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1797905276.50663,
+        updated_at=1797905500.5134766,
+        history=[deepcopy(prior_confirm)],
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    restored = p.ProduceState(
+        run_id="resume-check",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        dry_run=False,
+    )
+    campaign_state.restore(syn_root, restored, expected_id=syn_id)
+    rep_resumed = p.scout_scene(seq_508, restored)
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "私がスター"
+    assert restored.deck.count("私がスター") == 1
+    assert guard.check_tap(seq_508, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    r = FakeProduceRun(
+        [_seq_508_view(1797905505.0)],
+        args={
+            "idol": "葛城リーリヤ【白線】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["私がスター"]

@@ -5289,7 +5289,7 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
 
 def _matches_banner_title(observed: str, canonical: str) -> bool:
     """Match a reward banner title allowing a 1-2 char icon prefix or bounded OCR similarity."""
-    obs = _clean(observed)
+    obs = re.sub(r"(?<=[\u3040-\u30ff])[\-−]", "ー", _clean(observed))
     exp = _clean(canonical)
     if not obs or not exp:
         return False
@@ -5603,6 +5603,19 @@ def _single_card_popup_match(v: View, report: Mapping[str, Any]) -> tuple[El, st
             ]
         if len(titles) == 1 and banner_ok and _card_reveal_effects_match(v, primary[0], name):
             return titles[0], name
+        if (
+            not titles
+            and banner_ok
+            and tile_name is not None
+            and _clean(name).removesuffix("+") == _clean(tile_name).removesuffix("+")
+            and primary[0].centre[1] > tile.centre[1]
+            and not any(
+                _clean(e.text) in ("決定", "キャンセル", "受け取る", "選択", "交換", "交換する")
+                for e in v.elements
+            )
+            and _card_reveal_effects_match(v, primary[0], name, require_below_banner=True)
+        ):
+            return primary[0], name
     return None
 
 
