@@ -206,28 +206,40 @@ def restore_inventory(target, restored, latest):
     _seed_stat_filters(target, target.stats if "stats" in latest else None)
 
 
-def reconcile_opening(tracked, observed):
+def reconcile_opening(tracked, observed, *, complete: bool = False):
     """Preserve permanent upgrades and copy positions through opening-only reinforcement.
 
     The opening may reveal missing cards, but the positions are shuffled. A
     temporary + or a hidden N card must not replace a tracked copy. Consume
     exact matches before reconciling upgrade variants of the same base.
+
+    When `complete` is True (a verified complete opening battle deck scan),
+    tracked cards absent from `observed` (phantom cards) are dropped while
+    preserving tracked names and relative order for all kept cards.
+    When `complete` is False, any missing tracked card returns `list(tracked)`
+    unchanged.
     """
+    if not observed:
+        return list(tracked)
     remaining = Counter(resolve.card_key(name) for name in observed)
-    missing = []
-    for name in tracked:
+    kept = [False] * len(tracked)
+    unmatched = []
+    for i, name in enumerate(tracked):
         key = resolve.card_key(name)
         if remaining[key]:
             remaining[key] -= 1
+            kept[i] = True
         else:
-            missing.append(key)
-    for key in missing:
+            unmatched.append((i, key))
+    for i, key in unmatched:
         other = key[:-1] if key.endswith("+") else key + "+"
-        if not remaining[other]:
+        if remaining[other]:
+            remaining[other] -= 1
+            kept[i] = True
+        elif not complete:
             # The opening is filtered or disagrees with a confirmed acquisition.
             return list(tracked)
-        remaining[other] -= 1
-    merged = list(tracked)
+    merged = [name for name, keep in zip(tracked, kept) if keep]
     for name in observed:
         key = resolve.card_key(name)
         if remaining[key]:

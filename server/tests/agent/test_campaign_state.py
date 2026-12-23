@@ -773,3 +773,211 @@ def test_explicit_resume_with_blank_idol_still_rejects_mismatched_lineage_idol(t
         cs.restore(tmp_path, target, expected_id="second")
     assert target.to_dict() == initial
 
+
+def test_reconcile_opening_complete_drops_phantom_and_preserves_customs(monkeypatch):
+    # Direct reconcile_opening(..., complete=True): drops absent phantom card while
+    # preserving tracked order, permanent upgrade status, and adding genuinely new cards.
+    tracked = ["至高のエンタメ+", "楽観的", "楽観的+", "アドリブ", "眠気"]
+    observed = ["眠気", "楽観的+", "至高のエンタメ", "楽観的+", "天真爛漫"]
+    assert cs.reconcile_opening(tracked, observed, complete=True) == [
+        "至高のエンタメ+", "楽観的", "楽観的+", "眠気", "天真爛漫",
+    ]
+    # Exact matches take priority over upgrade variants when dropping an excess copy.
+    assert cs.reconcile_opening(["楽観的", "楽観的+", "アドリブ", "眠気"], ["楽観的+", "眠気"], complete=True) == [
+        "楽観的+", "眠気",
+    ]
+    # Empty observed list never wipes tracked deck even if complete=True.
+    assert cs.reconcile_opening(tracked, [], complete=True) == tracked
+
+    # End-to-end battle handoff preserves custom_cards / slots / receipts on all kept cards.
+    custom_v = {
+        "effects": [{"kind": "value", "line": "好調+3", "to": "好調+4"}],
+        "source": "master",
+        "picks": ["好調+"],
+        "pick_counts": [1, 0],
+    }
+    st = state(
+        "complete-handoff",
+        week=16,
+        deck=["至高のエンタメ+", "楽観的", "アドリブ", "眠気"],
+        custom_cards={"至高のエンタメ+": custom_v},
+        custom_card_slots={"至高のエンタメ+": [3, 5]},
+        custom_receipts={"至高のエンタメ+": {"variant": custom_v, "slot": [3, 5], "copies": 1}},
+    )
+
+    async def battle(run, *args, **kwargs):
+        run.battle_result = {
+            "deck": ["眠気", "楽観的+", "至高のエンタメ+"],
+            "deck_read": {
+                "opening": True,
+                "complete": True,
+                "source": "piles",
+                "turn_at_scan": 1,
+                "tab_count": 3,
+                "permanent_inventory": {"status": "verified_opening", "count": 3},
+            },
+            "read_deck_complete": True,
+        }
+        return "PERFECT"
+
+    monkeypatch.setattr(p.road, "play_battle", battle)
+    asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
+    assert st.deck == ["至高のエンタメ+", "楽観的", "眠気"]
+    assert st.custom_cards == {"至高のエンタメ+": custom_v}
+    assert st.custom_card_slots == {"至高のエンタメ+": [3, 5]}
+    assert st.custom_receipts == {"至高のエンタメ+": {"variant": custom_v, "slot": [3, 5], "copies": 1}}
+
+
+def test_reconcile_opening_incomplete_scan_refuses_to_drop_tracked_cards(monkeypatch):
+    tracked = ["至高のエンタメ+", "楽観的+", "アドリブ", "眠気"]
+    partial = ["至高のエンタメ+", "楽観的+", "眠気"]
+    assert cs.reconcile_opening(tracked, partial) == tracked
+    assert cs.reconcile_opening(tracked, partial, complete=False) == tracked
+
+    # Unverified or incomplete battle_result deck_read variants must never drop tracked cards.
+    cases = [
+        {"deck": partial, "deck_read": {"opening": True, "complete": False, "source": "piles"}, "read_deck_complete": False},
+        {"deck": partial, "deck_read": {"opening": True, "complete": False, "source": "piles"}, "read_deck_complete": True},
+        {"deck": partial, "deck_read": {"opening": False, "complete": True, "source": "piles"}, "read_deck_complete": True},
+        {"deck": partial, "deck_read": {"opening": True, "complete": True, "source": "tracked"}, "read_deck_complete": True},
+        {
+            "deck": partial,
+            "deck_read": {"opening": True, "complete": True, "source": "piles", "permanent_inventory": {"status": "unknown"}},
+            "read_deck_complete": True,
+        },
+        {
+            "deck": partial,
+            "deck_read": {"opening": True, "complete": True, "source": "piles", "tab_count": 4},
+            "read_deck_complete": True,
+        },
+    ]
+    for payload in cases:
+        st = state("incomplete-handoff", week=16, deck=list(tracked))
+
+        async def battle(run, *args, _payload=payload, **kwargs):
+            run.battle_result = dict(_payload)
+            return "PERFECT"
+
+        monkeypatch.setattr(p.road, "play_battle", battle)
+        asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
+        assert st.deck == tracked, payload
+
+
+def test_run6_w16_opening_deck_reconcile_drops_phantom_adlib_and_fixes_r_plus_count(monkeypatch):
+    from gk.exam import resolve, rulelang
+
+    tracked_w16 = [
+        "始まりの合図", "ステップの基本", "視線の基本", "思考の基本", "タイミングの基本",
+        "ステージングの基本", "眠気", "無自覚チャーム+", "楽観的+", "ひと呼吸",
+        "アドリブ", "トークタイム+", "スポットライト+", "立ち位置チェック", "コール＆レスポンス",
+        "スリリング+", "大胆不敵", "至高のエンタメ+", "魅惑のパフォーマンス+", "天真爛漫",
+        "国民的アイドル+", "最高傑作", "なりきりデビル+", "存在感+", "鳴り止まない拍手",
+        "気合十分！+", "眠気",
+    ]
+    trace_path = CONFIG.data / "road/traces/葛城リーリヤ【Agitato】-produce-lesson-1798017292.config.json"
+    if trace_path.exists():
+        cfg = json.loads(trace_path.read_text())
+        obs_deck = list(cfg["deck"])
+        deck_read = dict(cfg["deck_read"])
+    else:
+        obs_deck = [
+            "ステップの基本", "始まりの合図+", "タイミングの基本", "最高傑作", "魅惑のパフォーマンス+",
+            "コール&レスポンス", "至高のエンタメ+", "立ち位置チェック", "トークタイム+", "ステージングの基本",
+            "無自覚チャーム+", "国民的アイドル+", "鳴り止まない拍手", "天真爛漫", "なりきりデビル+",
+            "スポットライト+", "存在感+", "スリリング+", "大胆不敵", "楽観的+",
+            "ひと呼吸", "視線の基本", "思考の基本", "気合十分！+", "眠気",
+        ]
+        deck_read = {
+            "pages": 15,
+            "stop": "repeat",
+            "counts": {"手札": 3, "山札": 22, "捨札": 0, "除外": 0},
+            "observed": {"手札": 3, "山札": 22, "捨札": 0, "除外": 0},
+            "observed_count": 25,
+            "tab_count": 25,
+            "complete": True,
+            "source": "piles",
+            "turn_at_scan": 1,
+            "opening": True,
+            "permanent_inventory": {"status": "verified_opening", "count": 25},
+        }
+
+    db = rulelang.card_db()
+
+    def r_plus_count(deck):
+        count = 0
+        for name in deck:
+            key = resolve.card_key(name)
+            entry = db.get(key) or db.get(key.removesuffix("+")) or {}
+            if entry.get("rarity") in ("R", "SR", "SSR"):
+                count += 1
+        return count
+
+    # Before reconciliation, tracked deck has phantom アドリブ + phantom 2nd 眠気 -> 22 R+ after W16+W17 buys.
+    post_w16_w17_adds = ["魅惑の視線+", "準備運動+", "成就+"]
+    assert r_plus_count(tracked_w16 + post_w16_w17_adds) == 22
+
+    st = state("run6-w16", week=16, deck=list(tracked_w16))
+
+    async def battle(run, *args, **kwargs):
+        run.battle_result = {
+            "deck": list(obs_deck),
+            "deck_read": dict(deck_read),
+            "read_deck_complete": True,
+        }
+        return "PERFECT"
+
+    monkeypatch.setattr(p.road, "play_battle", battle)
+    asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
+
+    assert len(st.deck) == 25
+    assert "アドリブ" not in st.deck
+    assert st.deck.count("眠気") == 1
+    assert Counter(resolve.card_key(c).removesuffix("+") for c in st.deck) == Counter(
+        resolve.card_key(c).removesuffix("+") for c in obs_deck
+    )
+    assert r_plus_count(st.deck + post_w16_w17_adds) == 21
+
+
+def test_card_change_followup_card_popup_does_not_add_phantom_duplicate():
+    st = state(
+        "run6-w1-change",
+        week=1,
+        deck=["アドリブ", "ステップの基本", "視線の基本", "思考の基本", "タイミングの基本",
+              "ステージングの基本", "眠気", "無自覚チャーム", "楽観的", "ひと呼吸"],
+        history=[
+            {
+                "step": 93,
+                "screen": "popup_reward",
+                "week": 1,
+                "dry_run": False,
+                "recommendation": {
+                    "action": "dismiss_popup",
+                    "cues": ["にチェンジ"],
+                    "outgoing": "ステップの基本",
+                    "replacement": "アドリブ",
+                    "deck_count": 10,
+                },
+                "planned_tap": {"label": "ました", "point": [0.2241, 0.8036]},
+            }
+        ],
+    )
+    from gk.agent.scene import El
+    view = _view(
+        _el("button", "授業", 0.044, 0.029, 0.222, 0.092),
+        _el("button", "300 審査基準", 0.735, 0.029, 0.222, 0.092),
+        _el("button", "レッスン中1回", 0.102, 0.658, 0.294, 0.092),
+        _el("button", "アドリブ", 0.396, 0.658, 0.504, 0.092),
+        _el("text", "45/45", 0.446, 0.051, 0.154, 0.028),
+        _el("text", "100", 0.513, 0.082, 0.10, 0.031),
+        _el("text", "NEW", 0.10, 0.629, 0.107, 0.029),
+        _el("text", "アドリブ", 0.461, 0.621, 0.08, 0.027),
+        El(kind="tile", box=(0.344, 0.42, 0.317, 0.212), text="", tile_class="card"),
+    )
+    report = p.scout_scene(view, st)
+    assert report["screen"] == "popup_reward"
+    assert report["recommendation"]["acquired_card"] == "アドリブ"
+    assert report["recommendation"].get("receipt_only") is True
+    assert report["planned_tap"] is not None
+    assert st.deck.count("アドリブ") == 1
+    assert len(st.deck) == 10
+

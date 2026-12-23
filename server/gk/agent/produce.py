@@ -9278,8 +9278,33 @@ def scout_scene(
                     return False
             return False
 
+        def _is_card_change_receipt(name: str) -> bool:
+            key = resolve.card_key(name)
+            for ev in reversed([*st.prior_history, *st.history]):
+                if ev.get("week") != st.week or ev.get("dry_run"):
+                    return False
+                if ev.get("planned_tap"):
+                    ev_rec = ev.get("recommendation") or {}
+                    return (
+                        ev.get("screen") == "popup_reward"
+                        and ev_rec.get("action") == "dismiss_popup"
+                        and resolve.card_key(str(ev_rec.get("replacement") or "")) == key
+                        and st._deck_index(name) is not None
+                    )
+                if ev.get("screen") == "popup_reward":
+                    ev_rec = ev.get("recommendation") or {}
+                    if ev_rec.get("action") == "wait_reward_transition":
+                        continue
+                if ev.get("screen") not in ("popup_reward", "unknown"):
+                    return False
+            return False
+
         def _is_prompted_card_receipt(name: str) -> bool:
-            if legend_reward.is_receipt(st, name) or _is_buy_card_receipt(name):
+            if (
+                legend_reward.is_receipt(st, name)
+                or _is_buy_card_receipt(name)
+                or _is_card_change_receipt(name)
+            ):
                 return True
             prior = _last_reward_input(st) or {}
             rec = prior.get("recommendation") or {}
@@ -9327,6 +9352,7 @@ def scout_scene(
                 or state is None
                 or legend_reward.is_receipt(st, card_popup_name)
                 or _is_buy_card_receipt(card_popup_name)
+                or _is_card_change_receipt(card_popup_name)
             ):
                 return
             key = resolve.card_key(card_popup_name)
@@ -9538,7 +9564,11 @@ def scout_scene(
             rec_popup["item"] = pitem_name
         if card_popup_name:
             rec_popup["acquired_card"] = card_popup_name
-            if legend_reward.is_receipt(st, card_popup_name) or _is_buy_card_receipt(card_popup_name):
+            if (
+                legend_reward.is_receipt(st, card_popup_name)
+                or _is_buy_card_receipt(card_popup_name)
+                or _is_card_change_receipt(card_popup_name)
+            ):
                 rec_popup["receipt_only"] = True
         result["recommendation"] = rec_popup
         def _is_passive_toast_thumbnail(t: El) -> bool:
@@ -11900,7 +11930,19 @@ async def _run_battle_handoff(
                 battle_res.get("deck_complete") or battle_res.get("read_deck_complete")
             )
             if read_deck and read_deck_complete and "deck_read" in battle_res:
-                state.deck = campaign_state.reconcile_opening(state.deck, read_deck)
+                deck_read = battle_res.get("deck_read")
+                tab_count = deck_read.get("tab_count") if isinstance(deck_read, Mapping) else None
+                verified_complete = (
+                    isinstance(deck_read, Mapping)
+                    and bool(deck_read.get("opening"))
+                    and deck_read.get("complete") is True
+                    and deck_read.get("source") != "tracked"
+                    and (deck_read.get("permanent_inventory") or {}).get("status") != "unknown"
+                    and (tab_count is None or tab_count == len(read_deck))
+                )
+                state.deck = campaign_state.reconcile_opening(
+                    state.deck, read_deck, complete=verified_complete,
+                )
             elif (read_deck and "deck_read" not in battle_res and
                   (read_deck_complete or (len(read_deck) >= len(state.deck)
                    and (not state.campaign_parent or not Counter(state.deck) - Counter(read_deck))))):
