@@ -3907,7 +3907,7 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     return trial if costs == {expected} else v
 
 
-_CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園〇◯◎◉")
+_CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
 
 
@@ -3924,7 +3924,7 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
         suf += 1
     pa, pb = a[:len(a) - suf], b[:len(b) - suf]
     shared = a[len(a) - suf:] if suf else ""
-    if len(pa) > 2 or len(pb) > 2 or suf < 4 or suf * 2 < max(len(a), len(b)):
+    if len(pa) > 2 or len(pb) > 2 or suf < 3 or suf * 2 < max(len(a), len(b)):
         return None
     if not (
         all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pa)
@@ -3977,7 +3977,7 @@ def _review_event(
 ) -> None:
     """Only the immediately preceding event step can supply preview evidence."""
     v = _separate_class_cost(v, ev, st)
-    previous = st.history[-1] if st.history else {}
+    previous = st.history[-1] if st.history else (st.prior_history[-1] if st.prior_history else {})
     prior = (previous.get("recommendation") or {}).get("review") if previous.get("screen") == "event_choice" else None
     decide = getattr(_rust.load(), "produce_event_decision", None)
     if decide is None:

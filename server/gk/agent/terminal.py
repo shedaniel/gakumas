@@ -168,6 +168,18 @@ def _find_projected_report(cache, base_key: str, choices: list[dict]):
     return None
 
 
+def _strip_leading_choice_icons(text: str) -> str:
+    """Strip up to 2 leading known icon-artifact chars when at least 3 semantic chars remain."""
+    from gk.agent import produce
+
+    s = text
+    stripped = 0
+    while stripped < 2 and len(s) > 3 and s[0] in produce._CHOICE_ICON_CHARS:
+        s = s[1:]
+        stripped += 1
+    return s
+
+
 def _event_choice_labels_equivalent(a: str, b: str) -> bool:
     """Return True when two event_choice labels match up to leading icon-glyph OCR jitter."""
     na, nb = _norm_tap_label(a), _norm_tap_label(b)
@@ -177,10 +189,24 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
         return False
     from gk.agent import produce
 
-    return (
+    if (
         produce._converge_choice_icon_prefix(a, b) is not None
         or produce._converge_choice_icon_prefix(na, nb) is not None
-    )
+    ):
+        return True
+    # General 1-char leading icon-artifact tolerance (e.g. an unseen single PP-OCR
+    # icon glyph prepended to a >=3-char choice label) after stripping known icon chars.
+    # Genuine 1-char semantic swaps (`赤にする` vs `青にする`) and numeric changes
+    # (`1位を目指す` vs `2位を目指す`, `3回挑戦する` vs `挑戦する`) still fail closed.
+    sa, sb = _strip_leading_choice_icons(na), _strip_leading_choice_icons(nb)
+    if sa == sb and len(sa) >= 3:
+        return True
+    short, long_ = (sa, sb) if len(sa) < len(sb) else (sb, sa)
+    if len(long_) - len(short) == 1 and len(short) >= 3 and long_.endswith(short):
+        lead = long_[0]
+        if not lead.isdigit():
+            return True
+    return False
 
 
 def _event_choices_equivalent(choices_a: list, choices_b: list) -> bool:

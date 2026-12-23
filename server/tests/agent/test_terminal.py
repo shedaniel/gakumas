@@ -2009,6 +2009,210 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
                     asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 8, guard))
 
 
+def test_event_choice_short_label_icon_jitter_and_prior_history_resume():
+    """Live regression (Run #7 W1 授業): 3-char choice `見守る` drifting to `县見守る`/`」見守る`
+    and `ストレス解消に付き合う` <-> `ßストレス解消に付き合う` must pass `terminal.scout` and
+    resume directly from `prior_history[-1]` to confirm `县見守る`."""
+    import asyncio
+    import time
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    # 1. Short 3-char labels, known icon prefixes, and unseen single-char icon prefixes match.
+    for a, b in (
+        ("見守る", "县見守る"),
+        ("見守る", "」見守る"),
+        ("」見守る", "县見守る"),
+        ("見守る", "以見守る"),
+        ("見守る", "日 見守る"),
+        ("見守る", "旧見守る"),
+        ("」見守る", "旧見守る"),
+        ("ストレス解消に付き合う", "ßストレス解消に付き合う"),
+    ):
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    # Genuine semantic / numeric differences still fail closed.
+    for a, b in (
+        ("見守る", "休ませる"),
+        ("赤にする", "青にする"),
+        ("右を選ぶこと", "左を選ぶこと"),
+        ("1位を目指す", "2位を目指す"),
+        ("3回挑戦する", "挑戦する"),
+        ("1回挑戦する", "回挑戦する"),
+    ):
+        assert not terminal._event_choice_labels_equivalent(a, b), (a, b)
+
+    # 2. End-to-end `terminal.scout` passes without aborting or re-running Rust when `見守る`
+    #    jitters to `县見守る` / `」見守る` and `ßストレス解消に付き合う` drops/adds `ß`.
+    def make_specs(c0: str, c1: str) -> list[dict]:
+        return [
+            {
+                "kind": "event",
+                "label": c0,
+                "stats": [100, 0, 0],
+                "hp": -5,
+                "add_random_card": True,
+                "card_family": "parameter_buff",
+                "event_kind": "school",
+            },
+            {
+                "kind": "event",
+                "label": c1,
+                "stats": [0, 100, 0],
+                "add_trouble": "眠気",
+                "card_change": True,
+                "card_change_family": "lesson_buff",
+                "event_kind": "school",
+            },
+            {
+                "kind": "event",
+                "label": "適度に休憩させる",
+                "stats": [0, 0, 100],
+                "hp": -5,
+                "add_random_card": True,
+                "card_family": "lesson_buff",
+                "event_kind": "school",
+            },
+        ]
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        n = len(req["choices"])
+        return {
+            "best_index": 0,
+            "ranked": [
+                {
+                    "index": i,
+                    "mean_grade": 14964.19 - 1000.0 * i,
+                    "delta_vs_base": -1000.0 * i,
+                    "win_rate_vs_base": 0.5,
+                    "paired_se_vs_base": 100.0,
+                }
+                for i in range(n)
+            ],
+        }
+
+    async def step(text, kind="info"):
+        pass
+
+    guard = NS(classify=lambda v: NS(dangerous=False))
+
+    for pre_pair, post_pair in (
+        (("見守る", "ßストレス解消に付き合う"), ("县見守る", "ßストレス解消に付き合う")),
+        (("」見守る", "ストレス解消に付き合う"), ("县見守る", "ßストレス解消に付き合う")),
+        (("見守る", "ßストレス解消に付き合う"), ("旧見守る", "ストレス解消に付き合う")),
+    ):
+        rust_calls = []
+
+        def counting_terminal(*a, **kw):
+            rust_calls.append(a[2])
+            return fake_terminal(*a, **kw)
+
+        async def scout_jitter(run, view, trial, deals, gd):
+            c0, c1 = pre_pair if view.kind == "pre" else post_pair
+            await asyncio.to_thread(terminal.evaluate, trial, make_specs(c0, c1), deals)
+            return {
+                "screen": "event_choice",
+                "planned_tap": {"label": c0, "point": [0.5, 0.546], "reason": "confirm event choice (2nd tap)"},
+            }
+
+        async def read_fresh(want, what):
+            v = NS(ts=time.time() + 1.0, kind="fresh")
+            assert want(v)
+            return v
+
+        st = ProduceState(
+            "run7-w1-class",
+            terminal_version=1,
+            week=1,
+            p_points=100,
+            deck=["笑顔の基本"],
+            growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}},
+        )
+        run = NS(scene=read_fresh, step=step)
+        with (
+            patch.object(terminal, "setup_for", return_value={}),
+            patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+            patch.object(terminal._rust, "load", return_value=NS(produce_terminal=counting_terminal)),
+            patch.object(produce, "_scout_live_scene", scout_jitter),
+        ):
+            out_v, rep = asyncio.run(terminal.scout(run, NS(ts=1.0, kind="pre"), st, 8, guard))
+        assert out_v.kind == "fresh"
+        assert rep["screen"] == "event_choice"
+        assert rep["planned_tap"]["label"] == post_pair[0]
+        assert len(rust_calls) == 1
+
+    # 3. Resuming with empty `st.history` and `st.prior_history[-1]` containing the W1 `授業`
+    #    review converges `見守る` -> `县見守る` and confirms `县見守る` directly.
+    st_resume = ProduceState(
+        run_id="run7-w1-resume",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        known_plan="センス",
+        family="parameter_buff",
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=100,
+        stats={"vo": 100, "da": 226, "vi": 223},
+        deck=["笑顔の基本"],
+        terminal_version=1,
+    )
+    st_resume.prior_history.append(
+        {
+            "screen": "event_choice",
+            "recommendation": {
+                "action": "preview_choice",
+                "choice_index": 0,
+                "review": {
+                    "week": 1,
+                    "plan": "センス",
+                    "labels": ["見守る", "ストレス解消に付き合う", "適度に休憩させる"],
+                    "enabled": [True, True, True],
+                    "previews": [
+                        "ボーカル上昇+100好調関係のスキルカードを選択して獲得",
+                        "ダンス上昇+100トラブルカード以外のスキルカードを選択して異なる集中関係のスキルカードにチェンジ",
+                        "ビジュアル上昇+100集中関係のスキルカードを選択して獲得",
+                    ],
+                    "expected": 0,
+                },
+            },
+        }
+    )
+    v_parked = View(
+        [
+            El("button", (0.044, 0.029, 0.222, 0.092), "授業", "secondary"),
+            El("button", (0.178, 0.407, 0.744, 0.092), "ボーカル上昇+100 好調関係のスキルカードを選択して獲得", "secondary"),
+            El("button", (0.056, 0.517, 0.889, 0.058), "县見守る", "primary"),
+            El("button", (0.074, 0.596, 0.852, 0.058), "ßストレス解消に付き合う", "secondary"),
+            El("button", (0.074, 0.675, 0.852, 0.058), "適度に休憩させる", "secondary"),
+            El("button", (0.789, 0.919, 0.174, 0.037), "以早送り", "primary"),
+        ],
+        ts=100.0,
+    )
+    with patch.object(
+        terminal,
+        "evaluate",
+        lambda state, choices, deals: {
+            "best_index": 0,
+            "ranked": [
+                {"index": i, "mean_grade": 14964.19 - 1000.0 * i, "delta_vs_base": -1000.0 * i,
+                 "paired_se_vs_base": 100.0, "win_rate_vs_base": 0.5}
+                for i in range(len(choices))
+            ],
+        },
+    ):
+        rep_resume = produce.scout_scene(v_parked, st_resume, deals=8, guard=produce.ProduceGuard())
+    assert rep_resume["screen"] == "event_choice"
+    assert rep_resume["recommendation"]["action"] == "confirm_choice"
+    assert rep_resume["recommendation"]["choice_index"] == 0
+    assert rep_resume["planned_tap"]["label"] == "县見守る"
+    assert rep_resume["planned_tap"]["reason"] == "confirm event choice (2nd tap)"
+
+
 def test_consult_cancel_delete_pick_no_missing_campaign_comparison(monkeypatch):
     """Returning to `consult` after a cancelled `delete_pick` must re-run `terminal.shop`
     instead of stalling on `missing campaign comparison` when a card is still highlighted."""
