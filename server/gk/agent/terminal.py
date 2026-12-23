@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy, deepcopy
 import json
@@ -16,21 +17,73 @@ from gk.exam import _rust, instances, master, produce_master, produce_pick, reso
 
 _session = ContextVar("campaign_evaluation", default=None)
 _adaptive_spec = ContextVar("campaign_adaptive_spec", default=None)
+_effort_floor = ContextVar("campaign_effort_floor", default=None)
 VALID_EFFORTS = frozenset(("lossless", "high", "balanced", "semifast", "fast", "turbofast"))
-_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 48
-_WEEK_SCHEDULE_ADAPTIVE_Z = 2.0
+_EFFORT_RANK = {
+    "turbofast": 0,
+    "fast": 1,
+    "semifast": 2,
+    "balanced": 3,
+    "high": 4,
+    "lossless": 5,
+}
+_ADAPTIVE_MAX_DEALS = 48
+_ADAPTIVE_Z = 2.0
+_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = _ADAPTIVE_MAX_DEALS
+_WEEK_SCHEDULE_ADAPTIVE_Z = _ADAPTIVE_Z
 
 
 def terminal_effort() -> str:
     """Return the configured terminal effort tier (`GK_TERMINAL_EFFORT`, default `lossless`)."""
     raw = (os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
     if not raw:
-        return "lossless"
-    if raw not in VALID_EFFORTS:
+        base = "lossless"
+    elif raw not in VALID_EFFORTS:
         raise ValueError(
             f"unsupported GK_TERMINAL_EFFORT: {raw!r} (expected one of {', '.join(sorted(VALID_EFFORTS))})"
         )
-    return raw
+    else:
+        base = raw
+    floor = _effort_floor.get()
+    if floor is not None and _EFFORT_RANK[floor] > _EFFORT_RANK[base]:
+        return floor
+    return base
+
+
+@contextmanager
+def effort_floor(tier: str):
+    """Temporarily raise the minimum terminal effort tier without downgrading higher tiers."""
+    norm_tier = (tier or "").strip().lower()
+    if norm_tier not in VALID_EFFORTS:
+        raise ValueError(
+            f"unsupported effort floor: {tier!r} (expected one of {', '.join(sorted(VALID_EFFORTS))})"
+        )
+    current = _effort_floor.get()
+    effective = (
+        current
+        if current is not None and _EFFORT_RANK[current] >= _EFFORT_RANK[norm_tier]
+        else norm_tier
+    )
+    token = _effort_floor.set(effective)
+    try:
+        yield
+    finally:
+        _effort_floor.reset(token)
+
+
+@contextmanager
+def _adaptive_refinement(choices, deals: int):
+    # POLICY[TERM-02] Adaptively extend paired deals on close multi-choice comparisons.
+    token = (
+        _adaptive_spec.set((_ADAPTIVE_MAX_DEALS, _ADAPTIVE_Z))
+        if len(choices) >= 2 and int(deals) < _ADAPTIVE_MAX_DEALS
+        else None
+    )
+    try:
+        yield
+    finally:
+        if token is not None:
+            _adaptive_spec.reset(token)
 
 
 def _normalize_setup(setup: dict) -> dict:
@@ -505,7 +558,8 @@ def shop(state, cs, cards, drinks, deals, slot_key):
         if cached is not None:
             report = _project_shop_report(cached["choices"], cached["report"], choices)
     if report is None:
-        report = evaluate(state, choices, deals)
+        with _adaptive_refinement(choices, deals):
+            report = evaluate(state, choices, deals)
         if visit_cache is not None:
             if len(visit_cache) >= 16:
                 visit_cache.clear()
@@ -538,7 +592,8 @@ def rewards(state, names, deals, kind, skip, reroll=False):
             choices.append(dict(kind=kind, name=name))
     if reroll:
         choices.append(dict(kind="reroll", allow_skip=skip))
-    report = evaluate(state, choices, deals)
+    with _adaptive_refinement(choices, deals):
+        report = evaluate(state, choices, deals)
     rows = []
     for row in report["ranked"]:
         choice = choices[row["index"]]
@@ -1052,17 +1107,8 @@ def _activity_choice(option: dict) -> dict:
 
 def activity(state, options, deals):
     choices = [_activity_choice(o) for o in options]
-    # POLICY[TERM-02] Adaptively extend paired deals on close week_schedule comparisons.
-    token = (
-        _adaptive_spec.set((_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS, _WEEK_SCHEDULE_ADAPTIVE_Z))
-        if len(choices) >= 2 and int(deals) < _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS
-        else None
-    )
-    try:
+    with _adaptive_refinement(choices, deals):
         report = evaluate(state, choices, deals)
-    finally:
-        if token is not None:
-            _adaptive_spec.reset(token)
     ranked = []
     for row in report["ranked"]:
         option = options[row["index"]]

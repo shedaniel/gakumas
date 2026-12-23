@@ -1344,6 +1344,18 @@ fn effective_lesson_rollouts(cfg: &ProduceSimConfig) -> usize {
         .max(1)
 }
 
+/// Small choice sets (`<= 4` unique choices, e.g. `card_pick`, `drink_pick`, `event_choice`,
+/// `week_schedule`) must never be pruned by Stage-1 `exam_rollouts == 0` greedy screening
+/// or by Stage-2 mid-race elimination (`elim_z`) in approximate effort tiers.
+const SMALL_CHOICE_NO_ELIM_MAX: usize = 4;
+
+fn stage1_should_run(s1: Stage1Spec, unique_choices: usize) -> bool {
+    if s1.exam_rollouts == 0 && unique_choices <= SMALL_CHOICE_NO_ELIM_MAX {
+        return false;
+    }
+    unique_choices > s1.min_unique_choices
+}
+
 // POLICY[TERM-01] Stage-1 CRN proxy screening (two-step S1a->S1b halving), InnerPolicy wiring, Stage-2 rollout scaling, and paired racing schedules.
 fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
     let base_exam = effective_exam_rollouts(&r.config);
@@ -1881,7 +1893,7 @@ fn evaluate_inner(
     let mut stage1_base_grades: Option<Vec<i32>> = None;
 
     let stage2_reps: Vec<usize> = match plan.stage1 {
-        Some(s1) if unique_reps.len() > s1.min_unique_choices => {
+        Some(s1) if stage1_should_run(s1, unique_reps.len()) => {
             let t1 = Instant::now();
             let s1_seeds = s1.max_seeds.min(total_seeds);
             let mut s1_obs = observed.clone();
@@ -1993,6 +2005,8 @@ fn evaluate_inner(
 
     let mut active = stage2_reps.clone();
     let mut early_stopped = false;
+    let allow_race_elim =
+        r.effort == Effort::Lossless || stage2_reps.len() > SMALL_CHOICE_NO_ELIM_MAX;
     match plan.race {
         None => {
             let batch_out = run_batch(&r, &worlds, 0..total_seeds, &stage2_reps, r.workers, &shared)?;
@@ -2012,7 +2026,7 @@ fn evaluate_inner(
             while batch_start < total_seeds {
                 // Skip barrier syncs across seeds where neither elimination nor early-stopping can fire.
                 let protected_floor = if active.contains(&base_rep) { 3 } else { 2 };
-                let can_elim = active.len() > protected_floor;
+                let can_elim = allow_race_elim && active.len() > protected_floor;
                 let batch_end = if !can_elim {
                     match race.early_stop_min_seeds {
                         None => total_seeds,
@@ -2033,18 +2047,20 @@ fn evaluate_inner(
                     }
                 }
                 if batch_end < total_seeds {
-                    let to_elim = racing_eliminations_with(
-                        &active,
-                        &rep_grades,
-                        batch_end,
-                        race.min_seeds,
-                        race.elim_z,
-                    );
-                    if !to_elim.is_empty() {
-                        for &rep in &to_elim {
-                            rep_eliminated[rep] = true;
+                    if allow_race_elim {
+                        let to_elim = racing_eliminations_with(
+                            &active,
+                            &rep_grades,
+                            batch_end,
+                            race.min_seeds,
+                            race.elim_z,
+                        );
+                        if !to_elim.is_empty() {
+                            for &rep in &to_elim {
+                                rep_eliminated[rep] = true;
+                            }
+                            active.retain(|rep| !rep_eliminated[*rep]);
                         }
-                        active.retain(|rep| !rep_eliminated[*rep]);
                     }
                     if let Some(early_min) = race.early_stop_min_seeds {
                         if leader_early_stop(
@@ -3158,6 +3174,73 @@ mod tests {
             "refined mean_grade {} must match full grades mean {}",
             top_row.mean_grade,
             expected_mean
+        );
+    }
+
+    #[test]
+    fn small_choice_sets_skip_stage1_greedy_and_midrace_elimination() {
+        // Unit check: even if a Stage1Spec has min_unique_choices < 4, exam_rollouts == 0
+        // MUST skip Stage-1 screening whenever unique_choices <= 4.
+        let greedy_s1 = Stage1Spec {
+            min_unique_choices: 2,
+            max_seeds: 6,
+            exam_rollouts: 0,
+            lesson_rollouts: 0,
+            inner_deals: 1,
+            inner_policy: InnerPolicy::Screen,
+            disable_future_rerolls: true,
+            keep_top: 2,
+            se_margin: 0.0,
+            max_survivors: 2,
+            coarse: None,
+        };
+        for n in 1..=4 {
+            assert!(
+                !stage1_should_run(greedy_s1, n),
+                "exam_rollouts=0 Stage 1 must skip n_candidates={n} <= 4"
+            );
+        }
+        assert!(stage1_should_run(greedy_s1, 5));
+
+        // End-to-end check: a 4-choice SemiFast evaluation skips Stage-1 screening AND
+        // never eliminates any candidate via Stage-2 mid-race `elim_z=1.85` at 6 seeds.
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let req: Request = serde_json::from_value(json!({
+            "config": {"exam_rollouts": 16, "lesson_rollouts": 8, "deals": 4},
+            "week": 17,
+            "stats": [1000, 1500, 1500],
+            "max_stamina": 36,
+            "stamina": 17,
+            "p_points": 300,
+            "deck": ["ステップの基本", "視線の基本", "眠気", "楽観的+", "情熱ターン+", "存在感+"],
+            "items": [],
+            "drinks": ["センブリソーダ"],
+            "midterm_score": 25000,
+            "midterm_rank": 1,
+            "seeds": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            "workers": 4,
+            "effort": "semifast",
+            "choices": [
+                {"kind": "save"},
+                {"kind": "event", "stats": [600, 600, 600]},
+                {"kind": "event", "stats": [200, 200, 200]},
+                {"kind": "event", "stats": [0, 0, 0], "hp": -16}
+            ]
+        }))
+        .unwrap();
+        let rep = evaluate(&env, req).unwrap();
+        assert_eq!(rep.effort, Effort::SemiFast);
+        assert_eq!(rep.stage1_survivors, None);
+        assert!(
+            rep.ranked.iter().all(|e| !e.eliminated),
+            "no candidate in a <=4-choice SemiFast menu should be eliminated mid-race"
+        );
+        assert!(
+            rep.ranked.iter().all(|e| e.seeds_evaluated == 12),
+            "all <=4 candidates should receive the same Stage-2 seed count (got {:?})",
+            rep.ranked.iter().map(|e| e.seeds_evaluated).collect::<Vec<_>>()
         );
     }
 }

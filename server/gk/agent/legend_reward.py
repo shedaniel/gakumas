@@ -73,7 +73,8 @@ def card_grid(view, state, cp, report, deals):
     if state.terminal_version:
         from gk.agent import terminal
         try:
-            rows, report["parsed"]["terminal"] = terminal.rewards(state, sorted(choices), deals, "card", False)
+            with terminal.effort_floor("balanced"):
+                rows, report["parsed"]["terminal"] = terminal.rewards(state, sorted(choices), deals, "card", False)
         except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
             return _wait(report, str(exc))
     else:

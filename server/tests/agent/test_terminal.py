@@ -2506,3 +2506,143 @@ def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
             terminal.activity(st, options, 16)
         assert terminal._adaptive_spec.get() is None
 
+
+def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_floor(monkeypatch):
+    import pytest
+    from gk.agent import legend_reward, produce
+    from gk.agent.scene import El, View
+
+    st = ProduceState(
+        "w10-adapt",
+        idol="葛城リーリヤ【Agitato】",
+        week=10,
+        stamina=40,
+        max_stamina=45,
+        p_points=250,
+        deck=["眠気"],
+        midterm_result={"midterm_rank": 1, "midterm_score": 40000},
+        terminal_version=1,
+    )
+    seen_reqs = []
+
+    def fake_terminal(master_dir, rules_dir, request_json, setup_json, model):
+        req = json.loads(request_json)
+        seen_reqs.append(req)
+        n = len(req["choices"])
+        return {
+            "best_index": 0,
+            "ranked": [
+                {
+                    "index": i,
+                    "mean_grade": 16000.0 - i * 50.0,
+                    "delta_vs_base": -float(i * 50.0),
+                    "win_rate_vs_base": 0.5,
+                    "paired_se_vs_base": 100.0,
+                    "seeds_evaluated": len(req["seeds"]),
+                }
+                for i in range(n)
+            ],
+        }
+
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+        # 1. card_pick passes adaptive_max_seeds=48, adaptive_z=2.0 and resets ContextVar.
+        terminal.rewards(st, ["存在感", "ハイタッチ"], 16, "card", True)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["effort"] == "semifast"
+        assert terminal._adaptive_spec.get() is None
+
+        # Single-choice card_pick or deals >= 48 does not enable adaptive refinement.
+        terminal.rewards(st, ["存在感"], 16, "card", False)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+        terminal.rewards(st, ["存在感", "ハイタッチ"], 48, "card", True)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+        # 2. drink_pick passes adaptive_max_seeds=48, adaptive_z=2.0 and resets ContextVar.
+        terminal.rewards(st, ["アイスコーヒー", "ブーストエキス"], 16, "drink", True)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["effort"] == "semifast"
+        assert terminal._adaptive_spec.get() is None
+
+        # 3. shop passes adaptive_max_seeds=48, adaptive_z=2.0 and resets ContextVar.
+        cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
+        cards = [
+            NS(name=n, price=50, el=NS(state="", kind="tile", text=n, centre=(0.2 + i * 0.2, 0.3)))
+            for i, n in enumerate(("存在感", "ハイタッチ"))
+        ]
+        terminal.shop(st, cs, cards, [], 16, list)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["effort"] == "semifast"
+        assert terminal._adaptive_spec.get() is None
+
+        # Shop with only exit (no affordable offers) does not enable adaptive refinement.
+        st_broke = ProduceState("broke", week=10, p_points=10, deck=["眠気"], terminal_version=1)
+        terminal.shop(st_broke, cs, cards, [], 16, list)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+        # 4. legend_pick raises effort floor to balanced under semifast + enables adaptive refinement.
+        names = ["最高傑作", "完全無欠", "天下無双"]
+        header = El("button", (0.01, 0.02, 0.3, 0.04), "SELECT 獲得", "secondary")
+        preview = El("text", (0.25, 0.15, 0.4, 0.04), "選択されていません")
+        confirm = El("button", (0.4, 0.86, 0.26, 0.06), "獲得", "dim")
+        tiles = [
+            El("tile", (0.05 + 0.22 * i, 0.36, 0.18, 0.12), n, tile_class="card")
+            for i, n in enumerate(names)
+        ]
+        grid = View([header, preview, confirm, *tiles], 1)
+        cp = NS(confirm_el=confirm, selected_name=None)
+        report = {"parsed": {}}
+        legend_reward.card_grid(grid, st, cp, report, 16)
+        assert seen_reqs[-1]["effort"] == "balanced"
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert terminal._adaptive_spec.get() is None
+        assert terminal._effort_floor.get() is None
+
+        # Higher configured effort (high / lossless) is NOT downgraded by legend_pick.
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "high")
+        legend_reward.card_grid(grid, st, cp, {"parsed": {}}, 16)
+        assert seen_reqs[-1]["effort"] == "high"
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert terminal._effort_floor.get() is None
+
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "lossless")
+        legend_reward.card_grid(grid, st, cp, {"parsed": {}}, 16)
+        assert "effort" not in seen_reqs[-1]
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert terminal._effort_floor.get() is None
+
+        # Subsequent plain evaluate does not inherit adaptive_max_seeds or effort floor.
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+        terminal.evaluate(st, [{"kind": "save"}], 16)
+        assert seen_reqs[-1]["effort"] == "semifast"
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+    # Reset both ContextVars in finally even when produce_terminal raises.
+    def failing_terminal(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=NS(produce_terminal=failing_terminal)):
+        with pytest.raises(RuntimeError, match="boom"):
+            terminal.rewards(st, ["存在感", "ハイタッチ"], 16, "card", True)
+        assert terminal._adaptive_spec.get() is None
+
+        with pytest.raises(RuntimeError, match="boom"):
+            terminal.shop(ProduceState("shop-err", week=10, p_points=250, deck=["眠気"], terminal_version=1),
+                          cs, cards, [], 16, list)
+        assert terminal._adaptive_spec.get() is None
+
+        err_report = {"parsed": {}}
+        legend_reward.card_grid(grid, st, cp, err_report, 16)
+        assert err_report["recommendation"]["action"] == "wait_legend"
+        assert terminal._adaptive_spec.get() is None
+        assert terminal._effort_floor.get() is None
+
