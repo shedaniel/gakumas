@@ -516,3 +516,82 @@ def test_retry_review_step_message_and_recover_handle_none_payment(tmp_path):
     st.campaign_parent = source
     with pytest.raises(ValueError, match="not an interrupted unspent final review"):
         asyncio.run(review_resume.recover(None, tmp_path, st, source, None, ProduceGuard()))
+
+
+def test_w18_step74_dropped_2nd_and_single_turn_null_mult_resume(monkeypatch, tmp_path):
+    """Verify `_verified_final_schedule` allows a single-turn HUD `mult=None` drop when that
+    stat type's multiplier is verified on other turns, and replay exact Run #4 W18 step 74
+    (`20261222-234458-初-legend-葛城リーリヤ_白線_`) through `campaign_state.restore`,
+    `review_resume.recover`, and `final_retry.review` (read-only)."""
+    import asyncio
+    import time
+    from gk.agent import campaign_state
+    from gk.agent.produce_guard import ProduceGuard
+    from test_final_retry import Fresh
+
+    # 1. Pure schedule check: single turn with `mult=None` passes when same stat type is verified elsewhere.
+    turns = ["vi", "da", "vi", "vo", "da", "da", "vi", "vo", "vi", "vo", "da", "vi"]
+    mults = {"vo": 8.61, "da": 13.7, "vi": 19.56}
+    opening = {"turns": turns, "from_turn": 1, "mults": mults}
+    plays = [
+        {"turn": t, "turns_left": 13 - t, "type": turns[t - 1],
+         "mult": None if t == 3 else round(100 * mults[turns[t - 1]]), "play": "ファンシーチャーム+"}
+        for t in range(1, 13)
+    ]
+    assert final_retry._verified_final_schedule(opening, opening, plays) is True
+    # Fail closed if ALL turns of a stat type have `mult=None` or any non-None `mult` is wrong.
+    all_vo_none = [dict(p, mult=None) if p["type"] == "vo" else p for p in plays]
+    assert final_retry._verified_final_schedule(opening, opening, all_vo_none) is False
+    bad_mult = [dict(p, mult=1370) if p["turn"] == 3 else p for p in plays]
+    assert final_retry._verified_final_schedule(opening, opening, bad_mult) is False
+
+    # 2. Live read-only replay of Run #4 W18 step 74 when local evidence is present.
+    root = CONFIG.data
+    run_id = "20261222-234458-初-legend-葛城リーリヤ_白線_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    ev_path = root / "produce/evidence" / run_id / "events.jsonl"
+    if not source.exists() or not ev_path.exists():
+        pytest.skip("local 20261222-234458 step 74 run absent")
+    saved = json.loads(source.read_text())
+    events = [json.loads(line) for line in ev_path.open()]
+    sc_1891 = next(e["scene"] for e in events if e.get("seq") == 1891)
+    sc_1894 = next(e["scene"] for e in events if e.get("seq") == 1894)
+
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: tmp_path / "unused.json")
+    state = produce.ProduceState(
+        run_id="test-resume-step74",
+        idol=saved["idol"],
+        scenario=saved["scenario"],
+        difficulty=saved["difficulty"],
+        plan=saved["plan"],
+        dry_run=False,
+    )
+    campaign_state.restore(root, state, expected_id=run_id)
+    now = time.time()
+    first = produce._as_view(dict(sc_1891, ts=now))
+    second = produce._as_view(dict(sc_1894, ts=now + 1.0))
+    third = produce._as_view(dict(sc_1891, ts=now + 2.0))
+    run = Fresh([second, third])
+    guard = ProduceGuard()
+
+    later = asyncio.run(review_resume.recover(run, root, state, run_id, first, guard))
+    assert state.retry_context is not None and state.retry_context.get("restriction") is None
+    assert state.retry_context["passing_trace"]["rank"] == 2
+    assert state.retry_context["passing_trace"]["score"] == 267673
+
+    monkeypatch.setattr(
+        final_retry, "_evaluate",
+        lambda c, o: {
+            "retry": False,
+            "reason": "keep: limiting recorded turns / resampled opponents, mean gain +8.6, SE 287.9, lower net gain -555.7",
+            "semantics": "last", "delta": 8.625, "lower_gain": -555.68, "midterm_included": True,
+            "current_evaluation": 17128, "score_is_bound": False,
+            "scenarios": [{"ss_plus_probability": 0.25, "worse_probability": 0.4583}],
+        },
+    )
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(final_retry.review(run, root, state, guard, later, report))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"]["label"] == "次"
+    assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次").centre)
+    assert not list(tmp_path.glob("*"))

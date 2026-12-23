@@ -13525,6 +13525,104 @@ def test_final_ranking_dropped_wreath_and_nd_ordinal_seq1649(monkeypatch):
     assert final_retry._ranking(v_four_rows, ctx) is None
 
 
+def test_final_ranking_dropped_2nd_digit_player_row_step74():
+    """Live regression from Run #4 W18 Final Exam 2nd-place `exam_ranking` (`seq=1891` and
+    `seq=1894` of `20261222-234458-初-legend-葛城リーリヤ_白線_`, step 74):
+
+    PP-OCR dropped the top-left `2位` laurel wreath and read the highlighted 2nd-place
+    player row as `'葛城リーリヤ nd 267,673 Pt ログ'` (`seq=1891`) or
+    `'葛城リーリヤ Znd 267,673 Pt ログ'` (`seq=1894`) directly between exact `1st`
+    (`386,351Pt`) and exact `3rd` (`258,746Pt`). `final_retry._ranking` must verify
+    `rank=2, score=267673` both with and without `passing_trace`, while failing closed
+    if the suffix is dropped, scores are not strictly ordered, or neighbor ordinals/wreaths
+    disagree.
+    """
+    from gk.agent import final_retry
+
+    ctx = {"character": "葛城リーリヤ", "outcome": "合格", "stats": [891, 1517, 2277]}
+    trace = {"result": "合格", "rank": 2, "score": 267673, "rivals": [386351, 258746, 136225, 129624]}
+    ctx_trace = dict(ctx, passing_trace=trace)
+
+    # Exact `seq=1891` (`nd`) and `seq=1894` (`Znd`) scenes from step 74.
+    v_seq1891 = _view(
+        _el("button", "1st", 0.037, 0.2052, 0.2056, 0.1104, state="dim"),
+        _el("button", "紫雲 清夏 386,351Pt", 0.2426, 0.2052, 0.7204, 0.1104, state="dim"),
+        _el("button", "葛城リーリヤ nd 267,673 Pt ログ", 0.037, 0.3177, 0.9259, 0.1042, state="dim"),
+        _el("button", "3rd", 0.037, 0.4302, 0.2074, 0.1042, state="dim"),
+        _el("button", "258,746Pt 有村 麻央", 0.2444, 0.4302, 0.7185, 0.1042, state="dim"),
+        _el("button", "4th 篠澤広 136,225 Pt", 0.037, 0.5427, 0.9259, 0.1042, state="dim"),
+        _el("button", "5th", 0.037, 0.6552, 0.2037, 0.1042, state="dim"),
+        _el("button", "赤羽カオリ 129,624Pt", 0.2407, 0.6552, 0.7222, 0.1042, state="dim"),
+        _el("button", "春野 しおり", 0.037, 0.7677, 0.9259, 0.0656, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8625, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次", 0.3259, 0.8562, 0.3519, 0.0583, state="primary"),
+        _el("text", "本日あと1回無料", 0.0296, 0.8385, 0.2278, 0.024),
+        ts=1797983635.0,
+    )
+    v_seq1894 = _view(
+        _el("button", "1st 紫雲 清夏 386,351Pt", 0.037, 0.2052, 0.9259, 0.1104, state="dim"),
+        _el("button", "葛城リーリヤ Znd 267,673 Pt ログ", 0.037, 0.3177, 0.9259, 0.1042, state="dim"),
+        _el("button", "3rd", 0.037, 0.4302, 0.2074, 0.1042, state="dim"),
+        _el("button", "有村麻央 258,746Pt", 0.2444, 0.4302, 0.7185, 0.1042, state="dim"),
+        _el("button", "4th 篠澤広 136,225 Pt", 0.037, 0.5427, 0.9259, 0.1042, state="dim"),
+        _el("button", "5th", 0.037, 0.6552, 0.2037, 0.1042, state="dim"),
+        _el("button", "赤羽カオリ 129,624Pt", 0.2407, 0.6552, 0.7222, 0.1042, state="dim"),
+        _el("button", "春野 しおり", 0.037, 0.7677, 0.9259, 0.0656, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8625, 0.2556, 0.0437, state="secondary"),
+        _el("text", "本日あと1回無料", 0.0296, 0.8385, 0.2278, 0.024),
+        ts=1797983636.2,
+    )
+
+    for view in (v_seq1891, v_seq1894):
+        for context in (ctx, ctx_trace):
+            obs = final_retry._ranking(view, context)
+            assert obs is not None
+            assert obs["rank"] == 2
+            assert obs["score"] == 267673
+            assert obs["rivals"] == [386351, 258746, 136225, 129624]
+        assert final_retry._payment(view) == {"currency": "free", "amount": 0, "display": final_retry.FREE}
+        assert final_retry._control(view, False).text == "再挑戦"
+
+    # Matching top-left laurel badge (`2位` or dropped-digit `位`) still verifies.
+    for badge in ("2位", "位"):
+        v_badge = _view(*v_seq1891.elements, _el("text", badge, 0.14, 0.11, 0.08, 0.04), ts=300.0)
+        assert final_retry._ranking(v_badge, ctx)["rank"] == 2
+
+    # Fail-closed checks:
+    # (a) Dropping `nd` completely from player row -> refused (both without and with passing_trace).
+    v_no_suffix = _view(
+        *[_el("button", "葛城リーリヤ 267,673 Pt ログ", *e.box, state=e.state)
+          if "267,673" in e.text else e for e in v_seq1891.elements],
+        ts=301.0,
+    )
+    assert final_retry._ranking(v_no_suffix, ctx) is None
+    assert final_retry._ranking(v_no_suffix, ctx_trace) is None
+
+    # (b) Wrong suffix (`th` instead of `nd`) on player row -> refused.
+    v_bad_suffix = _view(
+        *[_el("button", "葛城リーリヤ th 267,673 Pt ログ", *e.box, state=e.state)
+          if "267,673" in e.text else e for e in v_seq1891.elements],
+        ts=302.0,
+    )
+    assert final_retry._ranking(v_bad_suffix, ctx) is None
+
+    # (c) Non-strict score tie with 3rd (`258,746 Pt`) when player row uses suffix -> refused.
+    v_tied = _view(
+        *[_el("button", "葛城リーリヤ nd 258,746 Pt ログ", *e.box, state=e.state)
+          if "267,673" in e.text else e for e in v_seq1891.elements],
+        ts=303.0,
+    )
+    assert final_retry._ranking(v_tied, ctx) is None
+
+    # (d) Missing neighbor exact ordinal (`3rd` dropped) -> refused.
+    v_no_3rd = _view(*[e for e in v_seq1891.elements if e.text != "3rd"], ts=304.0)
+    assert final_retry._ranking(v_no_3rd, ctx) is None
+
+    # (e) Contradictory top-left laurel badge (`3位` vs 2nd place) -> refused.
+    v_bad_wreath = _view(*v_seq1891.elements, _el("text", "3位", 0.14, 0.11, 0.08, 0.04), ts=305.0)
+    assert final_retry._ranking(v_bad_wreath, ctx) is None
+
+
 def test_victory_live_mv_tap_to_start_post_produce():
     """Post-Final landscape Victory Live MV pre-start screen taps OCR-anchored TAP TO START."""
     v = _view(

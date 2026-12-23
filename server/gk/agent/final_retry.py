@@ -121,7 +121,19 @@ def _sixth_below_rivals(view, names, log, rivals):
 _LOG_ROW = re.compile(r"(?:^|\s|pt)ログ$", re.IGNORECASE)
 _ORDINAL_RE = re.compile(r"(?<![0-9a-z])(1st|2nd|3rd|4th|5th)(?![a-z])", re.IGNORECASE)
 _ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd", 4: "th", 5: "th"}
+_ORDINAL_SUFFIX_RE = {
+    1: re.compile(r"(?<![0-9a-z])st(?![a-z])", re.IGNORECASE),
+    2: re.compile(r"(?<![0-9a-z])z?nd(?![a-z])", re.IGNORECASE),
+    3: re.compile(r"(?<![0-9a-z])rd(?![a-z])", re.IGNORECASE),
+    4: re.compile(r"(?<![0-9a-z])th(?![a-z])", re.IGNORECASE),
+    5: re.compile(r"(?<![0-9a-z])th(?![a-z])", re.IGNORECASE),
+}
 _WREATH_RE = re.compile(r"^([1-6])?位$")
+
+
+def _row_has_ordinal_suffix(row_els, rank: int) -> bool:
+    pat = _ORDINAL_SUFFIX_RE.get(rank)
+    return bool(pat and any(pat.search(norm(e.text)) for e in row_els))
 
 
 def _log_elements(view: View):
@@ -157,12 +169,15 @@ def _passing_laurel_badge(view: View, rank: int) -> bool:
 
 
 def _passing_ranking_rows_verified(view: View, log_el, rank: int, score: int | None, rivals: list[int]) -> bool:
-    """When OCR drops both '合格' and the top-left laurel wreath, accept a passing
-    1st–3rd ranking only if all 5 visible rows are vertically distinct,
-    monotonically non-increasing in Pt, and every row carries its exact ordinal
-    (or, for a non-player row strictly between two exact-ordinal rows, its
-    dropped-digit suffix such as 'nd' between '1st' and '3rd')."""
-    if rank not in (1, 2, 3) or score is None or len(rivals) < 4 or _top_laurel_badges(view):
+    """When OCR drops '合格' (and the top-left laurel wreath or the player row's ordinal
+    digit), accept a passing 1st–3rd ranking only if all 5 visible rows are vertically
+    distinct, monotonically non-increasing in Pt, any detected laurel wreath agrees with
+    `rank`, and every row carries its exact ordinal (or, strictly between two exact-ordinal
+    rows, its dropped-digit suffix such as 'nd'/'Znd' between '1st' and '3rd'—with strict
+    neighboring score ordering when the player row itself uses a suffix)."""
+    if rank not in (1, 2, 3) or score is None or len(rivals) < 4:
+        return False
+    if _top_laurel_badges(view) and not _passing_laurel_badge(view, rank):
         return False
     rows = sorted(((e.centre[1], e.box[3], int(m.group(1).replace(",", "")))
                    for e in view.elements if (m := road.PT.search(norm(e.text)))), key=lambda x: x[0])
@@ -184,15 +199,15 @@ def _passing_ranking_rows_verified(view: View, log_el, rank: int, score: int | N
             if explicit != {k}:
                 return False
             status.append("exact")
+        elif _row_has_ordinal_suffix(row_els, k):
+            status.append("suffix")
         else:
-            suffix = _ORDINAL_SUFFIX.get(k)
-            if k != rank and suffix and any(norm(e.text).lower() == suffix for e in row_els):
-                status.append("suffix")
-            else:
-                return False
+            return False
     for idx, kind in enumerate(status):
         if kind == "suffix":
             if idx == 0 or idx == len(status) - 1 or status[idx - 1] != "exact" or status[idx + 1] != "exact":
+                return False
+            if idx == rank - 1 and not (rows[idx - 1][2] > rows[idx][2] > rows[idx + 1][2]):
                 return False
     return True
 
@@ -225,13 +240,12 @@ def _ranking(view: View, context):
     if proof := context.get("passing_trace"):
         marker = {1: "1st", 2: "2nd", 3: "3rd"}.get(rank)
         row_ranks = _row_ordinal_ranks(view, logs[0])
+        row_els = [e for e in view.elements
+                   if abs(e.centre[1] - logs[0].centre[1]) <= max(e.box[3], logs[0].box[3]) / 2]
         if (failed or proof["result"] != "合格" or rank != proof["rank"] or score != proof["score"]
                 or rivals != proof["rivals"] or not marker
                 or (row_ranks and row_ranks != {rank})
-                or (not row_ranks and not any(
-                    ((t_lo := norm(e.text).lower()) in (marker, marker[1:]) or t_lo.startswith(marker))
-                    and abs(e.centre[1] - logs[0].centre[1]) < logs[0].box[3] / 2
-                    for e in view.elements))):
+                or (not row_ranks and not _row_has_ordinal_suffix(row_els, rank))):
             return None
     elif failed != (context["outcome"] == "不合格"):
         return None
@@ -247,10 +261,11 @@ def _ranking(view: View, context):
             # Passing W18 final ranking displays a top-left laurel wreath (`1位`–`3位`,
             # whose stylized digit OCR may drop to `'位'` or drop entirely) instead of `"合格"`.
             # Require unambiguous wreath (when detected) or full 5-row monotonic ordinal
-            # corroboration, plus player-row ordinal agreement with score rank.
-            if not rank or row_ranks != {rank}:
+            # corroboration, plus player-row ordinal agreement with score rank (or a dropped-digit
+            # suffix like `nd`/`Znd` corroborated by all 5 rows between exact neighbors).
+            if not rank or (row_ranks and row_ranks != {rank}):
                 return None
-            if _top_laurel_badges(view):
+            if row_ranks and _top_laurel_badges(view):
                 if not _passing_laurel_badge(view, rank):
                     return None
             elif not _passing_ranking_rows_verified(view, logs[0], rank, score, rivals):
@@ -553,6 +568,8 @@ def _verified_final_schedule(opening, current, plays):
     last = 0
     extra = 0
     prev_left: int | None = None
+    verified_mult_kinds: set[str] = set()
+    missing_mult_kinds: set[str] = set()
     for play in plays:
         turn = play["turn"]
         turns_left = play.get("turns_left")
@@ -569,14 +586,20 @@ def _verified_final_schedule(opening, current, plays):
         want_mult = round(100 * opening["mults"][kind])
         other_mults = {round(100 * v) for k, v in opening["mults"].items() if k != kind}
         mult = play.get("mult")
-        mult_ok = (mult == want_mult
-                   or (want_mult < 1000 and mult == want_mult + 1000 and mult not in other_mults))
+        if mult is None:
+            mult_ok = True
+            missing_mult_kinds.add(kind)
+        else:
+            mult_ok = (mult == want_mult
+                       or (want_mult < 1000 and mult == want_mult + 1000 and mult not in other_mults))
+            if mult_ok:
+                verified_mult_kinds.add(kind)
         if (not play.get("play") or play.get("type") != kind
                 or turns_left != len(original) + 1 + extra - turn
                 or not mult_ok):
             return False
         missing.discard(turn)
-    return not missing
+    return not missing and missing_mult_kinds.issubset(verified_mult_kinds)
 
 
 def linked_opening(data, state, trace, current, scope):
