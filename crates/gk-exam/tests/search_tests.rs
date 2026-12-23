@@ -2607,3 +2607,123 @@ fn search_workspace_rejects_stale_cache_across_equal_length_distinct_pools() {
         assert_eq!(a.mean.to_bits(), b.mean.to_bits());
     }
 }
+
+#[test]
+fn lesson_outcome_perfect_safety_margin_beats_borderline_skip_hp_tiebreak() {
+    use gk_exam::{BattleUtility, lesson_perfect_safety_margin};
+    use gk_exam::state::LessonUtility;
+
+    assert!((lesson_perfect_safety_margin(550) - 16.5).abs() < 1e-9);
+    assert!((lesson_perfect_safety_margin(180) - 15.0).abs() < 1e-9);
+
+    let deck = vec![mk_card("ファンサの基本+", "ロジック", 0, vec![score_eff(64)])];
+    let mut rng = Rng::seed_from_u64(42);
+    let mut base = new_state(&deck, &[1.0; 9], 45, &mut rng, None, None, true);
+    base.set_lesson(Some(280), Some(550));
+    base.turn = 9;
+    base.done = true;
+
+    // Unified LessonUtility mirroring Live Run #5 W14 Da SP (hp_free_cap = 16, hp_eval_above_cap = 0.0).
+    let unified = BattleUtility {
+        hp_weight: 1.75,
+        drink_weight: 260.0,
+        clear_bonus: 1712.752,
+        lesson_eval: Some(LessonUtility {
+            eval_delta_clear: 870.352,
+            eval_delta_perfect: 1712.752,
+            eval_fail_slope: 1.5612,
+            hp_free_cap: 16,
+            hp_eval_below_cap: 1.75,
+            hp_eval_above_cap: 0.0,
+            default_drink_eval: 260.0,
+            drink_exam_values: vec![129.72, 129.72],
+            refill_values: vec![90.08, 24.88],
+            drink_capacity: 3,
+        }),
+        ..Default::default()
+    };
+
+    // 1. Unified mode: borderline SKIP (553, HP 45) must lose to clean card play (617, HP 44).
+    let mut skip_borderline = base.clone();
+    skip_borderline.set_utility(Some(unified.clone()));
+    skip_borderline.score = 553;
+    skip_borderline.stamina = 45;
+    skip_borderline.cards_used = 11;
+
+    let mut play_clean = base.clone();
+    play_clean.set_utility(Some(unified.clone()));
+    play_clean.score = 617;
+    play_clean.stamina = 44;
+    play_clean.cards_used = 12;
+
+    assert!(
+        lesson_outcome(&play_clean) > lesson_outcome(&skip_borderline),
+        "clean PERFECT (617, HP 44) must beat borderline SKIP (553, HP 45): play={} vs skip={}",
+        lesson_outcome(&play_clean),
+        lesson_outcome(&skip_borderline)
+    );
+
+    // 2. Unified mode: once SKIP has comfortable cushion (>= 550 + 16.5 = 566.5), higher-HP SKIP (580, HP 45)
+    //    must still win the HP tie-break over card play (617, HP 44).
+    let mut skip_cushioned = skip_borderline.clone();
+    skip_cushioned.score = 580;
+    assert!(
+        lesson_outcome(&skip_cushioned) > lesson_outcome(&play_clean),
+        "cushioned SKIP (580, HP 45) must win HP tie-break over card play (617, HP 44): skip={} vs play={}",
+        lesson_outcome(&skip_cushioned),
+        lesson_outcome(&play_clean)
+    );
+
+    // 3. Non-final turn (turn < max_turns): remaining turns already provide a recovery net,
+    //    so higher-HP early PERFECT (553, HP 45) still beats overkill (617, HP 44).
+    let mut early_borderline = skip_borderline.clone();
+    early_borderline.turn = 6;
+    let mut early_overkill = play_clean.clone();
+    early_overkill.turn = 6;
+    assert!(
+        lesson_outcome(&early_borderline) > lesson_outcome(&early_overkill),
+        "non-final-turn PERFECT (553, HP 45) must keep HP tie-break over overkill (617, HP 44)"
+    );
+
+    // 4. End-to-end search on final turn T9/9:
+    //    - With impression=54 (EOT +108 -> SKIP=553 vs card=617), search picks the card.
+    //    - With impression=68 (EOT +136 -> SKIP=581 vs card=645), search picks SKIP (Rest) for +1 HP.
+    let mut s_t9 = new_state(&deck, &[1.0; 9], 45, &mut rng, None, None, false);
+    s_t9.set_lesson(Some(280), Some(550));
+    s_t9.set_utility(Some(unified));
+    s_t9.turn = 9;
+    s_t9.score = 445;
+    s_t9.stamina = 44;
+    s_t9.cards_used = 11;
+    s_t9.plays_left = 1;
+    s_t9.hand = smallvec::smallvec![0];
+    s_t9.deck.clear();
+    s_t9.pct.push(gk_exam::PctEntry {
+        kind: gk_exam::PctKind::BoostImpression,
+        value: 100.0,
+        turns: None,
+        fresh: false,
+    });
+    let cfg = SearchConfig {
+        max_rollouts: Some(16),
+        objective: Objective::Lesson,
+        seed: 7,
+        ..Default::default()
+    };
+
+    let mut s_borderline = s_t9.clone();
+    s_borderline.impression = 54; // SKIP -> 445 + 108 = 553 (borderline); Play(0) -> 445 + 64 + 108 = 617
+    assert_eq!(
+        evaluate(&s_borderline, &cfg, None).best_action,
+        Action::Play(0),
+        "final-turn search must play card (617) over borderline SKIP (553)"
+    );
+
+    let mut s_cushioned = s_t9;
+    s_cushioned.impression = 68; // SKIP -> 445 + 136 = 581 (cushioned); Play(0) -> 445 + 64 + 136 = 645
+    assert_eq!(
+        evaluate(&s_cushioned, &cfg, None).best_action,
+        Action::Rest,
+        "final-turn search must still pick SKIP (581, HP 45) once safely above perfect_score + margin"
+    );
+}

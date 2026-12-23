@@ -678,14 +678,25 @@ fn lesson_heuristic_value(s: &State, v: f64, rem_drinks: usize) -> f64 {
         + reserve.unwrap_or((LESSON_VALUE_DRINK_HOLD * drink_scale) * rem_drinks as f64)
 }
 
+/// Safety cushion above `perfect_score` required before equal-`E[Eval]` `PERFECT` tie-breakers
+/// (`hp_tie`, `drink_tie`, `perfect_tie`) can beat a higher-scoring play.
+///
+/// Guards against small live EOT/state-drift overestimates (e.g., `+10` pts on a `550`-pt lesson)
+/// turning a guaranteed `PERFECT` into a `CLEAR` when `SKIP` wins a `1e-3` HP tie-break.
+#[inline]
+pub fn lesson_perfect_safety_margin(perfect_score: i64) -> f64 {
+    (0.03 * perfect_score.max(0) as f64).max(15.0)
+}
+
 // POLICY[BATTLE-04] Tier and carry preferences value the result beyond raw points.
 /// Terminal utility for produce lessons (`search.lesson_outcome` in Python).
 ///
 /// When `u.lesson_eval` is attached (unified `E[Eval]` mode), evaluates exact `評価値`:
 /// `eval_score(score)` (capped at `perfect_score` with 0 marginal value for overkill) +
 /// piecewise surviving HP continuation `eval_hp(effective_end_hp)` + per-slot `E[Eval]`
-/// drink continuation values, plus tiny (`<= 1e-3`) tie-breakers favoring more bottles, higher HP,
-/// and earlier PERFECT with fewer card plays.
+/// drink continuation values, plus a `1e-2` `PERFECT` safety-cushion bonus over
+/// `[perfect_score, perfect_score + margin]` and tiny (`<= 1e-3`) tie-breakers favoring more
+/// bottles, higher HP, and earlier PERFECT with fewer card plays.
 pub fn lesson_outcome(s: &State) -> f64 {
     let rem_drinks = s.remaining_drinks() as f64;
     if let Some(le) = s.utility().and_then(|u| u.lesson_eval.as_ref()) {
@@ -693,7 +704,24 @@ pub fn lesson_outcome(s: &State) -> f64 {
         let score_eval = le.eval_score(s.score, s.clear_score, s.perfect_score);
         let hp_eval = le.eval_hp(end_hp);
         let drink_eval = lesson_drink_eval(s, le);
-        // POLICY[BATTLE-05] Break equal E[Eval] outcomes by retained HP, bottles, timing and play count.
+        // POLICY[BATTLE-05] Break equal E[Eval] outcomes by final-turn PERFECT safety cushion,
+        // then retained HP, bottles, timing and play count. Non-final-turn PERFECTs (`turn < max_turns`)
+        // already have remaining turns as a safety net and receive full cushion (`1.0`); final-turn
+        // PERFECTs (`turn >= max_turns`) ramp `1e-2 * cushion` over `[perfect_score, perfect_score + margin]`
+        // so a borderline final-turn SKIP cannot win a `1e-3` HP tie-break over a clean PERFECT, while
+        // once both plays clear `perfect_score + margin` the bonus saturates and `hp_tie` / `perfect_tie` decide.
+        let perfect_cushion_tie = match s.perfect_score {
+            Some(p) if p > 0 && s.score >= p => {
+                let cushion = if s.turn < s.max_turns {
+                    1.0
+                } else {
+                    let margin = lesson_perfect_safety_margin(p);
+                    ((s.score - p) as f64 / margin).clamp(0.0, 1.0)
+                };
+                1e-2 * cushion
+            }
+            _ => 0.0,
+        };
         let hp_tie = 1e-3 * (end_hp as f64 / (s.max_stamina.max(end_hp) as f64 + 1.0));
         let drink_tie = 1e-4 * rem_drinks;
         let perfect_tie = if s.perfect_score.is_some_and(|p| s.score >= p) {
@@ -703,7 +731,13 @@ pub fn lesson_outcome(s: &State) -> f64 {
         } else {
             0.0
         };
-        return score_eval + hp_eval + drink_eval + hp_tie + drink_tie + perfect_tie;
+        return score_eval
+            + hp_eval
+            + drink_eval
+            + perfect_cushion_tie
+            + hp_tie
+            + drink_tie
+            + perfect_tie;
     }
     let (hp_weight, drink_weight) = match s.utility() {
         Some(u) => (u.hp_weight, u.drink_weight),

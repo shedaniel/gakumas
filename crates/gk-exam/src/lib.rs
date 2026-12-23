@@ -24,7 +24,8 @@ pub use search::{
     SpreadResult, SpreadRow, StageSetup, TurnProjection, VariantStats, beam_evaluate,
     build_keyed_state, build_keyed_state_with, calibrated, choose_action, compute_spread_row,
     evaluate, evaluate_choices, evaluate_spread, evaluate_with_options, evaluate_with_pool_map,
-    lesson_effective_end_hp, lesson_outcome, plan_of, playout, playout_with_policy, projection,
+    lesson_effective_end_hp, lesson_outcome, lesson_perfect_safety_margin, plan_of, playout,
+    playout_with_policy, projection,
     quantile_sorted, rollout_decks, rollout_decks_with_utility, terminal_utility, value,
     value_timed, variants, weights_for,
 };
