@@ -13779,6 +13779,149 @@ def _replay_consult_bookkeeping(state: ProduceState) -> None:
                 state.consult_skip_actions.add(kind)
 
 
+def _is_settled_consult_tap(ev: Mapping[str, Any]) -> bool:
+    """True when `ev` is a verified same-week `相談` tap that settles cleanly on the idle shop hub."""
+    screen = ev.get("screen")
+    rec = ev.get("recommendation") or {}
+    best = rec.get("best") or {}
+    planned = ev.get("planned_tap") or {}
+    action = rec.get("action")
+    bkind = best.get("kind")
+    cues = rec.get("cues") or ()
+    label = str(planned.get("label") or "")
+    reason = str(planned.get("reason") or "")
+    if screen == "popup_reward" and action == "dismiss_popup":
+        return bool(
+            (
+                rec.get("receipt_only")
+                and (
+                    rec.get("acquired_card")
+                    or rec.get("acquired_drink")
+                    or rec.get("drink")
+                    or "相談" in reason
+                )
+            )
+            or any(c in ("を削除しました", "を強化しました") for c in cues)
+            or "を削除しました" in label
+            or "を強化しました" in label
+            or "acknowledge confirmed 相談" in reason
+        )
+    if screen == "upgrade_pick" and action in ("cancel_upgrade", "confirm_upgrade"):
+        return True
+    if screen == "delete_pick" and action == "cancel_delete":
+        return True
+    if screen == "setup_modal" and action == "confirm_delete_payment":
+        return True
+    if screen == "consult" and bkind in ("confirm_exchange", "cancel_exchange", "cancel_exit_confirm"):
+        return True
+    return False
+
+
+def _verify_mid_consult_hub_resume(
+    first_view: View,
+    later_view: View,
+    state: ProduceState,
+    *,
+    guard: ProduceGuard,
+) -> None:
+    """Verify a mid-`相談` parked hub resume against exact checkpoint balance, stamina, costs, and history."""
+    parsed_hubs: list[ConsultScreen] = []
+    expected_up = produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
+    expected_del = produce_master.consult_cost("delete", count=state.consult_delete_count)
+    for v in (first_view, later_view):
+        info = inspect_produce_screen(v, guard=guard)
+        if info.kind != "consult" or info.danger.dangerous or not info.danger.in_consult_shop or v.dialog:
+            raise ValueError("observed screen is not a safe idle 相談 hub")
+        cs = parse_consult_screen(
+            v,
+            upgrade_count=state.consult_upgrade_count,
+            delete_count=state.consult_delete_count,
+        )
+        if (
+            cs.is_tokubetsu_shido
+            or cs.is_custom_picker
+            or cs.is_exchange_confirm
+            or cs.is_customize_confirm
+            or cs.is_exit_confirm
+            or cs.selected_name is not None
+            or cs.confirm_el is None
+            or cs.confirm_el.state != "dim"
+            or cs.exit_el is None
+        ):
+            raise ValueError("shop state is not an idle 相談 hub")
+        if cs.p_points is None or cs.p_points != state.p_points:
+            raise ValueError("observed P-points disagree with checkpoint")
+        ws = parse_week_status(v)
+        if ws.p_points is not None and ws.p_points != state.p_points:
+            raise ValueError("observed HUD P-points disagree with checkpoint")
+        if state.stamina is not None and state.max_stamina is not None:
+            if ws.stamina != state.stamina or ws.max_stamina != state.max_stamina:
+                raise ValueError("observed stamina disagrees with checkpoint")
+        if cs.upgrade_cost is not None and cs.upgrade_cost != expected_up:
+            raise ValueError("observed upgrade cost disagrees with checkpoint")
+        if cs.delete_cost is not None and cs.delete_cost != expected_del:
+            raise ValueError("observed delete cost disagrees with checkpoint")
+        held = extract_bottom_bar_drinks(v)
+        if held and held != state.drinks:
+            raise ValueError("observed drinks disagree with checkpoint")
+        parsed_hubs.append(cs)
+    if (
+        parsed_hubs[0].upgrade_cost != parsed_hubs[1].upgrade_cost
+        or parsed_hubs[0].delete_cost != parsed_hubs[1].delete_cost
+    ):
+        raise ValueError("shop costs changed between observations")
+
+    if not state.prior_history:
+        raise ValueError("last tap was not entering 相談")
+    last_ev = state.prior_history[-1]
+    if last_ev.get("week") != state.week:
+        raise ValueError("last event week disagrees with checkpoint")
+
+    in_consult = False
+    week_taps: list[tuple[int, Mapping[str, Any]]] = []
+    for idx, ev in enumerate(state.prior_history):
+        if ev.get("week") != state.week:
+            continue
+        if ev.get("resume_shop"):
+            in_consult = True
+        if not ev.get("planned_tap"):
+            continue
+        week_taps.append((idx, ev))
+        rec = ev.get("recommendation") or {}
+        best = rec.get("best") or {}
+        if (
+            ev.get("screen") == "week_schedule"
+            and rec.get("kind") == "confirm_selected"
+            and (ev.get("planned_tap") or {}).get("label") == "相談"
+        ):
+            in_consult = True
+        elif best.get("kind") == "confirm_exit" or ev.get("screen") == "week_schedule":
+            in_consult = False
+
+    if not week_taps or not in_consult:
+        raise ValueError("last tap was not entering 相談")
+    last_tap_idx, last_tap = week_taps[-1]
+    if not _is_settled_consult_tap(last_tap):
+        raise ValueError("last tap was not entering 相談")
+
+    for ev in state.prior_history[last_tap_idx + 1 :]:
+        if (
+            ev.get("week") != state.week
+            or ev.get("planned_tap")
+            or ev.get("screen") not in ("consult", "popup_reward", "unknown")
+        ):
+            raise ValueError("unexpected screen after last 相談 action")
+    if last_ev.get("screen") == "consult":
+        if last_ev.get("p_points") is not None and last_ev.get("p_points") != state.p_points:
+            raise ValueError("last consult event P-points disagree with checkpoint")
+        if (
+            last_ev.get("stamina") is not None
+            and state.stamina is not None
+            and last_ev.get("stamina") != state.stamina
+        ):
+            raise ValueError("last consult event stamina disagrees with checkpoint")
+
+
 async def _recover_paid_upgrade_pick(
     r: Run,
     guard: ProduceGuard,
@@ -14452,10 +14595,15 @@ async def produce_play(r: Run) -> str:
                                             or csd["is_tokubetsu_shido"] or not csd["can_exit"] or csd["p_points"] != state.p_points):
                                         raise ValueError("shop state is not an untouched entry")
                                 week_taps = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
-                                if (not week_taps or week_taps[-1].get("screen") != "week_schedule"
-                                        or (week_taps[-1].get("recommendation") or {}).get("kind") != "confirm_selected"
-                                        or week_taps[-1]["planned_tap"].get("label") != "相談"):
-                                    raise ValueError("last tap was not entering 相談")
+                                untouched_entry = bool(
+                                    week_taps
+                                    and week_taps[-1].get("screen") == "week_schedule"
+                                    and (week_taps[-1].get("recommendation") or {}).get("kind") == "confirm_selected"
+                                    and week_taps[-1]["planned_tap"].get("label") == "相談"
+                                )
+                                if not untouched_entry:
+                                    _verify_mid_consult_hub_resume(first_view, later, state, guard=guard)
+                                    _replay_consult_bookkeeping(state)
                                 first_view, opening = later, "recovered_shop"
                         else:
                             raise ValueError("missing 相談 receipt")

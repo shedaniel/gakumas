@@ -16434,3 +16434,269 @@ def test_consult_selected_target_waits_for_detail_transition_before_marking_boug
     assert rep_stale["recommendation"].get("action") != "wait_shop_transition"
     assert st3.consult_selected_target is None
     assert list(slot) in st3.consult_bought_slots
+
+
+def test_resume_campaign_mid_consult_hub_verification(tmp_path: Path, monkeypatch):
+    """Mid-`相談` parked hub resumes cleanly with replayed shop bookkeeping and fails closed on mismatches."""
+    from gk.agent import terminal
+
+    idol = "葛城リーリヤ【Agitato】"
+    run_id = "20261223-115836-初-legend-葛城リーリヤ_Agitato_"
+
+    def _base_history() -> list[dict]:
+        return [
+            {
+                "step": 236,
+                "ts": 100.0,
+                "week": 17,
+                "screen": "week_schedule",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 700,
+                "recommendation": {"kind": "confirm_selected", "label": "相談"},
+                "planned_tap": {"label": "相談", "point": [0.39, 0.83], "reason": "confirm schedule action (相談, 2nd tap)"},
+            },
+            {
+                "step": 247,
+                "ts": 110.0,
+                "week": 17,
+                "screen": "setup_modal",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 700,
+                "recommendation": {"action": "confirm_delete_payment", "modal": "スキルカード削除確認", "delete": "深呼吸+", "delete_cost": 100},
+                "planned_tap": {"label": "削除", "point": [0.70, 0.90], "reason": "confirm matched shop deletion 深呼吸+"},
+            },
+            {
+                "step": 249,
+                "ts": 112.0,
+                "week": 17,
+                "screen": "popup_reward",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 600,
+                "recommendation": {"action": "dismiss_popup", "cues": ["を削除しました"]},
+                "planned_tap": {"label": "深呼吸+を削除しました", "point": [0.50, 0.68], "reason": "dismiss reward popup (を削除しました)"},
+            },
+            {
+                "step": 253,
+                "ts": 120.0,
+                "week": 17,
+                "screen": "consult",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 600,
+                "recommendation": {"best": {"kind": "confirm_exchange", "item_kind": "buy_card", "target": "鳴り止まない拍手+", "slot": [8, 4], "price": 150}},
+                "planned_tap": {"label": "交換", "point": [0.70, 0.91], "reason": "confirm 相談 P-point exchange (鳴り止まない拍手+)"},
+            },
+            {
+                "step": 262,
+                "ts": 130.0,
+                "week": 17,
+                "screen": "upgrade_pick",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 450,
+                "recommendation": {"action": "cancel_upgrade"},
+                "planned_tap": {"label": "キャンセル", "point": [0.25, 0.85], "reason": "cancel unverified upgrade"},
+            },
+            {
+                "step": 283,
+                "ts": 140.0,
+                "week": 17,
+                "screen": "consult",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 188,
+                "recommendation": {"best": {"kind": "confirm_exchange", "item_kind": "buy_card", "target": "軽い足取り+", "slot": [2, 4], "price": 70}},
+                "planned_tap": {"label": "交換", "point": [0.70, 0.91], "reason": "confirm 相談 P-point exchange (軽い足取り+)"},
+            },
+            {
+                "step": 285,
+                "ts": 145.0,
+                "week": 17,
+                "screen": "popup_reward",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 118,
+                "recommendation": {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "軽い足取り+"},
+                "planned_tap": {"label": "軽い足取り+", "point": [0.51, 0.68], "reason": "acknowledge confirmed 相談 card 軽い足取り+"},
+            },
+            {
+                "step": 289,
+                "ts": 150.0,
+                "week": 17,
+                "screen": "consult",
+                "stamina": 11,
+                "max_stamina": 45,
+                "p_points": 118,
+                "recommendation": {"action": "wait_shop", "reason": "campaign forecast unavailable: unresolved trained card"},
+                "planned_tap": None,
+            },
+        ]
+
+    def _write_checkpoint(base: Path, *, history: list[dict], week: int = 17, p_points: int = 118, stamina: int = 11) -> str:
+        st = produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol=idol,
+            plan="センス",
+            dry_run=False,
+            status="stopped",
+            week=week,
+            total_weeks=18,
+            stamina=stamina,
+            max_stamina=45,
+            p_points=p_points,
+            stats={"vo": 1063, "da": 1971, "vi": 1971},
+            deck=["ステップの基本", "軽い足取り+", "鳴り止まない拍手+"],
+            drinks=["ブーストエキス", "スタミナ爆発ドリンク", "初星スペシャル青汁"],
+            consult_upgrade_count=0,
+            consult_delete_count=1,
+            campaign_origin=run_id,
+            started_at=90.0,
+            updated_at=150.0,
+        )
+        st.history = history
+        produce.save_run(base, st)
+        return run_id
+
+    def _hub(
+        ts: float,
+        *,
+        p_points: int = 118,
+        stamina: str = "11/45",
+        upgrade_cost: int = 100,
+        delete_text: str = "区 削除 交换済 次125",
+        delete_state: str = "dim",
+        dangerous: bool = False,
+    ) -> produce.View:
+        els = [
+            _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+            _el("button", "審查基准 950", 0.733, 0.019, 0.222, 0.092, state="secondary"),
+            _el("text", stamina, 0.450, 0.040, 0.150, 0.029),
+            _el("button", str(p_points), 0.389, 0.073, 0.222, 0.033, state="dim"),
+            _el("text", "Pポイントと交換するものを選んでください", 0.169, 0.229, 0.665, 0.024),
+            _el("tile", "アイドル宣言", 0.519, 0.376, 0.178, 0.100),
+            _el("button", "110", 0.511, 0.482, 0.193, 0.025, state="secondary"),
+            _el("button", f"強化 {upgrade_cost}", 0.074, 0.729, 0.413, 0.056, state="primary"),
+            _el("button", delete_text, 0.513, 0.729, 0.413, 0.056, state=delete_state),
+            _el("button", "交換する", 0.333, 0.817, 0.335, 0.063, state="dim"),
+            _el("button", "終了", 0.785, 0.817, 0.215, 0.063, state="secondary"),
+        ]
+        if dangerous:
+            els.append(_el("dialog", "+", 0.05, 0.20, 0.90, 0.60))
+            els.append(_el("text", "ジュエルを消費しますか", 0.15, 0.40, 0.70, 0.05))
+        return produce.View(els, ts)
+
+    monkeypatch.setattr(terminal, "shop", lambda *a, **kw: ([], {}, []))
+
+    # 1. Exact Run #7 W17 parked mid-相談: dry_run=1 succeeds with matching campaign checkpoint.
+    d_ok = tmp_path / "ok"
+    _write_checkpoint(d_ok, history=_base_history())
+    run_dry = FakeProduceRun(
+        [_hub(200.0), _hub(201.0)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    assert asyncio.run(produce.produce_play(run_dry)) == "dry_run: matching campaign checkpoint"
+    assert run_dry.taps == []
+
+    # 2. Live resume (dry_run=0) restores consult_bought_slots, consult_skip_actions, and delete/upgrade counts.
+    seen: list[tuple] = []
+    orig_scout = produce.scout_scene
+
+    def _spy(view, state, **kwargs):
+        seen.append((
+            state.p_points,
+            state.stamina,
+            state.max_stamina,
+            state.consult_delete_count,
+            state.consult_upgrade_count,
+            list(state.consult_bought_slots),
+            set(state.consult_skip_actions),
+        ))
+        return orig_scout(view, state, **kwargs)
+
+    monkeypatch.setattr(produce, "scout_scene", _spy)
+    run_live = FakeProduceRun(
+        [_hub(202.0), _hub(203.0)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "0", "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    out_live = asyncio.run(produce.produce_play(run_live))
+    assert "reached max_steps=1" in out_live
+    assert seen[0] == (118, 11, 45, 1, 0, [[8, 4], [2, 4]], {"upgrade"})
+
+    # 3. Negative safety checks: all must fail closed with zero taps.
+    # (a) Mismatched P-points.
+    run_bad_pp = FakeProduceRun(
+        [_hub(210.0, p_points=120), _hub(211.0, p_points=120)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    assert asyncio.run(produce.produce_play(run_bad_pp)).startswith("stopped safely: untouched shop verification failed")
+    assert run_bad_pp.taps == []
+
+    # (b) Mismatched stamina.
+    run_bad_hp = FakeProduceRun(
+        [_hub(212.0, stamina="15/45"), _hub(213.0, stamina="15/45")],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    assert asyncio.run(produce.produce_play(run_bad_hp)).startswith("stopped safely: untouched shop verification failed")
+    assert run_bad_hp.taps == []
+
+    # (c) Upgrade cost disagrees with checkpoint consult_upgrade_count=0 (expected 100, saw 125).
+    run_bad_cost = FakeProduceRun(
+        [_hub(214.0, upgrade_cost=125), _hub(215.0, upgrade_cost=125)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    assert asyncio.run(produce.produce_play(run_bad_cost)).startswith("stopped safely: untouched shop verification failed")
+    assert run_bad_cost.taps == []
+
+    # (d) Wrong week in checkpoint history.
+    d_week = tmp_path / "bad_week"
+    _write_checkpoint(d_week, history=_base_history(), week=16)
+    run_bad_week = FakeProduceRun(
+        [_hub(216.0), _hub(217.0)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_week,
+    )
+    assert asyncio.run(produce.produce_play(run_bad_week)).startswith("stopped safely: untouched shop verification failed")
+    assert run_bad_week.taps == []
+
+    # (e) Non-consult last tap (already exited 相談 via confirm_exit).
+    d_exited = tmp_path / "exited"
+    exited_hist = _base_history()[:-1] + [
+        {
+            "step": 286,
+            "ts": 146.0,
+            "week": 17,
+            "screen": "consult",
+            "stamina": 11,
+            "max_stamina": 45,
+            "p_points": 118,
+            "recommendation": {"best": {"kind": "confirm_exit"}},
+            "planned_tap": {"label": "終了", "point": [0.70, 0.90], "reason": "confirm exit 相談"},
+        }
+    ]
+    _write_checkpoint(d_exited, history=exited_hist)
+    run_exited = FakeProduceRun(
+        [_hub(218.0), _hub(219.0)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_exited,
+    )
+    assert asyncio.run(produce.produce_play(run_exited)).startswith("stopped safely: untouched shop verification failed")
+    assert run_exited.taps == []
+
+    # (f) Dangerous screen on second observation.
+    run_danger = FakeProduceRun(
+        [_hub(220.0), _hub(221.0, dangerous=True)],
+        args={"idol": idol, "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=d_ok,
+    )
+    assert asyncio.run(produce.produce_play(run_danger)).startswith("stopped safely: untouched shop verification failed")
+    assert run_danger.taps == []
