@@ -6257,6 +6257,22 @@ def _is_ppoints_truncation(prev_p: int | None, new_p: int | None) -> bool:
     return str(prev_p).startswith(str(new_p))
 
 
+def _recovered_truncated_training_ppoints(st: ProduceState, observed: int | None) -> bool:
+    """True when `observed` restores a same-week pre-visit balance after an earlier prefix truncation with zero debits."""
+    if not _is_ppoints_truncation(observed, st.p_points):
+        return False
+    if training.visit_count(st) != 0:
+        return False
+    for ev in reversed((*st.prior_history, *st.history)):
+        if ev.get("week") != st.week:
+            break
+        if ev.get("screen") == "consult":
+            continue
+        if ev.get("p_points") is not None:
+            return int(ev["p_points"]) == observed
+    return False
+
+
 def _training_grid_contradicts_low_pp(v: View, p_points: int) -> bool:
     """True on a 特別指導 grid when `p_points < 20` yet >= 1 non-dim card tile lacks `Pポイント不足`."""
     if p_points >= 20:
@@ -8752,7 +8768,10 @@ def scout_scene(
         if cs.p_points is not None:
             if cs.is_tokubetsu_shido and cs.p_points != st.p_points:
                 from gk.agent import training_debit
-                if training_debit.last_training_action(st):
+                if (
+                    training_debit.last_training_action(st)
+                    and not _recovered_truncated_training_ppoints(st, cs.p_points)
+                ):
                     return _training_wait(result, "training balance conflicts with the latest transaction")
                 if _is_ppoints_truncation(st.p_points, cs.p_points):
                     return _training_wait(result, "suspect truncated training P-point reading")

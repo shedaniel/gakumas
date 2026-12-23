@@ -17172,3 +17172,175 @@ def test_training_exit_confirm_resume_after_loop_stopped_cancel(tmp_path: Path):
     assert rep["planned_tap"] is not None
     assert rep["planned_tap"]["label"] == "×キャンセル"
     assert guard.check_tap(v2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_training_exit_confirm_resume_no_await_transition_and_ppoints_recovery(tmp_path: Path):
+    """Full `produce_play` resume onto `特別指導終了確認` after a loop-aborted `×キャンセル`
+    (with `"training"` metadata and top-level `"reason"`) must not emit
+    `wait_training_grid: await transition after training action`; step 1 must tap `×キャンセル`
+    (`ProduceGuard -> allow`), and returning to the grid with the true pre-visit P-points (50)
+    must recover from the prior truncated balance (5)."""
+    from gk.agent import training_debit
+
+    run_id = "20261223-150629-初-legend-葛城リーリヤ_Agitato_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    prior_events = [
+        {
+            "ts": 1798039850.0,
+            "step": 281,
+            "screen": "week_schedule",
+            "week": 9,
+            "p_points": 50,
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.8427]},
+        },
+        {
+            "ts": 1798039854.0,
+            "step": 283,
+            "screen": "week_schedule",
+            "week": 9,
+            "p_points": 50,
+            "dry_run": False,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.8427]},
+        },
+        {
+            "ts": 1798039875.4,
+            "step": 293,
+            "screen": "consult",
+            "week": 9,
+            "p_points": 5,
+            "dry_run": False,
+            "recommendation": {
+                "best": {"kind": "exit", "reason": "all verified training prices exceed balance", "scored": False},
+                "options": [],
+            },
+            "planned_tap": {"label": "×終了", "point": [0.8926, 0.84795]},
+            "training": {"deals": 16, "budget": 5, "visible": ["シュプレヒコール+"], "candidates": ["シュプレヒコール+"]},
+        },
+        {
+            "ts": 1798039877.4,
+            "step": 294,
+            "screen": "consult",
+            "week": 9,
+            "p_points": 5,
+            "dry_run": False,
+            "reason": "Repeated 2-step sequence ending at 「×キャンセル」",
+            "recommendation": {
+                "best": {"kind": "cancel_exit_confirm", "reason": "cancel premature 特別指導 exit confirmation"},
+                "options": [],
+            },
+            "planned_tap": {"label": "×キャンセル", "point": [0.3037, 0.90625]},
+            "training": {"deals": 16, "budget": 5, "visible": [], "candidates": []},
+        },
+    ]
+    st_src = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=9,
+        stamina=29,
+        max_stamina=45,
+        p_points=5,
+        stats={"vo": 684, "da": 502, "vi": 593},
+        deck=["シュプレヒコール+", "魅惑の視線+", "軽い足取り+", "スポットライト+"],
+        campaign_origin=run_id,
+    )
+    snap = st_src.to_dict()
+    snap["history"] = list(prior_events)
+    snap["updated_at"] = 1798039877.4
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+    (runs_dir / f"{run_id}.jsonl").write_text(
+        "\n".join(json.dumps(ev, ensure_ascii=False) for ev in prior_events) + "\n"
+    )
+
+    def _live_exit_confirm(ts: float) -> View:
+        return _view(
+            _el("button", "特別指導終了確認", 0.037, 0.7073, 0.7667, 0.049, state="dim"),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "終了する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            _el("text", "まだカスタマイズ可能なスキルカードがあります", 0.0815, 0.7833, 0.737, 0.024),
+            _el("text", "特別指導を終了してよろしいですか？", 0.0796, 0.8115, 0.5667, 0.024),
+            El("tile", (0.0778, 0.4969, 0.1944, 0.1094), "シュプレヒコール", tile_class="card"),
+            El("tile", (0.2926, 0.4969, 0.1963, 0.1083), "魅惑の視線", tile_class="card"),
+            ts=ts,
+        )
+
+    class _FakeRun:
+        def __init__(self) -> None:
+            self.args = {
+                "resume_campaign": run_id,
+                "dry_run": "0",
+                "max_steps": "1",
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": "葛城リーリヤ【Agitato】",
+                "think": "0.25",
+            }
+            self.taps: list[tuple[object, object, dict]] = []
+            self.steps: list[str] = []
+            self._idx = 0
+            self.service = type("Svc", (), {"cfg": type("Cfg", (), {"data": tmp_path})()})()
+
+        async def scene(self, pred=None, what="", timeout=10):
+            for _ in range(10):
+                v = _live_exit_confirm(1798040800.0 + self._idx)
+                self._idx += 1
+                if pred is None or pred(v):
+                    return v
+            raise AssertionError(f"no scene matched {what}")
+
+        async def tap(self, x, y=None, **kw):
+            self.taps.append((x, y, kw))
+
+        async def sleep(self, _sec):
+            pass
+
+        async def step(self, msg):
+            self.steps.append(msg)
+
+    fake_run = _FakeRun()
+    outcome = asyncio.run(produce.produce_play(fake_run))
+    assert outcome.startswith("reached max_steps=1")
+    assert len(fake_run.taps) == 1
+    tapped_el, tapped_reason, _ = fake_run.taps[0]
+    assert isinstance(tapped_el, El)
+    assert tapped_el.text == "×キャンセル"
+    assert tapped_reason == "cancel premature 特別指導 exit confirmation"
+
+    new_jsonls = [p for p in runs_dir.glob("*.jsonl") if p.name != f"{run_id}.jsonl"]
+    assert len(new_jsonls) == 1
+    ev1 = json.loads(new_jsonls[0].read_text().splitlines()[0])
+    assert ev1["recommendation"]["best"]["kind"] == "cancel_exit_confirm"
+    assert ev1["planned_tap"]["label"] == "×キャンセル"
+    assert ev1.get("reason") is None
+    st_saved = json.loads(new_jsonls[0].with_suffix(".json").read_text())
+    assert any(a.get("decision") == "allow" and a.get("label") == "×キャンセル" for a in st_saved["guard_audit"])
+
+    # Direct unit check: last_training_action skips the aborted step 294 and sees step 293 (`exit`).
+    st_check = produce.ProduceState(
+        "check-last-action",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        p_points=5,
+        prior_history=list(prior_events),
+    )
+    assert training_debit.last_training_action(st_check)["kind"] == "exit"
+
+    # After `×キャンセル` executes, returning to the 特別指導 grid with true balance 50 must recover.
+    st_check.history.append(ev1)
+    assert training_debit.last_training_action(st_check)["kind"] == "cancel_exit_confirm"
+    assert produce._recovered_truncated_training_ppoints(st_check, 50) is True
+    assert produce._recovered_truncated_training_ppoints(st_check, 75) is False
+    st_check.tokubetsu_customize_count = 1
+    assert produce._recovered_truncated_training_ppoints(st_check, 50) is False

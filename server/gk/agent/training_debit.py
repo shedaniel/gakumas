@@ -792,10 +792,10 @@ async def authorize_async(run, state, first, later, frame, deals, *, first_frame
 
 
 def last_training_action(state):
-    """The last actual control input. Ignore polling frames, never look past an unrelated action."""
+    """The last actual control input. Ignore polling frames and unexecuted stop events, never look past an unrelated action."""
     for rows in (state.history, state.prior_history):
         for event in reversed(rows):
-            if not event.get("planned_tap"):
+            if not event.get("planned_tap") or event.get("reason"):
                 continue
             if event.get("week") != state.week or event.get("screen") != "consult":
                 return None
