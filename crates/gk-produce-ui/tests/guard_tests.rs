@@ -3620,3 +3620,77 @@ fn w3_change_pick_clipped_header_with_customize_preview_toggle_allows_tile_and_b
     );
     assert!(!dlg_dec.allowed, "customize confirm dialog must still block");
 }
+
+#[test]
+fn support_picker_skill_card_delete_effect_is_not_destructive_action() {
+    // Exact live Run #6 step 204 (`食欲の秋なんです` selected in support picker):
+    // header has `スキルカードを選択して削除 Lv40で解放` + `スキルカードサポート：ALすベてのレッスン/確率中`.
+    let run6_stop = vec![
+        SceneItem::with_box("button", "体力回復7 Lv20で解放", [0.4278, 0.1521, 0.5481, 0.074])
+            .with_state("dim"),
+        SceneItem::with_box(
+            "button",
+            "スキルカードを選択して削除 Lv40で解放",
+            [0.4278, 0.2354, 0.5481, 0.074],
+        )
+        .with_state("dim"),
+        SceneItem::with_box("button", "ごちそうさまでした", [0.0241, 0.2646, 0.3815, 0.0448])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "スキルカードサポート：ALすベてのレッスン/確率中",
+            [0.0204, 0.3198, 0.9593, 0.0458],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("button", "一致", [0.7593, 0.4969, 0.1963, 0.025]).with_state("primary"),
+        SceneItem::with_box("button", "プラン適正", [0.6574, 0.7104, 0.3093, 0.1042])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "国 編成詳細", [0.0407, 0.8094, 0.2537, 0.0448])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "Lv", [0.6333, 0.8229, 0.1926, 0.0292]).with_state("dim"),
+        SceneItem::with_box("button", "決定", [0.5222, 0.8771, 0.35, 0.0583]).with_state("primary"),
+        SceneItem::with_box("text", "食欲の秋なんです", [0.0315, 0.124, 0.2722, 0.024]),
+        SceneItem::with_box("text", "獲得", [0.0407, 0.1573, 0.0741, 0.024]),
+        SceneItem::with_box("text", "1/2", [0.4463, 0.399, 0.1074, 0.0312]),
+        SceneItem::with_box("text", "キャンセル", [0.2241, 0.8906, 0.213, 0.0281]),
+    ];
+
+    let report = classify_danger(&run6_stop);
+    assert!(
+        !report.dangerous,
+        "support picker header with passive スキルカードを選択して削除 must not be dangerous: {:?}",
+        report.matches
+    );
+    let cancel_dec = check_tap(
+        &run6_stop,
+        "キャンセル",
+        "leave the support_picker unchanged",
+        GuardPolicy::strict(),
+    );
+    assert!(cancel_dec.allowed, "キャンセル must be allowed: {:?}", cancel_dec.block_reason);
+    let confirm_dec = check_tap(
+        &run6_stop,
+        "決定",
+        "equip selected support card",
+        GuardPolicy::strict(),
+    );
+    assert!(confirm_dec.allowed, "決定 must be allowed: {:?}", confirm_dec.block_reason);
+
+    // Real destructive/dialog cues on the same screen MUST still hard-block!
+    for (kind, text, box_xywh) in [
+        ("dialog", "確認", [0.1, 0.3, 0.8, 0.4]),
+        ("button", "サポート変換", [0.05, 0.72, 0.25, 0.05]),
+        ("text", "メモリー削除", [0.1, 0.2, 0.4, 0.04]),
+        ("button", "削除", [0.52, 0.87, 0.35, 0.06]),
+    ] {
+        let mut bad = run6_stop.clone();
+        bad.push(SceneItem::with_box(kind, text, box_xywh));
+        let rep = classify_danger(&bad);
+        let dec = check_tap(&bad, "決定", "must block adversarial", GuardPolicy::strict());
+        assert!(
+            !dec.allowed,
+            "adding ({kind}, {text:?}) must block 決定 (dangerous={})",
+            rep.dangerous
+        );
+    }
+}

@@ -1923,6 +1923,52 @@ fn is_passive_generated_memory_convert(
         && !is_top_left_title_box(it.box_xywh)
 }
 
+fn is_support_card_picker_preview(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    let has_support_preview = joined.contains("スキルカードサポート")
+        || (joined.contains("編成詳細") && joined.contains("プラン適正"));
+    if !has_support_preview {
+        return false;
+    }
+    items
+        .iter()
+        .any(|it| it.norm_text.contains("キャンセル") || it.norm_text == "決定")
+}
+
+fn is_passive_support_skill_card_delete_effect(
+    it: &NormItem<'_>,
+    support_picker_preview: bool,
+) -> bool {
+    if !support_picker_preview {
+        return false;
+    }
+    let nt = it.norm_text.as_str();
+    let is_skill_card_delete = nt.contains("スキルカード") && nt.contains("削除");
+    let has_other_verb = ["変換", "売却", "初期化", "破棄"]
+        .iter()
+        .any(|v| nt.contains(v));
+    let has_permanent_subject = ["メモリー", "サポート", "ピース", "アカウント", "データ"]
+        .iter()
+        .any(|s| nt.contains(s));
+    if !is_skill_card_delete || has_other_verb || has_permanent_subject {
+        return false;
+    }
+    if let Some([_x, y, _w, h]) = it.box_xywh {
+        let max_abs = y.abs().max(h.abs());
+        if max_abs <= 1.5 {
+            return y < 0.40;
+        }
+        return y < 384.0;
+    }
+    true
+}
+
 const STEP1_IDOL_ANCHORS: &[&str] = &[
     "育成情報",
     "編成詳細",
@@ -2113,7 +2159,7 @@ fn is_wednesday_login_bonus_screen(
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
-) -> (DangerReport, bool, bool) {
+) -> (DangerReport, bool, bool, bool) {
     let joined: String = items
         .iter()
         .map(|it| it.norm_text.as_str())
@@ -2132,6 +2178,7 @@ fn classify_prepared(
     let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);
     let step1_idol = is_step1_idol_select_screen(items, dialog_indices, &joined);
     let wednesday_login_bonus = is_wednesday_login_bonus_screen(items, dialog_indices, &joined);
+    let support_picker_preview = is_support_card_picker_preview(items, dialog_indices, &joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -2282,6 +2329,7 @@ fn classify_prepared(
         !is_exempt_photo_delete_notice(it, memory_photo_save)
             && !is_exempt_resume_suspend_data_notice(it, produce_resume_modal)
             && !is_passive_generated_memory_convert(it, generated_memory_detail)
+            && !is_passive_support_skill_card_delete_effect(it, support_picker_preview)
             && DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v))
     });
     if let (Some(subj), Some(verb)) = (has_destructive_subject, has_destructive_verb) {
@@ -2351,7 +2399,7 @@ fn classify_prepared(
         categories,
         screen_summary,
     };
-    (report, is_home, memory_photo_save)
+    (report, is_home, memory_photo_save, support_picker_preview)
 }
 
 /// Return true when `items` represents the bare Home screen (using the same
@@ -2367,7 +2415,7 @@ pub(crate) fn is_bare_home_scene(items: &[SceneItem]) -> bool {
 /// categories, whether the screen is verified in-produce 相談 (Pポイント), and a short summary.
 pub fn classify_danger(items: &[SceneItem]) -> DangerReport {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, _, _) = classify_prepared(&norm_items, &dialog_indices);
+    let (report, _, _, _) = classify_prepared(&norm_items, &dialog_indices);
     report
 }
 
@@ -2968,7 +3016,8 @@ fn check_tap_inner(
     transition: Option<(&gk_produce::sim::CustomCatalog, &crate::training_receipt::TrainingDebit)>,
 ) -> GuardDecision {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (mut report, is_home, memory_photo_save) = classify_prepared(&norm_items, &dialog_indices);
+    let (mut report, is_home, memory_photo_save, support_picker_preview) =
+        classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
     let is_schedule_training_tooltip = |it: &NormItem<'_>| {
         let text = &it.norm_text;
@@ -3141,7 +3190,13 @@ fn check_tap_inner(
                     );
                 }
                 for &kw in CAUTION_KEYWORDS {
-                    if kw == "削除" && is_exempt_photo_delete_notice(it, memory_photo_save) {
+                    if kw == "削除"
+                        && (is_exempt_photo_delete_notice(it, memory_photo_save)
+                            || is_passive_support_skill_card_delete_effect(
+                                it,
+                                support_picker_preview,
+                            ))
+                    {
                         continue;
                     }
                     if it.norm_text.contains(kw) {
@@ -3520,7 +3575,7 @@ const REROLL_COST_CUES: &[&str] = &[
 pub fn check_card_reroll_tap(items: &[SceneItem], reason: &str) -> GuardDecision {
     let label = "再抽選";
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, _, _) = classify_prepared(&norm_items, &dialog_indices);
+    let (report, _, _, _) = classify_prepared(&norm_items, &dialog_indices);
     let block = |cat: &str, matched: String, why: String, report: DangerReport| GuardDecision {
         allowed: false,
         decision: "block".to_string(),

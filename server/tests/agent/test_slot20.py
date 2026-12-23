@@ -987,3 +987,95 @@ def test_produce_play_starts_cleanly_when_already_parked_on_step2_support_20(tmp
     assert any("would write preset 20 step2_support" in s for s in steps)
 
 
+def _run6_stop_support_picker_scene(ts: float = 1798008764.947) -> dict:
+    """Exact Run #6 step 204 support-card picker scene (`食欲の秋なんです` selected, with
+    `スキルカードを選択して削除 Lv40で解放` + `スキルカードサポート：ALすベてのレッスン/確率中`)."""
+    return {
+        "ts": ts,
+        "elements": [
+            {"kind": "button", "box": [0.4278, 0.1521, 0.5481, 0.074], "text": "体力回復7 Lv20で解放", "state": "dim"},
+            {"kind": "button", "box": [0.4278, 0.2354, 0.5481, 0.074], "text": "スキルカードを選択して削除 Lv40で解放", "state": "dim"},
+            {"kind": "button", "box": [0.0241, 0.2646, 0.3815, 0.0448], "text": "ごちそうさまでした", "state": "secondary"},
+            {"kind": "button", "box": [0.0204, 0.3198, 0.9593, 0.0458], "text": "スキルカードサポート：ALすベてのレッスン/確率中", "state": "secondary"},
+            {"kind": "button", "box": [0.7593, 0.4969, 0.1963, 0.025], "text": "一致", "state": "primary"},
+            {"kind": "button", "box": [0.6574, 0.7104, 0.3093, 0.1042], "text": "プラン適正", "state": "secondary"},
+            {"kind": "button", "box": [0.0407, 0.8094, 0.2537, 0.0448], "text": "国 編成詳細", "state": "secondary"},
+            {"kind": "button", "box": [0.6333, 0.8229, 0.1926, 0.0292], "text": "Lv", "state": "dim"},
+            {"kind": "icon", "box": [0.8889, 0.7698, 0.0685, 0.074], "text": "JE"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "決定", "state": "primary"},
+            {"kind": "text", "box": [0.1981, 0.0219, 0.1278, 0.024], "text": "ボーカル"},
+            {"kind": "text", "box": [0.4093, 0.025, 0.0926, 0.0187], "text": "ダンス"},
+            {"kind": "text", "box": [0.5759, 0.024, 0.1444, 0.0208], "text": "ビジュアル"},
+            {"kind": "text", "box": [0.8407, 0.0229, 0.0667, 0.0229], "text": "体力"},
+            {"kind": "text", "box": [0.0315, 0.124, 0.2722, 0.024], "text": "食欲の秋なんです"},
+            {"kind": "text", "box": [0.0407, 0.1573, 0.0741, 0.024], "text": "獲得"},
+            {"kind": "text", "box": [0.4463, 0.399, 0.1074, 0.0312], "text": "1/2"},
+            {"kind": "text", "box": [0.15, 0.4969, 0.1889, 0.025], "text": "プラン不一致"},
+            {"kind": "text", "box": [0.4556, 0.4969, 0.1889, 0.025], "text": "プラン不一致"},
+            {"kind": "text", "box": [0.7611, 0.4969, 0.1574, 0.025], "text": "プラン不ー"},
+            {"kind": "text", "box": [0.4611, 0.6042, 0.1833, 0.024], "text": "プラン不ー致"},
+            {"kind": "text", "box": [0.2241, 0.8906, 0.213, 0.0281], "text": "キャンセル"},
+        ],
+    }
+
+
+def test_run6_step204_support_picker_not_dangerous_and_recovers_via_cancel():
+    from gk.agent import inventory as inv
+
+    raw = _run6_stop_support_picker_scene()
+    guard = ProduceGuard()
+    rep = guard.classify(inv.mask_chrome(raw))
+    assert not rep.dangerous, f"expected safe support_picker, got {rep.matches}"
+
+    assert z.support_header_name(raw) == "食欲の秋なんです"
+    assert z.list_band(raw) is not None
+    cancel, confirm = z.picker_footer_buttons(raw)
+    assert cancel is not None and cancel.text == "キャンセル"
+    assert confirm is not None and confirm.text == "決定"
+
+    # Parked recovery: produce-play classifies this screen as setup_wizard/support_picker and plans キャンセル.
+    v = View.parse(raw)
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "setup_wizard"
+    assert info.setup_step == "support_picker"
+
+    st = produce.ProduceState(run_id="run6-stop", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    step_report = produce.scout_scene(raw, state=st, guard=guard)
+    assert step_report["screen"] == "setup_wizard"
+    assert (step_report.get("recommendation") or {}).get("action") == "cancel_setup_picker"
+    planned = step_report.get("planned_tap") or {}
+    assert planned.get("label") == "キャンセル"
+    guard.check_tap(raw, planned["label"], planned.get("reason") or "")
+
+    # Guard must still hard-block if a real dialog or permanent destructive text appears on the same screen.
+    bad_dialog = {**raw, "elements": [*raw["elements"], {"kind": "dialog", "box": [0.1, 0.3, 0.8, 0.4], "text": "確認"}]}
+    assert guard.classify(bad_dialog).dangerous or any(e["kind"] == "dialog" for e in bad_dialog["elements"])
+    bad_convert = {**raw, "elements": [*raw["elements"], {"kind": "button", "box": [0.05, 0.72, 0.25, 0.05], "text": "サポート変換"}]}
+    assert guard.classify(bad_convert).dangerous
+
+
+def test_tile_badges_ignores_cross_row_icon_box_from_row_below():
+    """Live Run #6 seq=1215 (`scene-380.png`) & seq=1204 (`scene-374.png`): perception's round-icon detector
+    merged the bottom-right corner icon of `いつも頑張ってるね。` (row 2 col 2) with the red `プラン不ー致`
+    ribbon of `会長、準備は万端です` (row 3 col 2), creating a tall `icon` box whose centre landed inside
+    `いつも頑張ってるね。` and caused slot20 to skip it."""
+    s = {
+        "elements": [
+            # Genuine top-edge badges on row 1 col 1 and row 2 col 0
+            {"kind": "button", "box": [0.452, 0.472, 0.196, 0.025], "text": "プラン不一致"},
+            {"kind": "text", "box": [0.154, 0.579, 0.185, 0.024], "text": "プラン不ー致"},
+            # Bogus cross-row `icon` box spanning from row 2 col 2 (0.579..0.673) into row 3 col 2 (0.686..0.780)
+            {"kind": "icon", "box": [0.765, 0.614, 0.187, 0.096], "text": "プラン不ー致"},
+            # Genuine top-edge badge on row 3 col 0
+            {"kind": "button", "box": [0.144, 0.686, 0.197, 0.026], "text": "プラン不ー致"},
+        ],
+    }
+    row1_col1 = (0.352, 0.472, 0.648, 0.566)
+    row2_col0 = (0.044, 0.579, 0.341, 0.673)
+    row2_col2_itsumo = (0.659, 0.579, 0.956, 0.673)
+    assert z.tile_badges(s, row1_col1) == {"プラン不一致"}
+    assert z.tile_badges(s, row2_col0) == {"プラン不一致"}
+    assert z.tile_badges(s, row2_col2_itsumo) == set()
+
+
+

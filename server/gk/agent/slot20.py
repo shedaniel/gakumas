@@ -827,11 +827,16 @@ def list_band(scene: dict) -> tuple[float, float] | None:
 
 
 def tile_badges(scene: dict, tile: tuple[float, float, float, float]) -> set[str]:
-    """Badges read inside a tile (normalised x0, y0, x1, y1): 編成中 (in this formation) and プラン不一致."""
+    """Badges read inside a tile (normalised x0, y0, x1, y1): 編成中 (in this formation) and プラン不一致.
+
+    Only inspects `text` and `button` elements vertically contained within the tile (`±0.015`): perception's
+    round-`icon` detector can merge a tile's corner icon with the `プラン不一致` ribbon of the row below,
+    producing a tall box whose centre falls inside the upper tile and falsely skipping a valid target card.
+    """
     x0, y0, x1, y1 = tile
     out = set()
-    for e in els(scene, ("text", "button", "icon")):
-        if x0 <= e.cx <= x1 and y0 <= e.cy <= y1:
+    for e in els(scene, ("text", "button")):
+        if x0 <= e.cx <= x1 and y0 - 0.015 <= e.y0 and e.y1 <= y1 + 0.015:
             t = _n(e.text)
             if "編成中" in t or "成中" in t:
                 out.add("編成中")
