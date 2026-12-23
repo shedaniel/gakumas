@@ -1864,3 +1864,146 @@ def test_outing_event_choice_w3_seq834_wide_trouble_badge_and_5line_preview():
         assert row2["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-activity-early-plan2-change_review"
         assert row2["trouble_penalty"] is True
         assert row2["terminal"] is True
+
+
+def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
+    """Live regression (W2 授業 step 101): leading icon-glyph OCR jitter (`日 `/`□ `/`ロ `) on an
+    `event_choice` label must not abort `terminal.scout`, while genuine choice/count/effect changes
+    still fail closed."""
+    import asyncio
+    import time
+    import pytest
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+
+    assert terminal._event_choice_labels_equivalent("日 楽しい戦国時代を", "楽しい戦国時代を")
+    assert terminal._event_choice_labels_equivalent("□ 楽しい戦国時代を", "楽しい戦国時代を")
+    assert terminal._event_choice_labels_equivalent("ロ 楽しい戦国時代を", "楽しい戦国時代を")
+    assert not terminal._event_choice_labels_equivalent("楽しい戦国時代を", "別の選択肢です")
+    assert not terminal._event_choice_labels_equivalent("1位を目指す", "2位を目指す")
+    assert not terminal._event_choice_labels_equivalent("3回挑戦する", "挑戦する")
+    assert not terminal._event_choice_labels_equivalent("赤にする", "青にする")
+
+    def make_specs(choice0_label: str, *, stats0=None, drop_last: bool = False) -> list[dict]:
+        specs = [
+            {"kind": "event", "label": choice0_label, "stats": list(stats0 or [0, 30, 0]), "hp": -4, "event_kind": "school"},
+            {"kind": "event", "label": "幕末の動乱を", "stats": [0, 0, 30], "hp": -4, "event_kind": "school"},
+            {"kind": "event", "label": "阿国の逸話を", "stats": [30, 0, 0], "hp": -4, "event_kind": "school"},
+        ]
+        return specs[:-1] if drop_last else specs
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        n = len(req["choices"])
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": i, "mean_grade": 18500.0 - 100.0 * i, "delta_vs_base": -100.0 * i,
+                 "win_rate_vs_base": 0.5, "paired_se_vs_base": 10.0}
+                for i in range(n)
+            ],
+        }
+
+    async def step(text, kind="info"):
+        pass
+
+    guard = NS(classify=lambda v: NS(dangerous=False))
+
+    def make_state():
+        return ProduceState(
+            "w2-class-jitter",
+            terminal_version=1,
+            week=2,
+            p_points=100,
+            deck=["笑顔の基本"],
+            growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}},
+        )
+
+    # 1. Leading icon-glyph jitter (`日 `, `□ `, `ロ `) on unselected or selected choice passes without replanning.
+    for prefix in ("日 ", "□ ", "ロ "):
+        for planned_is_choice0 in (False, True):
+            rust_calls = []
+
+            def counting_terminal(*a, **kw):
+                rust_calls.append(a[2])
+                return fake_terminal(*a, **kw)
+
+            async def scout_jitter(run, view, trial, deals, gd):
+                c0 = f"{prefix}楽しい戦国時代を" if view.kind == "pre" else "楽しい戦国時代を"
+                await asyncio.to_thread(terminal.evaluate, trial, make_specs(c0), deals)
+                tap_label = c0 if planned_is_choice0 else "幕末の動乱を"
+                tap_point = [0.5, 0.55] if planned_is_choice0 else [0.5, 0.63]
+                return {"screen": "event_choice", "planned_tap": {"label": tap_label, "point": tap_point}}
+
+            async def read_fresh(want, what):
+                v = NS(ts=time.time() + 1.0, kind="fresh")
+                assert want(v)
+                return v
+
+            run = NS(scene=read_fresh, step=step)
+            with (
+                patch.object(terminal, "setup_for", return_value={}),
+                patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+                patch.object(terminal._rust, "load", return_value=NS(produce_terminal=counting_terminal)),
+                patch.object(produce, "_scout_live_scene", scout_jitter),
+            ):
+                out_v, rep = asyncio.run(terminal.scout(run, NS(ts=1.0, kind="pre"), make_state(), 8, guard))
+            assert out_v.kind == "fresh"
+            assert rep["screen"] == "event_choice"
+            assert rep["planned_tap"]["label"] == ("楽しい戦国時代を" if planned_is_choice0 else "幕末の動乱を")
+            assert len(rust_calls) == 1
+
+    # 2. Pre-cached clean key + jittered pre-sim key STILL passes `_keys_equivalent`.
+    st_cached = make_state()
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        _, _, clean_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を"), 8)
+        _, _, jitter_key = terminal.comparison_inputs(st_cached, make_specs("日 楽しい戦国時代を"), 8)
+        assert clean_key != jitter_key
+        assert terminal._keys_equivalent([jitter_key], [clean_key])
+
+    # 3. Genuine changes (different choice text, different choice count, or different preview effects) FAIL CLOSED.
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        _, _, base_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を"), 8)
+        _, _, diff_text_key = terminal.comparison_inputs(st_cached, make_specs("別の選択肢です"), 8)
+        _, _, diff_count_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を", drop_last=True), 8)
+        _, _, diff_eff_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を", stats0=[0, 40, 0]), 8)
+        assert not terminal._keys_equivalent([base_key], [diff_text_key])
+        assert not terminal._keys_equivalent([base_key], [diff_count_key])
+        assert not terminal._keys_equivalent([base_key], [diff_eff_key])
+
+        # End-to-end `terminal.scout` fails closed on genuine offer or planned-tap changes.
+        for mutated_specs, mutated_tap, seed_cache in (
+            (make_specs("別の選択肢です"), "幕末の動乱を", True),
+            (make_specs("楽しい戦国時代を", drop_last=True), "幕末の動乱を", True),
+            (make_specs("楽しい戦国時代を", stats0=[0, 40, 0]), "幕末の動乱を", True),
+            (make_specs("楽しい戦国時代を"), "別の選択肢です", False),
+        ):
+            st_fail = make_state()
+            pre_cache = {}
+            if seed_cache:
+                _, _, mut_key = terminal.comparison_inputs(st_fail, mutated_specs, 8)
+                pre_cache[mut_key] = fake_terminal("", "", json.dumps({"choices": mutated_specs}), {}, None)
+
+            async def scout_changed(run, view, trial, deals, gd):
+                specs = make_specs("日 楽しい戦国時代を") if view.kind == "pre" else mutated_specs
+                await asyncio.to_thread(terminal.evaluate, trial, specs, deals)
+                lbl = "幕末の動乱を" if view.kind == "pre" else mutated_tap
+                return {"screen": "event_choice", "planned_tap": {"label": lbl, "point": [0.5, 0.63]}}
+
+            async def read_fresh_changed(want, what):
+                v = NS(ts=time.time() + 1.0, kind="fresh")
+                assert want(v)
+                return v
+
+            run_fail = NS(scene=read_fresh_changed, step=step, campaign_estimates=pre_cache)
+            with patch.object(produce, "_scout_live_scene", scout_changed):
+                with pytest.raises(Failed, match="campaign offer changed during calculation"):
+                    asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 8, guard))

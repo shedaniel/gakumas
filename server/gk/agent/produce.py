@@ -3821,7 +3821,7 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     return trial if costs == {expected} else v
 
 
-_CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口因回月且白自貝具百申由甲四皿円国図団園〇◯◎◉")
+_CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
 
 

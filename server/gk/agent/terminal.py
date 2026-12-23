@@ -155,6 +155,91 @@ def _find_projected_report(cache, base_key: str, choices: list[dict]):
     return None
 
 
+def _event_choice_labels_equivalent(a: str, b: str) -> bool:
+    """Return True when two event_choice labels match up to leading icon-glyph OCR jitter."""
+    na, nb = _norm_tap_label(a), _norm_tap_label(b)
+    if na == nb:
+        return True
+    if not na or not nb:
+        return False
+    from gk.agent import produce
+
+    return (
+        produce._converge_choice_icon_prefix(a, b) is not None
+        or produce._converge_choice_icon_prefix(na, nb) is not None
+    )
+
+
+def _event_choices_equivalent(choices_a: list, choices_b: list) -> bool:
+    """Return True when two Choice::Event lists have identical effects and icon-jitter-equivalent labels."""
+    if not choices_a or len(choices_a) != len(choices_b):
+        return False
+    for ca, cb in zip(choices_a, choices_b):
+        if not (isinstance(ca, dict) and isinstance(cb, dict)):
+            return False
+        if ca.get("kind") != "event" or cb.get("kind") != "event":
+            return False
+        if {k: v for k, v in ca.items() if k != "label"} != {k: v for k, v in cb.items() if k != "label"}:
+            return False
+        la, lb = ca.get("label"), cb.get("label")
+        if la != lb:
+            if not (isinstance(la, str) and isinstance(lb, str)):
+                return False
+            if not _event_choice_labels_equivalent(la, lb):
+                return False
+    return True
+
+
+def _find_equivalent_event_key(cache, origin, request: dict, setup, choices: list[dict]) -> str | None:
+    """Find a cached Choice::Event key with identical state/effects and icon-jitter-equivalent labels."""
+    if not choices or not all(isinstance(c, dict) and c.get("kind") == "event" for c in choices):
+        return None
+    base_key = _base_request_key(origin, request, setup)
+    for cached_key in reversed(list(cache.keys())):
+        if not isinstance(cached_key, str):
+            continue
+        try:
+            parsed = json.loads(cached_key)
+        except (ValueError, TypeError):
+            continue
+        if not (isinstance(parsed, list) and len(parsed) == 3 and isinstance(parsed[1], dict)):
+            continue
+        c_origin, c_req, c_setup = parsed
+        if _base_request_key(c_origin, c_req, c_setup) != base_key:
+            continue
+        c_choices = c_req.get("choices")
+        if isinstance(c_choices, list) and _event_choices_equivalent(c_choices, choices):
+            return cached_key
+    return None
+
+
+def _event_keys_equivalent(key_a: str, key_b: str) -> bool:
+    """Return True when two serialized evaluation keys differ only by event_choice icon-glyph OCR jitter."""
+    if key_a == key_b:
+        return True
+    try:
+        pa, pb = json.loads(key_a), json.loads(key_b)
+    except (ValueError, TypeError):
+        return False
+    if not (
+        isinstance(pa, list) and len(pa) == 3 and isinstance(pa[1], dict)
+        and isinstance(pb, list) and len(pb) == 3 and isinstance(pb[1], dict)
+    ):
+        return False
+    if _base_request_key(pa[0], pa[1], pa[2]) != _base_request_key(pb[0], pb[1], pb[2]):
+        return False
+    ca, cb = pa[1].get("choices"), pb[1].get("choices")
+    return isinstance(ca, list) and isinstance(cb, list) and _event_choices_equivalent(ca, cb)
+
+
+def _keys_equivalent(before: list[str], after: list[str]) -> bool:
+    if before == after:
+        return True
+    if len(before) != len(after):
+        return False
+    return all(_event_keys_equivalent(kb, ka) for kb, ka in zip(before, after))
+
+
 def evaluate(state, choices, deals):
     setup, request, key = comparison_inputs(state, choices, deals)
     session = _session.get()
@@ -163,6 +248,10 @@ def evaluate(state, choices, deals):
         session["keys"].append(key)
         if key in session["cache"]:
             return deepcopy(session["cache"][key])
+        matched_key = _find_equivalent_event_key(session["cache"], state.campaign_origin, request, setup, choices)
+        if matched_key is not None:
+            session["keys"][-1] = matched_key
+            return deepcopy(session["cache"][matched_key])
         if session["fresh"]:
             from gk.agent.actions import Failed
             raise Failed("campaign inputs changed during calculation")
@@ -947,6 +1036,14 @@ def _norm_tap_label(label: str) -> str:
     return ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label)).upper()
 
 
+def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None = None) -> bool:
+    if _norm_tap_label(before_label) == _norm_tap_label(after_label):
+        return True
+    if screen == "event_choice":
+        return _event_choice_labels_equivalent(before_label, after_label)
+    return False
+
+
 _STATIC_SCREEN_THUMB_DIFF = 1.2
 _INPUT_CHANGE_REPLAN_LIMIT = 2  # at most 2 retries (3 total planning attempts) on settled input change
 
@@ -1073,10 +1170,14 @@ async def scout(run, view, state, deals, guard):
                         checked
                         and checked.get("planned_tap")
                         and report.get("planned_tap")
-                        and _norm_tap_label(checked["planned_tap"]["label"]) == _norm_tap_label(report["planned_tap"]["label"])
+                        and _tap_labels_match(
+                            report["planned_tap"]["label"],
+                            checked["planned_tap"]["label"],
+                            screen=report["screen"],
+                        )
                         and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
                     )
-                    if not checked or session["keys"] != before or checked["screen"] != report["screen"] or not same_tap:
+                    if not checked or not _keys_equivalent(before, session["keys"]) or checked["screen"] != report["screen"] or not same_tap:
                         if (
                             checked is not None
                             and not guard.classify(fresh).dangerous
