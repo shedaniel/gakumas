@@ -1739,10 +1739,14 @@ fn leader_early_stop(
 /// Given active contenders that all have `evaluated` paired grades, returns the subset
 /// that still need additional paired seeds because the leader does not yet beat every
 /// other active contender by `mean_diff > z * paired_se` (with `mean_diff > 0.0`).
+/// Whenever a non-empty refinement batch is returned and `base_rep` is in `active_reps`,
+/// `base_rep` is always retained so `delta_vs_base` / `paired_se_vs_base` and final
+/// ranking remain strictly paired across all refined seeds.
 /// Returns an empty `Vec` when `active_reps.len() < 2`, `evaluated < 2`, `z <= 0.0`,
 /// or the leader already leads all other active contenders by `> z * paired_se`.
 fn adaptive_close_contenders(
     active_reps: &[usize],
+    base_rep: usize,
     rep_grades: &[Vec<i32>],
     evaluated: usize,
     z: f64,
@@ -1787,6 +1791,9 @@ fn adaptive_close_contenders(
         return Vec::new();
     }
     close_set.insert(leader);
+    if active_reps.contains(&base_rep) {
+        close_set.insert(base_rep);
+    }
     active_reps
         .iter()
         .copied()
@@ -2093,7 +2100,13 @@ fn evaluate_inner(
             let mut current_seeds = total_seeds;
             let mut adaptive_active = active;
             while current_seeds < max_seeds && adaptive_active.len() >= 2 {
-                let close = adaptive_close_contenders(&adaptive_active, &rep_grades, current_seeds, z);
+                let close = adaptive_close_contenders(
+                    &adaptive_active,
+                    base_rep,
+                    &rep_grades,
+                    current_seeds,
+                    z,
+                );
                 if close.is_empty() {
                     break;
                 }
@@ -3045,23 +3058,31 @@ mod tests {
 
     #[test]
     fn adaptive_close_contenders_selects_only_unseparated_contenders() {
-        // Case 1: Leader (rep 1) beats rep 0 and rep 2 by >> 2.0 paired SE -> empty (no extra deals).
+        // Case 1: Leader (rep 1) beats rep 0 (base) and rep 2 by >> 2.0 paired SE -> empty (no extra deals).
         let clear = vec![
             vec![14000, 14100, 13900, 14050],
             vec![15000, 15100, 14900, 15050], // +1000 every seed (SE = 0)
             vec![13500, 13600, 13400, 13550],
         ];
-        assert!(adaptive_close_contenders(&[0, 1, 2], &clear, 4, 2.0).is_empty());
+        assert!(adaptive_close_contenders(&[0, 1, 2], 0, &clear, 4, 2.0).is_empty());
 
-        // Case 2: Rep 1 leads rep 2 by noisy small margin (< 2 SE), while rep 0 is far behind (> 2 SE).
-        // Only [1, 2] should be refined; rep 0 must NOT waste extra deals.
-        let close_top2 = vec![
-            vec![12000, 12100, 11900, 12050], // -2500 behind leader every seed
-            vec![14600, 14400, 14700, 14300], // mean 14500
-            vec![14400, 14500, 14500, 14400], // mean 14450, diffs [+200, -100, +200, -100], mean +50, SE ~86.6
+        // Case 2: Rep 1 leads rep 2 by noisy small margin (< 2 SE), while base_rep (0) and
+        // non-base rep 3 are both far behind (> 2 SE).
+        // Base_rep (0) MUST stay retained alongside [1, 2] so delta_vs_base and final ranking
+        // remain strictly paired, while dominated non-base rep 3 is still dropped.
+        let close_top2_with_base_and_dominated = vec![
+            vec![12000, 12100, 11900, 12050], // rep 0 (base): -2500 behind leader every seed
+            vec![14600, 14400, 14700, 14300], // rep 1 (leader): mean 14500
+            vec![14400, 14500, 14500, 14400], // rep 2 (close): mean 14450, diffs [+200, -100, +200, -100], SE ~86.6
+            vec![11800, 11900, 11700, 11850], // rep 3 (dominated non-base): -2700 behind leader
         ];
         assert_eq!(
-            adaptive_close_contenders(&[0, 1, 2], &close_top2, 4, 2.0),
+            adaptive_close_contenders(&[0, 1, 2, 3], 0, &close_top2_with_base_and_dominated, 4, 2.0),
+            vec![0, 1, 2]
+        );
+        // If base_rep is not in active_reps, it must not be injected.
+        assert_eq!(
+            adaptive_close_contenders(&[1, 2, 3], 0, &close_top2_with_base_and_dominated, 4, 2.0),
             vec![1, 2]
         );
 
@@ -3072,18 +3093,47 @@ mod tests {
             vec![14400, 14500, 14500, 14400],
         ];
         assert_eq!(
-            adaptive_close_contenders(&[0, 1, 2], &close_all3, 4, 2.0),
+            adaptive_close_contenders(&[0, 1, 2], 0, &close_all3, 4, 2.0),
             vec![0, 1, 2]
         );
 
         // Case 4: Exact tie -> both returned.
         let tied = vec![vec![14500, 14600, 14400, 14550], vec![14500, 14600, 14400, 14550]];
-        assert_eq!(adaptive_close_contenders(&[0, 1], &tied, 4, 2.0), vec![0, 1]);
+        assert_eq!(adaptive_close_contenders(&[0, 1], 0, &tied, 4, 2.0), vec![0, 1]);
 
         // Guard cases: < 2 contenders, < 2 evaluated seeds, non-positive z.
-        assert!(adaptive_close_contenders(&[0], &close_all3, 4, 2.0).is_empty());
-        assert!(adaptive_close_contenders(&[0, 1], &close_all3, 1, 2.0).is_empty());
-        assert!(adaptive_close_contenders(&[0, 1], &close_all3, 4, 0.0).is_empty());
+        assert!(adaptive_close_contenders(&[0], 0, &close_all3, 4, 2.0).is_empty());
+        assert!(adaptive_close_contenders(&[0, 1], 0, &close_all3, 1, 2.0).is_empty());
+        assert!(adaptive_close_contenders(&[0, 1], 0, &close_all3, 4, 0.0).is_empty());
+    }
+
+    #[test]
+    fn adaptive_close_contenders_retains_base_rep_at_16_seeds_when_third_contender_is_close() {
+        // Reproduces Live Run #8 W17 相談 bug:
+        // At 16 seeds, leader (rep 1) beats base_rep (rep 0, `save`) by > 2 SE,
+        // while a 3rd contender (rep 2) is within 2 SE of leader (rep 1) and a 4th
+        // contender (rep 3) is > 2 SE behind.
+        // `base_rep` (0) MUST stay in the adaptive batch so `save` receives all paired
+        // continuation seeds alongside the leader and close contender.
+        let base_save: Vec<i32> = (0..16).map(|i| 16000 + (i % 4) * 50).collect();
+        let leader: Vec<i32> = (0..16).map(|i| 16600 + (i % 4) * 50 + if i % 2 == 0 { 120 } else { -80 }).collect();
+        let close_contender: Vec<i32> = (0..16).map(|i| 16580 + (i % 4) * 50 + if i % 2 == 0 { -80 } else { 120 }).collect();
+        let dominated_other: Vec<i32> = (0..16).map(|i| 15500 + (i % 4) * 50).collect();
+
+        // Confirm preconditions: leader beats base_save by > 2 SE, while close_contender is within 2 SE.
+        let to_f64 = |v: &[i32]| v.iter().map(|&g| f64::from(g)).collect::<Vec<_>>();
+        let (_, diff_base, _, se_base) = crate::pick::paired_stats(&to_f64(&leader), &to_f64(&base_save));
+        assert!(diff_base > 2.0 * se_base, "leader must beat base_save by > 2 SE");
+        let (_, diff_close, _, se_close) = crate::pick::paired_stats(&to_f64(&leader), &to_f64(&close_contender));
+        assert!(diff_close <= 2.0 * se_close, "close_contender must be within 2 SE of leader");
+
+        let grades = vec![base_save, leader, close_contender, dominated_other];
+        let batch = adaptive_close_contenders(&[0, 1, 2, 3], 0, &grades, 16, 2.0);
+        assert_eq!(
+            batch,
+            vec![0, 1, 2],
+            "adaptive batch must retain base_rep (0) with leader (1) and close contender (2), dropping dominated non-base (3)"
+        );
     }
 
     #[test]
@@ -3124,9 +3174,10 @@ mod tests {
         assert!(clear_rep.extra_seeds.is_empty());
         assert!(clear_rep.ranked.iter().all(|e| e.seeds_evaluated == 4));
 
-        // 2. Close week_schedule lesson contenders (with a dominated choice 0 that stays at 4 seeds):
-        // adaptive refinement must trigger on the close top-2, extend with contiguous seeds,
-        // and compute full mean_grade across all evaluated seeds.
+        // 2. Close week_schedule lesson contenders (with baseline choice 0):
+        // adaptive refinement must trigger on the close top-2, retain baseline choice 0
+        // on all paired continuation seeds, extend with contiguous seeds, and compute
+        // full paired mean_grade and delta_vs_base across all evaluated seeds.
         let close_req: Request = serde_json::from_value(json!({
             "config": {"exam_rollouts": 0, "lesson_rollouts": 0, "deals": 2},
             "week": 12,
@@ -3162,10 +3213,19 @@ mod tests {
             .windows(2)
             .all(|w| w[1] == w[0] + 1));
         let top_row = &close_rep.ranked[0];
+        let base_row = close_rep
+            .ranked
+            .iter()
+            .find(|e| e.index == 0)
+            .expect("baseline choice 0 present");
         assert!(
             top_row.seeds_evaluated > 4 && top_row.seeds_evaluated <= 12,
             "expected refined winner seeds in 5..=12, got {}",
             top_row.seeds_evaluated
+        );
+        assert_eq!(
+            base_row.seeds_evaluated, top_row.seeds_evaluated,
+            "baseline choice 0 must receive all paired adaptive seeds alongside the leader"
         );
         let expected_mean =
             top_row.grades.iter().map(|&g| f64::from(g)).sum::<f64>() / top_row.grades.len() as f64;
@@ -3174,6 +3234,13 @@ mod tests {
             "refined mean_grade {} must match full grades mean {}",
             top_row.mean_grade,
             expected_mean
+        );
+        let expected_delta = top_row.mean_grade - base_row.mean_grade;
+        assert!(
+            (top_row.delta_vs_base - expected_delta).abs() < 1e-6,
+            "refined delta_vs_base {} must match full paired mean diff {}",
+            top_row.delta_vs_base,
+            expected_delta
         );
     }
 
