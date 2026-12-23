@@ -6451,84 +6451,84 @@ mod offer_tests {
         let Some(env) = load_env() else { return };
         let cats = env.catalogs.as_ref().expect("catalogs");
         let rental = crate::loadout::parse_rental_support(cats, "s_card-3-0099:60:4").unwrap();
-        let loadout_path = Path::new("/media/gakumas/data/produce/loadout_hakusen.json");
-        let support = if loadout_path.is_file() {
-            crate::loadout::load_saved_loadout(
-                loadout_path,
-                cats,
-                "ロジック",
-                Some(&rental),
-                crate::loadout::AccountBonus::live_default(),
-            )
-            .unwrap()
-        } else {
-            // Portable fallback fixture matching loadout_hakusen.json when /media is absent.
-            let inv_supports = [
-                "s_card-3-0007",
-                "s_card-3-0025",
-                "s_card-3-0026",
-                "s_card-3-0038",
-                "s_card-3-0092",
-            ];
-            let mut supports: Vec<_> = inv_supports
-                .iter()
-                .map(|id| {
-                    crate::loadout::resolve_support(
-                        cats,
-                        &crate::loadout::InvSupport {
-                            id: Some((*id).into()),
-                            level: Some(40),
-                            limit_break: Some(0),
-                            ..Default::default()
-                        },
-                    )
-                    .unwrap()
-                })
-                .collect();
-            supports.push(rental);
-            let mem = |idx, card: &str, abs: &[&str]| crate::loadout::OwnedMemory {
-                idx,
-                idol_card_id: None,
-                idol_name: None,
-                plan: "ロジック".into(),
-                rank: None,
-                card: Some(crate::loadout::MemoryCard {
-                    id: None,
-                    name: card.into(),
-                    custom_picks: vec![],
-                    custom_labels: vec![],
-                    after_midterm: false,
-                }),
-                abilities: abs.iter().map(|s| (*s).into()).collect(),
-                ability_texts: vec![],
-                notes: vec![],
-            };
-            let spec = crate::loadout::LoadoutSpec {
-                supports,
-                memories: vec![
-                    mem(44, "手拍子+", &[
-                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-visual_growth_rate_addition-02-001",
-                        "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-01-001",
-                    ]),
-                    mem(67, "ゆるふわおしゃべり", &[
-                        "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-dance_growth_rate_addition-02-001",
-                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-visual_growth_rate_addition-02-001",
-                        "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-produce_point_addition_disable_trigger-01-001",
-                    ]),
-                    mem(169, "みんな大好き+", &[
-                        "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
-                        "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
-                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
-                    ]),
-                    mem(171, "オトメゴコロ+", &[
-                        "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
-                        "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
-                        "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
-                    ]),
-                ],
-            };
-            crate::loadout::build_loadout(cats, &spec, "ロジック").unwrap()
+        // Self-contained Dec 18 Hakusen loadout fixture (frozen so live loadout_hakusen.json
+        // promotions do not break this W1 opening-state regression test).
+        let inv_supports = [
+            "s_card-3-0007",
+            "s_card-3-0025",
+            "s_card-3-0026",
+            "s_card-3-0038",
+            "s_card-3-0092",
+        ];
+        let mut supports: Vec<_> = inv_supports
+            .iter()
+            .map(|id| {
+                crate::loadout::resolve_support(
+                    cats,
+                    &crate::loadout::InvSupport {
+                        id: Some((*id).into()),
+                        level: Some(40),
+                        limit_break: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            })
+            .collect();
+        supports.push(rental);
+        let mem = |idx, card_id: &str, card_name: &str, abs: &[&str]| crate::loadout::OwnedMemory {
+            idx,
+            idol_card_id: None,
+            idol_name: None,
+            plan: "ロジック".into(),
+            rank: None,
+            card: Some(crate::loadout::MemoryCard {
+                id: Some(card_id.into()),
+                name: card_name.into(),
+                custom_picks: vec![],
+                custom_labels: vec![],
+                after_midterm: false,
+            }),
+            abilities: abs.iter().map(|s| (*s).into()).collect(),
+            ability_texts: vec![],
+            notes: vec![],
         };
+        let spec = crate::loadout::LoadoutSpec {
+            supports,
+            memories: vec![
+                mem(44, "p_card-02-act-1_003", "手拍子+", &[
+                    "ability-p_cd-memory-plan2-001-p_memory_skill-plan2-p_trigger-start_lesson-lesson_visual_sp-exam_status_enchant-exam_turn_timer-exam_review-02-001",
+                    "ability-001-p_memory_skill-common-p_trigger-start_lesson-lesson_vocal_sp-exam_status_enchant-exam_turn_timer-exam_stamina_consumption_down-02-001",
+                    "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-visual_growth_rate_addition-02-001",
+                    "ability-001-p_memory_skill-common-p_trigger-end_lesson-lesson_dance-stamina_recover_fix-02-001",
+                    "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-01-001",
+                ]),
+                mem(67, "p_card-02-act-1_028", "ゆるふわおしゃべり", &[
+                    "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-dance_growth_rate_addition-02-001",
+                    "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-no_description-visual_growth_rate_addition-02-001",
+                    "ability-p_cd-memory-plan2-001-p_memory_skill-plan2-p_trigger-start_lesson-lesson_visual_sp-exam_status_enchant-exam_turn_timer-exam_review-01-001",
+                    "ability-001-p_memory_skill-common-p_trigger-start_lesson-lesson_vocal-exam_status_enchant-exam_turn_timer-exam_stamina_consumption_down-01-001",
+                    "ability-001-p_memory_skill-common-p_trigger-produce_start-initial-produce_point_addition_disable_trigger-01-001",
+                ]),
+                mem(169, "p_card-02-act-2_049", "みんな大好き+", &[
+                    "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+                    "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+                    "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
+                ]),
+                mem(171, "p_card-02-men-2_060", "オトメゴコロ+", &[
+                    "ability-p_cd-memory-dance-450-001-p_memory_skill-common-p_trigger-produce_start-initial-dance_addition-02-001",
+                    "ability-p_cd-memory-vocal-450-001-p_memory_skill-common-p_trigger-produce_start-initial-vocal_addition-02-001",
+                    "ability-p_cd-memory-visual-450-001-p_memory_skill-common-p_trigger-produce_start-initial-visual_addition-02-001",
+                ]),
+            ],
+        };
+        let support = crate::loadout::build_loadout_with_account(
+            cats,
+            &spec,
+            "ロジック",
+            crate::loadout::AccountBonus::live_default(),
+        )
+        .unwrap();
 
         let cfg = ProduceSimConfig {
             idol: "葛城リーリヤ【白線】".into(),
