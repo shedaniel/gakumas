@@ -84,9 +84,14 @@ _TAP_NEXT_TOKENS: tuple[str, ...] = ("TAPで次", "タップで次", "タップ�
 _OCR_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("変换", "変換"),
     ("ー覧", "一覧"),
+    ("消費体カ", "消費体力"),
+    ("体カ消費", "体力消費"),
+    ("体カを消費", "体力を消費"),
+    ("体カ回復", "体力回復"),
+    ("最大体カ", "最大体力"),
 )
 _CARD_EFFECT_COST_RE = re.compile(
-    r"(?:消費体力|(?:体力|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費)"
+    r"(?:消費体[力カ]|(?:体[力カ]|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費)"
 )
 
 
@@ -266,8 +271,26 @@ def is_memory_generate_screen(v: View) -> bool:
     return gen is not None and ("メモリー生成" in comp or "MEMORY" in comp.upper() or "メモリー" in comp)
 
 
+def _has_active_memory_convert_prompt(v: View) -> bool:
+    """True when `メモリー変換` appears as a primary action, dialog, or top-bar screen title."""
+    for e in v.elements:
+        ct = _clean(e.text)
+        if "メモリー変換" not in ct:
+            continue
+        if ct != "メモリー変換" or e.state == "primary" or e.kind == "dialog":
+            return True
+        if e.box[1] < 0.12:
+            return True
+    return False
+
+
 def is_generated_memory_detail(v: View) -> bool:
-    if v.dialog or has_reroll_comparison(v) or _find_cancel_button(v) is not None:
+    if (
+        v.dialog
+        or has_reroll_comparison(v)
+        or _find_cancel_button(v) is not None
+        or _has_active_memory_convert_prompt(v)
+    ):
         return False
     comp = _compact(v)
     if any(tok in _strip_card_effect_cost_cues(comp) for tok in _MODAL_CUE_TOKENS):

@@ -811,3 +811,144 @@ def test_memory_confirm_modal_accepts_reroll_nth_cue_and_card_stamina_cost():
         assert safe_bad is False
         assert btn_bad is None
 
+
+def test_post_generate_memory_reveal_with_passive_convert_and_katakana_ka_stamina_cost(monkeypatch):
+    """Regression test for live seq=55291 (Run #5, 20261223-055059): post-`生成する` generated-memory
+    reveal screen with passive `メモリー変換` (`secondary`), `次へ` (`primary`), and ability OCR
+    `消費体カ減少1ターン` (katakana `カ` for kanji `力`)."""
+    from gk.agent import produce_guard
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    live_seq55291 = _view(
+        _el("button", "メモリー変換", 0.0, 0.3167, 1.0, 0.0573, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "中間試験/1次オーディション後に獲得", 0.4204, 0.526, 0.5167, 0.025, state="primary"),
+        _el("button", "ロジックのみ", 0.3333, 0.5969, 0.2259, 0.026, state="dim"),
+        _el(
+            "button",
+            "ビジュアルレッスン開始時、50％の確率で 消費体カ減少1ターン",
+            0.0963,
+            0.7969,
+            0.8185,
+            0.0677,
+            state="secondary",
+        ),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        _el("text", "白線", 0.1648, 0.3823, 0.0796, 0.024),
+        _el("text", "プロデュース履歴", 0.7204, 0.3885, 0.237, 0.026),
+        _el("text", "葛城リーリヤ", 0.163, 0.4031, 0.2852, 0.0312),
+        _el("text", "獲得可能スキルカード", 0.0611, 0.524, 0.3352, 0.0208),
+        _el("text", "止められない想い", 0.2741, 0.5552, 0.3259, 0.0271),
+        _el("text", "体力消費4", 0.3389, 0.6312, 0.1722, 0.0302),
+        _el("text", "やる気+3", 0.4056, 0.6604, 0.1574, 0.0281),
+        _el("text", "好印象+3", 0.4019, 0.6917, 0.1611, 0.0219),
+        _el("text", "スキルカード使用数追加+1", 0.35, 0.7177, 0.4778, 0.025),
+        _el("text", "重複不可レッスン中1回", 0.2796, 0.7469, 0.3685, 0.024),
+        _el("text", "アビリティ", 0.0574, 0.7635, 0.1741, 0.0281),
+        _el("text", "初期术", 0.2241, 0.8917, 0.1148, 0.026),
+        _el("text", "メモリーー覧", 0.7259, 0.8938, 0.1852, 0.025),
+        _el("text", "ダンスパラメータボーナス+2.1％", 0.2259, 0.9667, 0.5167, 0.025),
+        ts=1798006887.1946049,
+    )
+
+    # 1. Exact live screen is classified as generated-memory detail with no modal cues.
+    assert memory_finish._clean("消費体カ減少1ターン") == "消費体力減少1ターン"
+    assert memory_finish._clean("全体カード") == "全体カード"
+    assert memory_finish.is_generated_memory_detail(live_seq55291) is True
+    assert memory_finish._has_unverified_modal_cues(live_seq55291) is False
+    assert produce_guard.classify_danger(live_seq55291).dangerous is False
+    assert produce_guard.check_tap(live_seq55291, "次へ", "advance")["decision"] == "allow"
+    with pytest.raises(produce_guard.GuardBlocked):
+        produce_guard.check_tap(live_seq55291, "メモリー変換", "should never tap")
+
+    # 2. Safety guards stay fail-closed when a modal opens or `メモリー変換` is primary/header.
+    with_dialog = _view(
+        *live_seq55291.elements,
+        _el("dialog", "メモリー変換確認", 0.05, 0.35, 0.90, 0.55),
+        ts=1798006888.0,
+    )
+    assert memory_finish.is_generated_memory_detail(with_dialog) is False
+
+    primary_convert = _view(
+        _el("button", "メモリー変換", 0.33, 0.87, 0.34, 0.06, state="primary"),
+        _el("text", "獲得可能スキルカード", 0.0611, 0.524, 0.3352, 0.0208),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        ts=1798006889.0,
+    )
+    assert memory_finish.is_generated_memory_detail(primary_convert) is False
+
+    header_convert = _view(
+        _el("text", "メモリー変換", 0.04, 0.02, 0.30, 0.04),
+        _el("text", "獲得可能スキルカード", 0.0611, 0.524, 0.3352, 0.0208),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        ts=1798006890.0,
+    )
+    assert memory_finish.is_generated_memory_detail(header_convert) is False
+
+    # 3. Direct `produce_memory` with `mode=choose` (`pick=current`) and `mode=finish`
+    #    both tap `次へ` on the parked reveal screen and return cleanly to Home.
+    summary_view = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=1798006895.0,
+    )
+    home_view = _view(
+        _el("button", "ミッション", 0.80, 0.26, 0.15, 0.05),
+        _el("button", "プロデュース", 0.35, 0.76, 0.30, 0.08, state="primary"),
+        ts=1798006896.0,
+    )
+    stage_view = _view(
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="primary"),
+        ts=1798006888.5,
+    )
+    live_after_stage = _view(*live_seq55291.elements, ts=1798006890.0)
+
+    class _ParkedRun:
+        def __init__(self, views, args):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = args
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, why))
+
+    run_choose = _ParkedRun(
+        [live_seq55291, summary_view, home_view],
+        {"mode": "choose", "pick": "current"},
+    )
+    res_choose = asyncio.run(memory_finish.produce_memory(run_choose))
+    assert "finished produce-memory (current); Home verified" in res_choose
+    assert [lbl for lbl, _ in run_choose.taps] == ["次へ", "次へ"]
+
+    run_finish = _ParkedRun(
+        [live_seq55291, stage_view, live_after_stage, summary_view, home_view],
+        {"mode": "finish"},
+    )
+    res_finish = asyncio.run(memory_finish.produce_memory(run_finish))
+    assert "finished produce-memory" in res_finish
+    assert "Home verified" in res_finish
+    assert [lbl for lbl, _ in run_finish.taps] == ["ステージ", "プロデュース", "次へ", "次へ"]
+    assert all("メモリー変換" not in lbl for lbl, _ in run_finish.taps)
+
