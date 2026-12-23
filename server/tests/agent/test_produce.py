@@ -16278,7 +16278,82 @@ def test_w17_delete_confirm_modal_ocr_drop_and_clean_resume(tmp_path: Path):
     assert "至高のエンタメ+" in run_live.taps[0][1]
 
 
+def test_consult_selected_target_waits_for_detail_transition_before_marking_bought():
+    """Run #6 W13 regression: tapping a 相談 shelf item must wait 1-2 frames for 交換する to turn primary."""
+    def _consult_view(ts: float, *, selected: bool) -> produce.View:
+        els = [
+            _el("button", "相談", 0.044, 0.019, 0.222, 0.092, state="secondary"),
+            _el("button", "85", 0.389, 0.073, 0.222, 0.033, state="dim"),
+            _el("tile", "覚醒", 0.519, 0.376, 0.178, 0.099),
+            _el("text", "38", 0.580, 0.484, 0.056, 0.020),
+            _el("tile", "ミックススムージー", 0.304, 0.521, 0.178, 0.099),
+            _el("text", "75", 0.365, 0.629, 0.056, 0.020),
+            _el("button", "交換する", 0.335, 0.819, 0.332, 0.058, state="primary" if selected else "dim"),
+            _el("button", "終了", 0.785, 0.817, 0.215, 0.062, state="secondary"),
+        ]
+        if selected:
+            els.append(_el("text", "ミックススムージー", 0.285, 0.137, 0.260, 0.028))
+        return produce.View(els, ts)
 
+    v0 = _consult_view(100.0, selected=False)
+    cs = produce.parse_consult_screen(v0)
+    drink = next(d for d in cs.drinks if d.name == "ミックススムージー")
+    slot = produce._slot_key(drink.point)
 
+    # 1. One-frame transition delay: first dim frame waits; next primary frame taps 交換する.
+    st = produce.ProduceState(run_id="t-consult-wait", plan="ロジック", week=13, p_points=85)
+    st.consult_selected_target = {
+        "kind": "buy_drink",
+        "target": "ミックススムージー",
+        "slot": slot,
+        "price": 75,
+        "ts": 100.0,
+        "wait_frames": 0,
+    }
+    rep1 = produce.scout_scene(_consult_view(100.2, selected=False), st, deals=4)
+    assert rep1["recommendation"]["action"] == "wait_shop_transition"
+    assert rep1["planned_tap"] is None
+    assert st.consult_selected_target is not None
+    assert st.consult_selected_target["wait_frames"] == 1
+    assert list(slot) not in st.consult_bought_slots
 
+    rep2 = produce.scout_scene(_consult_view(100.4, selected=True), st, deals=4)
+    assert rep2["recommendation"]["best"]["kind"] == "tap_exchange"
+    assert rep2["planned_tap"]["label"] == "交換する"
 
+    # 2. Genuinely unselectable/sold-out tile: waits 2 frames, then marks bought on frame 3 and re-plans.
+    st2 = produce.ProduceState(run_id="t-consult-sold", plan="ロジック", week=13, p_points=85)
+    st2.consult_selected_target = {
+        "kind": "buy_drink",
+        "target": "ミックススムージー",
+        "slot": slot,
+        "price": 75,
+        "ts": 200.0,
+        "wait_frames": 0,
+    }
+    for idx, ts in enumerate((200.2, 200.4), start=1):
+        rep_w = produce.scout_scene(_consult_view(ts, selected=False), st2, deals=4)
+        assert rep_w["recommendation"]["action"] == "wait_shop_transition"
+        assert rep_w["planned_tap"] is None
+        assert st2.consult_selected_target["wait_frames"] == idx
+        assert list(slot) not in st2.consult_bought_slots
+
+    rep3 = produce.scout_scene(_consult_view(200.6, selected=False), st2, deals=4)
+    assert rep3["recommendation"].get("action") != "wait_shop_transition"
+    assert st2.consult_selected_target is None
+    assert list(slot) in st2.consult_bought_slots
+
+    # 3. Stale timestamp (> 2.5s after tap): does not wait further, marks bought immediately.
+    st3 = produce.ProduceState(run_id="t-consult-stale", plan="ロジック", week=13, p_points=85)
+    st3.consult_selected_target = {
+        "kind": "buy_drink",
+        "target": "ミックススムージー",
+        "slot": slot,
+        "price": 75,
+        "ts": 300.0,
+        "wait_frames": 0,
+    }
+    rep_stale = produce.scout_scene(_consult_view(303.0, selected=False), st3, deals=4)
+    assert rep_stale["recommendation"].get("action") != "wait_shop_transition"
+    assert st3.consult_selected_target is None
+    assert list(slot) in st3.consult_bought_slots

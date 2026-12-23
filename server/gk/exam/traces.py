@@ -95,7 +95,8 @@ def duration_line(line):
 def observed_buff(s, key, info, *, pending=None):
     """Compare against the post-action state, which already paid costs and ticked durations."""
     timed = key in ("good", "perfect")
-    prior = pending.pop(key, None) if timed and pending is not None else None
+    stack = key in ("impression", "motivation", "focus")
+    prior = pending.pop(key, None) if (timed or stack) and pending is not None else None
     line = duration_line(info.get("line") or "")
     value = read_value(info, "turns" if timed else "n")
     if timed and line:
@@ -113,14 +114,19 @@ def observed_buff(s, key, info, *, pending=None):
             or (turn <= 1 and not (timed and current >= 10))):
         return value
 
-    # A simulated extra trigger can overestimate duration across turns.
-    # Require two full readings with consistent errors (within one tick).
-    # Never use this to shorten a double-digit stack or clear a buff.
-    if pending is not None and timed and line and 0 < value < current:
+    # A simulated extra/missed trigger can drift durations or stacks across turns.
+    # Require two consecutive turns with consistent errors (within one tick/point).
+    # Never use this to clear a buff, or to shorten a double-digit timed stack.
+    if pending is not None and value > 0:
         error = current - value
-        if current < 10 and prior and prior[0] == turn - 1 and abs(prior[1] - error) <= 1:
-            return value
-        pending[key] = (turn, error)
+        if timed and line and value < current:
+            if current < 10 and prior and prior[0] == turn - 1 and abs(prior[1] - error) <= 1:
+                return value
+            pending[key] = (turn, error)
+        elif stack:
+            if prior and prior[0] == turn - 1 and abs(prior[1] - error) <= 1:
+                return value
+            pending[key] = (turn, error)
     return None
 
 

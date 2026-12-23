@@ -5442,3 +5442,48 @@ def test_play_ranked_drink_allows_empty_hand_when_expected_empty(monkeypatch):
     assert r_stale.road_drink_stale is True
     assert r_stale.road_drink_refusal == "battle changed after search (['hand'])"
     confirm.assert_not_awaited()
+
+
+def test_observed_buff_two_turn_impression_and_stack_drift_correction():
+    """Run #5 W14 T4-T5 regression: consistent two-turn stack drift realigns mirror; single OCR glitches are ignored."""
+    from types import SimpleNamespace
+    from gk.exam import traces
+
+    # 1. Exact Run #5 W14 T4-T5 scenario: impression live=15/sim=20 on T4, live=18/sim=23 on T5.
+    pending: dict = {}
+    assert traces.observed_buff(SimpleNamespace(turn=4, impression=20), "impression", {"line": "15ターン", "n": 15}, pending=pending) is None
+    # Duplicate read on the same turn must NOT confirm drift.
+    assert traces.observed_buff(SimpleNamespace(turn=4, impression=20), "impression", {"line": "15ターン", "n": 15}, pending=pending) is None
+    # Next consecutive turn with consistent -5 delta confirms and realigns.
+    assert traces.observed_buff(SimpleNamespace(turn=5, impression=23), "impression", {"line": "18ターン", "n": 18}, pending=pending) == 18
+
+    # 2. Single-turn OCR glitch is rejected and cleared once the next turn agrees.
+    pending.clear()
+    assert traces.observed_buff(SimpleNamespace(turn=4, impression=20), "impression", {"n": 12}, pending=pending) is None
+    assert traces.observed_buff(SimpleNamespace(turn=5, impression=20), "impression", {"n": 20}, pending=pending) == 20
+    assert traces.observed_buff(SimpleNamespace(turn=6, impression=20), "impression", {"n": 12}, pending=pending) is None
+
+    # 3. Two consecutive turns with inconsistent errors are both rejected.
+    pending.clear()
+    assert traces.observed_buff(SimpleNamespace(turn=4, impression=20), "impression", {"n": 15}, pending=pending) is None
+    assert traces.observed_buff(SimpleNamespace(turn=5, impression=23), "impression", {"n": 10}, pending=pending) is None
+
+    # 4. Upward consistent drift (live > sim) also realigns on the second consecutive turn.
+    pending.clear()
+    assert traces.observed_buff(SimpleNamespace(turn=4, impression=20), "impression", {"n": 25}, pending=pending) is None
+    assert traces.observed_buff(SimpleNamespace(turn=5, impression=23), "impression", {"n": 28}, pending=pending) == 28
+
+    # 5. Never clears a stack buff to 0 via two-turn drift.
+    pending.clear()
+    assert traces.observed_buff(SimpleNamespace(turn=4, impression=20), "impression", {"n": 0}, pending=pending) is None
+    assert traces.observed_buff(SimpleNamespace(turn=5, impression=20), "impression", {"n": 0}, pending=pending) is None
+
+    # 6. Same two-turn drift protection applies to motivation and focus via Mirror.sync_status.
+    m = road.Mirror(["私がスター"], [10.0] * 10, 30, road.load_cards())
+    m.s.turn, m.s.impression, m.s.motivation, m.s.focus = 4, 20, 14, 18
+    m.sync_status({"好印象": {"n": 15}, "やる気": {"n": 10}, "集中": {"n": 13}}, 30, 0)
+    assert (m.s.impression, m.s.motivation, m.s.focus) == (20, 14, 18)
+
+    m.s.turn, m.s.impression, m.s.motivation, m.s.focus = 5, 23, 16, 20
+    m.sync_status({"好印象": {"n": 18}, "やる気": {"n": 12}, "集中": {"n": 15}}, 30, 0)
+    assert (m.s.impression, m.s.motivation, m.s.focus) == (18, 12, 15)

@@ -8635,10 +8635,26 @@ def scout_scene(
             return result
 
         # 2. If we previously tapped a shop tile to select it, and `交換する` is STILL not primary,
-        #    that tile was already sold out (`交換済`) or unselectable — mark it bought so we never loop!
+        #    wait briefly (1-2 frames) for the detail panel / `交換する` button transition before
+        #    treating that tile as sold out (`交換済`) or unselectable and marking it bought.
         confirm_primary = cs.confirm_el is not None and cs.confirm_el.state == "primary"
         if not confirm_primary and st.consult_selected_target is not None:
-            st.mark_consult_slot_bought(st.consult_selected_target.get("slot"))
+            sel = st.consult_selected_target
+            sel_waits = int(sel.get("wait_frames") or 0)
+            sel_ts = float(sel.get("ts") or 0.0)
+            if (sel_ts <= 0.0 and last is not None and last.get("screen") == "consult"
+                    and last.get("week") == st.week
+                    and last_best.get("kind") in ("buy_card", "buy_drink") and last.get("ts")):
+                sel_ts = float(last["ts"])
+            within_window = sel_ts <= 0.0 or 0.0 <= float(v.ts) - sel_ts <= 2.5
+            if sel_waits < 2 and within_window:
+                sel["wait_frames"] = sel_waits + 1
+                result["recommendation"] = {
+                    "action": "wait_shop_transition",
+                    "reason": f"awaiting 相談 {sel.get('kind') or 'selection'} transition",
+                }
+                return result
+            st.mark_consult_slot_bought(sel.get("slot"))
             st.consult_selected_target = None
         if confirm_primary and cs.selected_name and st.consult_bought_slots:
             confirmed_slots = {
@@ -15811,7 +15827,7 @@ async def produce_play(r: Run) -> str:
                         if bkind in ("buy_card", "buy_drink", "tap_exchange", "confirm_exchange", "exit"):
                             _remember_replacement(state, best_c)
                         if bkind in ("buy_card", "buy_drink"):
-                            state.consult_selected_target = dict(best_c)
+                            state.consult_selected_target = dict(best_c, ts=action_ts, wait_frames=0)
                         elif bkind == "tap_exchange":
                             state.consult_pending_confirm = dict(best_c, ts=action_ts)
                             state.consult_selected_target = None
