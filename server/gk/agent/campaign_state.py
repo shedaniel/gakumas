@@ -13,6 +13,7 @@ from gk.exam import resolve
 # contexts and HUD state are deliberately absent. History remains segment-local.
 DURABLE = (
     "terminal_version",
+    "terminal_setup",
     "week", "total_weeks", "midterm_week", "weeks_remaining", "weeks_to_exam",
     "stamina", "max_stamina", "p_points", "stats", "stat_weights", "specialty", "family",
     "known_plan", "deck", "items", "custom_cards", "custom_card_slots", "custom_receipts", "consult_upgrade_count",

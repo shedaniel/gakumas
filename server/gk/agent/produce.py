@@ -6511,7 +6511,7 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
             x, y, w, h = panels[0].box
             cx, cy = icons[0].centre
             parts = panels[0].text.split()
-            if (len(parts) > 1
+            if (parts
                     and resolve.rules_canonical("card", parts[0]) == target_key
                     and resolve.card_key(icons[0].text).removesuffix("+") == target_key.removesuffix("+")
                     and x < cx < x + w and y < cy < y + h):
@@ -13094,6 +13094,78 @@ def _loadout_path(arg: str, data_dir: Path) -> Path | None:
     return p if p.is_absolute() else (data_dir / p)
 
 
+def _load_loadout_data(loadout_arg: str, data_dir: Path) -> dict[str, Any] | None:
+    """Read and parse the configured loadout JSON if present and valid."""
+    path = _loadout_path(loadout_arg, data_dir)
+    if path is None or not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _hydrate_state_from_loadout(state: ProduceState, loadout_arg: str, data_dir: Path) -> bool:
+    """Populate blank idol/plan (and auto-started terminal setup) from the configured loadout JSON."""
+    raw = _load_loadout_data(loadout_arg, data_dir)
+    if not raw:
+        return False
+    loadout_idol = str(raw.get("idol") or "").strip()
+    info = exact_idol(loadout_idol) if loadout_idol else None
+    if info is None:
+        return False
+    changed = False
+    if not state.idol:
+        if state.plan and state.plan != info.plan:
+            return False
+        state.idol = info.full_name
+        state.apply_idol(info.full_name, override_plan=False, _seed_deck=False)
+        changed = True
+    elif exact_idol(state.idol) != info:
+        return False
+    if not state.terminal_version and not state.campaign_origin and state.campaign_sources:
+        origin_id = state.campaign_sources[0]
+        origin_path = runs_dir(data_dir) / f"{origin_id}.json"
+        if origin_id and Path(origin_id).name == origin_id and origin_path.is_file():
+            try:
+                origin_row = json.loads(origin_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                origin_row = None
+            origin_idol = str((origin_row or {}).get("idol") or "").strip()
+            if (
+                isinstance(origin_row, dict)
+                and origin_row.get("run_id") == origin_id
+                and origin_row.get("dry_run") is False
+                and (not origin_idol or exact_idol(origin_idol) == info)
+                and (not origin_row.get("plan") or origin_row.get("plan") == state.plan)
+                and any(
+                    (h.get("recommendation") or {}).get("action") == "start_produce"
+                    and h.get("planned_tap")
+                    for h in (origin_row.get("history") or ())
+                )
+            ):
+                prev_origin = state.campaign_origin
+                prev_setup = state.terminal_setup
+                state.campaign_origin = origin_id
+                state.terminal_setup = raw
+                try:
+                    from gk.agent import terminal
+                    from gk.exam import _rust
+
+                    terminal.setup_for(state)
+                    if hasattr(_rust.load(), "produce_terminal"):
+                        state.terminal_version = 1
+                        changed = True
+                    else:
+                        state.campaign_origin = prev_origin
+                        state.terminal_setup = prev_setup
+                except (ValueError, RuntimeError, OSError, TypeError, KeyError, ImportError):
+                    state.campaign_origin = prev_origin
+                    state.terminal_setup = prev_setup
+    return changed
+
+
 async def _slot20_hook(
     r: Run,
     guard: ProduceGuard,
@@ -14578,6 +14650,21 @@ async def produce_play(r: Run) -> str:
     else:
         target_preset = int(raw_target_preset)
 
+    data_dir = _data_dir_for(r)
+    campaign_id = str(r.args.get("resume_campaign", "") or "").strip()
+    lesson_id = str(r.args.get("resume_lesson", "") or "").strip()
+    shop_id = str(r.args.get("resume_shop", "") or "").strip()
+    exam_id = str(r.args.get("resume_exam", "") or "").strip()
+    resume_id = lesson_id or shop_id or exam_id
+    if not idol and not campaign_id and not resume_id:
+        loadout_raw = _load_loadout_data(loadout_arg, data_dir)
+        if loadout_raw:
+            info = exact_idol(str(loadout_raw.get("idol") or "").strip())
+            if info is not None and (not plan or plan == info.plan):
+                idol = info.full_name
+                if not plan:
+                    plan = info.plan
+
     guard = ProduceGuard()
     state = ProduceState(
         run_id=make_run_id(scenario, idol, difficulty),
@@ -14588,7 +14675,6 @@ async def produce_play(r: Run) -> str:
         dry_run=dry_run,
         target_preset=target_preset,
     )
-    data_dir = _data_dir_for(r)
     state.run_data_dir = data_dir
     state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
     from gk.agent import supervised
@@ -14601,11 +14687,6 @@ async def produce_play(r: Run) -> str:
     if getattr(getattr(r, "proc", None), "id", None) == "produce-play" and hasattr(r, "produce_evidence"):
         from gk.agent.produce_evidence import Recorder
         r.produce_evidence = Recorder.start(data_dir, state)
-    campaign_id = str(r.args.get("resume_campaign", "") or "").strip()
-    lesson_id = str(r.args.get("resume_lesson", "") or "").strip()
-    shop_id = str(r.args.get("resume_shop", "") or "").strip()
-    exam_id = str(r.args.get("resume_exam", "") or "").strip()
-    resume_id = lesson_id or shop_id or exam_id
     recorder = getattr(r, "produce_evidence", None)
     if supervised_live and (not recorder or not recorder.full or recorder.dropped):
         return "stopped safely: high-coverage recording unavailable"
@@ -15161,6 +15242,8 @@ async def produce_play(r: Run) -> str:
             return "stopped safely: observed week disagrees with campaign checkpoint"
     else:
         first_view = None
+    if not state.idol or (not state.terminal_version and not state.campaign_origin and state.campaign_sources):
+        _hydrate_state_from_loadout(state, loadout_arg, data_dir)
     if not dry_run and os.environ.get("GK_TERMINAL_ORIGIN"):
         from gk.agent import terminal
         try:
@@ -15170,7 +15253,7 @@ async def produce_play(r: Run) -> str:
     run_file = save_run(data_dir, state)
     await _emit_produce_live(r, state, active=True, step=0)
     await r.step(
-        f"produce-play start: scenario={scenario} difficulty={difficulty} idol={idol or 'auto'} "
+        f"produce-play start: scenario={scenario} difficulty={difficulty} idol={state.idol or 'auto'} "
         f"plan={state.plan} dry_run={int(dry_run)} max_steps={max_steps} log={run_file.name}"
     )
 

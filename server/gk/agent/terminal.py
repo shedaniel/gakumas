@@ -108,11 +108,24 @@ def setup_for(state):
     data = state.run_data_dir or master.master_dir().parent
     path = data / "produce" / "runs" / f"{origin}.json"
     start = json.loads(path.read_text())
-    if (start["idol"] != state.idol or start["run_id"] != origin or start["dry_run"]
+    setup = start.get("terminal_setup")
+    start_idol = (start.get("idol") or "").strip()
+    if not setup and not start_idol and isinstance(getattr(state, "terminal_setup", None), dict):
+        setup = state.terminal_setup
+    idol_ok = (
+        start_idol == state.idol
+        or (
+            not start_idol
+            and bool(state.idol)
+            and isinstance(setup, dict)
+            and (setup.get("idol") or "").strip() == state.idol
+            and (not start.get("plan") or start.get("plan") == state.plan)
+        )
+    )
+    if (not idol_ok or start["run_id"] != origin or start["dry_run"]
             or not any((h.get("recommendation") or {}).get("action") == "start_produce"
                        and h.get("planned_tap") for h in start["history"])):
         raise ValueError("missing campaign setup evidence")
-    setup = start.get("terminal_setup")
     if not setup:
         root = Path(__file__).resolve().parents[3] / "tools" / "exam"
         archive = json.loads((root / "campaign_setups.json").read_text())

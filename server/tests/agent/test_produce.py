@@ -17801,3 +17801,240 @@ def test_w1_pdrink_reveal_prefixed_primary_banner_merged_desc_step28(tmp_path: P
     assert len(new_jsonls) == 1
     resumed_saved = json.loads(new_jsonls[0].with_suffix(".json").read_text(encoding="utf-8"))
     assert resumed_saved["drinks"] == ["ブーストエキス", "パワフル漢方ドリンク"]
+
+
+def test_w5_delete_confirm_single_token_panel_and_loadout_hydration(tmp_path: Path):
+    """Live regression (Run #9 W5 `20261223-192743-初-legend-auto` step 175, `seq=73548`):
+    1. `_verified_delete_receipt` verifies a `スキルカード削除` modal when the secondary card panel
+       `button` holds only the single-token card title (`エキサイト+`) with its description emitted
+       as separate `text` elements and split debit (`330`, `→`, `230`), while rejecting un-upgraded
+       titles, mismatched card tiles, and wrong debit balances.
+    2. `produce_play(..., loadout=..., resume_campaign=..., dry_run="0", max_steps="1")` parked on
+       that modal cleanly confirms `削除` without `stop_unverified_delete` AND hydrates blank
+       `idol`, `plan`, `specialty`, `family`, `stat_weights`, `campaign_origin`, `terminal_setup`,
+       and `terminal_version=1` from the loadout so subsequent weeks use full terminal simulation.
+    3. Fresh auto-start with blank `idol` and a valid `loadout` hydrates `idol` and `plan` up front.
+    """
+    from copy import deepcopy
+    from gk.agent import terminal
+
+    def _w5_delete_modal(
+        *,
+        panel_text: str = "エキサイト+",
+        tile_name: str = "エキサイト",
+        after_p: str = "230",
+        ts: float = 1798054530.88,
+    ) -> View:
+        return _view(
+            _el("button", "削除", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+            _el("icon", "エキサイト+", 0.2648, 0.0229, 0.2352, 0.0844),
+            _el("button", "カスタマイズ確認", 0.0481, 0.2083, 0.2056, 0.0375, state="dim"),
+            _el("button", "スキルカード削除", 0.037, 0.4844, 0.7667, 0.049, state="dim"),
+            _el("button", panel_text, 0.0778, 0.6073, 0.8444, 0.1406, state="secondary"),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "削除", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+            _el("text", "Pポイントを使用してスキルカードを削除しますか?", 0.0722, 0.5615, 0.7852, 0.0208),
+            _el("text", "パラメータ+10", 0.3074, 0.6521, 0.2815, 0.0271),
+            _el("text", "絶好調4ターン", 0.3519, 0.6823, 0.287, 0.025),
+            _el("text", "レッスン中1回", 0.287, 0.7115, 0.2241, 0.025),
+            _el("text", "330", 0.4315, 0.7823, 0.087, 0.026),
+            _el("text", "→", 0.5519, 0.7865, 0.0444, 0.0187),
+            _el("text", after_p, 0.6444, 0.7844, 0.0796, 0.0229),
+            _el("badge", "", 0.2315, 0.6562, 0.0204, 0.0115),
+            _el("tile", tile_name, 0.0944, 0.6167, 0.1778, 0.1),
+            ts=ts,
+        )
+
+    target = "エキサイト+"
+    st = produce.ProduceState(
+        run_id="t-w5-delete-panel",
+        scenario="初",
+        difficulty="legend",
+        idol="",
+        plan="センス",
+        week=5,
+        p_points=330,
+        consult_delete_count=0,
+        deck=["ステップの基本", target, target],
+        dry_run=False,
+        consult_delete_request={"kind": "delete", "target": target, "price": 100},
+    )
+
+    modal = _w5_delete_modal()
+    assert produce._verified_delete_receipt(modal, target, st, "削除") == 100
+    assert produce._verified_delete_receipt(_w5_delete_modal(panel_text="エキサイト"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w5_delete_modal(tile_name="視線の基本"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w5_delete_modal(after_p="250"), target, st, "削除") is None
+
+    loadout_path = tmp_path / "produce" / "loadout_agitato.json"
+    loadout_path.parent.mkdir(parents=True, exist_ok=True)
+    loadout_payload = {
+        "idol": "葛城リーリヤ【Agitato】",
+        "idol_id": "i_card-kllj-3-022",
+        "plan": "センス",
+        "supports": [
+            {"id": "s_card-3-0007", "name": "まるで王子様みたいな", "plan": "フリー", "level": 40, "limit_break": 0},
+        ],
+        "rental_support": None,
+        "memories": [
+            {
+                "idx": 9,
+                "idol_card_id": "i_card-kllj-3-022",
+                "plan": "センス",
+                "card": {"id": "p_card-01-act-3_049", "name": "至高のエンタメ+", "after_midterm": True},
+            },
+        ],
+    }
+    loadout_path.write_text(json.dumps(loadout_payload, ensure_ascii=False), encoding="utf-8")
+
+    runs_dir = produce.runs_dir(tmp_path)
+    origin_id = "20261223-190647-初-legend-auto"
+    origin = produce.ProduceState(
+        run_id=origin_id,
+        scenario="初",
+        difficulty="legend",
+        idol="",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=1,
+        p_points=70,
+        deck=["ステップの基本", target],
+        started_at=1798052807.0,
+        updated_at=1798052900.0,
+        history=[
+            {
+                "ts": 1798052850.0,
+                "week": 1,
+                "screen": "setup_wizard",
+                "recommendation": {"action": "start_produce"},
+                "planned_tap": {"label": "プロデュース開始", "point": [0.5, 0.84]},
+            },
+        ],
+    )
+    (runs_dir / f"{origin_id}.json").write_text(json.dumps(origin.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    resume_id = "20261223-192743-初-legend-auto"
+    parked = produce.ProduceState(
+        run_id=resume_id,
+        scenario="初",
+        difficulty="legend",
+        idol="",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=5,
+        stamina=45,
+        max_stamina=45,
+        p_points=330,
+        stats={"vo": 375, "da": 357, "vi": 524},
+        deck=["ステップの基本", "視線の基本", target, "無自覚チャーム+", target],
+        items=["天性の才能", "ほっこりまんぷく"],
+        drinks=["ブーストエキス"],
+        consult_delete_count=0,
+        campaign_parent=origin_id,
+        campaign_sources=[origin_id],
+        started_at=1798054063.0,
+        updated_at=1798054439.0,
+        history=[
+            {
+                "ts": 1798054430.97,
+                "week": 5,
+                "p_points": 330,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "delete", "target": target, "price": 100, "delta_vs_base": 13501.6}},
+                "planned_tap": {"label": "削除 100"},
+            },
+            {
+                "ts": 1798054434.27,
+                "week": 5,
+                "p_points": 330,
+                "screen": "delete_pick",
+                "recommendation": {"action": "select_delete", "delete": target, "price": 100},
+                "planned_tap": {"label": "エキサイト"},
+            },
+            {
+                "ts": 1798054436.68,
+                "week": 5,
+                "p_points": 330,
+                "screen": "delete_pick",
+                "recommendation": {"action": "confirm_delete", "delete": target},
+                "planned_tap": {"label": "削除"},
+            },
+            {
+                "ts": 1798054439.76,
+                "week": 5,
+                "p_points": 330,
+                "screen": "setup_modal",
+                "recommendation": {"action": "stop_unverified_delete", "reason": "Unverified card deletion target or debit"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    (runs_dir / f"{resume_id}.json").write_text(json.dumps(parked.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    m1 = _w5_delete_modal(ts=1798054530.88)
+    m2 = deepcopy(m1)
+    m2.ts = m1.ts + 1.5
+    r = FakeProduceRun(
+        [m1, m2],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "",
+            "plan": "",
+            "loadout": str(loadout_path),
+            "resume_campaign": resume_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert out.startswith("reached max_steps=1"), out
+    assert [t[0] for t in r.taps] == ["削除"]
+
+    new_files = [p for p in runs_dir.glob("*.json") if p.stem not in {origin_id, resume_id}]
+    assert len(new_files) == 1
+    saved = json.loads(new_files[0].read_text(encoding="utf-8"))
+    assert saved["idol"] == "葛城リーリヤ【Agitato】"
+    assert saved["plan"] == "センス"
+    assert saved["specialty"] == "好調"
+    assert saved["family"] == "parameter_buff"
+    assert saved["campaign_origin"] == origin_id
+    assert saved["terminal_setup"]["idol"] == "葛城リーリヤ【Agitato】"
+    assert saved["history"][0]["recommendation"]["action"] == "confirm_delete_payment"
+    assert saved["history"][0]["recommendation"]["delete_cost"] == 100
+    assert saved["history"][0]["recommendation"]["delete"] == target
+
+    restored_st = produce.ProduceState.from_dict(saved)
+    restored_st.run_data_dir = tmp_path
+    loaded_setup = terminal.setup_for(restored_st)
+    assert loaded_setup["idol"] == "葛城リーリヤ【Agitato】"
+
+    # 3. Fresh auto-start with blank `idol` hydrates `idol` and `plan` from `loadout` immediately.
+    fresh_dir = tmp_path / "fresh"
+    fresh_loadout = fresh_dir / "produce" / "loadout_agitato.json"
+    fresh_loadout.parent.mkdir(parents=True, exist_ok=True)
+    fresh_loadout.write_text(json.dumps(loadout_payload, ensure_ascii=False), encoding="utf-8")
+    r_fresh = FakeProduceRun(
+        [_view(_el("text", "行動を選択", 0.2, 0.1, 0.4, 0.04), ts=100.0)],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "",
+            "plan": "",
+            "loadout": str(fresh_loadout),
+            "dry_run": "1",
+            "max_steps": "1",
+        },
+        data_dir=fresh_dir,
+    )
+    out_fresh = asyncio.run(produce.produce_play(r_fresh))
+    assert "葛城リーリヤ" in out_fresh
+    fresh_files = list(produce.runs_dir(fresh_dir).glob("*.json"))
+    assert len(fresh_files) == 1
+    fresh_saved = json.loads(fresh_files[0].read_text(encoding="utf-8"))
+    assert fresh_saved["idol"] == "葛城リーリヤ【Agitato】"
+    assert fresh_saved["plan"] == "センス"
+    assert not fresh_saved["run_id"].endswith("-auto")
