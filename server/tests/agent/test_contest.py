@@ -212,3 +212,75 @@ def test_dialog_with_next_button_advances_when_safe_and_blocks_on_cancel():
     r2 = FakeRun([risky_dialog])
     with pytest.raises(Failed):
         asyncio.run(contest.open_contest(r2))
+
+
+def _grade_rollover_view(banner_text: str = "グレードSTAY", *, ts: float = 2.0) -> View:
+    """Exact OCR elements from the parked 2026-12-23 Contest グレードSTAY overlay (seq 60677/60681)."""
+    return View(
+        [
+            El("button", (0.7722, 0.4427, 0.1574, 0.0271), "+110", state="secondary"),
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("text", (0.7981, 0.0208, 0.0778, 0.024), "5/5"),
+            El("text", (0.613, 0.0885, 0.313, 0.024), "2027/01/08 04:59"),
+            El("text", (0.7204, 0.1156, 0.2204, 0.0521), "未参加"),
+            El("text", (0.1556, 0.2156, 0.6722, 0.074), banner_text),
+            El("text", (0.1056, 0.3438, 0.1333, 0.0219), "ステーソ1"),
+            El("text", (0.1111, 0.4969, 0.1444, 0.0354), "1442"),
+            El("text", (0.4056, 0.576, 0.1833, 0.0292), "GRADE"),
+            El("text", (0.0981, 0.6479, 0.2463, 0.0396), "135753"),
+            El("text", (0.0981, 0.6969, 0.1815, 0.025), "プロデューサ"),
+            El("text", (0.0963, 0.8021, 0.2148, 0.0396), "90870"),
+        ],
+        ts,
+    )
+
+
+@pytest.mark.parametrize(
+    "banner_text",
+    ["グレードSTAY", "グレードUP", "グレードDOWN", "新シーズン", "シーズン開始"],
+)
+def test_grade_and_new_season_rollover_banners_dismiss_via_detected_anchor(banner_text: str):
+    overlay_v = _grade_rollover_view(banner_text, ts=1.0)
+    ready_v = _contest_ready_view(ts=2.0)
+
+    banner = contest.season_ranking_banner(overlay_v)
+    assert banner is not None
+    assert banner.text == banner_text
+    assert contest.has_contest_overlay(overlay_v)
+    assert contest._on_contest_overlay(overlay_v)
+    assert not contest.on_contest(overlay_v)
+
+    r = FakeRun([overlay_v, ready_v])
+    out = asyncio.run(contest.open_contest(r))
+
+    assert out is ready_v
+    assert r.home_calls == 0
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == banner_text
+    assert r.taps[0][1] == banner.centre
+
+
+def test_open_contest_dismisses_season_ranking_followed_by_grade_stay():
+    season_v = _season_ranking_view(ts=1.0)
+    grade_v = _grade_rollover_view("グレードSTAY", ts=2.0)
+    ready_v = _contest_ready_view(ts=3.0)
+
+    r = FakeRun([season_v, grade_v, ready_v])
+    out = asyncio.run(contest.open_contest(r))
+
+    assert out is ready_v
+    assert r.home_calls == 0
+    assert [t[0] for t in r.taps] == ["シーズンランキング", "グレードSTAY"]
+
+
+def test_season_ranking_banner_respects_forbidden_spend_cues():
+    risky = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("text", (0.1556, 0.2156, 0.6722, 0.074), "グレードSTAY"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "ジュエルを消費します"),
+        ],
+        ts=1.0,
+    )
+    assert contest.season_ranking_banner(risky) is None
+    assert not contest.has_contest_overlay(risky)

@@ -32,9 +32,14 @@ SEASON_OVERLAY_BANNERS = (
     "シーズンランキング",
     "シーズン結果",
     "新シーズン",
+    "シーズン開始",
+    "グレードSTAY",
+    "グレードUP",
+    "グレードDOWN",
     "グレード昇格",
     "グレード降格",
     "グレード維持",
+    "GRADESTAY",
     "GRADEUP",
     "GRADEDOWN",
 )
@@ -66,7 +71,10 @@ def _has_forbidden_overlay_cue(v: View) -> bool:
 
 
 def season_ranking_banner(v: View) -> El | None:
-    """The tap-anywhere banner on Contest season-end / grade-transition overlays (e.g. シーズンランキング)."""
+    """The tap-anywhere banner on Contest season-end / grade-transition overlays
+    (e.g. シーズンランキング, グレードSTAY/UP/DOWN, 新シーズン/シーズン開始)."""
+    if _has_forbidden_overlay_cue(v):
+        return None
     for e in v.elements:
         if e.kind not in ("text", "button") or not e.text:
             continue
