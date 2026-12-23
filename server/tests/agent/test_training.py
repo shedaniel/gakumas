@@ -2336,3 +2336,231 @@ def test_training_menu_accepts_customizing_occluded_selected_tile_and_restore(tm
     assert rep_ambig["planned_tap"] is None
     assert rep_ambig["recommendation"]["best"]["reason"] == "training menu bracket does not match the selected slot"
     training.clear_rank_cache()
+
+
+def _make_w17_tachiichi_picker_view(
+    *,
+    ts: float = 1798066983.22,
+    ta_y: float = 0.6438,
+    ta_text: str = "タ+",
+    price_left: str = "40",
+    price_mid: str = "100",
+    include_p_coin: bool = True,
+    mid_box: tuple[float, float, float, float] = (0.363, 0.6281, 0.2741, 0.0708),
+) -> View:
+    """Live Run #9 Week 17 `立ち位置チェック+` customize preview (`パラメータ上昇回数+`, 100P).
+
+    Left column splits `パラメータ+` horizontally into `パラメー` + `タ+` (whose centre x=0.2621
+    sits past `あと2回`'s narrow `centre ± 0.5*width`), and middle column emits separate `P` + `100`.
+    """
+    els = [
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 950", "secondary"),
+        El("button", (0.2352, 0.075, 0.1519, 0.0292), "-100", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "223", "dim"),
+        El("text", (0.0981, 0.6406, 0.1426, 0.025), "パラメー"),
+        El("text", (0.2315, ta_y, 0.0611, 0.0187), ta_text),
+        El("text", (0.1852, 0.6781, 0.0574, 0.024), price_left),
+        El("button", mid_box, "パラメータ 上昇回数+", "primary"),
+        El("text", (0.4815, 0.6792, 0.0759, 0.0229), price_mid),
+        El("button", (0.6667, 0.6281, 0.2741, 0.0708), "元気+", "primary"),
+        El("text", (0.7926, 0.6781, 0.0593, 0.024), "40"),
+        El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+        El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", "dim"),
+        El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+        El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+        El("text", (0.4519, 0.0396, 0.1463, 0.0292), "45/45"),
+        # Top (current) preview
+        El("text", (0.263, 0.1281, 0.3463, 0.0302), "立ち位置チェック+"),
+        El("text", (0.3296, 0.1698, 0.1648, 0.025), "集中消費3"),
+        El("text", (0.3389, 0.1969, 0.2019, 0.0281), "元気+15"),
+        El("text", (0.2926, 0.226, 0.3185, 0.024), "パラメータ+40（"),
+        El("text", (0.5944, 0.225, 0.3315, 0.0271), "好調効果を2倍適"),
+        El("text", (0.2611, 0.2531, 0.0667, 0.0281), "用）"),
+        El("text", (0.3907, 0.2823, 0.3315, 0.024), "元気增加無効2ターン"),
+        El("text", (0.2685, 0.3104, 0.2259, 0.024), "レッスン中1回"),
+        # Bottom (changed) preview
+        El("text", (0.2648, 0.3625, 0.3463, 0.0271), "立ち位置チェック+"),
+        El("text", (0.3278, 0.401, 0.1685, 0.025), "集中消費3"),
+        El("text", (0.3352, 0.426, 0.2056, 0.0312), "元気+15"),
+        El("text", (0.2926, 0.4573, 0.3185, 0.024), "パラメータ+40（"),
+        El("text", (0.5981, 0.4594, 0.3241, 0.0208), "好調効果を2倍適"),
+        El("text", (0.263, 0.4854, 0.0648, 0.025), "用）"),
+        El("text", (0.35, 0.4865, 0.0926, 0.0229), "(2回)"),
+        El("text", (0.387, 0.5135, 0.337, 0.0271), "元気增加無効2ターン"),
+        El("icon", (0.2685, 0.4604, 0.2259, 0.1062), "レッスン中1回"),
+        El("text", (0.35, 0.5917, 0.3, 0.0208), "カスタマイズメニュー"),
+        El("text", (0.1333, 0.6115, 0.1278, 0.0208), "あと2回"),
+        El("text", (0.4352, 0.6104, 0.1444, 0.0229), "あと1回"),
+        El("text", (0.7389, 0.6125, 0.1352, 0.0208), "あと2回"),
+        El("tile", (0.05, 0.1354, 0.2056, 0.1146), "立ち位置チェック", tile_class="card"),
+        El("tile", (0.05, 0.3667, 0.2037, 0.1146), "立ち位置チェック", tile_class="card"),
+    ]
+    if include_p_coin:
+        els.append(El("text", (0.413, 0.6823, 0.0259, 0.0156), "P"))
+    return View(els, ts)
+
+
+def _make_w17_tachiichi_state() -> produce.ProduceState:
+    st = produce.ProduceState(
+        run_id="t-w17-tachiichi",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=17,
+        p_points=223,
+        deck=["立ち位置チェック+"],
+        tokubetsu_target_card="立ち位置チェック+",
+        tokubetsu_selected_slot=[8, 6],
+        tokubetsu_target_option="パラメータ上昇回数+",
+        tokubetsu_pending_cost=100,
+    )
+    steps = produce._training_steps("立ち位置チェック+", st)
+    st.tokubetsu_pending_variant = next(
+        s["record"] for s in steps if s["option_label"] == "パラメータ上昇回数+"
+    )
+    return st
+
+
+def test_picker_horizontal_split_label_and_p_coin_corroboration(monkeypatch):
+    """Live Run #9 W17 (`立ち位置チェック+`): horizontally split `パラメー` + `タ+` and
+    separate `P` + `100` (or `P100`) must corroborate against master options even when
+    `タ+` lies outside `あと2回`'s narrow width or has slight upward y-jitter, while
+    swapped/corrupted labels or prices still fail closed."""
+    from gk.agent import vision
+
+    training.clear_rank_cache()
+    st = _make_w17_tachiichi_state()
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(vision, "tile_selected", lambda _f, box, margin=0: 180 <= box[0] <= 210)
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        chosen = next(s for s in steps if s["option_label"] == "パラメータ上昇回数+")
+        audit["ranked"].append({
+            "target": card_name,
+            "candidate": chosen["step_label"],
+            "mean_score": 18742.5,
+            "delta_vs_base": 743.19,
+            "cost": chosen["cost"],
+            "effects": chosen["record"]["effects"],
+        })
+        return chosen, 743.19
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    # Exact live layout + upward y-jitter on right fragment + merged P100 price token.
+    for kwargs in (
+        {},
+        {"ta_y": 0.6395},
+        {"price_mid": "P100", "include_p_coin": False},
+    ):
+        v = _make_w17_tachiichi_picker_view(**kwargs)
+        rep = produce.scout_scene(v, st, deals=16, training_frame=frame)
+        assert rep["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "実行する"
+
+    # Negative guards: swapped prices or corrupted fragment must still wait.
+    for bad_kwargs in (
+        {"price_left": "100", "price_mid": "40"},
+        {"ta_text": "チ+"},
+        {"price_left": "??"},
+    ):
+        v_bad = _make_w17_tachiichi_picker_view(**bad_kwargs)
+        rep_bad = produce.scout_scene(v_bad, st, deals=16, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["reason"] == "training price or label not corroborated"
+    training.clear_rank_cache()
+
+
+def test_picker_option_selected_enriched_button_fallback_and_unselected_guard(monkeypatch):
+    """Live Run #9 W17 step 55: an enriched button box expanded upward by
+    `_detect_training_picker_columns` can dip raw `vision.tile_selected` below 0.04 on dim
+    pulse frames. `_picker_option_selected` must fall back to `_picker_column_selected` with
+    sibling `ref_h` while keeping unselected red-to-orange cards rejected."""
+    from gk.agent import vision
+
+    training.clear_rank_cache()
+    st = _make_w17_tachiichi_state()
+    frame = np.full((960, 540, 3), (232, 232, 232), dtype=np.uint8)
+    # Draw 3 option cards matching live geometry: left & middle red-to-orange, right cyan-blue.
+    cols = [(28, 599, 156, 77), (192, 589, 156, 87), (356, 599, 156, 77)]
+    for idx, (cx, cy, cw, ch) in enumerate(cols):
+        # Card body inside a 4px white rim
+        bx0, by0, bx1, by1 = cx + 4, cy + (14 if idx == 1 else 4), cx + cw - 4, cy + ch - 4
+        if idx < 2:
+            # Red-to-orange horizontal gradient (BGR)
+            for x in range(bx0, bx1):
+                t = (x - bx0) / max(1, bx1 - bx0 - 1)
+                frame[by0:by1, x] = (
+                    round(110 * (1 - t) + 10 * t),
+                    round(60 * (1 - t) + 145 * t),
+                    250,
+                )
+        else:
+            frame[by0:by1, bx0:bx1] = (230, 185, 10)
+    # Draw orange selection bracket corners around the middle card's inset body (197, 599, 146, 74).
+    # Pure vivid orange in BGR (~hue 14, sat > 200, val > 240).
+    orange = (20, 140, 255)
+    frame[591:597, 188:218] = orange
+    frame[591:620, 188:194] = orange
+    frame[591:597, 326:356] = orange
+    frame[591:620, 350:356] = orange
+    frame[674:680, 188:218] = orange
+    frame[652:680, 188:194] = orange
+    frame[674:680, 326:356] = orange
+    frame[652:680, 350:356] = orange
+
+    # Enriched middle button uses the expanded segmented box (192, 589, 156, 87).
+    v = _make_w17_tachiichi_picker_view(mid_box=(192 / 540, 589 / 960, 156 / 540, 87 / 960))
+    detected_cols = [(cx, cy, cw, ch, "primary") for cx, cy, cw, ch in cols]
+    monkeypatch.setattr(
+        produce,
+        "_detect_training_picker_columns",
+        lambda _v, _f: (detected_cols, (0, 589, 540, 703), []),
+    )
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        chosen = next(s for s in steps if s["option_label"] == "パラメータ上昇回数+")
+        audit["ranked"].append({
+            "target": card_name,
+            "candidate": chosen["step_label"],
+            "mean_score": 18742.5,
+            "delta_vs_base": 743.19,
+            "cost": chosen["cost"],
+            "effects": chosen["record"]["effects"],
+        })
+        return chosen, 743.19
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    # Simulate dim pulse phase where raw tile_selected on the un-inset expanded box (192, 589, 156, 87)
+    # dips below 0.04, while inset _picker_column_selected still sees the orange bracket.
+    real_tile_selected = vision.tile_selected
+
+    def dim_pulse_tile_selected(f, box, margin=7):
+        if box == (192, 589, 156, 87):
+            return False
+        return real_tile_selected(f, box, margin=margin)
+
+    monkeypatch.setattr(vision, "tile_selected", dim_pulse_tile_selected)
+
+    mid_btn = next(e for e in v.all("button") if "上昇回数" in e.text)
+    left_el = next(e for e in v.all("text") if e.text == "パラメー")
+    right_btn = next(e for e in v.all("button") if e.text == "元気+")
+    assert training._picker_option_selected(v, frame, mid_btn) is True
+    assert training._picker_option_selected(v, frame, left_el) is False
+    assert training._picker_option_selected(v, frame, right_btn) is False
+
+    rep = produce.scout_scene(v, st, deals=16, training_frame=frame)
+    assert rep["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "実行する"
+
+    # Wiped frame (no bracket) must still fail closed with "training option bracket missing".
+    blank = np.zeros_like(frame)
+    rep_blank = produce.scout_scene(v, st, deals=16, training_frame=blank)
+    assert rep_blank["planned_tap"] is None
+    assert rep_blank["recommendation"]["best"]["reason"] == "training option bracket missing"
+    training.clear_rank_cache()

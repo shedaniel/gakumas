@@ -717,6 +717,80 @@ def _picker_column_selected(
     return vision.tile_selected(frame, (cx + dx, cy + dy_top, iw, ih), margin=max(1, round(0.09 * iw)))
 
 
+def _order_option_parts(parts: list[El]) -> list[El]:
+    """Order multi-fragment option label texts top-to-bottom, left-to-right within each line.
+
+    Horizontally split PP-OCR boxes (e.g. `パラメー` + `タ+`) can slightly overlap at the split
+    boundary (~15% of the shorter box width) while sharing one visual baseline; only treat two
+    fragments as vertically stacked when they either sit on different baselines or overlap
+    horizontally by more than half the narrower box width.
+    """
+    lines: list[list[El]] = []
+    for e in sorted(parts, key=lambda x: (x.centre[1], x.centre[0])):
+        placed = False
+        ex0, ex1 = e.box[0], e.box[0] + e.box[2]
+        for line in lines:
+            lcy = sum(p.centre[1] for p in line) / len(line)
+            lh = max(p.box[3] for p in line)
+            if abs(e.centre[1] - lcy) > max(lh, e.box[3]) / 2:
+                continue
+            heavy_x_overlap = any(
+                min(p.box[0] + p.box[2], ex1) - max(p.box[0], ex0) > 0.5 * min(p.box[2], e.box[2])
+                for p in line
+            )
+            if not heavy_x_overlap:
+                line.append(e)
+                placed = True
+                break
+        if not placed:
+            lines.append([e])
+    lines.sort(key=lambda line: sum(p.centre[1] for p in line) / len(line))
+    return [e for line in lines for e in sorted(line, key=lambda x: x.centre[0])]
+
+
+def _picker_option_selected(
+    v: View,
+    frame: np.ndarray,
+    el: El,
+    *,
+    detected=None,
+) -> bool:
+    """True when picker option `el` (button or text fragment) carries the orange selection bracket.
+
+    Buttons from `_enrich_training_picker_view` inherit the outer segmented column box from
+    `_detect_training_picker_columns`, which can expand upward into the orange glow / `あとN回`
+    pill and dip raw `tile_selected` just below 0.04 on dim pulse frames. Falling back to
+    `_picker_column_selected` with the sibling `ref_h` inset recovers the bracket without
+    false-positiving on unselected red-to-orange gradient cards.
+    """
+    from gk.agent import produce, vision
+
+    h, w = frame.shape[:2]
+    if el.kind == "button":
+        box = tuple(round(a * b) for a, b in zip(el.box, (w, h, w, h)))
+        if vision.tile_selected(frame, box, margin=max(1, round(0.09 * box[2]))):
+            return True
+    if detected is None:
+        detected = produce._detect_training_picker_columns(v, frame)
+    col_boxes = detected[0] if detected is not None else []
+    if not col_boxes:
+        return False
+    ex, ey = el.centre[0] * w, el.centre[1] * h
+    matched_cols = [
+        col for col in col_boxes
+        if col[0] <= ex <= col[0] + col[2] and col[1] <= ey <= col[1] + col[3]
+    ]
+    return (
+        len(matched_cols) == 1
+        and matched_cols[0][4] == "primary"
+        and _picker_column_selected(
+            frame,
+            matched_cols[0][:4],
+            ref_h=min(c[3] for c in col_boxes),
+        )
+    )
+
+
 def _picker(v, cs, st, result, frame, deals, header, execute):
     """The horizontal option picker after Customize. Clicking an effect only previews it."""
     from gk.agent import produce
@@ -782,20 +856,46 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     if sum(norm(e.text) == f"合計あと{entry['max']-sum(counts)}回" for e in rows) != 1:
         return wait("training total level not verified")
     all_labels = [opt["label"] for opt in entry.get("options") or () if opt.get("label")]
+    strip_stops = [
+        e.box[1]
+        for e in rows
+        if norm(e.text) in _TRAINING_EXIT_LABELS or re.fullmatch(r"合計あと\d+回", norm(e.text))
+    ]
+    strip_bottom = min(strip_stops) if strip_stops else execute[0].box[1]
+    anchors = sorted(
+        [*levels, *(e for e in rows if norm(e.text) == "カスタマイズ上限")],
+        key=lambda e: e.centre[0],
+    )
     hits = {}
     for level, step in zip(levels, steps):
         idx = step["option_index"]
         opt = entry["options"][idx]
         if norm(level.text) != f"あと{len(opt['points'])-counts[idx]}回":
             return wait("training level discrepancy")
-        column = [e for e in rows if e.centre[1] > level.centre[1]
-                  and abs(e.centre[0]-level.centre[0]) < .5*level.box[2]]
+        pos = anchors.index(level)
+        half_cap = 1.15 * level.box[2]
+        x_min = level.centre[0] - half_cap
+        if pos > 0:
+            x_min = max(x_min, (anchors[pos - 1].centre[0] + level.centre[0]) / 2)
+        x_max = level.centre[0] + half_cap
+        if pos + 1 < len(anchors):
+            x_max = min(x_max, (level.centre[0] + anchors[pos + 1].centre[0]) / 2)
+        column = [
+            e for e in rows
+            if level.centre[1] < e.centre[1] < strip_bottom
+            and x_min <= e.centre[0] <= x_max
+            and not re.fullmatch(r"あと\d+回", norm(e.text))
+            and norm(e.text) != "カスタマイズ上限"
+        ]
         options = [
             e for e in column
             if _option_label_matches(ocr_norm.strip_icon_glyphs(e.text), step["option_label"], all_labels)
             and e.state not in ("dim", "disabled")
         ]
-        values = [norm(e.text) for e in column if re.fullmatch(r"\d+", norm(e.text))]
+        values = [
+            m[1] for e in column
+            if (m := re.fullmatch(r"(?:P(?:ポイント)?)?(\d+)", norm(e.text)))
+        ]
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
             merged = [
@@ -810,11 +910,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             if len(merged) == 1:
                 options, values = merged, [str(step["cost"])]
         if not options and values == [str(step["cost"])]:
-            parts = sorted(
-                (e for e in column if e.kind == "text" and not re.fullmatch(r"\d+", norm(e.text))
-                 and norm(ocr_norm.strip_icon_glyphs(e.text))),
-                key=lambda e: e.centre[1],
-            )
+            part_els = [
+                e for e in column
+                if e.kind == "text"
+                and not re.fullmatch(r"(?:P(?:ポイント)?)?\d+", norm(e.text))
+                and norm(ocr_norm.strip_icon_glyphs(e.text))
+            ]
+            parts = _order_option_parts(part_els)
             if parts and _option_label_matches(
                 "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts),
                 step["option_label"],
@@ -929,14 +1031,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 and st.tokubetsu_target_option is None and st.tokubetsu_pending_variant is None
                 and st.tokubetsu_pending_cost is None and len(previews) == 2
                 and (fees != [step["cost"]] or not preview_matches)):
-            h, w = frame.shape[:2]
-            box = tuple(round(a*b) for a, b in zip(el.box, (w, h, w, h)))
             if el.kind == "button":
                 can_switch = (
-                    not vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
+                    not _picker_option_selected(v, frame, el)
                     and (fees != [step["cost"]] or not preview_matches)
                 )
             else:
+                h, w = frame.shape[:2]
                 detected = produce._detect_training_picker_columns(v, frame)
                 col_boxes = detected[0] if detected is not None else []
                 ex, ey = el.centre[0] * w, el.centre[1] * h
@@ -1006,28 +1107,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 or tile_evidence(frame, previews[1]) != (True, False)
                 or not _changed_preview(v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1])):
             return wait("training preview does not match the requested effect and debit")
-        h, w = frame.shape[:2]
-        if el.kind == "button":
-            box = tuple(round(a * b) for a, b in zip(el.box, (w, h, w, h)))
-            option_selected = vision.tile_selected(frame, box, margin=max(1, round(.09 * box[2])))
-        else:
-            detected = produce._detect_training_picker_columns(v, frame)
-            col_boxes = detected[0] if detected is not None else []
-            ex, ey = el.centre[0] * w, el.centre[1] * h
-            matched_cols = [
-                col for col in col_boxes
-                if col[0] <= ex <= col[0] + col[2] and col[1] <= ey <= col[1] + col[3]
-            ]
-            option_selected = (
-                len(matched_cols) == 1
-                and matched_cols[0][4] == "primary"
-                and _picker_column_selected(
-                    frame,
-                    matched_cols[0][:4],
-                    ref_h=min(c[3] for c in col_boxes),
-                )
-            )
-        if not option_selected:
+        if not _picker_option_selected(v, frame, el):
             return wait("training option bracket missing")
         if not training_debit.typed_guard():
             return wait("training requires typed verification")
