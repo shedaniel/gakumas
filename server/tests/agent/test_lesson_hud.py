@@ -596,3 +596,113 @@ def test_lesson_turn_extra_turn_orange_plus_suffix():
     frame_0, regions_0 = render_pill("0", None)
     assert _lesson_extra_turns(frame_0, regions_0) == 0
     assert lesson_turn(frame_0, regions_0, 0) == 0
+
+
+def test_lesson_genki_box_covers_two_digit_shield():
+    """W7 SP Vi Lesson regression: `genki` crop must cover both digits of a two-digit shield (`15`)."""
+    frame = np.zeros((960, 540, 3), np.uint8)
+    # Match live lesson dial (x=209, y=35, inner ring d=123) and stamina heart.
+    cv2.circle(frame, (270, 96), 67, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 96), (61, 61), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regions = lesson_boxes(frame)
+    assert regions and "genki" in regions
+    gx, gy, gw, gh, *_ = regions["genki"]
+    assert gx <= 495 and gw >= 48 and gx + gw >= 530 and gx + gw <= 540
+
+
+def test_lesson_crowded_four_card_hand_per_slot_ocr_recovers_merged_labels(monkeypatch):
+    """Run #6 W7 SP Vi Lesson T4 regression: dark `眠気` + merged bright labels recover all 4 slots via per-slot OCR."""
+    frame = np.zeros((960, 540, 3), np.uint8)
+    # Draw lesson dial + green heart so `lesson_boxes` detects the real HUD layout.
+    cv2.circle(frame, (270, 96), 67, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 96), (61, 61), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    _, hy, _, hh = regions["hand"][:4]
+    # On an all-black hand strip, `card_slots` must return empty.
+    assert road.card_slots(frame, regions["hand"]) == []
+
+    # Draw 4 adjacent cards (dimmed `眠気` card 0 with dark charcoal label strip + 3 bright cards)
+    # against a dark stage background, separated by crisp dark vertical borders.
+    card_edges = [14, 136, 260, 384, 526]
+    body_y0 = max(0, hy - round(2.0 * hh))
+    body_y1 = hy + round(0.9 * hh)
+    for idx, (a, b) in enumerate(zip(card_edges, card_edges[1:])):
+        body_col = (180, 175, 178) if idx == 0 else (235, 235, 235)
+        frame[body_y0:body_y1, a + 2:b - 1] = body_col
+        # Add card-art contrast and dark charcoal label strip on card 0 (`眠気`).
+        frame[body_y0 + 20:body_y0 + 70, a + 20:b - 20] = (120, 120, 130) if idx == 0 else (140, 160, 210)
+        if idx == 0:
+            frame[hy + round(0.4 * hh):body_y1, a + 2:b - 1] = (79, 77, 86)
+    for edge in card_edges:
+        frame[body_y0:body_y1, edge - 1:edge + 1] = (30, 30, 30)
+
+    detected_slots = road.card_slots(frame, regions["hand"])
+    assert len(detected_slots) == 4
+    for (got_a, got_b), (exp_a, exp_b) in zip(detected_slots, zip(card_edges, card_edges[1:])):
+        assert abs(got_a - exp_a) <= 2 and abs(got_b - exp_b) <= 2
+
+    deck = [
+        "アドリブ", "スポットライト+", "思考の基本", "コール&レスポンス",
+        "立ち位置チェック", "トークタイム+", "ステージングの基本", "ステップの基本",
+    ]
+    title_y = hy + round(0.50 * hh)
+    slot_texts = ["眠気", "コール＆レスポン", "ステージングの基", "ステップの基本"]
+    ocr_calls = []
+
+    async def fake_ocr_regions(r, f, regs):
+        ocr_calls.append(tuple(sorted(regs.keys())))
+        if "hand" in regs:
+            return {
+                "turn": [{"text": "5", "box": regs["turn"][:4]}],
+                "hp": [{"text": "11", "box": regs["hp"][:4]}],
+                "genki": [{"text": "15", "box": regs["genki"][:4]}],
+                "meter": [{"text": "99", "box": regs["meter"][:4]}],
+                "goal": [{"text": "CLEARまで", "box": regs["goal"][:4]}],
+                "icon": [],
+                "before": [],
+                "cleared": [],
+                "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+                "hand": [
+                    {"text": "眠気", "box": (67.0, float(title_y), 36.0, 22.0)},
+                    {"text": "コル＆レスポンステジングの基ステップの基本", "box": (138.0, float(title_y), 375.0, 24.0)},
+                ],
+            }
+        out = {}
+        for i, txt in enumerate(slot_texts):
+            key = f"slot{i}"
+            if key in regs:
+                sx, sy, sw, sh = regs[key][:4]
+                out[key] = [{"text": txt, "box": (float(sx + 4), float(title_y), float(sw - 8), 22.0)}]
+        return out
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("full-frame OCR fallback should not run when per-slot OCR resolves all 4 cards")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 120, "perfect_score": 300},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, deck))
+    assert hud["exact_slots"] is True
+    assert hud["turns_left"] == 5
+    assert hud["hp"] == 11
+    assert hud["genki"] == 15
+    assert hud["score"] == 21
+    assert [name for name, _ in hud["hand"]] == ["眠気", "コール＆レスポンス", "ステージングの基本", "ステップの基本"]
+    assert len(ocr_calls) == 2
+
+    # All-or-nothing guard: if any slot reads SELECT or is unresolved, `_read_hand_slots` returns empty.
+    async def fake_ocr_selected_slot(r, f, regs):
+        out = await fake_ocr_regions(r, f, regs)
+        if "slot1" in out:
+            out["slot1"] = [{"text": "SELECT", "box": out["slot1"][0]["box"]}]
+        return out
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_selected_slot)
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])

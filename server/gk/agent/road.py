@@ -543,6 +543,108 @@ def card_bands(frame: np.ndarray, y0: int = 824, y1: int = 858) -> list[float]:
     return centres
 
 
+def card_slots(frame: np.ndarray, hand_box: tuple[int, ...]) -> list[tuple[int, int]]:
+    """Detect `(x0, x1)` horizontal bounds of each card in `hand_box` from the dark vertical card borders
+    spanning the card body down through the label strip. Works for 1–5 cards, dimmed/trouble cards, and
+    crowded hands where adjacent label strips touch."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or len(hand_box) < 4:
+        return []
+    hx, hy, hw, hh = (int(v) for v in hand_box[:4])
+    if hh < 20 or hw <= 0 or hx < 0 or hx + hw > frame.shape[1]:
+        return []
+    body_y0 = max(0, hy - round(2.0 * hh))
+    body_y1 = min(frame.shape[0], hy + round(0.9 * hh))
+    if body_y1 - body_y0 < hh:
+        return []
+    body = cv2.cvtColor(frame[body_y0:body_y1, hx:hx + hw], cv2.COLOR_BGR2GRAY)
+    xs = np.where((body < 120).mean(0) > 0.80)[0]
+    if xs.size < 2:
+        return []
+    runs: list[list[int]] = []
+    for x in xs:
+        ix = int(x)
+        if not runs or ix - runs[-1][-1] > 8:
+            runs.append([ix])
+        else:
+            runs[-1].append(ix)
+    max_border = max(10, round(0.18 * hh))
+    edges: list[int] = []
+    for g in runs:
+        if g[-1] - g[0] <= max_border:
+            edges.append(hx + round((g[0] + g[-1]) / 2))
+        else:
+            if g[0] > 0:
+                edges.append(hx + g[0])
+            if g[-1] < hw - 1:
+                edges.append(hx + g[-1])
+    min_w, max_w = round(1.1 * hh), round(2.5 * hh)
+    slots: list[tuple[int, int]] = []
+    for a, b in zip(edges, edges[1:]):
+        w = b - a
+        if not (min_w <= w <= max_w):
+            continue
+        inner = body[:, (a - hx) + 4:(b - hx) - 4]
+        if inner.size == 0 or float(inner.mean()) <= 40.0 or float(inner.std()) <= 10.0:
+            continue
+        slots.append((a, b))
+    return slots if 1 <= len(slots) <= 5 else []
+
+
+async def _read_hand_slots(
+    r: Run,
+    frame: np.ndarray,
+    hand_box: tuple[int, ...],
+    names: list[str],
+) -> tuple[list[dict], list[tuple[str, float]]]:
+    """OCR each detected card slot's label strip independently in one batched `ocr_regions` call so
+    adjacent card titles in crowded 4–5 card hands cannot merge."""
+    slots = card_slots(frame, hand_box)
+    if not slots:
+        return [], []
+    hx, hy, hw, hh = (int(v) for v in hand_box[:4])
+    ly0 = hy + round(0.35 * hh)
+    lh = hh - round(0.35 * hh)
+    if lh <= 0 or ly0 + lh > frame.shape[0]:
+        return [], []
+    slot_regs = {
+        f"slot{i}": (x0 + 2, ly0, (x1 - x0) - 4, lh, 2)
+        for i, (x0, x1) in enumerate(slots)
+        if x1 - x0 > 8
+    }
+    if len(slot_regs) != len(slots):
+        return [], []
+    got = await ocr_regions(r, frame, slot_regs)
+    deck_keys = {resolve.card_key(d) for d in names if resolve.card_key(d)} if names else set()
+    slot_els: list[dict] = []
+    slot_labels: list[tuple[str, float]] = []
+    for i, (x0, x1) in enumerate(slots):
+        raw_els = [e for e in got.get(f"slot{i}", ()) if e.get("box") and e.get("text")]
+        if any("SELEC" in norm(e["text"]).upper() for e in raw_els):
+            return [], []
+        els = [e for e in raw_els if not norm(e["text"]).isdigit()]
+        if not els:
+            return [], []
+        els.sort(key=lambda e: e["box"][0])
+        txt = "".join(e["text"] for e in els)
+        canon = _canonical_hand_card(txt, candidates=names)
+        if canon is None and deck_keys and "+" not in norm(txt):
+            plus_canon = _canonical_hand_card(norm(txt) + "+", candidates=names)
+            if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
+                canon = plus_canon
+        if canon is None:
+            return [], []
+        bx0 = min(e["box"][0] for e in els)
+        by0 = min(e["box"][1] for e in els)
+        bx1 = max(e["box"][0] + e["box"][2] for e in els)
+        by1 = max(e["box"][1] + e["box"][3] for e in els)
+        slot_els.append({"text": txt, "box": (bx0, by0, bx1 - bx0, by1 - by0)})
+        slot_labels.append((canon, (x0 + x1) / 2))
+    exact = exam_observation.isolated_labels(slot_els, slot_labels, hand_box, deck=names)
+    if not exact:
+        return [], []
+    return slot_els, exact
+
+
 def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:
     """Each card at its label strip: in order when the counts match (labels' boxes can run into neighbours or
     blank space, and Android SafeArea narrows the 3-card spacing from 163 px to ~154 px), else to the
@@ -997,7 +1099,13 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
     if selected:
         hud["preview_hp"] = scalar("hp")
     labels = read_hand(hand, names)
-    if not selected and labels and "hand" in regions:
+    slot_exact: list[tuple[str, float]] = []
+    if not selected and "hand" in regions:
+        if not exam_observation.isolated_labels(hand, labels, regions["hand"], deck=names):
+            slot_els, slot_labels = await _read_hand_slots(r, f, regions["hand"], names)
+            if slot_labels:
+                hand, labels, slot_exact = slot_els, slot_labels, slot_labels
+    if not selected and labels and not slot_exact and "hand" in regions:
         _, top, _, height = regions["hand"][:4]
         bands = card_bands(f, top + round(.43 * height), top + round(.94 * height))
         # An OCR line can be wider than the strip or even reverse card names.
@@ -1098,7 +1206,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                     near = [i for i, (_, cx) in enumerate(labels) if abs(cx - band) < .65 * w]
                     if len(near) == 1:
                         labels[near[0]] = (labels[near[0]][0], band)
-    exact = (exam_observation.isolated_labels(hand, labels, regions["hand"])
+    exact = (slot_exact or exam_observation.isolated_labels(hand, labels, regions["hand"], deck=names)
              if labels and not selected and "hand" in regions else [])
     hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")),
                hp=None if selected else hp_val,
@@ -1289,6 +1397,11 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         if slots:
             labels = slots
             slot_source = "scene"
+    if dynamic and skip_label and not slots and "hand" in regions:
+        _, slot_labels = await _read_hand_slots(r, f, regions["hand"], names)
+        if slot_labels:
+            labels = slots = slot_labels
+            slot_source = "slots"
     hud = {
         **({"selection_view": full_view} if full_view is not None and slots else {}),
         "exact_slots": bool(slots), "slot_source": slot_source, "roi_ms": roi_ms, "scene_ms": scene_ms,

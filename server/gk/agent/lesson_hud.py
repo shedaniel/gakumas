@@ -36,10 +36,14 @@ def lesson_boxes(frame: np.ndarray) -> dict[str, tuple[int, ...]]:
     def box(left, top, w, h, *ocr):
         return (round(x + left*d), round(y + top*d), round(w*d), round(h*d), *ocr)
 
+    genki_x = round(x + 2.24*d)
+    genki_w = min(width - genki_x, round(.40*d))
+    if genki_w < round(.20*d):
+        return {}
     regions = {
         "turn": box(-1.27, .115, .43, .29, 3, 1),
         "hp": (heart_right + round(.02*d), heart_top - round(.04*d), round(.30*d), round(.22*d), 3),
-        "genki": box(2.24, .52, .27, .23, 3, 2),
+        "genki": (genki_x, round(y + .52*d), genki_w, round(.23*d), 3, 2),
         "meter": box(.09, .44, .82, .335, 3),
         "goal": box(.04, .25, .92, .21, 2),
         "icon": box(.27, -.02, .46, .15, 4),
