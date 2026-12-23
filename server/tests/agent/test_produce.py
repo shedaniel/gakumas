@@ -17515,3 +17515,190 @@ def test_training_grid_resume_ignores_shortfall_badge_and_recovers_p_points(
     assert ev1["recommendation"]["best"]["kind"] in ("select_custom_card", "exit")
     st_saved = json.loads(new_jsonls[0].with_suffix(".json").read_text())
     assert any(a.get("decision") == "allow" and a.get("label") == tapped_el.text for a in st_saved["guard_audit"])
+
+
+def test_post_battle_handoff_arms_post_action_transition_for_buttonless_fade_in(tmp_path: Path, monkeypatch):
+    """Live Run #8 W12 step 127 regression: after `_run_battle_handoff` completes, buttonless
+    post-battle fade-in frames (`P3`/`CP3` edge artifacts) over <8s must use the
+    `post-action transition` grace window instead of stopping at `unknown screen (4/4)`."""
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+
+    lesson_v = _view(
+        _el("button", "残ター数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("button", "CLEARまで 190", 0.393, 0.034, 0.217, 0.126),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058),
+        ts=1798044330.0,
+    )
+    assert produce.classify_produce_screen(lesson_v) == "lesson_or_exam"
+    fade_frames = [
+        _view(_el("text", "P3", 0.0, 0.46, 0.04, 0.02), ts=1798044530.9),
+        _view(_el("text", "CP3", 0.0, 0.46, 0.04, 0.02), ts=1798044531.8),
+        _view(_el("text", "CP3", 0.0, 0.46, 0.04, 0.02), ts=1798044532.5),
+        _view(_el("text", "CP3", 0.0, 0.46, 0.04, 0.02), ts=1798044533.2),
+        _view(_el("text", "eP3", 0.0, 0.46, 0.04, 0.02), ts=1798044534.0),
+    ]
+    stat_gain_v = _view(
+        _el("button", "D", 0.7704, 0.5448, 0.0796, 0.0552, state="secondary"),
+        _el("icon", "/3000", 0.1241, 0.6, 0.1185, 0.0865),
+        _el("button", "22.8%", 0.4333, 0.6865, 0.1333, 0.0208, state="dim"),
+        _el("text", "eP3", 0.0, 0.4604, 0.0444, 0.0167),
+        _el("text", "848", 0.1278, 0.624, 0.1426, 0.0385),
+        _el("text", "941", 0.4444, 0.6177, 0.1574, 0.049),
+        _el("text", "807", 0.7778, 0.6229, 0.1389, 0.0417),
+        _el("text", "/3000", 0.4481, 0.6615, 0.1204, 0.0219),
+        _el("text", "/3000", 0.7796, 0.6604, 0.1074, 0.025),
+        _el("text", "20.1%", 0.1315, 0.6854, 0.1056, 0.0219),
+        _el("text", "28.0%", 0.7444, 0.6854, 0.1407, 0.0208),
+        _el("text", "县Vo.が84上昇した!", 0.3111, 0.7562, 0.3907, 0.0385),
+        _el("text", "ßDa.が319上昇した!", 0.2944, 0.7958, 0.4148, 0.0312),
+        _el("text", "Vi.が89上昇した!", 0.3148, 0.8302, 0.3796, 0.0344),
+        ts=1798044535.0,
+    )
+
+    async def fake_handoff(r, st, **kw):
+        st.week = 12
+        st.stamina = 19
+        st.max_stamina = 45
+        st.stats = {"vo": 764, "da": 622, "vi": 718}
+        return "PERFECT: score 548 hp 19"
+
+    monkeypatch.setattr(produce, "_run_battle_handoff", fake_handoff)
+
+    r_ok = FakeProduceRun(
+        [lesson_v, *fade_frames, stat_gain_v],
+        args={"dry_run": "0", "max_steps": "7"},
+        data_dir=tmp_path / "post_battle_ok",
+    )
+    summary = asyncio.run(produce.produce_play(r_ok))
+    assert summary.startswith("reached max_steps=7")
+    assert [t[0] for t in r_ok.taps] == ["ßDa.が319上昇した!"]
+    saved = json.loads(next((tmp_path / "post_battle_ok" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved["history"][1:6]] == ["post-action transition"] * 5
+    assert saved["stamina"] == 19
+    assert saved["stats"] == {"vo": 848, "da": 941, "vi": 807}
+
+    # Prolonged post-battle unknown fade-in (>= 8.0s) still stops safely.
+    prolonged = [
+        _view(_el("text", "CP3", 0.0, 0.46, 0.04, 0.02), ts=1798044600.0 + i * 3.0)
+        for i in range(5)
+    ]
+    r_stop = FakeProduceRun(
+        [lesson_v, *prolonged],
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "post_battle_stop",
+    )
+    summary_stop = asyncio.run(produce.produce_play(r_stop))
+    assert "stopped safely on unknown screen" in summary_stop
+
+
+def test_resume_campaign_parked_w12_stat_gain_banner_advances_and_applies_stats(tmp_path: Path):
+    """Resuming a stopped campaign parked on the W12 post-lesson stat-up banner must classify as
+    `popup_reward (stat_gain)`, emit the dismiss tap, preserve HP, and apply verified stat gains
+    idempotently."""
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    run_id = "20261223-163141-初-legend-葛城リーリヤ_Agitato_"
+    prior_events = [
+        {
+            "ts": 1798044533.4,
+            "step": 127,
+            "screen": "unknown",
+            "week": 12,
+            "stamina": 19,
+            "max_stamina": 45,
+            "p_points": 190,
+            "stats": {"vo": 764, "da": 622, "vi": 718},
+            "dry_run": False,
+            "recommendation": None,
+            "planned_tap": None,
+            "wait_kind": "unknown screen",
+            "reason": "Unknown screen limit reached (4/4) · unclassified scene (CP3)",
+        }
+    ]
+    (runs_dir / f"{run_id}.jsonl").write_text(json.dumps(prior_events[0], ensure_ascii=False) + "\n")
+    (runs_dir / f"{run_id}.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": "葛城リーリヤ【Agitato】",
+                "plan": "センス",
+                "known_plan": "センス",
+                "specialty": "好調",
+                "family": "parameter_buff",
+                "dry_run": False,
+                "status": "stopped",
+                "started_at": 1798043501.8,
+                "updated_at": 1798044533.4,
+                "week": 12,
+                "total_weeks": 18,
+                "midterm_week": 10,
+                "weeks_remaining": 6,
+                "weeks_to_exam": 6,
+                "stamina": 19,
+                "max_stamina": 45,
+                "p_points": 190,
+                "stats": {"vo": 764, "da": 622, "vi": 718},
+                "deck": ["スポットライト+", "深呼吸", "王者の風格"],
+                "items": ["天性の才能"],
+                "drinks": [],
+                "campaign_origin": run_id,
+                "history": prior_events,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    parked_banner = _view(
+        _el("button", "D", 0.7704, 0.5448, 0.0796, 0.0552, state="secondary"),
+        _el("icon", "/3000", 0.1241, 0.6, 0.1185, 0.0865),
+        _el("button", "22.8%", 0.4333, 0.6865, 0.1333, 0.0208, state="dim"),
+        _el("text", "eP3", 0.0, 0.4604, 0.0444, 0.0167),
+        _el("text", "848", 0.1278, 0.624, 0.1426, 0.0385),
+        _el("text", "941", 0.4444, 0.6177, 0.1574, 0.049),
+        _el("text", "807", 0.7778, 0.6229, 0.1389, 0.0417),
+        _el("text", "/3000", 0.4481, 0.6615, 0.1204, 0.0219),
+        _el("text", "/3000", 0.7796, 0.6604, 0.1074, 0.025),
+        _el("text", "20.1%", 0.1315, 0.6854, 0.1056, 0.0219),
+        _el("text", "28.0%", 0.7444, 0.6854, 0.1407, 0.0208),
+        _el("text", "县Vo.が84上昇した!", 0.3111, 0.7562, 0.3907, 0.0385),
+        _el("text", "ßDa.が319上昇した!", 0.2944, 0.7958, 0.4148, 0.0312),
+        _el("text", "Vi.が89上昇した!", 0.3148, 0.8302, 0.3796, 0.0344),
+        ts=1798044663.9,
+    )
+
+    info = produce.inspect_produce_screen(parked_banner)
+    assert info.kind == "popup_reward"
+    assert "stat_gain" in info.cues
+
+    r = FakeProduceRun(
+        [parked_banner, parked_banner],
+        args={
+            "resume_campaign": run_id,
+            "dry_run": "0",
+            "max_steps": "1",
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+        },
+        data_dir=tmp_path,
+    )
+    outcome = asyncio.run(produce.produce_play(r))
+    assert outcome.startswith("reached max_steps=1")
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "ßDa.が319上昇した!"
+    assert r.taps[0][1] == "dismiss observed stat gain banner"
+
+    new_jsonls = [p for p in runs_dir.glob("*.jsonl") if p.name != f"{run_id}.jsonl"]
+    assert len(new_jsonls) == 1
+    saved = json.loads(new_jsonls[0].with_suffix(".json").read_text())
+    assert saved["week"] == 12
+    assert saved["stamina"] == 19
+    assert saved["stats"] == {"vo": 848, "da": 941, "vi": 807}
+
+    # Idempotency check: evaluating the same banner again does not double-apply stats.
+    st_again = produce.ProduceState.from_dict(saved)
+    assert produce._apply_observed_stat_gain(st_again, parked_banner) == {}
+    assert st_again.stats == {"vo": 848, "da": 941, "vi": 807}

@@ -9943,6 +9943,7 @@ def scout_scene(
             _apply_card_popup_grant()
             return result
         if "stat_gain" in info.cues:
+            _apply_observed_stat_gain(st, v)
             lines = [e for e in v.elements if e.kind in ("button", "text") and "上昇した" in _clean(e.text)]
             if lines:
                 line = sorted(lines, key=lambda e: e.centre[1])[len(lines) // 2]
@@ -11703,6 +11704,26 @@ def _resume_challenge(data_dir: Path, state: ProduceState, screen: str) -> str |
         return campaign_state.restore(data_dir, state, interrupted_battle=screen == "lesson_or_exam")
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
+
+
+def _apply_observed_stat_gain(state: ProduceState, v: View) -> dict[str, int]:
+    """Apply post-lesson/exam stat-up banner gains when the displayed total matches `cur + delta`."""
+    numbers = {_clean(e.text) for e in v.elements if _clean(e.text)}
+    applied: dict[str, int] = {}
+    for text in numbers:
+        if match := re.search(r"(Vo|Da|Vi)\.?が(\d+)上昇した", text, re.IGNORECASE):
+            key = match[1].lower()
+            delta = int(match[2])
+            cur = state.stats.get(key)
+            if delta > 0 and isinstance(cur, int) and cur > 0:
+                cap = LEGEND_STAT_CAPS[key] if state.difficulty == "legend" else 3000
+                target = min(cap, cur + delta)
+                if target > cur and str(target) in numbers:
+                    state.stats[key] = target
+                    state._stat_filter.seed(key, target)
+                    state.stats_suspect.pop(key, None)
+                    applied[key] = target
+    return applied
 
 
 def _resume_stopped_lesson(data_dir: Path, state: ProduceState, run_id: str, *, reward: View | None = None) -> bool:
@@ -15732,6 +15753,7 @@ async def produce_play(r: Run) -> str:
                             event["drink_reserve"] = reserve
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state, event)
+                    post_action_transition = True
                     await _emit_produce_live(
                         r,
                         state,
