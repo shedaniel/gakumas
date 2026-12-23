@@ -12475,6 +12475,120 @@ def test_overflow_drink_w14_step20_tile_reconstruct_and_checkbox_verify(tmp_path
     assert produce._anchored_tap(v20, rep_live["planned_tap"]) is True
 
 
+def test_overflow_drink_w13_step214_clipped_bottom_row_tile_checkbox_anchor(tmp_path: Path, monkeypatch):
+    """Pドリンク所持上限 where Row 2 misses its wide button and Row 3 is scroll-clipped
+    (button centre y=0.7797 is 19px above the actual checkbox at tile midline y=0.8005)
+    anchors checkbox Y to the 1-to-1 drink tile midline, verifies all 3 selected rows,
+    and confirms `残す` (or toggles the missing row when unchecked).
+
+    Uses the exact step-214 live scene from `20261223-044802-初-legend-葛城リーリヤ_白線_`.
+    """
+    import cv2
+    import numpy as np
+
+    def _scene(remaining_text: str, confirm_state: str):
+        return _view(
+            _el("button", "Pドリンク所持上限", 0.037, 0.0625, 0.7667, 0.049, state="dim"),
+            _el("button", "回 スキルカード使用数追加+1", 0.0741, 0.2875, 0.8519, 0.0833, state="dim"),
+            _el("button", "ć", 0.0926, 0.6042, 0.1, 0.0563, state="secondary"),
+            _el("button", "次に使用する Aアクティブスキル カードの効果をもう1回発動（1回・ 1ターン)", 0.0741, 0.726, 0.8519, 0.1073, state="dim"),
+            _el("button", "残す", 0.3259, 0.8771, 0.3519, 0.0583, state=confirm_state),
+            _el("text", "Ｐドリンク所持数が上限に達しています。", 0.0685, 0.1375, 0.6056, 0.024),
+            _el("text", "保持しておくドリンクを選んでください。", 0.0704, 0.1656, 0.6204, 0.025),
+            _el("text", "受け取ったドリンク", 0.0796, 0.2333, 0.3926, 0.0271),
+            _el("text", "手持ちのドリンク", 0.0815, 0.401, 0.3481, 0.0281),
+            _el("text", "好印象+3", 0.2889, 0.4823, 0.1574, 0.0281),
+            _el("text", "次に使用するアクティブスキル", 0.2241, 0.5625, 0.5444, 0.0271),
+            _el("text", "カードの効果をもう1回発動（1回・", 0.2204, 0.5885, 0.5444, 0.0281),
+            _el("text", "1ターン)", 0.2241, 0.6188, 0.1444, 0.025),
+            _el("text", "固定体力消費2", 0.2907, 0.6479, 0.2315, 0.024),
+            _el("text", "消費体力増加1ターン", 0.2907, 0.674, 0.3278, 0.0271),
+            _el("text", "固定休力消费2", 0.2907, 0.8177, 0.2278, 0.0177),
+            _el("text", remaining_text, 0.4074, 0.9333, 0.187, 0.024),
+            produce.El("tile", (0.0833, 0.2958, 0.1167, 0.0656), "初星ホエイプロテイン", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.4635, 0.1185, 0.0667), "ルイボスティ一", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.599, 0.1185, 0.0667), "特製ハツボシエキス", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.7677, 0.1185, 0.0656), "特製ハツボシエキス", "", False, "drink"),
+            produce.El("tile", (0.1667, 0.9073, 0.0907, 0.0531), "特製ハツボシエキス", "", False, "drink"),
+            ts=414.0,
+        )
+
+    def _frame_with_checked(checked_ys: tuple[float, ...]):
+        # Cream/light background everywhere (including Row 3's clipped button centre y=0.7797),
+        # with orange checkboxes ONLY at the actual tile midlines.
+        img = np.full((960, 540, 3), (195, 238, 255), dtype=np.uint8)
+        cx = int(round((0.0741 + 0.8519 * 0.94) * 540))
+        for cy_n in checked_ys:
+            cy = int(round(cy_n * 960))
+            cv2.rectangle(img, (cx - 10, cy - 10), (cx + 10, cy + 10), (55, 146, 253), -1)
+        return img
+
+    def _state() -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="t-w13-overflow-step214",
+            idol="i_card-kllj-3-000",
+            plan="ロジック",
+            week=13,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=40,
+            max_stamina=45,
+            p_points=200,
+            stats={"vo": 525, "da": 818, "vi": 888},
+            drinks=["ルイボスティー", "特製ハツボシエキス", "特製ハツボシエキス"],
+            deck=["もう怖くないから+", "みんな大好き+", "星屑センセーション", "キラメキ+"],
+        )
+
+    desired = ["初星ホエイプロテイン", "特製ハツボシエキス", "特製ハツボシエキス"]
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=list(desired))],
+    )
+
+    # 1. Exact step 214: rows 0, 2, 3 are checked at their tile midlines -> confirms `残す`.
+    v214 = _scene("あと0個選択", "primary")
+    frame214 = _frame_with_checked((0.2958 + 0.0656 / 2, 0.599 + 0.0667 / 2, 0.7677 + 0.0656 / 2))
+
+    async def _get_frame214():
+        return frame214
+
+    r214 = SimpleNamespace(
+        frame=_get_frame214,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    guard = ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(r214, v214, _state(), 2, guard))
+    assert rep["screen"] == "drink_pick"
+    rows = rep["parsed"]["overflow_rows"]
+    assert [r["selected"] for r in rows] == [True, False, True, True]
+    assert abs(rows[3]["point"][1] - (0.7677 + 0.0656 / 2)) < 1e-4
+    assert rep["recommendation"]["action"] == "confirm_overflow"
+    assert rep["recommendation"]["resulting_drinks"] == desired
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "残す"
+    assert produce._anchored_tap(v214, rep["planned_tap"]) is True
+    assert guard.check_tap(v214, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Step 210 state: rows 0 and 3 checked, row 2 unchecked (`あと1個選択`) -> toggles row 2.
+    v210 = _scene("あと1個選択", "dim")
+    frame210 = _frame_with_checked((0.2958 + 0.0656 / 2, 0.7677 + 0.0656 / 2))
+
+    async def _get_frame210():
+        return frame210
+
+    r210 = SimpleNamespace(
+        frame=_get_frame210,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep210 = asyncio.run(produce._scout_live_scene(r210, v210, _state(), 2, guard))
+    assert [r["selected"] for r in rep210["parsed"]["overflow_rows"]] == [True, False, False, True]
+    assert rep210["recommendation"]["action"] == "select_overflow_drink"
+    assert rep210["recommendation"]["row_index"] == 2
+    assert rep210["planned_tap"]["overflow_row"] == 2
+    assert produce._anchored_tap(v210, rep210["planned_tap"]) is True
+
+
 def test_stale_delete_pick_after_confirm_delete_payment_waits_for_toast(tmp_path: Path):
     """A stale closing `delete_pick` frame 1.8s after `confirm_delete_payment` emits `wait_delete_confirm`
     (`planned_tap: None`) instead of hard-stopping with `stop_unverified_delete`; unrelated delete modals

@@ -2360,6 +2360,7 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
                 dp.overflow_rows = overflow_rows = rebuilt
 
     band_spans: list[tuple[float, float]] = []
+    row_button_bands: list[tuple[float, float] | None] = []
     for row in overflow_rows:
         matched = [
             e for e in row_buttons
@@ -2367,6 +2368,7 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
             and abs(e.centre[1] - row.point[1]) < max(e.box[3] * 0.4, 0.03)
         ]
         if not matched:
+            row_button_bands.append(None)
             continue
         intervals = sorted((e.box[0], e.box[0] + e.box[2]) for e in matched)
         merged: list[list[float]] = []
@@ -2383,14 +2385,18 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         uniform_h = len(matched) < 2 or (min(heights) > 0 and max(heights) / min(heights) <= 1.35)
         if row.selected:
             band_spans.append((span_left, span_w))
+            row_button_bands.append((min(e.box[1] for e in matched), max(e.box[1] + e.box[3] for e in matched)))
         elif len(matched) >= 1 and span_w >= 0.65 and covered_w >= 0.80 * span_w and uniform_h:
             row.selected = True
             band_spans.append((span_left, span_w))
+            row_button_bands.append((min(e.box[1] for e in matched), max(e.box[1] + e.box[3] for e in matched)))
             merged_text = " ".join(
                 _clean(b.text) for b in sorted(matched, key=lambda b: b.box[0]) if _clean(b.text)
             )
             if merged_text and len(_clean(merged_text)) > len(_clean(row.text)):
                 row.text = merged_text
+        else:
+            row_button_bands.append(None)
     if band_spans:
         left, width = max(band_spans, key=lambda s: s[1])
     elif footer and len(headers) == 2:
@@ -2403,8 +2409,35 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
             or not all(row.text for row in overflow_rows)):
         dp.overflow_rows = []
         return
-    for row in overflow_rows:
-        row.point = (left + width * .94, row.point[1])
+
+    # Strict 1-to-1 vertically aligned drink tile anchor & identity binding.
+    # Anchoring checkbox Y to the 1-to-1 drink tile midline keeps both taps and
+    # frame checkbox sampling centered even when a scroll-clipped row shifts its
+    # detected button centre upward.
+    tile_midlines: dict[int, float] = {}
+    if modal_tiles:
+        row_matches: list[list[int]] = [[] for _ in overflow_rows]
+        tile_matches: list[list[int]] = [[] for _ in modal_tiles]
+        for r_idx, row in enumerate(overflow_rows):
+            ry = row.point[1]
+            btn_band = row_button_bands[r_idx] if r_idx < len(row_button_bands) else None
+            for t_idx, (tile, _) in enumerate(modal_tiles):
+                in_tile = tile.box[1] - 0.01 <= ry <= tile.box[1] + tile.box[3] + 0.01
+                in_btn = btn_band is not None and btn_band[0] <= tile.centre[1] <= btn_band[1]
+                if in_tile or in_btn:
+                    row_matches[r_idx].append(t_idx)
+                    tile_matches[t_idx].append(r_idx)
+        for r_idx, row in enumerate(overflow_rows):
+            if len(row_matches[r_idx]) == 1:
+                t_idx = row_matches[r_idx][0]
+                if len(tile_matches[t_idx]) == 1:
+                    tile, canon = modal_tiles[t_idx]
+                    tile_midlines[r_idx] = tile.centre[1]
+                    if not row.drink_name:
+                        row.drink_name = canon
+
+    for r_idx, row in enumerate(overflow_rows):
+        row.point = (left + width * .94, tile_midlines.get(r_idx, row.point[1]))
 
     # When the live frame is available, verify each checkbox's actual orange fill
     # directly at its anchor-derived `(left + width * 0.94, row.point[1])` point.
@@ -2427,22 +2460,6 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         if dp.remaining_select in (None, limit - sum(checked)):
             for row, is_checked in zip(overflow_rows, checked):
                 row.selected = is_checked
-
-    # Strict 1-to-1 vertically aligned drink tile identity fallback.
-    if modal_tiles:
-        row_matches: list[list[int]] = [[] for _ in overflow_rows]
-        tile_matches: list[list[int]] = [[] for _ in modal_tiles]
-        for r_idx, row in enumerate(overflow_rows):
-            ry = row.point[1]
-            for t_idx, (tile, _) in enumerate(modal_tiles):
-                if tile.box[1] - 0.01 <= ry <= tile.box[1] + tile.box[3] + 0.01:
-                    row_matches[r_idx].append(t_idx)
-                    tile_matches[t_idx].append(r_idx)
-        for r_idx, row in enumerate(overflow_rows):
-            if not row.drink_name and len(row_matches[r_idx]) == 1:
-                t_idx = row_matches[r_idx][0]
-                if len(tile_matches[t_idx]) == 1:
-                    row.drink_name = modal_tiles[t_idx][1]
 
 
 def _fold_overflow_effect(text: str) -> str:
