@@ -4464,24 +4464,39 @@ def test_lesson_drink_reserve_syncs_custom_instances_and_strips_stale_rules(monk
 def test_w18_final_exam_bumps_semifast_to_standard_rollouts(monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
     r = SimpleNamespace(args={})
-    # W18 Final Exam bumps semifast (r=16) -> standard (r=64)
-    assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") == 64
-    assert road.battle_search_rollouts(r, {"kind": "final_exam", "week": 18, "total_weeks": 18}, is_lesson=False) == 64
-    assert road.battle_search_rollouts(r, {"week": 18, "total_weeks": 18}, is_lesson=False) == 64
-    # Lessons and Midterm stay fast under semifast (r=16)
-    assert road.battle_search_rollouts(r, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson") == 16
-    assert road.battle_search_rollouts(r, {"kind": "midterm", "week": 10}, is_lesson=False, stage_key="produce-midterm") == 16
-    # Non-produce Idol Road battles (`battle_spec is None`) are NOT capped under semifast
-    assert road.battle_search_rollouts(r, None, is_lesson=False, stage_key="road-10") is None
-    # Outside semifast, time-budgeted search remains default (None)
-    monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
-    assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") is None
-    # Explicit r.args effort="semifast" also triggers the bump
-    r_semi = SimpleNamespace(args={"effort": "semifast"})
-    assert road.battle_search_rollouts(r_semi, {"kind": "final", "week": 18}, is_lesson=False) == 64
-    assert road.battle_search_rollouts(r_semi, {"kind": "midterm", "week": 10}, is_lesson=False) == 16
+    for effort in ("semifast", "balanced"):
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", effort)
+        # W18 Final Exam bumps semifast/balanced (r=16) -> standard (r=64)
+        assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") == 64
+        assert road.battle_search_rollouts(r, {"kind": "final_exam", "week": 18, "total_weeks": 18}, is_lesson=False) == 64
+        assert road.battle_search_rollouts(r, {"week": 18, "total_weeks": 18}, is_lesson=False) == 64
+        # Lessons and Midterm stay fast under semifast/balanced (r=16)
+        assert road.battle_search_rollouts(r, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson") == 16
+        assert road.battle_search_rollouts(r, {"kind": "midterm", "week": 10}, is_lesson=False, stage_key="produce-midterm") == 16
+        # Non-produce Idol Road battles (`battle_spec is None`) are NOT capped under semifast/balanced
+        assert road.battle_search_rollouts(r, None, is_lesson=False, stage_key="road-10") is None
+
+    # Lossless and unset remain time-budgeted (None) across lesson / midterm / final exam
+    for effort in ("lossless", None):
+        if effort is None:
+            monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
+        else:
+            monkeypatch.setenv("GK_TERMINAL_EFFORT", effort)
+        assert road.battle_search_rollouts(r, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson") is None
+        assert road.battle_search_rollouts(r, {"kind": "midterm", "week": 10}, is_lesson=False, stage_key="produce-midterm") is None
+        assert road.battle_search_rollouts(r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final") is None
+
+    # Explicit r.args effort also triggers the same rollout caps (or leaves lossless uncapped)
+    for effort in ("semifast", "balanced"):
+        r_eff = SimpleNamespace(args={"effort": effort})
+        assert road.battle_search_rollouts(r_eff, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson") == 16
+        assert road.battle_search_rollouts(r_eff, {"kind": "midterm", "week": 10}, is_lesson=False) == 16
+        assert road.battle_search_rollouts(r_eff, {"kind": "final", "week": 18}, is_lesson=False) == 64
+    r_lossless = SimpleNamespace(args={"effort": "lossless"})
+    assert road.battle_search_rollouts(r_lossless, {"kind": "lesson", "week": 16}, is_lesson=True) is None
+    assert road.battle_search_rollouts(r_lossless, {"kind": "midterm", "week": 10}, is_lesson=False) is None
+    assert road.battle_search_rollouts(r_lossless, {"kind": "final", "week": 18}, is_lesson=False) is None
 
 
 def test_ocr_regions_2d_packs_compact_canvas_and_maps_boxes_with_ocr_only():

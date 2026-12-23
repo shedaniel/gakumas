@@ -4598,10 +4598,10 @@ def battle_search_rollouts(
 ) -> int | None:
     """Resolve per-decision `max_rollouts` for `play_battle`.
 
-    Under `semifast` (`r.args["effort"]` or `GK_TERMINAL_EFFORT=semifast`), bumps W18 Final Exam
-    (`final_exam` / `week == total_weeks`) to `standard` (`r=64`) while keeping lessons and
-    Midterm fast (`r=16`). Outside `semifast`, returns `None` (time-budgeted search) unless
-    `r.args["max_rollouts"]` explicitly sets a positive rollout cap.
+    Under `semifast` or `balanced` (`r.args["effort"]` or `GK_TERMINAL_EFFORT`), bumps W18 Final
+    Exam (`final_exam` / `week == total_weeks`) to `standard` (`r=64`) while keeping lessons and
+    Midterm fast (`r=16`). Outside `semifast`/`balanced`, returns `None` (time-budgeted search)
+    unless `r.args["max_rollouts"]` explicitly sets a positive rollout cap.
     """
     args = getattr(r, "args", None) or {}
     explicit = args.get("max_rollouts")
@@ -4613,7 +4613,7 @@ def battle_search_rollouts(
         except (TypeError, ValueError):
             pass
     effort = str(args.get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
-    if effort == "semifast" and battle_spec is not None:
+    if effort in ("semifast", "balanced") and battle_spec is not None:
         if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson):
             return STANDARD_ROLLOUTS
         return SEMIFAST_ROLLOUTS
@@ -6636,7 +6636,8 @@ async def play_battle(
     if search_max_rollouts is not None:
         config["search_max_rollouts"] = search_max_rollouts
         if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson) and search_max_rollouts == STANDARD_ROLLOUTS:
-            await r.step(f"battle search effort: W18 final exam bumped semifast -> standard (r={search_max_rollouts})")
+            effort_label = str((getattr(r, "args", None) or {}).get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "semifast").strip().lower()
+            await r.step(f"battle search effort: W18 final exam bumped {effort_label} -> standard (r={search_max_rollouts})")
         else:
             await r.step(f"battle search effort: max_rollouts={search_max_rollouts}")
     eval_rollout_kw = {"max_rollouts": search_max_rollouts} if search_max_rollouts is not None else {}
