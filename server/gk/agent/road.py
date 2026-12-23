@@ -795,7 +795,10 @@ async def _read_hand_slots(
     if len(slot_regs) != len(slots):
         return [], []
     got = await ocr_regions(r, frame, slot_regs)
-    deck_keys = {resolve.card_key(d) for d in names if resolve.card_key(d)} if names else set()
+    tracked = getattr(r, "road_tracked_deck", None)
+    use_tracked = bool(tracked) and bool(CATALOGUE) and (names is CATALOGUE or len(names) >= len(CATALOGUE))
+    narrow = list(tracked) if use_tracked else names
+    deck_keys = {resolve.card_key(d) for d in narrow if resolve.card_key(d)} if narrow else set()
     slot_els: list[dict] = []
     slot_labels: list[tuple[str, float]] = []
     for i, (x0, x1) in enumerate(slots):
@@ -809,12 +812,12 @@ async def _read_hand_slots(
         txt = "".join(e["text"] for e in els)
         canon = _canonical_hand_card(txt, candidates=names)
         if canon is None and deck_keys and "+" not in norm(txt):
-            plus_canon = _canonical_hand_card(norm(txt) + "+", candidates=names)
+            plus_canon = _canonical_hand_card(norm(txt) + "+", candidates=narrow)
             if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
                 canon = plus_canon
         occluded_right = i + 1 < len(slots) and slots[i + 1][0] - x1 <= max(12, round(0.25 * hh))
-        if canon is None and occluded_right and names:
-            canon = _match_clipped_slot_card(txt, names)
+        if canon is None and occluded_right and narrow:
+            canon = _match_clipped_slot_card(txt, narrow)
         if canon is None:
             return [], []
         bx0 = min(e["box"][0] for e in els)

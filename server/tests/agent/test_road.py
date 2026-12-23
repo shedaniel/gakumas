@@ -5694,3 +5694,18 @@ def test_five_card_hand_clipped_dimmed_slot_and_merged_labels(monkeypatch):
     # a right-clipped prefix `立ち位置千` must NOT guess between them.
     ambiguous_deck = [*deck, "立ち位置チェック"]
     assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], ambiguous_deck)) == ([], [])
+
+    # Startup `wait_ready(r, catalogue)` passes the full catalogue (which contains both
+    # `立ち位置チェック` and `立ち位置チェック+`). When `r.road_tracked_deck` is set from
+    # `battle_spec["deck"]`, per-slot disambiguation must narrow against the tracked deck
+    # so mid-battle resume settles cleanly with `exact_slots=True`.
+    full_catalogue = sorted(set(ambiguous_deck) | {"基本", "アピール", "アイドル宣言"})
+    monkeypatch.setattr(road, "CATALOGUE", list(full_catalogue))
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], full_catalogue)) == ([], [])
+    r.road_tracked_deck = list(deck)
+    hud_startup = asyncio.run(road.read_hud(r, full_catalogue))
+    assert hud_startup["exact_slots"] is True
+    assert not hud_startup.get("evidence_obstructed")
+    assert [n for n, _ in hud_startup["hand"]] == ["楽観的", "成就", "祝福+", "立ち位置チェック+", "鳴り止まない拍手+"]
+    # Explicit verified deck still enforces the ambiguity guard even if `road_tracked_deck` is set.
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], ambiguous_deck)) == ([], [])
