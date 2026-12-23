@@ -1014,7 +1014,13 @@ def _as_view(scene: Any) -> View:
                     ))
                 else:
                     els.append(El("text", (0.1, 0.1 + 0.04 * idx, 0.3, 0.04), str(e)))
-            return View(els, float(scene.get("ts") or 0.0))
+            raw_size = scene.get("size")
+            size = (
+                (int(raw_size[0]), int(raw_size[1]))
+                if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2
+                else None
+            )
+            return View(els, float(scene.get("ts") or 0.0), size=size)
         els = []
         y = 0.05
         if isinstance(scene.get("title"), str) and scene["title"].strip():
@@ -1024,7 +1030,13 @@ def _as_view(scene: Any) -> View:
         for txt in scene.get("texts") or ():
             els.append(El("text", (0.1, y, 0.6, 0.04), str(txt)))
             y = min(0.92, y + 0.05)
-        return View(els, float(scene.get("ts") or 0.0))
+        raw_size = scene.get("size")
+        size = (
+            (int(raw_size[0]), int(raw_size[1]))
+            if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2
+            else None
+        )
+        return View(els, float(scene.get("ts") or 0.0), size=size)
     if isinstance(scene, str):
         lines = [ln.strip() for ln in scene.splitlines() if ln.strip()]
         els = [El("text", (0.1, min(0.92, 0.08 + 0.05 * i), 0.7, 0.04), ln) for i, ln in enumerate(lines)]
@@ -12063,6 +12075,33 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
     return all(not _clean(e.text) or _is_transition_art_element(e) for e in remaining)
 
 
+def _is_landscape_mv_scene(v: View, r: Any = None, *, danger: Any = None) -> bool:
+    """Return True when the current scene is a landscape frame (e.g. `960x540` post-Final-Exam
+    Live Concert MV) with no dialog, system interrupt, or dangerous overlay."""
+    size = getattr(v, "size", None)
+    if size is None and r is not None:
+        raw = getattr(getattr(r, "service", None), "scene_raw", None)
+        if isinstance(raw, Mapping):
+            raw_size = raw.get("size")
+            if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2:
+                size = raw_size
+    if not size or len(size) != 2:
+        return False
+    try:
+        w, h = float(size[0]), float(size[1])
+    except (TypeError, ValueError):
+        return False
+    if not (w > h > 0):
+        return False
+    if v.dialog is not None:
+        return False
+    if danger is not None and getattr(danger, "dangerous", False):
+        return False
+    if _has_system_interrupt_text(v):
+        return False
+    return True
+
+
 def _has_loading_text(v: View) -> bool:
     """Return True when `v` shows loading/network markers (`NOW LOADING`, `CONNECTING`, `通信中`, etc.)."""
     return bool(v.elements) and any(_text_has_loading_marker(e.text) for e in v.elements)
@@ -14265,7 +14304,9 @@ async def produce_play(r: Run) -> str:
         and any(
             row.get("screen") == "exam_ranking"
             and row.get("week") == state.total_weeks
+            and (row.get("recommendation") or {}).get("action") != "stop_final_retry"
             and not ((row.get("recommendation") or {}).get("failed") or (row.get("parsed") or {}).get("failed"))
+            and not ((((row.get("final_retry") or {}).get("observed") or {}).get("rank") or 0) > 3)
             for row in state.prior_history
         )
     )
@@ -14357,16 +14398,21 @@ async def produce_play(r: Run) -> str:
                         and last.get("screen") == "lesson_or_exam" and last.get("week") == exam_week):
                     state.week = exam_week
                 final_retry.remember_midterm(state, v)
+            if state.retry_context and (report.get("recommendation") or {}).get("action") != "wait_exam_transition":
+                v = await final_retry.review(r, data_dir, state, guard, v, report)
+            if screen == "exam_ranking" and not dry_run:
+                rec = report.get("recommendation") or {}
+                observed_rank = ((report.get("retry_review") or {}).get("observed") or {}).get("rank")
                 if (
                     state.week >= state.total_weeks
+                    and rec.get("action") != "stop_final_retry"
                     and not (report.get("parsed") or {}).get("failed")
-                    and not (report.get("recommendation") or {}).get("failed")
+                    and not rec.get("failed")
+                    and not (isinstance(observed_rank, int) and observed_rank > 3)
                     and not state.retry_context
                     and not state.retry_entry
                 ):
                     post_final_mv_budget = True
-            if state.retry_context and (report.get("recommendation") or {}).get("action") != "wait_exam_transition":
-                v = await final_retry.review(r, data_dir, state, guard, v, report)
             if screen == "setup_wizard" and (report.get("parsed") or {}).get("detected_card_id"):
                 resolved = exact_idol(state.idol)
                 if resolved and resolved.id == report["parsed"]["detected_card_id"]:
@@ -14601,12 +14647,26 @@ async def produce_play(r: Run) -> str:
                 no_tap_streak = 0
                 settling_streak = 0
                 is_post_produce_reveal = state.post_produce and not dry_run
+                is_landscape_mv = (
+                    not dry_run
+                    and (
+                        state.post_produce
+                        or post_final_mv_budget
+                        or (
+                            state.week >= state.total_weeks
+                            and not state.retry_context
+                            and not state.retry_entry
+                        )
+                    )
+                    and _is_landscape_mv_scene(v, r, danger=danger)
+                )
                 is_blank_or_loading = _is_loading_or_transition_scene(
                     v,
                     include_loading_text=hasattr(r, "tapped_at"),
                 )
                 is_hud_transition = (
                     not is_post_produce_reveal
+                    and not is_landscape_mv
                     and not is_blank_or_loading
                     and (
                         _is_produce_hud_transition(v)
@@ -14615,7 +14675,7 @@ async def produce_play(r: Run) -> str:
                 )
                 sleep_s = UNKNOWN_RETRY_SLEEP_S
                 did_skip_tap = False
-                if (is_post_produce_reveal or is_blank_or_loading) and not dry_run:
+                if (is_post_produce_reveal or is_landscape_mv or is_blank_or_loading) and not dry_run:
                     unknown_streak = 0
                     unknown_streak_start_ts = None
                     hud_transition_streak = 0
@@ -14624,12 +14684,12 @@ async def produce_play(r: Run) -> str:
                     attempts = loading_streak
                     limit = (
                         UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
-                        if (state.post_produce or post_final_mv_budget)
+                        if (state.post_produce or post_final_mv_budget or is_landscape_mv)
                         else UNKNOWN_LOADING_MAX_RETRIES
                     )
                     wait_kind = (
                         "post-produce reveal/transition"
-                        if is_post_produce_reveal and not is_blank_or_loading
+                        if is_post_produce_reveal and not is_blank_or_loading and not is_landscape_mv
                         else "loading/transition"
                     )
                     sleep_s = UNKNOWN_LOADING_RETRY_SLEEP_S
@@ -14928,7 +14988,7 @@ async def produce_play(r: Run) -> str:
                         result_wait_streak += 1
                         result_wait_limit = (
                             UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
-                            if state.post_produce
+                            if (state.post_produce or post_final_mv_budget)
                             else UNKNOWN_LOADING_MAX_RETRIES
                         )
                         summary = str((report.get("screen_info") or {}).get("summary") or ((report.get("recommendation") or {}).get("best") or {}).get("reason") or screen)
@@ -15476,7 +15536,11 @@ async def produce_play(r: Run) -> str:
                     no_tap_streak = 0
                     settling_streak = 0
                     loading_streak += 1
-                    limit = UNKNOWN_LOADING_MAX_RETRIES
+                    limit = (
+                        UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
+                        if (state.post_produce or post_final_mv_budget)
+                        else UNKNOWN_LOADING_MAX_RETRIES
+                    )
                     event["wait_kind"] = "loading_overlay"
                     summary = str((report.get("screen_info") or {}).get("summary") or ((report.get("recommendation") or {}).get("best") or {}).get("reason") or screen)
                     if loading_streak >= limit:

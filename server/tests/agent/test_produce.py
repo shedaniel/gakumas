@@ -10591,6 +10591,210 @@ def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post
         assert any(f"({produce.UNKNOWN_LOADING_MAX_RETRIES}/{produce.UNKNOWN_LOADING_MAX_RETRIES})" in msg for _, msg in r_neg.steps)
 
 
+def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path: Path, monkeypatch):
+    """Passing Final Exam `keep_final` (both on a normal run after battle handoff AND after
+    `review_resume.recover`) arms `post_final_mv_budget` past 85 empty and `960x540` landscape MV
+    frames (including stray stage-text OCR frames), while a failed `keep_final` stays bounded at 85."""
+    from gk.agent import final_retry, review_resume
+
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+
+    idol = "葛城リーリヤ【白線】"
+
+    def _exam_ranking(ts: float, *, failed: bool = False) -> View:
+        els = [
+            _el("text", "1st 有村麻央 386,351Pt", 0.1, 0.25, 0.6, 0.04),
+            _el("text", "2nd 葛城リーリヤ 267,673Pt", 0.1, 0.35, 0.6, 0.04),
+            _el("button", "再挑戦", 0.12, 0.86, 0.30, 0.06, state="secondary"),
+            _el("button", "次へ", 0.55, 0.86, 0.30, 0.06, state="primary"),
+        ]
+        if failed:
+            els.insert(0, _el("text", "不合格", 0.04, 0.10, 0.20, 0.04))
+        return View(els, ts=ts, size=(540, 960))
+
+    def _mv_frames(start_ts: float, count: int = 95) -> tuple[list[View], float]:
+        frames: list[View] = []
+        ts = start_ts
+        for i in range(count):
+            ts += 1.0
+            if i % 15 == 5:
+                # Landscape 960x540 MV frame with stray OCR text from stage graphics/lyrics
+                frames.append(View([_el("text", "♪", 0.45, 0.82, 0.10, 0.05)], ts=ts, size=(960, 540)))
+            elif i % 3 == 0:
+                frames.append(View([], ts=ts, size=(960, 540)))
+            else:
+                frames.append(View([], ts=ts))
+        return frames, ts
+
+    def _story(ts: float) -> View:
+        return View(
+            [
+                _el("button", "SKIP", 0.78, 0.04, 0.18, 0.05, state="primary"),
+                _el("text", "リーリヤ", 0.12, 0.72, 0.40, 0.04),
+                _el("text", "最高のステージでした！", 0.12, 0.78, 0.76, 0.04),
+            ],
+            ts=ts,
+            size=(540, 960),
+        )
+
+    def _result_eval(ts: float) -> View:
+        return produce._as_view({
+            "ts": ts,
+            "size": [540, 960],
+            "elements": [
+                {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+                {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "17128"},
+                {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "SS"},
+                {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+            ],
+        })
+
+    def _result_done(ts: float) -> View:
+        return View(
+            [
+                _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+                _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+            ],
+            ts=ts,
+            size=(540, 960),
+        )
+
+    def _make_fake_review(*, rank: int = 2):
+        async def fake_review(r, root, state, guard, view, report):
+            assert state.retry_context is not None
+            state.retry_context = None
+            nxt = next(b for b in view.all("button") if produce._clean(b.text) == "次へ")
+            report["retry_review"] = {
+                "payment": {"currency": "free", "amount": 0, "display": "本日あと1回無料"},
+                "forecast": {"retry": False, "reason": "keep: lower net gain < 0"},
+                "observed": {"score": 267673, "rank": rank, "rivals": [386351, 258746, 136225, 129624]},
+                "summary": "keep: lower net gain < 0",
+            }
+            report["recommendation"] = {"action": "keep_final", "reason": "keep: lower net gain < 0"}
+            report["planned_tap"] = {"label": nxt.text, "point": list(nxt.centre), "reason": "keep: lower net gain < 0"}
+            return view
+        return fake_review
+
+    monkeypatch.setattr(final_retry, "review", _make_fake_review(rank=2))
+
+    # 1. `review_resume.recover` path (Run #4 exact bug: `retry_context` armed at startup,
+    #    then `keep_final` taps `次へ` on W18 `exam_ranking` -> 95 empty/landscape 960x540 MV frames).
+    d1 = tmp_path / "keep_final_review_resume"
+    prior1 = produce.ProduceState(
+        run_id="prior-keep-resume",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="prior-keep-resume",
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=20,
+        max_stamina=36,
+        last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+        history=[{"week": 18, "screen": "lesson_or_exam"}],
+    )
+    produce.save_run(d1, prior1)
+
+    async def fake_recover(run, root, state, source, first, guard):
+        state.retry_context = {"origin": state.campaign_origin, "idol": state.idol, "outcome": "合格"}
+        return first
+
+    monkeypatch.setattr(review_resume, "recover", fake_recover)
+    mv1, ts1 = _mv_frames(5000.0, 95)
+    views1 = [_exam_ranking(5000.0), *mv1, _story(ts1 + 1.0), _result_eval(ts1 + 2.0), _result_done(ts1 + 3.0)]
+    run1 = FakeProduceRun(
+        views1,
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior1.run_id, "max_steps": "120"},
+        data_dir=d1,
+    )
+    summary1 = asyncio.run(produce.produce_play(run1))
+    assert "produce complete: rank SS, score 17,128" in summary1
+    assert [lbl for lbl, _, _ in run1.taps] == ["次へ", "SKIP", "TAPで次へ", "完了"]
+    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
+
+    # 2. Normal in-run path (battle handoff sets `state.retry_context`, then W18 `exam_ranking`
+    #    `keep_final` taps `次へ` -> 95 empty/landscape 960x540 MV frames -> result).
+    d2 = tmp_path / "keep_final_normal"
+    prior2 = produce.ProduceState(
+        run_id="prior-keep-normal",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="prior-keep-normal",
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=20,
+        max_stamina=36,
+        history=[{"week": 18, "screen": "week_schedule"}],
+    )
+    produce.save_run(d2, prior2)
+
+    async def fake_handoff(run, state, *, think, guard, view):
+        state.last_battle_spec = {"kind": "final", "week": 18, "turns": 12}
+        state.retry_context = {"origin": state.campaign_origin, "idol": state.idol, "outcome": "合格"}
+        return {"is_lesson": False, "outcome": "合格"}
+
+    monkeypatch.setattr(produce, "_run_battle_handoff", fake_handoff)
+    battle_view = View(
+        [
+            _el("text", "最終試験", 0.05, 0.04, 0.25, 0.04),
+            _el("text", "残り12ターン", 0.72, 0.04, 0.24, 0.04),
+            _el("text", "目標 10,000", 0.35, 0.08, 0.30, 0.04),
+            _el("text", "元気 0", 0.10, 0.62, 0.20, 0.04),
+            _el("text", "体力 20/36", 0.10, 0.67, 0.25, 0.04),
+        ],
+        ts=6000.0,
+        size=(540, 960),
+    )
+    mv2, ts2 = _mv_frames(6005.0, 95)
+    views2 = [_story(5999.0), battle_view, _exam_ranking(6005.0), *mv2, _story(ts2 + 1.0), _result_eval(ts2 + 2.0), _result_done(ts2 + 3.0)]
+    run2 = FakeProduceRun(
+        views2,
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": "125"},
+        data_dir=d2,
+    )
+    summary2 = asyncio.run(produce.produce_play(run2))
+    assert "produce complete: rank SS, score 17,128" in summary2
+    assert [lbl for lbl, _, _ in run2.taps] == ["SKIP", "次へ", "SKIP", "TAPで次へ", "完了"]
+    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
+
+    # 3. Negative check: failed W18 `keep_final` (rank 4) on portrait empty frames stays bounded at 85.
+    monkeypatch.setattr(final_retry, "review", _make_fake_review(rank=4))
+    d3 = tmp_path / "keep_final_failed"
+    prior3 = produce.ProduceState(
+        run_id="prior-keep-failed",
+        idol=idol,
+        dry_run=False,
+        campaign_origin="prior-keep-failed",
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=20,
+        max_stamina=36,
+        last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+        history=[{"week": 18, "screen": "lesson_or_exam"}],
+    )
+    produce.save_run(d3, prior3)
+    ts3 = 7000.0
+    views3: list[View] = [_exam_ranking(ts3, failed=True)]
+    for _ in range(95):
+        ts3 += 1.0
+        views3.append(View([], ts=ts3, size=(540, 960)))
+    run3 = FakeProduceRun(
+        views3,
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior3.run_id, "max_steps": "120"},
+        data_dir=d3,
+    )
+    summary3 = asyncio.run(produce.produce_play(run3))
+    assert summary3 == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_LOADING_MAX_RETRIES} step(s)"
+    assert any(f"({produce.UNKNOWN_LOADING_MAX_RETRIES}/{produce.UNKNOWN_LOADING_MAX_RETRIES})" in msg for _, msg in run3.steps)
+
+
 def test_retryable_comm_error_in_loop_and_resume_preflight_with_safety_guards(tmp_path: Path, monkeypatch):
     """Transient `通信エラー` dialogs tap `リトライ` max 3 times in-loop and recover `resume_campaign`
     behind `通信エラー`, while fatal/update/dim/title-only interrupts never tap `タイトルへ` or retry."""

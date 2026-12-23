@@ -54,6 +54,7 @@ class View:
 
     elements: list[El]
     ts: float
+    size: tuple[int, int] | None = None
 
     @classmethod
     def parse(cls, scene: dict) -> View:
@@ -68,7 +69,13 @@ class View:
             )
             for e in scene.get("elements", [])
         ]
-        return cls(els, scene["ts"])
+        raw_size = scene.get("size")
+        size = (
+            (int(raw_size[0]), int(raw_size[1]))
+            if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2
+            else None
+        )
+        return cls(els, scene["ts"], size=size)
 
     def find(self, word: str, kinds: tuple[str, ...] = ("icon", "button", "text")) -> El | None:
         """The element reading `word`: an exact reading first, else the first OCR-tolerant match."""
