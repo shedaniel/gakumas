@@ -9505,11 +9505,26 @@ def scout_scene(
             if legend_reward.is_receipt(st, card_popup_name) or _is_buy_card_receipt(card_popup_name):
                 rec_popup["receipt_only"] = True
         result["recommendation"] = rec_popup
+        def _is_passive_toast_thumbnail(t: El) -> bool:
+            if _clean(t.text):
+                return False
+            cx, cy = t.centre
+            return any(
+                e.kind == "button"
+                and "時、" in _clean(e.text)
+                and e.box[0] <= cx <= e.box[0] + e.box[2]
+                and e.box[1] <= cy <= e.box[1] + e.box[3]
+                and t.box[2] < e.box[2]
+                and t.box[3] < e.box[3]
+                for e in v.elements
+            )
+
+        non_toast_tiles = [t for t in _popup_tiles(v) if not _is_passive_toast_thumbnail(t)]
         is_passive_trigger_gift = (
             info.supply_gift_target is not None
             and pitem_name is None
             and card_popup_name is None
-            and not _popup_tiles(v)
+            and not non_toast_tiles
             and "獲得時" in _clean(info.supply_gift_target.text)
         )
         is_passive_trigger_toast = (
@@ -9518,7 +9533,7 @@ def scout_scene(
             and card_popup_name is None
             and tap_next_el is None
             and not v.dialog
-            and not _popup_tiles(v)
+            and not non_toast_tiles
             and not _is_blocked_reward_view(v)
             and not any(e.state == "primary" for e in v.all("button"))
             and not any(_has_passive_word(e.text) for e in v.elements if e.kind in ("text", "button"))

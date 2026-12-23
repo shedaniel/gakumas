@@ -15840,3 +15840,27 @@ def test_training_custom_receipt_resume_after_stopped_ack_event(tmp_path):
     assert guard.check_tap(receipt_view, el, report["planned_tap"]["reason"])["decision"] == "allow"
 
 
+def test_passive_memory_trigger_toast_with_thumbnail_waits_as_popup_reward():
+    """Run #6 post-Midterm steps 40-44 passive memory-effect toasts with an enclosed thumbnail
+    tile must classify as `popup_reward` and return `wait_reward_transition`, never `event_choice`."""
+    step_44 = View.parse({
+        "ts": 1798014825.31,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "text", "box": [0.2407, 0.3417, 0.1185, 0.0177], "text": "【高難易度】"},
+            {"kind": "text", "box": [0.2296, 0.3594, 0.5944, 0.0177], "text": "スキルカード得時、所持スキルカードが17枚以上の場合、"},
+            {"kind": "text", "box": [0.2463, 0.3781, 0.2333, 0.0187], "text": "+ピジュアル上昇+15"},
+            {"kind": "button", "box": [0.037, 0.4437, 0.6296, 0.0938], "text": "アクティブスキルカード獲 得時、ダンス上昇+2", "state": "secondary"},
+            {"kind": "text", "box": [0.2389, 0.5448, 0.1204, 0.0198], "text": "【高難易度】"},
+            {"kind": "button", "box": [0.037, 0.6479, 0.6315, 0.0938], "text": "メンタルスキルカード獲得 時、 ビジュアル上昇+2", "state": "secondary"},
+            {"kind": "tile", "box": [0.0593, 0.4656, 0.0889, 0.05], "class": "card", "text": ""},
+        ],
+    })
+    rep = produce.scout_scene(step_44)
+    assert rep["screen"] == "popup_reward"
+    assert rep["planned_tap"] is None
+    assert rep["recommendation"]["action"] == "wait_reward_transition"
+    assert rep["recommendation"]["reason"] == "passive P-item trigger toast"
+
+
+

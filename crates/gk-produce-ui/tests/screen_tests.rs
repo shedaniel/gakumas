@@ -4409,3 +4409,91 @@ fn pdrink_reveal_primary_banner_classifies_as_popup_reward_not_event_choice() {
     let info_multi = inspect_produce_screen(&multi_choice, &cat, opts);
     assert_eq!(info_multi.kind, ScreenKind::EventChoice);
 }
+
+#[test]
+fn passive_memory_trigger_toast_with_thumbnail_classifies_as_popup_reward_not_event_choice() {
+    // Live regression (`20261223-082508-初-legend-葛城リーリヤ_Agitato_` post-Midterm steps 40-44):
+    // passive memory/support trigger toast banners (`アクティブスキルカード獲 得時、ダンス上昇+2` /
+    // `メンタルスキルカード獲得 時、 ビジュアル上昇+2`) accompanied by an unnamed thumbnail tile
+    // inside the toast banner must classify as `PopupReward` (`pitem_popup`), never `EventChoice`.
+    let cat = ScreenCatalog::from_names(&[], &[], &[]);
+    let opts = InspectOptions::default();
+
+    let step_40 = vec![
+        el_state("button", "+2", 0.4352, 0.1292, 0.1296, 0.0292, "secondary"),
+        el("icon", "482", 0.213, 0.1719, 0.1463, 0.1052),
+        el("icon", "599", 0.4333, 0.1719, 0.1463, 0.1062),
+        el("icon", "823", 0.6537, 0.1719, 0.1481, 0.1052),
+        el_state(
+            "button",
+            "アクティプスキルカード獲 得時、ダンス上昇+2",
+            0.037,
+            0.3417,
+            0.6296,
+            0.0938,
+            "secondary",
+        ),
+        el("text", "【高難易度】", 0.2389, 0.4427, 0.1222, 0.0208),
+        el("text", "スキルカード得時、所持スキルカードが17枚以上の場合、", 0.2315, 0.4625, 0.5944, 0.0177),
+        el("text", "+ピジュアル上昇+15", 0.25, 0.4813, 0.2278, 0.0177),
+        el_state(
+            "button",
+            "アクティブスキルカード獲 得時、ダンス上昇+2",
+            0.037,
+            0.5458,
+            0.6296,
+            0.0938,
+            "secondary",
+        ),
+        el("text", "/3000", 0.2315, 0.274, 0.1074, 0.0219),
+        el("tile", "", 0.0593, 0.3635, 0.0889, 0.05).with_tile_class("card"),
+    ];
+    let info_40 = inspect_produce_screen(&step_40, &cat, opts);
+    assert_eq!(info_40.kind, ScreenKind::PopupReward);
+    assert!(info_40.cues.iter().any(|c| c == "pitem_popup"));
+
+    let step_44 = vec![
+        el("text", "【高難易度】", 0.2407, 0.3417, 0.1185, 0.0177),
+        el("text", "スキルカード得時、所持スキルカードが17枚以上の場合、", 0.2296, 0.3594, 0.5944, 0.0177),
+        el("text", "+ピジュアル上昇+15", 0.2463, 0.3781, 0.2333, 0.0187),
+        el_state(
+            "button",
+            "アクティブスキルカード獲 得時、ダンス上昇+2",
+            0.037,
+            0.4437,
+            0.6296,
+            0.0938,
+            "secondary",
+        ),
+        el("text", "【高難易度】", 0.2389, 0.5448, 0.1204, 0.0198),
+        el_state(
+            "button",
+            "メンタルスキルカード獲得 時、 ビジュアル上昇+2",
+            0.037,
+            0.6479,
+            0.6315,
+            0.0938,
+            "secondary",
+        ),
+        el("tile", "", 0.0593, 0.4656, 0.0889, 0.05).with_tile_class("card"),
+    ];
+    let info_44 = inspect_produce_screen(&step_44, &cat, opts);
+    assert_eq!(info_44.kind, ScreenKind::PopupReward);
+    assert!(info_44.cues.iter().any(|c| c == "pitem_popup"));
+
+    // Negative safety: real event dialogue chrome (`早送り`) must remain `EventChoice`.
+    let mut with_fast_forward = step_44.clone();
+    with_fast_forward.push(el_state("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, "secondary"));
+    assert_eq!(
+        inspect_produce_screen(&with_fast_forward, &cat, opts).kind,
+        ScreenKind::EventChoice
+    );
+
+    // Negative safety: a normal event choice button in the choice band must remain `EventChoice`.
+    let mut with_real_choice = step_44.clone();
+    with_real_choice.push(el_state("button", "別の選択肢を選ぶ", 0.0741, 0.5600, 0.8519, 0.0583, "secondary"));
+    assert_eq!(
+        inspect_produce_screen(&with_real_choice, &cat, opts).kind,
+        ScreenKind::EventChoice
+    );
+}

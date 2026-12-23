@@ -5455,6 +5455,83 @@ pub fn inspect_produce_screen(
                 || (matches!(ct.as_str(), "手札" | "山札") && (e.kind == "button" || cy >= 0.80))
         });
 
+    // Passive memory/support/P-item trigger toasts (e.g. `アクティブスキルカード獲得時、ダンス上昇+2`
+    // or `メンタルスキルカード獲得時、ビジュアル上昇+2`, optionally accompanied by an unnamed
+    // thumbnail tile inside the toast banner) are transient non-interactive overlays, never
+    // `event_choice` or `card_pick`.
+    const PASSIVE_TOAST_TRIGGER_PHRASES: &[&str] = &[
+        "獲得時、",
+        "強化時、",
+        "削除時、",
+        "チェンジ時、",
+        "終了時、",
+        "開始時、",
+        "選択時、",
+    ];
+    const PASSIVE_TOAST_EFFECT_PHRASES: &[&str] = &[
+        "上昇",
+        "回復",
+        "Pポイント",
+        "最大体力",
+        "パラメータ",
+    ];
+    let is_passive_toast_text = |s: &str| {
+        PASSIVE_TOAST_TRIGGER_PHRASES
+            .iter()
+            .any(|&p| s.contains(p))
+    };
+    let has_passive_toast_cue = items.iter().any(|e| {
+        matches!(e.kind.as_str(), "button" | "text") && is_passive_toast_text(&clean_text(&e.text))
+    }) && PASSIVE_TOAST_EFFECT_PHRASES
+        .iter()
+        .any(|&eff| joined.contains(eff));
+    let all_body_buttons_are_passive_toasts = items.iter().all(|e| {
+        if e.kind != "button" || !(0.46..=0.78).contains(&e.centre()[1]) {
+            return true;
+        }
+        let ct = clean_text(&e.text);
+        ct.is_empty() || is_passive_toast_text(&ct)
+    });
+    let is_enclosed_passive_toast_thumbnail = |tile: &SceneItem| {
+        if !clean_text(&tile.text).is_empty() {
+            return false;
+        }
+        let Some(tb) = tile.box_xywh else {
+            return false;
+        };
+        let [cx, cy] = tile.centre();
+        items.iter().any(|b| {
+            b.kind == "button"
+                && is_passive_toast_text(&clean_text(&b.text))
+                && b.box_xywh.is_some_and(|bb| {
+                    cx >= f64::from(bb[0])
+                        && cx <= f64::from(bb[0] + bb[2])
+                        && cy >= f64::from(bb[1])
+                        && cy <= f64::from(bb[1] + bb[3])
+                        && tb[2] < bb[2]
+                        && tb[3] < bb[3]
+                })
+        })
+    };
+    if has_pitem_reveal_context
+        && !has_picker_or_battle_chrome
+        && !["選択してください", "を選んで", "選択肢"]
+            .iter()
+            .any(|&w| joined.contains(w))
+        && !items
+            .iter()
+            .any(|e| e.kind == "dialog" || e.state == "primary")
+        && !items.iter().any(|e| {
+            e.kind == "tile"
+                && matches!(e.tile_class.as_str(), "card" | "drink" | "item")
+                && !is_enclosed_passive_toast_thumbnail(e)
+        })
+        && has_passive_toast_cue
+        && all_body_buttons_are_passive_toasts
+    {
+        popup_hits.push("pitem_popup".to_string());
+    }
+
     // Class rewards leave the 授業 header behind. An effect row mentioning
     // スキルカード獲得時 is neither an offer nor a button to dismiss.
     if has_in_produce_hud
