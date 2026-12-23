@@ -28,7 +28,10 @@ def plan_delete(view, state, picker, selectable, result):
         result["planned_tap"] = {"label": picker.confirm_el.text, "point": list(picker.confirm_el.centre),
                                  "reason": f"confirm selected deletion preview {target}"}
         return
+    target_key = resolve.card_key(target)
+    base_key = target_key.removesuffix("+")
     options = []
+    base_options = []
     for c in selectable:
         if c.el.kind != "tile" or c.el.state in ("dim", "disabled"):
             continue
@@ -36,10 +39,18 @@ def plan_delete(view, state, picker, selectable, result):
         if not observed:
             continue
         x, y, w, h = c.el.box
-        if any(x <= b.centre[0] <= x+w and y <= b.centre[1] <= y+h for b in view.all("badge")):
+        has_badge = any(x <= b.centre[0] <= x+w and y <= b.centre[1] <= y+h for b in view.all("badge"))
+        if has_badge:
             observed = observed.removesuffix("+") + "+"
-        if observed == resolve.card_key(target):
+        if observed == target_key:
             options.append(c.el)
+        elif target_key.endswith("+") and not has_badge and observed == base_key:
+            base_options.append(c.el)
+    if not options and len(base_options) == 1 and state._deck_index(base_key) is None:
+        # Perception can drop a small `+` badge on a grid tile when an icon overlaps it.
+        # Tapping a tile on `delete_pick` only opens the top detail preview; `confirm_delete`
+        # still requires an exact `picker.selected_name == target` match before tapping `削除`.
+        options = base_options
     if options and state._deck_index(target) is not None:
         request["missing_waits"] = 0
         choice = options[0]
@@ -63,8 +74,11 @@ def plan_delete(view, state, picker, selectable, result):
 def cancel(view, result, target, *, missing_target: bool = False):
     # No tap based on a partial replacement ranking. Return to the shop to
     # compare the remaining actions without this unavailable service/target.
-    cancels = [e for e in view.all("button") if norm(e.text) in ("キャンセル", "Xキャンセル", "×キャンセル")
-               and e.state == "secondary"]
+    cancels = [
+        e for e in view.all("button")
+        if norm(e.text).lstrip("×xX✕✖メく") == "キャンセル"
+        and e.state == "secondary"
+    ]
     if len(cancels) == 1:
         rec = {"action": "cancel_delete", "target": target,
                "reason": "ranked target unavailable in picker"}

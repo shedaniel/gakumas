@@ -56,12 +56,24 @@ def test_no_downgrade_when_grid_omits_upgrade_badges(monkeypatch):
         return [produce.produce_pick.PickEval(None, 0, 0, .5, 0)]
     monkeypatch.setattr(produce.produce_pick, "rank_deletions", rank)
     assert produce.scout_scene(grid(), st)["recommendation"]["action"] == "cancel_delete"
+    # Unique base-name tile (deck owns `楽観的+` only) may be previewed when its `+` badge is dropped,
+    # while confirm strictly requires exact `楽観的+` on the top detail preview.
     st.consult_delete_request = {"target": "楽観的+", "delta_vs_base": 10, "price": 100}
     view = grid()
-    assert produce.scout_scene(view, st)["recommendation"]["action"] == "wait_delete"
-    assert produce.scout_scene(view, st)["recommendation"]["action"] == "cancel_delete"
-    view.elements.append(_el("badge", "", *view.find("楽観的", ("tile",)).box))
-    assert produce.scout_scene(view, st)["recommendation"]["delete"] == "楽観的+"
+    sel = produce.scout_scene(view, st)
+    assert sel["recommendation"]["action"] == "select_delete"
+    assert sel["recommendation"]["delete"] == "楽観的+"
+    assert produce.scout_scene(grid("楽観的"), st)["recommendation"]["action"] == "cancel_delete"
+    assert produce.scout_scene(grid("楽観的+"), st)["recommendation"]["action"] == "confirm_delete"
+    # Ambiguous base-name tile (deck owns BOTH `ステップの基本` and `ステップの基本+`) still refuses
+    # to guess without a `+` badge, then selects once the badge is present.
+    st.consult_delete_request = {"target": "ステップの基本+", "delta_vs_base": 10, "price": 100}
+    ambiguous = grid()
+    ambiguous.elements.append(_el("tile", "ステップの基本", .11, .5, .16, .09))
+    assert produce.scout_scene(ambiguous, st)["recommendation"]["action"] == "wait_delete"
+    assert produce.scout_scene(ambiguous, st)["recommendation"]["action"] == "cancel_delete"
+    ambiguous.elements.append(_el("badge", "", *ambiguous.find("ステップの基本", ("tile",)).box))
+    assert produce.scout_scene(ambiguous, st)["recommendation"]["delete"] == "ステップの基本+"
 
 
 def test_unowned_exchange_modal_cannot_confirm_in_live_campaign():

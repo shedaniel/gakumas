@@ -15993,5 +15993,94 @@ def test_legend_confirm_modal_after_wait_and_campaign_resume(tmp_path: Path):
     assert produce.scout_scene(modal_view, broken_st, deals=8, guard=guard)["planned_tap"] is None
 
 
+def test_consult_delete_pick_missing_plus_badge_selects_unique_tile_and_verifies_preview():
+    """Live regression (Run #6 W17 `20261223-090045` step 240-243):
+    When perception drops the small `+` badge on a `delete_pick` grid tile (e.g. an icon overlaps
+    `+` on `至高のエンタメ+`), `plan_delete` must still tap the unique base-name tile to open the
+    top detail preview when only the `+` copy is in the deck, while strictly verifying exact
+    `至高のエンタメ+` on the preview before `confirm_delete` ever taps `削除`. Also verifies
+    OCR-prefixed `くキャンセル` is matched by `shop_target.cancel` when cancelling.
+    """
+    guard = produce.ProduceGuard()
+
+    def _w17_delete_view(*, preview_title: str | None = None, ts: float = 1798017692.6) -> View:
+        return _view(
+            _el("button", "区削除", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+            _el("button", "くキャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "削除", 0.5185, 0.875, 0.3556, 0.0625, state="primary" if preview_title else "dim"),
+            _el("button", "125", 0.6, 0.925, 0.1926, 0.025, state="dim"),
+            _el("text", preview_title or "スキルカードが選択されていません", 0.2315, 0.175, 0.5407, 0.024),
+            _el("badge", "", 0.6444, 0.3469, 0.0204, 0.0115),
+            _el("badge", "", 0.237, 0.4615, 0.0204, 0.0115),
+            _el("badge", "", 0.4407, 0.4615, 0.0204, 0.0115),
+            _el("tile", "トークタイム", 0.5185, 0.3104, 0.1648, 0.0938),
+            _el("tile", "魅惑のパフォーマンス", 0.113, 0.426, 0.1648, 0.0927),
+            _el("tile", "成就", 0.313, 0.426, 0.1667, 0.0927),
+            _el("tile", "至高のエンタメ", 0.7241, 0.426, 0.1648, 0.0917),
+            ts=ts,
+        )
+
+    st = produce.ProduceState(
+        run_id="t-w17-delete-missing-badge",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=17,
+        p_points=140,
+        deck=["トークタイム+", "魅惑のパフォーマンス+", "成就+", "至高のエンタメ+"],
+        dry_run=False,
+        campaign_origin="20261223-090045-初-legend-葛城リーリヤ_Agitato_",
+    )
+    st.consult_delete_request = {
+        "kind": "delete",
+        "target": "至高のエンタメ+",
+        "price": 125,
+        "delta_vs_base": 1192.875,
+    }
+
+    # 1. Tile phase with missing `+` badge selects the unique `至高のエンタメ` tile to preview it.
+    v_tile = _w17_delete_view()
+    rep_sel = produce.scout_scene(v_tile, st, guard=guard)
+    assert rep_sel["screen"] == "delete_pick"
+    assert rep_sel["recommendation"]["action"] == "select_delete"
+    assert rep_sel["recommendation"]["delete"] == "至高のエンタメ+"
+    assert rep_sel["planned_tap"] is not None
+    assert rep_sel["planned_tap"]["label"] == "至高のエンタメ"
+    el_sel = produce._el_for_planned_tap(v_tile, rep_sel["planned_tap"])
+    assert guard.check_tap(v_tile, el_sel, rep_sel["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Preview phase with exact `至高のエンタメ+` title confirms deletion.
+    v_ok = _w17_delete_view(preview_title="至高のエンタメ+", ts=1798017695.0)
+    rep_ok = produce.scout_scene(v_ok, st, guard=guard)
+    assert rep_ok["recommendation"] == {"action": "confirm_delete", "delete": "至高のエンタメ+"}
+    assert rep_ok["planned_tap"]["label"] == "削除"
+
+    # 3. Preview phase with un-upgraded `至高のエンタメ` title refuses to confirm and cancels via `くキャンセル`.
+    v_wrong = _w17_delete_view(preview_title="至高のエンタメ", ts=1798017696.0)
+    rep_wrong = produce.scout_scene(v_wrong, st, guard=guard)
+    assert rep_wrong["recommendation"]["action"] == "cancel_delete"
+    assert rep_wrong["planned_tap"] is not None
+    assert rep_wrong["planned_tap"]["label"] == "くキャンセル"
+
+    # 4. Ambiguous deck owning both `至高のエンタメ` and `至高のエンタメ+` does not guess without a badge.
+    st_amb = produce.ProduceState.from_dict(st.to_dict())
+    st_amb.deck.append("至高のエンタメ")
+    st_amb.consult_delete_request = {
+        "kind": "delete",
+        "target": "至高のエンタメ+",
+        "price": 125,
+        "delta_vs_base": 1192.875,
+    }
+    rep_wait = produce.scout_scene(v_tile, st_amb, guard=guard)
+    assert rep_wait["recommendation"]["action"] == "wait_delete"
+    assert rep_wait["planned_tap"] is None
+    rep_cancel = produce.scout_scene(v_tile, st_amb, guard=guard)
+    assert rep_cancel["recommendation"]["action"] == "cancel_delete"
+    assert rep_cancel["recommendation"]["missing_target"] is True
+    assert rep_cancel["planned_tap"]["label"] == "くキャンセル"
+
+
+
 
 
