@@ -5,6 +5,7 @@ from collections import Counter
 from copy import deepcopy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from gk.exam import resolve
 
@@ -38,12 +39,19 @@ def fresh_id(data, stem):
     return candidate
 
 
-def _identity(row, target):
+def _identity(row, target, *, allow_blank_idol: bool = False):
     from gk.agent.produce import exact_idol
     card = exact_idol(row.get("idol") or "")
+    if not card or row.get("plan") != card.plan:
+        return False
+    if any(row.get(k) != getattr(target, k) for k in ("scenario", "difficulty")):
+        return False
+    if not target.idol:
+        if not allow_blank_idol:
+            return False
+        return not getattr(target, "plan_explicit", False) or target.plan == card.plan
     wanted = exact_idol(target.idol)
-    return (card and wanted and card.id == wanted.id and card.plan == target.plan
-            and all(row.get(k) == getattr(target, k) for k in ("scenario", "difficulty", "plan")))
+    return bool(wanted and card.id == wanted.id and card.plan == target.plan)
 
 
 def _pending_free_review(row):
@@ -186,6 +194,11 @@ def restore_inventory(target, restored, latest):
         setattr(target, key, None)
     target.drink_cap_skip_pending = False
     target.stats_suspect = {}
+    if not target.idol:
+        target.idol = restored.idol
+        target.plan = restored.plan
+        target.known_plan = restored.known_plan
+        target._applied_sig_card = getattr(restored, "_applied_sig_card", "")
     for key in DURABLE:
         if key in latest:
             setattr(target, key, deepcopy(getattr(restored, key)))
@@ -471,7 +484,7 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
     latest = records[-1]
     if not expected_id and not 0 <= target.started_at - float(latest["updated_at"]) <= 900:
         raise ValueError("automatic campaign continuation expired")
-    if not _identity(latest, target) or not _ongoing(latest):
+    if not _identity(latest, target, allow_blank_idol=bool(expected_id)) or not _ongoing(latest):
         raise ValueError("wrong or completed Produce campaign")
     if not expected_id and interrupted_battle:
         last = next((event for event in reversed(latest.get("history", [])) if event.get("screen") != "unknown"), {})
@@ -482,7 +495,17 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
     if (not latest.get("deck") or not latest.get("stats")
             or any(latest.get(k) is None for k in ("week", "p_points", "stamina", "max_stamina", "items", "drinks"))):
         raise ValueError("incomplete campaign checkpoint")
-    lineage = _lineage(records, target)
+    lineage_target = (
+        SimpleNamespace(
+            idol=latest.get("idol") or "",
+            plan=latest.get("plan") or "",
+            scenario=target.scenario,
+            difficulty=target.difficulty,
+        )
+        if expected_id and not target.idol
+        else target
+    )
+    lineage = _lineage(records, lineage_target)
     rollback = _rollback_unacked_confirm_custom(lineage, latest)
     effective_latest = rollback[0] if rollback else latest
     restored = ProduceState.from_dict(effective_latest)

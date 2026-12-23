@@ -665,3 +665,111 @@ def test_restore_rejects_genuine_custom_receipts_mismatch(tmp_path, case):
     with pytest.raises(ValueError, match="inconsistent saved custom_receipts"):
         cs.restore(tmp_path, target, expected_id=seg.run_id)
     assert target.to_dict() == initial
+
+
+def test_explicit_resume_with_blank_idol_adopts_checkpoint_identity_and_preserves_guards(tmp_path):
+    saved = _hakusen_state(
+        "20261223-031946-初-legend-葛城リーリヤ_白線_",
+        campaign_origin="20261223-031946-初-legend-葛城リーリヤ_白線_",
+        status="failed",
+        week=2,
+        stamina=40,
+        max_stamina=45,
+        p_points=120,
+        stats={"vo": 200, "da": 187, "vi": 223},
+        deck=["笑顔の基本", "もう怖くないから", "リズミカル+", "みんな大好き+"],
+        items=["夢へのライフログ", "素敵なお仕事"],
+        drinks=["ブーストエキス"],
+        history=[{"step": 101, "screen": "event_choice", "week": 2}],
+    )
+    p.save_run(tmp_path, saved)
+
+    # Exact live bug: resume_campaign given with blank idol & plan (default ProduceState plan='センス').
+    blank = p.ProduceState("resume-blank", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    assert blank.idol == "" and blank.plan == "センス" and not blank.plan_explicit
+    assert cs.restore(tmp_path, blank, expected_id=saved.run_id) == saved.run_id
+    assert blank.idol == "葛城リーリヤ【白線】"
+    assert blank.plan == "ロジック"
+    assert blank.known_plan == "ロジック"
+    assert blank.specialty == "好印象"
+    assert blank.week == 2 and blank.stats == {"vo": 200, "da": 187, "vi": 223}
+    assert blank.deck == saved.deck and blank.drinks == ["ブーストエキス"]
+
+    # End-to-end dry_run verification on live Week 2 授業 event_choice (with P-item Vi 223 -> 234).
+    view = _view(
+        _el("button", "授業"),
+        _el("button", "審査基準 300"),
+        _el("icon", "200"),
+        _el("icon", "187"),
+        _el("icon", "234"),
+        _el("button", "ダンス上昇+100 好印象関係のスキルカードを選択して獲得"),
+        _el("button", "楽しい戦国時代を"),
+        _el("button", "幕末の動乱を"),
+        _el("button", "阿国の逸話を"),
+        _el("button", "早送り"),
+        _el("text", "40/45"),
+        _el("text", "120"),
+    )
+    assert p.inspect_produce_screen(view).kind == "event_choice"
+    run = FakeProduceRun(
+        [view],
+        args={"dry_run": "1", "idol": "", "plan": "", "resume_campaign": saved.run_id, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(p.produce_play(run)) == "dry_run: matching campaign checkpoint"
+    assert not run.taps
+
+    # Automatic continuation (no expected_id) with blank idol must still fail closed.
+    auto = p.ProduceState("resume-auto", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    auto_initial = auto.to_dict()
+    with pytest.raises(ValueError, match="wrong or completed Produce campaign"):
+        cs.restore(tmp_path, auto)
+    assert auto.to_dict() == auto_initial
+
+    # Explicit conflicting plan, wrong scenario/difficulty, or non-exact idol must still fail closed.
+    for kw in (
+        {"idol": "", "plan": "センス"},
+        {"idol": "", "plan": "", "difficulty": "pro"},
+        {"idol": "", "plan": "", "scenario": "NIA"},
+        {"idol": "白線", "plan": ""},
+        {"idol": IDOL, "plan": ""},
+    ):
+        bad = p.ProduceState("resume-bad", dry_run=False, **kw)
+        initial = bad.to_dict()
+        with pytest.raises(ValueError, match="wrong or completed Produce campaign"):
+            cs.restore(tmp_path, bad, expected_id=saved.run_id)
+        assert bad.to_dict() == initial
+
+    # Completed campaign must still fail closed even with blank idol + explicit expected_id.
+    for change in ({"status": "done"}, {"post_produce": True}, {"final_rank": "S"}, {"history": [{"screen": "result"}]}):
+        (tmp_path / "produce/runs" / f"{saved.run_id}.json").write_text(json.dumps({**saved.to_dict(), **change}))
+        target = p.ProduceState("resume-done", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+        initial = target.to_dict()
+        with pytest.raises(ValueError, match="wrong or completed Produce campaign"):
+            cs.restore(tmp_path, target, expected_id=saved.run_id)
+        assert target.to_dict() == initial
+
+
+def test_explicit_resume_with_blank_idol_still_rejects_mismatched_lineage_idol(tmp_path):
+    parent = checkpoint(tmp_path)  # IDOL = 葛城リーリヤ【Agitato】 (センス)
+    child = _hakusen_state(
+        "second",
+        campaign_origin="first",
+        campaign_parent="first",
+        campaign_sources=["first"],
+        status="failed",
+        week=10,
+        stamina=30,
+        max_stamina=45,
+        p_points=100,
+        stats={"vo": 500, "da": 500, "vi": 500},
+        deck=["笑顔の基本", "もう怖くないから"],
+        drinks=[],
+    )
+    p.save_run(tmp_path, child)
+    target = p.ProduceState("third", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    initial = target.to_dict()
+    with pytest.raises(ValueError, match="inconsistent campaign lineage"):
+        cs.restore(tmp_path, target, expected_id="second")
+    assert target.to_dict() == initial
+
