@@ -18565,3 +18565,284 @@ def test_resume_campaign_parked_on_merged_panel_upgrade_payment_modal(tmp_path):
     assert saved["p_points"] == 53
     assert saved["consult_upgrade_count"] == 1
     assert "思考の基本+" in saved["deck"] and "思考の基本" not in saved["deck"]
+
+
+def test_training_preview_matches_icon_classified_effect_fragment_and_rejects_mismatch():
+    """Live Run #9 W9 特別指導 shape: `次のターン、` emitted as tall `kind='icon'` joins `好調4ターン`."""
+    from gk.agent import training
+    from gk.exam import customs
+
+    entry = customs.master_customs()[customs.fold("なりきりデビル+")]
+    v_genki = next(v for v in entry["variants"] if v["picks"] == [0, 1])
+    v_cost = next(v for v in entry["variants"] if v["picks"] == [1, 0])
+    tile = El("tile", (0.05, 0.3667, 0.2037, 0.1146), "なりきりデビル", "", False, "card")
+
+    def _scene(icon_el: El, *, extra: tuple[El, ...] = ()) -> View:
+        return View(
+            [
+                tile,
+                _el("text", "なりきりデビル+", 0.2648, 0.3625, 0.3074, 0.0271),
+                _el("text", "`", 0.2778, 0.4021, 0.0574, 0.024),
+                _el("text", "集中消費2", 0.3278, 0.401, 0.1667, 0.025),
+                _el("text", "3ターン目以降の場合、使用可", 0.2611, 0.4281, 0.4648, 0.0271),
+                _el("text", "好調增加量追加+2(3夕ーン)", 0.3389, 0.4573, 0.5093, 0.024),
+                icon_el,
+                _el("text", "好調4ターン", 0.5889, 0.4854, 0.1944, 0.025),
+                _el("text", "元気+9", 0.3333, 0.5083, 0.1852, 0.0344),
+                _el("text", "重複不可レッスン中1回", 0.2667, 0.5437, 0.3667, 0.0208),
+                *extra,
+            ],
+            ts=100.0,
+        )
+
+    good = _scene(El("icon", (0.2944, 0.4375, 0.2296, 0.0729), "次のターン、"))
+    assert training._preview_matches(good, tile, "なりきりデビル+", v_genki["lines"], 0.5917)
+    # Wrong variant / base lines must still fail.
+    assert not training._preview_matches(good, tile, "なりきりデビル+", v_cost["lines"], 0.5917)
+    assert not training._preview_matches(good, tile, "なりきりデビル+", entry["lines"], 0.5917)
+
+    # Decorative symbol/empty icons must not break preview matching.
+    with_decor = _scene(
+        El("icon", (0.2944, 0.4375, 0.2296, 0.0729), "次のターン、"),
+        extra=(
+            El("icon", (0.26, 0.48, 0.03, 0.03), ""),
+            El("icon", (0.26, 0.51, 0.03, 0.03), "?"),
+        ),
+    )
+    assert training._preview_matches(with_decor, tile, "なりきりデビル+", v_genki["lines"], 0.5917)
+
+    # Mismatched icon text or styled interactive icon must be rejected.
+    bad_text = _scene(El("icon", (0.2944, 0.4375, 0.2296, 0.0729), "集中+9"))
+    assert not training._preview_matches(bad_text, tile, "なりきりデビル+", v_genki["lines"], 0.5917)
+    styled_icon = _scene(El("icon", (0.2944, 0.4375, 0.2296, 0.0729), "次のターン、", state="primary"))
+    assert not training._preview_matches(styled_icon, tile, "なりきりデビル+", v_genki["lines"], 0.5917)
+
+
+def test_training_debit_receipt_lines_promotes_catalogued_icon_effect_and_blocks_bogus_icon():
+    """`receipt_lines` promotes a preview `icon` fragment only when it joins a catalogued effect."""
+    import os
+    from gk.agent import training_debit
+    from gk.exam import _rust, customs
+
+    entry = customs.master_customs()[customs.fold("なりきりデビル+")]
+
+    def _modal(*extra: El) -> View:
+        return View(
+            [
+                _el("text", "-70", 0.26, 0.07, 0.09, 0.03),
+                _el("text", "P", 0.41, 0.08, 0.02, 0.015),
+                _el("text", "133", 0.51, 0.07, 0.10, 0.03),
+                _el("button", training_debit.HEADER, 0.20, 0.15, 0.60, 0.05, state="secondary"),
+                _el("text", training_debit.PROMPT, 0.10, 0.23, 0.80, 0.03),
+                _el("button", "元気追加", 0.35, 0.29, 0.30, 0.05, state="primary"),
+                _el("text", "70", 0.47, 0.35, 0.06, 0.025),
+                _el("text", "実行後", 0.42, 0.40, 0.16, 0.025),
+                El("tile", (0.05, 0.44, 0.20, 0.12), "なりきりデビル", "", False, "card"),
+                _el("text", "なりきりデビル+", 0.27, 0.44, 0.30, 0.025),
+                _el("text", "集中消費2", 0.32, 0.47, 0.16, 0.022),
+                _el("text", "3ターン目以降の場合、使用可", 0.27, 0.495, 0.46, 0.022),
+                _el("text", "好調增加量追加+2(3夕ーン)", 0.33, 0.52, 0.50, 0.022),
+                El("icon", (0.29, 0.50, 0.22, 0.068), "次のターン、"),
+                _el("text", "好調4ターン", 0.58, 0.545, 0.19, 0.022),
+                _el("text", "元気+9", 0.33, 0.57, 0.18, 0.025),
+                _el("text", "重複不可レッスン中1回", 0.27, 0.60, 0.36, 0.02),
+                _el("button", "133", 0.25, 0.68, 0.15, 0.04, state="secondary"),
+                _el("button", "→", 0.45, 0.68, 0.08, 0.04, state="secondary"),
+                _el("button", "63", 0.58, 0.68, 0.15, 0.04, state="secondary"),
+                _el("button", "キャンセル", 0.12, 0.82, 0.35, 0.06, state="secondary"),
+                _el("button", "実行する", 0.52, 0.82, 0.35, 0.06, state="primary"),
+                *extra,
+            ],
+            ts=200.0,
+        )
+
+    cleaned = training_debit.receipt_lines(_modal())
+    promoted = [e for e in cleaned.elements if e.text == "次のターン、好調4ターン"]
+    assert len(promoted) == 1 and promoted[0].kind == "text"
+    assert abs(promoted[0].box[1] - 0.545) < 1e-6
+
+    quote = {
+        "name": "なりきりデビル+",
+        "card_id": entry["id"],
+        "previous": [0, 0],
+        "option": "元気追加",
+        "next": [0, 1],
+        "cost": 70,
+        "balance": 133,
+    }
+    reason = "confirm verified training at 70P なりきりデビル+ 元気追加 0,1"
+    rust_mod = _rust.load()
+    if hasattr(rust_mod, "guard_check_training"):
+        customs_path = (
+            Path(os.environ.get("GK_DATA") or Path(__file__).resolve().parents[3] / "data")
+            / "master"
+            / "customs.json"
+        )
+        quote_json = json.dumps(quote, ensure_ascii=False)
+        ok = rust_mod.guard_check_training(cleaned, "実行する", reason, str(customs_path), quote_json)
+        assert ok["decision"] == "allow", ok
+
+        bad_cleaned = training_debit.receipt_lines(
+            _modal(El("icon", (0.60, 0.57, 0.18, 0.025), "勝手な効果"))
+        )
+        assert any(e.kind == "icon" and e.text == "勝手な効果" for e in bad_cleaned.elements)
+        blocked = rust_mod.guard_check_training(bad_cleaned, "実行する", reason, str(customs_path), quote_json)
+        assert blocked["decision"] == "block", blocked
+
+
+def test_training_picker_leaves_own_unpaid_preview_when_reevaluation_is_nonpositive(monkeypatch):
+    """If resuming on our own `select_custom_option` preview re-evaluates non-positive, tap `一覧に戻る`."""
+    import numpy as np
+    from gk.agent import training
+    from gk.exam import customs
+
+    entry = customs.master_customs()[customs.fold("なりきりデビル+")]
+    v_genki = next(v for v in entry["variants"] if v["picks"] == [0, 1])
+    pending_record = {
+        "effects": [{"kind": "add", "to": "元気+9", "after": "次のターン、好調4ターン"}],
+        "source": "master",
+        "picks": ["元気追加"],
+        "pick_counts": [0, 1],
+    }
+
+    def _picker_view(fee_text: str = "-70") -> View:
+        return View(
+            [
+                _el("button", "特別指導", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+                _el("text", "P", 0.413, 0.0802, 0.0241, 0.0146),
+                _el("text", "133", 0.5093, 0.0719, 0.1, 0.0312),
+                _el("text", fee_text, 0.2593, 0.0729, 0.0907, 0.0312),
+                El("tile", (0.05, 0.1354, 0.2037, 0.1135), "なりきりデビル", "", False, "card"),
+                _el("text", "なりきりデビル+", 0.2648, 0.1313, 0.3056, 0.0281),
+                _el("text", "集中消費2", 0.3278, 0.1698, 0.1667, 0.025),
+                _el("text", "3ターン目以降の場合、使用可", 0.2611, 0.1969, 0.4648, 0.0271),
+                _el("text", "好調增加量追加+2(3夕ン)", 0.337, 0.224, 0.513, 0.0281),
+                _el("text", "次のターン、", 0.2944, 0.2542, 0.2278, 0.024),
+                _el("text", "好調4ターン", 0.587, 0.2542, 0.1963, 0.025),
+                _el("text", "重複不可レッスン中1回", 0.2667, 0.2844, 0.3667, 0.0208),
+                El("tile", (0.05, 0.3667, 0.2037, 0.1146), "なりきりデビル", "", False, "card"),
+                _el("text", "なりきりデビル+", 0.2648, 0.3625, 0.3074, 0.0271),
+                _el("text", "集中消費2", 0.3278, 0.401, 0.1667, 0.025),
+                _el("text", "3ターン目以降の場合、使用可", 0.2611, 0.4281, 0.4648, 0.0271),
+                _el("text", "好調增加量追加+2(3夕ーン)", 0.3389, 0.4573, 0.5093, 0.024),
+                El("icon", (0.2944, 0.4375, 0.2296, 0.0729), "次のターン、"),
+                _el("text", "好調4ターン", 0.5889, 0.4854, 0.1944, 0.025),
+                _el("text", "元気+9", 0.3333, 0.5083, 0.1852, 0.0344),
+                _el("text", "重複不可レッスン中1回", 0.2667, 0.5437, 0.3667, 0.0208),
+                _el("text", "カスタマイズメニュー", 0.3519, 0.5917, 0.2981, 0.0208),
+                _el("text", "あと1回", 0.1315, 0.6115, 0.1278, 0.0219),
+                _el("text", "あと1回", 0.4333, 0.6115, 0.1426, 0.0208),
+                _el("button", "集中コスト値- ?", 0.0593, 0.6281, 0.2741, 0.0708, state="primary"),
+                _el("button", "元気追加 ?", 0.363, 0.6281, 0.2741, 0.0708, state="primary"),
+                _el("text", "40", 0.1889, 0.6792, 0.0519, 0.0219),
+                _el("text", "70", 0.4907, 0.6802, 0.0556, 0.0208),
+                _el("button", "合計あと1回", 0.5833, 0.7844, 0.213, 0.0396, state="dim"),
+                _el("button", "一覧に戻る", 0.1204, 0.8167, 0.3537, 0.0625, state="secondary"),
+                _el("button", "実行する", 0.513, 0.8167, 0.3537, 0.0604, state="primary"),
+            ],
+            ts=300.0,
+        )
+
+    def _state() -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id="w9-superseded-preview",
+            week=9,
+            midterm_week=10,
+            total_weeks=18,
+            p_points=133,
+            deck=["なりきりデビル+"],
+            tokubetsu_target_card="なりきりデビル+",
+            tokubetsu_target_option="元気追加",
+            tokubetsu_selected_slot=[8, 7],
+            tokubetsu_pending_cost=70,
+            tokubetsu_pending_variant=dict(pending_record),
+        )
+        st.prior_history = [
+            {
+                "week": 9,
+                "screen": "consult",
+                "p_points": 133,
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "target": "なりきりデビル+",
+                        "option": "元気追加",
+                        "cost": 70,
+                        "variant": dict(pending_record),
+                    }
+                },
+                "planned_tap": {"label": "元気追加", "point": [0.5, 0.66], "reason": "preview"},
+            }
+        ]
+        return st
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(produce, "_rank_training", lambda *_a, **_kw: None)
+
+    v = _picker_view("-70")
+    cs = produce.parse_consult_screen(v)
+    header = v.find("カスタマイズメニュー")
+    execute = [e for e in v.all("button") if produce._clean(e.text) == "実行する"]
+    res = training._picker(v, cs, _state(), {"parsed": {"training": {"ranked": []}}}, frame, 16, header, execute)
+    assert res["recommendation"]["best"]["kind"] == "cancel_custom_picker"
+    assert res["planned_tap"]["label"] == "一覧に戻る"
+
+    # Negative guard: mismatched fee overlay must NOT leave.
+    v_bad_fee = _picker_view("-40")
+    cs_bad = produce.parse_consult_screen(v_bad_fee)
+    res_bad = training._picker(
+        v_bad_fee, cs_bad, _state(), {"parsed": {"training": {"ranked": []}}}, frame, 16,
+        v_bad_fee.find("カスタマイズメニュー"),
+        [e for e in v_bad_fee.all("button") if produce._clean(e.text) == "実行する"],
+    )
+    assert res_bad["planned_tap"] is None
+    assert res_bad["recommendation"]["best"]["reason"] == "no verified positive training option"
+
+
+def test_rank_training_cached_bypasses_local_cache_during_terminal_fresh_recheck(monkeypatch):
+    """During `terminal.scout` post-sim `fresh=True` verification, `_rank_training_cached`
+    must delegate to `produce._rank_training` so `session['keys']` matches pass 1."""
+    from gk.agent import terminal, training
+
+    st = produce.ProduceState(
+        run_id="w9-fresh-recheck",
+        week=9,
+        midterm_week=10,
+        total_weeks=18,
+        p_points=133,
+        deck=["なりきりデビル+"],
+        terminal_version=1,
+    )
+    steps = produce._training_steps("なりきりデビル+", st)
+    calls = []
+
+    def stub_rank(cfg, name, affordable, audit, deals, *, state=None):
+        calls.append(name)
+        sess = terminal._session.get()
+        if sess is not None:
+            sess["keys"].append(("training", name))
+        return None
+
+    monkeypatch.setattr(produce, "_rank_training", stub_rank)
+    monkeypatch.setattr(produce, "_DEFAULT_RANK_TRAINING", stub_rank)
+    training._RANK_CACHE.clear()
+
+    sess1 = {"cache": {}, "keys": [], "fresh": False, "miss": False}
+    tok = terminal._session.set(sess1)
+    try:
+        training._rank_training_cached(st, "なりきりデビル+", steps, {"ranked": []}, 16)
+        assert len(calls) == 1
+        assert sess1["keys"] == [("training", "なりきりデビル+")]
+
+        # Pass 2: fresh post-simulation recheck must still record session["keys"]!
+        sess1.update(fresh=True, keys=[])
+        training._rank_training_cached(st, "なりきりデビル+", steps, {"ranked": []}, 16)
+        assert len(calls) == 2
+        assert sess1["keys"] == [("training", "なりきりデビル+")]
+    finally:
+        terminal._session.reset(tok)
+        training._RANK_CACHE.clear()
+
+
+

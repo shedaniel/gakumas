@@ -379,7 +379,18 @@ def receipt_lines(view):
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
-    raw_fragments = [e for e in text[text.index(title)+1:] if id(e) not in edits]
+    icon_fragments = [
+        e for e in view.elements
+        if id(e) not in edits
+        and training.is_preview_text_icon(e)
+        and e.box[0] >= right
+        and preview_bottom is not None
+        and title.box[1] < e.centre[1] < preview_bottom
+    ]
+    raw_fragments = sorted(
+        [*(e for e in text[text.index(title)+1:] if id(e) not in edits), *icon_fragments],
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
     rows = training.group_preview_rows(raw_fragments)
     row_idx = {id(e): ri for ri, row in enumerate(rows) for e in row}
     row_span = [
@@ -393,23 +404,25 @@ def receipt_lines(view):
     for i, first in enumerate(fragments):
         if id(first) in edits:
             continue
-        if training.is_stat_pictogram(first, fragments, tile):
+        if first.kind == "text" and training.is_stat_pictogram(first, fragments, tile):
             edits[id(first)] = []
             continue
         joined = norm(first.text)
         if joined == "重複不可レッスン中1回":
-            edits[id(first)] = [replace(first, text=w) for w in ("重複不可", "レッスン中1回")]
+            edits[id(first)] = [replace(first, kind="text", text=w) for w in ("重複不可", "レッスン中1回")]
             continue
         if joined in effects:
+            if first.kind == "icon":
+                edits[id(first)] = [replace(first, kind="text", text=joined)]
             continue
         if (target := ocr_norm.match_canonical(first.text, effects)) and supply.effect_matches(first.text, target):
-            edits[id(first)] = [replace(first, text=target)]
+            edits[id(first)] = [replace(first, kind="text", text=target)]
             continue
         # Drop a tiny 1-char OCR misread of an inline stat pictogram
         # (e.g. 'の' or '6' from the thumbs-up diamond) sitting directly left of a
         # catalogued effect line (or the start of a wrapped catalogued effect line)
         # on the same visual baseline.
-        if (len(joined) == 1 and joined not in ("+", "-", "−", "0")
+        if (first.kind == "text" and len(joined) == 1 and joined not in ("+", "-", "−", "0")
                 and first.box[2] < 0.48 * tile.box[2] and first.box[3] < 0.48 * tile.box[3]
                 and (preview_bottom is None or first.centre[1] < preview_bottom)):
             def _starts_catalog_effect(peer_text: str) -> bool:
@@ -435,7 +448,7 @@ def receipt_lines(view):
         prev = first
         best_match: tuple[int, str] | None = None
         for j, nxt in enumerate(fragments[i+1:i+6], i+1):
-            if id(nxt) in edits or training.is_stat_pictogram(nxt, fragments, tile):
+            if id(nxt) in edits or (nxt.kind == "text" and training.is_stat_pictogram(nxt, fragments, tile)):
                 break
             nxt_norm = norm(nxt.text)
             if nxt_norm in effects or nxt_norm in ("重複不可", "レッスン中1回", "重複不可レッスン中1回"):
@@ -456,7 +469,19 @@ def receipt_lines(view):
             prev = nxt
         if best_match is not None:
             end_j, target = best_match
-            edits[id(first)] = [replace(first, text=target)]
+            merged_box = first.box
+            if first.kind == "icon":
+                same_row_texts = [
+                    p for p in fragments[i+1:end_j+1]
+                    if p.kind == "text" and row_idx[id(p)] == row_idx[id(first)]
+                ]
+                if same_row_texts:
+                    ry0 = min(p.box[1] for p in same_row_texts)
+                    ry1 = max(p.box[1] + p.box[3] for p in same_row_texts)
+                    rx0 = min(first.box[0], *(p.box[0] for p in same_row_texts))
+                    rx1 = max(first.box[0] + first.box[2], *(p.box[0] + p.box[2] for p in same_row_texts))
+                    merged_box = (rx0, ry0, rx1 - rx0, ry1 - ry0)
+            edits[id(first)] = [replace(first, kind="text", text=target, box=merged_box)]
             for part in fragments[i+1:end_j+1]:
                 edits[id(part)] = []
     elements = [part for e in view.elements for part in edits.get(id(e), [e])]

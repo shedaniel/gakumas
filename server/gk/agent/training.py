@@ -174,11 +174,15 @@ def _reuse_grid_history_eval(
 
 def _rank_training_cached(st, name: str, affordable: list[dict], audit: dict, deals: int):
     """Evaluate `affordable` training steps, reusing identical grid/menu evaluations losslessly."""
-    from gk.agent import produce
+    from gk.agent import produce, terminal
 
     if not affordable:
         return None
     if produce._rank_training is not produce._DEFAULT_RANK_TRAINING:
+        return produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
+
+    term_session = terminal._session.get() if getattr(st, "terminal_version", 0) else None
+    if term_session is not None and term_session.get("fresh"):
         return produce._rank_training(st.to_state_cfg(), name, affordable, audit, deals, state=st)
 
     by_label = {s["step_label"]: s for s in affordable}
@@ -560,12 +564,25 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
     return [sorted(row, key=lambda e: e.centre[0]) for row in rows]
 
 
+_PREVIEW_TEXT_RE = re.compile(r"[0-9A-Za-z+\-−%\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def is_preview_text_icon(el: El) -> bool:
+    """True when perception emitted an unstyled `icon` carrying real effect text."""
+    return el.kind == "icon" and not el.state and bool(_PREVIEW_TEXT_RE.search(norm(el.text)))
+
+
 def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     """Verify the exact card and ordered effect lines, joining fragments on one baseline."""
     from gk.exam import resolve
 
-    lines = [e for e in v.elements if e.kind in ("text", "button") and e.centre[0] > tile.box[0]+tile.box[2]
-             and tile.box[1]-.1*tile.box[3] < e.centre[1] < bottom and norm(e.text) not in ("↓", "`", "重複不可", "レッスン中1回", "重複不可レッスン中1回")]
+    lines = [
+        e for e in v.elements
+        if (e.kind in ("text", "button") or is_preview_text_icon(e))
+        and e.centre[0] > tile.box[0] + tile.box[2]
+        and tile.box[1] - 0.1 * tile.box[3] < e.centre[1] < bottom
+        and norm(e.text) not in ("↓", "`", "重複不可", "レッスン中1回", "重複不可レッスン中1回")
+    ]
     lines = [e for e in lines if not is_stat_pictogram(e, lines, tile, cost_icon=cost_icon)]
     titles = [e for e in lines if card_title(e.text)]
     if len(titles) != 1 or card_title(titles[0].text) != name:
@@ -771,11 +788,29 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             and len(previews) == 2
             and execute[0].state == "primary"
         )
+        superseded_preview_leave = bool(
+            ack.get("kind") == "select_custom_option"
+            and ack.get("target") == name
+            and last.get("week") == st.week
+            and last.get("p_points") == st.p_points
+            and st.tokubetsu_pending_cost is not None
+            and st.tokubetsu_pending_cost == ack.get("cost")
+            and st.tokubetsu_pending_variant is not None
+            and st.tokubetsu_pending_variant == ack.get("variant")
+            and fees == [st.tokubetsu_pending_cost]
+            and len(previews) == 2
+            and execute[0].state == "primary"
+        )
         can_leave = (
             not v.dialog
-            and st.tokubetsu_pending_variant is None
-            and st.tokubetsu_pending_cost is None
-            and (not fees or cancelled_preview_leave)
+            and (
+                (
+                    st.tokubetsu_pending_variant is None
+                    and st.tokubetsu_pending_cost is None
+                    and (not fees or cancelled_preview_leave)
+                )
+                or superseded_preview_leave
+            )
             and (not repeated or confirmed_copy(st, name))
         )
         if can_leave:
@@ -790,7 +825,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                         name,
                         reason,
                         allow_preview=(len(previews) == 2 and execute[0].state == "primary"),
-                        allow_fee=cancelled_preview_leave,
+                        allow_fee=(cancelled_preview_leave or superseded_preview_leave),
                     )
                 result["recommendation"] = {
                     "best": {"kind": "cancel_custom_picker", "target": name, "reason": reason},
