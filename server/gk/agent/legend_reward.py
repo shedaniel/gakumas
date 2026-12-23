@@ -25,9 +25,24 @@ def _wait(report, reason):
     return _plan(report, {"action": "wait_legend", "reason": reason})
 
 
+def _is_transparent_wait(row):
+    if row.get("planned_tap"):
+        return False
+    if row.get("screen") == "unknown":
+        return True
+    return (row.get("recommendation") or {}).get("action") == "wait_legend"
+
+
 def _last(state):
-    last = state.history[-1] if state.history else {}
-    return (last.get("recommendation") or {}) if last.get("planned_tap") else {}
+    for row in reversed(state.prior_history + state.history):
+        if row.get("dry_run") or row.get("week") not in (None, state.week):
+            return {}
+        if row.get("planned_tap"):
+            return row.get("recommendation") or {}
+        if _is_transparent_wait(row):
+            continue
+        return {}
+    return {}
 
 
 def card_grid(view, state, cp, report, deals):
@@ -77,14 +92,23 @@ def confirm(view, state, report):
     card = last.get("pick")
     titles = [e for e in view.elements if norm(e.text) == MODAL]
     controls = [e for e in view.all("button") if norm(e.text) == "決定" and e.state == "primary"]
-    if (len(titles) != 1 or len(controls) != 1 or last.get("action") != "confirm_card"
-            or not last.get("legend") or not card or not state.midterm_result):
+    cancels = [e for e in view.all("button") if "キャンセル" in norm(e.text)]
+    if (len(titles) != 1 or len(controls) != 1 or len(cancels) != 1
+            or last.get("action") != "confirm_card" or not last.get("legend")
+            or not card or not state.midterm_result or state.week != state.midterm_week):
         return _wait(report, "unverified Legend acquisition confirmation")
     lower = titles[0].box[1]
     matches = {_legend(e.text) for e in view.elements if lower < e.centre[1] < controls[0].centre[1]}
     if matches - {None} != {card}:
         return _wait(report, "Legend confirmation does not match preview")
     return _plan(report, {"action": "receive_legend", "pick": card, "modal": MODAL}, controls[0])
+
+
+def verify_pending_confirm(view, state):
+    """Return True when `view` is a verified pending Legend confirmation modal for `state`."""
+    probe = confirm(view, state, {})
+    rec = probe.get("recommendation") or {}
+    return bool(probe.get("planned_tap") and rec.get("action") == "receive_legend")
 
 
 def repair_duplicate(lineage, state):

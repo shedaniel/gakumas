@@ -14422,12 +14422,21 @@ async def produce_play(r: Run) -> str:
                     campaign_restored = True
                     if _verify_pending_full_hp_event_modal(first_view, state, guard=guard):
                         opening = "verified_full_hp_modal"
+                elif opening_info.modal_title == legend_reward.MODAL:
+                    try:
+                        campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                        return f"stopped safely: campaign verification failed ({exc})"
+                    campaign_restored = True
+                    if legend_reward.verify_pending_confirm(first_view, state):
+                        opening = "verified_legend_confirm_modal"
             restored = opening in (
                 "recovered_shop",
                 "recovered_setup",
                 "verified_receipt",
                 "verified_battle_entry",
                 "verified_full_hp_modal",
+                "verified_legend_confirm_modal",
             )
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"

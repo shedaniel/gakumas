@@ -15863,4 +15863,135 @@ def test_passive_memory_trigger_toast_with_thumbnail_waits_as_popup_reward():
     assert rep["recommendation"]["reason"] == "passive P-item trigger toast"
 
 
+def test_legend_confirm_modal_after_wait_and_campaign_resume(tmp_path: Path):
+    """Run #6 Week 10 regression: intervening wait_legend frames (or restart into prior_history)
+    between confirm_card and レジェンドスキルカード獲得確認 must still verify 最高傑作 and plan 決定."""
+    from gk.agent import campaign_state, legend_reward, produce_guard
+
+    modal_payload = {
+        "ts": 1798016042.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0, 0.0219, 0.3944, 0.0437], "text": "SELECT 獲得", "state": "dim"},
+            {"kind": "button", "box": [0.037, 0.1667, 0.7667, 0.049], "text": "レジェンドスキルカード獲得確認", "state": "dim"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.3519, 0.0583], "text": "決定", "state": "primary"},
+            {"kind": "text", "box": [0.2611, 0.0792, 0.1796, 0.0344], "text": "最高傑作"},
+            {"kind": "text", "box": [0.0722, 0.3083, 0.2593, 0.024], "text": "獲得しますか？"},
+            {"kind": "text", "box": [0.2815, 0.3948, 0.1741, 0.0292], "text": "最高傑作"},
+            {"kind": "text", "box": [0.2815, 0.6583, 0.1426, 0.025], "text": "重複不可"},
+            {"kind": "text", "box": [0.0778, 0.7177, 0.8037, 0.0208], "text": "レェンドスキルカード所持可能枚数 あと1枚"},
+            {"kind": "tile", "box": [0.0944, 0.3958, 0.1778, 0.099], "class": "card", "text": "最高傑作"},
+            {"kind": "tile", "box": [0.0481, 0.0865, 0.2019, 0.0802], "class": "card", "text": "最高傑作"},
+        ],
+    }
+    modal_view = View.parse(modal_payload)
+    guard = produce_guard.ProduceGuard()
+
+    run_id = "20261223-085143-初-legend-葛城リーリヤ_Agitato_"
+    st = produce.ProduceState(
+        run_id=run_id,
+        campaign_origin=run_id,
+        idol="葛城リーリヤ【Agitato】",
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=10,
+        midterm_result={"midterm_score": 45012, "midterm_rank": 1},
+        dry_run=False,
+        status="stopped",
+    )
+    st.history = [
+        {
+            "week": 10,
+            "screen": "card_pick",
+            "dry_run": False,
+            "recommendation": {"action": "select_card", "legend": True, "pick": "最高傑作"},
+            "planned_tap": {"label": "最高傑作", "point": [0.38705, 0.37295]},
+        },
+        {
+            "week": 10,
+            "screen": "card_pick",
+            "dry_run": False,
+            "recommendation": {"action": "confirm_card", "legend": True, "pick": "最高傑作"},
+            "planned_tap": {"label": "獲得", "point": [0.5629, 0.90625]},
+        },
+        {
+            "week": 10,
+            "screen": "card_pick",
+            "dry_run": False,
+            "recommendation": {"action": "wait_legend", "reason": "preview does not match calculated Legend card"},
+            "planned_tap": None,
+        },
+        {
+            "week": 10,
+            "screen": "setup_modal",
+            "dry_run": False,
+            "recommendation": {"action": "wait_legend", "reason": "unverified Legend acquisition confirmation"},
+            "planned_tap": None,
+        },
+    ]
+
+    # 1. Same-run confirmation after intervening wait_legend frames plans 決定 and passes ProduceGuard.
+    rep = produce.scout_scene(modal_view, st, deals=8, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"] == {
+        "action": "receive_legend",
+        "pick": "最高傑作",
+        "modal": legend_reward.MODAL,
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "決定"
+    el = produce._el_for_planned_tap(modal_view, rep["planned_tap"])
+    assert guard.check_tap(modal_view, el, rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Clean resume across restart via campaign_state.restore + produce_play entry gate.
+    produce.save_run(tmp_path, st)
+    resumed = produce.ProduceState(
+        run_id="20261223-090000-resumed",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+    )
+    campaign_state.restore(tmp_path, resumed, expected_id=run_id)
+    assert legend_reward.verify_pending_confirm(modal_view, resumed) is True
+    assert produce._campaign_week_matches(modal_view, "verified_legend_confirm_modal", resumed) is True
+    rep_resumed = produce.scout_scene(modal_view, resumed, deals=8, guard=guard)
+    assert rep_resumed["recommendation"]["action"] == "receive_legend"
+    assert rep_resumed["planned_tap"]["label"] == "決定"
+
+    fake_run = FakeProduceRun(
+        [modal_view],
+        args={"dry_run": "1", "resume_campaign": run_id, "idol": "葛城リーリヤ【Agitato】"},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(produce.produce_play(fake_run)) == "dry_run: matching campaign checkpoint"
+
+    # 3. Safety checks preserved: mismatched card, missing キャンセル, or non-transparent intervening screen.
+    wrong_card_payload = {
+        **modal_payload,
+        "elements": [
+            {**e, "text": "天下無双"} if e.get("text") == "最高傑作" and e["box"][1] > 0.2 else e
+            for e in modal_payload["elements"]
+        ],
+    }
+    wrong_card_view = View.parse(wrong_card_payload)
+    assert legend_reward.verify_pending_confirm(wrong_card_view, resumed) is False
+    assert produce.scout_scene(wrong_card_view, resumed, deals=8, guard=guard)["planned_tap"] is None
+
+    no_cancel_view = View.parse({
+        **modal_payload,
+        "elements": [e for e in modal_payload["elements"] if e.get("text") != "キャンセル"],
+    })
+    assert legend_reward.verify_pending_confirm(no_cancel_view, resumed) is False
+    assert produce.scout_scene(no_cancel_view, resumed, deals=8, guard=guard)["planned_tap"] is None
+
+    broken_st = produce.ProduceState.from_dict(resumed.to_dict())
+    broken_st.prior_history = list(resumed.prior_history) + [
+        {"week": 10, "screen": "week_schedule", "dry_run": False, "planned_tap": None}
+    ]
+    assert legend_reward.verify_pending_confirm(modal_view, broken_st) is False
+    assert produce.scout_scene(modal_view, broken_st, deals=8, guard=guard)["planned_tap"] is None
+
+
+
 
