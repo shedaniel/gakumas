@@ -91,6 +91,14 @@ def confirmed_visit(state):
     return False
 
 
+def _executed_actions(state):
+    """Return history entries whose planned tap actually executed (excluding pre-tap stop events)."""
+    return [
+        e for e in (*state.prior_history, *state.history)
+        if e.get("planned_tap") and not e.get("reason")
+    ]
+
+
 def automatic_preview(state):
     """Retained selection with linked receipt and matching level on the original slot."""
     name = state.tokubetsu_target_card
@@ -98,7 +106,7 @@ def automatic_preview(state):
         return False
     if state.tokubetsu_selected_slot != state.custom_card_slots[name]:
         return False
-    actions = [e for e in (*state.prior_history, *state.history) if e.get("planned_tap")]
+    actions = _executed_actions(state)
     if len(actions) < 3:
         return False
     paid, ack, opened = actions[-3:]
@@ -1212,7 +1220,7 @@ def collect(view, state):
     report = {"screen":"consult", "screen_info":{"cues":[SUCCESS_SUFFIX], "summary":SUCCESS_SUFFIX},
               "parsed":{}, "planned_tap":None}
     wait = lambda: p._training_wait(report, "await exact training completion")
-    actions = [e for e in (*state.prior_history, *state.history) if e.get("planned_tap")]
+    actions = _executed_actions(state)
     if (not actions or not confirmed_visit(state) or view.dialog or not state.campaign_origin
             or present(view) or p.inspect_produce_screen(view).danger.dangerous):
         return wait()

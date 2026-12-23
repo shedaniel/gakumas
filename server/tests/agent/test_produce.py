@@ -15617,3 +15617,226 @@ def test_training_confirmed_visit_allows_skip_confirm_modal_and_resumes_modal(tm
         exec_el = training_debit.verify(v2, resumed, step, fake_frame)
     assert exec_el is not None and exec_el.text == "実行する"
 
+
+def test_training_lv1_lv2_lv3_repeated_customize_does_not_false_loop_but_stuck_stops():
+    """Run #6 W9 regression: customizing the same card Lv1 -> Lv2 -> Lv3 repeats
+    (実行する -> 実行する -> <card>をカスタマイズしました) 3 times while advancing P-points
+    and pick_counts, so it must NOT trip the 3-step loop detector; a truly stuck loop
+    with unchanging P-points/pick_counts must still trip safely."""
+    st = produce.ProduceState(
+        run_id="20261223-lv123-loop",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        p_points=235,
+        deck=["トークタイム+"],
+    )
+    recent_strict: list[tuple[str, tuple[str, ...], str, tuple[int, int]]] = []
+    recent_coarse: list[tuple[str, str, tuple[int, int]]] = []
+
+    def _record(cues: tuple[str, ...], label: str, pt: tuple[int, int], rec: dict) -> str | None:
+        tag = produce._consult_training_progress_tag(rec, st)
+        assert tag is not None
+        label_clean = produce._clean(label)
+        recent_strict.append(("consult", (*cues, f"training:{tag}"), label_clean, pt))
+        recent_coarse.append(("consult", f"{label_clean}@{tag}", pt))
+        return produce._detect_action_loop(recent_strict, recent_coarse)
+
+    # 3 consecutive Lv1 -> Lv2 -> Lv3 cycles (235P -> 195P -> 155P -> 85P).
+    cycles = [
+        (235, 195, 40, "パラメータ+ Lv1", [1, 0, 0]),
+        (195, 155, 40, "パラメータ+ Lv2", [2, 0, 0]),
+        (155, 85, 70, "パラメータ+ Lv3", [3, 0, 0]),
+    ]
+    for before_p, after_p, cost, step_label, picks in cycles:
+        st.p_points = before_p
+        variant = {"source": "master", "picks": [step_label], "pick_counts": picks}
+        assert _record(
+            ("特別指導",), "実行する", (14, 17),
+            {"best": {"kind": "tap_customize_confirm", "target": "トークタイム+", "option": "パラメータ+",
+                      "step_label": step_label, "cost": cost, "variant": variant}},
+        ) is None
+        assert _record(
+            ("特別指導",), "実行する", (14, 18),
+            {"best": {"kind": "confirm_customize", "target": "トークタイム+", "option": "パラメータ+",
+                      "cost": cost, "variant": variant}},
+        ) is None
+        st.p_points = after_p
+        st.custom_receipts["トークタイム+"] = {"variant": variant, "slot": [2, 6], "copies": 1}
+        assert _record(
+            ("をカスタマイズしました",), "トークタイム+をカスタマイズしました", (10, 15),
+            {"best": {"kind": "ack_custom_receipt", "target": "トークタイム+", "cost": cost, "balance": after_p}},
+        ) is None
+
+    # Truly stuck 1-step loop on ack_custom_receipt (no state change) must still stop on 4th repeat.
+    stuck_strict: list[tuple[str, tuple[str, ...], str, tuple[int, int]]] = []
+    stuck_coarse: list[tuple[str, str, tuple[int, int]]] = []
+    ack_rec = {"best": {"kind": "ack_custom_receipt", "target": "トークタイム+", "cost": 70, "balance": 85}}
+    for i in range(4):
+        tag = produce._consult_training_progress_tag(ack_rec, st)
+        assert tag is not None
+        lbl = produce._clean("トークタイム+をカスタマイズしました")
+        stuck_strict.append(("consult", ("をカスタマイズしました", f"training:{tag}"), lbl, (10, 15)))
+        stuck_coarse.append(("consult", f"{lbl}@{tag}", (10, 15)))
+        loop = produce._detect_action_loop(stuck_strict, stuck_coarse)
+        assert loop == ("1-step" if i == 3 else None)
+
+    # Truly stuck 3-step loop (same P-points and same pick_counts repeating 3x) must still stop.
+    st.p_points = 155
+    stuck3_strict: list[tuple[str, tuple[str, ...], str, tuple[int, int]]] = []
+    stuck3_coarse: list[tuple[str, str, tuple[int, int]]] = []
+    same_variant = {"source": "master", "picks": ["パラメータ+ Lv3"], "pick_counts": [3, 0, 0]}
+    for cycle_idx in range(3):
+        for cues, lbl, pt, rec in (
+            (("特別指導",), "実行する", (14, 17),
+             {"best": {"kind": "tap_customize_confirm", "target": "トークタイム+", "option": "パラメータ+",
+                       "step_label": "パラメータ+ Lv3", "cost": 70, "variant": same_variant}}),
+            (("特別指導",), "実行する", (14, 18),
+             {"best": {"kind": "confirm_customize", "target": "トークタイム+", "option": "パラメータ+",
+                       "cost": 70, "variant": same_variant}}),
+            (("をカスタマイズしました",), "トークタイム+をカスタマイズしました", (10, 15),
+             {"best": {"kind": "ack_custom_receipt", "target": "トークタイム+", "cost": 70, "balance": 85}}),
+        ):
+            tag = produce._consult_training_progress_tag(rec, st)
+            assert tag is not None
+            lc = produce._clean(lbl)
+            stuck3_strict.append(("consult", (*cues, f"training:{tag}"), lc, pt))
+            stuck3_coarse.append(("consult", f"{lc}@{tag}", pt))
+    assert produce._detect_action_loop(stuck3_strict, stuck3_coarse) == "3-step"
+
+
+def test_training_custom_receipt_resume_after_stopped_ack_event(tmp_path):
+    """Run #6 W9 regression: resuming while parked on `トークタイム+をカスタマイズしました`
+    after a pre-tap stop on `ack_custom_receipt` (which logged `planned_tap` + `reason`)
+    must ignore the unexecuted stop event, verify the receipt against the preceding
+    `confirm_customize`, and plan tapping the receipt overlay cleanly."""
+    from gk.agent import campaign_state, produce_guard, training_debit
+
+    run_id = "20261223-081438-synthetic-receipt-resume"
+    lv3_variant = {
+        "effects": [{"kind": "value", "line": "パラメータ+38", "to": "パラメータ+68"}],
+        "source": "master",
+        "picks": ["パラメータ+ Lv3"],
+        "pick_counts": [3, 0, 0],
+    }
+    st = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        stamina=45,
+        max_stamina=45,
+        p_points=85,
+        stats={"vo": 482, "da": 596, "vi": 799},
+        deck=["アドリブ", "トークタイム+", "スポットライト+"],
+        items=["包まれるやさしさ"],
+        drinks=["フレッシュビネガー"],
+        custom_cards={"トークタイム+": lv3_variant},
+        custom_card_slots={"トークタイム+": [2, 6]},
+        custom_receipts={"トークタイム+": {"variant": lv3_variant, "slot": [2, 6], "copies": 1}},
+        tokubetsu_customize_count=2,
+        status="stopped",
+    )
+    st.campaign_origin = run_id
+    st.history = [
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "p_points": 235,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8427]},
+        },
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "p_points": 235,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特別指導", "point": [0.5009, 0.7818]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 155,
+            "recommendation": {"best": {
+                "kind": "tap_customize_confirm",
+                "target": "トークタイム+",
+                "option": "パラメータ+",
+                "step_label": "パラメータ+ Lv3",
+                "cost": 70,
+                "variant": lv3_variant,
+                "automatic_preview": True,
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.68985, 0.8469]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 155,
+            "recommendation": {"best": {
+                "kind": "confirm_customize",
+                "target": "トークタイム+",
+                "option": "パラメータ+",
+                "cost": 70,
+                "variant": lv3_variant,
+                "automatic_preview": True,
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.6972, 0.90625]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 85,
+            "recommendation": {"best": {
+                "kind": "ack_custom_receipt",
+                "target": "トークタイム+",
+                "cost": 70,
+                "balance": 85,
+                "reason": "training completed",
+            }},
+            "planned_tap": {"label": "トークタイム+をカスタマイズしました", "point": [0.49445, 0.7724]},
+            "reason": "Repeated 3-step sequence ending at 「トークタイム+をカスタマイズしました」",
+        },
+    ]
+    produce.save_run(tmp_path, st)
+
+    receipt_view = View.parse({
+        "ts": 100.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "特別指導", "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基準 300", "state": "secondary"},
+            {"kind": "button", "box": [0.6667, 0.6281, 0.2741, 0.0708], "text": "集中追加", "state": "secondary"},
+            {"kind": "text", "box": [0.45, 0.0385, 0.15, 0.0292], "text": "45/45"},
+            {"kind": "text", "box": [0.5074, 0.0698, 0.1056, 0.0344], "text": "155"},
+            {"kind": "text", "box": [0.1685, 0.7583, 0.65, 0.026], "text": "トークタイム+をカスタマイズしました"},
+            {"kind": "tile", "box": [0.3407, 0.4177, 0.3204, 0.2031], "class": "card", "text": "トークタイム"},
+        ],
+    })
+    assert training_debit.success(receipt_view) is True
+
+    resumed = produce.ProduceState(run_id="20261223-082000-resumed", dry_run=False)
+    campaign_state.restore(tmp_path, resumed, expected_id=run_id)
+    report = training_debit.collect(receipt_view, resumed)
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "トークタイム+をカスタマイズしました"
+    assert report["recommendation"]["best"]["kind"] == "ack_custom_receipt"
+    assert report["recommendation"]["best"]["target"] == "トークタイム+"
+    assert report["recommendation"]["best"]["balance"] == 85
+    assert resumed.p_points == 85
+
+    guard = produce_guard.ProduceGuard()
+    el = produce._el_for_planned_tap(receipt_view, report["planned_tap"])
+    assert guard.check_tap(receipt_view, el, report["planned_tap"]["reason"])["decision"] == "allow"
+
+

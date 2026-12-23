@@ -12542,6 +12542,29 @@ def _benign_repeat_grace(
     return loop_kind, True, False
 
 
+def _consult_training_progress_tag(rec: Mapping[str, Any], state: ProduceState) -> str | None:
+    """Return a state-progress tag for 特別指導 customization steps so Lv1→Lv2→Lv3 doesn't trip loop detection."""
+    best = rec.get("best") if isinstance(rec, Mapping) else None
+    if not isinstance(best, Mapping):
+        return None
+    bkind = str(best.get("kind") or "")
+    if bkind not in ("select_custom_option", "tap_customize_confirm", "confirm_customize", "ack_custom_receipt"):
+        return None
+    target = str(best.get("target") or state.tokubetsu_target_card or "")
+    p_val = best.get("balance") if bkind == "ack_custom_receipt" and isinstance(best.get("balance"), int) else state.p_points
+    variant = best.get("variant") if isinstance(best.get("variant"), Mapping) else None
+    if variant is None and bkind == "ack_custom_receipt" and target:
+        receipt = state.custom_receipts.get(target)
+        if isinstance(receipt, Mapping) and isinstance(receipt.get("variant"), Mapping):
+            variant = receipt["variant"]
+    picks = variant.get("pick_counts") if isinstance(variant, Mapping) else None
+    if isinstance(picks, (list, tuple)) and picks:
+        prog = ",".join(str(x) for x in picks)
+    else:
+        prog = str(best.get("step_label") or best.get("option") or "")
+    return f"{bkind}:p{p_val}:{target}:{prog}"
+
+
 def _detect_action_loop(
     recent_strict: Sequence[tuple[str, tuple[str, ...], str, tuple[int, int]]],
     recent_coarse: Sequence[tuple[str, str, tuple[int, int]]],
@@ -13144,7 +13167,7 @@ def _restore_training_menu(data_dir, state, source, views):
         and parse_consult_screen(views[0]).p_points == parse_consult_screen(views[1]).p_points
     ):
         _reconcile_unreceipted_training_after_reopen(data_dir, state, views[1])
-    actions = [e for e in state.prior_history if e.get("planned_tap")]
+    actions = [e for e in state.prior_history if e.get("planned_tap") and not e.get("reason")]
     if 0 <= state.tokubetsu_customize_count <= TOKUBETSU_MAX_PER_VISIT:
         remaining = TOKUBETSU_MAX_PER_VISIT - state.tokubetsu_customize_count
         if all(
@@ -15370,6 +15393,9 @@ async def produce_play(r: Run) -> str:
                         dlg_tag = _event_dialogue_progress_tag(v)
                         cues = (*cues, f"dlg:{dlg_tag}")
                         coarse_label = f"{label_clean}@{dlg_tag}"
+                    elif screen == "consult" and (training_tag := _consult_training_progress_tag(rec, state)):
+                        cues = (*cues, f"training:{training_tag}")
+                        coarse_label = f"{label_clean}@{training_tag}"
                     else:
                         coarse_label = label_clean
                     recent_strict_actions.append((screen, cues, label_clean, coarse_pt))
