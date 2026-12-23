@@ -2447,16 +2447,52 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         rx = max(4, int(round(0.015 * fw)))
         ry = max(4, int(round(0.010 * fh)))
         checked: list[bool] = []
+        fully_clipped: list[bool] = []
         for row in overflow_rows:
             cx = int(round(row.point[0] * fw))
             cy = int(round(row.point[1] * fh))
-            patch = frame[max(0, cy - ry):min(fh, cy + ry), max(0, cx - rx):min(fw, cx + rx)]
+            y0, y1 = max(0, cy - ry), min(fh, cy + ry)
+            x0, x1 = max(0, cx - rx), min(fw, cx + rx)
+            patch = frame[y0:y1, x0:x1]
             if patch.size == 0:
                 checked.append(row.selected)
+                fully_clipped.append(False)
                 continue
             b_ch, g_ch, r_ch = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
-            orange_frac = float(np.mean((r_ch > 200) & (g_ch > 70) & (g_ch < 190) & (b_ch < 80)))
+            white_row = np.all((r_ch >= 245) & (g_ch >= 245) & (b_ch >= 245), axis=1)
+            vis_end = len(white_row)
+            while vis_end > 0 and white_row[vis_end - 1]:
+                vis_end -= 1
+            is_clipped = vis_end < len(white_row) and (len(white_row) - vis_end) >= 2
+            fully_clipped.append(is_clipped and vis_end == 0)
+            if is_clipped and vis_end > 0:
+                # Row is scroll-clipped at the bottom modal margin: sample the
+                # visible in-viewport sliver (extending slightly upward in case
+                # the clipped tile box shifted cy below the viewport edge).
+                vis_y1 = y0 + vis_end
+                vis_y0 = max(0, min(y0, vis_y1 - ry))
+                vis_patch = frame[vis_y0:vis_y1, x0:x1]
+                vb, vg, vr = vis_patch[:, :, 0], vis_patch[:, :, 1], vis_patch[:, :, 2]
+                orange_frac = float(np.mean((vr > 200) & (vg > 70) & (vg < 190) & (vb < 80)))
+            else:
+                orange_frac = float(np.mean((r_ch > 200) & (g_ch > 70) & (g_ch < 190) & (b_ch < 80)))
             checked.append(orange_frac >= 0.25)
+        # If the bottom row's checkbox is completely clipped below the scroll
+        # viewport (vis_end == 0) while all other rows are unclipped and verified,
+        # `あと0個選択` + primary `残す` guarantees `limit` of `limit + 1` rows
+        # are checked, so `limit - 1` checked unclipped rows implies the clipped
+        # bottom row is the remaining checked row.
+        if (
+            dp.remaining_select == 0
+            and dp.confirm_el is not None
+            and dp.confirm_el.state == "primary"
+            and len(checked) == limit + 1
+            and fully_clipped[-1]
+            and not any(fully_clipped[:-1])
+            and not checked[-1]
+            and sum(checked[:-1]) == limit - 1
+        ):
+            checked[-1] = True
         if dp.remaining_select in (None, limit - sum(checked)):
             for row, is_checked in zip(overflow_rows, checked):
                 row.selected = is_checked
@@ -2473,7 +2509,11 @@ def _fold_overflow_effect(text: str) -> str:
     )
 
 
-def _resolve_overflow_names(overflow_rows: list[OverflowDrinkRow]) -> None:
+def _resolve_overflow_names(
+    overflow_rows: list[OverflowDrinkRow],
+    *,
+    held_drinks: Sequence[str] | None = None,
+) -> None:
     """Only a unique effect match can supply a missing drink identity."""
     effects: dict[str, set[str]] = {}
     folded_effects: dict[str, set[str]] = {}
@@ -2486,14 +2526,43 @@ def _resolve_overflow_names(overflow_rows: list[OverflowDrinkRow]) -> None:
             folded_key = _fold_overflow_effect(source)
             if folded_key:
                 folded_effects.setdefault(folded_key, set()).add(canon)
+    effect_verified: list[bool] = []
     for row in overflow_rows:
         matches = effects.get(_clean(row.text), set())
         if len(matches) != 1:
             matches = folded_effects.get(_fold_overflow_effect(row.text), set())
         if len(matches) == 1:
             row.drink_name, = matches
-        elif row.drink_name:
-            row.drink_name = resolve.rules_canonical("drink", row.drink_name) or row.drink_name
+            effect_verified.append(True)
+        else:
+            if row.drink_name:
+                row.drink_name = resolve.rules_canonical("drink", row.drink_name) or row.drink_name
+            effect_verified.append(False)
+
+    # Reconcile a single scroll-clipped, textless (tile-only) held row against
+    # the tracked held inventory when all other held rows have observed effect
+    # text and form a strict sub-multiset of `held_drinks`.
+    if held_drinks:
+        from collections import Counter
+        held_indices = [i for i, r in enumerate(overflow_rows) if r.section == "held"]
+        tracked = [resolve.rules_canonical("drink", d) or d for d in held_drinks if d]
+        if len(held_indices) == len(tracked):
+            textless = [
+                i for i in held_indices
+                if not effect_verified[i]
+                and _clean(overflow_rows[i].text) in ("", _clean(overflow_rows[i].drink_name or ""))
+            ]
+            if len(textless) == 1:
+                other_names = [
+                    overflow_rows[i].drink_name
+                    for i in held_indices
+                    if i != textless[0] and overflow_rows[i].drink_name
+                ]
+                if len(other_names) == len(held_indices) - 1 and not (Counter(other_names) - Counter(tracked)):
+                    rem = Counter(tracked) - Counter(other_names)
+                    if sum(rem.values()) == 1:
+                        missing, = rem.elements()
+                        overflow_rows[textless[0]].drink_name = missing
 
 
 def _custom_option_from_rust(v: View, raw: Mapping[str, Any]) -> CustomOptionRow:
@@ -7311,6 +7380,8 @@ def _overflow_plan(dp, st, deals, result):
 
     rows = dp.overflow_rows
     _resolve_overflow_names(rows)
+    raw_names = [r.drink_name for r in rows]
+    _resolve_overflow_names(rows, held_drinks=st.drinks)
     result["parsed"] = dp.to_dict()
     if not (st.terminal_version or st.pending_drink_replace or all(r.drink_name for r in rows)):
         return None
@@ -7368,10 +7439,15 @@ def _overflow_plan(dp, st, deals, result):
     if not change:
         change = next((r for r in rows if not r.selected and remaining[r.drink_name]), None)
     if change:
+        tap_label = (
+            raw_names[change.index]
+            if 0 <= change.index < len(raw_names) and raw_names[change.index]
+            else change.drink_name
+        )
         result["recommendation"] = dict(action="select_overflow_drink", pick=change.drink_name,
                                         row_index=change.index, resulting_drinks=desired,
                                         remaining_select=dp.remaining_select, deselect=change.selected)
-        result["planned_tap"] = dict(label=change.drink_name, point=list(change.point), overflow_row=change.index,
+        result["planned_tap"] = dict(label=tap_label, point=list(change.point), overflow_row=change.index,
                                      reason="toggle P-drink overflow row for ranked inventory")
     elif len(selected) == limit and dp.confirm_el and dp.confirm_el.state == "primary":
         result["recommendation"] = dict(action="confirm_overflow", pick=None, selected_count=limit,

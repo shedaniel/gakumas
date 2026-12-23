@@ -12589,6 +12589,175 @@ def test_overflow_drink_w13_step214_clipped_bottom_row_tile_checkbox_anchor(tmp_
     assert produce._anchored_tap(v210, rep210["planned_tap"]) is True
 
 
+def test_overflow_drink_w14_step40_scroll_clipped_checkbox_and_held_reconcile(tmp_path: Path, monkeypatch):
+    """Run #5 W14 Step 40 `Pドリンク所持上限` (`drink_pick`):
+    Row 3 (`烏龍茶`) is scroll-clipped at `y_px=799` (white modal margin below):
+    - Its tile box `[0.0852, 0.8021, 0.1167, 0.0708]` has midline `cy=804` (5px below the
+      scroll clip edge), so a symmetric `[cy-10:cy+10]` patch is 75% white margin and drops
+      below 0.25 orange even though the checkbox sliver (`y_px=791..798`) is solid orange.
+    - Its clipped bottle icon is misread as `ブーストエキス` with no OCR effect text, while
+      Rows 1 & 2 are effect-verified as `特製ハツボシエキス` and `st.drinks` tracks `烏龍茶`.
+    Verify:
+    1. Trimming trailing solid-white margin rows detects Row 3's orange sliver, reconciles Row 3
+       to `烏龍茶`, and plans `confirm_overflow` (`残す`) passing `_anchored_tap` and `ProduceGuard`.
+    2. Wrong selection (Row 0 received checked, Row 2 held unchecked) is NOT blindly confirmed;
+       it toggles Row 0 off instead.
+    3. Completely clipped bottom checkbox (`vis_end == 0`) with `あと0個選択` + primary `残す` and
+       rows 0..2 verified `[False, True, True]` infers Row 3 checked via pigeonhole.
+    4. Partially visible UNCHECKED bottom sliver (`vis_end > 0`, grey) is NOT overridden.
+    """
+    import cv2
+    import numpy as np
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _scene() -> produce.View:
+        return _view(
+            _el("button", "Pドリンク所持上限", 0.037, 0.0625, 0.7667, 0.049, state="dim"),
+            _el("button", "五", 0.0926, 0.5021, 0.1, 0.0563, state="secondary"),
+            _el("button", "残す", 0.3259, 0.8771, 0.35, 0.0583, state="primary"),
+            _el("text", "Ｐドリンク所持数が上限に達しています。", 0.0667, 0.1375, 0.6074, 0.025),
+            _el("text", "保持しておくドリンクを選んでください。", 0.0704, 0.1656, 0.6167, 0.025),
+            _el("text", "受け取ったドリンク", 0.0815, 0.2333, 0.3907, 0.0271),
+            _el("text", "ランダムな強化済みスキルカード", 0.2296, 0.3031, 0.4981, 0.0208),
+            _el("text", "(SSR）を、手札に生成", 0.2444, 0.3302, 0.4222, 0.024),
+            _el("text", "手持ちのドリンク", 0.0815, 0.401, 0.3481, 0.0281),
+            _el("text", "次に使用するアクティブスキル", 0.2241, 0.4615, 0.5426, 0.024),
+            _el("text", "カードの効果をもう1回発動（1回・", 0.2204, 0.4885, 0.5444, 0.025),
+            _el("text", "1ターン)", 0.2222, 0.5167, 0.1463, 0.025),
+            _el("text", "固定体力消費2", 0.2907, 0.5458, 0.2315, 0.024),
+            _el("text", "消費体力増加1ターン", 0.2926, 0.574, 0.3222, 0.024),
+            _el("text", "次に使用する", 0.2259, 0.6302, 0.2222, 0.024),
+            _el("text", "Aァクティブスキル", 0.4259, 0.6292, 0.3407, 0.024),
+            _el("text", "カードの効果をもう1回発動（1回・", 0.2222, 0.6583, 0.5444, 0.024),
+            _el("text", "1ターン)", 0.2222, 0.6844, 0.1463, 0.0271),
+            _el("text", "固定体力消費2", 0.2907, 0.7146, 0.2296, 0.024),
+            _el("text", "消費体力増加1ターン", 0.2907, 0.7406, 0.3278, 0.0271),
+            _el("text", "あと0個選択", 0.4074, 0.9333, 0.187, 0.024),
+            produce.El("tile", (0.0833, 0.2958, 0.1185, 0.0656), "初星スペシャル青汁", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.4969, 0.1167, 0.0667), "特製ハツボシエキス", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.6656, 0.1167, 0.0667), "特製ハツボシエキス", "", False, "drink"),
+            produce.El("tile", (0.0852, 0.8021, 0.1167, 0.0708), "ブーストエキス", "", False, "drink"),
+            produce.El("tile", (0.0537, 0.9073, 0.0926, 0.0542), "特製ハツボシエキス", "", False, "drink"),
+            produce.El("tile", (0.1667, 0.9083, 0.0926, 0.0521), "特製ハツボシエキス", "", False, "drink"),
+            ts=440.0,
+        )
+
+    def _frame(checked_rows: tuple[int, ...], *, clip_y: int = 799) -> np.ndarray:
+        # Cream row background above `clip_y`, pure white modal margin at/below `clip_y`.
+        img = np.full((960, 540, 3), (206, 243, 255), dtype=np.uint8)
+        cx = int(round(0.87 * 540))
+        box_tops = {0: 305, 1: 499, 2: 661, 3: 791}
+        for idx in checked_rows:
+            top = box_tops[idx]
+            cv2.rectangle(img, (cx - 10, top), (cx + 10, top + 20), (20, 120, 253), -1)
+        img[clip_y:, :] = (255, 255, 255)
+        return img
+
+    def _state() -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="t-w14-overflow-step40",
+            idol="i_card-kllj-3-000",
+            plan="ロジック",
+            week=14,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=45,
+            max_stamina=45,
+            p_points=380,
+            stats={"vo": 525, "da": 818, "vi": 942},
+            drinks=["特製ハツボシエキス", "特製ハツボシエキス", "烏龍茶"],
+            deck=["もう怖くないから+", "みんな大好き+", "星屑センセーション", "キラメキ+"],
+        )
+
+    desired = ["特製ハツボシエキス", "特製ハツボシエキス", "烏龍茶"]
+    seen_held: list[list[str]] = []
+
+    def _fake_rank(cfg, new_names, **kw):
+        seen_held.append(list(cfg["drinks"]))
+        return [SimpleNamespace(resulting_drinks=list(desired))]
+
+    monkeypatch.setattr(produce.produce_pick, "rank_drink_picks", _fake_rank)
+    guard = ProduceGuard()
+
+    # 1. Exact W14 Step 40: rows 1, 2, 3 checked (row 3 clipped at y=799) -> confirms `残す`.
+    v40 = _scene()
+    f40 = _frame((1, 2, 3), clip_y=799)
+
+    async def _get_f40():
+        return f40
+
+    r40 = SimpleNamespace(
+        frame=_get_f40,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep = asyncio.run(produce._scout_live_scene(r40, v40, _state(), 2, guard))
+    assert rep["screen"] == "drink_pick"
+    rows = rep["parsed"]["overflow_rows"]
+    assert [r["selected"] for r in rows] == [False, True, True, True]
+    assert [r["drink_name"] for r in rows] == [
+        "初星スペシャル青汁",
+        "特製ハツボシエキス",
+        "特製ハツボシエキス",
+        "烏龍茶",
+    ]
+    assert seen_held[-1] == ["特製ハツボシエキス", "特製ハツボシエキス", "烏龍茶"]
+    assert rep["recommendation"]["action"] == "confirm_overflow"
+    assert rep["recommendation"]["resulting_drinks"] == desired
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "残す"
+    assert produce._anchored_tap(v40, rep["planned_tap"]) is True
+    assert guard.check_tap(v40, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Wrong drinks checked (received row 0 checked, held row 2 unchecked) -> toggles row 0, never confirms `残す`.
+    f_wrong = _frame((0, 1, 3), clip_y=799)
+
+    async def _get_f_wrong():
+        return f_wrong
+
+    r_wrong = SimpleNamespace(
+        frame=_get_f_wrong,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep_wrong = asyncio.run(produce._scout_live_scene(r_wrong, _scene(), _state(), 2, guard))
+    assert [r["selected"] for r in rep_wrong["parsed"]["overflow_rows"]] == [True, True, False, True]
+    assert rep_wrong["recommendation"]["action"] == "select_overflow_drink"
+    assert rep_wrong["recommendation"]["row_index"] == 0
+    assert rep_wrong["recommendation"]["deselect"] is True
+    assert rep_wrong["planned_tap"]["overflow_row"] == 0
+    assert produce._anchored_tap(v40, rep_wrong["planned_tap"]) is True
+
+    # 3. Completely clipped bottom checkbox (`clip_y=790`, vis_end == 0) with rows 0..2 verified `[False, True, True]`
+    #    + `あと0個選択` + primary `残す` -> pigeonhole verifies row 3 checked and confirms `残す`.
+    f_full_clip = _frame((1, 2), clip_y=790)
+
+    async def _get_f_full_clip():
+        return f_full_clip
+
+    r_full_clip = SimpleNamespace(
+        frame=_get_f_full_clip,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep_fc = asyncio.run(produce._scout_live_scene(r_full_clip, _scene(), _state(), 2, guard))
+    assert [r["selected"] for r in rep_fc["parsed"]["overflow_rows"]] == [False, True, True, True]
+    assert rep_fc["recommendation"]["action"] == "confirm_overflow"
+    assert rep_fc["planned_tap"]["label"] == "残す"
+
+    # 4. Partially visible UNCHECKED bottom sliver (`vis_end > 0`, no orange on row 3) with only 2 checked
+    #    -> does NOT override observed unchecked sliver; stays `wait_drink: unverified overflow selection`.
+    f_uncheck = _frame((1, 2), clip_y=799)
+
+    async def _get_f_uncheck():
+        return f_uncheck
+
+    r_uncheck = SimpleNamespace(
+        frame=_get_f_uncheck,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep_uc = asyncio.run(produce._scout_live_scene(r_uncheck, _scene(), _state(), 2, guard))
+    assert rep_uc["recommendation"] == {"action": "wait_drink", "reason": "unverified overflow selection"}
+    assert rep_uc["planned_tap"] is None
+
+
 def test_stale_delete_pick_after_confirm_delete_payment_waits_for_toast(tmp_path: Path):
     """A stale closing `delete_pick` frame 1.8s after `confirm_delete_payment` emits `wait_delete_confirm`
     (`planned_tap: None`) instead of hard-stopping with `stop_unverified_delete`; unrelated delete modals
