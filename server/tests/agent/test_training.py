@@ -2564,3 +2564,173 @@ def test_picker_option_selected_enriched_button_fallback_and_unselected_guard(mo
     assert rep_blank["planned_tap"] is None
     assert rep_blank["recommendation"]["best"]["reason"] == "training option bracket missing"
     training.clear_rank_cache()
+
+
+def _make_w17_hitokokyu_picker_view(
+    *,
+    ts: float = 1798069627.54,
+    p_points: int = 43,
+    price_left: str | None = "20",
+    mid_label: str | None = "元気追加",
+    price_mid: str | None = None,
+    price_right: str | None = "40",
+) -> View:
+    """Live Run #9 Week 17 `ひと呼吸+` post-receipt customize picker (`PP 43`, `[0, 0, 1]`).
+
+    Option 1 (`コスト値-`, 20P, affordable) has a `text` label without a button box;
+    Option 2 (`元気追加`, 70P, unaffordable at 43P) renders its price in red and 1x OCR
+    can drop the `"70"` token; Option 3 (`集中+ ?`, 40P, affordable) is auto-previewed.
+    """
+    els = [
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特别指導", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 950", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), str(p_points), "dim"),
+        El("text", (0.1167, 0.6396, 0.1593, 0.0281), "コスト値-"),
+        El("button", (0.6667, 0.6281, 0.2741, 0.0708), "集中+ ?", "primary"),
+        El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+        El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", "dim"),
+        El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+        El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+        El("text", (0.4519, 0.0406, 0.1481, 0.0281), "45/45"),
+        # Top (current) preview: ひと呼吸+ [0, 0, 1]
+        El("text", (0.2611, 0.1292, 0.1926, 0.0281), "ひと呼吸+"),
+        El("text", (0.3241, 0.1677, 0.2685, 0.0281), "好調4ターン"),
+        El("text", (0.2926, 0.199, 0.0426, 0.0219), "↓"),
+        El("text", (0.387, 0.1958, 0.1352, 0.0292), "集中+6"),
+        El("text", (0.2648, 0.226, 0.3704, 0.024), "重複不可レッスン中1回"),
+        # Bottom (auto-previewed) preview: ひと呼吸+ [0, 0, 2]
+        El("text", (0.263, 0.3615, 0.1944, 0.0281), "ひと呼吸+"),
+        El("text", (0.3852, 0.399, 0.2074, 0.0281), "好調4ターン"),
+        El("text", (0.3907, 0.4271, 0.1278, 0.0292), "集中+7"),
+        El("text", (0.2667, 0.4573, 0.3685, 0.024), "重複不可レッスン中1回"),
+        El("text", (0.3519, 0.5917, 0.2944, 0.0208), "カスタマイズメニュー"),
+        El("text", (0.1278, 0.6115, 0.1333, 0.0219), "あと1回"),
+        El("text", (0.4352, 0.6125, 0.1333, 0.0208), "あと1回"),
+        El("text", (0.7352, 0.6115, 0.1407, 0.0219), "あと2回"),
+        El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ひと呼吸", tile_class="card"),
+        El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ひと呼吸", tile_class="card"),
+    ]
+    if price_left is not None:
+        els.append(El("text", (0.1852, 0.6781, 0.0574, 0.024), price_left))
+    if mid_label is not None:
+        els.append(El("button", (0.363, 0.6281, 0.2741, 0.0708), mid_label, "primary"))
+    if price_mid is not None:
+        els.append(El("text", (0.4907, 0.6781, 0.0574, 0.024), price_mid))
+    if price_right is not None:
+        els.append(El("text", (0.7963, 0.6802, 0.0537, 0.0208), price_right))
+    return View(els, ts)
+
+
+def _make_w17_hitokokyu_state(*, p_points: int = 43) -> produce.ProduceState:
+    variant = {
+        "effects": [{"kind": "value", "line": "集中+5", "to": "集中+6"}],
+        "source": "master",
+        "picks": ["集中+ Lv1"],
+        "pick_counts": [0, 0, 1],
+    }
+    ack_event = {
+        "ts": 1798069610.0,
+        "week": 17,
+        "screen": "consult",
+        "p_points": p_points,
+        "recommendation": {
+            "best": {
+                "kind": "ack_custom_receipt",
+                "target": "ひと呼吸+",
+                "cost": 40,
+                "balance": p_points,
+            },
+        },
+        "planned_tap": {"label": "ひと呼吸+をカスタマイズしました", "point": [0.4556, 0.7724]},
+    }
+    return produce.ProduceState(
+        run_id="t-w17-hitokokyu",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=17,
+        p_points=p_points,
+        deck=["ひと呼吸+"],
+        custom_cards={"ひと呼吸+": variant},
+        custom_card_slots={"ひと呼吸+": [6, 6]},
+        custom_receipts={"ひと呼吸+": {"variant": variant, "slot": [6, 6], "copies": 1}},
+        tokubetsu_customize_count=2,
+        tokubetsu_target_card="ひと呼吸+",
+        tokubetsu_selected_slot=[6, 6],
+        history=[ack_event],
+    )
+
+
+def test_picker_allows_missing_red_price_on_unaffordable_option_and_rejects_violations(monkeypatch):
+    """Live Run #9 W17 (`ひと呼吸+`, PP 43): unaffordable `元気追加` (70P > 43P) renders its
+    price in red and 1x OCR may miss `"70"`. Allow missing price ONLY when the option label
+    is corroborated and its catalog cost strictly exceeds `st.p_points`; still fail closed on
+    missing price for any affordable option, wrong OCR price on an unaffordable option, or
+    missing/mismatched label."""
+    from gk.agent import vision
+
+    training.clear_rank_cache()
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(vision, "tile_selected", lambda _f, box, margin=0: box[0] >= 350)
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        chosen = next(s for s in steps if s["option_label"] == "集中+")
+        audit["ranked"].append({
+            "target": card_name,
+            "candidate": chosen["step_label"],
+            "mean_score": 19500.0,
+            "delta_vs_base": 420.0,
+            "cost": chosen["cost"],
+            "effects": chosen["record"]["effects"],
+        })
+        return chosen, 420.0
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    # Positive: unaffordable Option 2 (70P > 43P) with missing red price corroborates cleanly
+    # alongside text-only Option 1 (コスト値- 20P) and button Option 3 (集中+ ? 40P).
+    st = _make_w17_hitokokyu_state(p_points=43)
+    v_missing_red = _make_w17_hitokokyu_picker_view(p_points=43, price_mid=None)
+    rep = produce.scout_scene(v_missing_red, st, deals=16, training_frame=frame)
+    assert rep["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep["recommendation"]["best"]["option"] == "集中+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "実行する"
+
+    # Positive: unaffordable Option 2 with exact corroborated price ("70") still works.
+    v_exact_red = _make_w17_hitokokyu_picker_view(p_points=43, price_mid="70")
+    rep_exact = produce.scout_scene(v_exact_red, st, deals=16, training_frame=frame)
+    assert rep_exact["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_exact["planned_tap"]["label"] == "実行する"
+
+    # Negative 1: missing price on an affordable option (コスト値- 20P or 集中+ 40P at PP 43) must fail closed.
+    for bad_kwargs in (
+        {"price_left": None},
+        {"price_right": None},
+    ):
+        v_bad = _make_w17_hitokokyu_picker_view(p_points=43, **bad_kwargs)
+        rep_bad = produce.scout_scene(v_bad, st, deals=16, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["reason"] == "training price or label not corroborated"
+
+    # Negative 2: once PP >= 70 makes 元気追加 affordable, missing its price must fail closed.
+    st_rich = _make_w17_hitokokyu_state(p_points=70)
+    v_rich_missing = _make_w17_hitokokyu_picker_view(p_points=70, price_mid=None)
+    rep_rich = produce.scout_scene(v_rich_missing, st_rich, deals=16, training_frame=frame)
+    assert rep_rich["planned_tap"] is None
+    assert rep_rich["recommendation"]["best"]["reason"] == "training price or label not corroborated"
+
+    # Negative 3: wrong OCR price on an unaffordable option (e.g. "40" instead of "70") must fail closed.
+    v_wrong_price = _make_w17_hitokokyu_picker_view(p_points=43, price_mid="40")
+    rep_wrong = produce.scout_scene(v_wrong_price, st, deals=16, training_frame=frame)
+    assert rep_wrong["planned_tap"] is None
+    assert rep_wrong["recommendation"]["best"]["reason"] == "training price or label not corroborated"
+
+    # Negative 4: missing or mismatched label on an unaffordable option must fail closed.
+    for bad_label in (None, "元気+"):
+        v_bad_lbl = _make_w17_hitokokyu_picker_view(p_points=43, mid_label=bad_label, price_mid=None)
+        rep_bad_lbl = produce.scout_scene(v_bad_lbl, st, deals=16, training_frame=frame)
+        assert rep_bad_lbl["planned_tap"] is None
+        assert rep_bad_lbl["recommendation"]["best"]["reason"] == "training price or label not corroborated"
+
+    training.clear_rank_cache()

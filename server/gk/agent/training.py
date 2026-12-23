@@ -896,6 +896,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             m[1] for e in column
             if (m := re.fullmatch(r"(?:P(?:ポイント)?)?(\d+)", norm(e.text)))
         ]
+        unaffordable = st.p_points is not None and step["cost"] > st.p_points
         if not options and not values:
             # OCR can interleave the price with the two fragments of a wrapped label.
             merged = [
@@ -909,7 +910,11 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             ]
             if len(merged) == 1:
                 options, values = merged, [str(step["cost"])]
-        if not options and values == [str(step["cost"])]:
+        # Unaffordable options render their price in red and can never be purchased;
+        # 1x OCR occasionally drops the red digits, so allow missing price only when
+        # the label is corroborated and no conflicting price was read.
+        price_ok = values == [str(step["cost"])] or (unaffordable and not values)
+        if not options and price_ok:
             part_els = [
                 e for e in column
                 if e.kind == "text"
@@ -923,7 +928,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 all_labels,
             ):
                 options = [parts[0]]
-        if len(options) != 1 or values != [str(step["cost"])]:
+        if len(options) != 1 or not price_ok:
             return wait("training price or label not corroborated")
         hits[step["option_label"]] = options[0]
     from gk.agent import training_debit
