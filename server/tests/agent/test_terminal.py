@@ -2213,6 +2213,216 @@ def test_event_choice_short_label_icon_jitter_and_prior_history_resume():
     assert rep_resume["planned_tap"]["reason"] == "confirm event choice (2nd tap)"
 
 
+def test_event_choice_latin_diacritic_and_icon_prefix_jitter():
+    """Live regression (Run #8 W15 授業 step 103): Latin diacritic OCR jitter (`S` <-> `Š`)
+    and leading icon-glyph jitter (`ß` <-> `区 ` <-> ``) must converge and pass `terminal.scout`
+    without stripping Japanese kana dakuten (`が` vs `か`, `だ` vs `た`)."""
+    import asyncio
+    import time
+    from gk.agent import ocr_norm, produce
+    from gk.agent.scene import El, View
+
+    # 1. Latin diacritics fold cleanly; Japanese kana dakuten/handakuten are NEVER stripped.
+    assert ocr_norm.fold_latin_diacritics("Š極とN極が入れ替わる") == "S極とN極が入れ替わる"
+    assert ocr_norm.fold_latin_diacritics("S\u030c極とN極が入れ替わる") == "S極とN極が入れ替わる"
+    assert ocr_norm.fold_latin_diacritics("ÉÀÜÑçš") == "EAUNcs"
+    assert ocr_norm.fold_latin_diacritics("がだばぱガダバパ") == "がだばぱガダバパ"
+    assert ocr_norm.fold_latin_diacritics("が") != ocr_norm.fold_latin_diacritics("か")
+    assert ocr_norm.fold_latin_diacritics("だ") != ocr_norm.fold_latin_diacritics("た")
+    assert ocr_norm.fold_latin_diacritics("か\u3099た\u3099") == "か\u3099た\u3099"
+    assert ocr_norm.fold_latin_diacritics("ß夜も太陽が沈まない") == "ß夜も太陽が沈まない"
+
+    # 2. `_converge_choice_icon_prefix` converges Latin diacritics + icon prefixes, rejects kana dakuten diffs.
+    assert produce._converge_choice_icon_prefix("S極とN極が入れ替わる", "Š極とN極が入れ替わる") == "S極とN極が入れ替わる"
+    assert produce._converge_choice_icon_prefix("Š極とN極が入れ替わる", "S極とN極が入れ替わる") == "S極とN極が入れ替わる"
+    assert produce._converge_choice_icon_prefix("日 Š極とN極が入れ替わる", "S極とN極が入れ替わる") == "S極とN極が入れ替わる"
+    assert produce._converge_choice_icon_prefix("夜も太陽が沈まない", "ß夜も太陽が沈まない") == "夜も太陽が沈まない"
+    assert produce._converge_choice_icon_prefix("区 夜も太陽が沈まない", "ß夜も太陽が沈まない") == "夜も太陽が沈まない"
+    assert produce._converge_choice_icon_prefix("日 昼も太陽が昇らない", "昼も太陽が昇らない") == "昼も太陽が昇らない"
+    assert produce._converge_choice_icon_prefix("がを選ぶ", "かを選ぶ") is None
+    assert produce._converge_choice_icon_prefix("だを選ぶ", "たを選ぶ") is None
+
+    # 3. `terminal._event_choice_labels_equivalent` handles S<->Š and ß<->区/unseen icon prefixes symmetrically.
+    for a, b in (
+        ("S極とN極が入れ替わる", "Š極とN極が入れ替わる"),
+        ("日 Š極とN極が入れ替わる", "S極とN極が入れ替わる"),
+        ("夜も太陽が沈まない", "ß夜も太陽が沈まない"),
+        ("夜も太陽が沈まない", "区 夜も太陽が沈まない"),
+        ("区 夜も太陽が沈まない", "ß夜も太陽が沈まない"),
+        ("ß夜も太陽が沈まない", "旧夜も太陽が沈まない"),
+        ("日 昼も太陽が昇らない", "昼も太陽が昇らない"),
+    ):
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    # 4. End-to-end `terminal.scout` passes in a single Rust call when S<->Š and ß<->区 jitter post-sim.
+    def make_specs(c1: str, c2: str) -> list[dict]:
+        return [
+            {
+                "kind": "event",
+                "label": "日 昼も太陽が昇らない",
+                "stats": [200, 0, 0],
+                "add_trouble": "眠気",
+                "card_change": True,
+                "card_change_family": "parameter_buff",
+                "event_kind": "school",
+            },
+            {
+                "kind": "event",
+                "label": c1,
+                "stats": [0, 200, 0],
+                "hp": -8,
+                "add_random_card": True,
+                "card_family": "parameter_buff",
+                "event_kind": "school",
+            },
+            {
+                "kind": "event",
+                "label": c2,
+                "stats": [0, 0, 200],
+                "hp": -8,
+                "add_random_card": True,
+                "card_family": "lesson_buff",
+                "event_kind": "school",
+            },
+        ]
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        n = len(req["choices"])
+        return {
+            "best_index": 2,
+            "ranked": [
+                {
+                    "index": i,
+                    "mean_grade": 15000.0 + 300.0 * i,
+                    "delta_vs_base": 300.0 * i,
+                    "win_rate_vs_base": 0.6,
+                    "paired_se_vs_base": 50.0,
+                }
+                for i in reversed(range(n))
+            ],
+        }
+
+    async def step(text, kind="info"):
+        pass
+
+    guard = NS(classify=lambda v: NS(dangerous=False))
+
+    for pre_pair, post_pair in (
+        (("ß夜も太陽が沈まない", "S極とN極が入れ替わる"), ("区 夜も太陽が沈まない", "Š極とN極が入れ替わる")),
+        (("区 夜も太陽が沈まない", "Š極とN極が入れ替わる"), ("ß夜も太陽が沈まない", "S極とN極が入れ替わる")),
+    ):
+        rust_calls = []
+
+        def counting_terminal(*a, **kw):
+            rust_calls.append(a[2])
+            return fake_terminal(*a, **kw)
+
+        async def scout_jitter(run, view, trial, deals, gd):
+            c1, c2 = pre_pair if view.kind == "pre" else post_pair
+            await asyncio.to_thread(terminal.evaluate, trial, make_specs(c1, c2), deals)
+            return {
+                "screen": "event_choice",
+                "planned_tap": {"label": c2, "point": [0.5, 0.704], "reason": "confirm event choice (2nd tap)"},
+            }
+
+        async def read_fresh(want, what):
+            v = NS(ts=time.time() + 1.0, kind="fresh")
+            assert want(v)
+            return v
+
+        st = ProduceState(
+            "run8-w15-class",
+            terminal_version=1,
+            week=15,
+            p_points=530,
+            deck=["笑顔の基本"],
+            growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}},
+        )
+        run = NS(scene=read_fresh, step=step)
+        with (
+            patch.object(terminal, "setup_for", return_value={}),
+            patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+            patch.object(terminal._rust, "load", return_value=NS(produce_terminal=counting_terminal)),
+            patch.object(produce, "_scout_live_scene", scout_jitter),
+        ):
+            out_v, rep = asyncio.run(terminal.scout(run, NS(ts=1.0, kind="pre"), st, 8, guard))
+        assert out_v.kind == "fresh"
+        assert rep["screen"] == "event_choice"
+        assert rep["planned_tap"]["label"] == post_pair[1]
+        assert len(rust_calls) == 1
+
+    # 5. Resuming W15 授業 from prior_history[-1] with Š/ß/日 OCR drift preserves all 3 previews and confirms.
+    st_resume = ProduceState(
+        run_id="run8-w15-resume",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        known_plan="センス",
+        family="parameter_buff",
+        week=15,
+        stamina=35,
+        max_stamina=45,
+        p_points=530,
+        stats={"vo": 916, "da": 1072, "vi": 1292},
+        deck=["笑顔の基本"],
+        terminal_version=1,
+    )
+    st_resume.prior_history.append(
+        {
+            "screen": "event_choice",
+            "recommendation": {
+                "action": "preview_choice",
+                "choice_index": 2,
+                "review": {
+                    "week": 15,
+                    "plan": "センス",
+                    "labels": ["昼も太陽が昇らない", "夜も太陽が沈まない", "S極とN極が入れ替わる"],
+                    "enabled": [True, True, True],
+                    "previews": [
+                        "ボーカル上昇+200トラブルカード以外のスキルカードを選択して異なる好調関係のスキルカードにチェンジ",
+                        "ダンス上昇+200好調関係のスキルカードを選択して獲得",
+                        None,
+                    ],
+                    "expected": 2,
+                },
+            },
+        }
+    )
+    v_parked = View(
+        [
+            El("button", (0.0444, 0.0292, 0.2222, 0.0917), "授業", "secondary"),
+            El("button", (0.1778, 0.4073, 0.7444, 0.0917), "ビジュアル上昇+200 集中関係のスキルカードを選択して獲得", "secondary"),
+            El("button", (0.0741, 0.5167, 0.8519, 0.0583), "日 昼も太陽が昇らない", "secondary"),
+            El("button", (0.0741, 0.5958, 0.8519, 0.0583), "ß夜も太陽が沈まない", "secondary"),
+            El("button", (0.0556, 0.6750, 0.8889, 0.0583), "Š極とN極が入れ替わる", "primary"),
+            El("button", (0.7889, 0.9187, 0.1741, 0.0375), "早送り", "primary"),
+            El("text", (0.8944, 0.6615, 0.0463, 0.0219), "-8", ""),
+        ],
+        ts=100.0,
+    )
+    with patch.object(
+        terminal,
+        "evaluate",
+        lambda state, choices, deals: {
+            "best_index": 2,
+            "ranked": [
+                {"index": i, "mean_grade": 15000.0 + 300.0 * i, "delta_vs_base": 300.0 * i,
+                 "paired_se_vs_base": 50.0, "win_rate_vs_base": 0.6}
+                for i in reversed(range(len(choices)))
+            ],
+        },
+    ):
+        rep_resume = produce.scout_scene(v_parked, st_resume, deals=8, guard=produce.ProduceGuard())
+    assert rep_resume["screen"] == "event_choice"
+    assert rep_resume["recommendation"]["action"] == "confirm_choice"
+    assert rep_resume["recommendation"]["choice_index"] == 2
+    assert rep_resume["planned_tap"]["label"] == "Š極とN極が入れ替わる"
+    assert rep_resume["planned_tap"]["reason"] == "confirm event choice (2nd tap)"
+
+
 def test_consult_cancel_delete_pick_no_missing_campaign_comparison(monkeypatch):
     """Returning to `consult` after a cancelled `delete_pick` must re-run `terminal.shop`
     instead of stalling on `missing campaign comparison` when a card is still highlighted."""

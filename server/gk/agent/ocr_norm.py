@@ -108,6 +108,34 @@ def fold_dakuten(text: str) -> str:
     return _py_fold_dakuten(text or "")
 
 
+def fold_latin_diacritics(text: str) -> str:
+    """Fold Unicode combining diacritics on Latin letters (`Š`->`S`, `É`->`E`) without touching kana dakuten."""
+    if not text or text.isascii():
+        return text
+    out: list[str] = []
+    prev_is_latin = False
+    for ch in text:
+        if unicodedata.category(ch) == "Mn":
+            if prev_is_latin and ch not in ("\u3099", "\u309a"):
+                continue
+            out.append(ch)
+            continue
+        if ch.isascii():
+            out.append(ch)
+            prev_is_latin = ch.isalpha()
+            continue
+        decomp = unicodedata.normalize("NFD", ch)
+        if len(decomp) > 1 and decomp[0].isascii() and decomp[0].isalpha():
+            base = "".join(c for c in decomp if unicodedata.category(c) != "Mn")
+            if base:
+                out.append(base)
+                prev_is_latin = True
+                continue
+        out.append(ch)
+        prev_is_latin = False
+    return "".join(out)
+
+
 def _py_collapse_double_plus(text: str) -> str:
     return _TRAILING_DOUBLE_PLUS_RE.sub("+", text)
 

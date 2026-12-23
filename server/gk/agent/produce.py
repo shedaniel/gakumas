@@ -4096,8 +4096,9 @@ _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "�
 
 
 def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
-    """Strip circular icon glyph OCR noise (`日」`, `县`, `2`) that drifts before a shared choice label."""
-    a, b = _clean(prev_text), _clean(cur_text)
+    """Strip circular icon glyph OCR noise (`日」`, `县`, `2`) and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
+    a = ocr_norm.fold_latin_diacritics(_clean(prev_text))
+    b = ocr_norm.fold_latin_diacritics(_clean(cur_text))
     if not a or not b:
         return None
     if a == b:

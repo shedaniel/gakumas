@@ -234,7 +234,7 @@ def _strip_leading_choice_icons(text: str) -> str:
 
 
 def _event_choice_labels_equivalent(a: str, b: str) -> bool:
-    """Return True when two event_choice labels match up to leading icon-glyph OCR jitter."""
+    """Return True when two event_choice labels match up to leading icon-glyph or Latin-diacritic OCR jitter."""
     na, nb = _norm_tap_label(a), _norm_tap_label(b)
     if na == nb:
         return True
@@ -247,11 +247,15 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
         or produce._converge_choice_icon_prefix(na, nb) is not None
     ):
         return True
+    # Strip leading known icon chars BEFORE `.upper()` so `'ß'` doesn't expand to `'SS'`.
     # General 1-char leading icon-artifact tolerance (e.g. an unseen single PP-OCR
     # icon glyph prepended to a >=3-char choice label) after stripping known icon chars.
     # Genuine 1-char semantic swaps (`赤にする` vs `青にする`) and numeric changes
     # (`1位を目指す` vs `2位を目指す`, `3回挑戦する` vs `挑戦する`) still fail closed.
-    sa, sb = _strip_leading_choice_icons(na), _strip_leading_choice_icons(nb)
+    raw_a = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(a))
+    raw_b = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(b))
+    sa = _norm_tap_label(_strip_leading_choice_icons(raw_a))
+    sb = _norm_tap_label(_strip_leading_choice_icons(raw_b))
     if sa == sb and len(sa) >= 3:
         return True
     short, long_ = (sa, sb) if len(sa) < len(sb) else (sb, sa)
@@ -1129,8 +1133,8 @@ def _trial_state(state):
 
 
 def _norm_tap_label(label: str) -> str:
-    """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`) and dash variants for post-sim matching."""
-    return ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label)).upper()
+    """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`), Latin diacritics (`Š`->`S`), and dash variants."""
+    return ocr_norm.fold_latin_diacritics(ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label))).upper()
 
 
 def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None = None) -> bool:
