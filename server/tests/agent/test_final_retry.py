@@ -120,8 +120,9 @@ def test_ticket_confirmation_requires_the_same_pending_reservation(tmp_path, mon
 
 @pytest.mark.parametrize("cost", ["", "あと3回", "再挑戦チケット×2", "再挑戦チケット×10", "ジュエル50",
                                   "再挑戦チケット購入", "チケット不足", "本日あと0回無料"])
-def test_unverified_payment_has_no_action(tmp_path, cost):
-    report, _ = plan(setup(), tmp_path, ranking(cost))
+def test_unverified_payment_has_no_action(monkeypatch, tmp_path, cost):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    report, _ = plan(setup(), tmp_path, ranking(cost), ranking(cost))
     assert report["planned_tap"] is None
     assert not (tmp_path / "produce/retries").exists()
 
@@ -496,3 +497,88 @@ def test_exact_limit_opening_scan_and_leading_one_mult_ocr_allow_retry(monkeypat
     obs = retry._ranking(merged_sixth, {"character": "葛城リーリヤ", "outcome": "不合格", "stats": [754, 1090, 2655]})
     assert obs is not None and obs["rank"] == 6 and obs["score"] is None
     assert obs["rivals"] == [392082, 256296, 150109, 129523, 110534]
+
+
+def test_live_unmodalized_paid_retry_keeps_or_holds_safely_and_resumes(monkeypatch, tmp_path):
+    """Live W18 exam_ranking with `あと3回` (daily free retry already spent, no `本日あと1回無料`)
+    evaluates the final retry forecast and allows `keep_final` (`次へ`/`次`) when `retry=False`,
+    while strictly blocking `retry_final` when `retry=True` and never spending tickets/jewels.
+    Resuming a run stopped on `unverified retry button or payment` also recovers cleanly."""
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    def run6_view(badge="あと3回", next_label="次"):
+        return View([
+            El("button", (0.037, 0.4302, 0.2074, 0.1052), "3rd", "dim"),
+            El("button", (0.2444, 0.4302, 0.4259, 0.1052), "葛城リーリヤ 220,360Pt", "dim"),
+            El("button", (0.6704, 0.4302, 0.2926, 0.1052), "ログ", "dim"),
+            El("text", (0.2963, 0.5604, 0.2056, 0.0323), "春野 しおり"),
+            El("text", (0.2963, 0.599, 0.1944, 0.025), "128,814Pt"),
+            El("button", (0.037, 0.7677, 0.9407, 0.0656), "赤羽カオリ", "dim"),
+            El("button", (0.0278, 0.8615, 0.2556, 0.0448), "再挑戦", "secondary"),
+            El("button", (0.3259, 0.8562, 0.3519, 0.0583), next_label, "primary"),
+            El("text", (0.0389, 0.2281, 0.1537, 0.0656), "1st"),
+            El("text", (0.2944, 0.2229, 0.1722, 0.0333), "紫雲 清夏"),
+            El("text", (0.2944, 0.2615, 0.1981, 0.0271), "385,631Pt"),
+            El("text", (0.2963, 0.3375, 0.1704, 0.0292), "有村麻央"),
+            El("text", (0.0981, 0.3667, 0.0852, 0.026), "nd"),
+            El("text", (0.2926, 0.3729, 0.2, 0.0312), "252,086Pt"),
+            El("text", (0.0407, 0.676, 0.1519, 0.0635), "5th"),
+            El("text", (0.2944, 0.6729, 0.137, 0.0333), "篠澤広"),
+            El("text", (0.2963, 0.7135, 0.1963, 0.024), "125,804Pt"),
+            *([El("text", (0.0278, 0.8375, 0.1259, 0.026), badge)] if badge else []),
+        ], time.time())
+
+    keep_dec = lambda c, o: dict(
+        retry=False, reason="keep: lower net gain -572.5", semantics="last",
+        delta=43.3, lower_gain=-572.5, midterm_included=True, current_evaluation=16514,
+        score_is_bound=False, scenarios=[dict(ss_plus_probability=0.125, worse_probability=0.5)],
+    )
+
+    # 1. Live review (without prior ctx["keep_only"]) on あと3回 allows keep_final when retry=False.
+    monkeypatch.setattr(retry, "_evaluate", keep_dec)
+    st_keep = setup()
+    assert not st_keep.retry_context.get("keep_only")
+    report_keep, fresh_keep = plan(st_keep, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert report_keep["recommendation"]["action"] == "keep_final"
+    assert report_keep["planned_tap"]["label"] == "次へ"
+    assert report_keep["retry_review"]["payment"] is None
+    assert ProduceGuard().check_tap(fresh_keep, "次へ", "keep_final")["decision"] == "allow"
+    assert not (tmp_path / "produce/retries").exists()
+
+    # 2. Live review on あと3回 MUST hold safely when retry=True (never spend tickets/jewels).
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st_retry = setup()
+    report_retry, _ = plan(st_retry, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert report_retry["recommendation"] == {
+        "action": "stop_final_retry", "reason": "unverified retry button or payment",
+    }
+    assert report_retry["planned_tap"] is None
+    assert st_retry.retry_context is None
+    assert not (tmp_path / "produce/retries").exists()
+
+    # 3. Real Run #6 W18 step-36 parked resume (`unverified retry button or payment`) when local data exists.
+    root = CONFIG.data
+    run_id = "20261223-094213-初-legend-葛城リーリヤ_Agitato_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    if not source.exists():
+        return
+    saved = json.loads(source.read_text())
+    monkeypatch.setattr(retry, "_claim_path", lambda *_: tmp_path / "unused-claim.json")
+    st_res = produce.ProduceState.from_dict(saved)
+    st_res.campaign_parent = run_id
+    run_res = Fresh([run6_view(), run6_view()])
+    guard = ProduceGuard()
+    later = asyncio.run(review_resume.recover(run_res, root, st_res, run_id, run6_view(), guard))
+    assert st_res.retry_context is not None and st_res.retry_context.get("keep_only") is True
+    assert st_res.retry_context["passing_trace"]["score"] == 220360
+
+    monkeypatch.setattr(retry, "_evaluate", keep_dec)
+    rep_res = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh_res = asyncio.run(retry.review(run_res, root, st_res, guard, later, rep_res))
+    assert rep_res["recommendation"]["action"] == "keep_final"
+    assert rep_res["planned_tap"]["label"] == "次"
+    assert rep_res["planned_tap"]["point"] == list(next(e for e in fresh_res.elements if e.text == "次").centre)
+    assert guard.check_tap(fresh_res, "次", "keep_final")["decision"] == "allow"
+    assert not (tmp_path / "unused-claim.json").exists()

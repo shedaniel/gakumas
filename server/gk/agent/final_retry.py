@@ -428,7 +428,7 @@ async def review(r, root, state, guard, view, report):
         return hold(ctx["restriction"])
     payment = _payment(view)
     button = _control(view, modal)
-    keep_only = bool(ctx.get("keep_only") and not modal and payment is None and _unmodalized_paid_retry(view))
+    keep_only = bool(not modal and payment is None and _unmodalized_paid_retry(view))
     if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
             or not 0 <= time.time() - ctx["finished"] <= 90 or guard.classify(view).dangerous):
         return hold("stale or unsafe final result")

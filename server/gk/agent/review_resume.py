@@ -32,7 +32,11 @@ async def recover(run, root, state, source, first, guard):
         if (len(rows) >= 2 and last.get("screen") == "exam_ranking" and rows[-2].get("screen") == "lesson_or_exam"):
             if last.get("reason") == "unverified final ranking":
                 return await _passing_read(run, root, state, saved, first, guard)
-            if last.get("reason") in ("incomplete opening deck scan", "incomplete final rules"):
+            if last.get("reason") in (
+                "incomplete opening deck scan",
+                "incomplete final rules",
+                "unverified retry button or payment",
+            ):
                 return await _archived_review_read(run, root, state, saved, first, guard)
         return first
     review = last["final_retry"]
@@ -336,12 +340,24 @@ def archived_review(root, state, saved, *, allow_failed=False):
 
 async def _passing_read(run, root, state, saved, first, guard):
     passing_review(root, state, saved)
-    later = await run.scene(lambda v:v.ts > first.ts, "verify passing final and free retry", timeout=18)
+    later = await run.scene(lambda v:v.ts > first.ts, "verify passing final and retry terms", timeout=18)
+    terms: set[str] = set()
     for view in (first, later):
-        if (guard.classify(view).dangerous or not retry._control(view, False)
-                or (retry._payment(view) or {}).get("currency") != "free"
-                or not retry._ranking(view, state.retry_context)):
+        if guard.classify(view).dangerous or not retry._control(view, False):
             raise ValueError("passing result or retry terms changed")
+        payment = retry._payment(view)
+        if (payment or {}).get("currency") == "free":
+            terms.add("free")
+        elif payment is None and retry._unmodalized_paid_retry(view):
+            terms.add("keep_only")
+        else:
+            raise ValueError("passing result or retry terms changed")
+        if not retry._ranking(view, state.retry_context):
+            raise ValueError("passing result or retry terms changed")
+    if len(terms) != 1:
+        raise ValueError("passing result or retry terms changed")
+    if "keep_only" in terms:
+        state.retry_context["keep_only"] = True
     return later
 
 
