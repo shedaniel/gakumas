@@ -1891,3 +1891,146 @@ fn scratch_trigger_mask_tracks_replacement_and_unrelated_expiry() {
     assert_eq!(scratch.triggers[0].fired_this_turn, 1);
     assert_eq!(s.triggers[0].fired_this_turn, 0);
 }
+
+fn repeat_test_rules_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules")
+}
+
+#[test]
+fn repeat_next_timed_hatsuboshi_extract_expires_after_next_turn() {
+    let drinks = load_drinks(&repeat_test_rules_dir()).expect("load drinks");
+    let extract = drinks["特製ハツボシエキス"].clone();
+    let active = mk_card("strike", vec![score_eff(10)]);
+    let (mut s, mut rng) = make_state(vec![active.clone(); 6], &[1.0; 6], 30, 0, None);
+    s.set_drinks(&[extract]);
+
+    // T1: drink 特製ハツボシエキス (turns=1, active_only=true, uses=1), do NOT play an active card.
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert_eq!(s.repeat.len(), 1);
+    assert_eq!(s.repeat[0].turns, Some(1));
+    assert!(s.repeat[0].fresh);
+
+    // End T1 via Rest -> T2: still active (1回1ターン, no longer fresh).
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 2);
+    assert_eq!(s.repeat.len(), 1);
+    assert_eq!(s.repeat[0].turns, Some(1));
+    assert!(!s.repeat[0].fresh);
+
+    // Branch A: playing an active card on T2 consumes the repeat and doubles the score.
+    let mut s_t2 = s.clone();
+    let mut rng_t2 = rng.clone();
+    let strike_t2 = s_t2.hand[0];
+    step(&mut s_t2, Action::Play(strike_t2), &mut rng_t2);
+    assert_eq!(s_t2.score, 20);
+    assert!(s_t2.repeat.is_empty());
+
+    // Branch B: resting on T2 expires the entry before T3.
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 3);
+    assert!(s.repeat.is_empty(), "特製ハツボシエキス must expire at end of T2");
+
+    let strike_t3 = s.hand[0];
+    step(&mut s, Action::Play(strike_t3), &mut rng);
+    assert_eq!(s.score, 10, "expired repeat must not fire on T3");
+}
+
+#[test]
+fn repeat_next_timed_same_turn_active_play_fires_and_consumes() {
+    let drinks = load_drinks(&repeat_test_rules_dir()).expect("load drinks");
+    let extract = drinks["特製ハツボシエキス"].clone();
+    let active = mk_card("strike", vec![score_eff(10)]);
+    let (mut s, mut rng) = make_state(vec![active], &[1.0; 4], 30, 10, None);
+    s.set_drinks(&[extract]);
+
+    step(&mut s, Action::Drink(0), &mut rng);
+    assert_eq!(s.repeat.len(), 1);
+    assert!(s.repeat[0].fresh);
+
+    step(&mut s, Action::Play(0), &mut rng);
+    assert_eq!(s.score, 20, "same-turn active play must trigger RepeatNext immediately");
+    assert!(s.repeat.is_empty(), "RepeatNext must be consumed after firing");
+}
+
+#[test]
+fn repeat_next_timed_duplicate_drink_does_not_stack_charges() {
+    let drinks = load_drinks(&repeat_test_rules_dir()).expect("load drinks");
+    let extract = drinks["特製ハツボシエキス"].clone();
+    let active = mk_card("strike", vec![score_eff(10)]);
+    let (mut s, mut rng) = make_state(
+        vec![active.clone(), active.clone(), active.clone(), active.clone(), active],
+        &[1.0; 5],
+        30,
+        0,
+        None,
+    );
+    s.set_drinks(&[extract.clone(), extract]);
+
+    // Drinking 2x 特製ハツボシエキス on T1 must NOT bank 2 charges.
+    step(&mut s, Action::Drink(0), &mut rng);
+    step(&mut s, Action::Drink(1), &mut rng);
+    assert_eq!(s.repeat.len(), 1);
+    assert_eq!(s.repeat[0].uses, 1);
+    assert_eq!(s.repeat[0].turns, Some(1));
+    assert!(s.repeat[0].fresh);
+
+    // Carry into T2 via Rest.
+    step(&mut s, Action::Rest, &mut rng);
+    assert_eq!(s.turn, 2);
+    assert_eq!(s.repeat.len(), 1);
+    assert!(!s.repeat[0].fresh);
+
+    // Play two active cards on T2: only the first repeats (20 + 10 = 30, not 40).
+    s.plays_left = 2;
+    let first = s.hand[0];
+    apply(&mut s, Action::Play(first), &mut rng);
+    assert_eq!(s.score, 20);
+    assert!(s.repeat.is_empty());
+
+    let second = s.hand[0];
+    apply(&mut s, Action::Play(second), &mut rng);
+    assert_eq!(s.score, 30);
+}
+
+#[test]
+fn repeat_next_untimed_persists_across_turns_until_consumed() {
+    let active = mk_card("strike", vec![score_eff(10)]);
+    let (mut s, mut rng) = make_state(
+        vec![active.clone(), active.clone(), active.clone(), active],
+        &[1.0; 6],
+        30,
+        0,
+        None,
+    );
+
+    // 国民的アイドル+ style untimed RepeatNext (turns: None).
+    apply_effects(
+        &mut s,
+        &[Effect::RepeatNext {
+            n: 1,
+            active_only: false,
+            uses: 1,
+            turns: None,
+        }],
+        &mut rng,
+        None,
+        0,
+    );
+    assert_eq!(s.repeat.len(), 1);
+    assert_eq!(s.repeat[0].turns, None);
+    assert!(!s.repeat[0].fresh);
+
+    // Persists across T1 -> T2 -> T3 -> T4.
+    for expected_turn in 2..=4 {
+        step(&mut s, Action::Rest, &mut rng);
+        assert_eq!(s.turn, expected_turn);
+        assert_eq!(s.repeat.len(), 1);
+        assert_eq!(s.repeat[0].turns, None);
+    }
+
+    // Consumed when a card is finally played on T4.
+    let card = s.hand[0];
+    step(&mut s, Action::Play(card), &mut rng);
+    assert_eq!(s.score, 20);
+    assert!(s.repeat.is_empty());
+}

@@ -3123,9 +3123,10 @@ fn intra_turn_state_key(s: &State) -> (u64, u64) {
             &mut h1,
             &mut h2,
             ((rep.n as u32 as u64) << 32)
-                | ((rep.uses as u16 as u64) << 16)
-                | ((rep.turns.unwrap_or(-1) as u16 as u64) << 1)
-                | (rep.active_only as u64),
+                ^ ((rep.uses as u32 as u64) << 16)
+                ^ ((rep.turns.unwrap_or(-1) as u32 as u64) << 2)
+                ^ ((rep.fresh as u64) << 1)
+                ^ (rep.active_only as u64),
         );
     }
 

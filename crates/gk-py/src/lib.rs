@@ -958,11 +958,12 @@ fn build_state_from_snapshot(
     s.debuff_immune = snap.debuff_immune;
     s.debuff_order = SmallVec::from_vec(snap.debuff_order);
 
-    // Parse Python `s.fresh` entries: "good" / "perfect" / "impression", tbuff names, "no_tag:<t>", "pct:<key>:<idx>".
+    // Parse Python `s.fresh` entries: "good" / "perfect" / "impression", tbuff names, "no_tag:<t>", "pct:<key>:<idx>", "repeat:<idx>".
     s.fresh_res = 0;
     s.fresh_tbuff = 0;
     s.fresh_no_tag.clear();
     let mut fresh_pct: HashSet<(String, usize)> = HashSet::new();
+    let mut fresh_repeat: HashSet<usize> = HashSet::new();
     for f in &snap.fresh {
         match f.as_str() {
             "good" => s.fresh_res |= FRESH_GOOD,
@@ -974,6 +975,10 @@ fn build_state_from_snapshot(
                         if let Ok(idx) = idx_str.parse::<usize>() {
                             fresh_pct.insert((key.to_string(), idx));
                         }
+                    }
+                } else if let Some(idx_str) = other.strip_prefix("repeat:") {
+                    if let Ok(idx) = idx_str.parse::<usize>() {
+                        fresh_repeat.insert(idx);
                     }
                 } else if let Some(tb) = TurnBuff::from_name(other) {
                     s.fresh_tbuff |= 1u16 << (tb as usize);
@@ -1039,11 +1044,13 @@ fn build_state_from_snapshot(
     s.repeat = snap
         .repeat
         .into_iter()
-        .map(|(n, active_only, uses, turns)| RepeatEntry {
+        .enumerate()
+        .map(|(idx, (n, active_only, uses, turns))| RepeatEntry {
             n,
             active_only,
             uses,
             turns,
+            fresh: fresh_repeat.contains(&idx),
         })
         .collect();
     s.next_cost = snap.next_cost;
@@ -1213,6 +1220,11 @@ fn state_to_snapshot(lib: &BTreeMap<String, Card>, s: &State) -> StateSnapshot {
         vec.push((e.value, e.turns));
         if e.fresh {
             fresh.push(format!("pct:{name}:{idx}"));
+        }
+    }
+    for (idx, r) in s.repeat.iter().enumerate() {
+        if r.fresh {
+            fresh.push(format!("repeat:{idx}"));
         }
     }
 
@@ -2532,6 +2544,11 @@ impl PyExam {
         for (name, idx) in first_fresh {
             out.push(format!("pct:{name}:{idx}"));
         }
+        for (idx, r) in self.state.repeat.iter().enumerate() {
+            if r.fresh {
+                out.push(format!("repeat:{idx}"));
+            }
+        }
         out
     }
 
@@ -2541,6 +2558,7 @@ impl PyExam {
         self.state.fresh_tbuff = 0;
         self.state.fresh_no_tag.clear();
         let mut fresh_pct_from: HashMap<String, usize> = HashMap::new();
+        let mut fresh_repeat: HashSet<usize> = HashSet::new();
         for f in &items {
             match f.as_str() {
                 "good" => self.state.fresh_res |= FRESH_GOOD,
@@ -2556,6 +2574,10 @@ impl PyExam {
                                     .or_insert(idx);
                             }
                         }
+                    } else if let Some(idx_str) = other.strip_prefix("repeat:") {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            fresh_repeat.insert(idx);
+                        }
                     } else if let Some(tb) = TurnBuff::from_name(other) {
                         self.state.fresh_tbuff |= 1u16 << (tb as usize);
                     } else if let Some(tag) = other.strip_prefix("no_tag:") {
@@ -2570,6 +2592,9 @@ impl PyExam {
             let idx = *counts.get(&name).unwrap_or(&0);
             counts.insert(name.clone(), idx + 1);
             e.fresh = fresh_pct_from.get(&name).is_some_and(|&from| idx >= from);
+        }
+        for (idx, r) in self.state.repeat.iter_mut().enumerate() {
+            r.fresh = fresh_repeat.contains(&idx);
         }
     }
 
@@ -2614,6 +2639,7 @@ impl PyExam {
                 active_only,
                 uses,
                 turns,
+                fresh: false,
             })
             .collect();
     }

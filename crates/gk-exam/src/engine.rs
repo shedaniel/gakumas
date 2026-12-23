@@ -2334,12 +2334,28 @@ fn run_effects_inner<R: ExamRng>(
                 uses,
                 turns,
             } => {
-                s.repeat.push(RepeatEntry {
+                let entry = RepeatEntry {
                     n: *n,
                     active_only: *active_only,
                     uses: *uses,
                     turns: *turns,
-                });
+                    fresh: turns.is_some() && !s.unfresh,
+                };
+                if let Some(t) = entry.turns {
+                    if let Some(existing) = s.repeat.iter_mut().find(|r| {
+                        r.n == entry.n
+                            && r.active_only == entry.active_only
+                            && r.turns.is_some()
+                    }) {
+                        existing.uses = existing.uses.max(entry.uses);
+                        existing.turns = Some(existing.turns.unwrap_or(0).max(t));
+                        existing.fresh = existing.fresh || entry.fresh;
+                    } else {
+                        s.repeat.push(entry);
+                    }
+                } else {
+                    s.repeat.push(entry);
+                }
                 *dirty |= DIRTY_COLD;
             }
             Effect::NextCost {
@@ -2751,6 +2767,12 @@ fn start_turn_with_pool<R: ExamRng>(
         }
         *dirty |= DIRTY_PCT;
     }
+    if !s.repeat.is_empty() {
+        for r in &mut s.repeat {
+            r.fresh = false;
+        }
+        *dirty |= DIRTY_COLD;
+    }
     for t in s.triggers.counters() {
         if t.fired_this_turn != 0 {
             t.fired_this_turn = 0;
@@ -3122,6 +3144,22 @@ fn close_turn_with_pool<R: ExamRng>(
             entry.turns.is_none_or(|t| t > 0)
         });
         *dirty |= DIRTY_PCT;
+    }
+
+    if !s.repeat.is_empty() {
+        s.repeat.retain_mut(|entry| {
+            if let Some(t) = entry.turns.as_mut() {
+                if entry.fresh {
+                    entry.fresh = false;
+                } else {
+                    *t -= 1;
+                }
+                *t > 0
+            } else {
+                true
+            }
+        });
+        *dirty |= DIRTY_COLD;
     }
 
     if s.tbuff(TurnBuff::EnthusiasmExtend) == 0 {

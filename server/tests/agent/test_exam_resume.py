@@ -734,3 +734,44 @@ def test_state_snapshot_turn_advance_and_stale_fallback(tmp_path):
     assert m3.s.turn == 2 and m3.s.pct.get("add_card_impression") == ((6.0, None),)
     mark2 = json.loads((traces_dir / trace_file).read_text().splitlines()[-1])
     assert mark2["config"] == "snapshot" and mark2["replayed"] == 1
+
+
+def test_state_snapshot_round_trip_preserves_repeat_fresh():
+    """Snapshot round-trip preserves RepeatEntry.fresh (and keeps old snapshots backward-compatible)."""
+    import copy
+    import random
+    from gk.exam import sim
+
+    lib = sim.load_cards()
+    drinks = sim.load_drinks()
+    deck = [lib["止められない想い+"] for _ in range(6)]
+    rng = random.Random(0)
+    s = sim.new_state(deck, [1.0] * 5, 30, rng=rng, drinks=[drinks["特製ハツボシエキス"]])
+
+    # Drink 特製ハツボシエキス on T1 -> repeat entry is fresh=True.
+    sim.step(s, sim.DRINK_BASE + 0, rng)
+    snap = s.to_snapshot()
+    assert "repeat:0" in snap["fresh"]
+
+    # Round-trip preserves fresh=True: survives end of T1, expires at end of T2.
+    restored = sim.State.from_snapshot(snap, lib=lib)
+    assert "repeat:0" in restored.fresh
+    assert len(restored.repeat) == 1
+    sim.step(restored, sim.REST, random.Random(0))
+    assert restored.turn == 2
+    assert len(restored.repeat) == 1
+    assert "repeat:0" not in restored.fresh
+    sim.step(restored, sim.REST, random.Random(0))
+    assert restored.turn == 3
+    assert len(restored.repeat) == 0
+
+    # Backward compatibility: old snapshot without "repeat:0" in fresh loads with fresh=False
+    # and expires at the end of the current turn.
+    old_snap = copy.deepcopy(snap)
+    old_snap["fresh"] = [f for f in old_snap["fresh"] if not f.startswith("repeat:")]
+    restored_old = sim.State.from_snapshot(old_snap, lib=lib)
+    assert "repeat:0" not in restored_old.fresh
+    assert len(restored_old.repeat) == 1
+    sim.step(restored_old, sim.REST, random.Random(0))
+    assert restored_old.turn == 2
+    assert len(restored_old.repeat) == 0

@@ -282,6 +282,8 @@ pub struct RepeatEntry {
     pub active_only: bool,
     pub uses: i32,
     pub turns: Option<i32>,
+    /// True when gained during the active turn (not turn-start phase), so skipped at this turn's tick.
+    pub fresh: bool,
 }
 
 /// Scheduled delayed effect batch.
