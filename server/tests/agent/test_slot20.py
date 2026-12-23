@@ -1078,4 +1078,197 @@ def test_tile_badges_ignores_cross_row_icon_box_from_row_below():
     assert z.tile_badges(s, row2_col2_itsumo) == set()
 
 
+def test_slot_is_empty_ignores_populated_card_plus_and_noise():
+    """Run #9 regression: a populated memory slot can emit `+` / `×` from the upgraded card thumbnail on the
+    right side of the cell or alongside rank/HIF badges. Only a centered empty-slot marker with no other
+    populated-slot elements may classify the slot as empty."""
+    base = scene("step3-memory-5")
+    g = z.setup_slot_grid(base, memory=True)
+    assert g is not None
+    x0, y0, x1, y1 = g.cells[2]
+    w, h = x1 - x0, y1 - y0
+
+    # Off-center `+` on the right-hand card thumbnail alone (no other OCR text read in slot 3)
+    only_right_plus = {
+        "elements": [
+            e for e in base["elements"]
+            if not (x0 <= e["box"][0] + e["box"][2] / 2 <= x1 and y0 <= e["box"][1] + e["box"][3] / 2 <= y1)
+        ] + [
+            {"kind": "text", "box": [x1 - 0.12 * w, y0 + 0.42 * h, 0.06 * w, 0.12 * h], "text": "+"},
+        ]
+    }
+    assert z.slot_is_empty(only_right_plus, g, 2) is False
+
+    # Centered `×` noise alongside a populated rank badge `SS`
+    centered_with_badge = {
+        "elements": [
+            e for e in base["elements"]
+            if not (x0 <= e["box"][0] + e["box"][2] / 2 <= x1 and y0 <= e["box"][1] + e["box"][3] / 2 <= y1)
+        ] + [
+            {"kind": "text", "box": [x0 + 0.05 * w, y0 + 0.05 * h, 0.12 * w, 0.18 * h], "text": "SS"},
+            {"kind": "icon", "box": [x0 + 0.45 * w, y0 + 0.42 * h, 0.10 * w, 0.16 * h], "text": "×"},
+        ]
+    }
+    assert z.slot_is_empty(centered_with_badge, g, 2) is False
+
+    # Genuine empty slot (only centered `+` marker) still returns True
+    empty_s = scene("step3-memory-20-empty")
+    empty_g = z.setup_slot_grid(empty_s, memory=True)
+    assert empty_g is not None
+    assert [z.slot_is_empty(empty_s, empty_g, i) for i in range(4)] == [True, True, True, True]
+
+
+def _run9_parked_memory_picker_scene(ts: float = 1798052240.0) -> dict:
+    """Run #9 parked memory picker for slot 3 (`#115 シュプレヒコール+` already equipped, `決定` dim)."""
+    return {
+        "ts": ts,
+        "elements": [
+            {"kind": "button", "box": [0.3278, 0.2135, 0.2315, 0.026], "text": "センスのみ", "state": "secondary"},
+            {"kind": "icon", "box": [0.1148, 0.651, 0.1463, 0.099], "text": "編成詳細", "state": ""},
+            {"kind": "button", "box": [0.0741, 0.7792, 0.8519, 0.0583], "text": "本日残り3回 所持メモリー レンタル", "state": "secondary"},
+            {"kind": "button", "box": [0.1278, 0.875, 0.3537, 0.0625], "text": "メキャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5185, 0.875, 0.3556, 0.0625], "text": "決定", "state": "dim"},
+            {"kind": "text", "box": [0.0611, 0.1396, 0.3352, 0.0208], "text": "獲得可能スキルカード"},
+            {"kind": "text", "box": [0.4315, 0.1417, 0.1852, 0.025], "text": "開始時に獲得"},
+            {"kind": "text", "box": [0.2741, 0.1719, 0.3481, 0.0271], "text": "シュプレヒコール+"},
+            {"kind": "text", "box": [0.4463, 0.4, 0.1056, 0.0312], "text": "1/2"},
+            {"kind": "text", "box": [0.7944, 0.6865, 0.1574, 0.025], "text": "プラン適正"},
+        ],
+    }
+
+
+def test_write_memories_cancels_when_confirm_is_dim(tmp_path):
+    """Run #9 regression: when `write_memories` opens a slot that already has the target memory equipped
+    (`決定` is `state='dim'`), it must tap `キャンセル` cleanly instead of tapping disabled `決定`."""
+    step3 = scene("step3-memory-20-empty")
+    picker = _run9_parked_memory_picker_scene()
+
+    class DimConfirmRun:
+        def __init__(self):
+            self.current = step3
+            self.ts = 1.0
+            self.tapped_at = 0.0
+            self.taps: list[str] = []
+            self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path))
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0) -> View:
+            self.ts += 1.0
+            s = {**self.current, "ts": self.ts}
+            self.service.scene_raw = s
+            return View.parse(s)
+
+        async def step(self, text, kind="info"):
+            pass
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(el.text)
+            assert el.text != "決定", "must not tap disabled 決定 (state='dim')"
+            if el.text.startswith("memory"):
+                self.current = picker
+            elif "キャンセル" in el.text:
+                self.current = step3
+
+        async def frame(self):
+            import numpy as np
+            return np.zeros((960, 540, 3), np.uint8)
+
+    r = DimConfirmRun()
+    w = z.Writer(r, ProduceGuard(), "センス")
+    m115 = {
+        "idx": 115,
+        "plan": "センス",
+        "phase": "ProduceStart",
+        "cards": [{"name": "シュプレヒコール+", "upgraded": True, "produce": True}],
+        "abilities": [],
+    }
+    asyncio.run(w.write_memories(step3, [m115], [m115], lambda name: {"name": name}))
+    assert "決定" not in r.taps
+    assert any("キャンセル" in t for t in r.taps)
+
+
+def test_write_supports_cancels_when_confirm_is_dim(tmp_path):
+    """When `write_supports` opens a slot that already has the target support equipped (`決定` is `state='dim'`),
+    it must tap `キャンセル` cleanly instead of tapping disabled `決定`."""
+    step2 = scene("step2-support-20")
+    raw_picker = scene("support-picker")
+    dim_picker = {
+        **raw_picker,
+        "elements": [
+            {**e, "state": "dim"} if e.get("text") == "決定" else e
+            for e in raw_picker["elements"]
+        ],
+    }
+    # Make slot 1 look empty during scan so `write_supports` enters the write loop for slot 1.
+    g = z.setup_slot_grid(step2, memory=False)
+    assert g is not None
+    x0, y0, x1, y1 = g.cells[0]
+    step2_empty1 = {
+        **step2,
+        "elements": [
+            *step2["elements"],
+            {"kind": "button", "box": [(x0 + x1) / 2 - 0.02, (y0 + y1) / 2 - 0.02, 0.04, 0.04], "text": "+", "state": "secondary"},
+        ],
+    }
+
+    class DimSupportRun:
+        def __init__(self):
+            self.current = step2_empty1
+            self.ts = 1.0
+            self.tapped_at = 0.0
+            self.taps: list[str] = []
+            self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path))
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0) -> View:
+            self.ts += 1.0
+            s = {**self.current, "ts": self.ts}
+            self.service.scene_raw = s
+            return View.parse(s)
+
+        async def step(self, text, kind="info"):
+            pass
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(el.text)
+            assert el.text != "決定", "must not tap disabled 決定 (state='dim')"
+            if el.text.startswith("support"):
+                self.current = dim_picker
+            elif "キャンセル" in el.text:
+                self.current = step2
+
+        async def frame(self):
+            import numpy as np
+            return np.zeros((960, 540, 3), np.uint8)
+
+    r = DimSupportRun()
+    w = z.Writer(r, ProduceGuard(), "センス")
+    target = {"id": "s_card-3-0001", "name": "こいつらめんどくさ", "plan": "センス"}
+    asyncio.run(w.write_supports(step2_empty1, [target], lambda name: target if "めんどくさ" in name else None))
+    assert "決定" not in r.taps
+    assert any("キャンセル" in t for t in r.taps)
+
+
+def test_run9_parked_memory_picker_recovers_via_cancel():
+    """Starting `produce-play` from the live parked Run #9 `所持メモリー` picker (`メキャンセル` active, `決定` dim)
+    classifies as `setup_wizard/memory_picker` and cleanly taps `メキャンセル` (never disabled `決定`)."""
+    raw = _run9_parked_memory_picker_scene()
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="run9-parked",
+        scenario="初",
+        difficulty="legend",
+        idol="",
+        plan="センス",
+        dry_run=False,
+        target_preset=20,
+    )
+    rep = produce.scout_scene(raw, state=st, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["recommendation"] == {"action": "cancel_setup_picker", "step": "memory_picker"}
+    planned = rep.get("planned_tap") or {}
+    assert "キャンセル" in (planned.get("label") or "")
+    assert planned.get("label") != "決定"
+    guard.check_tap(raw, planned["label"], planned.get("reason") or "")
+
+
+
 

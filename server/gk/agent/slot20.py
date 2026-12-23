@@ -423,9 +423,18 @@ EMPTY_SLOT = {"+", "＋", "×", "x", "X"}
 
 
 def slot_is_empty(scene: dict, grid: SlotGrid, i: int) -> bool:
+    """True when slot `i` shows only a centered empty-slot `+`/`×` marker (not a card's `+` upgrade badge or
+    art OCR noise inside a populated slot)."""
     x0, y0, x1, y1 = grid.cells[i]
-    return any(x0 <= e.cx <= x1 and y0 <= e.cy <= y1 and _n(e.text).split("メ")[0].strip() in EMPTY_SLOT
-               for e in els(scene, ("button", "text", "icon")))
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    w, h = x1 - x0, y1 - y0
+    inside = [e for e in els(scene, ("button", "text", "icon")) if x0 <= e.cx <= x1 and y0 <= e.cy <= y1]
+    if not inside:
+        return False
+    markers = [e for e in inside if _n(e.text).split("メ")[0].strip() in EMPTY_SLOT]
+    if not markers or len(markers) != len(inside):
+        return False
+    return any(abs(e.cx - cx) <= 0.25 * w and abs(e.cy - cy) <= 0.25 * h for e in markers)
 
 
 # Challenge panel (steps 1–3): 「通常・SPレッスン上限 合計 +N」 then slots 1 2 3 to its right.
@@ -1010,6 +1019,12 @@ class Writer:
             cp = challenge_picker(p)
             if cp is None or cp["selected"] != target or cp["confirm"] is None:
                 raise Stop(f"could not select {target} in the Challenge P-item picker")
+            if cp["confirm"].state == "dim":
+                await self.say(f"Challenge item {target} already equipped in slot {k + 1} (決定 dim); cancelling picker")
+                s = await self._cancel_picker(p, "Challenge P-item picker",
+                                              returned=lambda sc: challenge_anchor(sc) is not None)
+                equipped.append(target)
+                continue
             await self.tap_el(p, cp["confirm"], f"equip {target} in Challenge slot {k + 1}")
             equipped.append(target)
             s = await self.read(lambda s: challenge_anchor(s) is not None, "the setup step")
@@ -1225,6 +1240,11 @@ class Writer:
             _, confirm = picker_footer_buttons(hit)
             if confirm is None:
                 raise Stop("no 決定 on the support picker")
+            if confirm.state == "dim":
+                await self.say(f"support {t.get('name')} ({t['id']}) already equipped in slot {i + 1} (決定 dim); cancelling picker")
+                s = await self._cancel_picker(hit, "support picker",
+                                              returned=lambda sc: setup_slot_grid(sc, False) is not None)
+                continue
             await self.tap_el(hit, confirm, f"put {t.get('name')} in support slot {i + 1} of preset 20")
             s = await self.read(lambda s: setup_slot_grid(s, False) is not None, "step 2 after the pick", allow_dialog=True)
             if any(e.get("kind") == "dialog" for e in s.get("elements", [])):
@@ -1290,6 +1310,11 @@ class Writer:
             _, confirm = picker_footer_buttons(hit)
             if confirm is None:
                 raise Stop("no 決定 on the memory picker")
+            if confirm.state == "dim":
+                await self.say(f"memory #{m['idx']} ({memory_card(m).get('name')}) already equipped in slot {i + 1} (決定 dim); cancelling picker")
+                s = await self._cancel_picker(hit, "memory picker",
+                                              returned=lambda sc: setup_slot_grid(sc, True) is not None)
+                continue
             await self.tap_el(hit, confirm, f"put memory #{m['idx']} in slot {i + 1} of preset 20")
             s = await self.read(lambda s: setup_slot_grid(s, True) is not None, "step 3 after the pick", allow_dialog=True)
             if any(e.get("kind") == "dialog" for e in s.get("elements", [])):
