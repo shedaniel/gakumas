@@ -98,3 +98,26 @@ def test_drink_titles_and_effects_use_ocr_norm():
     ]
     assert supply.drink_effects(els, title, ["以降、ターン終了時、集中+1"])
     assert not supply.drink_effects(els, title, ["以降、ターン終了時、集中+2"])
+
+    # Multi-line drink source_text merged into a single secondary description button (with 1-char trailing OCR clip).
+    title_kanpo = El("button", (0.1056, 0.6594, 0.7889, 0.0448), "ザパワフル漢方ドリンク", "primary")
+    assert [name for _, name in supply.drink_titles([title_kanpo], [])] == ["パワフル漢方ドリンク"]
+    desc_kanpo = [
+        El(
+            "button",
+            (0.0981, 0.7042, 0.8019, 0.099),
+            "山札か捨札にあるアイドル固有スキルカード1枚を 手札に移動 消費体力減少3ター",
+            "secondary",
+        ),
+        El("text", (0.3333, 0.8052, 0.0241, 0.0083), "9"),
+    ]
+    assert supply.drink_effects(
+        desc_kanpo,
+        title_kanpo,
+        ["山札か捨札にあるアイドル固有スキルカード1枚を手札に移動", "消費体力減少3ターン"],
+    )
+    assert not supply.drink_effects(
+        desc_kanpo,
+        title_kanpo,
+        ["山札か捨札にあるアイドル固有スキルカード1枚を手札に移動", "消費体力減少2ターン"],
+    )

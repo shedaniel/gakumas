@@ -17702,3 +17702,102 @@ def test_resume_campaign_parked_w12_stat_gain_banner_advances_and_applies_stats(
     st_again = produce.ProduceState.from_dict(saved)
     assert produce._apply_observed_stat_gain(st_again, parked_banner) == {}
     assert st_again.stats == {"vo": 848, "da": 941, "vi": 807}
+
+
+def test_w1_pdrink_reveal_prefixed_primary_banner_merged_desc_step28(tmp_path: Path):
+    """Live Run #9 W1 (`20261223-191819-初-legend-auto`, step 28):
+    `授業` P-drink reveal shows primary banner `ザパワフル漢方ドリンク` (1-char leading icon
+    glyph `ザ` + canonical `パワフル漢方ドリンク`) above a single merged `secondary` button
+    containing both lines of `source_text` (with trailing `ン` clipped to `消費体力減少3ター`).
+    Classified as `popup_reward` (`cues: ["pitem_popup"]`), it must match `_standalone_drink_reveal`,
+    plan an allowed tap on `ザパワフル漢方ドリンク`, record `パワフル漢方ドリンク` in `state.drinks`,
+    and resume cleanly via `resume_campaign`."""
+    guard = produce.ProduceGuard()
+
+    def _step_28_view(ts: float = 1798053677.1403208) -> View:
+        return _view(
+            _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+            _el("button", "審査基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+            _el("button", "黄", 0.4444, 0.4698, 0.113, 0.1333, state="dim"),
+            _el("icon", "lowerful", 0.4593, 0.5302, 0.0926, 0.0646),
+            _el("button", "ザパワフル漢方ドリンク", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+            _el(
+                "button",
+                "山札か捨札にあるアイドル固有スキルカード1枚を 手札に移動 消費体力減少3ター",
+                0.0981,
+                0.7042,
+                0.8019,
+                0.099,
+                state="secondary",
+            ),
+            _el("text", "40/45", 0.4481, 0.051, 0.1519, 0.0281),
+            _el("text", "70", 0.5389, 0.0833, 0.0722, 0.0292),
+            _el("text", "【高難易度】", 0.2407, 0.3417, 0.1185, 0.0177),
+            _el("text", "授業終了時、", 0.2259, 0.3583, 0.1259, 0.0208),
+            _el("text", "0以上の場", 0.7704, 0.5521, 0.1148, 0.0177),
+            _el("text", "9", 0.3333, 0.8052, 0.0241, 0.0083),
+            ts=ts,
+        )
+
+    v = _step_28_view()
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "popup_reward"
+    assert "pitem_popup" in info.cues
+
+    st = produce.ProduceState(
+        run_id="w1-pdrink-reveal-28",
+        plan="センス",
+        difficulty="legend",
+        week=1,
+        drinks=["ブーストエキス"],
+    )
+    rep = produce.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"drink": "パワフル漢方ドリンク"}
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "パワフル漢方ドリンク"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "ザパワフル漢方ドリンク"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.1056 + 0.7889 / 2, 0.6594 + 0.0448 / 2], abs=1e-4)
+    assert st.drinks == ["ブーストエキス", "パワフル漢方ドリンク"]
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative safety: missing effect description below banner must block `_standalone_drink_reveal`.
+    v_no_desc = View([e for e in v.elements if e.centre[1] <= 0.70], ts=v.ts)
+    assert produce._standalone_drink_reveal(v_no_desc) is None
+
+    # End-to-end `resume_campaign` replay.
+    runs_dir = produce.runs_dir(tmp_path)
+    run_id = "20261223-191819-初-legend-auto"
+    saved = produce.ProduceState(
+        run_id=run_id,
+        plan="センス",
+        difficulty="legend",
+        dry_run=False,
+        status="stopped",
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=70,
+        drinks=["ブーストエキス"],
+        items=["ほっこりまんぷく"],
+        started_at=1798053499.0,
+        updated_at=1798053542.0,
+    )
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [_step_28_view(ts=1798053680.0)],
+        args={
+            "resume_campaign": run_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert out.startswith("reached max_steps=1")
+    assert [t[0] for t in r.taps] == ["ザパワフル漢方ドリンク"]
+    new_jsonls = [p for p in runs_dir.glob("*.jsonl") if p.name != f"{run_id}.jsonl"]
+    assert len(new_jsonls) == 1
+    resumed_saved = json.loads(new_jsonls[0].with_suffix(".json").read_text(encoding="utf-8"))
+    assert resumed_saved["drinks"] == ["ブーストエキス", "パワフル漢方ドリンク"]

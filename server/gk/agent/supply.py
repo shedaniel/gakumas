@@ -163,7 +163,10 @@ def drink_effects(elements, title, lines):
     for (ay, ah, atext), (by, bh, btext) in zip(row_items, row_items[1:]):
         if abs(by - ay) < 2 * max(ah, bh):
             readings.append(atext + btext)
-    return bool(lines) and all(any(effect_matches(text, line) for text in readings) for line in lines)
+    return bool(lines) and (
+        all(any(effect_matches(text, line) for text in readings) for line in lines)
+        or (len(lines) > 1 and any(effect_matches(text, "".join(lines)) for text in readings))
+    )
 
 
 def drink_transition(view, state, report):
