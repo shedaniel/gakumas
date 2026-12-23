@@ -7,6 +7,11 @@ use std::hash::{Hash, Hasher};
 const RACE_BATCH: usize = 4;
 const RACE_MIN_SEEDS: usize = 8;
 const RACE_Z: f64 = 2.58;
+const ADAPTIVE_DEFAULT_Z: f64 = 2.0;
+
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
 
 /// Opt-in speed/accuracy effort tiers for terminal choice comparisons.
 /// Default `Lossless` preserves exact Wave 4 bit-exact full evaluation (`0` mismatches).
@@ -71,6 +76,17 @@ pub struct Request {
     /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "semifast" | "fast" | "turbofast"`, default `"lossless"`).
     #[serde(default)]
     pub effort: Effort,
+    /// Optional adaptive paired-SE refinement cap (total seeds, e.g. `48`).
+    /// When `Some(max_seeds)` with `max_seeds > seeds.len()`, if the top-2 non-eliminated
+    /// contenders after `seeds.len()` are not separated by `adaptive_z` paired SE (default `2.0`),
+    /// incrementally extend only the close contenders in paired batches up to `max_seeds`
+    /// using contiguous continuation seeds and warm `SharedCaches`.
+    // POLICY[TERM-02] Adaptive paired-SE deal refinement on close terminal comparisons.
+    #[serde(default)]
+    pub adaptive_max_seeds: Option<usize>,
+    /// Paired-SE separation threshold for adaptive refinement (default `2.0`).
+    #[serde(default)]
+    pub adaptive_z: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -193,6 +209,10 @@ pub struct Report {
     pub stage1_seconds: f64,
     #[serde(default)]
     pub stage2_seconds: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_seeds: Vec<u64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub adaptive_rounds: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1703,14 +1723,73 @@ fn leader_early_stop(
     true
 }
 
-fn build_worlds<'a>(
+/// Pure adaptive paired-SE contender selection helper (unit-testable).
+/// Given active contenders that all have `evaluated` paired grades, returns the subset
+/// that still need additional paired seeds because the leader does not yet beat every
+/// other active contender by `mean_diff > z * paired_se` (with `mean_diff > 0.0`).
+/// Returns an empty `Vec` when `active_reps.len() < 2`, `evaluated < 2`, `z <= 0.0`,
+/// or the leader already leads all other active contenders by `> z * paired_se`.
+fn adaptive_close_contenders(
+    active_reps: &[usize],
+    rep_grades: &[Vec<i32>],
+    evaluated: usize,
+    z: f64,
+) -> Vec<usize> {
+    if active_reps.len() < 2 || evaluated < 2 || !z.is_finite() || z <= 0.0 {
+        return Vec::new();
+    }
+    let mut ranked_active: Vec<(usize, f64)> = active_reps
+        .iter()
+        .map(|&rep| {
+            let g = &rep_grades[rep][..evaluated.min(rep_grades[rep].len())];
+            let mean = g.iter().map(|&v| f64::from(v)).sum::<f64>() / g.len().max(1) as f64;
+            (rep, mean)
+        })
+        .collect();
+    ranked_active.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let leader = ranked_active[0].0;
+    let leader_scores: Vec<f64> = rep_grades[leader][..evaluated.min(rep_grades[leader].len())]
+        .iter()
+        .map(|&v| f64::from(v))
+        .collect();
+
+    let mut close_set = HashSet::new();
+    for &(rep, _) in &ranked_active[1..] {
+        let cand_scores: Vec<f64> = rep_grades[rep][..evaluated.min(rep_grades[rep].len())]
+            .iter()
+            .map(|&v| f64::from(v))
+            .collect();
+        let pair_len = leader_scores.len().min(cand_scores.len());
+        if pair_len < 2 {
+            close_set.insert(rep);
+            continue;
+        }
+        let (_, mean_diff, _, paired_se) =
+            crate::pick::paired_stats(&leader_scores[..pair_len], &cand_scores[..pair_len]);
+        if !(mean_diff > 0.0 && (mean_diff - z * paired_se) > 0.0) {
+            close_set.insert(rep);
+        }
+    }
+    if close_set.is_empty() {
+        return Vec::new();
+    }
+    close_set.insert(leader);
+    active_reps
+        .iter()
+        .copied()
+        .filter(|rep| close_set.contains(rep))
+        .collect()
+}
+
+fn build_worlds_for_seeds<'a>(
     env: &'a ProduceSimEnv,
     r: &Request,
     base: &SimState<'a>,
-    seed_count: usize,
+    seeds: &[u64],
 ) -> Result<Vec<(SimState<'a>, Option<&'a str>)>, ProduceError> {
-    let mut worlds = Vec::with_capacity(seed_count);
-    for &seed in &r.seeds[..seed_count] {
+    let mut worlds = Vec::with_capacity(seeds.len());
+    for &seed in seeds {
         let mut s = base.clone();
         s.seed = seed;
         s.event_weeks.clear();
@@ -1735,6 +1814,15 @@ fn build_worlds<'a>(
         worlds.push((s, reward));
     }
     Ok(worlds)
+}
+
+fn build_worlds<'a>(
+    env: &'a ProduceSimEnv,
+    r: &Request,
+    base: &SimState<'a>,
+    seed_count: usize,
+) -> Result<Vec<(SimState<'a>, Option<&'a str>)>, ProduceError> {
+    build_worlds_for_seeds(env, r, base, &r.seeds[..seed_count])
 }
 
 pub fn evaluate(env: &ProduceSimEnv, r: Request) -> Result<Report, ProduceError> {
@@ -1903,6 +1991,8 @@ fn evaluate_inner(
         rep_stage2[rep] = true;
     }
 
+    let mut active = stage2_reps.clone();
+    let mut early_stopped = false;
     match plan.race {
         None => {
             let batch_out = run_batch(&r, &worlds, 0..total_seeds, &stage2_reps, r.workers, &shared)?;
@@ -1918,7 +2008,6 @@ fn evaluate_inner(
             }
         }
         Some(race) => {
-            let mut active = stage2_reps.clone();
             let mut batch_start = 0usize;
             while batch_start < total_seeds {
                 // Skip barrier syncs across seeds where neither elimination nor early-stopping can fire.
@@ -1965,11 +2054,53 @@ fn evaluate_inner(
                             early_min,
                             race.early_stop_z,
                         ) {
+                            early_stopped = true;
                             break;
                         }
                     }
                 }
                 batch_start = batch_end;
+            }
+        }
+    }
+
+    // POLICY[TERM-02] Adaptive paired-SE deal refinement: when enabled and top contenders
+    // are still within `adaptive_z` paired SE after `total_seeds`, incrementally extend
+    // only those close contenders with contiguous continuation seeds reusing `SharedCaches`.
+    let mut all_seeds = r.seeds.clone();
+    let mut extra_seeds: Vec<u64> = Vec::new();
+    let mut adaptive_rounds = 0usize;
+    if !early_stopped {
+        if let Some(max_seeds) = r.adaptive_max_seeds.filter(|&m| m > total_seeds) {
+            let z = r.adaptive_z.unwrap_or(ADAPTIVE_DEFAULT_Z);
+            let step = total_seeds.clamp(4, 16);
+            let mut current_seeds = total_seeds;
+            let mut adaptive_active = active;
+            while current_seeds < max_seeds && adaptive_active.len() >= 2 {
+                let close = adaptive_close_contenders(&adaptive_active, &rep_grades, current_seeds, z);
+                if close.is_empty() {
+                    break;
+                }
+                let next_target = (current_seeds + step).min(max_seeds);
+                let add_count = next_target - current_seeds;
+                let seed_start = all_seeds.iter().copied().max().unwrap_or(0).wrapping_add(1);
+                let new_seeds: Vec<u64> = (0..add_count)
+                    .map(|k| seed_start.wrapping_add(k as u64))
+                    .collect();
+                let extra_worlds = build_worlds_for_seeds(env, &r, &s2_obs, &new_seeds)?;
+                let extra_out =
+                    run_batch(&r, &extra_worlds, 0..add_count, &close, r.workers, &shared)?;
+                for (pos, &rep) in close.iter().enumerate() {
+                    for &(grade, passed) in &extra_out[pos] {
+                        rep_grades[rep].push(grade);
+                        rep_passes[rep] += usize::from(passed);
+                    }
+                }
+                all_seeds.extend_from_slice(&new_seeds);
+                extra_seeds.extend_from_slice(&new_seeds);
+                current_seeds = next_target;
+                adaptive_active = close;
+                adaptive_rounds += 1;
             }
         }
     }
@@ -1992,7 +2123,7 @@ fn evaluate_inner(
         let mut rep_aux: HashMap<usize, Vec<f64>> = HashMap::with_capacity(unique_reps.len());
         for &rep in &unique_reps {
             let eval_n = rep_grades[rep].len();
-            let ctrl: Vec<f64> = r.seeds[..eval_n]
+            let ctrl: Vec<f64> = all_seeds[..eval_n]
                 .iter()
                 .map(|&sd| cheap_control_value(&observed, &r, rep, sd, vm))
                 .collect();
@@ -2069,6 +2200,9 @@ fn evaluate_inner(
             e.win_rate_vs_base,
             e.paired_se_vs_base,
         ) = crate::pick::paired_stats(&scores[..pair_len], &ref_base[..pair_len]);
+        if scores.len() > pair_len {
+            e.mean_grade = scores.iter().sum::<f64>() / scores.len() as f64;
+        }
     }
     ranked.sort_by(|a, b| {
         let a_s2 = rep_stage2[rep_of[a.index]];
@@ -2088,6 +2222,8 @@ fn evaluate_inner(
         stage1_survivors,
         stage1_seconds,
         stage2_seconds,
+        extra_seeds,
+        adaptive_rounds,
     })
 }
 
@@ -2889,5 +3025,139 @@ mod tests {
             && e.delta_vs_base.is_finite()
             && e.paired_se_vs_base.is_finite()
             && e.paired_se_vs_base >= 0.0));
+    }
+
+    #[test]
+    fn adaptive_close_contenders_selects_only_unseparated_contenders() {
+        // Case 1: Leader (rep 1) beats rep 0 and rep 2 by >> 2.0 paired SE -> empty (no extra deals).
+        let clear = vec![
+            vec![14000, 14100, 13900, 14050],
+            vec![15000, 15100, 14900, 15050], // +1000 every seed (SE = 0)
+            vec![13500, 13600, 13400, 13550],
+        ];
+        assert!(adaptive_close_contenders(&[0, 1, 2], &clear, 4, 2.0).is_empty());
+
+        // Case 2: Rep 1 leads rep 2 by noisy small margin (< 2 SE), while rep 0 is far behind (> 2 SE).
+        // Only [1, 2] should be refined; rep 0 must NOT waste extra deals.
+        let close_top2 = vec![
+            vec![12000, 12100, 11900, 12050], // -2500 behind leader every seed
+            vec![14600, 14400, 14700, 14300], // mean 14500
+            vec![14400, 14500, 14500, 14400], // mean 14450, diffs [+200, -100, +200, -100], mean +50, SE ~86.6
+        ];
+        assert_eq!(
+            adaptive_close_contenders(&[0, 1, 2], &close_top2, 4, 2.0),
+            vec![1, 2]
+        );
+
+        // Case 3: All 3 contenders close -> all 3 returned in original order.
+        let close_all3 = vec![
+            vec![14500, 14400, 14600, 14300],
+            vec![14600, 14400, 14700, 14300],
+            vec![14400, 14500, 14500, 14400],
+        ];
+        assert_eq!(
+            adaptive_close_contenders(&[0, 1, 2], &close_all3, 4, 2.0),
+            vec![0, 1, 2]
+        );
+
+        // Case 4: Exact tie -> both returned.
+        let tied = vec![vec![14500, 14600, 14400, 14550], vec![14500, 14600, 14400, 14550]];
+        assert_eq!(adaptive_close_contenders(&[0, 1], &tied, 4, 2.0), vec![0, 1]);
+
+        // Guard cases: < 2 contenders, < 2 evaluated seeds, non-positive z.
+        assert!(adaptive_close_contenders(&[0], &close_all3, 4, 2.0).is_empty());
+        assert!(adaptive_close_contenders(&[0, 1], &close_all3, 1, 2.0).is_empty());
+        assert!(adaptive_close_contenders(&[0, 1], &close_all3, 4, 0.0).is_empty());
+    }
+
+    #[test]
+    fn adaptive_refinement_triggers_on_close_week_schedule_and_skips_clear_winner() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+
+        // 1. Clear winner (> 2 SE lead on initial 4 seeds): adaptive refinement MUST NOT run.
+        let clear_req: Request = serde_json::from_value(json!({
+            "config": {"exam_rollouts": 0, "lesson_rollouts": 0, "deals": 2},
+            "week": 17,
+            "stats": [1000, 1500, 1500],
+            "max_stamina": 36,
+            "stamina": 17,
+            "p_points": 300,
+            "deck": ["ステップの基本", "視線の基本", "眠気", "楽観的+", "情熱ターン+", "存在感+"],
+            "items": [],
+            "drinks": ["センブリソーダ"],
+            "midterm_score": 25000,
+            "midterm_rank": 1,
+            "seeds": [10, 11, 12, 13],
+            "workers": 2,
+            "adaptive_max_seeds": 12,
+            "adaptive_z": 2.0,
+            "choices": [
+                {"kind": "save"},
+                {"kind": "event", "stats": [600, 600, 600]}
+            ]
+        }))
+        .unwrap();
+        let clear_rep = evaluate(&env, clear_req).unwrap();
+        assert_eq!(clear_rep.best_index, 1);
+        assert_eq!(
+            clear_rep.adaptive_rounds, 0,
+            "clear winner must not waste extra adaptive deals"
+        );
+        assert!(clear_rep.extra_seeds.is_empty());
+        assert!(clear_rep.ranked.iter().all(|e| e.seeds_evaluated == 4));
+
+        // 2. Close week_schedule lesson contenders (with a dominated choice 0 that stays at 4 seeds):
+        // adaptive refinement must trigger on the close top-2, extend with contiguous seeds,
+        // and compute full mean_grade across all evaluated seeds.
+        let close_req: Request = serde_json::from_value(json!({
+            "config": {"exam_rollouts": 0, "lesson_rollouts": 0, "deals": 2},
+            "week": 12,
+            "stats": [900, 900, 900],
+            "max_stamina": 45,
+            "stamina": 35,
+            "p_points": 200,
+            "deck": ["ステップの基本", "視線の基本", "眠気", "楽観的+", "情熱ターン+", "存在感+"],
+            "items": [],
+            "drinks": ["センブリソーダ"],
+            "midterm_score": 18000,
+            "midterm_rank": 1,
+            "seeds": [100, 101, 102, 103],
+            "workers": 2,
+            "adaptive_max_seeds": 12,
+            "adaptive_z": 2.0,
+            "choices": [
+                {"kind": "activity", "name": "rest"},
+                {"kind": "lesson", "stat": "da", "sp": true},
+                {"kind": "lesson", "stat": "vi", "sp": true}
+            ]
+        }))
+        .unwrap();
+        let close_rep = evaluate(&env, close_req).unwrap();
+        assert!(
+            close_rep.adaptive_rounds >= 1,
+            "expected adaptive refinement on close W12 SP lesson pair"
+        );
+        assert!(!close_rep.extra_seeds.is_empty());
+        assert_eq!(close_rep.extra_seeds[0], 104);
+        assert!(close_rep
+            .extra_seeds
+            .windows(2)
+            .all(|w| w[1] == w[0] + 1));
+        let top_row = &close_rep.ranked[0];
+        assert!(
+            top_row.seeds_evaluated > 4 && top_row.seeds_evaluated <= 12,
+            "expected refined winner seeds in 5..=12, got {}",
+            top_row.seeds_evaluated
+        );
+        let expected_mean =
+            top_row.grades.iter().map(|&g| f64::from(g)).sum::<f64>() / top_row.grades.len() as f64;
+        assert!(
+            (top_row.mean_grade - expected_mean).abs() < 1e-6,
+            "refined mean_grade {} must match full grades mean {}",
+            top_row.mean_grade,
+            expected_mean
+        );
     }
 }

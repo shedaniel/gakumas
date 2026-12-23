@@ -2238,3 +2238,67 @@ def test_resume_preview_after_consult_cancel_delete_pick(monkeypatch):
     with pytest.raises(ValueError, match="no recorded selection"):
         asyncio.run(shop_target.resume_preview(run, v1, st))
 
+
+def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
+    import pytest
+
+    st = ProduceState("w12-adapt", week=12, stamina=40, max_stamina=45, p_points=200,
+                      deck=["眠気"], terminal_version=1)
+    options = [
+        {"kind": "lesson", "stat": "da", "sp": False, "label": "Da.レッスン", "point": [0.4, 0.8]},
+        {"kind": "lesson", "stat": "vi", "sp": True, "label": "Vi.レッスン", "point": [0.6, 0.8]},
+    ]
+    seen_reqs = []
+
+    def fake_terminal(master_dir, rules_dir, request_json, setup_json, model):
+        req = json.loads(request_json)
+        seen_reqs.append(req)
+        n = len(req["choices"])
+        if n == 1:
+            return {
+                "best_index": 0,
+                "ranked": [{"index": 0, "mean_grade": 14600.0, "seeds_evaluated": len(req["seeds"])}],
+            }
+        return {
+            "best_index": 1,
+            "ranked": [
+                {"index": 1, "mean_grade": 15100.0, "seeds_evaluated": 32},
+                {"index": 0, "mean_grade": 14600.0, "seeds_evaluated": 32},
+            ],
+            "extra_seeds": [1016, 1017],
+            "adaptive_rounds": 1,
+        }
+
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+        rec, report = terminal.activity(st, options, 16)
+        assert rec.kind == "lesson" and rec.stat == "vi" and rec.score == 15100.0
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert report["seeds"][-2:] == [1016, 1017]
+        assert len(report["seeds"]) == 18
+
+        # Single-option week_schedule does NOT request adaptive refinement.
+        terminal.activity(st, [options[0]], 16)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+        # Already at/above the 48-deal cap does NOT request adaptive refinement.
+        terminal.activity(st, options, 48)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+        # Subsequent non-activity terminal.evaluate must NOT inherit adaptive_max_seeds.
+        terminal.evaluate(st, [{"kind": "save"}], 16)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+    # Reset ContextVar even when produce_terminal raises.
+    def failing_terminal(*args):
+        raise RuntimeError("boom")
+
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=NS(produce_terminal=failing_terminal)):
+        with pytest.raises(RuntimeError, match="boom"):
+            terminal.activity(st, options, 16)
+        assert terminal._adaptive_spec.get() is None
+

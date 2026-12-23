@@ -15,7 +15,10 @@ from gk.exam import _rust, instances, master, produce_master, produce_pick, reso
 
 
 _session = ContextVar("campaign_evaluation", default=None)
+_adaptive_spec = ContextVar("campaign_adaptive_spec", default=None)
 VALID_EFFORTS = frozenset(("lossless", "high", "balanced", "semifast", "fast", "turbofast"))
+_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 48
+_WEEK_SCHEDULE_ADAPTIVE_Z = 2.0
 
 
 def terminal_effort() -> str:
@@ -99,7 +102,7 @@ def custom_slots(state):
     return slots
 
 
-def comparison_inputs(state, choices, deals):
+def comparison_inputs(state, choices, deals, *, adaptive_max_seeds=None, adaptive_z=None):
     setup = setup_for(state)
     slots = custom_slots(state)
     request = dict(
@@ -122,6 +125,16 @@ def comparison_inputs(state, choices, deals):
     effort = terminal_effort()
     if effort != "lossless":
         request["effort"] = effort
+    if adaptive_max_seeds is None:
+        spec = _adaptive_spec.get()
+        if spec is not None:
+            adaptive_max_seeds, spec_z = spec
+            if adaptive_z is None:
+                adaptive_z = spec_z
+    if adaptive_max_seeds is not None and int(adaptive_max_seeds) > int(deals):
+        request["adaptive_max_seeds"] = int(adaptive_max_seeds)
+        if adaptive_z is not None:
+            request["adaptive_z"] = float(adaptive_z)
     key = json.dumps([state.campaign_origin, request, setup], sort_keys=True, allow_nan=False)
     return setup, request, key
 
@@ -273,7 +286,8 @@ def evaluate(state, choices, deals):
                 session["keys"].pop()
             session["miss"] = prev_miss
         raise
-    report.update(choices=choices, seeds=request["seeds"], horizon=state.total_weeks,
+    extra_seeds = list(report.get("extra_seeds") or ())
+    report.update(choices=choices, seeds=list(request["seeds"]) + extra_seeds, horizon=state.total_weeks,
                   assumptions=["prior support events and passive counts unavailable",
                                "five initial redraws less recorded uses", "inventory memory inference"])
     if session is not None:
@@ -1011,7 +1025,18 @@ def _activity_choice(option: dict) -> dict:
 
 
 def activity(state, options, deals):
-    report = evaluate(state, [_activity_choice(o) for o in options], deals)
+    choices = [_activity_choice(o) for o in options]
+    # POLICY[TERM-02] Adaptively extend paired deals on close week_schedule comparisons.
+    token = (
+        _adaptive_spec.set((_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS, _WEEK_SCHEDULE_ADAPTIVE_Z))
+        if len(choices) >= 2 and int(deals) < _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS
+        else None
+    )
+    try:
+        report = evaluate(state, choices, deals)
+    finally:
+        if token is not None:
+            _adaptive_spec.reset(token)
     ranked = []
     for row in report["ranked"]:
         option = options[row["index"]]
