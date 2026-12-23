@@ -16700,3 +16700,175 @@ def test_resume_campaign_mid_consult_hub_verification(tmp_path: Path, monkeypatc
     )
     assert asyncio.run(produce.produce_play(run_danger)).startswith("stopped safely: untouched shop verification failed")
     assert run_danger.taps == []
+
+
+def test_benign_repeat_bare_tap_result_advance_grace():
+    """Wave 32C Bug 1: OCR-clipped bare `TAP` on `result` `advance_result` gets full benign grace."""
+    assert produce._is_benign_advance_repeat_label("TAP", screen="result", rec_action="advance_result") is True
+    assert produce._is_benign_advance_repeat_label("tap", screen="result", rec_action="advance_result") is True
+    assert produce._is_benign_advance_repeat_label("TAP", screen="week_schedule", rec_action="advance_result") is False
+    assert produce._is_benign_advance_repeat_label("TAP", screen="result", rec_action="generate_memory") is False
+    assert produce._is_benign_advance_repeat_label("TAP") is False
+
+    # Reproduce Run #7 steps 96-100: 4 bare `TAP` taps in 1.07s must receive grace, not trip 1-step loop.
+    strict = [("result", ("result", "res:SS+"), "TAP", (10, 18))] * 4
+    coarse = [("result", "TAP@SS+", (10, 18))] * 4
+    ts_fast = [1000.0, 1000.38, 1000.73, 1001.07]
+    eff, settle, nap_flag = produce._benign_repeat_grace(
+        "1-step",
+        "TAP",
+        strict,
+        coarse,
+        ts_fast,
+        screen="result",
+        rec_action="advance_result",
+    )
+    assert eff is None
+    assert settle is True
+    assert nap_flag is True
+
+    # Once past the hard cap and elapsed window, loop detection still triggers safely.
+    strict_cap = [("result", ("result", "res:SS+"), "TAP", (10, 18))] * produce.BENIGN_REPEAT_HARD_CAP
+    coarse_cap = [("result", "TAP@SS+", (10, 18))] * produce.BENIGN_REPEAT_HARD_CAP
+    ts_slow = [1000.0 + i * 1.0 for i in range(produce.BENIGN_REPEAT_HARD_CAP)]
+    eff_cap, settle_cap, nap_cap = produce._benign_repeat_grace(
+        "1-step",
+        "TAP",
+        strict_cap,
+        coarse_cap,
+        ts_slow,
+        screen="result",
+        rec_action="advance_result",
+    )
+    assert eff_cap == "1-step"
+    assert settle_cap is True
+    assert nap_cap is False
+
+
+def test_result_advance_loop_not_done_before_memory_generated(tmp_path: Path, monkeypatch):
+    """Wave 32C Bug 1: result advance loop must stop as `stopped` (not `done`) when `produce-memory` has not run."""
+    async def _no_nap(_r, _s):
+        return None
+
+    monkeypatch.setattr(produce, "nap", _no_nap)
+    monkeypatch.setattr(produce, "_apply_post_tap_settle", lambda _r, _s: None)
+
+    def _bare_tap_result(ts: float) -> View:
+        return View(
+            [
+                El("text", (0.20, 0.10, 0.60, 0.05), "プロデュース結果"),
+                El("text", (0.35, 0.25, 0.30, 0.08), "SS+"),
+                El("text", (0.25, 0.36, 0.50, 0.05), "評価値 17850"),
+                El("button", (0.35, 0.88, 0.30, 0.05), "TAP"),
+            ],
+            ts,
+        )
+
+    # Space timestamps by 1.0s so the 8th bare TAP exceeds both BENIGN_REPEAT_STRICT_LIMIT and 4.0s grace.
+    scenes = [_bare_tap_result(2000.0 + i * 1.0) for i in range(produce.BENIGN_REPEAT_HARD_CAP + 2)]
+    run = FakeProduceRun(
+        scenes,
+        args={
+            "idol": "葛城リーリヤ(Agitato)",
+            "scenario": "初",
+            "difficulty": "legend",
+            "dry_run": "0",
+            "memory": "reroll",
+            "max_steps": "20",
+        },
+        data_dir=tmp_path,
+    )
+    msg = asyncio.run(produce.produce_play(run))
+    assert msg.startswith("stopped safely on repeated screen loop"), msg
+    # Bare `TAP` got grace for the first 5 repeats before tripping at the 6th (>= 4.0s elapsed).
+    assert len(run.taps) >= produce.BENIGN_REPEAT_STRICT_LIMIT - 1
+
+    saved = list((tmp_path / "produce" / "runs").glob("*.json"))
+    assert len(saved) == 1
+    payload = json.loads(saved[0].read_text())
+    assert payload["status"] == "stopped"
+    assert payload["memory_generated"] is False
+    assert payload["final_rank"] == "SS+"
+    assert "before produce-memory completed" in str(payload["history"][-1].get("reason") or "")
+
+
+def test_parse_week_status_stat_column_does_not_overwrite_da_with_vi():
+    """Wave 32C Bug 2: Run #7 W17 HUD OCR must never assign Vi's `1971` to Da."""
+    # Case A: Da label present at x=0.50, Da number missed by OCR, Vi=1971 at x=0.70.
+    v_missing_da = View(
+        [
+            El("button", (0.044, 0.019, 0.222, 0.092), "最終まで 1週"),
+            El("text", (0.456, 0.040, 0.143, 0.029), "11/45"),
+            El("text", (0.480, 0.073, 0.132, 0.033), "700"),
+            El("text", (0.25, 0.52, 0.10, 0.03), "1063"),
+            El("text", (0.25, 0.56, 0.10, 0.02), "/3000"),
+            El("text", (0.47, 0.49, 0.06, 0.03), "Da"),
+            El("text", (0.45, 0.56, 0.10, 0.02), "/3000"),
+            El("text", (0.65, 0.52, 0.10, 0.03), "1971"),
+            El("text", (0.65, 0.56, 0.10, 0.02), "/3000"),
+            El("text", (0.23, 0.59, 0.12, 0.02), "20.1%"),
+            El("text", (0.43, 0.59, 0.12, 0.02), "24.9%"),
+            El("text", (0.63, 0.59, 0.12, 0.02), "30.8%"),
+        ],
+        10.0,
+    )
+    ws_a = produce.parse_week_status(v_missing_da)
+    assert ws_a.stats == {"vo": 1063, "da": None, "vi": 1971}
+
+    # Updating ProduceState across repeated W17 frames must preserve prior Da=1290, never jump to 1971.
+    st = produce.ProduceState(
+        run_id="test-w17-da",
+        difficulty="legend",
+        stats={"vo": 1063, "da": 1290, "vi": 1971},
+    )
+    st.update_from_week(ws_a)
+    st.update_from_week(ws_a)
+    assert st.stats == {"vo": 1063, "da": 1290, "vi": 1971}
+
+    # Case B: Da label + merged `1312/3000` (not pure int) + Vi=1971 must never assign 1971 to Da.
+    v_merged_da = View(
+        [
+            El("button", (0.044, 0.019, 0.222, 0.092), "最終まで 1週"),
+            El("text", (0.25, 0.52, 0.10, 0.03), "1063"),
+            El("text", (0.25, 0.56, 0.10, 0.02), "/3000"),
+            El("text", (0.47, 0.49, 0.06, 0.03), "Da"),
+            El("text", (0.45, 0.53, 0.10, 0.05), "1312/3000"),
+            El("text", (0.65, 0.52, 0.10, 0.03), "1971"),
+            El("text", (0.65, 0.56, 0.10, 0.02), "/3000"),
+        ],
+        11.0,
+    )
+    ws_b = produce.parse_week_status(v_merged_da)
+    assert ws_b.stats["vo"] == 1063
+    assert ws_b.stats["da"] != 1971
+    assert ws_b.stats["vi"] == 1971
+
+    # Case C: Genuinely equal Da=1290 and Vi=1290 in separate columns are both preserved.
+    v_equal = View(
+        [
+            El("button", (0.044, 0.019, 0.222, 0.092), "最終まで 2週"),
+            El("text", (0.25, 0.52, 0.10, 0.03), "1025"),
+            El("text", (0.25, 0.56, 0.10, 0.02), "/3000"),
+            El("text", (0.45, 0.52, 0.10, 0.03), "1290"),
+            El("text", (0.45, 0.56, 0.10, 0.02), "/3000"),
+            El("text", (0.65, 0.52, 0.10, 0.03), "1290"),
+            El("text", (0.65, 0.56, 0.10, 0.02), "/3000"),
+        ],
+        12.0,
+    )
+    ws_c = produce.parse_week_status(v_equal)
+    assert ws_c.stats == {"vo": 1025, "da": 1290, "vi": 1290}
+
+    # Case D: Label-only layout (no `/3000` or `%`) with Da label + missing Da num + Vi label + Vi 1971.
+    v_labels_only = View(
+        [
+            El("button", (0.044, 0.019, 0.222, 0.092), "最終まで 1週"),
+            El("text", (0.47, 0.49, 0.06, 0.03), "Da"),
+            El("text", (0.67, 0.49, 0.06, 0.03), "Vi"),
+            El("text", (0.65, 0.52, 0.10, 0.03), "1971"),
+        ],
+        13.0,
+    )
+    ws_d = produce.parse_week_status(v_labels_only)
+    assert ws_d.stats["da"] is None
+    assert ws_d.stats["vi"] == 1971

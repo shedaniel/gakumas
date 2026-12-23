@@ -6892,7 +6892,34 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
         }
     }
 
-    // Pass 2: label element + nearby numeric box.
+    // Pass 2: label element + nearby numeric box (respecting neighbor columns and avoiding duplicate claims).
+    let mut used_num_indices: [Option<usize>; 3] = [None, None, None];
+    let mut label_positions: Vec<(usize, f64, f64)> = Vec::new();
+    for (k, labels) in EXACT_LABELS.iter().enumerate() {
+        for e in items {
+            let ct_up = clean_text(&e.text).to_uppercase();
+            if labels.contains(&ct_up.as_str()) {
+                let [ex, ey] = e.centre();
+                label_positions.push((k, ex, ey));
+                break;
+            }
+        }
+    }
+    // Collect `/cap` x-anchors so Pass 2 does not reach across a stat-ring column boundary.
+    let mut ring_cap_anchors: Vec<(f64, f64)> = Vec::new();
+    for e in items {
+        let [cx, cy] = e.centre();
+        if !(0.24..=0.68).contains(&cy) {
+            continue;
+        }
+        let ct = clean_text(&e.text);
+        if ["/3000", "13000", "/1500", "/1800"]
+            .iter()
+            .any(|&tok| ct.contains(tok))
+        {
+            ring_cap_anchors.push((cx, cy));
+        }
+    }
     for k in 0..3 {
         if stats[k].is_some() {
             continue;
@@ -6903,9 +6930,21 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
                 continue;
             }
             let [ex, ey] = e.centre();
-            let mut near_nums: Vec<(f64, i32)> = Vec::new();
+            // Cap rightward reach at the midpoint to any right-hand neighbor label or `/cap` column.
+            let mut max_right_x = ex + 0.22;
+            for &(k2, lx, ly) in &label_positions {
+                if k2 != k && lx > ex + 0.08 && (ly - ey).abs() <= 0.10 {
+                    max_right_x = max_right_x.min((ex + lx) / 2.0);
+                }
+            }
+            for &(ax, ay) in &ring_cap_anchors {
+                if ax > ex + 0.08 && (ay - ey).abs() <= 0.14 {
+                    max_right_x = max_right_x.min((ex + ax) / 2.0);
+                }
+            }
+            let mut near_nums: Vec<(f64, usize, i32)> = Vec::new();
             for (j, other) in items.iter().enumerate() {
-                if j == i {
+                if j == i || used_num_indices.contains(&Some(j)) {
                     continue;
                 }
                 let oct = clean_text(&other.text);
@@ -6921,13 +6960,15 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
                 let [ox, oy] = other.centre();
                 let dx = ox - ex;
                 let dy = oy - ey;
-                if (-0.04..=0.22).contains(&dx) && (-0.03..=0.08).contains(&dy) {
-                    near_nums.push((dx.abs() + dy.abs(), val));
+                if (-0.04..=0.22).contains(&dx) && ox <= max_right_x && (-0.03..=0.08).contains(&dy)
+                {
+                    near_nums.push((dx.abs() + dy.abs(), j, val));
                 }
             }
             if !near_nums.is_empty() {
                 near_nums.sort_by(|a, b| a.0.total_cmp(&b.0));
-                stats[k] = Some(near_nums[0].1);
+                used_num_indices[k] = Some(near_nums[0].1);
+                stats[k] = Some(near_nums[0].2);
                 break;
             }
         }
@@ -6997,14 +7038,20 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
             distinct_xs.sort_by(|a, b| a.total_cmp(b));
             distinct_xs.dedup_by(|a, b| (*a - *b).abs() < 0.06);
             let col_bounds: [(usize, f64, f64); 3] = if distinct_xs.len() == 3 {
-                let m01 = (distinct_xs[0] + distinct_xs[1]) / 2.0;
-                let m12 = (distinct_xs[1] + distinct_xs[2]) / 2.0;
-                let half = (m12 - m01) / 2.0;
-                [
-                    (0, distinct_xs[0] - half, m01),
-                    (1, m01, m12),
-                    (2, m12, distinct_xs[2] + half),
-                ]
+                let g01 = distinct_xs[1] - distinct_xs[0];
+                let g12 = distinct_xs[2] - distinct_xs[1];
+                if g01 >= 0.10 && g12 >= 0.10 && (g01 - g12).abs() <= 0.35 * g01.max(g12) {
+                    let m01 = (distinct_xs[0] + distinct_xs[1]) / 2.0;
+                    let m12 = (distinct_xs[1] + distinct_xs[2]) / 2.0;
+                    let half = (m12 - m01) / 2.0;
+                    [
+                        (0, distinct_xs[0] - half, m01),
+                        (1, m01, m12),
+                        (2, m12, distinct_xs[2] + half),
+                    ]
+                } else {
+                    [(0usize, 0.15, 0.39), (1, 0.39, 0.60), (2, 0.60, 0.85)]
+                }
             } else {
                 [(0usize, 0.15, 0.39), (1, 0.39, 0.60), (2, 0.60, 0.85)]
             };
@@ -7020,7 +7067,10 @@ fn parse_stats_from_elements(items: &[SceneItem]) -> [Option<i32>; 3] {
                         }
                     }
                 }
-                for e in items {
+                for (j, e) in items.iter().enumerate() {
+                    if used_num_indices.contains(&Some(j)) {
+                        continue;
+                    }
                     let [cx, cy] = e.centre();
                     if !(cx >= x_lo && cx < x_hi && cy >= cap_y - 0.14 && cy <= cap_y - 0.01) {
                         continue;

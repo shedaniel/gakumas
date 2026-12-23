@@ -4497,3 +4497,50 @@ fn passive_memory_trigger_toast_with_thumbnail_classifies_as_popup_reward_not_ev
         ScreenKind::EventChoice
     );
 }
+
+#[test]
+fn parse_week_status_does_not_assign_vi_stat_to_da_column() {
+    // Wave 32C Bug 2: Da label at x=0.50 with missing Da value must not steal Vi=1971 at x=0.70.
+    let missing_da = vec![
+        el_state("button", "最終まで 1週", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "1063", 0.25, 0.52, 0.10, 0.03),
+        el("text", "/3000", 0.25, 0.56, 0.10, 0.02),
+        el("text", "Da", 0.47, 0.49, 0.06, 0.03),
+        el("text", "/3000", 0.45, 0.56, 0.10, 0.02),
+        el("text", "1971", 0.65, 0.52, 0.10, 0.03),
+        el("text", "/3000", 0.65, 0.56, 0.10, 0.02),
+    ];
+    let ws_a = parse_week_status(&missing_da, 18, 10);
+    assert_eq!(ws_a.stats.vo, Some(1063));
+    assert_eq!(ws_a.stats.da, None);
+    assert_eq!(ws_a.stats.vi, Some(1971));
+
+    // Da label + merged `1312/3000` + Vi=1971: Da should read 1312 from Pass 3, not 1971 from Vi.
+    let merged_da = vec![
+        el_state("button", "最終まで 1週", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "1063", 0.25, 0.52, 0.10, 0.03),
+        el("text", "/3000", 0.25, 0.56, 0.10, 0.02),
+        el("text", "Da", 0.47, 0.49, 0.06, 0.03),
+        el("text", "1312/3000", 0.45, 0.53, 0.10, 0.05),
+        el("text", "1971", 0.65, 0.52, 0.10, 0.03),
+        el("text", "/3000", 0.65, 0.56, 0.10, 0.02),
+    ];
+    let ws_b = parse_week_status(&merged_da, 18, 10);
+    assert_eq!(ws_b.stats.vo, Some(1063));
+    assert_eq!(ws_b.stats.da, Some(1312));
+    assert_eq!(ws_b.stats.vi, Some(1971));
+
+    // Stray `3000` at x=0.85 with missing Da `/3000` must not shift Vi=1971 into Da.
+    let stray_cap = vec![
+        el_state("button", "最終まで 1週", 0.044, 0.019, 0.222, 0.092, "secondary"),
+        el("text", "1063", 0.25, 0.52, 0.10, 0.03),
+        el("text", "/3000", 0.25, 0.56, 0.10, 0.02),
+        el("text", "1971", 0.65, 0.52, 0.10, 0.03),
+        el("text", "/3000", 0.65, 0.56, 0.10, 0.02),
+        el("text", "3000", 0.82, 0.56, 0.10, 0.02),
+    ];
+    let ws_c = parse_week_status(&stray_cap, 18, 10);
+    assert_eq!(ws_c.stats.vo, Some(1063));
+    assert_eq!(ws_c.stats.da, None);
+    assert_eq!(ws_c.stats.vi, Some(1971));
+}

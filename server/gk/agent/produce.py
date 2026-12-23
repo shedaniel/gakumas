@@ -1889,6 +1889,162 @@ def _split_hud_stat_ring_denoms(v: View) -> View:
     return View(out, v.ts) if changed else v
 
 
+_HUD_STAT_CAP_RE = re.compile(r"^(?:(\d{1,4})\s*)?/(\d{3,4})$")
+_HUD_STAT_EXACT_LABELS: tuple[frozenset[str], ...] = (
+    frozenset({"VO", "ボーカル"}),
+    frozenset({"DA", "ダンス"}),
+    frozenset({"VI", "ビジュアル"}),
+)
+_HUD_STAT_INLINE_PREFIXES: tuple[tuple[str, ...], ...] = (
+    ("VO", "ボーカル"),
+    ("DA", "ダンス"),
+    ("VI", "ビジュアル"),
+)
+
+
+def _hud_stat_axis_anchors(v: View) -> list[tuple[float, float] | None]:
+    """Derive `[vo, da, vi]` (cx, cy) column anchors from detected `%`, `/cap`, or label elements."""
+    from gk.agent import ocr_norm
+
+    # 1. Three evenly-spaced growth-rate `%` anchors on a common horizontal band.
+    pct_els = sorted(
+        (
+            e for e in v.elements
+            if e.kind in ("text", "button", "icon")
+            and ocr_norm.parse_pct_with_icon(e.text) is not None
+        ),
+        key=lambda e: e.centre[0],
+    )
+    if len(pct_els) == 3:
+        xs = [e.centre[0] for e in pct_els]
+        ys = [e.centre[1] for e in pct_els]
+        g01, g12 = xs[1] - xs[0], xs[2] - xs[1]
+        if (
+            g01 >= 0.10
+            and g12 >= 0.10
+            and abs(g01 - g12) <= 0.35 * max(g01, g12)
+            and max(ys) - min(ys) <= 0.08
+        ):
+            return [(e.centre[0], e.centre[1]) for e in pct_els]
+
+    # 2. Three evenly-spaced `/cap` anchors on a common horizontal band.
+    cap_pts: list[tuple[float, float]] = []
+    for e in v.elements:
+        txt = unicodedata.normalize("NFKC", e.text or "").replace(",", "").strip()
+        compact = re.sub(r"\s+", "", txt)
+        m = _HUD_STAT_CAP_RE.fullmatch(compact)
+        if m and 1000 <= int(m.group(2)) <= 3500:
+            cap_pts.append(e.centre)
+        elif _clean(e.text) in ("/3000", "13000", "/1500", "/1800"):
+            cap_pts.append(e.centre)
+    cap_pts.sort(key=lambda p: p[0])
+    dedup_caps: list[tuple[float, float]] = []
+    for p in cap_pts:
+        if not dedup_caps or abs(p[0] - dedup_caps[-1][0]) >= 0.06:
+            dedup_caps.append(p)
+    if len(dedup_caps) == 3:
+        xs = [p[0] for p in dedup_caps]
+        ys = [p[1] for p in dedup_caps]
+        g01, g12 = xs[1] - xs[0], xs[2] - xs[1]
+        if (
+            g01 >= 0.10
+            and g12 >= 0.10
+            and abs(g01 - g12) <= 0.35 * max(g01, g12)
+            and max(ys) - min(ys) <= 0.08
+        ):
+            return [dedup_caps[0], dedup_caps[1], dedup_caps[2]]
+
+    # 3. Exact `Vo`/`Da`/`Vi` label elements when present.
+    anchors: list[tuple[float, float] | None] = [None, None, None]
+    for idx, labels in enumerate(_HUD_STAT_EXACT_LABELS):
+        for e in v.elements:
+            if _clean(e.text).upper() in labels:
+                anchors[idx] = e.centre
+                break
+    return anchors
+
+
+def _element_has_stat_value(e: El, val: int) -> bool:
+    """True when `e.text` contains standalone stat integer `val` (not a `/cap`, `+gain`, or `%`)."""
+    txt = unicodedata.normalize("NFKC", e.text or "").replace(",", "")
+    if "%" in txt or "％" in txt:
+        return False
+    target = str(val)
+    for m in re.finditer(r"(?<![/\uff0f+\uff0b\d])(\d{1,4})(?!\d)", txt):
+        if m.group(1) == target:
+            return True
+    return False
+
+
+def _has_inline_stat_label(v: View, axis_idx: int, val: int) -> bool:
+    """True when an element explicitly pairs axis `axis_idx`'s label with `val` inline."""
+    prefixes = _HUD_STAT_INLINE_PREFIXES[axis_idx]
+    target = str(val)
+    for e in v.elements:
+        ct = _clean(e.text)
+        if "レッスン" in ct or "試験" in ct:
+            continue
+        up = ct.upper()
+        if any(p in up for p in prefixes) and _element_has_stat_value(e, val):
+            return True
+    return False
+
+
+def _validate_hud_stat_columns(v: View, stats: dict[str, int | None]) -> dict[str, int | None]:
+    """Reject cross-column stat theft (e.g. `Da` stealing `Vi`'s number) using detected anchors."""
+    axes = ("vo", "da", "vi")
+    out = dict(stats)
+    anchors = _hud_stat_axis_anchors(v)
+
+    # When all 3 column anchors are detected, require each non-inline stat value to appear
+    # inside its own anchor-derived x-column `[x_lo, x_hi]`.
+    if all(a is not None for a in anchors):
+        xs = [a[0] for a in anchors if a is not None]
+        m01 = (xs[0] + xs[1]) / 2.0
+        m12 = (xs[1] + xs[2]) / 2.0
+        half = (m12 - m01) / 2.0
+        bounds = (
+            (xs[0] - half, m01),
+            (m01, m12),
+            (m12, xs[2] + half),
+        )
+        for idx, axis in enumerate(axes):
+            val = out.get(axis)
+            if val is None or _has_inline_stat_label(v, idx, val):
+                continue
+            x_lo, x_hi = bounds[idx]
+            if not any(
+                x_lo <= e.centre[0] < x_hi and _element_has_stat_value(e, val)
+                for e in v.elements
+            ):
+                out[axis] = None
+
+    # Even without all 3 anchors, a single numeric element cannot be claimed by two axes.
+    for i in range(3):
+        for j in range(i + 1, 3):
+            ai, aj = axes[i], axes[j]
+            vi_val, vj_val = out.get(ai), out.get(aj)
+            if vi_val is None or vi_val != vj_val:
+                continue
+            if _has_inline_stat_label(v, i, vi_val) and _has_inline_stat_label(v, j, vj_val):
+                continue
+            matches = [e for e in v.elements if _element_has_stat_value(e, vi_val)]
+            if len(matches) != 1:
+                continue
+            ex = matches[0].centre[0]
+            anc_i, anc_j = anchors[i], anchors[j]
+            if anc_i is not None and anc_j is not None:
+                if abs(ex - anc_i[0]) < abs(ex - anc_j[0]):
+                    out[aj] = None
+                else:
+                    out[ai] = None
+            elif anc_j is not None:
+                out[ai] = None
+            elif anc_i is not None:
+                out[aj] = None
+    return out
+
+
 def parse_week_status(
     scene: Any,
     *,
@@ -1900,6 +2056,14 @@ def parse_week_status(
     aug = _split_hud_stat_ring_denoms(_split_hud_stamina_pp(v))
     raw = _rust.load().parse_week_status(aug, total_weeks=int(total_weeks), midterm_week=int(midterm_week))
     raw_stats = raw.get("stats") or {}
+    parsed_stats = _validate_hud_stat_columns(
+        aug,
+        {
+            "vo": int(raw_stats["vo"]) if raw_stats.get("vo") is not None else None,
+            "da": int(raw_stats["da"]) if raw_stats.get("da") is not None else None,
+            "vi": int(raw_stats["vi"]) if raw_stats.get("vi") is not None else None,
+        },
+    )
     return WeekStatus(
         week=int(raw["week"]) if raw.get("week") is not None else None,
         total_weeks=int(raw.get("total_weeks", total_weeks)),
@@ -1910,11 +2074,7 @@ def parse_week_status(
         stamina=int(raw["stamina"]) if raw.get("stamina") is not None else None,
         max_stamina=int(raw["max_stamina"]) if raw.get("max_stamina") is not None else None,
         p_points=int(raw["p_points"]) if raw.get("p_points") is not None else None,
-        stats={
-            "vo": int(raw_stats["vo"]) if raw_stats.get("vo") is not None else None,
-            "da": int(raw_stats["da"]) if raw_stats.get("da") is not None else None,
-            "vi": int(raw_stats["vi"]) if raw_stats.get("vi") is not None else None,
-        },
+        stats=parsed_stats,
         options=[o for opt in raw.get("options") or () if (o := _week_option_from_rust(v, opt))],
         next_is_oikomi=bool(raw.get("next_is_oikomi", False)),
         next_is_exam=bool(raw.get("next_is_exam", False)),
@@ -7020,9 +7180,13 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     v = await _reread_week_banner(r, v, state)
     if state.terminal_version:
         recovered_stats = await growth.missing_map_stats(r, v, state)
-        for axis, value in recovered_stats.items():
-            state._accept_stat(axis, value)
-        v = growth.apply_map_stats(v, recovered_stats)
+        v_applied = growth.apply_map_stats(v, recovered_stats)
+        if v_applied is v:
+            # Only feed `StatFilter` directly if `apply_map_stats` did not inject into `v`;
+            # otherwise `scout_scene` will feed it once via `update_from_week_status`.
+            for axis, value in recovered_stats.items():
+                state._accept_stat(axis, value)
+        v = v_applied
     frame = None
     if hasattr(r, "frame") and v.all("tile") and any(
         "カスタマイズ" in e.text or "特別指導" in e.text.replace("别", "別") for e in v.elements
@@ -12630,12 +12794,20 @@ BENIGN_REPEAT_MIN_ELAPSED_S: float = 4.0
 BENIGN_REPEAT_SETTLE_S: float = 0.90
 
 
-def _is_benign_advance_repeat_label(label: str) -> bool:
-    """True for benign advance/skip transition labels (`DSKIP`, `SKIP`, `TAPで次へ`)."""
+def _is_benign_advance_repeat_label(
+    label: str,
+    *,
+    screen: str = "",
+    rec_action: str = "",
+) -> bool:
+    """True for benign advance/skip transition labels (`DSKIP`, `SKIP`, `TAPで次へ`, or result-advance `TAP`)."""
     ct = _clean(label)
     if not ct:
         return False
-    return _is_skip_control_text(ct) or any(sub in ct.upper() for sub in _TAP_TO_NEXT_SUBSTRINGS)
+    up = ct.upper()
+    if _is_skip_control_text(ct) or any(sub in up for sub in _TAP_TO_NEXT_SUBSTRINGS):
+        return True
+    return up == "TAP" and screen == "result" and rec_action == "advance_result"
 
 
 def _tail_repeat_count(seq: Sequence[Any]) -> int:
@@ -12657,12 +12829,15 @@ def _benign_repeat_grace(
     recent_strict: Sequence[tuple[str, tuple[str, ...], str, tuple[int, int]]],
     recent_coarse: Sequence[tuple[str, str, tuple[int, int]]],
     recent_ts: Sequence[float],
+    *,
+    screen: str = "",
+    rec_action: str = "",
 ) -> tuple[str | None, bool, bool]:
-    """Allow brief settle grace on repeated `DSKIP`/`SKIP`/`TAPで次へ` transition taps.
+    """Allow brief settle grace on repeated `DSKIP`/`SKIP`/`TAPで次へ` (and result-advance `TAP`) taps.
 
     Returns `(effective_loop_kind, use_settle_grace, extra_nap)`.
     """
-    if not _is_benign_advance_repeat_label(label_raw):
+    if not _is_benign_advance_repeat_label(label_raw, screen=screen, rec_action=rec_action):
         return loop_kind, False, False
     strict_tail = _tail_repeat_count(recent_strict)
     coarse_tail = _tail_repeat_count(recent_coarse)
@@ -15664,17 +15839,28 @@ async def produce_play(r: Run) -> str:
                             recent_strict_actions,
                             recent_coarse_actions,
                             recent_action_ts,
+                            screen=screen,
+                            rec_action=rec_action,
                         )
                         if loop_kind is not None:
-                            state.status = "done" if state.final_rank else "stopped"
+                            can_mark_done = bool(state.final_rank) and (
+                                memory_mode == "off" or state.memory_generated
+                            )
+                            state.status = "done" if can_mark_done else "stopped"
                             if state.status == "stopped":
-                                event["reason"] = f"Repeated {loop_kind} result sequence ending at 「{label_raw}」"
+                                if state.final_rank and memory_mode != "off" and not state.memory_generated:
+                                    event["reason"] = (
+                                        f"Repeated {loop_kind} result sequence ending at 「{label_raw}」 "
+                                        f"before produce-memory completed"
+                                    )
+                                else:
+                                    event["reason"] = f"Repeated {loop_kind} result sequence ending at 「{label_raw}」"
                             state.history.append(event)
                             state.guard_audit = list(guard.audit_log)
                             save_run(data_dir, state, event)
                             await r.step(
                                 f"step {step_idx}: detected repeated result advance loop ({loop_kind}) "
-                                f"(「{label_raw}」); finishing cleanly",
+                                f"(「{label_raw}」); {'finishing cleanly' if state.status == 'done' else 'stopping safely'}",
                                 "info" if state.status == "done" else "error",
                             )
                             if state.status == "done":
@@ -15832,6 +16018,8 @@ async def produce_play(r: Run) -> str:
                         recent_strict_actions,
                         recent_coarse_actions,
                         recent_action_ts,
+                        screen=screen,
+                        rec_action=rec_action,
                     )
                     if loop_kind is None and supply_gift_streak > SUPPLY_GIFT_MAX_STREAK:
                         loop_kind = "supply-cap"
