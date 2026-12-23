@@ -6217,24 +6217,60 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
         body = [e for e in body if e.centre[1] > prompts[0].centre[1]]
     names = [resolve.rules_canonical("card", e.text) for e in body]
     arrows = [e for e in body if _clean(e.text) == "→"]
-    if not any(names) and not view.dialog and len(prompts) == len(arrows) == 1:
-        # The detector can merge the entire card description into a secondary panel.
-        # Require both its leading printed name and the icon inside that same panel.
+    target_key = resolve.card_key(target)
+    if not any(names) and len(prompts) == 1 and (len(arrows) == 1 or (not arrows and view.dialog)):
+        # The detector can merge the entire card description into a secondary panel, or OCR can
+        # drop a character from the modal card title (e.g. `至高のエタメ+` for `至高のエンタメ+`).
+        upper_bound = arrows[0].centre[1] if len(arrows) == 1 else controls[0].centre[1]
+
         def in_receipt(e):
-            return prompts[0].centre[1] < e.centre[1] < arrows[0].centre[1]
+            return prompts[0].centre[1] < e.centre[1] < upper_bound
 
         panels = [e for e in view.all("button") if in_receipt(e) and e.state != "dim"]
         icons = [e for e in view.all("tile") if in_receipt(e)]
-        if len(panels) == len(icons) == 1 and panels[0].state == "secondary":
+        if not view.dialog and len(arrows) == 1 and len(panels) == len(icons) == 1 and panels[0].state == "secondary":
             x, y, w, h = panels[0].box
             cx, cy = icons[0].centre
             parts = panels[0].text.split()
             if (len(parts) > 1
-                    and resolve.rules_canonical("card", parts[0]) == resolve.card_key(target)
-                    and resolve.card_key(icons[0].text).removesuffix("+") == resolve.card_key(target).removesuffix("+")
+                    and resolve.rules_canonical("card", parts[0]) == target_key
+                    and resolve.card_key(icons[0].text).removesuffix("+") == target_key.removesuffix("+")
                     and x < cx < x + w and y < cy < y + h):
-                names = [resolve.card_key(target)]
-    if [n for n in names if n] != [resolve.card_key(target)]:
+                names = [target_key]
+        elif not panels and len(icons) == 1:
+            icon = icons[0]
+            ix, iy, iw, ih = icon.box
+            icon_base = resolve.card_key(icon.text).removesuffix("+")
+            icon_has_plus = (
+                resolve.card_key(icon.text).endswith("+")
+                or any(ix <= b.centre[0] <= ix + iw and iy <= b.centre[1] <= iy + ih for b in view.all("badge"))
+            )
+            title_candidates = sorted(
+                (
+                    e for e in body
+                    if in_receipt(e)
+                    and e.box[0] >= ix + iw - 0.02
+                    and iy - 0.02 <= e.centre[1] <= iy + ih
+                ),
+                key=lambda e: e.centre[1],
+            )
+            if (
+                title_candidates
+                and icon.tile_class in ("", "card")
+                and icon_base == target_key.removesuffix("+")
+                and icon_has_plus == target_key.endswith("+")
+            ):
+                title_text = _clean(title_candidates[0].text)
+                resolved = resolve.resolve("card", title_text)
+                if (
+                    title_text.endswith("+") == target_key.endswith("+")
+                    and resolved is not None
+                    and resolved.get("matched_by") == "name"
+                    and not resolved.get("low_confidence")
+                    and resolve.card_key(str(resolved.get("name") or "")) == target_key
+                ):
+                    names = [target_key]
+    if [n for n in names if n] != [target_key]:
         return None
     if not arrows and not prompts:
         if any("使用" in e.text or "消費" in e.text or _clean(e.text).isdigit() for e in body):
@@ -13877,6 +13913,105 @@ async def _recover_paid_delete_pick(
     return later
 
 
+def _match_paid_delete_payment_history(state: ProduceState) -> tuple[dict[str, Any], str, int] | None:
+    """Verify prior tap chain `consult(delete)` -> `delete_pick(select_delete)` -> `delete_pick(confirm_delete)`."""
+    expected_price = produce_master.consult_cost("delete", count=state.consult_delete_count)
+    week_taps = [
+        e for e in state.prior_history
+        if e.get("planned_tap") and e.get("week") == state.week
+    ]
+    if len(week_taps) < 3:
+        return None
+    consult_ev, select_ev, confirm_ev = week_taps[-3:]
+    if (
+        consult_ev.get("screen") != "consult"
+        or consult_ev.get("p_points") != state.p_points
+        or select_ev.get("screen") != "delete_pick"
+        or select_ev.get("p_points") != state.p_points
+        or confirm_ev.get("screen") != "delete_pick"
+        or confirm_ev.get("p_points") != state.p_points
+    ):
+        return None
+    best = (consult_ev.get("recommendation") or {}).get("best") or {}
+    target = best.get("target")
+    price = best.get("price")
+    if (
+        best.get("kind") != "delete"
+        or not isinstance(target, str)
+        or state._deck_index(target) is None
+        or not isinstance(price, int)
+        or isinstance(price, bool)
+        or price != expected_price
+        or price > state.p_points
+    ):
+        return None
+    select_rec = select_ev.get("recommendation") or {}
+    confirm_rec = confirm_ev.get("recommendation") or {}
+    if (
+        select_rec.get("action") != "select_delete"
+        or select_rec.get("delete") != target
+        or select_rec.get("price") not in (None, price)
+        or confirm_rec.get("action") != "confirm_delete"
+        or confirm_rec.get("delete") != target
+    ):
+        return None
+    return dict(best), target, price
+
+
+def _probe_paid_delete_payment_view(
+    view: View,
+    guard: ProduceGuard,
+    state: ProduceState,
+    consult_best: Mapping[str, Any],
+    target: str,
+    price: int,
+) -> bool:
+    if inspect_produce_screen(view, guard=guard).danger.dangerous:
+        return False
+    prev_request = state.consult_delete_request
+    try:
+        state.consult_delete_request = dict(consult_best)
+        return _verified_delete_receipt(view, target, state, "削除") == price
+    finally:
+        state.consult_delete_request = prev_request
+
+
+async def _recover_paid_delete_payment(
+    r: Run,
+    guard: ProduceGuard,
+    state: ProduceState,
+    first_view: View,
+) -> View | None:
+    """Restore a parked paid `スキルカード削除` confirmation modal when prior history and two frames verify it.
+
+    Returns `None` (without consuming a second scene or mutating `state`) if prior history or `first_view`
+    does not verify as a paid deletion receipt, allowing callers to fall back to `shop_cancel.recover`.
+    Raises `ValueError` if `first_view` verified but the second observation fails or disagrees.
+    """
+    from gk.agent.actions import Failed
+
+    matched = _match_paid_delete_payment_history(state)
+    if matched is None:
+        return None
+    consult_best, target, price = matched
+    if not _probe_paid_delete_payment_view(first_view, guard, state, consult_best, target, price):
+        return None
+
+    try:
+        later = await r.scene(lambda v: v.ts > first_view.ts, "second paid delete payment observation")
+    except (Failed, TimeoutError, StopAsyncIteration) as exc:
+        raise ValueError(f"missing second observation ({exc})") from exc
+    if not 0 < later.ts - first_view.ts <= 30:
+        raise ValueError("stale or expired second delete payment observation")
+    if not _probe_paid_delete_payment_view(later, guard, state, consult_best, target, price):
+        raise ValueError("inconsistent paid delete payment observation")
+
+    _replay_consult_bookkeeping(state)
+    state.consult_delete_request = dict(consult_best)
+    state.pending_delete = (target, "modal", first_view.ts)
+    return later
+
+
 def _retry_review_step_message(review: Mapping[str, Any]) -> str:
     payment_display = (review.get("payment") or {}).get("display") or "no free retry"
     return f"final retry · {review['summary']} · {payment_display}"
@@ -14349,14 +14484,21 @@ async def produce_play(r: Run) -> str:
                     return f"stopped safely: campaign verification failed ({exc})"
                 campaign_restored = True
                 if any("スキルカードを削除しますか" in _clean(e.text) for e in first_view.elements):
-                    from gk.agent import shop_cancel
                     try:
-                        first_view = await shop_cancel.recover(r, guard, first_view, state)
-                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
-                        return f"stopped safely: shop cancellation failed ({exc})"
-                    if dry_run:
-                        return "dry_run: matching unverified deletion, no cancellation sent"
-                    opening = "recovered_shop"
+                        recovered_payment = await _recover_paid_delete_payment(r, guard, state, first_view)
+                    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                        return f"stopped safely: unverified paid delete payment ({exc})"
+                    if recovered_payment is not None:
+                        first_view, opening = recovered_payment, "recovered_shop"
+                    else:
+                        from gk.agent import shop_cancel
+                        try:
+                            first_view = await shop_cancel.recover(r, guard, first_view, state)
+                        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                            return f"stopped safely: shop cancellation failed ({exc})"
+                        if dry_run:
+                            return "dry_run: matching unverified deletion, no cancellation sent"
+                        opening = "recovered_shop"
                 else:
                     try:
                         first_view = await _recover_paid_delete_pick(r, guard, state, first_view)
@@ -14430,6 +14572,21 @@ async def produce_play(r: Run) -> str:
                     campaign_restored = True
                     if legend_reward.verify_pending_confirm(first_view, state):
                         opening = "verified_legend_confirm_modal"
+                elif (
+                    opening_info.modal_title == "スキルカード削除確認"
+                    and any("スキルカードを削除しますか" in _clean(e.text) for e in first_view.elements)
+                ):
+                    try:
+                        campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                        return f"stopped safely: campaign verification failed ({exc})"
+                    campaign_restored = True
+                    try:
+                        recovered_payment = await _recover_paid_delete_payment(r, guard, state, first_view)
+                    except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                        return f"stopped safely: unverified paid delete payment ({exc})"
+                    if recovered_payment is not None:
+                        first_view, opening = recovered_payment, "recovered_shop"
             restored = opening in (
                 "recovered_shop",
                 "recovered_setup",

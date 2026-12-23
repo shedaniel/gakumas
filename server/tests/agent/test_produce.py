@@ -16081,6 +16081,204 @@ def test_consult_delete_pick_missing_plus_badge_selects_unique_tile_and_verifies
     assert rep_cancel["planned_tap"]["label"] == "くキャンセル"
 
 
+def test_w17_delete_confirm_modal_ocr_drop_and_clean_resume(tmp_path: Path):
+    """Live regression (Run #6 W17 `20261223-092929` step 3, `seq=59370`):
+    1. `_verified_delete_receipt` verifies the `スキルカード削除` confirmation modal when OCR drops
+       a character from the card title (`至高のエタメ+` for `至高のエンタメ+`) only when the unique
+       modal card tile (`至高のエンタメ`), its `+` badge, the printed `+` suffix, name-based master
+       resolution, and exact debit (`140 -> 15`, `-125P`) all agree; strict negative guards reject
+       missing `+`, missing badge, mismatched tile, or wrong debit.
+    2. `produce_play(..., resume_campaign=...)` parked on that `スキルカード削除` modal cleanly
+       restores the verified paid deletion and confirms `削除` (`ProduceGuard -> allow`) instead of
+       stopping with `expected an in-Produce map or reward` or cancelling.
+    """
+    from copy import deepcopy
+
+    def _w17_delete_modal(
+        *,
+        title: str = "至高のエタメ+",
+        tile_name: str = "至高のエンタメ",
+        with_badge: bool = True,
+        after_p: str = "15",
+        ts: float = 1798018302.9,
+    ) -> View:
+        els = [
+            _el("button", "削除", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+            _el("button", "スキルカード削除", 0.037, 0.4281, 0.7667, 0.049, state="dim"),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "削除", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+            _el("text", "至高のエンタメ+", 0.2611, 0.0781, 0.3259, 0.0333),
+            _el("text", "Pポイントを使用してスキルカードを削除しますか?", 0.0704, 0.5052, 0.787, 0.0208),
+            _el("text", title, 0.2815, 0.5604, 0.3185, 0.0281),
+            _el("text", "集中消費2", 0.3426, 0.5969, 0.1741, 0.0281),
+            _el("text", "次のターン、スキルカードを引く", 0.3093, 0.6271, 0.537, 0.024),
+            _el("text", "140", 0.4315, 0.7823, 0.0889, 0.026),
+            _el("text", "→", 0.5481, 0.7854, 0.05, 0.0208),
+            _el("text", after_p, 0.6556, 0.7823, 0.0593, 0.025),
+            _el("tile", "至高のエンタメ", 0.05, 0.0854, 0.2, 0.1125),
+            _el("tile", tile_name, 0.0944, 0.5604, 0.1778, 0.1),
+        ]
+        if with_badge:
+            els.append(_el("badge", "", 0.2315, 0.6, 0.0204, 0.0115))
+        return _view(*els, ts=ts)
+
+    target = "至高のエンタメ+"
+    st = produce.ProduceState(
+        run_id="t-w17-delete-confirm-ocr-drop",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=17,
+        p_points=140,
+        consult_delete_count=1,
+        deck=["ステップの基本", target],
+        dry_run=False,
+        consult_delete_request={"kind": "delete", "target": target, "price": 125},
+    )
+
+    # 1. Exact live OCR drop + tile + badge + exact debit verifies.
+    modal = _w17_delete_modal()
+    assert produce._verified_delete_receipt(modal, target, st, "削除") == 125
+
+    # Strict negative guards:
+    assert produce._verified_delete_receipt(_w17_delete_modal(title="至高のエタメ"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w17_delete_modal(with_badge=False), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w17_delete_modal(tile_name="立ち位置チェック"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w17_delete_modal(after_p="20"), target, st, "削除") is None
+
+    st_base = produce.ProduceState.from_dict(st.to_dict())
+    st_base.deck = ["ステップの基本", "至高のエンタメ"]
+    st_base.consult_delete_request = {"kind": "delete", "target": "至高のエンタメ", "price": 125}
+    assert produce._verified_delete_receipt(modal, "至高のエンタメ", st_base, "削除") is None
+    assert produce._verified_delete_receipt(
+        _w17_delete_modal(title="至高のエタメ", with_badge=True), "至高のエンタメ", st_base, "削除"
+    ) is None
+
+    # 2. Clean `resume_campaign` while parked on the `スキルカード削除` modal.
+    origin_id = "20261223-092929-初-legend-葛城リーリヤ_Agitato_"
+    origin = produce.ProduceState(
+        run_id=origin_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        p_points=140,
+        consult_delete_count=1,
+        deck=["ステップの基本", target],
+        campaign_origin=origin_id,
+        started_at=100.0,
+        updated_at=200.0,
+        history=[
+            {
+                "ts": 150.0,
+                "week": 17,
+                "p_points": 140,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "delete", "target": target, "price": 125, "delta_vs_base": 1192.875}},
+                "planned_tap": {"label": "削除 125"},
+            },
+            {
+                "ts": 155.0,
+                "week": 17,
+                "p_points": 140,
+                "screen": "delete_pick",
+                "recommendation": {"action": "wait_delete", "target": target},
+                "planned_tap": None,
+            },
+            {
+                "ts": 160.0,
+                "week": 17,
+                "p_points": 140,
+                "screen": "delete_pick",
+                "recommendation": {"action": "select_delete", "delete": target, "price": 125},
+                "planned_tap": {"label": "至高のエンタメ"},
+            },
+            {
+                "ts": 170.0,
+                "week": 17,
+                "p_points": 140,
+                "screen": "delete_pick",
+                "recommendation": {"action": "confirm_delete", "delete": target},
+                "planned_tap": {"label": "削除"},
+            },
+            {
+                "ts": 180.0,
+                "week": 17,
+                "p_points": 140,
+                "screen": "setup_modal",
+                "recommendation": {"action": "stop_unverified_delete", "reason": "Unverified card deletion target or debit"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    (produce.runs_dir(tmp_path) / f"{origin_id}.json").write_text(
+        json.dumps(origin.to_dict(), ensure_ascii=False), encoding="utf-8"
+    )
+
+    m1 = _w17_delete_modal(ts=1798018302.9)
+    m2 = deepcopy(m1)
+    m2.ts = m1.ts + 1.5
+
+    class _FakeRun:
+        def __init__(self, scenes, args):
+            self.scenes = list(scenes)
+            self.args = args
+            self.taps = []
+            self.steps = []
+            self.service = type("Svc", (), {"cfg": type("Cfg", (), {"data": tmp_path})()})()
+
+        async def scene(self, pred=None, what="", timeout=10):
+            while self.scenes:
+                v = self.scenes.pop(0)
+                if pred is None or pred(v):
+                    return v
+            raise StopAsyncIteration(what)
+
+        async def tap(self, target_el, reason="", **kw):
+            self.taps.append((target_el, reason, kw))
+
+        async def step(self, msg):
+            self.steps.append(msg)
+
+    # 2a. dry_run=1 verifies checkpoint cleanly with zero taps.
+    run_dry = _FakeRun(
+        [deepcopy(m1), deepcopy(m2)],
+        {
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "1",
+            "max_steps": "1",
+        },
+    )
+    assert asyncio.run(produce.produce_play(run_dry)) == "dry_run: matching campaign checkpoint"
+    assert run_dry.taps == []
+
+    # 2b. dry_run=0 enters cleanly, verifies `至高のエンタメ+` + `140 -> 15`, and taps `削除`.
+    run_live = _FakeRun(
+        [deepcopy(m1), deepcopy(m2)],
+        {
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": origin_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+    )
+    out_live = asyncio.run(produce.produce_play(run_live))
+    assert "stopped safely" not in out_live
+    assert len(run_live.taps) == 1
+    assert run_live.taps[0][0].text == "削除"
+    assert "至高のエンタメ+" in run_live.taps[0][1]
+
+
+
 
 
 
