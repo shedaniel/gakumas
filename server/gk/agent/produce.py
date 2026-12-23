@@ -14443,6 +14443,7 @@ async def produce_play(r: Run) -> str:
     animation_skip_streak = 0
     loading_streak = 0
     post_skip_transition = False
+    post_action_transition = False
     result_wait_streak = 0
     no_tap_streak = 0
     settling_streak = 0
@@ -14678,6 +14679,7 @@ async def produce_play(r: Run) -> str:
                 if acted:
                     loading_streak = 0
                     post_skip_transition = False
+                    post_action_transition = False
                     event["slot20"] = acted
                     state.history.append(event)
                     save_run(data_dir, state, event)
@@ -14703,6 +14705,7 @@ async def produce_play(r: Run) -> str:
                         unknown_streak_start_ts = None
                         loading_streak = 0
                         post_skip_transition = False
+                        post_action_transition = False
                         try:
                             recovered_view = await day_reset.recover(r, data_dir, state, guard, None, v)
                         except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -14763,6 +14766,7 @@ async def produce_play(r: Run) -> str:
                     unknown_streak = 0
                     unknown_streak_start_ts = None
                     post_skip_transition = False
+                    post_action_transition = False
                     await guarded_tap(
                         r,
                         guard,
@@ -14863,8 +14867,20 @@ async def produce_play(r: Run) -> str:
                         if unknown_streak_start_ts is not None
                         else 0.0
                     )
+                    has_interactive_controls = (
+                        any(e.kind in ("button", "tile") for e in v.elements)
+                        or _has_system_interrupt_text(v)
+                    )
+                    if (
+                        not dry_run
+                        and (report.get("recommendation") or {}).get("action") == "wait_offer_changed"
+                    ):
+                        post_action_transition = True
+                    post_buttonless_transition = (
+                        post_action_transition and not has_interactive_controls
+                    )
                     post_transition_grace = (
-                        (loading_streak > 0 or post_skip_transition)
+                        (loading_streak > 0 or post_skip_transition or post_buttonless_transition)
                         and not dry_run
                         and not danger.dangerous
                         and v.dialog is None
@@ -14879,6 +14895,8 @@ async def produce_play(r: Run) -> str:
                             "post-loading transition"
                             if loading_streak > 0
                             else "post-skip transition"
+                            if post_skip_transition
+                            else "post-action transition"
                         )
                         reached_limit = (
                             unknown_streak >= UNKNOWN_POST_LOADING_MAX_RETRIES
@@ -14935,6 +14953,7 @@ async def produce_play(r: Run) -> str:
             hud_transition_streak = 0
             animation_skip_streak = 0
             post_skip_transition = False
+            post_action_transition = False
 
             if screen == "lesson_or_exam":
                 loading_streak = 0
@@ -15424,6 +15443,12 @@ async def produce_play(r: Run) -> str:
                         or _is_skip_control_text(str(planned.get("label") or ""))
                     ):
                         post_skip_transition = True
+                    elif (
+                        screen in ("popup_reward", "card_pick", "drink_pick", "upgrade_pick", "delete_pick", "event_choice")
+                        or (screen == "consult" and rec.get("action") == "exit")
+                        or (screen == "setup_modal" and rec.get("modal") in ("休み確認", "相談終了"))
+                    ):
+                        post_action_transition = True
                     if screen == "popup_reward" and rec.get("action") == "start_victory_live":
                         post_final_mv_budget = True
                         state.post_produce = True

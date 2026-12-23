@@ -15231,3 +15231,184 @@ def test_post_skip_support_commu_splash_waits_within_grace_and_keeps_guards(tmp_
     summary_dry = asyncio.run(produce.produce_play(r_dry))
     assert summary_dry == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
     assert r_dry.taps == []
+
+
+def test_post_reward_classroom_transition_waits_within_grace_and_keeps_guards(tmp_path: Path, monkeypatch):
+    """Regression (`20261223-070323` Run #6 W3->4 step 191): dismissing `popup_reward` (`活動支給`
+    `card_popup`) followed by 4 rapid buttonless 3D classroom whiteboard frames (`明日までに | 提出！
+    | 16:00 | 17:00`) within 2.5s must wait within the 8.0s / 12-frame passive grace window (zero
+    taps) and resume on `week_schedule`, while interactive buttons, dialogs, danger, prolonged
+    >= 8.0s stalls, 12-frame ceiling, stale timestamps, and `dry_run=1` still stop safely."""
+    async def _no_nap(_r, _secs: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce, "nap", _no_nap)
+
+    def _card_popup(ts: float) -> View:
+        return _view(
+            _el("button", "審查基準", 0.7333, 0.0187, 0.2241, 0.1083, state="secondary"),
+            _el("button", "獲得ガイド", 0.7463, 0.326, 0.1759, 0.0312, state="dim"),
+            _el("text", "活動支給", 0.0963, 0.0281, 0.1204, 0.0219),
+            _el("text", "35/45", 0.4537, 0.0406, 0.1574, 0.0281),
+            _el("text", "280", 0.5074, 0.0719, 0.1019, 0.0312),
+            _el("text", "スキルカード獲得", 0.30, 0.34, 0.40, 0.04),
+            _el("text", "スポットライト+", 0.3852, 0.6062, 0.2333, 0.0271),
+            ts=ts,
+        )
+
+    def _classroom_fade(ts: float, *, button: str | None = None, dialog: str | None = None) -> View:
+        els = [
+            _el("text", "明日までに", 0.12, 0.28, 0.22, 0.03),
+            _el("text", "提出！", 0.14, 0.32, 0.15, 0.03),
+            _el("text", "16:00", 0.68, 0.30, 0.12, 0.03),
+            _el("text", "17:00", 0.68, 0.35, 0.12, 0.03),
+        ]
+        if button is not None:
+            els.append(_el("button", button, 0.35, 0.80, 0.30, 0.06, state="primary"))
+        if dialog is not None:
+            els.append(_el("dialog", dialog, 0.10, 0.25, 0.80, 0.40))
+        return _view(*els, ts=ts)
+
+    def _week_view(ts: float) -> View:
+        return _view(
+            _el("text", "中間試験まであと6週", 0.05, 0.04),
+            _el("text", "体力 35/45", 0.65, 0.04),
+            _el("text", "Pポイント 280", 0.65, 0.08),
+            _el("text", "Vo 200", 0.08, 0.12),
+            _el("text", "Da 334", 0.38, 0.12),
+            _el("text", "Vi 350", 0.68, 0.12),
+            _el("button", "SPボーカルレッスン", 0.08, 0.72),
+            _el("button", "ダンスレッスン", 0.40, 0.72),
+            _el("button", "休む", 0.72, 0.72),
+            ts=ts,
+        )
+
+    result_view = _view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("text", "S+", 0.43, 0.25, 0.14, 0.08),
+        _el("text", "14,520", 0.36, 0.36, 0.28, 0.06),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=104.0,
+    )
+
+    # 1. Exact Run #6 pattern: 4 rapid buttonless classroom frames in 2.3s right after
+    #    `popup_reward` dismissal wait passively (zero taps) and resume on Week 4 `week_schedule`.
+    r_ok = FakeProduceRun(
+        [
+            _card_popup(99.5),
+            _classroom_fade(100.0),
+            _classroom_fade(100.9),
+            _classroom_fade(101.6),
+            _classroom_fade(102.3),
+            _week_view(103.0),
+            result_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_reward_ok",
+    )
+    r_ok.tapped_at = 0.0
+    summary_ok = asyncio.run(produce.produce_play(r_ok))
+    assert "produce complete: rank S+, score 14,520" in summary_ok, summary_ok
+    assert [lbl for lbl, _, _ in r_ok.taps][1:] == ["SPボーカルレッスン", "完了"]
+    assert len(r_ok.taps) == 3
+
+    # 2. Interactive button on unclassified frames after `popup_reward` still stops tightly at 4.
+    r_btn = FakeProduceRun(
+        [
+            _card_popup(149.5),
+            _classroom_fade(150.0, button="謎のボタン"),
+            _classroom_fade(150.7, button="謎のボタン"),
+            _classroom_fade(151.4, button="謎のボタン"),
+            _classroom_fade(152.1, button="謎のボタン"),
+            _week_view(152.8),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_reward_button_strict",
+    )
+    r_btn.tapped_at = 0.0
+    summary_btn = asyncio.run(produce.produce_play(r_btn))
+    assert summary_btn == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert len(r_btn.taps) == 1
+
+    # 3. `v.dialog` appearing on frame 5 stops immediately on that frame.
+    r_dialog = FakeProduceRun(
+        [
+            _card_popup(199.5),
+            _classroom_fade(200.0),
+            _classroom_fade(200.7),
+            _classroom_fade(201.4),
+            _classroom_fade(202.1),
+            _classroom_fade(202.8, dialog="確認"),
+            _week_view(203.5),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_reward_dialog",
+    )
+    r_dialog.tapped_at = 0.0
+    summary_dialog = asyncio.run(produce.produce_play(r_dialog))
+    assert summary_dialog == "stopped safely on unknown screen after 6 step(s)"
+    assert len(r_dialog.taps) == 1
+
+    # 4. Prolonged buttonless transition >= 8.0s stops safely once >= 4 frames & >= 8.0s.
+    r_prolonged = FakeProduceRun(
+        [
+            _card_popup(249.0),
+            _classroom_fade(250.0),
+            _classroom_fade(252.5),
+            _classroom_fade(255.0),
+            _classroom_fade(257.5),
+            _classroom_fade(258.5),
+            _classroom_fade(259.5),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_reward_prolonged",
+    )
+    r_prolonged.tapped_at = 0.0
+    summary_prolonged = asyncio.run(produce.produce_play(r_prolonged))
+    assert summary_prolonged == "stopped safely on unknown screen after 6 step(s)"
+    assert len(r_prolonged.taps) == 1
+
+    # 5. Rapidly advancing buttonless frames (< 8.0s) still hit the 12-frame ceiling.
+    r_ceiling = FakeProduceRun(
+        [_card_popup(299.0), *(_classroom_fade(300.0 + i * 0.25) for i in range(15))],
+        args={"dry_run": "0", "max_steps": "20"},
+        data_dir=tmp_path / "post_reward_ceiling",
+    )
+    r_ceiling.tapped_at = 0.0
+    summary_ceiling = asyncio.run(produce.produce_play(r_ceiling))
+    assert summary_ceiling == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_POST_LOADING_MAX_RETRIES} step(s)"
+    assert len(r_ceiling.taps) == 1
+
+    # 6. Non-advancing timestamps never extend past strict 4.
+    r_stale = FakeProduceRun(
+        [
+            _card_popup(399.0),
+            _classroom_fade(400.0),
+            _classroom_fade(400.0),
+            _classroom_fade(400.0),
+            _classroom_fade(400.0),
+            _week_view(401.0),
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_reward_stale_ts",
+    )
+    r_stale.tapped_at = 0.0
+    summary_stale = asyncio.run(produce.produce_play(r_stale))
+    assert summary_stale == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert len(r_stale.taps) == 1
+
+    # 7. `danger.dangerous` still raises `GuardBlocked` immediately.
+    danger_view = _view(
+        _el("text", "ジュエル購入", 0.30, 0.30, 0.40, 0.05),
+        _el("button", "購入する", 0.35, 0.70, 0.30, 0.06, state="primary"),
+        ts=500.0,
+    )
+    r_danger = FakeProduceRun(
+        [_card_popup(499.0), danger_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "post_reward_danger",
+    )
+    r_danger.tapped_at = 0.0
+    with pytest.raises(produce.GuardBlocked):
+        asyncio.run(produce.produce_play(r_danger))
+    assert len(r_danger.taps) == 1
