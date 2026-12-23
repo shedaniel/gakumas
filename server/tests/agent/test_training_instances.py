@@ -78,7 +78,7 @@ def test_release_one_copy_and_cumulative_effects(counts):
 
 def test_no_name_only_fallback_and_stale_receipts():
     rec = record()
-    for receipt in [None, {"variant": rec, "copies": 1, "slot": [4, 6]},
+    for receipt in [None, {"variant": rec, "copies": 3, "slot": [4, 6]},
                     {"variant": rec, "copies": 2, "slot": [4, 7]},
                     {"variant": record((0, 1, 1)), "copies": 2, "slot": [4, 6]}]:
         opts = instances.config([NAME, NAME], {NAME: rec}, {NAME: receipt}, slots={NAME: [4, 6]})
@@ -90,14 +90,67 @@ def test_no_name_only_fallback_and_stale_receipts():
     assert instances.config([NAME, NAME], {NAME: rec}, {NAME: receipt},
                             pile_texts=[texts[1]]*2)["custom_unresolved"] == [NAME]
     # Extra uncustomized copy added/upgraded after training (copies=1 -> 2):
-    # resolves ONLY when pile_texts verifies every copy's exact text (1 trained + rest base).
+    # without pile_texts, binds one exchangeable copy and leaves the new copy uncustomized;
+    # with pile_texts, still requires exact verification of every copy's text.
     stale_one = dict(variant=rec, copies=1, slot=[4, 6])
+    exch = instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]})
+    assert not exch.get("custom_unresolved")
+    assert exch["custom"] == {}
+    assert exch["custom_instances"] == {"0": {"name": NAME, "record": rec, "slot": [4, 6], "basis": "exchangeable"}}
     resolved = instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]}, pile_texts=texts)
     assert not resolved.get("custom_unresolved")
     assert resolved["custom_instances"]["1"]["basis"] == "pile_text"
-    for bad_texts in ([texts[1], ""], [texts[0], texts[0]], [texts[1], texts[1]]):
+    for bad_texts in ([texts[1]], [texts[1], ""], [texts[0], texts[0]], [texts[1], texts[1]]):
         assert instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one},
                                 slots={NAME: [4, 6]}, pile_texts=bad_texts)["custom_unresolved"] == [NAME]
+
+
+def test_second_uncustomized_copy_of_trained_card_binds_single_instance():
+    """Reproduce Run #7 W17 相談: buying a 2nd uncustomized 軽い足取り+ after training the 1st copy."""
+    from gk.agent import terminal
+
+    card = "軽い足取り+"
+    master = customs.master_customs().get(customs.fold(card))
+    if not master:
+        pytest.skip("local training master")
+    variant = next(v for v in master["variants"] if v["picks"] == [1, 1, 1])
+    rec = dict(customs.master_variant(master, variant), pick_counts=[1, 1, 1])
+
+    # 1. Live acquisition via state.add_card keeps receipt['copies'] in sync and binds only 1 copy.
+    st = produce.ProduceState(
+        run_id="test-add-2nd-copy",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        deck=["ステップの基本", card],
+        custom_cards={card: rec},
+        custom_card_slots={card: [8, 7]},
+        custom_receipts={card: {"variant": rec, "slot": [8, 7], "copies": 1}},
+    )
+    st.add_card(card)
+    assert st.deck.count(card) == 2
+    assert st.custom_receipts[card]["copies"] == 2
+    slots = terminal.custom_slots(st)
+    assert slots == {"1": [1, 1, 1]}
+    cards, lib = stage._cards(compiler.compile_stage(st.to_state_cfg()))
+    assert [c.name for c in cards].count(card) == 2
+    assert sum(c.name == card and c != lib[card] for c in cards) == 1
+    assert sum(c.name == card and c == lib[card] for c in cards) == 1
+
+    # 2. Restored Run #7 snapshot where deck already has 2 copies while receipt['copies'] == 1:
+    # must resolve cleanly without custom_unresolved, leaving the 2nd copy uncustomized.
+    st.custom_receipts[card]["copies"] = 1
+    assert terminal.custom_slots(st) == {"1": [1, 1, 1]}
+    cfg = st.to_state_cfg()
+    assert not cfg.get("custom_unresolved")
+    assert cfg["custom"] == {}
+    assert list(cfg["custom_instances"]) == ["1"]
+
+    # 3. Deleting a copy below receipt['copies'] must STILL fail closed as custom_unresolved.
+    st.custom_receipts[card]["copies"] = 2
+    assert st.delete_card(card) is True
+    assert st.deck.count(card) == 1
+    with pytest.raises(ValueError, match="unresolved trained card"):
+        terminal.custom_slots(st)
 
 
 def test_tooltip_matches_full_effect_and_marker(monkeypatch):

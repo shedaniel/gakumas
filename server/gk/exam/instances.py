@@ -36,18 +36,26 @@ def config(deck, records, receipts, *, slots=None, pile_texts=None):
                 or slots is not None and receipt["slot"] != slots.get(name)):
             uncertain.append(name)
             continue
-        if len(indices) != receipt["copies"]:
+        if len(indices) < receipt["copies"]:
+            uncertain.append(name)
+            continue
+        if len(indices) > receipt["copies"]:
             # An un-upgraded or newly acquired copy can raise the count after
-            # training. Accept only when pile OCR verifies every copy's exact text.
-            if not (len(indices) > receipt["copies"] and pile_texts and len(pile_texts) == len(deck)):
-                uncertain.append(name)
+            # training; newly added copies are uncustomized. When pile OCR is
+            # supplied, verify every copy's exact text; otherwise in a shuffled
+            # deck bind one exchangeable copy and leave the rest uncustomized.
+            if pile_texts is not None:
+                if len(pile_texts) != len(deck):
+                    uncertain.append(name)
+                    continue
+                verdicts = [(i, matches(name, record, pile_texts[i])) for i in indices]
+                if sum(v is True for _, v in verdicts) != 1 or any(v is None for _, v in verdicts):
+                    uncertain.append(name)
+                    continue
+                idx = next(i for i, v in verdicts if v is True)
+                instances[str(idx)] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "pile_text"}
                 continue
-            verdicts = [(i, matches(name, record, pile_texts[i])) for i in indices]
-            if sum(v is True for _, v in verdicts) != 1 or any(v is None for _, v in verdicts):
-                uncertain.append(name)
-                continue
-            idx = next(i for i, v in verdicts if v is True)
-            instances[str(idx)] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "pile_text"}
+            instances[str(indices[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
             continue
         idx = indices[0]
         basis = "exchangeable"

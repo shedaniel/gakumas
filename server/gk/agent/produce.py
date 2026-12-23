@@ -3230,12 +3230,25 @@ class ProduceState:
         explicitly), never the センス default."""
         return self.known_plan or None
 
+    def _note_uncustomized_copy_added(self, name: str, before_count: int, after_count: int) -> None:
+        """Keep a valid training receipt's copy count in sync when an uncustomized copy joins the deck."""
+        receipt = self.custom_receipts.get(name)
+        if (isinstance(receipt, dict)
+                and type(receipt.get("copies")) is int
+                and receipt["copies"] == before_count
+                and after_count > before_count):
+            receipt["copies"] = after_count
+
     def add_card(self, name: str) -> None:
         db = rulelang.card_db()
         name = resolve.canonical("card", name, plan=self.resolve_plan())
         if name in db:
             before = len(self.deck)
+            before_count = self.deck.count(name)
             self.deck = produce_pick._add_card_to_deck(self.deck, name, db)
+            after_count = self.deck.count(name)
+            if after_count > before_count:
+                self._note_uncustomized_copy_added(name, before_count, after_count)
             if len(self.deck) > before:  # an unchanged unique copy or upgrade never fires an acquisition
                 self.note_card_acquired()
             self.infer_plan()
@@ -3267,7 +3280,11 @@ class ProduceState:
             return False
         i = self._deck_index(base)
         if i is not None:
+            before_count = self.deck.count(up)
             self.deck[i] = up
+            after_count = self.deck.count(up)
+            if after_count > before_count:
+                self._note_uncustomized_copy_added(up, before_count, after_count)
             return True
         return False
 
