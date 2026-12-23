@@ -58,7 +58,7 @@ impl TrainingDebit {
             .filter(|(_, op)| op.label == self.option);
         let (index, option) = matching.next()?;
         let level = self.previous[index];
-        if self.automatic_preview && (level == 0 || total != entry.max) {
+        if self.automatic_preview && level == 0 {
             return None;
         }
         if matching.next().is_some()

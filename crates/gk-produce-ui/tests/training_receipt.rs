@@ -2196,3 +2196,116 @@ fn w17_tebyoshi_blurred_hud_s30_and_tile_stamina_cost_verified_strictly() {
         );
     }
 }
+
+#[test]
+fn w9_hagemashi_lv2_retained_preview_below_max_allows_and_keeps_guards() {
+    // Exact Run #5 W9 `特別指導` seq=213 (`20261223-043336-初-legend-葛城リーリヤ_白線_/events.jsonl`,
+    // post-`receipt_lines` view): `励まし+` has `entry.max == 3`, upgrading `やる気+` Lv1 -> Lv2
+    // (`previous=[1,0,0]`, `next=[2,0,0]`, `total=2 < max=3`) with `automatic_preview: true`.
+    let cat = catalog();
+    let Some(entry) = cat.get("励まし+") else {
+        return;
+    };
+    assert_eq!(entry.max, 3);
+    let quote = TrainingDebit {
+        name: "励まし+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![1, 0, 0],
+        next: vec![2, 0, 0],
+        option: "やる気+".into(),
+        cost: 40,
+        balance: 390,
+        automatic_preview: true,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+    let items = vec![
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "やる気+", [0.4315, 0.2792, 0.1352, 0.026]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "390", [0.0741, 0.6604, 0.4185, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4926, 0.6604, 0.1407, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "350", [0.6333, 0.6604, 0.2926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "43/45", [0.463, 0.0531, 0.1315, 0.0271]),
+        SceneItem::with_box("text", "390", [0.5037, 0.0833, 0.1037, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8222, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0741, 0.3573, 0.1222, 0.0302]),
+        SceneItem::with_box("text", "励まし+", [0.287, 0.4, 0.163, 0.0323]),
+        SceneItem::with_box("text", "やる気+6", [0.4148, 0.4271, 0.1685, 0.0292]),
+        SceneItem::with_box(
+            "text",
+            "やる気が6以上の場合、好印象+5",
+            [0.4148, 0.4542, 0.3574, 0.0302],
+        ),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.187, 0.8083, 0.6278, 0.026],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "励まし", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0519, 0.9062, 0.087, 0.0552])
+            .with_tile_class("drink"),
+    ];
+
+    // Positive: automatic_preview on Lv1 -> Lv2 (total=2 < max=3) allows.
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 1: automatic_preview on first level (level == 0) must still be rejected.
+    let lv1_auto = TrainingDebit {
+        previous: vec![0, 0, 0],
+        next: vec![1, 0, 0],
+        automatic_preview: true,
+        ..quote.clone()
+    };
+    let mut lv1_items = items.clone();
+    lv1_items
+        .iter_mut()
+        .find(|i| i.text == "やる気+6")
+        .unwrap()
+        .text = "やる気+5".into();
+    assert!(!check_training_tap(&lv1_items, "実行する", &reason(&lv1_auto), &cat, &lv1_auto).allowed);
+    // Same Lv1 receipt with automatic_preview=false is valid.
+    let lv1_manual = TrainingDebit {
+        automatic_preview: false,
+        ..lv1_auto
+    };
+    assert!(check_training_tap(&lv1_items, "実行する", &reason(&lv1_manual), &cat, &lv1_manual).allowed);
+
+    // Negative 2: balance/cost/effect/currency tamper must remain rejected.
+    for (from, to) in [
+        ("390", "380"),
+        ("350", "340"),
+        ("40", "50"),
+        ("やる気+6", "やる気+5"),
+        ("やる気が6以上の場合、好印象+5", "やる気が6以上の場合、好印象+6"),
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "{from} -> {to}"
+        );
+    }
+    let mut extra_currency = items.clone();
+    extra_currency.push(SceneItem::with_box("text", "有償ジュエル", [0.5, 0.5, 0.1, 0.02]));
+    assert!(!check_training_tap(&extra_currency, "実行する", &r, &cat, &quote).allowed);
+}
