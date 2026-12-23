@@ -129,6 +129,32 @@ fn is_kana(c: char) -> bool {
     ('\u{3040}'..='\u{30ff}').contains(&c)
 }
 
+/// Match an in-tile multi-hit card artwork stat badge such as `40×2` (or `40x2` / `40X2`).
+/// Strictly requires `<1..=3 digits><×|x|X><1..=2 digits>` with non-zero base (`>= 1`)
+/// and multiplier `>= 2`, with no leading zeros.
+fn is_tile_multiplier_badge(s: &str) -> bool {
+    let Some((lhs, rhs)) = s
+        .split_once('×')
+        .or_else(|| s.split_once('x'))
+        .or_else(|| s.split_once('X'))
+    else {
+        return false;
+    };
+    if lhs.is_empty()
+        || lhs.len() > 3
+        || rhs.is_empty()
+        || rhs.len() > 2
+        || lhs.starts_with('0')
+        || rhs.starts_with('0')
+        || !lhs.bytes().all(|b| b.is_ascii_digit())
+        || !rhs.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    matches!(lhs.parse::<u32>(), Ok(a) if a >= 1)
+        && matches!(rhs.parse::<u32>(), Ok(b) if b >= 2)
+}
+
 /// Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
 /// for a blurred top-HUD P-balance token. Rejects single-character pure letters
 /// (e.g. `"P"`, `"S"`, `"M"`) and multi-character leading zeros (e.g. `"OO"`, `"O5"`),
@@ -481,6 +507,36 @@ pub(crate) fn verified(
             false
         }
     };
+    // Filter at most one multi-hit card-artwork stat badge (e.g. `40×2`) anchored
+    // inside the upper-left corner of the card tile (never in the lower-right cost
+    // corner or outside the tile).
+    let mut tile_multiplier_badge_seen = false;
+    let mut in_tile_multiplier_badge = |item: &SceneItem, text: &str| {
+        if tile_multiplier_badge_seen
+            || item.kind != "text"
+            || !item.state.is_empty()
+            || !is_tile_multiplier_badge(text)
+        {
+            return false;
+        }
+        let [x, y, w, h] = item.box_or_default();
+        let in_top_left = x >= tx - tw * 0.15
+            && x < tx + tw * 0.20
+            && x + w <= tx + tw * 0.75
+            && x + w > tx
+            && y >= ty - th * 0.12
+            && y + h > ty
+            && y + h <= ty + th * 0.60
+            && w < tw * 0.75
+            && h < th * 0.45;
+        if in_top_left {
+            tile_multiplier_badge_seen = true;
+            true
+        } else {
+            false
+        }
+    };
+    effects.retain(|(item, text)| !in_tile_multiplier_badge(item, text));
     // Locate the transaction row by its arrow, or by two horizontally adjacent
     // same-row numeric buttons when OCR drops the thin `→` glyph.
     let filtered_nums: Vec<_> = nums
