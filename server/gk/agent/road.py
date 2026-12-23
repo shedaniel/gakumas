@@ -577,7 +577,8 @@ def card_slots(frame: np.ndarray, hand_box: tuple[int, ...]) -> list[tuple[int, 
                 edges.append(hx + g[0])
             if g[-1] < hw - 1:
                 edges.append(hx + g[-1])
-    min_w, max_w = round(1.1 * hh), round(2.5 * hh)
+    min_w = round(1.1 * hh)
+    max_w = min(round(4.2 * hh), round(0.32 * hw))
     slots: list[tuple[int, int]] = []
     for a, b in zip(edges, edges[1:]):
         w = b - a
@@ -735,6 +736,41 @@ def apply_dimmed_hand_guards(
     return bans, newly_refused
 
 
+def _match_clipped_slot_card(text: str, names: list[str]) -> str | None:
+    """Resolve a right-clipped card title inside an occluded slot against unique deck keys.
+
+    In crowded 4–5 card hands, cards 0..N-2 are physically overlapped on the right by the next
+    card, truncating long titles and any trailing `+` (e.g. `立ち位置チェック+` -> `立ち位置千`).
+    Returns a canonical key only when one distinct deck card uniquely matches the leading prefix
+    with >= 0.08 margin (refusing to guess when both `X` and `X+` are in the deck)."""
+    q = name_key(text)
+    if len(q) < 4 or "+" in q or not names:
+        return None
+    q_fold = ocr_norm.fold_jp_ocr(q).upper()
+    deck_keys = {resolve.card_key(d) for d in names if resolve.card_key(d)}
+    scored: list[tuple[float, str]] = []
+    for dk in deck_keys:
+        base = name_key(dk)
+        if len(base) <= len(q):
+            continue
+        sub = base[:len(q)]
+        sub_fold = ocr_norm.fold_jp_ocr(sub).upper()
+        if q_fold[:3] != sub_fold[:3]:
+            continue
+        raw_s = SequenceMatcher(None, q, sub).ratio()
+        fold_s = SequenceMatcher(None, q_fold, sub_fold).ratio()
+        s = 0.95 * fold_s + 0.05 * raw_s if fold_s > raw_s else raw_s
+        if s >= 0.75:
+            scored.append((s, dk))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_s, best_key = scored[0]
+    if any(k != best_key and best_s - s < 0.08 for s, k in scored[1:]):
+        return None
+    return best_key
+
+
 async def _read_hand_slots(
     r: Run,
     frame: np.ndarray,
@@ -776,18 +812,24 @@ async def _read_hand_slots(
             plus_canon = _canonical_hand_card(norm(txt) + "+", candidates=names)
             if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
                 canon = plus_canon
+        occluded_right = i + 1 < len(slots) and slots[i + 1][0] - x1 <= max(12, round(0.25 * hh))
+        if canon is None and occluded_right and names:
+            canon = _match_clipped_slot_card(txt, names)
         if canon is None:
             return [], []
         bx0 = min(e["box"][0] for e in els)
         by0 = min(e["box"][1] for e in els)
         bx1 = max(e["box"][0] + e["box"][2] for e in els)
         by1 = max(e["box"][1] + e["box"][3] for e in els)
-        slot_els.append({"text": txt, "box": (bx0, by0, bx1 - bx0, by1 - by0)})
-        slot_labels.append((canon, (x0 + x1) / 2))
-    exact = exam_observation.isolated_labels(slot_els, slot_labels, hand_box, deck=names)
-    if not exact:
-        return [], []
-    return slot_els, exact
+        if (bx0 < hx or bx1 > hx + hw or bx1 <= bx0 or by1 <= by0
+                or not hy <= (by0 + by1) / 2 <= hy + hh):
+            return [], []
+        cx = (x0 + x1) / 2
+        if slot_labels and cx - slot_labels[-1][1] <= hh:
+            return [], []
+        slot_els.append({"text": canon, "box": (bx0, by0, bx1 - bx0, by1 - by0)})
+        slot_labels.append((canon, cx))
+    return slot_els, slot_labels
 
 
 def snap_hand(hand: list[tuple[str, float]], bands: list[float]) -> list[tuple[str, float]]:

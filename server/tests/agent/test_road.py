@@ -5599,3 +5599,98 @@ def test_card_motion_drag_confirmation_uses_deck_names(monkeypatch):
     y0, y1 = asyncio.run(road._card_motion(SimpleNamespace(), 167.7, drag_name="立ち位置チェック+", names=deck))
     assert seen_names == [deck]
     assert y0 == 780.0 and y1 < y0
+
+
+def test_five_card_hand_clipped_dimmed_slot_and_merged_labels(monkeypatch):
+    """Run #9 W16 Vi.レッスン T3 regression: a crowded 5-card hand with a dimmed 4th card
+    (`立ち位置チェック+`) whose right-occluded label OCRs as `立ち位置千` and merges with card 5
+    in the whole-hand pass must resolve all 5 slots via per-slot OCR with `exact_slots=True`
+    and mark slot 3 dimmed."""
+    import asyncio
+    from types import SimpleNamespace
+    import cv2
+    import numpy as np
+    from gk.agent.lesson_hud import lesson_boxes
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    # Draw lesson dial + green heart so `lesson_boxes` detects the real HUD layout.
+    cv2.circle(frame, (270, 96), 67, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 96), (61, 61), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    _, hy, _, hh = regions["hand"][:4]
+
+    # Draw 5 adjacent cards: slots 0..3 overlapping (85-96 px), slot 4 unoccluded (147 px),
+    # with slot 3 (`立ち位置チェック+`) visually dimmed.
+    edges = [14, 106, 198, 294, 379, 526]
+    dim_flags = [False, False, False, True, False]
+    body_y0 = max(0, hy - round(2.0 * hh))
+    body_y1 = hy + round(0.9 * hh)
+    strip_y0 = hy + round(0.43 * hh)
+    strip_y1 = hy + round(0.94 * hh)
+    for (x0, x1), is_dim in zip(zip(edges, edges[1:]), dim_flags):
+        frame[body_y0:strip_y0, x0 + 2:x1 - 1] = 110 if is_dim else 225
+        frame[body_y0 + 14:body_y0 + 54, x0 + 12:x1 - 12] = 65 if is_dim else 155
+        frame[strip_y0:strip_y1, x0 + 2:x1 - 1] = 125 if is_dim else 245
+        frame[strip_y0 + 8:strip_y0 + 18, x0 + 8:x1 - 8] = 30 if is_dim else 40
+    for edge in edges:
+        frame[body_y0:body_y1, edge - 1:edge + 1] = 30
+
+    detected_slots = road.card_slots(frame, regions["hand"])
+    assert len(detected_slots) == 5
+
+    # Also verify exam-height `hand_box` (hh=42) retains full-width 5th card (147 px > 2.5*42).
+    exam_hand_box = (0, strip_y0 - 18, 540, 42)
+    assert len(road.card_slots(frame, exam_hand_box)) == 5
+
+    deck = ["楽観的", "成就", "祝福+", "立ち位置チェック+", "鳴り止まない拍手+", "ステップの基本+"]
+    title_y = hy + round(0.45 * hh)
+    slot_texts = ["楽観的", "成就", "祝福+", "立ち位置千", "鳴り止まない拍手+"]
+
+    async def fake_ocr_regions(r, f, regs):
+        if "hand" in regs:
+            return {
+                "turn": [{"text": "6", "box": regs["turn"][:4]}],
+                "hp": [{"text": "36", "box": regs["hp"][:4]}],
+                "genki": [{"text": "32", "box": regs["genki"][:4]}],
+                "meter": [{"text": "455", "box": regs["meter"][:4]}],
+                "goal": [{"text": "CLEARまで", "box": regs["goal"][:4]}],
+                "icon": [],
+                "before": [],
+                "cleared": [],
+                "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+                "hand": [
+                    {"text": "楽観的", "box": (60.0, float(title_y), 44.0, 20.0)},
+                    {"text": "成就", "box": (160.0, float(title_y), 34.0, 20.0)},
+                    {"text": "祝福+", "box": (247.0, float(title_y), 45.0, 22.0)},
+                    {"text": "立ち位置チ工鳴りまない拍手+", "box": (290.0, float(title_y), 234.0, 24.0)},
+                ],
+            }
+        out = {}
+        for i, txt in enumerate(slot_texts):
+            key = f"slot{i}"
+            if key in regs:
+                sx, sy, sw, sh = regs[key][:4]
+                out[key] = [{"text": txt, "box": (float(sx + 2), float(title_y), float(sw - 4), 20.0)}]
+        return out
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("full-frame OCR fallback should not run when per-slot OCR resolves all 5 cards")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 455, "perfect_score": 455},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, deck))
+    assert hud["exact_slots"] is True
+    assert [n for n, _ in hud["hand"]] == ["楽観的", "成就", "祝福+", "立ち位置チェック+", "鳴り止まない拍手+"]
+    assert road.detect_dimmed_hand(frame, hud["hand"], regions["hand"]) == [False, False, False, True, False]
+
+    # Ambiguity guard: if both `立ち位置チェック` and `立ち位置チェック+` are in deck,
+    # a right-clipped prefix `立ち位置千` must NOT guess between them.
+    ambiguous_deck = [*deck, "立ち位置チェック"]
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], ambiguous_deck)) == ([], [])
