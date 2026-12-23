@@ -219,10 +219,44 @@ async def resume_preview(run, first, state):
     from gk.agent import produce as p
 
     actions = [e for e in state.prior_history if e.get("planned_tap") and e.get("week") == state.week]
-    if not actions or actions[-1].get("screen") != "consult" or actions[-1].get("p_points") != state.p_points:
+    idx = len(actions) - 1
+    while idx >= 0:
+        row = actions[idx]
+        if row.get("p_points") != state.p_points:
+            break
+        rec = row.get("recommendation") or {}
+        action = rec.get("action")
+        if row.get("screen") == "delete_pick" and action == "cancel_delete":
+            idx -= 1
+            while idx >= 0 and actions[idx].get("screen") == "delete_pick" and actions[idx].get("p_points") == state.p_points:
+                if (actions[idx].get("recommendation") or {}).get("action") in ("select_delete", "confirm_delete"):
+                    idx -= 1
+                    continue
+                break
+            if (idx >= 0 and actions[idx].get("screen") == "consult"
+                    and actions[idx].get("p_points") == state.p_points
+                    and ((actions[idx].get("recommendation") or {}).get("best") or {}).get("kind") == "delete"):
+                idx -= 1
+                continue
+            raise ValueError("no recorded selection")
+        if row.get("screen") == "upgrade_pick" and action == "cancel_upgrade":
+            idx -= 1
+            while idx >= 0 and actions[idx].get("screen") == "upgrade_pick" and actions[idx].get("p_points") == state.p_points:
+                if (actions[idx].get("recommendation") or {}).get("action") in ("select_upgrade", "preview_upgrade"):
+                    idx -= 1
+                    continue
+                break
+            if (idx >= 0 and actions[idx].get("screen") == "consult"
+                    and actions[idx].get("p_points") == state.p_points
+                    and ((actions[idx].get("recommendation") or {}).get("best") or {}).get("kind") == "upgrade"):
+                idx -= 1
+                continue
+            raise ValueError("no recorded selection")
+        break
+    if idx < 0 or actions[idx].get("screen") != "consult" or actions[idx].get("p_points") != state.p_points:
         raise ValueError("no recorded selection")
-    pick = (actions[-1].get("recommendation") or {}).get("best") or {}
-    if not pick.get("terminal") or pick.get("slot") != p._slot_key(actions[-1]["planned_tap"]["point"]):
+    pick = (actions[idx].get("recommendation") or {}).get("best") or {}
+    if not pick.get("terminal") or pick.get("slot") != p._slot_key(actions[idx]["planned_tap"]["point"]):
         raise ValueError("unmatched selection slot")
     first_cards = selected_stock(first, await run.frame(), state, pick)
     second = await run.scene(lambda v:v.ts > first.ts, "verify selected consultation shelf")
@@ -231,9 +265,6 @@ async def resume_preview(run, first, state):
         return [(c.name,c.price,p._slot_key(c.point)) for c in cards]
     if signature(first_cards) != signature(later_cards):
         raise ValueError("changed shop stock")
-    for row in actions:
-        rec = row.get("recommendation") or {}
-        if rec.get("action") in ("cancel_upgrade","cancel_delete"):
-            state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+    p._replay_consult_bookkeeping(state)
     state.consult_selected_target = dict(pick, review_stock=signature(later_cards))
     return second

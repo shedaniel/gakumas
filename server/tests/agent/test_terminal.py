@@ -2007,3 +2007,234 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
             with patch.object(produce, "_scout_live_scene", scout_changed):
                 with pytest.raises(Failed, match="campaign offer changed during calculation"):
                     asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 8, guard))
+
+
+def test_consult_cancel_delete_pick_no_missing_campaign_comparison(monkeypatch):
+    """Returning to `consult` after a cancelled `delete_pick` must re-run `terminal.shop`
+    instead of stalling on `missing campaign comparison` when a card is still highlighted."""
+    from gk.agent import produce, terminal
+    from gk.agent.scene import El, View
+
+    def _el(kind, text, x, y, w, h, *, state="", tile_class=""):
+        return El(kind=kind, text=text, box=(x, y, w, h), state=state, tile_class=tile_class)
+
+    def _make_consult_view(*, selected_name="ファンシーチャーム+"):
+        return View(
+            [
+                _el("button", "相談", 0.02, 0.02, 0.14, 0.04, state="secondary"),
+                _el("button", "640", 0.78, 0.02, 0.14, 0.04, state="dim"),
+                _el("text", selected_name, 0.24, 0.22, 0.40, 0.04),
+                _el("tile", "本番前夜", 0.09, 0.38, 0.18, 0.10, tile_class="card"),
+                _el("button", "110", 0.09, 0.49, 0.18, 0.03, state="secondary"),
+                _el("tile", "ファンシーチャーム+", 0.52, 0.38, 0.18, 0.10, tile_class="card"),
+                _el("button", "110", 0.52, 0.49, 0.18, 0.03, state="secondary"),
+                _el("tile", "気合十分！", 0.73, 0.38, 0.18, 0.10, tile_class="card"),
+                _el("button", "100", 0.73, 0.49, 0.18, 0.03, state="secondary"),
+                _el("button", "強化 100", 0.15, 0.73, 0.26, 0.05, state="primary"),
+                _el("button", "削除 100", 0.58, 0.73, 0.26, 0.05, state="secondary"),
+                _el("button", "交換する", 0.55, 0.88, 0.32, 0.06, state="primary"),
+                _el("button", "×終了", 0.10, 0.88, 0.32, 0.06, state="secondary"),
+            ],
+            ts=200.0,
+        )
+
+    def _make_state():
+        st = produce.ProduceState(
+            run_id="test-consult-cancel",
+            idol="葛城リーリヤ【白線】",
+            week=8,
+            p_points=640,
+            deck=["笑顔の基本", "表現の基本", "ポーズの基本", "アピールの基本", "手拍子", "キラメキ", "挑戦+"],
+            terminal_version=1,
+            campaign_origin="origin-1",
+            campaign_parent="origin-1",
+        )
+        st.consult_selected_target = None
+        st.mark_consult_target_unavailable("delete", "セリフの基本")
+        return st
+
+    view = _make_consult_view()
+    cs = produce.parse_consult_screen(view)
+    fancy = next(c for c in cs.cards if c.name == "ファンシーチャーム+")
+    kiai = next(c for c in cs.cards if c.name == "気合十分！")
+    fancy_slot = produce._slot_key(fancy.point)
+
+    # Case A: Highlighted card wins `terminal.shop` (even if its slot was prematurely marked bought
+    # without a `confirm_exchange`) -> unmarks slot and taps `交換する` (`tap_exchange`).
+    st_a = _make_state()
+    st_a.consult_bought_slots = [list(fancy_slot)]
+
+    def _shop_fancy(state, cs_, cards, drinks, deals, slot_key):
+        assert any(c.name == "ファンシーチャーム+" for c in cards)
+        best = {
+            "kind": "buy_card",
+            "target": "ファンシーチャーム+",
+            "price": 110,
+            "label": fancy.el.text,
+            "point": list(fancy.point),
+            "slot": slot_key(fancy.point),
+            "delta_vs_base": 1199.9,
+            "forecast": True,
+            "terminal": True,
+        }
+        return [best], {"best_index": 1}, [{"kind": "exit"}, best]
+
+    monkeypatch.setattr(terminal, "shop", _shop_fancy)
+    rep_a = produce.scout_scene(view, st_a)
+    assert rep_a["recommendation"].get("action") is None
+    assert rep_a["recommendation"]["best"]["kind"] == "tap_exchange"
+    assert rep_a["recommendation"]["best"]["target"] == "ファンシーチャーム+"
+    assert rep_a["planned_tap"]["label"] == "交換する"
+    assert st_a.consult_bought_slots == []
+
+    # Case B: A different shop action wins -> selects that action instead of tapping `交換する`.
+    st_b = _make_state()
+
+    def _shop_other(state, cs_, cards, drinks, deals, slot_key):
+        best = {
+            "kind": "buy_card",
+            "target": "気合十分！",
+            "price": 100,
+            "label": kiai.el.text,
+            "point": list(kiai.point),
+            "slot": slot_key(kiai.point),
+            "delta_vs_base": 1400.0,
+            "forecast": True,
+            "terminal": True,
+        }
+        return [best], {"best_index": 1}, [{"kind": "exit"}, best]
+
+    monkeypatch.setattr(terminal, "shop", _shop_other)
+    rep_b = produce.scout_scene(view, st_b)
+    assert rep_b["recommendation"]["best"]["kind"] == "buy_card"
+    assert rep_b["recommendation"]["best"]["target"] == "気合十分！"
+    assert rep_b["planned_tap"]["label"] == "気合十分！"
+
+    # Case C: Saving points (`exit`) wins -> taps `×終了`.
+    st_c = _make_state()
+    monkeypatch.setattr(terminal, "shop", lambda *a, **kw: ([], {"best_index": 0}, [{"kind": "exit"}]))
+    rep_c = produce.scout_scene(view, st_c)
+    assert rep_c["recommendation"]["best"]["kind"] == "exit"
+    assert rep_c["planned_tap"]["label"] == "×終了"
+
+    # Case D: Existing safety guard — non-terminal `consult_selected_target` still waits with
+    # `missing campaign comparison`.
+    st_d = _make_state()
+    st_d.consult_selected_target = {
+        "kind": "buy_card",
+        "target": "ファンシーチャーム+",
+        "price": 110,
+        "slot": list(fancy_slot),
+    }
+    rep_d = produce.scout_scene(view, st_d)
+    assert rep_d["recommendation"] == {"action": "wait_shop", "reason": "missing campaign comparison"}
+    assert rep_d["planned_tap"] is None
+
+    # Case E: Safety guard — mismatched `+` upgrade state on the same card base name waits closed.
+    st_e = _make_state()
+
+    def _shop_unupgraded(state, cs_, cards, drinks, deals, slot_key):
+        best = {
+            "kind": "buy_card",
+            "target": "ファンシーチャーム",
+            "price": 110,
+            "label": "ファンシーチャーム",
+            "point": list(fancy.point),
+            "slot": slot_key(fancy.point),
+            "delta_vs_base": 500.0,
+            "forecast": True,
+            "terminal": True,
+        }
+        return [best], {"best_index": 1}, [{"kind": "exit"}, best]
+
+    monkeypatch.setattr(terminal, "shop", _shop_unupgraded)
+    rep_e = produce.scout_scene(view, st_e)
+    assert rep_e["recommendation"] == {"action": "wait_shop", "reason": "unverified exchange preview"}
+    assert rep_e["planned_tap"] is None
+
+
+def test_resume_preview_after_consult_cancel_delete_pick(monkeypatch):
+    """`shop_target.resume_preview` walks back over a cancelled `delete_pick` round-trip
+    at unchanged `p_points` to verify the still-highlighted `相談` card preview."""
+    import asyncio
+    from types import SimpleNamespace
+    import pytest
+    from gk.agent import produce, shop_target
+    from gk.agent.scene import El, View
+
+    st = produce.ProduceState(
+        run_id="test-resume-cancel-delete",
+        idol="葛城リーリヤ【白線】",
+        week=8,
+        p_points=640,
+        terminal_version=1,
+        campaign_origin="origin-1",
+        campaign_parent="origin-1",
+    )
+    fancy_pt = [0.6074, 0.426]
+    fancy_slot = produce._slot_key(fancy_pt)
+    st.prior_history = [
+        {
+            "week": 8,
+            "screen": "consult",
+            "p_points": 640,
+            "recommendation": {
+                "best": {
+                    "kind": "buy_card",
+                    "target": "ファンシーチャーム+",
+                    "price": 110,
+                    "slot": fancy_slot,
+                    "terminal": True,
+                }
+            },
+            "planned_tap": {"label": "ファンシーチャーム+", "point": fancy_pt},
+        },
+        {
+            "week": 8,
+            "screen": "consult",
+            "p_points": 640,
+            "recommendation": {
+                "best": {
+                    "kind": "delete",
+                    "target": "セリフの基本",
+                    "price": 100,
+                    "terminal": True,
+                }
+            },
+            "planned_tap": {"label": "削除 100", "point": [0.72, 0.76]},
+        },
+        {
+            "week": 8,
+            "screen": "delete_pick",
+            "p_points": 640,
+            "recommendation": {
+                "action": "cancel_delete",
+                "target": "セリフの基本",
+                "missing_target": True,
+            },
+            "planned_tap": {"label": "キャンセル", "point": [0.30, 0.91]},
+        },
+    ]
+
+    v1 = View([], ts=100.0)
+    v2 = View([], ts=101.0)
+    tile = El(kind="tile", text="ファンシーチャーム+", box=(0.52, 0.38, 0.18, 0.10), tile_class="card")
+    offer = produce.OfferCandidate("ファンシーチャーム+", "ファンシーチャーム+", 1.0, tile.box, fancy_pt, tile, 110, "card")
+    monkeypatch.setattr(shop_target, "selected_stock", lambda view, frame, state, pick: [offer])
+
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        scene=lambda *a, **kw: asyncio.sleep(0, result=v2),
+    )
+    out = asyncio.run(shop_target.resume_preview(run, v1, st))
+    assert out is v2
+    assert st.consult_selected_target["target"] == "ファンシーチャーム+"
+    assert st.consult_selected_target["review_stock"] == [("ファンシーチャーム+", 110, fancy_slot)]
+    assert st.consult_skip_targets == {"delete": {"セリフの基本"}}
+    assert st.consult_skip_actions == set()
+
+    # Fail closed if `p_points` changed before the cancel.
+    st.p_points = 540
+    with pytest.raises(ValueError, match="no recorded selection"):
+        asyncio.run(shop_target.resume_preview(run, v1, st))
+

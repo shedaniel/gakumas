@@ -8504,6 +8504,30 @@ def scout_scene(
         if not confirm_primary and st.consult_selected_target is not None:
             st.mark_consult_slot_bought(st.consult_selected_target.get("slot"))
             st.consult_selected_target = None
+        if confirm_primary and cs.selected_name and st.consult_bought_slots:
+            confirmed_slots = {
+                tuple(best["slot"])
+                for e in (*st.prior_history, *st.history)
+                if e.get("planned_tap") and e.get("week") == st.week
+                for best in [(e.get("recommendation") or {}).get("best") or {}]
+                if best.get("kind") == "confirm_exchange" and best.get("slot")
+            }
+            sel_card_key = resolve.card_key(cs.selected_name)
+            sel_drink_key = resolve.canonical("drink", cs.selected_name, plan=st.resolve_plan())
+            live_selected_slots = {
+                tuple(_slot_key(c.point))
+                for c in cs.cards
+                if c.el.state not in ("dim", "disabled")
+                and resolve.card_key(c.name) == sel_card_key
+            } | {
+                tuple(_slot_key(d.point))
+                for d in cs.drinks
+                if d.el.state not in ("dim", "disabled")
+                and resolve.canonical("drink", d.name, plan=st.resolve_plan()) == sel_drink_key
+            }
+            unmark = live_selected_slots - confirmed_slots
+            if unmark:
+                st.consult_bought_slots = [s for s in st.consult_bought_slots if tuple(s) not in unmark]
 
         budget = st.p_points
         bought_set = {tuple(s) for s in st.consult_bought_slots}
@@ -8535,14 +8559,14 @@ def scout_scene(
         if st.terminal_version:
             from gk.agent import terminal
             actions_ranked, forecast, original_options = [], None, []
-            if not confirm_primary or reviewed:
+            if not confirm_primary or reviewed or st.consult_selected_target is None:
                 try:
                     actions_ranked, forecast, original_options = terminal.shop(
                         st, cs, avail_cards, avail_drinks, deals, _slot_key)
                 except (ValueError, RuntimeError, TypeError, KeyError, OSError, AttributeError, ImportError) as exc:
                     result["recommendation"] = {"action": "wait_shop", "reason": f"campaign forecast unavailable: {exc}"}
                     return result
-            elif not (st.consult_selected_target or {}).get("terminal"):
+            elif not st.consult_selected_target.get("terminal"):
                 result["recommendation"] = {"action": "wait_shop", "reason": "missing campaign comparison"}
                 return result
         else:
@@ -8676,39 +8700,69 @@ def scout_scene(
                 else:
                     result["recommendation"] = {"action": "wait_shop", "reason": "upgraded preview did not win review"}
                     return result
-            if (st.terminal_version or st.restored_shop or st.campaign_origin or st.campaign_parent) and (
-                    not st.consult_selected_target or not cs.selected_name
-                    or resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")
-                    or not st.consult_selected_target.get("price")
-                    or st.consult_selected_target["price"] > st.p_points):
-                result["recommendation"] = {"action": "wait_shop", "reason": "unverified exchange preview"}
-                return result
-            sel_norm = road.name_key(cs.selected_name or "").rstrip("+")
-            wanted_selected = None
-            if st.consult_selected_target is not None:
-                wanted_selected = st.consult_selected_target
-            elif actions_ranked and actions_ranked[0]["kind"] in ("buy_card", "buy_drink"):
-                top_norm = road.name_key(str(actions_ranked[0]["target"])).rstrip("+")
-                if not sel_norm or sel_norm == top_norm:
-                    wanted_selected = actions_ranked[0]
-            if wanted_selected is not None:
-                result["recommendation"] = {
-                    "best": {
-                        **_replacement(wanted_selected),
-                        "kind": "tap_exchange",
-                        "item_kind": wanted_selected.get("kind"),
-                        "target": cs.selected_name or wanted_selected.get("target"),
-                        "slot": wanted_selected.get("slot"),
-                        "price": wanted_selected.get("price"),
-                    },
-                    "options": original_options,
-                }
-                result["planned_tap"] = {
-                    "label": cs.confirm_el.text,
-                    "point": list(cs.confirm_el.centre),
-                    "reason": f"tap 交換する for selected {cs.selected_name or wanted_selected.get('target')}",
-                }
-                return result
+            elif st.terminal_version and st.consult_selected_target is None:
+                best = actions_ranked[0] if actions_ranked else None
+                sel_name = cs.selected_name or ""
+                if best and best.get("kind") in ("buy_card", "buy_drink"):
+                    is_card = best["kind"] == "buy_card"
+                    same_target = bool(
+                        sel_name and (
+                            resolve.card_key(sel_name) == resolve.card_key(best.get("target") or "")
+                            if is_card
+                            else resolve.canonical("drink", sel_name, plan=st.resolve_plan())
+                            == resolve.canonical("drink", best.get("target") or "", plan=st.resolve_plan())
+                        )
+                    )
+                    if same_target and best.get("price") and best["price"] <= st.p_points:
+                        st.consult_selected_target = dict(best)
+                    elif (
+                        is_card
+                        and sel_name
+                        and road.name_key(sel_name).rstrip("+") == road.name_key(str(best.get("target") or "")).rstrip("+")
+                    ):
+                        result["recommendation"] = {"action": "wait_shop", "reason": "unverified exchange preview"}
+                        return result
+            if st.consult_selected_target is not None or not st.terminal_version:
+                if (st.terminal_version or st.restored_shop or st.campaign_origin or st.campaign_parent) and (
+                        not st.consult_selected_target or not cs.selected_name
+                        or (
+                            resolve.card_key(cs.selected_name) != resolve.card_key(st.consult_selected_target.get("target") or "")
+                            if st.consult_selected_target.get("kind") != "buy_drink"
+                            else resolve.canonical("drink", cs.selected_name, plan=st.resolve_plan())
+                            != resolve.canonical("drink", st.consult_selected_target.get("target") or "", plan=st.resolve_plan())
+                        )
+                        or not st.consult_selected_target.get("price")
+                        or st.consult_selected_target["price"] > st.p_points):
+                    result["recommendation"] = {"action": "wait_shop", "reason": "unverified exchange preview"}
+                    return result
+                sel_norm = road.name_key(cs.selected_name or "").rstrip("+")
+                wanted_selected = None
+                if st.consult_selected_target is not None:
+                    wanted_selected = st.consult_selected_target
+                elif actions_ranked and actions_ranked[0]["kind"] in ("buy_card", "buy_drink"):
+                    top_norm = road.name_key(str(actions_ranked[0]["target"])).rstrip("+")
+                    if not sel_norm or sel_norm == top_norm:
+                        wanted_selected = actions_ranked[0]
+                if wanted_selected is not None:
+                    result["recommendation"] = {
+                        "best": {
+                            **_replacement(wanted_selected),
+                            "kind": "tap_exchange",
+                            "item_kind": wanted_selected.get("kind"),
+                            "target": cs.selected_name or wanted_selected.get("target"),
+                            "slot": wanted_selected.get("slot"),
+                            "price": wanted_selected.get("price"),
+                        },
+                        "options": original_options,
+                    }
+                    if st.terminal_version and forecast:
+                        result["recommendation"]["shop_forecast"] = forecast
+                    result["planned_tap"] = {
+                        "label": cs.confirm_el.text,
+                        "point": list(cs.confirm_el.centre),
+                        "reason": f"tap 交換する for selected {cs.selected_name or wanted_selected.get('target')}",
+                    }
+                    return result
 
         if not st.terminal_version:
             actions_ranked, forecast = shop_target.price(st, actions_ranked, affordable_cards, dlr, deals, _slot_key)
