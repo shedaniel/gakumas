@@ -18347,3 +18347,221 @@ def test_christmas_login_bonus_gacha_ticket_overlay_dismiss_and_real_gacha_block
     out = asyncio.run(produce.produce_play(resume_run))
     assert "stopped safely" not in out, out
     assert [t[0] for t in resume_run.taps] == ["ログインボーナス", "プロデュース中 5週目"]
+
+
+def _live_merged_panel_upgrade_modal(
+    ts: float = 100.0,
+    *,
+    before_panel_text: str = "思考の基本 好調2ターン 集中+2",
+    after_panel_text: str = "思考の基本+ 好調3ターン 集中+3 レッスン中1回",
+    before_tile_text: str = "思考の基本",
+    after_tile_text: str = "思考の基本",
+    before_badge: bool = False,
+    after_badge: bool = True,
+    p_before: str = "153",
+    p_after: str = "53",
+    include_arrow: bool = True,
+    cancel_text: str = "×: キャンセル",
+    swap_panels: bool = False,
+    include_after_panel: bool = True,
+) -> View:
+    """Reproduce the Run #9 W5 live `スキルカード強化` payment modal with merged secondary card panels."""
+    before_box = (0.0778, 0.4271, 0.8444, 0.1396)
+    after_box = (0.0778, 0.6073, 0.8444, 0.1406)
+    before_tile_box = (0.0944, 0.4354, 0.1778, 0.1)
+    after_tile_box = (0.0944, 0.6167, 0.1796, 0.1)
+    if swap_panels:
+        before_box, after_box = after_box, before_box
+        before_tile_box, after_tile_box = after_tile_box, before_tile_box
+    els: list[El] = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "強化", state="dim"),
+        El("button", (0.0481, 0.2083, 0.2056, 0.0375), "強化確認", state="dim"),
+        El("button", (0.037, 0.3031, 0.7667, 0.05), "スキルカード強化", state="dim"),
+        El("button", before_box, before_panel_text, state="secondary", badge=before_badge),
+        El("button", (0.1259, 0.875, 0.3556, 0.0625), cancel_text, state="secondary"),
+        El("button", (0.5222, 0.8771, 0.3519, 0.0583), "強化", state="primary"),
+        El("text", (0.2611, 0.0802, 0.2204, 0.0323), "思考の基本"),
+        El("text", (0.3889, 0.1208, 0.2019, 0.025), "好調2ターン"),
+        El("text", (0.3889, 0.1469, 0.1315, 0.0292), "集中+2"),
+        El("text", (0.2648, 0.176, 0.2296, 0.025), "レッスン中1回"),
+        El("text", (0.0704, 0.3802, 0.787, 0.0208), "Pポイントを使用してスキルカードを強化しますか?"),
+        El("text", (0.2852, 0.5302, 0.2259, 0.025), "レッスン中1回"),
+        El("text", (0.4796, 0.5781, 0.0426, 0.0198), "-"),
+        El("text", (0.4296, 0.7812, 0.0889, 0.0271), p_before),
+        El("text", (0.6556, 0.7833, 0.0593, 0.024), p_after),
+        El("tile", before_tile_box, before_tile_text, tile_class="card"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "思考の基本", tile_class="card"),
+        El("tile", (0.0407, 0.9073, 0.0889, 0.0563), "", tile_class="drink"),
+    ]
+    if include_arrow:
+        els.append(El("text", (0.55, 0.7854, 0.0481, 0.0208), "→"))
+    if include_after_panel:
+        els.append(El("button", after_box, after_panel_text, state="secondary", badge=after_badge))
+        els.append(El("tile", after_tile_box, after_tile_text, tile_class="card"))
+        if after_badge:
+            els.append(El("badge", (after_tile_box[0] + 0.137, after_tile_box[1] + 0.04, 0.0204, 0.0115), ""))
+    if before_badge:
+        els.append(El("badge", (before_tile_box[0] + 0.137, before_tile_box[1] + 0.04, 0.0204, 0.0115), ""))
+    return View(els, ts=ts)
+
+
+def test_paid_upgrade_modal_merged_panels_verify_and_guard_mismatches():
+    """Run #9 W5 `スキルカード強化` modal with merged secondary card panels and `×: キャンセル`:
+    verifies exact target + debit (`153 -> 53`) and strictly cancels any card or debit mismatch."""
+    from gk.agent import shop_cancel, upgrade_receipt
+
+    # Positive: arrow present + arrow dropped by OCR.
+    for include_arrow in (True, False):
+        v = _live_merged_panel_upgrade_modal(ts=100.0, include_arrow=include_arrow)
+        st = produce.ProduceState(
+            "t-upgrade-merged",
+            week=5,
+            p_points=153,
+            deck=["ステップの基本", "思考の基本", "視線の基本"],
+        )
+        st.consult_upgrade_request = {"target": "思考の基本", "phase": "payment", "ts": 99.0, "price": 100}
+        status, btn = upgrade_receipt.verified_payment_button(v, st, "思考の基本", 100)
+        assert status == "ok" and btn is not None and btn.text == "強化"
+        result: dict[str, Any] = {}
+        upgrade_receipt.plan(v, st, produce.parse_upgrade_pick(v), result)
+        assert result["recommendation"] == {"upgrade": "思考の基本", "action": "pay_upgrade", "price": 100}
+        assert result["planned_tap"] is not None
+        assert result["planned_tap"]["label"] == "強化"
+        upgrade_receipt.record(st, result["recommendation"], v.ts)
+        assert st.p_points == 53
+        assert st.consult_upgrade_count == 1
+        assert "思考の基本+" in st.deck and "思考の基本" not in st.deck
+
+    # `shop_cancel.cancel_button` recognizes `×: キャンセル` and rejects non-cancel labels.
+    v_cancel = _live_merged_panel_upgrade_modal(cancel_text="×: キャンセル")
+    assert shop_cancel.cancel_button(v_cancel) is not None
+    assert shop_cancel.cancel_button(v_cancel).text == "×: キャンセル"
+    v_bad_cancel = _live_merged_panel_upgrade_modal(cancel_text="キャンセル確認")
+    assert shop_cancel.cancel_button(v_bad_cancel) is None
+
+    # Strict negative guards: every mismatch must refuse `pay_upgrade` and cancel via `×: キャンセル`.
+    mismatch_cases = [
+        ("wrong_target", "視線の基本", 0, {}),
+        ("swapped_panels", "思考の基本", 0, {"swap_panels": True}),
+        ("tile_disagrees", "思考の基本", 0, {"before_tile_text": "視線の基本"}),
+        ("before_has_badge", "思考の基本", 0, {"before_badge": True}),
+        ("wrong_after_p", "思考の基本", 0, {"p_after": "52"}),
+        ("wrong_before_p", "思考の基本", 0, {"p_before": "152"}),
+        ("wrong_upgrade_count_cost", "思考の基本", 1, {}),
+        ("missing_after_panel", "思考の基本", 0, {"include_after_panel": False}),
+    ]
+    for label, target, up_count, kwargs in mismatch_cases:
+        v_bad = _live_merged_panel_upgrade_modal(ts=100.0, **kwargs)
+        st_bad = produce.ProduceState(
+            f"t-bad-{label}",
+            week=5,
+            p_points=153,
+            deck=["ステップの基本", "思考の基本", "視線の基本"],
+            consult_upgrade_count=up_count,
+        )
+        st_bad.consult_upgrade_request = {"target": target, "phase": "payment", "ts": 99.0, "price": 100}
+        status, btn = upgrade_receipt.verified_payment_button(v_bad, st_bad, target, 100)
+        assert status == "mismatch" and btn is None, (label, status, btn)
+        res_bad: dict[str, Any] = {}
+        upgrade_receipt.plan(v_bad, st_bad, produce.parse_upgrade_pick(v_bad), res_bad)
+        assert res_bad["recommendation"]["action"] == "cancel_upgrade", (label, res_bad)
+        assert res_bad["planned_tap"] is not None and res_bad["planned_tap"]["label"] == "×: キャンセル", (label, res_bad)
+
+
+def test_resume_campaign_parked_on_merged_panel_upgrade_payment_modal(tmp_path):
+    """`resume_campaign` on a parked Run #9 W5 merged-panel `スキルカード強化` modal recovers cleanly,
+    confirms `強化`, debits 100 P (`153 -> 53`), and upgrades `思考の基本` -> `思考の基本+`."""
+    runs_dir = produce.runs_dir(tmp_path)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    source = "20261223-203358-初-legend-auto"
+    (runs_dir / f"{source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 5,
+                "total_weeks": 18,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 153,
+                "stats": {"vo": 375, "da": 357, "vi": 524},
+                "deck": ["ステップの基本", "視線の基本", "思考の基本"],
+                "items": ["天性の才能"],
+                "drinks": ["ブーストエキス", "パワフル漢方ドリンク", "スタミナ爆発ドリンク"],
+                "consult_upgrade_count": 0,
+                "consult_delete_count": 1,
+                "campaign_origin": "20261223-190647-初-legend-auto",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [
+                    {
+                        "step": 14,
+                        "week": 5,
+                        "screen": "consult",
+                        "p_points": 153,
+                        "recommendation": {
+                            "best": {"kind": "upgrade", "target": "思考の基本", "price": 100},
+                        },
+                        "planned_tap": {"label": "☃ 強化 100", "point": [0.28, 0.76], "reason": "consult upgrade"},
+                    },
+                    {
+                        "step": 15,
+                        "week": 5,
+                        "screen": "upgrade_pick",
+                        "p_points": 153,
+                        "recommendation": {"upgrade": "思考の基本", "action": "select_upgrade", "price": 100},
+                        "planned_tap": {"label": "思考の基本", "point": [0.20, 0.71], "reason": "select_upgrade"},
+                    },
+                    {
+                        "step": 16,
+                        "week": 5,
+                        "screen": "upgrade_pick",
+                        "p_points": 153,
+                        "recommendation": {"upgrade": "思考の基本", "action": "preview_upgrade", "price": 100},
+                        "planned_tap": {"label": "強化", "point": [0.76, 0.91], "reason": "preview_upgrade"},
+                    },
+                    {
+                        "step": 17,
+                        "week": 5,
+                        "screen": "upgrade_pick",
+                        "p_points": 153,
+                        "recommendation": {"action": "wait_upgrade", "target": "思考の基本"},
+                        "planned_tap": None,
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    resume_run = FakeProduceRun(
+        [
+            _live_merged_panel_upgrade_modal(ts=300.0),
+            _live_merged_panel_upgrade_modal(ts=301.2),
+            _live_merged_panel_upgrade_modal(ts=302.4),
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "plan": "センス",
+            "resume_campaign": source,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(resume_run))
+    assert "reached max_steps=1" in out, out
+    assert [t[0] for t in resume_run.taps] == ["強化"]
+    saved_files = [f for f in sorted(runs_dir.glob("*.json"), key=lambda p: p.stat().st_mtime) if f.stem != source]
+    saved = json.loads(saved_files[-1].read_text(encoding="utf-8"))
+    assert saved["p_points"] == 53
+    assert saved["consult_upgrade_count"] == 1
+    assert "思考の基本+" in saved["deck"] and "思考の基本" not in saved["deck"]

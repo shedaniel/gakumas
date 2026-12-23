@@ -1,8 +1,12 @@
 """Cancellation-only recovery of an interrupted, tracked P-point deletion."""
 from __future__ import annotations
 
+import re
+
 from gk.agent.scene import norm
 from gk.exam import resolve
+
+_CANCEL_RE = re.compile(r"^[×Xx✕✖]?[:：・]?キャンセル$")
 
 
 def payment(view, state):
@@ -34,7 +38,7 @@ def payment(view, state):
 
 
 def cancel_button(view):
-    controls = [e for e in view.all("button") if norm(e.text) in ("キャンセル", "Xキャンセル", "×キャンセル")
+    controls = [e for e in view.all("button") if _CANCEL_RE.fullmatch(norm(e.text))
                 and e.state == "secondary"]
     return controls[0] if len(controls) == 1 else None
 

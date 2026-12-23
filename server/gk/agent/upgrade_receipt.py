@@ -76,6 +76,62 @@ def _payment_amounts_row(view, *, y_min: float, y_max: float):
     return pairs[0] if len(pairs) == 1 else []
 
 
+def _panel_card_name(text: str) -> str | None:
+    parts = text.split()
+    for n in range(min(len(parts), 3), 0, -1):
+        name = resolve.rules_canonical("card", " ".join(parts[:n]))
+        if name:
+            return name
+    return None
+
+
+def _modal_cards(view, *, y_min: float, y_max: float) -> list[tuple[float, str]]:
+    """Read before/after card titles from modal body text or merged secondary card panels."""
+    body = [e for e in view.all("text") if y_min < e.centre[1] < y_max]
+    cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
+    if cards:
+        return cards
+    # On live sheets the detector often merges each card's title + description into a secondary
+    # button panel containing the card tile. Require an exact 2-panel + 2-tile match.
+    non_dim_buttons = [
+        e for e in view.all("button")
+        if y_min < e.centre[1] < y_max and e.state != "dim"
+    ]
+    panels = sorted(
+        (e for e in non_dim_buttons if e.state == "secondary"),
+        key=lambda e: e.centre[1],
+    )
+    icons = sorted(
+        (e for e in view.all("tile") if y_min < e.centre[1] < y_max),
+        key=lambda e: e.centre[1],
+    )
+    if len(non_dim_buttons) != 2 or len(panels) != 2 or len(icons) != 2:
+        return []
+    badges = view.all("badge")
+    resolved_panels: list[tuple[float, str]] = []
+    for panel, icon in zip(panels, icons):
+        px, py, pw, ph = panel.box
+        cx, cy = icon.centre
+        if icon.tile_class not in ("", "card") or not (px < cx < px + pw and py < cy < py + ph):
+            return []
+        name = _panel_card_name(panel.text)
+        if not name:
+            return []
+        name_key = resolve.card_key(name)
+        icon_key = resolve.card_key(icon.text)
+        if icon_key.removesuffix("+") != name_key.removesuffix("+"):
+            return []
+        ix, iy, iw, ih = icon.box
+        icon_has_plus = (
+            icon_key.endswith("+")
+            or any(ix <= b.centre[0] <= ix + iw and iy <= b.centre[1] <= iy + ih for b in badges)
+        )
+        if not name_key.endswith("+") and (panel.badge or icon_has_plus):
+            return []
+        resolved_panels.append((panel.centre[1], name))
+    return resolved_panels
+
+
 def verified_payment_button(view, state, target: str, price: int):
     """Verify the paid upgrade confirmation modal against `target`, `price`, and `state.p_points`.
 
@@ -94,8 +150,7 @@ def verified_payment_button(view, state, target: str, price: int):
         arrow = arrows[0]
         if arrow.centre[1] >= approved[0].centre[1]:
             return "mismatch", None
-        body = [e for e in view.all("text") if prompts[0].centre[1] < e.centre[1] < arrow.centre[1]]
-        cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
+        cards = _modal_cards(view, y_min=prompts[0].centre[1], y_max=arrow.centre[1])
         amounts = sorted(
             [e for e in view.all("text") if norm(e.text).isdigit()
              and abs(e.centre[1] - arrow.centre[1]) <= max(e.box[3], arrow.box[3])],
@@ -104,8 +159,7 @@ def verified_payment_button(view, state, target: str, price: int):
         if not (len(amounts) == 2 and amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]):
             return "mismatch", None
     else:
-        body = [e for e in view.all("text") if prompts[0].centre[1] < e.centre[1] < approved[0].centre[1]]
-        cards = sorted((e.centre[1], c) for e in body if (c := resolve.rules_canonical("card", e.text)))
+        cards = _modal_cards(view, y_min=prompts[0].centre[1], y_max=approved[0].centre[1])
         if len(cards) != 2 or cards[0][0] >= cards[1][0]:
             return "mismatch", None
         amounts = _payment_amounts_row(view, y_min=cards[1][0], y_max=approved[0].centre[1])
