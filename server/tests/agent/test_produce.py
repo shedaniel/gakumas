@@ -18169,3 +18169,181 @@ def test_w5_delete_confirm_single_token_panel_and_loadout_hydration(tmp_path: Pa
     assert fresh_saved["idol"] == "葛城リーリヤ【Agitato】"
     assert fresh_saved["plan"] == "センス"
     assert not fresh_saved["run_id"].endswith("-auto")
+
+
+def test_christmas_login_bonus_gacha_ticket_overlay_dismiss_and_real_gacha_block(tmp_path, monkeypatch):
+    """Run #9 05:00 JST daily reset (`MERRY CHRISTMAS ログインボーナス` with passive reward
+    `プラチナ10連ガシャチケット`): dismissed cleanly via OCR-anchored `ログインボーナス` in both
+    return-to-title recovery and direct `resume_campaign` entry, while real Gacha pull screens
+    (even with `ガシャチケット` or `10連ガシャ`) remain 100% blocked."""
+    from gk.agent import day_reset
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(day_reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(day_reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce.asyncio, "sleep", _fast_sleep)
+
+    def _christmas_login_view(ts: float) -> View:
+        return View(
+            [
+                El("icon", (0.5611, 0.7521, 0.1259, 0.0813), "2,500"),
+                El("text", (0.037, 0.0302, 0.513, 0.0979), "MERRYC"),
+                El("text", (0.5074, 0.051, 0.4407, 0.0688), "HRISTMAS"),
+                El("text", (0.437, 0.1021, 0.4574, 0.0531), "ログインボーナス"),
+                El("text", (0.2333, 0.1646, 0.5352, 0.0292), "開催期間:2027/01/0104:59まで"),
+                El("text", (0.2778, 0.5927, 0.4407, 0.024), "プラチナ10連ガシャチケット"),
+                El("badge", (0.6611, 0.0479, 0.0315, 0.0146), ""),
+            ],
+            ts=ts,
+        )
+
+    guard = produce.ProduceGuard()
+    v0 = _christmas_login_view(1.0)
+    assert not guard.classify(v0).dangerous
+    info = produce.inspect_produce_screen(v0, guard=guard)
+    assert info.kind == "unknown"
+    assert "ログインボーナス" in info.cues
+    ev = day_reset.step(v0)
+    assert ev is not None and ev[0] == "login" and ev[1].text == "ログインボーナス"
+    assert guard.check_tap(v0, ev[1].text, "return from daily reset to Produce")["decision"] == "allow"
+
+    # Negative safety: real Gacha screens (with `ガシャチケット`, `10連ガシャ`, or pull/spend controls)
+    # MUST remain 100% blocked by both guard.classify and day_reset.step.
+    real_gacha_cases = [
+        View(
+            [
+                El("text", (0.25, 0.15, 0.50, 0.04), "プラチナ10連ガシャチケット"),
+                El("button", (0.52, 0.85, 0.36, 0.06), "10回引く", "primary"),
+                El("button", (0.10, 0.85, 0.25, 0.05), "提供割合", "secondary"),
+            ],
+            ts=2.0,
+        ),
+        View(
+            [
+                El("text", (0.25, 0.15, 0.50, 0.04), "10連ガシャ"),
+                El("text", (0.23, 0.22, 0.53, 0.03), "開催期間:2027/01/0104:59まで"),
+            ],
+            ts=2.1,
+        ),
+        View(
+            [
+                El("text", (0.437, 0.1021, 0.4574, 0.0531), "ログインボーナス"),
+                El("text", (0.2778, 0.5927, 0.4407, 0.024), "10連ガシャ"),
+            ],
+            ts=2.2,
+        ),
+        View(
+            list(_christmas_login_view(2.3).elements)
+            + [El("button", (0.52, 0.85, 0.36, 0.06), "1回引く", "primary")],
+            ts=2.3,
+        ),
+        View(
+            list(_christmas_login_view(2.4).elements)
+            + [El("text", (0.20, 0.70, 0.60, 0.04), "ジュエル")],
+            ts=2.4,
+        ),
+    ]
+    for bad_view in real_gacha_cases:
+        assert guard.classify(bad_view).dangerous
+        assert day_reset.step(bad_view) is None
+
+    # 1. Return-to-title recovery path (日付変更 -> タイトルへ -> TAP TO START -> MERRY CHRISTMAS ログインボーナス -> プロデュース再開確認).
+    reset_v1 = View(
+        [
+            El("dialog", (0.037, 0.7365, 0.9278, 0.1708), "+"),
+            El("button", (0.037, 0.7365, 0.7667, 0.049), "日付変更", "dim"),
+            El("button", (0.037, 0.7906, 0.9278, 0.1167), "日付が変わりました。", "secondary"),
+            El("button", (0.3241, 0.876, 0.3537, 0.0625), "タイトルヘ", "secondary"),
+        ],
+        ts=10.0,
+    )
+    reset_v2 = View(list(reset_v1.elements), ts=11.0)
+    title_v1 = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+        ],
+        ts=12.0,
+    )
+    title_v2 = View(list(title_v1.elements), ts=13.0)
+    reopen_v = View(
+        [
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+            El("icon", (0.8333, 0.4167, 0.1407, 0.0792), "ミッション"),
+            El("button", (0.2407, 0.7375, 0.3889, 0.1104), "プロデュース中 5週目", "primary"),
+        ],
+        ts=16.0,
+    )
+    home_run = FakeProduceRun(
+        [reset_v2, title_v1, title_v2, _christmas_login_view(14.0), _christmas_login_view(15.0), reopen_v],
+        data_dir=tmp_path,
+    )
+    st_home = produce.ProduceState(
+        run_id="in-flight",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    recovered = asyncio.run(day_reset.recover(home_run, tmp_path, st_home, guard, None, reset_v1))
+    assert recovered is reopen_v
+    assert [t[0] for t in home_run.taps] == ["タイトルヘ", "TAP TO START", "ログインボーナス"]
+
+    # 2. Direct `resume_campaign` entry while parked on `MERRY CHRISTMAS ログインボーナス` -> dismisses -> `再開する`.
+    runs_dir = produce.runs_dir(tmp_path)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    source = "20261223-201516-初-legend-auto"
+    (runs_dir / f"{source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 5,
+                "total_weeks": 18,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 153,
+                "stats": {"vo": 375, "da": 357, "vi": 524},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["ブーストエキス", "パワフル漢方ドリンク", "スタミナ爆発ドリンク"],
+                "campaign_origin": "20261223-190647-初-legend-auto",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "unknown", "week": 5}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    resume_run = FakeProduceRun(
+        [
+            _christmas_login_view(20.0),
+            _christmas_login_view(21.0),
+            View(list(reopen_v.elements), ts=22.0),
+            View(list(reopen_v.elements), ts=23.0),
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "plan": "センス",
+            "resume_campaign": source,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(resume_run))
+    assert "stopped safely" not in out, out
+    assert [t[0] for t in resume_run.taps] == ["ログインボーナス", "プロデュース中 5週目"]

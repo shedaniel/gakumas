@@ -3694,3 +3694,85 @@ fn support_picker_skill_card_delete_effect_is_not_destructive_action() {
         );
     }
 }
+
+#[test]
+fn login_bonus_overlay_with_gacha_ticket_reward_allowed_but_real_gacha_strictly_blocked() {
+    // Exact Run #9 05:00 JST daily reset parked scene (`MERRY CHRISTMAS ログインボーナス`
+    // displaying passive reward label `プラチナ10連ガシャチケット`).
+    let christmas_login_bonus = vec![
+        SceneItem::with_box("icon", "2,500", [0.5611, 0.7521, 0.1259, 0.0813]),
+        SceneItem::with_box("text", "MERRYC", [0.037, 0.0302, 0.513, 0.0979]),
+        SceneItem::with_box("text", "HRISTMAS", [0.5074, 0.051, 0.4407, 0.0688]),
+        SceneItem::with_box("text", "ログインボーナス", [0.437, 0.1021, 0.4574, 0.0531]),
+        SceneItem::with_box("text", "開催期間:2027/01/0104:59まで", [0.2333, 0.1646, 0.5352, 0.0292]),
+        SceneItem::with_box("text", "プラチナ10連ガシャチケット", [0.2778, 0.5927, 0.4407, 0.024]),
+    ];
+
+    let rep = classify_danger(&christmas_login_bonus);
+    assert!(
+        !rep.dangerous,
+        "non-transactional ログインボーナス overlay with passive ガシャチケット must not be dangerous: {:?}",
+        rep.matches
+    );
+    let dec = check_tap(
+        &christmas_login_bonus,
+        "ログインボーナス",
+        "dismiss non-transactional login bonus overlay",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed, "tapping ログインボーナス anchor must be allowed: {:?}", dec.block_reason);
+
+    // Attempting to tap the ticket text itself MUST still be blocked by label guard.
+    let bad_tap = check_tap(
+        &christmas_login_bonus,
+        "プラチナ10連ガシャチケット",
+        "must never tap gacha text",
+        GuardPolicy::strict(),
+    );
+    assert!(!bad_tap.allowed);
+
+    // Negative safety: real Gacha screens — even with `ガシャチケット` or `10連ガシャ` — MUST remain strictly blocked!
+    let real_ticket_gacha = vec![
+        SceneItem::with_box("text", "プラチナ10連ガシャチケット", [0.25, 0.15, 0.50, 0.04]),
+        SceneItem::with_box("button", "10回引く", [0.52, 0.85, 0.36, 0.06]).with_state("primary"),
+        SceneItem::with_box("button", "提供割合", [0.10, 0.85, 0.25, 0.05]).with_state("secondary"),
+    ];
+    assert!(classify_danger(&real_ticket_gacha).dangerous);
+    assert!(!check_tap(&real_ticket_gacha, "10回引く", "real gacha pull", GuardPolicy::strict()).allowed);
+
+    let gacha_without_login_bonus = vec![
+        SceneItem::with_box("text", "プラチナ10連ガシャチケット", [0.2778, 0.5927, 0.4407, 0.024]),
+        SceneItem::with_box("text", "開催期間:2027/01/0104:59まで", [0.2333, 0.1646, 0.5352, 0.0292]),
+    ];
+    assert!(classify_danger(&gacha_without_login_bonus).dangerous);
+
+    let ten_pull_gacha_with_login_text = vec![
+        SceneItem::with_box("text", "ログインボーナス", [0.437, 0.1021, 0.4574, 0.0531]),
+        SceneItem::with_box("text", "10連ガシャ", [0.28, 0.59, 0.44, 0.03]),
+    ];
+    assert!(classify_danger(&ten_pull_gacha_with_login_text).dangerous);
+
+    // Adding ANY button, dialog, or spend/pull/shop/jewel keyword disqualifies the login bonus overlay!
+    for (kind, text) in [
+        ("button", "10回引く"),
+        ("button", "1回引く"),
+        ("button", "閉じる"),
+        ("dialog", "確認"),
+        ("text", "引く"),
+        ("text", "購入"),
+        ("text", "交換"),
+        ("text", "消費"),
+        ("text", "ジュエル"),
+        ("text", "課金"),
+        ("text", "ショップ"),
+        ("text", "提供割合"),
+        ("text", "プラチナガシャ"),
+    ] {
+        let mut spoofed = christmas_login_bonus.clone();
+        spoofed.push(SceneItem::with_box(kind, text, [0.2, 0.8, 0.6, 0.05]));
+        assert!(
+            classify_danger(&spoofed).dangerous,
+            "adding ({kind}, {text:?}) onto login bonus overlay MUST trigger danger"
+        );
+    }
+}

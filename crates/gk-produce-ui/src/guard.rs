@@ -2156,6 +2156,107 @@ fn is_wednesday_login_bonus_screen(
     has_wednesday_header && has_period
 }
 
+const LOGIN_BONUS_OVERLAY_DISQUALIFIERS: &[&str] = &[
+    "購入",
+    "消費",
+    "交換",
+    "引く",
+    "10回引く",
+    "1回引く",
+    "提供割合",
+    "ガシャ詳細",
+    "プラチナガシャ",
+    "ピックアップガシャ",
+    "ステップアップガシャ",
+    "スカウトガシャ",
+    "ショップ",
+    "実行",
+    "AP回復",
+    "課金",
+    "決定",
+    "削除",
+    "破棄",
+    "リタイア",
+    "キャンセル",
+    "確認",
+    "ジュエル",
+    "有償",
+    "無償",
+    "決済",
+    "パス",
+    "パック",
+    "DMMポイント",
+    "DMMPOINT",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "年齢確認",
+    "メモリー",
+    "円",
+    "¥",
+    "￥",
+    "短縮",
+];
+
+/// Returns true only when `nt` mentions a gacha-ticket reward item (`ガシャチケット` /
+/// `ガチャチケット`) and contains no other `ガシャ`/`ガチャ` substring once the ticket
+/// phrase is stripped.
+fn is_gacha_ticket_reward_text(nt: &str) -> bool {
+    if !(nt.contains("ガシャチケット") || nt.contains("ガチャチケット")) {
+        return false;
+    }
+    let stripped = nt
+        .replace("ガシャチケット", "")
+        .replace("ガチャチケット", "");
+    !(stripped.contains("ガシャ") || stripped.contains("ガチャ"))
+}
+
+/// Returns true only on a verified non-dialog, buttonless `ログインボーナス`
+/// tap-anywhere overlay with zero purchase/pull/spend/confirm/shop/jewel/billing/
+/// destructive/non-ticket-gacha cues anywhere on screen.
+fn is_login_bonus_overlay_screen(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    if items.iter().any(|it| it.kind == "button") {
+        return false;
+    }
+    let has_modal_ctrl = items.iter().any(|it| {
+        HOME_MODAL_CANCEL_LABELS
+            .iter()
+            .any(|c| it.norm_text.contains(c))
+            || HOME_MODAL_CONFIRM_LABELS
+                .iter()
+                .any(|c| it.norm_text.contains(c))
+    });
+    if has_modal_ctrl {
+        return false;
+    }
+    if LOGIN_BONUS_OVERLAY_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+    {
+        return false;
+    }
+    let has_non_ticket_gacha = items.iter().any(|it| {
+        let stripped = it
+            .norm_text
+            .replace("ガシャチケット", "")
+            .replace("ガチャチケット", "");
+        stripped.contains("ガシャ") || stripped.contains("ガチャ")
+    });
+    if has_non_ticket_gacha {
+        return false;
+    }
+    items
+        .iter()
+        .any(|it| matches!(it.kind, "text" | "icon") && it.norm_text == "ログインボーナス")
+}
+
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
@@ -2178,6 +2279,7 @@ fn classify_prepared(
     let generated_memory_detail = is_generated_memory_detail_screen(items, dialog_indices, &joined);
     let step1_idol = is_step1_idol_select_screen(items, dialog_indices, &joined);
     let wednesday_login_bonus = is_wednesday_login_bonus_screen(items, dialog_indices, &joined);
+    let login_bonus_overlay = is_login_bonus_overlay_screen(items, dialog_indices, &joined);
     let support_picker_preview = is_support_card_picker_preview(items, dialog_indices, &joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
@@ -2206,6 +2308,9 @@ fn classify_prepared(
         let is_passive_home_jewel = is_home_promo;
         let is_passive_wednesday_login_jewel =
             wednesday_login_bonus && it.kind == "text" && nt == "ジュエル";
+        let is_passive_login_bonus_gacha_ticket = login_bonus_overlay
+            && matches!(it.kind, "text" | "icon")
+            && is_gacha_ticket_reward_text(nt);
         let is_passive_home_gacha = is_home
             && (((nt == "ガシャ" || nt == "ガシ")
                 && (it.box_xywh.is_none() || is_home_bottom_nav_box(it.box_xywh, 0.84, 800.0)))
@@ -2273,7 +2378,7 @@ fn classify_prepared(
         }
 
         // Gacha
-        if !is_passive_home_gacha {
+        if !is_passive_home_gacha && !is_passive_login_bonus_gacha_ticket {
             for pat in GACHA_PATTERNS {
                 if nt.contains(pat) {
                     add("gacha", pat, raw, "gacha pull / banner screen");

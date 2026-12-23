@@ -106,6 +106,39 @@ _WEDNESDAY_LOGIN_BLOCKED = (
 )
 
 
+_LOGIN_BONUS_BLOCKED = (
+    "購入", "消費", "交換", "引く", "10回引く", "1回引く", "提供割合", "ガシャ詳細",
+    "プラチナガシャ", "ピックアップガシャ", "ステップアップガシャ", "スカウトガシャ",
+    "ショップ", "実行", "AP回復", "課金", "決定", "削除", "破棄", "リタイア",
+    "キャンセル", "確認", "ジュエル", "有償", "無償", "決済", "パス", "パック",
+    "DMMポイント", "DMMPOINT", "特定商取引法", "特商法", "資金決済法",
+    "年齢確認", "メモリー", "円", "¥", "￥", "短縮",
+)
+
+
+def _has_non_ticket_gacha(text: str) -> bool:
+    stripped = text.replace("ガシャチケット", "").replace("ガチャチケット", "")
+    return "ガシャ" in stripped or "ガチャ" in stripped
+
+
+def _login_bonus_overlay_anchor(v):
+    if v.dialog or v.all("button"):
+        return None
+    labels = [norm(e.text) for e in v.elements]
+    labels_upper = [t.upper() for t in labels]
+    if any(w in t for t in labels_upper for w in _LOGIN_BONUS_BLOCKED):
+        return None
+    if any(t in ("OK", "はい", "いいえ", "閉じる") for t in labels_upper):
+        return None
+    if any(_has_non_ticket_gacha(t) for t in labels):
+        return None
+    bonuses = [
+        e for e in v.elements
+        if norm(e.text) == "ログインボーナス" and e.kind in ("text", "icon")
+    ]
+    return bonuses[0] if len(bonuses) == 1 else None
+
+
 def _norm_wednesday(text: str) -> str:
     return norm(text).replace("每", "毎")
 
@@ -137,8 +170,11 @@ def step(v):
         or any("日ログインまで" in t for t in labels)
     )
     if (len(bonuses)==1 and has_login_cue
-            and not v.dialog and not any("購入" in t or "消費" in t or "交換" in t for t in labels)):
+            and not v.dialog and not any("購入" in t or "消費" in t or "交換" in t or "引く" in t for t in labels)
+            and not any(_has_non_ticket_gacha(t) for t in labels)):
         return "login",bonuses[0]
+    if (bonus_anchor := _login_bonus_overlay_anchor(v)) is not None:
+        return "login", bonus_anchor
     if (wed_anchor := _wednesday_login_anchor(v)) is not None:
         return "login", wed_anchor
     if not v.dialog:
