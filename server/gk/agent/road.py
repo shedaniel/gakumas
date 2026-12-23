@@ -590,6 +590,151 @@ def card_slots(frame: np.ndarray, hand_box: tuple[int, ...]) -> list[tuple[int, 
     return slots if 1 <= len(slots) <= 5 else []
 
 
+def _hand_card_spans(
+    frame: np.ndarray,
+    hand: list[tuple[str, float]],
+    hand_box: tuple[int, ...],
+) -> list[tuple[int, int]]:
+    """Horizontal `(x0, x1)` spans for each card in `hand`, including full-width rightmost/unoccluded cards
+    (up to `4.2 * hh` wide) so crowded 5-card hands align each card with its own exposed strip."""
+    if not hand or not isinstance(frame, np.ndarray) or frame.ndim != 3 or len(hand_box) < 4:
+        return []
+    hx, hy, hw, hh = (int(v) for v in hand_box[:4])
+    if hh < 20 or hw <= 0 or hx < 0 or hx + hw > frame.shape[1]:
+        return []
+    body_y0 = max(0, hy - round(2.0 * hh))
+    body_y1 = min(frame.shape[0], hy + round(0.9 * hh))
+    if body_y1 - body_y0 < hh:
+        return []
+    body = cv2.cvtColor(frame[body_y0:body_y1, hx:hx + hw], cv2.COLOR_BGR2GRAY)
+    xs = np.where((body < 120).mean(0) > 0.80)[0]
+    runs: list[list[int]] = []
+    for x in xs:
+        ix = int(x)
+        if not runs or ix - runs[-1][-1] > 8:
+            runs.append([ix])
+        else:
+            runs[-1].append(ix)
+    max_border = max(10, round(0.18 * hh))
+    edges: list[int] = []
+    for g in runs:
+        if g[-1] - g[0] <= max_border:
+            edges.append(hx + round((g[0] + g[-1]) / 2))
+        else:
+            if g[0] > 0:
+                edges.append(hx + g[0])
+            if g[-1] < hw - 1:
+                edges.append(hx + g[-1])
+    min_w, max_w = round(1.1 * hh), round(4.2 * hh)
+    slots: list[tuple[int, int]] = []
+    for a, b in zip(edges, edges[1:]):
+        w = b - a
+        if not (min_w <= w <= max_w):
+            continue
+        inner = body[:, (a - hx) + 4:(b - hx) - 4]
+        if inner.size == 0 or float(inner.mean()) <= 40.0 or float(inner.std()) <= 10.0:
+            continue
+        slots.append((a, b))
+    if len(slots) == len(hand):
+        return slots
+    spans: list[tuple[int, int]] = []
+    for i, (_, cx) in enumerate(hand):
+        matched = next(((a, b) for a, b in slots if a - 12 <= cx <= b + 12), None)
+        if matched is None:
+            left = max(hx, round((hand[i - 1][1] + cx) / 2)) if i > 0 else max(hx, round(cx - 45))
+            right = (
+                min(hx + hw, round((cx + hand[i + 1][1]) / 2))
+                if i + 1 < len(hand)
+                else min(hx + hw, round(cx + 45))
+            )
+            matched = (max(left, round(cx - 45)), min(right, round(cx + 45)))
+        spans.append(matched)
+    return spans
+
+
+def detect_dimmed_hand(
+    frame: np.ndarray | None,
+    hand: list[tuple[str, float]],
+    hand_box: tuple[int, ...] | None = None,
+) -> list[bool]:
+    """Return a per-card boolean list marking visually dimmed/unplayable cards in an unselected hand.
+
+    Uses the same bright-white vs low-saturation-grey label strip separation as `card_bands`, evaluated
+    strictly inside each card's own exposed horizontal span so crowded 5-card overlaps cannot bleed."""
+    if not hand or frame is None or not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return [False] * len(hand)
+    if hand_box is None:
+        regions = battle_targets.hand_and_skip(frame)
+        hand_box = regions.get("hand") if regions else None
+    if not hand_box or len(hand_box) < 4:
+        return [False] * len(hand)
+    _, hy, _, hh = (int(v) for v in hand_box[:4])
+    y0, y1 = hy + round(0.43 * hh), hy + round(0.94 * hh)
+    if y0 < 0 or y1 > frame.shape[0] or y1 - y0 < 8:
+        return [False] * len(hand)
+    strip = frame[y0:y1]
+    g = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    sat = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)[:, :, 1]
+    bright_cols = (g < 120).any(0) & ((g > 200).mean(0) > 0.45)
+    dim_cols = (g < 60).any(0) & (((g >= 90) & (g <= 155) & (sat < 30)).mean(0) > 0.45)
+    spans = _hand_card_spans(frame, hand, hand_box)
+    if len(spans) != len(hand):
+        return [False] * len(hand)
+    out: list[bool] = []
+    for a, b in spans:
+        x0, x1 = max(0, a + 4), min(frame.shape[1], b - 4)
+        if x1 - x0 < 12:
+            out.append(False)
+            continue
+        bf = float(bright_cols[x0:x1].mean())
+        df = float(dim_cols[x0:x1].mean())
+        sg = g[:, x0:x1]
+        ss = sat[:, x0:x1]
+        wh = float((sg > 200).mean())
+        gr = float(((sg >= 90) & (sg <= 155) & (ss < 30)).mean())
+        out.append(bool(df >= 0.30 and bf <= 0.15 and gr >= 0.30 and wh <= 0.25))
+    return out
+
+
+def apply_dimmed_hand_guards(
+    m: Mirror,
+    hand: list[tuple[str, float]],
+    inst: list[int],
+    dimmed: list[bool],
+    refused: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    """Sync visually dimmed/locked hand cards into `m.s.tbuff` (when an active/mental seal is evident)
+    and `refused` so the solver never picks an unplayable dimmed card, including on cold mid-battle resume.
+
+    Returns `(bans_applied, newly_refused_names)`."""
+    if not hand or len(dimmed) != len(hand) or len(inst) != len(hand) or not any(dimmed):
+        return [], []
+    bans: list[str] = []
+    for ctype, ban_key in (("active", "no_active"), ("mental", "no_mental")):
+        if m.s.tbuff.get(ban_key):
+            continue
+        type_slots = [(i, idx) for i, idx in enumerate(inst) if m.s.cards[idx].card_type == ctype]
+        if not type_slots:
+            continue
+        if any(not dimmed[i] for i, _ in type_slots):
+            continue
+        other_bright = any(
+            not dimmed[i] and m.s.cards[idx].card_type != ctype
+            for i, idx in enumerate(inst)
+        )
+        playable_dimmed = [idx for i, idx in type_slots if dimmed[i] and sim.playable(m.s, idx)]
+        unconditional_dimmed = [idx for idx in playable_dimmed if not m.s.cards[idx].conds]
+        if len(playable_dimmed) >= 2 or (unconditional_dimmed and other_bright):
+            m.s.tbuff[ban_key] = 1
+            bans.append(ban_key)
+    newly_refused: list[str] = []
+    for (name, _), idx, is_dim in zip(hand, inst, dimmed):
+        if is_dim and sim.playable(m.s, idx) and name not in refused:
+            refused[name] = "dimmed in hand"
+            newly_refused.append(name)
+    return bans, newly_refused
+
+
 async def _read_hand_slots(
     r: Run,
     frame: np.ndarray,
@@ -3781,12 +3926,18 @@ def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
     return (panel[1], panel[1] + panel[3] - 1) if panel else None
 
 
-async def _card_motion(r: Run, x: float, *, drag_name: str | None = None) -> tuple[float, float]:
+async def _card_motion(
+    r: Run,
+    x: float,
+    *,
+    drag_name: str | None = None,
+    names: list[str] | None = None,
+) -> tuple[float, float]:
     """Read the hand again before a drag, which has no intervening title confirmation."""
     from gk.agent.actions import Failed
 
     if drag_name is not None:
-        hud = await read_hud(r, CATALOGUE)
+        hud = await read_hud(r, names if names is not None else CATALOGUE)
         if not hud["skip"] or hud["select"] or not any(
                 name_key(n) == name_key(drag_name) and abs(cx - x) < 30 for n, cx in hud["hand"]):
             raise Failed("drag target not confirmed in current hand")
@@ -6910,6 +7061,18 @@ async def play_battle(
         at = (m.s.turn, tuple(n for n, _ in hand), hud.get("hp"), hud.get("genki"), hud.get("score"))
         if at != refused_at:
             refused, refused_at = {}, at
+        if (hud.get("skip") and not hud.get("select") and not _has_lifted_ui(hud.get("frame"))
+                and hand and len(inst) == len(hand)):
+            dimmed = detect_dimmed_hand(hud.get("frame"), hand)
+            bans_applied, dimmed_refused = apply_dimmed_hand_guards(m, hand, inst, dimmed, refused)
+            if bans_applied or dimmed_refused:
+                await ahead.drop()
+                parts = []
+                if bans_applied:
+                    parts.append("inferred " + ", ".join(bans_applied))
+                if dimmed_refused:
+                    parts.append("excluded " + ", ".join(dimmed_refused))
+                await r.step(f"T{m.s.turn} dimmed hand cards: {'; '.join(parts)}", "warn")
         needed = {n:v for n,v in mixed.items() if n not in refused}
         prior_row, m.last_verified_row = getattr(m, "last_verified_row", None), None
         if (prior_row and (prior_row.get("turn") != m.s.turn or misplay or prev_landed is False)):
@@ -6970,6 +7133,18 @@ async def play_battle(
         at = (m.s.turn, tuple(n for n, _ in hand), hud.get("hp"), hud.get("genki"), hud.get("score"))
         if at != refused_at:
             refused, refused_at = {}, at
+        if (hud.get("skip") and not hud.get("select") and not _has_lifted_ui(hud.get("frame"))
+                and hand and len(inst) == len(hand)):
+            dimmed = detect_dimmed_hand(hud.get("frame"), hand)
+            bans_applied, dimmed_refused = apply_dimmed_hand_guards(m, hand, inst, dimmed, refused)
+            if bans_applied or dimmed_refused:
+                await ahead.drop()
+                parts = []
+                if bans_applied:
+                    parts.append("inferred " + ", ".join(bans_applied))
+                if dimmed_refused:
+                    parts.append("excluded " + ", ".join(dimmed_refused))
+                await r.step(f"T{m.s.turn} dimmed hand cards: {'; '.join(parts)}", "warn")
         spec_turn = script_turn(script, m.s.turn)
         scripted_a = pick_scripted(m, hand, inst, spec_turn, play_idx, refused=refused)
         if scripted_a is not None:
@@ -7118,7 +7293,7 @@ async def play_battle(
                         # 1.2s on Android (where tap-select tooltips do not open) and can leave the card in a
                         # tapped/selected state that prevents upward drag-to-play.
                         verified = False
-                        y0, y1 = await _card_motion(r, x, drag_name=m.s.cards[a].name)
+                        y0, y1 = await _card_motion(r, x, drag_name=m.s.cards[a].name, names=names)
                         await drag_card(r, x, y0, y1)
                     else:
                         meant = m.s.cards[a].name

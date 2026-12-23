@@ -969,10 +969,20 @@ def _item(p: _P) -> list[Effect] | None:
     return None
 
 
+_DELAYED_START = re.compile(r"(?:このターン|次のターン|\d+ターン後|最終ターン)(?:のターン終了時)?、")
+
+
 def _seq_line(p: _P) -> list[Effect]:
-    """Parse effects up to the next newline (keeping single-line `・`-joined delayed clauses together,
-    while preventing a separate following bullet line such as `固定体力消費2` from being swallowed)."""
+    """Parse effects up to the next newline or sibling delayed timing prefix (`次のターン、`, `Nターン後、`,
+    `最終ターンのターン終了時、`), keeping single-line `・`-joined delayed clauses together while preventing
+    either a following bullet line (such as `固定体力消費2`) or a sibling delayed clause (such as
+    `王者の風格`'s `次のターン、…2ターン後、…`) from being nested inside the earlier `Delayed`."""
     nl = p.s.find("\n", p.i)
+    end = nl if nl != -1 else len(p.s)
+    if mm := _DELAYED_START.search(p.s, p.i, end):
+        sub = _P(p.s[p.i:mm.start()].rstrip("・、"))
+        p.i = mm.start()
+        return _seq(sub)
     if nl == -1:
         return _seq(p)
     sub = _P(p.s[p.i:nl])

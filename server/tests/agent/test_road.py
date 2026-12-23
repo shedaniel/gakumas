@@ -5502,3 +5502,100 @@ def test_observed_buff_two_turn_impression_and_stack_drift_correction():
     m.s.turn, m.s.impression, m.s.motivation, m.s.focus = 5, 23, 16, 20
     m.sync_status({"好印象": {"n": 18}, "やる気": {"n": 12}, "集中": {"n": 15}}, 30, 0)
     assert (m.s.impression, m.s.motivation, m.s.focus) == (18, 12, 15)
+
+
+def test_detect_dimmed_hand_and_apply_no_active_guard():
+    """Run #8 W16 T8 regression: visually dimmed active cards in a crowded 5-card hand are detected
+    and synced into `no_active` + `refused` even on cold mid-battle resume without T1-T7 history."""
+    import numpy as np
+    from gk.exam import sim
+
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+    hand_box = (0, 818, 540, 42)
+    # Draw 5 cards with dark vertical borders, 3 dimmed (slots 0, 1, 3) and 2 bright (slots 2, 4).
+    spans = [(15, 105), (109, 196), (200, 290), (294, 376), (382, 524)]
+    dim_flags = [True, True, False, True, False]
+    body_y0, body_y1 = 818 - 84, 818 + 38
+    strip_y0, strip_y1 = 818 + 18, 818 + 39
+    for (x0, x1), is_dim in zip(spans, dim_flags):
+        # Vertical borders
+        frame[body_y0:body_y1, x0 - 2:x0 + 2] = 30
+        frame[body_y0:body_y1, x1 - 2:x1 + 2] = 30
+        # Card body (textured so std > 10 and mean > 40)
+        frame[body_y0:strip_y0, x0 + 2:x1 - 2] = 110 if is_dim else 220
+        frame[body_y0 + 10:body_y0 + 30, x0 + 10:x1 - 10] = 60 if is_dim else 150
+        # Label strip background + dark text strokes
+        frame[strip_y0:strip_y1, x0 + 2:x1 - 2] = 125 if is_dim else 245
+        frame[strip_y0 + 6:strip_y0 + 14, x0 + 8:x1 - 8] = 30 if is_dim else 40
+
+    hand = [
+        ("シュプレヒコール+", 65.0),
+        ("立ち位置チェック+", 167.0),
+        ("意地+", 269.0),
+        ("準備運動+", 371.0),
+        ("スポットライト+", 473.0),
+    ]
+    dimmed = road.detect_dimmed_hand(frame, hand, hand_box)
+    assert dimmed == [True, True, False, True, False]
+
+    cards = road.load_cards()
+    deck = [n for n, _ in hand] + ["深呼吸+"] * 5
+    m = road.Mirror(deck, [1.0] * 8, 30, cards)
+    m.s.focus = 7
+    m.s.good = 13
+    inst = m.sync_hand([n for n, _ in hand])
+    refused: dict[str, str] = {}
+    bans, newly_refused = road.apply_dimmed_hand_guards(m, hand, inst, dimmed, refused)
+    assert bans == ["no_active"]
+    assert m.s.tbuff.get("no_active") == 1
+    assert newly_refused == []  # no_active already renders all 3 active cards unplayable in sim
+    assert not sim.playable(m.s, inst[0])  # シュプレヒコール+
+    assert not sim.playable(m.s, inst[1])  # 立ち位置チェック+
+    assert sim.playable(m.s, inst[2])      # 意地+
+    assert not sim.playable(m.s, inst[3])  # 準備運動+
+    assert sim.playable(m.s, inst[4])      # スポットライト+
+
+    # Single conditional dimmed active card (e.g. 無自覚チャーム+ with unmet 好調 condition)
+    # must NOT falsely infer no_active, while still excluding that card via `refused`.
+    m2 = road.Mirror(["トークタイム+", "無自覚チャーム+"] + ["深呼吸+"] * 6, [1.0] * 8, 30, cards)
+    m2.s.good = 10  # sim thinks 無自覚チャーム+ is playable, live screen dims it
+    inst2 = m2.sync_hand(["トークタイム+", "無自覚チャーム+"])
+    refused2: dict[str, str] = {}
+    bans2, newly_refused2 = road.apply_dimmed_hand_guards(
+        m2, [("トークタイム+", 188.0), ("無自覚チャーム+", 350.0)], inst2, [False, True], refused2
+    )
+    assert bans2 == []
+    assert not m2.s.tbuff.get("no_active")
+    assert newly_refused2 == ["無自覚チャーム+"]
+    assert refused2["無自覚チャーム+"] == "dimmed in hand"
+
+
+def test_card_motion_drag_confirmation_uses_deck_names(monkeypatch):
+    """Run #8 W16 T8 regression: `_card_motion` must pass the battle deck `names` (not full `CATALOGUE`)
+    to `read_hud` so clipped 5-card OCR (`立ち位置チ`) confirms `立ち位置チェック+` instead of matching
+    unupgraded `立ち位置チェック` and raising `drag target not confirmed in current hand`."""
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+    seen_names: list[list[str]] = []
+    fake_frame = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    async def fake_read_hud(r, names):
+        seen_names.append(list(names))
+        matched = "立ち位置チェック+" if "立ち位置チェック+" in names and "立ち位置チェック" not in names else "立ち位置チェック"
+        return {
+            "skip": True,
+            "select": False,
+            "hand": [(matched, 167.7)],
+            "frame": fake_frame,
+        }
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    monkeypatch.setattr(road.battle_targets, "card_row", lambda f: (700, 860))
+    monkeypatch.setattr(road.battle_targets, "tooltip", lambda f: None)
+    monkeypatch.setattr(road.battle_targets, "dial", lambda f: (200, 30, 120, 120))
+
+    deck = ["シュプレヒコール+", "立ち位置チェック+", "意地+", "準備運動+", "スポットライト+"]
+    y0, y1 = asyncio.run(road._card_motion(SimpleNamespace(), 167.7, drag_name="立ち位置チェック+", names=deck))
+    assert seen_names == [deck]
+    assert y0 == 780.0 and y1 < y0

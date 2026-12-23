@@ -266,3 +266,61 @@ def test_sumika_items_and_legend_zone_rules():
         assert cards[name]["status"] == "ok", name
         assert not any(r.get("do") == "unknown" for r in cards[name]["rules"]), name
 
+
+def test_ouja_no_fuukaku_sibling_delayed_no_active_fires_two_turns_after_skip():
+    """Run #8 W16 T8 regression: 王者の風格's `次のターン、…2ターン後、アクティブスキルカード使用不可（1ターン）`
+    must compile to two sibling `Delayed` effects (T+1 and T+2), never nested (which shifted `no_active` to T+3)."""
+    import random
+    from gk.exam import sim
+    from gk.exam.effects import Buff, Draw, ExtraPlay, load_cards
+
+    line = (
+        "以降、ターンスキップ時、次のターン、パラメータ上昇量増加110%（1ターン）・"
+        "スキルカード使用数追加+1・スキルカードを2枚引く"
+        "2ターン後、アクティブスキルカード使用不可（1ターン）"
+    )
+    parsed = parse_line(line)
+    assert parsed == [
+        Trigger(
+            "skip",
+            (
+                Delayed(1, (Buff("score_boost", 110, 1), ExtraPlay(), Draw(2))),
+                Delayed(2, (Buff("no_active", 0, 1),)),
+            ),
+        )
+    ]
+
+    # Verify the compiled rules DB AND live simulator both apply no_active exactly 2 turns after SKIP.
+    db = load_cards()
+    deck = [
+        db["王者の風格"],
+        db["深呼吸+"],
+        db["深呼吸+"],
+        db["シュプレヒコール+"],
+        db["意地+"],
+        db["スポットライト+"],
+        db["立ち位置チェック+"],
+        db["準備運動+"],
+    ]
+    rng = random.Random(0)
+    s = sim.new_state(deck, [1.0] * 8, 40, rng, max_stamina=45)
+    # Play 王者の風格 on T1
+    ouja = next(i for i, c in enumerate(s.cards) if c.name == "王者の風格")
+    if ouja not in s.hand:
+        s.deck.remove(ouja)
+        s.hand[0] = ouja
+    sim.step(s, ouja, rng)
+    # Advance to T6 and SKIP
+    while s.turn < 6:
+        sim.end_turn(s, rng)
+    assert s.turn == 6
+    sim.step(s, sim.REST, rng)
+    # T7: next-turn buff active (+110%, extra play), no_active NOT yet active
+    assert s.turn == 7
+    assert any(pct == 110 for pct, _ in s.pct.get("score_boost", ()))
+    assert not s.tbuff.get("no_active")
+    # Advance to T8: 2 turns after T6 SKIP -> no_active MUST be active (1 turn)
+    sim.end_turn(s, rng)
+    assert s.turn == 8
+    assert s.tbuff.get("no_active") == 1
+

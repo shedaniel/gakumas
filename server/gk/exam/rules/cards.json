@@ -6402,9 +6402,9 @@
    {"do": "gain", "res": "good", "amount": 3},
    {"do": "gain", "res": "focus", "amount": 3},
    {"do": "extra_play"},
-   {"do": "trigger", "event": "skip", "then": [{"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "score_boost", "value": 110, "turns": 1}, {"do": "extra_play"}, {"do": "draw", "n": 2}, {"do": "delayed", "turns": 2, "then": [{"do": "buff", "kind": "no_active", "turns": 1}]}]}]}
+   {"do": "trigger", "event": "skip", "then": [{"do": "delayed", "turns": 1, "then": [{"do": "buff", "kind": "score_boost", "value": 110, "turns": 1}, {"do": "extra_play"}, {"do": "draw", "n": 2}]}, {"do": "delayed", "turns": 2, "then": [{"do": "buff", "kind": "no_active", "turns": 1}]}]}
   ],
-  "rule_text": "cost 6\nonce, unique\non use: gain good +3; gain focus +3; plays +1; whenever skip: next turn: [buff score_boost 110 for 1 turns; plays +1; draw 2; in 2 turns: buff no_active for 1 turns]",
+  "rule_text": "cost 6\nonce, unique\non use: gain good +3; gain focus +3; plays +1; whenever skip: [next turn: [buff score_boost 110 for 1 turns; plays +1; draw 2]; in 2 turns: buff no_active for 1 turns]",
   "source_text": ["好調3ターン", "集中+3", "スキルカード使用数追加+1", "以降、ターンスキップ時、次のターン、パラメータ上昇量増加110%（1ターン）・スキルカード使用数追加+1・スキルカードを2枚引く2ターン後、アクティブスキルカード使用不可（1ターン）"],
   "status": "ok",
   "icon": "icons/card/0457.png"
