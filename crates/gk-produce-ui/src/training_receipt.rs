@@ -130,10 +130,14 @@ fn is_kana(c: char) -> bool {
 }
 
 /// Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
-/// for a blurred top-HUD P-balance token. Requires at least one real ASCII digit so
-/// pure letters (e.g. `"P"`, `"S"`, `"M"`) are never folded.
+/// for a blurred top-HUD P-balance token. Rejects single-character pure letters
+/// (e.g. `"P"`, `"S"`, `"M"`) and multi-character leading zeros (e.g. `"OO"`, `"O5"`),
+/// while allowing 2+ char blurred numbers such as `"SO"` → `50`.
 fn fold_blurred_hud_digits(s: &str) -> Option<i32> {
-    if s.is_empty() || !s.is_ascii() || !s.bytes().any(|b| b.is_ascii_digit()) {
+    if s.is_empty()
+        || !s.is_ascii()
+        || (s.len() < 2 && !s.bytes().any(|b| b.is_ascii_digit()))
+    {
         return None;
     }
     let mut buf = String::with_capacity(s.len());
@@ -147,6 +151,9 @@ fn fold_blurred_hud_digits(s: &str) -> Option<i32> {
             _ => return None,
         };
         buf.push(ch);
+    }
+    if buf.len() >= 2 && buf.starts_with('0') {
+        return None;
     }
     buf.parse::<i32>().ok().filter(|&n| n >= 0)
 }

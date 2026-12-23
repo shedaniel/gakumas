@@ -154,10 +154,11 @@ def _measured_cost(view, state, step, frame):
 
 def _fold_blurred_hud_digits(text: str) -> int | None:
     """Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
-    for a blurred top-HUD P-balance token. Requires at least one real ASCII digit so
-    pure letters (e.g. `"P"`, `"S"`, `"M"`) are never folded. Mirrors Rust
+    for a blurred top-HUD P-balance token. Rejects single-character pure letters
+    (e.g. `"P"`, `"S"`, `"M"`) and multi-character leading zeros (e.g. `"OO"`, `"O5"`),
+    while allowing 2+ char blurred numbers such as `"SO"` → `50`. Mirrors Rust
     `training_receipt::fold_blurred_hud_digits`."""
-    if not text or not text.isascii() or not any("0" <= c <= "9" for c in text):
+    if not text or not text.isascii() or (len(text) < 2 and not any("0" <= c <= "9" for c in text)):
         return None
     out = []
     for c in text:
@@ -173,7 +174,10 @@ def _fold_blurred_hud_digits(text: str) -> int | None:
             out.append("8")
         else:
             return None
-    val = int("".join(out))
+    joined = "".join(out)
+    if len(joined) >= 2 and joined.startswith("0"):
+        return None
+    val = int(joined)
     return val if val >= 0 else None
 
 
@@ -931,7 +935,8 @@ async def enrich_view(run, view, frame, state=None):
         cands = _above_header_balance_cands(view, header_el)
         if (len(cands) == 1 and cands[0].kind == "text" and not norm(cands[0].text).isdigit()
                 and not (state is not None and _hud_balance_matches(cands[0], state.p_points))
-                and re.search(r"\d", norm(cands[0].text)) and 1 <= len(norm(cands[0].text)) <= 6):
+                and (re.search(r"\d", norm(cands[0].text)) or _fold_blurred_hud_digits(norm(cands[0].text)) is not None)
+                and 1 <= len(norm(cands[0].text)) <= 6):
             target = cands[0]
             x, y, w, h = target.box
             rx0 = max(0, int((x - w * 0.30) * W))

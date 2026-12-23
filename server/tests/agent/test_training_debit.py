@@ -2255,3 +2255,115 @@ def test_w17_tebyoshi_lv2_seq76_blurred_hud_wrap_and_enrich_guard(monkeypatch):
         st.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+
+def test_w9_hitokokyu_blurred_hud_so_for_50_verifies_strictly(monkeypatch):
+    """Run #8 W9 `特別指導` (`20261223-161559-初-legend-葛城リーリヤ_Agitato_`, seq 68731):
+    top-center HUD P-balance `50` OCR'd as `'SO'` (both digits confusable: `S→5`, `O→0`)
+    must verify cleanly in Python + Rust while keeping single-letter, leading-zero, and
+    modal-tamper guards strict.
+    """
+    from dataclasses import replace
+    from types import SimpleNamespace
+    import numpy as np
+    from gk.agent import produce_guard, training
+
+    st = p.ProduceState(
+        run_id="run8-w9-so",
+        campaign_origin="origin-run8",
+        week=9,
+        midterm_week=10,
+        total_weeks=18,
+        p_points=50,
+        deck=["ひと呼吸+", "スポットライト+", "深呼吸+"],
+        tokubetsu_target_card="ひと呼吸+",
+        tokubetsu_selected_slot=[2, 7],
+    )
+    st.prior_history = [
+        {"week": 9, "screen": "week_schedule", "dry_run": False,
+         "recommendation": {"kind": "special_guidance"},
+         "planned_tap": {"label": "特別指導", "point": [0.5, 0.6]}},
+    ]
+    step = next(
+        s for s in p._training_steps("ひと呼吸+", st)
+        if s["option_label"] == "集中+"
+    )
+    assert step["cost"] == 40
+    assert step["record"]["pick_counts"] == [0, 0, 1]
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    def make_elements(hud_text: str):
+        return [
+            {"kind": "button", "state": "secondary", "text": "-40", "box": [0.0556, 0.025, 0.3963, 0.099]},
+            {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.037, 0.1417, 0.7667, 0.049]},
+            {"kind": "text", "text": "集中+", "box": [0.4463, 0.2792, 0.1056, 0.026]},
+            {"kind": "text", "text": "40", "box": [0.4889, 0.3167, 0.0593, 0.025]},
+            {"kind": "button", "state": "secondary", "text": "50", "box": [0.0741, 0.6604, 0.4111, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "→", "box": [0.4852, 0.6604, 0.1537, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "10", "box": [0.6389, 0.6604, 0.287, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0625]},
+            {"kind": "button", "state": "primary", "text": "実行する", "box": [0.5222, 0.8771, 0.35, 0.0583]},
+            {"kind": "text", "text": "29/45", "box": [0.463, 0.0521, 0.1296, 0.0281]},
+            {"kind": "text", "text": hud_text, "box": [0.537, 0.0854, 0.0685, 0.0281]},
+            {"kind": "text", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.0852, 0.2188, 0.8222, 0.0208]},
+            {"kind": "text", "text": "実行後", "box": [0.0759, 0.3573, 0.1204, 0.0302]},
+            {"kind": "text", "text": "ひと呼吸+", "box": [0.2907, 0.401, 0.1944, 0.0292]},
+            {"kind": "text", "text": "好調4ターン", "box": [0.363, 0.424, 0.2611, 0.0344]},
+            {"kind": "text", "text": "集中+6", "box": [0.4185, 0.4552, 0.1315, 0.0292]},
+            {"kind": "text", "text": "重複不可レッスン中1回", "box": [0.2926, 0.4865, 0.3704, 0.024]},
+            {"kind": "text", "text": "次回以降表示しない", "box": [0.3574, 0.7708, 0.3148, 0.024]},
+            {"kind": "text", "text": "「メ二ュ>設定」からいつでも変更できます。", "box": [0.1852, 0.8083, 0.6296, 0.026]},
+            {"kind": "badge", "text": "", "box": [0.237, 0.45, 0.0204, 0.0115]},
+            {"kind": "tile", "class": "card", "text": "ひと呼吸", "box": [0.0778, 0.4031, 0.2, 0.1125]},
+        ]
+
+    view_so_1 = p._as_view({"ts": 1798042741.76, "elements": make_elements("SO")})
+    view_so_2 = p._as_view({"ts": 1798042742.76, "elements": make_elements("SO")})
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+    monkeypatch.setattr(p, "_rank_training", lambda *_, **__: (step, 1212.31))
+
+    levels = ",".join(map(str, step["record"]["pick_counts"]))
+    reason = f"confirm verified training at {step['cost']}P {st.tokubetsu_target_card} {step['option_label']} {levels}"
+    guard = produce_guard.ProduceGuard()
+
+    assert not debit._incomplete_debit(view_so_1, st)
+    btn = debit.verify(view_so_1, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+    st.training_execution = (view_so_1.ts, btn.centre, reason)
+    assert guard.check_training(view_so_1, btn.text, reason, btn.centre, st, CONFIG.data)["decision"] == "allow"
+
+    # continue_review + plan end-to-end with 'SO' in both frames.
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    fake_run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        scene=lambda _pred, _msg: asyncio.sleep(0, result=view_so_2),
+        service=SimpleNamespace(reader=lambda _img: {"elements": []}),
+    )
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", view_so_1.ts - 1.0, 50)
+    returned = asyncio.run(debit.continue_review(fake_run, st, view_so_1, 16))
+    assert returned.ts == view_so_2.ts
+    assert st.training_authorization is not None
+    rep = asyncio.run(debit.plan(fake_run, returned, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert rep["planned_tap"]["reason"] == reason
+
+    # Negative mutations: single-char pure letters, leading zeros, conflicting folds, off-center, tamper.
+    mutations = [
+        ("hud_single_S", lambda els: [replace(e, text="S") if e.kind == "text" and e.text == "SO" else e for e in els]),
+        ("hud_single_O", lambda els: [replace(e, text="O") if e.kind == "text" and e.text == "SO" else e for e in els]),
+        ("hud_leading_zero", lambda els: [replace(e, text="OO") if e.kind == "text" and e.text == "SO" else e for e in els]),
+        ("hud_wrong_fold", lambda els: [replace(e, text="IO") if e.kind == "text" and e.text == "SO" else e for e in els]),
+        ("hud_off_center", lambda els: [replace(e, box=(0.80, 0.0854, 0.0685, 0.0281)) if e.kind == "text" and e.text == "SO" else e for e in els]),
+        ("wrong_cost", lambda els: [replace(e, text="30") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_balance", lambda els: [replace(e, text="20") if e.kind == "button" and e.text == "10" else e for e in els]),
+        ("wrong_effect", lambda els: [replace(e, text="集中+5") if e.text == "集中+6" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view_so_1, elements=mut(view_so_1.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)

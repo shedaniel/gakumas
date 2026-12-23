@@ -2309,3 +2309,130 @@ fn w9_hagemashi_lv2_retained_preview_below_max_allows_and_keeps_guards() {
     extra_currency.push(SceneItem::with_box("text", "有償ジュエル", [0.5, 0.5, 0.1, 0.02]));
     assert!(!check_training_tap(&extra_currency, "実行する", &r, &cat, &quote).allowed);
 }
+
+#[test]
+fn w9_hitokokyu_blurred_hud_so_for_50_verified_strictly() {
+    // Exact live Run #8 W9 `特別指導` (`20261223-161559-初-legend-葛城リーリヤ_Agitato_`,
+    // seq=68731, post-`receipt_lines` view): blurred top-center HUD P-balance `50` OCR'd as `'SO'`
+    // (both digits confusable: `S→5`, `O→0`).
+    let cat = catalog();
+    let Some(entry) = cat.get("ひと呼吸+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "ひと呼吸+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0, 0],
+        next: vec![0, 0, 1],
+        option: "集中+".into(),
+        cost: 40,
+        balance: 50,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+    let items = vec![
+        SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "集中+", [0.4463, 0.2792, 0.1056, 0.026]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "50", [0.0741, 0.6604, 0.4111, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4852, 0.6604, 0.1537, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "10", [0.6389, 0.6604, 0.287, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "29/45", [0.463, 0.0521, 0.1296, 0.0281]),
+        SceneItem::with_box("text", "SO", [0.537, 0.0854, 0.0685, 0.0281]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8222, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "ひと呼吸+", [0.2907, 0.401, 0.1944, 0.0292]),
+        SceneItem::with_box("text", "好調4ターン", [0.363, 0.424, 0.2611, 0.0344]),
+        SceneItem::with_box("text", "集中+6", [0.4185, 0.4552, 0.1315, 0.0292]),
+        SceneItem::with_box("text", "重複不可", [0.2926, 0.4865, 0.3704, 0.024]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2926, 0.4865, 0.3704, 0.024]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メ二ュ>設定」からいつでも変更できます。",
+            [0.1852, 0.8083, 0.6296, 0.026],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "ひと呼吸", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+
+    // Positive: exact seq=68731 ('SO') as well as '5O', 'S0', '50' allow.
+    for hud_tok in ["SO", "5O", "S0", "50"] {
+        let mut ok_hud = items.clone();
+        ok_hud
+            .iter_mut()
+            .find(|i| i.text == "SO")
+            .unwrap()
+            .text = hud_tok.into();
+        assert!(
+            check_training_tap(&ok_hud, "実行する", &r, &cat, &quote).allowed,
+            "hud_tok={hud_tok}"
+        );
+    }
+
+    // Negative 1: single-char pure letters, leading zeros, and conflicting numbers must be rejected.
+    for bad_hud in ["S", "O", "OO", "O5", "O50", "S4", "SOO", "60", "IO", "BO", "M"] {
+        let mut bad = items.clone();
+        bad.iter_mut()
+            .find(|i| i.text == "SO")
+            .unwrap()
+            .text = bad_hud.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "bad_hud={bad_hud}"
+        );
+    }
+
+    // Negative 2: moving 'SO' outside top-center HUD band or below header must be rejected.
+    for bad_box in [
+        [0.10, 0.0854, 0.0685, 0.0281],
+        [0.75, 0.0854, 0.0685, 0.0281],
+        [0.537, 0.20, 0.0685, 0.0281],
+    ] {
+        let mut moved = items.clone();
+        moved
+            .iter_mut()
+            .find(|i| i.text == "SO")
+            .unwrap()
+            .box_xywh = Some(bad_box);
+        assert!(!check_training_tap(&moved, "実行する", &r, &cat, &quote).allowed);
+    }
+
+    // Negative 3: modal balance/cost/effect tamper must stay strictly rejected.
+    for (from, to) in [
+        ("50", "SO"),
+        ("50", "60"),
+        ("10", "20"),
+        ("40", "50"),
+        ("-40", "-50"),
+        ("集中+6", "集中+5"),
+        ("好調4ターン", "好調5ターン"),
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "{from} -> {to}"
+        );
+    }
+}
