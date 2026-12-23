@@ -344,21 +344,20 @@ pub(crate) fn verified(
         return false;
     };
     // Fold classic digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`) ONLY for
-    // a blurred top-center HUD balance token strictly above `header` (`0.28..=0.72`)
-    // when the folded value equals `quote.balance`. Any conflicting token (e.g. `S40`)
-    // stays in `effects` and is rejected.
+    // a blurred top-center HUD balance token strictly above `header` (`0.28..=0.72`).
+    // Single pure letters (`"S"`, `"O"`, `"M"`), leading zeros (`"OO"`, `"O5"`), and
+    // non-numeric garbage (`"3?0"`) stay in `effects` and are rejected.
     let header_top = header.box_or_default()[1];
     let mut remaining_effects = Vec::with_capacity(effects.len());
     for (item, text) in effects {
         let [_, y, _, h] = item.box_or_default();
-        if y + h < header_top
-            && (0.28..=0.72).contains(&item.centre()[0])
-            && fold_blurred_hud_digits(&text) == Some(quote.balance)
-        {
-            nums.push((item, quote.balance));
-        } else {
-            remaining_effects.push((item, text));
+        if y + h < header_top && (0.28..=0.72).contains(&item.centre()[0]) {
+            if let Some(val) = fold_blurred_hud_digits(&text) {
+                nums.push((item, val));
+                continue;
+            }
         }
+        remaining_effects.push((item, text));
     }
     effects = remaining_effects;
     let (mut opt_frags, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(|(item, _)| {
@@ -500,11 +499,27 @@ pub(crate) fn verified(
     };
     balances.sort_by(|a, b| a.0.centre()[0].total_cmp(&b.0.centre()[0]));
     other.sort_by(|a, b| a.0.centre()[1].total_cmp(&b.0.centre()[1]));
-    let (hud_opt, balance, fee, cost) = match other[..] {
-        [(hud, balance), (fee, cost)] => (Some(hud), balance, fee, cost),
+    let (hud_opt, fee, cost) = match other[..] {
+        [(hud, hud_val), (fee, cost)] => {
+            // The dimmed/blurred top HUD balance behind the modal can misread digits
+            // under Unity's modal backdrop blur (e.g. `133` -> `153`) just as it can
+            // drop completely in 1x OCR; the unblurred foreground modal still proves
+            // `cost == quote.cost`, `from == quote.balance`, and `from - to == cost`.
+            let [_, hy, _, hh] = hud.box_or_default();
+            let hud_norm = norm(&hud.text);
+            let leading_zero = hud_norm.len() >= 2 && hud_norm.starts_with('0');
+            let in_blurred_hud_band = hud.kind == "text"
+                && !leading_zero
+                && hy + hh < header_top
+                && (0.28..=0.72).contains(&hud.centre()[0]);
+            if hud_val != quote.balance && !in_blurred_hud_band {
+                return false;
+            }
+            (Some(hud), fee, cost)
+        }
         // The dimmed/blurred top HUD balance behind the modal can drop completely in 1x OCR;
         // the unblurred modal still proves cost, from == quote.balance, and from - to == cost.
-        [(fee, cost)] if fee.centre()[1] > payment.centre()[1] => (None, quote.balance, fee, cost),
+        [(fee, cost)] if fee.centre()[1] > payment.centre()[1] => (None, fee, cost),
         _ => return false,
     };
     let [(before, from), (after, to)] = balances[..] else {
@@ -576,8 +591,7 @@ pub(crate) fn verified(
         && tile.centre()[1] > result.centre()[1]
         && tile.centre()[1] < row_cy
         && (f64::from(opt_x0)..=f64::from(opt_x1)).contains(&fee.centre()[0])
-        && balance == quote.balance
-        && from == balance
+        && from == quote.balance
         && cost == quote.cost
         && from.checked_sub(to) == Some(cost)
         && drink_tiles.len() <= 3
@@ -1075,6 +1089,9 @@ pub fn group_preview_rows(boxes: &[ElementInput]) -> Vec<Vec<usize>> {
             .then_with(|| centres[a][0].total_cmp(&centres[b][0]))
     });
 
+    let normal_row_count = rows.len();
+    let mut effective_cy: Vec<f64> = centres.iter().map(|c| c[1]).collect();
+
     for el in tall {
         let etop = rects[el][1];
         let ebot = etop + rects[el][3];
@@ -1116,13 +1133,59 @@ pub fn group_preview_rows(boxes: &[ElementInput]) -> Vec<Vec<usize>> {
         if let Some(idx) = best_idx {
             rows[idx].push(el);
         } else {
+            // A vertically-inflated `icon` box (merged with stacked inline stat icons
+            // above/below) overlaps normal rows horizontally; recover its true vertical
+            // centre from the widest unoccupied band inside `[etop, ebot]`.
+            if boxes[el].kind == "icon" && normal_row_count > 0 {
+                let mut occ: Vec<(f64, f64)> = Vec::new();
+                for row in &rows[..normal_row_count] {
+                    if x_overlaps(row, el) {
+                        let rtop = row.iter().map(|&p| rects[p][1]).fold(f64::INFINITY, f64::min);
+                        let rbot = row
+                            .iter()
+                            .map(|&p| rects[p][1] + rects[p][3])
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        if rbot > etop && rtop < ebot {
+                            occ.push((etop.max(rtop), ebot.min(rbot)));
+                        }
+                    }
+                }
+                if !occ.is_empty() {
+                    occ.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+                    let mut gaps: Vec<(f64, f64)> = Vec::new();
+                    let mut cur = etop;
+                    for (otop, obot) in occ {
+                        if otop > cur {
+                            gaps.push((cur, otop));
+                        }
+                        cur = cur.max(obot);
+                    }
+                    if cur < ebot {
+                        gaps.push((cur, ebot));
+                    }
+                    if let Some(&(mut g0, mut g1)) = gaps
+                        .iter()
+                        .filter(|&&(g0, g1)| g1 - g0 >= 0.5 * typ_h)
+                        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+                    {
+                        if g1 - g0 > 1.5 * typ_h {
+                            if (g1 - ebot).abs() < 1e-6 {
+                                g0 = g1 - typ_h;
+                            } else if (g0 - etop).abs() < 1e-6 {
+                                g1 = g0 + typ_h;
+                            }
+                        }
+                        effective_cy[el] = (g0 + g1) / 2.0;
+                    }
+                }
+            }
             rows.push(vec![el]);
         }
     }
 
     rows.sort_by(|a, b| {
-        let mut a_ys: Vec<f64> = a.iter().map(|&p| centres[p][1]).collect();
-        let mut b_ys: Vec<f64> = b.iter().map(|&p| centres[p][1]).collect();
+        let mut a_ys: Vec<f64> = a.iter().map(|&p| effective_cy[p]).collect();
+        let mut b_ys: Vec<f64> = b.iter().map(|&p| effective_cy[p]).collect();
         a_ys.sort_by(f64::total_cmp);
         b_ys.sort_by(f64::total_cmp);
         a_ys[a_ys.len() / 2].total_cmp(&b_ys[b_ys.len() / 2])

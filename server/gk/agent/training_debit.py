@@ -182,14 +182,20 @@ def _fold_blurred_hud_digits(text: str) -> int | None:
 
 
 def _hud_balance_matches(el: El, expected: int) -> bool:
-    """True when an above-header HUD balance element matches `expected` verbatim,
-    or via blurred top-center HUD digit confusable folding."""
+    """True when an above-header HUD balance element is acceptable.
+
+    The dimmed/blurred top-center HUD (`kind == "text"`, `0.28 <= cx <= 0.72`) behind
+    `カスタマイズ実行確認` can misread digits under Unity's backdrop blur (e.g. `133` -> `153`,
+    `50` -> `SO`) just as it can drop completely in 1x OCR. Any plausible blurred numeric
+    token in that band is tolerated because the unblurred foreground modal strictly proves
+    `cost`, `from == expected`, and `from - to == cost`. Pure single letters (`"S"`, `"M"`),
+    leading zeros (`"OO"`, `"O5"`), garbled tokens (`"3?0"`), and off-center/button tokens
+    still fail.
+    """
     t = norm(el.text)
-    if t.isdigit():
-        return t == str(expected)
     if el.kind == "text" and 0.28 <= el.centre[0] <= 0.72:
-        return _fold_blurred_hud_digits(t) == expected
-    return False
+        return _fold_blurred_hud_digits(t) is not None
+    return t.isdigit() and t == str(expected)
 
 
 def _above_header_balance_cands(view, header_el):
@@ -392,6 +398,16 @@ def receipt_lines(view):
         key=lambda e: (e.centre[1], e.centre[0]),
     )
     rows = training.group_preview_rows(raw_fragments)
+    typ_h = (
+        sorted(e.box[3] for e in raw_fragments)[(len(raw_fragments) - 1) // 2]
+        if raw_fragments
+        else 0.0
+    )
+    normal_rows = [
+        [e for e in row if e.box[3] <= 1.6 * typ_h]
+        for row in rows
+        if any(e.box[3] <= 1.6 * typ_h for e in row)
+    ]
     row_idx = {id(e): ri for ri, row in enumerate(rows) for e in row}
     row_span = [
         (
@@ -413,10 +429,16 @@ def receipt_lines(view):
             continue
         if joined in effects:
             if first.kind == "icon":
-                edits[id(first)] = [replace(first, kind="text", text=joined)]
+                trimmed_box = training.trim_tall_icon_box(first, normal_rows, typ_h)
+                edits[id(first)] = [replace(first, kind="text", text=joined, box=trimmed_box)]
             continue
         if (target := ocr_norm.match_canonical(first.text, effects)) and supply.effect_matches(first.text, target):
-            edits[id(first)] = [replace(first, kind="text", text=target)]
+            trimmed_box = (
+                training.trim_tall_icon_box(first, normal_rows, typ_h)
+                if first.kind == "icon"
+                else first.box
+            )
+            edits[id(first)] = [replace(first, kind="text", text=target, box=trimmed_box)]
             continue
         # Drop a tiny 1-char OCR misread of an inline stat pictogram
         # (e.g. 'の' or '6' from the thumbs-up diamond) sitting directly left of a
@@ -481,6 +503,8 @@ def receipt_lines(view):
                     rx0 = min(first.box[0], *(p.box[0] for p in same_row_texts))
                     rx1 = max(first.box[0] + first.box[2], *(p.box[0] + p.box[2] for p in same_row_texts))
                     merged_box = (rx0, ry0, rx1 - rx0, ry1 - ry0)
+                else:
+                    merged_box = training.trim_tall_icon_box(first, normal_rows, typ_h)
             edits[id(first)] = [replace(first, kind="text", text=target, box=merged_box)]
             for part in fragments[i+1:end_j+1]:
                 edits[id(part)] = []
@@ -891,7 +915,14 @@ def _incomplete_debit(view, state=None):
         if state is not None:
             if not _hud_balance_matches(cands[0], state.p_points):
                 return True
-        elif not norm(cands[0].text).isdigit():
+        elif not (
+            norm(cands[0].text).isdigit()
+            or (
+                cands[0].kind == "text"
+                and 0.28 <= cands[0].centre[0] <= 0.72
+                and _fold_blurred_hud_digits(norm(cands[0].text)) is not None
+            )
+        ):
             return True
     return False
 

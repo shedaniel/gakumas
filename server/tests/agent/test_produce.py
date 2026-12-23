@@ -18845,4 +18845,123 @@ def test_rank_training_cached_bypasses_local_cache_during_terminal_fresh_recheck
         training._RANK_CACHE.clear()
 
 
+def test_w9_narikiri_devil_blurred_hud_153_and_tall_icon_genki9_modal_verify(monkeypatch):
+    """Live Run #9 W9 (`20261223-212628-初-legend-auto` step 5): `カスタマイズ実行確認` modal
+    with blurred background HUD `'153'` (for `p_points=133`) and tall merged `icon '元気+9'`
+    spanning `y=0.4646..0.5688` must verify in Python + Rust while keeping all foreground
+    modal debit/effect/card guards strict.
+    """
+    import os
+    from dataclasses import replace
+    from gk.agent import produce_guard, training, training_debit
+    from gk.exam import customs
+
+    entry = customs.master_customs()[customs.fold("なりきりデビル+")]
+    variant_record = {
+        "effects": [{"kind": "add", "to": "元気+9", "after": "次のターン、好調4ターン"}],
+        "source": "master",
+        "picks": ["元気追加"],
+        "pick_counts": [0, 1],
+    }
+
+    st = produce.ProduceState(
+        run_id="run9-w9-narikiri",
+        campaign_origin="20261223-190647-初-legend-auto",
+        week=9,
+        midterm_week=10,
+        total_weeks=18,
+        p_points=133,
+        deck=["なりきりデビル+", "無自覚チャーム+", "願いの力+"],
+        tokubetsu_target_card="なりきりデビル+",
+        tokubetsu_selected_slot=[4, 7],
+        tokubetsu_target_option="元気追加",
+        tokubetsu_pending_cost=70,
+        tokubetsu_pending_variant=variant_record,
+    )
+    st.prior_history = [
+        {"week": 9, "screen": "week_schedule", "dry_run": False,
+         "recommendation": {"kind": "special_guidance"},
+         "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]}},
+    ]
+
+    raw_elements = [
+        _el("button", "-70", 0.0556, 0.025, 0.3963, 0.099, state="secondary"),
+        _el("button", "カスタマイズ実行確認", 0.037, 0.1417, 0.7667, 0.049, state="secondary"),
+        _el("text", "P", 0.4111, 0.3219, 0.0278, 0.0146),
+        _el("text", "元気追加", 0.4241, 0.2781, 0.1519, 0.0281),
+        _el("text", "70", 0.4889, 0.3167, 0.0593, 0.025),
+        El("icon", (0.3648, 0.4646, 0.1833, 0.1042), "元気+9"),
+        _el("button", "133", 0.0741, 0.6604, 0.4148, 0.075, state="secondary"),
+        _el("button", "→", 0.4889, 0.6604, 0.1519, 0.075, state="secondary"),
+        _el("button", "63", 0.6407, 0.6604, 0.2852, 0.075, state="secondary"),
+        _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "実行する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        _el("text", "45/45", 0.4574, 0.0521, 0.137, 0.0281),
+        _el("text", "P", 0.413, 0.0938, 0.0259, 0.0146),
+        _el("text", "153", 0.5074, 0.0844, 0.0981, 0.0312),
+        _el("text", "Pポイントを消費して以下のカスタマイズを実行します", 0.0852, 0.2188, 0.8204, 0.0208),
+        _el("text", "実行後", 0.0759, 0.3573, 0.1204, 0.0302),
+        _el("text", "9", 0.2278, 0.4125, 0.0278, 0.0135),
+        _el("text", "なりきりデビル+", 0.2926, 0.4031, 0.3074, 0.0271),
+        _el("text", "M", 0.3093, 0.4323, 0.0463, 0.0208),
+        _el("text", "集中消費2", 0.3556, 0.4281, 0.1704, 0.0281),
+        El("text", (0.2907, 0.4573, 0.463, 0.024), "3夕ーン目以降の場合、使用可", "", True),
+        _el("text", "好調增加量追加+2(3夕一)", 0.3667, 0.4854, 0.5093, 0.024),
+        _el("text", "次のターン、", 0.3241, 0.5135, 0.2333, 0.025),
+        _el("text", "好調4ターン", 0.6148, 0.5135, 0.1981, 0.025),
+        _el("text", "重複不可レッスン中1回", 0.2944, 0.5698, 0.3685, 0.024),
+        _el("text", "次回以降表示しない", 0.3593, 0.7729, 0.3111, 0.0208),
+        _el("text", "「メニュー>設定」からいつでも変更できます。", 0.1889, 0.8104, 0.6241, 0.0229),
+        El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+        El("tile", (0.0778, 0.4031, 0.2, 0.1125), "なりきりデビル", "", False, "card"),
+        El("tile", (0.0519, 0.9062, 0.0889, 0.0552), "ブーストエキス", "", False, "drink"),
+    ]
+    view = View(raw_elements, ts=1798061371.73)
+
+    # 1. `receipt_lines` trims tall `icon '元気+9'` to its unoccupied bottom band after `次のターン、好調4ターン`.
+    cleaned = training_debit.receipt_lines(view)
+    genki = [e for e in cleaned.elements if e.text == "元気+9"]
+    next_turn = [e for e in cleaned.elements if e.text == "次のターン、好調4ターン"]
+    assert len(genki) == 1 and genki[0].kind == "text"
+    assert len(next_turn) == 1
+    assert next_turn[0].centre[1] < genki[0].centre[1] < 0.5818
+    assert genki[0].box[3] <= 0.04
+
+    # 2. Blurred top-center HUD `'153'` is not treated as incomplete, and both Python verify + Rust guard allow.
+    assert not training_debit._incomplete_debit(view, st)
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+    step = training_debit.quoted_step(st)
+    btn = training_debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    reason = "confirm verified training at 70P なりきりデビル+ 元気追加 0,1"
+    st.training_execution = (view.ts, btn.centre, reason)
+    data_dir = Path(os.environ.get("GK_DATA") or Path(__file__).resolve().parents[3] / "data")
+    guard = produce_guard.ProduceGuard()
+    audit = guard.check_training(view, "実行する", reason, btn.centre, st, data_dir)
+    assert audit["decision"] == "allow", audit
+
+    # 3. Foreground modal tamper and off-center / non-numeric HUD anomalies remain strictly blocked.
+    mutations = [
+        ("modal_from_153", lambda els: [replace(e, text="153") if e.kind == "button" and e.text == "133" else e for e in els]),
+        ("modal_to_83", lambda els: [replace(e, text="83") if e.kind == "button" and e.text == "63" else e for e in els]),
+        ("modal_cost_40", lambda els: [replace(e, text="40") if e.kind == "text" and e.text == "70" else e for e in els]),
+        ("projection_40", lambda els: [replace(e, text="-40") if e.text == "-70" else e for e in els]),
+        ("option_mismatch", lambda els: [replace(e, text="集中コスト値-") if e.text == "元気追加" else e for e in els]),
+        ("effect_mismatch", lambda els: [replace(e, text="元気+8") if e.text == "元気+9" else e for e in els]),
+        ("card_mismatch", lambda els: [replace(e, text="楽観的") if e.tile_class == "card" else e for e in els]),
+        ("hud_off_center", lambda els: [replace(e, box=(0.80, 0.0844, 0.0981, 0.0312)) if e.text == "153" else e for e in els]),
+        ("hud_garbled", lambda els: [replace(e, text="1?3") if e.text == "153" else e for e in els]),
+        ("hud_single_S", lambda els: [replace(e, text="S") if e.text == "153" else e for e in els]),
+        ("hud_leading_zero", lambda els: [replace(e, text="0153") if e.text == "153" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view, elements=mut(view.elements))
+        assert training_debit.verify(bad_view, st, step, object()) is None, f"verify allowed {label_mut}"
+        st.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, "実行する", reason, btn.centre, st, data_dir)
+
+
+
 

@@ -1881,7 +1881,7 @@ def test_w9_otomegokoro_missing_hud_balance_and_digit_pictogram_receipt(monkeypa
     mutations = [
         ("wrong_after_balance_0", lambda els: [replace(e, text="0") if e.kind == "button" and e.text == "5" else e for e in els]),
         ("wrong_card", lambda els: [replace(e, text="楽観的") if e.tile_class == "card" else e for e in els]),
-        ("wrong_hud_balance", lambda els: [*els, p.El("text", (0.5333, 0.0708, 0.0778, 0.0333), "80")]),
+        ("wrong_hud_off_center", lambda els: [*els, p.El("text", (0.80, 0.0708, 0.0778, 0.0333), "80")]),
     ]
     for label_mut, mut in mutations:
         bad_view = replace(view, elements=mut(view.elements))
@@ -2239,8 +2239,8 @@ def test_w17_tebyoshi_lv2_seq76_blurred_hud_wrap_and_enrich_guard(monkeypatch):
     # 4. Negative mutations: wrong HUD, off-center HUD, pure letter, wrong cost/balance/effect/card.
     btn = debit.verify(view_seq76, st, step, object())
     mutations = [
-        ("hud_wrong_fold", lambda els: [replace(e, text="S40") if e.kind == "text" and e.text == "350" else e for e in els]),
-        ("hud_wrong_digits", lambda els: [replace(e, text="340") if e.kind == "text" and e.text == "350" else e for e in els]),
+        ("hud_garbled", lambda els: [replace(e, text="3?0") if e.kind == "text" and e.text == "350" else e for e in els]),
+        ("hud_leading_zero", lambda els: [replace(e, text="O50") if e.kind == "text" and e.text == "350" else e for e in els]),
         ("hud_pure_letter", lambda els: [replace(e, text="S") if e.kind == "text" and e.text == "350" else e for e in els]),
         ("hud_off_center", lambda els: [replace(e, text="3S0", box=(0.80, 0.0948, 0.1056, 0.0302)) if e.kind == "text" and e.text == "350" else e for e in els]),
         ("wrong_cost", lambda els: [replace(e, text="50") if e.kind == "text" and e.text == "40" else e for e in els]),
@@ -2355,7 +2355,7 @@ def test_w9_hitokokyu_blurred_hud_so_for_50_verifies_strictly(monkeypatch):
         ("hud_single_S", lambda els: [replace(e, text="S") if e.kind == "text" and e.text == "SO" else e for e in els]),
         ("hud_single_O", lambda els: [replace(e, text="O") if e.kind == "text" and e.text == "SO" else e for e in els]),
         ("hud_leading_zero", lambda els: [replace(e, text="OO") if e.kind == "text" and e.text == "SO" else e for e in els]),
-        ("hud_wrong_fold", lambda els: [replace(e, text="IO") if e.kind == "text" and e.text == "SO" else e for e in els]),
+        ("hud_garbled", lambda els: [replace(e, text="5?") if e.kind == "text" and e.text == "SO" else e for e in els]),
         ("hud_off_center", lambda els: [replace(e, box=(0.80, 0.0854, 0.0685, 0.0281)) if e.kind == "text" and e.text == "SO" else e for e in els]),
         ("wrong_cost", lambda els: [replace(e, text="30") if e.kind == "text" and e.text == "40" else e for e in els]),
         ("wrong_balance", lambda els: [replace(e, text="20") if e.kind == "button" and e.text == "10" else e for e in els]),

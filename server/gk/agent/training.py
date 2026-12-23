@@ -510,6 +510,55 @@ def is_stat_pictogram(el: El, peers, tile: El, *, cost_icon: bool = False) -> bo
     )
 
 
+def trim_tall_icon_box(
+    el: El,
+    normal_rows: list[list[El]],
+    typ_h: float,
+) -> tuple[float, float, float, float]:
+    """Trim a vertically-inflated `icon` box to its widest unoccupied vertical band.
+
+    Perception can merge stacked inline stat icons above/below a short effect line
+    into one tall `icon` box (e.g. `元気+9` spanning across preceding rows).
+    Subtracting the vertical intervals of horizontally-overlapping normal text rows
+    recovers the true visual baseline and height of the icon's text.
+    """
+    x, y, w, h = el.box
+    if el.kind != "icon" or h <= 1.6 * typ_h or not normal_rows:
+        return el.box
+    ex0, ex1 = x, x + w
+    occ: list[tuple[float, float]] = []
+    for row in normal_rows:
+        if any(
+            min(p.box[0] + p.box[2], ex1) - max(p.box[0], ex0) > 0.15 * min(p.box[2], w)
+            for p in row
+        ):
+            rtop = min(p.box[1] for p in row)
+            rbot = max(p.box[1] + p.box[3] for p in row)
+            if rbot > y and rtop < y + h:
+                occ.append((max(y, rtop), min(y + h, rbot)))
+    if not occ:
+        return el.box
+    occ.sort()
+    gaps: list[tuple[float, float]] = []
+    cur = y
+    for otop, obot in occ:
+        if otop > cur:
+            gaps.append((cur, otop))
+        cur = max(cur, obot)
+    if cur < y + h:
+        gaps.append((cur, y + h))
+    viable = [(g0, g1) for g0, g1 in gaps if g1 - g0 >= 0.5 * typ_h]
+    if not viable:
+        return el.box
+    g0, g1 = max(viable, key=lambda g: g[1] - g[0])
+    if g1 - g0 > 1.5 * typ_h:
+        if abs(g1 - (y + h)) < 1e-6:
+            g0 = g1 - typ_h
+        elif abs(g0 - y) < 1e-6:
+            g1 = g0 + typ_h
+    return (x, g0, w, g1 - g0)
+
+
 def group_preview_rows(elements: list[El]) -> list[list[El]]:
     """Group preview text elements into top-to-bottom visual rows, sorted left-to-right."""
     if not elements:
@@ -538,6 +587,9 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
             rows.append([])
         rows[-1].append(e)
 
+    normal_rows = list(rows)
+    effective_cy: dict[int, float] = {id(e): e.centre[1] for e in elements}
+
     for el in sorted(tall, key=lambda x: (x.centre[1], x.centre[0])):
         etop, ebot, ecy = el.box[1], el.box[1] + el.box[3], el.centre[1]
         best_idx: int | None = None
@@ -558,9 +610,11 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
         if best_idx is not None:
             rows[best_idx].append(el)
         else:
+            trimmed = trim_tall_icon_box(el, normal_rows, typ_h)
+            effective_cy[id(el)] = trimmed[1] + trimmed[3] / 2
             rows.append([el])
 
-    rows.sort(key=lambda r: sorted(p.centre[1] for p in r)[len(r) // 2])
+    rows.sort(key=lambda r: sorted(effective_cy[id(p)] for p in r)[len(r) // 2])
     return [sorted(row, key=lambda e: e.centre[0]) for row in rows]
 
 

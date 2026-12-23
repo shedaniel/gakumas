@@ -1699,12 +1699,12 @@ fn w9_otomegokoro_missing_blurred_hud_balance_and_split_balance_row() {
         .text = "楽観的".into();
     assert!(!check_training_tap(&wrong_card, "実行する", &r, &cat, &quote).allowed);
 
-    // Negative 3: conflicting blurred HUD balance `80` above header must be blocked.
+    // Negative 3: off-center or non-numeric HUD token above header must be blocked.
     let mut wrong_hud = items.clone();
     wrong_hud.push(SceneItem::with_box(
         "text",
         "80",
-        [0.5333, 0.0708, 0.0778, 0.0333],
+        [0.80, 0.0708, 0.0778, 0.0333],
     ));
     assert!(!check_training_tap(&wrong_hud, "実行する", &r, &cat, &quote).allowed);
 
@@ -2150,8 +2150,8 @@ fn w17_tebyoshi_blurred_hud_s30_and_tile_stamina_cost_verified_strictly() {
         );
     }
 
-    // Negative 1: conflicting blurred or numeric top-HUD balances (`S40`, `630`, `53I`, `B30`, `S`) must be rejected.
-    for bad_hud in ["S40", "630", "53I", "B30", "S", "SOO"] {
+    // Negative 1: single pure letters, leading zeros, and non-numeric HUD tokens must be rejected.
+    for bad_hud in ["S", "O", "OO", "O5", "M", "S?0", "P530"] {
         let mut bad = items.clone();
         bad.iter_mut()
             .find(|i| i.text == "S30")
@@ -2390,8 +2390,8 @@ fn w9_hitokokyu_blurred_hud_so_for_50_verified_strictly() {
         );
     }
 
-    // Negative 1: single-char pure letters, leading zeros, and conflicting numbers must be rejected.
-    for bad_hud in ["S", "O", "OO", "O5", "O50", "S4", "SOO", "60", "IO", "BO", "M"] {
+    // Negative 1: single-char pure letters, leading zeros, and non-numeric tokens must be rejected.
+    for bad_hud in ["S", "O", "OO", "O5", "O50", "M", "5?"] {
         let mut bad = items.clone();
         bad.iter_mut()
             .find(|i| i.text == "SO")
@@ -2433,6 +2433,159 @@ fn w9_hitokokyu_blurred_hud_so_for_50_verified_strictly() {
         assert!(
             !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
             "{from} -> {to}"
+        );
+    }
+}
+
+#[test]
+fn w9_narikiri_devil_blurred_hud_153_and_tall_icon_genki9_verified_strictly() {
+    use gk_produce_ui::{ElementInput, group_preview_rows};
+
+    let cat = catalog();
+    let Some(entry) = cat.get("なりきりデビル+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "なりきりデビル+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 0],
+        option: "元気追加".into(),
+        next: vec![0, 1],
+        cost: 70,
+        balance: 133,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = "confirm verified training at 70P なりきりデビル+ 元気追加 0,1";
+
+    // 1. Live Run #9 W9 (`20261223-212628-初-legend-auto`) tall `icon "元気+9"` spanning
+    //    `y=0.4646..0.5688` across preceding rows must sort AFTER `次のターン、好調4ターン`.
+    let raw_preview = vec![
+        ElementInput::with_box("text", "集中消費2", [0.3556, 0.4281, 0.1704, 0.0281]),
+        ElementInput::with_box("text", "3夕ーン目以降の場合、使用可", [0.2907, 0.4573, 0.463, 0.024]),
+        ElementInput::with_box("text", "好調增加量追加+2(3夕一)", [0.3667, 0.4854, 0.5093, 0.024]),
+        ElementInput::with_box("text", "次のターン、", [0.3241, 0.5135, 0.2333, 0.025]),
+        ElementInput::with_box("text", "好調4ターン", [0.6148, 0.5135, 0.1981, 0.025]),
+        ElementInput::with_box("icon", "元気+9", [0.3648, 0.4646, 0.1833, 0.1042]),
+    ];
+    let grouped = group_preview_rows(&raw_preview);
+    let ordered_rows: Vec<String> = grouped
+        .iter()
+        .map(|row| row.iter().map(|&i| raw_preview[i].text.as_str()).collect())
+        .collect();
+    assert_eq!(
+        ordered_rows,
+        vec![
+            "集中消費2",
+            "3夕ーン目以降の場合、使用可",
+            "好調增加量追加+2(3夕一)",
+            "次のターン、好調4ターン",
+            "元気+9",
+        ]
+    );
+
+    // 2. Post-`receipt_lines` modal view: blurred top-center HUD reads `153` instead of `133`,
+    //    while foreground modal proves `70`, `133 -> 63`, `-70`, `なりきりデビル+`, `元気追加`,
+    //    and all 4 ordered effect lines including trimmed `元気+9`.
+    let items = vec![
+        SceneItem::with_box("button", "-70", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "元気追加", [0.4241, 0.2781, 0.1519, 0.0281]),
+        SceneItem::with_box("text", "70", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("text", "元気+9", [0.3648, 0.5385, 0.1833, 0.0303]),
+        SceneItem::with_box("button", "133", [0.0741, 0.6604, 0.4148, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4889, 0.6604, 0.1519, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "63", [0.6407, 0.6604, 0.2852, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4574, 0.0521, 0.137, 0.0281]),
+        SceneItem::with_box("text", "P", [0.413, 0.0938, 0.0259, 0.0146]),
+        SceneItem::with_box("text", "153", [0.5074, 0.0844, 0.0981, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8204, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "9", [0.2278, 0.4125, 0.0278, 0.0135]),
+        SceneItem::with_box("text", "なりきりデビル+", [0.2926, 0.4031, 0.3074, 0.0271]),
+        SceneItem::with_box(
+            "text",
+            "集中消費23ターン目以降の場合、使用可",
+            [0.3556, 0.4281, 0.1704, 0.0281],
+        ),
+        SceneItem::with_box(
+            "text",
+            "好調増加量追加+2(3ターン)",
+            [0.3667, 0.4854, 0.5093, 0.024],
+        ),
+        SceneItem::with_box(
+            "text",
+            "次のターン、好調4ターン",
+            [0.3241, 0.5135, 0.2333, 0.025],
+        ),
+        SceneItem::with_box("text", "重複不可", [0.2944, 0.5698, 0.3685, 0.024]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2944, 0.5698, 0.3685, 0.024]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3593, 0.7729, 0.3111, 0.0208]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.1889, 0.8104, 0.6241, 0.0229],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "なりきりデビル", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0519, 0.9062, 0.0889, 0.0552])
+            .with_tile_class("drink"),
+    ];
+
+    assert!(check_training_tap(&items, "実行する", r, &cat, &quote).allowed);
+
+    // Negative 1: foreground modal tamper (balance, cost, projection, option, card, effect) must be rejected.
+    for (from, to) in [
+        ("133", "153"),
+        ("63", "83"),
+        ("70", "40"),
+        ("-70", "-40"),
+        ("元気追加", "集中コスト値-"),
+        ("元気+9", "元気+8"),
+        ("なりきりデビル", "楽観的"),
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", r, &cat, &quote).allowed,
+            "foreground tamper {from} -> {to} must be rejected"
+        );
+    }
+
+    // Negative 2: moving `153` outside top-center HUD band or below header, or replacing with non-numeric noise, must be rejected.
+    for bad_box in [
+        [0.10, 0.0844, 0.0981, 0.0312],
+        [0.80, 0.0844, 0.0981, 0.0312],
+        [0.5074, 0.20, 0.0981, 0.0312],
+    ] {
+        let mut moved = items.clone();
+        moved.iter_mut().find(|i| i.text == "153").unwrap().box_xywh = Some(bad_box);
+        assert!(!check_training_tap(&moved, "実行する", r, &cat, &quote).allowed);
+    }
+    for bad_hud in ["S", "O", "OO", "0153", "1?3", "M"] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == "153").unwrap().text = bad_hud.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", r, &cat, &quote).allowed,
+            "bad_hud={bad_hud} must be rejected"
         );
     }
 }
