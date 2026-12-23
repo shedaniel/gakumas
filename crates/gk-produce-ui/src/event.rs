@@ -556,4 +556,66 @@ mod tests {
         assert_eq!(d_num.action, "wait_event_effects");
         assert_eq!(d_num.reason, "Event preview changed");
     }
+
+    #[test]
+    fn outing_recovers_unaffordable_dimmed_text_choices_and_confirms_sole_enabled_choice() {
+        let mut hdr = SceneItem::new("button", "おでかけ");
+        hdr.box_xywh = Some([0.0444, 0.0292, 0.2222, 0.0917]);
+        hdr.state = "secondary".into();
+        let mut ff = SceneItem::new("button", "早送り");
+        ff.box_xywh = Some([0.7889, 0.9187, 0.1741, 0.0375]);
+        ff.state = "primary".into();
+        let mut cost_p0 = SceneItem::new("button", "P");
+        cost_p0.box_xywh = Some([0.7926, 0.5, 0.1352, 0.0344]);
+        cost_p0.state = "dim".into();
+        let mut cost_80 = SceneItem::new("text", "-80");
+        cost_80.box_xywh = Some([0.85, 0.5031, 0.0741, 0.0271]);
+        let mut cost_p1 = SceneItem::new("text", "P");
+        cost_p1.box_xywh = Some([0.8, 0.5833, 0.0463, 0.0219]);
+        let mut c0_txt = SceneItem::new("text", "切磋琢磨できていますね");
+        c0_txt.box_xywh = Some([0.1278, 0.5302, 0.4944, 0.0281]);
+        let mut c1_txt = SceneItem::new("text", "仲良しなんですね");
+        c1_txt.box_xywh = Some([0.1315, 0.6104, 0.3574, 0.0281]);
+        let mut trouble_txt = SceneItem::new("text", "トラブル追加");
+        trouble_txt.box_xywh = Some([0.6907, 0.6594, 0.2352, 0.0312]);
+        let mut c2_btn = SceneItem::new("button", "上手くやれているようですね");
+        c2_btn.box_xywh = Some([0.0741, 0.675, 0.8519, 0.0583]);
+        c2_btn.state = "secondary".into();
+        let mut dlg = SceneItem::new("text", "いいですね。葛城さんは、");
+        dlg.box_xywh = Some([0.1019, 0.7635, 0.4315, 0.0271]);
+
+        let items = vec![
+            hdr.clone(),
+            ff.clone(),
+            cost_p0.clone(),
+            cost_80.clone(),
+            cost_p1.clone(),
+            c0_txt.clone(),
+            c1_txt.clone(),
+            trouble_txt.clone(),
+            c2_btn.clone(),
+            dlg.clone(),
+        ];
+        let parsed = parse_event_choices(&items);
+        assert_eq!(parsed.choices.len(), 3);
+        assert_eq!(parsed.choices[0].text, "切磋琢磨できていますね");
+        assert_eq!(parsed.choices[0].state, "dim");
+        assert_eq!(parsed.choices[1].text, "仲良しなんですね");
+        assert_eq!(parsed.choices[1].state, "dim");
+        assert_eq!(parsed.choices[2].text, "上手くやれているようですね");
+        assert_eq!(parsed.choices[2].state, "secondary");
+
+        // Mixed flicker: choice 1 flips to `button state="dim"` while choice 0 stays `text`.
+        let mut c1_dim_btn = SceneItem::new("button", "仲良しなんですね");
+        c1_dim_btn.box_xywh = Some([0.0741, 0.5833, 0.8519, 0.0708]);
+        c1_dim_btn.state = "dim".into();
+        let mut items_mixed = items.clone();
+        items_mixed[6] = c1_dim_btn;
+        let parsed_mixed = parse_event_choices(&items_mixed);
+        assert_eq!(parsed_mixed.choices.len(), 3);
+        assert_eq!(
+            parsed_mixed.choices.iter().map(|c| c.state.as_str()).collect::<Vec<_>>(),
+            vec!["dim", "dim", "secondary"]
+        );
+    }
 }

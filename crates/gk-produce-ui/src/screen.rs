@@ -10086,12 +10086,123 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
         }
         choice_indices.push(i);
     }
+
+    // Recover unaffordable/dimmed choice pills emitted as `kind == "text"` (e.g. `-80 P`
+    // `おでかけ` or stamina-cost `授業` choices when greyed out) so scheduled 3-choice
+    // activity menus keep a stable 3-row layout with `state = "dim"` on disabled rows.
+    let mut recovered_dim_indices: HashSet<usize> = HashSet::new();
+    if fast_idx.is_some() && !choice_indices.is_empty() && choice_indices.len() < 3 {
+        let anchor_cys: Vec<f64> = choice_indices
+            .iter()
+            .filter_map(|&ci| {
+                let b = items[ci].box_or_default();
+                ((b[0] as f64) < 0.18 && (b[2] as f64) >= 0.50).then(|| items[ci].centre()[1])
+            })
+            .collect();
+        if !anchor_cys.is_empty() {
+            let is_scheduled_activity_event = items.iter().any(|e| {
+                e.centre()[1] < 0.16
+                    && matches!(clean_text(&e.text).as_str(), "授業" | "おでかけ" | "お出かけ")
+            });
+            let mut dim_candidates: Vec<(f64, usize)> = Vec::new();
+            for (i, e) in items.iter().enumerate() {
+                if control_indices.contains(&i) || e.kind != "text" {
+                    continue;
+                }
+                let ct = clean_text(&e.text);
+                if ct.is_empty()
+                    || ct.chars().count() < 2
+                    || EVENT_CONTROL_WORDS.contains(&ct.as_str())
+                    || RANK_TOKEN_EXACT.contains(&ct.to_uppercase().as_str())
+                    || matches!(ct.as_str(), ">>" | ">" | "»" | "》")
+                    || is_pure_int(&ct, 1, 4)
+                    || ct.starts_with('/')
+                    || MEMORY_ABILITY_ROW_MARKERS
+                        .iter()
+                        .any(|&m| ct.contains(&clean_text(m)))
+                    || EVENT_TOOLTIP_MARKERS.iter().any(|&m| ct.contains(m))
+                    || CHOICE_EFFECT_KEYWORDS.iter().any(|&k| ct.contains(k))
+                    || matches_event_delta_re(&ct)
+                {
+                    continue;
+                }
+                let b = e.box_or_default();
+                let bx = b[0] as f64;
+                let by = b[1] as f64;
+                let bw = b[2] as f64;
+                let bh = b[3] as f64;
+                let cy = e.centre()[1];
+                if !(0.06..=0.22).contains(&bx)
+                    || !(0.08..=0.85).contains(&bw)
+                    || !(0.015..=0.055).contains(&bh)
+                    || !(0.50..=0.735).contains(&cy)
+                {
+                    continue;
+                }
+                if choice_indices
+                    .iter()
+                    .any(|&ci| (cy - items[ci].centre()[1]).abs() < 0.055)
+                {
+                    continue;
+                }
+                let pitch_aligned = anchor_cys.iter().any(|&acy| {
+                    let dy = (cy - acy).abs();
+                    (0.060..=0.100).contains(&dy) || (0.140..=0.180).contains(&dy)
+                });
+                if !pitch_aligned {
+                    continue;
+                }
+                let has_row_cost_badge = items.iter().any(|badge| {
+                    let bb = badge.box_or_default();
+                    let [bcx, bcy] = badge.centre();
+                    if bcx < 0.68 {
+                        return false;
+                    }
+                    let bct = clean_text(&badge.text);
+                    let is_cost_tok = matches!(bct.as_str(), "P" | "p")
+                        || bct
+                            .strip_prefix('P')
+                            .or_else(|| bct.strip_prefix('p'))
+                            .unwrap_or(&bct)
+                            .strip_prefix('-')
+                            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+                    if !is_cost_tok {
+                        return false;
+                    }
+                    let badge_top = bb[1] as f64;
+                    let badge_bot = (bb[1] + bb[3]) as f64;
+                    (bcy >= by - 0.05 && bcy <= by + 0.025)
+                        || (badge_bot >= by - 0.02 && badge_top <= by + 0.02)
+                });
+                if !is_scheduled_activity_event && !has_row_cost_badge {
+                    continue;
+                }
+                dim_candidates.push((cy, i));
+            }
+            dim_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut kept_cys: Vec<f64> = Vec::new();
+            for (cy, idx) in dim_candidates {
+                if choice_indices.len() >= 3 {
+                    break;
+                }
+                if kept_cys.iter().any(|&prev_cy| (cy - prev_cy).abs() < 0.035) {
+                    continue;
+                }
+                kept_cys.push(cy);
+                recovered_dim_indices.insert(idx);
+                choice_indices.push(idx);
+            }
+        }
+    }
     choice_indices.sort_by(|&a, &b| items[a].centre()[1].total_cmp(&items[b].centre()[1]));
 
     let mut ambiguous_selection = false;
     let mut selected_choice: Option<UiTarget> = None;
     let mut selected_index: Option<usize> = None;
     for (pos, &ci) in choice_indices.iter().enumerate() {
+        if recovered_dim_indices.contains(&ci) {
+            continue;
+        }
         let e = &items[ci];
         let cy = e.centre()[1];
         let has_arrow = arrow_ys.iter().any(|&ay| (ay - cy).abs() < 0.04);
@@ -10197,7 +10308,13 @@ pub fn parse_event_choices(items: &[SceneItem]) -> EventChoices {
 
     let choices: Vec<UiTarget> = choice_indices
         .iter()
-        .map(|&ci| UiTarget::from_item(ci, &items[ci]))
+        .map(|&ci| {
+            let mut target = UiTarget::from_item(ci, &items[ci]);
+            if recovered_dim_indices.contains(&ci) {
+                target.state = "dim".to_string();
+            }
+            target
+        })
         .collect();
     let skip_el = skip_idx.map(|i| {
         let mut target = UiTarget::from_item(i, &items[i]);

@@ -10104,6 +10104,87 @@ def test_event_choice_review_rejects_unrelated_option_lists(different_labels, ex
     assert rep1["planned_tap"] is None
 
 
+def test_outing_unaffordable_dimmed_text_choices_preview_and_confirm_sole_enabled():
+    """Run #8 Week 3 `おでかけ` at 70 P < 80 P: both `-80 P` choices emitted as `text`
+    (or flickering between `text` and `button state='dim'`) recover as disabled rows so
+    the sole enabled choice (`上手くやれているようですね`) previews and confirms safely."""
+    st = produce.ProduceState(
+        run_id="w3-outing-dimmed-text",
+        week=3,
+        plan="センス",
+        known_plan="センス",
+        family="parameter_buff",
+        stamina=35,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 315, "da": 245, "vi": 308},
+    )
+    step0 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審査基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "35/45", 0.4, 0.0479, 0.2, 0.0323),
+        _el("text", "70", 0.5333, 0.0813, 0.0796, 0.0333),
+        _el("button", "P", 0.7926, 0.5, 0.1352, 0.0344, state="dim"),
+        _el("text", "-80", 0.85, 0.5031, 0.0741, 0.0271),
+        _el("text", "切磋琢磨できていますね", 0.1278, 0.5302, 0.4944, 0.0281),
+        _el("text", "P", 0.8, 0.5833, 0.0463, 0.0219),
+        _el("text", "仲良しなんですね", 0.1315, 0.6104, 0.3574, 0.0281),
+        _el("text", "トラブル追加", 0.6907, 0.6594, 0.2352, 0.0312),
+        _el("button", "上手くやれているようですね", 0.0741, 0.675, 0.8519, 0.0583, state="secondary"),
+        _el("text", "いいですね。葛城さんは、", 0.1019, 0.7635, 0.4315, 0.0271),
+        _el("text", "クラスの皆さんと-", 0.1, 0.7896, 0.3111, 0.0302),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        ts=1000.0,
+    )
+
+    ev0 = produce.parse_event_screen(step0)
+    assert [(c.text, c.state) for c in ev0.choices] == [
+        ("切磋琢磨できていますね", "dim"),
+        ("仲良しなんですね", "dim"),
+        ("上手くやれているようですね", "secondary"),
+    ]
+
+    guard = produce.ProduceGuard()
+    rep0 = produce.scout_scene(step0, st, deals=32, guard=guard)
+    assert rep0["screen"] == "event_choice"
+    assert rep0["recommendation"]["action"] == "preview_choice"
+    assert rep0["recommendation"]["choice_index"] == 2
+    assert rep0["recommendation"]["review"]["enabled"] == [False, False, True]
+    assert rep0["planned_tap"] is not None
+    assert rep0["planned_tap"]["label"] == "上手くやれているようですね"
+    assert guard.check_tap(step0, rep0["planned_tap"]["label"], rep0["planned_tap"]["reason"])["decision"] == "allow"
+
+    st.history.append(rep0)
+    # Step 1: choice 2 selected with 5-line loose tooltip, while choice 1 flickers to `button state='dim'`.
+    step1 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審査基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "35/45", 0.4, 0.0479, 0.2, 0.0323),
+        _el("text", "70", 0.5333, 0.0813, 0.0796, 0.0333),
+        _el("text", "最大体力の40%分回復", 0.1074, 0.324, 0.3926, 0.0271),
+        _el("text", "Pドリンク（SR以上）を選択して獲得", 0.1074, 0.3573, 0.6352, 0.024),
+        _el("text", "トラブルカード以外のスキルカードを選択し", 0.1167, 0.3906, 0.7556, 0.024),
+        _el("text", "て異なる好調関係のスキルカードにチェン", 0.113, 0.4229, 0.7519, 0.025),
+        _el("text", "ジ", 0.1074, 0.4542, 0.05, 0.0271),
+        _el("button", "P", 0.7926, 0.5, 0.1352, 0.0344, state="dim"),
+        _el("text", "-80", 0.85, 0.5031, 0.0741, 0.0271),
+        _el("text", "切磋琢磨できていますね", 0.1278, 0.5302, 0.4944, 0.0281),
+        _el("button", "仲良しなんですね", 0.0741, 0.5833, 0.8519, 0.0708, state="dim"),
+        _el("text", "トラブル追加", 0.6907, 0.6594, 0.2352, 0.0312),
+        _el("button", "上手くやれているようですね", 0.0556, 0.675, 0.8889, 0.0583, state="primary"),
+        _el("text", "いいですね。葛城さんは、", 0.1019, 0.7635, 0.4315, 0.0271),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        ts=1002.0,
+    )
+    rep1 = produce.scout_scene(step1, st, deals=32, guard=guard)
+    assert rep1["screen"] == "event_choice"
+    assert rep1["recommendation"]["action"] == "confirm_choice"
+    assert rep1["recommendation"]["choice_index"] == 2
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == "上手くやれているようですね"
+    assert guard.check_tap(step1, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+
 def test_studio_fade_in_scenario_select_reclassifies_stat_gain_and_gauge_without_scenario_ui(monkeypatch):
     """Studio fade-in frames falsely tagged `scenario_select` without real scenario chrome must reclassify."""
     # 1. Studio fade-in stat gain (`Vo.が138上昇した!`, `Da.が734上昇した!`, `/3000`, whiteboard) -> `popup_reward` (`stat_gain`).

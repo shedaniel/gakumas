@@ -2850,10 +2850,14 @@ def parse_event_screen(scene: Any) -> EventScreen:
     """Parse produce dialogue / event options via Rust `gk-produce::screen::parse_event_choices`."""
     v = _as_view(scene)
     raw = _rust.load().parse_event_choices(v)
-    choices = [
-        el for t in (raw.get("choices") or ())
-        if (el := _el_from_target(v, t)) is not None
-    ]
+    choices: list[El] = []
+    for t in raw.get("choices") or ():
+        el = _el_from_target(v, t)
+        if el is None:
+            continue
+        if isinstance(t, Mapping) and str(t.get("state") or "") == "dim" and el.state != "dim":
+            el = replace(el, state="dim")
+        choices.append(el)
     tooltips = {int(k): str(val) for k, val in (raw.get("choice_tooltips") or {}).items()}
     skip_raw = raw.get("skip_el")
     skip_el = _el_from_target(v, skip_raw)
