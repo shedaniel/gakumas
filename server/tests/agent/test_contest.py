@@ -284,3 +284,83 @@ def test_season_ranking_banner_respects_forbidden_spend_cues():
     )
     assert contest.season_ranking_banner(risky) is None
     assert not contest.has_contest_overlay(risky)
+
+
+def _contest_ranking_view(*, with_back: bool = False, with_home: bool = False, ts: float = 1.0) -> View:
+    """Exact OCR elements from the parked Contest ランキング screen (`contest_stop_3.jpg` / seq 60707)."""
+    els = [
+        El("dialog", (0.1333, 0.1, 0.8296, 0.176), "マイスコア"),
+        El("button", (0.0, 0.0229, 0.3944, 0.0437), "ランキング", state="dim"),
+        El("button", (0.8389, 0.0094, 0.1444, 0.0823), "GRADE", state="secondary"),
+        El("button", (0.037, 0.1, 0.7463, 0.0375), "マイスコア", state="primary"),
+        El("button", (0.1333, 0.1458, 0.8296, 0.1302), "イトマト コンテスト未参加", state="secondary"),
+        El("button", (0.037, 0.301, 0.7463, 0.0375), "🌟 TOP100", state="primary"),
+        El("text", (0.0481, 0.1688, 0.0667, 0.024), "圈外"),
+        El("text", (0.5, 0.3563, 0.113, 0.026), "コリＰ"),
+        El("text", (0.4981, 0.3823, 0.2259, 0.0333), "レート 670pt"),
+        El("icon", (0.8704, 0.9292, 0.0704, 0.0396), "menu", badge=True),
+    ]
+    if with_home:
+        els.append(El("icon", (0.087, 0.9292, 0.0611, 0.0396), "home"))
+    if with_back:
+        els.append(El("icon", (0.3907, 0.9292, 0.05, 0.0396), "back"))
+    return View(els, ts)
+
+
+def test_bare_ranking_button_on_contest_screen_is_not_season_overlay():
+    ready = _contest_ready_view()
+    ready.elements.append(El("button", (0.76, 0.14, 0.18, 0.045), "ランキング", state="secondary"))
+
+    assert contest.season_ranking_banner(ready) is None
+    assert not contest.has_contest_overlay(ready)
+    assert not contest._on_contest_overlay(ready)
+    assert not contest._on_contest_ranking(ready)
+    assert contest.on_contest(ready)
+    assert contest._contest_ready(ready)
+
+
+def test_open_contest_recovers_from_ranking_screen_via_back_icon():
+    ranking_v = _contest_ranking_view(with_back=True, with_home=True, ts=1.0)
+    ready_v = _contest_ready_view(ts=2.0)
+
+    assert contest.season_ranking_banner(ranking_v) is None
+    assert contest._on_contest_ranking(ranking_v)
+
+    r = FakeRun([ranking_v, ready_v])
+    out = asyncio.run(contest.open_contest(r))
+
+    assert out is ready_v
+    assert r.home_calls == 0
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "back"
+    back_el = ranking_v.find("back", ("icon",))
+    assert back_el is not None
+    assert r.taps[0][1] == back_el.centre
+
+
+def test_open_contest_recovers_from_live_ranking_screen_via_menu_derived_home_anchor():
+    """Live `seq 60707` emits `menu` icon without `back`/`home`; derive nav-pill home from `menu`."""
+    ranking_v = _contest_ranking_view(with_back=False, with_home=False, ts=1.0)
+    home_v = View(
+        [
+            El("text", (0.10, 0.70, 0.20, 0.04), "プロデュース"),
+            El("text", (0.10, 0.50, 0.20, 0.04), "ミッション"),
+            El("button", (0.50, 0.90, 0.15, 0.06), "コンテスト"),
+        ],
+        ts=2.0,
+    )
+    tab_v = View([El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト")], ts=3.0)
+    ready_v = _contest_ready_view(ts=4.0)
+
+    assert contest.season_ranking_banner(ranking_v) is None
+    assert contest._on_contest_ranking(ranking_v)
+
+    r = FakeRun([ranking_v, home_v, tab_v, ready_v], home_view=home_v)
+    out = asyncio.run(contest.open_contest(r))
+
+    assert out is ready_v
+    assert r.home_calls == 1
+    assert [t[0] for t in r.taps] == ["home", "コンテスト", "コンテスト"]
+    hx, hy = r.taps[0][1]
+    assert 0.09 <= hx <= 0.14
+    assert abs(hy - 0.949) < 0.005

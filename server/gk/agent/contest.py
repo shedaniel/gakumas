@@ -78,9 +78,8 @@ def season_ranking_banner(v: View) -> El | None:
     for e in v.elements:
         if e.kind not in ("text", "button") or not e.text:
             continue
-        t = norm(e.text)
-        tu = t.upper()
-        if like(t, "シーズンランキング") or any(b in tu for b in SEASON_OVERLAY_BANNERS):
+        tu = norm(e.text).upper()
+        if any(b in tu for b in SEASON_OVERLAY_BANNERS):
             return e
     return None
 
@@ -140,6 +139,38 @@ def _on_contest_overlay(v: View) -> bool:
     if season_ranking_banner(v):
         return True
     return "コンテスト" in norm(v.title) and has_contest_overlay(v)
+
+
+def _on_contest_ranking(v: View) -> bool:
+    """Whether `v` is the Contest ランキング sub-screen (`マイスコア` / `TOP100`)."""
+    if _has_forbidden_overlay_cue(v) or on_contest(v):
+        return False
+    title = norm(v.title)
+    if "ランキング" not in title or "シーズンランキング" in title:
+        return False
+    return any(
+        "マイスコア" in norm(e.text) or "TOP100" in norm(e.text).upper()
+        for e in v.elements
+        if e.text
+    )
+
+
+def _nav_home_from_menu(menu: El) -> El:
+    """Derive the bottom-left nav pill's home icon from the detected bottom-right menu icon anchor."""
+    mx, my, mw, mh = menu.box
+    hx = max(0.0, 1.0 - mx - mw) + mw * 0.3
+    return El("icon", (hx, my, mw, mh), "home")
+
+
+def _ranking_nav_target(v: View) -> tuple[El, str, bool] | None:
+    """Nav icon to leave the Contest ランキング screen: `(target, reason, returns_to_contest)`."""
+    if back := v.find("back", ("icon",)):
+        return back, "leave ランキング back to contest", True
+    if home_icon := v.find("home", ("icon",)):
+        return home_icon, "leave ランキング to home", False
+    if menu := v.find("menu", ("icon",)):
+        return _nav_home_from_menu(menu), "leave ランキング to home (nav pill from menu anchor)", False
+    return None
 
 
 def _contest_ready(v: View) -> bool:
@@ -227,7 +258,17 @@ async def open_contest(r: Run) -> View:
     v = await r.scene()
     if _contest_ready(v):
         return v
-    if _on_contest_overlay(v):
+    if _on_contest_ranking(v):
+        nav = _ranking_nav_target(v)
+        if nav is None:
+            from gk.agent.actions import Failed
+            raise Failed("on ランキング screen with no back/home/menu nav anchor")
+        target, why, returns_to_contest = nav
+        await r.tap(target, why)
+        if returns_to_contest:
+            return await _wait_contest_screen(r, timeout=30.0)
+        await r.scene(lambda s: not _on_contest_ranking(s), "leave the ランキング screen", timeout=12.0)
+    elif _on_contest_overlay(v):
         return await _wait_contest_screen(r, first=v, timeout=30.0)
     v = await r.home()
     tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
