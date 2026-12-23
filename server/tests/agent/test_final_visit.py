@@ -132,10 +132,12 @@ def test_terminal_visit_compares_each_venue_with_exit_and_full_rest(monkeypatch)
 
     monkeypatch.setattr(terminal, "evaluate", compare)
     assert final_visit.forecast(st,True,32)["winner"] == "special_guidance"
-    assert seen_counts[-1] == 32
+    assert seen_counts[-1] == 48
     scores[1] = 80
     assert final_visit.forecast(st,True,32)["margin"] == 0
-    assert seen_counts[-1] == 32
+    assert seen_counts[-1] == 48
+    assert final_visit.forecast(st, True, 64)["deals"] == 64
+    assert seen_counts[-1] == 64
     # Non-terminal fallback in indexed_forecast retains the 64-deal floor.
     st.terminal_version = 0
     assert final_visit.indexed_forecast(st, True, 32)["deals"] == 64

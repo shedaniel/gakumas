@@ -175,6 +175,33 @@ pub fn forecast(
     };
     let base = state.visit_samples(17, opts)?;
     let mut ranked = Vec::new();
+    // POLICY[SHOP-04] Compare Monte-Carlo hidden-shelf consult against legacy guidance and available rest.
+    let k = FINAL_VISIT_SHELF_SAMPLES;
+    let mut avg_samples = vec![0.0; base.len()];
+    let mut total_spent = 0i64;
+    let mut receipts = Vec::with_capacity(k);
+    for i in 0..k {
+        let mut shop = state.clone();
+        shop.proc_rng = Rng::seed_from_u64(mix_seed(seed, 17, 120 + i as u64));
+        shop.world_rng = Rng::seed_from_u64(mix_seed(seed, 17, 140 + i as u64));
+        let (_, receipt) = shop.shop_visit(17, true, None)?;
+        let samples = shop.visit_samples(17, opts)?;
+        for (acc, s) in avg_samples.iter_mut().zip(&samples) {
+            *acc += *s / k as f64;
+        }
+        total_spent += (obs.p_points - shop.p_points) as i64;
+        receipts.push(receipt);
+    }
+    let (score, gain, _, se) = paired_stats(&avg_samples, &base);
+    ranked.push(Estimate {
+        kind: "consult",
+        receipt: format!("MC({k} shelves): {}", receipts.join(" | ")),
+        spent: (total_spent as f64 / k as f64).round() as i32,
+        score,
+        gain,
+        se,
+        samples: avg_samples,
+    });
     let mut price = |kind, branch: &SimState, receipt| -> Result<(), ProduceError> {
         let samples = branch.visit_samples(17, opts)?;
         let (score, gain, _, se) = paired_stats(&samples, &base);
@@ -189,10 +216,6 @@ pub fn forecast(
         });
         Ok(())
     };
-    // POLICY[SHOP-04] Compare public shop services against legacy guidance and available rest.
-    let mut shop = state.clone();
-    let (_, receipt) = shop.shop_visit(17, false, None)?;
-    price("consult", &shop, receipt)?;
     let mut training = state.clone();
     let (_, receipt) = if training.trained.is_empty() {
         training.legacy_guidance(17)

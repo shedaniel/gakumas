@@ -1414,7 +1414,11 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
             }
         }
         Effort::SemiFast => {
-            let s2_deals = base_deals.min(2);
+            let s2_deals = if mid_campaign {
+                base_deals.min(2)
+            } else {
+                base_deals.min(8)
+            };
             let s2_exam = if base_exam == 0 {
                 0
             } else {
@@ -2738,6 +2742,7 @@ mod tests {
         assert!(!s1_w17_semi.disable_future_rerolls);
         let c_w17_semi = s1_w17_semi.coarse.expect("W17 SemiFast has S1a coarse pass");
         assert_eq!(c_w17_semi.max_seeds, 5);
+        assert_eq!(w17_semi.stage2_deals, 8);
 
         let w13_fast = tier_plan(&make(13, "fast"), 18);
         let s1_fast = w13_fast.stage1.expect("Fast has Stage 1");

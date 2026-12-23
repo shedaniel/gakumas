@@ -27,6 +27,10 @@ pub mod battle_terminal;
 pub mod value_cv;
 use campaign::env_reward_required;
 
+/// Independent hidden-shelf Monte-Carlo samples used to forecast W17 `相談` EV
+/// without revealing or mutating the real W17 shop RNG stream.
+pub(crate) const FINAL_VISIT_SHELF_SAMPLES: usize = 4;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -3787,9 +3791,16 @@ impl<'a> SimState<'a> {
         let mut used_delete = false;
         let mut actions_taken: Vec<String> = Vec::new();
 
+        let is_final_visit = week + 1 == self.env.master.final_week();
+        let use_lcb = !is_final_visit && self.deals > 3;
+        let score_of = |delta: f64, se: f64| if use_lcb { delta - se } else { delta };
+
         // One sale per recorded slot plus at most one of each service. No second shelf.
         // POLICY[WEEK-11] See docs/decision-policy.md.
-        let max_actions = shelf.map_or(4, |s| s.cards.len() + s.drinks.len() + 2);
+        let max_actions = shelf.map_or(
+            if is_final_visit { 6 } else { 4 },
+            |s| s.cards.len() + s.drinks.len() + 2,
+        );
         for _ in 0..max_actions {
             let spec = self.eval_stage_spec(week);
             let mut best_kind: Option<(&str, String, i32, f64)> = None;
@@ -3823,8 +3834,8 @@ impl<'a> SimState<'a> {
                     )?;
                     if let Some(top) = quotes
                         .iter()
-                        .filter(|q| q.delta - q.se > 0.0)
-                        .max_by(|a, b| (a.delta - a.se).total_cmp(&(b.delta - b.se)))
+                        .filter(|q| score_of(q.delta, q.se) > 0.0)
+                        .max_by(|a, b| score_of(a.delta, a.se).total_cmp(&score_of(b.delta, b.se)))
                     {
                         let mut held = self.drinks.clone();
                         if let Some(i) = top.replace_slot {
@@ -3837,7 +3848,7 @@ impl<'a> SimState<'a> {
                             "drink",
                             top.name.clone(),
                             stock.drinks[&top.name],
-                            top.delta - top.se,
+                            score_of(top.delta, top.se),
                         ));
                     }
                 }
@@ -3855,12 +3866,13 @@ impl<'a> SimState<'a> {
                 ) {
                     if let Some(top) = dr
                         .into_iter()
-                        .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                        .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
                         .max_by(|a, b| {
-                            (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                            score_of(a.delta_vs_base, a.se)
+                                .total_cmp(&score_of(b.delta_vs_base, b.se))
                         })
                     {
-                        let lcb = top.delta_vs_base - top.se;
+                        let score = score_of(top.delta_vs_base, top.se);
                         let name = top.candidate.unwrap();
                         let r = self
                             .env
@@ -3870,7 +3882,7 @@ impl<'a> SimState<'a> {
                             .unwrap_or("SR");
                         let price = self.drink_price(r);
                         drink_result = Some(top.resulting_drinks);
-                        best_kind = Some(("drink", name, price, lcb));
+                        best_kind = Some(("drink", name, price, score));
                     }
                 }
             }
@@ -3902,13 +3914,14 @@ impl<'a> SimState<'a> {
                 ) {
                     if let Some(top) = cr
                         .into_iter()
-                        .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                        .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
                         .max_by(|a, b| {
-                            (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                            score_of(a.delta_vs_base, a.se)
+                                .total_cmp(&score_of(b.delta_vs_base, b.se))
                         })
                     {
-                        let lcb = top.delta_vs_base - top.se;
-                        if best_kind.as_ref().is_none_or(|b| lcb > b.3) {
+                        let score = score_of(top.delta_vs_base, top.se);
+                        if best_kind.as_ref().is_none_or(|b| score > b.3) {
                             let name = top.candidate.unwrap();
                             let r = self
                                 .env
@@ -3918,7 +3931,7 @@ impl<'a> SimState<'a> {
                                 .unwrap_or("SR");
                             let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
                             let price = shelf.map_or(price, |s| s.cards[&name]);
-                            best_kind = Some(("card", name, price, lcb));
+                            best_kind = Some(("card", name, price, score));
                         }
                     }
                 }
@@ -3943,15 +3956,16 @@ impl<'a> SimState<'a> {
                 ) {
                     if let Some(top) = ur
                         .into_iter()
-                        .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                        .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
                         .max_by(|a, b| {
-                            (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                            score_of(a.delta_vs_base, a.se)
+                                .total_cmp(&score_of(b.delta_vs_base, b.se))
                         })
                     {
-                        let lcb = top.delta_vs_base - top.se;
-                        if best_kind.as_ref().is_none_or(|b| lcb > b.3) {
+                        let score = score_of(top.delta_vs_base, top.se);
+                        if best_kind.as_ref().is_none_or(|b| score > b.3) {
                             if let Some(name) = top.candidate {
-                                best_kind = Some(("upgrade", name, up_cost, lcb));
+                                best_kind = Some(("upgrade", name, up_cost, score));
                             }
                         }
                     }
@@ -3990,15 +4004,18 @@ impl<'a> SimState<'a> {
                     ) {
                         if let Some(top) = dlr
                             .into_iter()
-                            .filter(|x| x.candidate.is_some() && x.delta_vs_base - x.se > 0.0)
+                            .filter(|x| {
+                                x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0
+                            })
                             .max_by(|a, b| {
-                                (a.delta_vs_base - a.se).total_cmp(&(b.delta_vs_base - b.se))
+                                score_of(a.delta_vs_base, a.se)
+                                    .total_cmp(&score_of(b.delta_vs_base, b.se))
                             })
                         {
-                            let lcb = top.delta_vs_base - top.se;
-                            if best_kind.as_ref().is_none_or(|b| lcb > b.3) {
+                            let score = score_of(top.delta_vs_base, top.se);
+                            if best_kind.as_ref().is_none_or(|b| score > b.3) {
                                 let name = top.candidate.unwrap();
-                                best_kind = Some(("delete", name, del_cost, lcb));
+                                best_kind = Some(("delete", name, del_cost, score));
                             }
                         }
                     }
@@ -4194,8 +4211,9 @@ impl<'a> SimState<'a> {
         }).collect())
     }
 
-    /// Both buttons consume the same weekly slot. Forecast guaranteed
-    /// services only, then enter exactly one venue on the real state.
+    /// Both buttons consume the same weekly slot. Forecast `相談` via
+    /// Monte-Carlo hidden-shelf expectation (without mutating `self.world_rng`
+    /// or leaking the real shelf), then enter exactly one venue on the real state.
     // POLICY[WEEK-13] See docs/decision-policy.md.
     fn execute_final_visit(&mut self, week: u32) -> Result<(String, String), ProduceError> {
         if self.projecting {
@@ -4220,9 +4238,20 @@ impl<'a> SimState<'a> {
         // Do not reveal future trigger rolls or advance the real streams.
         preview.proc_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 112));
         preview.world_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 114));
-        let mut shop = preview.clone();
-        shop.consult_visit(week, false);
-        let shop_value = shop.visit_value(week, opts)?;
+        let shelf_samples = match self.inner_policy {
+            InnerPolicy::Full => FINAL_VISIT_SHELF_SAMPLES,
+            InnerPolicy::FastInner => 2,
+            InnerPolicy::Screen => 1,
+        };
+        let mut shop_sum = 0.0;
+        for k in 0..shelf_samples {
+            let mut shop = preview.clone();
+            shop.proc_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 120 + k as u64));
+            shop.world_rng = Rng::seed_from_u64(mix_seed(self.seed, week as u64, 140 + k as u64));
+            shop.consult_visit(week, true);
+            shop_sum += shop.visit_value(week, opts)?;
+        }
+        let shop_value = shop_sum / shelf_samples as f64;
         let mut training = preview.clone();
         training.execute_special_guidance(week);
         let training_value = training.visit_value(week, opts)?;
@@ -6136,6 +6165,69 @@ mod offer_tests {
         assert_eq!(state.custom_count, 0);
         assert_eq!(receipt, "none (P=445)");
         assert!(!env.customs.as_ref().unwrap().get("静かな意志+").unwrap().options.is_empty());
+    }
+
+    #[test]
+    fn w17_final_visit_mc_hidden_shelf_preserves_rng_streams_and_spends_p() {
+        let Some(env) = load_env() else { return };
+        let config = ProduceSimConfig { deals: 4, ..Default::default() };
+        let mut base = initial_state(&env, &config, None, 2701).unwrap();
+        base.begin_week(17);
+        base.stats = [1200, 1200, 1600];
+        base.stamina = 30;
+        base.max_stamina = 40;
+        base.p_points = 450;
+        base.drinks.clear();
+
+        let mut shop_direct = base.clone();
+        let _ = shop_direct.execute_consult(17);
+        let mut train_direct = base.clone();
+        let _ = train_direct.execute_special_guidance(17);
+        let mut exit_direct = base.clone();
+        exit_direct.fire(MapEvent::CustomizeStart);
+
+        let mut chosen = base.clone();
+        let (action, receipt) = chosen.execute_final_visit(17).unwrap();
+        let expected = if action == "相談" {
+            &shop_direct
+        } else if receipt.contains("exit without") {
+            &exit_direct
+        } else {
+            &train_direct
+        };
+        // Monte-Carlo hidden-shelf preview must never mutate real RNG streams or decision_counter.
+        assert_eq!(chosen.world_rng, expected.world_rng);
+        assert_eq!(chosen.proc_rng, expected.proc_rng);
+        assert_eq!(chosen.decision_counter, expected.decision_counter);
+        assert_eq!(chosen.p_points, expected.p_points);
+        assert_eq!(chosen.deck, expected.deck);
+        assert_eq!(chosen.drinks, expected.drinks);
+        // Zero-salvage W17 shop should spend P on drinks/cards/services rather than stranding everything.
+        assert!(shop_direct.p_points < 450, "W17 shop should spend P when bag is empty");
+    }
+
+    #[test]
+    fn w17_shop_stock_allows_up_to_six_actions() {
+        let Some(env) = load_env() else { return };
+        let config = ProduceSimConfig { deals: 4, ..Default::default() };
+        let mut state = initial_state(&env, &config, None, 2702).unwrap();
+        state.begin_week(17);
+        state.stats = [1100, 1100, 1500];
+        state.p_points = 1000;
+        state.drinks.clear();
+        let (_, receipt) = state.shop_stock(
+            17,
+            None,
+            vec!["国民的アイドル".into(), "至高のエンタメ".into(), "シュプレヒコール".into()],
+            vec!["センブリソーダ".into(), "初星スペシャル青汁".into(), "特製ハツボシエキス".into()],
+        ).unwrap();
+        let actions: Vec<&str> = if receipt.starts_with("skip") {
+            vec![]
+        } else {
+            receipt.split(", ").collect()
+        };
+        assert!(!actions.is_empty(), "expected purchases on W17 rich shelf: {receipt}");
+        assert!(actions.len() <= 6, "W17 action cap is 6: {receipt}");
     }
 
     #[test]
