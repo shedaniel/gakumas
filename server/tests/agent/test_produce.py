@@ -16953,3 +16953,222 @@ def test_parse_week_status_stat_column_does_not_overwrite_da_with_vi():
     ws_d = produce.parse_week_status(v_labels_only)
     assert ws_d.stats["da"] is None
     assert ws_d.stats["vi"] == 1971
+
+
+def test_p_points_truncation_guard_blocks_50_to_5_on_training_grid(tmp_path: Path):
+    """Live Run #8 Week 9 step 289 regression: OCR truncating HUD P-points `50` -> `5`
+    must not overwrite `state.p_points` or tap `×終了` when affordable cards lack `Pポイント不足`,
+    and `_reread_week_p_points` must re-read the full `50` from the stamina-anchored crop."""
+    import numpy as np
+    from types import SimpleNamespace
+
+    # 1. `update_from_week` ignores same-week prefix truncation (`50` -> `5`) while keeping legitimate updates.
+    st_week = produce.ProduceState(run_id="t-pp-trunc-week", week=9, p_points=50)
+    st_week.update_from_week(produce.WeekStatus(week=9, p_points=5))
+    assert st_week.p_points == 50
+    st_week.update_from_week(produce.WeekStatus(week=10, p_points=5))
+    assert st_week.p_points == 5
+
+    # 2. `特別指導` grid with `50` truncated to `5` and non-dim cards lacking `Pポイント不足`.
+    def _w9_training_grid(pp_text: str = "5", *, all_insufficient: bool = False, ts: float = 289.0) -> View:
+        els = [
+            _el("button", "特別指導", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+            _el("text", "29/45", 0.45, 0.052, 0.14, 0.024),
+            _el("text", pp_text, 0.54, 0.088, 0.04, 0.022),
+            _el("button", "審查基准 500", 0.7333, 0.0187, 0.2222, 0.0917, state="secondary"),
+            _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.12, 0.28, 0.76, 0.024),
+            El("tile", (0.0778, 0.4969, 0.1944, 0.1094), "シュプレヒコール+", tile_class="card"),
+            El("tile", (0.2926, 0.4969, 0.1963, 0.1083), "魅惑の視線+", tile_class="card"),
+            El("tile", (0.2944, 0.6188, 0.1944, 0.0875), "バズワード+", tile_class="card"),
+            _el("text", "Pポイント不足", 0.30, 0.618, 0.18, 0.018),
+            _el("text", "カスタマイズ可能スキルカード あと2枚", 0.2463, 0.7854, 0.5111, 0.0177),
+            _el("button", "カスタマイズ", 0.3222, 0.8167, 0.3556, 0.0625, state="dim"),
+            _el("button", "×終了", 0.7889, 0.8177, 0.2111, 0.0604, state="secondary"),
+        ]
+        if all_insufficient:
+            els.append(_el("text", "Pポイント不足", 0.08, 0.496, 0.18, 0.018))
+            els.append(_el("text", "Pポイント不足", 0.295, 0.496, 0.18, 0.018))
+        return _view(*els, ts=ts)
+
+    v_trunc = _w9_training_grid("5")
+    deck = ["シュプレヒコール+", "魅惑の視線+", "バズワード+"]
+
+    # 2a. With verified `state.p_points = 50`, `scout_scene` rejects `50 -> 5` truncation and waits.
+    st_50 = produce.ProduceState(
+        run_id="t-pp-trunc-50",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=9,
+        p_points=50,
+        deck=list(deck),
+    )
+    rep_50 = produce.scout_scene(v_trunc, st_50, deals=16, guard=ProduceGuard())
+    assert st_50.p_points == 50
+    assert rep_50["planned_tap"] is None
+    assert (rep_50["recommendation"] or {}).get("best", {}).get("kind") == "wait_training_grid"
+    assert "truncat" in ((rep_50["recommendation"] or {}).get("best", {}).get("reason") or "")
+
+    # 2b. Even if `state.p_points` was already corrupted to `5` (resumed checkpoint),
+    #     non-dim cards without `Pポイント不足` prevent tapping `×終了` (`all verified training prices exceed balance`).
+    st_5 = produce.ProduceState(
+        run_id="t-pp-trunc-5",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=9,
+        p_points=5,
+        deck=list(deck),
+    )
+    rep_5 = produce.scout_scene(v_trunc, st_5, deals=16, guard=ProduceGuard())
+    assert rep_5["planned_tap"] is None
+    assert (rep_5["recommendation"] or {}).get("best", {}).get("kind") == "wait_training_grid"
+    assert "affordable cards" in ((rep_5["recommendation"] or {}).get("best", {}).get("reason") or "")
+
+    # 2c. When every eligible card genuinely has `Pポイント不足` and `p_points == 5`, exit is still allowed.
+    v_all_low = _w9_training_grid("5", all_insufficient=True)
+    rep_low = produce.scout_scene(v_all_low, st_5, deals=16, guard=ProduceGuard())
+    assert (rep_low["recommendation"] or {}).get("best", {}).get("kind") == "exit"
+    assert rep_low["planned_tap"] is not None
+    assert rep_low["planned_tap"]["label"] == "×終了"
+
+    # 3. `_reread_week_p_points` re-reads `50` on a truncated `5` HUD (both when `st.p_points == 50` and `st.p_points == 5`).
+    class _Reread50Run(FakeProduceRun):
+        def __init__(self, views: list[View]):
+            super().__init__(views, data_dir=tmp_path)
+            self._frame = np.zeros((960, 540, 3), dtype=np.uint8)
+            self.calls = 0
+
+            def _reader(_img):
+                self.calls += 1
+                return {"elements": [{"kind": "text", "text": "50", "box": [0.2, 0.2, 0.6, 0.6]}]}
+
+            self.service = SimpleNamespace(reader=_reader)
+
+        async def frame(self):
+            return self._frame
+
+    r_50 = _Reread50Run([v_trunc])
+    v_fixed_50 = asyncio.run(produce._reread_week_p_points(r_50, v_trunc, state=st_50))
+    assert r_50.calls >= 1
+    assert produce.parse_consult_screen(v_fixed_50).p_points == 50
+
+    r_5 = _Reread50Run([v_trunc])
+    v_fixed_5 = asyncio.run(produce._reread_week_p_points(r_5, v_trunc, state=st_5))
+    assert r_5.calls >= 1
+    assert produce.parse_consult_screen(v_fixed_5).p_points == 50
+
+
+def test_training_exit_confirm_resume_after_loop_stopped_cancel(tmp_path: Path):
+    """Live Run #8 Week 9 step 293/294 regression: resuming onto `特別指導終了確認` after a
+    2-step loop stop (step 293 executed `×終了`, step 294 aborted `×キャンセル` with `reason`)
+    must verify the exit confirmation, tap `×キャンセル` (`ProduceGuard -> allow`), and not loop."""
+    from gk.agent import training
+
+    run_id = "20261223-150629-初-legend-葛城リーリヤ_Agitato_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    prior_events = [
+        {
+            "ts": 1798039850.0,
+            "step": 281,
+            "screen": "week_schedule",
+            "week": 9,
+            "p_points": 50,
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.8427]},
+        },
+        {
+            "ts": 1798039854.0,
+            "step": 283,
+            "screen": "week_schedule",
+            "week": 9,
+            "p_points": 50,
+            "dry_run": False,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.8427]},
+        },
+        {
+            "ts": 1798039875.4,
+            "step": 293,
+            "screen": "consult",
+            "week": 9,
+            "p_points": 5,
+            "dry_run": False,
+            "recommendation": {
+                "best": {"kind": "exit", "reason": "all verified training prices exceed balance", "scored": False},
+                "options": [],
+            },
+            "planned_tap": {"label": "×終了", "point": [0.8926, 0.84795]},
+        },
+        {
+            "ts": 1798039877.4,
+            "step": 294,
+            "screen": "consult",
+            "week": 9,
+            "p_points": 5,
+            "dry_run": False,
+            "reason": "Repeated 2-step sequence ending at 「×キャンセル」",
+            "recommendation": {
+                "best": {"kind": "cancel_exit_confirm", "reason": "cancel premature 特別指導 exit confirmation"},
+                "options": [],
+            },
+            "planned_tap": {"label": "×キャンセル", "point": [0.3037, 0.90625]},
+        },
+    ]
+    st_src = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=9,
+        stamina=29,
+        max_stamina=45,
+        p_points=5,
+        deck=["シュプレヒコール+", "魅惑の視線+", "軽い足取り+", "スポットライト+"],
+        campaign_origin=run_id,
+    )
+    snap = st_src.to_dict()
+    snap["history"] = list(prior_events)
+    snap["updated_at"] = 1798039877.4
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+    (runs_dir / f"{run_id}.jsonl").write_text(
+        "\n".join(json.dumps(ev, ensure_ascii=False) for ev in prior_events) + "\n"
+    )
+
+    def _live_exit_confirm(ts: float) -> View:
+        return _view(
+            _el("button", "特別指導終了確認", 0.037, 0.7073, 0.7667, 0.049, state="dim"),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "終了する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            _el("text", "まだカスタマイズ可能なスキルカードがあります", 0.0815, 0.7833, 0.737, 0.024),
+            _el("text", "特別指導を終了してよろしいですか？", 0.0796, 0.8115, 0.5667, 0.024),
+            El("tile", (0.0778, 0.4969, 0.1944, 0.1094), "シュプレヒコール", tile_class="card"),
+            El("tile", (0.2926, 0.4969, 0.1963, 0.1083), "魅惑の視線", tile_class="card"),
+            ts=ts,
+        )
+
+    v1 = _live_exit_confirm(1798040402.0)
+    v2 = _live_exit_confirm(1798040403.0)
+    resumed = produce.ProduceState(
+        "resumed-w9-exit-confirm",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    produce._restore_training_menu(tmp_path, resumed, run_id, (v1, v2))
+    assert training.verified_exit_confirm_proof(resumed) == "exit"
+    assert resumed.tokubetsu_pending_confirm is not None
+    assert resumed.tokubetsu_pending_confirm[0] == "exit"
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v2, resumed, guard=guard)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "cancel_exit_confirm"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "×キャンセル"
+    assert guard.check_tap(v2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"

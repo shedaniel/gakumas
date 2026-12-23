@@ -1070,12 +1070,12 @@ def verified_exit_confirm_proof(state, *, now: float | None = None) -> str | Non
     last = None
     from_prior = False
     for ev in reversed(current):
-        if isinstance(ev, dict) and ev.get("planned_tap"):
+        if isinstance(ev, dict) and ev.get("planned_tap") and not ev.get("reason"):
             last = ev
             break
     if last is None:
         for ev in reversed(prior):
-            if isinstance(ev, dict) and ev.get("planned_tap"):
+            if isinstance(ev, dict) and ev.get("planned_tap") and not ev.get("reason"):
                 last = ev
                 from_prior = True
                 break
@@ -1122,6 +1122,18 @@ def has_customizing_badge(v: View, tile: El) -> bool:
         and bool(re.fullmatch(r"カスタマ[イズス]?[ズス]?中", norm(e.text)))
         and x <= e.centre[0] <= x + w
         and y <= e.centre[1] <= y + h
+        for e in v.elements
+    )
+
+
+def has_insufficient_pp_badge(v: View, tile: El) -> bool:
+    """True when a `Pポイント不足` badge overlays `tile`."""
+    x, y, w, h = tile.box
+    return any(
+        e.kind in ("text", "button")
+        and "Pポイント不足" in norm(e.text)
+        and x - 0.05 * w <= e.centre[0] <= x + 1.05 * w
+        and y - 0.15 * h <= e.centre[1] <= y + h
         for e in v.elements
     )
 

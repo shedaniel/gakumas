@@ -3337,6 +3337,7 @@ class ProduceState:
     def update_from_week(self, ws: WeekStatus) -> None:
         if self.campaign_parent and ws.week is not None and ws.week < self.week:
             return  # a stale map or truncated read cannot roll an attached campaign backwards
+        prev_week = self.week
         if ws.week is not None:
             self.week = ws.week
         if ws.weeks_remaining is not None:
@@ -3348,7 +3349,9 @@ class ProduceState:
         if ws.max_stamina is not None:
             self.max_stamina = max(ws.max_stamina, self.stamina)
         if ws.p_points is not None:
-            self.p_points = ws.p_points
+            same_week = ws.week is None or ws.week == prev_week
+            if not (same_week and _is_ppoints_truncation(self.p_points, ws.p_points)):
+                self.p_points = ws.p_points
         for k in ("vo", "da", "vi"):
             if ws.stats.get(k) is not None:
                 self._accept_stat(k, int(ws.stats[k]))
@@ -5291,6 +5294,13 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
     if not actions:
         if target:
             return wait("unsettled training selection")
+        if not audit["ranked"]:
+            min_cost = audit["min_cost"] or 20
+            if budget < min_cost and any(
+                not training.has_insufficient_pp_badge(v, card.el)
+                for card in eligible.values()
+            ):
+                return wait("training balance conflicts with affordable cards on grid")
         reason = "no positive training gain" if audit["ranked"] else "all verified training prices exceed balance"
         return tap(cs.exit_el, "exit", reason, scored=bool(audit["ranked"]))
     actions.sort(key=lambda a: (-a["delta_vs_base"], a["cost"]))
@@ -6240,8 +6250,31 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
     return v
 
 
-async def _reread_week_p_points(r: Run, v: View) -> View:
-    """Re-read top-bar P-points with 2x/3x padded crops derived from the stamina anchor when full-frame OCR drops `0`."""
+def _is_ppoints_truncation(prev_p: int | None, new_p: int | None) -> bool:
+    """True when `new_p` is a strict leading-digit prefix truncation of `prev_p` (e.g. 50 -> 5, 150 -> 15)."""
+    if prev_p is None or new_p is None or prev_p < 10 or not (0 < new_p < prev_p):
+        return False
+    return str(prev_p).startswith(str(new_p))
+
+
+def _training_grid_contradicts_low_pp(v: View, p_points: int) -> bool:
+    """True on a 特別指導 grid when `p_points < 20` yet >= 1 non-dim card tile lacks `Pポイント不足`."""
+    if p_points >= 20:
+        return False
+    if not any(
+        w in e.text
+        for e in v.elements
+        for w in ("特別指導", "特别指導", "カスタマイズするスキルカード")
+    ):
+        return False
+    tiles = [e for e in v.all("tile") if e.tile_class in ("", "card") and e.state != "dim"]
+    if not tiles:
+        return False
+    return any(not training.has_insufficient_pp_badge(v, tile) for tile in tiles)
+
+
+async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = None) -> View:
+    """Re-read top-bar P-points with 2x/3x padded crops derived from the stamina anchor when full-frame OCR drops or truncates digits."""
     reader = getattr(getattr(r, "service", None), "reader", None)
     if (v.dialog or not hasattr(r, "frame") or not reader
             or not any(w in e.text for e in v.elements for w in (
@@ -6249,7 +6282,16 @@ async def _reread_week_p_points(r: Run, v: View) -> View:
             ))):
         return v
     ws = parse_week_status(v)
-    if ws.p_points is not None or ws.stamina is None or ws.max_stamina is None:
+    if ws.stamina is None or ws.max_stamina is None:
+        return v
+    suspect_truncation = (
+        ws.p_points is not None
+        and (
+            (state is not None and _is_ppoints_truncation(state.p_points, ws.p_points))
+            or _training_grid_contradicts_low_pp(v, ws.p_points)
+        )
+    )
+    if ws.p_points is not None and not suspect_truncation:
         return v
     stamina_cands = [
         e for e in v.elements
@@ -6271,6 +6313,29 @@ async def _reread_week_p_points(r: Run, v: View) -> View:
         frame = await r.frame()
     except (Failed, OSError, TimeoutError):
         return v
+    stamina_cy = stamina_cands[0].centre[1]
+    base_elements = list(v.elements)
+    if suspect_truncation:
+        old_str = str(ws.p_points)
+        old_els = [
+            e for e in base_elements
+            if (
+                _clean(e.text) == old_str
+                and 0.38 <= e.centre[0] <= 0.63
+                and 0.06 <= e.centre[1] <= 0.165
+                and e.centre[1] > stamina_cy
+            )
+        ]
+        if old_els:
+            old_el = old_els[0]
+            ox, oy, ow, oh = old_el.box
+            cx0 = min(crop_box[0], max(0.0, ox - 0.02))
+            cy0 = min(crop_box[1], max(0.0, oy - 0.006))
+            cx1 = max(crop_box[0] + crop_box[2], min(1.0, ox + ow + 0.06))
+            cy1 = max(crop_box[1] + crop_box[3], min(1.0, oy + oh + 0.012))
+            crop_box = (cx0, cy0, cx1 - cx0, cy1 - cy0)
+            old_set = set(id(e) for e in old_els)
+            base_elements = [e for e in base_elements if id(e) not in old_set]
     for scale in (2, 3):
         joined = await _reread_crop_text(frame, crop_box, reader, scale=scale)
         if not joined:
@@ -6278,7 +6343,9 @@ async def _reread_week_p_points(r: Run, v: View) -> View:
         digits = re.sub(r"\s+", "", _clean(joined))
         if not re.fullmatch(r"\d{1,4}", digits):
             continue
-        updated = View([*v.elements, El("text", crop_box, digits)], v.ts)
+        if suspect_truncation and int(digits) == ws.p_points:
+            continue
+        updated = View([*base_elements, El("text", crop_box, digits)], v.ts)
         updated_ws = parse_week_status(updated)
         if updated_ws.p_points == int(digits):
             return updated
@@ -7210,7 +7277,7 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             frame = await r.frame()
         except (Failed, OSError, TimeoutError):
             frame = None
-    prepared = await _schedule_sp_view(r, await _reread_week_p_points(r, await _reread_week_stamina(r, v)))
+    prepared = await _schedule_sp_view(r, await _reread_week_p_points(r, await _reread_week_stamina(r, v), state=state))
 
     async def _run_scout(view: View) -> dict[str, Any]:
         if state.terminal_version:
@@ -8687,6 +8754,8 @@ def scout_scene(
                 from gk.agent import training_debit
                 if training_debit.last_training_action(st):
                     return _training_wait(result, "training balance conflicts with the latest transaction")
+                if _is_ppoints_truncation(st.p_points, cs.p_points):
+                    return _training_wait(result, "suspect truncated training P-point reading")
             st.p_points = cs.p_points
         if (cs.is_tokubetsu_shido or cs.is_custom_picker or cs.is_customize_confirm or pending_training
                 or any("カスタマイズ" in e.text for e in v.elements) and cs.is_exit_confirm):
