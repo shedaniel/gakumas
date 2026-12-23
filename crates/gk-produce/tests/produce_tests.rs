@@ -730,9 +730,17 @@ fn recommend_week_action_and_event_choices() {
     let mut wrong_plan = low_ev_state.clone();
     wrong_plan.plan = Some("ロジック".into());
     assert!(rank_event_choices(&choices, &wrong_plan, Some(&m)).iter().all(|r| r.score.is_none()));
+    let mut unknown_plan = low_ev_state.clone();
+    unknown_plan.plan = None;
+    let unknown_plan_school = rank_event_choices(&choices, &unknown_plan, Some(&m));
+    assert_eq!(unknown_plan_school[0].choice_index, 0);
+    assert!(unknown_plan_school[0].matched_effect_id.is_some());
+    assert!(unknown_plan_school[0].score.is_some());
+    assert_eq!(unknown_plan_school[1].score, None);
     let mut duplicate = m.clone();
     duplicate.events.suggestions.push(m.events.suggestions[1].clone());
     assert_eq!(rank_event_choices(&choices, &low_ev_state, Some(&duplicate))[0].score, None);
+    assert_eq!(rank_event_choices(&choices, &unknown_plan, Some(&duplicate))[0].score, None);
     let mut capped = low_ev_state.clone();
     capped.stats.vo = capped.stat_cap;
     assert_eq!(score_event_choice("Vo+40", None, &capped, None).score, Some(0.0));

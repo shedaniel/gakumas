@@ -755,3 +755,70 @@ def test_outing_4line_loose_text_tooltip_resolves_and_selects_winner(monkeypatch
     assert live["recommendation"]["action"] == "preview_choice"
     assert live["recommendation"]["choice_index"] == 0
     assert live["planned_tap"] is not None
+
+
+def test_w1_class_preview_scores_and_advances_when_known_plan_blank(monkeypatch):
+    """Run #9 W1 授業 regression: auto-started run (`known_plan=''`) must still match unique masterdata previews."""
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    st = produce.ProduceState(
+        run_id="w1-auto-class",
+        week=1,
+        idol="",
+        plan="",
+        stamina=45,
+        max_stamina=45,
+        p_points=70,
+    )
+    assert st.plan == "センス" and st.known_plan == ""
+    st.stats = {"vo": 115, "da": 243, "vi": 238}
+    st.drinks = ["ブーストエキス"]
+    st.history = [
+        {
+            "step": 48,
+            "screen": "event_choice",
+            "week": 1,
+            "recommendation": {
+                "action": "preview_choice",
+                "choice_index": 0,
+                "review": {
+                    "enabled": [True, True, True],
+                    "expected": 0,
+                    "labels": ["」見守る", "ßストレス解消に付き合う", "適度に休憩させる"],
+                    "plan": None,
+                    "previews": [None, None, None],
+                    "week": 1,
+                },
+            },
+        }
+    ]
+
+    view = View(
+        [
+            El("button", (0.0444, 0.0292, 0.2222, 0.0917), "授業", "secondary"),
+            El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.387, 0.0823, 0.2241, 0.0354), "70", "dim"),
+            El("button", (0.1778, 0.4073, 0.7444, 0.0917), "ボーカル上昇+100 好調関係のスキルカードを選択して獲得", "secondary"),
+            El("button", (0.0593, 0.5167, 0.8815, 0.0583), "县見守る", "primary"),
+            El("button", (0.0741, 0.5958, 0.8519, 0.0583), "ßストレス解消に付き合う", "secondary"),
+            El("button", (0.0741, 0.675, 0.8519, 0.0583), "適度に休憩させる", "secondary"),
+            El("button", (0.7889, 0.9187, 0.1741, 0.0375), "以早送り", "primary"),
+            El("text", (0.4519, 0.049, 0.1481, 0.0302), "45/45"),
+            El("text", (0.6944, 0.5823, 0.2241, 0.025), "団トラプル追加"),
+        ],
+        ts=1.0,
+    )
+    report = produce.scout_scene(view, st)
+    assert report["screen"] == "event_choice"
+    rec = report["recommendation"]
+    assert rec["action"] == "preview_choice"
+    assert rec["choice_index"] == 1
+    assert rec["review"]["previews"] == ["ボーカル上昇+100好調関係のスキルカードを選択して獲得", None, None]
+    row0 = next(r for r in rec["ranked"] if r["choice_index"] == 0)
+    assert row0["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-school-early-plan1-vocal-get_parameter_buff"
+    assert row0["score"] is not None
+    assert report["planned_tap"] is not None
+    assert "ストレス解消に付き合う" in report["planned_tap"]["label"]

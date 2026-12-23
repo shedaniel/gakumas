@@ -981,3 +981,60 @@ def test_card_change_followup_card_popup_does_not_add_phantom_duplicate():
     assert st.deck.count("アドリブ") == 1
     assert len(st.deck) == 10
 
+
+def test_explicit_resume_allows_auto_started_blank_idol_checkpoint_and_preserves_guards(tmp_path):
+    saved = p.ProduceState(
+        run_id="20261223-190647-初-legend-auto",
+        scenario="初",
+        difficulty="legend",
+        idol="",
+        plan="",
+        dry_run=False,
+        status="stopped",
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 115, "da": 243, "vi": 238},
+        deck=["ステップの基本", "シュプレヒコール+"],
+        items=["ほっこりまんぷく"],
+        drinks=["ブーストエキス"],
+    )
+    assert saved.idol == "" and saved.plan == "センス" and saved.known_plan == ""
+    p.save_run(tmp_path, saved)
+
+    # Explicit expected_id with blank idol restores cleanly and keeps blank known_plan.
+    resumed = p.ProduceState("resumed-1", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    assert cs.restore(tmp_path, resumed, expected_id=saved.run_id) == saved.run_id
+    assert resumed.idol == ""
+    assert resumed.plan == "センス"
+    assert resumed.known_plan == ""
+    assert resumed.deck == saved.deck
+    assert resumed.drinks == saved.drinks
+    assert resumed.campaign_parent == saved.run_id
+
+    # Multi-segment auto-started lineage also restores on explicit expected_id.
+    resumed.status = "stopped"
+    resumed.updated_at = saved.updated_at + 10.0
+    p.save_run(tmp_path, resumed)
+    resumed2 = p.ProduceState("resumed-2", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    assert cs.restore(tmp_path, resumed2, expected_id=resumed.run_id) == resumed.run_id
+    assert resumed2.campaign_sources == [saved.run_id, resumed.run_id]
+
+    # Automatic continuation (no expected_id) still fails closed.
+    auto = p.ProduceState("auto-no-id", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    with pytest.raises(ValueError, match="wrong or completed Produce campaign"):
+        cs.restore(tmp_path, auto)
+
+    # Conflicting explicit plan or wrong scenario/difficulty still fails closed.
+    for kw in (
+        {"idol": "", "plan": "ロジック"},
+        {"idol": "", "plan": "", "difficulty": "pro"},
+        {"idol": "", "plan": "", "scenario": "NIA"},
+        {"idol": "葛城リーリヤ【白線】", "plan": ""},
+    ):
+        bad = p.ProduceState("resumed-bad", dry_run=False, **kw)
+        with pytest.raises(ValueError, match="wrong or completed Produce campaign"):
+            cs.restore(tmp_path, bad, expected_id=resumed.run_id)
+
+

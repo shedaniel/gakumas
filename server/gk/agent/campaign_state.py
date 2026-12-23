@@ -41,10 +41,21 @@ def fresh_id(data, stem):
 
 def _identity(row, target, *, allow_blank_idol: bool = False):
     from gk.agent.produce import exact_idol
-    card = exact_idol(row.get("idol") or "")
-    if not card or row.get("plan") != card.plan:
-        return False
     if any(row.get(k) != getattr(target, k) for k in ("scenario", "difficulty")):
+        return False
+    row_idol = (row.get("idol") or "").strip()
+    if not row_idol:
+        if not allow_blank_idol:
+            return False
+        row_plan = row.get("plan") or ""
+        if not row_plan:
+            return False
+        if not target.idol:
+            return not getattr(target, "plan_explicit", False) or target.plan == row_plan
+        wanted = exact_idol(target.idol)
+        return bool(wanted and wanted.plan == target.plan == row_plan)
+    card = exact_idol(row_idol)
+    if not card or row.get("plan") != card.plan:
         return False
     if not target.idol:
         if not allow_blank_idol:
@@ -103,7 +114,7 @@ def segments(data, target):
     return sorted(files, key=lambda r: (float(r["started_at"]), float(r["updated_at"])))
 
 
-def _lineage(records, target):
+def _lineage(records, target, *, allow_blank_idol: bool = False):
     newest = records[-1]
     origin = newest.get("campaign_origin")
     lineage = [newest]
@@ -123,7 +134,7 @@ def _lineage(records, target):
             raise ValueError("campaign parent is not the preceding live segment")
         if not explicit and (not origin or older.get("campaign_origin") != origin):
             break
-        if (not _identity(older, target) or not _ongoing(older)
+        if (not _identity(older, target, allow_blank_idol=allow_blank_idol) or not _ongoing(older)
                 or older.get("campaign_origin") != origin):
             raise ValueError("inconsistent campaign lineage")
         lineage.insert(0, older)
@@ -135,7 +146,7 @@ def _lineage(records, target):
             raise ValueError("wrong receipt parent")
         prefix = records[:-len(lineage)][-len(prior):]
         if ([x["run_id"] for x in prefix] == prior
-                and all(_identity(x, target) and _ongoing(x) for x in prefix)):
+                and all(_identity(x, target, allow_blank_idol=allow_blank_idol) and _ongoing(x) for x in prefix)):
             lineage = prefix + lineage
         else:
             raise ValueError("missing shop lineage")
@@ -517,7 +528,7 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         if expected_id and not target.idol
         else target
     )
-    lineage = _lineage(records, lineage_target)
+    lineage = _lineage(records, lineage_target, allow_blank_idol=bool(expected_id))
     rollback = _rollback_unacked_confirm_custom(lineage, latest)
     effective_latest = rollback[0] if rollback else latest
     restored = ProduceState.from_dict(effective_latest)

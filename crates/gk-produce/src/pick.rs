@@ -4703,11 +4703,11 @@ fn match_event_effect<'a>(
     if state.event_phase.as_deref().is_some_and(|p| p != phase) {
         return None;
     }
-    let plan = state.plan.as_deref().filter(|p| !p.is_empty())?;
+    let plan = state.plan.as_deref().filter(|p| !p.is_empty());
     let query = event_text(text);
     let mut hits = master.events.suggestions.iter().filter(|s| {
         s.phase.as_deref() == Some(phase)
-            && s.plan.as_deref() == Some(plan)
+            && plan.is_none_or(|p| s.plan.as_deref() == Some(p))
             && s.kind.as_ref().is_some_and(|k| week.steps.contains(k))
             && !s.effects.is_empty()
             && !query.is_empty()
