@@ -763,3 +763,51 @@ def test_run_auto_memory_waits_for_memory_confirm_modal_to_clear_without_double_
     assert "finished produce-memory (before); Home verified" in res["summary"]
     assert [lbl for lbl, _ in run.taps] == ["決定", "生成する", "次へ"]
     assert run.home_called_on_idx == []
+
+
+def test_memory_confirm_modal_accepts_reroll_nth_cue_and_card_stamina_cost():
+    """Regression test for Run #4: `メモリー確定確認` for Memory B (`pick='after'`) reads
+    `再生成1回目の内容でメモリーを生成します。 よろしいで` alongside card effect text
+    `体力消費4` on `止められない想い+`."""
+    live_after_modal = _view(
+        _el("text", "止められない想い+", 0.27, 0.48, 0.30, 0.03),
+        _el("text", "体力消費4", 0.33, 0.52, 0.20, 0.03),
+        _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+        _el("text", "再生成1回目の内容でメモリーを生成します。 よろしいで", 0.10, 0.74, 0.80, 0.04),
+        _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ts=700.0,
+    )
+
+    # pick="after" passes cleanly despite `再生成1回目` (not `再生成後`) and `体力消費4`.
+    safe, btn, reason = memory_finish._assess_memory_confirm_safety(live_after_modal, pick="after")
+    assert safe is True, reason
+    assert btn is not None
+    assert btn.text == "生成する"
+
+    # pick="before" strictly rejects the `再生成1回目` modal.
+    safe_before, btn_before, reason_before = memory_finish._assess_memory_confirm_safety(
+        live_after_modal, pick="before"
+    )
+    assert safe_before is False
+    assert btn_before is None
+    assert "pick=before" in reason_before
+
+    # Jewel / spend cues on the same `再生成1回目` modal still fail closed.
+    for bad_text in (
+        "無償ジュエル50個を消費して再生成1回目の内容でメモリーを生成します。",
+        "50消費して再生成1回目の内容でメモリーを生成します。",
+    ):
+        unsafe_modal = _view(
+            _el("text", "止められない想い+", 0.27, 0.48, 0.30, 0.03),
+            _el("text", "体力消費4", 0.33, 0.52, 0.20, 0.03),
+            _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+            _el("text", bad_text, 0.10, 0.74, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=701.0,
+        )
+        safe_bad, btn_bad, _ = memory_finish._assess_memory_confirm_safety(unsafe_modal, pick="after")
+        assert safe_bad is False
+        assert btn_bad is None
+

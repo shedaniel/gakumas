@@ -467,7 +467,7 @@ def _assess_memory_confirm_safety(
 
     Returns `(safe, confirm_button, reason)`.
     Hard-blocks any jewel, real-money, AP, spend (`消費`), shop, or destructive cue.
-    Requires explicit `メモリー確定確認` + safe choice cues (`再生成前`/`再生成後`) or a clean
+    Requires explicit `メモリー確定確認` + safe choice cues (`再生成前`/`再生成後`/`再生成N回目`) or a clean
     `v.dialog` choice confirmation modal.
     """
     joined = _joined(v)
@@ -490,11 +490,11 @@ def _assess_memory_confirm_safety(
 
     if _is_memory_confirm_modal(v):
         has_before = "再生成前" in comp
-        has_after = "再生成後" in comp
+        has_after = "再生成後" in comp or bool(re.search(r"再生成\d+回目", comp))
         if not (has_before or has_after):
             return False, None, "missing 再生成前/再生成後 cue on メモリー確定確認"
         if pick == "before" and has_after and not has_before:
-            return False, None, "modal says 再生成後 but requested pick=before"
+            return False, None, "modal says 再生成後/再生成N回目 but requested pick=before"
         if pick == "after" and has_before and not has_after:
             return False, None, "modal says 再生成前 but requested pick=after"
     elif not (v.dialog and any(tok in comp for tok in ("獲得", "選択", "メモリー"))):
