@@ -155,6 +155,24 @@ fn is_tile_multiplier_badge(s: &str) -> bool {
         && matches!(rhs.parse::<u32>(), Ok(b) if b >= 2)
 }
 
+/// Match the split multiplier suffix of an in-tile multi-hit card artwork stat badge
+/// (e.g. `×2`, `x2`, `X2`) when OCR splits `40×2` into `"40"` and `"×2"`.
+/// Strictly requires `<×|x|X><1..=2 digits>` with multiplier `>= 2` and no leading zeros.
+fn is_tile_multiplier_suffix(s: &str) -> bool {
+    let Some(rhs) = s
+        .strip_prefix('×')
+        .or_else(|| s.strip_prefix('x'))
+        .or_else(|| s.strip_prefix('X'))
+    else {
+        return false;
+    };
+    !rhs.is_empty()
+        && rhs.len() <= 2
+        && !rhs.starts_with('0')
+        && rhs.bytes().all(|b| b.is_ascii_digit())
+        && matches!(rhs.parse::<u32>(), Ok(b) if b >= 2)
+}
+
 /// Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
 /// for a blurred top-HUD P-balance token. Rejects single-character pure letters
 /// (e.g. `"P"`, `"S"`, `"M"`) and multi-character leading zeros (e.g. `"OO"`, `"O5"`),
@@ -507,29 +525,48 @@ pub(crate) fn verified(
             false
         }
     };
-    // Filter at most one multi-hit card-artwork stat badge (e.g. `40×2`) anchored
-    // inside the upper-left corner of the card tile (never in the lower-right cost
-    // corner or outside the tile).
+    // Filter at most one multi-hit card-artwork stat badge anchored inside the upper
+    // portion of the card tile (never in the lower-right cost corner or outside the
+    // tile): either a combined token (e.g. `40×2`) in the upper-left corner, or a
+    // split multiplier suffix (e.g. `×2`) sitting directly right of an in-tile
+    // numeric stat badge (`40`) on the same baseline.
     let mut tile_multiplier_badge_seen = false;
     let mut in_tile_multiplier_badge = |item: &SceneItem, text: &str| {
-        if tile_multiplier_badge_seen
-            || item.kind != "text"
-            || !item.state.is_empty()
-            || !is_tile_multiplier_badge(text)
-        {
+        if tile_multiplier_badge_seen || item.kind != "text" || !item.state.is_empty() {
             return false;
         }
         let [x, y, w, h] = item.box_or_default();
-        let in_top_left = x >= tx - tw * 0.15
-            && x < tx + tw * 0.20
-            && x + w <= tx + tw * 0.75
-            && x + w > tx
-            && y >= ty - th * 0.12
-            && y + h > ty
-            && y + h <= ty + th * 0.60
-            && w < tw * 0.75
-            && h < th * 0.45;
-        if in_top_left {
+        let matched = if is_tile_multiplier_badge(text) {
+            x >= tx - tw * 0.15
+                && x < tx + tw * 0.20
+                && x + w <= tx + tw * 0.75
+                && x + w > tx
+                && y >= ty - th * 0.12
+                && y + h > ty
+                && y + h <= ty + th * 0.60
+                && w < tw * 0.75
+                && h < th * 0.45
+        } else if is_tile_multiplier_suffix(text) {
+            x >= tx
+                && x + w <= tx + tw * 0.80
+                && y >= ty - th * 0.12
+                && y + h > ty
+                && y + h <= ty + th * 0.60
+                && w < tw * 0.55
+                && h < th * 0.45
+                && nums.iter().any(|&(num_item, n)| {
+                    if n < 1 || !in_tile_stat_badge(num_item) {
+                        return false;
+                    }
+                    let [nx, _, nw, _] = num_item.box_or_default();
+                    aligned(num_item, item)
+                        && num_item.centre()[0] < item.centre()[0]
+                        && x <= nx + nw + tw * 0.20
+                })
+        } else {
+            false
+        };
+        if matched {
             tile_multiplier_badge_seen = true;
             true
         } else {

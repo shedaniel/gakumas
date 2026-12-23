@@ -2719,3 +2719,144 @@ fn in_tile_multi_hit_badge_and_arrowless_debit_on_tachiichi_check_w17() {
         );
     }
 }
+
+#[test]
+fn split_in_tile_multiplier_suffix_on_tachiichi_check_w17_step8() {
+    let cat = catalog();
+    let Some(entry) = cat.get("立ち位置チェック+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "立ち位置チェック+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 1, 0],
+        option: "元気+".into(),
+        next: vec![0, 1, 1],
+        cost: 40,
+        balance: 123,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+    // Live Run #9 W17 step 8 (`seq=76731`, post-`receipt_lines` modal view):
+    // - `40×2` multi-hit artwork badge split into `"40"` + `"×2"` inside the card tile
+    // - `→` arrow dropped between adjacent `123` and `83` debit buttons (`123 - 83 == 40`)
+    // - `元気+19`, `パラメータ+40(好調効果を2倍適用)(2回)`, `元気増加無効2ターン`
+    let items = vec![
+        SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3963, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "元気+", [0.4463, 0.2771, 0.1074, 0.0302]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("button", "123", [0.0741, 0.6604, 0.4926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "83", [0.5667, 0.6604, 0.3593, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.4593, 0.0521, 0.1352, 0.0281]),
+        SceneItem::with_box("text", "123", [0.5074, 0.0844, 0.0963, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0852, 0.2188, 0.8204, 0.0208],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "40", [0.0778, 0.4042, 0.0759, 0.025]),
+        SceneItem::with_box("text", "×2", [0.1352, 0.4073, 0.0574, 0.0187]),
+        SceneItem::with_box("text", "立ち位置チェック+", [0.2907, 0.4021, 0.3463, 0.0281]),
+        SceneItem::with_box("text", "集中消費3", [0.3574, 0.4271, 0.1704, 0.0281]),
+        SceneItem::with_box("text", "元気+19", [0.363, 0.4542, 0.2074, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "パラメータ+40(好調効果を2倍適用)(2回)",
+            [0.3204, 0.4854, 0.2852, 0.024],
+        ),
+        SceneItem::with_box("text", "元気増加無効2ターン", [0.363, 0.5396, 0.3889, 0.0271]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2944, 0.5698, 0.2296, 0.025]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.187, 0.8094, 0.6278, 0.025],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "立ち位置チェック", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+    assert!(check_training_tap(&items, "実行する", &r, &cat, &quote).allowed);
+
+    // ASCII `x2` / `X2` OCR variants of `×2` are also accepted alongside `"40"`.
+    for mul in ["x2", "X2"] {
+        let mut ok = items.clone();
+        ok.iter_mut().find(|i| i.text == "×2").unwrap().text = mul.into();
+        assert!(
+            check_training_tap(&ok, "実行する", &r, &cat, &quote).allowed,
+            "mul={mul}"
+        );
+    }
+
+    // Negative 1: dropping the paired in-tile numeric stat badge `"40"` must reject orphan `"×2"`.
+    let mut orphan = items.clone();
+    orphan.retain(|i| !(i.text == "40" && i.box_xywh == Some([0.0778, 0.4042, 0.0759, 0.025])));
+    assert!(!check_training_tap(&orphan, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 2: moving `"×2"` outside the tile, into the lower-right cost corner,
+    // or vertically misaligned from `"40"` must reject.
+    for bad_box in [
+        [0.30, 0.4073, 0.0574, 0.0187],
+        [0.21, 0.48, 0.0574, 0.0187],
+        [0.1352, 0.45, 0.0574, 0.0187],
+        [0.24, 0.4073, 0.0574, 0.0187],
+    ] {
+        let mut moved = items.clone();
+        moved.iter_mut().find(|i| i.text == "×2").unwrap().box_xywh = Some(bad_box);
+        assert!(
+            !check_training_tap(&moved, "実行する", &r, &cat, &quote).allowed,
+            "bad_box={bad_box:?}"
+        );
+    }
+
+    // Negative 3: invalid multiplier suffixes, duplicates, or button kind must reject.
+    for bad_suffix in ["×0", "×1", "×02", "×2P", "×", "×100", "2×"] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == "×2").unwrap().text = bad_suffix.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "bad_suffix={bad_suffix}"
+        );
+    }
+    let mut dup_suffix = items.clone();
+    dup_suffix.push(SceneItem::with_box("text", "×2", [0.15, 0.4073, 0.05, 0.0187]));
+    assert!(!check_training_tap(&dup_suffix, "実行する", &r, &cat, &quote).allowed);
+
+    let mut btn_suffix = items.clone();
+    btn_suffix.iter_mut().find(|i| i.text == "×2").unwrap().kind = "button".into();
+    assert!(!check_training_tap(&btn_suffix, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 4: tampered foreground balance, cost, projection, option, card, or effect must reject.
+    for (from, to) in [
+        ("123", "124"),
+        ("83", "82"),
+        ("40", "70"),
+        ("-40", "-70"),
+        ("元気+", "パラメータ+"),
+        ("立ち位置チェック", "楽観的"),
+        ("元気+19", "元気+15"),
+        ("元気増加無効2ターン", "元気増加無効3ターン"),
+    ] {
+        let mut bad = items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "tamper {from} -> {to}"
+        );
+    }
+}
