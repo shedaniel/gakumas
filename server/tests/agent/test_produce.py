@@ -5893,6 +5893,83 @@ def test_week15_live_nemuke_card_popup_and_ocr_icon_prefix_variant():
     assert produce.classify_produce_screen(real_event) == "event_choice"
 
 
+def test_week2_live_nemuke_merged_banner_card_popup_plans_tap_without_double_add():
+    """Regression (`20261223-110125` Run #7 Week 2 `授業` step 64): when the trouble-card
+    `眠気` reveal emits `button '眠気' state=dim` plus a single merged secondary banner
+    `button '眠気 レッスン中1回' state=secondary` (with no `primary` button), `dismiss_popup`
+    must anchor onto the detected banner button, pass `ProduceGuard`, and add `眠気` once
+    without double-adding on a subsequent frame of the same popup.
+    """
+    live_w2 = View(
+        [
+            El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="授業 三", state="secondary"),
+            El(kind="button", box=(0.7333, 0.0292, 0.2222, 0.0917), text="審查基准 300", state="secondary"),
+            El(kind="button", box=(0.3685, 0.6062, 0.263, 0.0271), text="眠気", state="dim"),
+            El(kind="button", box=(0.1, 0.6573, 0.7981, 0.0917), text="眠気 レッスン中1回", state="secondary"),
+            El(kind="text", box=(0.4481, 0.051, 0.1519, 0.0281), text="40/45"),
+            El(kind="text", box=(0.5111, 0.0833, 0.1, 0.0302), text="100"),
+            El(kind="text", box=(0.1074, 0.7625, 0.5611, 0.0271), text="そんな現場に当たらないのが一番"),
+            El(kind="text", box=(0.1056, 0.7917, 0.5741, 0.0281), text="ですけど、頼りにしてますからね。"),
+            El(kind="tile", box=(0.363, 0.4365, 0.2667, 0.1771), text="", tile_class="card"),
+        ],
+        ts=6710.0,
+    )
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="w2-nemuke-merged-banner", week=2, deck=["ステップの基本", "眠気"])
+    rep = produce.scout_scene(live_w2, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert "card_popup" in rep["screen_info"]["cues"]
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["card_popup"],
+        "acquired_card": "眠気",
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "眠気 レッスン中1回"
+    assert produce._anchored_tap(live_w2, rep["planned_tap"])
+    assert (
+        guard.check_tap(live_w2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
+        == "allow"
+    )
+    assert st.deck.count("眠気") == 2
+
+    # A second frame of the same popup must keep planning the tap without double-adding `眠気`.
+    live_w2_next = View(list(live_w2.elements), ts=6710.8)
+    rep_next = produce.scout_scene(live_w2_next, st, guard=guard)
+    assert rep_next["planned_tap"] is not None
+    assert rep_next["planned_tap"]["label"] == "眠気 レッスン中1回"
+    assert st.deck.count("眠気") == 2
+
+    # OCR 1-char icon prefix on the merged banner (`因眠気 レッスン中1回`).
+    live_w2_prefix = View(
+        [
+            El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="授業 三", state="secondary"),
+            El(kind="button", box=(0.7333, 0.0292, 0.2222, 0.0917), text="審查基准 300", state="secondary"),
+            El(kind="button", box=(0.3685, 0.6062, 0.263, 0.0271), text="眠気", state="dim"),
+            El(kind="button", box=(0.1, 0.6573, 0.7981, 0.0917), text="因眠気 レッスン中1回", state="secondary"),
+            El(kind="text", box=(0.4481, 0.051, 0.1519, 0.0281), text="40/45"),
+            El(kind="text", box=(0.5111, 0.0833, 0.1, 0.0302), text="100"),
+            El(kind="tile", box=(0.363, 0.4365, 0.2667, 0.1771), text="", tile_class="card"),
+        ],
+        ts=6711.0,
+    )
+    st_prefix = produce.ProduceState(run_id="w2-nemuke-merged-prefix", week=2, deck=["ステップの基本", "眠気"])
+    rep_prefix = produce.scout_scene(live_w2_prefix, st_prefix, guard=ProduceGuard())
+    assert rep_prefix["screen"] == "popup_reward"
+    assert rep_prefix["planned_tap"] is not None
+    assert rep_prefix["planned_tap"]["label"] == "因眠気 レッスン中1回"
+    assert produce._anchored_tap(live_w2_prefix, rep_prefix["planned_tap"])
+    assert (
+        ProduceGuard().check_tap(
+            live_w2_prefix,
+            rep_prefix["planned_tap"]["label"],
+            rep_prefix["planned_tap"]["reason"],
+        )["decision"]
+        == "allow"
+    )
+    assert st_prefix.deck.count("眠気") == 2
+
+
 def test_post_produce_ending_mv_60_empty_frames_waits_and_finishes_cleanly(tmp_path: Path, monkeypatch):
     """During the post-Final-Exam ending live concert MV (`state.post_produce=True`), 60+ empty OCR
     frames must wait cleanly using `UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES` (130) instead of

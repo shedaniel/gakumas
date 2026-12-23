@@ -5803,6 +5803,7 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                 and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル") for e in v.elements)):
             return conditions[0]
     labels = [_clean(report["parsed"].get(k) or "") for k in ("item", "acquired_card")]
+    card_label = _clean(report["parsed"].get("acquired_card") or "")
     if not primary and "card_popup" in cues and len(popup_tiles) == 1:
         markers = [e for e in v.elements if e.kind in ("text", "button") and e.state != "dim"
                    and _clean(e.text).startswith("レッスン中1回")]
@@ -5820,6 +5821,19 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
                                 and any(c in cues for c in ("card_popup", "pitem_popup")))) for name in labels)
                     ))):
                 return e
+        if not allow_dim and not primary and "card_popup" in cues and card_label:
+            for e in v.elements:
+                if e.kind not in ("button", "text") or e.state == "dim":
+                    continue
+                text = _clean(e.text)
+                if text.startswith(card_label) and len(text) > len(card_label):
+                    tail = text[len(card_label):]
+                elif len(text) > len(card_label) + 1 and text[1:].startswith(card_label):
+                    tail = text[len(card_label) + 1:]
+                else:
+                    continue
+                if e.kind == "button" or any(tok in tail for tok in ("レッスン中", "使用時", "消去")):
+                    return e
     # Split-line passive announcement fallback (e.g. `思考の基本を削除` + `しました`).
     els = sorted(
         (e for e in v.elements if e.kind in ("text", "button") and _clean(e.text)),
