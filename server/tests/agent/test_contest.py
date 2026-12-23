@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from gk.agent import contest
+from gk.agent.actions import Failed
+from gk.agent.scene import El, View
+
+
+def _season_ranking_view(*, with_rehearsal: bool = False, ts: float = 1.0) -> View:
+    """Exact OCR elements from the parked 2026-12-23 Contest シーズンランキング overlay."""
+    els = [
+        El("button", (0.0722, 0.4458, 0.3778, 0.1427), "144246", state="dim"),
+        El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+        El("text", (0.7981, 0.0208, 0.0778, 0.024), "5/5"),
+        El("text", (0.6148, 0.0865, 0.313, 0.0271), "2027/01/0804:598"),
+        El("text", (0.7185, 0.1156, 0.2222, 0.0521), "未参加"),
+        El("text", (0.7222, 0.2125, 0.1278, 0.0292), "410Pt"),
+        El("text", (0.4278, 0.3833, 0.1389, 0.025), "GRADE"),
+        El("text", (0.2019, 0.4396, 0.587, 0.0417), "シーズンランキング"),
+        El("text", (0.7796, 0.4427, 0.1148, 0.0271), "+110"),
+        El("text", (0.2167, 0.4771, 0.563, 0.026), "2026/12/06 11:00 ~ 2026/12/22 05:00"),
+        El("text", (0.4093, 0.5198, 0.2648, 0.0719), "849"),
+        El("text", (0.0981, 0.649, 0.2111, 0.0406), "13575"),
+        El("text", (0.4019, 0.7042, 0.0796, 0.0229), "600"),
+        El("text", (0.6167, 0.7031, 0.0778, 0.024), "950"),
+        El("text", (0.0963, 0.8021, 0.2148, 0.0396), "90870"),
+    ]
+    if with_rehearsal:
+        els.append(El("button", (0.52, 0.40, 0.18, 0.04), "リハーサル"))
+    return View(els, ts)
+
+
+def _contest_ready_view(ts: float = 10.0) -> View:
+    return View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("text", (0.7981, 0.0208, 0.0778, 0.024), "5/5"),
+            El("text", (0.20, 0.23, 0.12, 0.025), "GRADE"),
+            El("text", (0.56, 0.21, 0.16, 0.025), "維持ライン"),
+            El("button", (0.52, 0.40, 0.18, 0.04), "リハーサル"),
+            El("button", (0.72, 0.40, 0.20, 0.04), "ユニット編成"),
+            El("button", (0.0722, 0.4458, 0.3778, 0.1427), "144246"),
+            El("button", (0.0722, 0.60, 0.3778, 0.1427), "135750"),
+            El("button", (0.0722, 0.76, 0.3778, 0.1427), "90870"),
+        ],
+        ts,
+    )
+
+
+class FakeRun:
+    def __init__(self, scenes: list[View], *, home_view: View | None = None):
+        self.scenes = list(scenes)
+        self.home_view = home_view
+        self.home_calls = 0
+        self.taps: list[tuple[str, tuple[float, float], str]] = []
+        self.closed_dialogs: list[str] = []
+        self.tapped_at = 0.0
+
+    async def scene(self, want=lambda v: True, what: str = "the screen", timeout: float = 12.0) -> View:
+        while self.scenes:
+            v = self.scenes.pop(0)
+            if want(v):
+                return v
+        raise Failed(f"waited {timeout:.0f} s for {what}, ran out of scenes")
+
+    async def home(self) -> View:
+        self.home_calls += 1
+        assert self.home_view is not None
+        return self.home_view
+
+    async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+        self.taps.append((el.text, point or el.centre, why))
+        self.tapped_at += 1.0
+
+    async def close_dialog(self, v: View) -> bool:
+        d = v.dialog
+        if not d:
+            return False
+        buttons = [b for b in v.dialog_buttons() if b.state != "dim"]
+        close = next((b for b in buttons if b.text in ("閉じる", "OK")), None)
+        if not close:
+            raise Failed(f"dialog 「{d.text}」 has no 閉じる, OK or キャンセル")
+        self.closed_dialogs.append(f"{d.text}:{close.text}")
+        await self.tap(close, f"close 「{d.text}」")
+        return True
+
+
+def test_season_ranking_overlay_blocks_on_contest_even_if_rehearsal_bleeds_through():
+    v = _season_ranking_view(with_rehearsal=True)
+    banner = contest.season_ranking_banner(v)
+    assert banner is not None
+    assert banner.text == "シーズンランキング"
+    assert contest.has_contest_overlay(v)
+    assert not contest.on_contest(v)
+
+    ready = _contest_ready_view()
+    assert not contest.has_contest_overlay(ready)
+    assert contest.on_contest(ready)
+
+
+def test_open_contest_starts_on_season_ranking_and_dismisses_followup_popups():
+    season_v = _season_ranking_view(ts=1.0)
+    reward_dialog = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("dialog", (0.08, 0.28, 0.84, 0.42), "報酬獲得"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "シーズンランキング報酬を獲得しました"),
+            El("button", (0.35, 0.62, 0.30, 0.06), "閉じる"),
+        ],
+        ts=2.0,
+    )
+    grade_popup = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("text", (0.30, 0.35, 0.40, 0.05), "新シーズン"),
+            El("button", (0.35, 0.82, 0.30, 0.06), "次へ"),
+        ],
+        ts=3.0,
+    )
+    ready_v = _contest_ready_view(ts=4.0)
+
+    r = FakeRun([season_v, reward_dialog, grade_popup, ready_v])
+    out = asyncio.run(contest.open_contest(r))
+
+    assert out is ready_v
+    assert r.home_calls == 0
+    assert [t[0] for t in r.taps] == ["シーズンランキング", "閉じる", "次へ"]
+    expected_banner = contest.season_ranking_banner(season_v)
+    assert expected_banner is not None
+    assert r.taps[0][1] == expected_banner.centre
+    assert r.closed_dialogs == ["報酬獲得:閉じる"]
+
+
+def test_open_contest_from_home_dismisses_season_ranking_after_entry():
+    home_v = View(
+        [
+            El("text", (0.10, 0.70, 0.20, 0.04), "プロデュース"),
+            El("text", (0.10, 0.50, 0.20, 0.04), "ミッション"),
+            El("button", (0.50, 0.90, 0.15, 0.06), "コンテスト"),
+        ],
+        ts=1.0,
+    )
+    tab_v = View(
+        [
+            El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト"),
+        ],
+        ts=2.0,
+    )
+    loading_v = View([El("text", (0.30, 0.50, 0.40, 0.04), "LOADING")], ts=3.0)
+    season_v = _season_ranking_view(ts=4.0)
+    ready_v = _contest_ready_view(ts=5.0)
+
+    r = FakeRun([home_v, tab_v, loading_v, season_v, ready_v], home_view=home_v)
+    out = asyncio.run(contest.open_contest(r))
+
+    assert out is ready_v
+    assert r.home_calls == 1
+    assert [t[0] for t in r.taps] == ["コンテスト", "コンテスト", "シーズンランキング"]
+
+
+def test_safety_guards_do_not_misclassify_battle_or_spend_prompts():
+    battle_result = View(
+        [
+            El("text", (0.40, 0.01, 0.20, 0.08), "WIN"),
+            El("button", (0.35, 0.85, 0.30, 0.06), "次へ"),
+        ],
+        ts=1.0,
+    )
+    assert contest.in_battle(battle_result)
+    assert not contest.has_contest_overlay(battle_result)
+    assert contest._contest_ready(battle_result)
+
+    spend_prompt = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "ジュエルを消費して挑戦回数を回復しますか"),
+            El("button", (0.55, 0.62, 0.30, 0.06), "OK"),
+        ],
+        ts=2.0,
+    )
+    assert contest._overlay_dismiss_button(spend_prompt) is None
+    assert not contest.has_contest_overlay(spend_prompt)
+
+
+def test_dialog_with_next_button_advances_when_safe_and_blocks_on_cancel():
+    safe_dialog = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("dialog", (0.08, 0.28, 0.84, 0.42), "シーズン切り替え"),
+            El("button", (0.35, 0.62, 0.30, 0.06), "次へ"),
+        ],
+        ts=1.0,
+    )
+    ready_v = _contest_ready_view(ts=2.0)
+    r = FakeRun([safe_dialog, ready_v])
+    out = asyncio.run(contest.open_contest(r))
+    assert out is ready_v
+    assert [t[0] for t in r.taps] == ["次へ"]
+
+    risky_dialog = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("dialog", (0.08, 0.28, 0.84, 0.42), "確認"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "ジュエルを消費します"),
+            El("button", (0.55, 0.62, 0.30, 0.06), "次へ"),
+        ],
+        ts=1.0,
+    )
+    r2 = FakeRun([risky_dialog])
+    with pytest.raises(Failed):
+        asyncio.run(contest.open_contest(r2))

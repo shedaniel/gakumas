@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
-from gk.agent.scene import El, View, norm
+from gk.agent.scene import El, View, like, norm
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -28,10 +28,116 @@ POWER = re.compile(r"(?<!\d)(\d{5,7})(?!\d)")  # 総合力合計; OCR sometimes 
 ATTEMPTS = re.compile(r"(\d)\s*[/1lI|｜]\s*5$")  # "3/5"; OCR often reads the slash as 1 (".315")
 GAIN = re.compile(r"^\+\s*(\d+)\s*[Pp]t$")
 SPEED_UP = El("icon", (0.42, 0.04, 0.16, 0.03), "TAP")  # the top edge, clear of every button: speeds animations up
+SEASON_OVERLAY_BANNERS = (
+    "シーズンランキング",
+    "シーズン結果",
+    "新シーズン",
+    "グレード昇格",
+    "グレード降格",
+    "グレード維持",
+    "GRADEUP",
+    "GRADEDOWN",
+)
+TAP_TO_CONTINUE_PROMPTS = ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT", "画面をタップ")
+SEASON_CONTEXT_CUES = ("シーズン", "グレード", "GRADE", "ランキング", "報酬")
+FORBIDDEN_OVERLAY_CUES = (
+    "購入",
+    "消費",
+    "課金",
+    "ガシャ",
+    "交換する",
+    "リタイア",
+    "削除",
+    "売却",
+    "リセット",
+    "初期化",
+    "あきらめる",
+    "諦める",
+)
 
 
 def exact(v: View, word: str, kinds=("button", "text")) -> El | None:
     return next((e for e in v.elements if e.kind in kinds and norm(e.text) == norm(word)), None)
+
+
+def _has_forbidden_overlay_cue(v: View) -> bool:
+    joined = " ".join(norm(e.text) for e in v.elements if e.text)
+    return any(cue in joined for cue in FORBIDDEN_OVERLAY_CUES)
+
+
+def season_ranking_banner(v: View) -> El | None:
+    """The tap-anywhere banner on Contest season-end / grade-transition overlays (e.g. シーズンランキング)."""
+    for e in v.elements:
+        if e.kind not in ("text", "button") or not e.text:
+            continue
+        t = norm(e.text)
+        tu = t.upper()
+        if like(t, "シーズンランキング") or any(b in tu for b in SEASON_OVERLAY_BANNERS):
+            return e
+    return None
+
+
+def _tap_to_continue_prompt(v: View) -> El | None:
+    if _has_forbidden_overlay_cue(v):
+        return None
+    for e in v.elements:
+        if e.kind not in ("text", "button") or not e.text:
+            continue
+        tu = norm(e.text).upper()
+        if any(p in tu for p in TAP_TO_CONTINUE_PROMPTS):
+            return e
+    return None
+
+
+def _is_battle_screen_cue(v: View) -> bool:
+    return bool(
+        skip_label(v)
+        or any(norm(e.text).upper() in ("WIN", "LOSE") for e in v.elements)
+        or v.find("ファン数")
+        or any("対戦開始" in norm(e.text) for e in v.elements)
+    )
+
+
+def _overlay_dismiss_button(v: View) -> El | None:
+    """A safe dismiss button (`閉じる`, `OK`, or season-popup `次へ`) on a non-dialog contest overlay."""
+    if _has_forbidden_overlay_cue(v):
+        return None
+    buttons = [b for b in v.all("button") if b.state != "dim"]
+    if close := next((b for b in buttons if like(b.text, "閉じる")), None):
+        return close
+    has_cancel = any(like(b.text, "キャンセル") or like(b.text, "いいえ") for b in buttons)
+    if has_cancel:
+        return None
+    if ok := next((b for b in buttons if norm(b.text).upper() == "OK"), None):
+        return ok
+    if not _is_battle_screen_cue(v):
+        joined = " ".join(norm(e.text).upper() for e in v.elements if e.text)
+        if any(cue in joined for cue in SEASON_CONTEXT_CUES):
+            if nxt := next((b for b in buttons if norm(b.text) == "次へ"), None):
+                return nxt
+    return None
+
+
+def has_contest_overlay(v: View) -> bool:
+    return bool(
+        v.dialog
+        or season_ranking_banner(v)
+        or _tap_to_continue_prompt(v)
+        or _overlay_dismiss_button(v)
+    )
+
+
+def _on_contest_overlay(v: View) -> bool:
+    """Whether `v` is a season-ranking / transition overlay already on the Contest screen."""
+    if season_ranking_banner(v):
+        return True
+    return "コンテスト" in norm(v.title) and has_contest_overlay(v)
+
+
+def _contest_ready(v: View) -> bool:
+    if has_contest_overlay(v):
+        return False
+    return on_contest(v) or in_battle(v) or bool(v.find("リハーサル"))
 
 
 def power(e: El) -> int:
@@ -44,7 +150,7 @@ def opponents(v: View) -> list[El]:
 
 
 def on_contest(v: View) -> bool:
-    return len(opponents(v)) == 3 and bool(v.find("リハーサル"))
+    return not has_contest_overlay(v) and len(opponents(v)) == 3 and bool(v.find("リハーサル"))
 
 
 def attempts(v: View) -> int | None:
@@ -53,10 +159,68 @@ def attempts(v: View) -> int | None:
     return int(m.group(1)) if m else None
 
 
+async def _dismiss_contest_overlay(r: Run, v: View) -> bool:
+    from gk.agent.actions import Failed
+
+    if v.dialog:
+        try:
+            if await r.close_dialog(v):
+                return True
+        except Failed:
+            buttons = [b for b in v.dialog_buttons() if b.state != "dim"]
+            has_cancel = any(like(b.text, "キャンセル") or like(b.text, "いいえ") for b in buttons)
+            nxt = next((b for b in buttons if norm(b.text) == "次へ"), None)
+            if nxt and not has_cancel and not _has_forbidden_overlay_cue(v):
+                await r.tap(nxt, f"advance dialog 「{v.dialog.text}」")
+                return True
+            raise
+    if btn := _overlay_dismiss_button(v):
+        await r.tap(btn, f"dismiss contest overlay ({btn.text})")
+        return True
+    if banner := season_ranking_banner(v):
+        await r.tap(banner, f"dismiss {banner.text} overlay")
+        return True
+    if prompt := _tap_to_continue_prompt(v):
+        await r.tap(prompt, f"dismiss contest overlay ({prompt.text})")
+        return True
+    return False
+
+
+async def _wait_contest_screen(r: Run, first: View | None = None, timeout: float = 30.0) -> View:
+    from gk.agent.actions import Failed
+
+    deadline = time.time() + timeout
+    dismissals = 0
+    max_dismissals = 8
+    v = first
+    while True:
+        if v is None:
+            left = deadline - time.time()
+            if left <= 0:
+                raise Failed(f"waited {timeout:.0f} s for the contest screen")
+            v = await r.scene(
+                lambda s: _contest_ready(s) or has_contest_overlay(s),
+                "the contest screen",
+                timeout=left,
+            )
+        if _contest_ready(v):
+            return v
+        if has_contest_overlay(v):
+            if dismissals >= max_dismissals:
+                raise Failed(f"contest overlay did not clear after {dismissals} taps ({v.name})")
+            if await _dismiss_contest_overlay(r, v):
+                dismissals += 1
+                v = None
+                continue
+        v = None
+
+
 async def open_contest(r: Run) -> View:
     v = await r.scene()
-    if on_contest(v) or in_battle(v) or v.find("リハーサル"):
+    if _contest_ready(v):
         return v
+    if _on_contest_overlay(v):
+        return await _wait_contest_screen(r, first=v, timeout=30.0)
     v = await r.home()
     tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
     if not tab:
@@ -67,9 +231,9 @@ async def open_contest(r: Run) -> View:
                                      for e in v.elements), "the コンテスト tab")
     button = next(e for e in v.elements if norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8)
     await r.tap(button, "open the contest")
-    # A battle cut off (by the daily reset, say) resumes here instead of the contest screen.
-    return await r.scene(lambda v: on_contest(v) or in_battle(v) or bool(v.find("リハーサル")),
-                         "the contest screen", timeout=30)
+    # A battle cut off (by the daily reset, say) resumes here instead of the contest screen;
+    # at season rollover, a シーズンランキング reward overlay and transition popups appear first.
+    return await _wait_contest_screen(r, timeout=30.0)
 
 
 async def fight(r: Run, rank: int) -> str:
