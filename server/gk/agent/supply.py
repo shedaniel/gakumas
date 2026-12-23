@@ -2,7 +2,6 @@
 from functools import lru_cache
 from pathlib import Path
 import re
-import unicodedata
 
 import cv2
 import numpy as np
@@ -14,8 +13,7 @@ from gk.agent.scene import El, View, fix_ocr, norm
 def supply_screen(v: View, cue: str) -> bool:
     texts = [norm(e.text) for e in v.elements if e.text]
     return (cue in ("活動支給", "差し入れ") and texts.count(cue) == 1 and not v.dialog
-            and any(re.search(r"(?:^|\D)\d{1,2}/\d{1,2}(?:\D|$)", unicodedata.normalize("NFKC", fix_ocr(e.text)))
-                    for e in v.elements if e.text)
+            and any(re.search(r"(?:^|\D)\d{1,2}\s*/\s*\d{1,2}(?:\D|$)", t) for t in texts)
             and any("審査基準" in ocr_norm.fold_jp_ocr(t) for t in texts)
             and not any(e.state == "primary" or e.tile_class == "card" for e in v.elements)
             and not any(w in t for w in ("選択", "選ん", "決定", "受け取", "キャンセル", "獲得", "確認",
@@ -46,7 +44,7 @@ def chest(frame: np.ndarray, v: View, cue: str) -> El | None:
             template = cv2.resize(ref, None, fx=scale, fy=scale)
             _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(f, template, cv2.TM_CCOEFF_NORMED))
             th, tw = template.shape
-            if score >= .60 and y/h > header.box[1]+header.box[3] and (not best or score > best[0]):
+            if score >= .55 and y/h > header.box[1]+header.box[3] and (not best or score > best[0]):
                 best = score, El("icon", (x/w, y/h, tw/w, th/h), "支給ボックス")
     return best[1] if best else None
 

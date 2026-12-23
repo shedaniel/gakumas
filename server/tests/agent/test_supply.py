@@ -45,6 +45,33 @@ def test_title_without_chest_cannot_advance_or_accept_an_overlay():
         assert not supply.chest(f, View(v.elements+[el], 2), "活動支給")
 
 
+def test_spaced_stamina_ocr_still_detects_supply_chest():
+    v = View([
+        El("button", (.7333, .0, .2222, .126), "審査基準 950", "secondary"),
+        El("text", (.0963, .0281, .1204, .0208), "活動支給"),
+        El("text", (.4537, .0396, .1574, .0281), "27 /45"),
+        El("text", (.5074, .0719, .1019, .0312), "280"),
+    ], 1)
+    assert supply.supply_screen(v, "活動支給")
+    f = np.zeros((960, 540, 3), np.uint8)
+    assert supply.chest(f, v, "活動支給") is None
+    gold = cv2.imread(str(Path(supply.__file__).parent / "refs/rewards/supply-gold.png"))
+    f[508:588, 221:317] = gold
+    box = supply.chest(f, v, "活動支給")
+    assert box is not None
+    assert box.text == "支給ボックス"
+    assert box.centre == pytest.approx(((221 + 48) / 540, (508 + 40) / 960))
+    r = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f))
+    guard = produce.ProduceGuard()
+    report = asyncio.run(produce._scout_live_scene(r, v, produce.ProduceState(run_id="test"), 1, guard))
+    assert report["screen"] == "popup_reward"
+    assert report["planned_tap"]["label"] == "支給ボックス"
+    assert report["planned_tap"]["point"] == list(box.centre)
+    assert produce._anchored_tap(v, report["planned_tap"])
+    verdict = guard.check_tap(v, report["planned_tap"]["label"], report["planned_tap"]["reason"])
+    assert verdict["decision"] == "allow"
+
+
 def test_drink_titles_and_effects_use_ocr_norm():
     title_coffee = El("text", (0.30, 0.66, 0.35, 0.03), "アイスコー")
     title_alias = El("text", (0.30, 0.66, 0.35, 0.03), "アイスコーヒ一")
