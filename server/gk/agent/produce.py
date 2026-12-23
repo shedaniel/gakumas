@@ -6370,10 +6370,17 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
     name = resolve.rules_canonical("card", str(best.get("target") or ""))
     if not name or name not in state.deck:
         return None
+    base_name = name.removesuffix("+")
+    def _matches_card_name(text: str) -> bool:
+        return (
+            resolve.rules_canonical("card", text) in (name, base_name)
+            or _matches_banner_title(text, name)
+            or _matches_banner_title(text, base_name)
+        )
     reveal_tiles = [
         t for t in v.all("tile")
         if t.tile_class == "card" and 0.30 <= t.centre[0] <= 0.70 and 0.35 <= t.centre[1] <= 0.65
-        and t.box[2] >= 0.22 and resolve.rules_canonical("card", t.text) in (name, name.removesuffix("+"))
+        and t.box[2] >= 0.22 and (not _clean(t.text) or _matches_card_name(t.text))
     ]
     if len(reveal_tiles) != 1:
         return None
@@ -6381,7 +6388,7 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
     banners = [
         e for e in v.all("button")
         if e.box[2] >= 0.45 and 0.55 <= e.centre[1] <= 0.75
-        and resolve.rules_canonical("card", e.text) in (name, name.removesuffix("+"))
+        and _matches_card_name(e.text)
     ]
     if not banners:
         tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
@@ -6389,7 +6396,7 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
             e for e in v.all("text")
             if e.box[1] > tile_bottom + 0.015 and 0.62 <= e.centre[1] <= 0.75
             and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
-            and resolve.rules_canonical("card", e.text) in (name, name.removesuffix("+"))
+            and _matches_card_name(e.text)
         ]
     if (len(banners) != 1
             or any(e != banners[0] and e.state == "primary" for e in v.all("button"))):
@@ -13984,7 +13991,7 @@ async def produce_play(r: Run) -> str:
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: training menu verification failed ({exc})"
         elif campaign_id and opening == "consult":
-            exchange_btn = first_view.find("交換する")
+            exchange_btn = first_view.find("交換する", kinds=("button",))
             if exchange_btn is None or exchange_btn.state == "dim":
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)

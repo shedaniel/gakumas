@@ -4545,3 +4545,174 @@ def test_card_pick_drink_reveal_garbled_effect_w16_step606(tmp_path):
     out = asyncio.run(p.produce_play(r))
     assert "reached max_steps=1" in out
     assert [t[0] for t in r.taps] == ["初星ホエイプロテイン"]
+
+
+def test_consult_acquired_card_reveal_blank_tile_and_icon_prefix_w8_step7(tmp_path):
+    """Exact Run #5 W8 `相談` step 7 (`ファンシーチャーム+`, `640 -> 530 P`):
+    Post-purchase card-acquired overlay over `相談` with `X終了` dimmed, `交換する` degraded to `text`,
+    centered large card reveal tile having blank OCR (`text=''`), and wide primary banner
+    (`ファンシーチャーム+` in step 7, `+ ファンシーチャーム+` in steps 4-6).
+    Must be recognized by `_consult_purchase_receipt`, allowed by `ProduceGuard`,
+    and recovered cleanly via `resume_campaign`.
+    """
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _step_7_view(ts: float = 1797999606.1736352, *, banner_text: str = "ファンシーチャーム+") -> p.View:
+        return p.View(
+            [
+                _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "P 110", (0.0833, 0.4823, 0.1463, 0.026), "dim"),
+                _el("icon", "SALE", (0.1315, 0.5552, 0.087, 0.0792)),
+                _el("button", "50 3", (0.0815, 0.6271, 0.1926, 0.025), "dim"),
+                _el("button", banner_text, (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("button", "X終了", (0.7852, 0.8167, 0.2148, 0.0625), "dim"),
+                _el("button", "+", (0.7185, 0.9167, 0.1111, 0.0625), "dim"),
+                _el("text", "43/45", (0.4519, 0.0385, 0.1481, 0.0312)),
+                _el("text", "530", (0.5093, 0.0719, 0.1, 0.0312)),
+                _el("text", "ファンシーチャーム+", (0.287, 0.1365, 0.3815, 0.0271)),
+                _el("text", "好印象+5", (0.413, 0.174, 0.1593, 0.025)),
+                _el("text", "以降、", (0.313, 0.2021, 0.1278, 0.026)),
+                _el("text", "M", (0.4704, 0.2073, 0.0407, 0.0156)),
+                _el("text", "メンタルスキルカード使", (0.5074, 0.2031, 0.3833, 0.024)),
+                _el("text", "用時、", (0.2796, 0.2281, 0.0963, 0.0302)),
+                _el("text", "好印象+1", (0.4444, 0.2292, 0.1648, 0.0281)),
+                _el("text", "カスタマイズ確認", (0.0741, 0.2667, 0.1944, 0.024)),
+                _el("text", "重複不可レッスン中1回", (0.2815, 0.2583, 0.3741, 0.025)),
+                _el("text", "SALE", (0.1389, 0.4688, 0.0759, 0.0177)),
+                _el("text", "100", (0.8, 0.4844, 0.0704, 0.0198)),
+                _el("text", "ファンシーチャーム+", (0.3685, 0.6083, 0.2685, 0.025)),
+                _el("text", "75", (0.8148, 0.6292, 0.0444, 0.0208)),
+                _el("text", "に", (0.1926, 0.7094, 0.0537, 0.0302)),
+                _el("text", "好印象+5", (0.2426, 0.7115, 0.1611, 0.0281)),
+                _el("text", "以降、", (0.1407, 0.7396, 0.1611, 0.0281)),
+                _el("text", "Mメンタルスキルカード使用", (0.2815, 0.7406, 0.4741, 0.026)),
+                _el("text", "時、", (0.113, 0.7677, 0.0759, 0.0281)),
+                _el("text", "好印象+1", (0.1833, 0.7688, 0.2185, 0.025)),
+                _el("text", "重複不可レッスン中1回", (0.1167, 0.799, 0.3722, 0.024)),
+                _el("text", "リフレッシュ", (0.0278, 0.8323, 0.2426, 0.0312)),
+                _el("text", "交換する", (0.4426, 0.8313, 0.1722, 0.0323)),
+                _el("tile", "ファンシーチャーム", (0.0667, 0.1385, 0.2037, 0.1146), tile_class="card"),
+                _el("tile", "", (0.363, 0.4344, 0.2759, 0.174), tile_class="card"),
+                _el("tile", "気合十分！", (0.7333, 0.3771, 0.1778, 0.099), tile_class="card"),
+                _el("tile", "本番前夜", (0.0907, 0.376, 0.1759, 0.099), tile_class="card"),
+                _el("tile", "烏龍茶", (0.0907, 0.5219, 0.1685, 0.0979), tile_class="drink"),
+                _el("tile", "パワフル漢方ドリンク", (0.7296, 0.5219, 0.1815, 0.099), tile_class="drink"),
+            ],
+            ts=ts,
+        )
+
+    confirm_history = [
+        {
+            "week": 8,
+            "ts": 1797999600.0204332,
+            "screen": "consult",
+            "p_points": 640,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_exchange",
+                    "item_kind": "buy_card",
+                    "target": "ファンシーチャーム+",
+                    "slot": [6, 4],
+                    "price": 110,
+                }
+            },
+            "planned_tap": {"label": "交換", "point": [0.65, 0.65], "reason": "confirm 相談 P-point exchange (ファンシーチャーム+)"},
+        }
+    ]
+    guard = ProduceGuard()
+
+    # 1. Both exact step 7 (`ファンシーチャーム+`) and steps 4-6 (`+ ファンシーチャーム+`) dismiss cleanly.
+    for banner_text in ("ファンシーチャーム+", "+ ファンシーチャーム+"):
+        v = _step_7_view(banner_text=banner_text)
+        st = p.ProduceState(
+            run_id="w8-step7-fancy-charm",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=8,
+            p_points=530,
+            deck=["笑顔の基本", "ファンシーチャーム+"],
+            history=deepcopy(confirm_history),
+        )
+        rep = p.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "ファンシーチャーム+",
+        }
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == banner_text
+        assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+        assert st.deck.count("ファンシーチャーム+") == 1
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Negative safety checks: active primary `交換する` or mismatched non-empty center tile must reject.
+    st_neg = p.ProduceState(
+        run_id="w8-step7-neg",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=8,
+        p_points=530,
+        deck=["笑顔の基本", "ファンシーチャーム+"],
+        history=deepcopy(confirm_history),
+    )
+    active_confirm = _step_7_view()
+    active_confirm = p.View(
+        [*active_confirm.elements, _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), "primary")],
+        ts=active_confirm.ts,
+    )
+    assert p._consult_purchase_receipt(active_confirm, st_neg) is None
+
+    wrong_tile = _step_7_view()
+    center_tile = next(t for t in wrong_tile.all("tile") if t.tile_class == "card" and t.box[2] >= 0.22)
+    center_tile.text = "本番前夜"
+    assert p._consult_purchase_receipt(wrong_tile, st_neg) is None
+
+    # 3. Self-contained `resume_campaign` replay onto parked step 7 (`交換する` is `text`, not `button`).
+    syn_root = tmp_path / "w8_step7_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261223-041923-初-legend-葛城リーリヤ_白線_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        stamina=43,
+        max_stamina=45,
+        p_points=530,
+        stats={"vo": 350, "da": 420, "vi": 680},
+        deck=["笑顔の基本", "ファンシーチャーム+"],
+        drinks=["烏龍茶"],
+        history=deepcopy(confirm_history),
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1797999000.0,
+        updated_at=1797999607.0,
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [
+            _step_7_view(ts=1797999610.0),
+            _step_7_view(ts=1797999612.0),
+        ],
+        args={
+            "idol": "",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["ファンシーチャーム+"]
+
