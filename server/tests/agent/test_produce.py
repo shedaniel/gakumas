@@ -17344,3 +17344,174 @@ def test_training_exit_confirm_resume_no_await_transition_and_ppoints_recovery(t
     assert produce._recovered_truncated_training_ppoints(st_check, 75) is False
     st_check.tokubetsu_customize_count = 1
     assert produce._recovered_truncated_training_ppoints(st_check, 50) is False
+
+
+def test_training_grid_resume_ignores_shortfall_badge_and_recovers_p_points(
+    tmp_path: Path,
+):
+    """Run #8 Week 9 regression: `5Pポイント不足` on an unaffordable card tile must not
+    override the top HUD balance `50`, and resuming on the 特別指導 grid with stale
+    `p_points=5` (after `cancel_exit_confirm` and zero debits) must recover `budget=50`
+    inside `_restore_training_menu` and plan a guarded card selection or scored exit."""
+
+    def _live_training_grid(ts: float) -> View:
+        return View(
+            ts=ts,
+            size=(540, 960),
+            elements=[
+                _el("button", "特別指導", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+                _el("button", "審査基準 300", 0.7333, 0.0187, 0.2222, 0.0917, state="secondary"),
+                _el("button", "50", 0.3889, 0.0729, 0.2222, 0.0333, state="dim"),
+                _el("text", "29/45", 0.4574, 0.0417, 0.1389, 0.026),
+                _el("text", "カスタマイズするスキルカードを1つ選んでください", 0.1074, 0.2917, 0.787, 0.0208),
+                _el("text", "5Pポイント不足", 0.2926, 0.6219, 0.1815, 0.0208),
+                _el("text", "カスタマイズ可能スキルカードあと2枚", 0.2444, 0.7833, 0.5148, 0.0208),
+                _el("button", "カスタマイズ", 0.3222, 0.8167, 0.3556, 0.0625, state="dim"),
+                _el("button", "×終了", 0.7852, 0.8167, 0.2148, 0.0625, state="secondary"),
+                _el("tile", "深呼吸+", 0.7333, 0.6208, 0.2, 0.1125),
+                _el("tile", "バズワード+", 0.2889, 0.6219, 0.2, 0.1125),
+            ],
+        )
+
+    v0 = _live_training_grid(1798041426.0)
+    assert produce.parse_week_status(v0).p_points == 50
+    cs0 = produce.parse_consult_screen(v0)
+    assert cs0.is_tokubetsu_shido is True
+    assert cs0.p_points == 50
+
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    run_id = "20261223-155411-初-legend-葛城リーリヤ_Agitato_"
+    deck = [
+        "スポットライト+", "ステップの基本", "視線の基本+", "思考の基本", "タイミングの基本+",
+        "眠気", "無自覚チャーム", "シュプレヒコール+", "バズワード+", "深呼吸",
+        "魅惑の視線+", "軽い足取り+", "楽観的", "ひと呼吸+", "眠気",
+        "軽い足取り", "なりきりデビル+", "深呼吸+", "意地+", "スリリング",
+    ]
+    prior_events = [
+        {
+            "ts": 1798039850.0,
+            "step": 270,
+            "screen": "week_schedule",
+            "week": 9,
+            "stamina": 29,
+            "max_stamina": 45,
+            "p_points": 50,
+            "stats": {"vo": 684, "da": 502, "vi": 593},
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.7, 0.8], "reason": "enter 特別指導"},
+        },
+        {
+            "ts": 1798041255.8,
+            "step": 1,
+            "screen": "consult",
+            "week": 9,
+            "stamina": 29,
+            "max_stamina": 45,
+            "p_points": 5,
+            "stats": {"vo": 684, "da": 502, "vi": 593},
+            "dry_run": False,
+            "recommendation": {
+                "best": {"kind": "cancel_exit_confirm", "reason": "cancel premature 特別指導 exit confirmation"},
+                "options": [],
+            },
+            "planned_tap": {
+                "label": "×キャンセル",
+                "point": [0.3037, 0.90625],
+                "reason": "cancel premature 特別指導 exit confirmation",
+            },
+        },
+    ]
+    (runs_dir / f"{run_id}.jsonl").write_text(
+        "\n".join(json.dumps(ev, ensure_ascii=False) for ev in prior_events) + "\n"
+    )
+    (runs_dir / f"{run_id}.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": "葛城リーリヤ【Agitato】",
+                "plan": "センス",
+                "known_plan": "センス",
+                "specialty": "好調",
+                "family": "parameter_buff",
+                "dry_run": False,
+                "status": "stopped",
+                "started_at": 1798041251.5,
+                "updated_at": 1798041260.6,
+                "week": 9,
+                "total_weeks": 18,
+                "midterm_week": 10,
+                "weeks_remaining": 9,
+                "weeks_to_exam": 1,
+                "stamina": 29,
+                "max_stamina": 45,
+                "p_points": 5,
+                "stats": {"vo": 684, "da": 502, "vi": 593},
+                "deck": deck,
+                "items": ["天性の才能"],
+                "drinks": ["初星ホエイプロテイン"],
+                "custom_cards": {},
+                "custom_card_slots": {},
+                "custom_receipts": {},
+                "tokubetsu_customize_count": 0,
+                "consult_upgrade_count": 1,
+                "consult_delete_count": 1,
+                "campaign_origin": run_id,
+                "history": prior_events,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    class _FakeRun:
+        def __init__(self):
+            self.args = {
+                "resume_campaign": run_id,
+                "dry_run": "0",
+                "max_steps": "1",
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": "葛城リーリヤ【Agitato】",
+                "think": "0.25",
+            }
+            self.taps: list[tuple[object, object, dict]] = []
+            self.steps: list[str] = []
+            self._idx = 0
+            self.service = type("Svc", (), {"cfg": type("Cfg", (), {"data": tmp_path})()})()
+
+        async def scene(self, pred=None, what="", timeout=10):
+            for _ in range(10):
+                v = _live_training_grid(1798041426.0 + self._idx)
+                self._idx += 1
+                if pred is None or pred(v):
+                    return v
+            raise AssertionError(f"no scene matched {what}")
+
+        async def tap(self, x, y=None, **kw):
+            self.taps.append((x, y, kw))
+
+        async def sleep(self, _sec):
+            pass
+
+        async def step(self, msg):
+            self.steps.append(msg)
+
+    fake_run = _FakeRun()
+    outcome = asyncio.run(produce.produce_play(fake_run))
+    assert outcome.startswith("reached max_steps=1")
+    assert len(fake_run.taps) == 1
+    tapped_el, _, _ = fake_run.taps[0]
+    assert isinstance(tapped_el, El)
+    assert tapped_el.text in ("深呼吸+", "×終了")
+
+    new_jsonls = [p for p in runs_dir.glob("*.jsonl") if p.name != f"{run_id}.jsonl"]
+    assert len(new_jsonls) == 1
+    ev1 = json.loads(new_jsonls[0].read_text().splitlines()[0])
+    assert ev1["p_points"] == 50
+    assert ev1["training"]["budget"] == 50
+    assert ev1["recommendation"]["best"]["kind"] in ("select_custom_card", "exit")
+    st_saved = json.loads(new_jsonls[0].with_suffix(".json").read_text())
+    assert any(a.get("decision") == "allow" and a.get("label") == tapped_el.text for a in st_saved["guard_audit"])

@@ -4544,3 +4544,24 @@ fn parse_week_status_does_not_assign_vi_stat_to_da_column() {
     assert_eq!(ws_c.stats.da, None);
     assert_eq!(ws_c.stats.vi, Some(1971));
 }
+
+#[test]
+fn parse_consult_shop_ignores_shortfall_ppoints_badge_on_training_grid() {
+    // Regression for Run #8 Week 9 特別指導: `5Pポイント不足` on an unaffordable card tile must
+    // not hijack P-point parsing ahead of the top-center HUD balance `50`.
+    let items = vec![
+        el_state("button", "特別指導", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "50", 0.3889, 0.0729, 0.2222, 0.0333, "dim"),
+        el("text", "29/45", 0.4574, 0.0417, 0.1389, 0.026),
+        el("text", "カスタマイズするスキルカードを1つ選んでください", 0.1074, 0.2917, 0.787, 0.0208),
+        el("text", "5Pポイント不足", 0.2926, 0.6219, 0.1815, 0.0208),
+        el_state("button", "カスタマイズ", 0.3222, 0.8167, 0.3556, 0.0625, "dim"),
+        el_state("button", "×終了", 0.7852, 0.8167, 0.2148, 0.0625, "secondary"),
+    ];
+    let ws = parse_week_status(&items, 18, 10);
+    assert_eq!(ws.p_points, Some(50));
+
+    let cs = parse_consult_shop(&items, &ScreenCatalog::default(), None, 0, 0);
+    assert!(cs.is_tokubetsu_shido);
+    assert_eq!(cs.p_points, Some(50));
+}

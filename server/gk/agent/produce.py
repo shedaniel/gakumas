@@ -13577,27 +13577,38 @@ def _restore_training_menu(data_dir, state, source, views):
     actions = [e for e in state.prior_history if e.get("planned_tap") and not e.get("reason")]
     if 0 <= state.tokubetsu_customize_count <= TOKUBETSU_MAX_PER_VISIT:
         remaining = TOKUBETSU_MAX_PER_VISIT - state.tokubetsu_customize_count
-        if all(
-            not view.dialog
-            and not inspect_produce_screen(view).danger.dangerous
-            and not training_debit.present(view)
-            and not training_debit.success(view)
-            and not any(
-                _clean(e.text) in ("カスタマイズメニュー", "実行する", "カスタマイズ実行確認", "特別指導終了確認")
-                for e in view.elements
+        grid_parsed = [parse_consult_screen(view) for view in views]
+        grid_pp = {cs.p_points for cs in grid_parsed}
+        if (
+            len(grid_pp) == 1
+            and (obs_pp := next(iter(grid_pp))) is not None
+            and (
+                obs_pp == state.p_points
+                or _recovered_truncated_training_ppoints(state, obs_pp)
             )
-            and (cs := parse_consult_screen(view)).is_tokubetsu_shido
-            and not cs.is_custom_picker
-            and not cs.is_customize_confirm
-            and not cs.is_exit_confirm
-            and cs.p_points == state.p_points
-            and cs.cards
-            and cs.customize_el is not None
-            and cs.customize_el.state == "dim"
-            and {int(m[1]) for e in view.elements
-                 if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {remaining}
-            for view in views
+            and all(
+                not view.dialog
+                and not inspect_produce_screen(view).danger.dangerous
+                and not training_debit.present(view)
+                and not training_debit.success(view)
+                and not any(
+                    _clean(e.text) in ("カスタマイズメニュー", "実行する", "カスタマイズ実行確認", "特別指導終了確認")
+                    for e in view.elements
+                )
+                and cs.is_tokubetsu_shido
+                and not cs.is_custom_picker
+                and not cs.is_customize_confirm
+                and not cs.is_exit_confirm
+                and cs.cards
+                and cs.customize_el is not None
+                and cs.customize_el.state == "dim"
+                and {int(m[1]) for e in view.elements
+                     if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {remaining}
+                for view, cs in zip(views, grid_parsed)
+            )
         ):
+            if obs_pp != state.p_points:
+                state.p_points = obs_pp
             state.tokubetsu_target_card = None
             state.tokubetsu_selected_slot = None
             state.tokubetsu_target_option = None

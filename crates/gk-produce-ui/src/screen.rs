@@ -1925,12 +1925,31 @@ fn find_ppoint_label_re(s: &str) -> Option<i32> {
     None
 }
 
-/// Matches `(?<!\d)(\d{1,5})\s*(?:Pポイント|Ppt)(?![A-Za-z])`.
+/// Matches `(?<!\d)(\d{1,5})\s*(?:Pポイント|Ppt)(?![A-Za-z])`, excluding shortfall/cost/delta
+/// phrases such as `5Pポイント不足`, `50Pポイント消費`, `100Pポイント獲得`, or `+50Pポイント`.
 fn find_ppoint_trailing_re(s: &str) -> Option<i32> {
+    const NON_BALANCE_SUFFIXES: [&str; 12] = [
+        "不足",
+        "消費",
+        "を消費",
+        "必要",
+        "獲得",
+        "を獲得",
+        "使用",
+        "を使用",
+        "減少",
+        "増加",
+        "アップ",
+        "ダウン",
+    ];
     let chars: Vec<char> = s.chars().collect();
     let n = chars.len();
     for i in 0..n {
-        if !chars[i].is_ascii_digit() || (i > 0 && chars[i - 1].is_ascii_digit()) {
+        if !chars[i].is_ascii_digit()
+            || (i > 0
+                && (chars[i - 1].is_ascii_digit()
+                    || matches!(chars[i - 1], '+' | '-' | '＋' | '－')))
+        {
             continue;
         }
         let mut j = i;
@@ -1948,10 +1967,20 @@ fn find_ppoint_trailing_re(s: &str) -> Option<i32> {
             k += 1;
         }
         for unit in ["Pポイント", "Ppt"] {
-            if let Some(end) = starts_with_str(&chars, k, unit) {
-                if end == n || !chars[end].is_ascii_alphabetic() {
-                    return Some(val);
+            if let Some(mut end) = starts_with_str(&chars, k, unit) {
+                if end < n && chars[end].is_ascii_alphabetic() {
+                    continue;
                 }
+                while end < n && chars[end].is_whitespace() {
+                    end += 1;
+                }
+                if NON_BALANCE_SUFFIXES
+                    .iter()
+                    .any(|suf| starts_with_str(&chars, end, suf).is_some())
+                {
+                    continue;
+                }
+                return Some(val);
             }
         }
     }
