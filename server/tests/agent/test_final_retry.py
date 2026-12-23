@@ -582,3 +582,113 @@ def test_live_unmodalized_paid_retry_keeps_or_holds_safely_and_resumes(monkeypat
     assert rep_res["planned_tap"]["point"] == list(next(e for e in fresh_res.elements if e.text == "次").centre)
     assert guard.check_tap(fresh_res, "次", "keep_final")["decision"] == "allow"
     assert not (tmp_path / "unused-claim.json").exists()
+
+
+def test_unverified_final_ranking_dropped_fourth_and_nd_suffix(monkeypatch, tmp_path):
+    """Run #7 W18 step-32 `exam_ranking` (rival `2nd` -> `nd`, rival `4th` ordinal omitted,
+    merged `'3rd 葛城リーリヤ 178,830Pt ログ'` player row, `1st`/`3rd`/`5th` exact, 5 strictly
+    descending Pt rows, `あと3回`) verifies cleanly in `_ranking` without `passing_trace`
+    while rejecting contradictory ordinals, non-descending/tied scores, multiple missing
+    ordinals, or missing anchor/player ordinals, and never spending on `あと3回`."""
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    def run7_view(*, merged_player=True, row2_ord="nd", row4_ord="", row4_pt="140,686 Pt",
+                  row1_ord="1st", row3_ord="3rd", row5_ord="5th", badge="あと3回"):
+        els = []
+        if merged_player:
+            prefix = f"{row3_ord} " if row3_ord else ""
+            els.append(El("button", (0.037, 0.4302, 0.9259, 0.1052),
+                          f"{prefix}葛城リーリヤ 178,830Pt ログ", "dim"))
+        else:
+            if row3_ord:
+                els.append(El("button", (0.037, 0.4302, 0.2074, 0.1052), row3_ord, "dim"))
+            els.append(El("button", (0.2444, 0.4302, 0.4259, 0.1052), "葛城リーリヤ 178,830Pt", "dim"))
+            els.append(El("button", (0.6704, 0.4302, 0.2926, 0.1052), "ログ", "dim"))
+        if row4_ord:
+            els.append(El("text", (0.04, 0.565, 0.15, 0.06), row4_ord))
+        els.extend([
+            El("text", (0.2963, 0.5604, 0.1352, 0.0333), "篠澤広"),
+            El("text", (0.2981, 0.601, 0.1944, 0.025), row4_pt),
+            El("button", (0.0278, 0.8615, 0.2556, 0.0448), "再挑戦", "secondary"),
+            El("button", (0.3259, 0.8562, 0.3519, 0.0583), "次", "primary"),
+            *([El("text", (0.037, 0.2292, 0.1556, 0.0667), row1_ord)] if row1_ord else []),
+            El("text", (0.2944, 0.2229, 0.1722, 0.0333), "紫雲 清夏"),
+            El("text", (0.2944, 0.2615, 0.1981, 0.0271), "390,891Pt"),
+            El("text", (0.2981, 0.3375, 0.1685, 0.0292), "有村 麻央"),
+            *([El("text", (0.0981, 0.3667, 0.0852, 0.026), row2_ord)] if row2_ord else []),
+            El("text", (0.2963, 0.376, 0.1944, 0.025), "255,929Pt"),
+            *([El("text", (0.0426, 0.6792, 0.15, 0.0604), row5_ord)] if row5_ord else []),
+            El("text", (0.2963, 0.674, 0.2037, 0.0323), "春野 しおり"),
+            El("text", (0.2963, 0.7125, 0.1963, 0.025), "120,768Pt"),
+            El("text", (0.2926, 0.7865, 0.2074, 0.0312), "赤羽カオリ"),
+            *([El("text", (0.0278, 0.8375, 0.1259, 0.026), badge)] if badge else []),
+        ])
+        return View(els, time.time())
+
+    ctx = {"character": "葛城リーリヤ", "outcome": "合格", "stats": [1063, 1971, 1971]}
+    for merged in (True, False):
+        obs = retry._ranking(run7_view(merged_player=merged), ctx)
+        assert obs is not None
+        assert obs["rank"] == 3 and obs["score"] == 178830
+        assert obs["rivals"] == [390891, 255929, 140686, 120768]
+
+    # Safety rejections: contradictory ordinals, non-descending/tied scores, >1 missing, missing anchor/player.
+    for bad_kwargs in (
+        {"row4_ord": "3rd"},
+        {"row4_ord": "5th"},
+        {"row4_pt": "178,830 Pt"},
+        {"row4_pt": "180,000 Pt"},
+        {"row4_pt": "120,768 Pt"},
+        {"row4_pt": "110,000 Pt"},
+        {"row2_ord": ""},
+        {"row1_ord": ""},
+        {"row3_ord": ""},
+        {"row5_ord": ""},
+    ):
+        assert retry._ranking(run7_view(**bad_kwargs), ctx) is None, bad_kwargs
+
+    # Review on あと3回 keeps safely when retry=False and holds safely when retry=True.
+    keep_dec = lambda c, o: dict(
+        retry=False, reason="keep: lower net gain -400.0", semantics="last",
+        delta=-100.0, lower_gain=-400.0, midterm_included=True, current_evaluation=15800,
+        score_is_bound=False, scenarios=[dict(ss_plus_probability=0.0, worse_probability=0.5)],
+    )
+    monkeypatch.setattr(retry, "_evaluate", keep_dec)
+    report_keep, fresh_keep = plan(setup(), tmp_path, run7_view(), run7_view())
+    assert report_keep["recommendation"]["action"] == "keep_final"
+    assert report_keep["planned_tap"]["label"] == "次"
+    assert ProduceGuard().check_tap(fresh_keep, "次", "keep_final")["decision"] == "allow"
+    assert not (tmp_path / "produce/retries").exists()
+
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    report_retry, _ = plan(setup(), tmp_path, run7_view(), run7_view())
+    assert report_retry["recommendation"] == {
+        "action": "stop_final_retry", "reason": "unverified retry button or payment",
+    }
+    assert report_retry["planned_tap"] is None
+    assert not (tmp_path / "produce/retries").exists()
+
+    # Real Run #7 parked resume (`unverified final ranking`) when local data exists.
+    root = CONFIG.data
+    run_id = "20261223-124127-初-legend-葛城リーリヤ_Agitato_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    if not source.exists():
+        return
+    saved = json.loads(source.read_text())
+    monkeypatch.setattr(retry, "_claim_path", lambda *_: tmp_path / "unused-claim-run7.json")
+    st_res = produce.ProduceState.from_dict(saved)
+    st_res.campaign_parent = run_id
+    run_res = Fresh([run7_view(), run7_view()])
+    guard = ProduceGuard()
+    later = asyncio.run(review_resume.recover(run_res, root, st_res, run_id, run7_view(), guard))
+    assert st_res.retry_context is not None and st_res.retry_context.get("keep_only") is True
+    assert st_res.retry_context["passing_trace"]["score"] == 178830
+    monkeypatch.setattr(retry, "_evaluate", keep_dec)
+    rep_res = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh_res = asyncio.run(retry.review(run_res, root, st_res, guard, later, rep_res))
+    assert rep_res["recommendation"]["action"] == "keep_final"
+    assert rep_res["planned_tap"]["label"] == "次"
+    assert guard.check_tap(fresh_res, "次", "keep_final")["decision"] == "allow"
+    assert not (tmp_path / "unused-claim-run7.json").exists()

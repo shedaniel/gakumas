@@ -172,9 +172,10 @@ def _passing_ranking_rows_verified(view: View, log_el, rank: int, score: int | N
     """When OCR drops '合格' (and the top-left laurel wreath or the player row's ordinal
     digit), accept a passing 1st–3rd ranking only if all 5 visible rows are vertically
     distinct, monotonically non-increasing in Pt, any detected laurel wreath agrees with
-    `rank`, and every row carries its exact ordinal (or, strictly between two exact-ordinal
-    rows, its dropped-digit suffix such as 'nd'/'Znd' between '1st' and '3rd'—with strict
-    neighboring score ordering when the player row itself uses a suffix)."""
+    `rank`, and every row carries its exact ordinal — or, strictly between two exact-ordinal
+    rows, either its dropped-digit suffix (such as 'nd'/'Znd' between '1st' and '3rd', with
+    strict neighboring score ordering when the player row itself uses a suffix) or at most
+    one non-player row with a fully dropped ordinal and strictly descending neighboring Pt."""
     if rank not in (1, 2, 3) or score is None or len(rivals) < 4:
         return False
     if _top_laurel_badges(view) and not _passing_laurel_badge(view, rank):
@@ -202,12 +203,19 @@ def _passing_ranking_rows_verified(view: View, log_el, rank: int, score: int | N
         elif _row_has_ordinal_suffix(row_els, k):
             status.append("suffix")
         else:
-            return False
+            status.append("missing")
+    if status.count("missing") > 1:
+        return False
     for idx, kind in enumerate(status):
         if kind == "suffix":
             if idx == 0 or idx == len(status) - 1 or status[idx - 1] != "exact" or status[idx + 1] != "exact":
                 return False
             if idx == rank - 1 and not (rows[idx - 1][2] > rows[idx][2] > rows[idx + 1][2]):
+                return False
+        elif kind == "missing":
+            if (idx == 0 or idx == len(status) - 1 or idx == rank - 1
+                    or status[idx - 1] != "exact" or status[idx + 1] != "exact"
+                    or not (rows[idx - 1][2] > rows[idx][2] > rows[idx + 1][2])):
                 return False
     return True
 
