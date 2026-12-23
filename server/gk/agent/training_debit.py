@@ -61,6 +61,11 @@ def confirmed_visit(state):
                 and (event.get("recommendation") or {}).get("action") in ("skip", "fast_forward", "advance")
             )
             or (
+                event.get("screen") == "setup_modal"
+                and (event.get("recommendation") or {}).get("action") == "dismiss_setup_modal"
+                and (event.get("recommendation") or {}).get("modal") == "スキップ確認"
+            )
+            or (
                 event.get("screen") in ("lobby", "reopen", "scenario_select", "setup_modal", "setup_wizard")
                 and bool(re.fullmatch(
                     r"プロデュース中(?:\d+週目)?|プロデュース再開|再開する",

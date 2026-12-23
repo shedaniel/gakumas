@@ -15412,3 +15412,208 @@ def test_post_reward_classroom_transition_waits_within_grace_and_keeps_guards(tm
     with pytest.raises(produce.GuardBlocked):
         asyncio.run(produce.produce_play(r_danger))
     assert len(r_danger.taps) == 1
+
+
+def test_training_confirmed_visit_allows_skip_confirm_modal_and_resumes_modal(tmp_path):
+    """Run #6 W9 regression: unread support commu `スキップ確認` modal before `特別指導`
+    must not break `confirmed_visit`, debit verification, or `resume_campaign` on
+    a parked `カスタマイズ実行確認` modal, while unrelated setup modals remain blocked."""
+    import numpy as np
+    from unittest.mock import patch
+    from gk.agent import training, training_debit
+
+    run_id = "20261223-075645-synthetic-skip-confirm"
+    st = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        stamina=45,
+        max_stamina=45,
+        p_points=305,
+        stats={"vo": 482, "da": 596, "vi": 799},
+        deck=["アドリブ", "スリリング+", "スポットライト+"],
+        items=["包まれるやさしさ"],
+        drinks=["初星水"],
+    )
+    st.campaign_origin = run_id
+    st.final_visit_confirmed = False
+    step, = (
+        s for s in produce._training_steps("スリリング+", st)
+        if s["option_label"] == "パラメータ追加"
+    )
+    w9_history = [
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.5, 0.8427]},
+        },
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特别指導", "point": [0.5009, 0.7818]},
+        },
+        {
+            "week": 9,
+            "screen": "event_choice",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"action": "skip"},
+            "planned_tap": {"label": "SKIP", "point": [0.32125, 0.93855]},
+        },
+        {
+            "week": 9,
+            "screen": "setup_modal",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"action": "dismiss_setup_modal", "modal": "スキップ確認"},
+            "planned_tap": {"label": "決定", "point": [0.6963, 0.90725]},
+        },
+        {
+            "week": 9,
+            "screen": "popup_reward",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"action": "dismiss_popup", "item": "包まれるやさしさ"},
+            "planned_tap": {"label": "🎉包まれるやさしさ", "point": [0.5, 0.6818]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"best": {
+                "kind": "select_custom_card",
+                "target": "スリリング+",
+                "option": "パラメータ追加",
+                "cost": 70,
+                "slot": [6, 6],
+            }},
+            "planned_tap": {"label": "スリリング", "point": [0.6111, 0.55205]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"best": {
+                "kind": "tap_customize",
+                "target": "スリリング+",
+                "slot": [6, 6],
+                "option": "パラメータ追加",
+                "cost": 70,
+            }},
+            "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.84785]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"best": {
+                "kind": "select_custom_option",
+                "target": "スリリング+",
+                "option": "パラメータ追加",
+                "cost": 70,
+                "variant": step["record"],
+            }},
+            "planned_tap": {"label": "パラメータ追加 ?", "point": [0.50005, 0.6635]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "dry_run": False,
+            "p_points": 305,
+            "recommendation": {"best": {
+                "kind": "tap_customize_confirm",
+                "target": "スリリング+",
+                "option": "パラメータ追加",
+                "cost": 70,
+                "variant": step["record"],
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.68985, 0.8469]},
+        },
+    ]
+    st.prior_history = list(w9_history)
+    assert training_debit.confirmed_visit(st) is True
+
+    # Unrelated setup modals between `特別指導` and `consult` must still fail closed.
+    for bad_modal in ("報酬スキップ確認", "購入確認", "confirm_dialog", ""):
+        bad = produce.ProduceState.from_dict(st.to_dict())
+        bad.prior_history = [
+            {
+                **ev,
+                "recommendation": {"action": "dismiss_setup_modal", "modal": bad_modal},
+            }
+            if ev.get("screen") == "setup_modal"
+            else ev
+            for ev in w9_history
+        ]
+        assert training_debit.confirmed_visit(bad) is False, f"unexpectedly allowed modal={bad_modal!r}"
+
+    # Verify `_restore_training_menu` + `training_debit.verify` on the exact parked modal scene.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    saved = st.to_dict()
+    saved["status"] = "stopped"
+    saved["history"] = list(w9_history)
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    def _modal_view(ts: float):
+        return produce._as_view({
+            "ts": ts,
+            "elements": [
+                {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-70", "state": "secondary"},
+                {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+                {"kind": "text", "box": [0.3759, 0.2792, 0.25, 0.025], "text": "パラメータ追加"},
+                {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.024], "text": "70"},
+                {"kind": "button", "box": [0.0741, 0.6604, 0.4852, 0.075], "text": "305", "state": "secondary"},
+                {"kind": "button", "box": [0.5593, 0.6604, 0.3667, 0.075], "text": "235", "state": "secondary"},
+                {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+                {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+                {"kind": "text", "box": [0.4556, 0.0531, 0.1389, 0.0271], "text": "45/45"},
+                {"kind": "text", "box": [0.5056, 0.0844, 0.1, 0.0302], "text": "305"},
+                {"kind": "text", "box": [0.0852, 0.2188, 0.8222, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+                {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+                {"kind": "text", "box": [0.2926, 0.4021, 0.2296, 0.0281], "text": "スリリング+"},
+                {"kind": "text", "box": [0.3611, 0.424, 0.263, 0.0344], "text": "好調7ターン"},
+                {"kind": "text", "box": [0.3667, 0.4573, 0.4778, 0.024], "text": "スキルカード使用数追加+1"},
+                {"kind": "text", "box": [0.3222, 0.4854, 0.3426, 0.024], "text": "スキルカードを引く"},
+                {"kind": "text", "box": [0.3519, 0.5135, 0.4815, 0.024], "text": "眠気を山札のランダムな位置に"},
+                {"kind": "text", "box": [0.2889, 0.5396, 0.0852, 0.0281], "text": "生成"},
+                {"kind": "text", "box": [0.3204, 0.5698, 0.2593, 0.025], "text": "パラメータ+6"},
+                {"kind": "text", "box": [0.2907, 0.5948, 0.3741, 0.0292], "text": "重複不可レッスン中1回"},
+                {"kind": "text", "box": [0.3593, 0.7729, 0.3111, 0.0208], "text": "次回以降表示しない"},
+                {"kind": "text", "box": [0.187, 0.8094, 0.6278, 0.025], "text": "「メニュ>設定」からいつでも変更できます。"},
+                {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+                {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": "スリリング"},
+            ],
+        })
+
+    resumed = produce.ProduceState(
+        run_id="20261223-080500-resumed",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+    )
+    v1, v2 = _modal_view(100.0), _modal_view(101.0)
+    produce._restore_training_menu(tmp_path, resumed, run_id, (v1, v2))
+    assert resumed.tokubetsu_target_card == "スリリング+"
+    assert resumed.tokubetsu_target_option == "パラメータ追加"
+    assert resumed.tokubetsu_pending_cost == 70
+    assert resumed.tokubetsu_selected_slot == [6, 6]
+
+    fake_frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    with patch.object(training, "tile_evidence", return_value=(True, False)):
+        exec_el = training_debit.verify(v2, resumed, step, fake_frame)
+    assert exec_el is not None and exec_el.text == "実行する"
+
