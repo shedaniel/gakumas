@@ -2428,6 +2428,16 @@ def parse_drink_offers(scene: Any, *, drink_names: Sequence[str] | None = None) 
     )
 
 
+def _overflow_confirm_primary(dp: DrinkPickScreen) -> bool:
+    """Whether the overflow modal confirm button (`残す`) is active/primary."""
+    el = dp.confirm_el
+    if el is None:
+        return False
+    if el.state == "primary":
+        return True
+    return el.kind == "text" and el.state != "dim" and dp.remaining_select == 0
+
+
 def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> None:
     """Bind checkbox positions to the current frame before planning or verifying a tap."""
     overflow_rows = dp.overflow_rows
@@ -2637,6 +2647,17 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
             else:
                 orange_frac = float(np.mean((r_ch > 200) & (g_ch > 70) & (g_ch < 190) & (b_ch < 80)))
             checked.append(orange_frac >= 0.25)
+        if dp.confirm_el is not None and dp.confirm_el.kind == "text":
+            bx, by, bw, bh = dp.confirm_el.box
+            cx0 = max(0, int(round((bx - 0.04) * fw)))
+            cx1 = min(fw, int(round((bx + bw + 0.04) * fw)))
+            cy0 = max(0, int(round((by - 0.01) * fh)))
+            cy1 = min(fh, int(round((by + bh + 0.01) * fh)))
+            c_patch = frame[cy0:cy1, cx0:cx1]
+            if c_patch.size > 0:
+                cb, cg, cr = c_patch[:, :, 0], c_patch[:, :, 1], c_patch[:, :, 2]
+                c_orange = float(np.mean((cr > 200) & (cg > 70) & (cg < 190) & (cb < 80)))
+                dp.confirm_el = replace(dp.confirm_el, state="primary" if c_orange >= 0.25 else "dim")
         # If the bottom row's checkbox is completely clipped below the scroll
         # viewport (vis_end == 0) while all other rows are unclipped and verified,
         # `あと0個選択` + primary `残す` guarantees `limit` of `limit + 1` rows
@@ -2644,8 +2665,7 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         # bottom row is the remaining checked row.
         if (
             dp.remaining_select == 0
-            and dp.confirm_el is not None
-            and dp.confirm_el.state == "primary"
+            and _overflow_confirm_primary(dp)
             and len(checked) == limit + 1
             and fully_clipped[-1]
             and not any(fully_clipped[:-1])
@@ -7732,8 +7752,7 @@ def _overflow_plan(dp, st, deals, result):
     selected = [r for r in rows if r.selected]
     if (
         dp.remaining_select == 0
-        and dp.confirm_el is not None
-        and dp.confirm_el.state == "primary"
+        and _overflow_confirm_primary(dp)
         and len(selected) == limit - 1
         and all(r.section == "held" for r in selected)
         and not any(
@@ -7768,7 +7787,7 @@ def _overflow_plan(dp, st, deals, result):
                                         remaining_select=dp.remaining_select, deselect=change.selected)
         result["planned_tap"] = dict(label=tap_label, point=list(change.point), overflow_row=change.index,
                                      reason="toggle P-drink overflow row for ranked inventory")
-    elif len(selected) == limit and dp.confirm_el and dp.confirm_el.state == "primary":
+    elif len(selected) == limit and _overflow_confirm_primary(dp):
         result["recommendation"] = dict(action="confirm_overflow", pick=None, selected_count=limit,
                                         resulting_drinks=[r.drink_name for r in selected])
         result["planned_tap"] = dict(label=dp.confirm_el.text, point=list(dp.confirm_el.centre),

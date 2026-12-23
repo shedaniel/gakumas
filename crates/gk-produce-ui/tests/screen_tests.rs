@@ -647,6 +647,50 @@ fn test_drink_offers_overflow_and_cap_blocked() {
     assert!(dp2.receive_blocked_by_cap);
     assert_eq!(dp2.selected_name.as_deref(), Some("ブーストエキス"));
     assert!(dp2.can_skip);
+
+    // Overflow modal where `残す` is emitted as `text` (no button box) and Row 0's
+    // two same-line fragments have slight y-jitter (`集中+1` 0.001 above `以降、夕ーン終了時、`).
+    let text_confirm_overflow = vec![
+        el_state("button", "Pドリンク所持上限", 0.037, 0.0958, 0.7667, 0.049, "dim"),
+        el("text", "受け取ったドリンク", 0.0815, 0.2667, 0.3907, 0.0271),
+        el("text", "以降、夕ーン終了時、", 0.2222, 0.3479, 0.3278, 0.0271),
+        el("text", "集中+1", 0.6185, 0.3469, 0.1259, 0.0292),
+        el("text", "手持ちのドリンク", 0.0815, 0.4344, 0.3481, 0.0281),
+        el("text", "パラメータ上昇量増加", 0.2944, 0.4948, 0.337, 0.024),
+        el("text", "30％ (3夕ーン)", 0.2222, 0.5229, 0.2537, 0.024),
+        el("text", "消費体力減少3ターン", 0.2852, 0.549, 0.3352, 0.0271),
+        el("text", "固定体力消費2", 0.2907, 0.5781, 0.2296, 0.024),
+        el_state(
+            "button",
+            "山札か捨札にあるアイドル固有スキル カード1枚を手札に移動 G 消費体力減少3ターン",
+            0.0741,
+            0.6292,
+            0.8519,
+            0.0938,
+            "dim",
+        ),
+        el_state("button", "絶好調1ターン 元気+9", 0.0741, 0.7417, 0.8519, 0.0833, "dim"),
+        el("text", "→", 0.3667, 0.8896, 0.0352, 0.0292),
+        el("text", "残す", 0.4833, 0.8896, 0.0963, 0.0323),
+        el("text", "あと0個選択", 0.4056, 0.9323, 0.1907, 0.025),
+    ];
+    let dp3 = parse_drink_offers(&text_confirm_overflow, &cat);
+    assert!(dp3.is_overflow);
+    assert_eq!(dp3.remaining_select, Some(0));
+    assert_eq!(dp3.confirm_el.as_ref().map(|c| c.text.as_str()), Some("残す"));
+    assert!(dp3.confirm_enabled);
+    assert_eq!(dp3.overflow_rows.len(), 4);
+    assert!(
+        dp3.overflow_rows[0].text.starts_with("以降、"),
+        "expected left-to-right order on same line, got: {:?}",
+        dp3.overflow_rows[0].text
+    );
+
+    let mut text_confirm_disabled = text_confirm_overflow;
+    text_confirm_disabled.last_mut().unwrap().text = "あと1個選択".to_string();
+    let dp4 = parse_drink_offers(&text_confirm_disabled, &cat);
+    assert!(dp4.confirm_el.is_some());
+    assert!(!dp4.confirm_enabled);
 }
 
 #[test]

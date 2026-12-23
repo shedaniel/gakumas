@@ -774,6 +774,37 @@ def test_explicit_resume_with_blank_idol_still_rejects_mismatched_lineage_idol(t
     assert target.to_dict() == initial
 
 
+def test_explicit_resume_allows_null_campaign_origin_on_explicit_parent_ancestors(tmp_path):
+    """Explicit campaign_parent chain succeeds when earlier segments predated campaign_origin stamping."""
+    seg1 = p.ProduceState(
+        "seg1", scenario="初", difficulty="legend", idol="", plan="センス", dry_run=False,
+        status="stopped", week=1, stamina=45, max_stamina=45, p_points=100,
+        stats={"vo": 100, "da": 100, "vi": 100}, deck=["基本"], drinks=[],
+    )
+    seg1.started_at, seg1.updated_at = 100.0, 101.0
+    seg1.campaign_origin = None
+    seg1.campaign_sources = []
+    p.save_run(tmp_path, seg1)
+
+    seg2 = p.ProduceState(
+        "seg2", scenario="初", difficulty="legend", idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False,
+        status="stopped", week=5, stamina=45, max_stamina=45, p_points=153,
+        stats={"vo": 375, "da": 357, "vi": 524}, deck=["基本"], drinks=["ブーストエキス"],
+    )
+    seg2.started_at, seg2.updated_at = 200.0, 201.0
+    seg2.campaign_origin = "seg1"
+    seg2.campaign_parent = "seg1"
+    seg2.campaign_sources = ["seg1"]
+    p.save_run(tmp_path, seg2)
+
+    target = p.ProduceState("seg3", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    restored = cs.restore(tmp_path, target, expected_id="seg2")
+    assert restored == "seg2"
+    assert target.campaign_sources == ["seg1", "seg2"]
+    assert target.campaign_origin == "seg1"
+    assert target.idol == "葛城リーリヤ【Agitato】"
+
+
 def test_reconcile_opening_complete_drops_phantom_and_preserves_customs(monkeypatch):
     # Direct reconcile_opening(..., complete=True): drops absent phantom card while
     # preserving tracked order, permanent upgrade status, and adding genuinely new cards.

@@ -8417,7 +8417,9 @@ fn parse_overflow_drink_rows(
         recv_els.sort_by(|a, b| {
             let ab = a.box_or_default();
             let bb = b.box_or_default();
-            ab[1].total_cmp(&bb[1]).then_with(|| ab[0].total_cmp(&bb[0]))
+            let a_line = ((ab[1] as f64 + ab[3] as f64 * 0.5) / 0.015).round() as i32;
+            let b_line = ((bb[1] as f64 + bb[3] as f64 * 0.5) / 0.015).round() as i32;
+            a_line.cmp(&b_line).then_with(|| ab[0].total_cmp(&bb[0]))
         });
         let y1 = recv_els
             .iter()
@@ -8454,7 +8456,9 @@ fn parse_overflow_drink_rows(
     held_els.sort_by(|a, b| {
         let ab = a.box_or_default();
         let bb = b.box_or_default();
-        ab[1].total_cmp(&bb[1]).then_with(|| ab[0].total_cmp(&bb[0]))
+        let a_line = ((ab[1] as f64 + ab[3] as f64 * 0.5) / 0.015).round() as i32;
+        let b_line = ((bb[1] as f64 + bb[3] as f64 * 0.5) / 0.015).round() as i32;
+        a_line.cmp(&b_line).then_with(|| ab[0].total_cmp(&bb[0]))
     });
     let mut clusters: Vec<Vec<&SceneItem>> = Vec::new();
     for e in held_els {
@@ -8548,12 +8552,29 @@ pub fn parse_drink_offers(items: &[SceneItem], catalog: &ScreenCatalog) -> Drink
             items,
             &["残す", "決定する", "決定", "交換する", "交換"],
             BUTTON_ONLY_KINDS,
-        );
+        )
+        .or_else(|| {
+            let held_y = find_any(items, &["手持ちのドリンク"], BUTTON_TEXT_KINDS)
+                .map_or(0.0, |i| items[i].box_or_default()[1] as f64);
+            let words = ["残す", "決定する", "決定", "交換する", "交換"];
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    e.kind == "text"
+                        && (e.box_or_default()[1] as f64) > held_y
+                        && words.iter().any(|w| clean_text(&e.text) == *w)
+                })
+                .max_by(|(_, a), (_, b)| a.centre()[1].total_cmp(&b.centre()[1]))
+                .map(|(i, _)| i)
+        });
         let remaining_select = find_overflow_remaining_re(&joined);
         let overflow_rows = parse_overflow_drink_rows(items, catalog, confirm_idx);
         let confirm_el = confirm_idx.map(|i| UiTarget::from_item(i, &items[i]));
         let has_confirm = confirm_el.is_some();
-        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| c.state != "dim");
+        let confirm_enabled = confirm_el.as_ref().is_some_and(|c| {
+            c.state != "dim" && (c.kind == "button" || remaining_select == Some(0))
+        });
         let slot_count = overflow_rows.len();
         return DrinkOffers {
             candidates: extract_offers(

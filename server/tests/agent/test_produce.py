@@ -12916,6 +12916,137 @@ def test_overflow_drink_w14_step40_scroll_clipped_checkbox_and_held_reconcile(tm
     assert rep_uc["planned_tap"] is None
 
 
+def test_overflow_drink_w5_step16_text_confirm_and_missing_row_buttons(tmp_path: Path, monkeypatch):
+    """Pドリンク所持上限 where `残す` is detected as `text` (no button wrapper),
+    rows 0 and 1 lack row buttons, Row 0 has `夕ーン` + y-jitter (`集中+1` above `以降、夕ーン終了時、`),
+    and Row 2 has icon glyph `G` before `消費体力減少3ターン`.
+
+    Uses the exact Week 5 step-16 live scene from `20261223-194432-初-legend-auto`.
+    """
+    import cv2
+    import numpy as np
+
+    def _scene(remaining_text: str = "あと0個選択"):
+        return _view(
+            _el("button", "Pドリンク所持上限", 0.037, 0.0958, 0.7667, 0.049, state="dim"),
+            _el("text", "30％ (3夕ーン)", 0.2222, 0.5229, 0.2537, 0.024),
+            _el("text", "消費体力減少3ターン", 0.2852, 0.549, 0.3352, 0.0271),
+            _el("text", "固定体力消費2", 0.2907, 0.5781, 0.2296, 0.024),
+            _el("text", "パラメータ上昇量増加", 0.2944, 0.4948, 0.337, 0.024),
+            _el("button", "山札か捨札にあるアイドル固有スキル カード1枚を手札に移動 G 消費体力減少3ターン", 0.0741, 0.6292, 0.8519, 0.0938, state="dim"),
+            _el("button", "絶好調1ターン 元気+9", 0.0741, 0.7417, 0.8519, 0.0833, state="dim"),
+            _el("text", "→", 0.3667, 0.8896, 0.0352, 0.0292),
+            _el("text", remaining_text, 0.4056, 0.9323, 0.1907, 0.025),
+            _el("text", "残す", 0.4833, 0.8896, 0.0963, 0.0323),
+            _el("text", "Ｐドリンク所持数が上限に達しています。", 0.0667, 0.1708, 0.6093, 0.025),
+            _el("text", "保持しておくドリンクを選んでください。", 0.0704, 0.2, 0.6204, 0.024),
+            _el("text", "受け取ったドリンク", 0.0815, 0.2667, 0.3907, 0.0271),
+            _el("text", "以降、夕ーン終了時、", 0.2222, 0.3479, 0.3278, 0.0271),
+            _el("text", "集中+1", 0.6185, 0.3469, 0.1259, 0.0292),
+            _el("text", "手持ちのドリンク", 0.0815, 0.4344, 0.3481, 0.0281),
+            produce.El("tile", (0.0833, 0.6427, 0.1185, 0.0667), "パワフル漢方ドリンク", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.5156, 0.1185, 0.0667), "ブーストエキス", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.3281, 0.1185, 0.0667), "厳選初星マキアート", "", False, "drink"),
+            produce.El("tile", (0.0833, 0.751, 0.1185, 0.0667), "スタミナ爆発ドリンク", "", False, "drink"),
+            ts=516.0,
+        )
+
+    def _frame(checked_indices: tuple[int, ...], *, confirm_orange: bool = True):
+        img = np.full((960, 540, 3), 235, dtype=np.uint8)
+        cx = int(round((0.0741 + 0.8519 * 0.94) * 540))
+        tile_ys = (0.3281 + 0.0667 / 2, 0.5156 + 0.0667 / 2, 0.6427 + 0.0667 / 2, 0.751 + 0.0667 / 2)
+        for idx in checked_indices:
+            cy = int(round(tile_ys[idx] * 960))
+            cv2.rectangle(img, (cx - 10, cy - 10), (cx + 10, cy + 10), (45, 145, 252), -1)
+        if confirm_orange:
+            cv2.rectangle(img, (int(0.35 * 540), int(0.875 * 960)), (int(0.65 * 540), int(0.935 * 960)), (45, 145, 252), -1)
+        return img
+
+    def _state() -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="t-w5-overflow-step16",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            week=5,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=45,
+            max_stamina=45,
+            p_points=153,
+            stats={"vo": 375, "da": 357, "vi": 524},
+            drinks=["ブーストエキス", "パワフル漢方ドリンク", "スタミナ爆発ドリンク"],
+            deck=["国民的アイドル", "魅惑の視線", "存在感", "成就"],
+        )
+
+    guard = ProduceGuard()
+    v16 = _scene()
+
+    # 1. Keeping all 3 held drinks -> identifies all 4 drinks and confirms `残す`.
+    keep_held = ["ブーストエキス", "パワフル漢方ドリンク", "スタミナ爆発ドリンク"]
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=list(keep_held))],
+    )
+    rep_keep = produce.scout_scene(v16, _state(), deals=2, guard=guard)
+    assert rep_keep["screen"] == "drink_pick"
+    rows = rep_keep["parsed"]["overflow_rows"]
+    assert [(r["section"], r["drink_name"]) for r in rows] == [
+        ("received", "厳選初星マキアート"),
+        ("held", "ブーストエキス"),
+        ("held", "パワフル漢方ドリンク"),
+        ("held", "スタミナ爆発ドリンク"),
+    ]
+    assert rep_keep["recommendation"]["action"] == "confirm_overflow"
+    assert rep_keep["planned_tap"] is not None
+    assert rep_keep["planned_tap"]["label"] == "残す"
+    assert produce._anchored_tap(v16, rep_keep["planned_tap"]) is True
+    assert guard.check_tap(v16, rep_keep["planned_tap"]["label"], rep_keep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Replacing a held drink with `厳選初星マキアート` on live frame -> toggles deselected held row.
+    take_new = ["厳選初星マキアート", "ブーストエキス", "パワフル漢方ドリンク"]
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=list(take_new))],
+    )
+    f_live = _frame((1, 2, 3), confirm_orange=True)
+
+    async def _get_f_live():
+        return f_live
+
+    r_live = SimpleNamespace(
+        frame=_get_f_live,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep_swap = asyncio.run(produce._scout_live_scene(r_live, v16, _state(), 2, guard))
+    assert [r["selected"] for r in rep_swap["parsed"]["overflow_rows"]] == [False, True, True, True]
+    assert rep_swap["recommendation"]["action"] == "select_overflow_drink"
+    assert rep_swap["recommendation"]["pick"] == "スタミナ爆発ドリンク"
+    assert rep_swap["recommendation"]["deselect"] is True
+    assert rep_swap["planned_tap"]["overflow_row"] == 3
+    assert produce._anchored_tap(v16, rep_swap["planned_tap"]) is True
+
+    # 3. Grey (non-orange) `残す` pill on live frame must NOT confirm_overflow.
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=list(keep_held))],
+    )
+    f_dim = _frame((1, 2, 3), confirm_orange=False)
+
+    async def _get_f_dim():
+        return f_dim
+
+    r_dim = SimpleNamespace(
+        frame=_get_f_dim,
+        service=SimpleNamespace(reader=None, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    rep_dim = asyncio.run(produce._scout_live_scene(r_dim, v16, _state(), 2, guard))
+    assert rep_dim["recommendation"] == {"action": "wait_drink", "reason": "unverified overflow selection"}
+    assert rep_dim["planned_tap"] is None
+
+
 def test_stale_delete_pick_after_confirm_delete_payment_waits_for_toast(tmp_path: Path):
     """A stale closing `delete_pick` frame 1.8s after `confirm_delete_payment` emits `wait_delete_confirm`
     (`planned_tap: None`) instead of hard-stopping with `stop_unverified_delete`; unrelated delete modals

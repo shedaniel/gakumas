@@ -136,7 +136,7 @@ def _lineage(records, target, *, allow_blank_idol: bool = False):
         if not explicit and (not origin or older.get("campaign_origin") != origin):
             break
         if (not _identity(older, target, allow_blank_idol=allow_blank_idol) or not _ongoing(older)
-                or older.get("campaign_origin") != origin):
+                or (older.get("campaign_origin") is not None and older.get("campaign_origin") != origin)):
             raise ValueError("inconsistent campaign lineage")
         lineage.insert(0, older)
     # A shop receipt independently verified the retained earlier segments.
