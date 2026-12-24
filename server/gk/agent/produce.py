@@ -1833,12 +1833,12 @@ def _week_option_from_rust(v: View, raw: Mapping[str, Any]) -> WeekOption | None
     )
 
 
-_HUD_STAMINA_PP_RE = re.compile(r"\s*(\d{1,3}/\d{1,3})\s+(\d{1,4})\s*")
-_HUD_STAMINA_SLASH_FIX_RE = re.compile(r"\s*(\d{1,2})[17Il|](\d{2})\s*")
+_HUD_STAMINA_PP_RE = re.compile(r"\s*[^\d\s/]{0,2}\s*(\d{1,3}/\d{1,3})\s+(\d{1,4})\s*")
+_HUD_STAMINA_SLASH_FIX_RE = re.compile(r"\s*[^\d\s/]{0,2}\s*(\d{1,2})[17Il|](\d{2})\s*")
 
 
 def _split_hud_stamina_pp(v: View) -> View:
-    """Split merged `'45/45 370'` or slash-misread `'33745'`/`'39145'` top-HUD stamina elements.
+    """Split merged `'45/45 370'` or slash-misread `'33745'`/`'❤37145'` top-HUD stamina elements.
 
     Appending after `v.elements` preserves every original element index (`0..len(v.elements)-1`)
     so Rust `UiTarget.element_index` lookups against `v` remain exact.
@@ -1858,7 +1858,7 @@ def _split_hud_stamina_pp(v: View) -> View:
             extra.append(El("text", (cx_x, y, cx_w, max(h * 0.42, 0.02)), stamina_txt))
             extra.append(El("text", (cx_x, y + max(h * 0.50, 0.03), cx_w, max(h * 0.45, 0.02)), pp_txt))
             continue
-        if (not has_slash_stamina and 0.40 <= e.box[0] <= 0.56 and e.box[1] < 0.065
+        if (not has_slash_stamina and 0.36 <= e.box[0] <= 0.56 and e.box[1] < 0.065
                 and e.box[1] + e.box[3] <= 0.085 and (sm := _HUD_STAMINA_SLASH_FIX_RE.fullmatch(txt))):
             cur, cap = int(sm.group(1)), int(sm.group(2))
             if 30 <= cap <= 85 and 0 <= cur <= cap:
@@ -6267,7 +6267,7 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
         and 0.28 <= e.centre[0] <= 0.72
         and 0.0 < e.centre[1] < 0.12
         and e.box[2] > 0 and e.box[3] > 0
-        and re.fullmatch(r"\d{4,7}|\d{1,3}[/|｜lI!]\d{1,3}", norm(e.text))
+        and re.fullmatch(r"[^\d\s/]{0,2}(?:\d{4,7}|\d{1,3}[/|｜lI!]\d{1,3})", norm(e.text))
         and (p_el is None or e.centre[1] < p_el.centre[1])
     ]
     if len(candidates) != 1:
@@ -6357,7 +6357,7 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
         and 0.28 <= e.centre[0] <= 0.72
         and 0.0 < e.centre[1] < 0.12
         and e.box[2] > 0 and e.box[3] > 0
-        and re.fullmatch(r"\d{1,3}[/|｜lI!]\d{1,3}", norm(e.text))
+        and re.fullmatch(r"[^\d\s/]{0,2}(?:\d{1,3}[/|｜lI!]\d{1,3}|\d{1,2}[17Il|]\d{2})", norm(e.text))
     ]
     if len(stamina_cands) != 1:
         return v

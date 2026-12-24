@@ -19033,5 +19033,71 @@ def test_w9_narikiri_devil_blurred_hud_153_and_tall_icon_genki9_modal_verify(mon
             guard.check_training(bad_view, "実行する", reason, btn.centre, st, data_dir)
 
 
+def test_week_schedule_heart_prefixed_stamina_and_reread(monkeypatch) -> None:
+    """Heart-prefixed slash-misread stamina (`❤37145`) parses cleanly and triggers zoomed reread fallback."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    base_elements = [
+        _el("button", "審查基准 300", 0.7333, 0.0187, 0.2222, 0.0917),
+        _el("button", "150", 0.3889, 0.0729, 0.2222, 0.0333),
+        _el("text", "中間まで", 0.0944, 0.0281, 0.1222, 0.0219),
+        _el("text", "5週", 0.0907, 0.0552, 0.1315, 0.0563),
+        _el("text", "❤37145", 0.4019, 0.0385, 0.2000, 0.0323),
+        _el("text", "498", 0.6722, 0.5240, 0.1130, 0.0396),
+        _el("text", "73000", 0.2611, 0.5594, 0.0963, 0.0229),
+        _el("text", "3000", 0.4667, 0.5604, 0.0889, 0.0219),
+        _el("text", "20.1%", 0.2296, 0.5854, 0.1296, 0.0208),
+        _el("text", "22.8%", 0.4278, 0.5854, 0.1352, 0.0219),
+        _el("text", "28.0%", 0.6259, 0.5854, 0.1352, 0.0208),
+        _el("text", "行動を選択してくださ", 0.3426, 0.6625, 0.2815, 0.0240),
+        _el("text", "おでかけ", 0.1981, 0.8292, 0.1537, 0.0281),
+        _el("text", "相談", 0.4556, 0.8271, 0.0889, 0.0312),
+        _el("text", "活動支給", 0.6481, 0.8271, 0.1556, 0.0323),
+    ]
+    ws = produce.parse_week_status(View(base_elements, ts=1.0))
+    assert ws.week == 5
+    assert ws.stamina == 37
+    assert ws.max_stamina == 45
+    assert ws.p_points == 150
+
+    # Heart icon shifted slightly left (x=0.38) still parses cleanly.
+    shifted = [replace(e, box=(0.38, 0.0385, 0.20, 0.0323)) if e.text == "❤37145" else e for e in base_elements]
+    ws_shifted = produce.parse_week_status(View(shifted, ts=1.0))
+    assert (ws_shifted.stamina, ws_shifted.max_stamina) == (37, 45)
+
+    # Unparseable heart-prefixed stamina (`❤37!45`) is still picked up by `_reread_week_stamina`.
+    garbled = [replace(e, text="❤37!45") if e.text == "❤37145" else e for e in base_elements]
+    seen_boxes: list[tuple[float, float, float, float]] = []
+
+    async def fake_reread_crop_text(frame, box, reader, *, scale=2):
+        seen_boxes.append(box)
+        return "37/45"
+
+    class FakeRun:
+        service = SimpleNamespace(reader=object())
+
+        async def frame(self):
+            return object()
+
+    monkeypatch.setattr(produce, "_reread_crop_text", fake_reread_crop_text)
+    updated = asyncio.run(produce._reread_week_stamina(FakeRun(), View(garbled, ts=1.0)))
+    ws_updated = produce.parse_week_status(updated)
+    assert seen_boxes == [(0.4019, 0.0385, 0.2000, 0.0323)]
+    assert (ws_updated.stamina, ws_updated.max_stamina, ws_updated.p_points) == (37, 45, 150)
+
+    # `_reread_week_p_points` still locates the stamina anchor when prefixed with `❤`.
+    no_pp = [e for e in base_elements if e.text != "150"]
+
+    async def fake_reread_pp(frame, box, reader, *, scale=2):
+        return "150"
+
+    monkeypatch.setattr(produce, "_reread_crop_text", fake_reread_pp)
+    updated_pp = asyncio.run(produce._reread_week_p_points(FakeRun(), View(no_pp, ts=1.0)))
+    ws_pp = produce.parse_week_status(updated_pp)
+    assert (ws_pp.stamina, ws_pp.max_stamina, ws_pp.p_points) == (37, 45, 150)
+
+
+
 
 
