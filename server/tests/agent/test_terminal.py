@@ -2860,3 +2860,124 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
         assert terminal._adaptive_spec.get() is None
         assert terminal._effort_floor.get() is None
 
+
+def test_w17_consult_prunes_exam_excluded_basics_when_remove_basic_active():
+    """At W17 consult with an active remove_basic item and R+ >= 21, 基本 upgrade/delete choices are pruned."""
+    from gk.agent.scene import El
+
+    card_db = terminal.rulelang.card_db()
+    r_plus_cards = [
+        name for name, info in card_db.items()
+        if not name.endswith("+")
+        and (name + "+") in card_db
+        and str(info.get("rarity") or "").upper() in ("R", "SR", "SSR")
+        and "基本" not in name
+    ][:21]
+    assert len(r_plus_cards) == 21
+    basics = ["ステップの基本", "アピールの基本", "ポーズの基本+"]
+    assert all((b in card_db or b.removesuffix("+") in card_db) for b in basics)
+
+    cs = NS(
+        cards=[],
+        drinks=[],
+        upgrade_el=El("button", (0.1, 0.8, 0.2, 0.06), "スキルカード強化"),
+        upgrade_cost=100,
+        delete_el=El("button", (0.4, 0.8, 0.2, 0.06), "スキルカード削除"),
+        delete_cost=100,
+        confirm_el=None,
+        exit_el=El("button", (0.7, 0.8, 0.2, 0.06), "終了"),
+        selected_name=None,
+    )
+
+    def _run_shop(st: ProduceState) -> tuple[list[dict], list[dict]]:
+        seen: list[list[dict]] = []
+
+        def fake_eval(_state, choices, _deals):
+            seen.append(list(choices))
+            return {
+                "best_index": 0,
+                "ranked": [
+                    {"index": i, "mean_grade": 15000.0 - i, "delta_vs_base": -float(i), "seeds_evaluated": 16}
+                    for i in range(len(choices))
+                ],
+            }
+
+        with patch.object(terminal, "evaluate", side_effect=fake_eval):
+            _, _, options = terminal.shop(st, cs, [], [], 16, list)
+        return seen[0], options
+
+    # Positive: W17 + remove_basic item + R+ == 21 -> prune all 基本 upgrades & deletes.
+    st_w17 = ProduceState(
+        "w17-prune",
+        week=17,
+        total_weeks=18,
+        p_points=250,
+        deck=list(r_plus_cards) + list(basics),
+        items=["はつぼしメダル（橙）"],
+        terminal_version=1,
+    )
+    assert terminal.prune_exam_excluded_basics(st_w17) is True
+    # Half-width paren alias and other plan medals also derive from items.json rules.
+    assert terminal.prune_exam_excluded_basics(
+        ProduceState("w17-alias", week=17, total_weeks=18, deck=list(r_plus_cards) + list(basics), items=["はつぼしメダル(橙)"])
+    ) is True
+    assert terminal.prune_exam_excluded_basics(
+        ProduceState("w17-logic", week=17, total_weeks=18, deck=list(r_plus_cards) + list(basics), items=["はつぼしメダル（白）"])
+    ) is True
+    assert terminal.prune_exam_excluded_basics(
+        ProduceState("w17-anom", week=17, total_weeks=18, deck=list(r_plus_cards) + list(basics), items=["ガラスはつみ（黒）"])
+    ) is True
+
+    _, opts_w17 = _run_shop(st_w17)
+    up_targets = {o["target"] for o in opts_w17 if o["kind"] == "upgrade"}
+    del_targets = {o["target"] for o in opts_w17 if o["kind"] == "delete"}
+    assert not any("基本" in t for t in up_targets)
+    assert not any("基本" in t for t in del_targets)
+    assert r_plus_cards[0] in up_targets
+    assert r_plus_cards[0] in del_targets
+
+    # Negative 1: Before W17 (e.g. W13) -> NOT pruned.
+    st_w13 = ProduceState(
+        "w13-keep",
+        week=13,
+        total_weeks=18,
+        p_points=250,
+        deck=list(r_plus_cards) + list(basics),
+        items=["はつぼしメダル（橙）"],
+        terminal_version=1,
+    )
+    assert terminal.prune_exam_excluded_basics(st_w13) is False
+    _, opts_w13 = _run_shop(st_w13)
+    assert "ステップの基本" in {o["target"] for o in opts_w13 if o["kind"] == "upgrade"}
+    assert "ステップの基本" in {o["target"] for o in opts_w13 if o["kind"] == "delete"}
+
+    # Negative 2: W17 with R+ == 20 (< 21) -> NOT pruned.
+    st_r20 = ProduceState(
+        "w17-r20",
+        week=17,
+        total_weeks=18,
+        p_points=250,
+        deck=list(r_plus_cards[:20]) + list(basics),
+        items=["はつぼしメダル（橙）"],
+        terminal_version=1,
+    )
+    assert terminal.prune_exam_excluded_basics(st_r20) is False
+    _, opts_r20 = _run_shop(st_r20)
+    assert "ステップの基本" in {o["target"] for o in opts_r20 if o["kind"] == "upgrade"}
+    assert "ステップの基本" in {o["target"] for o in opts_r20 if o["kind"] == "delete"}
+
+    # Negative 3: W17 with R+ >= 21 but NO remove_basic item -> NOT pruned.
+    st_no_item = ProduceState(
+        "w17-no-item",
+        week=17,
+        total_weeks=18,
+        p_points=250,
+        deck=list(r_plus_cards) + list(basics),
+        items=[],
+        terminal_version=1,
+    )
+    assert terminal.prune_exam_excluded_basics(st_no_item) is False
+    _, opts_no_item = _run_shop(st_no_item)
+    assert "ステップの基本" in {o["target"] for o in opts_no_item if o["kind"] == "upgrade"}
+    assert "ステップの基本" in {o["target"] for o in opts_no_item if o["kind"] == "delete"}
+

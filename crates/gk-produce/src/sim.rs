@@ -3937,6 +3937,21 @@ impl<'a> SimState<'a> {
                 }
             }
 
+            let prune_basics = is_final_visit
+                && crate::shop_forecast::removal_threshold(&spec.items).is_some_and(|thresh| {
+                    let r_plus = self
+                        .deck
+                        .iter()
+                        .filter(|c| {
+                            self.env
+                                .cards
+                                .get(c.as_str())
+                                .is_some_and(crate::shop_forecast::rare)
+                        })
+                        .count();
+                    r_plus >= thresh
+                });
+
             // 3. Upgrade (max 1 per visit)
             let up_cost = self
                 .env
@@ -3945,27 +3960,40 @@ impl<'a> SimState<'a> {
                 .unwrap_or(100 + 25 * self.upgrade_count);
             let up_cost = shelf.map_or(up_cost, |s| s.upgrade);
             if !used_upgrade && self.p_points >= up_cost {
-                if let Ok(ur) = rank_upgrades(
-                    &spec,
-                    None,
-                    &self.env.cards,
-                    &self.env.drinks,
-                    Some(&self.env.master),
-                    opts,
-                    self.model,
-                ) {
-                    if let Some(top) = ur
-                        .into_iter()
-                        .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
-                        .max_by(|a, b| {
-                            score_of(a.delta_vs_base, a.se)
-                                .total_cmp(&score_of(b.delta_vs_base, b.se))
-                        })
-                    {
-                        let score = score_of(top.delta_vs_base, top.se);
-                        if best_kind.as_ref().is_none_or(|b| score > b.3) {
-                            if let Some(name) = top.candidate {
-                                best_kind = Some(("upgrade", name, up_cost, score));
+                let up_filtered: Option<Vec<String>> = if prune_basics {
+                    Some(
+                        self.deck
+                            .iter()
+                            .filter(|c| !c.contains("基本") && terminal::can_upgrade(self.env, c))
+                            .cloned()
+                            .collect(),
+                    )
+                } else {
+                    None
+                };
+                if up_filtered.as_ref().is_none_or(|v| !v.is_empty()) {
+                    if let Ok(ur) = rank_upgrades(
+                        &spec,
+                        up_filtered.as_deref(),
+                        &self.env.cards,
+                        &self.env.drinks,
+                        Some(&self.env.master),
+                        opts,
+                        self.model,
+                    ) {
+                        if let Some(top) = ur
+                            .into_iter()
+                            .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
+                            .max_by(|a, b| {
+                                score_of(a.delta_vs_base, a.se)
+                                    .total_cmp(&score_of(b.delta_vs_base, b.se))
+                            })
+                        {
+                            let score = score_of(top.delta_vs_base, top.se);
+                            if best_kind.as_ref().is_none_or(|b| score > b.3) {
+                                if let Some(name) = top.candidate {
+                                    best_kind = Some(("upgrade", name, up_cost, score));
+                                }
                             }
                         }
                     }
@@ -3984,10 +4012,12 @@ impl<'a> SimState<'a> {
                     .deck
                     .iter()
                     .filter(|c| {
-                        self.env
-                            .cards
-                            .get(c.as_str())
-                            .is_some_and(|card| card.card_type != CardType::Trouble)
+                        (!prune_basics || !c.contains("基本"))
+                            && self
+                                .env
+                                .cards
+                                .get(c.as_str())
+                                .is_some_and(|card| card.card_type != CardType::Trouble)
                     })
                     .cloned()
                     .collect();

@@ -44,6 +44,7 @@ SEASON_OVERLAY_BANNERS = (
     "GRADEDOWN",
 )
 TAP_TO_CONTINUE_PROMPTS = ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT", "画面をタップ")
+EXHAUSTED_CONTEST_BANNERS = ("挑戦権を消費", "本日の挑戦権")
 SEASON_CONTEXT_CUES = ("シーズン", "グレード", "GRADE", "ランキング", "報酬")
 FORBIDDEN_OVERLAY_CUES = (
     "購入",
@@ -176,7 +177,7 @@ def _ranking_nav_target(v: View) -> tuple[El, str, bool] | None:
 def _contest_ready(v: View) -> bool:
     if has_contest_overlay(v):
         return False
-    return on_contest(v) or in_battle(v) or bool(v.find("リハーサル"))
+    return on_contest_lobby(v) or in_battle(v) or bool(v.find("リハーサル"))
 
 
 def power(e: El) -> int:
@@ -190,6 +191,29 @@ def opponents(v: View) -> list[El]:
 
 def on_contest(v: View) -> bool:
     return not has_contest_overlay(v) and len(opponents(v)) == 3 and bool(v.find("リハーサル"))
+
+
+def _has_exhausted_banner(v: View) -> bool:
+    return any(
+        any(cue in norm(e.text) for cue in EXHAUSTED_CONTEST_BANNERS)
+        for e in v.elements
+        if e.text
+    )
+
+
+def on_contest_exhausted(v: View) -> bool:
+    """Whether `v` is the Contest lobby with 0/5 attempts left (no opponent cards)."""
+    if has_contest_overlay(v) or in_battle(v) or exact(v, "挑戦開始", ("button",)) or opponents(v):
+        return False
+    if _has_exhausted_banner(v):
+        return True
+    on_lobby = bool(v.find("リハーサル")) or "コンテスト" in norm(v.title)
+    return on_lobby and attempts(v) == 0
+
+
+def on_contest_lobby(v: View) -> bool:
+    """Whether `v` is the Contest lobby, either with 3 opponents or exhausted (0/5)."""
+    return on_contest(v) or on_contest_exhausted(v)
 
 
 def attempts(v: View) -> int | None:
@@ -364,6 +388,8 @@ async def battle(r: Run) -> str | None:
         v = await r.scene(timeout=20)
         if on_contest(v) and (skipped or outcome or closed):
             return outcome
+        if on_contest_exhausted(v):
+            return outcome
         if closed and not in_battle(v) and not exact(v, "挑戦開始", ("button",)):
             return outcome  # after 終了 (a resumed battle returns to home, not the contest screen)
         if exact(v, "挑戦開始", ("button",)):  # still the match screen: the battle screen is loading
@@ -438,11 +464,16 @@ async def contest(r: Run) -> str:
                 await r.step(f"{left if left is not None else '?'} of 5 attempts left")
                 logged = True
             results.append(await fight(r, rank))
+        elif on_contest_exhausted(v):
+            if not logged:
+                await r.step("0 of 5 attempts left")
+                logged = True
+            break
         else:  # the contest screen without three opponents: read a few more times before believing it
             for _ in range(4):
                 r.tapped_at = v.ts
                 v = await r.scene(timeout=20)
-                if on_contest(v):
+                if on_contest(v) or on_contest_exhausted(v):
                     break
             if not on_contest(v):
                 break  # no opponents offered: no attempts left

@@ -364,3 +364,114 @@ def test_open_contest_recovers_from_live_ranking_screen_via_menu_derived_home_an
     hx, hy = r.taps[0][1]
     assert 0.09 <= hx <= 0.14
     assert abs(hy - 0.949) < 0.005
+
+
+def _contest_exhausted_view(
+    *,
+    with_banner: bool = True,
+    with_zero_attempts: bool = True,
+    with_rehearsal: bool = True,
+    ts: float = 20.0,
+) -> View:
+    """Contest lobby after Battle 5: 0/5 attempts, 本日の挑戦権を消費しました, no opponent cards."""
+    els = [
+        El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+        El("text", (0.20, 0.23, 0.12, 0.025), "GRADE"),
+        El("text", (0.56, 0.21, 0.16, 0.025), "維持ライン"),
+        El("button", (0.72, 0.40, 0.20, 0.04), "ユニット編成"),
+    ]
+    if with_zero_attempts:
+        els.append(El("text", (0.7981, 0.0208, 0.0778, 0.024), "0/5"))
+    if with_rehearsal:
+        els.append(El("button", (0.52, 0.40, 0.18, 0.04), "リハーサル"))
+    if with_banner:
+        els.append(El("text", (0.18, 0.62, 0.64, 0.04), "本日の挑戦権を消費しました"))
+    return View(els, ts)
+
+
+def test_exhausted_contest_lobby_detection():
+    full = _contest_exhausted_view()
+    assert contest.on_contest_exhausted(full)
+    assert contest.on_contest_lobby(full)
+    assert contest._contest_ready(full)
+    assert not contest.on_contest(full)
+    assert not contest.has_contest_overlay(full)
+
+    banner_only = _contest_exhausted_view(with_zero_attempts=False, with_rehearsal=False)
+    assert contest.on_contest_exhausted(banner_only)
+
+    zero_only = _contest_exhausted_view(with_banner=False, with_zero_attempts=True, with_rehearsal=True)
+    assert contest.on_contest_exhausted(zero_only)
+
+    ready = _contest_ready_view()
+    assert not contest.on_contest_exhausted(ready)
+    assert contest.on_contest_lobby(ready)
+
+    match_screen = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("button", (0.35, 0.85, 0.30, 0.06), "挑戦開始"),
+        ],
+        ts=1.0,
+    )
+    assert not contest.on_contest_exhausted(match_screen)
+
+
+def test_battle_ends_cleanly_on_exhausted_contest_lobby_after_battle_5():
+    """After Battle 5, returning directly to the 0/5 exhausted Contest lobby ends battle() cleanly."""
+    win_view = View(
+        [
+            El("text", (0.40, 0.01, 0.20, 0.08), "WIN"),
+            El("button", (0.35, 0.85, 0.30, 0.06), "次へ"),
+        ],
+        ts=1.0,
+    )
+    exhausted = _contest_exhausted_view(ts=2.0)
+
+    r = FakeRun([win_view, exhausted])
+    outcome = asyncio.run(contest.battle(r))
+
+    assert outcome == "WIN"
+    assert [t[0] for t in r.taps] == ["次へ"]
+
+
+def test_contest_exits_to_home_cleanly_on_exhausted_lobby():
+    """Finishing a resumed Battle 5 onto 0/5 exhausted lobby exits contest() and returns Home."""
+    home_v = View(
+        [
+            El("text", (0.10, 0.70, 0.20, 0.04), "プロデュース"),
+            El("text", (0.10, 0.50, 0.20, 0.04), "ミッション"),
+        ],
+        ts=10.0,
+    )
+    win_view = View(
+        [
+            El("text", (0.40, 0.01, 0.20, 0.08), "WIN"),
+            El("button", (0.35, 0.85, 0.30, 0.06), "次へ"),
+        ],
+        ts=1.0,
+    )
+    exhausted = _contest_exhausted_view(ts=2.0)
+
+    class ContestRun(FakeRun):
+        def __init__(self, scenes: list[View]):
+            super().__init__(scenes, home_view=home_v)
+            self.args = {"opponent": "3", "fights": "all"}
+            self.steps: list[str] = []
+
+        async def step(self, msg: str) -> None:
+            self.steps.append(msg)
+
+    r = ContestRun([win_view, win_view, exhausted, exhausted])
+    summary = asyncio.run(contest.contest(r))
+
+    assert summary == "WIN (a battle already under way)"
+    assert r.home_calls == 1
+    assert [t[0] for t in r.taps] == ["次へ"]
+
+    r_zero = ContestRun([exhausted])
+    summary_zero = asyncio.run(contest.contest(r_zero))
+    assert summary_zero == "no contest attempts left"
+    assert r_zero.home_calls == 1
+    assert r_zero.taps == []
+    assert r_zero.steps == ["0 of 5 attempts left"]

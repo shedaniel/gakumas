@@ -510,6 +510,78 @@ def _project_shop_report(cached_choices, cached_report, active_choices):
     return _project_cached_report(cached_choices, cached_report, active_choices)
 
 
+_R_PLUS_RARITIES = frozenset(("R", "SR", "SSR", "LEGEND"))
+
+
+def _remove_basic_threshold(item_rule: dict) -> int | None:
+    """Return the minimum R+ card count required for `item_rule` to fire `zone: remove_basic`
+    at `stage_start` (`0` if unconditional), or `None` if the item does not remove basics."""
+    for effect in item_rule.get("rules") or ():
+        if not isinstance(effect, dict) or effect.get("do") != "stage_start":
+            continue
+        for nested in effect.get("then") or ():
+            if not isinstance(nested, dict):
+                continue
+            if nested.get("do") == "zone" and nested.get("op") == "remove_basic":
+                return 0
+            if nested.get("do") == "if":
+                cond = nested.get("cond") or {}
+                if (
+                    cond.get("test") == "deck_rarity_ge"
+                    and not cond.get("negate")
+                    and str(cond.get("name") or "").upper() == "R"
+                    and cond.get("op", "ge") in ("ge", ">=")
+                    and any(
+                        isinstance(e, dict) and e.get("do") == "zone" and e.get("op") == "remove_basic"
+                        for e in (nested.get("then") or ())
+                    )
+                ):
+                    try:
+                        val = int(cond.get("value"))
+                    except (TypeError, ValueError):
+                        continue
+                    if val > 0:
+                        return val
+    return None
+
+
+def _r_plus_card_count(deck, card_db) -> int:
+    count = 0
+    for name in deck or ():
+        info = card_db.get(name) or card_db.get(name.removesuffix("+")) or {}
+        if str(info.get("rarity") or "").upper() in _R_PLUS_RARITIES:
+            count += 1
+    return count
+
+
+def prune_exam_excluded_basics(state, card_db=None, item_db=None) -> bool:
+    """True at final pre-exam `相談` (W17 of 18) when an active `remove_basic` P-item
+    auto-exiles every `基本` card before Final Exam Turn 1 (e.g. `R+ >= 21`)."""
+    week = getattr(state, "week", None)
+    total_weeks = getattr(state, "total_weeks", None)
+    if week is None or total_weeks is None or int(week) + 1 != int(total_weeks):
+        return False
+    items = getattr(state, "items", None) or ()
+    if not items:
+        return False
+    card_db = card_db if card_db is not None else rulelang.card_db()
+    item_db = item_db if item_db is not None else rulelang.item_db()
+    thresholds: list[int] = []
+    for raw_name in items:
+        rule = item_db.get(raw_name)
+        if rule is None:
+            canon = resolve.rules_canonical("item", raw_name)
+            if canon:
+                rule = item_db.get(canon)
+        if isinstance(rule, dict):
+            t = _remove_basic_threshold(rule)
+            if t is not None:
+                thresholds.append(t)
+    if not thresholds:
+        return False
+    return _r_plus_card_count(getattr(state, "deck", ()), card_db) >= min(thresholds)
+
+
 def shop(state, cs, cards, drinks, deals, slot_key):
     options = [{"kind": "exit"}]
     choices = [{"kind": "save"}]
@@ -537,6 +609,7 @@ def shop(state, cs, cards, drinks, deals, slot_key):
             options.append(option)
     skip_targets = getattr(state, "consult_skip_targets", None) or {}
     card_db = rulelang.card_db()
+    prune_basics = prune_exam_excluded_basics(state, card_db=card_db)
     for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
                                  ("delete", cs.delete_el, cs.delete_cost)):
         if (kind in state.consult_skip_actions or not control or control.state in ("disabled", "dim")
@@ -549,6 +622,8 @@ def shop(state, cs, cards, drinks, deals, slot_key):
         skipped = skip_targets.get(kind) or ()
         for name in dict.fromkeys(state.deck):
             if name in skipped:
+                continue
+            if prune_basics and "基本" in name:
                 continue
             if name in state.custom_cards and state.deck.count(name) > 1:
                 continue

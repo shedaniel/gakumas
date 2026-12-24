@@ -9350,14 +9350,27 @@ def scout_scene(
                         "slot": _slot_key(cand.point),
                     })
 
+            from gk.agent import terminal as _terminal
+            prune_basics = _terminal.prune_exam_excluded_basics(st)
             up_cost = (
                 cs.upgrade_cost
                 if cs.upgrade_cost is not None
                 else (produce_master.consult_cost("upgrade", count=st.consult_upgrade_count) or 100)
             )
             if "upgrade" not in st.consult_skip_actions and cs.upgrade_el is not None and budget >= up_cost:
-                skip_up = st.consult_skip_targets.get("upgrade") or ()
-                ur = produce_pick.rank_upgrades(st.to_state_cfg(), deals=deals)
+                skip_up = set(st.consult_skip_targets.get("upgrade") or ())
+                up_cands = None
+                if prune_basics:
+                    card_db = rulelang.card_db()
+                    up_cands = [
+                        c for c in dict.fromkeys(st.deck)
+                        if c not in skip_up and "基本" not in c and not c.endswith("+") and (c + "+") in card_db
+                    ]
+                ur = (
+                    produce_pick.rank_upgrades(st.to_state_cfg(), upgradable=up_cands, deals=deals)
+                    if (up_cands is None or up_cands)
+                    else []
+                )
                 top_up = next((x for x in ur if x.candidate is not None and x.candidate not in skip_up), None)
                 if top_up is not None and top_up.delta_vs_base > 0:
                     option_details["upgrade"] = produce_pick.forecast_fields(top_up)
@@ -9377,8 +9390,21 @@ def scout_scene(
             )
             # POLICY[DESKTOP-07] Exclude decks at or below six before ranking deletion.
             if "delete" not in st.consult_skip_actions and cs.delete_el is not None and budget >= del_cost and len(st.deck) > 6:
-                skip_del = st.consult_skip_targets.get("delete") or ()
-                dlr = produce_pick.rank_deletions(st.to_state_cfg(), allow_skip=True, deals=deals)
+                skip_del = set(st.consult_skip_targets.get("delete") or ())
+                del_cands = None
+                if prune_basics:
+                    card_db = rulelang.card_db()
+                    del_cands = [
+                        c for c in dict.fromkeys(st.deck)
+                        if c not in skip_del
+                        and "基本" not in c
+                        and (card_db.get(c) or card_db.get(c.removesuffix("+")) or {}).get("type") != "trouble"
+                    ]
+                dlr = (
+                    produce_pick.rank_deletions(st.to_state_cfg(), removable=del_cands, allow_skip=True, deals=deals)
+                    if (del_cands is None or del_cands)
+                    else []
+                )
                 top_del = next((x for x in dlr if x.candidate is not None and x.candidate not in skip_del), None)
                 if top_del is not None and top_del.delta_vs_base > 0:
                     option_details["delete"] = produce_pick.forecast_fields(top_del)
