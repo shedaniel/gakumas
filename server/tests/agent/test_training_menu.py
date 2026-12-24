@@ -828,3 +828,163 @@ def test_w9_preview_accepts_small_kana_ocr_and_rejects_mismatches(monkeypatch, m
         assert best["kind"] == "wait_training_grid"
         assert best["reason"] == "training preview does not match the requested effect and debit"
         assert rep["planned_tap"] is None
+
+
+def test_w17_training_grid_rereads_dropped_p_points_and_exits_after_declined_picker(tmp_path):
+    """Live Run #9 Week 17 step 2–5 regression (`20261223-235637-初-legend-葛城リーリヤ_Agitato_`):
+    1x OCR dropped top-center P-points (`43`) on the `特別指導` card list after tapping `一覧に戻る`
+    with `no further positive training effect` and `カスタマイズ可能スキルカードあと0枚`.
+    1) `_reread_week_p_points` must derive a compact stamina-anchored crop wide/tall enough to avoid
+       clipping right-aligned digits (`43`) and recover `cs.p_points == 43`.
+    2) Even if `cs.p_points` remains `None`, `exhausted_grid` + `verified_prior_balance` must tap `終了`
+       when `st.p_points == 43` was just verified by `cancel_custom_picker` (`一覧に戻る`), while still
+       blocking with `unknown training balance` when an unverified spend is pending."""
+    from types import SimpleNamespace
+    from gk.agent import training
+    from gk.agent.produce_guard import ProduceGuard
+
+    v_w17 = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 950", "secondary"),
+            El("button", (0.0593, 0.3865, 0.2741, 0.0708), "コスト値- P 20", "primary"),
+            El("button", (0.363, 0.3865, 0.2741, 0.0708), "元気追加 P 70", "primary"),
+            El("button", (0.6667, 0.3865, 0.2741, 0.0708), "集中+ 40", "primary"),
+            El("button", (0.237, 0.7844, 0.5241, 0.0198), "カスタマイズ可能スキルカードあと0枚", "dim"),
+            El("button", (0.3259, 0.8187, 0.35, 0.0583), "カスタマイズ", "primary"),
+            El("button", (0.7852, 0.8167, 0.2148, 0.0625), "終了", "secondary"),
+            El("text", (0.4593, 0.0437, 0.1352, 0.0219), "45/45"),
+            El("text", (0.2648, 0.1375, 0.1907, 0.0281), "ひと呼吸+"),
+            El("text", (0.3907, 0.175, 0.2019, 0.0281), "好調4ターン"),
+            El("text", (0.3944, 0.2042, 0.1241, 0.026), "集中+6"),
+            El("text", (0.3537, 0.3573, 0.2926, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.5315, 0.5437, 0.1611, 0.0177), "カスタマイズ中"),
+            El("tile", (0.05, 0.1417, 0.2037, 0.1146), "ひと呼吸", tile_class="card"),
+            El("tile", (0.5111, 0.4958, 0.2019, 0.1125), "ひと呼吸", tile_class="card"),
+        ],
+        1798070205.84,
+    )
+
+    # 1. `_reread_week_p_points` derives a wider/taller stamina-anchored crop (no right/bottom clip)
+    #    and recovers `p_points == 43` on both `parse_week_status` and `parse_consult_screen`.
+    captured_shapes: list[tuple[int, int]] = []
+
+    class _FakeRun:
+        def __init__(self):
+            self._frame = np.zeros((960, 540, 3), dtype=np.uint8)
+            self.service = SimpleNamespace(reader=self._reader)
+
+        def _reader(self, img):
+            captured_shapes.append(img.shape[:2])
+            return {"elements": [{"kind": "text", "text": "43", "box": [0.2, 0.2, 0.6, 0.6]}]}
+
+        async def frame(self):
+            return self._frame
+
+    v_reread = asyncio.run(produce._reread_week_p_points(_FakeRun(), v_w17))
+    assert captured_shapes
+    # At scale=2 with 24px border on each side, the crop width/height must exceed the old
+    # clipped 73x30 px box (194x108 with 2x+border) so right-aligned digits like `43` are intact.
+    h_img, w_img = captured_shapes[0]
+    assert w_img > 220 and h_img > 125
+    assert produce.parse_week_status(v_reread).p_points == 43
+    assert produce.parse_consult_screen(v_reread).p_points == 43
+
+    # 2. `exhausted_grid` + `verified_prior_balance` cleanly taps `終了` even when 1x OCR drops `43`.
+    v_tachi = {
+        "effects": [
+            {"kind": "value", "line": "元気+15", "to": "元気+19"},
+            {"kind": "change", "line": "パラメータ+40（好調効果を2倍適用）", "to": "パラメータ+40（好調効果を2倍適用）(2回)"},
+        ],
+        "source": "master",
+        "picks": ["パラメータ上昇回数+ + 元気+ Lv1"],
+        "pick_counts": [0, 1, 1],
+    }
+    v_hito = {
+        "effects": [{"kind": "value", "line": "集中+5", "to": "集中+6"}],
+        "source": "master",
+        "picks": ["集中+ Lv1"],
+        "pick_counts": [0, 0, 1],
+    }
+
+    def _make_state(history, *, pending_cost=None):
+        return produce.ProduceState(
+            run_id="t-w17-pp43",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            week=17,
+            p_points=43,
+            deck=["立ち位置チェック+", "立ち位置チェック+", "ひと呼吸+"],
+            custom_cards={"立ち位置チェック+": v_tachi, "ひと呼吸+": v_hito},
+            custom_card_slots={"立ち位置チェック+": [8, 6], "ひと呼吸+": [6, 6]},
+            custom_receipts={
+                "立ち位置チェック+": {"variant": v_tachi, "slot": [8, 6], "copies": 2},
+                "ひと呼吸+": {"variant": v_hito, "slot": [6, 6], "copies": 1},
+            },
+            tokubetsu_customize_count=2,
+            tokubetsu_pending_cost=pending_cost,
+            history=history,
+        )
+
+    verified_hist = [
+        {
+            "ts": 1798070100.0,
+            "week": 17,
+            "screen": "consult",
+            "p_points": 83,
+            "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "立ち位置チェック+", "cost": 70, "balance": 83}},
+            "planned_tap": {"label": "立ち位置チェック+をカスタマイズしました", "point": [0.49, 0.77]},
+        },
+        {
+            "ts": 1798070150.0,
+            "week": 17,
+            "screen": "consult",
+            "p_points": 43,
+            "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "ひと呼吸+", "cost": 40, "balance": 43}},
+            "planned_tap": {"label": "ひと呼吸+をカスタマイズしました", "point": [0.49, 0.77]},
+        },
+        {
+            "ts": 1798070202.6,
+            "week": 17,
+            "screen": "consult",
+            "p_points": 43,
+            "recommendation": {"best": {"kind": "cancel_custom_picker", "target": "ひと呼吸+", "reason": "no further positive training effect"}},
+            "planned_tap": {"label": "一覧に戻る", "point": [0.297, 0.848]},
+        },
+    ]
+    st_ok = _make_state(verified_hist)
+    assert training.verified_prior_balance(st_ok) is True
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v_w17, st_ok, guard=guard)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "exit"
+    assert rep["recommendation"]["best"]["scored"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "終了"
+    assert guard.check_tap(v_w17, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Safety guard: unverified spend (`confirm_customize` or pending cost) must NOT bypass `unknown training balance`.
+    st_pending = _make_state(verified_hist, pending_cost=40)
+    assert training.verified_prior_balance(st_pending) is False
+    rep_pending = produce.scout_scene(v_w17, st_pending, guard=guard)
+    assert rep_pending["planned_tap"] is None
+    assert rep_pending["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_pending["recommendation"]["best"]["reason"] == "unknown training balance"
+
+    unverified_hist = [
+        *verified_hist,
+        {
+            "ts": 1798070204.0,
+            "week": 17,
+            "screen": "consult",
+            "p_points": 43,
+            "recommendation": {"best": {"kind": "confirm_customize", "target": "ひと呼吸+", "cost": 40}},
+            "planned_tap": {"label": "実行する", "point": [0.69, 0.84]},
+        },
+    ]
+    st_unverified = _make_state(unverified_hist)
+    assert training.verified_prior_balance(st_unverified) is False
+    rep_unverified = produce.scout_scene(v_w17, st_unverified, guard=guard)
+    assert rep_unverified["planned_tap"] is None
+    assert rep_unverified["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_unverified["recommendation"]["best"]["reason"] == "unknown training balance"

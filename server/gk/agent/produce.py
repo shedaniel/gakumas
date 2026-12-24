@@ -6344,7 +6344,20 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
     if bh >= 0.06:
         crop_box = (bx + 0.40 * bw, by + 0.60 * bh, 0.60 * bw, 0.40 * bh + 0.01)
     else:
-        crop_box = (bx, by + bh, bw, min(0.045, 1.4 * bh))
+        right_limit = min(
+            (
+                e.box[0] - 0.005
+                for e in v.elements
+                if e.kind in ("text", "button")
+                and e.box[0] > bx + bw
+                and e.box[1] < by + 3.5 * bh
+                and e.box[1] + e.box[3] > by
+            ),
+            default=1.0,
+        )
+        crop_w = min(max(bw, right_limit - bx), bw * 1.30)
+        crop_h = min(0.055, max(0.042, 2.0 * bh))
+        crop_box = (bx, by + bh, crop_w, min(crop_h, max(0.0, 1.0 - (by + bh))))
     from gk.agent.actions import Failed
     try:
         frame = await r.frame()

@@ -1273,10 +1273,37 @@ def verified_exit_confirm_proof(state, *, now: float | None = None) -> str | Non
     return "exit_scored" if (best.get("scored") or declined_remaining_custom(state)) else "exit"
 
 
+def verified_prior_balance(st) -> bool:
+    """True when `st.p_points` was verified on this week's training flow with no unverified spend since."""
+    if st.p_points is None:
+        return False
+    if (
+        getattr(st, "tokubetsu_pending_cost", None) is not None
+        or getattr(st, "tokubetsu_pending_variant", None) is not None
+    ):
+        return False
+    for ev in reversed((*getattr(st, "prior_history", ()), *getattr(st, "history", ()))):
+        if not isinstance(ev, dict) or not ev.get("planned_tap") or ev.get("dry_run"):
+            continue
+        if ev.get("week") != st.week or ev.get("screen") != "consult":
+            return False
+        best = (ev.get("recommendation") or {}).get("best") or {}
+        kind = best.get("kind")
+        if kind == "cancel_custom_picker" and ev.get("p_points") == st.p_points:
+            return True
+        if kind == "ack_custom_receipt" and best.get("balance") == st.p_points:
+            return True
+        return False
+    return False
+
+
 def exhausted_grid(view, cs, st):
     """Both slots paid and independently confirmed, no remaining customization or other service."""
     from gk.agent import produce
-    p_ok = cs.p_points == st.p_points or (cs.p_points is None and st.p_points == 0)
+    p_ok = (
+        cs.p_points == st.p_points
+        or (cs.p_points is None and (st.p_points == 0 or verified_prior_balance(st)))
+    )
     if (view.dialog or not cs.is_tokubetsu_shido or not p_ok or cs.upgrade_el or
             visit_count(st) != produce.TOKUBETSU_MAX_PER_VISIT or not cs.exit_el
             or len(st.custom_receipts) < produce.TOKUBETSU_MAX_PER_VISIT
