@@ -4113,10 +4113,11 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
 
 _CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
+_CHOICE_COST_BADGE_RE = re.compile(r"^[Pp]?[-−+]\d{1,3}$")
 
 
 def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
-    """Strip circular icon glyph OCR noise (`日」`, `县`, `2`) and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
+    """Strip circular icon glyph OCR noise (`日」`, `县`, `2`), merged cost badges (`-80`, `P-80`), and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
     a = ocr_norm.fold_latin_diacritics(_clean(prev_text))
     b = ocr_norm.fold_latin_diacritics(_clean(cur_text))
     if not a or not b:
@@ -4129,23 +4130,40 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
         suf += 1
     pa, pb = a[:len(a) - suf], b[:len(b) - suf]
     shared = a[len(a) - suf:] if suf else ""
-    if len(pa) > 2 or len(pb) > 2 or suf < 3 or suf * 2 < max(len(a), len(b)):
+    if suf < 3:
+        return None
+    da = any(ch.isdigit() for ch in pa)
+    db = any(ch.isdigit() for ch in pb)
+    if da and db:
+        return None
+    if (da or db) and (
+        shared[0].isdigit()
+        or any(
+            shared.lower().startswith("pt") if unit == "pt" else shared.startswith(unit)
+            for unit in _CHOICE_DIGIT_UNITS
+        )
+    ):
+        return None
+    cost_a = bool(_CHOICE_COST_BADGE_RE.fullmatch(pa))
+    cost_b = bool(_CHOICE_COST_BADGE_RE.fullmatch(pb))
+    if cost_a != cost_b:
+        other = pb if cost_a else pa
+        has_jp = any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff" for ch in shared)
+        if (
+            has_jp
+            and len(other) <= 2
+            and all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in other)
+        ):
+            return shared
+        return None
+    if len(pa) > 2 or len(pb) > 2 or suf * 2 < max(len(a), len(b)):
         return None
     if not (
         all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pa)
         and all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pb)
     ):
         return None
-    da = any(ch.isdigit() for ch in pa)
-    db = any(ch.isdigit() for ch in pb)
-    if da and db:
-        return None
     if (da and len(pa) > 1) or (db and len(pb) > 1):
-        return None
-    if (da or db) and any(
-        shared.lower().startswith("pt") if unit == "pt" else shared.startswith(unit)
-        for unit in _CHOICE_DIGIT_UNITS
-    ):
         return None
     return shared
 
@@ -4155,18 +4173,21 @@ def _stabilize_event_review(
     ev: EventScreen,
     prior: Mapping[str, Any] | None,
 ) -> tuple[View, Mapping[str, Any] | None]:
-    """Converge matching choices whose leading circular icon OCR drifted between preview taps."""
+    """Converge matching choices whose leading icon or cost-badge OCR drifted between preview taps."""
     if not isinstance(prior, Mapping) or not isinstance(prior.get("labels"), list) or len(prior["labels"]) != len(ev.choices):
         return v, prior
-    converged = [
-        _converge_choice_icon_prefix(str(prev_lbl), choice.text)
-        for prev_lbl, choice in zip(prior["labels"], ev.choices)
-    ]
-    if any(item is None for item in converged):
-        return v, prior
-    if any(_clean(str(prev_lbl)) != _clean(choice.text) for prev_lbl, choice in zip(prior["labels"], ev.choices)):
-        decide_prior = {**prior, "labels": converged}
-        repl = {id(choice): lbl for choice, lbl in zip(ev.choices, converged)}
+    new_prior_labels = list(prior["labels"])
+    repl: dict[int, str] = {}
+    changed = False
+    for idx, (prev_lbl, choice) in enumerate(zip(prior["labels"], ev.choices)):
+        prev_s = str(prev_lbl)
+        conv = _converge_choice_icon_prefix(prev_s, choice.text)
+        if conv is not None and _clean(prev_s) != _clean(choice.text):
+            new_prior_labels[idx] = conv
+            repl[id(choice)] = conv
+            changed = True
+    if changed:
+        decide_prior = {**prior, "labels": new_prior_labels}
         decide_v = View([replace(e, text=repl[id(e)]) if id(e) in repl else e for e in v.elements], v.ts)
         return decide_v, decide_prior
     return v, prior

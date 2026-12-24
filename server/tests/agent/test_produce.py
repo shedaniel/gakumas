@@ -9947,6 +9947,11 @@ def test_review_event_converges_circular_icon_prefix_drift_across_taps(drifted_f
     ("今日のレッスンメニューです", "別の選択肢です", True),
     ("1位を目指す", "2位を目指す", True),
     ("3回挑戦する", "挑戦する", True),
+    ("-80大丈夫ですよ", "-50大丈夫ですよ", True),
+    ("-80点獲得する", "点獲得する", True),
+    ("-80pt獲得する", "pt獲得する", True),
+    ("80大丈夫ですよ", "大丈夫ですよ", True),
+    ("-80abc", "abc", True),
 ])
 def test_converge_choice_icon_prefix_rejects_genuine_or_numeric_changes(prev_text, cur_text, rust_expected_reject):
     """Genuine semantic/word changes and numeric quantity/rank differences are never converged."""
@@ -10102,6 +10107,71 @@ def test_event_choice_review_rejects_unrelated_option_lists(different_labels, ex
     assert rep1["recommendation"]["action"] == "wait_event_effects"
     assert rep1["recommendation"]["reason"] == expected_reason
     assert rep1["planned_tap"] is None
+
+
+@pytest.mark.parametrize(
+    "prev_choice1,cur_choice1,cur_choice2",
+    [
+        ("-80 大丈夫ですよ", "大丈夫ですよ", "少し不安もありますが……"),
+        ("-80大丈夫ですよ", "大丈夫ですよ", "少し不安もありますが…"),
+        ("-80大丈夫ですよ", "大丈夫ですよ", "少し不安もありますが"),
+        ("P-80大丈夫ですよ", "大丈夫ですよ", "少し不安もありますが……"),
+        ("−80大丈夫ですよ", "大丈夫ですよ", "少し不安もありますが…"),
+        ("大丈夫ですよ", "-80大丈夫ですよ", "少し不安もありますが……"),
+    ],
+)
+def test_event_choice_review_converges_merged_cost_badge_prefix(prev_choice1, cur_choice1, cur_choice2):
+    """Live Run #10 W3 おでかけ step 174-178: merged cost badge (`-80`/`P-80`) on choice [1]
+    and trailing ellipsis drift on choice [2] converge cleanly instead of tripping
+    `Event or selection changed unexpectedly`."""
+    assert produce._converge_choice_icon_prefix(prev_choice1, cur_choice1) == "大丈夫ですよ"
+
+    st = produce.ProduceState(
+        run_id="w3-odekake-cost-badge",
+        week=3,
+        plan="センス",
+        family="parameter_buff",
+        stamina=35,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 315, "da": 279, "vi": 330},
+    )
+    step0 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        _el("button", "前向きに行きましょう", 0.0741, 0.5167, 0.8519, 0.0583, state="dim"),
+        _el("button", prev_choice1, 0.0741, 0.5958, 0.8519, 0.0583, state="dim"),
+        _el("button", "少し不安もありますが……", 0.0741, 0.675, 0.8519, 0.0583, state="secondary"),
+        ts=300.0,
+    )
+    rep0 = produce.scout_scene(step0, st)
+    assert rep0["recommendation"]["action"] == "preview_choice"
+    assert rep0["recommendation"]["choice_index"] == 2
+    st.history.append(rep0)
+
+    step1 = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        _el("text", "最大体力の40%分回復", 0.1074, 0.3573, 0.3907, 0.0271),
+        _el("text", "Pドリンク(SR以上）を選択して獲得", 0.1074, 0.3906, 0.637, 0.024),
+        _el("text", "トラブルカード以外のスキルカードを選択し", 0.1167, 0.424, 0.7556, 0.024),
+        _el("text", "て異なる集中関係のスキルカードにチェンジ", 0.1148, 0.4562, 0.75, 0.024),
+        _el("button", "前向きに行きましょう", 0.0741, 0.5167, 0.8519, 0.0583, state="dim"),
+        _el("icon", "-80", 0.813, 0.5135, 0.1111, 0.0938),
+        _el("button", cur_choice1, 0.0741, 0.5958, 0.8519, 0.0583, state="dim"),
+        _el("button", cur_choice2, 0.0648, 0.675, 0.8704, 0.0573, state="primary"),
+        ts=301.0,
+    )
+    _, decide_prior = produce._stabilize_event_review(step1, produce.parse_event_screen(step1), rep0["recommendation"]["review"])
+    assert decide_prior is not None and decide_prior["labels"][1] == "大丈夫ですよ"
+
+    rep1 = produce.scout_scene(step1, st)
+    rec = rep1["recommendation"]
+    assert rec["action"] == "confirm_choice"
+    assert rec["choice_index"] == 2
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == cur_choice2
+    assert produce._anchored_tap(step1, rep1["planned_tap"])
 
 
 def test_outing_unaffordable_dimmed_text_choices_preview_and_confirm_sole_enabled():
