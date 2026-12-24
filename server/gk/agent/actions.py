@@ -262,6 +262,67 @@ def _commu_skip_confirm_button(v: View) -> El | None:
     return None
 
 
+_RANKING_PT_FORBIDDEN_CUES: tuple[str, ...] = (
+    "確認",
+    "ますか",
+    "キャンセル",
+    "いいえ",
+    "消費",
+    "購入",
+    "ジュエル",
+    "課金",
+    "有償",
+    "ガシャ",
+    "ガチャ",
+    "ショップ",
+    "交換",
+    "削除",
+    "破棄",
+    "変換",
+    "売却",
+    "初期化",
+    "リセット",
+    "リタイア",
+    "あきらめる",
+    "諦める",
+    "AP回復",
+    "スタミナ回復",
+)
+
+
+def _ranking_pt_update_ok_button(v: View) -> El | None:
+    """Return the OCR-detected `OK` button on the non-transactional `プロデューサーランキングPt更新`
+    post-produce celebration screen, or None if not matched or any safety guard trips.
+    """
+    if v.dialog:
+        return None
+    if produce_guard.classify_danger(v).dangerous:
+        return None
+    joined = "".join(norm(e.text) for e in v.elements if e.text)
+    joined_up = joined.upper()
+    if any(cue.upper() in joined_up for cue in _RANKING_PT_FORBIDDEN_CUES):
+        return None
+    has_ranking_pt = "プロデューサーランキングPT" in joined_up or (
+        "プロデューサー" in joined_up and "ランキングPT" in joined_up
+    )
+    has_update_cue = "更新" in joined_up
+    if not (has_ranking_pt and has_update_cue):
+        return None
+    if any(norm(b.text) in ("キャンセル", "いいえ", "戻る") for b in v.all("button")):
+        return None
+    cands = [
+        b
+        for b in v.all("button")
+        if b.state != "dim"
+        and b.centre[1] >= 0.70
+        and norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES).upper() == "OK"
+    ]
+    if not cands:
+        return None
+    primaries = [b for b in cands if b.state == "primary"]
+    return primaries[0] if primaries else cands[0]
+
+
 async def _completion_target(run: Run, v: View) -> El | None:
     """Find 次へ / 終了 / 完了する on a completion screen via OCR or the bottom vivid-orange pill."""
     for e in v.all("button"):
@@ -792,6 +853,11 @@ class Run:
                 else:
                     waits += 1
                     self.tapped_at = v.ts
+                continue
+            if ok_btn := _ranking_pt_update_ok_button(v):
+                transient_waits = 0
+                steps += 1
+                await self.tap(ok_btn, f"dismiss プロデューサーランキングPt更新 on {v.name}")
                 continue
             if start := next(
                 (e for e in v.elements

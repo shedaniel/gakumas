@@ -952,3 +952,134 @@ def test_post_generate_memory_reveal_with_passive_convert_and_katakana_ka_stamin
     assert [lbl for lbl, _ in run_finish.taps] == ["ステージ", "プロデュース", "次へ", "次へ"]
     assert all("メモリー変換" not in lbl for lbl, _ in run_finish.taps)
 
+
+def _ranking_pt_update_view(ts: float = 100.0, *, extra: list[El] | None = None, ok_state: str = "primary") -> View:
+    els = [
+        El("button", (0.4222, 0.5531, 0.1556, 0.0333), "+131", "secondary"),
+        El("icon", (0.7296, 0.6073, 0.1926, 0.0885), "3,279pt"),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "OK", ok_state),
+        El("text", (0.2093, 0.1313, 0.5759, 0.0594), "プロデューサー"),
+        El("text", (0.1667, 0.1833, 0.6704, 0.0583), "ランキングPt更新"),
+        El("text", (0.2444, 0.4542, 0.5148, 0.0281), "合計プロデューサーランキングPt"),
+        El("text", (0.4037, 0.4906, 0.25, 0.05), ",428pt"),
+        El("text", (0.0778, 0.6167, 0.2056, 0.0302), "プロデュース"),
+        El("text", (0.65, 0.6208, 0.0815, 0.0229), "更新!"),
+        El("text", (0.7278, 0.6146, 0.1963, 0.0385), "6,149pt"),
+        El("text", (0.0833, 0.6635, 0.4222, 0.0271), "アイドルへの道ステージ24"),
+        El("text", (0.5833, 0.7885, 0.2963, 0.025), "プロデース評価"),
+    ]
+    if extra:
+        els.extend(extra)
+    return View(els, ts=ts)
+
+
+def _plain_home_view(ts: float = 101.0) -> View:
+    return View(
+        [
+            El("text", (0.04, 0.92, 0.14, 0.03), "ホーム"),
+            El("text", (0.22, 0.92, 0.14, 0.03), "コミュ"),
+            El("text", (0.40, 0.92, 0.18, 0.03), "アイドル"),
+            El("text", (0.60, 0.92, 0.18, 0.03), "コンテスト"),
+            El("text", (0.80, 0.92, 0.14, 0.03), "ガシャ"),
+            El("text", (0.04, 0.72, 0.18, 0.03), "お仕事"),
+            El("text", (0.04, 0.62, 0.18, 0.03), "ミッション"),
+            El("button", (0.35, 0.78, 0.30, 0.08), "プロデュース", "primary"),
+        ],
+        ts=ts,
+    )
+
+
+def test_home_dismisses_producer_ranking_pt_update_celebration(monkeypatch):
+    """`Run.home()` cleanly dismisses the post-produce `プロデューサーランキングPt更新` screen via its
+    OCR-detected `OK` button without falling into `no way home from 「?」`."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    class _HomeRun(actions.Run):
+        def __init__(self, views: list[View]):
+            self._views = list(views)
+            self.taps: list[tuple[str, tuple[float, float]]] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0)
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append((el.text, el.centre))
+
+        async def round_close(self) -> bool:
+            return False
+
+    popup = _ranking_pt_update_view(ts=10.0)
+    ok_btn = actions._ranking_pt_update_ok_button(popup)
+    assert ok_btn is not None
+    assert ok_btn.text == "OK"
+    assert memory_finish.is_post_memory_completion(popup) is True
+
+    run = _HomeRun([popup, _plain_home_view(ts=11.0)])
+    got = asyncio.run(run.home())
+    assert got.is_home
+    assert len(run.taps) == 1
+    assert run.taps[0][0] == "OK"
+    assert run.taps[0][1] == ok_btn.centre
+
+
+def test_ranking_pt_update_guard_rejects_spend_confirm_and_destructive_cues():
+    """`_ranking_pt_update_ok_button` must refuse to tap `OK` if any dialog, spend, confirm,
+    cancel, or destructive cue is present, or if `OK` is dimmed."""
+    for cue in ("ジュエル消費", "購入確認", "メモリー削除", "変換しますか", "キャンセル"):
+        v = _ranking_pt_update_view(extra=[El("text", (0.2, 0.4, 0.6, 0.04), cue)])
+        assert actions._ranking_pt_update_ok_button(v) is None, f"expected guard rejection for {cue!r}"
+
+    with_cancel_btn = _ranking_pt_update_view(
+        extra=[El("button", (0.10, 0.87, 0.30, 0.06), "キャンセル", "secondary")]
+    )
+    assert actions._ranking_pt_update_ok_button(with_cancel_btn) is None
+
+    with_dialog = _ranking_pt_update_view(
+        extra=[El("dialog", (0.10, 0.20, 0.80, 0.60), "確認")]
+    )
+    assert actions._ranking_pt_update_ok_button(with_dialog) is None
+
+    dim_ok = _ranking_pt_update_view(ok_state="dim")
+    assert actions._ranking_pt_update_ok_button(dim_ok) is None
+
+
+def test_produce_memory_finish_from_parked_ranking_pt_update_returns_home(monkeypatch):
+    """`produce_memory` (`mode=finish`) started while parked on `プロデューサーランキングPt更新`
+    taps the OCR-detected `OK` button and verifies idle Home."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    class _FinishRun(actions.Run):
+        def __init__(self, views: list[View]):
+            self._views = list(views)
+            self.args = {"mode": "finish", "pick": "current"}
+            self.taps: list[str] = []
+            self.steps_log: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append(el.text)
+
+        async def step(self, text: str, kind: str = "info") -> None:
+            self.steps_log.append(text)
+
+        async def round_close(self) -> bool:
+            return False
+
+    run = _FinishRun([_ranking_pt_update_view(ts=20.0), _plain_home_view(ts=21.0)])
+    res = asyncio.run(memory_finish.produce_memory(run))
+    assert "finished produce-memory" in res
+    assert "Home verified" in res
+    assert run.taps == ["OK"]
+
+

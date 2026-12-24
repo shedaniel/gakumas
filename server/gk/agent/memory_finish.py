@@ -375,11 +375,11 @@ def has_reroll_comparison(v: View) -> bool:
 
 
 def is_post_memory_completion(v: View) -> bool:
-    from gk.agent.actions import _is_completion_screen
+    from gk.agent.actions import _is_completion_screen, _ranking_pt_update_ok_button
 
     if v.dialog or _is_memory_confirm_modal(v) or is_generated_memory_detail(v) or has_reroll_comparison(v):
         return False
-    if _is_completion_screen(v):
+    if _is_completion_screen(v) or _ranking_pt_update_ok_button(v) is not None:
         return True
     comp = _compact(v)
     return any(tok in comp for tok in ("獲得アイテム", "ファン数", "親愛度", "プロデューサーLv", "ミッション達成"))
