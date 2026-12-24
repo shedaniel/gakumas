@@ -838,13 +838,19 @@ impl ProduceMaster {
         } else {
             trec.normal.as_ref()?
         };
-        let gimmicks = if let Some(fam) = family.filter(|f| !f.is_empty()) {
-            let fam_key = specialty_to_family(fam);
-            self.lessons
-                .by_family
-                .get(fam_key)
-                .map(|frec| frec.gimmicks.clone())
-                .unwrap_or_default()
+        // `produce_006` lesson gimmicks (`p_exam_gimmick-produce_006-<fam>-normal`) apply only
+        // to normal lessons; SP lessons have no T4 gimmick.
+        let gimmicks = if !sp {
+            if let Some(fam) = family.filter(|f| !f.is_empty()) {
+                let fam_key = specialty_to_family(fam);
+                self.lessons
+                    .by_family
+                    .get(fam_key)
+                    .map(|frec| frec.gimmicks.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };

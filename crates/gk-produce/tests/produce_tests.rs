@@ -291,10 +291,11 @@ fn master_queries_match_spec_exactly() {
     assert_eq!(norm.gimmicks.len(), 1);
     assert_eq!(norm.gimmicks[0]["turn"], 4);
 
-    let sp = m.lesson_spec(Some(4), true, None, None).unwrap();
+    let sp = m.lesson_spec(Some(4), true, Some("集中"), None).unwrap();
     assert_eq!(sp.kind, "sp");
     assert_eq!(sp.clear_score, 85);
     assert_eq!(sp.perfect_score, 160);
+    assert!(sp.gimmicks.is_empty(), "SP lessons have no T4 gimmick");
     assert!(m.lesson_spec(Some(1), false, None, None).is_none());
     assert!(m.lesson_spec(None, false, None, Some(1)).is_some());
 

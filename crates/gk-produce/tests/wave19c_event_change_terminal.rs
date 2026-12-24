@@ -129,10 +129,11 @@ fn terminal_event_rejects_sleepy_when_clean_option_wins_and_accepts_when_eval_is
         "楽観的+",
     ];
 
-    // 1. Clean heal vs identical heal + permanent 眠気: E[Eval] must strictly prefer clean heal.
+    // 1. Clean heal vs identical heal + permanent 眠気: E[Eval] must strictly prefer clean heal
+    //    (use a Sense idol without Agitato's 眠気-in-hand P-item synergy).
     let req_clean_wins: terminal::Request = serde_json::from_value(json!({
         "config": {
-            "idol": "葛城リーリヤ【Agitato】",
+            "idol": "i_card-amao-1-000",
             "deals": 2,
             "exam_rollouts": 8,
             "lesson_rollouts": 4,

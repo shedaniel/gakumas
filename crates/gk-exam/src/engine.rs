@@ -2095,7 +2095,7 @@ pub fn apply_effects<R: ExamRng>(
 ) {
     let pool = Arc::clone(&s.pool);
     let mut dirty = 0u16;
-    run_effects_inner(s, &pool, effects, rng, inst, depth, None, false, false, &mut dirty);
+    run_effects_inner(s, &pool, effects, rng, inst, depth, None, false, false, false, &mut dirty);
 }
 
 /// Run a slice of effects with an explicit `direct` flag (`sim.run(..., direct=...)`).
@@ -2109,7 +2109,7 @@ pub fn apply_effects_direct<R: ExamRng>(
 ) {
     let pool = Arc::clone(&s.pool);
     let mut dirty = 0u16;
-    run_effects_inner(s, &pool, effects, rng, inst, depth, None, direct, false, &mut dirty);
+    run_effects_inner(s, &pool, effects, rng, inst, depth, None, direct, false, direct, &mut dirty);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2123,9 +2123,28 @@ fn run_effects_inner<R: ExamRng>(
     first_genki_idx: Option<usize>,
     direct: bool,
     is_replay: bool,
+    pre_eval_ifs: bool,
     dirty: &mut u16,
 ) {
     let mods = inst.map(|i| s.mods[i]).unwrap_or_default();
+    // Top-level card `If` conditions evaluate against the state before the card's own effects run
+    // (after costs and `Use` triggers), matching game `playEffects` trigger evaluation.
+    let pre_if_mask: Option<u64> = if pre_eval_ifs
+        && effects.len() <= 64
+        && effects.iter().skip(1).any(|e| matches!(e, Effect::If { .. }))
+    {
+        let mut mask = 0u64;
+        for (i, e) in effects.iter().enumerate() {
+            if let Effect::If { cond, .. } = e {
+                if eval_cond(s, cond) {
+                    mask |= 1u64 << i;
+                }
+            }
+        }
+        Some(mask)
+    } else {
+        None
+    };
     for (idx, e) in effects.iter().enumerate() {
         match e {
             Effect::Score {
@@ -2167,6 +2186,12 @@ fn run_effects_inner<R: ExamRng>(
             }
             Effect::ScorePct { res, pct, per } => {
                 let v = source_value(s, *res);
+                // 好印象 scoring (`%好印象`) does not receive 集中 / 好調 / 絶好調 / 熱意.
+                let (fm, gm, em) = if *res == ValueSource::Impression {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    (1.0, 1.0, 1.0)
+                };
                 if let Some(card_name) = per.strip_prefix("removed:") {
                     let cnt = s
                         .removed
@@ -2177,15 +2202,19 @@ fn run_effects_inner<R: ExamRng>(
                         })
                         .count();
                     if cnt > 0 {
-                        score_hit(s, v * pct * (cnt as f64) / 100.0, 1.0, 1.0, 1.0);
+                        score_hit(s, v * pct * (cnt as f64) / 100.0, fm, gm, em);
                     }
                 } else {
-                    score_hit(s, v * pct / 100.0, 1.0, 1.0, 1.0);
+                    score_hit(s, v * pct / 100.0, fm, gm, em);
                 }
             }
             Effect::If { cond, then } => {
-                if eval_cond(s, cond) {
-                    run_effects_inner(s, pool, then, rng, inst, depth, None, direct, is_replay, dirty);
+                let ok = match pre_if_mask {
+                    Some(mask) => (mask & (1u64 << idx)) != 0,
+                    None => eval_cond(s, cond),
+                };
+                if ok {
+                    run_effects_inner(s, pool, then, rng, inst, depth, None, direct, is_replay, false, dirty);
                 }
             }
             Effect::Draw { n } => {
@@ -2230,7 +2259,7 @@ fn run_effects_inner<R: ExamRng>(
                 *dirty |= DIRTY_TRIGGERS;
             }
             Effect::StageStart { then } => {
-                run_effects_inner(s, pool, then, rng, inst, depth, None, false, false, dirty);
+                run_effects_inner(s, pool, then, rng, inst, depth, None, false, false, false, dirty);
             }
             Effect::Consume { res, amount } | Effect::ResCost { res, amount } => {
                 let before_hp = s.stamina;
@@ -2567,7 +2596,7 @@ fn play_card_free<R: ExamRng>(
     let first_genki_idx = pool.first_genki_idx(cid);
     let card_effects = &card.effects;
     for _ in 0..reps {
-        run_effects_inner(s, pool, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, is_replay, dirty);
+        run_effects_inner(s, pool, card_effects, rng, Some(inst), depth + 1, first_genki_idx, true, is_replay, true, dirty);
     }
 
     fire_triggers(s, pool, rng, TriggerEvent::Used, "", 0, Some(cid), Some(inst), depth + 1, None, false, dirty);
@@ -2713,7 +2742,7 @@ fn fire_triggers<R: ExamRng>(
                 replay_card(s, pool, rng, owner_inst, depth, dirty);
             }
         } else {
-            run_effects_inner(s, pool, &trig_arc.then, rng, inst, depth, None, false, false, dirty);
+            run_effects_inner(s, pool, &trig_arc.then, rng, inst, depth, None, false, false, false, dirty);
         }
         let cur_pos = if s.triggers.get(pos).is_some_and(|t| t.id == tid) {
             Some(pos)
@@ -2814,7 +2843,7 @@ fn start_turn_with_pool<R: ExamRng>(
                 });
                 *dirty |= DIRTY_COLD;
             }
-            run_effects_inner(s, pool, &eff, rng, None, 0, None, false, false, dirty);
+            run_effects_inner(s, pool, &eff, rng, None, 0, None, false, false, false, dirty);
         }
     }
 
@@ -2895,7 +2924,7 @@ pub(crate) fn apply_with_pool_tracked<R: ExamRng>(
         Action::Drink(slot) => {
             if let Some(drink) = s.drinks.get_mut(slot).and_then(Option::take) {
                 dirty |= DIRTY_DRINKS;
-                run_effects_inner(s, pool, &drink.effects, rng, None, 0, None, false, false, &mut dirty);
+                run_effects_inner(s, pool, &drink.effects, rng, None, 0, None, false, false, false, &mut dirty);
                 check_lesson_done(s);
             }
             return dirty;
@@ -2982,7 +3011,7 @@ pub(crate) fn apply_with_pool_tracked<R: ExamRng>(
     let first_genki_idx = pool.first_genki_idx(cid);
     let card_effects = &card.effects;
     for _ in 0..reps {
-        run_effects_inner(s, pool, card_effects, rng, Some(inst), 0, first_genki_idx, true, false, &mut dirty);
+        run_effects_inner(s, pool, card_effects, rng, Some(inst), 0, first_genki_idx, true, false, true, &mut dirty);
     }
 
     if !s.held.contains(&inst) {
@@ -3055,7 +3084,7 @@ fn close_turn_with_pool<R: ExamRng>(
                 });
                 *dirty |= DIRTY_COLD;
             }
-            run_effects_inner(s, pool, &eff, rng, None, 0, None, false, false, dirty);
+            run_effects_inner(s, pool, &eff, rng, None, 0, None, false, false, false, dirty);
         }
     }
 
@@ -3081,7 +3110,8 @@ fn close_turn_with_pool<R: ExamRng>(
         for _ in 0..imp_hits {
             if s.impression > 0 {
                 let base = s.impression as f64 * (1.0 + boost_imp / 100.0);
-                score_hit(s, base, 1.0, 1.0, 1.0);
+                // End-of-turn 好印象 scoring does not receive 集中 / 好調 / 絶好調 / 熱意.
+                score_hit(s, base, 0.0, 0.0, 0.0);
             }
         }
     }

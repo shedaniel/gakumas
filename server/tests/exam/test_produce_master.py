@@ -273,8 +273,9 @@ def test_week_schedule_and_lesson_spec():
     assert norm.tier == 1 and norm.turns == 8 and norm.clear_score == 60 and norm.perfect_score == 120
     assert norm.gimmicks and norm.gimmicks[0]["turn"] == 4 and "集中+5" in norm.gimmicks[0]["text"]
 
-    sp = produce_master.lesson_spec(4, sp=True, data=data)
+    sp = produce_master.lesson_spec(4, sp=True, family="集中", data=data)
     assert sp is not None and sp.kind == "sp" and sp.clear_score == 85 and sp.perfect_score == 160
+    assert not sp.gimmicks
 
     # Non-lesson week returns None unless tier is specified explicitly.
     assert produce_master.lesson_spec(1, data=data) is None
@@ -383,7 +384,7 @@ def test_real_hajime_legend_extract():
         ls = produce_master.lesson_spec(week, sp=True, family="集中")
         assert ln is not None and ln.tier == tier and ln.turns == 8 and ln.clear_score == norm_clear
         assert ln.gimmicks and ln.gimmicks[0]["turn"] == 4
-        assert ls is not None and ls.perfect_score == sp_perfect
+        assert ls is not None and ls.perfect_score == sp_perfect and not ls.gimmicks
 
     # Exams for a real idol (有村麻央).
     mao = produce_master.idol_plan("有村麻央")

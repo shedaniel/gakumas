@@ -2034,3 +2034,147 @@ fn repeat_next_untimed_persists_across_turns_until_consumed() {
     assert_eq!(s.score, 20);
     assert!(s.repeat.is_empty());
 }
+
+#[test]
+fn impression_scoring_ignores_good_perfect_focus_and_enthusiasm() {
+    // Bug L1: %好印象 cards and end-of-turn 好印象 ticks do NOT receive 好調 / 絶好調 / 集中 / 熱意,
+    // while still receiving パラメータ上昇量増加 (score_boost) and 好印象強化 (boost_impression, EoT only).
+    // 1) Run #11 Final Att 2 #06: 90% of imp=23 at mult=12.84 with good=4 and score_boost=45%
+    //    -> ceil(23 * 0.9) = 21 -> ceil(21 * 1.45) = 31 -> ceil(31 * 12.84) = 399 (NOT 591).
+    let pct_imp = mk_card(
+        "pct_imp",
+        vec![Effect::ScorePct {
+            res: ValueSource::Impression,
+            pct: 90.0,
+            per: String::new(),
+        }],
+    );
+    let pct_genki = mk_card(
+        "pct_genki",
+        vec![Effect::ScorePct {
+            res: ValueSource::Genki,
+            pct: 100.0,
+            per: String::new(),
+        }],
+    );
+    let (mut s, mut rng) = make_state(vec![pct_imp, pct_genki], &[12.84; 4], 30, 5, None);
+    s.impression = 23;
+    s.good = 4;
+    s.perfect = 2;
+    s.focus = 10;
+    s.enthusiasm = 5;
+    s.add_pct(PctKind::ScoreBoost, 45.0, None);
+    s.plays_left = 2;
+
+    play(&mut s, 0, &mut rng);
+    assert_eq!(s.score, 399, "ScorePct(Impression) must ignore good/perfect/focus/enthusiasm");
+
+    // Non-Impression ScorePct (e.g. Genki) MUST still receive good/perfect/focus/enthusiasm.
+    s.genki = 10;
+    let before = s.score;
+    play(&mut s, 1, &mut rng);
+    // base=10 + focus=10 + enth=5 = 25; good=4 + perfect=2 -> mult = 1 + (0.5 + 0.4) = 1.9; * 1.45 = 2.755
+    // ceil(25 * 2.755) = 69; ceil(69 * 12.84) = 886
+    assert_eq!(s.score - before, 886, "ScorePct(Genki) must keep good/perfect/focus/enthusiasm");
+
+    // 2) End-of-turn 好印象 tick with good=5, perfect=2, focus=10, boost_impression=25%, score_boost=15%, mult=21.48:
+    //    imp=28 -> ceil(28 * 1.25) = 35 -> ceil(35 * 1.15) = 41 -> ceil(41 * 21.48) = 881.
+    let noop = mk_card("noop", vec![]);
+    let (mut s2, mut rng2) = make_state(vec![noop], &[21.48; 3], 30, 5, None);
+    s2.impression = 28;
+    s2.good = 5;
+    s2.perfect = 2;
+    s2.focus = 10;
+    s2.enthusiasm = 7;
+    s2.add_pct(PctKind::BoostImpression, 25.0, None);
+    s2.add_pct(PctKind::ScoreBoost, 15.0, None);
+    end_turn(&mut s2, &mut rng2);
+    assert_eq!(s2.score, 881, "EoT impression tick must ignore good/perfect/focus/enthusiasm");
+}
+
+#[test]
+fn card_if_conditions_evaluate_against_pre_effect_state() {
+    // Bug L3A: Top-level `Effect::If` on a card evaluates against state BEFORE the card's own effects run.
+    // 1) Gain(Impression, 7) + If(Impression >= 10 -> Buff(gain_impression, 50%, 5t))
+    let star = mk_card(
+        "star_like",
+        vec![
+            gain_eff(Resource::Impression, 7.0),
+            Effect::ExtraPlay { n: 1 },
+            Effect::If {
+                cond: Cond::Res {
+                    res: ValueSource::Impression,
+                    op: CmpOp::Ge,
+                    value: 10.0,
+                },
+                then: vec![Effect::Buff {
+                    kind: "gain_impression".to_string(),
+                    value: 50.0,
+                    turns: Some(5),
+                    per: String::new(),
+                }],
+            },
+        ],
+    );
+    // Starting at imp=3: 3 < 10 before play -> must NOT trigger gain_impression +50%
+    let (mut s, mut rng) = make_state(vec![star.clone()], &[1.0; 4], 30, 5, None);
+    s.impression = 3;
+    play(&mut s, 0, &mut rng);
+    assert_eq!(s.impression, 10);
+    assert_eq!(s.pct_sum(&PctKind::Gain(Resource::Impression)), 0.0);
+
+    // Starting at imp=10: 10 >= 10 before play -> MUST trigger gain_impression +50%
+    let (mut s2, mut rng2) = make_state(vec![star], &[1.0; 4], 30, 5, None);
+    s2.impression = 10;
+    play(&mut s2, 0, &mut rng2);
+    assert_eq!(s2.impression, 17);
+    assert_eq!(s2.pct_sum(&PctKind::Gain(Resource::Impression)), 50.0);
+
+    // 2) Gain(Motivation, 4) + If(Motivation >= 6 -> Gain(Impression, 5))
+    let cheer = mk_card(
+        "cheer_like",
+        vec![
+            gain_eff(Resource::Motivation, 4.0),
+            Effect::If {
+                cond: Cond::Res {
+                    res: ValueSource::Motivation,
+                    op: CmpOp::Ge,
+                    value: 6.0,
+                },
+                then: vec![gain_eff(Resource::Impression, 5.0)],
+            },
+        ],
+    );
+    // Starting at mot=4: 4 < 6 before play -> must NOT grant impression
+    let (mut s3, mut rng3) = make_state(vec![cheer], &[1.0; 4], 30, 5, None);
+    s3.motivation = 4;
+    play(&mut s3, 0, &mut rng3);
+    assert_eq!(s3.motivation, 8);
+    assert_eq!(s3.impression, 0);
+
+    // 3) Stance(Preserve) + If(Stance(Strength) -> Gain(Fullpower, 3)):
+    //    starting in Strength -> MUST see Strength before Preserve overwrites it!
+    let stance_shift = mk_card(
+        "stance_shift",
+        vec![
+            Effect::Stance {
+                kind: StanceKind::Preserve,
+                level: 1,
+            },
+            Effect::If {
+                cond: Cond::Stance {
+                    name: StanceKind::Strength,
+                    value: 0,
+                    negate: false,
+                },
+                then: vec![gain_eff(Resource::Fullpower, 3.0)],
+            },
+        ],
+    );
+    let (mut s4, mut rng4) = make_state(vec![stance_shift], &[1.0; 4], 30, 5, None);
+    s4.stance = Some(StanceKind::Strength);
+    s4.stance_level = 1;
+    play(&mut s4, 0, &mut rng4);
+    assert_eq!(s4.stance, Some(StanceKind::Preserve));
+    assert_eq!(s4.fullpower, 3);
+}
