@@ -230,3 +230,105 @@ def test_hanamoyu_live_ocr_slip_and_fuzzy_master_match():
     )
     rec_wrong = customs.detect("花萌ゆ季節+", base, wrong_num, HANAMOYU_MASTER)
     assert rec_wrong is None or rec_wrong["source"] != "master"
+
+
+def test_live_read_resolves_master_name_missing_from_zukan(tmp_path):
+    """Run #11 regression: canonical master card names (e.g. 輝くキミへ+) whose P図鑑 entry
+    was OCR'd under a look-alike spelling (輝くキ三へ+) or absent from zukan.json must still
+    be matched by read_customs() against master/customs.json and compiled cleanly."""
+    import asyncio
+    from gk.agent import road
+
+    kagakimi_master = {
+        "id": "p_card-02-act-3_050",
+        "upgrade": 1,
+        "max": 1,
+        "lines": [
+            "やる気消費4",
+            "スキルカード使用数追加+1",
+            "以降、スキルカード使用時、好印象の50%分パラメータ上昇",
+        ],
+        "flags": ["once", "unique"],
+        "stamina": 0,
+        "force_stamina": 0,
+        "options": [
+            {"id": "opt_keep", "label": "持続効果+", "points": [100]},
+            {"id": "opt_cost", "label": "やる気コスト値-", "points": [40]},
+        ],
+        "variants": [
+            {
+                "picks": [0, 1],
+                "lines": [
+                    "やる気消費3",
+                    "スキルカード使用数追加+1",
+                    "以降、スキルカード使用時、好印象の50%分パラメータ上昇",
+                ],
+                "flags": ["once", "unique"],
+                "stamina": 0,
+                "force_stamina": 0,
+            },
+            {
+                "picks": [1, 0],
+                "lines": [
+                    "やる気消費4",
+                    "スキルカード使用数追加+1",
+                    "以降、スキルカード使用時、好印象の50%分パラメータ上昇・好印象+1",
+                ],
+                "flags": ["once", "unique"],
+                "stamina": 0,
+                "force_stamina": 0,
+            },
+        ],
+    }
+    (tmp_path / "master").mkdir()
+    (tmp_path / "master" / "customs.json").write_text(
+        json.dumps({"輝くキミへ+": kagakimi_master}, ensure_ascii=False)
+    )
+
+    live_text = (
+        "やる気消費4スキルカード使用数追加+1"
+        "以降、スキルカード使用時、好印象の50%分スコア上昇・好印象+1重複不可試験・ステージ中1回"
+    )
+    piles = {"texts": {"輝くキミへ+": live_text}}
+
+    # Case 1: zukan has the OCR look-alike spelling (輝くキ三へ+) instead of canonical 輝くキミへ+.
+    zukan_typo = {"kinds": {"card": [{"name": "輝くキ三へ+", "effects": kagakimi_master["lines"]}]}}
+    got = asyncio.run(road.read_customs(_run(tmp_path), piles, ["輝くキミへ+"], zukan_typo))
+    assert "輝くキミへ+" in got
+    rec = got["輝くキミへ+"]
+    assert rec["source"] == "master"
+    assert rec["picks"] == ["持続効果+"]
+    assert rec["effects"] == [{
+        "kind": "change",
+        "line": "以降、スキルカード使用時、好印象の50%分パラメータ上昇",
+        "to": "以降、スキルカード使用時、好印象の50%分パラメータ上昇・好印象+1",
+    }]
+
+    # Case 2: card completely absent from zukan.json.
+    zukan_empty = {"kinds": {"card": []}}
+    got_empty = asyncio.run(road.read_customs(_run(tmp_path), piles, ["輝くキミへ+"], zukan_empty))
+    assert got_empty["輝くキミへ+"] == rec
+
+    # Case 3: unupgraded card text misread under + name must still be rejected as plain (not customised).
+    unupgraded_text = "やる気消費4スキルカード使用数追加+1以降、スキルカード使用時、好印象の30%分スコア上昇"
+    got_plain = asyncio.run(
+        road.read_customs(_run(tmp_path), {"texts": {"輝くキミへ+": unupgraded_text}}, ["輝くキミへ+"], zukan_empty)
+    )
+    assert got_plain == {}
+
+    # Case 4: compiled custom rule adds gain impression +1 to the use trigger.
+    local_db = {
+        "輝くキミへ+": {
+            "type": "active",
+            "cost": {"stamina": 0, "resources": {"motivation": 4}},
+            "flags": ["once", "unique"],
+            "source_text": kagakimi_master["lines"],
+        }
+    }
+    compiled = compile_stage({"custom": {"輝くキミへ+": rec}}, local_db)
+    assert compiled["rules"]["partial"] == []
+    rule = compiled["rules"]["custom"]["輝くキミへ+"]
+    assert rule["status"] == "ok"
+    triggers = [r for r in rule["rules"] if r.get("do") == "trigger" and r.get("event") == "use"]
+    assert len(triggers) == 1
+    assert {"do": "gain", "res": "impression", "amount": 1} in triggers[0]["then"]

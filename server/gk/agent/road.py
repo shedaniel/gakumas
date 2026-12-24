@@ -2561,17 +2561,40 @@ async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: b
     """{card: customisation record} for each deck card whose in-battle text shows one (customised), with a
     「customised: <card>: <lines>」 step (the lines, for tools/exam/customs_from_log.py) and a 「customisation」
     step per card saying what changed and where the record came from."""
-    from gk.exam import customs
+    from gk.exam import customs, rulelang
 
     master = customs.master_customs(r.service.cfg.data)
-    cards = zukan["kinds"]["card"]
-    by_name = {e["name"]: e for e in cards}
+    zukan_cards = list((zukan or {}).get("kinds", {}).get("card") or ())
+    by_name = {e["name"]: e for e in zukan_cards if e.get("name")}
+    by_folded = {customs.fold(e["name"]): e for e in zukan_cards if e.get("name")}
+    db: dict | None = None
     out, lines = {}, []
     for n in sorted(set(deck)):
-        if n not in by_name:
-            continue
+        entry = by_name.get(n)
+        cards = zukan_cards
+        if entry is None:
+            folded = customs.fold(n)
+            m = master.get(folded)
+            if db is None:
+                try:
+                    db = rulelang.card_db()
+                except Exception:
+                    db = {}
+            db_row = db.get(n)
+            if m and m.get("lines"):
+                entry = {"name": n, "effects": list(m["lines"])}
+            elif db_row and db_row.get("source_text"):
+                entry = {"name": n, "effects": list(db_row["source_text"])}
+            elif folded in by_folded:
+                entry = {"name": n, "effects": list(by_folded[folded].get("effects") or ())}
+            else:
+                continue
+            sibling = n[:-1] if n.endswith("+") else f"{n}+"
+            sib_row = db.get(sibling)
+            if sib_row and sib_row.get("source_text") and sibling not in by_name:
+                cards = [*zukan_cards, {"name": sibling, "effects": list(sib_row["source_text"])}]
         text = piles["texts"].get(n, "")
-        rec = customised(by_name[n], text, cards, master)
+        rec = customised(entry, text, cards, master)
         if rec and master.get(customs.fold(n)) and rec["source"] != "master":
             # the card has master options and none renders this text: an OCR slip, not a customisation
             if log:
@@ -2579,7 +2602,7 @@ async def read_customs(r: Run, piles: dict, deck: list[str], zukan: dict, log: b
             continue
         if rec:
             out[n] = rec
-            lines.append(f"{n}: {' / '.join(customs.lines_of(rec, list(by_name[n].get('effects') or []))[0])}")
+            lines.append(f"{n}: {' / '.join(customs.lines_of(rec, list(entry.get('effects') or []))[0])}")
             if log:
                 src = rec["source"] + (f" ({' | '.join(rec['picks'])})" if rec.get("picks") else "")
                 await r.step(f"customisation {n}: {customs.describe(rec)} [{src}]",
