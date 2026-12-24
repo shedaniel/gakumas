@@ -19193,6 +19193,185 @@ def test_w17_delete_confirm_split_panel_adjacent_tile():
     ) == 100
 
 
+def test_week_schedule_tooltip_anchored_reread_confirms_class_and_guards_mismatches():
+    import numpy as np
+    from types import SimpleNamespace
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    tooltip_box = (0.1926, 0.6062, 0.6148, 0.0823)
+    class_tooltip = "選択肢により様々な効果が発生します。 主に体力を消費しパラメータを獲得します。"
+
+    def _w1_occluded_view(tooltip_text: str = class_tooltip, *extra) -> View:
+        return _view(
+            _el("button", "中間まで 9週", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+            _el("button", "45/45 100", 0.3667, 0.0094, 0.2667, 0.1, state="secondary"),
+            _el("text", "審査基準", 0.7833, 0.026, 0.1204, 0.0219),
+            _el("text", "300", 0.7481, 0.0667, 0.063, 0.0198),
+            _el("icon", "P手帳", 0.8148, 0.4813, 0.1296, 0.0906),
+            _el("text", "/3000", 0.25, 0.5563, 0.113, 0.0292),
+            _el("text", "/3000", 0.4537, 0.5615, 0.1019, 0.0187),
+            _el("icon", "19.4%", 0.2315, 0.5177, 0.1259, 0.0875),
+            _el("button", "21.4%", 0.3611, 0.5729, 0.2704, 0.05, state="dim"),
+            _el("text", "36.6%", 0.6556, 0.5865, 0.1019, 0.0187),
+            _el("button", tooltip_text, *tooltip_box, state="secondary"),
+            *extra,
+            ts=100.0,
+        )
+
+    def _crop_reader(elements):
+        """Fake reader mapping normalized full-frame element boxes into padded 2x crop coordinates."""
+        fh, fw = frame.shape[:2]
+        bx, by, bw, bh = tooltip_box
+        x0 = int(bx * fw)
+        y0 = int((by + bh) * fh)
+        scale = 2
+        pad = 24
+
+        def _read(padded):
+            ph, pw = padded.shape[:2]
+            out = []
+            for kind, text, (gx, gy, gw, gh) in elements:
+                ex = ((gx * fw - x0) * scale + pad) / pw
+                ey = ((gy * fh - y0) * scale + pad) / ph
+                ew = (gw * fw * scale) / pw
+                eh = (gh * fh * scale) / ph
+                out.append({"kind": kind, "text": text, "box": [ex, ey, ew, eh], "score": 0.99})
+            return {"elements": out}
+
+        return _read
+
+    class _FakeRun:
+        def __init__(self, reader):
+            self.service = SimpleNamespace(reader=reader)
+
+        async def frame(self):
+            return frame
+
+    recovered_class = [
+        ("text", "授業", (0.4621, 0.8177, 0.0759, 0.0255)),
+        ("text", "SELECT", (0.4370, 0.8542, 0.1213, 0.0240)),
+    ]
+
+    # 1. Positive (active last_week_pick, e.g. Live Run #11 step 51): confirms 授業 instead of wait_week_confirm.
+    st_active = produce.ProduceState(
+        run_id="w1-active-class",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=100,
+        dry_run=False,
+    )
+    st_active.last_week_pick = {
+        "week": 1,
+        "kind": "class",
+        "stat": None,
+        "label": "授業",
+        "point": [0.5, 0.8427],
+        "box": [0.4574, 0.8271, 0.0852, 0.0312],
+        "waits": 0,
+    }
+    v_active = _w1_occluded_view()
+    guard = ProduceGuard()
+    rep_active = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_class)), v_active, st_active, 8, guard)
+    )
+    assert rep_active["screen"] == "week_schedule"
+    assert rep_active["recommendation"]["kind"] == "confirm_selected"
+    assert rep_active["planned_tap"] is not None
+    assert rep_active["planned_tap"]["label"] == "授業"
+    assert produce._anchored_tap(v_active, rep_active["planned_tap"])
+    assert guard.check_tap(v_active, rep_active["planned_tap"]["label"], rep_active["planned_tap"]["reason"])["decision"] == "allow"
+    assert st_active.last_week_pick is None
+
+    # 2. Positive (parked/resumed W1 with last_week_pick=None, e.g. resume_campaign on step 54): confirms 授業.
+    st_resume = produce.ProduceState(
+        run_id="w1-resume-class",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=100,
+        dry_run=False,
+    )
+    v_resume = _w1_occluded_view()
+    rep_resume = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_class)), v_resume, st_resume, 8, guard)
+    )
+    assert rep_resume["screen"] == "week_schedule"
+    assert rep_resume["recommendation"]["kind"] == "confirm_selected"
+    assert rep_resume["planned_tap"] is not None
+    assert rep_resume["planned_tap"]["label"] == "授業"
+    assert produce._anchored_tap(v_resume, rep_resume["planned_tap"])
+
+    # 3. Negative mismatch guard: tooltip says 相談 while crop shows 授業 + SELECT -> must NOT confirm.
+    st_mismatch_tip = produce.ProduceState.from_dict(st_active.to_dict())
+    st_mismatch_tip.last_week_pick = {
+        "week": 1, "kind": "class", "stat": None, "label": "授業", "point": [0.5, 0.8427], "waits": 0,
+    }
+    v_mismatch_tip = _w1_occluded_view(
+        "様々なメリット効果を得られます。 Pポイントを消費し、",
+        _el("icon", "休む", 0.8556, 0.6281, 0.0778, 0.0771),
+    )
+    rep_mismatch_tip = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_class)), v_mismatch_tip, st_mismatch_tip, 8, guard)
+    )
+    assert rep_mismatch_tip["screen"] == "week_schedule"
+    assert rep_mismatch_tip["planned_tap"] is None
+    assert rep_mismatch_tip["recommendation"]["kind"] == "wait_week_confirm"
+
+    # 4. Negative mismatch guard: last_week_pick was 相談 while crop + tooltip show 授業 -> must NOT confirm.
+    st_mismatch_pick = produce.ProduceState.from_dict(st_active.to_dict())
+    st_mismatch_pick.last_week_pick = {
+        "week": 1, "kind": "consult", "stat": None, "label": "相談", "point": [0.5, 0.8427], "waits": 0,
+    }
+    v_mismatch_pick = _w1_occluded_view()
+    rep_mismatch_pick = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_class)), v_mismatch_pick, st_mismatch_pick, 8, guard)
+    )
+    assert rep_mismatch_pick["screen"] == "week_schedule"
+    assert rep_mismatch_pick["planned_tap"] is None
+    assert rep_mismatch_pick["recommendation"]["kind"] == "wait_week_confirm"
+
+    # 5. Negative guard: missing SELECT badge in 2x OCR -> must NOT confirm.
+    st_no_select = produce.ProduceState.from_dict(st_resume.to_dict())
+    v_no_select = _w1_occluded_view()
+    rep_no_select = asyncio.run(
+        produce._scout_live_scene(
+            _FakeRun(_crop_reader([("text", "授業", (0.4621, 0.8177, 0.0759, 0.0255))])),
+            v_no_select,
+            st_no_select,
+            8,
+            guard,
+        )
+    )
+    assert rep_no_select["screen"] == "week_schedule"
+    assert rep_no_select["planned_tap"] is None
+
+    # 6. Negative guard: unrecognized tooltip text -> must NOT confirm 授業.
+    st_unknown_tip = produce.ProduceState.from_dict(st_active.to_dict())
+    st_unknown_tip.last_week_pick = {
+        "week": 1, "kind": "class", "stat": None, "label": "授業", "point": [0.5, 0.8427], "waits": 0,
+    }
+    v_unknown_tip = _w1_occluded_view(
+        "お知らせをご確認ください。",
+        _el("icon", "休む", 0.8556, 0.6281, 0.0778, 0.0771),
+    )
+    rep_unknown_tip = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_class)), v_unknown_tip, st_unknown_tip, 8, guard)
+    )
+    assert rep_unknown_tip["screen"] == "week_schedule"
+    assert rep_unknown_tip["planned_tap"] is None
+    assert rep_unknown_tip["recommendation"]["kind"] == "wait_week_confirm"
+
+
+
 
 
 

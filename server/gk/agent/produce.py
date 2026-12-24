@@ -5502,6 +5502,59 @@ def _boxes_overlap(a: Sequence[float], b: Sequence[float]) -> bool:
     return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
+def _schedule_tooltip(v: View) -> El | None:
+    """Return the unique selected-activity tooltip bubble on `week_schedule`, if present."""
+    if v.dialog or any("行動を選択" in _clean(e.text) for e in v.elements):
+        return None
+    hits = [
+        e for e in v.elements
+        if e.kind == "button"
+        and e.state != "dim"
+        and e.box[2] >= 0.40
+        and 0.55 <= e.centre[1] <= 0.72
+        and "。" in (e.text or "")
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+_SCHEDULE_TOOLTIP_KINDS = ("class", "consult", "training", "outing", "rest", "lesson", "allowance")
+
+
+def _tooltip_matches_schedule_activity(
+    tooltip_text: str,
+    kind: str | None,
+    stat: str | None = None,
+    label: str = "",
+) -> bool:
+    """Verify that a selected `week_schedule` tooltip bubble describes the given activity."""
+    t = _clean(tooltip_text).replace("体カ", "体力")
+    if not t:
+        return False
+    lbl = _clean(label)
+    if kind == "class" or "授業" in lbl:
+        return "選択肢により様々な効果" in t or ("体力を消費" in t and "パラメータを獲得" in t)
+    if kind == "consult" or "相談" in lbl:
+        return "様々なメリット効果" in t or ("Pポイントを消費" in t and "回復" not in t and "カスタマイズ" not in t)
+    if kind == "training" or "特別指導" in lbl:
+        return "カスタマイズ" in t
+    if kind == "outing" or "おでかけ" in lbl:
+        return ("Pポイントを消費" in t and "体力を回復" in t) or "おでかけ" in t
+    if kind == "rest" or "休む" in lbl:
+        return "体力を回復" in t and "Pポイントを消費" not in t
+    if kind == "lesson":
+        stat_word = {"vo": "ボーカル", "da": "ダンス", "vi": "ビジュアル"}.get((stat or "").lower())
+        if stat_word:
+            return stat_word in t and "上昇" in t
+        return any(w in t for w in ("ボーカル", "ダンス", "ビジュアル")) and "上昇" in t
+    if kind == "allowance" or "活動支給" in lbl:
+        return "Pポイント" in t and ("獲得" in t or "手に入" in t)
+    return False
+
+
+def _tooltip_matches_any_schedule_activity(tooltip_text: str) -> bool:
+    return any(_tooltip_matches_schedule_activity(tooltip_text, kind) for kind in _SCHEDULE_TOOLTIP_KINDS)
+
+
 def _week_pick_selection_evidence(
     v: View,
     ws: WeekStatus,
@@ -5511,15 +5564,7 @@ def _week_pick_selection_evidence(
 
     Returns `(confirm_el, partial_badge, has_tooltip)`.
     """
-    has_prompt = any("行動を選択" in _clean(e.text) for e in v.elements)
-    has_tooltip = (not has_prompt) and any(
-        e.kind == "button"
-        and e.state != "dim"
-        and e.box[2] >= 0.40
-        and 0.55 <= e.centre[1] <= 0.72
-        and "。" in (e.text or "")
-        for e in v.elements
-    )
+    has_tooltip = _schedule_tooltip(v) is not None
     partial_badge = _schedule_partial_badge(v, pick)
     pt = pick.get("point")
     if not pt or len(pt) < 2:
@@ -6538,6 +6583,144 @@ async def _schedule_sp_view(r: Run, v: View) -> View:
     return observed if enriched == original.union(badges) else v
 
 
+async def _reread_schedule_below_tooltip(
+    r: Run,
+    v: View,
+    state: ProduceState,
+) -> tuple[View, tuple[El, ...]]:
+    """Re-read the selected schedule tile + `SELECT` badge via 2x OCR anchored below the tooltip bubble."""
+    tooltip = _schedule_tooltip(v)
+    if tooltip is None or _schedule_badge(v) is not None:
+        return v, ()
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if not reader or not hasattr(r, "frame"):
+        return v, ()
+    if inspect_produce_screen(v).kind != "week_schedule":
+        return v, ()
+    ws = parse_week_status(v)
+    if ws.exam_option() is not None or any(o.kind != "exam" and o.el.state == "selected" for o in ws.options):
+        return v, ()
+    pick = state.last_week_pick if (state.last_week_pick and state.last_week_pick.get("week") == state.week) else None
+    if pick is not None:
+        prev_kind = pick.get("kind")
+        prev_stat = pick.get("stat")
+        prev_label = _clean(str(pick.get("label") or ""))
+        if any(
+            o.kind == prev_kind
+            and (
+                (prev_stat is not None and o.stat == prev_stat)
+                or (prev_stat is None and prev_label and _clean(o.label) == prev_label)
+                or (prev_stat is None and not prev_label)
+            )
+            for o in ws.options
+        ):
+            return v, ()
+        if _week_pick_selection_evidence(v, ws, pick)[0] is not None:
+            return v, ()
+
+    from gk.agent.actions import Failed
+    try:
+        img = await r.frame()
+    except (Failed, OSError, TimeoutError):
+        return v, ()
+    if img is None or getattr(img, "ndim", 0) < 2:
+        return v, ()
+    fh, fw = img.shape[:2]
+    bx, by, bw, bh = tooltip.box
+    x0 = max(0, int(math.floor(bx * fw)))
+    x1 = min(fw, int(math.ceil((bx + bw) * fw)))
+    y0 = max(0, int(math.floor((by + bh) * fh)))
+    y1 = fh
+    if x1 <= x0 or y1 <= y0:
+        return v, ()
+
+    import cv2
+    scale = 2
+    pad = 24
+    crop = img[y0:y1, x0:x1]
+    zoomed = cv2.resize(crop, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    padded = cv2.copyMakeBorder(zoomed, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    try:
+        scene = await asyncio.to_thread(reader, padded)
+    except (OSError, TimeoutError, ValueError, RuntimeError):
+        return v, ()
+
+    ph, pw = padded.shape[:2]
+    recovered: list[El] = []
+    for item in (scene or {}).get("elements") or ():
+        if not isinstance(item, Mapping):
+            continue
+        text = str(item.get("text") or "").strip()
+        raw_box = item.get("box") or ()
+        if not text or len(raw_box) != 4:
+            continue
+        ex, ey, ew, eh = (float(raw_box[0]), float(raw_box[1]), float(raw_box[2]), float(raw_box[3]))
+        if ew <= 0 or eh <= 0:
+            continue
+        gx = (x0 + (ex * pw - pad) / scale) / fw
+        gy = (y0 + (ey * ph - pad) / scale) / fh
+        gw = (ew * pw / scale) / fw
+        gh = (eh * ph / scale) / fh
+        gx0 = max(0.0, gx)
+        gy0 = max(0.0, gy)
+        gx1 = min(1.0, gx + gw)
+        gy1 = min(1.0, gy + gh)
+        if gx1 <= gx0 or gy1 <= gy0:
+            continue
+        cx = (gx0 + gx1) / 2.0
+        cy = (gy0 + gy1) / 2.0
+        if not (bx <= cx <= bx + bw and cy >= by + bh):
+            continue
+        recovered.append(
+            El(
+                str(item.get("kind") or "text"),
+                (gx0, gy0, gx1 - gx0, gy1 - gy0),
+                text,
+                str(item.get("state") or ""),
+            )
+        )
+    if not recovered:
+        return v, ()
+
+    candidate = View(v.elements + recovered, v.ts)
+    badge = _schedule_badge(candidate) or _schedule_partial_badge(candidate, pick)
+    if badge is None or not (bx <= badge.centre[0] <= bx + bw and badge.centre[1] >= by + bh):
+        return v, ()
+
+    ws_cand = parse_week_status(candidate)
+    selected = [
+        o for o in ws_cand.options
+        if o.el.box[0] <= badge.centre[0] <= o.el.box[0] + o.el.box[2]
+        and o.el.centre[1] <= badge.centre[1]
+    ]
+    if len(selected) == 1:
+        opt = selected[0]
+        if not _tooltip_matches_schedule_activity(tooltip.text, opt.kind, opt.stat, opt.label):
+            return v, ()
+        if pick is not None:
+            prev_kind = pick.get("kind")
+            prev_stat = pick.get("stat")
+            if opt.kind != prev_kind or (prev_stat is not None and opt.stat != prev_stat):
+                return v, ()
+        added = tuple(el for el in (opt.el, badge) if el not in v.elements)
+        return (View(v.elements + list(added), v.ts), added) if added else (v, ())
+
+    if pick is not None:
+        if not _tooltip_matches_schedule_activity(
+            tooltip.text,
+            pick.get("kind"),
+            pick.get("stat"),
+            str(pick.get("label") or ""),
+        ):
+            return v, ()
+    elif not _tooltip_matches_any_schedule_activity(tooltip.text):
+        return v, ()
+    if _schedule_tile_centre(img, badge) is None:
+        return v, ()
+    added = (badge,) if badge not in v.elements else ()
+    return (View(v.elements + list(added), v.ts), added) if added else (v, ())
+
+
 def _verified_delete_receipt(view: View, target: str, state: ProduceState, label: str) -> int | None:
     """Read only the confirmation body. A faded background tile never identifies the card."""
     if ((view.dialog and _clean(view.dialog.text) != "スキルカード削除確認")
@@ -7401,6 +7584,9 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
         except (Failed, OSError, TimeoutError):
             frame = None
     prepared = await _schedule_sp_view(r, await _reread_week_p_points(r, await _reread_week_stamina(r, v), state=state))
+    prepared, tooltip_recovered = await _reread_schedule_below_tooltip(r, prepared, state=state)
+    if tooltip_recovered:
+        v.elements.extend(el for el in tooltip_recovered if el not in v.elements)
 
     async def _run_scout(view: View) -> dict[str, Any]:
         if state.terminal_version:
