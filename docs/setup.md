@@ -1531,8 +1531,9 @@ cargo test -p gk-produce
 
 The [verifier](../tools/exam/bench_terminal.py) defaults to the saved worker count and `--effort lossless`. In lossless mode it checks the model digest and fails on any changed winner, rank order, pass count or individual integer grade. Pass `--effort {high,balanced,semifast,fast,turbofast}` to benchmark toggleable approximate speed tiers and report both wall/CPU speedups and exact true lossless EV regret (`baseline_best_mean - tier_pick_true_mean`, in Wave 4 評価値 points) alongside `stage1_survivors`, `seeds_evaluated`, and `exam_rollouts_used`. Pass `--race-choices` to measure lossless paired sequential racing or `--value-model <path>` to attach `produce_value.json` control-variate diagnostics without changing raw grades. The timed interval covers request serialization and the extension call. Wall and process CPU ratios use the saved timings, even for the single-worker run. Compare speed at matched worker counts and account for host load and profiling overhead in the originals.
 
-Runtime environment toggles (both default to lossless/off):
-- `GK_TERMINAL_EFFORT=lossless|high|balanced|semifast|fast|turbofast` (default `lossless`): selects `sim::terminal::Request.effort` in `server/gk/agent/terminal.py` (included in session cache keys when non-default); in `server/gk/agent/road.py`, `semifast` and `balanced` also keep produce battle search at `r=16` for lessons/midterm and `r=64` for W18 final exam (`lossless`/unset stays time-budgeted).
+Runtime environment toggles (code defaults are `lossless`/`0` when unset; live production runs set `GK_TERMINAL_EFFORT=balanced`):
+- `GK_TERMINAL_EFFORT=lossless|high|balanced|semifast|fast|turbofast` (code default `lossless`, live production default `balanced`): selects `sim::terminal::Request.effort` in `server/gk/agent/terminal.py` (included in session cache keys when non-default; multi-choice live comparisons also enable adaptive paired-SE deal refinement `16 → 32 → 48` retaining `base_rep`); in `server/gk/agent/road.py`, `semifast` and `balanced` also keep produce battle search at `r=16` for lessons/midterm and `r=64` for W18 final exam (`lossless`/unset stays time-budgeted).
+- `GK_DISTILL_POLICY=<path>|none|0`: optional path to `q_v2.npz` (auto-discovered if present; when absent or `none`/`0`, both live battle search and `produce_terminal` fall back cleanly to the Rust heuristic, which matches or beats `q_v2.npz` on Sense and Logic `好印象` while running `8.8%–20.1%` faster per Final Exam decision).
 - `GK_INTRA_TURN_EXPAND=0|1` (default `0`): enables draw-safe intra-turn root expansion in `server/gk/exam/search.py` for `race` when `intra_turn_expand` is not explicitly overridden in the solver string (`solver="race:intra_turn_expand=1"`).
 
 Example effort-tier benchmark loop (or run the pure-Rust matched suite via `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_ -- --ignored --nocapture --test-threads=1`):
@@ -1603,5 +1604,9 @@ GK_DATA=/media/gakumas/data ./target/dev-release/produce_sim \
   --idol "葛城リーリヤ【白線】" \
   --out data/produce/loadouts/lilja_hakusen.json
 ```
+
+Promoted CRN-verified production loadouts (kept in `/media/gakumas/data/produce/`):
+- `葛城リーリヤ【Agitato】` (`センス`): `/media/gakumas/data/produce/loadout_agitato.json` (Arm C: `#115 シュプレヒコール+`, `#9`, `#10`, `#21`; `19,261` mean, `70% >=SS+`, `44% >=SSS`).
+- `葛城リーリヤ【白線】` (`ロジック 好印象`): `/media/gakumas/data/produce/loadout_hakusen.json` (Wave 33A Arm H2: `#35`, `#38`, `#113 オトメゴコロ+`, `#121`; `+559.0 ± 236.9`, `t=+2.36`, `p=0.0223`, `33W–17L`, `98%` Final pass).
 
 Then start `produce-play` (from the web console or API) with `idol="葛城リーリヤ【白線】"` (and the matching loadout/preset, `dry_run=0` once verified); `produce.py` automatically resolves the idol's plan (`ロジック`), specialty (`好印象`), starter deck, and Vo/Da/Vi target weights from `$GK_DATA/master/produce_hajime_legend.json`.
