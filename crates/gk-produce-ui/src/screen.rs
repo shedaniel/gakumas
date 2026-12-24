@@ -5650,6 +5650,14 @@ pub fn inspect_produce_screen(
 
     let dimmed_card_reveal = is_dimmed_card_reveal_overlay(items, &joined);
 
+    let has_centered_card_tile = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        e.kind == "tile"
+            && e.tile_class != "drink"
+            && (0.25..=0.75).contains(&cx)
+            && (0.32..=0.66).contains(&cy)
+    });
+
     let has_card_reveal_context = popup_hits.is_empty()
         && (has_in_produce_hud || (dimmed_card_reveal && has_criteria_hud))
         && !has_schedule_prompt
@@ -5662,7 +5670,7 @@ pub fn inspect_produce_screen(
         && !matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
         && !matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
         && !has_picker_or_battle_chrome
-        && (dimmed_card_reveal || !matches_event_delta_re(&joined));
+        && (dimmed_card_reveal || !matches_event_delta_re(&joined) || has_centered_card_tile);
 
     if has_card_reveal_context {
         if let Some(card_popup_name) = extract_card_popup_name(items, catalog) {

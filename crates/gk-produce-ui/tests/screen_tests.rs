@@ -4609,3 +4609,50 @@ fn parse_consult_shop_ignores_shortfall_ppoints_badge_on_training_grid() {
     assert!(cs.is_tokubetsu_shido);
     assert_eq!(cs.p_points, Some(50));
 }
+
+#[test]
+fn test_w1_class_card_reveal_with_card_effect_delta_classifies_as_popup_reward() {
+    // Regression for Live Run #11 Week 1 step 28 (`20261224-052431-初-legend-葛城リーリヤ_白線_`):
+    // `リスタート` card acquisition reveal overlaid on W1 `授業` dialogue has `好印象+3` in the
+    // card's effect description (which triggers `matches_event_delta_re`), a centered card `tile`,
+    // and ZERO choice buttons. Must classify as `PopupReward` (`card_popup`, `リスタート`),
+    // never `EventChoice`.
+    let cat = sample_catalog().with_card_names(&[
+        "リスタート".to_string(),
+        "リスタート+".to_string(),
+    ]);
+    let opts = InspectOptions::default();
+
+    let live_step_28 = vec![
+        el_state("button", "授業 0三", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審査基準 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el("text", "元気+2", 0.2407, 0.7115, 0.1315, 0.0292),
+        el("text", "好印象+3", 0.2463, 0.7417, 0.1556, 0.025),
+        el("text", "田リスタート", 0.3944, 0.6667, 0.2167, 0.0281),
+        el("text", "40/45", 0.4481, 0.051, 0.1519, 0.0281),
+        el("text", "100", 0.5111, 0.0833, 0.1, 0.0302),
+        el("text", "リスタート", 0.4167, 0.6135, 0.1648, 0.0281),
+        el("text", "つかししてるなっ、", 0.3333, 0.7729, 0.3074, 0.0167),
+        el("text", "大丈夫そうですね♪", 0.1, 0.7896, 0.3407, 0.0312),
+        el("tile", "リスタート", 0.3519, 0.4281, 0.2981, 0.1854),
+    ];
+
+    let info = inspect_produce_screen(&live_step_28, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "card_popup"));
+    assert_eq!(info.acquired_card.as_deref(), Some("リスタート"));
+
+    // Negative guard: real `event_choice` screen with `好印象+3` choice buttons must stay `EventChoice`.
+    let real_event_with_delta = vec![
+        el_state("button", "授業 0三", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審査基準 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el("text", "40/45", 0.4481, 0.051, 0.1519, 0.0281),
+        el("text", "100", 0.5111, 0.0833, 0.1, 0.0302),
+        el_state("button", "ボーカル+15 好印象+3", 0.0741, 0.5200, 0.8519, 0.0583, "secondary"),
+        el_state("button", "体力+5 少し休憩しよう", 0.0741, 0.6000, 0.8519, 0.0583, "secondary"),
+    ];
+    assert_eq!(
+        inspect_produce_screen(&real_event_with_delta, &cat, opts).kind,
+        ScreenKind::EventChoice
+    );
+}

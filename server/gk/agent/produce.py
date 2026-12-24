@@ -9933,7 +9933,7 @@ def scout_scene(
                 prior.get("screen") == "card_pick"
                 and rec.get("action") == "confirm_card"
                 and resolve.card_key(str(rec.get("pick") or "")) == resolve.card_key(name)
-                and st.deck.count(name) >= 1
+                and st._deck_index(name) is not None
             ):
                 return True
             return (
@@ -9971,9 +9971,7 @@ def scout_scene(
             if (
                 not card_popup_name
                 or state is None
-                or legend_reward.is_receipt(st, card_popup_name)
-                or _is_buy_card_receipt(card_popup_name)
-                or _is_card_change_receipt(card_popup_name)
+                or _is_prompted_card_receipt(card_popup_name)
             ):
                 return
             key = resolve.card_key(card_popup_name)
@@ -10185,11 +10183,7 @@ def scout_scene(
             rec_popup["item"] = pitem_name
         if card_popup_name:
             rec_popup["acquired_card"] = card_popup_name
-            if (
-                legend_reward.is_receipt(st, card_popup_name)
-                or _is_buy_card_receipt(card_popup_name)
-                or _is_card_change_receipt(card_popup_name)
-            ):
+            if _is_prompted_card_receipt(card_popup_name):
                 rec_popup["receipt_only"] = True
         result["recommendation"] = rec_popup
         def _is_passive_toast_thumbnail(t: El) -> bool:

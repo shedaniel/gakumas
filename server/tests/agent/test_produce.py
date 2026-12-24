@@ -19371,6 +19371,76 @@ def test_week_schedule_tooltip_anchored_reread_confirms_class_and_guards_mismatc
     assert rep_unknown_tip["recommendation"]["kind"] == "wait_week_confirm"
 
 
+def test_w1_class_restart_card_reveal_dismisses_without_double_add():
+    """Live Run #11 Week 1 step 28 regression: `リスタート` card reveal overlaid on `授業`
+    dialogue with `好印象+3` effect text must classify as `popup_reward` (`card_popup`),
+    emit a clean dismiss tap on the reveal banner, and NOT double-add `リスタート` when
+    the prior `card_pick` `confirm_card` step already added it to `state.deck`."""
+    v = _view(
+        _el("button", "授業 0三", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審査基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "元気+2", 0.2407, 0.7115, 0.1315, 0.0292),
+        _el("text", "好印象+3", 0.2463, 0.7417, 0.1556, 0.025),
+        _el("text", "田リスタート", 0.3944, 0.6667, 0.2167, 0.0281),
+        _el("text", "40/45", 0.4481, 0.051, 0.1519, 0.0281),
+        _el("text", "100", 0.5111, 0.0833, 0.1, 0.0302),
+        _el("text", "リスタート", 0.4167, 0.6135, 0.1648, 0.0281),
+        _el("text", "つかししてるなっ、", 0.3333, 0.7729, 0.3074, 0.0167),
+        _el("text", "大丈夫そうですね♪", 0.1, 0.7896, 0.3407, 0.0312),
+        El("tile", (0.3519, 0.4281, 0.2981, 0.1854), "リスタート", tile_class="card"),
+        ts=280.0,
+    )
+
+    # Case 1: Receipt right after `card_pick` `confirm_card` for `リスタート` (with intervening
+    # no-tap `unknown` / `event_choice` frames) -> must dismiss cleanly with `receipt_only=True`
+    # and keep `deck.count("リスタート") == 1`.
+    st_receipt = produce.ProduceState(
+        run_id="t-w1-restart-receipt",
+        week=1,
+        difficulty="legend",
+        plan="ロジック",
+        deck=["笑顔の基本", "リスタート"],
+        prior_history=[
+            {
+                "step": 23,
+                "week": 1,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"pick": "リスタート", "action": "confirm_card"},
+                "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+            },
+            {"step": 24, "week": 1, "screen": "unknown", "dry_run": False, "planned_tap": None},
+            {"step": 25, "week": 1, "screen": "event_choice", "dry_run": False, "planned_tap": None},
+        ],
+    )
+    rep_receipt = produce.scout_scene(v, st_receipt)
+    assert rep_receipt["screen"] == "popup_reward"
+    assert "card_popup" in rep_receipt["screen_info"]["cues"]
+    assert rep_receipt["parsed"]["acquired_card"] == "リスタート"
+    assert rep_receipt["recommendation"]["action"] == "dismiss_popup"
+    assert rep_receipt["recommendation"]["acquired_card"] == "リスタート"
+    assert rep_receipt["recommendation"].get("receipt_only") is True
+    assert rep_receipt["planned_tap"] is not None
+    assert "リスタート" in rep_receipt["planned_tap"]["label"]
+    assert produce._anchored_tap(v, rep_receipt["planned_tap"])
+    assert st_receipt.deck.count("リスタート") == 1
+
+    # Case 2: Genuine passive `リスタート` card reveal (no prior `confirm_card`) -> adds once.
+    st_passive = produce.ProduceState(
+        run_id="t-w1-restart-passive",
+        week=1,
+        difficulty="legend",
+        plan="ロジック",
+        deck=["笑顔の基本"],
+    )
+    rep_passive = produce.scout_scene(v, st_passive)
+    assert rep_passive["screen"] == "popup_reward"
+    assert rep_passive["recommendation"]["action"] == "dismiss_popup"
+    assert not rep_passive["recommendation"].get("receipt_only")
+    assert rep_passive["planned_tap"] is not None
+    assert st_passive.deck.count("リスタート") == 1
+
+
 
 
 
