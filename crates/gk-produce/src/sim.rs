@@ -3777,6 +3777,103 @@ impl<'a> SimState<'a> {
         self.shop_stock(week, shelf, shop_cards, shop_drinks)
     }
 
+    /// Estimate the best upcoming `特別指導` (`special_guidance`) edits on the current deck
+    /// in the same units as `shop_stock` (`score_of(delta, se)`), so `shop_stock` can price
+    /// the exact opportunity cost `T(p_points) - T(p_points - price)` of spending P-points
+    /// immediately before a `special_guidance` week.
+    fn upcoming_training_edits(
+        &self,
+        spec: &ProduceStageSpec,
+        opts: RolloutOptions,
+        use_lcb: bool,
+    ) -> Vec<(usize, i32, f64)> {
+        if self.p_points <= 0 {
+            return Vec::new();
+        }
+        let mut seen_copies: HashSet<(&str, Option<&[usize]>)> = HashSet::new();
+        let candidates: Vec<_> = (0..self.deck.len())
+            .filter(|&i| {
+                let slots = self.trained.get(&i).map(|(p, _)| p.as_slice());
+                seen_copies.insert((self.deck[i].as_str(), slots))
+            })
+            .flat_map(|i| self.priced_edits(i))
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut norm) = crate::pick::normalize_stage_spec(spec, Some(&self.env.master)) else {
+            return Vec::new();
+        };
+        let Ok(projection) = crate::pick::forecast::Projection::prepare(
+            spec,
+            Some(&self.env.master),
+            &mut norm,
+            opts.seed0,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(base) = norm.resolve_deck(&norm.deck, &self.env.cards) else {
+            return Vec::new();
+        };
+        let mut decks = Vec::with_capacity(candidates.len() + 1);
+        decks.push(base.clone());
+        for (edit, rule) in &candidates {
+            let mut deck = base.clone();
+            deck[edit.index] = rule.to_card(edit.name.clone());
+            decks.push(deck);
+        }
+        let Ok(mut rows) = crate::pick::rollout_resolved_decks_coupled(
+            &norm,
+            &decks,
+            &self.env.cards,
+            &self.env.drinks,
+            opts,
+            self.model,
+        ) else {
+            return Vec::new();
+        };
+        if crate::pick::forecast::grade_rows(projection.as_ref(), &mut rows, |_| false).is_err() {
+            return Vec::new();
+        }
+        let base_scores = &rows[0].scores;
+        candidates
+            .into_iter()
+            .zip(&rows[1..])
+            .filter_map(|((edit, _), row)| {
+                let (_, delta, _, se) = crate::pick::paired_stats(&row.scores, base_scores);
+                let val = if use_lcb { delta - se } else { delta };
+                (val > 0.0).then_some((edit.index, edit.cost, val))
+            })
+            .collect()
+    }
+
+    fn max_training_value(edits: &[(usize, i32, f64)], budget: i32, max_cards: usize) -> f64 {
+        if budget <= 0 || max_cards == 0 || edits.is_empty() {
+            return 0.0;
+        }
+        let mut best = 0.0f64;
+        for (i, &(idx_a, cost_a, val_a)) in edits.iter().enumerate() {
+            if cost_a > budget {
+                continue;
+            }
+            if val_a > best {
+                best = val_a;
+            }
+            if max_cards >= 2 {
+                let rem = budget - cost_a;
+                for &(idx_b, cost_b, val_b) in &edits[i + 1..] {
+                    if idx_b != idx_a && cost_b <= rem {
+                        let sum = val_a + val_b;
+                        if sum > best {
+                            best = sum;
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
     fn shop_stock(
         &mut self,
         week: u32,
@@ -3792,6 +3889,19 @@ impl<'a> SimState<'a> {
         let mut actions_taken: Vec<String> = Vec::new();
 
         let is_final_visit = week + 1 == self.env.master.final_week();
+        let next_week_is_training = !self.legacy_mechanics
+            && self.env.master.week_schedule(week + 1).is_some_and(|s| {
+                s.steps.iter().any(|st| st == "special_guidance")
+                    && !s.steps.iter().any(|st| st == "consult")
+            });
+        let max_train_cards = self
+            .env
+            .master
+            .consult
+            .customize
+            .as_ref()
+            .map(|c| c.max_per_visit.max(1) as usize)
+            .unwrap_or(2);
         let use_lcb = !is_final_visit && self.deals > 3;
         let score_of = |delta: f64, se: f64| if use_lcb { delta - se } else { delta };
 
@@ -3809,6 +3919,31 @@ impl<'a> SimState<'a> {
             // drink replacement selected by the ranker instead of paying and
             // then running a second vote that can decline the purchase.
             let opts = self.rollout_opts();
+            let training_edits = if next_week_is_training && use_lcb {
+                self.upcoming_training_edits(&spec, opts, use_lcb)
+            } else {
+                Vec::new()
+            };
+            let training_val_now = if training_edits.is_empty() {
+                0.0
+            } else {
+                Self::max_training_value(&training_edits, self.p_points, max_train_cards)
+            };
+            let net_score = |delta: f64, se: f64, price: i32| -> f64 {
+                let raw = score_of(delta, se);
+                if training_edits.is_empty() {
+                    raw
+                } else {
+                    let opp = (training_val_now
+                        - Self::max_training_value(
+                            &training_edits,
+                            self.p_points - price,
+                            max_train_cards,
+                        ))
+                    .max(0.0);
+                    raw - opp
+                }
+            };
             let mut drink_result = None;
 
             // 1. Drinks
@@ -3834,8 +3969,11 @@ impl<'a> SimState<'a> {
                     )?;
                     if let Some(top) = quotes
                         .iter()
-                        .filter(|q| score_of(q.delta, q.se) > 0.0)
-                        .max_by(|a, b| score_of(a.delta, a.se).total_cmp(&score_of(b.delta, b.se)))
+                        .filter(|q| net_score(q.delta, q.se, stock.drinks[&q.name]) > 0.0)
+                        .max_by(|a, b| {
+                            net_score(a.delta, a.se, stock.drinks[&a.name])
+                                .total_cmp(&net_score(b.delta, b.se, stock.drinks[&b.name]))
+                        })
                     {
                         let mut held = self.drinks.clone();
                         if let Some(i) = top.replace_slot {
@@ -3843,12 +3981,13 @@ impl<'a> SimState<'a> {
                         } else {
                             held.push(top.name.clone());
                         }
+                        let price = stock.drinks[&top.name];
                         drink_result = Some(held);
                         best_kind = Some((
                             "drink",
                             top.name.clone(),
-                            stock.drinks[&top.name],
-                            score_of(top.delta, top.se),
+                            price,
+                            net_score(top.delta, top.se, price),
                         ));
                     }
                 }
@@ -3864,24 +4003,28 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
-                    if let Some(top) = dr
-                        .into_iter()
-                        .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
-                        .max_by(|a, b| {
-                            score_of(a.delta_vs_base, a.se)
-                                .total_cmp(&score_of(b.delta_vs_base, b.se))
-                        })
-                    {
-                        let score = score_of(top.delta_vs_base, top.se);
-                        let name = top.candidate.unwrap();
+                    let drink_price_of = |name: &str| {
                         let r = self
                             .env
                             .drinks
-                            .get(&name)
+                            .get(name)
                             .map(|x| x.rarity.as_str())
                             .unwrap_or("SR");
-                        let price = self.drink_price(r);
-                        drink_result = Some(top.resulting_drinks);
+                        self.drink_price(r)
+                    };
+                    if let Some(top) = dr
+                        .into_iter()
+                        .filter_map(|x| {
+                            let name = x.candidate.as_deref()?;
+                            let price = drink_price_of(name);
+                            let sc = net_score(x.delta_vs_base, x.se, price);
+                            (sc > 0.0).then_some((x, price, sc))
+                        })
+                        .max_by(|a, b| a.2.total_cmp(&b.2))
+                    {
+                        let (row, price, score) = top;
+                        let name = row.candidate.unwrap();
+                        drink_result = Some(row.resulting_drinks);
                         best_kind = Some(("drink", name, price, score));
                     }
                 }
@@ -3912,25 +4055,30 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
-                    if let Some(top) = cr
+                    let card_price_of = |name: &str| {
+                        if let Some(s) = shelf {
+                            return s.cards[name];
+                        }
+                        let r = self
+                            .env
+                            .cards
+                            .get(name)
+                            .map(|x| x.rarity.as_str())
+                            .unwrap_or("SR");
+                        self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85)
+                    };
+                    if let Some((row, price, score)) = cr
                         .into_iter()
-                        .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
-                        .max_by(|a, b| {
-                            score_of(a.delta_vs_base, a.se)
-                                .total_cmp(&score_of(b.delta_vs_base, b.se))
+                        .filter_map(|x| {
+                            let name = x.candidate.as_deref()?;
+                            let price = card_price_of(name);
+                            let sc = net_score(x.delta_vs_base, x.se, price);
+                            (sc > 0.0).then_some((x, price, sc))
                         })
+                        .max_by(|a, b| a.2.total_cmp(&b.2))
                     {
-                        let score = score_of(top.delta_vs_base, top.se);
                         if best_kind.as_ref().is_none_or(|b| score > b.3) {
-                            let name = top.candidate.unwrap();
-                            let r = self
-                                .env
-                                .cards
-                                .get(&name)
-                                .map(|x| x.rarity.as_str())
-                                .unwrap_or("SR");
-                            let price = self.env.master.consult_cost("card", 0, Some(r)).unwrap_or(85);
-                            let price = shelf.map_or(price, |s| s.cards[&name]);
+                            let name = row.candidate.unwrap();
                             best_kind = Some(("card", name, price, score));
                         }
                     }
@@ -3983,13 +4131,16 @@ impl<'a> SimState<'a> {
                     ) {
                         if let Some(top) = ur
                             .into_iter()
-                            .filter(|x| x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0)
+                            .filter(|x| {
+                                x.candidate.is_some()
+                                    && net_score(x.delta_vs_base, x.se, up_cost) > 0.0
+                            })
                             .max_by(|a, b| {
-                                score_of(a.delta_vs_base, a.se)
-                                    .total_cmp(&score_of(b.delta_vs_base, b.se))
+                                net_score(a.delta_vs_base, a.se, up_cost)
+                                    .total_cmp(&net_score(b.delta_vs_base, b.se, up_cost))
                             })
                         {
-                            let score = score_of(top.delta_vs_base, top.se);
+                            let score = net_score(top.delta_vs_base, top.se, up_cost);
                             if best_kind.as_ref().is_none_or(|b| score > b.3) {
                                 if let Some(name) = top.candidate {
                                     best_kind = Some(("upgrade", name, up_cost, score));
@@ -4035,14 +4186,15 @@ impl<'a> SimState<'a> {
                         if let Some(top) = dlr
                             .into_iter()
                             .filter(|x| {
-                                x.candidate.is_some() && score_of(x.delta_vs_base, x.se) > 0.0
+                                x.candidate.is_some()
+                                    && net_score(x.delta_vs_base, x.se, del_cost) > 0.0
                             })
                             .max_by(|a, b| {
-                                score_of(a.delta_vs_base, a.se)
-                                    .total_cmp(&score_of(b.delta_vs_base, b.se))
+                                net_score(a.delta_vs_base, a.se, del_cost)
+                                    .total_cmp(&net_score(b.delta_vs_base, b.se, del_cost))
                             })
                         {
-                            let score = score_of(top.delta_vs_base, top.se);
+                            let score = net_score(top.delta_vs_base, top.se, del_cost);
                             if best_kind.as_ref().is_none_or(|b| score > b.3) {
                                 let name = top.candidate.unwrap();
                                 best_kind = Some(("delete", name, del_cost, score));
@@ -6258,6 +6410,29 @@ mod offer_tests {
         };
         assert!(!actions.is_empty(), "expected purchases on W17 rich shelf: {receipt}");
         assert!(actions.len() <= 6, "W17 action cap is 6: {receipt}");
+    }
+
+    #[test]
+    fn max_training_value_enforces_distinct_copies_and_budget() {
+        let edits = vec![
+            (0, 40, 120.0),
+            (0, 70, 260.0),
+            (1, 40, 150.0),
+            (1, 100, 310.0),
+            (2, 70, 200.0),
+        ];
+        assert_eq!(SimState::max_training_value(&edits, 0, 2), 0.0);
+        assert_eq!(SimState::max_training_value(&edits, 35, 2), 0.0);
+        // Single best at 40P: card 1 (+150).
+        assert_eq!(SimState::max_training_value(&edits, 40, 2), 150.0);
+        // At 80P: card 0 (40P, +120) + card 1 (40P, +150) = 270 > single card 0 (70P, +260).
+        assert_eq!(SimState::max_training_value(&edits, 80, 2), 270.0);
+        // With max_cards=1 at 80P: cannot combine, so card 0 (70P, +260) wins.
+        assert_eq!(SimState::max_training_value(&edits, 80, 1), 260.0);
+        // At 110P: card 0 (70P, +260) + card 1 (40P, +150) = 410 (distinct indices; cannot combine two card-0 edits).
+        assert_eq!(SimState::max_training_value(&edits, 110, 2), 410.0);
+        // At 170P: card 0 (70P, +260) + card 1 (100P, +310) = 570.
+        assert_eq!(SimState::max_training_value(&edits, 170, 2), 570.0);
     }
 
     #[test]
