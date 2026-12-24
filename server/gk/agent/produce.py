@@ -5530,12 +5530,12 @@ def _tooltip_matches_schedule_activity(
     t = _clean(tooltip_text).replace("体カ", "体力")
     if not t:
         return False
-    lbl = _clean(label)
+    lbl = _clean(label).replace("别", "別")
     if kind == "class" or "授業" in lbl:
         return "選択肢により様々な効果" in t or ("体力を消費" in t and "パラメータを獲得" in t)
     if kind == "consult" or "相談" in lbl:
         return "様々なメリット効果" in t or ("Pポイントを消費" in t and "回復" not in t and "カスタマイズ" not in t)
-    if kind == "training" or "特別指導" in lbl:
+    if kind in ("training", "special_guidance") or "特別指導" in lbl:
         return "カスタマイズ" in t
     if kind == "outing" or "おでかけ" in lbl:
         return ("Pポイントを消費" in t and "体力を回復" in t) or "おでかけ" in t
@@ -6590,7 +6590,13 @@ async def _reread_schedule_below_tooltip(
 ) -> tuple[View, tuple[El, ...]]:
     """Re-read the selected schedule tile + `SELECT` badge via 2x OCR anchored below the tooltip bubble."""
     tooltip = _schedule_tooltip(v)
-    if tooltip is None or _schedule_badge(v) is not None:
+    if tooltip is None:
+        return v, ()
+    bx, by, bw, bh = tooltip.box
+    existing_badge = _schedule_badge(v)
+    if existing_badge is not None and not (
+        bx <= existing_badge.centre[0] <= bx + bw and existing_badge.centre[1] >= by + bh
+    ):
         return v, ()
     reader = getattr(getattr(r, "service", None), "reader", None)
     if not reader or not hasattr(r, "frame"):
@@ -6600,8 +6606,16 @@ async def _reread_schedule_below_tooltip(
     ws = parse_week_status(v)
     if ws.exam_option() is not None or any(o.kind != "exam" and o.el.state == "selected" for o in ws.options):
         return v, ()
+    if existing_badge is not None:
+        existing_selected = [
+            o for o in ws.options
+            if o.el.box[0] <= existing_badge.centre[0] <= o.el.box[0] + o.el.box[2]
+            and o.el.centre[1] <= existing_badge.centre[1]
+        ]
+        if existing_selected:
+            return v, ()
     pick = state.last_week_pick if (state.last_week_pick and state.last_week_pick.get("week") == state.week) else None
-    if pick is not None:
+    if existing_badge is None and pick is not None:
         prev_kind = pick.get("kind")
         prev_stat = pick.get("stat")
         prev_label = _clean(str(pick.get("label") or ""))
@@ -6626,7 +6640,6 @@ async def _reread_schedule_below_tooltip(
     if img is None or getattr(img, "ndim", 0) < 2:
         return v, ()
     fh, fw = img.shape[:2]
-    bx, by, bw, bh = tooltip.box
     x0 = max(0, int(math.floor(bx * fw)))
     x1 = min(fw, int(math.ceil((bx + bw) * fw)))
     y0 = max(0, int(math.floor((by + bh) * fh)))
@@ -6683,7 +6696,11 @@ async def _reread_schedule_below_tooltip(
         return v, ()
 
     candidate = View(v.elements + recovered, v.ts)
-    badge = _schedule_badge(candidate) or _schedule_partial_badge(candidate, pick)
+    badge = (
+        existing_badge
+        if existing_badge is not None
+        else (_schedule_badge(candidate) or _schedule_partial_badge(candidate, pick))
+    )
     if badge is None or not (bx <= badge.centre[0] <= bx + bw and badge.centre[1] >= by + bh):
         return v, ()
 

@@ -19507,6 +19507,183 @@ def test_consult_confirm_exit_arms_post_action_transition_for_support_trigger_an
     assert "stopped safely on unknown screen" in summary_stop
 
 
+def test_w17_schedule_select_badge_without_label_rereads_below_tooltip(tmp_path):
+    """W17 SELECT badge with 1x-dropped tile label triggers 2x OCR below tooltip and guards mismatches."""
+    import numpy as np
+    from types import SimpleNamespace
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    tooltip_box = (0.1926, 0.6062, 0.6148, 0.0792)
+    consult_tooltip = "Pポイントを消費し、 様々なメリット効果を得られます。"
+    training_tooltip = "スキルカードをカスタマイズできます。"
+
+    def _w17_view(tooltip_text: str = consult_tooltip) -> View:
+        return _view(
+            _el("button", "最終まで 1週", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+            _el("button", "審査基準 950", 0.6259, 0.0146, 0.3315, 0.0969, state="dim"),
+            _el("text", "38/45", 0.4093, 0.0396, 0.1907, 0.0292),
+            _el("text", "440", 0.5074, 0.0729, 0.1019, 0.0302),
+            _el("icon", "842", 0.2296, 0.4583, 0.1537, 0.1042),
+            _el("text", "1373", 0.4352, 0.5271, 0.2315, 0.0385),
+            _el("icon", "2658", 0.6296, 0.4583, 0.1648, 0.1062),
+            _el("icon", "P手帳", 0.8222, 0.4844, 0.1296, 0.0896),
+            _el("text", "19.4%", 0.2296, 0.5854, 0.1296, 0.0219),
+            _el("button", "/3000 21.4%", 0.3389, 0.5604, 0.3, 0.0625, state="dim"),
+            _el("icon", "36.6%", 0.6241, 0.549, 0.1352, 0.0563),
+            _el("button", tooltip_text, *tooltip_box, state="secondary"),
+            _el("icon", "休む", 0.8259, 0.6146, 0.1296, 0.0896),
+            _el("text", "特別指導", 0.5352, 0.8271, 0.1556, 0.0323),
+            _el("text", "SELECT", 0.3185, 0.8427, 0.1204, 0.0240),
+            ts=1798095225.5,
+        )
+
+    def _crop_reader(elements):
+        fh, fw = frame.shape[:2]
+        bx, by, bw, bh = tooltip_box
+        x0 = int(bx * fw)
+        y0 = int((by + bh) * fh)
+        scale = 2
+        pad = 24
+
+        def _read(padded):
+            ph, pw = padded.shape[:2]
+            out = []
+            for kind, text, (gx, gy, gw, gh) in elements:
+                ex = ((gx * fw - x0) * scale + pad) / pw
+                ey = ((gy * fh - y0) * scale + pad) / ph
+                ew = (gw * fw * scale) / pw
+                eh = (gh * fh * scale) / ph
+                out.append({"kind": kind, "text": text, "box": [ex, ey, ew, eh], "score": 0.99})
+            return {"elements": out}
+
+        return _read
+
+    class _FakeRun:
+        def __init__(self, reader):
+            self.service = SimpleNamespace(reader=reader)
+
+        async def frame(self):
+            return frame
+
+    recovered_consult = [
+        ("text", "相談", (0.3482, 0.8177, 0.0778, 0.0255)),
+        ("text", "特别指導", (0.5426, 0.8318, 0.1417, 0.0234)),
+        ("text", "SELECT", (0.3250, 0.8463, 0.1231, 0.0203)),
+    ]
+
+    guard = ProduceGuard()
+
+    # 1. Positive (in-session W17 with final_visit_pick="consult"): recovers 相談 and confirms.
+    st_active = produce.ProduceState(
+        run_id="w17-active-consult",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=440,
+        stats={"vo": 842, "da": 1373, "vi": 2658},
+        dry_run=False,
+    )
+    st_active.final_visit_pick = "consult"
+    v_active = _w17_view()
+    rep_active = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_consult)), v_active, st_active, 8, guard)
+    )
+    assert rep_active["screen"] == "week_schedule"
+    assert rep_active["recommendation"]["kind"] == "confirm_selected"
+    assert rep_active["planned_tap"] is not None
+    assert rep_active["planned_tap"]["label"] == "相談"
+    assert produce._anchored_tap(v_active, rep_active["planned_tap"])
+    assert guard.check_tap(v_active, rep_active["planned_tap"]["label"], rep_active["planned_tap"]["reason"])["decision"] == "allow"
+    assert st_active.final_visit_confirmed is True
+    assert sum(1 for e in v_active.elements if e.text == "SELECT") == 1
+
+    # 2. Positive (resumed W17 with final_visit_pick=None): recovers prior pick from parent JSON + 相談.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    parent_id = "20261224-061457-parent"
+    (runs_dir / f"{parent_id}.json").write_text(json.dumps({
+        "run_id": parent_id,
+        "campaign_origin": "origin-1",
+        "idol": "葛城リーリヤ【白線】",
+        "dry_run": False,
+        "history": [
+            {
+                "step": 357,
+                "screen": "week_schedule",
+                "week": 17,
+                "dry_run": False,
+                "recommendation": {"kind": "consult", "action": {"kind": "consult", "label": "相談"}},
+                "planned_tap": {"label": "相談", "point": [0.3879, 0.8427]},
+            },
+            {
+                "step": 358,
+                "screen": "week_schedule",
+                "week": 17,
+                "dry_run": False,
+                "recommendation": {"kind": "wait_visit", "reason": "unverified schedule badge"},
+                "planned_tap": None,
+            },
+        ],
+    }, ensure_ascii=False))
+    st_resume = produce.ProduceState(
+        run_id="w17-resume-consult",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=440,
+        stats={"vo": 842, "da": 1373, "vi": 2658},
+        dry_run=False,
+        campaign_origin="origin-1",
+        campaign_parent=parent_id,
+    )
+    st_resume.run_data_dir = tmp_path
+    v_resume = _w17_view()
+    rep_resume = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_consult)), v_resume, st_resume, 8, guard)
+    )
+    assert rep_resume["screen"] == "week_schedule"
+    assert rep_resume["recommendation"]["kind"] == "confirm_selected"
+    assert rep_resume["planned_tap"] is not None
+    assert rep_resume["planned_tap"]["label"] == "相談"
+    assert st_resume.final_visit_pick == "consult"
+    assert st_resume.final_visit_confirmed is True
+
+    # 3. Negative mismatch guard: tooltip describes 特別指導 while 2x OCR above SELECT shows 相談.
+    st_mismatch_tip = produce.ProduceState.from_dict(st_active.to_dict())
+    st_mismatch_tip.final_visit_confirmed = False
+    st_mismatch_tip.final_visit_pick = "consult"
+    v_mismatch_tip = _w17_view(tooltip_text=training_tooltip)
+    rep_mismatch_tip = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_consult)), v_mismatch_tip, st_mismatch_tip, 8, guard)
+    )
+    assert rep_mismatch_tip["screen"] == "week_schedule"
+    assert rep_mismatch_tip["planned_tap"] is None
+    assert rep_mismatch_tip["recommendation"]["kind"] == "wait_visit"
+    assert rep_mismatch_tip["recommendation"]["reason"] == "unverified schedule badge"
+
+    # 4. Negative mismatch guard: final_visit_pick="special_guidance" while tooltip + 2x OCR show 相談.
+    st_mismatch_pick = produce.ProduceState.from_dict(st_active.to_dict())
+    st_mismatch_pick.final_visit_confirmed = False
+    st_mismatch_pick.final_visit_pick = "special_guidance"
+    v_mismatch_pick = _w17_view()
+    rep_mismatch_pick = asyncio.run(
+        produce._scout_live_scene(_FakeRun(_crop_reader(recovered_consult)), v_mismatch_pick, st_mismatch_pick, 8, guard)
+    )
+    assert rep_mismatch_pick["screen"] == "week_schedule"
+    assert rep_mismatch_pick["planned_tap"] is None
+    assert rep_mismatch_pick["recommendation"]["kind"] == "wait_visit"
+    assert rep_mismatch_pick["recommendation"]["reason"] == "waiting for matching venue selection"
+
+
+
 
 
 
