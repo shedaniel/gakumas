@@ -312,7 +312,7 @@ def remember_midterm(state, view):
         state.midterm_result = {"midterm_score": observation["score"], "midterm_rank": observation["rank"]}
 
 
-def summarize(decision, rank):
+def summarize(decision, rank, payment=None):
     scenarios = decision.get("scenarios") or []
     def rates(key):
         values = [s.get(key) for s in scenarios]
@@ -320,19 +320,40 @@ def summarize(decision, rank):
             return None
         return [min(values), max(values)]
     odds = rates("ss_plus_probability") if decision.get("midterm_included") else None
+    sss_odds = rates("sss_probability") if decision.get("midterm_included") else None
     risk = rates("worse_probability")
     decision["ss_plus_range"] = odds
+    decision["sss_range"] = sss_odds
     decision["worse_range"] = risk
-    # POLICY[RETRY-03] Protect confirmed SS+ from sampled downgrade risk.
-    if (rank <= 3 and odds and not decision.get("score_is_bound") and decision.get("current_evaluation", 0) >= 18_000
-            and odds[0] < 1 and decision.get("retry")):
-        decision["retry"] = False
-        decision["reason"] = "keep confirmed SS+ because the replacement can fall below 18,000"
+    # POLICY[RETRY-03] Protect confirmed SS+ / SSS from sampled downgrade risk;
+    # allow calibrated free daily retries when SS+ is already secured (< 20,000)
+    # and the replacement has positive lower_gain with high SS+ retention or strong SSS upside.
+    cur_eval = decision.get("current_evaluation", 0)
+    if rank <= 3 and not decision.get("score_is_bound") and decision.get("retry"):
+        is_free = isinstance(payment, dict) and payment.get("currency") == "free"
+        if cur_eval >= 20_000 and (odds or sss_odds):
+            if not sss_odds or sss_odds[0] < 1 or (odds and odds[0] < 1):
+                decision["retry"] = False
+                decision["reason"] = "keep confirmed SSS because the replacement can fall below 20,000"
+        elif cur_eval >= 18_000 and odds:
+            lower_gain = decision.get("lower_gain")
+            has_pos_lower = isinstance(lower_gain, (int, float)) and math.isfinite(lower_gain) and lower_gain > 0
+            min_ss_plus = odds[0]
+            min_sss = sss_odds[0] if sss_odds else 0.0
+            free_calibrated_ok = (
+                is_free
+                and has_pos_lower
+                and (min_ss_plus >= 0.85 or (min_sss >= 0.40 and min_ss_plus >= 0.75))
+            )
+            if min_ss_plus < 1 and not free_calibrated_ok:
+                decision["retry"] = False
+                decision["reason"] = "keep confirmed SS+ because the replacement can fall below 18,000"
     def show(pair):
         if not pair:
             return "unavailable"
         return f"{pair[0]:.0%}" if pair[0] == pair[1] else f"{pair[0]:.0%}–{pair[1]:.0%}"
-    return f"{decision['reason']} · SS+ {show(odds)} · worse {show(risk)}"
+    sss_part = f" · SSS {show(sss_odds)}" if sss_odds else ""
+    return f"{decision['reason']} · SS+ {show(odds)}{sss_part} · worse {show(risk)}"
 
 
 def capture(state, stage, result, started):
@@ -463,7 +484,7 @@ async def review(r, root, state, guard, view, report):
             decision = await asyncio.to_thread(_evaluate, ctx, observation)
         except (ValueError, RuntimeError, AttributeError, TypeError, OSError) as exc:
             return hold(f"final retry forecast unavailable ({exc})")
-        ctx.update(observation=observation, decision=decision, payment=payment, summary=summarize(decision, observation["rank"]))
+        ctx.update(observation=observation, decision=decision, payment=payment, summary=summarize(decision, observation["rank"], payment=payment))
     report["retry_review"] = {"payment": payment, "forecast": decision, "observed": ctx["observation"],
                               "summary": ctx["summary"]}
     # Force a new result read after the model finishes. No old coordinates are retained.

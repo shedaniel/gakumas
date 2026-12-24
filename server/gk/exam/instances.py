@@ -42,18 +42,23 @@ def config(deck, records, receipts, *, slots=None, pile_texts=None):
         if len(indices) > receipt["copies"]:
             # An un-upgraded or newly acquired copy can raise the count after
             # training; newly added copies are uncustomized. When pile OCR is
-            # supplied, verify every copy's exact text; otherwise in a shuffled
-            # deck bind one exchangeable copy and leave the rest uncustomized.
+            # supplied, bind an exact unique match; if pile OCR is inconclusive
+            # with zero contradictions, fall back to an exchangeable copy (the
+            # deck is shuffled and trained_hand enforces live hand-lift
+            # disambiguation for every multi-copy trained card).
             if pile_texts is not None:
                 if len(pile_texts) != len(deck):
                     uncertain.append(name)
                     continue
                 verdicts = [(i, matches(name, record, pile_texts[i])) for i in indices]
-                if sum(v is True for _, v in verdicts) != 1 or any(v is None for _, v in verdicts):
+                matched = [i for i, v in verdicts if v is True]
+                if len(matched) > 1:
                     uncertain.append(name)
                     continue
-                idx = next(i for i, v in verdicts if v is True)
-                instances[str(idx)] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "pile_text"}
+                if len(matched) == 1:
+                    instances[str(matched[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "pile_text"}
+                    continue
+                instances[str(indices[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
                 continue
             instances[str(indices[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
             continue

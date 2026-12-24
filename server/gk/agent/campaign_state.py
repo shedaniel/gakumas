@@ -218,7 +218,7 @@ def restore_inventory(target, restored, latest):
     _seed_stat_filters(target, target.stats if "stats" in latest else None)
 
 
-def reconcile_opening(tracked, observed, *, complete: bool = False):
+def reconcile_opening(tracked, observed, *, complete: bool = False, promote_upgrades: bool = False):
     """Preserve permanent upgrades and copy positions through opening-only reinforcement.
 
     The opening may reveal missing cards, but the positions are shuffled. A
@@ -230,11 +230,16 @@ def reconcile_opening(tracked, observed, *, complete: bool = False):
     preserving tracked names and relative order for all kept cards.
     When `complete` is False, any missing tracked card returns `list(tracked)`
     unchanged.
+
+    When `promote_upgrades` is True (only on a verified complete Turn-1 opening
+    scan with no battle-start card-upgrade P-item equipped), promote tracked `X`
+    to observed `X+` while never demoting `X+` to `X`.
     """
     if not observed:
         return list(tracked)
     remaining = Counter(resolve.card_key(name) for name in observed)
     kept = [False] * len(tracked)
+    resolved_names = list(tracked)
     unmatched = []
     for i, name in enumerate(tracked):
         key = resolve.card_key(name)
@@ -248,10 +253,15 @@ def reconcile_opening(tracked, observed, *, complete: bool = False):
         if remaining[other]:
             remaining[other] -= 1
             kept[i] = True
+            if promote_upgrades and not key.endswith("+"):
+                resolved_names[i] = next(
+                    (obs for obs in observed if resolve.card_key(obs) == other),
+                    resolved_names[i] + "+",
+                )
         elif not complete:
             # The opening is filtered or disagrees with a confirmed acquisition.
             return list(tracked)
-    merged = [name for name, keep in zip(tracked, kept) if keep]
+    merged = [name for name, keep in zip(resolved_names, kept) if keep]
     for name in observed:
         key = resolve.card_key(name)
         if remaining[key]:

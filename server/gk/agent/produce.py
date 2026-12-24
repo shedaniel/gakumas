@@ -12627,9 +12627,25 @@ async def _run_battle_handoff(
                     and (deck_read.get("permanent_inventory") or {}).get("status") != "unknown"
                     and (tab_count is None or tab_count == len(read_deck))
                 )
+                equipped_items = list(state.items)
+                if battle_res.get("items"):
+                    equipped_items.extend(str(x) for x in battle_res["items"])
+                if isinstance(entry, Mapping):
+                    for key in ("item_names", "items"):
+                        vals = entry.get(key)
+                        if isinstance(vals, (list, tuple)):
+                            equipped_items.extend(str(x) for x in vals if isinstance(x, str))
+                promote_upgrades = (
+                    verified_complete
+                    and isinstance(deck_read, Mapping)
+                    and deck_read.get("opening") is True
+                    and deck_read.get("turn_at_scan") == 1
+                    and not _has_battle_start_card_upgrade_item(equipped_items)
+                )
                 before_deck = list(state.deck)
                 state.deck = campaign_state.reconcile_opening(
                     state.deck, read_deck, complete=verified_complete,
+                    promote_upgrades=promote_upgrades,
                 )
                 lowered = state._sync_custom_receipts_after_reconcile(before_deck)
                 if (verified_complete and lowered and isinstance(entry, Mapping)
@@ -12667,6 +12683,29 @@ async def _run_battle_handoff(
         state.max_stamina = max(state.max_stamina, int(mirror.s.max_stamina))
     state.updated_at = time.time()
     return outcome
+
+
+def _has_battle_start_card_upgrade_item(items) -> bool:
+    """True when any equipped P-item can temporarily upgrade cards in battle."""
+    from gk.exam import rulelang
+
+    db = rulelang.item_db()
+    for raw in items:
+        if not raw:
+            continue
+        name = resolve.rules_canonical("item", str(raw)) or str(raw)
+        entry = db.get(name) or db.get(str(raw))
+        if not isinstance(entry, Mapping):
+            continue
+        spec = entry.get("item_spec")
+        if isinstance(spec, Mapping) and spec.get("domain") != "map":
+            for eff in spec.get("effects") or ():
+                if isinstance(eff, Mapping) and "upgrade" in str(eff.get("op") or ""):
+                    return True
+        src = "".join(str(x) for x in (entry.get("source_text") or ()))
+        if any(tok in src for tok in ("レッスン中強化", "試験中強化", "バトル中強化")):
+            return True
+    return False
 
 
 def _scaled(value: Any, mult: float) -> int:

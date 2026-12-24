@@ -545,19 +545,36 @@ def test_w18_step74_dropped_2nd_and_single_turn_null_mult_resume(monkeypatch, tm
     bad_mult = [dict(p, mult=1370) if p["turn"] == 3 else p for p in plays]
     assert final_retry._verified_final_schedule(opening, opening, bad_mult) is False
 
-    # 2. Live read-only replay of Run #4 W18 step 74 when local evidence is present.
-    root = CONFIG.data
+    # 2. Hermetic read-only replay of Run #4 W18 step 74 using tmp_path symlinks when local evidence is present.
+    live_root = CONFIG.data
     run_id = "20261222-234458-初-legend-葛城リーリヤ_白線_"
-    source = root / "produce/runs" / f"{run_id}.json"
-    ev_path = root / "produce/evidence" / run_id / "events.jsonl"
+    source = live_root / "produce/runs" / f"{run_id}.json"
+    ev_path = live_root / "produce/evidence" / run_id / "events.jsonl"
     if not source.exists() or not ev_path.exists():
         pytest.skip("local 20261222-234458 step 74 run absent")
     saved = json.loads(source.read_text())
+    lineage_ids = [*(saved.get("campaign_sources") or []), run_id]
+    if any(not (live_root / "produce/runs" / f"{seg}.json").exists() for seg in lineage_ids):
+        pytest.skip("local 20261222-234458 lineage segment absent")
+
+    hermetic = tmp_path / "data"
+    (hermetic / "produce/runs").mkdir(parents=True)
+    (hermetic / "produce/evidence").mkdir(parents=True)
+    (hermetic / "road").mkdir(parents=True)
+    for seg in lineage_ids:
+        (hermetic / "produce/runs" / f"{seg}.json").symlink_to(live_root / "produce/runs" / f"{seg}.json")
+        live_ev = live_root / "produce/evidence" / seg
+        if live_ev.exists():
+            (hermetic / "produce/evidence" / seg).symlink_to(live_ev)
+    if (live_root / "road/traces").exists():
+        (hermetic / "road/traces").symlink_to(live_root / "road/traces")
+
     events = [json.loads(line) for line in ev_path.open()]
     sc_1891 = next(e["scene"] for e in events if e.get("seq") == 1891)
     sc_1894 = next(e["scene"] for e in events if e.get("seq") == 1894)
 
-    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: tmp_path / "unused.json")
+    claim_unused = tmp_path / "unused.json"
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: claim_unused)
     state = produce.ProduceState(
         run_id="test-resume-step74",
         idol=saved["idol"],
@@ -566,7 +583,7 @@ def test_w18_step74_dropped_2nd_and_single_turn_null_mult_resume(monkeypatch, tm
         plan=saved["plan"],
         dry_run=False,
     )
-    campaign_state.restore(root, state, expected_id=run_id)
+    campaign_state.restore(hermetic, state, expected_id=run_id)
     now = time.time()
     first = produce._as_view(dict(sc_1891, ts=now))
     second = produce._as_view(dict(sc_1894, ts=now + 1.0))
@@ -574,7 +591,7 @@ def test_w18_step74_dropped_2nd_and_single_turn_null_mult_resume(monkeypatch, tm
     run = Fresh([second, third])
     guard = ProduceGuard()
 
-    later = asyncio.run(review_resume.recover(run, root, state, run_id, first, guard))
+    later = asyncio.run(review_resume.recover(run, hermetic, state, run_id, first, guard))
     assert state.retry_context is not None and state.retry_context.get("restriction") is None
     assert state.retry_context["passing_trace"]["rank"] == 2
     assert state.retry_context["passing_trace"]["score"] == 267673
@@ -590,8 +607,8 @@ def test_w18_step74_dropped_2nd_and_single_turn_null_mult_resume(monkeypatch, tm
         },
     )
     report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
-    fresh = asyncio.run(final_retry.review(run, root, state, guard, later, report))
+    fresh = asyncio.run(final_retry.review(run, hermetic, state, guard, later, report))
     assert report["recommendation"]["action"] == "keep_final"
     assert report["planned_tap"]["label"] == "次"
     assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次").centre)
-    assert not list(tmp_path.glob("*"))
+    assert not claim_unused.exists()

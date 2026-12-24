@@ -91,7 +91,8 @@ def test_no_name_only_fallback_and_stale_receipts():
                             pile_texts=[texts[1]]*2)["custom_unresolved"] == [NAME]
     # Extra uncustomized copy added/upgraded after training (copies=1 -> 2):
     # without pile_texts, binds one exchangeable copy and leaves the new copy uncustomized;
-    # with pile_texts, still requires exact verification of every copy's text.
+    # with pile_texts, uses an exact single match, falls back to exchangeable when OCR is
+    # inconclusive (zero matches), and still fails closed on length mismatch or >1 matches.
     stale_one = dict(variant=rec, copies=1, slot=[4, 6])
     exch = instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]})
     assert not exch.get("custom_unresolved")
@@ -100,9 +101,43 @@ def test_no_name_only_fallback_and_stale_receipts():
     resolved = instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]}, pile_texts=texts)
     assert not resolved.get("custom_unresolved")
     assert resolved["custom_instances"]["1"]["basis"] == "pile_text"
-    for bad_texts in ([texts[1]], [texts[1], ""], [texts[0], texts[0]], [texts[1], texts[1]]):
+    for bad_texts in ([texts[1]], [texts[1], texts[1]]):
         assert instances.config([NAME, NAME], {NAME: rec}, {NAME: stale_one},
                                 slots={NAME: [4, 6]}, pile_texts=bad_texts)["custom_unresolved"] == [NAME]
+
+
+def test_multi_copy_pile_texts_exchangeable_fallback_and_contradiction_guard():
+    """When deck has 1 trained + N untrained copies and pile_texts is supplied:
+    - sum(v is True) == 1 -> exact index with basis='pile_text'
+    - sum(v is True) == 0 (inconclusive OCR, zero contradictions) -> indices[0] with basis='exchangeable'
+    - sum(v is True) > 1 (contradiction) -> stays custom_unresolved."""
+    rec = record()
+    stale_one = dict(variant=rec, copies=1, slot=[4, 6])
+    deck = ["楽観的", NAME, NAME]
+    ordinary_text = "好調4ターン好調状態の場合、集中+1"
+    trained_text = "好調4ターン好調状態の場合、集中+1パラメータ+6"
+
+    # Positive exchangeable fallback when pile OCR finds 0 trained matches (inconclusive).
+    for inconclusive in (["", "", ""], ["", ordinary_text, ""], ["", ordinary_text, ordinary_text]):
+        opts = instances.config(deck, {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]}, pile_texts=inconclusive)
+        assert not opts.get("custom_unresolved")
+        assert opts["custom"] == {}
+        assert opts["custom_instances"] == {
+            "1": {"name": NAME, "record": rec, "slot": [4, 6], "basis": "exchangeable"},
+        }
+
+    # Exact single match (even if the other copy's OCR was blank) binds that exact index.
+    single = instances.config(deck, {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]},
+                              pile_texts=["", "", trained_text])
+    assert not single.get("custom_unresolved")
+    assert single["custom_instances"] == {
+        "2": {"name": NAME, "record": rec, "slot": [4, 6], "basis": "pile_text"},
+    }
+
+    # Negative contradiction guard: >1 copies matching trained text must stay custom_unresolved.
+    contradiction = instances.config(deck, {NAME: rec}, {NAME: stale_one}, slots={NAME: [4, 6]},
+                                     pile_texts=["", trained_text, trained_text])
+    assert contradiction == {"custom": {}, "custom_unresolved": [NAME]}
 
 
 def test_second_uncustomized_copy_of_trained_card_binds_single_instance():

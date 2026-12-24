@@ -853,10 +853,63 @@ def test_reconcile_opening_complete_drops_phantom_and_preserves_customs(monkeypa
 
     monkeypatch.setattr(p.road, "play_battle", battle)
     asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
-    assert st.deck == ["至高のエンタメ+", "楽観的", "眠気"]
+    # Verified Turn-1 opening with no battle-start upgrade P-item promotes 楽観的 -> 楽観的+.
+    assert st.deck == ["至高のエンタメ+", "楽観的+", "眠気"]
     assert st.custom_cards == {"至高のエンタメ+": custom_v}
     assert st.custom_card_slots == {"至高のエンタメ+": [3, 5]}
     assert st.custom_receipts == {"至高のエンタメ+": {"variant": custom_v, "slot": [3, 5], "copies": 1}}
+
+
+def test_reconcile_opening_promote_upgrades_and_guards(monkeypatch):
+    # Positive: promote_upgrades=True promotes X -> X+ while never demoting X+ -> X.
+    assert cs.reconcile_opening(
+        ["無自覚チャーム", "至高のエンタメ+"],
+        ["至高のエンタメ", "無自覚チャーム+"],
+        complete=True,
+        promote_upgrades=True,
+    ) == ["無自覚チャーム+", "至高のエンタメ+"]
+
+    # Negative: promote_upgrades=False (default) keeps tracked X unchanged.
+    assert cs.reconcile_opening(
+        ["無自覚チャーム", "至高のエンタメ+"],
+        ["至高のエンタメ", "無自覚チャーム+"],
+        complete=True,
+        promote_upgrades=False,
+    ) == ["無自覚チャーム", "至高のエンタメ+"]
+
+    # End-to-end battle handoff promotes X -> X+ on verified complete Turn-1 opening...
+    def make_battle(turn_at_scan=1):
+        async def battle(run, *args, **kwargs):
+            run.battle_result = {
+                "deck": ["無自覚チャーム+", "至高のエンタメ"],
+                "deck_read": {
+                    "opening": True,
+                    "complete": True,
+                    "source": "piles",
+                    "turn_at_scan": turn_at_scan,
+                    "tab_count": 2,
+                    "permanent_inventory": {"status": "verified_opening", "count": 2},
+                },
+                "read_deck_complete": True,
+            }
+            return "PERFECT"
+        return battle
+
+    st_ok = state("t1-promote", week=12, deck=["無自覚チャーム", "至高のエンタメ+"], items=[])
+    monkeypatch.setattr(p.road, "play_battle", make_battle(turn_at_scan=1))
+    asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st_ok, is_lesson=True))
+    assert st_ok.deck == ["無自覚チャーム+", "至高のエンタメ+"]
+
+    # ...but NOT when a battle-start/in-battle card-upgrade P-item is equipped...
+    st_item = state("t1-item-guard", week=12, deck=["無自覚チャーム", "至高のエンタメ+"], items=["初恋の証・広"])
+    asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st_item, is_lesson=True))
+    assert st_item.deck == ["無自覚チャーム", "至高のエンタメ+"]
+
+    # ...and NOT when turn_at_scan != 1.
+    st_t2 = state("t2-guard", week=12, deck=["無自覚チャーム", "至高のエンタメ+"], items=[])
+    monkeypatch.setattr(p.road, "play_battle", make_battle(turn_at_scan=2))
+    asyncio.run(p._run_battle_handoff(FakeProduceRun([]), st_t2, is_lesson=True))
+    assert st_t2.deck == ["無自覚チャーム", "至高のエンタメ+"]
 
 
 def test_reconcile_opening_incomplete_scan_refuses_to_drop_tracked_cards(monkeypatch):

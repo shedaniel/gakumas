@@ -140,7 +140,7 @@ def test_unreadable_or_changed_result_cannot_spend(monkeypatch, tmp_path):
     for extra in ("中間試験", "再挑戦チケットを購入", "ショップ", "あと0回", "プロデュース終了", "無料"):
         assert plan(setup(), tmp_path, ranking(retry.FREE, _el("text", extra)))[0]["planned_tap"] is None
     unreadable = ranking()
-    unreadable.elements = [e for e in unreadable.elements if e.text != "合格"]
+    unreadable.elements = [e for e in unreadable.elements if not e.text.startswith("1st")]
     for new in (unreadable, ranking(TICKET), ranking(failed=True), ranking(retry.FREE, _el("button", "再挑戦"))):
         assert plan(setup(), tmp_path, ranking(), new)[0]["planned_tap"] is None
     st = setup()
@@ -244,6 +244,85 @@ def test_grade_floor_allows_upside_when_no_tested_sample_loses_ss_plus():
     decision["scenarios"][0]["ss_plus_probability"] = .875
     retry.summarize(decision, 2)
     assert decision["retry"] is False
+
+
+def test_free_retry_ss_plus_calibration_and_strict_guards(tmp_path, monkeypatch):
+    """POLICY[RETRY-03]: free daily retry allows calibrated SS+ -> SSS upside (Run #9),
+    while paid tickets, already-SSS (>= 20,000), and low SS+ floors stay strictly blocked."""
+    free_pay = {"currency": "free", "amount": 0, "display": retry.FREE}
+    ticket_pay = {"currency": "item-produce_continue-1", "amount": 1, "display": TICKET}
+
+    def make_decision(cur_eval, scenarios, *, lower_gain=420.0):
+        return dict(
+            retry=True, reason="positive lower bound", semantics="last",
+            delta=900.0, lower_gain=lower_gain, midterm_included=True,
+            current_evaluation=cur_eval, score_is_bound=False, scenarios=scenarios,
+        )
+
+    # 1. Run #9 free-retry scenario: SS+ (18,650 < 20,000), lower_gain > 0, min(ss_plus) >= 0.85 -> ALLOWED.
+    d_high_ss = make_decision(18650, [
+        {"ss_plus_probability": 0.875, "sss_probability": 0.25, "worse_probability": 0.125},
+        {"ss_plus_probability": 0.9167, "sss_probability": 0.375, "worse_probability": 0.0833},
+    ])
+    summary = retry.summarize(d_high_ss, 2, payment=free_pay)
+    assert d_high_ss["retry"] is True
+    assert d_high_ss["sss_range"] == [0.25, 0.375]
+    assert "SSS 25%–38%" in summary
+
+    # 2. Free retry with strong SSS upside (min_sss >= 0.40 and min_ss_plus >= 0.75) -> ALLOWED.
+    d_strong_sss = make_decision(18900, [
+        {"ss_plus_probability": 0.75, "sss_probability": 0.40, "worse_probability": 0.20},
+        {"ss_plus_probability": 0.8333, "sss_probability": 0.50, "worse_probability": 0.1667},
+    ])
+    retry.summarize(d_strong_sss, 2, payment=free_pay)
+    assert d_strong_sss["retry"] is True
+    assert d_strong_sss["sss_range"] == [0.40, 0.50]
+
+    # End-to-end review() allows the Run #9 free retry and surfaces sss_range.
+    monkeypatch.setattr(retry, "_evaluate", lambda c, o: make_decision(18650, [
+        {"ss_plus_probability": 0.875, "sss_probability": 0.45, "worse_probability": 0.125},
+        {"ss_plus_probability": 0.9167, "sss_probability": 0.50, "worse_probability": 0.0833},
+    ]))
+    report, _ = plan(setup(), tmp_path, ranking(retry.FREE), ranking(retry.FREE))
+    assert report["recommendation"]["action"] == "retry_final"
+    assert report["planned_tap"]["label"] == "再挑戦"
+    assert report["retry_review"]["forecast"]["sss_range"] == [0.45, 0.50]
+
+    # 3. Paid ticket guard: strictly blocked whenever min(ss_plus) < 1.0 even with high SS+/SSS odds.
+    d_paid = make_decision(18650, [
+        {"ss_plus_probability": 0.9167, "sss_probability": 0.60, "worse_probability": 0.0833},
+    ])
+    retry.summarize(d_paid, 2, payment=ticket_pay)
+    assert d_paid["retry"] is False
+    report_paid, _ = plan(setup(), tmp_path, ranking(TICKET), ranking(TICKET))
+    assert report_paid["recommendation"]["action"] == "keep_final"
+    assert report_paid["planned_tap"]["label"] == "次へ"
+
+    # 4. Already-SSS (>= 20,000) guard: strictly 100% protection even on free retry.
+    d_sss_risk = make_decision(20100, [
+        {"ss_plus_probability": 1.0, "sss_probability": 0.9583, "worse_probability": 0.0417},
+    ])
+    retry.summarize(d_sss_risk, 1, payment=free_pay)
+    assert d_sss_risk["retry"] is False
+    assert "SSS" in d_sss_risk["reason"]
+    d_sss_safe = make_decision(20100, [
+        {"ss_plus_probability": 1.0, "sss_probability": 1.0, "worse_probability": 0.0},
+    ])
+    retry.summarize(d_sss_safe, 1, payment=free_pay)
+    assert d_sss_safe["retry"] is True
+
+    # 5. Low SS+ floor guards on free retry: strictly blocked.
+    d_low_ss_high_sss = make_decision(18800, [
+        {"ss_plus_probability": 0.70, "sss_probability": 0.50, "worse_probability": 0.25},
+    ])
+    retry.summarize(d_low_ss_high_sss, 2, payment=free_pay)
+    assert d_low_ss_high_sss["retry"] is False
+
+    d_mid_ss_low_sss = make_decision(18800, [
+        {"ss_plus_probability": 0.80, "sss_probability": 0.35, "worse_probability": 0.20},
+    ])
+    retry.summarize(d_mid_ss_low_sss, 2, payment=free_pay)
+    assert d_mid_ss_low_sss["retry"] is False
 
 
 def test_dry_run_never_consumes_permission(tmp_path, monkeypatch):
@@ -408,11 +487,9 @@ def test_passing_final_ranking_without_pass_label_and_extra_turn_schedule():
         El("text", (0.0296, 0.8385, 0.2259, 0.024), "本日あと1回無料"),
     ], 100.0)
 
-    # 1. Without `passing_trace` and without `"合格"`, `_ranking` stays fail-closed (triggers `review_resume.passing_review`).
+    # 1. Without `passing_trace` and without `"合格"`, `_passing_ranking_rows_verified`
+    # corroborates the full 5-row monotonic ranking (matching `obs_resume`).
     ctx_base = {"character": "葛城リーリヤ", "outcome": "合格", "stats": [1269, 775, 2736]}
-    assert retry._ranking(v50, ctx_base) is None
-
-    # 2. Resume path (`passing_trace` present, merged `'3rd 葛城リーリヤ 207,781Pt'` row) verifies cleanly.
     ctx_resume = dict(
         ctx_base,
         passing_trace={"result": "合格", "rank": 3, "score": 207781, "rivals": [399266, 251479, 124613, 123064]},
@@ -422,6 +499,11 @@ def test_passing_final_ranking_without_pass_label_and_extra_turn_schedule():
     assert obs_resume["rank"] == 3
     assert obs_resume["score"] == 207781
     assert obs_resume["rivals"] == [399266, 251479, 124613, 123064]
+    assert retry._ranking(v50, ctx_base) == obs_resume
+
+    # Negative: corrupted/missing boundary ordinal (`5th` dropped) fails closed without `passing_trace`.
+    v50_corrupted = View([e for e in v50.elements if e.text != "5th"], 100.0)
+    assert retry._ranking(v50_corrupted, ctx_base) is None
 
     # Negative: outcome mismatch (`不合格` expected vs passing rank 3) still returns None.
     assert retry._ranking(v50, {"character": "葛城リーリヤ", "outcome": "不合格", "stats": [1269, 775, 2736]}) is None
