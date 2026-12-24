@@ -19,15 +19,15 @@ pub use pool::{CardId, CardPool, sleepy_card};
 pub use rng::{ExamRng, Rng};
 pub use search::{
     ActionStats, AdaptiveRaceConfig, BeamConfig, BeamMode, CALIBRATION_RACE, ChoiceRow,
-    DeckEvalRow, KeyedRng, LESSON_DRINK_WEIGHT, LESSON_HP_WEIGHT, MAX_VARIANTS, Objective,
-    PlanWeights, Projection, RACE_Z, RolloutPolicy, SearchConfig, SearchResult, SearchWorkspace,
-    SpreadResult, SpreadRow, StageSetup, TurnProjection, VariantStats, beam_evaluate,
-    build_keyed_state, build_keyed_state_with, calibrated, choose_action, compute_spread_row,
-    evaluate, evaluate_choices, evaluate_spread, evaluate_with_options, evaluate_with_pool_map,
+    DeckEvalRow, KeyedRng, LESSON_DRINK_WEIGHT, LESSON_HP_WEIGHT, LogicSpecialty, MAX_VARIANTS,
+    Objective, PlanWeights, Projection, RACE_Z, RolloutPolicy, SearchConfig, SearchResult,
+    SearchWorkspace, SpreadResult, SpreadRow, StageSetup, TurnProjection, VariantStats,
+    beam_evaluate, build_keyed_state, build_keyed_state_with, calibrated, choose_action,
+    compute_spread_row, evaluate, evaluate_choices, evaluate_spread, evaluate_with_options,
+    evaluate_with_pool_map, infer_logic_specialty_for_state, infer_logic_specialty_from_cards,
     lesson_effective_end_hp, lesson_outcome, lesson_perfect_safety_margin, plan_of, playout,
-    playout_with_policy, projection,
-    quantile_sorted, rollout_decks, rollout_decks_with_utility, terminal_utility, value,
-    value_timed, variants, weights_for,
+    playout_with_policy, projection, quantile_sorted, rollout_decks, rollout_decks_with_utility,
+    should_use_heuristic_for_state, terminal_utility, value, value_timed, variants, weights_for,
 };
 pub use state::{
     ANXIETY_MULT, Action, BAD_MULT, BattleUtility, CardMods, ChoiceRecord, DOUBLE_COST_MULT,

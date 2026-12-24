@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gk_rules::{Card, CmpOp, Cond, Effect, Resource, TriggerEvent, TurnType, ValueSource};
+use gk_rules::{Card, CardType, CmpOp, Cond, Effect, Resource, TriggerEvent, TurnType, ValueSource};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -279,6 +279,118 @@ pub fn plan_of(s: &State) -> &str {
         .max_by(|(pa, ca), (pb, cb)| ca.cmp(cb).then_with(|| pb.cmp(pa)))
         .map(|(p, _)| p)
         .unwrap_or("")
+}
+
+/// Logic sub-specialty inferred purely from deck card effects (zero idol-name hardcoding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LogicSpecialty {
+    Impression,
+    Motivation,
+    Mixed,
+}
+
+impl LogicSpecialty {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Impression => "impression",
+            Self::Motivation => "motivation",
+            Self::Mixed => "mixed",
+        }
+    }
+}
+
+/// Infer Logic specialty (`Impression` / `Motivation` / `Mixed`) from non-basic, non-trouble
+/// card effects (weighting idol-unique cards 3× so early decks resolve cleanly).
+pub fn infer_logic_specialty_from_cards<'a>(
+    cards: impl IntoIterator<Item = &'a Card>,
+) -> LogicSpecialty {
+    let mut imp_signal = 0.0_f64;
+    let mut mot_signal = 0.0_f64;
+
+    for card in cards {
+        if card.name.contains("の基本") || card.card_type == CardType::Trouble {
+            continue;
+        }
+        let w = if card.unique { 3.0 } else { 1.0 };
+        gk_rules::walk_effects(&card.effects, &mut |eff| match eff {
+            Effect::Gain {
+                res: Resource::Impression,
+                amount,
+                ..
+            } if *amount > 0.0 => {
+                imp_signal += w * amount;
+            }
+            Effect::ScorePct {
+                res: ValueSource::Impression,
+                pct,
+                ..
+            } if *pct > 0.0 => {
+                imp_signal += w * (pct / 25.0);
+            }
+            Effect::Buff { kind, .. }
+                if matches!(
+                    kind.as_str(),
+                    "boost_impression" | "gain_impression" | "impression_extra"
+                ) =>
+            {
+                imp_signal += w * 4.0;
+            }
+            Effect::MulRes {
+                res: Resource::Impression,
+                factor,
+            } if *factor > 1.0 => {
+                imp_signal += w * 6.0;
+            }
+            Effect::Gain {
+                res: Resource::Motivation,
+                amount,
+                ..
+            } if *amount > 0.0 => {
+                mot_signal += w * amount;
+            }
+            Effect::ScorePct {
+                res: ValueSource::Genki | ValueSource::Motivation,
+                pct,
+                ..
+            } if *pct > 0.0 => {
+                mot_signal += w * (pct / 25.0);
+            }
+            Effect::Buff { kind, .. }
+                if matches!(kind.as_str(), "gain_motivation" | "gain_genki") =>
+            {
+                mot_signal += w * 4.0;
+            }
+            Effect::MulRes {
+                res: Resource::Motivation | Resource::Genki,
+                factor,
+            } if *factor > 1.0 => {
+                mot_signal += w * 6.0;
+            }
+            _ => {}
+        });
+    }
+
+    if imp_signal > 0.0 && imp_signal > mot_signal * 1.25 {
+        LogicSpecialty::Impression
+    } else if mot_signal > 0.0 && mot_signal > imp_signal * 1.25 {
+        LogicSpecialty::Motivation
+    } else {
+        LogicSpecialty::Mixed
+    }
+}
+
+/// Infer Logic specialty directly from a live battle `State`'s cards.
+pub fn infer_logic_specialty_for_state(s: &State) -> LogicSpecialty {
+    infer_logic_specialty_from_cards(s.cards.iter().map(|&cid| s.pool.get(cid)))
+}
+
+/// Return `true` when `s` is a Logic Impression (`好印象`) battle, where `weights_for(s)`
+/// (schedule- and finisher-aware heuristic playout) matches or outperforms `q_v2.npz`
+/// (which underplays `%好印象` finishers) while avoiding neural inference overhead.
+// POLICY[BATTLE-12] Bypass distilled policy for Logic Impression decks in live battle search.
+pub fn should_use_heuristic_for_state(s: &State) -> bool {
+    plan_of(s) == "ロジック"
+        && infer_logic_specialty_for_state(s) == LogicSpecialty::Impression
 }
 
 /// Deck- and schedule-derived mechanic profile computed once per battle/search in `weights_for`.
@@ -7869,5 +7981,75 @@ mod intra_turn_unit_tests {
         for &a in &big_acts {
             assert!(big_cands.iter().any(|c| c.action == a));
         }
+    }
+
+    #[test]
+    fn should_use_heuristic_for_state_targets_only_logic_impression() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let mut rng = Rng::seed_from_u64(42);
+
+        let mk = |names: &[&str], rng: &mut Rng| {
+            let deck: Vec<Card> = names.iter().map(|&n| cards[n].clone()).collect();
+            new_state(&deck, &[3.0; 6], 30, rng, None, Some(&cards), true)
+        };
+
+        // Logic Impression (好印象) deck -> true
+        let imp_state = mk(
+            &[
+                "笑顔の基本",
+                "セリフの基本",
+                "ファンサの基本",
+                "目線の基本",
+                "もう怖くないから",
+                "ラブリーウインク+",
+            ],
+            &mut rng,
+        );
+        assert_eq!(plan_of(&imp_state), "ロジック");
+        assert_eq!(
+            infer_logic_specialty_for_state(&imp_state),
+            LogicSpecialty::Impression
+        );
+        assert!(should_use_heuristic_for_state(&imp_state));
+
+        // Logic Motivation (やる気) deck -> false
+        let mot_state = mk(
+            &[
+                "笑顔の基本",
+                "セリフの基本",
+                "イメトレ+",
+                "元気な挨拶+",
+                "ハートの合図+",
+            ],
+            &mut rng,
+        );
+        assert_eq!(plan_of(&mot_state), "ロジック");
+        assert_eq!(
+            infer_logic_specialty_for_state(&mot_state),
+            LogicSpecialty::Motivation
+        );
+        assert!(!should_use_heuristic_for_state(&mot_state));
+
+        // Logic basic-only (Mixed) deck -> false
+        let mixed_state = mk(&["笑顔の基本", "セリフの基本", "ファンサの基本"], &mut rng);
+        assert_eq!(
+            infer_logic_specialty_for_state(&mixed_state),
+            LogicSpecialty::Mixed
+        );
+        assert!(!should_use_heuristic_for_state(&mixed_state));
+
+        // Sense deck -> false
+        let sense_state = mk(
+            &[
+                "表情の基本",
+                "リアクションの基本",
+                "ステージングの基本",
+                "魅惑の視線",
+                "国民的アイドル",
+            ],
+            &mut rng,
+        );
+        assert_eq!(plan_of(&sense_state), "センス");
+        assert!(!should_use_heuristic_for_state(&sense_state));
     }
 }

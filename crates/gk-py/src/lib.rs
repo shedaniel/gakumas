@@ -10,9 +10,10 @@ use gk_exam::{
     Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State, SupportUpgrade,
     TriggerEntry, TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate,
     begin, choice_points, close_turn, draw_cards, end_turn, evaluate, evaluate_choices,
-    evaluate_spread, legal_actions, new_state, new_state_with_pool, playable, playout_with_policy,
-    projection, rollout_decks, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst, value,
-    variants, weights_for,
+    evaluate_spread, infer_logic_specialty_for_state, legal_actions, new_state,
+    new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
+    should_use_heuristic_for_state, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst,
+    value, variants, weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, Cost, Drink, DrinkRule, Effect, ItemRule, StanceKind,
@@ -1504,6 +1505,17 @@ impl PyExam {
             start,
         );
         Ok(Self { state, rng })
+    }
+
+    /// Rule-derived Logic specialty (`"impression"`, `"motivation"`, or `"mixed"`).
+    fn logic_specialty(&self) -> &'static str {
+        infer_logic_specialty_for_state(&self.state).as_str()
+    }
+
+    /// True when this battle is a Logic Impression (`好印象`) deck that should bypass `q_v2.npz`
+    /// in favor of schedule- and finisher-aware heuristic rollouts (`weights_for`).
+    fn should_use_heuristic(&self) -> bool {
+        should_use_heuristic_for_state(&self.state)
     }
 
     /// Construct a turn-1 battle state directly from a compiled stage config JSON string

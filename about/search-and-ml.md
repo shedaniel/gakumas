@@ -50,3 +50,5 @@ Evaluated on [`gakumas-bench`](https://github.com/matto49/gakumas-bench) `idolro
 | `rust-distill` (`q_v2`, fixed 256 rollouts) | ~0.23 s | **0.7058** | **0.6969** | **0.9899** | **0.5894** | **0.5835** |
 
 At **0.25 s per decision**—a quarter of `hiro-gakumas-hero`'s 1 s budget—`rust-distill` reaches **0.6833** overall (`0.6761` on hiro's 161 shared games vs `0.5686`) and `rust-hybrid` reaches **0.6979** (`0.9974` on アノマリー, `0.6900` shared vs hiro), while at equal 256 rollouts `q_v2` reaches **0.7058** overall and wins all three plans.
+
+In live automation, `q_v2.npz` is optional: when absent or disabled (`GK_DISTILL_POLICY=none`), both live battle search and produce terminal evaluation fall back cleanly to the schedule- and finisher-aware Rust heuristic. Logic `好印象` decks also bypass `q_v2.npz` automatically in both produce and live battle search (while Sense, Anomaly, and Logic `やる気` keep `q_v2.npz` enabled unless overridden via `GK_DISTILL_PLANS`).

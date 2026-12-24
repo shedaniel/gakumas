@@ -372,8 +372,6 @@ def evaluate(state, choices, deals):
         session["miss"] = True
     try:
         model = _rust.resolve_policy_model(None, all_plans=True)
-        if model is None:
-            raise ValueError("missing rollout model")
         report = _rust.load().produce_terminal(str(master.master_dir()), str(rulelang.rules_dir()),
                                                json.dumps(request), json.dumps(setup), model)
     except Exception:
@@ -384,6 +382,7 @@ def evaluate(state, choices, deals):
         raise
     extra_seeds = list(report.get("extra_seeds") or ())
     report.update(choices=choices, seeds=list(request["seeds"]) + extra_seeds, horizon=state.total_weeks,
+                  policy="heuristic" if model is None else "distill",
                   assumptions=["prior support events and passive counts unavailable",
                                "five initial redraws less recorded uses", "inventory memory inference"])
     if session is not None:

@@ -2308,16 +2308,17 @@ impl PyMasterResolver {
 }
 
 #[pyfunction]
+#[pyo3(signature = (master_dir, rules_dir, request_json, setup_json, model = None))]
 pub fn produce_terminal(
     py: Python<'_>,
     master_dir: String,
     rules_dir: String,
     request_json: String,
     setup_json: String,
-    model: &PyDistillModel,
+    model: Option<&PyDistillModel>,
 ) -> PyResult<Py<PyAny>> {
     use gk_produce::sim::{terminal, ProduceSimEnv};
-    let model = Arc::clone(&model.inner);
+    let model = model.map(|m| Arc::clone(&m.inner));
     let mut request: terminal::Request =
         serde_json::from_str(&request_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let result = py.allow_threads(move || {
@@ -2333,7 +2334,7 @@ pub fn produce_terminal(
             &setup_json,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        terminal::evaluate_with_model(&env, request, Some(model.as_ref()))
+        terminal::evaluate_with_model(&env, request, model.as_deref())
             .map_err(|e| PyValueError::new_err(e.to_string()))
     })?;
     to_py_json(py, &result)

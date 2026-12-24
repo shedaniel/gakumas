@@ -242,15 +242,22 @@ def default_policy_path() -> Path | None:
     return None
 
 
-def policy_for_plan(plan: str | None = None, budget: float | None = None) -> Path | None:
+def policy_for_plan(
+    plan: str | None = None,
+    budget: float | None = None,
+    *,
+    prefer_heuristic: bool = False,
+) -> Path | None:
     """Return the distilled policy path to use for `plan` and `budget`, or `None` for heuristic.
 
     - `budget is None` (greedy rollouts / `rollout_deck` / fixed `max_rollouts`) or `budget >= 0.5`:
-      uses `default_policy_path()` for all 3 plans (`アノマリー`, `センス`, `ロジック`, or `plan=None`).
+      uses `default_policy_path()` for all 3 plans (`アノマリー`, `センス`, `ロジック`, or `plan=None`),
+      except when `prefer_heuristic=True` (e.g. Logic `好印象` decks classified by Rust
+      `should_use_heuristic_for_state`, where heuristic playouts match/beat `q_v2.npz` faster).
     - `budget < 0.5` (tight timed battle search): hybrid mode (`アノマリー` + `センス` use `q_v2`,
       `ロジック` falls back to heuristic where faster rollouts win under tight wall-clock).
-    - `GK_DISTILL_PLANS` overrides the timed-search plan set (`"all"`, `"none"`/`"0"`, or a
-      comma-separated list such as `"アノマリー,センス"`).
+    - `GK_DISTILL_PLANS` overrides both `prefer_heuristic` and the timed-search plan set
+      (`"all"`, `"none"`/`"0"`, or a comma-separated list such as `"アノマリー,センス"`).
     """
     path = default_policy_path()
     if path is None:
@@ -268,6 +275,9 @@ def policy_for_plan(plan: str | None = None, budget: float | None = None) -> Pat
             return path if allowed >= _ALL_PLANS else None
         return path if _canonical_plan(plan) in allowed else None
 
+    if prefer_heuristic:
+        return None
+
     if budget is not None and budget < _HYBRID_BUDGET_THRESHOLD:
         return path if _canonical_plan(plan) in _DEFAULT_HYBRID_PLANS else None
 
@@ -283,13 +293,15 @@ def resolve_policy_model(
     budget: float | None = None,
     model: Any | None = None,
     all_plans: bool = False,
+    prefer_heuristic: bool = False,
 ) -> Any | None:
     """Resolve and load (cached) the `PyDistillModel` for search or rollouts.
 
     Precedence:
     1. Explicit `model` object (e.g. from `solver="race:model=..."`).
     2. Explicit `policy_path` (`""`/`"none"`/`"0"` forces heuristic; missing file raises `FileNotFoundError`).
-    3. Auto-discovered default via `default_policy_path()` (when `all_plans=True`) or `policy_for_plan(plan, budget)`.
+    3. Auto-discovered default via `default_policy_path()` (when `all_plans=True`) or
+       `policy_for_plan(plan, budget, prefer_heuristic=prefer_heuristic)`.
     """
     if model is not None:
         return model
@@ -303,7 +315,11 @@ def resolve_policy_model(
             raise FileNotFoundError(f"distill model not found: {policy_path}")
         return loaded
 
-    p = default_policy_path() if all_plans else policy_for_plan(plan, budget=budget)
+    p = (
+        default_policy_path()
+        if all_plans
+        else policy_for_plan(plan, budget=budget, prefer_heuristic=prefer_heuristic)
+    )
     return distill_model(p) if p is not None else None
 
 

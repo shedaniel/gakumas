@@ -1283,16 +1283,14 @@ def test_terminal_setup_null_rental_support_and_missing_optional_fields(tmp_path
     assert "rental_support" not in loaded_setup
     assert "challenge" not in loaded_setup
 
-    from gk.exam import _rust, master
-    if (
-        not (master.master_dir() / "produce_hajime_legend.json").is_file()
-        or _rust.resolve_policy_model(None, all_plans=True) is None
-    ):
-        pytest.skip("requires local data/master/produce_hajime_legend.json and rollout model")
+    from gk.exam import master
+    if not (master.master_dir() / "produce_hajime_legend.json").is_file():
+        pytest.skip("requires local data/master/produce_hajime_legend.json")
 
     # Real Rust `gk_py.produce_terminal` parses the normalized setup (and raw `rental_support: null`) cleanly.
     report = terminal.evaluate(st, [{"kind": "save"}, {"kind": "drink", "name": "初星ブーストエナジー"}], deals=1)
     assert "ranked" in report and len(report["ranked"]) == 2
+    assert report["policy"] in ("distill", "heuristic")
 
 
 def test_scout_replans_on_transient_input_settle_and_fails_on_persistent_drift():
@@ -2980,4 +2978,102 @@ def test_w17_consult_prunes_exam_excluded_basics_when_remove_basic_active():
     _, opts_no_item = _run_shop(st_no_item)
     assert "ステップの基本" in {o["target"] for o in opts_no_item if o["kind"] == "upgrade"}
     assert "ステップの基本" in {o["target"] for o in opts_no_item if o["kind"] == "delete"}
+
+
+def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallback(monkeypatch, tmp_path):
+    """Wave 37A: missing q_v2.npz or GK_DISTILL_POLICY=none falls back to pure Heuristic cleanly."""
+    st = ProduceState(
+        "case",
+        week=8,
+        stamina=20,
+        p_points=100,
+        deck=["眠気"],
+        growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}},
+    )
+    seen_models = []
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        seen_models.append(model)
+        return {"best_index": 0, "ranked": [{"index": 0, "mean_grade": 1000.0}]}
+
+    # 1. Explicit GK_DISTILL_POLICY=none passes model=None and tags policy="heuristic".
+    monkeypatch.setenv("GK_DISTILL_POLICY", "none")
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        rep_none = terminal.evaluate(st, [{"kind": "save"}], 4)
+    assert seen_models == [None]
+    assert rep_none["policy"] == "heuristic"
+
+    # 2. Absent q_v2.npz (resolve_policy_model -> None) also falls back cleanly instead of raising.
+    monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=None),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        rep_absent = terminal.evaluate(st, [{"kind": "save"}], 4)
+    assert seen_models == [None, None]
+    assert rep_absent["policy"] == "heuristic"
+
+    # 3. Present model passes model through and tags policy="distill".
+    sentinel = object()
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=sentinel),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        rep_distill = terminal.evaluate(st, [{"kind": "save"}], 4)
+    assert seen_models == [None, None, sentinel]
+    assert rep_distill["policy"] == "distill"
+
+    # 4. Real Rust produce_terminal accepts model=None under GK_DISTILL_POLICY=none when masterdata + loadout exist.
+    from gk.exam import master
+
+    data_root = master.master_dir().parent
+    loadout_path = data_root / "produce" / "loadout_hakusen.json"
+    if not ((master.master_dir() / "produce_hajime_legend.json").is_file() and loadout_path.is_file()):
+        return
+
+    raw_setup = json.loads(loadout_path.read_text())
+    idol_name = raw_setup.get("idol") or "葛城リーリヤ【白線】"
+    origin_id = "20261225-000001-heuristic"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    origin_payload = {
+        "run_id": origin_id,
+        "idol": idol_name,
+        "plan": "ロジック",
+        "dry_run": False,
+        "terminal_setup": raw_setup,
+        "history": [
+            {
+                "recommendation": {"action": "start_produce", "challenge_empty_slots": 0},
+                "planned_tap": {"label": "開始", "point": [0.5, 0.8]},
+            }
+        ],
+    }
+    (runs_dir / f"{origin_id}.json").write_text(json.dumps(origin_payload, ensure_ascii=False))
+    real_st = ProduceState(
+        "real-heuristic",
+        idol=idol_name,
+        plan="ロジック",
+        week=17,
+        total_weeks=18,
+        stamina=30,
+        max_stamina=40,
+        p_points=100,
+        stats={"vo": 500, "da": 500, "vi": 500},
+        deck=["笑顔の基本", "セリフの基本", "ファンサの基本", "目線の基本", "もう怖くないから"],
+        midterm_result={"midterm_rank": 1, "midterm_score": 40000},
+        campaign_origin=origin_id,
+        terminal_version=1,
+    )
+    real_st.run_data_dir = tmp_path
+    monkeypatch.setenv("GK_DISTILL_POLICY", "none")
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "turbofast")
+    real_rep = terminal.evaluate(real_st, [{"kind": "save"}], deals=1)
+    assert real_rep["policy"] == "heuristic"
+    assert "ranked" in real_rep and len(real_rep["ranked"]) == 1
 

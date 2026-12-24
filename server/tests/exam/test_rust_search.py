@@ -652,14 +652,20 @@ def test_distill_policy_hybrid_plan_selection(monkeypatch, tmp_path):
     assert _rust.policy_for_plan(None, budget=None) == fake_model.resolve()
     assert _rust.policy_for_plan("", budget=1.0) is None
 
-    # GK_DISTILL_PLANS=all enables ロジック even at budget < 0.5s
+    # prefer_heuristic=True bypasses q_v2 across all budgets when GK_DISTILL_PLANS is unset
+    for b in (0.25, 0.5, 1.0, None):
+        assert _rust.policy_for_plan("ロジック", budget=b, prefer_heuristic=True) is None
+
+    # GK_DISTILL_PLANS=all enables ロジック even at budget < 0.5s or prefer_heuristic=True
     monkeypatch.setenv("GK_DISTILL_PLANS", "all")
     assert _rust.policy_for_plan("ロジック", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("ロジック", budget=1.0, prefer_heuristic=True) == fake_model.resolve()
     assert _rust.policy_for_plan("", budget=0.25) == fake_model.resolve()
 
-    # GK_DISTILL_PLANS=ロジック restricts to ロジック
+    # GK_DISTILL_PLANS=ロジック restricts to ロジック (and overrides prefer_heuristic=True)
     monkeypatch.setenv("GK_DISTILL_PLANS", "ロジック")
     assert _rust.policy_for_plan("ロジック", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("ロジック", budget=1.0, prefer_heuristic=True) == fake_model.resolve()
     assert _rust.policy_for_plan("センス", budget=0.25) is None
 
     # GK_DISTILL_PLANS=none disables all plans
@@ -711,3 +717,62 @@ def test_search_distill_policy_wiring_cache_and_determinism(monkeypatch):
     assert sp1 == sp2
     assert search.evaluate_choices(s.copy(), sim.REST, max_rollouts=16, rng=random.Random(7),
                                    workers=1, policy_path="none") == []
+
+
+def test_logic_impression_bypasses_distill_in_live_battle_search(monkeypatch):
+    """Wave 37A: Logic 好印象 bypasses q_v2.npz in live battle search while Logic やる気 keeps q_v2.npz."""
+    _needs_rust()
+    monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
+    policy_path = _rust.default_policy_path()
+    if policy_path is None:
+        pytest.skip("q_v2.npz not present on this box")
+
+    lib = load_cards()
+
+    # 1. Logic 好印象 (Impression) deck: should_use_heuristic() is True -> default matches policy_path="none"
+    imp_deck = [
+        "笑顔の基本", "笑顔の基本", "セリフの基本", "ファンサの基本", "目線の基本",
+        "もう怖くないから", "ラブリーウインク+", "みんな大好き+",
+    ]
+    s_imp = sim.new_state([lib[n] for n in imp_deck], [3.0] * 6, 30, random.Random(0), lib=lib)
+    assert search.plan_of(s_imp) == "ロジック"
+    exam_imp = _rust.state_to_exam(s_imp, seed=0)
+    assert exam_imp.logic_specialty() == "impression"
+    assert exam_imp.should_use_heuristic() is True
+
+    st_imp_default = search.evaluate(s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
+    st_imp_none = search.evaluate(
+        s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path="none"
+    )
+    assert st_imp_default == st_imp_none
+
+    p_imp_default = search.playout(s_imp.copy(), rng=random.Random(23))
+    p_imp_none = search.playout(s_imp.copy(), rng=random.Random(23), policy_path="none")
+    assert p_imp_default == p_imp_none
+
+    # Explicit GK_DISTILL_PLANS=all still overrides the Logic Impression bypass
+    monkeypatch.setenv("GK_DISTILL_PLANS", "all")
+    st_imp_forced = search.evaluate(s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
+    st_imp_explicit = search.evaluate(
+        s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path=policy_path
+    )
+    assert st_imp_forced == st_imp_explicit
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
+
+    # 2. Logic やる気 (Motivation) deck: should_use_heuristic() is False -> default matches explicit q_v2.npz
+    mot_deck = [
+        "笑顔の基本", "笑顔の基本", "セリフの基本", "ファンサの基本", "目線の基本",
+        "イメトレ+", "元気な挨拶+", "ハートの合図+",
+    ]
+    s_mot = sim.new_state([lib[n] for n in mot_deck], [3.0] * 6, 30, random.Random(0), lib=lib)
+    assert search.plan_of(s_mot) == "ロジック"
+    exam_mot = _rust.state_to_exam(s_mot, seed=0)
+    assert exam_mot.logic_specialty() == "motivation"
+    assert exam_mot.should_use_heuristic() is False
+
+    st_mot_default = search.evaluate(s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
+    st_mot_explicit = search.evaluate(
+        s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path=policy_path
+    )
+    assert st_mot_default == st_mot_explicit

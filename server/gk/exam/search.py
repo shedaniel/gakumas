@@ -79,7 +79,12 @@ def playout(s: State, rng: random.Random | None = None, w: str | dict | None = N
     """
     r = rng or random.Random()
     exam = _rust.state_to_exam(s, seed=0)
-    model = _rust.resolve_policy_model(policy_path, plan=plan_of(s), budget=None)
+    model = _rust.resolve_policy_model(
+        policy_path,
+        plan=plan_of(s),
+        budget=None,
+        prefer_heuristic=_prefer_heuristic(s, exam),
+    )
     sc, tr = exam.playout(
         seed=r.getrandbits(64),
         model=model,
@@ -360,12 +365,21 @@ def _eff_workers(workers: int | None) -> int:
     return _rust.rust_workers(WORKERS if workers is None else workers)
 
 
+def _prefer_heuristic(s: State, exam=None) -> bool:
+    if plan_of(s) != "ロジック":
+        return False
+    ex = exam if exam is not None else _rust.state_to_exam(s, seed=0)
+    fn = getattr(ex, "should_use_heuristic", None)
+    return bool(fn()) if fn is not None else False
+
+
 def _resolve_search_model(
     s: State,
     cfg: dict,
     policy_path: str | Path | None,
     budget: float,
     max_rollouts: int | None,
+    exam=None,
 ):
     if policy_path is not None:
         return _rust.resolve_policy_model(policy_path)
@@ -374,7 +388,11 @@ def _resolve_search_model(
     if cfg.get("model_disabled"):
         return None
     eff_budget = None if max_rollouts is not None else float(budget)
-    return _rust.resolve_policy_model(plan=plan_of(s), budget=eff_budget)
+    return _rust.resolve_policy_model(
+        plan=plan_of(s),
+        budget=eff_budget,
+        prefer_heuristic=_prefer_heuristic(s, exam),
+    )
 
 
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
@@ -403,8 +421,8 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
 
     base, cfg = parse_solver(name)
     if base == "beam":
-        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts)
         exam = _rust.state_to_exam(s, seed=0)
+        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
         res = exam.beam_evaluate(
             budget=float(budget),
             max_rollouts=max_rollouts,
@@ -425,8 +443,8 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
         )
         return _rust_stats(res)
     if base == "race":
-        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts)
         exam = _rust.state_to_exam(s, seed=0)
+        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
         res = exam.evaluate(
             budget=float(budget),
             max_rollouts=max_rollouts,
@@ -522,8 +540,13 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
     if obj == "target" and target is None:
         raise ValueError("objective target needs a target score")
     eff_budget = None if max_rollouts is not None else float(budget)
-    model = _rust.resolve_policy_model(policy_path, plan=plan_of(s), budget=eff_budget)
     exam = _rust.state_to_exam(s, seed=0)
+    model = _rust.resolve_policy_model(
+        policy_path,
+        plan=plan_of(s),
+        budget=eff_budget,
+        prefer_heuristic=_prefer_heuristic(s, exam),
+    )
     return list(exam.evaluate_choices(
         action=int(a),
         budget=float(budget),
@@ -571,11 +594,13 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
     name = solver or DEFAULT
     if len(acts) == 1:
         base, cfg = parse_solver(name)
-        model = _resolve_search_model(s, cfg if base in ("race", "beam") else {}, policy_path, budget, max_rollouts)
+        exam = _rust.state_to_exam(s, seed=0)
+        model = _resolve_search_model(
+            s, cfg if base in ("race", "beam") else {}, policy_path, budget, max_rollouts, exam=exam
+        )
         eps = cfg.get("eps", 0.0) if base == "race" else 0.0
         depth = cfg.get("depth", 1) if base == "race" else cfg.get("rollout_depth", 1)
         plan_weights = cfg.get("plan_weights") if base in ("race", "beam") else None
-        exam = _rust.state_to_exam(s, seed=0)
         res = exam.evaluate_spread(
             budget=float(budget),
             max_rollouts=max_rollouts,

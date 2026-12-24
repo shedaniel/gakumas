@@ -1280,13 +1280,7 @@ const SENSE_MATURE_PROXIES: &[&str] = &[
     "ハイタッチ+",
 ];
 
-/// Logic sub-specialty inferred purely from deck card effects (zero idol-name hardcoding).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogicSpecialty {
-    Impression,
-    Motivation,
-    Mixed,
-}
+pub use gk_exam::LogicSpecialty;
 
 const ANOMALY_MATURE_PROXIES: &[&str] = &[
     "カウントダウン+",
@@ -1336,86 +1330,10 @@ pub fn infer_logic_specialty_from_deck(
     cards: &BTreeMap<String, Card>,
     custom_cards: &BTreeMap<String, Card>,
 ) -> LogicSpecialty {
-    let lookup = |name: &str| custom_cards.get(name).or_else(|| cards.get(name));
-    let mut imp_signal = 0.0_f64;
-    let mut mot_signal = 0.0_f64;
-
-    for name in deck {
-        if name.contains("の基本") {
-            continue;
-        }
-        let Some(card) = lookup(name) else {
-            continue;
-        };
-        if card.card_type == CardType::Trouble {
-            continue;
-        }
-        let w = if card.unique { 3.0 } else { 1.0 };
-        gk_rules::walk_effects(&card.effects, &mut |eff| match eff {
-            Effect::Gain {
-                res: Resource::Impression,
-                amount,
-                ..
-            } if *amount > 0.0 => {
-                imp_signal += w * amount;
-            }
-            Effect::ScorePct {
-                res: gk_rules::ValueSource::Impression,
-                pct,
-                ..
-            } if *pct > 0.0 => {
-                imp_signal += w * (pct / 25.0);
-            }
-            Effect::Buff { kind, .. }
-                if matches!(
-                    kind.as_str(),
-                    "boost_impression" | "gain_impression" | "impression_extra"
-                ) =>
-            {
-                imp_signal += w * 4.0;
-            }
-            Effect::MulRes {
-                res: Resource::Impression,
-                factor,
-            } if *factor > 1.0 => {
-                imp_signal += w * 6.0;
-            }
-            Effect::Gain {
-                res: Resource::Motivation,
-                amount,
-                ..
-            } if *amount > 0.0 => {
-                mot_signal += w * amount;
-            }
-            Effect::ScorePct {
-                res: gk_rules::ValueSource::Genki | gk_rules::ValueSource::Motivation,
-                pct,
-                ..
-            } if *pct > 0.0 => {
-                mot_signal += w * (pct / 25.0);
-            }
-            Effect::Buff { kind, .. }
-                if matches!(kind.as_str(), "gain_motivation" | "gain_genki") =>
-            {
-                mot_signal += w * 4.0;
-            }
-            Effect::MulRes {
-                res: Resource::Motivation | Resource::Genki,
-                factor,
-            } if *factor > 1.0 => {
-                mot_signal += w * 6.0;
-            }
-            _ => {}
-        });
-    }
-
-    if imp_signal > 0.0 && imp_signal > mot_signal * 1.25 {
-        LogicSpecialty::Impression
-    } else if mot_signal > 0.0 && mot_signal > imp_signal * 1.25 {
-        LogicSpecialty::Motivation
-    } else {
-        LogicSpecialty::Mixed
-    }
+    gk_exam::infer_logic_specialty_from_cards(
+        deck.iter()
+            .filter_map(|name| custom_cards.get(name).or_else(|| cards.get(name))),
+    )
 }
 
 /// Return `true` when `deck` is a Logic Impression (`好印象`) deck, where `gk_exam::weights_for`
