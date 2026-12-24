@@ -400,3 +400,98 @@ def test_t9_title_icon_on_the_preview_seam():
     assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is False
     view.find("絶好調4タン").text = "絶好調5タン"
     assert trained_hand.preview_copy(frame,view,raw["slot_x"],raw["meant"],record) is None
+
+
+def test_lifted_standing_position_check_kanji_variant_and_multi_custom_guards(monkeypatch):
+    """Run #9 Final Exam regression: PP-OCR reads `元気増加無効2ターン` as `元気增加無効2タン`
+    (Chinese variant 增 U+589E instead of Japanese 増 U+5897) on lifted `立ち位置チェック+`
+    (customized `[0, 1, 1]`: パラメータ上昇回数+ + 元気+ Lv1, with an ordinary twin in deck).
+    Both customized and ordinary copies must verify cleanly, while wrong numbers/missing clauses fail closed."""
+    card = "立ち位置チェック+"
+    rec = {
+        "effects": [
+            {"kind": "value", "line": "元気+15", "to": "元気+19"},
+            {
+                "kind": "change",
+                "line": "パラメータ+40（好調効果を2倍適用）",
+                "to": "パラメータ+40（好調効果を2倍適用）(2回)",
+            },
+        ],
+        "source": "master",
+        "picks": ["パラメータ上昇回数+ + 元気+ Lv1"],
+        "pick_counts": [0, 1, 1],
+    }
+    frame = np.full((960, 540, 3), 248, np.uint8)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda f: (71, 384, 398, 244))
+    monkeypatch.setattr(battle_targets, "selected_card", lambda f, x: (270, 720) if x == 270 else None)
+    monkeypatch.setattr(road, "selected_label", lambda *a: None)
+    monkeypatch.setattr(road, "battle_skip_button", lambda v: True)
+
+    def make_view(title=card, *, genki="元気+19", wrapped_twice=True, no_genki="元気增加無効2タン", cost_badge="3"):
+        # Reproduce exact Run #9 tooltip layout (panel 71, 384, 398, 244 on 540x960 frame).
+        rows: list[tuple[float, float, str]] = [
+            (270.5, 405.0, title),
+            (270.5, 427.5, "Active"),
+            (165.0, 455.0, "集中消費3"),
+            (178.5, 482.5, genki),
+        ]
+        if cost_badge:
+            rows.append((447.5, 403.0, cost_badge))
+        if wrapped_twice:
+            rows.extend([
+                (158.0, 509.6, "スコア+40"),
+                (332.5, 509.6, "好調効果を2倍適"),
+                (100.5, 537.0, "用）"),
+                (156.5, 536.0, "(2回)"),
+            ])
+        else:
+            rows.extend([
+                (162.5, 509.6, "スコア+40"),
+                (344.0, 509.6, "好調効果を2倍適用）"),
+            ])
+        rows.extend([
+            (245.0, 564.0, no_genki),
+            (174.0, 590.5, "試験・ステージ中1回"),
+        ])
+        els = [El("text", ((cx - 40) / 540, (cy - 8) / 960, 80 / 540, 16 / 960), text) for cx, cy, text in rows]
+        return View(els, 1.0)
+
+    # Customized [0, 1, 1] copy with wrapped `(2回)` and `增` (U+589E) + `2タン` verifies as True.
+    assert trained_hand.preview_copy(frame, make_view(), 270, card, rec) is True
+    assert trained_hand.preview_copy(frame, make_view(title=card + "+"), 270, card, rec) is True
+    # Ordinary twin with `元気+15`, no `(2回)`, and `增` (U+589E) verifies as False.
+    assert trained_hand.preview_copy(frame, make_view(genki="元気+15", wrapped_twice=False, cost_badge=""), 270, card, rec) is False
+    # Negative safety guards: partial customization, wrong number, wrong duration, or marker conflict must fail closed.
+    assert trained_hand.preview_copy(frame, make_view(genki="元気+15", wrapped_twice=True), 270, card, rec) is None
+    assert trained_hand.preview_copy(frame, make_view(genki="元気+19", wrapped_twice=False), 270, card, rec) is None
+    assert trained_hand.preview_copy(frame, make_view(genki="元気+18", wrapped_twice=True), 270, card, rec) is None
+    assert trained_hand.preview_copy(frame, make_view(no_genki="元気增加無効3タン"), 270, card, rec) is None
+    assert trained_hand.preview_copy(frame, make_view(title=card + "+", genki="元気+15", wrapped_twice=False), 270, card, rec) is None
+    assert trained_hand.preview_copy(frame, make_view(title="立ち位置チェック"), 270, card, rec) is None
+
+
+def test_run9_final_exam_lifted_standing_position_check_replays():
+    import cv2
+
+    folder = CONFIG.data / "road/traces"
+    paths = sorted(folder.glob("*1798070929.lift-*.json"))
+    run_path = CONFIG.data / "produce/runs/20261224-000646-初-legend-葛城リーリヤ_Agitato_.json"
+    if not paths or not run_path.exists():
+        pytest.skip("private Run #9 Final Exam lifts absent")
+    record = json.loads(run_path.read_text())["custom_cards"]["立ち位置チェック+"]
+    seen_custom = 0
+    seen_ordinary = 0
+    for path in paths:
+        raw = json.loads(path.read_text())
+        if raw.get("meant") != "立ち位置チェック+":
+            continue
+        frame = cv2.imread(str(path.with_suffix(".jpg")))
+        view = View.parse(raw["scene"])
+        verdict = trained_hand.preview_copy(frame, view, raw["slot_x"], raw["meant"], record)
+        assert isinstance(verdict, bool), f"unexpected None on {path.name}"
+        if verdict:
+            seen_custom += 1
+        else:
+            seen_ordinary += 1
+    assert seen_custom >= 5
+    assert seen_ordinary >= 8
