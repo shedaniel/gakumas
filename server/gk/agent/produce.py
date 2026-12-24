@@ -6576,15 +6576,47 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
 
         panels = [e for e in view.all("button") if in_receipt(e) and e.state != "dim"]
         icons = [e for e in view.all("tile") if in_receipt(e)]
-        if not view.dialog and len(arrows) == 1 and len(panels) == len(icons) == 1 and panels[0].state == "secondary":
-            x, y, w, h = panels[0].box
-            cx, cy = icons[0].centre
-            parts = panels[0].text.split()
-            if (parts
-                    and resolve.rules_canonical("card", parts[0]) == target_key
-                    and resolve.card_key(icons[0].text).removesuffix("+") == target_key.removesuffix("+")
-                    and x < cx < x + w and y < cy < y + h):
-                names = [target_key]
+        if (
+            not view.dialog
+            and len(arrows) == 1
+            and len(icons) == 1
+            and 1 <= len(panels) <= 2
+            and all(p.state == "secondary" for p in panels)
+        ):
+            icon = icons[0]
+            ix, iy, iw, ih = icon.box
+            cx, cy = icon.centre
+            icon_key = resolve.card_key(icon.text)
+            card_panels = [
+                p for p in panels
+                if p.text.split() and resolve.rules_canonical("card", p.text.split()[0])
+            ]
+            if len(card_panels) == 1:
+                card_panel = card_panels[0]
+                x, y, w, h = card_panel.box
+                other_panels = [p for p in panels if p is not card_panel]
+                companions_ok = all(
+                    (
+                        p.box[0] <= cx <= p.box[0] + p.box[2]
+                        and p.box[1] <= cy <= p.box[1] + p.box[3]
+                        and abs((p.box[0] + p.box[2]) - x) <= 0.05
+                        and abs(p.box[1] - y) <= 0.03
+                        and abs(p.box[3] - h) <= 0.03
+                    )
+                    for p in other_panels
+                )
+                icon_aligned = y < cy < y + h and (
+                    (x < cx < x + w) or (cx <= x and ix + iw >= x - 0.08)
+                )
+                if (
+                    companions_ok
+                    and icon_aligned
+                    and icon.tile_class in ("", "card")
+                    and resolve.rules_canonical("card", card_panel.text.split()[0]) == target_key
+                    and icon_key.removesuffix("+") == target_key.removesuffix("+")
+                    and not (icon_key.endswith("+") and not target_key.endswith("+"))
+                ):
+                    names = [target_key]
         elif not panels and len(icons) == 1:
             icon = icons[0]
             ix, iy, iw, ih = icon.box

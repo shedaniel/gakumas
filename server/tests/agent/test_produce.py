@@ -19098,6 +19098,102 @@ def test_week_schedule_heart_prefixed_stamina_and_reread(monkeypatch) -> None:
     assert (ws_pp.stamina, ws_pp.max_stamina, ws_pp.p_points) == (37, 45, 150)
 
 
+def test_w17_delete_confirm_split_panel_adjacent_tile():
+    """Live regression (Run #10 W17 `20261224-035601-初-legend-葛城リーリヤ_Agitato_` step 116):
+    `_verified_delete_receipt` verifies the `スキルカード削除` modal when the white card panel is
+    split into a left icon companion button (`38`) + right card panel (`トークタイム+`) or when the
+    tile sits immediately to the left of the right card panel on the same vertical row, while
+    strictly rejecting name/`+`/tile/debit/geometry mismatches and stray buttons.
+    """
+
+    def _w17_split_modal(
+        *,
+        panel_text: str = "トークタイム+",
+        tile_name: str = "トークタイム",
+        tile_box: tuple[float, float, float, float] = (0.0944, 0.6167, 0.1778, 0.1),
+        before_p: str = "300",
+        after_p: str = "200",
+        with_left_panel: bool = True,
+        left_panel_text: str = "38",
+        left_panel_box: tuple[float, float, float, float] = (0.0778, 0.6073, 0.15, 0.1406),
+        ts: float = 1798085312.51,
+    ) -> View:
+        els = [
+            _el("button", "削除", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+            _el("icon", "38", 0.0259, 0.0146, 0.1037, 0.1031),
+            _el("button", "カスタマイズ確認", 0.0481, 0.2083, 0.2056, 0.0375, state="dim"),
+            _el("button", "スキルカード削除", 0.037, 0.4844, 0.7667, 0.049, state="dim"),
+            _el("button", panel_text, 0.2278, 0.6073, 0.6944, 0.1406, state="secondary"),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "削除", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+            _el("text", "トークタイム+", 0.2759, 0.0833, 0.2667, 0.025),
+            _el("text", "Pポイントを使用してスキルカードを削除しますか?", 0.0704, 0.5615, 0.787, 0.0208),
+            _el("text", "好調状態の場合、使用可", 0.3444, 0.6542, 0.3796, 0.024),
+            _el("text", "パラメータ+38", 0.3056, 0.6823, 0.2815, 0.024),
+            _el("text", "レッスン中1回", 0.287, 0.7115, 0.2241, 0.024),
+            _el("text", before_p, 0.4296, 0.7823, 0.0889, 0.026),
+            _el("text", "→", 0.55, 0.7854, 0.0481, 0.0208),
+            _el("text", after_p, 0.6444, 0.7844, 0.0796, 0.0229),
+            _el("badge", "", 0.2315, 0.6562, 0.0204, 0.0115),
+            _el("tile", tile_name, *tile_box),
+            _el("tile", "トークタイム", 0.05, 0.0854, 0.2, 0.1125),
+            _el("tile", "ステップの基本", 0.1111, 0.3104, 0.1667, 0.0927),
+        ]
+        if with_left_panel:
+            els.insert(4, _el("button", left_panel_text, *left_panel_box, state="secondary"))
+        return _view(*els, ts=ts)
+
+    target = "トークタイム+"
+    st = produce.ProduceState(
+        run_id="t-w17-split-delete-panel",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=17,
+        p_points=300,
+        consult_delete_count=0,
+        deck=["ステップの基本", target],
+        dry_run=False,
+        consult_delete_request={"kind": "delete", "target": target, "price": 100},
+    )
+
+    # Positive: exact live split-panel modal and single right-panel with left-adjacent tile.
+    assert produce._verified_delete_receipt(_w17_split_modal(), target, st, "削除") == 100
+    assert produce._verified_delete_receipt(_w17_split_modal(with_left_panel=False), target, st, "削除") == 100
+
+    # Negative guards: card name / `+` suffix / tile / debit / geometry / stray companion.
+    assert produce._verified_delete_receipt(_w17_split_modal(panel_text="トークタイム"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w17_split_modal(tile_name="ステップの基本"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w17_split_modal(after_p="180"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(_w17_split_modal(before_p="290", after_p="190"), target, st, "削除") is None
+    assert produce._verified_delete_receipt(
+        _w17_split_modal(with_left_panel=False, tile_box=(0.0944, 0.57, 0.1778, 0.03)), target, st, "削除"
+    ) is None
+    assert produce._verified_delete_receipt(
+        _w17_split_modal(with_left_panel=False, tile_box=(0.01, 0.6167, 0.08, 0.1)), target, st, "削除"
+    ) is None
+    assert produce._verified_delete_receipt(
+        _w17_split_modal(left_panel_text="ステップの基本"), target, st, "削除"
+    ) is None
+    assert produce._verified_delete_receipt(
+        _w17_split_modal(left_panel_box=(0.0778, 0.72, 0.15, 0.04)), target, st, "削除"
+    ) is None
+
+    # Un-upgraded target must reject `+` panel or `+` tile.
+    st_base = produce.ProduceState.from_dict(st.to_dict())
+    st_base.deck = ["ステップの基本", "トークタイム"]
+    st_base.consult_delete_request = {"kind": "delete", "target": "トークタイム", "price": 100}
+    assert produce._verified_delete_receipt(_w17_split_modal(), "トークタイム", st_base, "削除") is None
+    assert produce._verified_delete_receipt(
+        _w17_split_modal(panel_text="トークタイム", tile_name="トークタイム+"), "トークタイム", st_base, "削除"
+    ) is None
+    assert produce._verified_delete_receipt(
+        _w17_split_modal(panel_text="トークタイム", tile_name="トークタイム"), "トークタイム", st_base, "削除"
+    ) == 100
+
+
+
 
 
 
