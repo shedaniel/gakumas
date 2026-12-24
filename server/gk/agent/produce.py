@@ -3426,6 +3426,21 @@ class ProduceState:
                 and after_count > before_count):
             receipt["copies"] = after_count
 
+    def _sync_custom_receipts_after_reconcile(self, before_deck: Sequence[str]) -> None:
+        """Keep valid training receipts' copy counts in sync when battle opening reconciliation
+        adjusts tracked copy counts without an in-game deletion or card change."""
+        for name, receipt in self.custom_receipts.items():
+            if not isinstance(receipt, dict) or type(receipt.get("copies")) is not int:
+                continue
+            before_count = sum(1 for c in before_deck if c == name)
+            after_count = self.deck.count(name)
+            if (after_count >= 1
+                    and after_count != before_count
+                    and receipt["copies"] == before_count
+                    and self.custom_cards.get(name) == receipt.get("variant")
+                    and self.custom_card_slots.get(name) == receipt.get("slot")):
+                receipt["copies"] = after_count
+
     def add_card(self, name: str) -> None:
         db = rulelang.card_db()
         name = resolve.canonical("card", name, plan=self.resolve_plan())
@@ -12318,14 +12333,18 @@ async def _run_battle_handoff(
                     and (deck_read.get("permanent_inventory") or {}).get("status") != "unknown"
                     and (tab_count is None or tab_count == len(read_deck))
                 )
+                before_deck = list(state.deck)
                 state.deck = campaign_state.reconcile_opening(
                     state.deck, read_deck, complete=verified_complete,
                 )
+                state._sync_custom_receipts_after_reconcile(before_deck)
             elif (read_deck and "deck_read" not in battle_res and
                   (read_deck_complete or (len(read_deck) >= len(state.deck)
                    and (not state.campaign_parent or not Counter(state.deck) - Counter(read_deck))))):
                 # Legacy handoffs have no pile provenance.
+                before_deck = list(state.deck)
                 state.deck = read_deck
+                state._sync_custom_receipts_after_reconcile(before_deck)
         if battle_res.get("items") is not None:
             incoming = list(battle_res["items"])
             # A clipped battle tab can omit permanent map and support effects

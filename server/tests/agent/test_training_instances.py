@@ -153,6 +153,75 @@ def test_second_uncustomized_copy_of_trained_card_binds_single_instance():
         terminal.custom_slots(st)
 
 
+def test_battle_reconcile_syncs_trained_receipt_copies_without_weakening_delete_guard(monkeypatch):
+    """Reproduce Run #10 W14: battle opening reconcile drops a phantom 3rd エキサイト+ copy (3 -> 2)."""
+    import asyncio
+    from gk.agent import terminal
+    from test_produce import FakeProduceRun
+
+    card = "エキサイト+"
+    master = customs.master_customs().get(customs.fold(card))
+    if not master:
+        pytest.skip("local training master")
+    variant = next(v for v in master["variants"] if v["picks"] == [1, 1, 1])
+    rec = dict(customs.master_variant(master, variant), pick_counts=[1, 1, 1])
+
+    st = produce.ProduceState(
+        run_id="test-battle-reconcile-copies",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=14,
+        deck=["ステップの基本", card, "一発勝負", card, card],
+        custom_cards={card: rec},
+        custom_card_slots={card: [6, 6]},
+        custom_receipts={card: {"variant": rec, "slot": [6, 6], "copies": 3}},
+    )
+
+    async def battle_two_copies(run, *args, **kwargs):
+        run.battle_result = {
+            "deck": ["ステップの基本", card, "一発勝負", "一発勝負", card],
+            "deck_read": {
+                "opening": True,
+                "complete": True,
+                "source": "piles",
+                "turn_at_scan": 1,
+                "tab_count": 5,
+                "permanent_inventory": {"status": "verified_opening", "count": 5},
+            },
+            "read_deck_complete": True,
+        }
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle_two_copies)
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
+    assert st.deck.count(card) == 2
+    assert st.custom_receipts[card]["copies"] == 2
+    assert terminal.custom_slots(st) == {"1": [1, 1, 1]}
+
+    # If a battle scan drops ALL copies of a trained card (2 -> 0), never lower copies: fail closed.
+    async def battle_zero_copies(run, *args, **kwargs):
+        run.battle_result = {
+            "deck": ["ステップの基本", "一発勝負", "一発勝負"],
+            "deck_read": {
+                "opening": True,
+                "complete": True,
+                "source": "piles",
+                "turn_at_scan": 1,
+                "tab_count": 3,
+                "permanent_inventory": {"status": "verified_opening", "count": 3},
+            },
+            "read_deck_complete": True,
+        }
+        return "PERFECT"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle_zero_copies)
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
+    assert st.deck.count(card) == 0
+    assert st.custom_receipts[card]["copies"] == 2
+    with pytest.raises(ValueError, match="unresolved trained card"):
+        terminal.custom_slots(st)
+
+
 def test_tooltip_matches_full_effect_and_marker(monkeypatch):
     frame = np.full((800, 500, 3), 248, np.uint8)
     monkeypatch.setattr(battle_targets, "tooltip", lambda f: (50, 200, 400, 170))

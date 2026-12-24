@@ -495,6 +495,62 @@ def _rollback_unacked_confirm_custom(lineage, latest):
     return cleaned, history[:idx], evidence
 
 
+def _reconcile_battle_dropped_receipt_copies(latest):
+    """Repair a saved checkpoint where battle opening reconciliation dropped a
+    phantom tracked copy of a trained card without syncing `custom_receipts[name]['copies']`.
+
+    Only fires when `last_battle_spec['deck']` proves the pre-battle copy count
+    matched `receipt['copies']`, at least one copy remains in `latest['deck']`,
+    and no card deletion/change occurred after the last `handoff_battle`.
+    """
+    raw_cards = latest.get("custom_cards")
+    raw_slots = latest.get("custom_card_slots")
+    raw_receipts = latest.get("custom_receipts")
+    deck = latest.get("deck")
+    spec = latest.get("last_battle_spec")
+    if (not isinstance(raw_cards, dict) or not isinstance(raw_slots, dict)
+            or not isinstance(raw_receipts, dict) or not isinstance(deck, list)
+            or not isinstance(spec, dict) or not isinstance(spec.get("deck"), list)):
+        return None
+    spec_deck = spec["deck"]
+    candidates = {}
+    for name, receipt in raw_receipts.items():
+        if (not isinstance(receipt, dict) or type(receipt.get("copies")) is not int
+                or raw_cards.get(name) != receipt.get("variant")
+                or raw_slots.get(name) != receipt.get("slot")):
+            continue
+        after_count = deck.count(name)
+        if 1 <= after_count < receipt["copies"] and spec_deck.count(name) == receipt["copies"]:
+            candidates[name] = (receipt["copies"], after_count)
+    if not candidates:
+        return None
+    history = latest.get("history") or []
+    battle_idx = None
+    for i in range(len(history) - 1, -1, -1):
+        if (history[i].get("recommendation") or {}).get("action") == "handoff_battle":
+            battle_idx = i
+            break
+    if battle_idx is None:
+        return None
+    for ev in history[battle_idx + 1:]:
+        scr = ev.get("screen")
+        rec = ev.get("recommendation") or {}
+        best = rec.get("best") if isinstance(rec.get("best"), dict) else {}
+        if (scr in ("change_pick", "delete_pick")
+                or rec.get("action") in ("confirm_delete", "confirm_change", "delete_card")
+                or rec.get("delete")
+                or best.get("kind") in ("confirm_delete", "delete_card")):
+            return None
+    cleaned = deepcopy(latest)
+    for name, (_, after_count) in candidates.items():
+        cleaned["custom_receipts"][name]["copies"] = after_count
+    evidence = {
+        "segment": latest["run_id"],
+        "cards": {name: {"before": before, "after": after} for name, (before, after) in candidates.items()},
+    }
+    return cleaned, evidence
+
+
 def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupted_battle: bool = False):
     """Restore the exact latest matching live segment. Raise before changing
     target if any required identity, boundary or lineage check fails."""
@@ -532,6 +588,9 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
     lineage = _lineage(records, lineage_target, allow_blank_idol=bool(expected_id))
     rollback = _rollback_unacked_confirm_custom(lineage, latest)
     effective_latest = rollback[0] if rollback else latest
+    reconciled_receipts = _reconcile_battle_dropped_receipt_copies(effective_latest)
+    if reconciled_receipts:
+        effective_latest = reconciled_receipts[0]
     restored = ProduceState.from_dict(effective_latest)
     from gk.agent import legend_reward
     correction = legend_reward.repair_duplicate(lineage, restored)
@@ -583,4 +642,6 @@ def restore(data_dir: Path, target, *, expected_id: str | None = None, interrupt
         target.resume_evidence["challenge_triggers"] = "replayed_single_receipt"
     if rollback:
         target.resume_evidence["unacked_confirm_custom_rollback"] = rollback[2]
+    if reconciled_receipts:
+        target.resume_evidence["reconciled_receipt_copies"] = reconciled_receipts[1]
     return latest["run_id"]

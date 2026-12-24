@@ -1069,3 +1069,91 @@ def test_explicit_resume_allows_auto_started_blank_idol_checkpoint_and_preserves
             cs.restore(tmp_path, bad, expected_id=resumed.run_id)
 
 
+def test_restore_repairs_battle_reconciled_receipt_copies_and_keeps_delete_guard(tmp_path):
+    """Reproduce Run #10 W14 saved checkpoint where battle opening reconcile dropped 3 -> 2 copies."""
+    from gk.agent import terminal
+    from gk.exam import customs
+
+    card = "エキサイト+"
+    master = customs.master_customs().get(customs.fold(card))
+    if not master:
+        pytest.skip("local training master")
+    variant = next(v for v in master["variants"] if v["picks"] == [1, 1, 1])
+    rec = dict(customs.master_variant(master, variant), pick_counts=[1, 1, 1])
+
+    def _save_case(run_id: str, *, deck: list[str], spec_deck: list[str], tail_events: list[dict]):
+        st = state(
+            run_id,
+            campaign_origin=run_id,
+            status="stopped",
+            week=14,
+            stamina=45,
+            max_stamina=45,
+            p_points=140,
+            stats={"vo": 1019, "da": 1094, "vi": 1386},
+            deck=deck,
+            items=["ほっこりまんぷく"],
+            drinks=["初星ホエイプロテイン"],
+            custom_cards={card: rec},
+            custom_card_slots={card: [6, 6]},
+            custom_receipts={card: {"variant": rec, "slot": [6, 6], "copies": 3}},
+            last_battle_spec={"kind": "lesson", "week": 14, "deck": spec_deck},
+            history=[
+                {"step": 424, "week": 14, "screen": "lesson_or_exam",
+                 "recommendation": {"action": "handoff_battle"}},
+                *tail_events,
+            ],
+        )
+        p.save_run(tmp_path, st)
+        return st
+
+    # Positive case: last_battle_spec had 3 copies, post-battle deck has 2, no delete/change in tail.
+    saved = _save_case(
+        "run10-reconciled",
+        deck=["ステップの基本", card, "一発勝負", card, "一発勝負"],
+        spec_deck=["ステップの基本", card, "一発勝負", card, card],
+        tail_events=[
+            {"step": 443, "week": 14, "screen": "card_pick",
+             "recommendation": {"action": "wait_card", "reason": "unresolved trained card"}},
+        ],
+    )
+    resumed = state("run10-resumed")
+    assert cs.restore(tmp_path, resumed, expected_id=saved.run_id) == saved.run_id
+    assert resumed.custom_receipts[card]["copies"] == 2
+    assert resumed.resume_evidence["reconciled_receipt_copies"] == {
+        "segment": saved.run_id,
+        "cards": {card: {"before": 3, "after": 2}},
+    }
+    assert terminal.custom_slots(resumed) == {"1": [1, 1, 1]}
+
+    # Negative case 1: a deletion occurred after handoff_battle -> must NOT repair (fail closed).
+    deleted = _save_case(
+        "run10-deleted",
+        deck=["ステップの基本", card, "一発勝負", card],
+        spec_deck=["ステップの基本", card, "一発勝負", card, card],
+        tail_events=[
+            {"step": 430, "week": 14, "screen": "consult",
+             "recommendation": {"best": {"kind": "confirm_delete", "target": card}}},
+        ],
+    )
+    resumed_del = state("run10-resumed-del")
+    assert cs.restore(tmp_path, resumed_del, expected_id=deleted.run_id) == deleted.run_id
+    assert resumed_del.custom_receipts[card]["copies"] == 3
+    assert "reconciled_receipt_copies" not in resumed_del.resume_evidence
+    with pytest.raises(ValueError, match="unresolved trained card"):
+        terminal.custom_slots(resumed_del)
+
+    # Negative case 2: last_battle_spec did NOT have 3 copies -> unproven drop -> must NOT repair.
+    unproven = _save_case(
+        "run10-unproven",
+        deck=["ステップの基本", card, "一発勝負", card],
+        spec_deck=["ステップの基本", card, "一発勝負", card],
+        tail_events=[],
+    )
+    resumed_unp = state("run10-resumed-unp")
+    assert cs.restore(tmp_path, resumed_unp, expected_id=unproven.run_id) == unproven.run_id
+    assert resumed_unp.custom_receipts[card]["copies"] == 3
+    with pytest.raises(ValueError, match="unresolved trained card"):
+        terminal.custom_slots(resumed_unp)
+
+
