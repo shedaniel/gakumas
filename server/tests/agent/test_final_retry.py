@@ -692,3 +692,86 @@ def test_unverified_final_ranking_dropped_fourth_and_nd_suffix(monkeypatch, tmp_
     assert rep_res["planned_tap"]["label"] == "次"
     assert guard.check_tap(fresh_res, "次", "keep_final")["decision"] == "allow"
     assert not (tmp_path / "unused-claim-run7.json").exists()
+
+
+def test_w18_reconciled_phantom_custom_copy_keeps_first_place_and_fails_closed(monkeypatch, tmp_path):
+    """Run #10 W18 step-47 (`20261224-041436-初-legend-葛城リーリヤ_Agitato_`): pre-battle tracked
+    deck had a phantom 3rd `エキサイト+` copy (`spec_deck=3`, `receipt['copies']=3`), so Final
+    Exam setup marked `エキサイト+` as `custom_unresolved` (`incomplete final rules`) against the
+    verified 2-copy opening pile scan. Post-battle reconciliation lowered `deck` and
+    `custom_receipts['エキサイト+']['copies']` to 2. Archived review must resolve the phantom
+    copy cleanly and keep 1st place (467,530Pt -> `次へ`), while still failing closed if no
+    phantom pre-battle copy existed (e.g. genuine `pile_texts` conflict) or if a copy was deleted."""
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    root = CONFIG.data
+    run_id = "20261224-041436-初-legend-葛城リーリヤ_Agitato_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    if not source.exists():
+        pytest.skip("local Run #10 20261224-041436 W18 run absent")
+    saved = json.loads(source.read_text())
+    assert saved["history"][-1]["recommendation"] == {
+        "action": "stop_final_retry", "reason": "incomplete final rules",
+    }
+
+    def run10_ranking_view():
+        return View([
+            El("button", (0.037, 0.2052, 0.9259, 0.1042), "葛城リーリヤ 1st 467,530Pt ログ", "dim"),
+            El("button", (0.037, 0.3177, 0.9259, 0.1042), "紫雲 清夏 nd 388,443Pt", "dim"),
+            El("button", (0.037, 0.4302, 0.2056, 0.1042), "3rd", "dim"),
+            El("button", (0.2426, 0.4302, 0.7204, 0.1042), "250,671Pt 有村麻央", "dim"),
+            El("button", (0.037, 0.5427, 0.9259, 0.1042), "4th 篠澤広 155,519pt", "dim"),
+            El("button", (0.037, 0.7677, 0.9259, 0.0656), "赤羽カオリ", "dim"),
+            El("button", (0.0278, 0.8625, 0.2556, 0.0437), "再挑戦", "secondary"),
+            El("button", (0.3259, 0.8562, 0.3519, 0.0583), "次へ", "primary"),
+            El("text", (0.0426, 0.6771, 0.1481, 0.0615), "5th"),
+            El("text", (0.2926, 0.6708, 0.2093, 0.0375), "春野 しおり"),
+            El("text", (0.2963, 0.7135, 0.1963, 0.025), "138,062Pt"),
+            El("text", (0.0278, 0.8385, 0.2278, 0.024), retry.FREE),
+        ], time.time())
+
+    monkeypatch.setattr(retry, "_claim_path", lambda *_: tmp_path / "unused-claim-run10.json")
+    st = produce.ProduceState.from_dict(saved)
+    st.campaign_parent = run_id
+    guard = ProduceGuard()
+    run = Fresh([run10_ranking_view(), run10_ranking_view()])
+    later = asyncio.run(review_resume.recover(run, root, st, run_id, run10_ranking_view(), guard))
+    assert st.retry_context is not None and st.retry_context.get("restriction") is None
+    assert not st.retry_context["config"]["rules"]["partial"]
+    assert {r["name"] for r in st.retry_context["config"]["rules"]["custom_instances"].values()} == {
+        "エキサイト+", "シュプレヒコール+",
+    }
+    assert st.retry_context["passing_trace"]["rank"] == 1
+    assert st.retry_context["passing_trace"]["score"] == 467530
+
+    monkeypatch.setattr(
+        retry, "_evaluate",
+        lambda c, o: dict(
+            retry=False, reason="keep: mean gain -2400.0", semantics="last",
+            delta=-2400.0, lower_gain=-2700.0, midterm_included=True, current_evaluation=21600,
+            score_is_bound=False, scenarios=[dict(ss_plus_probability=0.96, worse_probability=0.96)],
+        ),
+    )
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(retry.review(run, root, st, guard, later, report))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"]["label"] == "次へ"
+    assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次へ").centre)
+    assert guard.check_tap(fresh, "次へ", "keep_final")["decision"] == "allow"
+    assert not (tmp_path / "unused-claim-run10.json").exists()
+
+    # Safety: if last_battle_spec['deck'] did NOT have a phantom copy (count == receipt['copies']),
+    # an unresolved custom copy (e.g. genuine pile_texts conflict) must STILL fail closed.
+    no_phantom = json.loads(json.dumps(saved))
+    no_phantom["last_battle_spec"]["deck"].remove("エキサイト+")
+    assert no_phantom["last_battle_spec"]["deck"].count("エキサイト+") == 2
+    with pytest.raises(ValueError, match="training records changed"):
+        review_resume.archived_review(root, produce.ProduceState.from_dict(no_phantom), no_phantom, allow_failed=True)
+
+    # Safety: if a real copy was deleted (saved_deck count < receipt['copies']), fail closed.
+    deleted = json.loads(json.dumps(saved))
+    deleted["deck"].remove("エキサイト+")
+    with pytest.raises(ValueError, match="training records changed"):
+        review_resume.archived_review(root, produce.ProduceState.from_dict(deleted), deleted, allow_failed=True)

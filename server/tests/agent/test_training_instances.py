@@ -222,6 +222,91 @@ def test_battle_reconcile_syncs_trained_receipt_copies_without_weakening_delete_
         terminal.custom_slots(st)
 
 
+def test_final_handoff_resolves_phantom_custom_copy_for_retry_capture(monkeypatch):
+    """Live-forward W18 final exam: when battle opening reconcile drops a phantom 3rd
+    エキサイト+ copy (3 -> 2), `_run_battle_handoff` recompiles the final retry capture
+    so `restriction` clears from `incomplete final rules` to None."""
+    import asyncio
+    import time
+    from test_produce import FakeProduceRun
+
+    card = "エキサイト+"
+    master = customs.master_customs().get(customs.fold(card))
+    if not master:
+        pytest.skip("local training master")
+    variant = next(v for v in master["variants"] if v["picks"] == [1, 1, 1])
+    rec = dict(customs.master_variant(master, variant), pick_counts=[1, 1, 1])
+
+    st = produce.ProduceState(
+        run_id="test-final-handoff-phantom",
+        campaign_origin="origin-final-phantom",
+        idol="葛城リーリヤ【Agitato】",
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        dry_run=False,
+        week=18,
+        total_weeks=18,
+        stamina=45,
+        max_stamina=45,
+        stats={"vo": 1157, "da": 1467, "vi": 2241},
+        deck=["ステップの基本", card, "一発勝負", card, card],
+        custom_cards={card: rec},
+        custom_card_slots={card: [6, 6]},
+        custom_receipts={card: {"variant": rec, "slot": [6, 6], "copies": 3}},
+        last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+    )
+    read_deck = ["ステップの基本", card, "一発勝負", "一発勝負", card]
+    unresolved_opts = instances.config(read_deck, st.custom_cards, st.custom_receipts, slots=st.custom_card_slots)
+    assert unresolved_opts.get("custom_unresolved") == [card]
+    entry = compiler.compile_stage({
+        "stage_key": "produce-final",
+        "idol": st.idol,
+        "is_lesson": False,
+        "from_turn": 1,
+        "saved": time.time(),
+        "stamina": 45,
+        "turns": ["vi"] * 12,
+        "mults": {"vo": 11.73, "da": 15.12, "vi": 21.96},
+        "drinks": [],
+        "deck": read_deck,
+        "deck_read": {
+            "opening": True,
+            "complete": True,
+            "source": "piles",
+            "turn_at_scan": 1,
+            "tab_count": 5,
+            "counts": {"手札": 3, "山札": 2, "捨札": 0, "除外": 0},
+            "observed": {"手札": 3, "山札": 2, "捨札": 0, "除外": 0},
+            "observed_count": 5,
+            "permanent_inventory": {"status": "verified_opening", "count": 5},
+        },
+        **unresolved_opts,
+    })
+    assert entry["rules"]["partial"] == [f"{card} (unverified training copy)"]
+
+    async def battle_final(run, *args, **kwargs):
+        entry["saved"] = time.time()
+        run.battle_result = {
+            "is_lesson": False,
+            "outcome": "合格",
+            "entry": entry,
+            "deck": read_deck,
+            "deck_read": entry["deck_read"],
+            "read_deck_complete": True,
+        }
+        return "合格"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle_final)
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=False))
+    assert st.deck.count(card) == 2
+    assert st.custom_receipts[card]["copies"] == 2
+    assert st.retry_context is not None
+    assert st.retry_context["restriction"] is None
+    assert not st.retry_context["config"]["rules"]["partial"]
+    assert {r["name"] for r in st.retry_context["config"]["rules"]["custom_instances"].values()} == {card}
+
+
 def test_tooltip_matches_full_effect_and_marker(monkeypatch):
     frame = np.full((800, 500, 3), 248, np.uint8)
     monkeypatch.setattr(battle_targets, "tooltip", lambda f: (50, 200, 400, 170))

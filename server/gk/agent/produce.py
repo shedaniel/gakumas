@@ -3426,9 +3426,11 @@ class ProduceState:
                 and after_count > before_count):
             receipt["copies"] = after_count
 
-    def _sync_custom_receipts_after_reconcile(self, before_deck: Sequence[str]) -> None:
+    def _sync_custom_receipts_after_reconcile(self, before_deck: Sequence[str]) -> list[str]:
         """Keep valid training receipts' copy counts in sync when battle opening reconciliation
-        adjusts tracked copy counts without an in-game deletion or card change."""
+        adjusts tracked copy counts without an in-game deletion or card change.
+        Returns card names whose copy count was lowered from a phantom pre-battle count."""
+        lowered: list[str] = []
         for name, receipt in self.custom_receipts.items():
             if not isinstance(receipt, dict) or type(receipt.get("copies")) is not int:
                 continue
@@ -3440,6 +3442,9 @@ class ProduceState:
                     and self.custom_cards.get(name) == receipt.get("variant")
                     and self.custom_card_slots.get(name) == receipt.get("slot")):
                 receipt["copies"] = after_count
+                if after_count < before_count:
+                    lowered.append(name)
+        return lowered
 
     def add_card(self, name: str) -> None:
         db = rulelang.card_db()
@@ -12369,7 +12374,18 @@ async def _run_battle_handoff(
                 state.deck = campaign_state.reconcile_opening(
                     state.deck, read_deck, complete=verified_complete,
                 )
-                state._sync_custom_receipts_after_reconcile(before_deck)
+                lowered = state._sync_custom_receipts_after_reconcile(before_deck)
+                if (verified_complete and lowered and isinstance(entry, Mapping)
+                        and state.retry_context
+                        and state.retry_context.get("restriction") == "incomplete final rules"
+                        and any(n in (entry.get("custom_unresolved") or ()) for n in lowered)):
+                    from gk.agent import review_resume
+
+                    resolved_entry = review_resume._resolve_upgraded_customs(
+                        entry, state, {"deck": list(state.deck), "last_battle_spec": {"deck": before_deck}},
+                    )
+                    if resolved_entry is not entry:
+                        final_retry.capture(state, resolved_entry, battle_res, started)
             elif (read_deck and "deck_read" not in battle_res and
                   (read_deck_complete or (len(read_deck) >= len(state.deck)
                    and (not state.campaign_parent or not Counter(state.deck) - Counter(read_deck))))):

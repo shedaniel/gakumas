@@ -214,7 +214,11 @@ def passing_review(root, state, saved):
 
 
 def _resolve_upgraded_customs(cfg, state, saved):
-    """Resolve an archived unverified training copy when extra X+ copies match upgraded base X."""
+    """Resolve an archived unverified training copy when either:
+    1. extra X+ copies match upgraded base X, or
+    2. battle opening reconciliation dropped a phantom pre-battle tracked copy
+       (`spec_deck.count(name) > cfg_deck.count(name) == saved_deck.count(name) == receipt['copies']`).
+    """
     from gk.exam import compiler, instances
 
     unresolved = list(cfg.get("custom_unresolved") or ())
@@ -222,6 +226,7 @@ def _resolve_upgraded_customs(cfg, state, saved):
         return cfg
     cfg_deck = cfg.get("deck") or []
     saved_deck = saved.get("deck") or []
+    spec_deck = (saved.get("last_battle_spec") or {}).get("deck") or []
     existing = dict(cfg.get("custom_instances") or {})
     existing_names = {r["name"] for r in existing.values()}
     remaining = []
@@ -229,16 +234,21 @@ def _resolve_upgraded_customs(cfg, state, saved):
     for name in unresolved:
         receipt = state.custom_receipts.get(name)
         record = state.custom_cards.get(name)
-        base = name[:-1] if name.endswith("+") else ""
-        if (not base or name in existing_names or not instances._valid(name, receipt)
+        if (name in existing_names or not instances._valid(name, receipt)
                 or receipt["variant"] != record or receipt["slot"] != state.custom_card_slots.get(name)
                 or saved_deck.count(name) != receipt["copies"]):
             remaining.append(name)
             continue
         extra = cfg_deck.count(name) - receipt["copies"]
-        if extra <= 0 or extra > saved_deck.count(base) - cfg_deck.count(base):
-            remaining.append(name)
-            continue
+        if extra == 0:
+            if spec_deck.count(name) <= receipt["copies"]:
+                remaining.append(name)
+                continue
+        else:
+            base = name[:-1] if name.endswith("+") else ""
+            if not base or extra < 0 or extra > saved_deck.count(base) - cfg_deck.count(base):
+                remaining.append(name)
+                continue
         idx = cfg_deck.index(name)
         existing[str(idx)] = {"name": name, "record": receipt["variant"], "slot": receipt["slot"],
                               "basis": "exchangeable"}
