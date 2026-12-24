@@ -19683,10 +19683,212 @@ def test_w17_schedule_select_badge_without_label_rereads_below_tooltip(tmp_path)
     assert rep_mismatch_pick["recommendation"]["reason"] == "waiting for matching venue selection"
 
 
+def _w17_consult_fresh_vinegar_reveal_view(
+    *,
+    ts: float = 1798096200.0,
+    include_effects: bool = True,
+    exit_state: str = "dim",
+    exchange_state: str = "dim",
+) -> View:
+    els = [
+        _el("button", "相談", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 950", 0.7333, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("icon", "SALE", 0.1185, 0.5396, 0.1111, 0.0948),
+        _el("button", "100", 0.0815, 0.6271, 0.1926, 0.025, state="dim"),
+        _el("text", "フレッシュビネガー", 0.3241, 0.6635, 0.3593, 0.0344),
+        _el("button", "あと1回", 0.0815, 0.8063, 0.1407, 0.025, state="dim"),
+        _el("button", "リフレッシュ", 0.0259, 0.8313, 0.2537, 0.0312, state="secondary"),
+        _el("button", "交換する", 0.3333, 0.8167, 0.3333, 0.0625, state=exchange_state),
+        _el("button", "終了", 0.7852, 0.8167, 0.2148, 0.0625, state=exit_state),
+        _el("text", "38/45", 0.45, 0.0396, 0.1481, 0.0292),
+        _el("text", "340", 0.5093, 0.0719, 0.1, 0.0312),
+        _el("text", "パステル気分+", 0.2833, 0.1354, 0.2667, 0.0281),
+        _el("text", "元気+7", 0.4111, 0.174, 0.1259, 0.026),
+        _el("text", "75", 0.8241, 0.6302, 0.0333, 0.0167),
+        El("tile", (0.0667, 0.1385, 0.2037, 0.1146), "パステル気分", tile_class="card"),
+        El("tile", (0.737, 0.5292, 0.1741, 0.0917), "おしゃれハーブティー", tile_class="drink"),
+    ]
+    if include_effects:
+        els.extend([
+            _el("text", "手札をすべて", 0.1148, 0.7115, 0.2185, 0.0281),
+            _el("text", "レッスン中強化", 0.3148, 0.7125, 0.3111, 0.0271),
+            _el("text", "体力回復3", 0.1815, 0.7406, 0.1685, 0.0281),
+        ])
+    return _view(*els, ts=ts)
 
 
+def test_consult_bonus_pdrink_reveal_and_resume(tmp_path: Path):
+    """Live regression (Run #11 W17 `相談` step 16 `20261224-070629-初-legend-葛城リーリヤ_白線_`):
+    A bonus P-drink acquisition reveal (`フレッシュビネガー` + catalogued effect text) over a dimmed
+    `相談` shop must be dismissed (not stalled in `wait_shop`), record `フレッシュビネガー` in
+    `state.drinks` without double-adding, and resume cleanly via `resume_campaign`."""
+    guard = produce.ProduceGuard()
+    v = _w17_consult_fresh_vinegar_reveal_view()
+    assert produce.inspect_produce_screen(v, guard=guard).kind == "consult"
+    assert produce._standalone_drink_reveal(v) is None
+    reveal = produce._standalone_drink_reveal(v, allow_dim_consult=True)
+    assert reveal is not None and reveal[1] == "フレッシュビネガー"
+
+    st = produce.ProduceState(
+        run_id="w17-consult-bonus-drink",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=340,
+        stats={"vo": 842, "da": 1373, "vi": 2658},
+        drinks=["ブーストエキス"],
+    )
+    rep = produce.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"drink": "フレッシュビネガー"}
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "フレッシュビネガー"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "フレッシュビネガー"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.3241 + 0.3593 / 2, 0.6635 + 0.0344 / 2], abs=1e-4)
+    assert st.drinks == ["ブーストエキス", "フレッシュビネガー"]
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Re-evaluating the same reveal frame must not double-add the drink.
+    rep2 = produce.scout_scene(v, st, guard=guard)
+    assert rep2["recommendation"] == {"action": "dismiss_popup", "drink": "フレッシュビネガー"}
+    assert st.drinks == ["ブーストエキス", "フレッシュビネガー"]
+
+    # End-to-end `resume_campaign` replay parked on the dimmed `相談` + `フレッシュビネガー` overlay.
+    runs_dir = produce.runs_dir(tmp_path)
+    run_id = "20261224-070629-初-legend-葛城リーリヤ_白線_"
+    saved = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=340,
+        stats={"vo": 842, "da": 1373, "vi": 2658},
+        deck=["パステル気分+", "元気な挨拶"],
+        drinks=["ブーストエキス"],
+        items=["ほっこりまんぷく"],
+        consult_delete_count=1,
+        consult_upgrade_count=1,
+        campaign_origin=run_id,
+        started_at=1798096000.0,
+        updated_at=1798096049.0,
+    )
+    saved.history = [
+        {
+            "ts": 1798096005.0,
+            "step": 1,
+            "screen": "week_schedule",
+            "week": 17,
+            "p_points": 440,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "相談", "point": [0.387, 0.791]},
+        },
+        {
+            "ts": 1798096030.0,
+            "step": 9,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 440,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_exchange",
+                    "item_kind": "buy_card",
+                    "target": "パステル気分+",
+                    "slot": [4, 4],
+                    "price": 100,
+                }
+            },
+            "planned_tap": {"label": "交換", "point": [0.7, 0.85]},
+        },
+        {
+            "ts": 1798096038.0,
+            "step": 12,
+            "screen": "popup_reward",
+            "week": 17,
+            "stamina": 38,
+            "max_stamina": 45,
+            "p_points": 340,
+            "recommendation": {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "パステル気分+"},
+            "planned_tap": {"label": "パステル気分+", "point": [0.5, 0.68], "reason": "acknowledge confirmed 相談 card パステル気分+"},
+        },
+        {
+            "ts": 1798096049.0,
+            "step": 16,
+            "screen": "consult",
+            "week": 17,
+            "stamina": 38,
+            "max_stamina": 45,
+            "p_points": 340,
+            "recommendation": {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"},
+            "planned_tap": None,
+        },
+    ]
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [
+            _w17_consult_fresh_vinegar_reveal_view(ts=1798096200.0),
+            _w17_consult_fresh_vinegar_reveal_view(ts=1798096201.0),
+        ],
+        args={
+            "idol": "葛城リーリヤ【白線】",
+            "plan": "ロジック",
+            "resume_campaign": run_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert out.startswith("reached max_steps=1")
+    assert [t[0] for t in r.taps] == ["フレッシュビネガー"]
+    new_jsons = [p for p in runs_dir.glob("*.json") if p.stem != run_id]
+    assert len(new_jsons) == 1
+    resumed_saved = json.loads(new_jsons[0].read_text(encoding="utf-8"))
+    assert resumed_saved["drinks"] == ["ブーストエキス", "フレッシュビネガー"]
 
 
+def test_consult_shelf_drink_items_not_treated_as_reveal():
+    """Negative safety: normal `相談` shelf drink items (active `終了` or missing catalogued effect text
+    below a drink title) must NEVER be treated as a bonus P-drink acquisition reveal."""
+    guard = produce.ProduceGuard()
 
+    # 1. Normal active `相談` shelf (`終了` is `secondary`, drink name on shelf with price only).
+    v_active_shelf = _w17_consult_fresh_vinegar_reveal_view(include_effects=False, exit_state="secondary")
+    assert produce._standalone_drink_reveal(v_active_shelf, allow_dim_consult=True) is None
 
+    # 2. Even if `終了` is `secondary` AND effect text happens to be present, active `終了` blocks reveal.
+    v_active_exit = _w17_consult_fresh_vinegar_reveal_view(include_effects=True, exit_state="secondary")
+    assert produce._standalone_drink_reveal(v_active_exit, allow_dim_consult=True) is None
 
+    # 3. Even if `終了` is `dim`, missing catalogued effect text below the drink title blocks reveal.
+    v_no_effects = _w17_consult_fresh_vinegar_reveal_view(include_effects=False, exit_state="dim")
+    assert produce._standalone_drink_reveal(v_no_effects, allow_dim_consult=True) is None
+
+    st = produce.ProduceState(
+        run_id="w17-consult-no-effects",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=340,
+        drinks=["ブーストエキス"],
+        campaign_origin="origin-1",
+    )
+    rep = produce.scout_scene(v_no_effects, st, guard=guard)
+    assert rep["screen"] == "consult"
+    assert rep["planned_tap"] is None
+    assert rep["recommendation"] == {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
+    assert st.drinks == ["ブーストエキス"]

@@ -7170,14 +7170,27 @@ def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) 
     return None
 
 
-def _standalone_drink_reveal(v: View) -> tuple[El, str] | None:
+def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tuple[El, str] | None:
     """Detect a standalone P-drink acquisition reveal banner (name + exact rule text) over in-produce dialogue."""
-    if (
-        v.dialog
-        or any(
-            any(word in _clean(e.text) for word in ("使う", "選択", "決定", "キャンセル", "受け取", "交換", "捨てる", "再抽選", "獲得Pポ"))
+    if v.dialog:
+        return None
+    if allow_dim_consult:
+        exit_btn = _consult_exit_button(v)
+        if exit_btn is not None and exit_btn.state not in ("dim", "disabled"):
+            return None
+        if any(
+            any(word in _clean(e.text) for word in ("使う", "選択", "決定", "キャンセル", "受け取", "捨てる", "再抽選", "獲得Pポ"))
+            or (
+                "交換" in _clean(e.text)
+                and "交換済" not in _clean(e.text)
+                and e.state not in ("dim", "disabled")
+            )
             for e in v.elements
-        )
+        ):
+            return None
+    elif any(
+        any(word in _clean(e.text) for word in ("使う", "選択", "決定", "キャンセル", "受け取", "交換", "捨てる", "再抽選", "獲得Pポ"))
+        for e in v.elements
     ):
         return None
     has_produce_hud = any(
@@ -9196,6 +9209,27 @@ def scout_scene(
                     else "awaiting 相談 post-payment overlay"
                 ),
             }
+            return result
+        if (
+            not cs.is_exchange_confirm
+            and not cs.is_exit_confirm
+            and not cs.is_custom_picker
+            and not cs.is_customize_confirm
+            and (drink_reveal := _standalone_drink_reveal(v, allow_dim_consult=True))
+        ):
+            title, name = drink_reveal
+            if state is not None and name not in st.drinks and len(st.drinks) < produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                st.drinks.append(name)
+            result.update(
+                screen="popup_reward",
+                parsed={"drink": name},
+                recommendation={"action": "dismiss_popup", "drink": name},
+                planned_tap={
+                    "label": title.text,
+                    "point": list(title.centre),
+                    "reason": f"dismiss 相談 bonus P-drink reveal ({name})",
+                },
+            )
             return result
         exit_btn = _consult_exit_button(v)
         if (not cs.is_exchange_confirm and not cs.is_exit_confirm and not cs.is_custom_picker
@@ -14520,6 +14554,7 @@ def _is_settled_consult_tap(ev: Mapping[str, Any]) -> bool:
             or "を削除しました" in label
             or "を強化しました" in label
             or "acknowledge confirmed 相談" in reason
+            or (bool(rec.get("drink")) and "相談" in reason)
         )
     if screen == "upgrade_pick" and action in ("cancel_upgrade", "confirm_upgrade"):
         return True
@@ -14635,6 +14670,95 @@ def _verify_mid_consult_hub_resume(
             and last_ev.get("stamina") != state.stamina
         ):
             raise ValueError("last consult event stamina disagrees with checkpoint")
+
+
+def _verify_mid_consult_drink_reveal_resume(
+    first_view: View,
+    later_view: View,
+    state: ProduceState,
+    *,
+    guard: ProduceGuard,
+) -> str | None:
+    """Verify a parked bonus P-drink reveal overlay over dimmed `相談` against checkpoint state and history."""
+    names: list[str] = []
+    for v in (first_view, later_view):
+        info = inspect_produce_screen(v, guard=guard)
+        if info.kind != "consult" or info.danger.dangerous or not info.danger.in_consult_shop or v.dialog:
+            return None
+        reveal = _standalone_drink_reveal(v, allow_dim_consult=True)
+        if reveal is None:
+            return None
+        cs = parse_consult_screen(
+            v,
+            upgrade_count=state.consult_upgrade_count,
+            delete_count=state.consult_delete_count,
+        )
+        if (
+            cs.is_tokubetsu_shido
+            or cs.is_custom_picker
+            or cs.is_exchange_confirm
+            or cs.is_customize_confirm
+            or cs.is_exit_confirm
+        ):
+            return None
+        if cs.p_points is None or cs.p_points != state.p_points:
+            return None
+        ws = parse_week_status(v)
+        if ws.p_points is not None and ws.p_points != state.p_points:
+            return None
+        if state.stamina is not None and state.max_stamina is not None:
+            if ws.stamina != state.stamina or ws.max_stamina != state.max_stamina:
+                return None
+        names.append(reveal[1])
+    if names[0] != names[1]:
+        return None
+    if not state.prior_history:
+        return None
+    last_ev = state.prior_history[-1]
+    if last_ev.get("week") != state.week:
+        return None
+    in_consult = False
+    week_taps: list[tuple[int, Mapping[str, Any]]] = []
+    for idx, ev in enumerate(state.prior_history):
+        if ev.get("week") != state.week:
+            continue
+        if ev.get("resume_shop"):
+            in_consult = True
+        if not ev.get("planned_tap"):
+            continue
+        week_taps.append((idx, ev))
+        rec = ev.get("recommendation") or {}
+        best = rec.get("best") or {}
+        if (
+            ev.get("screen") == "week_schedule"
+            and rec.get("kind") == "confirm_selected"
+            and (ev.get("planned_tap") or {}).get("label") == "相談"
+        ):
+            in_consult = True
+        elif best.get("kind") == "confirm_exit" or ev.get("screen") == "week_schedule":
+            in_consult = False
+    if not week_taps or not in_consult:
+        return None
+    last_tap_idx, last_tap = week_taps[-1]
+    if not _is_settled_consult_tap(last_tap):
+        return None
+    for ev in state.prior_history[last_tap_idx + 1 :]:
+        if (
+            ev.get("week") != state.week
+            or ev.get("planned_tap")
+            or ev.get("screen") not in ("consult", "popup_reward", "unknown")
+        ):
+            return None
+    if last_ev.get("screen") == "consult":
+        if last_ev.get("p_points") is not None and last_ev.get("p_points") != state.p_points:
+            return None
+        if (
+            last_ev.get("stamina") is not None
+            and state.stamina is not None
+            and last_ev.get("stamina") != state.stamina
+        ):
+            return None
+    return names[0]
 
 
 async def _recover_paid_upgrade_pick(
@@ -15228,6 +15352,11 @@ async def produce_play(r: Run) -> str:
                                 state.mark_consult_slot_bought(best.get("slot"))
                             if rec.get("action") in ("cancel_upgrade", "cancel_delete"):
                                 state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+                        state.consult_pending_confirm = None
+                        state.consult_upgrade_request = None
+                        first_view, opening = later, "recovered_shop"
+                    elif _verify_mid_consult_drink_reveal_resume(first_view, later, state, guard=guard) is not None:
+                        _replay_consult_bookkeeping(state)
                         state.consult_pending_confirm = None
                         state.consult_upgrade_request = None
                         first_view, opening = later, "recovered_shop"
