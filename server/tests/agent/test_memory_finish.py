@@ -1083,3 +1083,243 @@ def test_produce_memory_finish_from_parked_ranking_pt_update_returns_home(monkey
     assert run.taps == ["OK"]
 
 
+def _memory_generate_reveal_view(ts: float = 800.0, *, extra: list[El] | None = None) -> View:
+    els = [
+        _el("button", "生成", 0.387, 0.699, 0.2259, 0.1281, state="secondary"),
+        _el("text", "MEMORY", 0.4444, 0.1375, 0.1093, 0.0177),
+        _el("text", "葛城リーリヤ", 0.3444, 0.475, 0.313, 0.0573),
+        _el("text", "■", 0.48, 0.54, 0.04, 0.02),
+    ]
+    if extra:
+        els.extend(extra)
+    return _view(*els, ts=ts)
+
+
+def _memory_a_detail_view(ts: float = 800.0) -> View:
+    return _view(
+        _el("button", "メモリー変換", 0.0, 0.3167, 1.0, 0.0573, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("icon", "再生成", 0.1167, 0.826, 0.1222, 0.0927),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        _el("text", "獲得可能スキルカード", 0.0574, 0.5208, 0.3407, 0.026),
+        _el("text", "輝くキミへ+", 0.2722, 0.5531, 0.2352, 0.0302),
+        _el("text", "アビリティ", 0.0574, 0.7635, 0.1741, 0.0281),
+        _el("text", "あと1回可能", 0.0278, 0.8583, 0.1815, 0.025),
+        ts=ts,
+    )
+
+
+def _reroll_ticket_modal_view(ts: float = 801.0) -> View:
+    return _view(
+        _el("button", "メモリー再生成確認", 0.037, 0.3958, 0.7667, 0.049, state="secondary"),
+        _el("text", "メモリー再生成チケットを消費して再生成しますか？", 0.08, 0.52, 0.84, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "再生成する", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=ts,
+    )
+
+
+def _comparison_view(ts: float = 810.0) -> View:
+    return _view(
+        _el("text", "獲得するメモリーを選択してください", 0.12, 0.10, 0.76, 0.04),
+        _el("button", "再生成前", 0.12, 0.22, 0.30, 0.05, state="secondary"),
+        _el("button", "再生成後", 0.52, 0.22, 0.30, 0.05, state="selected"),
+        _el("button", "決定", 0.33, 0.87, 0.34, 0.06, state="primary"),
+        ts=ts,
+    )
+
+
+def test_memory_generate_reveal_screen_detection_and_safety_guards():
+    """`MEMORY / 生成` reveal screen is recognized when clean and strictly rejected on any danger/spend cue."""
+    clean = _memory_generate_reveal_view()
+    assert memory_finish.is_memory_generate_screen(clean) is True
+
+    for bad_cue in ("ジュエル50消費", "¥480", "メモリー変換", "確認しますか", "AP回復"):
+        unsafe = _memory_generate_reveal_view(extra=[_el("text", bad_cue, 0.10, 0.30, 0.80, 0.04)])
+        assert memory_finish.is_memory_generate_screen(unsafe) is False, f"expected rejection for {bad_cue!r}"
+
+    with_cancel = _memory_generate_reveal_view(
+        extra=[_el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary")]
+    )
+    assert memory_finish.is_memory_generate_screen(with_cancel) is False
+
+    with_dialog = _memory_generate_reveal_view(
+        extra=[_el("dialog", "確認", 0.05, 0.35, 0.90, 0.55)]
+    )
+    assert memory_finish.is_memory_generate_screen(with_dialog) is False
+
+
+def test_post_reroll_transient_detail_waits_for_memory_generate_reveal_and_taps_seisei(monkeypatch):
+    """Regression test for Run #11: after confirming `再生成する` (`メモリー再生成チケット`),
+    a transient Memory A detail frame before `MEMORY / 生成` must NOT fail with
+    `could not find 次へ on generated memory detail (「?」)` — both `run_auto_memory` and
+    `_run_reroll` wait for `MEMORY / 生成`, tap OCR-detected `生成`, and reach comparison."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
+        return v, {"main": v}, {"main": v}, "after"
+
+    monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
+    monkeypatch.setattr(
+        memory_finish,
+        "compare_memories",
+        lambda a, b, **kw: {"pick": "after", "reason": "test pick after"},
+    )
+
+    class _ReplayRun:
+        def __init__(self, views, args):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = args
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, point, why))
+
+    stage_tab = _view(
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="primary"),
+        ts=800.5,
+    )
+    mem_a = _memory_a_detail_view(ts=800.0)
+    mem_a_after_stage = _memory_a_detail_view(ts=801.0)
+    ticket_modal = _reroll_ticket_modal_view(ts=802.0)
+    # Transient old Memory A detail visible right after tapping 再生成する before MEMORY/生成 appears.
+    transient_mem_a = _memory_a_detail_view(ts=803.0)
+    gen_reveal = _memory_generate_reveal_view(ts=804.0)
+    compare = _comparison_view(ts=805.0)
+    confirm_after = _live_memory_confirm_modal(body="再生成後の内容でメモリーを生成します。", ts=806.0)
+    summary = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=807.0,
+    )
+    home = _plain_home_view(ts=808.0)
+
+    # 1. `run_auto_memory(mode="reroll")`: waits past transient Memory A, taps `生成`, finishes to Home.
+    auto_run = _ReplayRun(
+        [mem_a, stage_tab, mem_a_after_stage, ticket_modal, transient_mem_a, gen_reveal, compare, confirm_after, summary, home],
+        {"mode": "auto", "plan": "ロジック"},
+    )
+    res_auto = asyncio.run(memory_finish.run_auto_memory(auto_run, mode="reroll"))
+    assert res_auto["rerolled"] is True
+    assert "finished produce-memory (after); Home verified" in res_auto["summary"]
+    assert [lbl for lbl, _, _ in auto_run.taps] == [
+        "ステージ",
+        "プロデュース",
+        "再生成",
+        "再生成する",
+        "生成",
+        "決定",
+        "生成する",
+        "次へ",
+    ]
+
+    # 2. `produce_memory(mode="reroll")`: waits past transient Memory A, taps `生成`, pauses on comparison.
+    reroll_run = _ReplayRun(
+        [mem_a, stage_tab, mem_a_after_stage, ticket_modal, transient_mem_a, gen_reveal, compare],
+        {"mode": "reroll"},
+    )
+    res_reroll = asyncio.run(memory_finish.produce_memory(reroll_run))
+    assert "paused on 再生成前/再生成後 choice screen" in res_reroll
+    assert [lbl for lbl, _, _ in reroll_run.taps] == [
+        "ステージ",
+        "プロデュース",
+        "再生成",
+        "再生成する",
+        "生成",
+    ]
+
+
+def test_produce_memory_started_from_parked_memory_generate_screen_all_modes(monkeypatch):
+    """Starting `produce_memory` directly from the parked `MEMORY / 生成` reveal screen taps
+    OCR-detected `生成` cleanly in `mode=reroll`, `mode=choose`, and `mode=finish`."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
+        return v, {"main": v}, {"main": v}, "after"
+
+    monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
+    monkeypatch.setattr(
+        memory_finish,
+        "compare_memories",
+        lambda a, b, **kw: {"pick": "after", "reason": "test pick after"},
+    )
+
+    class _ParkedGenRun:
+        def __init__(self, views, args):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = args
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, point, why))
+
+    gen_reveal = _memory_generate_reveal_view(ts=900.0)
+    compare = _comparison_view(ts=901.0)
+    confirm_after = _live_memory_confirm_modal(body="再生成後の内容でメモリーを生成します。", ts=902.0)
+    summary = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=903.0,
+    )
+    home = _plain_home_view(ts=904.0)
+
+    # 1. mode=reroll -> taps 生成 and pauses on comparison screen.
+    r_reroll = _ParkedGenRun([gen_reveal, compare], {"mode": "reroll", "pick": "current"})
+    out_reroll = asyncio.run(memory_finish.produce_memory(r_reroll))
+    assert "paused on 再生成前/再生成後 choice screen" in out_reroll
+    assert [lbl for lbl, _, _ in r_reroll.taps] == ["生成"]
+
+    # 2. mode=choose (pick=after) -> taps 生成, confirms after, finishes to Home.
+    r_choose = _ParkedGenRun([gen_reveal, compare, confirm_after, summary, home], {"mode": "choose", "pick": "after"})
+    out_choose = asyncio.run(memory_finish.produce_memory(r_choose))
+    assert "finished produce-memory (after); Home verified" in out_choose
+    assert [lbl for lbl, _, _ in r_choose.taps] == ["生成", "決定", "生成する", "次へ"]
+
+    # 3. mode=finish -> taps 生成, compares, confirms, finishes to Home.
+    r_finish = _ParkedGenRun([gen_reveal, compare, confirm_after, summary, home], {"mode": "finish"})
+    out_finish = asyncio.run(memory_finish.produce_memory(r_finish))
+    assert "finished produce-memory (after); Home verified" in out_finish
+    assert [lbl for lbl, _, _ in r_finish.taps] == ["生成", "決定", "生成する", "次へ"]
+
+
+

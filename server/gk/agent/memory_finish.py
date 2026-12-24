@@ -264,8 +264,15 @@ def is_photo_save_confirm(v: View) -> bool:
 def is_memory_generate_screen(v: View) -> bool:
     if v.dialog or _is_memory_confirm_modal(v) or _find_cancel_button(v) is not None:
         return False
+    joined = _joined(v)
     comp = _compact(v)
     if any(tok in _strip_card_effect_cost_cues(comp) for tok in _MODAL_CUE_TOKENS):
+        return False
+    if any(tok in comp for tok in _HARD_FORBIDDEN_REROLL_TOKENS):
+        return False
+    if _PRICE_RE.search(joined) or _STANDALONE_STONE_RE.search(comp) or _STANDALONE_AP_RE.search(comp):
+        return False
+    if produce_guard.classify_danger(v).dangerous:
         return False
     gen = _find_generate_control(v)
     return gen is not None and ("メモリー生成" in comp or "MEMORY" in comp.upper() or "メモリー" in comp)
@@ -1060,13 +1067,21 @@ async def _run_reroll(r: Run, photo_index: int) -> str:
     photo_picked = False
     reroll_opened = False
     reroll_confirmed = False
+    reroll_confirm_wait_streak = 0
+    post_reroll_gen_tapped = False
+    reroll_detail_wait_streak = 0
     cost_observed = ""
     gen_attempts = 0
     wait_streak = 0
     modal_wait_streak = 0
+    pending_view: View | None = None
 
     for _ in range(90):
-        v = await r.scene(what="post-produce memory flow")
+        if pending_view is not None:
+            v = pending_view
+            pending_view = None
+        else:
+            v = await r.scene(what="post-produce memory flow")
         if _is_loading_or_waiting(v):
             wait_streak += 1
             if wait_streak > 45:
@@ -1087,6 +1102,14 @@ async def _run_reroll(r: Run, photo_index: int) -> str:
         # Check reroll confirmation modal BEFORE generic danger abort because valid マニー cost
         # triggers `premium_shop:マニー` in Rust classify_danger while still safe for 再生成.
         if _is_reroll_confirm_modal(v):
+            if reroll_confirmed:
+                reroll_confirm_wait_streak += 1
+                if reroll_confirm_wait_streak >= 8:
+                    raise Failed("再生成 confirmation modal persisted after confirm")
+                await r.step(f"waiting for confirmed 再生成 modal to dismiss ({reroll_confirm_wait_streak}/8)")
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
             await _dump_scene_and_frame(r, v, "reroll_confirm")
             allowed, cost_txt, reason = assess_reroll_confirm_safety(v)
             if not allowed:
@@ -1103,6 +1126,10 @@ async def _run_reroll(r: Run, photo_index: int) -> str:
             assert confirm_btn is not None
             await r.step(f"verified 再生成 modal safe: cost={cost_observed!r} ({reason})")
             reroll_confirmed = True
+            reroll_confirm_wait_streak = 0
+            post_reroll_gen_tapped = False
+            reroll_detail_wait_streak = 0
+            gen_attempts = 0
             await r.tap(confirm_btn, f"confirm guarded 再生成 ({cost_observed})")
             continue
 
@@ -1155,18 +1182,30 @@ async def _run_reroll(r: Run, photo_index: int) -> str:
             pt = retry_pt if gen_attempts > 0 and retry_pt != primary_pt else primary_pt
             hold = MEMORY_GENERATE_RETRY_HOLD_S if gen_attempts > 0 else MEMORY_GENERATE_TAP_HOLD_S
             gen_attempts += 1
+            if reroll_confirmed:
+                post_reroll_gen_tapped = True
+                reroll_detail_wait_streak = 0
             await _guarded_tap(r, v, gen_el, "generate produce memory", point=pt, hold=hold)
             await asyncio.sleep(0.8)
             continue
 
         if is_generated_memory_detail(v):
+            if reroll_confirmed and not post_reroll_gen_tapped and reroll_detail_wait_streak < 12:
+                reroll_detail_wait_streak += 1
+                await r.step(f"waiting for post-再生成 MEMORY/生成 screen ({reroll_detail_wait_streak}/12)")
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
             rem = _reroll_remaining_count(v)
             reroll_btn = _find_reroll_button(v)
             if reroll_confirmed or reroll_btn is None or reroll_btn.state == "dim" or rem == 0:
                 if not reroll_confirmed:
                     await _capture_memory_bundle(r, v, "memory_a")
                     raise Failed("cannot reroll memory: 再生成 button unavailable or 0 remaining")
-                await _capture_memory_bundle(r, v, "memory_b")
+                v = await _capture_memory_bundle(r, v, "memory_b")
+                if not is_generated_memory_detail(v):
+                    pending_view = v
+                    continue
                 return f"captured Memory B after 再生成 (no comparison screen; cost={cost_observed or 'free'})"
 
             if not reroll_opened:
@@ -2224,6 +2263,8 @@ async def run_auto_memory(
     left_memory_detail = False
     pending_view: View | None = initial_view
     reroll_confirm_wait_streak = 0
+    post_reroll_gen_tapped = False
+    reroll_detail_wait_streak = 0
     last_tap_target: tuple[str, str, float, float] | None = None
     last_tap_screen: tuple[tuple[str, str, float, float], ...] | None = None
     same_target_streak = 0
@@ -2363,6 +2404,9 @@ async def run_auto_memory(
             await r.step(f"verified 再生成 modal safe: cost={cost_observed!r} ({reason})")
             reroll_confirmed = True
             reroll_confirm_wait_streak = 0
+            post_reroll_gen_tapped = False
+            reroll_detail_wait_streak = 0
+            gen_attempts = 0
             await r.tap(confirm_btn, f"confirm guarded 再生成 ({cost_observed})")
             continue
 
@@ -2517,6 +2561,10 @@ async def run_auto_memory(
             pt = retry_pt if gen_attempts > 0 and retry_pt != primary_pt else primary_pt
             hold = MEMORY_GENERATE_RETRY_HOLD_S if gen_attempts > 0 else MEMORY_GENERATE_TAP_HOLD_S
             gen_attempts += 1
+            if reroll_confirmed:
+                post_reroll_gen_tapped = True
+                reroll_detail_wait_streak = 0
+                bundle_b.clear()
             await _tap(v, gen_el, "generate produce memory", point=pt, hold=hold)
             await asyncio.sleep(0.6)
             continue
@@ -2524,6 +2572,12 @@ async def run_auto_memory(
         if is_generated_memory_detail(v):
             wait_streak = 0
             memory_generated = True
+            if reroll_confirmed and not post_reroll_gen_tapped and reroll_detail_wait_streak < 12:
+                reroll_detail_wait_streak += 1
+                await r.step(f"waiting for post-再生成 MEMORY/生成 screen ({reroll_detail_wait_streak}/12)")
+                r.tapped_at = v.ts
+                await asyncio.sleep(0.5)
+                continue
             rem = _reroll_remaining_count(v)
             reroll_btn = _find_reroll_button(v)
             can_reroll = (
@@ -2542,6 +2596,9 @@ async def run_auto_memory(
                     v = await _capture_memory_bundle(r, v, "memory_a", guard=guard, bundle_out=bundle_a)
                 elif reroll_confirmed and not bundle_b:
                     v = await _capture_memory_bundle(r, v, "memory_b", guard=guard, bundle_out=bundle_b)
+                if not is_generated_memory_detail(v):
+                    pending_view = v
+                    continue
                 chosen_pick = "after" if reroll_confirmed else "before"
                 next_btn = await _next_button(r, v)
                 if next_btn is None:
@@ -2651,6 +2708,11 @@ async def run_auto_memory(
 
 async def _run_choose(r: Run, pick: str) -> str:
     from gk.agent.actions import Failed
+    from gk.agent.produce import (
+        MEMORY_GENERATE_RETRY_HOLD_S,
+        MEMORY_GENERATE_TAP_HOLD_S,
+        _memory_generate_tap_points,
+    )
 
     chosen_tab_tapped = False
     carousel_known_side: str | None = None
@@ -2658,6 +2720,7 @@ async def _run_choose(r: Run, pick: str) -> str:
     memory_confirm_tapped = False
     memory_confirm_wait_streak = 0
     left_memory_detail = False
+    gen_attempts = 0
     auto_comparison: dict[str, Any] | None = None
     bundle_a: dict[str, dict[str, Any]] = {}
     bundle_b: dict[str, dict[str, Any]] = {}
@@ -2804,6 +2867,17 @@ async def _run_choose(r: Run, pick: str) -> str:
                 memory_confirm_wait_streak = 0
                 continue
             raise Failed(f"could not find confirm/次へ button for {target_text} on comparison screen")
+
+        if is_memory_generate_screen(v):
+            gen_el = _find_generate_control(v)
+            assert gen_el is not None
+            primary_pt, retry_pt = _memory_generate_tap_points(gen_el)
+            pt = retry_pt if gen_attempts > 0 and retry_pt != primary_pt else primary_pt
+            hold = MEMORY_GENERATE_RETRY_HOLD_S if gen_attempts > 0 else MEMORY_GENERATE_TAP_HOLD_S
+            gen_attempts += 1
+            await _guarded_tap(r, v, gen_el, "generate produce memory", point=pt, hold=hold)
+            await asyncio.sleep(0.6)
+            continue
 
         if is_generated_memory_detail(v):
             if pick == "before" and not confirmed_choice:
