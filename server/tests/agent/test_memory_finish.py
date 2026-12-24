@@ -1322,4 +1322,65 @@ def test_produce_memory_started_from_parked_memory_generate_screen_all_modes(mon
     assert [lbl for lbl, _, _ in r_finish.taps] == ["生成", "決定", "生成する", "次へ"]
 
 
+def test_memory_confirm_modal_scrubs_dimmed_card_cost_ocr_variants_and_blocks_real_spend():
+    """Regression test for live `メモリー確定確認` with dimmed background `オトメゴコロ+`
+    (`やる気消費3`, OCR'd as `や消費3`) and other battle card-cost cues, while preserving
+    strict fail-closed blocks on real spend cues."""
+    # Exact live OCR payload that tripped `spend/cost cue (消費)`.
+    live_otomegokoro_modal = _view(
+        _el("text", "ロリックの", 0.05, 0.40, 0.18, 0.03),
+        _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+        _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        _el("text", "得モ択てい", 0.10, 0.44, 0.25, 0.03),
+        _el("text", "中国記種/次オーアィンコン隆に国牌", 0.10, 0.47, 0.75, 0.03),
+        _el("text", "オトメゴコロ+", 0.27, 0.50, 0.30, 0.03),
+        _el("text", "や消費3", 0.33, 0.53, 0.18, 0.03),
+        _el("text", "ス丰ルカ一ド使用数通加+1", 0.30, 0.56, 0.45, 0.03),
+        _el("text", "好印象が10以上の通合、 好0拿 ピルレスン地 元+2 期上舞+15", 0.10, 0.59, 0.80, 0.03),
+        _el("text", "再生成1回目の内容でメモリーを生成します。 よろしいで", 0.10, 0.74, 0.80, 0.04),
+        ts=1000.0,
+    )
+    safe, btn, reason = memory_finish._assess_memory_confirm_safety(live_otomegokoro_modal, pick="after")
+    assert safe is True, reason
+    assert btn is not None
+    assert btn.text == "生成する"
+
+    # Additional battle card-cost cues on dimmed background cards are allowed.
+    for card_cost in ("や消費3", "やる気消費3", "集中消費2", "好調消費2", "固定体力消費3", "消費体カ減少1ターン"):
+        modal = _view(
+            _el("text", "オトメゴコロ+", 0.27, 0.50, 0.30, 0.03),
+            _el("text", card_cost, 0.33, 0.53, 0.25, 0.03),
+            _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+            _el("text", "再生成1回目の内容でメモリーを生成します。よろしいですか？", 0.10, 0.74, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=1001.0,
+        )
+        ok, ok_btn, ok_reason = memory_finish._assess_memory_confirm_safety(modal, pick="after")
+        assert ok is True, f"expected {card_cost!r} to be allowed, got: {ok_reason}"
+        assert ok_btn is not None and ok_btn.text == "生成する"
+
+    # Real spend cues remain strictly blocked even alongside a valid card-cost cue.
+    for bad_cue in (
+        "ジュエルを消費して再生成1回目の内容でメモリーを生成します。",
+        "チケット消費で再生成1回目の内容でメモリーを生成します。",
+        "消費して再生成1回目の内容でメモリーを生成します。",
+        "石消費して再生成1回目の内容でメモリーを生成します。",
+    ):
+        unsafe = _view(
+            _el("text", "オトメゴコロ+", 0.27, 0.50, 0.30, 0.03),
+            _el("text", "や消費3", 0.33, 0.53, 0.18, 0.03),
+            _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+            _el("text", bad_cue, 0.10, 0.74, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=1002.0,
+        )
+        ok, ok_btn, _ = memory_finish._assess_memory_confirm_safety(unsafe, pick="after")
+        assert ok is False, f"expected {bad_cue!r} to be blocked"
+        assert ok_btn is None
+
+
+
 
