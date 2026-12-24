@@ -19441,6 +19441,73 @@ def test_w1_class_restart_card_reveal_dismisses_without_double_add():
     assert st_passive.deck.count("リスタート") == 1
 
 
+def test_consult_confirm_exit_arms_post_action_transition_for_support_trigger_animation(
+    tmp_path: Path, monkeypatch
+):
+    """Live Run #11 W8->W9 step 361 regression: confirming exit from `相談`/`特別指導`
+    (`confirm_exit` / `決定`) must arm `post_action_transition = True` so ~3.5s buttonless
+    support/P-item trigger animations (`水も滴る王子様` / `盛り上げ上手`) wait cleanly in the
+    `post-action transition` grace window instead of stopping at `unknown screen (4/4)`, while
+    prolonged unknown screens (>= 8.0s) still stop safely."""
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+
+    confirm_exit_v = _view(
+        _el("text", "相談終了確認", 0.35, 0.28, 0.30, 0.04),
+        _el("text", "相談を終了してもよろしいですか？", 0.15, 0.42, 0.70, 0.04),
+        _el("button", "キャンセル", 0.08, 0.88, 0.38, 0.06, state="secondary"),
+        _el("button", "決定", 0.54, 0.88, 0.38, 0.06, state="primary"),
+        ts=1798092451.7,
+    )
+    assert produce.classify_produce_screen(confirm_exit_v) == "consult"
+
+    trigger_frames = [
+        _view(_el("text", "水も滴る王子様", 0.25, 0.48, 0.50, 0.04), ts=1798092454.8),
+        _view(_el("text", "水も滴る王子様", 0.25, 0.48, 0.50, 0.04), ts=1798092455.6),
+        _view(_el("text", "盛り上げ上手", 0.28, 0.48, 0.44, 0.04), ts=1798092456.4),
+        _view(_el("text", "盛り上げ上手", 0.28, 0.48, 0.44, 0.04), ts=1798092457.1),
+        _view(_el("text", "盛り上げ上手", 0.28, 0.48, 0.44, 0.04), ts=1798092457.9),
+    ]
+    w9_schedule_v = _view(
+        _el("text", "中間まで 1週", 0.05, 0.03, 0.22, 0.04),
+        _el("text", "45/45", 0.42, 0.05, 0.14, 0.03),
+        _el("text", "360", 0.52, 0.08, 0.10, 0.03),
+        _el("text", "241", 0.14, 0.62, 0.10, 0.03),
+        _el("text", "706", 0.45, 0.62, 0.10, 0.03),
+        _el("text", "930", 0.77, 0.62, 0.10, 0.03),
+        _el("text", "行動を選択してください", 0.28, 0.70, 0.44, 0.03),
+        _el("button", "特別指導", 0.36, 0.78, 0.28, 0.10, state="primary"),
+        ts=1798092458.6,
+    )
+    assert produce.classify_produce_screen(w9_schedule_v) == "week_schedule"
+
+    r_ok = FakeProduceRun(
+        [confirm_exit_v, *trigger_frames, w9_schedule_v],
+        args={"dry_run": "0", "max_steps": "7"},
+        data_dir=tmp_path / "consult_exit_ok",
+    )
+    summary = asyncio.run(produce.produce_play(r_ok))
+    assert summary.startswith("reached max_steps=7"), summary
+    assert [t[0] for t in r_ok.taps] == ["決定", "特別指導"]
+    saved = json.loads(next((tmp_path / "consult_exit_ok" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved["history"][1:6]] == ["post-action transition"] * 5
+    assert saved["history"][6]["screen"] == "week_schedule"
+
+    # Prolonged post-confirm_exit unknown animation (>= 8.0s) still stops safely.
+    prolonged = [
+        _view(_el("text", "盛り上げ上手", 0.28, 0.48, 0.44, 0.04), ts=1798092500.0 + i * 3.0)
+        for i in range(5)
+    ]
+    r_stop = FakeProduceRun(
+        [confirm_exit_v, *prolonged],
+        args={"dry_run": "0", "max_steps": "10"},
+        data_dir=tmp_path / "consult_exit_stop",
+    )
+    summary_stop = asyncio.run(produce.produce_play(r_stop))
+    assert "stopped safely on unknown screen" in summary_stop
+
+
+
 
 
 

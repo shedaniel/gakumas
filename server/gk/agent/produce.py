@@ -16605,6 +16605,7 @@ async def produce_play(r: Run) -> str:
                         settle_s = max(settle_s, BENIGN_REPEAT_SETTLE_S)
                     _apply_post_tap_settle(r, settle_s)
                     rec = report["recommendation"] or {}
+                    rec_best = rec.get("best") if isinstance(rec.get("best"), dict) else {}
                     if screen == "event_choice" and (
                         rec.get("action") == "skip"
                         or _is_skip_control_text(str(planned.get("label") or ""))
@@ -16612,8 +16613,17 @@ async def produce_play(r: Run) -> str:
                         post_skip_transition = True
                     elif (
                         screen in ("popup_reward", "card_pick", "drink_pick", "upgrade_pick", "delete_pick", "event_choice")
-                        or (screen == "consult" and rec.get("action") == "exit")
-                        or (screen == "setup_modal" and rec.get("modal") in ("休み確認", "相談終了"))
+                        or (
+                            screen == "consult"
+                            and (
+                                rec.get("action") == "exit"
+                                or rec_best.get("kind") in ("exit", "confirm_exit")
+                            )
+                        )
+                        or (
+                            screen == "setup_modal"
+                            and rec.get("modal") in ("休み確認", "相談終了", "相談終了確認", "特別指導終了", "特別指導終了確認")
+                        )
                     ):
                         post_action_transition = True
                     if screen == "popup_reward" and rec.get("action") == "start_victory_live":
