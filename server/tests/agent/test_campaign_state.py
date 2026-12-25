@@ -1210,3 +1210,158 @@ def test_restore_repairs_battle_reconciled_receipt_copies_and_keeps_delete_guard
         terminal.custom_slots(resumed_unp)
 
 
+def test_restore_allows_parked_failed_exit_modal_post_produce(tmp_path):
+    """Run #13 W18: stopped post_produce=True parked on 再挑戦確認 after exam_ranking keep_final restores cleanly."""
+    ume_id = "20261225-165024-初-legend-花海佑芽_The_Rolling_Riceball_"
+    saved = p.ProduceState(
+        ume_id,
+        scenario="初",
+        difficulty="legend",
+        idol="花海佑芽【The Rolling Riceball】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        post_produce=True,
+        week=18,
+        total_weeks=18,
+        stamina=28,
+        max_stamina=44,
+        p_points=360,
+        stats={"vo": 970, "da": 1305, "vi": 1156},
+        deck=["距離感の基本+", "元気な挨拶+", "本番前夜+"],
+        items=["転がり続ける元気の源"],
+        drinks=[],
+        last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+        campaign_origin=ume_id,
+        history=[
+            {
+                "step": 1,
+                "screen": "exam_ranking",
+                "recommendation": {"action": "keep_final"},
+                "planned_tap": {"label": "次へ"},
+                "final_retry": {
+                    "observed": {
+                        "score": None,
+                        "rank": 4,
+                        "rivals": [393372, 253706, 139967, 123518, 119328],
+                        "pre_final_stats": [970, 1305, 1156],
+                    }
+                },
+            },
+            {
+                "step": 2,
+                "screen": "exam_ranking",
+                "recommendation": {"action": "wait_exam_transition"},
+                "planned_tap": None,
+            },
+            {
+                "step": 3,
+                "screen": "setup_modal",
+                "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+                "planned_tap": None,
+            },
+            {
+                "step": 4,
+                "screen": "setup_modal",
+                "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    p.save_run(tmp_path, saved)
+
+    target = p.ProduceState(
+        "resumed-ume",
+        scenario="初",
+        difficulty="legend",
+        idol="花海佑芽【The Rolling Riceball】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    assert cs.restore(tmp_path, target, expected_id=ume_id) == ume_id
+    assert target.campaign_parent == ume_id
+    assert target.campaign_origin == ume_id
+    assert target.week == 18
+    assert target.post_produce is False
+    assert target.final_retries_used == 0
+
+
+@pytest.mark.parametrize("case,overrides", [
+    ("completed_done", {"status": "done"}),
+    ("memory_generated", {"memory_generated": True}),
+    ("final_rank_recorded", {"final_rank": "S"}),
+    ("final_score_recorded", {"final_score": 15000}),
+    ("retry_already_used", {"final_retries_used": 1}),
+    ("passing_rank_keep_final", {
+        "history": [
+            {
+                "step": 1,
+                "screen": "exam_ranking",
+                "recommendation": {"action": "keep_final"},
+                "planned_tap": {"label": "次へ"},
+                "final_retry": {"observed": {"score": 250000, "rank": 1}},
+            },
+            {
+                "step": 2,
+                "screen": "setup_modal",
+                "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+                "planned_tap": None,
+            },
+        ],
+    }),
+    ("wrong_modal", {
+        "history": [
+            {"step": 1, "screen": "exam_ranking", "recommendation": {"action": "keep_final"}, "planned_tap": {"label": "次へ"}},
+            {"step": 2, "screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "終了確認"}, "planned_tap": None},
+        ],
+    }),
+    ("tapped_on_modal", {
+        "history": [
+            {"step": 1, "screen": "exam_ranking", "recommendation": {"action": "keep_final"}, "planned_tap": {"label": "次へ"}},
+            {"step": 2, "screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}, "planned_tap": {"label": "終了"}},
+        ],
+    }),
+    ("post_exam_result_screen", {
+        "history": [
+            {"step": 1, "screen": "exam_ranking", "recommendation": {"action": "keep_final"}, "planned_tap": {"label": "次へ"}},
+            {"step": 2, "screen": "result", "recommendation": {"action": "finish"}, "planned_tap": None},
+            {"step": 3, "screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}, "planned_tap": None},
+        ],
+    }),
+    ("no_prior_exam_ranking", {
+        "history": [
+            {"step": 1, "screen": "week_schedule", "recommendation": {"kind": "rest"}, "planned_tap": None},
+            {"step": 2, "screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}, "planned_tap": None},
+        ],
+    }),
+])
+def test_restore_rejects_completed_or_non_failed_exit_post_produce(tmp_path, case, overrides):
+    base = checkpoint(tmp_path, status="stopped", post_produce=True)
+    payload = {
+        **base.to_dict(),
+        "last_battle_spec": {"kind": "final", "week": 18},
+        "history": [
+            {
+                "step": 1,
+                "screen": "exam_ranking",
+                "recommendation": {"action": "keep_final"},
+                "planned_tap": {"label": "次へ"},
+                "final_retry": {"observed": {"score": None, "rank": 6}},
+            },
+            {
+                "step": 2,
+                "screen": "setup_modal",
+                "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+                "planned_tap": None,
+            },
+        ],
+        **overrides,
+    }
+    (tmp_path / "produce/runs/first.json").write_text(json.dumps(payload))
+    target = state(f"reject-{case}")
+    initial = target.to_dict()
+    with pytest.raises(ValueError, match="wrong or completed Produce campaign"):
+        cs.restore(tmp_path, target, expected_id="first")
+    assert target.to_dict() == initial
+
+

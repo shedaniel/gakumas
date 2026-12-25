@@ -504,6 +504,8 @@ def recover_failed_exit_context(root, state):
             if terminal.get("result") != "不合格" or terminal.get("rivals") != prior_obs["rivals"]:
                 continue
             if tmp.retry_context and not tmp.retry_context.get("restriction"):
+                if not state.last_battle_spec and saved.get("last_battle_spec"):
+                    state.last_battle_spec = saved["last_battle_spec"]
                 return tmp.retry_context, prior_obs
         except (KeyError, ValueError, TypeError, OSError):
             continue

@@ -95,9 +95,53 @@ def _confirmed_return(row):
                     and (e.get("payment") or {}).get("currency")=="free" for e in row.get("guard_audit", [])))
 
 
+def _pending_failed_exit_modal(row):
+    """A failed final exam that tapped 次へ (keep_final) and parked on the 再挑戦確認 exit-warning modal."""
+    if (row.get("status") != "stopped" or not row.get("post_produce")
+            or int(row.get("final_retries_used") or 0) != 0
+            or any(row.get(k) for k in ("memory_generated", "final_rank", "final_score"))):
+        return False
+    spec = row.get("last_battle_spec") or {}
+    if spec and spec.get("kind") != "final":
+        return False
+    history = row.get("history") or []
+    if len(history) < 2:
+        return False
+    last = history[-1]
+    last_modal = str((last.get("recommendation") or {}).get("modal") or "")
+    if last.get("screen") != "setup_modal" or last.get("planned_tap") or "再挑戦確認" not in last_modal:
+        return False
+    exam_idx = None
+    for i in range(len(history) - 2, -1, -1):
+        ev = history[i]
+        if ev.get("screen") != "exam_ranking":
+            continue
+        rec = ev.get("recommendation") or {}
+        obs = (ev.get("final_retry") or {}).get("observed") or {}
+        rank = obs.get("rank")
+        if isinstance(rank, int) and rank <= 3:
+            return False
+        if (rec.get("action") == "keep_final"
+                or (isinstance(rank, int) and rank >= 4)
+                or obs.get("result") == "不合格"
+                or rec.get("result") == "不合格"):
+            exam_idx = i
+            break
+    if exam_idx is None:
+        return False
+    tail = history[exam_idx + 1:]
+    return bool(
+        tail
+        and all(h.get("screen") in ("exam_ranking", "setup_modal") and not h.get("planned_tap") for h in tail)
+        and all("再挑戦確認" in str((h.get("recommendation") or {}).get("modal") or "")
+                for h in tail if h.get("screen") == "setup_modal")
+    )
+
+
 def _ongoing(row):
     return (row.get("status") in {"running", "stopped", "failed", "guard_blocked", "max_steps"}
-            and (not row.get("post_produce") or _pending_free_review(row) or _confirmed_return(row))
+            and (not row.get("post_produce") or _pending_free_review(row) or _confirmed_return(row)
+                 or _pending_failed_exit_modal(row))
             and not any(row.get(k) for k in ("memory_generated", "final_rank", "final_score"))
             and not any(h.get("screen") == "result" for h in row.get("history", [])))
 
