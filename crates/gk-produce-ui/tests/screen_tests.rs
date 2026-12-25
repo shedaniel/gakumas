@@ -3090,6 +3090,100 @@ fn class_card_receipt_accepts_text_and_secondary_button_banners() {
 }
 
 #[test]
+fn class_card_receipt_accepts_empty_tile_text_when_centered_titles_agree() {
+    let cat = ScreenCatalog::from_names(
+        &[
+            "思い出し笑い".to_string(),
+            "思い出し笑い+".to_string(),
+            "深呼吸".to_string(),
+            "深呼吸+".to_string(),
+        ],
+        &[],
+        &[],
+    );
+    let opts = InspectOptions::default();
+
+    // Run #13 W2 `授業` card receipt (`/tmp/run13_ume_resumed_scene.json`):
+    // OCR label `"思い出し笑い+"` sits just below the card tile bottom, leaving `tile.text == ""`,
+    // while both centered titles below the tile agree on `"思い出し笑い+"`.
+    let mut empty_card_tile = el("tile", "", 0.3593, 0.4333, 0.2815, 0.1771);
+    empty_card_tile.tile_class = "card".to_string();
+
+    let run13_w2 = vec![
+        el_state("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state(
+            "button",
+            "審查基准 300",
+            0.7333,
+            0.0292,
+            0.2222,
+            0.0917,
+            "secondary",
+        ),
+        el_state(
+            "button",
+            "思い出し笑い+",
+            0.1056,
+            0.6594,
+            0.7889,
+            0.0448,
+            "secondary",
+        ),
+        el("text", "34/44", 0.4444, 0.051, 0.1556, 0.0281),
+        el("text", "230", 0.5093, 0.0823, 0.1037, 0.0312),
+        el("text", "【高難易度】", 0.2389, 0.3406, 0.1222, 0.0208),
+        el("text", "授業終了時、", 0.2259, 0.3583, 0.1278, 0.0208),
+        el("text", "思い出し笑い+", 0.3963, 0.6115, 0.2074, 0.024),
+        el("text", "好印象+4", 0.2444, 0.7115, 0.1593, 0.0281),
+        el("text", "好印象が3以上の場合、", 0.2444, 0.7406, 0.35, 0.0271),
+        el("text", "?", 0.6056, 0.7344, 0.0685, 0.0375),
+        el("text", "やる気+3", 0.6667, 0.7406, 0.1593, 0.0281),
+        el("text", "見つかるといいですね』", 0.1056, 0.7937, 0.4074, 0.024),
+        el("text", "ß", 0.7407, 0.9177, 0.0704, 0.0354),
+        el("badge", "", 0.6056, 0.5573, 0.0222, 0.0125),
+        empty_card_tile,
+    ];
+
+    let info = inspect_produce_screen(&run13_w2, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "class_card_receipt"));
+    assert_eq!(info.acquired_card.as_deref(), Some("思い出し笑い+"));
+
+    // Negative: non-empty `tile.text` mismatching `upper`/`lower` stays fail-closed.
+    let mut mismatch_tile = run13_w2.clone();
+    mismatch_tile[15].text = "深呼吸".to_string();
+    let info_mismatch_tile = inspect_produce_screen(&mismatch_tile, &cat, opts);
+    assert_eq!(info_mismatch_tile.kind, ScreenKind::PopupReward);
+    assert!(info_mismatch_tile
+        .cues
+        .iter()
+        .any(|c| c == "class_card_receipt"));
+    assert_eq!(info_mismatch_tile.acquired_card, None);
+
+    // Negative: empty `tile.text` with disagreeing `upper` vs `lower` stays fail-closed.
+    let mut disagree_titles = run13_w2.clone();
+    disagree_titles[7].text = "思い出し笑い".to_string();
+    let info_disagree = inspect_produce_screen(&disagree_titles, &cat, opts);
+    assert_eq!(info_disagree.kind, ScreenKind::PopupReward);
+    assert!(info_disagree
+        .cues
+        .iter()
+        .any(|c| c == "class_card_receipt"));
+    assert_eq!(info_disagree.acquired_card, None);
+
+    // Negative: empty `tile.text` with one centered title missing stays fail-closed.
+    let mut missing_lower = run13_w2;
+    missing_lower.remove(2);
+    let info_missing = inspect_produce_screen(&missing_lower, &cat, opts);
+    assert_eq!(info_missing.kind, ScreenKind::PopupReward);
+    assert!(info_missing
+        .cues
+        .iter()
+        .any(|c| c == "class_card_receipt"));
+    assert_eq!(info_missing.acquired_card, None);
+}
+
+#[test]
 fn home_hif_banner_classifies_as_lobby_not_scenario_select() {
     let cat = ScreenCatalog::default();
     let opts = InspectOptions::default();

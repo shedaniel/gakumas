@@ -5633,10 +5633,11 @@ pub fn inspect_produce_screen(
                 );
                 if let [upper, lower] = titles.as_slice() {
                     let name = clean_text(&lower.text);
-                    if !tile.text.is_empty()
+                    let tile_matches =
+                        tile.text.is_empty() || base_card_name(&name) == clean_text(&tile.text);
+                    if tile_matches
                         && clean_text(&upper.text) == name
                         && upper.centre()[1] < lower.centre()[1]
-                        && base_card_name(&name) == clean_text(&tile.text)
                     {
                         info.acquired_card = Some(name);
                     }
