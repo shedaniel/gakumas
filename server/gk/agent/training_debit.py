@@ -440,6 +440,25 @@ def receipt_lines(view):
             )
             edits[id(first)] = [replace(first, kind="text", text=target, box=trimmed_box)]
             continue
+        if (stripped := training.strip_leading_stat_icon(joined)) != joined:
+            target = (
+                stripped
+                if stripped in effects
+                else (
+                    cand
+                    if (cand := ocr_norm.match_canonical(stripped, effects))
+                    and supply.effect_matches(stripped, cand)
+                    else None
+                )
+            )
+            if target is not None:
+                trimmed_box = (
+                    training.trim_tall_icon_box(first, normal_rows, typ_h)
+                    if first.kind == "icon"
+                    else first.box
+                )
+                edits[id(first)] = [replace(first, kind="text", text=target, box=trimmed_box)]
+                continue
         # Drop a tiny 1-char OCR misread of an inline stat pictogram
         # (e.g. 'の' or '6' from the thumbs-up diamond) sitting directly left of a
         # catalogued effect line (or the start of a wrapped catalogued effect line)

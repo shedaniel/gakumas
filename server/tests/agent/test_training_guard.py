@@ -974,3 +974,64 @@ def test_wrapped_inline_icon_cjk_wrap_tail_button_receipt_and_guard(monkeypatch)
         st_bad.training_execution = (bad_view.ts, execute.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             produce_guard.ProduceGuard().check_training(bad_view, "実行する", reason, execute.centre, st_bad, DATA)
+
+
+def test_preview_matches_strips_single_merged_leading_stat_icon():
+    """Wave 48D: strip a single merged leading non-numeric stat-icon OCR glyph
+    (e.g. Run #13 W9 `今やる気+5` on 本番前夜+ やる気+ Lv1 preview) while keeping
+    wrong values, wrong stat types, digits/signs, currency P, semantic prefixes,
+    and multi-char prefixes strictly fail-closed."""
+    from gk.agent import training
+
+    # Exact bottom preview card elements from Run #13 W9 (/tmp/run13_ume_w2_scene.json).
+    base_elements = [
+        {"kind": "tile", "box": [0.05, 0.3667, 0.2037, 0.1146], "class": "card", "text": "本番前夜"},
+        {"kind": "text", "box": [0.2648, 0.3625, 0.1907, 0.0281], "text": "本番前夜+"},
+        {"kind": "text", "box": [0.2667, 0.399, 0.4037, 0.0271], "text": "レッスン開始時手札に入る"},
+        {"kind": "text", "box": [0.3889, 0.426, 0.1648, 0.0302], "text": "好印象+5"},
+        {"kind": "text", "box": [0.337, 0.4552, 0.2148, 0.0271], "text": "今やる気+5"},
+        {"kind": "text", "box": [0.2685, 0.4844, 0.2278, 0.026], "text": "レッスン中1回"},
+    ]
+    expected = ["レッスン開始時手札に入る", "好印象+5", "やる気+5"]
+
+    def matches(effect_text: str, exp: list[str] = expected) -> bool:
+        els = [
+            {**e, "text": effect_text} if e["text"] == "今やる気+5" else e
+            for e in base_elements
+        ]
+        view = produce._as_view({"ts": 1798206704.84, "elements": els})
+        return training._preview_matches(view, view.all("tile")[0], "本番前夜+", exp, 0.5917)
+
+    # Positive: Run #13 W9 exact merged stat-icon glyph, plus other stat-icon tokens & arrow prefix.
+    assert matches("今やる気+5")
+    assert matches("←今やる気+5")
+    assert training.strip_leading_stat_icon("今やる気+5") == "やる気+5"
+    assert training.strip_leading_stat_icon("今好印象+5") == "好印象+5"
+    assert training.strip_leading_stat_icon("今パラメータ+10") == "パラメータ+10"
+    assert training.strip_leading_stat_icon("今消費体力減少2ターン") == "消費体力減少2ターン"
+
+    # Negative fail-closed: wrong value, wrong effect type, multi-char prefix, digits/signs, currency P, trailing garbage.
+    for bad in (
+        "今やる気+4",
+        "今好印象+5",
+        "今日やる気+5",
+        "1やる気+5",
+        "+やる気+5",
+        "-やる気+5",
+        "Pやる気+5",
+        "今やる気+5余",
+    ):
+        assert not matches(bad), f"expected fail-closed rejection for {bad!r}"
+
+    # Semantic compound prefixes (絶好調, 非全力, 非温存) must never be stripped.
+    assert training.strip_leading_stat_icon("絶好調3ターン") == "絶好調3ターン"
+    assert training.strip_leading_stat_icon("非全力状態の場合、全力値+2") == "非全力状態の場合、全力値+2"
+    assert training.strip_leading_stat_icon("非温存状態の場合、スキルカード使用数追加+1") == "非温存状態の場合、スキルカード使用数追加+1"
+    assert not matches("絶好調3ターン", ["レッスン開始時手札に入る", "好印象+5", "好調3ターン"])
+
+    # Shared helper also cleans merged single-glyph leading stat icon in receipt_lines.
+    if (DATA / "master/customs.json").is_file():
+        receipt_view = produce._as_view({"ts": 1798206705.0, "elements": base_elements})
+        cleaned = training_debit.receipt_lines(receipt_view)
+        assert any(e.text == "やる気+5" for e in cleaned.elements)
+        assert not any(e.text == "今やる気+5" for e in cleaned.elements)

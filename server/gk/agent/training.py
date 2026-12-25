@@ -620,6 +620,59 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
 
 _PREVIEW_TEXT_RE = re.compile(r"[0-9A-Za-z+\-−%\u3040-\u30ff\u4e00-\u9fff]")
 
+_PROTECTED_STAT_PREFIXES = tuple(
+    ocr_norm.fold_jp_ocr(prefix)
+    for prefix in ("絶好調", "非全力", "非温存")
+)
+_STAT_ICON_EFFECT_PREFIXES = tuple(
+    ocr_norm.fold_jp_ocr(prefix)
+    for prefix in (
+        "やる気",
+        "好印象",
+        "元気",
+        "固定元気",
+        "好調",
+        "絶好調",
+        "集中",
+        "パラメータ",
+        "体力",
+        "消費体力",
+        "全力",
+        "累積全力値",
+        "強気",
+        "温存",
+        "熱意",
+        "低下状態無効",
+        "指針固定",
+    )
+)
+
+
+def strip_leading_stat_icon(text: str) -> str:
+    """Strip a single merged leading non-numeric stat-icon OCR glyph before a stat effect token.
+
+    PP-OCR can merge an inline stat icon directly left of an effect line into the same text box
+    (for example, the blue `やる気` fist icon read as `"今やる気+5"`). Only strips a single leading
+    non-digit, non-sign, non-currency character when the remainder begins with a known stat-icon
+    effect prefix (after JP OCR folding) and the original text does not already begin with a
+    real stat prefix or semantic modifier (`絶好調`, `非全力`, `非温存`).
+    """
+    s = norm(text)
+    if len(s) < 2:
+        return s
+    folded = ocr_norm.fold_jp_ocr(s)
+    if any(folded.startswith(p) for p in _PROTECTED_STAT_PREFIXES):
+        return s
+    if any(folded.startswith(p) for p in _STAT_ICON_EFFECT_PREFIXES):
+        return s
+    ch = s[0]
+    if ch.isdigit() or ch in "Pp+-−%./()（）":
+        return s
+    rest_folded = ocr_norm.fold_jp_ocr(s[1:])
+    if any(rest_folded.startswith(p) for p in _STAT_ICON_EFFECT_PREFIXES):
+        return s[1:]
+    return s
+
 
 def is_preview_text_icon(el: El) -> bool:
     """True when perception emitted an unstyled `icon` carrying real effect text."""
@@ -644,8 +697,16 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     groups = group_preview_rows([e for e in lines if e not in titles])
     observed = ["".join(norm(e.text) for e in row) for row in groups]
     from gk.agent.supply import effect_matches
+
+    def _line_matches(line: str, target: str) -> bool:
+        cleaned = line.removeprefix("←")
+        if effect_matches(cleaned, target):
+            return True
+        stripped = strip_leading_stat_icon(cleaned)
+        return stripped != cleaned and effect_matches(stripped, target)
+
     if len(observed) == len(expected) and all(
-        effect_matches(line.removeprefix("←"), target) for line, target in zip(observed, expected)
+        _line_matches(line, target) for line, target in zip(observed, expected)
     ):
         return True
     if len(observed) <= len(expected):
@@ -663,8 +724,8 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
             return memo[key]
         ok = False
         for span in range(1, min(4, len(observed) - i + 1)):
-            joined = "".join(observed[i:i + span]).removeprefix("←")
-            if effect_matches(joined, expected[j]) and _match_wrapped(i + span, j + 1):
+            joined = "".join(observed[i:i + span])
+            if _line_matches(joined, expected[j]) and _match_wrapped(i + span, j + 1):
                 ok = True
                 break
         memo[key] = ok
