@@ -6098,9 +6098,9 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     ):
         return None
     if not primary and "合格条件" in (report.get("recommendation") or {}).get("cues", ()):
-        conditions = [e for e in v.elements if e.kind == "text" and "合格条件" in _clean(e.text)]
-        if (len(conditions) == 1 and any(re.search(r"\d+位以内", _clean(e.text)) for e in v.elements)
-                and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル") for e in v.elements)):
+        conditions = [e for e in v.elements if e.kind == "text" and e.state != "dim" and "合格条件" in _clean(e.text)]
+        if (len(conditions) == 1 and any(re.search(r"\d+位以[内上]", _clean(e.text)) for e in v.elements)
+                and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル", "閉じる", "ショップ") for e in v.elements)):
             return conditions[0]
     labels = [_clean(report["parsed"].get(k) or "") for k in ("item", "acquired_card")]
     card_label = _clean(report["parsed"].get("acquired_card") or "")
