@@ -1032,3 +1032,167 @@ def test_stamina_advice_text_does_not_block_free_retry_and_real_shortage_still_b
     assert report["planned_tap"]["label"] == "再挑戦"
     assert report["retry_review"]["payment"] == {"currency": "free", "amount": 0, "display": retry.FREE}
     assert authorize(st, tmp_path, report, fresh, guard=guard)["payment"]["amount"] == 0
+
+
+def test_clipped_failed_score_bound_uses_lowest_rival_and_trace_score(monkeypatch, tmp_path):
+    """Wave 50E Bug 1: clipped `不合格` (`rank >= 4`, `score is None`) must bound
+    `current_score_bound` by the lowest visible rival (`119,328`, NOT 3rd-place `139,967`)
+    and by the verified final battle trace score (`93,285`) when available, recommending
+    `retry_final` when `lower_gain > 0`."""
+    from gk.agent.scene import El, View
+
+    # Exact Run #13 W18 step-1 boxes where row 4 bottom (0.6489) and row 5 top (0.6469) touch by 0.002.
+    def make_clipped_sixth_view():
+        return View([
+            El("button", (0.037, 0.2052, 0.2037, 0.1042), "1st", "dim"),
+            El("button", (0.2407, 0.2052, 0.7222, 0.1042), "花海 咲季 393,372Pt", "dim"),
+            El("text", (0.2944, 0.3354, 0.1759, 0.0333), "月村手毬"),
+            El("text", (0.2926, 0.3729, 0.2019, 0.0312), "253,706Pt"),
+            El("button", (0.037, 0.4302, 0.9259, 0.1042), "3rd 139,967Pt 葛城リーリヤ", "dim"),
+            El("button", (0.037, 0.5427, 0.9259, 0.1062), "久我山ユリ th 123,518pt", "dim"),
+            El("button", (0.0352, 0.6469, 0.2056, 0.1187), "5th", "dim"),
+            El("button", (0.2407, 0.6469, 0.7222, 0.1187), "蔓日ユミ 119,328Pt", "dim"),
+            El("button", (0.8315, 0.8052, 0.0963, 0.0271), "ログ", "secondary"),
+            El("button", (0.0278, 0.8625, 0.2556, 0.0437), "再挑戦", "secondary"),
+            El("button", (0.3259, 0.8562, 0.35, 0.0583), "次", "primary"),
+            El("text", (0.0407, 0.1031, 0.2056, 0.0437), "不合格"),
+            El("text", (0.2963, 0.7854, 0.1704, 0.0323), "花海 佑芽"),
+            El("text", (0.0296, 0.8385, 0.2259, 0.024), retry.FREE),
+        ], time.time())
+
+    clipped_sixth_view = make_clipped_sixth_view()
+
+    # 1. Without trace_score: `_sixth_below_rivals` tolerates the 2px box touch -> rank == 6;
+    #    `_bound_failed_observation` bounds by 5th-place 119,328 (NOT 3rd-place 139,967).
+    ctx_no_trace = {"character": "花海佑芽", "outcome": "不合格", "stats": [970, 1305, 1156]}
+    obs_no_trace = retry._ranking(clipped_sixth_view, ctx_no_trace)
+    assert obs_no_trace is not None and obs_no_trace["rank"] == 6 and obs_no_trace["score"] is None
+    bounded_rival = retry._bound_failed_observation(dict(obs_no_trace, rank=4))
+    assert bounded_rival["rank"] == 6 and bounded_rival["score_max"] == 119328
+
+    # 2. With verified trace_score (93,285): rank == 6 and score_max == 93,285.
+    ctx_trace = dict(ctx_no_trace, trace_score=93285)
+    obs_trace = retry._ranking(clipped_sixth_view, ctx_trace)
+    assert obs_trace is not None and obs_trace["rank"] == 6 and obs_trace["score_max"] == 93285
+
+    # 3. Contradictory passing trace_score on 不合格 is ignored in favor of min(rivals).
+    bounded_bad_trace = retry._bound_failed_observation(dict(obs_no_trace, rank=4), trace_score=200000)
+    assert bounded_bad_trace["rank"] == 6 and bounded_bad_trace["score_max"] == 119328
+
+    # 4. Full review flow passes bounded observation and recommends retry_final when lower_gain > 0.
+    seen_obs = []
+    def eval_bound(c, o):
+        bounded = retry._bound_failed_observation(o, trace_score=c.get("trace_score"))
+        seen_obs.append(bounded)
+        assert bounded["rank"] == 6 and bounded["score_max"] == 93285
+        return dict(
+            retry=True, reason="retry: positive lower bound", semantics="last",
+            delta=307.6, lower_gain=154.1, midterm_included=True,
+            current_score_bound=93285, current_evaluation=10436, score_is_bound=True,
+            scenarios=[{"ss_plus_probability": 0.0, "sss_probability": 0.0, "worse_probability": 0.08}],
+        )
+
+    monkeypatch.setattr(retry, "_evaluate", eval_bound)
+    st = setup()
+    st.idol = "花海佑芽【The Rolling Riceball】"
+    st.retry_context["idol"] = st.idol
+    st.retry_context["character"] = "花海佑芽"
+    st.retry_context["outcome"] = "不合格"
+    st.retry_context["trace_score"] = 93285
+    report, fresh = plan(st, tmp_path, make_clipped_sixth_view(), make_clipped_sixth_view())
+    assert seen_obs and seen_obs[0]["score_max"] == 93285
+    assert report["recommendation"]["action"] == "retry_final"
+    assert report["planned_tap"]["label"] == "再挑戦"
+    assert authorize(st, tmp_path, report, fresh)["payment"]["amount"] == 0
+
+
+def test_failed_exit_retry_confirm_modal_free_retry_and_fail_closed_guards(monkeypatch, tmp_path):
+    """Wave 50E Bug 2:
+    - `再挑戦確認` failed-exit modal with verified `本日あと1回無料` (`free`, `amount=0`) and
+      `final_retries_used == 0` plans tapping `再挑戦` with `ProduceGuard` `allow`.
+    - Paid/jewel retry (`ジュエル` or `あと3回` without `本日あと1回無料`) or
+      `final_retries_used >= 1` fails closed (`planned_tap = None`) and `ProduceGuard`
+      keeps generic/paid `再挑戦` strictly blocked."""
+    from gk.agent.scene import El, View
+
+    def failed_exit_modal(*extra, free_badge=True, cost_text="あと3回"):
+        els = [
+            El("button", (0.037, 0.65, 0.7667, 0.049), "再挑戦確認", "dim"),
+            El("text", (0.2148, 0.8771, 0.2444, 0.0312), "プロデュース"),
+            El("text", (0.2852, 0.9031, 0.0907, 0.0312), "終了"),
+            El("button", (0.5185, 0.875, 0.3556, 0.0635), "再挑戦", "secondary"),
+            El("text", (0.0481, 0.1104, 0.2074, 0.05), "不合格"),
+            El("text", (0.0778, 0.7385, 0.637, 0.024), "再挑戦が可能ですが本当に終了しますか?"),
+            El("text", (0.0815, 0.7667, 0.7667, 0.024), "プロデュース終了を選択した場合は失敗となります"),
+        ]
+        if free_badge:
+            els.append(El("button", (0.563, 0.8302, 0.2815, 0.0448), retry.FREE, "primary"))
+        if cost_text:
+            els.append(El("text", (0.6296, 0.9333, 0.1481, 0.025), cost_text))
+        els.extend(extra)
+        return View(els, time.time())
+
+    def make_state(*, retries_used=0):
+        st = setup()
+        st.week = 18
+        st.post_produce = True
+        st.final_retries_used = retries_used
+        st.retry_context["outcome"] = "不合格"
+        st.retry_context["trace_score"] = 93285
+        st.retry_context["observation"] = {
+            "score": None, "rank": 4,
+            "rivals": [393372, 253706, 139967, 123518, 119328],
+            "semantics": "last", "pre_final_stats": [970, 1305, 1156],
+            "midterm_score": 19162, "midterm_rank": 2, "rival_mult": 2.25,
+        }
+        return st
+
+    class DummyRun:
+        data_dir = tmp_path
+
+    def pos_eval(c, o):
+        assert o["rank"] == 6 and o["score_max"] == 93285
+        return dict(
+            retry=True, reason="retry: positive lower bound", semantics="last",
+            delta=307.6, lower_gain=154.1, midterm_included=True,
+            current_score_bound=93285, current_evaluation=10436, score_is_bound=True,
+            scenarios=[{"ss_plus_probability": 0.0, "sss_probability": 0.0, "worse_probability": 0.08}],
+        )
+
+    monkeypatch.setattr(retry, "_evaluate", pos_eval)
+
+    # 1. Verified FREE retry with final_retries_used == 0 plans `再挑戦` and passes ProduceGuard.
+    guard = ProduceGuard()
+    st_free = make_state(retries_used=0)
+    v_free = failed_exit_modal()
+    rep_free = asyncio.run(produce._scout_live_scene(DummyRun(), v_free, st_free, 16, guard))
+    assert rep_free["screen"] == "setup_modal"
+    assert rep_free["recommendation"]["action"] == "retry_final"
+    tap = rep_free["planned_tap"]
+    assert tap is not None and tap["label"] == "再挑戦" and tap["final_retry"] is True
+    assert guard.check_tap(v_free, tap["label"], tap["reason"])["decision"] == "allow"
+    # Generic unverified tap on `再挑戦` remains strictly blocked!
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(v_free, "再挑戦", "retry")
+    # Durable authorization consumes the single-use claim and increments final_retries_used.
+    assert authorize(st_free, tmp_path, rep_free, v_free, guard=guard)["payment"]["amount"] == 0
+    assert st_free.final_retries_used == 1
+
+    # 2. Paid/jewel retry (`ジュエル`) fails closed (`planned_tap = None`) and guard blocks `再挑戦`.
+    v_jewel = failed_exit_modal(El("text", (0.56, 0.83, 0.25, 0.04), "ジュエル50消費"), free_badge=False)
+    rep_jewel = asyncio.run(produce._scout_live_scene(DummyRun(), v_jewel, make_state(retries_used=0), 16, ProduceGuard()))
+    assert rep_jewel["planned_tap"] is None
+    with pytest.raises(GuardBlocked):
+        ProduceGuard().check_tap(v_jewel, "再挑戦", f"{retry.FAILED_EXIT_FREE_RETRY_REASON_PREFIX} (test)")
+
+    # 3. Unmodalized paid retry (`あと3回` without `本日あと1回無料`) fails closed.
+    v_paid = failed_exit_modal(free_badge=False, cost_text="あと3回")
+    rep_paid = asyncio.run(produce._scout_live_scene(DummyRun(), v_paid, make_state(retries_used=0), 16, ProduceGuard()))
+    assert rep_paid["planned_tap"] is None
+    with pytest.raises(GuardBlocked):
+        ProduceGuard().check_tap(v_paid, "再挑戦", f"{retry.FAILED_EXIT_FREE_RETRY_REASON_PREFIX} (test)")
+
+    # 4. `final_retries_used >= 1` fails closed (`planned_tap = None`), even when `本日あと1回無料` is shown.
+    st_used = make_state(retries_used=1)
+    rep_used = asyncio.run(produce._scout_live_scene(DummyRun(), failed_exit_modal(), st_used, 16, ProduceGuard()))
+    assert rep_used["planned_tap"] is None

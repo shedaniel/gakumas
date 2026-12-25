@@ -233,6 +233,35 @@ def check_tap(
     ts = time.time()
     label_raw = str(label or "")
     reason_str = str(reason or "")
+    if (
+        label_raw.strip() == "再挑戦"
+        and reason_str.startswith("verified free final retry on 再挑戦確認")
+    ):
+        from gk.agent import final_retry
+        from gk.agent.scene import View
+
+        view = scene if isinstance(scene, View) else View.parse(scene)
+        report = classify_danger(scene)
+        if (
+            not report.dangerous
+            and final_retry.failed_exit_free_modal(view) is not None
+            and final_retry._payment(view) == {"currency": "free", "amount": 0, "display": final_retry.FREE}
+        ):
+            entry: dict[str, Any] = {
+                "ts": ts,
+                "decision": "allow",
+                "label": label_raw,
+                "reason": reason_str,
+                "category": None,
+                "matched_text": None,
+                "block_reason": None,
+                "in_consult_shop": report.in_consult_shop,
+                "screen_summary": report.screen_summary,
+                "categories": list(report.categories),
+            }
+            if audit_log is not None:
+                audit_log.append(entry)
+            return entry
     raw = _rust.load().guard_check_tap(
         _scene_to_items(scene),
         label_raw,

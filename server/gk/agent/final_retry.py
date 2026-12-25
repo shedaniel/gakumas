@@ -17,6 +17,7 @@ from gk.agent.scene import View, norm
 from gk.exam import _rust, produce_master, resolve, sim
 
 FREE = "本日あと1回無料"
+FAILED_EXIT_FREE_RETRY_REASON_PREFIX = "verified free final retry on 再挑戦確認"
 BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充", "ショップ", "交換", "ジュエル",
          "マニー", "コイン", "有償", "無償", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
          "アイドルへの道", "一覧に戻る", "あきらめる", "リタイア", "￥", "¥", "円", "あと0回")
@@ -97,6 +98,69 @@ def _unmodalized_paid_retry(view: View) -> bool:
     return sum(bool(PAID_REMAINING.fullmatch(t)) for t in labels) == 1
 
 
+def failed_exit_free_modal(view: View):
+    """Verify the failed-exit `再挑戦確認` modal when a FREE daily retry (`本日あと1回無料`)
+    is unambiguously shown with zero blocked/jewel/ticket words. Returns the unique footer
+    `再挑戦` button element, or None."""
+    labels = _texts(view)
+    if ("再挑戦確認" not in labels
+            or not any("再挑戦が可能ですが本当に終了しますか" in t for t in labels)):
+        return None
+    if _has_blocked_text(labels):
+        return None
+    payment = _payment(view)
+    if payment != {"currency": "free", "amount": 0, "display": FREE}:
+        return None
+    buttons = [
+        e for e in view.all("button")
+        if norm(e.text) == "再挑戦"
+        and e.state in ("primary", "secondary")
+        and e.centre[1] >= 0.75
+        and e.centre[0] >= 0.50
+    ]
+    return buttons[0] if len(buttons) == 1 else None
+
+
+def retries_used(root, state) -> int:
+    """Count final retries already used for this produce (in-memory counter + durable claim)."""
+    count = int(getattr(state, "final_retries_used", 0) or 0) if state is not None else 0
+    origin = getattr(state, "campaign_origin", None) if state is not None else None
+    if root is not None and origin and _claim_path(root, origin).exists():
+        count = max(count, 1)
+    return count
+
+
+def _bound_failed_observation(observation: dict, trace_score: int | None = None) -> dict:
+    """Bound a clipped `不合格` observation (`rank >= 4` and `score is None`) using the
+    minimum visible rival score and, when available from the verified final battle trace,
+    the trace's recorded final score so `current_score_bound` never inflates to 3rd place."""
+    obs = dict(observation)
+    rank = obs.get("rank")
+    if rank is None or rank < 4 or obs.get("score") is not None:
+        return obs
+    rivals = obs.get("rivals") or []
+    if not (3 <= len(rivals) <= 5) or any(not isinstance(r, int) or r < 0 for r in rivals):
+        return obs
+    lowest_rival = min(rivals)
+    used_trace = False
+    if isinstance(trace_score, int) and not isinstance(trace_score, bool) and trace_score >= 0:
+        if trace_score <= lowest_rival:
+            obs["rank"] = max(rank, min(6, 1 + len(rivals)))
+            obs["score_max"] = min(lowest_rival, trace_score)
+            used_trace = True
+        else:
+            inferred_rank = 1 + sum(1 for r in rivals if r >= trace_score)
+            if inferred_rank >= 4:
+                obs["rank"] = max(rank, min(6, inferred_rank))
+                obs["score_max"] = trace_score
+                used_trace = True
+    if not used_trace:
+        obs["rank"] = max(rank, min(6, 1 + len(rivals)))
+        prev_max = obs.get("score_max")
+        obs["score_max"] = min(prev_max, lowest_rival) if isinstance(prev_max, int) else lowest_rival
+    return obs
+
+
 def _sixth_below_rivals(view, names, log, rivals):
     """A clipped score has a tighter ceiling only below five distinct, ordered score rows."""
     if len(names) != 1 or len(rivals) != 5 or view.dialog:
@@ -105,7 +169,7 @@ def _sixth_below_rivals(view, names, log, rivals):
                      for e in view.elements if (m := road.PT.search(norm(e.text)))), key=lambda x:x[0])
     if len(scores) != 5 or [score for _, _, score in scores] != rivals:
         return False
-    if any(y2-y1 <= (h1+h2)/2 for (y1,h1,_),(y2,h2,_) in zip(scores,scores[1:])):
+    if any(y2-y1 <= 0 or y2-y1 <= (h1+h2)/2 - 0.01 for (y1,h1,_),(y2,h2,_) in zip(scores,scores[1:])):
         return False
     last_y, height, _ = scores[-1]
     if any(e.centre[1]-last_y <= (height+e.box[3])/2 for e in (log, names[0])):
@@ -291,8 +355,11 @@ def _ranking(view: View, context):
         rank = 6 if _sixth_below_rivals(view, names, logs[0], rivals) else 4
     if not rank or (rank > 3) != failed:
         return None
-    return {"score": score, "rank": rank, "rivals": rivals, "semantics": "last",
-            "pre_final_stats": context["stats"], **context.get("earlier", {})}
+    obs = {"score": score, "rank": rank, "rivals": rivals, "semantics": "last",
+           "pre_final_stats": context["stats"], **context.get("earlier", {})}
+    if score is None and failed and context.get("trace_score") is not None:
+        obs = _bound_failed_observation(obs, trace_score=context.get("trace_score"))
+    return obs
 
 
 def remember_midterm(state, view):
@@ -391,17 +458,27 @@ def capture(state, stage, result, started):
         earlier["rival_mult"] = state.rival_mult()
     if not restriction and cfg.get("deck_read"):
         state._retry_roster = (state.campaign_origin, state.idol, cfg)
+    trace_score = None
+    if result.get("outcome") == "不合格":
+        raw_score = result.get("score")
+        if raw_score is None:
+            raw_score = result.get("mirror")
+        if (isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool)
+                and math.isfinite(raw_score) and raw_score >= 0):
+            trace_score = round(raw_score)
     state.retry_context = {"config": cfg, "restriction": restriction, "outcome": result["outcome"], "character": norm(info.character_name),
                            "stats": [state.stats[k] for k in ("vo", "da", "vi")], "origin": state.campaign_origin,
-                           "finished": time.time(), "idol": state.idol, "earlier": earlier}
+                           "finished": time.time(), "idol": state.idol, "earlier": earlier,
+                           **({"trace_score": trace_score} if trace_score is not None else {})}
 
 
 # POLICY[RETRY-01] Price replacement using a fixed 24-deal sample.
 def _evaluate(context, observation):
+    bounded = _bound_failed_observation(observation, trace_score=context.get("trace_score"))
     model = _rust.resolve_policy_model(None, all_plans=True)
     return _rust.load().produce_final_retry(
         _rust.library(), json.dumps(context["config"], ensure_ascii=False),
-        json.dumps(observation, ensure_ascii=False), deals=24, workers=4,
+        json.dumps(bounded, ensure_ascii=False), deals=24, workers=4,
         model=model, master=produce_master._rust_master())
 
 
@@ -415,25 +492,104 @@ def _positive(decision):
                     for k in ("delta", "lower_gain")))
 
 
+async def plan_failed_exit_free_retry(root, state, guard, view, report) -> bool:
+    """When on the failed-exit `再挑戦確認` modal with a verified FREE daily retry
+    (`本日あと1回無料`, `amount == 0`, zero blocked/jewel tokens) and zero retries used
+    (`POLICY[RETRY-03]`), re-evaluate on the repaired clipped-score bound and plan
+    tapping `再挑戦` iff `lower_gain > 0`. Strictly fail-closed."""
+    if (state is None or state.dry_run or state.scenario != "初" or state.difficulty != "legend"
+            or state.week != state.total_weeks or (state.last_battle_spec or {}).get("kind") != "final"):
+        return False
+    if retries_used(root, state) >= 1:
+        return False
+    if guard.classify(view).dangerous:
+        return False
+    btn = failed_exit_free_modal(view)
+    if btn is None:
+        return False
+    payment = _payment(view)
+    if payment != {"currency": "free", "amount": 0, "display": FREE}:
+        return False
+    ctx = state.retry_context
+    obs = None
+    if ctx and not ctx.get("restriction"):
+        obs = ctx.get("observation")
+        if not obs:
+            for row in reversed(list(state.prior_history) + list(state.history)):
+                prior_obs = (row.get("final_retry") or {}).get("observed")
+                if isinstance(prior_obs, dict) and prior_obs.get("rivals") and prior_obs.get("pre_final_stats"):
+                    obs = dict(prior_obs)
+                    break
+    elif root is not None:
+        from gk.agent import review_resume
+        ctx, obs = review_resume.recover_failed_exit_context(root, state)
+    if not ctx or ctx.get("restriction") or not obs or (obs.get("rank") or 0) < 4:
+        return False
+    bounded_obs = _bound_failed_observation(obs, trace_score=ctx.get("trace_score"))
+    try:
+        decision = await asyncio.to_thread(_evaluate, ctx, bounded_obs)
+    except (ValueError, RuntimeError, AttributeError, TypeError, OSError):
+        return False
+    summary = summarize(decision, bounded_obs["rank"], payment=payment)
+    if not _positive(decision):
+        return False
+    report["retry_review"] = {
+        "payment": payment,
+        "forecast": decision,
+        "observed": bounded_obs,
+        "summary": summary,
+    }
+    report["recommendation"] = {
+        "action": "retry_final",
+        "modal": "再挑戦確認",
+        "reason": summary,
+        "payment": payment,
+    }
+    report["planned_tap"] = {
+        "label": btn.text,
+        "point": list(btn.centre),
+        "reason": f"{FAILED_EXIT_FREE_RETRY_REASON_PREFIX} ({summary})",
+        "final_retry": True,
+    }
+    report.pop("target_unreadable", None)
+    state.post_produce = False
+    state.retry_context = dict(
+        ctx,
+        observation=bounded_obs,
+        decision=decision,
+        payment=payment,
+        summary=summary,
+        phase="request",
+        failed_exit_modal=True,
+        verified=view.ts,
+    )
+    return True
+
+
 async def review(r, root, state, guard, view, report):
     """Return the fresh frame for a checked retry. Unrelated steps use the ordinary planner."""
     ctx = state.retry_context
     if not ctx or state.dry_run:
         return view
     modal = ctx.get("pending_ticket", False)
+    failed_exit = bool(ctx.get("failed_exit_modal") and not modal)
     labels = _texts(view)
-    if report["screen"] != "exam_ranking" and not modal:
+    if failed_exit:
+        if report["screen"] != "setup_modal" or "再挑戦確認" not in labels:
+            state.retry_context = None
+            return view
+    elif report["screen"] != "exam_ranking" and not modal:
         if report["screen"] != "unknown":
             state.retry_context = None
         return view
     if modal and "再挑戦確認" not in labels:
         state.retry_context = None
         return view
-    if not modal and not any("再挑戦" in t for t in labels):
+    if not modal and not failed_exit and not any("再挑戦" in t for t in labels):
         state.retry_context = None
         return view
     state.retry_context = None
-    if not modal and _claim_path(root, ctx["origin"]).exists():
+    if not modal and retries_used(root, state) >= 1:
         return view
 
     def hold(why):
@@ -444,14 +600,30 @@ async def review(r, root, state, guard, view, report):
     if ctx.get("restriction"):
         return hold(ctx["restriction"])
     payment = _payment(view)
-    button = _control(view, modal)
-    keep_only = bool(not modal and payment is None and _unmodalized_paid_retry(view))
+    button = failed_exit_free_modal(view) if failed_exit else _control(view, modal)
+    keep_only = bool(not modal and not failed_exit and payment is None and _unmodalized_paid_retry(view))
     if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
             or not 0 <= time.time() - ctx["finished"] <= 90 or guard.classify(view).dangerous):
         return hold("stale or unsafe final result")
+    if failed_exit and payment != {"currency": "free", "amount": 0, "display": FREE}:
+        return hold("unverified free retry on failed-exit modal")
     if (not payment and not keep_only) or not button:
         return hold("unverified retry button or payment")
-    if modal:
+    if failed_exit:
+        if ctx.get("decision") is not None and ctx.get("observation") is not None:
+            decision = ctx["decision"]
+        else:
+            observation = ctx.get("observation")
+            if not observation:
+                return hold("unverified final ranking")
+            observation = _bound_failed_observation(observation, trace_score=ctx.get("trace_score"))
+            try:
+                decision = await asyncio.to_thread(_evaluate, ctx, observation)
+            except (ValueError, RuntimeError, AttributeError, TypeError, OSError) as exc:
+                return hold(f"final retry forecast unavailable ({exc})")
+            ctx.update(observation=observation, decision=decision, payment=payment,
+                       summary=summarize(decision, observation["rank"], payment=payment))
+    elif modal:
         from gk.agent.review_resume import free_dialog
         proof=free_dialog(view)
         if proof:
@@ -478,7 +650,7 @@ async def review(r, root, state, guard, view, report):
     # Force a new result read after the model finishes. No old coordinates are retained.
     since = time.time()
     fresh = await r.scene(lambda v: v.ts >= since, what="reverify final result and retry terms")
-    target = _control(fresh, modal)
+    target = failed_exit_free_modal(fresh) if failed_exit else _control(fresh, modal)
     if modal and ctx.get("free_receipt"):
         from gk.agent.review_resume import free_dialog
         proof=free_dialog(fresh)
@@ -487,9 +659,11 @@ async def review(r, root, state, guard, view, report):
     if (not target or guard.classify(fresh).dangerous or _payment(fresh) != payment
             or (keep_only and not _unmodalized_paid_retry(fresh))
             or not view.ts < fresh.ts or not since <= fresh.ts <= time.time()
-            or (not modal and _ranking(fresh, ctx) != ctx["observation"])):
+            or (not modal and not failed_exit and _ranking(fresh, ctx) != ctx["observation"])):
         return hold("final ranking or payment changed")
     if not _positive(decision):
+        if failed_exit:
+            return hold("final retry not positive on failed-exit modal")
         # A negative decision permits only the freshly located ordinary next button.
         ordinary = [b for b in fresh.all("button") if norm(b.text) == "次へ"]
         if not ordinary and not modal and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None):
@@ -513,8 +687,10 @@ async def review(r, root, state, guard, view, report):
         return hold("unverified retry button or payment")
     report["recommendation"] = {"action": "confirm_final_ticket" if modal else "retry_final",
                                 "reason": ctx["summary"], "payment": payment}
+    tap_reason = (f"{FAILED_EXIT_FREE_RETRY_REASON_PREFIX} ({ctx['summary']})"
+                  if failed_exit else ctx["summary"])
     report["planned_tap"] = {"label": target.text, "point": list(target.centre),
-                             "reason": ctx["summary"], "final_retry": True}
+                             "reason": tap_reason, "final_retry": True}
     state.retry_context = dict(ctx, phase="confirm" if modal else "request", verified=fresh.ts)
     return fresh
 
@@ -523,15 +699,19 @@ def authorize(root, state, guard, view, el, point):
     """Narrow alternative to generic retry rejection. Consume the allowance before sending input."""
     ctx = state.retry_context
     modal = bool(ctx and ctx.get("phase") == "confirm")
-    target = _control(view, modal)
+    failed_exit = bool(ctx and ctx.get("failed_exit_modal") and not modal)
+    target = failed_exit_free_modal(view) if failed_exit else _control(view, modal)
     danger = guard.classify(view)
     if (not ctx or not target or target is not el or tuple(point) != target.centre or state.dry_run
             or ctx.get("phase") not in ("request", "confirm") or ctx.get("restriction")
             or ctx.get("keep_only") or not ctx.get("payment")
+            or (not modal and int(getattr(state, "final_retries_used", 0) or 0) >= 1)
+            or (failed_exit and ctx["payment"] != {"currency": "free", "amount": 0, "display": FREE})
             or state.campaign_origin != ctx["origin"] or state.idol != ctx["idol"]
             or state.post_produce or danger.dangerous or ctx["verified"] != view.ts
             or not 0 <= time.time() - view.ts <= 5 or not _positive(ctx["decision"])
-            or _payment(view) != ctx["payment"] or (not modal and _ranking(view, ctx) != ctx["observation"])):
+            or _payment(view) != ctx["payment"]
+            or (not modal and not failed_exit and _ranking(view, ctx) != ctx["observation"])):
         raise GuardBlocked("unverified final retry", category="final_retry", label=el.text, report=danger)
     path = _claim_path(root, ctx["origin"])
     audit = {"decision": "allow", "label": el.text, "reason": "verified final retry",
@@ -560,6 +740,8 @@ def authorize(root, state, guard, view, el, point):
         raise GuardBlocked("retry already reserved or unavailable", category="final_retry",
                            label=el.text, report=danger) from exc
     state.retry_context = None
+    if not modal:
+        state.final_retries_used = int(getattr(state, "final_retries_used", 0) or 0) + 1
     if not modal and ctx["payment"]["amount"] in (0,1):
         state.retry_context = dict(ctx, pending_ticket=True, sent=view.ts, reservation=audit)
     state.retry_entry = {"drinks": list(ctx["config"]["drinks"]), "stamina": ctx["config"]["stamina"]}

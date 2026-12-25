@@ -3225,6 +3225,7 @@ class ProduceState:
     resume_evidence: dict[str, Any] | None = None
     prior_history: list[dict[str, Any]] = field(default_factory=list, repr=False)  # loaded via sources
     midterm_result: dict[str, int] | None = None
+    final_retries_used: int = 0
     retry_context: dict[str, Any] | None = None  # fresh final result only, never restored
     retry_entry: dict[str, Any] | None = None  # original inventory until the battle reread
     last_battle_spec: dict[str, Any] | None = None
@@ -3716,6 +3717,7 @@ class ProduceState:
             "setup_rental_filter_toggled": self.setup_rental_filter_toggled,
             "setup_challenge_items_done": self.setup_challenge_items_done,
             "midterm_result": self.midterm_result,
+            "final_retries_used": self.final_retries_used,
             "final_rank": self.final_rank,
             "final_score": self.final_score,
             "memory_generated": self.memory_generated,
@@ -3796,6 +3798,7 @@ class ProduceState:
             challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
             midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
+            final_retries_used=int(raw.get("final_retries_used", 0) or 0),
             terminal_version=int(raw.get("terminal_version", 0)),
             terminal_setup=raw.get("terminal_setup"),
             campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
@@ -7753,6 +7756,8 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             v.elements.append(button)
             report["planned_tap"] = {"label": button.text, "point": list(button.centre),
                                      "reason": "advance exam ranking via verified 次へ"}
+    if report["screen"] == "setup_modal" and (report.get("recommendation") or {}).get("modal") == _RETRY_CONFIRM_MODAL_TITLE:
+        await final_retry.plan_failed_exit_free_retry(_data_dir_for(r), state, guard, v, report)
     if report["screen"] in ("result", "setup_modal"):
         texts = [_clean(e.text) for e in v.elements]
         if ((state.post_produce or any("メモリー" in t for t in texts))
@@ -15401,7 +15406,10 @@ async def produce_play(r: Run) -> str:
             from gk.agent import review_resume
             try:
                 campaign_state.restore(data_dir,state,expected_id=campaign_id)
-                first_view=await review_resume.confirm_free(r,data_dir,state,campaign_id,first_view,guard)
+                if final_retry.failed_exit_free_modal(first_view) is not None and final_retry.retries_used(data_dir, state) == 0:
+                    first_view = await review_resume.recover_failed_exit(r, data_dir, state, campaign_id, first_view, guard)
+                else:
+                    first_view=await review_resume.confirm_free(r,data_dir,state,campaign_id,first_view,guard)
                 opening="recovered_shop"
             except (KeyError,ValueError,TypeError,OSError) as exc:
                 return f"stopped safely: unverified retry continuation ({exc})"

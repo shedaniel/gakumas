@@ -61,16 +61,17 @@ async def recover(run, root, state, source, first, guard):
         if (terminal.get("kind")=="final" and saved["started_at"]<=terminal["t"]<=saved["updated_at"]
                 and 12 <= (terminal.get("turn") or 0) <= 16 and terminal.get("result")=="不合格"
                 and terminal.get("rivals")==review["observed"]["rivals"]):
-            linked.append(path.name)
+            linked.append((path.name, terminal))
     if len(linked)!=1:
         raise ValueError("no unique final trace")
-    original=retry.linked_opening(root,recorded,linked[0],stage,
+    trace_name, terminal = linked[0]
+    original=retry.linked_opening(root,recorded,trace_name,stage,
                                   (recorded.campaign_origin,tuple(recorded.campaign_sources)))
     if not original:
         raise ValueError("missing verified opening")
     later=await run.scene(lambda v:v.ts>first.ts,"reread ranking and free retry",timeout=18)
     state.last_battle_spec=recorded.last_battle_spec
-    retry.capture(state,original[0],{"is_lesson":False,"outcome":"不合格"},original[1])
+    retry.capture(state,original[0],{"is_lesson":False,"outcome":"不合格","score":terminal.get("mirror")},original[1])
     ctx=state.retry_context
     if not ctx or ctx.get("restriction"):
         raise ValueError("incomplete retry evidence")
@@ -455,12 +456,77 @@ def archived_review(root, state, saved, *, allow_failed=False):
     if records != {name:(r["variant"],r["slot"]) for name,r in state.custom_receipts.items()}:
         raise ValueError("training records changed")
     state.last_battle_spec = saved["last_battle_spec"]
-    retry.capture(state, cfg, {"is_lesson":False,"outcome":result}, before["started_at"])
+    retry.capture(state, cfg, {"is_lesson": False, "outcome": result, "score": terminal.get("mirror")}, before["started_at"])
     if not state.retry_context or state.retry_context.get("restriction"):
         raise ValueError("unverified retry setup")
     if result == "合格":
         state.retry_context["passing_trace"] = terminal
     return terminal
+
+
+def recover_failed_exit_context(root, state):
+    """Recover verified final retry context & prior failed observation for a parked
+    `再挑戦確認` failed-exit modal from the linked archived final segment."""
+    from gk.agent import produce as p
+
+    if not root or not state or not state.campaign_origin:
+        return None, None
+    prior_obs = None
+    for row in reversed(list(state.prior_history) + list(state.history)):
+        obs = (row.get("final_retry") or {}).get("observed")
+        if isinstance(obs, dict) and obs.get("rivals") and obs.get("pre_final_stats"):
+            prior_obs = dict(obs)
+            break
+    if not prior_obs:
+        return None, None
+    candidates: list[str] = []
+    if state.campaign_parent:
+        candidates.append(state.campaign_parent)
+    for src in reversed(list(state.campaign_sources or ())):
+        if src and src not in candidates:
+            candidates.append(src)
+    for seg_id in candidates:
+        if Path(seg_id).name != seg_id:
+            continue
+        run_path = Path(root) / "produce" / "runs" / f"{seg_id}.json"
+        if not run_path.exists():
+            continue
+        try:
+            saved = json.loads(run_path.read_text())
+            if (saved.get("campaign_origin") != state.campaign_origin
+                    or saved.get("idol") != state.idol
+                    or (saved.get("last_battle_spec") or {}).get("kind") != "final"
+                    or saved.get("week") != state.total_weeks):
+                continue
+            tmp = p.ProduceState.from_dict(saved)
+            tmp.post_produce = False
+            terminal = archived_review(Path(root), tmp, saved, allow_failed=True)
+            if terminal.get("result") != "不合格" or terminal.get("rivals") != prior_obs["rivals"]:
+                continue
+            if tmp.retry_context and not tmp.retry_context.get("restriction"):
+                return tmp.retry_context, prior_obs
+        except (KeyError, ValueError, TypeError, OSError):
+            continue
+    return None, None
+
+
+async def recover_failed_exit(run, root, state, source, first, guard):
+    """Resume a produce parked on the failed-exit `再挑戦確認` modal with a verified free retry."""
+    if not source or state.campaign_parent != source or not state.campaign_origin:
+        raise ValueError("unlinked failed-exit modal")
+    if retry.retries_used(root, state) >= 1:
+        raise ValueError("final retry already used")
+    if guard.classify(first).dangerous or retry.failed_exit_free_modal(first) is None:
+        raise ValueError("free retry not verified on failed-exit modal")
+    ctx, obs = recover_failed_exit_context(root, state)
+    if not ctx or not obs:
+        raise ValueError("missing verified final context for failed-exit modal")
+    later = await run.scene(lambda v: v.ts > first.ts, "verify failed-exit free retry modal", timeout=18)
+    if guard.classify(later).dangerous or retry.failed_exit_free_modal(later) is None:
+        raise ValueError("failed-exit free retry modal changed")
+    state.post_produce = False
+    state.retry_context = dict(ctx, observation=obs, failed_exit_modal=True)
+    return later
 
 
 async def _passing_read(run, root, state, saved, first, guard):
