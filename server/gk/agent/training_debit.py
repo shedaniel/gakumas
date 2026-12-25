@@ -508,6 +508,42 @@ def receipt_lines(view):
             edits[id(first)] = [replace(first, kind="text", text=target, box=merged_box)]
             for part in fragments[i+1:end_j+1]:
                 edits[id(part)] = []
+            # When an inline stat icon + single wrap-tail kana (e.g. `[やる気icon] や` in
+            # `好印象が3以上の場合、やる気+4`) is misclassified by perception as a tiny 1-char
+            # `button` at the right edge of the pre-wrap row (and OCR may misread `や` as a
+            # single CJK glyph such as `书`), drop that orphan wrap-tail button once the
+            # wrapped line has merged into the exact catalogued effect.
+            first_row = row_idx[id(first)]
+            pre_parts = [p for p in fragments[i:end_j+1] if row_idx[id(p)] == first_row]
+            post_parts = [p for p in fragments[i:end_j+1] if row_idx[id(p)] > first_row]
+            if pre_parts and post_parts:
+                pre_text = "".join(norm(p.text) for p in pre_parts)
+                post_text = "".join(norm(p.text) for p in post_parts)
+                if (
+                    len(target) == len(pre_text) + len(post_text) + 1
+                    and target.startswith(pre_text)
+                    and target.endswith(post_text)
+                    and "\u3040" <= target[len(pre_text)] <= "\u30ff"
+                ):
+                    last_pre = max(pre_parts, key=lambda p: p.box[0] + p.box[2])
+                    wrap_btns = [
+                        btn for btn in view.elements
+                        if id(btn) not in edits
+                        and btn.kind == "button"
+                        and len(bt := norm(btn.text)) == 1
+                        and not re.search(r"[0-9A-Za-z+\-−%→←↑↓×]", bt)
+                        and btn.box[0] > right
+                        and title.centre[1] < btn.centre[1]
+                        and (preview_bottom is None or (btn.centre[1] < preview_bottom and btn.box[1] + btn.box[3] <= preview_bottom))
+                        and btn.box[2] < 0.50 * tile.box[2]
+                        and btn.box[3] < 0.45 * tile.box[3]
+                        and (execute_el is None or (btn.box[2] < 0.40 * execute_el.box[2] and btn.box[3] < 0.65 * execute_el.box[3]))
+                        and abs(btn.centre[1] - last_pre.centre[1]) < last_pre.box[3] / 2
+                        and last_pre.centre[0] < btn.centre[0]
+                        and -0.02 <= btn.box[0] - (last_pre.box[0] + last_pre.box[2]) <= 0.60 * tile.box[2]
+                    ]
+                    if len(wrap_btns) == 1:
+                        edits[id(wrap_btns[0])] = []
     elements = [part for e in view.elements for part in edits.get(id(e), [e])]
     return replace(view, elements=elements)
 

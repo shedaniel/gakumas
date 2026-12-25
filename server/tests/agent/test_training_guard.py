@@ -873,3 +873,104 @@ def test_reconcile_unreceipted_training_after_reopen(tmp_path):
     st_bad_sha = make_state()
     assert produce._reconcile_unreceipted_training_after_reopen(tmp_path, st_bad_sha, grid_view(370, 2)) is False
     assert st_bad_sha.p_points == 300
+
+
+def test_wrapped_inline_icon_cjk_wrap_tail_button_receipt_and_guard(monkeypatch):
+    """Wave 42C: drop a tiny 1-char wrap-tail button (e.g. `书` from `[やる気icon] や`)
+    once the wrapped line merges into the exact catalogued effect with 1 dropped kana."""
+    from unittest.mock import patch
+    import numpy as np
+    from gk.agent import training
+    from gk.exam import customs
+
+    if not (DATA / "master/customs.json").is_file():
+        pytest.skip("local training master")
+    if not training_debit.typed_guard():
+        pytest.skip("rust training guard unavailable")
+
+    # Exact live parked W17 `カスタマイズ実行確認` scene (Run #12 思い出し笑い+ やる気+ 40P).
+    base_elements = [
+        {"kind": "button", "state": "secondary", "text": "-40", "box": [0.0556, 0.025, 0.3963, 0.099]},
+        {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.037, 0.1417, 0.7667, 0.049]},
+        {"kind": "text", "state": "", "text": "やる気+", "box": [0.4315, 0.2792, 0.1352, 0.026]},
+        {"kind": "text", "state": "", "text": "40", "box": [0.4889, 0.3167, 0.0593, 0.025]},
+        {"kind": "button", "state": "primary", "text": "书", "box": [0.8259, 0.4594, 0.0593, 0.0229]},
+        {"kind": "button", "state": "secondary", "text": "315", "box": [0.0741, 0.6604, 0.4185, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "→", "box": [0.4926, 0.6604, 0.1389, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "275", "box": [0.6315, 0.6604, 0.2944, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0625]},
+        {"kind": "button", "state": "primary", "text": "実行する", "box": [0.5222, 0.8771, 0.35, 0.0583]},
+        {"kind": "text", "state": "", "text": "45/45", "box": [0.4556, 0.0521, 0.1389, 0.0292]},
+        {"kind": "text", "state": "", "text": "315", "box": [0.5037, 0.0844, 0.1019, 0.0302]},
+        {"kind": "text", "state": "", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.0852, 0.2188, 0.8222, 0.0208]},
+        {"kind": "text", "state": "", "text": "実行後", "box": [0.0759, 0.3573, 0.1204, 0.0302]},
+        {"kind": "text", "state": "", "text": "思い出し笑い+", "box": [0.2889, 0.4, 0.2759, 0.0323]},
+        {"kind": "text", "state": "", "text": "好印象+5", "box": [0.4167, 0.4271, 0.1648, 0.0292]},
+        {"kind": "text", "state": "", "text": "に", "box": [0.3648, 0.45, 0.063, 0.0365]},
+        {"kind": "text", "state": "", "text": "好印象が3以上の場合、", "box": [0.4185, 0.4562, 0.3519, 0.0271]},
+        {"kind": "text", "state": "", "text": "る気+4", "box": [0.2907, 0.4854, 0.1222, 0.026]},
+        {"kind": "text", "state": "", "text": "次回以降表示しない", "box": [0.3574, 0.7708, 0.3148, 0.024]},
+        {"kind": "text", "state": "", "text": "「メ二ュ>設定」からいつでも変更できます。", "box": [0.1852, 0.8083, 0.6296, 0.026]},
+        {"kind": "badge", "state": "", "text": "", "box": [0.237, 0.45, 0.0204, 0.0115]},
+        {"kind": "tile", "state": "", "text": "思い出し笑い", "class": "card", "box": [0.0778, 0.4031, 0.2, 0.1125]},
+    ]
+    card = "思い出し笑い+"
+    entry = customs.master_customs(DATA)[customs.fold(card)]
+    prev_variant = next(v for v in entry["variants"] if v["picks"] == [1, 0, 0])
+    prev_rec = {**customs.master_variant(entry, prev_variant), "pick_counts": [1, 0, 0]}
+
+    def make_state():
+        st = produce.ProduceState(
+            run_id="w42c-test",
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=17,
+            p_points=315,
+            deck=[card],
+        )
+        st.campaign_origin = "orig-w42c"
+        st.final_visit_confirmed = True
+        st.custom_cards[card] = dict(prev_rec)
+        st.custom_card_slots[card] = [0, 0]
+        st.custom_receipts[card] = {"variant": dict(prev_rec), "slot": [0, 0], "copies": 1}
+        st.tokubetsu_target_card = card
+        st.tokubetsu_selected_slot = [0, 0]
+        step = next(s for s in produce._training_steps(card, st) if s["option_label"] == "やる気+")
+        st.tokubetsu_target_option = step["option_label"]
+        st.tokubetsu_pending_variant = step["record"]
+        st.tokubetsu_pending_cost = step["cost"]
+        return st, step
+
+    view = produce._as_view({"ts": 1798192733.7, "elements": base_elements})
+    cleaned = training_debit.receipt_lines(view)
+    assert not any(e.text == "书" for e in cleaned.elements)
+    assert any(e.text == "好印象が3以上の場合、やる気+4" for e in cleaned.elements)
+
+    st, step = make_state()
+    frame = np.zeros((960, 540, 3), np.uint8)
+    with patch.object(training, "tile_evidence", return_value=(True, False)):
+        execute = training_debit.verify(view, st, step, frame)
+    assert execute is not None and execute.text == "実行する"
+    reason = f"confirm verified training at {step['cost']}P {card} {step['option_label']} 1,1,0"
+    st.training_execution = (view.ts, execute.centre, reason)
+    decision = produce_guard.ProduceGuard().check_training(view, execute.text, reason, execute.centre, st, DATA)
+    assert decision["decision"] == "allow"
+
+    # Negative guards: ASCII/digit/multi-char buttons, wrong value, or extra button without a dropped kana must fail.
+    for mutated in (
+        [{**e, "text": "4"} if e["text"] == "书" else e for e in base_elements],
+        [{**e, "text": "P"} if e["text"] == "书" else e for e in base_elements],
+        [{**e, "text": "購入"} if e["text"] == "书" else e for e in base_elements],
+        [{**e, "text": "る気+5"} if e["text"] == "る気+4" else e for e in base_elements],
+        [{**e, "text": "好印象が3以上の場合、や"} if e["text"] == "好印象が3以上の場合、" else e for e in base_elements],
+    ):
+        bad_view = produce._as_view({"ts": 1798192734.0, "elements": mutated})
+        st_bad, step_bad = make_state()
+        with patch.object(training, "tile_evidence", return_value=(True, False)):
+            assert training_debit.verify(bad_view, st_bad, step_bad, frame) is None
+        st_bad.training_execution = (bad_view.ts, execute.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            produce_guard.ProduceGuard().check_training(bad_view, "実行する", reason, execute.centre, st_bad, DATA)
