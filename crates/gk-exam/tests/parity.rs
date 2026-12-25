@@ -9,47 +9,17 @@ use gk_exam::{
     stamina_cost, step, upgrade_inst,
 };
 use gk_rules::{
-    Card, CardFlag, CardModData, CardModRule, CardRule, CardType, CmpOp, Cond, Cost, Effect,
+    Card, CardFlag, CardModData, CardModRule, CardRule, CardType, CmpOp, Cond, Effect,
     Resource, StanceKind, TriggerData, TriggerEvent, TriggerRule, TurnType, ValueSource,
     load_cards, load_drinks,
 };
 
+mod common;
+
+use common::{gain_eff, mk_card_full, rules_dir as repeat_test_rules_dir, score_eff};
+
 fn mk_card(name: &str, effects: Vec<Effect>) -> Card {
-    CardRule {
-        plan: "センス".to_string(),
-        card_type: CardType::Active,
-        rarity: "R".to_string(),
-        upgraded: name.ends_with('+'),
-        cost: Cost::default(),
-        flags: Vec::new(),
-        use_if: Vec::new(),
-        rules: effects,
-        ..Default::default()
-    }
-    .to_card(name)
-}
-
-fn score_eff(value: i32) -> Effect {
-    Effect::Score {
-        value,
-        times: 1,
-        focus_mult: 1.0,
-        good_mult: 1.0,
-        enth_mult: 1.0,
-        fp_pct: 0,
-        per_used: None,
-    }
-}
-
-fn gain_eff(res: Resource, amount: f64) -> Effect {
-    Effect::Gain {
-        res,
-        amount,
-        mot_mult: 1.0,
-        fixed: false,
-        per_used: None,
-        turns: None,
-    }
+    mk_card_full(name, "センス", CardType::Active, "R", 0, effects)
 }
 
 fn filler() -> Card {
@@ -1890,10 +1860,6 @@ fn scratch_trigger_mask_tracks_replacement_and_unrelated_expiry() {
     assert_eq!(scratch.genki, 3);
     assert_eq!(scratch.triggers[0].fired_this_turn, 1);
     assert_eq!(s.triggers[0].fired_this_turn, 0);
-}
-
-fn repeat_test_rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules")
 }
 
 #[test]

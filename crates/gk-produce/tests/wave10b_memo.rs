@@ -3,22 +3,13 @@
 //! - Cross-batch `Memo::compile` dedup and canonical `RowKey` parity with trained/sleepy decks
 //! - Batched `shop_replay::price_drinks` parity across trigger-free and guaranteed-trigger shelves
 
+mod common;
+
+use common::load_env;
 use gk_produce::loadout::InvSupport;
 use gk_produce::sim::shop_replay::{Checkpoint, Pricing, replay};
 use gk_produce::sim::terminal::{self, Request};
-use gk_produce::{ProduceSimEnv, ProduceStageSpec, RolloutOptions, eval_deck, rank_cards, rank_drinks};
-use std::path::{Path, PathBuf};
-
-fn load_env() -> Option<ProduceSimEnv> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let data = std::env::var_os("GK_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("data"));
-    if !data.join("master/produce_hajime_legend.json").is_file() {
-        return None;
-    }
-    Some(ProduceSimEnv::load(data.join("master"), root.join("server/gk/exam/rules")).unwrap())
-}
+use gk_produce::{ProduceStageSpec, RolloutOptions, eval_deck, rank_cards, rank_drinks};
 
 fn shop_fixture() -> Checkpoint {
     serde_json::from_value(serde_json::json!({

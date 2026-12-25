@@ -200,25 +200,7 @@ pub struct MemoryPairEval {
     pub within_noise_band: bool,
 }
 
-fn normalize_plan(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "センス" | "sense" | "集中" | "好調" => Some("センス"),
-        "ロジック" | "logic" | "好印象" | "やる気" => Some("ロジック"),
-        "アノマリー" | "anomaly" | "強気" | "全力" => Some("アノマリー"),
-        _ => {
-            let trimmed = raw.trim();
-            if trimmed.contains("センス") {
-                Some("センス")
-            } else if trimmed.contains("ロジック") {
-                Some("ロジック")
-            } else if trimmed.contains("アノマリー") {
-                Some("アノマリー")
-            } else {
-                None
-            }
-        }
-    }
-}
+use gk_rules::normalize_battle_plan as normalize_plan;
 
 fn ability_plan_restriction(line: &str) -> Option<&'static str> {
     if line.contains("センス専用") {

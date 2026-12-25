@@ -448,10 +448,7 @@ fn curve_permil_ceil(curve: &[[i32; 4]], x: i64, col: usize) -> i64 {
     last[col] as i64
 }
 
-#[inline]
-fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round_ties_even() / 10_000.0
-}
+use gk_rules::round4;
 
 /// Piecewise-linear curve interpolation matching `produce_master._interp_curve`.
 pub fn interp_curve(curve: &[[i32; 4]], stat: f64, col: usize) -> f64 {

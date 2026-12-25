@@ -15,46 +15,12 @@ use gk_rules::{
     load_cards, load_drinks,
 };
 
+mod common;
+
+use common::{gain_eff, mk_card_full, score_eff};
+
 fn mk_card(name: &str, plan: &str, cost: i32, effects: Vec<Effect>) -> Card {
-    CardRule {
-        plan: plan.to_string(),
-        card_type: CardType::Active,
-        rarity: "R".to_string(),
-        upgraded: name.ends_with('+'),
-        cost: Cost {
-            stamina: cost,
-            direct: false,
-            resources: BTreeMap::new(),
-        },
-        flags: Vec::new(),
-        use_if: Vec::new(),
-        rules: effects,
-        ..Default::default()
-    }
-    .to_card(name)
-}
-
-fn score_eff(v: i32) -> Effect {
-    Effect::Score {
-        value: v,
-        times: 1,
-        focus_mult: 1.0,
-        good_mult: 1.0,
-        enth_mult: 1.0,
-        fp_pct: 0,
-        per_used: None,
-    }
-}
-
-fn gain_eff(res: Resource, amount: f64) -> Effect {
-    Effect::Gain {
-        res,
-        amount,
-        mot_mult: 1.0,
-        fixed: false,
-        per_used: None,
-        turns: None,
-    }
+    mk_card_full(name, plan, CardType::Active, "R", cost, effects)
 }
 
 fn make_sense_deck() -> Vec<Card> {

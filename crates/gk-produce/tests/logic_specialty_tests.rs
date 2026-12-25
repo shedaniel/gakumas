@@ -1,6 +1,9 @@
+mod common;
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
+use common::{data_dir, rules_dir};
 use gk_produce::pick::{
     LogicSpecialty, ProduceStageSpec, infer_logic_specialty_for_stage,
     infer_logic_specialty_from_deck, is_plan_engine_card_for_specialty,
@@ -8,16 +11,6 @@ use gk_produce::pick::{
     select_logic_mature_proxies_for_deck, should_use_heuristic_for_deck,
 };
 use gk_rules::{Card, Effect, Resource, ValueSource, load_cards, load_item_db};
-
-fn rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("server")
-        .join("gk")
-        .join("exam")
-        .join("rules")
-}
 
 fn has_imp_effect(c: &Card) -> bool {
     let mut found = false;
@@ -171,13 +164,7 @@ fn infer_logic_specialty_distinguishes_impression_motivation_and_mixed() {
 
 #[test]
 fn idol_plan_specialty_resolves_all_logic_idols_and_stage_fallback() {
-    let data = std::env::var_os("GK_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join("data")
-        });
+    let data = data_dir();
     let master_path = data.join("master/produce_hajime_legend.json");
     if !master_path.is_file() {
         eprintln!("skipping: no masterdata extract at {}", master_path.display());

@@ -2,36 +2,22 @@
 //! fixture in `tests/fixtures/inventory` (the scraper's exact format). The parts that need the
 //! masterdata extract (`$GK_DATA/master` or `data/master`) are skipped without it.
 
+mod common;
+
 use std::path::PathBuf;
 
+use common::{
+    find_master_dir_with_supports as find_master_dir, load_env_with_supports as load_env,
+    repo_root,
+};
 use gk_produce::loadout::{
     EventEffect, Inventory, LoadoutSpec, build_loadout, plan_allows,
 };
 use gk_produce::loadout_search::{SearchOptions, candidates, search_loadout};
-use gk_produce::sim::{ProduceSimConfig, ProduceSimEnv, SupportLoadout, simulate_produce_run};
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use gk_produce::sim::{ProduceSimConfig, SupportLoadout, simulate_produce_run};
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inventory")
-}
-
-fn find_master_dir() -> Option<PathBuf> {
-    let mut cands = Vec::new();
-    if let Ok(d) = std::env::var("GK_DATA") {
-        cands.push(PathBuf::from(d).join("master"));
-    }
-    cands.push(repo_root().join("data/master"));
-    cands
-        .into_iter()
-        .find(|p| p.join("produce_hajime_legend.json").is_file() && p.join("supports.json").is_file())
-}
-
-fn load_env() -> Option<ProduceSimEnv> {
-    let m = find_master_dir()?;
-    Some(ProduceSimEnv::load(&m, repo_root().join("server/gk/exam/rules")).expect("load env"))
 }
 
 #[test]

@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod loader;
 pub mod render;
+pub mod util;
 
 pub use ast::{
     Card, CardFlag, CardModData, CardModRule, CardOverride, CardOverridePatch, CardRule, CardType,
@@ -14,3 +15,4 @@ pub use loader::{
     load_overrides_file, load_stage_config, stage_rules,
 };
 pub use render::{render_card, render_cond, render_effect, render_effects, render_event};
+pub use util::{normalize_battle_plan, normalize_plan, round2, round3, round4};

@@ -1,43 +1,16 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::{find_master_dir, load_env};
 use gk_produce::sim::early_shop::future_deck::{
     Action as FutureAction, Design as FutureDesign, Observation as FutureObservation,
     evaluate as evaluate_future_deck,
 };
-use gk_produce::sim::{ProduceSimEnv, terminal};
+use gk_produce::sim::terminal;
 use gk_produce::{
     ChallengeTriggers, ProduceMaster, StatInts, StatMap, WeekHeuristicParams, WeekOptionInput,
     WeekStatus, recommend_week_action,
 };
 use serde_json::json;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn find_master_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("master");
-        if p.join("produce_hajime_legend.json").is_file() {
-            return Some(p);
-        }
-    }
-    let local = repo_root().join("data/master");
-    if local.join("produce_hajime_legend.json").is_file() {
-        return Some(local);
-    }
-    None
-}
-
-fn load_env() -> Option<ProduceSimEnv> {
-    let m = find_master_dir()?;
-    Some(ProduceSimEnv::load(&m, repo_root().join("server/gk/exam/rules")).expect("load env"))
-}
 
 #[test]
 fn terminal_school_class_and_rest_choices() {

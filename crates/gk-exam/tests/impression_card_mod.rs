@@ -2,29 +2,20 @@
 //! `すべてのスキルカードの好印象値増加+6`) and live trace verification against
 //! Wave 18E (`1797814878.jsonl`) and Wave 17D (`1797778520.jsonl`).
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::time::Instant;
 
+use common::{rules_dir, run_searched_battle, summarize};
 use gk_exam::{
-    Action, ExamRng, ForcedChoice, Objective, OptionKey, PctKind, Rng, SearchConfig,
-    SearchWorkspace, State, add_stage, apply, begin, end_turn, legal_actions, new_state, playout,
-    shuffle_pile, step, weights_for,
+    Action, PctKind, Rng, State, add_stage, apply, begin, end_turn, new_state, playout,
+    weights_for,
 };
 use gk_rules::{
     Card, CardModData, CardRule, CardType, CmpOp, Cond, Effect, Resource, RuleAliases, TurnType,
     ValueSource, load_cards, load_drinks,
 };
-
-fn rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("server")
-        .join("gk")
-        .join("exam")
-        .join("rules")
-}
 
 fn find_card_inst(s: &State, name: &str, used: &mut Vec<usize>) -> usize {
     for (i, &cid) in s.cards.iter().enumerate() {
@@ -1016,60 +1007,6 @@ fn load_state_from_trace_config(
     add_stage(&mut s, &events, &items, Some(&tts), extra_draw, 0);
     begin(&mut s, &mut rng);
     (s, rng)
-}
-
-fn run_searched_battle(mut s: State, mut brng: Rng, seed: u64, rollouts: usize) -> i64 {
-    let mut hide_rng = Rng::seed_from_u64(seed ^ 0x686964655f736565);
-    let mut search_rng = Rng::seed_from_u64(seed ^ 0x7365617263685f30);
-    let mut ws = SearchWorkspace::for_state(&s, None);
-    let mut view = s.clone();
-    while !s.done {
-        let acts = legal_actions(&s);
-        if acts.is_empty() {
-            break;
-        }
-        let (chosen, forced) = if acts.len() == 1 {
-            (acts[0], Vec::new())
-        } else {
-            view.clone_from_state(&s);
-            shuffle_pile(&mut view, &mut hide_rng);
-            let cfg = SearchConfig {
-                budget_s: 0.0,
-                max_rollouts: Some(rollouts),
-                objective: Objective::Mean,
-                workers: 1,
-                seed: search_rng.next_u64(),
-                collect_traces: false,
-                ..Default::default()
-            };
-            let res = ws.evaluate(&view, &cfg, None);
-            let forced = res
-                .best_choices(res.best_action)
-                .iter()
-                .map(|k| match k {
-                    OptionKey::None => ForcedChoice::None,
-                    OptionKey::Card { .. } => ForcedChoice::Exact(k.clone()),
-                })
-                .collect();
-            (res.best_action, forced)
-        };
-        s.forced = forced;
-        step(&mut s, chosen, &mut brng);
-        s.forced.clear();
-    }
-    s.score
-}
-
-fn summarize(label: &str, mut scores: Vec<i64>, elapsed_ms: f64) {
-    scores.sort_unstable();
-    let n = scores.len();
-    let mean = scores.iter().sum::<i64>() as f64 / n as f64;
-    let p50 = scores[n / 2];
-    let p90 = scores[(n * 9) / 10];
-    let ms_per = elapsed_ms / n as f64;
-    println!(
-        "{label:38} | mean={mean:9.1} | p50={p50:7} | p90={p90:7} | {ms_per:6.1} ms/battle (n={n})"
-    );
 }
 
 #[test]

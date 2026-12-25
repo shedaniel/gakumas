@@ -1,20 +1,10 @@
 //! Wave 19C: unified `produce_terminal` tests for `Choice::Change` (pool sampling)
 //! and structured `Choice::Event` (`眠気` pricing in true `E[Eval]`).
-use gk_produce::sim::{ChallengeLoadout, ProduceSimEnv, terminal};
-use serde_json::json;
-use std::path::PathBuf;
+mod common;
 
-fn load_env() -> Option<ProduceSimEnv> {
-    let data = std::env::var("GK_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/media/gakumas/data"));
-    let master = data.join("master");
-    let rules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
-    if !master.join("produce_hajime_legend.json").is_file() || !rules.is_dir() {
-        return None;
-    }
-    Some(ProduceSimEnv::load(&master, &rules).expect("load ProduceSimEnv"))
-}
+use common::load_env;
+use gk_produce::sim::{ChallengeLoadout, terminal};
+use serde_json::json;
 
 #[test]
 fn terminal_change_samples_pool_and_prefers_changing_basic_over_strong_ssr() {

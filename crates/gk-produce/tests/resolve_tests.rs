@@ -1,20 +1,16 @@
 //! Resolver checks against the real masterdata extract (`$GK_DATA/master` or `<repo>/data/master`).
 //! Skipped when no extract is present: gakumasu-diff data is never committed.
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::time::Instant;
 
+use common::rules_dir;
 use gk_produce::{CatalogKind, Constraints, ListRole, MasterResolver, MatchedBy, ResolveQuery};
 
 fn master_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("master");
-        if p.join("items.json").is_file() {
-            return Some(p);
-        }
-    }
-    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/master");
-    local.join("items.json").is_file().then_some(local)
+    common::find_master_dir().filter(|p| p.join("items.json").is_file())
 }
 
 fn sense() -> Constraints {
@@ -130,10 +126,6 @@ fn real_master_support_and_memory_catalogs() {
         .resolve_memory("初めてのライブ", None, &Constraints::default())
         .unwrap();
     assert_eq!(res.name, "初めてのライブ");
-}
-
-fn rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules")
 }
 
 /// Every rule-DB key (a master name or an OCR alias such as `步`, `POW!`, `ハッピー♪ +`) resolves to its

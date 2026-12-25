@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::{find_q_v2_npz, find_real_master_json, rules_dir};
 use gk_exam::DistillModel;
 use gk_produce::master::{challenge_p_item_r_fallback, recommend_challenge_p_items};
 use gk_produce::pick::rank_customs;
@@ -11,53 +12,6 @@ use gk_produce::{
     StatPlanInputs, StatPlanner, recommend_week_action, score_event_choice,
 };
 use gk_rules::{CardRule, CardType, Cost, Effect, Resource, TurnType, load_cards, load_drinks};
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn rules_dir() -> PathBuf {
-    repo_root().join("server/gk/exam/rules")
-}
-
-fn find_real_master_json() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("master/produce_hajime_legend.json");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let local = repo_root().join("data/master/produce_hajime_legend.json");
-    if local.is_file() {
-        return Some(local);
-    }
-    None
-}
-
-fn find_q_v2_npz() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("models/q_v2.npz");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let local = repo_root().join("data/models/q_v2.npz");
-    if local.is_file() {
-        return Some(local);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let p = Path::new(&home).join(".cache/gk-research/q_v2.npz");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
 
 const SYNTHETIC_MASTER_JSON: &str = r#"{
   "commit": "0000000000000000000000000000000000000000",

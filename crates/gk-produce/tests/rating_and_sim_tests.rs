@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::{find_master_dir, find_q_v2_npz, rules_dir};
 use gk_exam::{
     DistillModel, LEGEND_FINAL_RANK1_EVAL, LEGEND_FINAL_RANK2_EVAL, LEGEND_FINAL_RANK3_EVAL,
     LEGEND_MIDTERM_RANK1_STAT_EVAL, LEGEND_MIDTERM_RANK2_STAT_EVAL,
@@ -15,61 +16,6 @@ use gk_produce::sim::{
     ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, SupportLoadout, run_batch,
     simulate_produce_run,
 };
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn rules_dir() -> PathBuf {
-    repo_root().join("server/gk/exam/rules")
-}
-
-fn find_master_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("master");
-        if p.join("produce_hajime_legend.json").is_file() {
-            return Some(p);
-        }
-    }
-    let local = repo_root().join("data/master");
-    if local.join("produce_hajime_legend.json").is_file() {
-        return Some(local);
-    }
-    let proj = PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/master");
-    if proj.join("produce_hajime_legend.json").is_file() {
-        return Some(proj);
-    }
-    None
-}
-
-fn find_q_v2_npz() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("models/q_v2.npz");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let local = repo_root().join("data/models/q_v2.npz");
-    if local.is_file() {
-        return Some(local);
-    }
-    let proj = PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz");
-    if proj.is_file() {
-        return Some(proj);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let p = Path::new(&home).join(".cache/gk-research/q_v2.npz");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
 
 #[test]
 fn legend_midterm_eval_breakpoints() {

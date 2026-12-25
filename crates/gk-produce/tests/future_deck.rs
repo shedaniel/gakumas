@@ -1,16 +1,14 @@
 //! Matched decision-time observations, without account or game access.
+mod common;
+
 use gk_produce::sim::early_shop::future_deck::{evaluate, Action, Design, Observation};
 use gk_produce::{formation, ProduceSimEnv};
-use std::{path::PathBuf, sync::OnceLock};
+use std::sync::OnceLock;
 
 fn env() -> &'static ProduceSimEnv {
     static ENV: OnceLock<ProduceSimEnv> = OnceLock::new();
     ENV.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let data = std::env::var_os("GK_DATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("data"));
-        ProduceSimEnv::load(data.join("master"), root.join("server/gk/exam/rules")).unwrap()
+        ProduceSimEnv::load(common::data_dir().join("master"), common::rules_dir()).unwrap()
     })
 }
 fn observed(week: u32) -> Observation {

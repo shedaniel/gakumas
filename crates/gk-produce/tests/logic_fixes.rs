@@ -1,39 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::{find_master_dir_with_supports as find_master_dir, repo_root};
 use gk_exam::{Action, PctKind, Rng, add_stage, begin, new_state, step};
 use gk_produce::loadout::Inventory;
 use gk_produce::loadout_search::{SearchOptions, fast_search_loadout};
 use gk_produce::sim::{ProduceSimConfig, ProduceSimEnv, SupportLoadout, compile_gimmicks};
 use gk_rules::{Card, CardType, CmpOp, Cond, Effect, Resource, ValueSource};
 use serde_json::json;
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn find_master_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("master");
-        if p.join("produce_hajime_legend.json").is_file() && p.join("supports.json").is_file() {
-            return Some(p);
-        }
-    }
-    for p in [
-        repo_root().join("data/master"),
-        PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/master"),
-    ] {
-        if p.join("produce_hajime_legend.json").is_file() && p.join("supports.json").is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
 
 fn dummy_card(name: &str) -> Card {
     Card {

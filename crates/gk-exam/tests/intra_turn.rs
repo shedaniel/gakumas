@@ -11,9 +11,9 @@ use gk_rules::{
     load_cards, load_drinks,
 };
 
-fn rules_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules")
-}
+mod common;
+
+use common::{mk_card_full, rules_dir, score_eff_focus as score_eff};
 
 fn load_real_qv2() -> Option<DistillModel> {
     let mut candidates = Vec::new();
@@ -32,22 +32,7 @@ fn load_real_qv2() -> Option<DistillModel> {
 }
 
 fn mk_card(name: &str, plan: &str, card_type: CardType, cost: i32, effects: Vec<Effect>) -> Card {
-    CardRule {
-        plan: plan.to_string(),
-        card_type,
-        rarity: "SR".to_string(),
-        upgraded: name.ends_with('+'),
-        cost: Cost {
-            stamina: cost,
-            direct: false,
-            resources: BTreeMap::new(),
-        },
-        flags: Vec::new(),
-        use_if: Vec::new(),
-        rules: effects,
-        ..Default::default()
-    }
-    .to_card(name)
+    mk_card_full(name, plan, card_type, "SR", cost, effects)
 }
 
 fn mk_card_res(
@@ -79,18 +64,6 @@ fn mk_card_res(
         ..Default::default()
     }
     .to_card(name)
-}
-
-fn score_eff(v: i32, focus_mult: f64) -> Effect {
-    Effect::Score {
-        value: v,
-        times: 1,
-        focus_mult,
-        good_mult: 1.0,
-        enth_mult: 1.0,
-        fp_pct: 0,
-        per_used: None,
-    }
 }
 
 /// Build a tiny distilled model that strongly prefers seeing `favored_in_discard` in the

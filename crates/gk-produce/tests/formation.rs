@@ -1,3 +1,6 @@
+mod common;
+
+use common::data_dir;
 use gk_produce::{
     formation,
     loadout::MapEvent,
@@ -5,12 +8,6 @@ use gk_produce::{
 };
 use serde_json::Value;
 use std::{fs, path::PathBuf};
-
-fn data_dir() -> PathBuf {
-    std::env::var_os("GK_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"))
-}
 
 #[test]
 fn inputs_separate_opening_cards_and_rewards() {

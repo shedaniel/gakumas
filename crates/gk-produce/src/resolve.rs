@@ -398,14 +398,9 @@ fn desc_fold(s: &str) -> Vec<char> {
 }
 
 fn norm_plan(p: &str) -> String {
-    match p.trim().to_ascii_lowercase().as_str() {
-        "" => String::new(),
-        "free" | "common" | "フリー" => "フリー".into(),
-        "sense" | "plan1" | "センス" => "センス".into(),
-        "logic" | "plan2" | "ロジック" => "ロジック".into(),
-        "anomaly" | "plan3" | "アノマリー" => "アノマリー".into(),
-        _ => p.trim().to_string(),
-    }
+    gk_rules::normalize_plan(p)
+        .map(str::to_string)
+        .unwrap_or_else(|| p.trim().to_string())
 }
 
 // ───────────────────────────── index ─────────────────────────────
@@ -952,9 +947,7 @@ fn query(text: &str, desc: Option<&str>) -> ResolveQuery {
     }
 }
 
-fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round() / 10_000.0
-}
+use gk_rules::round4;
 
 /// Candidate indices after constraints; a filter that empties the set is dropped (`relaxed`).
 fn candidates(cat: &Catalog, c: &Constraints, upgraded: Option<bool>) -> (Vec<usize>, bool) {

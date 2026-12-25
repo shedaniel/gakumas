@@ -1340,20 +1340,7 @@ pub struct ResultScreen {
 
 // ───────────────────────────── rounding & text helpers ─────────────────────────────
 
-#[inline]
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round_ties_even() / 100.0
-}
-
-#[inline]
-fn round3(v: f64) -> f64 {
-    (v * 1_000.0).round_ties_even() / 1_000.0
-}
-
-#[inline]
-fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round_ties_even() / 10_000.0
-}
+use gk_rules::{round2, round3, round4};
 
 /// Normalize OCR text matching Python `produce._clean` = `norm(fix_ocr(text))`.
 pub fn clean_text(text: &str) -> String {

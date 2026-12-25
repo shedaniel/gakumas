@@ -60,15 +60,7 @@ pub enum ProduceError {
     InvalidConfig(String),
 }
 
-#[inline]
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round_ties_even() / 100.0
-}
-
-#[inline]
-fn round4(v: f64) -> f64 {
-    (v * 10_000.0).round_ties_even() / 10_000.0
-}
+use gk_rules::{round2, round4};
 
 fn dedup_preserve_order(items: &[String]) -> Vec<String> {
     let mut seen = HashSet::with_capacity(items.len());
