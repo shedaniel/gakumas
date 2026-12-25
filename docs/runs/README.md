@@ -9,12 +9,13 @@ Future live runs should add a matching row at the top of the table below and may
 |---|---|---|---|---|---|
 | `葛城リーリヤ【Agitato】` | `センス` (`好調`) | Arm C (`loadout_agitato.json`) | **🏆 `SSS` / `21,744`** | #10 | 2026-12-24 |
 | `葛城リーリヤ【白線】` | `ロジック` (`好印象`) | Arm H2 (`loadout_hakusen.json`) | **🏆 `SS+` / `18,960`** | #12 | 2026-12-25 |
-| `花海佑芽【The Rolling Riceball】` | `ロジック` (`やる気`) | `loadout_ume_riceball.json` | `TBD — Run #13 in progress` | #13 | 2026-12-25 |
+| `花海佑芽【The Rolling Riceball】` | `ロジック` (`やる気`) | `loadout_ume_riceball.json` | `B+` / `9,812` *(first live やる気 run)* | #13 | 2026-12-26 |
 
-## Live Runs #1–#12 (Waves 21–43 Series)
+## Live Runs #1–#13 (Waves 21–50 Series)
 
 | Run # | Date | Idol & Plan | Loadout | Grade / 評価値 | Midterm Pt | Final Pt (Rank) | Post-Final Stats | Highlights / Key Fixes |
 |---|---|---|---|---|---|---|---|---|
+| **#13** | 2026-12-26 | `花海佑芽【The Rolling Riceball】` (`ロジック やる気`) | `loadout_ume_riceball.json` | `B+` / `9,812` | `19,162` (2nd) | `93,285` (6th) → free retry → `不合格` (6th) | `Vo 970 / Da 1,305 / Vi 1,156` (`3,431`) | First live `やる気` run + first live Wave 48B (`2-stage nested2 + Exact Endgame <=2`) run! Midterm `0 Pt` pre-play drift (`+12,149 Pt` endgame finisher); W18 Attempt 1 caught `vi 98.84` OCR bug (fixed Wave 50D), Attempt 2 verified `vi 8.84` & free retry (`Waves 50E/50F/50G`) but `元気な挨拶+` was blocked on T8/T10/T12 by multi-copy `unverified training effect`; auto-picked Memory B (`きらきら紙吹雪`, Wave 50H) & returned to idle Home (`0` jewels spent). |
 | **#12** | 2026-12-25 | `葛城リーリヤ【白線】` (`ロジック 好印象`) | Arm H2 (`loadout_hakusen.json`) | **🏆 `SS+` / `18,960`** | `35,704` (1st) | `357,162` (2nd) | `Vo 986 / Da 1,797 / Vi 2,238` (`5,021`) | All-time `白線` record! `0 Pt` mirror drift T1–T13, auto-kept Final (`keep_final`), auto-picked Memory B; Waves 37B–43A shipped. |
 | **#11** | 2026-12-24 | `葛城リーリヤ【白線】` (`ロジック 好印象`) | Arm H2 (`loadout_hakusen.json`) | `SS+` / `18,289` | `28,997` (1st) | `207,020` (3rd) → free retry → `278,100` (2nd) | `Vo 922 / Da 1,453 / Vi 2,738` (`5,113`) | First `白線` `SS+`! Guarded free `再挑戦` lifted 3rd → 2nd; `21 R+`; Wave 36D Logic `好印象` parity brought Midterm to `0 Pt` error. |
 | **#10** | 2026-12-24 | `葛城リーリヤ【Agitato】` (`センス 好調`) | Arm C (`loadout_agitato.json`) | **🏆 `SSS` / `21,744`** | `76,761` (1st) | `467,530` (1st) | `Vo 1,157 / Da 1,467 / Vi 2,241` (`4,865` pre-Final) | All-time overall record! `5/5` PERFECT lessons, `0 Pt` mirror error across all 7 battles, `35/35` lifted cards verified, 48-deal MC `507k–523k` (`81.25% SSS`). |
