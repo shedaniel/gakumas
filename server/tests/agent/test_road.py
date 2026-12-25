@@ -5295,6 +5295,81 @@ def test_reconcile_drink_boost_extract_skips_lesson_event_icon_and_reads_half_co
     assert abs(poked[0][0] - 31) <= 3 and abs(poked[0][1] - 234) <= 3
 
 
+def test_reconcile_drink_accepts_cleared_debuff_immune_after_hats_extract(monkeypatch):
+    """Wave 40B (W14): 特製ハツボシエキス's 消費体力増加 consumes 低下状態無効 (1 → 0),
+    removing 低下状態無効 from the status popup; absent status must reconcile as 0."""
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import cv2
+    import numpy as np
+    from gk.agent import lesson_hud
+    from gk.agent.actions import Failed
+
+    lib = road.load_cards()
+    before = road.Mirror(["ファンサの基本"], [1.0] * 8, 45, lib, drinks=["ミックススムージー", "特製ハツボシエキス"])
+    before.s.debuff_immune = 1
+    before.s.genki = 6
+    trial = road.Mirror(["ファンサの基本"], [1.0] * 8, 45, lib, drinks=["ミックススムージー", "特製ハツボシエキス"])
+    trial.s.debuff_immune = 1
+    trial.s.genki = 6
+    trial.play_drink(1)
+    assert trial.s.debuff_immune == 0
+    assert trial.s.tbuff.get("double_cost", 0) == 0
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    hud = dict(turns_left=8, hp=45, genki=4, score=0, skip=True, select=False, frame=frame)
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=hud))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "read_battle_drinks", lambda *a, **kw: [(0, "ミックススムージー", (72, 900))])
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+    monkeypatch.setattr(lesson_hud, "lesson_boxes", lambda _f: {"turn": (52, 49, 53, 36, 3, 1)})
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=Path("."))),
+        frame=AsyncMock(return_value=frame),
+    )
+
+    # 1. Exact W14 popup: スキルカード追加発動 + ?厳選初星ブレンド, 低下状態無効 absent → passes.
+    monkeypatch.setattr(
+        road,
+        "read_statuses",
+        AsyncMock(return_value={
+            "スキルカード追加発動": {"line": "1回 1ターン", "times": 1, "turns": 1, "n": 1},
+            "?厳選初星ブレンド": {"line": ""},
+        }),
+    )
+    asyncio.run(road.reconcile_drink(r, before, trial, [], hud, "特製ハツボシエキス"))
+
+    # 2. If 低下状態無効 is still present at 1, reconciliation must still fail.
+    monkeypatch.setattr(
+        road,
+        "read_statuses",
+        AsyncMock(return_value={
+            "低下状態無効": {"line": "1回", "times": 1, "n": 1},
+            "スキルカード追加発動": {"line": "1回 1ターン", "times": 1, "turns": 1, "n": 1},
+        }),
+    )
+    with pytest.raises(Failed, match="unresolved 低下状態無効"):
+        asyncio.run(road.reconcile_drink(r, before, trial, [], hud, "特製ハツボシエキス"))
+
+    # 3. If no status icons remain on a settled HUD (read_statuses returns None), expected 0 passes.
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value=None))
+    asyncio.run(road.reconcile_drink(r, before, trial, [], hud, "特製ハツボシエキス"))
+
+    # 4. If a status diamond IS still visible on the HUD and read_statuses fails (returns None), must fail.
+    frame_with_icon = np.zeros((960, 540, 3), dtype=np.uint8)
+    cv2.fillConvexPoly(frame_with_icon, np.array([[31, 214], [51, 234], [31, 254], [11, 234]]), (255, 180, 2))
+    r_with_icon = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=Path("."))),
+        frame=AsyncMock(return_value=frame_with_icon),
+    )
+    with pytest.raises(Failed, match="unresolved 低下状態無効"):
+        asyncio.run(road.reconcile_drink(r_with_icon, before, trial, [], hud, "特製ハツボシエキス"))
+
+
 def test_lift_verdict_double_plus_customized_card():
     """Customized `++` lift titles match canonical `+` cards while rejecting wrong cards and base-vs-+ mismatches."""
     both = ["リズミカル", "リズミカル+", "眠気"]

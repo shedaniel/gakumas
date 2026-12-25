@@ -6012,6 +6012,17 @@ async def use_drink(
     return True
 
 
+def _hud_has_no_statuses(frame) -> bool:
+    """True when `frame` is a settled battle HUD with zero visible status diamonds."""
+    from gk.agent.lesson_hud import lesson_boxes
+
+    return (
+        isinstance(frame, np.ndarray)
+        and battle_targets.status(frame) is None
+        and (bool(lesson_boxes(frame)) or battle_targets.dial(frame) is not None)
+    )
+
+
 async def reconcile_drink(r, before, trial, names, hud, name):
     """After 使う, only observe. Never replan with a possibly spent slot."""
     from gk.agent.actions import Failed
@@ -6032,18 +6043,27 @@ async def reconcile_drink(r, before, trial, names, hud, name):
                if traces.status_value(before.s, key) != traces.status_value(trial.s, key)}
     if changed:
         unresolved = next(iter(changed))
+        observed: dict = {}
         for attempt in range(3):
-            observed = await read_statuses(r) or {}
+            observed_raw = await read_statuses(r)
+            observed = observed_raw or {}
+            no_status_icons = False
+            if observed_raw is None:
+                check_frame = await r.frame() if hasattr(r, "frame") else after.get("frame")
+                no_status_icons = _hud_has_no_statuses(check_frame)
             unresolved = None
             for title, key in changed.items():
+                expected_value = traces.status_value(trial.s, key)
                 info = observed.get(title, {})
-                if key.startswith("pct:") and info.get("stacks"):
+                if title not in observed:
+                    value = 0 if expected_value == 0 and (bool(observed) or no_status_icons) else None
+                elif key.startswith("pct:") and info.get("stacks"):
                     value = sum(p for p, _ in info["stacks"])
                 elif key in ("focus", "good", "perfect", "impression", "motivation"):
                     value = traces.observed_buff(trial.s, key, info)
                 else:
                     value = traces.read_value(info, traces.STATUS[title][1])
-                if info.get("ambiguous") or value != traces.status_value(trial.s, key):
+                if info.get("ambiguous") or value != expected_value:
                     unresolved = title
                     break
             if unresolved is None:
