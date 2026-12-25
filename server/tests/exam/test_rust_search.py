@@ -849,3 +849,28 @@ def test_nested2_solver_through_gk_py_and_search_evaluate():
     st_single = search.evaluate(s_single, solver="nested2:worlds=16,rollouts=4", rng=random.Random(1), workers=2)
     assert list(st_single.keys()) == [sim.REST]
     assert st_single[sim.REST][1] == 0
+
+    # 2-stage nested2 parsing and determinism across worker counts
+    base2, cfg2 = search.parse_solver("nested2:worlds=32,rollouts=4,stage1=64,topk=3,model=none")
+    assert base2 == "nested2"
+    assert cfg2["worlds"] == 32
+    assert cfg2["leaf_rollouts"] == 4
+    assert cfg2["stage1_rollouts"] == 64
+    assert cfg2["top_k"] == 3
+    assert cfg2["model_disabled"] is True
+
+    st2_w1 = search.evaluate(
+        s.copy(),
+        solver="nested2:worlds=6,rollouts=2,stage1=32,topk=2,model=none",
+        rng=random.Random(77),
+        workers=1,
+    )
+    st2_w2 = search.evaluate(
+        s.copy(),
+        solver="nested2:worlds=6,rollouts=2,stage1=32,topk=2,model=none",
+        rng=random.Random(77),
+        workers=2,
+    )
+    assert dict(st2_w1) == dict(st2_w2)
+    assert st2_w1.value == st2_w2.value
+    assert search.best(st2_w1) == search.best(st2_w2)

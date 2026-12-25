@@ -39,8 +39,9 @@ _RUST_RACE_KEYS = frozenset(("eps", "z", "zf", "min_rounds", "elim0", "depth", "
                              "intra_turn_expand"))
 _RUST_BEAM_KEYS = frozenset(("width", "depth", "worlds", "expand", "only", "weights",
                              "model", "rollout_depth", "mode"))
-_RUST_NESTED2_KEYS = frozenset(("worlds", "rollouts", "leaf_rollouts", "expand", "only",
-                                "weights", "rollout_depth"))
+_RUST_NESTED2_KEYS = frozenset(("worlds", "rollouts", "leaf_rollouts", "stage1",
+                                "stage1_rollouts", "topk", "top_k", "stage1_z",
+                                "expand", "only", "weights", "model", "rollout_depth"))
 _RUST_BEAM_MODES = frozenset(("auto", "pimc", "world", "worlds", "shared", "coupled"))
 
 
@@ -354,15 +355,32 @@ def parse_solver(name: str) -> tuple[str, dict]:
             plan_weights = str(plan_weights)
             if plan_weights not in _RUST_WEIGHTS:
                 raise ValueError(f"unknown plan weights: {plan_weights!r}")
+        model = None
+        model_disabled = False
+        if kw.get("model") is not None:
+            raw_model = str(kw["model"]).strip()
+            if not raw_model or raw_model.lower() in _rust._DISABLE_VALUES:
+                model_disabled = True
+            else:
+                model = _rust.distill_model(raw_model)
+                if model is None:
+                    raise FileNotFoundError(f"distill model not found: {kw['model']}")
         only = kw.get("only")
+        stage1 = int(kw.get("stage1_rollouts", kw.get("stage1", 0)))
+        top_k = int(kw.get("top_k", kw.get("topk", 0)))
         # POLICY[BATTLE-19] Desktop nested 2-ply expectimax world and leaf rollout budgets.
         return "nested2", {
             "worlds": max(1, int(kw.get("worlds", 16))),
             "leaf_rollouts": max(1, int(kw.get("leaf_rollouts", kw.get("rollouts", 4)))),
+            "stage1_rollouts": max(0, stage1),
+            "top_k": max(0, top_k),
+            "stage1_z": float(kw.get("stage1_z", RACE_Z)),
             "expand": bool(kw.get("expand", True)),
             "only": None if only is None else int(only),
             "rollout_depth": max(1, int(kw.get("rollout_depth", 1))),
             "plan_weights": plan_weights,
+            "model": model,
+            "model_disabled": model_disabled,
         }
     return base, kw
 
@@ -444,6 +462,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
     base, cfg = parse_solver(name)
     if base == "nested2":
         exam = _rust.state_to_exam(s, seed=0)
+        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
         res = exam.nested2_evaluate(
             worlds=cfg["worlds"],
             leaf_rollouts=cfg["leaf_rollouts"],
@@ -456,6 +475,10 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
             collect_traces=True,
             rollout_depth=cfg["rollout_depth"],
             plan_weights=cfg["plan_weights"],
+            model=model,
+            stage1_rollouts=cfg["stage1_rollouts"],
+            top_k=cfg["top_k"],
+            stage1_z=cfg["stage1_z"],
         )
         return _rust_stats(res)
     if base == "beam":
@@ -634,7 +657,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
         base, cfg = parse_solver(name)
         exam = _rust.state_to_exam(s, seed=0)
         model = _resolve_search_model(
-            s, cfg if base in ("race", "beam") else {}, policy_path, budget, max_rollouts, exam=exam
+            s, cfg if base in ("race", "beam", "nested2") else {}, policy_path, budget, max_rollouts, exam=exam
         )
         eps = cfg.get("eps", 0.0) if base == "race" else 0.0
         depth = cfg.get("depth", 1) if base == "race" else cfg.get("rollout_depth", 1)

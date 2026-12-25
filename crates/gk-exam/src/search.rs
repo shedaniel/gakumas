@@ -7821,8 +7821,16 @@ pub fn rollout_decks_with_utility(
 pub struct Nested2Config {
     /// Number of CRN-coupled root chance worlds (`W1`, default 16).
     pub worlds: usize,
-    /// Number of freshly re-shuffled heuristic leaf rollouts per ply-2 action (`R2`, default 4).
+    /// Number of freshly re-shuffled leaf rollouts per ply-2 action (`R2`, default 4).
     pub leaf_rollouts: usize,
+    /// Optional Stage-1 CRN `race` pre-screening rollout budget (`0` = disabled, pure 1-stage `nested2`).
+    /// When `> 0`, runs deterministic parallel CRN racing first; if a decisive leader eliminates all
+    /// rivals (`z >= stage1_z`), returns Stage 1 immediately without entering Stage 2.
+    pub stage1_rollouts: usize,
+    /// Maximum number of top Stage-1 survivors evaluated in Stage 2 (`0` = all Stage-1 survivors).
+    pub top_k: usize,
+    /// Paired-z threshold for Stage-1 elimination and early exit (default `RACE_Z = 2.5`).
+    pub stage1_z: f64,
     pub objective: Objective,
     /// Optional target threshold to report `p_reach` even when `objective != Target`.
     pub target: Option<f64>,
@@ -7840,6 +7848,9 @@ impl Default for Nested2Config {
         Self {
             worlds: 16,
             leaf_rollouts: 4,
+            stage1_rollouts: 0,
+            top_k: 0,
+            stage1_z: RACE_Z,
             objective: Objective::Mean,
             target: None,
             expand: true,
@@ -7855,14 +7866,27 @@ impl Default for Nested2Config {
 
 /// True non-clairvoyant nested root 2-ply expectimax search (`solver="nested2"`).
 ///
-/// For each root candidate `c1` and each of `cfg.worlds` CRN-coupled world seeds, steps `c1`
-/// (advancing across `turn_over` with `end_turn_with_pool` when a turn ends), then at ply 2
-/// evaluates every legal follow-up action `a2` with `cfg.leaf_rollouts` freshly re-shuffled
-/// Heuristic rollouts (`shuffle_pile` + `playout_with_policy(..., RolloutPolicy::Heuristic)`),
-/// taking `max_{a2}` (or terminal utility if the battle already ended) and averaging across the
-/// `W1` CRN worlds. Respects `BattleUtility` identically to [`evaluate`] and returns the exact
-/// same [`SearchResult`] shape.
-pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
+/// Supports optional 2-stage CRN pre-screening (`cfg.stage1_rollouts > 0`) and optional
+/// distilled-policy leaf rollouts (`model: Option<&DistillModel>`):
+/// - **Stage 1 (when `cfg.stage1_rollouts > 0`)**: Runs deterministic batched parallel CRN racing
+///   with `policy` (`Distilled` when `model.is_some()`, else `Heuristic`) up to `stage1_rollouts`
+///   rollouts. If paired-z elimination (`cfg.stage1_z`, default `2.5`) leaves only 1 survivor,
+///   returns Stage 1 immediately. Otherwise selects the top `cfg.top_k` survivors (all survivors
+///   when `top_k == 0`) for Stage 2.
+/// - **Stage 2**: For each surviving root candidate `c1` and each of `cfg.worlds` CRN-coupled
+///   world seeds, steps `c1` (advancing across `turn_over` with `end_turn_with_pool` when a turn
+///   ends), then at ply 2 evaluates every legal follow-up action `a2` with `cfg.leaf_rollouts`
+///   freshly re-shuffled rollouts (`shuffle_pile` + `playout_with_policy_with_pool`), taking
+///   `max_{a2}` (or terminal utility if the battle already ended) and averaging across the `W1`
+///   CRN worlds.
+///
+/// Preserves bit-identical determinism across worker counts, full `BattleUtility` support, and
+/// exact [`SearchResult`] shape.
+pub fn nested2_evaluate(
+    s: &State,
+    cfg: &Nested2Config,
+    model: Option<&DistillModel>,
+) -> SearchResult {
     let acts = legal_actions(s);
     let report_target = cfg.target.or(match cfg.objective {
         Objective::Target(t) => Some(t),
@@ -7975,10 +7999,19 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
     let worlds = cfg.worlds.max(1);
     let leaf_rollouts = cfg.leaf_rollouts.max(1);
     let w = cfg.weights.unwrap_or_else(|| weights_for(s));
-    let policy = RolloutPolicy::Heuristic {
-        weights: w,
-        eps: 0.0,
-        depth: cfg.rollout_depth.max(1),
+    let owned_pool_map = model.map(|m| m.map_pool_for_state(s));
+    let policy = match (model, owned_pool_map.as_ref()) {
+        (Some(m), Some(map)) => RolloutPolicy::Distilled {
+            model: m,
+            map,
+            eps: 0.0,
+            horizon: 0,
+        },
+        _ => RolloutPolicy::Heuristic {
+            weights: w,
+            eps: 0.0,
+            depth: cfg.rollout_depth.max(1),
+        },
     };
     let solver_target = match cfg.objective {
         Objective::Target(t) => Some(t),
@@ -7988,20 +8021,366 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
     let collect_traces = cfg.collect_traces;
     let nc = cands.len();
     let pool = Arc::clone(&s.pool);
+    let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
 
+    // ───────────────────────────── Stage 1: optional CRN race pre-screening ─────────────────────────────
+    let mut stage1_rollouts_done = 0usize;
+    let mut s1_vals: Vec<Vec<f64>> = Vec::new();
+    let mut s1_util: Vec<Vec<f64>> = Vec::new();
+    let mut s1_traces: Vec<Vec<Vec<i64>>> = Vec::new();
+    let mut stage2_indices: Vec<usize> = (0..nc).collect();
+
+    if cfg.stage1_rollouts > 0 {
+        s1_vals = vec![Vec::new(); nc];
+        s1_util = vec![Vec::new(); nc];
+        s1_traces = vec![Vec::new(); nc];
+        let mut alive: Vec<usize> = (0..nc).collect();
+        let mut s1_rng = Rng::seed_from_u64(cfg.seed ^ 0x51a9_e100_0000_0001);
+        let z_eff = if cfg.objective.quantile().is_some() {
+            f64::INFINITY
+        } else {
+            cfg.stage1_z.max(0.0)
+        };
+        let elim_min = (cfg.stage1_rollouts / nc.max(1)).clamp(2, 8);
+        let mut rounds = 0usize;
+
+        while alive.len() > 1 && (rounds < 2 || stage1_rollouts_done < cfg.stage1_rollouts) {
+            let rem_rollouts = cfg.stage1_rollouts.saturating_sub(stage1_rollouts_done);
+            let batch_worlds = if rounds == 0 {
+                elim_min.max(2)
+            } else {
+                rem_rollouts.div_ceil(alive.len()).clamp(2, 8)
+            };
+            let batch_seeds: Vec<u64> = (0..batch_worlds).map(|_| s1_rng.next_u64()).collect();
+            let alive_ref = &alive;
+            let cands_ref = &cands;
+            let pool_ref = &pool;
+
+            let eval_s1_world =
+                |wseed: u64, c: &mut State, sc: &mut Option<DistillScratch>| -> Vec<(f64, f64, Vec<i64>)> {
+                    let mut out = Vec::with_capacity(alive_ref.len());
+                    for &ci in alive_ref {
+                        let cand = &cands_ref[ci];
+                        let mut r = Rng::seed_from_u64(wseed);
+                        c.clone_from_state(s);
+                        shuffle_pile(c, &mut r);
+                        if !cand.forced_choices.is_empty() {
+                            c.forced.clone_from(&cand.forced_choices);
+                        }
+                        apply_with_pool(c, pool_ref, cand.action, &mut r);
+                        if !c.forced.is_empty() {
+                            c.forced.clear();
+                        }
+                        let mut tr = if collect_traces {
+                            Vec::with_capacity(s.turns_left())
+                        } else {
+                            Vec::new()
+                        };
+                        let v = playout_with_policy_with_pool(
+                            c,
+                            pool_ref,
+                            &mut r,
+                            policy,
+                            sc.as_mut(),
+                            if collect_traces { Some(&mut tr) } else { None },
+                        );
+                        let u = match solver_target {
+                            Some(t) => {
+                                let hit = if v >= t { 1.0 } else { 0.0 };
+                                hit + 1e-4 * v / t.max(1.0)
+                            }
+                            None if lesson_mode => lesson_outcome(c),
+                            None => v,
+                        };
+                        out.push((v, u, tr));
+                    }
+                    out
+                };
+
+            let s1_workers = cfg.workers.max(1).min(batch_worlds);
+            let batch_res: Vec<Vec<(f64, f64, Vec<i64>)>> = if s1_workers <= 1 {
+                let mut c = s.clone();
+                let mut sc = model.map(DistillScratch::new);
+                batch_seeds
+                    .iter()
+                    .map(|&ws| eval_s1_world(ws, &mut c, &mut sc))
+                    .collect()
+            } else {
+                let chunk = batch_worlds.div_ceil(s1_workers);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(s1_workers);
+                    for seed_chunk in batch_seeds.chunks(chunk) {
+                        let eval_ref = &eval_s1_world;
+                        handles.push(scope.spawn(move || {
+                            let mut c = s.clone();
+                            let mut sc = model.map(DistillScratch::new);
+                            seed_chunk
+                                .iter()
+                                .map(|&ws| eval_ref(ws, &mut c, &mut sc))
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(|h| h.join().unwrap())
+                        .collect()
+                })
+            };
+
+            for world_row in batch_res {
+                for (&ci, (v, u, tr)) in alive.iter().zip(world_row) {
+                    s1_vals[ci].push(v);
+                    s1_util[ci].push(u);
+                    if collect_traces && !tr.is_empty() {
+                        s1_traces[ci].push(tr);
+                    }
+                }
+            }
+            stage1_rollouts_done += batch_worlds * alive.len();
+            rounds += batch_worlds;
+
+            if rounds >= elim_min && z_eff.is_finite() {
+                let lead = *alive
+                    .iter()
+                    .max_by(|&&a, &&b| {
+                        let sa: f64 = s1_util[a].iter().sum();
+                        let sb: f64 = s1_util[b].iter().sum();
+                        sa.total_cmp(&sb).then_with(|| b.cmp(&a))
+                    })
+                    .unwrap();
+                let ul = &s1_util[lead];
+                let is_unified = s.utility().is_some_and(BattleUtility::is_unified_lesson);
+                let verify_rest = lesson_mode
+                    && s.is_lesson
+                    && s.perfect_score.is_some()
+                    && (is_unified || s.utility().is_some_and(|u| u.hp_weight == 0.0))
+                    && cands[lead].action == Action::Rest
+                    && s.turn < s.max_turns
+                    && s.known < s.deck.len()
+                    && rounds < 32;
+                let rest_margin = if is_unified { 5.0 } else { 0.1 };
+
+                let mut keep = Vec::with_capacity(alive.len());
+                for &ci in &alive {
+                    if ci != lead {
+                        let up = &s1_util[ci];
+                        let n = up.len().min(ul.len());
+                        if n > 1 {
+                            let mut sum_d = 0.0;
+                            for k in 0..n {
+                                sum_d += ul[k] - up[k];
+                            }
+                            let m = sum_d / n as f64;
+                            if m > 0.0 && !(verify_rest && m < rest_margin) {
+                                let mut sum_sq = 0.0;
+                                for k in 0..n {
+                                    let diff = (ul[k] - up[k]) - m;
+                                    sum_sq += diff * diff;
+                                }
+                                let var = sum_sq / (n - 1) as f64;
+                                if m * m * (n as f64) > z_eff * z_eff * var {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    keep.push(ci);
+                }
+                alive = keep;
+            }
+        }
+
+        // Decisive Stage-1 leader (only 1 survivor at z >= stage1_z): return Stage 1 immediately!
+        if alive.len() == 1 {
+            let lead = alive[0];
+            let lead_n = s1_vals[lead].len();
+            let lead_mean = if lead_n > 0 {
+                s1_vals[lead].iter().sum::<f64>() / lead_n as f64
+            } else if s.is_lesson {
+                s.score as f64
+            } else {
+                terminal_utility(s)
+            };
+            let lead_util_mean = if lead_n > 0 {
+                s1_util[lead].iter().sum::<f64>() / lead_n as f64
+            } else {
+                lead_mean
+            };
+
+            let mut variant_rows = Vec::with_capacity(nc);
+            let mut cand_hit_rates = Vec::with_capacity(nc);
+            for ci in 0..nc {
+                let n = s1_vals[ci].len();
+                let raw_mean = if n > 0 {
+                    s1_vals[ci].iter().sum::<f64>() / n as f64
+                } else {
+                    lead_mean - 1e-6
+                };
+                let raw_u = if n > 0 {
+                    s1_util[ci].iter().sum::<f64>() / n as f64
+                } else {
+                    lead_util_mean - 1e-6
+                };
+                // Anchor eliminated candidates on the leader's paired worlds.
+                let (mean, util_mean) = if ci == lead || n == 0 || n >= lead_n {
+                    (raw_mean, raw_u)
+                } else {
+                    let lead_prefix_v = s1_vals[lead][..n].iter().sum::<f64>() / n as f64;
+                    let lead_prefix_u = s1_util[lead][..n].iter().sum::<f64>() / n as f64;
+                    (
+                        lead_mean + (raw_mean - lead_prefix_v),
+                        lead_util_mean + (raw_u - lead_prefix_u),
+                    )
+                };
+                let hit_rate = match report_target {
+                    Some(t) if n > 0 => {
+                        s1_vals[ci].iter().filter(|&&x| x >= t).count() as f64 / n as f64
+                    }
+                    _ => 0.0,
+                };
+                let obj_val = if lesson_mode {
+                    util_mean
+                } else if solver_target.is_some() {
+                    hit_rate
+                } else {
+                    variant_objective_value(mean, n, &s1_vals[ci], cfg.objective)
+                };
+                cand_hit_rates.push(hit_rate);
+                variant_rows.push(VariantStats {
+                    action: cands[ci].action,
+                    forced: cands[ci].forced_keys.clone(),
+                    mean,
+                    rollouts: n,
+                    objective_value: obj_val,
+                    samples: s1_vals[ci].clone(),
+                });
+            }
+
+            let mut action_stats = Vec::with_capacity(acts.len());
+            for &a in &acts {
+                let mine: Vec<usize> = (0..nc).filter(|&ci| cands[ci].action == a).collect();
+                if mine.is_empty() {
+                    let m = lead_mean - 1e-6;
+                    action_stats.push(ActionStats {
+                        action: a,
+                        mean: m,
+                        rollouts: 0,
+                        p_reach: report_target.map(|_| 0.0),
+                        objective_value: match cfg.objective {
+                            Objective::Mean | Objective::Lesson => m,
+                            Objective::Target(_) => 0.0,
+                            Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                        },
+                        best_choices: Vec::new(),
+                        samples: Vec::new(),
+                        traces: Vec::new(),
+                    });
+                    continue;
+                }
+                let top_ci = *mine
+                    .iter()
+                    .max_by(|&&i, &&j| {
+                        variant_rows[i]
+                            .objective_value
+                            .total_cmp(&variant_rows[j].objective_value)
+                            .then_with(|| variant_rows[i].mean.total_cmp(&variant_rows[j].mean))
+                            .then_with(|| variant_rows[i].rollouts.cmp(&variant_rows[j].rollouts))
+                    })
+                    .unwrap();
+                let vrow = &variant_rows[top_ci];
+                let best_choices = if has_variants && !vrow.forced.is_empty() {
+                    vrow.forced.clone()
+                } else {
+                    Vec::new()
+                };
+                action_stats.push(ActionStats {
+                    action: a,
+                    mean: vrow.mean,
+                    rollouts: vrow.rollouts,
+                    p_reach: report_target.map(|_| cand_hit_rates[top_ci]),
+                    objective_value: vrow.objective_value,
+                    best_choices,
+                    samples: vrow.samples.clone(),
+                    traces: s1_traces[top_ci].clone(),
+                });
+            }
+
+            let best_action = action_stats
+                .iter()
+                .max_by(|a, b| {
+                    a.objective_value
+                        .total_cmp(&b.objective_value)
+                        .then_with(|| a.mean.total_cmp(&b.mean))
+                        .then_with(|| a.rollouts.cmp(&b.rollouts))
+                })
+                .map(|a| a.action)
+                .unwrap_or(acts[0]);
+
+            return SearchResult {
+                objective: cfg.objective,
+                best_action,
+                total_rollouts: stage1_rollouts_done,
+                actions: action_stats,
+                variants: if has_variants {
+                    variant_rows
+                } else {
+                    Vec::new()
+                },
+            };
+        }
+
+        // Close turn: rank Stage-1 survivors by mean utility and keep top_k (if > 0) for Stage 2.
+        alive.sort_by(|&a, &b| {
+            let ma = if s1_util[a].is_empty() {
+                f64::NEG_INFINITY
+            } else {
+                s1_util[a].iter().sum::<f64>() / s1_util[a].len() as f64
+            };
+            let mb = if s1_util[b].is_empty() {
+                f64::NEG_INFINITY
+            } else {
+                s1_util[b].iter().sum::<f64>() / s1_util[b].len() as f64
+            };
+            let va = if s1_vals[a].is_empty() {
+                f64::NEG_INFINITY
+            } else {
+                s1_vals[a].iter().sum::<f64>() / s1_vals[a].len() as f64
+            };
+            let vb = if s1_vals[b].is_empty() {
+                f64::NEG_INFINITY
+            } else {
+                s1_vals[b].iter().sum::<f64>() / s1_vals[b].len() as f64
+            };
+            mb.total_cmp(&ma)
+                .then_with(|| vb.total_cmp(&va))
+                .then_with(|| a.cmp(&b))
+        });
+        if cfg.top_k > 0 && alive.len() > cfg.top_k {
+            alive.truncate(cfg.top_k);
+        }
+        stage2_indices = alive;
+    }
+
+    // ───────────────────────────── Stage 2: non-clairvoyant nested 2-ply ─────────────────────────────
+    let ns2 = stage2_indices.len();
     let mut master = Rng::seed_from_u64(cfg.seed);
     let world_seeds: Vec<u64> = (0..worlds).map(|_| master.next_u64()).collect();
     let leaf_seeds: Vec<Vec<u64>> = (0..worlds)
         .map(|_| (0..leaf_rollouts).map(|_| master.next_u64()).collect())
         .collect();
 
-    let eval_world = |w_idx: usize, s1: &mut State, s2: &mut State| -> (Vec<(f64, f64, f64, Vec<i64>)>, usize) {
+    let eval_world = |w_idx: usize,
+                      s1: &mut State,
+                      s2: &mut State,
+                      sc: &mut Option<DistillScratch>|
+     -> (Vec<(f64, f64, f64, Vec<i64>)>, usize) {
         let wseed = world_seeds[w_idx];
         let r2_seeds = &leaf_seeds[w_idx];
-        let mut per_cand = Vec::with_capacity(nc);
+        let mut per_cand = Vec::with_capacity(ns2);
         let mut world_rollouts = 0usize;
 
-        for cand in &cands {
+        for &ci in &stage2_indices {
+            let cand = &cands[ci];
             let mut r1 = Rng::seed_from_u64(wseed);
             s1.clone_from_state(s);
             shuffle_pile(s1, &mut r1);
@@ -8100,7 +8479,7 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
                         &pool,
                         &mut r2,
                         policy,
-                        None,
+                        sc.as_mut(),
                         if collect_traces && ri == 0 {
                             Some(&mut tr)
                         } else {
@@ -8150,8 +8529,9 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
     let world_results: Vec<(Vec<(f64, f64, f64, Vec<i64>)>, usize)> = if workers <= 1 {
         let mut s1 = s.clone();
         let mut s2 = s.clone();
+        let mut sc = model.map(DistillScratch::new);
         (0..worlds)
-            .map(|w_idx| eval_world(w_idx, &mut s1, &mut s2))
+            .map(|w_idx| eval_world(w_idx, &mut s1, &mut s2, &mut sc))
             .collect()
     } else {
         let indices: Vec<usize> = (0..worlds).collect();
@@ -8163,9 +8543,10 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
                 handles.push(scope.spawn(move || {
                     let mut s1 = s.clone();
                     let mut s2 = s.clone();
+                    let mut sc = model.map(DistillScratch::new);
                     w_chunk
                         .iter()
-                        .map(|&w_idx| eval_ref(w_idx, &mut s1, &mut s2))
+                        .map(|&w_idx| eval_ref(w_idx, &mut s1, &mut s2, &mut sc))
                         .collect::<Vec<_>>()
                 }));
             }
@@ -8176,14 +8557,21 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
         })
     };
 
-    let total_rollouts: usize = world_results.iter().map(|(_, n)| *n).sum();
-    let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
+    let total_rollouts: usize =
+        stage1_rollouts_done + world_results.iter().map(|(_, n)| *n).sum::<usize>();
 
-    let mut variant_rows = Vec::with_capacity(nc);
-    let mut cand_hit_rates = Vec::with_capacity(nc);
+    // Map each candidate index `ci` -> its Stage-2 slot `Option<usize>`.
+    let mut s2_slot: Vec<Option<usize>> = vec![None; nc];
+    for (slot, &ci) in stage2_indices.iter().enumerate() {
+        s2_slot[ci] = Some(slot);
+    }
+
+    let mut s2_variant_rows: Vec<Option<VariantStats>> = vec![None; nc];
+    let mut cand_hit_rates = vec![0.0_f64; nc];
     let mut cand_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); nc];
-    let mut min_mean = f64::INFINITY;
-    for ci in 0..nc {
+    let mut min_s2_mean = f64::INFINITY;
+    let mut min_s2_obj = f64::INFINITY;
+    for (slot, &ci) in stage2_indices.iter().enumerate() {
         let mut samples = Vec::with_capacity(worlds);
         let mut sum_v = 0.0_f64;
         let mut sum_u = 0.0_f64;
@@ -8194,7 +8582,7 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
             Vec::new()
         };
         for (per_cand, _) in &world_results {
-            let (v, u, hr, ref tr) = per_cand[ci];
+            let (v, u, hr, ref tr) = per_cand[slot];
             samples.push(v);
             sum_v += v;
             sum_u += u;
@@ -8206,8 +8594,8 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
         let mean = sum_v / worlds as f64;
         let util_mean = sum_u / worlds as f64;
         let hit_rate = sum_hr / worlds as f64;
-        if mean < min_mean {
-            min_mean = mean;
+        if mean < min_s2_mean {
+            min_s2_mean = mean;
         }
         let obj_val = if lesson_mode {
             util_mean
@@ -8216,9 +8604,12 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
         } else {
             variant_objective_value(mean, worlds, &samples, cfg.objective)
         };
-        cand_hit_rates.push(hit_rate);
+        if obj_val.is_finite() && obj_val < min_s2_obj {
+            min_s2_obj = obj_val;
+        }
+        cand_hit_rates[ci] = hit_rate;
         cand_traces[ci] = traces;
-        variant_rows.push(VariantStats {
+        s2_variant_rows[ci] = Some(VariantStats {
             action: cands[ci].action,
             forced: cands[ci].forced_keys.clone(),
             mean,
@@ -8227,13 +8618,98 @@ pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
             samples,
         });
     }
-    if !min_mean.is_finite() {
-        min_mean = if s.is_lesson {
+    if !min_s2_mean.is_finite() {
+        min_s2_mean = if s.is_lesson {
             s.score as f64
         } else {
             terminal_utility(s)
         };
     }
+    if !min_s2_obj.is_finite() {
+        min_s2_obj = min_s2_mean;
+    }
+
+    // Fill Stage-1 pruned candidates so they preserve relative Stage-1 ordering while
+    // remaining strictly below every Stage-2 survivor (`obj_val < min_s2_obj`).
+    let mut max_pruned_s1_mean = f64::NEG_INFINITY;
+    let mut max_pruned_s1_obj = f64::NEG_INFINITY;
+    if cfg.stage1_rollouts > 0 {
+        for ci in 0..nc {
+            if s2_slot[ci].is_some() {
+                continue;
+            }
+            let n = s1_vals[ci].len();
+            if n > 0 {
+                let m = s1_vals[ci].iter().sum::<f64>() / n as f64;
+                let u = s1_util[ci].iter().sum::<f64>() / n as f64;
+                let ov = if lesson_mode { u } else { m };
+                if m > max_pruned_s1_mean {
+                    max_pruned_s1_mean = m;
+                }
+                if ov > max_pruned_s1_obj {
+                    max_pruned_s1_obj = ov;
+                }
+            }
+        }
+    }
+    let pruned_mean_shift = if max_pruned_s1_mean.is_finite() {
+        (min_s2_mean - 1.0 - max_pruned_s1_mean).min(0.0)
+    } else {
+        0.0
+    };
+    let pruned_obj_shift = if max_pruned_s1_obj.is_finite() {
+        (min_s2_obj - 1.0 - max_pruned_s1_obj).min(0.0)
+    } else {
+        0.0
+    };
+
+    let mut variant_rows = Vec::with_capacity(nc);
+    for ci in 0..nc {
+        if let Some(vr) = s2_variant_rows[ci].take() {
+            variant_rows.push(vr);
+        } else {
+            let n = if cfg.stage1_rollouts > 0 {
+                s1_vals[ci].len()
+            } else {
+                0
+            };
+            let (mean, obj_val, hit_rate, samples, traces) = if n > 0 {
+                let raw_m = s1_vals[ci].iter().sum::<f64>() / n as f64;
+                let raw_u = s1_util[ci].iter().sum::<f64>() / n as f64;
+                let m = (raw_m + pruned_mean_shift).min(min_s2_mean - 1e-6);
+                let hr = match report_target {
+                    Some(t) => s1_vals[ci].iter().filter(|&&x| x >= t).count() as f64 / n as f64,
+                    None => 0.0,
+                };
+                let ov = match cfg.objective {
+                    Objective::Mean => m,
+                    Objective::Lesson => (raw_u + pruned_obj_shift).min(min_s2_obj - 1e-6),
+                    Objective::Target(_) => hr.min(min_s2_obj - 1e-6),
+                    Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                };
+                (m, ov, hr, s1_vals[ci].clone(), s1_traces[ci].clone())
+            } else {
+                let m = min_s2_mean - 1e-6;
+                let ov = match cfg.objective {
+                    Objective::Mean | Objective::Lesson => min_s2_obj - 1e-6,
+                    Objective::Target(_) => 0.0,
+                    Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                };
+                (m, ov, 0.0, Vec::new(), Vec::new())
+            };
+            cand_hit_rates[ci] = hit_rate;
+            cand_traces[ci] = traces;
+            variant_rows.push(VariantStats {
+                action: cands[ci].action,
+                forced: cands[ci].forced_keys.clone(),
+                mean,
+                rollouts: n,
+                objective_value: obj_val,
+                samples,
+            });
+        }
+    }
+    let min_mean = min_s2_mean;
 
     let mut action_stats = Vec::with_capacity(acts.len());
     for &a in &acts {
@@ -8693,9 +9169,9 @@ mod intra_turn_unit_tests {
             ..cfg1.clone()
         };
 
-        let r1 = nested2_evaluate(&s, &cfg1);
-        let r1_rep = nested2_evaluate(&s, &cfg1_repeat);
-        let r4 = nested2_evaluate(&s, &cfg4);
+        let r1 = nested2_evaluate(&s, &cfg1, None);
+        let r1_rep = nested2_evaluate(&s, &cfg1_repeat, None);
+        let r4 = nested2_evaluate(&s, &cfg4, None);
 
         assert_eq!(r1.best_action, r1_rep.best_action);
         assert_eq!(r1.best_action, r4.best_action);
@@ -8750,11 +9226,11 @@ mod intra_turn_unit_tests {
             seed: 99,
             ..Default::default()
         };
-        let res_u = nested2_evaluate(&s, &cfg);
+        let res_u = nested2_evaluate(&s, &cfg, None);
 
         let mut s_raw = s.clone();
         s_raw.set_utility(None);
-        let res_raw = nested2_evaluate(&s_raw, &cfg);
+        let res_raw = nested2_evaluate(&s_raw, &cfg, None);
 
         // Under legend_final + hp_weight + drink_weight, utility means differ strictly from raw score means.
         let rest_u = res_u.action(Action::Rest).expect("rest action");
@@ -8778,7 +9254,7 @@ mod intra_turn_unit_tests {
         let mut s_single = new_state(&deck, &[2.0, 2.0], 30, &mut rng, None, Some(&cards), false);
         s_single.hand.clear();
         assert_eq!(legal_actions(&s_single), vec![Action::Rest]);
-        let r_single = nested2_evaluate(&s_single, &Nested2Config::default());
+        let r_single = nested2_evaluate(&s_single, &Nested2Config::default(), None);
         assert_eq!(r_single.best_action, Action::Rest);
         assert_eq!(r_single.total_rollouts, 0);
         assert_eq!(r_single.actions.len(), 1);
@@ -8797,7 +9273,7 @@ mod intra_turn_unit_tests {
             seed: 123,
             ..Default::default()
         };
-        let r_term = nested2_evaluate(&s_term, &cfg);
+        let r_term = nested2_evaluate(&s_term, &cfg, None);
         assert!(r_term.total_rollouts > 0);
         // Playing a scoring card must beat Rest on the final turn.
         assert_ne!(r_term.best_action, Action::Rest);
@@ -8839,6 +9315,7 @@ mod intra_turn_unit_tests {
                 seed: 777,
                 ..Default::default()
             },
+            None,
         );
         let r_eight = nested2_evaluate(
             &s,
@@ -8849,6 +9326,7 @@ mod intra_turn_unit_tests {
                 seed: 777,
                 ..Default::default()
             },
+            None,
         );
 
         assert!(r_eight.total_rollouts > r_one.total_rollouts);
@@ -8860,6 +9338,88 @@ mod intra_turn_unit_tests {
         assert!(
             any_diff,
             "expected freshly re-shuffled ply-2 leaf rollouts (R2=8 vs R2=1) to differ on hidden deck"
+        );
+    }
+
+    #[test]
+    fn nested2_two_stage_determinism_worker_invariance_and_early_exit() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let mut rng = Rng::seed_from_u64(303);
+        let deck_names = [
+            "笑顔の基本",
+            "セリフの基本",
+            "ファンサの基本",
+            "目線の基本",
+            "ラブリーウインク+",
+            "イメトレ+",
+            "元気な挨拶+",
+            "ハートの合図+",
+        ];
+        let deck: Vec<Card> = deck_names.iter().map(|&n| cards[n].clone()).collect();
+        let s = new_state(&deck, &[2.0, 2.5, 3.0, 4.0], 30, &mut rng, None, Some(&cards), true);
+        assert!(legal_actions(&s).len() > 2);
+
+        let cfg1 = Nested2Config {
+            worlds: 8,
+            leaf_rollouts: 2,
+            stage1_rollouts: 48,
+            top_k: 2,
+            stage1_z: RACE_Z,
+            workers: 1,
+            seed: 9001,
+            ..Default::default()
+        };
+        let cfg4 = Nested2Config {
+            workers: 4,
+            ..cfg1.clone()
+        };
+
+        let r1 = nested2_evaluate(&s, &cfg1, None);
+        let r4 = nested2_evaluate(&s, &cfg4, None);
+        assert_eq!(r1.best_action, r4.best_action);
+        assert_eq!(r1.total_rollouts, r4.total_rollouts);
+        for (a, b) in r1.actions.iter().zip(r4.actions.iter()) {
+            assert_eq!(a.action, b.action);
+            assert_eq!(a.rollouts, b.rollouts);
+            assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+            assert_eq!(a.objective_value.to_bits(), b.objective_value.to_bits());
+        }
+
+        // Terminal-turn clear winner: Stage 1 eliminates Rest immediately without entering Stage 2.
+        let mut s_clear = new_state(
+            &[cards["元気な挨拶+"].clone(), cards["笑顔の基本"].clone()],
+            &[5.0],
+            30,
+            &mut rng,
+            None,
+            Some(&cards),
+            false,
+        );
+        s_clear.hand.clear();
+        s_clear.hand.push(0);
+        s_clear.deck.clear();
+        s_clear.genki = 20;
+        s_clear.plays_left = 1;
+        let r_clear = nested2_evaluate(
+            &s_clear,
+            &Nested2Config {
+                worlds: 32,
+                leaf_rollouts: 4,
+                stage1_rollouts: 64,
+                top_k: 3,
+                stage1_z: RACE_Z,
+                workers: 2,
+                seed: 17,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_ne!(r_clear.best_action, Action::Rest);
+        // Stage 1 early-exited at 1 batch (8 worlds * 2 actions = 16 rollouts), skipping Stage 2.
+        assert!(
+            r_clear.total_rollouts <= 32,
+            "expected Stage-1 early exit without Stage 2, got {} rollouts",
+            r_clear.total_rollouts
         );
     }
 }

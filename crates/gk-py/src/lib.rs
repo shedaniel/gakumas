@@ -3295,7 +3295,11 @@ impl PyExam {
         collect_traces=true,
         rollout_depth=1,
         plan_weights=None,
-        battle_utility=None
+        battle_utility=None,
+        model=None,
+        stage1_rollouts=0,
+        top_k=0,
+        stage1_z=RACE_Z
     ))]
     #[allow(clippy::too_many_arguments)]
     fn nested2_evaluate<'py>(
@@ -3313,6 +3317,10 @@ impl PyExam {
         rollout_depth: usize,
         plan_weights: Option<&str>,
         battle_utility: Option<Bound<'_, PyDict>>,
+        model: Option<&PyDistillModel>,
+        stage1_rollouts: usize,
+        top_k: usize,
+        stage1_z: f64,
     ) -> PyResult<Py<PyDict>> {
         let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
             Some("lesson")
@@ -3323,6 +3331,13 @@ impl PyExam {
         let cfg = Nested2Config {
             worlds: worlds.max(1),
             leaf_rollouts: leaf_rollouts.max(1),
+            stage1_rollouts,
+            top_k,
+            stage1_z: if stage1_z.is_finite() {
+                stage1_z.max(0.0)
+            } else {
+                f64::INFINITY
+            },
             objective: obj,
             target,
             expand,
@@ -3337,7 +3352,9 @@ impl PyExam {
         if let Some(ref bu_dict) = battle_utility {
             state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
         }
-        let res = py.allow_threads(move || nested2_evaluate(&state_clone, &cfg));
+        let model_arc = model.map(|m| Arc::clone(&m.inner));
+        let res =
+            py.allow_threads(move || nested2_evaluate(&state_clone, &cfg, model_arc.as_deref()));
         search_result_to_py(py, &res)
     }
 
