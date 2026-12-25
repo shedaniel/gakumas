@@ -1035,3 +1035,155 @@ def test_preview_matches_strips_single_merged_leading_stat_icon():
         cleaned = training_debit.receipt_lines(receipt_view)
         assert any(e.text == "やる気+5" for e in cleaned.elements)
         assert not any(e.text == "今やる気+5" for e in cleaned.elements)
+
+
+def test_unpaid_preview_switches_option_when_ranking_changes_and_fails_closed(monkeypatch):
+    """Wave 48F: on an unpaid カスタマイズメニュー preview (Run #13 W9 `本番前夜+`),
+    if ranking changes from `やる気+` to `好印象+`, plan `select_custom_option` for
+    `好印象+` (never `実行する`). Fail closed when the new option button is missing,
+    ambiguous, unverified, or on a `カスタマイズ実行確認` confirmation modal."""
+    import numpy as np
+    from unittest.mock import patch
+    from gk.agent import training
+
+    if not (DATA / "master/customs.json").is_file():
+        pytest.skip("local training master")
+
+    # Exact unpaid カスタマイズメニュー elements from Run #13 W9 (/tmp/run13_ume_w9_scene.json).
+    base_elements = [
+        {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "特別指導", "state": "secondary"},
+        {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 300", "state": "secondary"},
+        {"kind": "button", "box": [0.3889, 0.0729, 0.2222, 0.0333], "text": "570", "state": "dim"},
+        {"kind": "text", "box": [0.1056, 0.6792, 0.0333, 0.0198], "text": "?"},
+        {"kind": "text", "box": [0.1148, 0.6385, 0.1593, 0.0281], "text": "コスト値-"},
+        {"kind": "text", "box": [0.1852, 0.6781, 0.0574, 0.024], "text": "20"},
+        {"kind": "text", "box": [0.4889, 0.6781, 0.0593, 0.024], "text": "40"},
+        {"kind": "button", "box": [0.363, 0.6281, 0.2741, 0.0708], "text": "やる気+ ?", "state": "primary"},
+        {"kind": "button", "box": [0.6667, 0.6281, 0.2741, 0.0708], "text": "好印象+ ?", "state": "primary"},
+        {"kind": "button", "box": [0.7852, 0.7323, 0.2148, 0.0625], "text": "×終了", "state": "secondary"},
+        {"kind": "button", "box": [0.5833, 0.7844, 0.213, 0.0396], "text": "合計あと2回", "state": "dim"},
+        {"kind": "button", "box": [0.1204, 0.8167, 0.3537, 0.0625], "text": "一覧に戻る", "state": "secondary"},
+        {"kind": "button", "box": [0.513, 0.8167, 0.3537, 0.0604], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.4093, 0.0396, 0.1907, 0.0292], "text": "36/44"},
+        {"kind": "text", "box": [0.263, 0.0729, 0.087, 0.0312], "text": "-40"},
+        {"kind": "text", "box": [0.263, 0.1313, 0.1926, 0.0281], "text": "本番前夜+"},
+        {"kind": "text", "box": [0.2667, 0.1698, 0.4037, 0.024], "text": "レッスン開始時手札に入る"},
+        {"kind": "text", "box": [0.3889, 0.1979, 0.163, 0.025], "text": "好印象+5"},
+        {"kind": "text", "box": [0.3852, 0.2229, 0.1685, 0.0302], "text": "やる気+4"},
+        {"kind": "text", "box": [0.2704, 0.2552, 0.2241, 0.024], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.2648, 0.3625, 0.1907, 0.0281], "text": "本番前夜+"},
+        {"kind": "text", "box": [0.2667, 0.399, 0.4037, 0.0271], "text": "レッスン開始時手札に入る"},
+        {"kind": "text", "box": [0.3889, 0.426, 0.1648, 0.0302], "text": "好印象+5"},
+        {"kind": "text", "box": [0.337, 0.4552, 0.2148, 0.0271], "text": "今やる気+5"},
+        {"kind": "text", "box": [0.2685, 0.4844, 0.2278, 0.026], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.35, 0.5917, 0.2981, 0.0208], "text": "カスタマイズメニュー"},
+        {"kind": "text", "box": [0.1259, 0.6104, 0.1333, 0.0219], "text": "あと1回"},
+        {"kind": "text", "box": [0.437, 0.6125, 0.1352, 0.0208], "text": "あと2回"},
+        {"kind": "text", "box": [0.7389, 0.6115, 0.1333, 0.0219], "text": "あと2回"},
+        {"kind": "text", "box": [0.7963, 0.6802, 0.0537, 0.0208], "text": "40"},
+        {"kind": "tile", "box": [0.05, 0.1354, 0.2037, 0.1146], "class": "card", "text": "本番前夜"},
+        {"kind": "tile", "box": [0.05, 0.3667, 0.2037, 0.1146], "class": "card", "text": "本番前夜"},
+    ]
+
+    card = "本番前夜+"
+
+    def make_state():
+        st = produce.ProduceState(
+            run_id="w48f-test",
+            scenario="初",
+            difficulty="legend",
+            idol="花海佑芽【The Rolling Riceball】",
+            plan="ロジック",
+            dry_run=False,
+            week=9,
+            p_points=570,
+            deck=[card],
+        )
+        steps = produce._training_steps(card, st)
+        yaruki = next(s for s in steps if s["option_label"] == "やる気+")
+        kouinsho = next(s for s in steps if s["option_label"] == "好印象+")
+        st.tokubetsu_target_card = card
+        st.tokubetsu_selected_slot = [4, 7]
+        st.tokubetsu_target_option = yaruki["option_label"]
+        st.tokubetsu_pending_variant = yaruki["record"]
+        st.tokubetsu_pending_cost = yaruki["cost"]
+        return st, yaruki, kouinsho
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+
+    def fake_rank(_cfg, _name, steps, audit, _deals, state=None):
+        chosen = next(s for s in steps if s["option_label"] == "好印象+")
+        audit["ranked"] = [{"target": _name, "candidate": chosen["option_label"], "delta_vs_base": 2272.38}]
+        return chosen, 2272.38
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+    training.clear_rank_cache()
+
+    # 1. Positive: unpaid preview switches cleanly to `好印象+` (`select_custom_option`), NOT `実行する`.
+    st, _yaruki, kouinsho = make_state()
+    view = produce._as_view({"ts": 1798208200.99, "elements": base_elements})
+    guard = produce_guard.ProduceGuard()
+    rep = produce.scout_scene(view, st, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    tap = rep["planned_tap"]
+    assert best["kind"] == "select_custom_option"
+    assert best["option"] == "好印象+"
+    assert best["cost"] == kouinsho["cost"]
+    assert best["variant"] == kouinsho["record"]
+    assert tap is not None and tap["label"] == "好印象+ ?"
+    assert tap["label"] != "実行する"
+    assert produce._anchored_tap(view, tap) is True
+    assert guard.check_tap(view, tap["label"], tap["reason"])["decision"] == "allow"
+    assert st.p_points == 570 and not st.custom_cards
+
+    # 2. Negative fail-closed: missing or ambiguous `好印象+` button never taps.
+    missing_els = [e for e in base_elements if e["text"] != "好印象+ ?"]
+    dup_els = [*base_elements, {"kind": "button", "box": [0.68, 0.635, 0.25, 0.06], "text": "好印象+ ?", "state": "primary"}]
+    for els in (missing_els, dup_els):
+        st_bad, _, _ = make_state()
+        rep_bad = produce.scout_scene(
+            produce._as_view({"ts": 1798208201.5, "elements": els}),
+            st_bad,
+            guard=guard,
+            training_frame=frame,
+        )
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+
+    # 3. Negative fail-closed: non-switchable target (text-only without verified column,
+    #    already-selected target, or missing pending preview state) waits with `training ranking changed`.
+    text_only_els = [
+        {**e, "kind": "text"} if e["text"] == "好印象+ ?" else e
+        for e in base_elements
+    ]
+    st_text, _, _ = make_state()
+    rep_text = produce.scout_scene(
+        produce._as_view({"ts": 1798208202.0, "elements": text_only_els}),
+        st_text,
+        guard=guard,
+        training_frame=frame,
+    )
+    assert rep_text["planned_tap"] is None
+    assert rep_text["recommendation"]["best"]["reason"] == "training ranking changed"
+
+    st_no_pending, _, _ = make_state()
+    st_no_pending.tokubetsu_pending_cost = None
+    st_no_pending.tokubetsu_pending_variant = None
+    rep_no_pending = produce.scout_scene(view, st_no_pending, guard=guard, training_frame=frame)
+    assert rep_no_pending["planned_tap"] is None
+    assert rep_no_pending["recommendation"]["best"]["reason"] == "training ranking changed"
+
+    with patch.object(training, "_picker_option_selected", return_value=True):
+        st_sel, _, _ = make_state()
+        rep_sel = produce.scout_scene(view, st_sel, guard=guard, training_frame=frame)
+        assert rep_sel["planned_tap"] is None
+        assert rep_sel["recommendation"]["best"]["reason"] == "training ranking changed"
+
+    # 4. Negative fail-closed: on `カスタマイズ実行確認` confirmation modal, never confirm a mismatched option.
+    modal_view, st_modal, modal_point, modal_reason = setup_review("debit")
+    st_modal.tokubetsu_target_option = "好調+"
+    rep_modal = produce.scout_scene(modal_view, st_modal, guard=guard, training_frame=frame)
+    assert rep_modal["planned_tap"] is None
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(modal_view, "実行する", modal_reason, modal_point, st_modal, DATA)

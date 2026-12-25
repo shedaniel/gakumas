@@ -7686,7 +7686,19 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     if report["screen"] == "consult" and report["parsed"].get("training"):
         previous = training_debit.last_training_action(state)
         best = (report.get("recommendation") or {}).get("best") or {}
-        if previous and best.get("kind") == previous.get("kind") and report.get("planned_tap"):
+        switching_unpaid_option = (
+            best.get("kind") == "select_custom_option"
+            and best.get("target") == (previous or {}).get("target")
+            and bool(best.get("option"))
+            and bool((previous or {}).get("option"))
+            and best.get("option") != (previous or {}).get("option")
+        )
+        if (
+            previous
+            and best.get("kind") == previous.get("kind")
+            and report.get("planned_tap")
+            and not switching_unpaid_option
+        ):
             return _training_wait(report, "await transition after training action")
     if report["screen"] in ("unknown","event_choice","popup_reward") and not report.get("planned_tap"):
         if card := _single_card_reveal(v, state):
@@ -14225,6 +14237,11 @@ def _restore_training_menu(data_dir, state, source, views):
                 and raw_steps[idx].get("option") == raw_steps[idx + 1].get("option") == raw_steps[idx + 2].get("option")
                 and raw_steps[idx + 1].get("variant") == raw_steps[idx].get("variant")):
             idx += 3
+            continue
+        if (idx + 1 < len(raw_steps)
+                and raw_steps[idx].get("kind") == "select_custom_option"
+                and raw_steps[idx + 1].get("kind") == "select_custom_option"):
+            idx += 1
             continue
         steps.append(raw_steps[idx])
         idx += 1

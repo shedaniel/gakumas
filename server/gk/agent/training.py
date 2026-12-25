@@ -852,6 +852,51 @@ def _picker_option_selected(
     )
 
 
+def _can_switch_picker_option(
+    v: View,
+    frame: np.ndarray,
+    el: El | None,
+    hits: dict[str, El],
+) -> bool:
+    """True when `el` is a verified unselected option target on the unpaid カスタマイズメニュー."""
+    from gk.agent import produce, vision
+
+    if el is None or el.state in ("dim", "disabled"):
+        return False
+    if el.kind == "button":
+        return el.state == "primary" and not _picker_option_selected(v, frame, el)
+    h, w = frame.shape[:2]
+    detected = produce._detect_training_picker_columns(v, frame)
+    col_boxes = detected[0] if detected is not None else []
+    ex, ey = el.centre[0] * w, el.centre[1] * h
+    matched_cols = [
+        col for col in col_boxes
+        if col[0] <= ex <= col[0] + col[2] and col[1] <= ey <= col[1] + col[3]
+    ]
+    if len(matched_cols) != 1 or matched_cols[0][4] != "primary":
+        return False
+    cx, cy, cw, ch, _ = matched_cols[0]
+    ref_h = min(c[3] for c in col_boxes)
+    self_selected = _picker_column_selected(frame, (cx, cy, cw, ch), ref_h=ref_h)
+    if self_selected:
+        return False
+    other_selected = any(
+        (ocx, ocy, ocw, och) != (cx, cy, cw, ch)
+        and _picker_column_selected(frame, (ocx, ocy, ocw, och), ref_h=ref_h)
+        for ocx, ocy, ocw, och, _ in col_boxes
+    ) or any(
+        other is not el
+        and other.kind == "button"
+        and vision.tile_selected(
+            frame,
+            (obox := tuple(round(a * b) for a, b in zip(other.box, (w, h, w, h)))),
+            margin=max(1, round(0.09 * obox[2])),
+        )
+        for other in hits.values()
+    )
+    return other_selected
+
+
 def _picker(v, cs, st, result, frame, deals, header, execute):
     """The horizontal option picker after Customize. Clicking an effect only previews it."""
     from gk.agent import produce
@@ -1118,13 +1163,47 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 return result
         return wait("no verified positive training option")
     step, delta = best
-    if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
-        return wait("training ranking changed")
-    el = hits[step["option_label"]]
+    el = hits.get(step["option_label"])
     fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))]
+    if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
+        preview_matches_new = (
+            len(previews) == 2
+            and _changed_preview(
+                v, previews[1], name, current["lines"], step["variant"]["lines"], header.box[1]
+            )
+        )
+        can_switch_unpaid_preview = (
+            not v.dialog
+            and not training_debit.present(v)
+            and execute[0].state == "primary"
+            and len(previews) == 2
+            and st.tokubetsu_pending_variant is not None
+            and st.tokubetsu_pending_cost is not None
+            and fees == [st.tokubetsu_pending_cost]
+            and not preview_matches_new
+            and _can_switch_picker_option(v, frame, el, hits)
+        )
+        if not can_switch_unpaid_preview:
+            return wait("training ranking changed")
+        kind, verb = "select_custom_option", "preview"
+        reason = f"{verb} {name} {step['option_label']} for {step['cost']}P"
+        result["recommendation"] = {
+            "best": dict(
+                kind=kind,
+                reason=reason,
+                target=name,
+                option=step["option_label"],
+                step_label=step["step_label"],
+                cost=step["cost"],
+                variant=step["record"],
+                delta_vs_base=round(delta, 2),
+            ),
+            "options": audit["ranked"],
+        }
+        result["planned_tap"] = {"label": el.text, "point": list(el.centre), "reason": reason}
+        return result
     automatic = False
     if execute[0].state == "primary":
-        from gk.agent import vision
         last = next((e for e in reversed([*st.prior_history,*st.history]) if e.get("planned_tap")), {})
         ack = (last.get("recommendation") or {}).get("best") or {}
         preview_matches = (
@@ -1138,45 +1217,10 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 and st.tokubetsu_target_option is None and st.tokubetsu_pending_variant is None
                 and st.tokubetsu_pending_cost is None and len(previews) == 2
                 and (fees != [step["cost"]] or not preview_matches)):
-            if el.kind == "button":
-                can_switch = (
-                    not _picker_option_selected(v, frame, el)
-                    and (fees != [step["cost"]] or not preview_matches)
-                )
-            else:
-                h, w = frame.shape[:2]
-                detected = produce._detect_training_picker_columns(v, frame)
-                col_boxes = detected[0] if detected is not None else []
-                ex, ey = el.centre[0] * w, el.centre[1] * h
-                matched_cols = [
-                    col for col in col_boxes
-                    if col[0] <= ex <= col[0] + col[2] and col[1] <= ey <= col[1] + col[3]
-                ]
-                if len(matched_cols) == 1 and matched_cols[0][4] == "primary":
-                    cx, cy, cw, ch, _ = matched_cols[0]
-                    ref_h = min(c[3] for c in col_boxes)
-                    self_selected = _picker_column_selected(frame, (cx, cy, cw, ch), ref_h=ref_h)
-                    other_selected = any(
-                        (ocx, ocy, ocw, och) != (cx, cy, cw, ch)
-                        and _picker_column_selected(frame, (ocx, ocy, ocw, och), ref_h=ref_h)
-                        for ocx, ocy, ocw, och, _ in col_boxes
-                    ) or any(
-                        other is not el
-                        and other.kind == "button"
-                        and vision.tile_selected(
-                            frame,
-                            (obox := tuple(round(a * b) for a, b in zip(other.box, (w, h, w, h)))),
-                            margin=max(1, round(0.09 * obox[2])),
-                        )
-                        for other in hits.values()
-                    )
-                    can_switch = (
-                        not self_selected
-                        and other_selected
-                        and not preview_matches
-                    )
-                else:
-                    can_switch = False
+            can_switch = (
+                _can_switch_picker_option(v, frame, el, hits)
+                and (el.kind == "button" or not preview_matches)
+            )
             if can_switch:
                 kind, verb = "select_custom_option", "preview"
                 reason = f"{verb} {name} {step['option_label']} for {step['cost']}P"
