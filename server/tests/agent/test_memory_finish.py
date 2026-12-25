@@ -1382,5 +1382,99 @@ def test_memory_confirm_modal_scrubs_dimmed_card_cost_ocr_variants_and_blocks_re
         assert ok_btn is None
 
 
+def test_memory_confirm_modal_allows_garbled_card_desc_cost_and_blocks_real_spend():
+    """Wave 50H regression (Run #13 Memory B): `メモリー確定確認` with dimmed card description
+    `书消費3` / `やる気消費3` / `体力消費2` / bare `消費3` above the modal header is allowed,
+    while real currency/ticket/jewel spend cues and any `消費` inside the modal body strictly block."""
+    # Positive: Run #13 Memory B card-description OCR (`书消費3`) and other card-effect costs
+    # strictly above the `メモリー確定確認` header anchor are allowed.
+    for card_cost in (
+        "书消費3",
+        "やる気消費3",
+        "体力消費2",
+        "好調消費2",
+        "好印象消費3",
+        "元気消費2",
+        "全力値消費5",
+        "消費体力減少1ターン",
+        "消費3",
+    ):
+        modal = _view(
+            _el("text", "スキルカード説明", 0.27, 0.50, 0.30, 0.03),
+            _el("text", card_cost, 0.33, 0.53, 0.25, 0.03),
+            _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+            _el("text", "再生成1回目の内容でメモリーを生成します。よろしいですか？", 0.10, 0.74, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=1100.0,
+        )
+        ok, btn, reason = memory_finish._assess_memory_confirm_safety(modal, pick="after")
+        assert ok is True, f"expected {card_cost!r} in card area to be allowed, got: {reason}"
+        assert btn is not None and btn.text == "生成する"
+
+    # Positive: generated memory detail / unverified modal cue check also tolerates `书消費3`.
+    detail_view = _view(
+        _el("text", "獲得可能スキルカード", 0.10, 0.45, 0.40, 0.03),
+        _el("text", "书消費3", 0.33, 0.53, 0.18, 0.03),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=1101.0,
+    )
+    assert memory_finish._has_unverified_modal_cues(detail_view) is False
+    assert memory_finish.is_generated_memory_detail(detail_view) is True
+
+    # Negative 1: real currency/ticket/jewel/verb spend cues in the modal body strictly block.
+    for bad_body in (
+        "ジュエルを消費して再生成1回目の内容でメモリーを生成します。",
+        "ジュエルを消費",
+        "チケットを消費して再生成1回目の内容でメモリーを生成します。",
+        "無償ジュエルで再生成1回目の内容でメモリーを生成します。",
+        "100ジュエルで再生成1回目の内容でメモリーを生成します。",
+        "有償50で再生成1回目の内容でメモリーを生成します。",
+        "無償50で再生成1回目の内容でメモリーを生成します。",
+        "再生成1回目の購入を確認します。",
+        "ガチャで再生成1回目のメモリーを生成します。",
+        "160円で再生成1回目のメモリーを生成します。",
+        "¥480で再生成1回目のメモリーを生成します。",
+        "アイテムを消費して再生成1回目のメモリーを生成します。",
+        "再生成1回目の内容でメモリーを生成します。书消費3",
+        "再生成1回目の内容でメモリーを生成します。消費3",
+    ):
+        unsafe = _view(
+            _el("text", "书消費3", 0.33, 0.53, 0.18, 0.03),
+            _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+            _el("text", bad_body, 0.10, 0.74, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=1102.0,
+        )
+        ok, btn, _ = memory_finish._assess_memory_confirm_safety(unsafe, pick="after")
+        assert ok is False, f"expected modal body {bad_body!r} to be blocked"
+        assert btn is None
+
+    # Negative 2: real spend cues even above the modal header still strictly block.
+    for bad_above in (
+        "ジュエルを消費",
+        "チケットを消費して",
+        "チケット消費1",
+        "無償ジュエル",
+        "100ジュエル",
+        "石消費3",
+        "アイテムを消費",
+        "50消費して",
+        "消費100",
+        "消費1枚",
+        "消費1個",
+    ):
+        unsafe_above = _view(
+            _el("text", bad_above, 0.33, 0.53, 0.35, 0.03),
+            _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+            _el("text", "再生成1回目の内容でメモリーを生成します。よろしいですか？", 0.10, 0.74, 0.80, 0.04),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=1103.0,
+        )
+        ok, btn, _ = memory_finish._assess_memory_confirm_safety(unsafe_above, pick="after")
+        assert ok is False, f"expected above-header {bad_above!r} to be blocked"
+        assert btn is None
 
 

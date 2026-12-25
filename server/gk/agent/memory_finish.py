@@ -67,6 +67,10 @@ _HARD_FORBIDDEN_REROLL_TOKENS: tuple[str, ...] = (
     "売却",
     "初期化",
 )
+_CONFIRM_FORBIDDEN_TOKENS: tuple[str, ...] = (
+    "無償",
+    "チケット",
+)
 _HARD_FORBIDDEN_CATEGORIES: frozenset[str] = frozenset({
     "jewel_spend",
     "ap_refill",
@@ -90,11 +94,19 @@ _OCR_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("体カ回復", "体力回復"),
     ("最大体カ", "最大体力"),
 )
-_CARD_EFFECT_COST_RE = re.compile(
+_EXPLICIT_CARD_EFFECT_COST_RE = re.compile(
     r"(?:消費体[力カ]"
-    r"|(?:固定体[力カ]|体[力カ]|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費(?:\s*\d+)?"
-    r"|や消費\s*\d+(?!個|円|枚|して))"
+    r"|(?:固定体[力カ]|体[力カ]|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費(?:\s*\d+)?)"
 )
+_GARBLED_CARD_COST_RE = re.compile(
+    r"(?<![0-9])(?![を石枚個円トルー])[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]消費\s*\d{1,2}"
+    r"(?!\d|個|円|枚|して|します|する|で|に|の|[pP][tT]?)"
+)
+_BARE_CARD_AREA_COST_RE = re.compile(
+    r"(?<![0-9A-Za-z\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FFー])消費\s*\d{1,2}"
+    r"(?!\d|個|円|枚|して|します|する|で|に|の|[pP][tT]?)"
+)
+_SPEND_VERB_TOKENS: tuple[str, ...] = ("消費して", "消費します", "消費する")
 
 
 def _clean(text: str) -> str:
@@ -106,8 +118,15 @@ def _clean(text: str) -> str:
 
 
 def _strip_card_effect_cost_cues(comp: str) -> str:
-    """Strip in-battle skill-card cost text (e.g. `消費体力`, `やる気消費4`) before modal-cue checks."""
-    return _CARD_EFFECT_COST_RE.sub("", comp)
+    """Strip in-battle skill-card cost text (e.g. `消費体力`, `やる気消費4`, `书消費3`) before modal-cue checks."""
+    out = _EXPLICIT_CARD_EFFECT_COST_RE.sub("", comp)
+    return _GARBLED_CARD_COST_RE.sub("", out)
+
+
+def _strip_confirm_card_area_cost_cues(comp: str) -> str:
+    """Strip skill-card cost text inside the dimmed card-description area above `メモリー確定確認`."""
+    out = _strip_card_effect_cost_cues(comp)
+    return _BARE_CARD_AREA_COST_RE.sub("", out)
 
 
 def _all_texts(v: View) -> list[str]:
@@ -490,6 +509,47 @@ def _is_memory_confirm_modal(v: View) -> bool:
     )
 
 
+def _memory_confirm_header(v: View) -> El | None:
+    """Return the `メモリー確定確認` title element (anchor separating background card text from modal body)."""
+    for e in v.elements:
+        if "メモリー確定確認" in _clean(e.text):
+            return e
+    if v.dialog is not None and "メモリー確定" in _clean(v.dialog.text):
+        return v.dialog
+    return None
+
+
+def _has_memory_confirm_spend_cue(v: View, comp: str) -> bool:
+    """True when `v` contains any non-card-effect `消費` spend cue on `メモリー確定確認`.
+
+    Whole-screen spend verbs (`消費して`/`消費します`/`消費する`) and non-battle-stat `を消費`
+    always block. Inside the `メモリー確定確認` modal body (at or below the detected header
+    anchor), any bare `消費` blocks with zero stripping; only elements strictly above the
+    header anchor (dimmed background card description) allow battle card-cost phrases.
+    """
+    if any(tok in comp for tok in _SPEND_VERB_TOKENS):
+        return True
+    if "を消費" in _EXPLICIT_CARD_EFFECT_COST_RE.sub("", comp):
+        return True
+
+    header = _memory_confirm_header(v)
+    if header is None:
+        return "消費" in _strip_card_effect_cost_cues(comp)
+
+    header_top = header.box[1]
+    for e in v.elements:
+        el_comp = re.sub(r"\s+", "", _clean(e.text))
+        if "消費" not in el_comp:
+            continue
+        is_card_area = e is not header and (e.box[1] + e.box[3]) <= header_top + 0.01
+        if is_card_area:
+            if "消費" in _strip_confirm_card_area_cost_cues(el_comp):
+                return True
+        else:
+            return True
+    return False
+
+
 def _assess_memory_confirm_safety(
     v: View,
     *,
@@ -498,14 +558,14 @@ def _assess_memory_confirm_safety(
     """Verify a memory-choice confirmation modal (`メモリー確定確認` or clean choice dialog) is safe.
 
     Returns `(safe, confirm_button, reason)`.
-    Hard-blocks any jewel, real-money, AP, spend (`消費`), shop, or destructive cue.
+    Hard-blocks any jewel, ticket, real-money, AP, spend (`消費`), shop, or destructive cue.
     Requires explicit `メモリー確定確認` + safe choice cues (`再生成前`/`再生成後`/`再生成N回目`) or a clean
     `v.dialog` choice confirmation modal.
     """
     joined = _joined(v)
     comp = _compact(v)
 
-    for tok in _HARD_FORBIDDEN_REROLL_TOKENS:
+    for tok in _HARD_FORBIDDEN_REROLL_TOKENS + _CONFIRM_FORBIDDEN_TOKENS:
         if tok in comp:
             return False, None, f"forbidden token {tok!r}"
     if _PRICE_RE.search(joined):
@@ -514,7 +574,7 @@ def _assess_memory_confirm_safety(
         return False, None, "stone/jewel cue"
     if _STANDALONE_AP_RE.search(comp):
         return False, None, "AP cue"
-    if "消費" in _strip_card_effect_cost_cues(comp):
+    if _has_memory_confirm_spend_cue(v, comp):
         return False, None, "spend/cost cue (消費)"
     report = produce_guard.classify_danger(v)
     if report.dangerous:
