@@ -61,7 +61,7 @@ Intervals are paired means ±1.96 standard errors over seeds, with no adjustment
 With the [archived inputs and release libraries](../docs/setup.md#check-the-w15-and-w16-card-rankings), run from the checkout root.
 
 ```sh
-GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_offer_check.py --seed 12470000 --pairs 96
+GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_offer_check.py --seed 12470000 --pairs 96
 ```
 
 The shared draws span 12470000–12470095. The separate fast draws span 12470096–12472143. The five decks took about six minutes on one core. A repeat check reproduced all ten searched results on the first two seeds and the first 2,050 fast scores per deck exactly.

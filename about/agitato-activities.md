@@ -26,7 +26,7 @@ Rest led in the first 12 matched futures. Supplies led in the second 12. The com
 
 All failures count. Each pair uses the same independently sampled world for every activity. The intervals measure sampling noise in one simulated position. They omit uncertainty about menus, support effects, card selection and real play. The controller still uses the [existing priority rules](../docs/decision-policy.md#weekly-activity-and-picker-replacements). A general change needs evidence across different HP, budgets and decks.
 
-[Inputs and reproduction](../docs/setup.md#compare-weekly-activities-offline) · [Recorded trials](../tools/exam/agitato_activity_trials.jsonl)
+[Inputs and reproduction](../docs/setup.md#compare-weekly-activities-offline) · [Recorded trials](../tools/exam/archive/agitato/agitato_activity_trials.jsonl)
 
 ## Faster offline comparison
 
@@ -34,7 +34,7 @@ A separate experiment screens the available choices in weeks 11 and 13. If a dif
 
 ### Timing check on the second formation
 
-In a [three-seed timing check](../tools/exam/agitato_activity_timing.jsonl) the faster planner took **9.07 seconds per full simulated campaign** on average, including ordinary play. The standard simulation took **3.45 seconds**. All three pairs had identical histories through the midterm. Each planner run evaluated both W11 and W13, and in these cases every screen required a second comparison. Across those six comparisons the additional cost averaged about 2.81 seconds per menu.
+In a [three-seed timing check](../tools/exam/archive/agitato/agitato_activity_timing.jsonl) the faster planner took **9.07 seconds per full simulated campaign** on average, including ordinary play. The standard simulation took **3.45 seconds**. All three pairs had identical histories through the midterm. Each planner run evaluated both W11 and W13, and in these cases every screen required a second comparison. Across those six comparisons the additional cost averaged about 2.81 seconds per menu.
 
 | Seed | Standard seconds | Planner seconds | Standard evaluation | Planner evaluation |
 |---|---:|---:|---:|---:|

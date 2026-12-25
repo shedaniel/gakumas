@@ -20,7 +20,7 @@ Kotone illustrates why growth and exam priority must be kept separate. Her faste
 
 ## Replaying the shortfall
 
-The [offline check](../tools/exam/agitato_criteria.py) uses 256 paired deals, the 25 known cards, 13 opening Focus and 15% boost, the recorded drinks and the corrected December 12 schedule. The unknown slot is omitted. These are final scores from the distilled policy, conditional on a particular deck. The intervals are approximate 95% intervals on the paired mean change. They exclude uncertainty about card identity, support effects and game rules.
+The [offline check](../tools/exam/archive/agitato/agitato_criteria.py) uses 256 paired deals, the 25 known cards, 13 opening Focus and 15% boost, the recorded drinks and the corrected December 12 schedule. The unknown slot is omitted. These are final scores from the distilled policy, conditional on a particular deck. The intervals are approximate 95% intervals on the paired mean change. They exclude uncertainty about card identity, support effects and game rules.
 
 | Visual moved to Dance | Dance | Mean final | Change (95% interval) |
 |---:|---:|---:|---:|

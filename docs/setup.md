@@ -269,7 +269,7 @@ GK_DATA="$PWD/data" nice -n 15 target/produce-review/release/examples/agitato_pa
 
 This replays a formation estimate. See [deck review](../about/produce-deck-review.md) for the unknown slots and assumptions. `produce_deck_review.py --policy` also checks that observed Challenge trigger counts reproduce 16 paired deals with explicit exam bonuses.
 
-**W10 controls.** Save the example's seed 12080000 JSONL as `/tmp/agitato-12080000.jsonl` and restore `$GK_DATA/road/traces/*Agitato*1797066028.{jsonl,config.json}` from the same local archive. These capture the midterm despite the filename. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_midterm.py /tmp/agitato-12080000.jsonl` for 192 paired deals at seed 12090000. The script also accepts `--seed N --deals N`. For a passing midterm comparison repeat the example with seed 12080001.
+**W10 controls.** Save the example's seed 12080000 JSONL as `/tmp/agitato-12080000.jsonl` and restore `$GK_DATA/road/traces/*Agitato*1797066028.{jsonl,config.json}` from the same local archive. These capture the midterm despite the filename. Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/archive/agitato/agitato_midterm.py /tmp/agitato-12080000.jsonl` for 192 paired deals at seed 12090000. The script also accepts `--seed N --deals N`. For a passing midterm comparison repeat the example with seed 12080001.
 
 **Exclusive final-week visit.** From the repository root run `GK_DATA="$PWD/data" nice -n 15 cargo test --locked -j 1 -p gk-produce --lib final_visit -- --include-ignored --nocapture --test-threads=1`. Requires the same rules, master extracts including `customs.json`, and `$GK_DATA/models/q_v2.npz`. The offline test fixes the reconstructed deck, 445 P, stats and items from the [Agitato review](../about/hajime-legend-comparison.md), prices purchases on four deals and prints receipts with a 64-deal evaluation starting at 12190000. Only this test executes the old double visit for comparison. Use the archived 20261212-092213 run's W17 guard audit for the actual no-purchase evidence.
 
@@ -300,13 +300,13 @@ Run from the project root with the extracted master, support and memory catalogs
 
 ```bash
 export GK_DATA="$PWD/data"
-tools/exam/agitato_differential.sh > /tmp/agitato-differential.jsonl
+tools/exam/archive/agitato/agitato_differential.sh > /tmp/agitato-differential.jsonl
 cargo test --locked -j 1 -p gk-produce --lib sim::campaign -- --test-threads=1
 ```
 
-The [wrapper](../tools/exam/agitato_differential.sh) requires 18 JSON lines. An absent master or skipped replay fails the report. Compare `current` to `legacy` on each receipt, including `unexplained` at observed checkpoints. See [interpretation and gaps](../about/agitato-simulator.md). To restore previous simulation mechanics on a historical command, add `--legacy-mechanics` to `produce_sim` and retain that command’s original `--card-rewards`, formation, seed, budget and ranking settings. The published `agitato_pair` example pins the previous mechanics.
+The [wrapper](../tools/exam/archive/agitato/agitato_differential.sh) requires 18 JSON lines. An absent master or skipped replay fails the report. Compare `current` to `legacy` on each receipt, including `unexplained` at observed checkpoints. See [interpretation and gaps](../about/agitato-simulator.md). To restore previous simulation mechanics on a historical command, add `--legacy-mechanics` to `produce_sim` and retain that command’s original `--card-rewards`, formation, seed, budget and ranking settings. The published `agitato_pair` example pins the previous mechanics.
 
-**Textbook check (offline).** Use `cargo test --locked -j 1 -p gk-produce --lib textbook` to verify the three subjects and the mirror tradeoff. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_textbook.py` with the installed rules, model, `$GK_DATA/master/items.json`, `$GK_DATA/master/produce_hajime_legend.json` and dated `$GK_DATA/road/traces/*Agitato*1797064890.{config.json,jsonl}`. It compares 512 matched W4 battle deals starting at seed 12170000, configurable with `--deals` and `--seed`. This isolates the cap and battle score effect before growth, item triggers and exam results.
+**Textbook check (offline).** Use `cargo test --locked -j 1 -p gk-produce --lib textbook` to verify the three subjects and the mirror tradeoff. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_textbook.py` with the installed rules, model, `$GK_DATA/master/items.json`, `$GK_DATA/master/produce_hajime_legend.json` and dated `$GK_DATA/road/traces/*Agitato*1797064890.{config.json,jsonl}`. It compares 512 matched W4 battle deals starting at seed 12170000, configurable with `--deals` and `--seed`. This isolates the cap and battle score effect before growth, item triggers and exam results.
 
 For a separate final-exam sensitivity check, build the Rust grading example as described under conditional grades. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/produce_deck_review.py --textbook --seed 12150000 --deals 4096` using the same archived deck-review inputs. This recomputes the final multipliers and grade after varying only W16 growth, the lost mirror bonus and opponent scaling at capped triggers. Read the assumptions in the [deck review](../about/produce-deck-review.md).
 
@@ -329,8 +329,8 @@ done
 ```sh
 cargo test --locked -j 2 -p gk-produce --lib final_retry
 cargo build --release --locked -j 3 -p gk-py -p gk-produce --lib --bin produce_sim
-GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --controls
-GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --deals 96 --seed 12310000
+GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/archive/agitato/agitato_retry.py --controls
+GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/archive/agitato/agitato_retry.py --deals 96 --seed 12310000
 ```
 
 **Paired one-retry trial.** Use the same release dependencies, model, archived 96-pair files and Rust grading example as the final order study, plus the release `gk-py` binding and the controller's `final_retry.py`. From the root, create a new directory for each run.
@@ -338,11 +338,11 @@ GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_retry.py --deals 
 ```sh
 export GK_DATA="$PWD/data"
 out=$(mktemp -d)
-nice -n 12 server/.venv/bin/python tools/exam/agitato_retry_budget.py "$out/retry" --replay
-nice -n 10 server/.venv/bin/python tools/exam/agitato_retry_budget.py "$out/retry" --decide
+nice -n 12 server/.venv/bin/python tools/exam/archive/agitato/agitato_retry_budget.py "$out/retry" --replay
+nice -n 10 server/.venv/bin/python tools/exam/archive/agitato/agitato_retry_budget.py "$out/retry" --decide
 ```
 
-The first command compiles a temporary instrumented simulator and generates `paired.jsonl`. The second checks all original outcomes and writes `observations.jsonl`, containing only the first result and original stage, before evaluating the decisions. Forecasts in `decisions.jsonl` are created exclusively to avoid silently replacing them. To recheck the original study without building or rerunning searches, use `server/.venv/bin/python tools/exam/agitato_retry_budget.py "$GK_DATA/produce/reviews/20261212-agitato-redraws/retry"`. See [retry results and limitations](../about/final-exam-retry.md). No game controls are invoked.
+The first command compiles a temporary instrumented simulator and generates `paired.jsonl`. The second checks all original outcomes and writes `observations.jsonl`, containing only the first result and original stage, before evaluating the decisions. Forecasts in `decisions.jsonl` are created exclusively to avoid silently replacing them. To recheck the original study without building or rerunning searches, use `server/.venv/bin/python tools/exam/archive/agitato/agitato_retry_budget.py "$GK_DATA/produce/reviews/20261212-agitato-redraws/retry"`. See [retry results and limitations](../about/final-exam-retry.md). No game controls are invoked.
 
 **Matched reroll study.** The [pilot and replication](../about/agitato-rerolls.md) used committed simulator source `3854507` (exclusive W17, fixed textbook effects) before subsequent shop work. With the pinned rules, supports and setup segments above, build the separate example from the repository root and generate both paired JSONL files. Choose a fresh output directory if you need to keep existing files.
 
@@ -366,8 +366,8 @@ The arguments after `--reroll-pairs` are the number of independent seeds and out
 ```sh
 export GK_DATA="$PWD/data"
 out=$(mktemp -d)
-nice -n 12 server/.venv/bin/python tools/exam/agitato_order_probe.py "$out/probe" --run
-server/.venv/bin/python tools/exam/agitato_order_results.py "$out/probe"
+nice -n 12 server/.venv/bin/python tools/exam/archive/agitato/agitato_order_probe.py "$out/probe" --run
+server/.venv/bin/python tools/exam/archive/agitato/agitato_order_results.py "$out/probe"
 ```
 
 The probe takes a few minutes. To verify the saved evidence without rerunning the simulations, pass `"$GK_DATA/produce/reviews/20261212-agitato-redraws/orders"` to the results script. Each full trajectory has the original midterm, the fixed final and two alternative final records, in that order. The 48 card controls instead contain three simulated endings for the known deck, W16 swap, and swap plus one removal. Ignore their top-level simulated grade because these controls jump straight to W18. The results script uses exam scores and the thresholds for the recorded field. See the [paired evidence](../about/agitato-rerolls.md) for limitations.
@@ -377,8 +377,8 @@ The probe takes a few minutes. To verify the saved evidence without rerunning th
 ```sh
 export GK_DATA="$PWD/data"
 out=$(mktemp -d)
-nice -n 12 server/.venv/bin/python tools/exam/agitato_order_probe.py "$out/budget" --final-budget --run
-server/.venv/bin/python tools/exam/agitato_budget_results.py "$out/budget"
+nice -n 12 server/.venv/bin/python tools/exam/archive/agitato/agitato_order_probe.py "$out/budget" --final-budget --run
+server/.venv/bin/python tools/exam/archive/agitato/agitato_budget_results.py "$out/budget"
 ```
 
 The raw budget replay and `summary.json` are saved under `$GK_DATA/produce/reviews/20261212-agitato-redraws/budget/`. To recheck without rerunning any search, pass that directory to the analyzer. Neither arm includes a retry.
@@ -388,21 +388,21 @@ The raw budget replay and `summary.json` are saved under `$GK_DATA/produce/revie
 ```sh
 export GK_DATA="$PWD/data"
 out=$(mktemp -d)
-nice -n 10 server/.venv/bin/python tools/exam/agitato_memory_grants.py "$out/grants" --replay
+nice -n 10 server/.venv/bin/python tools/exam/archive/agitato/agitato_memory_grants.py "$out/grants" --replay
 ```
 
-To analyze without new searches, run `server/.venv/bin/python tools/exam/agitato_memory_grants.py "$GK_DATA/produce/reviews/20261212-agitato-redraws/grants"`. The saved folder contains the pilot, replication, timing log and summary. The analysis verifies every pre-grant history and W10 exam, unique-card collision counts and normalized opponent rolls, then regrades the observed order variants. It also compares both orders on the same 16 pairs with archived original-order controls. The probe does not edit game configuration or the production simulator.
+To analyze without new searches, run `server/.venv/bin/python tools/exam/archive/agitato/agitato_memory_grants.py "$GK_DATA/produce/reviews/20261212-agitato-redraws/grants"`. The saved folder contains the pilot, replication, timing log and summary. The analysis verifies every pre-grant history and W10 exam, unique-card collision counts and normalized opponent rolls, then regrades the observed order variants. It also compares both orders on the same 16 pairs with archived original-order controls. The probe does not edit game configuration or the production simulator.
 
-For the separate eight-pair mandatory-reward sensitivity, pass `--mandatory` to `tools/exam/agitato_memory_grants.py`. Read the saved result by specifying the same grants directory without `--replay`. To regenerate, provide a fresh output path with `--mandatory --replay` and retain the original grant archive for the controls. This runs seeds 12210000–12210007, requires a pick on every ordinary offer and compares against the exact earlier states. Use `chrt -i 0 nice -n 19` before the Python command for idle priority. The additional replay uses two workers and does not run any game controls.
+For the separate eight-pair mandatory-reward sensitivity, pass `--mandatory` to `tools/exam/archive/agitato/agitato_memory_grants.py`. Read the saved result by specifying the same grants directory without `--replay`. To regenerate, provide a fresh output path with `--mandatory --replay` and retain the original grant archive for the controls. This runs seeds 12210000–12210007, requires a pick on every ordinary offer and compares against the exact earlier states. Use `chrt -i 0 nice -n 19` before the Python command for idle priority. The additional replay uses two workers and does not run any game controls.
 
-**Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
+**Support receipts.** Run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/archive/agitato/agitato_supports.py` to print the [six-support ledger](../about/agitato-supports.md), level gates, trigger evidence and lesson controls. Restore the 20261212-082053, 082537, 084016, 085909, 091931 and 092213 Agitato segments in `$GK_DATA/produce/runs`, the matching dated `$GK_DATA/inventory/supports.json`, pinned master supports and Legend extract, and compiled card rules. This is read-only and does not require a fresh Rust build.
 
-For the [owned growth comparison](../about/agitato-supports.md#could-the-owned-cards-deliver-more-growth), also restore the Agitato 20261212-101342 setup segment and master `items.json`. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_growth.py`. The offline enumeration combines equal growth and SP vectors after each owned slot, retaining the largest opening stat sum for each vector. This is exact for the stated fixed-subject objectives only. The report compares both SP tiers, the reference video growth rates and the recorded trigger opportunities. It does not change the game, the loadout search or the preset.
+For the [owned growth comparison](../about/agitato-supports.md#could-the-owned-cards-deliver-more-growth), also restore the Agitato 20261212-101342 setup segment and master `items.json`. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_growth.py`. The offline enumeration combines equal growth and SP vectors after each owned slot, retaining the largest opening stat sum for each vector. This is exact for the stated fixed-subject objectives only. The report compares both SP tiers, the reference video growth rates and the recorded trigger opportunities. It does not change the game, the loadout search or the preset.
 
 ```sh
 export GK_DATA="$PWD/data"
 server/.venv/bin/python tools/exam/agitato_pair.py --setup | nice -n 15 target/produce-review/release/examples/agitato_pair 12080001 --rental-range | server/.venv/bin/python tools/exam/agitato_pair.py
-server/.venv/bin/python tools/exam/agitato_midterm.py /tmp/agitato-12080000.jsonl --offers-only --seed 12110000
+server/.venv/bin/python tools/exam/archive/agitato/agitato_midterm.py /tmp/agitato-12080000.jsonl --offers-only --seed 12110000
 ```
 
 The rental comparison holds the world seed, 8 deals, 16 lesson rollouts, 128 exam rollouts and ガラスはつみ（橙） fixed. The first result is a Lv40/LB0 sensitivity control. The second uses Lv60/LB4, confirmed by the 37 Visual reward. This variant omits the three unverified memory cards and memory effects, retains the simulator's default opening drink, and applies observed reward eligibility. The second command tests actual W1–W3 alternatives against the W10 exam. It holds all other cards and bonuses fixed and does not recreate a server redraw.
@@ -579,7 +579,7 @@ To replay the schedule inputs from the project root use `cd server && uv run --w
 
 **Permanent-inventory handoff and W7 sensitivity.** From `server/`, run `uv run --with pytest -- python -m pytest -q tests/agent/test_pile_scan.py tests/agent/test_road.py::test_play_battle_produce_exam_injects_gimmicks_target_and_signature_item tests/agent/test_road.py::test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_items tests/agent/test_produce.py::test_run_battle_handoff_preserves_full_deck_and_signature_item`. A resumed battle should record an unknown permanent inventory and retain its battle deck separately. The tests use fixtures only.
 
-For the [W7 comparison](../about/produce-deck-review.md), use the compiled rules, pinned master, release extension and `q_v2.npz` from the deck study. Restore `$GK_DATA/produce/reviews/20261212-110428-offline-256.json`, `20261212-101537-offers/1797071293844.json`, `20261212-reopen-w7_grid.json` and `20261212-reopen-w7start.json` in that review directory. Also restore the 20261212-135100 Agitato segment in `$GK_DATA/produce/runs/` and the prior `*Agitato*1797066028.config.json` in `$GK_DATA/road/traces/` for the ten-turn schedule. From the repository root run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/agitato_w7.py`. It uses 192 paired deals from seed 13400000 by default, adjustable with `--deals` and `--seed`.
+For the [W7 comparison](../about/produce-deck-review.md), use the compiled rules, pinned master, release extension and `q_v2.npz` from the deck study. Restore `$GK_DATA/produce/reviews/20261212-110428-offline-256.json`, `20261212-101537-offers/1797071293844.json`, `20261212-reopen-w7_grid.json` and `20261212-reopen-w7start.json` in that review directory. Also restore the 20261212-135100 Agitato segment in `$GK_DATA/produce/runs/` and the prior `*Agitato*1797066028.config.json` in `$GK_DATA/road/traces/` for the ten-turn schedule. From the repository root run `GK_DATA="$PWD/data" server/.venv/bin/python tools/exam/archive/agitato/agitato_w7.py`. It uses 192 paired deals from seed 13400000 by default, adjustable with `--deals` and `--seed`.
 
 **Battle input checks.** Deploy `server/gk/agent/battle_targets.py` together with `road.py`, `pile_scan.py` and `lesson_hud.py`. Run `server/.venv/bin/python tools/agent/battle_targets_check.py data/produce/reviews/20261212-105104-t5.jpg data/shots/produce/37_week10_midterm_hud.jpg data/shots/screens/{bev,buffs,b1}.png` to print detected controls from saved files with no game input. Substitute additional saved frames as needed. Run `cd server && uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_battle_targets.py tests/agent/test_road.py tests/agent/test_scripted_play.py` after building the extension.
 
@@ -605,30 +605,30 @@ For interrupted battles, run `cd server && uv run --no-sync --with pytest --with
 
 ### Replay exam criteria and turn order
 
-Use the [Agitato fidelity audit](../tools/exam/produce_fidelity.py) inputs plus the earlier Agitato trace ending 1796990358 and the distilled `data/models/q_v2.npz`. Build `gk-py` in release mode and `cargo build --locked -j 1 -p gk-produce --example grade_observation` once. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/agitato_criteria.py` from the repo root. This uses one worker, 256 paired final deals starting at 12161000 and 128 paired lessons per assumption with independent final draws. Use `--deals`, `--week-deals` and `--seed` for other sample sizes. Add `--orders` to run only the profile and early schedule check. This varies unknown early slots under two hypothetical distributions and always retains the final three types. The [results and assumptions](../about/agitato-criteria.md) apply to master pin `1d29cc81`. The scripts leave recorded data untouched.
+Use the [Agitato fidelity audit](../tools/exam/produce_fidelity.py) inputs plus the earlier Agitato trace ending 1796990358 and the distilled `data/models/q_v2.npz`. Build `gk-py` in release mode and `cargo build --locked -j 1 -p gk-produce --example grade_observation` once. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_criteria.py` from the repo root. This uses one worker, 256 paired final deals starting at 12161000 and 128 paired lessons per assumption with independent final draws. Use `--deals`, `--week-deals` and `--seed` for other sample sizes. Add `--orders` to run only the profile and early schedule check. This varies unknown early slots under two hypothetical distributions and always retains the final three types. The [results and assumptions](../about/agitato-criteria.md) apply to master pin `1d29cc81`. The scripts leave recorded data untouched.
 
 ### Test early 最高傑作 in the recorded final
 
-Restore the December 12 deck review stage and trace above, the installed rules, `$GK_DATA/master` and `$GK_DATA/models/q_v2.npz` (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`). Use the existing release libraries in `target/release/deps`. On a fresh checkout build them once with `cargo build --release --locked -j 1 -p gk-produce --lib`. The [probe](../tools/exam/agitato_activation.py) expects one matching rlib each for gk_produce, gk_exam and serde_json. It compiles only its [standalone driver](../tools/exam/agitato_activation.rs) in a temporary directory. From the repository root run
+Restore the December 12 deck review stage and trace above, the installed rules, `$GK_DATA/master` and `$GK_DATA/models/q_v2.npz` (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`). Use the existing release libraries in `target/release/deps`. On a fresh checkout build them once with `cargo build --release --locked -j 1 -p gk-produce --lib`. The [probe](../tools/exam/archive/agitato/agitato_activation.py) expects one matching rlib each for gk_produce, gk_exam and serde_json. It compiles only its [standalone driver](../tools/exam/archive/agitato/agitato_activation.rs) in a temporary directory. From the repository root run
 
 ```sh
 export GK_DATA="$PWD/data"
 out=$(mktemp -d)
-nice -n 13 server/.venv/bin/python tools/exam/agitato_activation.py --seed 12340000 --pairs 96 --rollouts 128 > "$out/activation.jsonl"
-server/.venv/bin/python tools/exam/agitato_activation.py --summary "$out/activation.jsonl"
+nice -n 13 server/.venv/bin/python tools/exam/archive/agitato/agitato_activation.py --seed 12340000 --pairs 96 --rollouts 128 > "$out/activation.jsonl"
+server/.venv/bin/python tools/exam/archive/agitato/agitato_activation.py --summary "$out/activation.jsonl"
 ```
 
 One worker runs seven policies on each seed. For a short check use `--pairs 2`. For two independent batches use 48 pairs each starting at 12340000 and 12340048, then pass both output paths to `--summary`. It rejects duplicate or unmatched deals. The [results](../about/agitato-activation.md) explain the seven arms and the limits of the simulated choices. No game or service access is needed.
 
 ### Check the W15 and W16 card rankings
 
-Use the existing release libraries and pinned inputs from [the 最高傑作 replay](#test-early-最高傑作-in-the-recorded-final), including the December 12 stage, trace and q_v2 model. Also restore `$GK_DATA/produce/runs/20261212-092213-*Agitato*.json`. From the root run the [offline check](../tools/exam/agitato_offer_check.py) with its [Rust driver](../tools/exam/agitato_offer_check.rs). The driver builds in a temporary directory and uses one search worker. Allow several minutes for the full pilot.
+Use the existing release libraries and pinned inputs from [the 最高傑作 replay](#test-early-最高傑作-in-the-recorded-final), including the December 12 stage, trace and q_v2 model. Also restore `$GK_DATA/produce/runs/20261212-092213-*Agitato*.json`. From the root run the [offline check](../tools/exam/archive/agitato/agitato_offer_check.py) with its [Rust driver](../tools/exam/archive/agitato/agitato_offer_check.rs). The driver builds in a temporary directory and uses one search worker. Allow several minutes for the full pilot.
 
 ```sh
 export GK_DATA="$PWD/data"
 out=$(mktemp -d)
-nice -n 15 server/.venv/bin/python tools/exam/agitato_offer_check.py --seed 12470000 --pairs 96 --save "$out/offers.json"
-server/.venv/bin/python tools/exam/agitato_offer_check.py --read "$out/offers.json"
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_offer_check.py --seed 12470000 --pairs 96 --save "$out/offers.json"
+server/.venv/bin/python tools/exam/archive/agitato/agitato_offer_check.py --read "$out/offers.json"
 ```
 
 Use a new output path. The second command summarizes saved scores without the model or a build. Use `--pairs 2` for a smoke test. Each of five decks gets that many matched fast and 128-rollout searched finals, then 2,048 additional fast deals. The [report](../about/agitato-offer-check.md) explains the paired differences, short screens and limits of the replay.
@@ -640,13 +640,13 @@ Use the [W15 and W16 replay](#check-the-w15-and-w16-card-rankings) inputs, relea
 ```sh
 export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1
 out=$(mktemp -d)
-nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --test
-nice -n 15 server/.venv/bin/python tools/exam/agitato_offer_check.py --seed 13080000 --pairs 96 --save "$out/search.json"
-nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --seed 13200000 --blocks 512 --save "$out/quick.json"
-nice -n 15 server/.venv/bin/python tools/exam/agitato_adaptive.py --read "$out/quick.json" --search "$out/search.json" --timing 16
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_adaptive.py --test
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_offer_check.py --seed 13080000 --pairs 96 --save "$out/search.json"
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_adaptive.py --seed 13200000 --blocks 512 --save "$out/quick.json"
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_adaptive.py --read "$out/quick.json" --search "$out/search.json" --timing 16
 ```
 
-The [analysis](../tools/exam/agitato_adaptive.py) compiles its [standalone Rust driver](../tools/exam/agitato_adaptive.rs) in a temporary directory for each command. Use new output paths. Each quick block is 256 keyed deals for each of five decks. Another 8,192 per deck are reserved for independent quick comparisons. The analysis rejects overlapping quick and search seeds. It uses only the searched scores from the search file. With `--timing N` it also reruns the first N long blocks incrementally for both pages, checking picks, costs and stopping depths against the cached replay. Omit timing to analyze saved files without the model or captures. For a smoke test use `--pairs 2`, `--blocks 2` and `--timing 1`. See the [results](../about/agitato-adaptive.md) for the stopping rules, matched budgets and limits.
+The [analysis](../tools/exam/archive/agitato/agitato_adaptive.py) compiles its [standalone Rust driver](../tools/exam/archive/agitato/agitato_adaptive.rs) in a temporary directory for each command. Use new output paths. Each quick block is 256 keyed deals for each of five decks. Another 8,192 per deck are reserved for independent quick comparisons. The analysis rejects overlapping quick and search seeds. It uses only the searched scores from the search file. With `--timing N` it also reruns the first N long blocks incrementally for both pages, checking picks, costs and stopping depths against the cached replay. Omit timing to analyze saved files without the model or captures. For a smoke test use `--pairs 2`, `--blocks 2` and `--timing 1`. See the [results](../about/agitato-adaptive.md) for the stopping rules, matched budgets and limits.
 
 ### Recheck the parked Agitato W5 shop offline
 
@@ -692,7 +692,7 @@ Expect six JSON lines on standard output. `owned_0070` uses おい、来てや�
 
 ### Reconstruct the December Agitato stats
 
-Run `python3 tools/exam/agitato_ledger.py` at the repository root. It reads `$GK_DATA/master/produce_hajime_legend.json` and `$GK_DATA/produce/runs` (defaults to repo `data`), segments 082537, 084016, 085909, 091931 and 092213 from 20261212. It verifies the weekly evidence, prints stats after each measured window, and reconciles support and lesson totals against [frozen historical controls](../tools/exam/agitato_week_controls.json). To check raw simulator logs, pass `--controls <seed-12080000.jsonl> <seed-12080001.jsonl> <rental-range-12080001.jsonl>` from the agitato_pair example above, with glass first and rentals ordered 40 then 60. Optional `--export <new-file.json>` writes the reduced controls. New policy versions can change the historical results. See the [week-by-week comparison](../about/agitato-week-ledger.md) for assumptions. For the final evaluation check also supply the support catalog and run the fidelity audit above.
+Run `python3 tools/exam/archive/agitato/agitato_ledger.py` at the repository root. It reads `$GK_DATA/master/produce_hajime_legend.json` and `$GK_DATA/produce/runs` (defaults to repo `data`), segments 082537, 084016, 085909, 091931 and 092213 from 20261212. It verifies the weekly evidence, prints stats after each measured window, and reconciles support and lesson totals against [frozen historical controls](../tools/exam/archive/agitato/agitato_week_controls.json). To check raw simulator logs, pass `--controls <seed-12080000.jsonl> <seed-12080001.jsonl> <rental-range-12080001.jsonl>` from the agitato_pair example above, with glass first and rentals ordered 40 then 60. Optional `--export <new-file.json>` writes the reduced controls. New policy versions can change the historical results. See the [week-by-week comparison](../about/agitato-week-ledger.md) for assumptions. For the final evaluation check also supply the support catalog and run the fidelity audit above.
 
 **Growth handoff.** Deploy `server/gk/agent/growth.py` with `produce.py`. No new build or configuration is needed for this Python change with the existing weekly Rust planner. From `server/` run `uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_growth_handoff.py tests/agent/test_resume_lesson.py tests/agent/test_challenge_cap.py tests/agent/test_challenge_battle.py tests/agent/test_selected_schedule.py`. Verify `growth_reading` in a saved run only when the full confirmation or weekly row was readable twice. Old runs with no field keep the idol fallback.
 
@@ -712,7 +712,7 @@ done
 
 Pause at the numeric result message after the growth animation. Use the next schedule to count additional rewards. For brief popups sample adjacent frames at quarter-second intervals. Use `run.ja.vtt` for commentary only. Compare the same event ID in the dated master files linked in the ledger. Use the final history's rating to identify the right run. Remove the temporary directory after review.
 
-**Account growth and historical awards.** From the repo root run `python3 tools/exam/agitato_progression.py` with the December Agitato archive, `data/inventory/memories.json` (the complete 2026-12-12 12:39 JST snapshot), the paired setup evidence and extracted support and memory catalogs. It checks candidates against all four memory-card popups. Optional `--awards` downloads three dated public ProduceStepEventDetail YAML files and prints the first-place payouts and their [effect on the January grade](../about/hajime-mao-ledger.md). It leaves the production master pin and the live game untouched.
+**Account growth and historical awards.** From the repo root run `python3 tools/exam/archive/agitato/agitato_progression.py` with the December Agitato archive, `data/inventory/memories.json` (the complete 2026-12-12 12:39 JST snapshot), the paired setup evidence and extracted support and memory catalogs. It checks candidates against all four memory-card popups. Optional `--awards` downloads three dated public ProduceStepEventDetail YAML files and prints the first-place payouts and their [effect on the January grade](../about/hajime-mao-ledger.md). It leaves the production master pin and the live game untouched.
 
 ### Reconstruct the two Agitato formations
 
@@ -760,18 +760,18 @@ For a single start use `"$formation" dance_early SEED` or `"$formation" current 
 
 ### Validate the Dance lineup planners offline
 
-From the project root use Python 3.10+, Git history including `27b1a69`, `c8ca78c`, `bfa89be` and `babccd8`, Bash, GNU tar, Cargo and the [dated inventory](#compare-owned-agitato-formations). Restore the [slot 20 model and five master files](#validate-agitato-slot-20-offline). The [build script](../tools/exam/agitato_dance_build.sh) copies them and the two private inventory files into a new owner-only directory. Keep that directory private. It uses the original simulator rules and a separate locked release build. No service, extension or game session is needed.
+From the project root use Python 3.10+, Git history including `27b1a69`, `c8ca78c`, `bfa89be` and `babccd8`, Bash, GNU tar, Cargo and the [dated inventory](#compare-owned-agitato-formations). Restore the [slot 20 model and five master files](#validate-agitato-slot-20-offline). The [build script](../tools/exam/archive/agitato/agitato_dance_build.sh) copies them and the two private inventory files into a new owner-only directory. Keep that directory private. It uses the original simulator rules and a separate locked release build. No service, extension or game session is needed.
 
 ```bash
 export GK_DATA="${GK_DATA:-$PWD/data}"
 out=$(mktemp -d)/dance
-tools/exam/agitato_dance_build.sh "$out" babccd8
+tools/exam/archive/agitato/agitato_dance_build.sh "$out" babccd8
 (
   set -e
   cd "$out"
   export GK_DATA="$PWD/data"
   runner=target/release/examples/agitato_formations
-  tool=tools/exam/agitato_dance_validation.py
+  tool=tools/exam/archive/agitato/agitato_dance_validation.py
   "$runner" Control config
   "$runner" Weekly config
   for phase in timing pilot deck-confirmation confirmation; do
@@ -785,7 +785,7 @@ tools/exam/agitato_dance_build.sh "$out" babccd8
 
 The example accepts `Control`, `Weekly`, `Deck` or `Combined` followed by `config` or a decimal seed. The driver checks eight old control histories before each batch. It reports counts and elapsed time, without summarizing partial batches. Each child process has one solver worker and a 300-second limit for study trials. Repeat just the same `run` command to resume after interruption. Keep the binary, inputs, options and folder unchanged. An existing export cannot be replaced. The optional `combined-pilot` phase uses 32 separate pairs. Use two, four or six workers, keeping the total at most six on this host. The [design](architecture.md#dance-policy-comparisons) specifies which starts belong to each study.
 
-For account-free replay, run `python3 -m unittest discover -s tools/exam -p 'test_agitato*validation.py'`, then `python3 tools/exam/agitato_dance_validation.py replay tools/exam/agitato_dance_deck.jsonl` and `python3 tools/exam/agitato_dance_chart.py tools/exam/agitato_dance_deck.jsonl /tmp/agitato-dance-deck.html` with an unused chart path. Repeat replay with `agitato_dance_weekly_confirmation.jsonl` and `agitato_dance_deck_confirmation.jsonl` in the same directory for the [two fresh comparisons](../about/agitato-validation.md#dance-lineup-policy-tests). To generate the two-panel standalone chart, run `python3 tools/exam/agitato_dance_chart.py tools/exam/agitato_dance_{weekly,deck}_confirmation.jsonl /tmp/agitato-dance-confirmations.html` from the current project root in Bash. Use a fresh output path. The chart uses T3 theme colors when available. Timings depend on machine load.
+For account-free replay, run `python3 -m unittest discover -s tools/exam/archive/agitato -p 'test_agitato_dance_validation.py'`, then `python3 tools/exam/archive/agitato/agitato_dance_validation.py replay tools/exam/archive/agitato/agitato_dance_deck.jsonl` and `python3 tools/exam/archive/agitato/agitato_dance_chart.py tools/exam/archive/agitato/agitato_dance_deck.jsonl /tmp/agitato-dance-deck.html` with an unused chart path. Repeat replay with `agitato_dance_weekly_confirmation.jsonl` and `agitato_dance_deck_confirmation.jsonl` in the same directory for the [two fresh comparisons](../about/agitato-validation.md#dance-lineup-policy-tests). To generate the two-panel standalone chart, run `python3 tools/exam/archive/agitato/agitato_dance_chart.py tools/exam/archive/agitato/agitato_dance_{weekly,deck}_confirmation.jsonl /tmp/agitato-dance-confirmations.html` from the current project root in Bash. Use a fresh output path. The chart uses T3 theme colors when available. Timings depend on machine load.
 
 ### Check the separate slot 20 report
 
@@ -795,7 +795,7 @@ The optional explicit report path is `/home/shedaniel/.t3/projects/gakumas/tools
 
 ### Screen joint Agitato loadouts
 
-From the repository root, `python3 tools/exam/agitato_joint.py replay` checks the [compact archive](../tools/exam/agitato_joint.jsonl) and prints all screening arms followed by the paired result. Run `python3 -m unittest discover -s tools/exam -p test_agitato_joint.py` for the rejection tests. Both need only the Python standard library and repository files.
+From the repository root, `python3 tools/exam/archive/agitato/agitato_joint.py replay` checks the [compact archive](../tools/exam/archive/agitato/agitato_joint.jsonl) and prints all screening arms followed by the paired result. Run `python3 -m unittest discover -s tools/exam/archive/agitato -p test_agitato_joint.py` for the rejection tests. Both need only the Python standard library and repository files.
 
 To simulate again, supply the [formation study inputs](#compare-owned-agitato-formations), including the exact private December scans, plus `$GK_DATA/inventory/challenge_items.json` from the December 12 slot-one picker. Its SHA-256 is `785de82ff32557f2d85b087a6dd7214c19858fdbb3c805c78fd115ae3de10a47`. The scanner list applies only to that slot. The other two equipped names come from the [second run](../about/agitato-second-review.md). The following isolates the measured simulator and release build from concurrent experiments. Use a checkout containing commit `0c48311`, locally cached Cargo dependencies and enough temporary storage for a release build and trial JSON.
 
@@ -805,10 +805,10 @@ out=$(mktemp -d)
 mkdir "$out/src"
 git archive 0c48311 Cargo.toml Cargo.lock crates server/gk/exam/rules tools/exam/agitato_dance_early.json tools/exam/agitato_validation.py tools/exam/agitato_rerolls.py tools/exam/agitato_formation_confirmation.{py,jsonl} | tar -x -C "$out/src"
 cp crates/gk-produce/examples/agitato_joint.rs "$out/src/crates/gk-produce/examples/"
-cp tools/exam/agitato_joint.py "$out/src/tools/exam/"
+cp tools/exam/archive/agitato/agitato_joint.py "$out/src/tools/exam/"
 nice -n 10 cargo build --manifest-path "$out/src/Cargo.toml" --offline --locked --release -j2 --target-dir "$out/build" -p gk-produce --example agitato_joint
-nice -n 10 python3 "$out/src/tools/exam/agitato_joint.py" run "$out/build/release/examples/agitato_joint" "$out/trials"
-python3 tools/exam/agitato_joint.py replay "$out/trials/agitato_joint.jsonl"
+nice -n 10 python3 "$out/src/tools/exam/archive/agitato/agitato_joint.py" run "$out/build/release/examples/agitato_joint" "$out/trials"
+python3 tools/exam/archive/agitato/agitato_joint.py replay "$out/trials/agitato_joint.jsonl"
 ```
 
 The two-worker driver runs the default formation benchmark with one inner worker per campaign. Reissue the same run command to resume interrupted trials with identical inputs. The final archive is created exclusively. Use a new output directory for a new study. The example accepts a JSON array of support ID, memory index and first-slot Challenge item, then `config` or a decimal seed. Use the driver for inventory, design and result checks. Nothing is written to the game or to the active recommendation.
@@ -819,21 +819,21 @@ From the repo root use the existing release `gk-py`, exam rules, `data/models/q_
 
 ```bash
 export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1
-nice -n 15 server/.venv/bin/python tools/exam/agitato_memory_review.py --screen
-nice -n 15 server/.venv/bin/python tools/exam/agitato_memory_review.py --inventory --grade
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_memory_review.py --screen
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_memory_review.py --inventory --grade
 ```
 
 The screen uses 64 paired deals starting at 12340000. The second command prints the full eligible list and tests selected swaps on 384 deals from 12350000. Each comparison prints mean, paired change, approximate 95% interval and count at the target (250 lesson, 74,393 midterm, 387,597 final). Expect 58 eligible carriers and a W10 gain of about 9,558 for #172. Omit `--grade` to skip the optional passing-score check if `target/debug/examples/grade_observation` is absent, or build it with `cargo build --locked -j 1 -p gk-produce --example grade_observation`. Override either sample size with `--deals N`. The audit writes no game or inventory data.
 
 ### Distill the Agitato final search
 
-Use the [W15 and W16 replay inputs](#check-the-w15-and-w16-card-rankings), server Python with NumPy (pilot 2.5.5), rustc and exactly one existing release rlib per dependency as above. Run from the repository root. The [trainer](../tools/exam/agitato_student.py) compiles only its [standalone Rust executable](../tools/exam/agitato_student.rs) in an empty local directory. Keep the same rules, libraries, master and q_v2 for every phase.
+Use the [W15 and W16 replay inputs](#check-the-w15-and-w16-card-rankings), server Python with NumPy (pilot 2.5.5), rustc and exactly one existing release rlib per dependency as above. Run from the repository root. The [trainer](../tools/exam/archive/agitato/agitato_student.py) compiles only its [standalone Rust executable](../tools/exam/archive/agitato/agitato_student.rs) in an empty local directory. Keep the same rules, libraries, master and q_v2 for every phase.
 
 ```sh
 export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1
 out=$(mktemp -d)
-tool=tools/exam/agitato_student.py
-nice -n 19 server/.venv/bin/python -m unittest discover -s tools/exam -p test_agitato_student.py
+tool=tools/exam/archive/agitato/agitato_student.py
+nice -n 19 server/.venv/bin/python -m unittest discover -s tools/exam/archive/agitato -p test_agitato_student.py
 nice -n 19 server/.venv/bin/python "$tool" build "$out"
 nice -n 19 server/.venv/bin/python "$tool" generate "$out" --seed 56100000 --train 192 --test 64
 nice -n 19 server/.venv/bin/python "$tool" fit "$out"
@@ -842,19 +842,19 @@ nice -n 19 server/.venv/bin/python "$tool" report "$out"
 nice -n 19 server/.venv/bin/python "$tool" confirm "$out"
 ```
 
-Generation takes several minutes on one core. For a smoke test use a new directory and `--seed 56300000 --train 3 --test 2`. The directory contains `spec` (stage and pages), `student`, `train` and `test` (JSONL), `model.json`, `played` and `confirm` (paired scores and timing JSONL). For the saved model, replace the fit step with `cp tools/exam/agitato_student_model.json "$out/model.json"`. For a quick replay of the 256 confirmation deals alone, run build, copy the saved weights and run confirm. It uses the seed plus 300,000. Each data file is created exclusively. After interruption use a fresh directory. Report rechecks logits without simulating. See the [pilot](../about/agitato-student.md) and [format](architecture.md#offline-agitato-move-student). No game or service access is involved.
+Generation takes several minutes on one core. For a smoke test use a new directory and `--seed 56300000 --train 3 --test 2`. The directory contains `spec` (stage and pages), `student`, `train` and `test` (JSONL), `model.json`, `played` and `confirm` (paired scores and timing JSONL). For the saved model, replace the fit step with `cp tools/exam/archive/agitato/agitato_student_model.json "$out/model.json"`. For a quick replay of the 256 confirmation deals alone, run build, copy the saved weights and run confirm. It uses the seed plus 300,000. Each data file is created exclusively. After interruption use a fresh directory. Report rechecks logits without simulating. See the [pilot](../about/agitato-student.md) and [format](architecture.md#offline-agitato-move-student). No game or service access is involved.
 
 ### Check frozen student transfer
 
-Use the [student prerequisites](#distill-the-agitato-final-search), the second Agitato final config ending in `1797101489.config.json`, current compiled card rules and the 20261212 Agitato run JSON files for 164107 and 170708. The offline adapter `tools/exam/agitato_transfer.rs` uses the teacher and student implementation directly. It links the existing release libraries into a temporary executable and never installs anything. Run at the root, selecting one permitted CPU on Linux.
+Use the [student prerequisites](#distill-the-agitato-final-search), the second Agitato final config ending in `1797101489.config.json`, current compiled card rules and the 20261212 Agitato run JSON files for 164107 and 170708. The offline adapter `tools/exam/archive/agitato/agitato_transfer.rs` uses the teacher and student implementation directly. It links the existing release libraries into a temporary executable and never installs anything. Run at the root, selecting one permitted CPU on Linux.
 
 ```sh
 export GK_DATA="$PWD/data" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1
 core=$(server/.venv/bin/python -c 'import os; print(min(os.sched_getaffinity(0)))')
 out=$(mktemp -d)/transfer
-nice -n 19 taskset -c "$core" server/.venv/bin/python -m unittest discover -s tools/exam -p 'test_agitato_*.py' -k StudentTests -k TransferTests
-nice -n 19 taskset -c "$core" server/.venv/bin/python tools/exam/agitato_transfer.py "$out" --generate
-nice -n 19 taskset -c "$core" server/.venv/bin/python tools/exam/agitato_transfer.py "$out"
+nice -n 19 taskset -c "$core" server/.venv/bin/python -m unittest discover -s tools/exam/archive/agitato -p 'test_agitato_*.py' -k StudentTests -k TransferTests
+nice -n 19 taskset -c "$core" server/.venv/bin/python tools/exam/archive/agitato/agitato_transfer.py "$out" --generate
+nice -n 19 taskset -c "$core" server/.venv/bin/python tools/exam/archive/agitato/agitato_transfer.py "$out"
 ```
 
 Generation needs a new directory. After compilation, the paired simulation has a 360-second limit. The last command only verifies and summarizes the saved inputs and outputs. The directory contains `training_spec` for comparison, `transfer_spec` for this run, the `student` executable and `rows.jsonl` with exactly eight groups of seven finals. Keep these private. The report uses the column order hidden-pile q_v2, student, search. Menu indices start at zero. Intervals show the paired mean, lower and upper endpoints. The [transfer findings](../about/agitato-student.md#does-the-gain-transfer-to-the-second-final) apply only to this configuration.
@@ -889,11 +889,11 @@ With the final search inputs and built `target/debug/examples/grade_observation`
 
 ### Check paired Agitato memory combinations
 
-After the Agitato memory review prerequisites, use the current release extension, q_v2 and the `grade_observation` example. From repo root run `GK_RUST_WORKERS=1 nice -n 14 server/.venv/bin/python tools/exam/agitato_memory_pair.py --pairs 32 --seed 12352000 --seconds 300 --out /tmp/mem-12352000.jsonl`. Repeat for 32 pairs at 12352032, 16 at 12352064 and 16 at 12352080 using a new output path each time. The separate eight-pair pilot started at 12351000 and is excluded. Each worker can stop at its soft deadline after a complete five-way comparison. Verify no seed gaps before combining. Run `server/.venv/bin/python tools/exam/agitato_memory_pair.py --reports /tmp/mem-12352*.jsonl` for the [96 paired comparisons](../about/agitato-memory-review.md#five-memory-and-early-offer-combinations-under-search). This tool reads the archives without changing the game, setup or policy.
+After the Agitato memory review prerequisites, use the current release extension, q_v2 and the `grade_observation` example. From repo root run `GK_RUST_WORKERS=1 nice -n 14 server/.venv/bin/python tools/exam/archive/agitato/agitato_memory_pair.py --pairs 32 --seed 12352000 --seconds 300 --out /tmp/mem-12352000.jsonl`. Repeat for 32 pairs at 12352032, 16 at 12352064 and 16 at 12352080 using a new output path each time. The separate eight-pair pilot started at 12351000 and is excluded. Each worker can stop at its soft deadline after a complete five-way comparison. Verify no seed gaps before combining. Run `server/.venv/bin/python tools/exam/archive/agitato/agitato_memory_pair.py --reports /tmp/mem-12352*.jsonl` for the [96 paired comparisons](../about/agitato-memory-review.md#five-memory-and-early-offer-combinations-under-search). This tool reads the archives without changing the game, setup or policy.
 
 ### Support levels within existing star limits
 
-Run `nice -n 15 python3 tools/exam/agitato_levels.py` from the repository root using the December 12 supports and memory inventory, master catalog, the original Agitato audit inputs and `data/produce/reviews/20261212-reopen-resume_prompt.json`. Set `GK_DATA` for a different data root. Use `--out /tmp/agitato-levels.json` with an unused path for each card's level, current limit, OCR flags, skill and event unlocks, cumulative EXP gaps and controlled replacement results. Per-level changes to the support card upgrade roll alone are omitted from the breakpoint list. For the separate card-only check run `GK_RUST_WORKERS=1 nice -n 18 server/.venv/bin/python tools/exam/agitato_levels.py --reward-deals 128` with the release extension and December final replay inputs. The [report](../about/agitato-support-levels.md) distinguishes the two lineups and conditions. No live account or level changes.
+Run `nice -n 15 python3 tools/exam/archive/agitato/agitato_levels.py` from the repository root using the December 12 supports and memory inventory, master catalog, the original Agitato audit inputs and `data/produce/reviews/20261212-reopen-resume_prompt.json`. Set `GK_DATA` for a different data root. Use `--out /tmp/agitato-levels.json` with an unused path for each card's level, current limit, OCR flags, skill and event unlocks, cumulative EXP gaps and controlled replacement results. Per-level changes to the support card upgrade roll alone are omitted from the breakpoint list. For the separate card-only check run `GK_RUST_WORKERS=1 nice -n 18 server/.venv/bin/python tools/exam/archive/agitato/agitato_levels.py --reward-deals 128` with the release extension and December final replay inputs. The [report](../about/agitato-support-levels.md) distinguishes the two lineups and conditions. No live account or level changes.
 
 **Interrupted exam diagnostics.** Deploy `server/gk/agent/exam_resume.py` with `campaign_state.py`, `pile_scan.py`, `road.py` and `produce.py`. Pass the exact latest failed or stopped run filename without its extension as `resume_exam` to `produce-play` with the exact idol card. Never combine it with another checkpoint. Dry-run mode only verifies the checkpoint and the entry screen. It leaves the schedule closed and does not create a run. The authorized live controller then verifies the underlying exam and the actual schedule before playing. Verify offline with `cd server && GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_exam_resume.py`.
 
@@ -1039,13 +1039,13 @@ Deploy `server/gk/agent/activity_schedule.py` with `produce.py` and `campaign_st
 
 **Offline exam timing.** Deploy `server/gk/agent/exam_observation.py` alongside `road.py`. To profile previously saved W10 hands locally from the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 nice -n 19 server/.venv/bin/python tools/agent/exam_hud_profile.py data/road/traces/*-produce-midterm-1797087333.config.json data/produce/reviews/20261212-reopen-w10{prep,schedule,t2,t4dial,t7,current}.jpg`. Substitute the matching trace configuration and frames when using another archive. The script forces local recognition, ignores the running OCR helper and never opens the game. Use the call counts for comparison across hosts because the local model's wall time depends on CPU allocation. For the regression suite run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_exam_settle.py tests/agent/test_exam_resume.py tests/agent/test_speed.py tests/agent/test_live_loop.py`.
 
-**Midterm drink audit.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 15 server/.venv/bin/python tools/exam/agitato_midterm_drink.py`. This is an offline replay with the existing release extension. It needs `data/road/traces/*-produce-midterm-1797087333.jsonl` and its opening config, `data/produce/runs/20261212-152259-*Agitato*.json`, master and compiled rules, and `data/models/q_v2.npz` (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`). The script verifies the reconstructed state against the saved pre-play fields, equal turn trajectories and sample counts. It reports paired midterm utility differences and the held drink’s marginal value at finals, before and after replacement. The reserve calculation uses seeds 5000, 16000 and 27000 with 32 deals each. Each batch samples 64 future reward combinations. See [decision policy](decision-policy.md#midterm-drink-carry-and-race-ties).
+**Midterm drink audit.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_midterm_drink.py`. This is an offline replay with the existing release extension. It needs `data/road/traces/*-produce-midterm-1797087333.jsonl` and its opening config, `data/produce/runs/20261212-152259-*Agitato*.json`, master and compiled rules, and `data/models/q_v2.npz` (SHA-256 `f3e04206618bc4d8c359dacaaa7ed3660842c5ac4c05c724bb632c2d59018fb2`). The script verifies the reconstructed state against the saved pre-play fields, equal turn trajectories and sample counts. It reports paired midterm utility differences and the held drink’s marginal value at finals, before and after replacement. The reserve calculation uses seeds 5000, 16000 and 27000 with 32 deals each. Each batch samples 64 future reward combinations. See [decision policy](decision-policy.md#midterm-drink-carry-and-race-ties).
 
 For lesson legality and status replay, use `cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_sleepy_replay.py tests/agent/test_w7_recovery.py tests/exam/test_traces.py`. The optional saved checks need the W7 and W10 snapshots and traces ending in `1797084408` and `1797087333`, plus `data/produce/reviews/20261212-reopen-w7t7.{jpg,json}`. The drink audit now reports both the historical zero 好調 control and the corrected 33-turn replay.
 
 **Verified exam inventory reuse.** Deploy `server/gk/agent/exam_checkpoint.py`, `produce.py`, `road.py`, `exam_resume.py` and `server/gk/exam/traces.py` together. No new option is needed. Keep the original `$GK_DATA/road/current.json`, matching trace JSONL, its adjacent opening `.config.json` file and the linked campaign run snapshots. Offline from `server/` run `GK_DATA="$PWD/../data" uv run --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_exam_checkpoint.py tests/agent/test_road_resume.py tests/exam/test_traces.py tests/agent/test_exam_settle.py`. The archived controls require the December 12 midterm trace, run snapshots, W10 images and drink references. The actions log states whether the scan was skipped or refreshed.
 
-**Post-midterm Legend verification.** Deploy `server/gk/agent/legend_reward.py`, `campaign_state.py` and `produce.py` together. From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_legend_reward.py tests/agent/test_campaign_state.py tests/agent/test_resume_lesson.py tests/agent/test_w7_recovery.py`. The archive check requires the 160414 segment and its linked sources. From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_midterm_items.py --legend` for the 128-deal holdout on the actual 160120 checkpoint. Omit `--legend` for the three-item sensitivity, using 155535, the archived item picker, earlier Agitato final and current master data. These are offline evaluations with the installed Rust extension.
+**Post-midterm Legend verification.** Deploy `server/gk/agent/legend_reward.py`, `campaign_state.py` and `produce.py` together. From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_legend_reward.py tests/agent/test_campaign_state.py tests/agent/test_resume_lesson.py tests/agent/test_w7_recovery.py`. The archive check requires the 160414 segment and its linked sources. From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 19 server/.venv/bin/python tools/exam/archive/agitato/agitato_midterm_items.py --legend` for the 128-deal holdout on the actual 160120 checkpoint. Omit `--legend` for the three-item sensitivity, using 155535, the archived item picker, earlier Agitato final and current master data. These are offline evaluations with the installed Rust extension.
 
 For post-midterm and delayed lesson recovery checks, run `cd server && uv run --no-project --with pytest -- python -m pytest -q tests/agent/test_postmidterm_receipts.py tests/agent/test_preview_score.py tests/agent/test_pile_modes.py`. These offline checks use recorded scenes under `server/tests/agent/fixtures/postmidterm/` and the local release extension. They never send game inputs.
 
@@ -1053,7 +1053,7 @@ For post-midterm and delayed lesson recovery checks, run `cd server && uv run --
 
 **Preview regression matrix.** From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_preview_matrix.py tests/agent/test_preview_score.py tests/agent/test_exam_resume.py`. Archive cases load W10 and W12 image/scene pairs from `$GK_DATA/produce/reviews/`. They use recorded pixels and an in-memory action target for all three modes, with no game connection.
 
-**Shop target continuity.** Deploy `server/gk/agent/shop_target.py` with `produce.py`. From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_shop_target.py tests/agent/test_shop_resume.py tests/agent/test_controller_recovery_chain.py`. From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_w13_delete.py` to replay the 162741 checkpoint with its recorded deck and two conditional future decks.
+**Shop target continuity.** Deploy `server/gk/agent/shop_target.py` with `produce.py`. From `server/` run `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_shop_target.py tests/agent/test_shop_resume.py tests/agent/test_controller_recovery_chain.py`. From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 19 server/.venv/bin/python tools/exam/archive/agitato/agitato_w13_delete.py` to replay the 162741 checkpoint with its recorded deck and two conditional future decks.
 
 **Shop forecast build.** Build the shared Rust module `crates/gk-produce/src/shop_forecast.rs` with `cargo build --release -p gk-py` from the repository root and use the ordinary extension installation procedure. Run `cargo test -p gk-produce --test shop_forecast` against the staged master data. See the decision policy for the conditional comparison.
 
@@ -1070,11 +1070,11 @@ cd server
 GK_PY_SO="$PWD/../target/debug/libgk_py.so" GK_DATA="$PWD/../data" nice -n 19 uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_event_review.py tests/agent/test_produce.py tests/exam/test_produce_master.py -k event
 ```
 
-To reproduce the [W15 inference](display.md#week-15-class-dialogue) from the repo root run `nice -n 19 server/.venv/bin/python tools/exam/agitato_class.py`. It uses `data/master/cards.json` and the archived `data/produce/runs/20261212-{164107,092213}-*Agitato*.json` snapshots. It fetches four pinned YAML tables into memory. For offline use, pass `--raw-dir DIR` with ProduceStory, ProduceStoryGroup, ProduceStepEventDetail and ProduceStepEventSuggestion as individual .yaml files from that pin. Keep these files outside Git. The test replay uses reconstructed previews. The original history check skips if the archive is absent.
+To reproduce the [W15 inference](display.md#week-15-class-dialogue) from the repo root run `nice -n 19 server/.venv/bin/python tools/exam/archive/agitato/agitato_class.py`. It uses `data/master/cards.json` and the archived `data/produce/runs/20261212-{164107,092213}-*Agitato*.json` snapshots. It fetches four pinned YAML tables into memory. For offline use, pass `--raw-dir DIR` with ProduceStory, ProduceStoryGroup, ProduceStepEventDetail and ProduceStepEventSuggestion as individual .yaml files from that pin. Keep these files outside Git. The test replay uses reconstructed previews. The original history check skips if the archive is absent.
 
-**Repeatable reward evidence.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_w17_receipt.py`. The control needs the 170708 run and its linked history, the W16 1797094067 lesson opening, the release extension with the archived final-visit policy and the same rules, master and model. The 32-deal candidate budget is from the original action launch. Both plans are assessed over 64 final deals. Use `--candidate-deals 64` only for a separate sensitivity. Run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_legend_reward.py tests/agent/test_campaign_state.py tests/agent/test_postmidterm_receipts.py` for the linked receipt and upgrade badge regressions.
+**Repeatable reward evidence.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/archive/agitato/agitato_w17_receipt.py`. The control needs the 170708 run and its linked history, the W16 1797094067 lesson opening, the release extension with the archived final-visit policy and the same rules, master and model. The 32-deal candidate budget is from the original action launch. Both plans are assessed over 64 final deals. Use `--candidate-deals 64` only for a separate sensitivity. Run `cd server && GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_legend_reward.py tests/agent/test_campaign_state.py tests/agent/test_postmidterm_receipts.py` for the linked receipt and upgrade badge regressions.
 
-**W17 single-copy check.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1 nice -n 16 server/.venv/bin/python tools/exam/agitato_w17_variants.py` with the 171938 Agitato run, master customization catalog, q_v2 and a release extension. It enumerates one copy’s variants and leave-unchanged baseline. Counts are in menu order (集中+, 好調+, パラメータ追加), followed by P cost, mean final points, gain over no change, paired standard error and win fraction. The two batches use distinct seeds, 5000 and 12397000. The [comparison](../about/produce-deck-review.md#week-17-customization-sensitivity) is an offline sensitivity only.
+**W17 single-copy check.** From the repository root run `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 GK_RUST_WORKERS=1 RAYON_NUM_THREADS=1 nice -n 16 server/.venv/bin/python tools/exam/archive/agitato/agitato_w17_variants.py` with the 171938 Agitato run, master customization catalog, q_v2 and a release extension. It enumerates one copy’s variants and leave-unchanged baseline. Counts are in menu order (集中+, 好調+, パラメータ追加), followed by P cost, mean final points, gain over no change, paired standard error and win fraction. The two batches use distinct seeds, 5000 and 12397000. The [comparison](../about/produce-deck-review.md#week-17-customization-sensitivity) is an offline sensitivity only.
 
 ### Week 17 two-card training replay
 
@@ -1171,7 +1171,7 @@ For the recorded final, run `GK_RUST_WORKERS=1 server/.venv/bin/python tools/exa
 
 ### Second Agitato run review
 
-From the repository root run `python tools/exam/agitato_second_review.py` with the archived data root in `GK_DATA` (default `data`). This offline report uses `produce/runs/20261212-*-初-legend-*Agitato*.json` from 101342 through 184231, excluding the 133938 dry run, and `road/traces/*Agitato*-produce-*` pairs (`.config.json`, `.jsonl`) ending in 1797071374, 1797072730, 1797084408, 1797087333, 1797091626, 1797093340, 1797094067 and 1797101489. These are the two W4 fragments and W7, W10, W12, W14, W16 and the original W18. Keep resumes in timestamp order. Compare with `journalctl --user -u gk-actions --since '@1797070422' -o cat --no-pager` on the recording host. Journal times are JST. Use completed actions and receipts to resolve conflicting proposals.
+From the repository root run `python tools/exam/archive/agitato/agitato_second_review.py` with the archived data root in `GK_DATA` (default `data`). This offline report uses `produce/runs/20261212-*-初-legend-*Agitato*.json` from 101342 through 184231, excluding the 133938 dry run, and `road/traces/*Agitato*-produce-*` pairs (`.config.json`, `.jsonl`) ending in 1797071374, 1797072730, 1797084408, 1797087333, 1797091626, 1797093340, 1797094067 and 1797101489. These are the two W4 fragments and W7, W10, W12, W14, W16 and the original W18. Keep resumes in timestamp order. Compare with `journalctl --user -u gk-actions --since '@1797070422' -o cat --no-pager` on the recording host. Journal times are JST. Use completed actions and receipts to resolve conflicting proposals.
 
 For the [review](../about/agitato-second-review.md), inspect `produce/reviews/20261212-*.jpg` with suffixes `101537-class`, `110428-shop`, `reopen-w5_delete_modal`, `reopen-w6`, `reopen-w7start`, `reopen-w9start`, `reopen-w10ranking`, `w10reward15`, `w10postitem`, `w12smoothie`, `w13delete`, `w16post`, `w17zeroresult`, `w18opening` `w18t11` and `w18t11b`. Check the W5 offer against `master/cards.json`, the three rewards against `master/items.json` and the schedule, lesson limits, audition difficulty for `i_card-kllj-3-022` and grade thresholds against `master/produce_hajime_legend.json`. A trace's estimated ending score, forecast, historical rival list or running rank cannot substitute for the accepted ranking and grade.
 
@@ -1181,10 +1181,10 @@ Use the archive from the second run review, including segments 134007, 135100, 1
 
 ```sh
 cargo build --locked -j 1 -p gk-produce --example grade_observation
-server/.venv/bin/python tools/exam/agitato_medal.py --audit
-server/.venv/bin/python tools/exam/agitato_medal.py --reports tools/exam/agitato_medal_trials.jsonl
-server/.venv/bin/python tools/exam/agitato_medal.py --reports tools/exam/agitato_medal_trials.jsonl --observed-field
-OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/agitato_medal.py --pairs 20 --seed 12911000 --rollouts 128 --seconds 600 --extra 情熱ターン --output /tmp/gk-medal-replay.jsonl
+server/.venv/bin/python tools/exam/archive/agitato/agitato_medal.py --audit
+server/.venv/bin/python tools/exam/archive/agitato/agitato_medal.py --reports tools/exam/archive/agitato/agitato_medal_trials.jsonl
+server/.venv/bin/python tools/exam/archive/agitato/agitato_medal.py --reports tools/exam/archive/agitato/agitato_medal_trials.jsonl --observed-field
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 GK_RUST_WORKERS=1 nice -n 19 server/.venv/bin/python tools/exam/archive/agitato/agitato_medal.py --pairs 20 --seed 12911000 --rollouts 128 --seconds 600 --extra 情熱ターン --output /tmp/gk-medal-replay.jsonl
 ```
 
 The optional `--observed-field` report uses the five opponent scores in the original final trace after the battle ended. It reprices the stored simulations without changing the plays. Check the player’s clipped sixth row in `produce/reviews/20261212-final-evidence-11032-1797104034.jpg` and the last pre-play score in `20261212-w18t12.jpg`.
@@ -1247,7 +1247,7 @@ For a candidate passing the [pilot criteria](architecture.md#held-out-agitato-ca
 
 The recorded confirmation pairs Current with Cheapest. For the separate post-hoc check run `python3 "$tool" run "$runner" exploratory Current "$out/explore-current" --workers 1`, then repeat with `Evaluation` and a fresh `"$out/explore-evaluation"` folder. Compare them with `python3 "$tool" report "$out/explore-current" --compare "$out/explore-evaluation"`. This exploratory check does not qualify an arm for promotion.
 
-For the [recorded results](../about/agitato-validation.md), the compact evidence needs Python alone. Run `python3 tools/exam/agitato_validation.py replay tools/exam/agitato_validation_baseline.jsonl` and repeat with `agitato_validation_pilot.jsonl`, `agitato_validation_confirmation.jsonl` or `agitato_validation_exploratory.jsonl`. Run `python3 tools/exam/agitato_validation_chart.py "$out/baseline.html"` to create a T3 chart of the 512 baseline outcomes against the targets. Use `--confirmation` with a fresh output path to include the second set of 512 pairs. Check the stored configuration and input digests before attributing differences to a policy change. Rebuilding the executable can change its digest.
+For the [recorded results](../about/agitato-validation.md), the compact evidence needs Python alone. Run `python3 tools/exam/agitato_validation.py replay tools/exam/agitato_validation_baseline.jsonl` and repeat with `agitato_validation_pilot.jsonl`, `agitato_validation_confirmation.jsonl` or `agitato_validation_exploratory.jsonl`. Run `python3 tools/exam/archive/agitato/agitato_validation_chart.py "$out/baseline.html"` to create a T3 chart of the 512 baseline outcomes against the targets. Use `--confirmation` with a fresh output path to include the second set of 512 pairs. Check the stored configuration and input digests before attributing differences to a policy change. Rebuilding the executable can change its digest.
 
 ### Offline first shop pilot
 
@@ -1258,13 +1258,13 @@ export GK_DATA="$PWD/data"
 out=$(mktemp -d)
 nice -n 12 cargo test --release --locked -j 1 --target-dir "$out" -p gk-produce --lib -- --test-threads=1
 nice -n 12 cargo build --release --locked -j 1 --target-dir "$out" -p gk-produce --example agitato_pair
-python3 tools/exam/agitato_early_shop.py --setup > "$out/setup.json"
+python3 tools/exam/archive/agitato/agitato_early_shop.py --setup > "$out/setup.json"
 nice -n 12 "$out/release/examples/agitato_pair" 13164000 --early-shops 4 < "$out/setup.json" > "$out/first.jsonl"
 nice -n 12 "$out/release/examples/agitato_pair" 13165000 --early-shops 4 < "$out/setup.json" > "$out/holdout.jsonl"
-python3 tools/exam/agitato_early_shop.py "$out/holdout.jsonl"
-python3 tools/exam/agitato_early_shop.py "$out/first.jsonl" "$out/holdout.jsonl"
-python3 tools/exam/agitato_early_shop.py --compact "$out/first.jsonl" "$out/holdout.jsonl" > "$out/compact.jsonl"
-python3 tools/exam/agitato_early_shop.py tools/exam/agitato_early_shop_trials.jsonl
+python3 tools/exam/archive/agitato/agitato_early_shop.py "$out/holdout.jsonl"
+python3 tools/exam/archive/agitato/agitato_early_shop.py "$out/first.jsonl" "$out/holdout.jsonl"
+python3 tools/exam/archive/agitato/agitato_early_shop.py --compact "$out/first.jsonl" "$out/holdout.jsonl" > "$out/compact.jsonl"
+python3 tools/exam/archive/agitato/agitato_early_shop.py tools/exam/archive/agitato/agitato_early_shop_trials.jsonl
 ```
 
 Each process uses one simulation worker. Keep the starting seed and four-start batch boundaries for exact reproduction. The example rotates the three compatible items by seed and withholds the removal reward on every fourth start in each batch. The full JSONL check verifies common initial evidence, opponent draws before Challenge scaling, item scenarios, purchase receipts and identical runs when plans coincide. Compact rows retain the measured outcomes and timings for [the report](../about/agitato-medal.md#early-shop-pilot). The pilot used optimized battle and rules libraries with unoptimized simulator code and up to two simultaneous single-worker batches on a shared host. Release times will differ.
@@ -1299,14 +1299,14 @@ export GK_PY_SO="$CARGO_TARGET_DIR/release/libgk_py.so" GK_RUST_WORKERS=1 RAYON_
 cargo build --locked --release -j1 -p gk-py
 cargo test --locked -j1 -p gk-produce --lib pick::forecast -- --test-threads=1
 (cd server && uv run --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_produce_forecast.py)
-nice -n 15 server/.venv/bin/python tools/exam/agitato_grade_picks.py
+nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_grade_picks.py
 ```
 
-The [offline comparison](../tools/exam/agitato_grade_picks.py) uses the W13 logged shortlists and quoted prices, W15 and W16 offer decks and the W17 first training menu. W15–16 reconstruct drinks from earlier rewards and use pre-choice HUD stats even if stale. W16 counts the W15 confirmation once. Each menu gets 16 paired 32-deal choices and 32 fresh deals per pair, seeded from 41300000 plus 10000 per menu, 100 per block and 50 for the holdout. Report the average change in evaluation across blocks with a two-sided 95% Student interval. This tests simulation choices on fresh draws within five recorded menus. It cannot estimate campaign improvement.
+The [offline comparison](../tools/exam/archive/agitato/agitato_grade_picks.py) uses the W13 logged shortlists and quoted prices, W15 and W16 offer decks and the W17 first training menu. W15–16 reconstruct drinks from earlier rewards and use pre-choice HUD stats even if stale. W16 counts the W15 confirmation once. Each menu gets 16 paired 32-deal choices and 32 fresh deals per pair, seeded from 41300000 plus 10000 per menu, 100 per block and 50 for the holdout. Report the average change in evaluation across blocks with a two-sided 95% Student interval. This tests simulation choices on fresh draws within five recorded menus. It cannot estimate campaign improvement.
 
 ### Check the observed shop budget
 
-Run `server/.venv/bin/python tools/exam/agitato_shop_budget.py` to compare the receipts in segments 134007, 162741, 163243, 171938 and 184231. The default is arithmetic only. Add `--forecast` to repeat the previously measured 32-deal, one-worker conditional Week 13 shelf comparison using the release extension. It combines observed prices across visits within that shop and assumes the later offer and rewards remain available. It does not infer their probabilities or change the live policy.
+Run `server/.venv/bin/python tools/exam/archive/agitato/agitato_shop_budget.py` to compare the receipts in segments 134007, 162741, 163243, 171938 and 184231. The default is arithmetic only. Add `--forecast` to repeat the previously measured 32-deal, one-worker conditional Week 13 shelf comparison using the release extension. It combines observed prices across visits within that shop and assumes the later offer and rewards remain available. It does not infer their probabilities or change the live policy.
 
 ### Smoke test paired card rewards
 
@@ -1316,7 +1316,7 @@ Use the [owned formation inputs](#compare-owned-agitato-formations), including t
 export GK_DATA="$PWD/data" CARGO_TARGET_DIR="$(mktemp -d)" CARGO_BUILD_JOBS=2
 cargo test --locked --release -p gk-produce --lib deck_ -- --test-threads=1
 cargo build --locked --release -p gk-produce --example agitato_formations
-python3 tools/exam/agitato_deck_smoke.py "$CARGO_TARGET_DIR/release/examples/agitato_formations"
+python3 tools/exam/archive/agitato/agitato_deck_smoke.py "$CARGO_TARGET_DIR/release/examples/agitato_formations"
 ```
 
 The smoke test runs the first two archived Dance seeds and two fresh seeds in a separate sampling range. It prints four JSON lines, each with a new Control and Deck result from the same binary. It checks the configurations, matching first six weeks, rivals, grant, redraw budget, active planner and zero failures. The Deck arm enables only `plan_deck`. Check the [decision policy](decision-policy.md#paired-card-rewards) before interpreting this small sample. The game and services can stay closed.
@@ -1335,21 +1335,21 @@ cargo test --locked --release -p gk-produce --lib sim::early_shop -- --test-thre
 exe="$out/release/examples/future_deck"
 fixtures=crates/gk-produce/fixtures/agitato
 "$exe" snapshot 8 < "$fixtures/future_w5.json" > "$out/w5"
-python3 tools/exam/agitato_future_deck.py --one-sleepy < "$fixtures/future_w5.json" | "$exe" snapshot 8 > "$out/one"
+python3 tools/exam/archive/agitato/agitato_future_deck.py --one-sleepy < "$fixtures/future_w5.json" | "$exe" snapshot 8 > "$out/one"
 "$exe" snapshot 32 < "$fixtures/future_w13.json" > "$out/w13"
 "$exe" snapshot 128 < "$fixtures/future_w17.json" > "$out/w17"
-python3 tools/exam/agitato_future_deck.py --without-item < "$fixtures/future_w17.json" | "$exe" snapshot 128 > "$out/none"
-python3 tools/exam/agitato_future_deck.py --estimates "$out/w5" "$out/one" "$out/w13" "$out/w17" "$out/none"
+python3 tools/exam/archive/agitato/agitato_future_deck.py --without-item < "$fixtures/future_w17.json" | "$exe" snapshot 128 > "$out/none"
+python3 tools/exam/archive/agitato/agitato_future_deck.py --estimates "$out/w5" "$out/one" "$out/w13" "$out/w17" "$out/none"
 nice -n 12 "$exe" projected 13177000 4 > "$out/projected" &
 projected_pid=$!
 nice -n 12 "$exe" controls 13177000 4 > "$out/controls"
 wait "$projected_pid"
-python3 tools/exam/agitato_future_deck.py --pair "$out/controls" "$out/projected" > "$out/paired.jsonl"
-python3 tools/exam/agitato_future_deck.py "$out/paired.jsonl"
-python3 tools/exam/agitato_future_deck.py tools/exam/agitato_future_deck_trials.jsonl
+python3 tools/exam/archive/agitato/agitato_future_deck.py --pair "$out/controls" "$out/projected" > "$out/paired.jsonl"
+python3 tools/exam/archive/agitato/agitato_future_deck.py "$out/paired.jsonl"
+python3 tools/exam/archive/agitato/agitato_future_deck.py tools/exam/archive/agitato/agitato_future_deck_trials.jsonl
 ```
 
-To regenerate the three small decision snapshots, use `python3 tools/exam/agitato_future_deck.py --snapshot 5`, substituting 13 or 17 as needed. This requires the 20261212 UTC Agitato run JSONs for 134007, 162741 and 171938 in `$GK_DATA/produce/runs`. Check semantic JSON equality against the fixtures. W5 takes the logged service targets and purchase from step 1. The one-copy sensitivity drops the two extra 眠気 that first appear in the resumed W4 battle read. W13 uses step 4's card label and step 8's two service targets after the drink purchase, assuming the same card is still available. The later upgraded receipt is excluded. W17 pairs the saved deck with a hypothetical extra card for a boundary check. No W17 shelf was observed. Reproduction limits and results are in the [medal review](../about/agitato-medal.md#projected-deck-pilot).
+To regenerate the three small decision snapshots, use `python3 tools/exam/archive/agitato/agitato_future_deck.py --snapshot 5`, substituting 13 or 17 as needed. This requires the 20261212 UTC Agitato run JSONs for 134007, 162741 and 171938 in `$GK_DATA/produce/runs`. Check semantic JSON equality against the fixtures. W5 takes the logged service targets and purchase from step 1. The one-copy sensitivity drops the two extra 眠気 that first appear in the resumed W4 battle read. W13 uses step 4's card label and step 8's two service targets after the drink purchase, assuming the same card is still available. The later upgraded receipt is excluded. W17 pairs the saved deck with a hypothetical extra card for a boundary check. No W17 shelf was observed. Reproduction limits and results are in the [medal review](../about/agitato-medal.md#projected-deck-pilot).
 
 ### Measure the battle read changes
 
@@ -1377,14 +1377,14 @@ The checker reads `ProduceStepEventDetail.yaml` and `ProduceStepEventSuggestion.
 
 ### Compare weekly activities offline
 
-From the project root, use the [second Agitato formation inputs](../about/agitato-validation.md), `data/master/`, `server/gk/exam/rules/`, `data/models/q_v2.npz` and the pinned event menu fixture. Use `GK_DATA` to override the data root. To check the saved [W11 comparison](../about/agitato-activities.md) without a new simulation run `python tools/exam/agitato_activity_report.py`. The commands below build the Python extension, simulator and optional comparator together and regenerate the two independent sample blocks.
+From the project root, use the [second Agitato formation inputs](../about/agitato-validation.md), `data/master/`, `server/gk/exam/rules/`, `data/models/q_v2.npz` and the pinned event menu fixture. Use `GK_DATA` to override the data root. To check the saved [W11 comparison](../about/agitato-activities.md) without a new simulation run `python tools/exam/archive/agitato/agitato_activity_report.py`. The commands below build the Python extension, simulator and optional comparator together and regenerate the two independent sample blocks.
 
 ```sh
 PYO3_PYTHON="$PWD/server/.venv/bin/python" cargo build --release --offline --locked -j 4 -p gk-py -p gk-produce --lib --bin produce_sim --example activity_compare
 out=$(mktemp -d)
 target/release/examples/activity_compare 11 13110000 17031200 12 > "$out/w11-a.json"
 target/release/examples/activity_compare 11 13110000 17031300 12 > "$out/w11-b.json"
-python tools/exam/agitato_activity_report.py "$out/w11-a.json" "$out/w11-b.json"
+python tools/exam/archive/agitato/agitato_activity_report.py "$out/w11-a.json" "$out/w11-b.json"
 cargo test --offline --locked -j 1 -p gk-produce --lib sim::activity -- --test-threads=1
 (cd server && GK_PY_SO="$PWD/../target/release/libgk_py.so" GK_RUST_WORKERS=1 uv run --offline --no-sync --with pytest --with httpx2 -- python -m pytest -q tests/agent/test_activity_schedule.py tests/agent/test_campaign_replay.py tests/agent/test_selected_schedule.py)
 ```
@@ -1409,7 +1409,7 @@ Only `--journal` is required. The separate second journal counts inventory passe
 
 Run `cargo test --locked --offline -j 1 -p gk-produce --lib sim::activity -- --test-threads=1` from the repository root with the normal master data. Set `ProduceSimConfig.plan_activities = true` in an offline nonlegacy simulation with `record_trace = true` and the same seed and formation as its control. Use `formation::second`, two deals per picker, eight lesson rollouts, 128 exam rollouts and one inner worker for the second Agitato campaign comparison. Check identical W1–W10 traces, retained midterm score and placement, and the presence of `trace[].activity` only on reached eligible menus. The independent full-budget `activity_compare` example above still accepts earlier activity weeks. No live setting changes.
 
-The [timing probe](../about/agitato-activities.md#timing-check-on-the-second-formation) used the ordinary second formation, distinct from the separate Dance benchmark. `tools/exam/agitato_activity_timing.jsonl` contains one line per seed with control and planner grades, simulator wall seconds, a shared W1–W10 SHA-256, the simulated midterm and every trial grade by venue. To repeat the workload use `formation::second` with the budgets above and `sim::early_shop::run` with `Policy::Current` and `unavailable=false` for seeds 13110000 through 13110002. Run each seed twice, switching only `plan_activities`. Compare the two trace prefixes as JSON values before hashing the first ten weeks with Python `json.dumps(prefix, sort_keys=True, ensure_ascii=False).encode()`. The measurements used an isolated optimized build while other work was running. Later changes to item handling or costs can affect results. The three seeds are unsuitable for deciding whether to promote the planner.
+The [timing probe](../about/agitato-activities.md#timing-check-on-the-second-formation) used the ordinary second formation, distinct from the separate Dance benchmark. `tools/exam/archive/agitato/agitato_activity_timing.jsonl` contains one line per seed with control and planner grades, simulator wall seconds, a shared W1–W10 SHA-256, the simulated midterm and every trial grade by venue. To repeat the workload use `formation::second` with the budgets above and `sim::early_shop::run` with `Policy::Current` and `unavailable=false` for seeds 13110000 through 13110002. Run each seed twice, switching only `plan_activities`. Compare the two trace prefixes as JSON values before hashing the first ten weeks with Python `json.dumps(prefix, sort_keys=True, ensure_ascii=False).encode()`. The measurements used an isolated optimized build while other work was running. Later changes to item handling or costs can affect results. The three seeds are unsuitable for deciding whether to promote the planner.
 
 ### Prepare one monitored Agitato campaign
 

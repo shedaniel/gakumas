@@ -21,7 +21,7 @@ The [512 saved results](../tools/exam/agitato_validation_baseline.jsonl) took 34
 
 ## Which changes earned a larger test?
 
-The [pilot](../tools/exam/agitato_validation_pilot.jsonl) gave each approach the same 32 fresh starts. The integrated build first reproduced the five timing histories from the baseline build. No pilot reached SSS+.
+The [pilot](../tools/exam/archive/agitato/agitato_validation_pilot.jsonl) gave each approach the same 32 fresh starts. The integrated build first reproduced the five timing histories from the baseline build. No pilot reached SSS+.
 
 | Approach | Pass | SS+ or higher | SSS or higher | Medal | Mean evaluation | Wall time |
 |---|---:|---:|---:|---:|---:|---:|
@@ -36,7 +36,7 @@ Ranking later choices by projected evaluation gained three SS+ and five SSS resu
 
 ## Buying the cheapest qualifier on 512 fresh pairs
 
-**Early buying cleared the medal target, with no reliable gain in passing or grades.** Across [512 new matched starts](../tools/exam/agitato_validation_confirmation.jsonl), it turned 91 failures into passes and 78 passes into failures. It gained 58 SS+ outcomes and lost 67. The pilot's apparent improvement in mean evaluation did not repeat. Keep the current policy.
+**Early buying cleared the medal target, with no reliable gain in passing or grades.** Across [512 new matched starts](../tools/exam/archive/agitato/agitato_validation_confirmation.jsonl), it turned 91 failures into passes and 78 passes into failures. It gained 58 SS+ outcomes and lost 67. The pilot's apparent improvement in mean evaluation did not repeat. Keep the current policy.
 
 | Measure | Current | Buy early | Change ± paired standard error |
 |---|---:|---:|---:|
@@ -53,7 +53,7 @@ Five workers ran the control in 383 seconds and the early purchase in 287 second
 
 ## Exploratory follow-up on later choices
 
-On [128 new pairs](../tools/exam/agitato_validation_exploratory.jsonl), ranking later choices by projected evaluation gained five passes (77 to 82) and five SS+ results (20 to 25). **The SSS gain reversed**, from seven SSS or higher under current play to four under the alternative. Neither reached SSS+. Qualification rose from 100 to 102 of 126 final entrants. Both approaches lost the same two midterms.
+On [128 new pairs](../tools/exam/archive/agitato/agitato_validation_exploratory.jsonl), ranking later choices by projected evaluation gained five passes (77 to 82) and five SS+ results (20 to 25). **The SSS gain reversed**, from seven SSS or higher under current play to four under the alternative. Neither reached SSS+. Qualification rose from 100 to 102 of 126 final entrants. Both approaches lost the same two midterms.
 
 The paired changes were +3.91 percentage points for passes, +3.91 for SS+ and −2.34 for SSS, with standard errors of 4.76, 3.91 and 2.34 points respectively. Mean evaluation rose from 15,427 to 15,544, a gain of 117 with a standard error of 190. Sixty starts improved, 65 worsened and three tied. The size and direction of the scoring benefit remain uncertain. This comparison ran on one worker alongside confirmation and took 476 seconds for current play and 230 for the alternative.
 
@@ -61,13 +61,13 @@ The paired changes were +3.91 percentage points for passes, +3.91 for SS+ and �
 
 The [Dance opening](agitato-support-levels.md#larger-check-on-512-matched-starts) uses 0017, memory 172 and the same level-60 rental. We rechecked eight of its published starts with the original simulator. All eight matched, including each week. Correcting class and outing choices and aligning the shopping and stamina thresholds with live play changed all eight histories. The original 24.61% SS+ rate describes the previous model. Each new comparison gets its own fresh control on the corrected model.
 
-**The [Deck pilot](../tools/exam/agitato_dance_deck.jsonl) earned a larger test.** Reconsidering card choices before accepting them raised passes from 21 to 25 and SS+ or higher from eight to 11 in 32 pairs. Both arms reached five SSS, with no SSS+. Medal qualification rose from 27 to 31 of 32. Average evaluation rose 637 points, with an approximate paired 95% interval from −301 to +1,575. The planner changed 92 of 186 choices. It took 19.03 seconds per simulated start against 4.30 for the control. The four-worker comparison took 196 seconds. This small sample leaves room for a loss or a gain.
+**The [Deck pilot](../tools/exam/archive/agitato/agitato_dance_deck.jsonl) earned a larger test.** Reconsidering card choices before accepting them raised passes from 21 to 25 and SS+ or higher from eight to 11 in 32 pairs. Both arms reached five SSS, with no SSS+. Medal qualification rose from 27 to 31 of 32. Average evaluation rose 637 points, with an approximate paired 95% interval from −301 to +1,575. The planner changed 92 of 186 choices. It took 19.03 seconds per simulated start against 4.30 for the control. The four-worker comparison took 196 seconds. This small sample leaves room for a loss or a gain.
 
 The two confirmations used separate fresh starts on the same frozen simulator with corrected menus, before the later item changes. Both kept ordinary shopping, five available redraws, the recorded medal after a passed midterm, fixed exam order and one attempt per exam. Each change below compares a planner with its own control. The ranges are approximate paired 95% intervals. Rate differences are in percentage points. An absence of SSS+ in both arms leaves no variation to estimate a paired interval. [Reproduction instructions](../docs/setup.md#validate-the-dance-lineup-planners-offline) cover the offline setup.
 
 ### Late activity choices on 512 new pairs
 
-**Keep the current activity choices.** The [late activity planner](agitato-activities.md) gained 39 passes and lost 40. It gained 35 SS+ finishes and lost 42. Among the [512 matched starts](../tools/exam/agitato_dance_weekly_confirmation.jsonl), medal qualification reached 90.34% of finalists. Its 95% interval spans 87.45% to 92.61%. The observed difference from current play is small and uncertain. Even with a qualifying medal, 133 planner runs failed the final.
+**Keep the current activity choices.** The [late activity planner](agitato-activities.md) gained 39 passes and lost 40. It gained 35 SS+ finishes and lost 42. Among the [512 matched starts](../tools/exam/archive/agitato/agitato_dance_weekly_confirmation.jsonl), medal qualification reached 90.34% of finalists. Its 95% interval spans 87.45% to 92.61%. The observed difference from current play is small and uncertain. Even with a qualifying medal, 133 planner runs failed the final.
 
 | Measure | Current | Late activity planner | Change (95% interval) |
 |---|---:|---:|---:|
@@ -84,7 +84,7 @@ Every pair matched through Week 10, including its midterm exam. The same five st
 
 ### Card choices on 128 new pairs
 
-**The small pilot's scoring gain shrank.** In the [128-pair follow-up](../tools/exam/agitato_dance_deck_confirmation.jsonl), reconsidering cards gained 24 passes and lost 17. It gained 19 SS+ and lost 15, but gained only seven SSS and lost 14. The uncertainty covers both gains and losses. The planner took longer on every start. Keep current card choices.
+**The small pilot's scoring gain shrank.** In the [128-pair follow-up](../tools/exam/archive/agitato/agitato_dance_deck_confirmation.jsonl), reconsidering cards gained 24 passes and lost 17. It gained 19 SS+ and lost 15, but gained only seven SSS and lost 14. The uncertainty covers both gains and losses. The planner took longer on every start. Keep current card choices.
 
 | Measure | Current | Card planner | Change (95% interval) |
 |---|---:|---:|---:|

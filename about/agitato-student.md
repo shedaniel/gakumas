@@ -2,7 +2,7 @@
 
 **The student scored 234,693 on 256 fresh simulated finals.** The existing fast q_v2 playout averaged 130,202 on the same deals. The paired gain was 104,492 points (approximate 95% interval +92,116 to +116,868). Both test decks improved. This is evidence for a cheap way to play these particular finals. The [second-final test](#does-the-gain-transfer-to-the-second-final) found no reliable advantage on a different deck or evidence to justify using the student for offers. Production still uses its existing policies.
 
-[Reproduce the pilot](../docs/setup.md#distill-the-agitato-final-search) · [Saved weights](../tools/exam/agitato_student_model.json) · [Turn search](agitato-search.md) · [Deck assumptions](agitato-offer-check.md)
+[Reproduce the pilot](../docs/setup.md#distill-the-agitato-final-search) · [Saved weights](../tools/exam/archive/agitato/agitato_student_model.json) · [Turn search](agitato-search.md) · [Deck assumptions](agitato-offer-check.md)
 
 ## What it learned
 
