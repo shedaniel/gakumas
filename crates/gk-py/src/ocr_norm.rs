@@ -10,30 +10,12 @@ use gk_produce_ui::training_receipt::{
     tokubetsu_match_card_title, tokubetsu_option_label,
 };
 use gk_produce_ui::ElementInput;
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString};
+use pyo3::types::PyString;
+
+use crate::{box_f64_to_f32, extract_py_elem};
 
 const DEFAULT_BOX_F64: [f64; 4] = [0.1, 0.1, 0.3, 0.04];
-
-fn extract_box_opt_f64(obj: &Bound<'_, PyAny>) -> Option<[f64; 4]> {
-    if obj.is_none() {
-        return None;
-    }
-    if let Ok(arr) = obj.extract::<[f64; 4]>() {
-        return Some(arr);
-    }
-    if let Ok(v) = obj.extract::<Vec<f64>>() {
-        if v.len() >= 4 {
-            return Some([v[0], v[1], v[2], v[3]]);
-        }
-    }
-    None
-}
-
-fn extract_box_opt_f32(obj: &Bound<'_, PyAny>) -> Option<[f32; 4]> {
-    extract_box_opt_f64(obj).map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32])
-}
 
 struct OwnedOcrBox {
     kind: String,
@@ -54,190 +36,24 @@ impl OwnedOcrBox {
 }
 
 fn py_elem_to_ocr_box(obj: &Bound<'_, PyAny>) -> PyResult<OwnedOcrBox> {
-    if let Ok((text, kind, state, box_xywh, _tile_class)) =
-        obj.extract::<(String, String, String, Option<[f64; 4]>, String)>()
-    {
-        return Ok(OwnedOcrBox {
-            kind,
-            state,
-            text,
-            box_xywh: box_xywh.unwrap_or(DEFAULT_BOX_F64),
-        });
-    }
-    if let Ok((text, kind, state, box_xywh)) =
-        obj.extract::<(String, String, String, Option<[f64; 4]>)>()
-    {
-        return Ok(OwnedOcrBox {
-            kind,
-            state,
-            text,
-            box_xywh: box_xywh.unwrap_or(DEFAULT_BOX_F64),
-        });
-    }
-    if let Ok(d) = obj.downcast::<PyDict>() {
-        let text = d
-            .get_item("text")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let kind = d
-            .get_item("kind")?
-            .and_then(|v| v.extract::<String>().ok())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "text".to_string());
-        let state = d
-            .get_item("state")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let box_xywh = d
-            .get_item("box")?
-            .and_then(|v| extract_box_opt_f64(&v))
-            .or_else(|| {
-                d.get_item("box_xywh")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| extract_box_opt_f64(&v))
-            })
-            .unwrap_or(DEFAULT_BOX_F64);
-        return Ok(OwnedOcrBox {
-            kind,
-            state,
-            text,
-            box_xywh,
-        });
-    }
-    if obj.hasattr("kind")? && obj.hasattr("text")? {
-        let kind = obj
-            .getattr("kind")?
-            .extract::<String>()
-            .unwrap_or_else(|_| "text".to_string());
-        let text = obj.getattr("text")?.extract::<String>().unwrap_or_default();
-        let state = obj
-            .getattr("state")
-            .ok()
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let box_xywh = obj
-            .getattr("box")
-            .ok()
-            .and_then(|v| extract_box_opt_f64(&v))
-            .or_else(|| {
-                obj.getattr("box_xywh")
-                    .ok()
-                    .and_then(|v| extract_box_opt_f64(&v))
-            })
-            .unwrap_or(DEFAULT_BOX_F64);
-        return Ok(OwnedOcrBox {
-            kind,
-            state,
-            text,
-            box_xywh,
-        });
-    }
-    Err(PyValueError::new_err(
-        "element must be an El object, dict, or (text, kind, state, box[, tile_class]) tuple",
-    ))
+    let raw = extract_py_elem(obj, Some(DEFAULT_BOX_F64), None)?;
+    Ok(OwnedOcrBox {
+        kind: raw.kind,
+        state: raw.state,
+        text: raw.text,
+        box_xywh: raw.box_xywh.unwrap_or(DEFAULT_BOX_F64),
+    })
 }
 
 fn py_elem_to_item(obj: &Bound<'_, PyAny>) -> PyResult<ElementInput> {
-    if let Ok((text, kind, state, box_xywh, tile_class)) =
-        obj.extract::<(String, String, String, Option<[f32; 4]>, String)>()
-    {
-        return Ok(ElementInput {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class,
-        });
-    }
-    if let Ok((text, kind, state, box_xywh)) =
-        obj.extract::<(String, String, String, Option<[f32; 4]>)>()
-    {
-        return Ok(ElementInput {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class: String::new(),
-        });
-    }
-    if let Ok(d) = obj.downcast::<PyDict>() {
-        let text = d
-            .get_item("text")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let kind = d
-            .get_item("kind")?
-            .and_then(|v| v.extract::<String>().ok())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "text".to_string());
-        let state = d
-            .get_item("state")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let box_xywh = d
-            .get_item("box")?
-            .and_then(|v| extract_box_opt_f32(&v))
-            .or_else(|| {
-                d.get_item("box_xywh")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| extract_box_opt_f32(&v))
-            });
-        let tile_class = d
-            .get_item("tile_class")?
-            .and_then(|v| v.extract::<String>().ok())
-            .or_else(|| {
-                d.get_item("class")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.extract::<String>().ok())
-            })
-            .unwrap_or_default();
-        return Ok(ElementInput {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class,
-        });
-    }
-    if obj.hasattr("kind")? && obj.hasattr("text")? {
-        let kind = obj
-            .getattr("kind")?
-            .extract::<String>()
-            .unwrap_or_else(|_| "text".to_string());
-        let text = obj.getattr("text")?.extract::<String>().unwrap_or_default();
-        let state = obj
-            .getattr("state")
-            .ok()
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let box_xywh = obj
-            .getattr("box")
-            .ok()
-            .and_then(|v| extract_box_opt_f32(&v))
-            .or_else(|| {
-                obj.getattr("box_xywh")
-                    .ok()
-                    .and_then(|v| extract_box_opt_f32(&v))
-            });
-        let tile_class = obj
-            .getattr("tile_class")
-            .ok()
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        return Ok(ElementInput {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class,
-        });
-    }
-    Err(PyValueError::new_err(
-        "element must be an El object, dict, or (text, kind, state, box[, tile_class]) tuple",
-    ))
+    let raw = extract_py_elem(obj, None, None)?;
+    Ok(ElementInput {
+        text: raw.text,
+        kind: raw.kind,
+        state: raw.state,
+        box_xywh: raw.box_xywh.map(box_f64_to_f32),
+        tile_class: raw.tile_class,
+    })
 }
 
 fn py_iter_to_items(obj: &Bound<'_, PyAny>) -> PyResult<Vec<ElementInput>> {

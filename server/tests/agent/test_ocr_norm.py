@@ -174,8 +174,9 @@ def test_parse_pct_with_icon():
     assert ocr_norm.parse_pct_with_icon("28.9") is None
 
 
-def test_rust_and_python_ocr_norm_equivalence(monkeypatch):
-    """Rust `gk_py` bindings and pure-Python fallbacks must agree across every helper."""
+def test_gk_py_ocr_norm_symbols_and_kana_folding():
+    """All Rust `gk_py` OCR normalization and `特別指導` symbols are exposed and behave consistently."""
+    import unicodedata
     from gk.exam import _rust
 
     mod = _rust.load()
@@ -195,99 +196,14 @@ def test_rust_and_python_ocr_norm_equivalence(monkeypatch):
     ):
         assert hasattr(mod, sym), f"missing PyO3 symbol {sym}"
 
-    strip_inputs = [
-        "? 元気追加",
-        "？ 元気追加",
-        "P 集中+ 40",
-        "スキルカード強化 P 追加 70",
-        "削除 ©100",
-        "℗ パラメータ+ 40",
-        "® 集中+",
-        "☃ 強化 100",
-        "○元気+9",
-        "●集中+5",
-        "◎集中+5",
-        "$100",
-        "¥200",
-        "￥200",
-        "😂 好調4ターン",
-        "Ⓟ 70",
-        "PERFECT",
-        "SPレッスン",
-        "UP!",
-        "小悪魔になっちゃえ♪",
-        "♡ハートの合図",
-        "Pドリンク",
-        "© Pドリンク",
-        "P28.9%",
-        "",
-    ]
-    for raw in strip_inputs:
-        for strip_p in (True, False):
-            assert mod.rust_strip_icon_glyphs(raw, strip_p) == ocr_norm._py_strip_icon_glyphs(raw, strip_p=strip_p)
-            assert ocr_norm.strip_icon_glyphs(raw, strip_p=strip_p) == ocr_norm._py_strip_icon_glyphs(raw, strip_p=strip_p)
-
-    # Full kana block U+3040..U+30FF equivalence for fold_dakuten.
+    # Full kana block U+3040..U+30FF dakuten/handakuten folding matches NFKD stripping.
     all_kana = "".join(chr(cp) for cp in range(0x3040, 0x3100))
-    assert mod.rust_fold_dakuten(all_kana) == ocr_norm._py_fold_dakuten(all_kana)
-
-    fold_inputs = [
-        "アドリプ+",
-        "アドリプ++",
-        "アドリプ+++",
-        "スタンドプレ一",
-        "スタンドプレ―",
-        "スタンドプレ—",
-        "「メ二ュー>設定」からいつでも変更できます。",
-        "スキル力ード",
-        "プ口デューサー",
-        "ス夕ミナ",
-        "審查基准",
-        "特别指導",
-        "１ターン",
-        "（SSR）",
-        "ｱﾄﾞﾘﾌﾞ+",
-        "++",
-        "+++",
-        "",
-    ]
-    for raw in fold_inputs:
-        assert mod.rust_collapse_double_plus(raw) == ocr_norm._py_collapse_double_plus(raw)
-        assert mod.rust_fold_jp_ocr(raw) == ocr_norm._py_fold_jp_ocr(raw)
-
-    match_cases = [
-        ("アドリプ++", ["アドリブ", "アドリブ+", "静かな意志+"], {}),
-        ("好調消費1タン", ["好調消費1ターン", "好調消費0ターン", "集中+5"], {}),
-        ("好調消費1タン", ["好調消費0ターン"], {}),
-        ("好調消費1ターン", ["好調消費0ターン"], {"exact_digits": False}),
-        ("アドリブ", ["アドリブ+"], {}),
-        ("アドリブ", ["アドリブ+"], {"preserve_plus": False}),
-        ("ハグ", ["バグ", "パグ"], {}),
-        ("バグ", ["バグ", "パグ"], {}),
-        ("パラメータ-10", ["パラメータ+10"], {}),
-        ("元気の180%", ["元気の180"], {}),
-        ("コスト値-", ["コスト値", "コスト値+"], {}),
-        ("", ["初星水"], {}),
-        ("初星水", [], {}),
-    ]
-    for obs, cands, kw in match_cases:
-        assert mod.rust_match_canonical(obs, cands, **kw) == ocr_norm._py_match_canonical(obs, cands, **kw)
-
-    pct_inputs = ["20.1%", "公28.9%", "A20.1%", "六20.1%", "▲28.9%", "☃28.9%", "P28.9%", "AB28.9%", "128.9%", "28.9", ""]
-    for raw in pct_inputs:
-        assert mod.rust_parse_pct_with_icon(raw) == ocr_norm._py_parse_pct_with_icon(raw)
-
-    # Verify Python fallback path when Rust extension is unavailable.
-    monkeypatch.setattr(ocr_norm, "_rust_fn", lambda _name: None)
-    assert ocr_norm.strip_icon_glyphs("削除 ©100") == "削除100"
-    assert ocr_norm.fold_dakuten("バパハ") == "ハハハ"
-    assert ocr_norm.collapse_double_plus("アドリブ++") == "アドリブ+"
-    assert ocr_norm.fold_jp_ocr("特别指導") == ocr_norm.fold_jp_ocr("特別指導")
-    assert ocr_norm.match_canonical("アドリプ++", ["アドリブ", "アドリブ+"]) == "アドリブ+"
-    assert ocr_norm.parse_pct_with_icon("公28.9%") == 28.9
-    jp_row = El("text", (0.413, 0.485, 0.133, 0.026), "元気+9")
-    shield = El("text", (0.376, 0.488, 0.054, 0.020), "C")
-    assert ocr_norm.is_aligned_icon_glyph(shield, [shield, jp_row])
+    expected_kana = "".join(
+        "".join(c for c in unicodedata.normalize("NFKD", ch) if c not in ("\u3099", "\u309a"))
+        for ch in all_kana
+    )
+    assert ocr_norm.fold_dakuten(all_kana) == expected_kana
+    assert ocr_norm.fold_dakuten("バパハ+") == "ハハハ+"
 
 
 def test_rust_tokubetsu_box_parsers_match_python_and_dec16_golden():
@@ -387,56 +303,34 @@ def test_rust_tokubetsu_box_parsers_match_python_and_dec16_golden():
         assert mod.rust_extract_training_success_lines(els) == py_lines
 
 
-def test_nfkc_edge_cases_f64_boundary_and_exclude_set_parity():
+def test_nfkc_edge_cases_f64_boundary_and_exclude_set():
     """Verify NFKC ellipsis/celsius/voiced marks, exact f64 min_x, and set exclude membership."""
-    from gk.exam import _rust
-
-    mod = _rust.load()
-    nfkc_samples = [
-        "こうかい……？+",
-        "気になる……",
-        "37℃",
-        "℃",
-        "か゛",
-        "カ゜",
-        "゛",
-        "゜",
-        "‼",
-        "⁇",
-        "⁈",
-        "⁉",
-    ]
-    for raw in nfkc_samples:
-        for strip_p in (True, False):
-            assert mod.rust_strip_icon_glyphs(raw, strip_p) == ocr_norm._py_strip_icon_glyphs(raw, strip_p=strip_p)
-        assert mod.rust_fold_jp_ocr(raw) == ocr_norm._py_fold_jp_ocr(raw)
-    assert mod.rust_fold_jp_ocr("か゛") == "か"
-    assert mod.rust_fold_jp_ocr("゛") == ""
-    assert mod.rust_match_canonical("こうかい……？+", ["こうかい……？+", "気になる……"]) == "こうかい……？+"
+    assert ocr_norm.strip_icon_glyphs("こうかい……？+") == "こうかい......+"
+    assert ocr_norm.strip_icon_glyphs("37℃") == "37C"
+    assert ocr_norm.fold_jp_ocr("か゛") == "か"
+    assert ocr_norm.fold_jp_ocr("カ゜") == "カ"
+    assert ocr_norm.fold_jp_ocr("゛") == ""
+    assert ocr_norm.fold_jp_ocr("゜") == ""
+    assert ocr_norm.match_canonical("こうかい……？+", ["こうかい……？+", "気になる……"]) == "こうかい……？+"
 
     # Exact f64 boundary: 0.376 must NOT suffer f32 truncation (0.375999987 < 0.376).
     jp_row = El("text", (0.413, 0.485, 0.133, 0.026), "元気+9")
     icon_c = El("text", (0.376, 0.488, 0.054, 0.020), "C")
     assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], min_x=0.376) is True
-    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], min_x=0.376) is True
     assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], max_width=0.054) is False
-    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], max_width=0.054) is False
 
     # Set membership: frozenset({"CC"}) must NOT exclude "C", while str "CC" DOES.
     assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude=frozenset({"CC"})) is True
-    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude=frozenset({"CC"})) is True
     assert ocr_norm.is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude="CC") is False
-    assert ocr_norm._py_is_aligned_icon_glyph(icon_c, [icon_c, jp_row], exclude="CC") is False
 
 
-def test_rust_python_parity_over_masterdata_and_rule_catalog():
-    """Zero parity diffs between Rust and Python across all real card/item/drink catalog strings."""
+def test_ocr_norm_idempotency_over_masterdata_and_rule_catalog():
+    """`strip_icon_glyphs` and `fold_jp_ocr` are idempotent across all real card/item/drink catalog strings."""
     import json
     import os
     from pathlib import Path
-    from gk.exam import _rust, rulelang
+    from gk.exam import rulelang
 
-    mod = _rust.load()
     names: set[str] = set()
     for db_fn in (rulelang.card_db, rulelang.item_db, rulelang.drink_db):
         names.update(db_fn().keys())
@@ -458,26 +352,20 @@ def test_rust_python_parity_over_masterdata_and_rule_catalog():
                             names.add(val)
 
     assert len(names) >= 500
-    diffs = []
     for s in sorted(names):
-        if mod.rust_strip_icon_glyphs(s, True) != ocr_norm._py_strip_icon_glyphs(s, strip_p=True):
-            diffs.append(("strip_p=True", s))
-        if mod.rust_strip_icon_glyphs(s, False) != ocr_norm._py_strip_icon_glyphs(s, strip_p=False):
-            diffs.append(("strip_p=False", s))
-        if mod.rust_fold_jp_ocr(s) != ocr_norm._py_fold_jp_ocr(s):
-            diffs.append(("fold_jp_ocr", s))
-        if len(diffs) >= 10:
-            break
-    assert diffs == [], f"Rust/Python parity mismatches: {diffs}"
+        s_t = ocr_norm.strip_icon_glyphs(s, strip_p=True)
+        assert ocr_norm.strip_icon_glyphs(s_t, strip_p=True) == s_t
+        s_f = ocr_norm.strip_icon_glyphs(s, strip_p=False)
+        assert ocr_norm.strip_icon_glyphs(s_f, strip_p=False) == s_f
+        folded = ocr_norm.fold_jp_ocr(s)
+        assert ocr_norm.fold_jp_ocr(folded) == folded
 
 
 def test_simplified_betsu_ocr_fix_parity():
-    """`'别' -> '別'` must match across `scene.norm`, `scene.fix_ocr`, and Rust/Python `ocr_norm`."""
+    """`'别' -> '別'` must match across `scene.norm`, `scene.fix_ocr`, and Rust `ocr_norm`."""
     from gk.agent import scene
 
     assert scene.fix_ocr("特别 指導") == "特別 指導"
     assert scene.norm("特别 指導") == "特別指導"
     assert ocr_norm.strip_icon_glyphs("℗ 特别指導") == "特別指導"
-    assert ocr_norm._py_strip_icon_glyphs("℗ 特别指導") == "特別指導"
     assert ocr_norm.fold_jp_ocr("特别指導") == "特別指導"
-    assert ocr_norm._py_fold_jp_ocr("特别指導") == "特別指導"

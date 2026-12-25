@@ -32,7 +32,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use serde::Deserialize;
 
-use crate::{PyDistillModel, PyLibrary, parse_turn_type};
+use crate::{PyDistillModel, PyLibrary, box_f64_to_f32, extract_py_elem, parse_turn_type};
 
 // ───────────────────────────── JSON <-> Python helpers ─────────────────────────────
 
@@ -1726,143 +1726,17 @@ impl PyProduceGuard {
 
 // ───────────────────────────── Produce screen classifier & parsers ─────────────────────────────
 
-fn extract_box_opt(obj: &Bound<'_, PyAny>) -> Option<[f32; 4]> {
-    if obj.is_none() {
-        return None;
-    }
-    if let Ok(b) = obj.extract::<[f32; 4]>() {
-        return Some(b);
-    }
-    if let Ok(v) = obj.extract::<Vec<f32>>() {
-        if v.len() >= 4 {
-            return Some([v[0], v[1], v[2], v[3]]);
-        }
-    }
-    None
-}
-
 fn py_elem_to_scene_item(obj: &Bound<'_, PyAny>, idx: usize) -> PyResult<SceneItem> {
-    // 5-tuple: (text, kind, state, box_xywh, tile_class)
-    if let Ok((text, kind, state, box_xywh, tile_class)) =
-        obj.extract::<(String, String, String, Option<[f32; 4]>, String)>()
-    {
-        return Ok(SceneItem {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class,
-        });
-    }
-    // 4-tuple: (text, kind, state, box_xywh)
-    if let Ok((text, kind, state, box_xywh)) = obj.extract::<PySceneItem>() {
-        return Ok(SceneItem {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class: String::new(),
-        });
-    }
-    // Mapping / dict: {"text", "kind", "state", "box" / "box_xywh", "tile_class" / "class" / "ref": {"kind"}}
-    if let Ok(d) = obj.downcast::<PyDict>() {
-        let text = d
-            .get_item("text")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let kind = d
-            .get_item("kind")?
-            .and_then(|v| v.extract::<String>().ok())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "text".to_string());
-        let state = d
-            .get_item("state")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let box_xywh = d
-            .get_item("box")?
-            .and_then(|v| extract_box_opt(&v))
-            .or_else(|| {
-                d.get_item("box_xywh")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| extract_box_opt(&v))
-            })
-            .or_else(|| Some([0.1, (0.1 + 0.04 * idx as f32).min(0.92), 0.3, 0.04]));
-        let mut tile_class = d
-            .get_item("tile_class")?
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        if tile_class.is_empty() {
-            tile_class = d
-                .get_item("class")?
-                .and_then(|v| v.extract::<String>().ok())
-                .unwrap_or_default();
-        }
-        if tile_class.is_empty() {
-            if let Some(ref_val) = d.get_item("ref")? {
-                if let Ok(ref_dict) = ref_val.downcast::<PyDict>() {
-                    if let Some(rk) = ref_dict.get_item("kind")? {
-                        tile_class = rk.extract::<String>().unwrap_or_default();
-                    }
-                }
-            }
-        }
-        return Ok(SceneItem {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class,
-        });
-    }
-    // Plain string element
-    if let Ok(s) = obj.extract::<String>() {
-        return Ok(SceneItem {
-            text: s,
-            kind: "text".to_string(),
-            state: String::new(),
-            box_xywh: Some([0.1, (0.08 + 0.05 * idx as f32).min(0.92), 0.5, 0.04]),
-            tile_class: String::new(),
-        });
-    }
-    // `El`-like object with `.kind`, `.box`, `.text`, `.state`, `.tile_class` attributes
-    if obj.hasattr("kind")? && obj.hasattr("text")? {
-        let kind = obj
-            .getattr("kind")?
-            .extract::<String>()
-            .unwrap_or_else(|_| "text".to_string());
-        let text = obj.getattr("text")?.extract::<String>().unwrap_or_default();
-        let state = obj
-            .getattr("state")
-            .ok()
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        let box_xywh = obj
-            .getattr("box")
-            .ok()
-            .and_then(|v| extract_box_opt(&v))
-            .or_else(|| {
-                obj.getattr("box_xywh")
-                    .ok()
-                    .and_then(|v| extract_box_opt(&v))
-            });
-        let tile_class = obj
-            .getattr("tile_class")
-            .ok()
-            .and_then(|v| v.extract::<String>().ok())
-            .unwrap_or_default();
-        return Ok(SceneItem {
-            text,
-            kind,
-            state,
-            box_xywh,
-            tile_class,
-        });
-    }
-    Err(PyValueError::new_err(
-        "scene element must be a (text, kind, state, box[, tile_class]) tuple, dict, str, or El object",
-    ))
+    let dict_box = [0.1, (0.1 + 0.04 * idx as f32).min(0.92) as f64, 0.3, 0.04];
+    let str_box = [0.1, (0.08 + 0.05 * idx as f32).min(0.92) as f64, 0.5, 0.04];
+    let raw = extract_py_elem(obj, Some(dict_box), Some(str_box))?;
+    Ok(SceneItem {
+        text: raw.text,
+        kind: raw.kind,
+        state: raw.state,
+        box_xywh: raw.box_xywh.map(box_f64_to_f32),
+        tile_class: raw.tile_class,
+    })
 }
 
 fn py_any_to_scene(scene: &Bound<'_, PyAny>) -> PyResult<Vec<SceneItem>> {

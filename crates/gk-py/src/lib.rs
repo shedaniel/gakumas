@@ -50,6 +50,170 @@ use produce::{
 
 // ───────────────────────────── helpers ─────────────────────────────
 
+pub(crate) fn dict_get_opt<'py, T: FromPyObject<'py>>(
+    dict: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<T>> {
+    match dict.get_item(key)? {
+        Some(v) if !v.is_none() => Ok(Some(v.extract::<T>()?)),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn dict_get_or<'py, T: FromPyObject<'py>>(
+    dict: &Bound<'py, PyDict>,
+    key: &str,
+    default: T,
+) -> PyResult<T> {
+    Ok(dict_get_opt(dict, key)?.unwrap_or(default))
+}
+
+fn dict_get_str(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
+    Ok(dict
+        .get_item(key)?
+        .and_then(|v| v.extract::<String>().ok())
+        .unwrap_or_default())
+}
+
+fn attr_get_str(obj: &Bound<'_, PyAny>, attr: &str) -> String {
+    obj.getattr(attr)
+        .ok()
+        .and_then(|v| v.extract::<String>().ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn extract_box_opt_f64(obj: &Bound<'_, PyAny>) -> Option<[f64; 4]> {
+    if obj.is_none() {
+        return None;
+    }
+    if let Ok(arr) = obj.extract::<[f64; 4]>() {
+        return Some(arr);
+    }
+    if let Ok(v) = obj.extract::<Vec<f64>>() {
+        if v.len() >= 4 {
+            return Some([v[0], v[1], v[2], v[3]]);
+        }
+    }
+    None
+}
+
+pub(crate) fn box_f64_to_f32(b: [f64; 4]) -> [f32; 4] {
+    [b[0] as f32, b[1] as f32, b[2] as f32, b[3] as f32]
+}
+
+pub(crate) struct RawPyElem {
+    pub(crate) text: String,
+    pub(crate) kind: String,
+    pub(crate) state: String,
+    pub(crate) box_xywh: Option<[f64; 4]>,
+    pub(crate) tile_class: String,
+}
+
+/// Extract a scene/OCR element from a Python tuple, dict, optional string, or `El`-like object.
+pub(crate) fn extract_py_elem(
+    obj: &Bound<'_, PyAny>,
+    dict_default_box: Option<[f64; 4]>,
+    str_default_box: Option<[f64; 4]>,
+) -> PyResult<RawPyElem> {
+    if let Ok((text, kind, state, box_xywh, tile_class)) =
+        obj.extract::<(String, String, String, Option<[f64; 4]>, String)>()
+    {
+        return Ok(RawPyElem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class,
+        });
+    }
+    if let Ok((text, kind, state, box_xywh)) =
+        obj.extract::<(String, String, String, Option<[f64; 4]>)>()
+    {
+        return Ok(RawPyElem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class: String::new(),
+        });
+    }
+    if let Ok(d) = obj.downcast::<PyDict>() {
+        let text = dict_get_str(d, "text")?;
+        let kind = match dict_get_str(d, "kind")? {
+            s if !s.is_empty() => s,
+            _ => "text".to_string(),
+        };
+        let state = dict_get_str(d, "state")?;
+        let box_xywh = d
+            .get_item("box")?
+            .and_then(|v| extract_box_opt_f64(&v))
+            .or_else(|| {
+                d.get_item("box_xywh")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| extract_box_opt_f64(&v))
+            })
+            .or(dict_default_box);
+        let mut tile_class = dict_get_str(d, "tile_class")?;
+        if tile_class.is_empty() {
+            tile_class = dict_get_str(d, "class")?;
+        }
+        if tile_class.is_empty() {
+            if let Some(ref_val) = d.get_item("ref")? {
+                if let Ok(ref_dict) = ref_val.downcast::<PyDict>() {
+                    tile_class = dict_get_str(ref_dict, "kind")?;
+                }
+            }
+        }
+        return Ok(RawPyElem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class,
+        });
+    }
+    if let Some(default_box) = str_default_box {
+        if let Ok(s) = obj.extract::<String>() {
+            return Ok(RawPyElem {
+                text: s,
+                kind: "text".to_string(),
+                state: String::new(),
+                box_xywh: Some(default_box),
+                tile_class: String::new(),
+            });
+        }
+    }
+    if obj.hasattr("kind")? && obj.hasattr("text")? {
+        let kind = obj
+            .getattr("kind")?
+            .extract::<String>()
+            .unwrap_or_else(|_| "text".to_string());
+        let text = obj.getattr("text")?.extract::<String>().unwrap_or_default();
+        let state = attr_get_str(obj, "state");
+        let box_xywh = obj
+            .getattr("box")
+            .ok()
+            .and_then(|v| extract_box_opt_f64(&v))
+            .or_else(|| {
+                obj.getattr("box_xywh")
+                    .ok()
+                    .and_then(|v| extract_box_opt_f64(&v))
+            });
+        let tile_class = attr_get_str(obj, "tile_class");
+        return Ok(RawPyElem {
+            text,
+            kind,
+            state,
+            box_xywh,
+            tile_class,
+        });
+    }
+    Err(PyValueError::new_err(
+        "element must be an El object, dict, or (text, kind, state, box[, tile_class]) tuple",
+    ))
+}
+
 pub(crate) fn parse_turn_type(s: &str) -> Option<TurnType> {
     match s {
         "vo" => Some(TurnType::Vo),
@@ -216,26 +380,11 @@ pub(crate) fn parse_rival_bands_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(i64,
 }
 
 fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> {
-    let kind: String = match dict.get_item("kind")? {
-        Some(v) if !v.is_none() => v.extract::<String>()?,
-        _ => "linear".to_string(),
-    };
-    let fail_score: i64 = match dict.get_item("fail_score")? {
-        Some(v) if !v.is_none() => v.extract::<f64>()? as i64,
-        _ => 0,
-    };
-    let hp_weight: f64 = match dict.get_item("hp_weight")? {
-        Some(v) if !v.is_none() => v.extract::<f64>()?,
-        _ => 0.0,
-    };
-    let drink_weight: f64 = match dict.get_item("drink_weight")? {
-        Some(v) if !v.is_none() => v.extract::<f64>()?,
-        _ => 0.0,
-    };
-    let clear_bonus: f64 = match dict.get_item("clear_bonus")? {
-        Some(v) if !v.is_none() => v.extract::<f64>()?,
-        _ => 0.0,
-    };
+    let kind: String = dict_get_or(dict, "kind", "linear".to_string())?;
+    let fail_score: i64 = dict_get_or::<f64>(dict, "fail_score", 0.0)? as i64;
+    let hp_weight: f64 = dict_get_or(dict, "hp_weight", 0.0)?;
+    let drink_weight: f64 = dict_get_or(dict, "drink_weight", 0.0)?;
+    let clear_bonus: f64 = dict_get_or(dict, "clear_bonus", 0.0)?;
     let rivals = match dict.get_item("rivals")? {
         Some(v) if !v.is_none() => parse_rival_bands_py(&v)?,
         _ => Vec::new(),
@@ -266,10 +415,7 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
         }
         _ => None,
     };
-    let fail_slope: Option<f64> = match dict.get_item("fail_slope")? {
-        Some(v) if !v.is_none() => Some(v.extract()?),
-        _ => None,
-    };
+    let fail_slope: Option<f64> = dict_get_opt(dict, "fail_slope")?;
     let score_curve = if let Some(segments) = raw_segments {
         let default_slope = if matches!(kind.trim().to_lowercase().as_str(), "midterm" | "legend_midterm") {
             0.22
@@ -313,9 +459,8 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
             }
         }
     };
-    let drink_values = match dict.get_item("drink_values")? {
-        Some(v) if !v.is_none() => {
-            let values: Vec<f64> = v.extract()?;
+    let drink_values = match dict_get_opt::<Vec<f64>>(dict, "drink_values")? {
+        Some(values) => {
             if values.iter().any(|v| !v.is_finite() || *v < 0.0) {
                 return Err(PyValueError::new_err(
                     "drink_values must be finite and nonnegative",
@@ -323,46 +468,22 @@ fn parse_battle_utility_py(dict: &Bound<'_, PyDict>) -> PyResult<BattleUtility> 
             }
             Some(values)
         }
-        _ => None,
+        None => None,
     };
     let lesson_eval = match dict.get_item("lesson_eval")? {
         Some(v) if !v.is_none() => {
             let ld = v.downcast::<PyDict>()?;
-            let get_f = |key: &str, default: f64| -> PyResult<f64> {
-                match ld.get_item(key)? {
-                    Some(x) if !x.is_none() => x.extract::<f64>(),
-                    _ => Ok(default),
-                }
-            };
-            let get_i = |key: &str, default: i32| -> PyResult<i32> {
-                match ld.get_item(key)? {
-                    Some(x) if !x.is_none() => Ok(x.extract::<f64>()?.round() as i32),
-                    _ => Ok(default),
-                }
-            };
-            let drink_exam_values: Vec<f64> = match ld.get_item("drink_exam_values")? {
-                Some(x) if !x.is_none() => x.extract()?,
-                _ => Vec::new(),
-            };
-            let refill_values: Vec<f64> = match ld.get_item("refill_values")? {
-                Some(x) if !x.is_none() => x.extract()?,
-                _ => Vec::new(),
-            };
-            let drink_capacity: usize = match ld.get_item("drink_capacity")? {
-                Some(x) if !x.is_none() => x.extract::<usize>()?,
-                _ => 3,
-            };
             let le = gk_exam::state::LessonUtility {
-                eval_delta_clear: get_f("eval_delta_clear", 0.0)?,
-                eval_delta_perfect: get_f("eval_delta_perfect", 0.0)?,
-                eval_fail_slope: get_f("eval_fail_slope", 1.05)?,
-                hp_free_cap: get_i("hp_free_cap", 0)?,
-                hp_eval_below_cap: get_f("hp_eval_below_cap", 0.0)?,
-                hp_eval_above_cap: get_f("hp_eval_above_cap", 0.0)?,
-                default_drink_eval: get_f("default_drink_eval", drink_weight)?,
-                drink_exam_values,
-                refill_values,
-                drink_capacity,
+                eval_delta_clear: dict_get_or(ld, "eval_delta_clear", 0.0)?,
+                eval_delta_perfect: dict_get_or(ld, "eval_delta_perfect", 0.0)?,
+                eval_fail_slope: dict_get_or(ld, "eval_fail_slope", 1.05)?,
+                hp_free_cap: dict_get_or::<f64>(ld, "hp_free_cap", 0.0)?.round() as i32,
+                hp_eval_below_cap: dict_get_or(ld, "hp_eval_below_cap", 0.0)?,
+                hp_eval_above_cap: dict_get_or(ld, "hp_eval_above_cap", 0.0)?,
+                default_drink_eval: dict_get_or(ld, "default_drink_eval", drink_weight)?,
+                drink_exam_values: dict_get_or(ld, "drink_exam_values", Vec::new())?,
+                refill_values: dict_get_or(ld, "refill_values", Vec::new())?,
+                drink_capacity: dict_get_or(ld, "drink_capacity", 3usize)?,
             };
             if !le.eval_delta_clear.is_finite()
                 || !le.eval_delta_perfect.is_finite()
@@ -1460,6 +1581,29 @@ impl PyDistillModel {
 struct PyExam {
     state: State,
     rng: Rng,
+}
+
+impl PyExam {
+    fn resolve_objective(
+        &self,
+        objective: Option<&str>,
+        target: Option<f64>,
+    ) -> PyResult<Objective> {
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)
+    }
+
+    fn state_with_utility(&self, battle_utility: Option<&Bound<'_, PyDict>>) -> PyResult<State> {
+        let mut state_clone = self.state.clone();
+        if let Some(bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
+        Ok(state_clone)
+    }
 }
 
 #[pymethods]
@@ -3174,12 +3318,7 @@ impl PyExam {
         battle_utility: Option<Bound<'_, PyDict>>,
         intra_turn_expand: bool,
     ) -> PyResult<Py<PyDict>> {
-        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
-            Some("lesson")
-        } else {
-            None
-        });
-        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let obj = self.resolve_objective(objective, target)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -3200,10 +3339,7 @@ impl PyExam {
             horizon,
             intra_turn_expand,
         };
-        let mut state_clone = self.state.clone();
-        if let Some(ref bu_dict) = battle_utility {
-            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
-        }
+        let state_clone = self.state_with_utility(battle_utility.as_ref())?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res = py.allow_threads(move || evaluate(&state_clone, &cfg, model_arc.as_deref()));
         search_result_to_py(py, &res)
@@ -3251,12 +3387,7 @@ impl PyExam {
         plan_weights: Option<&str>,
         battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
-        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
-            Some("lesson")
-        } else {
-            None
-        });
-        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let obj = self.resolve_objective(objective, target)?;
         let beam_mode = BeamMode::from_name(mode).map_err(PyValueError::new_err)?;
         let cfg = BeamConfig {
             budget_s: budget,
@@ -3275,10 +3406,7 @@ impl PyExam {
             rollout_depth: rollout_depth.max(1),
             mode: beam_mode,
         };
-        let mut state_clone = self.state.clone();
-        if let Some(ref bu_dict) = battle_utility {
-            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
-        }
+        let state_clone = self.state_with_utility(battle_utility.as_ref())?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res = py.allow_threads(move || beam_evaluate(&state_clone, &cfg, model_arc.as_deref()));
         search_result_to_py(py, &res)
@@ -3323,12 +3451,7 @@ impl PyExam {
         top_k: usize,
         stage1_z: f64,
     ) -> PyResult<Py<PyDict>> {
-        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
-            Some("lesson")
-        } else {
-            None
-        });
-        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let obj = self.resolve_objective(objective, target)?;
         let cfg = Nested2Config {
             worlds: worlds.max(1),
             leaf_rollouts: leaf_rollouts.max(1),
@@ -3349,10 +3472,7 @@ impl PyExam {
             collect_traces,
             rollout_depth: rollout_depth.max(1),
         };
-        let mut state_clone = self.state.clone();
-        if let Some(ref bu_dict) = battle_utility {
-            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
-        }
+        let state_clone = self.state_with_utility(battle_utility.as_ref())?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res =
             py.allow_threads(move || nested2_evaluate(&state_clone, &cfg, model_arc.as_deref()));
@@ -3405,12 +3525,7 @@ impl PyExam {
         plan_weights: Option<&str>,
         battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
-        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
-            Some("lesson")
-        } else {
-            None
-        });
-        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let obj = self.resolve_objective(objective, target)?;
         let cfg = EndgameConfig {
             max_rem_turns: max_turns,
             worlds_t2: worlds_t2.max(1),
@@ -3429,10 +3544,7 @@ impl PyExam {
             weights: plan_weights.map(PlanWeights::for_plan),
             collect_traces,
         };
-        let mut state_clone = self.state.clone();
-        if let Some(ref bu_dict) = battle_utility {
-            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
-        }
+        let state_clone = self.state_with_utility(battle_utility.as_ref())?;
         let res = py.allow_threads(move || endgame_evaluate(&state_clone, &cfg));
         search_result_to_py(py, &res)
     }
@@ -3475,10 +3587,7 @@ impl PyExam {
             weights: plan_weights.map(PlanWeights::for_plan),
             ..Default::default()
         };
-        let mut state_clone = self.state.clone();
-        if let Some(ref bu_dict) = battle_utility {
-            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
-        }
+        let state_clone = self.state_with_utility(battle_utility.as_ref())?;
         let start_turn = state_clone.turn;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res =
@@ -3565,12 +3674,7 @@ impl PyExam {
         model: Option<&PyDistillModel>,
         battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Vec<(Py<PyTuple>, f64, usize, f64)>> {
-        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
-            Some("lesson")
-        } else {
-            None
-        });
-        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let obj = self.resolve_objective(objective, target)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -3580,10 +3684,7 @@ impl PyExam {
             seed,
             ..Default::default()
         };
-        let mut state_clone = self.state.clone();
-        if let Some(ref bu_dict) = battle_utility {
-            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
-        }
+        let state_clone = self.state_with_utility(battle_utility.as_ref())?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let rows = py.allow_threads(move || {
             evaluate_choices(&state_clone, Action::from_i32(action), &cfg, model_arc.as_deref())
@@ -3649,12 +3750,7 @@ impl PyExam {
         known_deal: bool,
         intra_turn_expand: bool,
     ) -> PyResult<Py<PyDict>> {
-        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
-            Some("lesson")
-        } else {
-            None
-        });
-        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let obj = self.resolve_objective(objective, target)?;
         let use_beam = match solver {
             "race" => false,
             "beam" => true,
