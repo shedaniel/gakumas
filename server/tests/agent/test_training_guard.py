@@ -1187,3 +1187,131 @@ def test_unpaid_preview_switches_option_when_ranking_changes_and_fails_closed(mo
     assert rep_modal["planned_tap"] is None
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(modal_view, "実行する", modal_reason, modal_point, st_modal, DATA)
+
+
+def test_option_label_matches_wrapped_trailing_sign_and_fails_closed(monkeypatch):
+    """Wave 49C: handle wrapped/dropped trailing `+`/`-` on long カスタマイズメニュー
+    option labels (Run #13 W9 `元気な挨拶+`) while failing closed on ambiguous stems,
+    short stems, wrong signs, wrong stems, or wrong prices."""
+    import numpy as np
+    from gk.agent import training, vision
+
+    if not (DATA / "master/customs.json").is_file():
+        pytest.skip("local training master")
+
+    genki_labels = ["元気分パラメータ+", "やる気分パラメータ追加", "体力消費コスト値-"]
+
+    # Positive unit checks: dropped trailing +/- on long unambiguous stems (and JP OCR fold).
+    assert training._option_label_matches("元気分パラメータ", "元気分パラメータ+", genki_labels)
+    assert training._option_label_matches("体力消費コスト値", "体力消費コスト値-", genki_labels)
+    assert training._option_label_matches("やる気分パラメー夕追加", "やる気分パラメータ追加", genki_labels)
+    assert training._option_label_matches("元気分パラメー夕", "元気分パラメータ+", genki_labels)
+
+    # Negative fail-closed: ambiguous sign-stripped stems MUST NEVER match without the sign.
+    for ambiguous in (
+        ["パラメータ効果+", "パラメータ効果-"],
+        ["パラメータ効果", "パラメータ効果+"],
+        ["パラメータ効果", "パラメータ効果-"],
+    ):
+        for target in ambiguous:
+            if target.endswith(("+", "-")):
+                assert not training._option_label_matches("パラメータ効果", target, ambiguous)
+
+    # Negative fail-closed: wrong sign, short stem (<4), wrong stem, or missing from all_labels.
+    assert not training._option_label_matches("元気分パラメータ-", "元気分パラメータ+", genki_labels)
+    assert not training._option_label_matches("体力消費コスト値+", "体力消費コスト値-", genki_labels)
+    assert not training._option_label_matches("集中", "集中+", ["集中+", "好調+", "パラメータ追加"])
+    assert not training._option_label_matches("やる気", "やる気+", ["やる気+", "好印象+", "コスト値-"])
+    assert not training._option_label_matches("好印象分パラメータ", "元気分パラメータ+", genki_labels)
+    assert not training._option_label_matches("元気分パラメータ", "元気分パラメータ+", [])
+
+    # Exact Run #13 W9 grid elements (/tmp/run13_ume_w9b_scene.json, 元気な挨拶+ selected).
+    base_elements = [
+        {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "特別指導", "state": "secondary"},
+        {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 300", "state": "secondary"},
+        {"kind": "button", "box": [0.0593, 0.3865, 0.2741, 0.0708], "text": "元気分パラメータ P 40", "state": "primary"},
+        {"kind": "button", "box": [0.363, 0.3865, 0.2741, 0.0708], "text": "やる気分パラメー 夕追加 P 70", "state": "primary"},
+        {"kind": "button", "box": [0.6667, 0.3865, 0.2741, 0.0708], "text": "体力消費コスト値 20", "state": "primary"},
+        {"kind": "button", "box": [0.3259, 0.8187, 0.35, 0.0583], "text": "カスタマイズ", "state": "primary"},
+        {"kind": "button", "box": [0.7852, 0.8167, 0.2148, 0.0625], "text": "×終了", "state": "secondary"},
+        {"kind": "text", "box": [0.4481, 0.0385, 0.1519, 0.0292], "text": "36/44"},
+        {"kind": "text", "box": [0.5056, 0.0708, 0.1056, 0.0344], "text": "490"},
+        {"kind": "text", "box": [0.2574, 0.1333, 0.2389, 0.0333], "text": "元気な挨拶+"},
+        {"kind": "text", "box": [0.3315, 0.174, 0.1648, 0.0281], "text": "体力消費3"},
+        {"kind": "text", "box": [0.3407, 0.2031, 0.5315, 0.0271], "text": "元気の120％分パラメータ上昇"},
+        {"kind": "text", "box": [0.2741, 0.2323, 0.2222, 0.024], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.3537, 0.3573, 0.2944, 0.0177], "text": "カスタマイズメニュー"},
+        {"kind": "text", "box": [0.1852, 0.4167, 0.0204, 0.0094], "text": "+"},
+        {"kind": "text", "box": [0.2444, 0.7833, 0.5148, 0.0208], "text": "カスタマイズ可能スキルカードあと1枚"},
+        {"kind": "tile", "box": [0.05, 0.1417, 0.2037, 0.1146], "class": "card", "text": "元気な挨拶"},
+        {"kind": "tile", "box": [0.7333, 0.4958, 0.2, 0.1125], "class": "card", "text": "元気な挨拶"},
+    ]
+
+    card = "元気な挨拶+"
+
+    def make_state():
+        st = produce.ProduceState(
+            run_id="w49c-test",
+            scenario="初",
+            difficulty="legend",
+            idol="花海佑芽【The Rolling Riceball】",
+            plan="ロジック",
+            dry_run=False,
+            week=9,
+            p_points=490,
+            deck=[card],
+            tokubetsu_customize_count=1,
+            tokubetsu_target_card=card,
+            tokubetsu_selected_slot=[8, 6],
+            tokubetsu_target_option="元気分パラメータ+",
+        )
+        return st
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(
+        vision,
+        "tile_selected",
+        lambda _f, box, margin=0: abs(box[0] - 0.7333 * 540) < 15 and abs(box[1] - 0.4958 * 960) < 15,
+    )
+
+    def fake_rank(_cfg, _name, steps, audit, _deals, state=None):
+        chosen = next(s for s in steps if s["option_label"] == "元気分パラメータ+")
+        audit["ranked"] = [{"target": _name, "candidate": chosen["option_label"], "delta_vs_base": 1535.62}]
+        return chosen, 1535.62
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+    training.clear_rank_cache()
+
+    guard = produce_guard.ProduceGuard()
+    st = make_state()
+    view = produce._as_view({"ts": 1798209784.94, "elements": base_elements})
+    rep = produce.scout_scene(view, st, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    tap = rep["planned_tap"]
+    assert best["kind"] == "tap_customize"
+    assert best["target"] == card
+    assert best["option"] == "元気分パラメータ+"
+    assert best["cost"] == 40
+    assert tap is not None and tap["label"] == "カスタマイズ"
+    assert produce._anchored_tap(view, tap) is True
+    assert guard.check_tap(view, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # Negative fail-closed: wrong cost or wrong stem on any option button still waits.
+    for old_text, new_text in (
+        ("体力消費コスト値 20", "体力消費コスト値 40"),
+        ("元気分パラメータ P 40", "元気分パラメータ P 70"),
+        ("元気分パラメータ P 40", "好印象分パラメータ P 40"),
+    ):
+        mutated = [
+            {**e, "text": new_text} if e["text"] == old_text else e
+            for e in base_elements
+        ]
+        rep_bad = produce.scout_scene(
+            produce._as_view({"ts": 1798209786.0, "elements": mutated}),
+            make_state(),
+            guard=guard,
+            training_frame=frame,
+        )
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["reason"] == "training menu effect or price differs from master"
