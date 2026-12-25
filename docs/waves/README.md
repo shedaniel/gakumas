@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 44B | 2026-12-25 | Bump live exam search rollouts to 256 | Shipped | — | Bumped `road.py` `battle_search_rollouts` for live Midterm & Final Exams under `balanced`/`semifast` to `EXAM_ROLLOUTS = 256` (lessons stay at `r=16`, `produce_sim` unchanged); backed by 16-deal Final Exam CRN (`+58,102 Pt` `12W–4L` Sense, `+18,746 Pt` `t=+2.42` `13W–3L` Logic `やる気`, `+4,739 Pt` Logic `好印象`, `~0.8–1.2 s`/exam). | [wave-44b.md](wave-44b.md) |
 | 43A | 2026-12-25 | Fix over-tracked plus copies in final | Shipped | `169b5613` | Fixed over-tracked `+` copy reconciliation in W18 Final Exam deck sync. | — |
 | 42A | 2026-12-25 | Unified Logic heuristic routing | Shipped | `7c487700` | Routed all Logic decks (`好印象`, `やる気`, `Mixed`) to `weights_for` heuristic across `pick.rs`, `sim.rs`, and live battle search (`POLICY[PICK-03]`, `POLICY[BATTLE-12]`). | — |
 | 41A | 2026-12-25 | Logic `やる気` heuristic CRN benchmark | Benchmark (CRN) | — | 50-run CRN on `花海佑芽【The Rolling Riceball】`: `+851.8 ± 451.2` Eval (`t=+1.89`), Final Pt `+48,943` (`t=+2.10`), Final #1 `6% → 28%`, `>=SSS 6% → 26%`, `14%` faster; motivated Wave 42A. | — |
