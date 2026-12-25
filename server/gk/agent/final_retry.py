@@ -14,6 +14,7 @@ import time
 from gk.agent import pile_scan, road
 from gk.agent.produce_guard import GuardBlocked
 from gk.agent.scene import View, norm
+from gk.config import runs_dir
 from gk.exam import _rust, produce_master, resolve, sim
 
 FREE = "本日あと1回無料"
@@ -833,7 +834,7 @@ def linked_opening(data, state, trace, current, scope):
             source = scope[1][index]
             if Path(source).name!=source or source not in state.campaign_sources:
                 return None
-            row=json.loads((directory/"produce"/"runs"/(source+".json")).read_text())
+            row=json.loads((runs_dir(directory)/(source+".json")).read_text())
             if (row["campaign_origin"]!=state.campaign_origin or row["idol"]!=state.idol
                     or row["run_id"]!=source or row["dry_run"] or row["status"] not in ("failed","stopped")
                     or tuple(row["campaign_sources"]) != scope[1][:index]

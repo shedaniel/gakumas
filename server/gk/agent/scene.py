@@ -20,8 +20,8 @@ TIMER = re.compile(r"\d{1,2}:\d{2}(:\d{2})?")
 PERCENT = re.compile(r"(\d{1,3})\s*%")
 
 
-def norm(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).translate(OCR_FIXES).replace(" ", "")
+def norm(text: str | None) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", fix_ocr(text or "")))
 
 
 def like(text: str, word: str) -> bool:
@@ -40,10 +40,30 @@ class El:
     tile_class: str = ""
     score: float | None = None
 
+    @classmethod
+    def from_xyxy(cls, kind: str, x0: float, y0: float, x1: float, y1: float, text: str = "", state: str = "") -> El:
+        return cls(kind, (x0, y0, x1 - x0, y1 - y0), text, state)
+
+    @property
+    def x0(self) -> float: return self.box[0]
+    @property
+    def y0(self) -> float: return self.box[1]
+    @property
+    def w(self) -> float: return self.box[2]
+    @property
+    def h(self) -> float: return self.box[3]
+    @property
+    def x1(self) -> float: return self.box[0] + self.box[2]
+    @property
+    def y1(self) -> float: return self.box[1] + self.box[3]
+    @property
+    def cx(self) -> float: return self.box[0] + self.box[2] / 2
+    @property
+    def cy(self) -> float: return self.box[1] + self.box[3] / 2
+
     @property
     def centre(self) -> tuple[float, float]:
-        x, y, w, h = self.box
-        return x + w / 2, y + h / 2
+        return self.cx, self.cy
 
     def near(self, other: El, reach: float) -> bool:
         (ax, ay), (bx, by) = self.centre, other.centre
@@ -64,9 +84,9 @@ class View:
             El(
                 e["kind"],
                 tuple(e["box"]),
-                e.get("text", ""),
-                e.get("state", ""),
-                e.get("badge", False),
+                e.get("text") or "",
+                e.get("state") or "",
+                bool(e.get("badge", False)),
                 str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
                 float(e["score"]) if e.get("score") is not None else None,
             )
@@ -78,7 +98,7 @@ class View:
             if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2
             else None
         )
-        return cls(els, scene["ts"], size=size)
+        return cls(els, scene.get("ts", 0.0), size=size)
 
     def find(self, word: str, kinds: tuple[str, ...] = ("icon", "button", "text")) -> El | None:
         """The element reading `word`: an exact reading first, else the first OCR-tolerant match."""

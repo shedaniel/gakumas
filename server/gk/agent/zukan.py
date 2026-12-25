@@ -26,7 +26,7 @@ import numpy as np
 from gk.agent.cards import card_fields, rarity
 from gk.agent.scene import fix_ocr, like, norm
 from gk.agent.vision import Element, tile_dimmed
-from gk.config import CONFIG
+from gk.config import CONFIG, FREE_PLAN, PLANS
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -279,7 +279,7 @@ async def open_tab(r: Run, label: str, before: int | None) -> int:
     return before
 
 
-PLAN_TYPES = ("フリー", "センス", "ロジック", "アノマリー")
+PLAN_TYPES = (FREE_PLAN, *PLANS)
 CONTINUATION_X = 0.27  # effect lines start after a ✦ bullet; wrapped lines start at the column's edge
 TAG = re.compile(r"重複不可|(?:レッスン|試験)中\d+回")
 

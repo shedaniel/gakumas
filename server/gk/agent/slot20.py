@@ -21,7 +21,6 @@ import json
 import logging
 import re
 import time
-import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +30,8 @@ import cv2
 import numpy as np
 
 from gk.agent import inventory as inv, memory_thumbnail
-from gk.agent.scene import El, View, fix_ocr
+from gk.agent.scene import El, View, fix_ocr, norm
+from gk.config import FREE_PLAN as FREE, PLANS
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -39,8 +39,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("gk.slot20")
 
-PLANS = ("センス", "ロジック", "アノマリー")
-FREE = "フリー"
 TARGET_PRESET = 20
 PRESET_SETTLE_TIMEOUT_S = 4.0
 PRESET_SETTLE_POLL_S = 0.4
@@ -334,49 +332,19 @@ def memory_card(m: dict) -> dict:
 
 # ───────────────────────────── scene helpers (pure) ─────────────────────────────
 
-def _n(text: str | None) -> str:
-    t = unicodedata.normalize("NFKC", fix_ocr(text or ""))
-    return re.sub(r"\s+", "", t)
+_n = norm
+E = El
 
 
-@dataclass(frozen=True)
-class E:
-    kind: str
-    text: str
-    x0: float
-    y0: float
-    x1: float
-    y1: float
-    state: str = ""
-
-    @property
-    def cx(self) -> float:
-        return (self.x0 + self.x1) / 2
-
-    @property
-    def cy(self) -> float:
-        return (self.y0 + self.y1) / 2
-
-    @property
-    def w(self) -> float:
-        return self.x1 - self.x0
+def els(scene: dict, kinds=("text", "button", "icon")) -> list[El]:
+    return [e for e in View.parse(scene).elements if e.kind in kinds and e.text.strip()]
 
 
-def els(scene: dict, kinds=("text", "button", "icon")) -> list[E]:
-    out = []
-    for e in scene.get("elements", []):
-        if e.get("kind") not in kinds or not (e.get("text") or "").strip():
-            continue
-        x, y, w, h = e["box"]
-        out.append(E(e["kind"], e["text"], x, y, x + w, y + h, e.get("state") or ""))
-    return out
-
-
-def find(scene: dict, pred: Callable[[str], bool], kinds=("text", "button", "icon")) -> list[E]:
+def find(scene: dict, pred: Callable[[str], bool], kinds=("text", "button", "icon")) -> list[El]:
     return [e for e in els(scene, kinds) if pred(_n(e.text))]
 
 
-def first(found: list[E]) -> E | None:
+def first(found: list[El]) -> El | None:
     return min(found, key=lambda e: (e.cy, e.cx)) if found else None
 
 
@@ -734,9 +702,9 @@ def picker_footer_buttons(scene: dict) -> tuple[E | None, E | None]:
         inset = 0.08 * merged.w if merged.w > 0.75 else 0.0
         gap = 0.02 * merged.w
         if cancel is None and "キャンセル" in mt:
-            cancel = E("button", "キャンセル", merged.x0 + inset, py0, merged.cx - gap, py1, merged.state)
+            cancel = El.from_xyxy("button", merged.x0 + inset, py0, merged.cx - gap, py1, "キャンセル", merged.state)
         if confirm is None and "決定" in mt:
-            confirm = E("button", "決定", merged.cx + gap, py0, merged.x1 - inset, py1, merged.state)
+            confirm = El.from_xyxy("button", merged.cx + gap, py0, merged.x1 - inset, py1, "決定", merged.state)
 
     return cancel, confirm
 
@@ -782,13 +750,13 @@ def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
         else:
             clusters.append([e])
     return [
-        E(
+        El.from_xyxy(
             "text",
-            " ".join(x.text for x in grp),
             min(x.x0 for x in grp),
             min(x.y0 for x in grp),
             max(x.x1 for x in grp),
             max(x.y1 for x in grp),
+            " ".join(x.text for x in grp),
         )
         for grp in clusters
     ]
@@ -858,7 +826,7 @@ def page_indicator(scene: dict) -> E | None:
     if x1 - x0 > 0.11:
         cx = (x0 + x1) / 2
         x0, x1 = cx - 0.052, cx + 0.052
-    return E(pi.kind, pi.text, x0, y0, x1, y1, pi.state)
+    return El.from_xyxy(pi.kind, x0, y0, x1, y1, pi.text, pi.state)
 
 
 def support_header_name(scene: dict) -> str | None:
@@ -1059,7 +1027,7 @@ class Writer:
         if cancel is None:
             raise Stop(f"no キャンセル on the {what}")
         await self.tap_el(scene, cancel, f"leave the {what} unchanged")
-        is_dialog = lambda sc: (any(e.get("kind") == "dialog" for e in sc.get("elements", []))  # noqa: E731
+        is_dialog = lambda sc: (View.parse(sc).dialog is not None  # noqa: E731
                                 or bool(find(sc, lambda t: "キャンセル確認" in t)))
         s = await self.read(lambda s: True, f"the screen after leaving the {what}", allow_dialog=True)
         if returned is not None:
@@ -1341,7 +1309,7 @@ class Writer:
                 continue
             await self.tap_el(hit, confirm, f"put {t.get('name')} in support slot {i + 1} of preset 20")
             s = await self.read(lambda s: setup_slot_grid(s, False) is not None, "step 2 after the pick", allow_dialog=True)
-            if any(e.get("kind") == "dialog" for e in s.get("elements", [])):
+            if View.parse(s).dialog is not None:
                 raise Stop(f"unexpected dialog after picking {t.get('name')}: {View.parse(s).name}")
 
     async def write_memories(self, step_scene: dict, targets: list[dict], inventory: list[dict],
@@ -1411,7 +1379,7 @@ class Writer:
                 continue
             await self.tap_el(hit, confirm, f"put memory #{m['idx']} in slot {i + 1} of preset 20")
             s = await self.read(lambda s: setup_slot_grid(s, True) is not None, "step 3 after the pick", allow_dialog=True)
-            if any(e.get("kind") == "dialog" for e in s.get("elements", [])):
+            if View.parse(s).dialog is not None:
                 raise Stop(f"unexpected dialog after picking memory #{m['idx']}: {View.parse(s).name}")
 
     async def _identify_memory(self, scene: dict, inventory: list[dict],

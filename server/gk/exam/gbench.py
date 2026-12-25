@@ -30,6 +30,8 @@ from difflib import get_close_matches
 from functools import lru_cache
 from pathlib import Path
 
+from gk.config import PLANS as _PLAN_NAMES
+
 from .master import load_road, master_dir, rivals, schedule
 from .rulelang import card_db, drink_db, item_db, rules_dir
 
@@ -37,7 +39,7 @@ SERVER = os.environ.get("GK_GBENCH_SERVER", "https://gakumas.wiki").rstrip("/")
 SETS = ("idolroad", "hif", "nia", "hajime")
 TITLES = {"idolroad": "アイドルへの道", "hif": "H.I.F", "nia": "N.I.A", "hajime": "初"}
 UA = "gk-exam-bench/1"   # generic: nothing about this box or its user
-PLANS = {"PLAN1": "センス", "PLAN2": "ロジック", "PLAN3": "アノマリー"}
+PLANS = {f"PLAN{i}": p for i, p in enumerate(_PLAN_NAMES, 1)}
 TYPE_CODES = {1: "vo", 2: "da", 3: "vi"}
 TOWER_ITEM = re.compile(r"pitem_tower_001-")
 CARD_ID = re.compile(r"^(?P<id>[^/+]+)(?:\+(?P<up>\d+))?(?P<custom>/.*)?$")

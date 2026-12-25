@@ -7,6 +7,7 @@ import time
 
 from gk.agent.scene import norm
 from gk.agent import campaign_state,final_retry
+from gk.config import runs_dir
 
 
 _COMM_ERROR_HEADER_RE = re.compile(r"通信[エ工](?:ラ(?:ー|[-−―ｰ─—])?)?")
@@ -90,7 +91,7 @@ def interruption(v):
 def midrun_evidence(root,st,source):
     if not source or Path(source).name!=source or st.campaign_parent!=source or not st.campaign_origin:
         raise ValueError("no matching mid-run campaign checkpoint")
-    row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+    row=json.loads((runs_dir(root)/(source+".json")).read_text())
     history=row.get("history") or []
     if (row.get("status")!="stopped" or row.get("dry_run") or row.get("post_produce")
             or row.get("campaign_origin")!=st.campaign_origin or row.get("week")!=st.week
@@ -109,7 +110,7 @@ def midrun_evidence(root,st,source):
 def evidence(root,st,source):
     if not source or Path(source).name!=source or st.campaign_parent!=source or st.week!=st.total_weeks:
         raise ValueError("no exact final segment")
-    row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+    row=json.loads((runs_dir(root)/(source+".json")).read_text())
     cur=json.loads((root/"road"/"current.json").read_text())
     if (row["status"]!="failed" or row["history"][-1]["screen"]!="lesson_or_exam"
             or row["last_battle_spec"]["kind"]!="final" or cur["stage_key"]!="produce-final"
@@ -275,7 +276,7 @@ def _prior_rollover_matches(root, st, *, is_final=False):
             if not after_seg or Path(after_seg).name != after_seg:
                 after_ok = False
                 break
-            after_path = root / "produce" / "runs" / f"{after_seg}.json"
+            after_path = runs_dir(root) / f"{after_seg}.json"
             if not after_path.is_file():
                 after_ok = False
                 break
@@ -314,7 +315,7 @@ def can_resume_entry(root, source, view):
         or p._is_loading_or_transition_scene(view)
     ):
         return False
-    run_path = root / "produce" / "runs" / f"{source}.json"
+    run_path = runs_dir(root) / f"{source}.json"
     if not run_path.is_file():
         return False
     try:
@@ -360,7 +361,7 @@ async def recover(r,root,st,guard,source,view):
     else:
         if not source or Path(source).name!=source:
             raise ValueError("invalid campaign source")
-        row=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+        row=json.loads((runs_dir(root)/(source+".json")).read_text())
         is_final=(
             row.get("status")=="failed"
             and row.get("week")==row.get("total_weeks")
@@ -609,7 +610,7 @@ def completed_trace(root, trace):
             info=json.loads(marker.read_text())
             if info.get("trace")!=trace or marker.name!=info["source"]+".rollover.json":
                 continue
-            for path in (root/"produce"/"runs").glob("*.json"):
+            for path in runs_dir(root).glob("*.json"):
                 if path.stat().st_mtime<marker.stat().st_mtime:
                     continue
                 result=json.loads(path.read_text())

@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 
 from gk.agent.scene import like, norm
+from gk.config import runs_dir
 
 ROOT = Path(__file__).resolve().parents[3]
 DANCE = ROOT / "tools/exam/agitato_dance_early.json"
@@ -230,7 +231,7 @@ def restore_setup(data, st, source, view):
 
     folder = data / "produce/evidence" / source
     events = [json.loads(line) for line in (folder / "events.jsonl").read_text().splitlines()]
-    run = (data / "produce/runs" / (source + ".json")).read_bytes()
+    run = (runs_dir(data) / (source + ".json")).read_bytes()
     if (not events or (folder / ".active").exists() or json.loads(run) != previous
             or events[0]["event"] != "start" or events[0]["mode"] != "full"
             or events[0]["run_id"] != source or events[-1]["event"] != "end"

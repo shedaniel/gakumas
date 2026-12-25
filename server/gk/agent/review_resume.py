@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from gk.agent import final_retry as retry, pile_scan
+from gk.config import runs_dir
 
 
 async def recover(run, root, state, source, first, guard):
@@ -10,7 +11,7 @@ async def recover(run, root, state, source, first, guard):
 
     if not source or source!=state.campaign_parent or Path(source).name != source:
         raise ValueError("unlinked review")
-    saved = json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+    saved = json.loads((runs_dir(root)/(source+".json")).read_text())
     seen = {source}
     while (not saved.get("history")
            and saved.get("status") == "failed"
@@ -23,7 +24,7 @@ async def recover(run, root, state, source, first, guard):
                 or parent not in state.campaign_sources):
             break
         seen.add(parent)
-        saved = json.loads((root/"produce"/"runs"/(parent+".json")).read_text())
+        saved = json.loads((runs_dir(root)/(parent+".json")).read_text())
     rows = saved.get("history") or []
     if not rows:
         return first
@@ -127,7 +128,7 @@ async def confirm_free(run, root, state, source, first, guard):
         raise ValueError("unlinked retry prompt")
     claim=retry._claim_path(root,state.campaign_origin)
     approval=json.loads(claim.read_text())
-    saved=json.loads((root/"produce"/"runs"/(source+".json")).read_text())
+    saved=json.loads((runs_dir(root)/(source+".json")).read_text())
     events=[e for e in saved["history"] if e.get("planned_tap")]
     if len(events)!=1:
         raise ValueError("unmatched retry request")
@@ -140,7 +141,7 @@ async def confirm_free(run, root, state, source, first, guard):
             or ev["final_retry"]["payment"]!=approval["payment"] or not retry._positive(ev["final_retry"]["forecast"])
             or claim.with_suffix(".confirmation.json").exists()):
         raise ValueError("retry not reserved for this exact segment")
-    prior=json.loads((root/"produce"/"runs"/(saved["campaign_parent"]+".json")).read_text())
+    prior=json.loads((runs_dir(root)/(saved["campaign_parent"]+".json")).read_text())
     old=p.ProduceState.from_dict(prior)
     stage_path=root/"road"/"stages"/(state.idol+"-produce-final.json")
     stage=json.loads(stage_path.read_text())
@@ -385,7 +386,7 @@ def archived_review(root, state, saved, *, allow_failed=False):
     if resume_exam:
         if not parent or parent != resume_exam:
             raise ValueError("not a linked unspent final")
-        before = json.loads((root / "produce/runs" / (parent + ".json")).read_text())
+        before = json.loads((runs_dir(root) / (parent + ".json")).read_text())
         if (before["campaign_origin"] != state.campaign_origin or before["status"] != "failed"
                 or before["last_battle_spec"]["kind"] != "final" or before["idol"] != state.idol):
             raise ValueError("unlinked original final")

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gk.agent import battle_targets, ocr_norm, pile_scan, road
 from gk.agent.scene import View, norm
+from gk.config import runs_dir
 from gk.exam import produce_master, resolve
 
 
@@ -37,7 +38,7 @@ def identify(idol, schedule, remaining):
 def entry(data_dir, state, source):
     if not source or Path(source).name != source:
         raise ValueError("invalid exam checkpoint")
-    saved = json.loads((data_dir / "produce" / "runs" / (source + ".json")).read_text())
+    saved = json.loads((runs_dir(data_dir) / (source + ".json")).read_text())
     event = saved["history"][-1]
     if (saved.get("dry_run", True) or saved["status"] not in ("failed", "stopped")
             or not state.campaign_origin or saved.get("campaign_origin") != state.campaign_origin
@@ -262,7 +263,7 @@ def same_exam_inventory(data, saved, count):
     parent = saved.get("campaign_parent")
     if (not parent or Path(parent).name != parent or saved["history"][0].get("resume_exam") != parent):
         return False
-    prior = json.loads((data / "produce/runs" / (parent + ".json")).read_text())
+    prior = json.loads((runs_dir(data) / (parent + ".json")).read_text())
     kind = saved["last_battle_spec"]["kind"]
     if (prior["campaign_origin"] != saved["campaign_origin"] or prior["idol"] != saved["idol"]
             or prior["last_battle_spec"]["kind"] != kind or prior["status"] != "failed"):

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from gk.agent.growth import corroborated_stats
 from gk.agent.scene import View, norm
+from gk.config import runs_dir
 from gk.exam import _rust, master, produce_master, rulelang
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ def _recover_prior_pick(st: ProduceState) -> str | None:
         if not src or src in seen or Path(src).name != src:
             continue
         seen.add(src)
-        path = data / "produce" / "runs" / f"{src}.json"
+        path = runs_dir(data) / f"{src}.json"
         if not path.is_file():
             continue
         raw = json.loads(path.read_text())

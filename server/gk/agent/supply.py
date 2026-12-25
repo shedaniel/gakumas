@@ -8,6 +8,7 @@ import numpy as np
 
 from gk.agent import ocr_norm
 from gk.agent.scene import El, View, fix_ocr, norm
+from gk.exam.customs import edit_distance as _edit_distance
 
 
 def supply_screen(v: View, cue: str) -> bool:
@@ -88,16 +89,6 @@ def drink_titles(titles, fragments):
                 matched = joined_hits.pop()
         if matched:
             yield title, matched
-
-
-def _edit_distance(a: str, b: str) -> int:
-    prev = list(range(len(b) + 1))
-    for ca in a:
-        cur = [prev[0] + 1]
-        for j, cb in enumerate(b):
-            cur.append(min(prev[j + 1] + 1, cur[j] + 1, prev[j] + (ca != cb)))
-        prev = cur
-    return prev[-1]
 
 
 def effect_matches(observed, expected):

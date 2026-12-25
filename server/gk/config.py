@@ -3,6 +3,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+PLANS: tuple[str, str, str] = ("センス", "ロジック", "アノマリー")
+FREE_PLAN: str = "フリー"
+
+
+def runs_dir(data: Path | str, *, mkdir: bool = False) -> Path:
+    """Directory storing structured M4 produce run logs (`<data>/produce/runs`)."""
+    d = Path(data) / "produce" / "runs"
+    if mkdir:
+        d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _env_path(name: str, default: Path) -> Path:

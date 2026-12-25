@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from gk.config import runs_dir
 from gk.exam import resolve
 
 # Transient selections, confirmations, shop controls, dead-man timers, battle
@@ -30,7 +31,7 @@ DIRECT_SCREENS = {"reopen", "week_schedule", "event_choice", "lesson_or_exam", "
 
 def fresh_id(data, stem):
     """Two starts in the same second must never overwrite a previous checkpoint."""
-    folder = data / "produce" / "runs"
+    folder = runs_dir(data)
     candidate = stem
     suffix = 0
     while ((folder.parent / "evidence" / candidate).exists()
@@ -148,7 +149,7 @@ def _ongoing(row):
 
 def segments(data, target):
     files = []
-    for path in (data / "produce" / "runs").glob("*.json"):
+    for path in runs_dir(data).glob("*.json"):
         if path.stem == target.run_id:
             continue
         row = json.loads(path.read_text())

@@ -10,9 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-
-def runs_dir(data: Path) -> Path:
-    return data / "produce" / "runs"
+from gk.config import runs_dir
 
 
 def _valid_run_id(run_id: str) -> bool:

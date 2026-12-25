@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from gk.config import PLANS
+
 from .rulelang import rules_dir
 
 if TYPE_CHECKING:
@@ -33,7 +35,7 @@ _DEFAULT_POLICY_NAME = "q_v2.npz"
 # POLICY[BATTLE-12] Switch rollout policy by time budget and plan.
 _HYBRID_BUDGET_THRESHOLD = 0.5
 _DEFAULT_HYBRID_PLANS = frozenset(("アノマリー", "センス"))
-_ALL_PLANS = frozenset(("アノマリー", "センス", "ロジック"))
+_ALL_PLANS = frozenset(PLANS)
 _DISABLE_VALUES = frozenset(("none", "0", "off", "false"))
 _PLAN_ALIASES = {
     "アノマリー": "アノマリー",

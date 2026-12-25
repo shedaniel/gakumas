@@ -48,6 +48,7 @@ from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.stat_filter import StatFilter
 from gk.agent.timing import clock, nap
 from gk.agent import final_visit, legend_reward, training
+from gk.config import PLANS, runs_dir as _runs_dir
 from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
 from gk.proto import envelope
 
@@ -974,7 +975,7 @@ def _score_setup_slot_card(e: El, nearby_texts: Sequence[str], *, target_plan: s
     if target_plan:
         if target_plan in combined:
             score += 50.0
-        for other_plan in ("センス", "ロジック", "アノマリー"):
+        for other_plan in PLANS:
             if other_plan != target_plan and other_plan in combined:
                 score -= 200.0
     if "プラン適正" in combined or "プ適正" in combined:
@@ -3854,9 +3855,7 @@ def make_run_id(scenario: str = DEFAULT_SCENARIO, idol: str = "", difficulty: st
 
 
 def runs_dir(data_dir: Path) -> Path:
-    d = data_dir / "produce" / "runs"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return _runs_dir(data_dir, mkdir=True)
 
 
 def save_run(data_dir: Path, state: ProduceState, event: dict[str, Any] | None = None) -> Path:
@@ -13741,7 +13740,7 @@ def _rollback_dropped_training_tap(data_dir: Path, state: ProduceState, source: 
     import hashlib
     from gk.agent import training_debit
 
-    run_path = data_dir / "produce" / "runs" / f"{source}.json"
+    run_path = _runs_dir(data_dir) / f"{source}.json"
     ev_path = data_dir / "produce" / "evidence" / source / "events.jsonl"
     if not run_path.is_file() or not ev_path.is_file():
         return False
@@ -13765,7 +13764,7 @@ def _rollback_dropped_training_tap(data_dir: Path, state: ProduceState, source: 
     parent_id = seg.get("campaign_parent")
     if not parent_id or Path(parent_id).name != parent_id:
         return False
-    parent_path = data_dir / "produce" / "runs" / f"{parent_id}.json"
+    parent_path = _runs_dir(data_dir) / f"{parent_id}.json"
     if not parent_path.is_file():
         return False
     parent = json.loads(parent_path.read_text())
@@ -13887,7 +13886,7 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
     for seg_id in candidates:
         if not seg_id or Path(seg_id).name != seg_id:
             return False
-        cand_run = data_dir / "produce" / "runs" / f"{seg_id}.json"
+        cand_run = _runs_dir(data_dir) / f"{seg_id}.json"
         if not cand_run.is_file():
             return False
         cand_doc = json.loads(cand_run.read_text())
@@ -14040,7 +14039,7 @@ def _find_reconcilable_consult_delete(
     for seg_id in candidates:
         if not seg_id or Path(seg_id).name != seg_id:
             return None
-        cand_run = data_dir / "produce" / "runs" / f"{seg_id}.json"
+        cand_run = _runs_dir(data_dir) / f"{seg_id}.json"
         if not cand_run.is_file():
             return None
         cand_doc = json.loads(cand_run.read_text())
@@ -17877,7 +17876,7 @@ def procedures(make, param) -> list:
             (
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("idol", "Idol (auto-detects plan & stat bias)", "", options=road.known_idols),
-                param("plan", "Plan override (blank: auto from idol or センス)", "", ("", "センス", "ロジック", "アノマリー")),
+                param("plan", "Plan override (blank: auto from idol or センス)", "", ("", *PLANS)),
             ),
         ),
         make(
@@ -17889,7 +17888,7 @@ def procedures(make, param) -> list:
                 param("scenario", "Produce scenario", DEFAULT_SCENARIO, (DEFAULT_SCENARIO,)),
                 param("difficulty", "Produce difficulty (初 レジェンド only)", DEFAULT_DIFFICULTY, (DEFAULT_DIFFICULTY,)),
                 param("idol", "Idol (blank: current / preselected)", "", options=road.known_idols),
-                param("plan", "Plan override (blank: auto from idol or センス)", "", ("", "センス", "ロジック", "アノマリー")),
+                param("plan", "Plan override (blank: auto from idol or センス)", "", ("", *PLANS)),
                 param("max_steps", "Maximum state-machine steps", str(DEFAULT_PRODUCE_STEPS)),
                 param("deals", "Coupled deals for card/drink ranking", "16", ("8", "16", "32")),
                 param("think", "Battle search seconds per play", "1", ("0.5", "1", "2")),

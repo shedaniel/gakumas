@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from gk.agent.stat_filter import MAX_PLAUSIBLE_STEP, MAX_SINGLE_STEP_JUMP, StatFilter
+from gk.config import runs_dir
 
 log = logging.getLogger(__name__)
 AXES = ("vo", "da", "vi")
@@ -378,7 +379,7 @@ def reconstruct(segments):
 
 
 def load_segments(data, run_id):
-    root = (Path(data) / "produce" / "runs").resolve()
+    root = runs_dir(data).resolve()
     def load(key):
         if not _valid_id(key):
             raise ValueError("invalid run ID")

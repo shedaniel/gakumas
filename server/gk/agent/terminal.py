@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from gk.agent import ocr_norm
+from gk.config import runs_dir
 from gk.exam import _rust, instances, master, produce_master, produce_pick, resolve, rulelang
 
 
@@ -106,7 +107,7 @@ def setup_for(state):
     if not origin or Path(origin).name != origin:
         raise ValueError("missing campaign origin")
     data = state.run_data_dir or master.master_dir().parent
-    path = data / "produce" / "runs" / f"{origin}.json"
+    path = runs_dir(data) / f"{origin}.json"
     start = json.loads(path.read_text())
     setup = start.get("terminal_setup")
     start_idol = (start.get("idol") or "").strip()

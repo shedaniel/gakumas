@@ -38,6 +38,7 @@ import numpy as np
 
 from gk.agent.produce_guard import ProduceGuard
 from gk.agent.scene import El, View, fix_ocr, norm
+from gk.config import PLANS
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -145,7 +146,6 @@ def parse_level(text: str) -> tuple[int, int] | None:
     ok = [(lv, cap) for lv, cap in options if cap in CAPS and 1 <= lv <= cap]
     return ok[0] if len(ok) == 1 else None
 RARITY_RE = re.compile(r"(SSR|SR|R)")
-PLANS = ("センス", "ロジック", "アノマリー")
 
 
 def parse_support_header(scene: dict) -> dict:

@@ -259,7 +259,7 @@ def _plausible(base: list[str], lines: list[str]) -> bool:
     return True
 
 
-def _edit_distance(a: str, b: str) -> int:
+def edit_distance(a: str, b: str) -> int:
     if a == b:
         return 0
     if len(a) < len(b):
@@ -271,6 +271,9 @@ def _edit_distance(a: str, b: str) -> int:
             curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca != cb)))
         prev = curr
     return prev[-1]
+
+
+_edit_distance = edit_distance
 
 
 def _by_numbers(master: dict, text: str) -> list[dict] | None:

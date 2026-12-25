@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from gk.agent import pile_scan
+from gk.config import runs_dir
 from gk.exam import resolve, sim, traces
 
 
@@ -133,7 +134,7 @@ def recover(data: Path, current, scope, source, idol, spec, verified, before, hu
     windows = []
     for segment in reversed(segments):
         require(Path(segment).name == segment, "invalid segment id")
-        run = json.loads((data / "produce" / "runs" / (segment + ".json")).read_text())
+        run = json.loads((runs_dir(data) / (segment + ".json")).read_text())
         prior = run["last_battle_spec"]
         require(run["run_id"] == segment and run["campaign_origin"] == origin and run["idol"] == idol
                 and not run["dry_run"] and run["status"] in ("failed", "stopped")
