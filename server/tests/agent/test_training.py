@@ -2786,3 +2786,272 @@ def test_w17_rainbow_dreamer_preview_matches_unchanged_eot_trigger():
 
     assert training._changed_preview(v, previews[1], "虹色ドリーマー+", base_lines, fixed_lines, header.box[1]) is True
     assert training._changed_preview(v, previews[1], "虹色ドリーマー+", base_lines, buggy_lines, header.box[1]) is False
+
+
+def test_w17_rainbow_dreamer_stale_master_variant_resume_returns_to_grid(tmp_path, monkeypatch):
+    """Replay Run #12 W17 `resume_campaign` stop (`20261225-084421-初-legend-葛城リーリヤ_白線_`):
+    when a parked unpaid preview (`chosen == 2`) has a saved `select_custom_option` variant whose
+    master `effects` changed (e.g. Wave 41B `虹色ドリーマー+` `[0, 1]` `好印象+6 -> 好印象+3`),
+    `_restore_training_menu` restores into `tokubetsu_stale_preview=True` (no spend authority)
+    and `scout_scene` taps `一覧に戻る` (`cancel_custom_picker`, `re_evaluate=True`) to re-rank
+    all cards on the grid under current master data.
+
+    Confirmation modals (`chosen == 3`), cost/pick_counts mismatches, and missing `一覧に戻る`
+    controls must still fail closed with `ValueError("training option changed")`."""
+    def _parked_view(ts: float, *, include_back: bool = True) -> View:
+        els = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 950", "secondary"),
+            El("button", (0.0593, 0.6281, 0.2741, 0.0708), "コスト値-", "primary"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "好印象+ ?", "primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.45, 0.0396, 0.15, 0.0292), "45/45"),
+            El("text", (0.2593, 0.0719, 0.0907, 0.0323), "-70"),
+            El("text", (0.5056, 0.0698, 0.1074, 0.0344), "355"),
+            El("text", (0.2611, 0.1302, 0.3111, 0.0281), "虹色ドリーマー+"),
+            El("text", (0.2963, 0.1729, 0.0352, 0.0198), "↓"),
+            El("text", (0.3407, 0.1698, 0.063, 0.024), "😊"),
+            El("text", (0.3833, 0.1698, 0.1685, 0.025), "好印象+4"),
+            El("text", (0.2907, 0.1969, 0.363, 0.0271), "以降、ターン終了時、"),
+            El("text", (0.7204, 0.1958, 0.1537, 0.0281), "好印象が"),
+            El("text", (0.263, 0.226, 0.2148, 0.025), "3以上の場合、"),
+            El("text", (0.5481, 0.226, 0.1574, 0.025), "好印象+3"),
+            El("text", (0.2667, 0.2562, 0.3667, 0.0208), "重複不可レッスン中1回"),
+            El("text", (0.263, 0.3625, 0.3111, 0.0271), "虹色ドリーマー+"),
+            El("text", (0.3407, 0.401, 0.0667, 0.025), "😊"),
+            El("text", (0.3852, 0.399, 0.1667, 0.0281), "好印象+7"),
+            El("text", (0.2926, 0.4281, 0.3574, 0.0271), "以降、ターン終了時、"),
+            El("text", (0.7241, 0.4292, 0.15, 0.025), "好印象が"),
+            El("text", (0.2593, 0.4531, 0.2167, 0.0312), "3以上の場合、"),
+            El("text", (0.5463, 0.4573, 0.1593, 0.025), "好印象+3"),
+            El("text", (0.2648, 0.4865, 0.3722, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.35, 0.5917, 0.3, 0.0208), "カスタマイズメニュー"),
+            El("text", (0.1259, 0.6104, 0.1333, 0.0219), "あと1回"),
+            El("text", (0.4352, 0.6125, 0.1444, 0.0208), "あと1回"),
+            El("text", (0.1852, 0.6781, 0.0574, 0.024), "20"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "70"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "虹色ドリーマー+", tile_class="card"),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "虹色ドリーマー+", tile_class="card"),
+        ]
+        if include_back:
+            els.append(El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"))
+        return View(els, ts)
+
+    stale_variant = {
+        "effects": [
+            {"kind": "value", "line": "好印象+4", "to": "好印象+7"},
+            {
+                "kind": "value",
+                "line": "以降、ターン終了時、好印象が3以上の場合、好印象+3",
+                "to": "以降、ターン終了時、好印象が3以上の場合、好印象+6",
+            },
+        ],
+        "source": "master",
+        "picks": ["好印象+"],
+        "pick_counts": [0, 1],
+    }
+
+    def _save_run(
+        run_id: str,
+        *,
+        variant: dict = stale_variant,
+        cost: int = 70,
+        include_confirm: bool = False,
+    ) -> None:
+        runs_dir = tmp_path / "produce" / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        st = produce.ProduceState(
+            run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+        )
+        st.campaign_origin = run_id
+        st.week = 17
+        st.total_weeks = 18
+        st.midterm_week = 10
+        st.final_visit_confirmed = True
+        st.p_points = 355
+        st.deck = ["虹色ドリーマー+", "ラブリーウインク+"]
+        history = [
+            {
+                "screen": "week_schedule",
+                "week": 17,
+                "p_points": 355,
+                "planned_tap": {"label": "特別指導", "point": [0.614, 0.782], "reason": "confirm schedule action"},
+                "recommendation": {"best": {"kind": "schedule", "action": "特別指導"}},
+            },
+            {
+                "screen": "consult",
+                "week": 17,
+                "p_points": 355,
+                "planned_tap": {"label": "虹色ドリーマー+", "point": [0.8333, 0.67705], "reason": "select"},
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_card",
+                        "target": "虹色ドリーマー+",
+                        "option": "好印象+",
+                        "step_label": "好印象+",
+                        "cost": cost,
+                        "slot": [8, 7],
+                    }
+                },
+            },
+            {
+                "screen": "consult",
+                "week": 17,
+                "p_points": 355,
+                "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.84785], "reason": "open"},
+                "recommendation": {
+                    "best": {
+                        "kind": "tap_customize",
+                        "target": "虹色ドリーマー+",
+                        "slot": [8, 7],
+                        "option": "好印象+",
+                        "step_label": "好印象+",
+                        "cost": cost,
+                    }
+                },
+            },
+            {
+                "screen": "consult",
+                "week": 17,
+                "p_points": 355,
+                "planned_tap": {"label": "好印象+", "point": [0.50005, 0.6635], "reason": "preview"},
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "target": "虹色ドリーマー+",
+                        "option": "好印象+",
+                        "step_label": "好印象+",
+                        "cost": cost,
+                        "variant": variant,
+                    }
+                },
+            },
+        ]
+        if include_confirm:
+            history.append(
+                {
+                    "screen": "consult",
+                    "week": 17,
+                    "p_points": 355,
+                    "planned_tap": {"label": "実行する", "point": [0.6898, 0.8469], "reason": "review"},
+                    "recommendation": {
+                        "best": {
+                            "kind": "tap_customize_confirm",
+                            "target": "虹色ドリーマー+",
+                            "option": "好印象+",
+                            "step_label": "好印象+",
+                            "cost": cost,
+                            "variant": variant,
+                        }
+                    },
+                }
+            )
+        st.history = history
+        saved = st.to_dict()
+        saved["status"] = "stopped"
+        (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    # Positive: unpaid preview with stale master effects restores into stale-preview mode
+    # and scout_scene cleanly returns to the card grid via 一覧に戻る (`re_evaluate=True`).
+    run_id = "20261225-084421-stale-master"
+    _save_run(run_id)
+    v1, v2 = _parked_view(1798189042.2), _parked_view(1798189043.4)
+    resumed = produce.ProduceState(
+        "resumed",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    produce._restore_training_menu(tmp_path, resumed, run_id, (v1, v2))
+    assert resumed.tokubetsu_target_card == "虹色ドリーマー+"
+    assert resumed.tokubetsu_selected_slot == [8, 7]
+    assert resumed.tokubetsu_target_option is None
+    assert resumed.tokubetsu_pending_variant is None
+    assert resumed.tokubetsu_pending_cost is None
+    assert resumed.tokubetsu_stale_preview is True
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v2, resumed, deals=16, guard=guard, training_frame=frame)
+    best = rep["recommendation"]["best"]
+    assert best["kind"] == "cancel_custom_picker"
+    assert best["target"] == "虹色ドリーマー+"
+    assert best["re_evaluate"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "一覧に戻る"
+    assert guard.check_tap(v2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Recording this re-evaluation cancel must NOT mark 虹色ドリーマー+ as declined.
+    resumed.history.append(
+        {
+            "screen": "consult",
+            "week": 17,
+            "p_points": 355,
+            "planned_tap": rep["planned_tap"],
+            "recommendation": rep["recommendation"],
+        }
+    )
+    assert "虹色ドリーマー+" not in training.declined_targets(resumed)
+
+    # Negative 1: missing 一覧に戻る button on the parked preview must fail closed.
+    v1_no_back, v2_no_back = _parked_view(1798189042.2, include_back=False), _parked_view(1798189043.4, include_back=False)
+    with pytest.raises(ValueError, match="training option changed"):
+        produce._restore_training_menu(
+            tmp_path,
+            produce.ProduceState("r-noback", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            run_id,
+            (v1_no_back, v2_no_back),
+        )
+
+    # Negative 2: confirmation modal (chosen == 3) with stale variant must still fail closed.
+    run_modal = "20261225-084421-stale-modal"
+    _save_run(run_modal, include_confirm=True)
+    modal_v1 = View(
+        [
+            El("text", (0.2, 0.2, 0.6, 0.04), "カスタマイズ実行確認"),
+            El("button", (0.5, 0.7, 0.3, 0.06), "実行する", "primary"),
+        ],
+        1798189042.2,
+    )
+    modal_v2 = View(list(modal_v1.elements), 1798189043.4)
+    monkeypatch.setattr("gk.agent.training_debit.present", lambda _v: True)
+    with pytest.raises(ValueError, match="training option changed"):
+        produce._restore_training_menu(
+            tmp_path,
+            produce.ProduceState("r-modal", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            run_modal,
+            (modal_v1, modal_v2),
+        )
+    monkeypatch.undo()
+
+    # Negative 3: mismatched pick_counts or cost must still fail closed.
+    bad_picks = dict(stale_variant, pick_counts=[1, 0])
+    run_bad_picks = "20261225-084421-bad-picks"
+    _save_run(run_bad_picks, variant=bad_picks)
+    with pytest.raises(ValueError, match="training option changed"):
+        produce._restore_training_menu(
+            tmp_path,
+            produce.ProduceState("r-picks", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            run_bad_picks,
+            (v1, v2),
+        )
+
+    run_bad_cost = "20261225-084421-bad-cost"
+    _save_run(run_bad_cost, cost=40)
+    with pytest.raises(ValueError, match="training option changed"):
+        produce._restore_training_menu(
+            tmp_path,
+            produce.ProduceState("r-cost", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            run_bad_cost,
+            (v1, v2),
+        )

@@ -3123,6 +3123,7 @@ class ProduceState:
     tokubetsu_selected_slot: list[int] | None = None
     tokubetsu_pending_variant: dict[str, Any] | None = None
     tokubetsu_pending_cost: int | None = None
+    tokubetsu_stale_preview: bool = False  # runtime-only: resumed on unpaid preview whose master effects changed
     training_authorization: tuple | None = None
     training_cancel_authorization: tuple | None = None
     training_execution: tuple | None = None
@@ -3339,6 +3340,7 @@ class ProduceState:
         self.tokubetsu_selected_slot = None
         self.tokubetsu_pending_variant = None
         self.tokubetsu_pending_cost = None
+        self.tokubetsu_stale_preview = False
         self.tokubetsu_pending_confirm = None
 
     def mark_consult_slot_bought(self, slot: Sequence[int] | None) -> None:
@@ -14127,6 +14129,7 @@ def _restore_training_menu(data_dir, state, source, views):
             state.tokubetsu_target_option = None
             state.tokubetsu_pending_variant = None
             state.tokubetsu_pending_cost = None
+            state.tokubetsu_stale_preview = False
             return
     recent = list(reversed(actions))
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
@@ -14293,13 +14296,45 @@ def _restore_training_menu(data_dir, state, source, views):
     state.tokubetsu_target_card = name
     state.tokubetsu_selected_slot = list(slot)
     state.tokubetsu_target_option = active["option"] if chosen >= 2 else None
+    state.tokubetsu_stale_preview = False
     if chosen >= 2:
-        variants = [s for s in _training_steps(name, state) if s["option_label"] == active["option"]
-                    and s["record"] == steps[2].get("variant") and s["cost"] == active["cost"]]
-        if len(variants) != 1:
+        prior_variant = steps[2].get("variant")
+        all_steps = _training_steps(name, state)
+        variants = [
+            s for s in all_steps
+            if s["option_label"] == active["option"]
+            and s["record"] == prior_variant
+            and s["cost"] == active["cost"]
+        ]
+        if len(variants) == 1:
+            state.tokubetsu_pending_variant = dict(variants[0]["record"])
+            state.tokubetsu_pending_cost = active["cost"]
+        elif (
+            chosen == 2
+            and isinstance(prior_variant, Mapping)
+            and prior_variant.get("source") == "master"
+            and len([
+                s for s in all_steps
+                if s["option_label"] == active["option"]
+                and s["cost"] == active["cost"]
+                and s["record"].get("source") == prior_variant.get("source")
+                and s["record"].get("picks") == prior_variant.get("picks")
+                and s["record"].get("pick_counts") == prior_variant.get("pick_counts")
+            ]) == 1
+            and all(
+                len([e for e in view.all("button") if _clean(e.text) == "一覧に戻る" and e.state == "secondary"]) == 1
+                for view in views
+            )
+        ):
+            # Master customization effects changed since the unpaid preview was opened
+            # (e.g. a masterdata fix). Clear pending selection authority and return to
+            # the card grid via 一覧に戻る so all cards are re-ranked under current data.
+            state.tokubetsu_target_option = None
+            state.tokubetsu_pending_variant = None
+            state.tokubetsu_pending_cost = None
+            state.tokubetsu_stale_preview = True
+        else:
             raise ValueError("training option changed")
-        state.tokubetsu_pending_variant = dict(variants[0]["record"])
-        state.tokubetsu_pending_cost = active["cost"]
 
 
 def _interrupted_inventory_close(v: View) -> El | None:
@@ -16956,6 +16991,7 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_target_option = None
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
+                            state.tokubetsu_stale_preview = False
                         elif bkind == "tap_customize":
                             if best_c.get("target"):
                                 state.tokubetsu_target_card = str(best_c["target"])
@@ -16973,17 +17009,20 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_pending_cost = (
                                 int(cost) if isinstance(cost, int) else None
                             )
+                            state.tokubetsu_stale_preview = False
                         elif bkind in ("cancel_unprovable_training", "cancel_superseded_training"):
                             state.tokubetsu_target_option = None
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
+                            state.tokubetsu_stale_preview = False
                             state.tokubetsu_pending_confirm = None
                             state.training_authorization = None
                             state.training_cancel_authorization = None
                             state.training_execution = None
                         elif bkind == "cancel_custom_picker":
                             if (
-                                state.tokubetsu_selected_slot is not None
+                                not best_c.get("re_evaluate")
+                                and state.tokubetsu_selected_slot is not None
                                 and state.tokubetsu_selected_slot not in state.tokubetsu_tried_slots
                             ):
                                 state.tokubetsu_tried_slots.append(list(state.tokubetsu_selected_slot))
@@ -16992,6 +17031,7 @@ async def produce_play(r: Run) -> str:
                             state.tokubetsu_target_option = None
                             state.tokubetsu_pending_variant = None
                             state.tokubetsu_pending_cost = None
+                            state.tokubetsu_stale_preview = False
                         elif bkind == "confirm_customize":
                             target_card = best_c.get("target") or state.tokubetsu_target_card
                             variant = best_c.get("variant") or state.tokubetsu_pending_variant

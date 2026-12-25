@@ -931,10 +931,51 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         if len(options) != 1 or not price_ok:
             return wait("training price or label not corroborated")
         hits[step["option_label"]] = options[0]
-    from gk.agent import training_debit
-    provable = [s for s in steps if training_debit.provable_step(name, st, s)]
     audit = result["parsed"]["training"]
     audit.update(visible=[name], candidates=[name], min_cost=min(s["cost"] for s in steps))
+    if getattr(st, "tokubetsu_stale_preview", False):
+        back = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
+        if (
+            not v.dialog
+            and len(back) == 1
+            and len(previews) == 2
+            and execute[0].state == "primary"
+            and st.tokubetsu_pending_variant is None
+            and st.tokubetsu_pending_cost is None
+            and (not repeated or confirmed_copy(st, name))
+        ):
+            reason = "stale training option definition; return to list to re-evaluate"
+            if repeated:
+                res = _return_to_grid(
+                    v,
+                    st,
+                    result,
+                    name,
+                    reason,
+                    allow_preview=True,
+                    allow_fee=True,
+                )
+                if ((res.get("recommendation") or {}).get("best") or {}).get("kind") == "cancel_custom_picker":
+                    res["recommendation"]["best"]["re_evaluate"] = True
+                return res
+            result["recommendation"] = {
+                "best": {
+                    "kind": "cancel_custom_picker",
+                    "target": name,
+                    "reason": reason,
+                    "re_evaluate": True,
+                },
+                "options": audit["ranked"],
+            }
+            result["planned_tap"] = {
+                "label": back[0].text,
+                "point": list(back[0].centre),
+                "reason": reason,
+            }
+            return result
+        return wait("await verified return to training list after stale preview")
+    from gk.agent import training_debit
+    provable = [s for s in steps if training_debit.provable_step(name, st, s)]
     affordable = [s for s in provable if s["cost"] <= st.p_points]
     best = _rank_training_cached(st, name, affordable, audit, deals)
     if not best:
