@@ -159,9 +159,9 @@ def test_failed_exit_warning_is_not_ticket_confirmation(monkeypatch, tmp_path):
     assert plan(st, tmp_path, warning, confirm())[0]["planned_tap"] is None
 
 
-def test_protect_confirmed_ss_plus_and_reject_wrong_semantics(tmp_path, monkeypatch):
-    for update in ({"current_evaluation": 18000}, {"lower_gain": -10}, {"semantics": "best"}, {"retry": False}):
-        monkeypatch.setattr(retry, "_evaluate", lambda c, o: {**forecast(c, o), **update})
+def test_decline_non_positive_or_wrong_semantics(tmp_path, monkeypatch):
+    for update in ({"lower_gain": 0}, {"lower_gain": -10}, {"delta": 0}, {"semantics": "best"}, {"retry": False}):
+        monkeypatch.setattr(retry, "_evaluate", lambda c, o, u=update: {**forecast(c, o), **u})
         report, _ = plan(setup(), tmp_path, ranking())
         assert report["planned_tap"]["label"] == "次へ"
         assert not (tmp_path / "produce/retries").exists()
@@ -234,95 +234,99 @@ def test_eligibility_holds_for_unverified_stages_and_failed_exit_screen(monkeypa
     assert not (tmp_path / "produce/retries").exists()
 
 
-def test_grade_floor_allows_upside_when_no_tested_sample_loses_ss_plus():
+def test_no_grade_retention_floor_veto_when_expectedly_better():
     decision = forecast({"config": {}}, {"semantics": "last"})
     decision["current_evaluation"] = 18100
     for s in decision["scenarios"]:
-        s["ss_plus_probability"] = 1.
+        s["ss_plus_probability"] = 0.5
+        s["sss_probability"] = 0.2
     retry.summarize(decision, 2)
     assert decision["retry"] is True
-    decision["scenarios"][0]["ss_plus_probability"] = .875
-    retry.summarize(decision, 2)
-    assert decision["retry"] is False
+    assert decision["ss_plus_range"] == [0.5, 0.5]
+    assert decision["sss_range"] == [0.2, 0.2]
 
 
-def test_free_retry_ss_plus_calibration_and_strict_guards(tmp_path, monkeypatch):
-    """POLICY[RETRY-03]: free daily retry allows calibrated SS+ -> SSS upside (Run #9),
-    while paid tickets, already-SSS (>= 20,000), and low SS+ floors stay strictly blocked."""
-    free_pay = {"currency": "free", "amount": 0, "display": retry.FREE}
-    ticket_pay = {"currency": "item-produce_continue-1", "amount": 1, "display": TICKET}
-
-    def make_decision(cur_eval, scenarios, *, lower_gain=420.0):
+@pytest.mark.parametrize("cur_eval,rank,ss_prob,sss_prob", [
+    (16500, 3, 0.30, 0.05),   # < 18,000
+    (18650, 2, 0.50, 0.20),   # 18,000-19,999 (SS+) with ss_plus_probability < 1.0
+    (20500, 1, 0.80, 0.40),   # >= 20,000 (SSS) with ss_plus_probability < 1.0 and sss_probability < 1.0
+])
+@pytest.mark.parametrize("cost,expected_amount", [
+    (retry.FREE, 0),
+    (TICKET, 1),
+])
+def test_retry_approves_positive_ev_across_all_tiers_and_non_jewel_payments(
+    tmp_path, monkeypatch, cur_eval, rank, ss_prob, sss_prob, cost, expected_amount
+):
+    """POLICY[RETRY-03]: approve verified non-jewel retries (free or ticket) whenever
+    lower_gain > 0 at <18,000, 18,000-19,999 (SS+), and >=20,000 (SSS), with no
+    SS+/SSS retention floor vetoes."""
+    def make_decision(c, o):
         return dict(
             retry=True, reason="positive lower bound", semantics="last",
-            delta=900.0, lower_gain=lower_gain, midterm_included=True,
-            current_evaluation=cur_eval, score_is_bound=False, scenarios=scenarios,
+            delta=900.0, lower_gain=330.0, midterm_included=True,
+            current_evaluation=cur_eval, score_is_bound=False,
+            scenarios=[
+                {"ss_plus_probability": ss_prob, "sss_probability": sss_prob, "worse_probability": 0.25},
+                {"ss_plus_probability": min(1.0, ss_prob + 0.1), "sss_probability": min(1.0, sss_prob + 0.1),
+                 "worse_probability": 0.20},
+            ],
         )
 
-    # 1. Run #9 free-retry scenario: SS+ (18,650 < 20,000), lower_gain > 0, min(ss_plus) >= 0.85 -> ALLOWED.
-    d_high_ss = make_decision(18650, [
-        {"ss_plus_probability": 0.875, "sss_probability": 0.25, "worse_probability": 0.125},
-        {"ss_plus_probability": 0.9167, "sss_probability": 0.375, "worse_probability": 0.0833},
-    ])
-    summary = retry.summarize(d_high_ss, 2, payment=free_pay)
-    assert d_high_ss["retry"] is True
-    assert d_high_ss["sss_range"] == [0.25, 0.375]
-    assert "SSS 25%–38%" in summary
-
-    # 2. Free retry with strong SSS upside (min_sss >= 0.40 and min_ss_plus >= 0.75) -> ALLOWED.
-    d_strong_sss = make_decision(18900, [
-        {"ss_plus_probability": 0.75, "sss_probability": 0.40, "worse_probability": 0.20},
-        {"ss_plus_probability": 0.8333, "sss_probability": 0.50, "worse_probability": 0.1667},
-    ])
-    retry.summarize(d_strong_sss, 2, payment=free_pay)
-    assert d_strong_sss["retry"] is True
-    assert d_strong_sss["sss_range"] == [0.40, 0.50]
-
-    # End-to-end review() allows the Run #9 free retry and surfaces sss_range.
-    monkeypatch.setattr(retry, "_evaluate", lambda c, o: make_decision(18650, [
-        {"ss_plus_probability": 0.875, "sss_probability": 0.45, "worse_probability": 0.125},
-        {"ss_plus_probability": 0.9167, "sss_probability": 0.50, "worse_probability": 0.0833},
-    ]))
-    report, _ = plan(setup(), tmp_path, ranking(retry.FREE), ranking(retry.FREE))
+    monkeypatch.setattr(retry, "_evaluate", make_decision)
+    st = setup()
+    report, fresh = plan(st, tmp_path, ranking(cost), ranking(cost))
     assert report["recommendation"]["action"] == "retry_final"
     assert report["planned_tap"]["label"] == "再挑戦"
-    assert report["retry_review"]["forecast"]["sss_range"] == [0.45, 0.50]
+    assert report["retry_review"]["forecast"]["ss_plus_range"] == [ss_prob, min(1.0, ss_prob + 0.1)]
+    assert report["retry_review"]["forecast"]["sss_range"] == [sss_prob, min(1.0, sss_prob + 0.1)]
+    assert authorize(st, tmp_path, report, fresh)["payment"]["amount"] == expected_amount
 
-    # 3. Paid ticket guard: strictly blocked whenever min(ss_plus) < 1.0 even with high SS+/SSS odds.
-    d_paid = make_decision(18650, [
-        {"ss_plus_probability": 0.9167, "sss_probability": 0.60, "worse_probability": 0.0833},
-    ])
-    retry.summarize(d_paid, 2, payment=ticket_pay)
-    assert d_paid["retry"] is False
-    report_paid, _ = plan(setup(), tmp_path, ranking(TICKET), ranking(TICKET))
-    assert report_paid["recommendation"]["action"] == "keep_final"
-    assert report_paid["planned_tap"]["label"] == "次へ"
 
-    # 4. Already-SSS (>= 20,000) guard: strictly 100% protection even on free retry.
-    d_sss_risk = make_decision(20100, [
-        {"ss_plus_probability": 1.0, "sss_probability": 0.9583, "worse_probability": 0.0417},
-    ])
-    retry.summarize(d_sss_risk, 1, payment=free_pay)
-    assert d_sss_risk["retry"] is False
-    assert "SSS" in d_sss_risk["reason"]
-    d_sss_safe = make_decision(20100, [
-        {"ss_plus_probability": 1.0, "sss_probability": 1.0, "worse_probability": 0.0},
-    ])
-    retry.summarize(d_sss_safe, 1, payment=free_pay)
-    assert d_sss_safe["retry"] is True
+def test_retry_declines_non_positive_ev_enforces_one_per_produce_and_blocks_jewels(tmp_path, monkeypatch):
+    """POLICY[RETRY-03]: non-positive lower_gain declines retry, per-produce cap is strictly
+    1 retry across free and ticket attempts, and jewel spend remains strictly forbidden."""
+    def ev_decision(cur_eval, lower_gain):
+        return dict(
+            retry=lower_gain > 0, reason="forecast", semantics="last",
+            delta=200.0 if lower_gain > 0 else -50.0, lower_gain=lower_gain,
+            midterm_included=True, current_evaluation=cur_eval, score_is_bound=False,
+            scenarios=[{"ss_plus_probability": 1.0, "sss_probability": 1.0, "worse_probability": 0.0}],
+        )
 
-    # 5. Low SS+ floor guards on free retry: strictly blocked.
-    d_low_ss_high_sss = make_decision(18800, [
-        {"ss_plus_probability": 0.70, "sss_probability": 0.50, "worse_probability": 0.25},
-    ])
-    retry.summarize(d_low_ss_high_sss, 2, payment=free_pay)
-    assert d_low_ss_high_sss["retry"] is False
+    # 1. Non-positive lower_gain declines retry across all tiers and payment types.
+    for cur_eval in (16500, 18650, 20500):
+        for lg in (0.0, -150.0):
+            monkeypatch.setattr(retry, "_evaluate", lambda c, o, e=cur_eval, g=lg: ev_decision(e, g))
+            for cost in (retry.FREE, TICKET):
+                report, _ = plan(setup(), tmp_path, ranking(cost), ranking(cost))
+                assert report["recommendation"]["action"] == "keep_final"
+                assert report["planned_tap"]["label"] == "次へ"
+    assert not (tmp_path / "produce/retries").exists()
 
-    d_mid_ss_low_sss = make_decision(18800, [
-        {"ss_plus_probability": 0.80, "sss_probability": 0.35, "worse_probability": 0.20},
-    ])
-    retry.summarize(d_mid_ss_low_sss, 2, payment=free_pay)
-    assert d_mid_ss_low_sss["retry"] is False
+    # 2. Jewel spend remains strictly forbidden even with huge positive EV.
+    monkeypatch.setattr(retry, "_evaluate", lambda c, o: ev_decision(16500, 1500.0))
+    for jewel_cost in ("ジュエル50", "ジュエルを50消費して再挑戦"):
+        report, _ = plan(setup(), tmp_path, ranking(jewel_cost), ranking(jewel_cost))
+        assert report["planned_tap"] is None
+        assert report["recommendation"]["action"] == "stop_final_retry"
+    assert not (tmp_path / "produce/retries").exists()
+
+    # 3. Strictly at most 1 retry per produce (across free and ticket).
+    st1 = setup()
+    rep1, fresh1 = plan(st1, tmp_path, ranking(retry.FREE), ranking(retry.FREE))
+    assert rep1["recommendation"]["action"] == "retry_final"
+    # Pre-plan a second attempt for the same campaign_origin before authorizing the first.
+    st2_ticket = setup()
+    rep2_ticket, fresh2_ticket = plan(st2_ticket, tmp_path, ranking(TICKET), ranking(TICKET))
+    assert authorize(st1, tmp_path, rep1, fresh1)["payment"]["amount"] == 0
+    # Second authorize on the same produce (even with ticket) is blocked by the durable claim.
+    with pytest.raises(GuardBlocked):
+        authorize(st2_ticket, tmp_path, rep2_ticket, fresh2_ticket)
+    # Subsequent review() calls on the same produce (free or ticket) plan no retry.
+    for cost in (retry.FREE, TICKET):
+        rep_after, _ = plan(setup(), tmp_path, ranking(cost), ranking(cost))
+        assert rep_after["planned_tap"] is None
 
 
 def test_dry_run_never_consumes_permission(tmp_path, monkeypatch):

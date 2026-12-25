@@ -325,29 +325,10 @@ def summarize(decision, rank, payment=None):
     decision["ss_plus_range"] = odds
     decision["sss_range"] = sss_odds
     decision["worse_range"] = risk
-    # POLICY[RETRY-03] Protect confirmed SS+ / SSS from sampled downgrade risk;
-    # allow calibrated free daily retries when SS+ is already secured (< 20,000)
-    # and the replacement has positive lower_gain with high SS+ retention or strong SSS upside.
-    cur_eval = decision.get("current_evaluation", 0)
-    if rank <= 3 and not decision.get("score_is_bound") and decision.get("retry"):
-        is_free = isinstance(payment, dict) and payment.get("currency") == "free"
-        if cur_eval >= 20_000 and (odds or sss_odds):
-            if not sss_odds or sss_odds[0] < 1 or (odds and odds[0] < 1):
-                decision["retry"] = False
-                decision["reason"] = "keep confirmed SSS because the replacement can fall below 20,000"
-        elif cur_eval >= 18_000 and odds:
-            lower_gain = decision.get("lower_gain")
-            has_pos_lower = isinstance(lower_gain, (int, float)) and math.isfinite(lower_gain) and lower_gain > 0
-            min_ss_plus = odds[0]
-            min_sss = sss_odds[0] if sss_odds else 0.0
-            free_calibrated_ok = (
-                is_free
-                and has_pos_lower
-                and (min_ss_plus >= 0.85 or (min_sss >= 0.40 and min_ss_plus >= 0.75))
-            )
-            if min_ss_plus < 1 and not free_calibrated_ok:
-                decision["retry"] = False
-                decision["reason"] = "keep confirmed SS+ because the replacement can fall below 18,000"
+    # POLICY[RETRY-03] User directive: no SS+/SSS retention floor vetoes.
+    # Approve any verified non-jewel retry (free daily or 1 ticket, capped at 1 retry
+    # per produce via _claim_path) whenever expectedly better (lower_gain > 0 in
+    # _positive(decision)), regardless of current_evaluation or ss_plus/sss_probability.
     def show(pair):
         if not pair:
             return "unavailable"
