@@ -2311,6 +2311,14 @@ def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
                                             if others.count(lst[i]) >= lst.count(lst[i])), None)) is not None:
             lst.pop(i)
             texts[p].pop(i)
+        # Overlapping scroll pages can drop `+` on one read of an upgraded card (e.g. `X+` then `X`),
+        # leaving excess un-upgraded duplicate(s) whose `X+` is already in this pile.
+        if len(lst) > n:
+            dropped_plus = [i for i, c in enumerate(lst) if not c.endswith("+") and f"{c}+" in lst]
+            if len(dropped_plus) == len(lst) - n:
+                for i in reversed(dropped_plus):
+                    lst.pop(i)
+                    texts[p].pop(i)
     piles["copy_texts"] = [t for z in pile_scan.ZONES for t in texts[z]]
     return piles
 

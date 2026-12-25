@@ -342,6 +342,158 @@ def test_final_handoff_resolves_phantom_custom_copy_for_retry_capture(monkeypatc
     assert {r["name"] for r in st.retry_context["config"]["rules"]["custom_instances"].values()} == {card}
 
 
+def test_final_handoff_resolves_overtracked_plus_copy_for_retry_capture(monkeypatch):
+    """Live-forward W18 final exam: when an uncustomized base copy was over-tracked as `+`
+    (`state.deck` has `3× 本番前夜+`, `copies=3`), `reconcile_opening` keeps `3× 本番前夜+`
+    (never demoting `+` -> base), while the verified opening scan has `2× 本番前夜+` + `1× 本番前夜`.
+    `_run_battle_handoff` must still resolve `本番前夜+` into `custom_instances` for retry capture,
+    and fail closed if `0` copies of `本番前夜+` remain or no base copy offsets the deficit."""
+    import asyncio
+    import time
+    from test_produce import FakeProduceRun
+
+    card = "本番前夜+"
+    base = "本番前夜"
+    master = customs.master_customs().get(customs.fold(card))
+    if not master:
+        pytest.skip("local training master")
+    variant = next(v for v in master["variants"] if v["picks"] == [0, 0, 2])
+    rec = dict(customs.master_variant(master, variant), pick_counts=[0, 0, 2])
+
+    def make_state():
+        return produce.ProduceState(
+            run_id="test-final-handoff-overtracked-plus",
+            campaign_origin="origin-final-overtracked-plus",
+            idol="葛城リーリヤ【白線】",
+            scenario="初",
+            difficulty="legend",
+            plan="ロジック",
+            dry_run=False,
+            week=18,
+            total_weeks=18,
+            stamina=45,
+            max_stamina=45,
+            stats={"vo": 906, "da": 1700, "vi": 2121},
+            deck=["笑顔の基本+", card, card, card, "アイドル魂+"],
+            custom_cards={card: rec},
+            custom_card_slots={card: [8, 6]},
+            custom_receipts={card: {"variant": rec, "slot": [8, 6], "copies": 3}},
+            last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+        )
+
+    read_deck = [card, card, base, "アイドル魂+", "笑顔の基本+"]
+    st = make_state()
+    unresolved_opts = instances.config(read_deck, st.custom_cards, st.custom_receipts, slots=st.custom_card_slots)
+    assert unresolved_opts.get("custom_unresolved") == [card]
+    entry = compiler.compile_stage({
+        "stage_key": "produce-final",
+        "idol": st.idol,
+        "is_lesson": False,
+        "from_turn": 1,
+        "saved": time.time(),
+        "stamina": 45,
+        "turns": ["vi"] * 12,
+        "mults": {"vo": 9.0, "da": 17.0, "vi": 21.0},
+        "drinks": [],
+        "deck": read_deck,
+        "deck_read": {
+            "opening": True,
+            "complete": True,
+            "source": "piles",
+            "turn_at_scan": 1,
+            "tab_count": 5,
+            "counts": {"手札": 4, "山札": 1, "捨札": 0, "除外": 0},
+            "observed": {"手札": 4, "山札": 1, "捨札": 0, "除外": 0},
+            "observed_count": 5,
+            "permanent_inventory": {"status": "verified_opening", "count": 5},
+        },
+        **unresolved_opts,
+    })
+
+    async def battle_final(run, *args, **kwargs):
+        entry["saved"] = time.time()
+        run.battle_result = {
+            "is_lesson": False,
+            "outcome": "合格",
+            "entry": entry,
+            "deck": read_deck,
+            "deck_read": entry["deck_read"],
+            "read_deck_complete": True,
+        }
+        return "合格"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle_final)
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=False))
+    assert st.retry_context is not None
+    assert st.retry_context["restriction"] is None
+    assert not st.retry_context["config"]["rules"]["partial"]
+    assert {r["name"] for r in st.retry_context["config"]["rules"]["custom_instances"].values()} == {card}
+
+    # Fail-closed: if 0 copies of the trained `+` card remain in the opening scan, stay restricted.
+    st_zero = make_state()
+    zero_deck = [base, base, base, "アイドル魂+", "笑顔の基本+"]
+    zero_opts = instances.config(zero_deck, st_zero.custom_cards, st_zero.custom_receipts, slots=st_zero.custom_card_slots)
+    zero_entry = compiler.compile_stage({
+        **{k: v for k, v in entry.items() if k not in ("rules", "custom_instances", "custom_unresolved", "deck")},
+        "deck": zero_deck,
+        **zero_opts,
+    })
+
+    async def battle_zero(run, *args, **kwargs):
+        zero_entry["saved"] = time.time()
+        run.battle_result = {
+            "is_lesson": False,
+            "outcome": "合格",
+            "entry": zero_entry,
+            "deck": zero_deck,
+            "deck_read": zero_entry["deck_read"],
+            "read_deck_complete": True,
+        }
+        return "合格"
+
+    monkeypatch.setattr(produce.road, "play_battle", battle_zero)
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st_zero, is_lesson=False))
+    assert st_zero.retry_context is not None
+    assert st_zero.retry_context["restriction"] == "incomplete final rules"
+
+
+def test_parse_piles_drops_unambiguous_dropped_plus_scroll_duplicate():
+    """Overlapping scroll pages can drop `+` on one read of an upgraded card (e.g. `X+` then `X`).
+    `parse_piles` drops the unambiguous excess base duplicate to match the zone header count,
+    and refuses to drop when multiple base/plus pairs make the overcount ambiguous."""
+    names = ["オトメゴコロ+", "オトメゴコロ", "成長痛+", "成長痛", "励まし+"]
+    # Page 1 reads header 山札(3), オトメゴコロ+, 成長痛+; Page 2 overlaps with オトメゴコロ (dropped +) and 励まし+.
+    pages = [
+        [
+            {"text": "山札(3)", "box": [30, 120, 100, 30]},
+            {"text": "オトメゴコロ+", "box": [130, 200, 150, 30]},
+            {"text": "成長痛+", "box": [130, 320, 150, 30]},
+        ],
+        [
+            {"text": "オトメゴコロ", "box": [130, 200, 150, 30]},
+            {"text": "励まし+", "box": [130, 320, 150, 30]},
+        ],
+    ]
+    piles = road.parse_piles(pages, names)
+    assert piles["counts"]["山札"] == 3
+    assert piles["山札"] == ["オトメゴコロ+", "成長痛+", "励まし+"]
+
+    # Ambiguous: 2 base cards whose `+` is also present, but overcount is only 1 -> fail closed (keep all 4).
+    ambiguous_pages = [
+        [
+            {"text": "山札(3)", "box": [30, 120, 100, 30]},
+            {"text": "オトメゴコロ+", "box": [130, 200, 150, 30]},
+            {"text": "成長痛+", "box": [130, 320, 150, 30]},
+        ],
+        [
+            {"text": "オトメゴコロ", "box": [130, 200, 150, 30]},
+            {"text": "成長痛", "box": [130, 320, 150, 30]},
+        ],
+    ]
+    ambiguous = road.parse_piles(ambiguous_pages, names)
+    assert len(ambiguous["山札"]) == 4
+
+
 def test_tooltip_matches_full_effect_and_marker(monkeypatch):
     frame = np.full((800, 500, 3), 248, np.uint8)
     monkeypatch.setattr(battle_targets, "tooltip", lambda f: (50, 200, 400, 170))

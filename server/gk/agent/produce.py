@@ -12649,11 +12649,11 @@ async def _run_battle_handoff(
                     state.deck, read_deck, complete=verified_complete,
                     promote_upgrades=promote_upgrades,
                 )
-                lowered = state._sync_custom_receipts_after_reconcile(before_deck)
-                if (verified_complete and lowered and isinstance(entry, Mapping)
+                state._sync_custom_receipts_after_reconcile(before_deck)
+                if (verified_complete and isinstance(entry, Mapping)
                         and state.retry_context
                         and state.retry_context.get("restriction") == "incomplete final rules"
-                        and any(n in (entry.get("custom_unresolved") or ()) for n in lowered)):
+                        and entry.get("custom_unresolved")):
                     from gk.agent import review_resume
 
                     resolved_entry = review_resume._resolve_upgraded_customs(

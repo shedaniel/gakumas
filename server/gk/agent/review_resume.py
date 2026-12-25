@@ -213,11 +213,110 @@ def passing_review(root, state, saved):
     return archived_review(root, state, saved, allow_failed=False)
 
 
+def _dedupe_dropped_plus_overcount(cfg, saved):
+    """Repair an archived opening pile scan with an unambiguous `+`-dropped scroll duplicate.
+
+    Only applies when `deck_read` is a Turn-1 opening `piles` scan (`stop == "repeat"`) whose
+    `tab_count` and zone header `counts` equal `len(saved["deck"])`, every zone has at least
+    its header count, base-name counts have zero unseen tracked cards, and every overcounted
+    non-hand zone's excess equals the exact count of un-upgraded `X` cards whose `X+` is
+    already present in that same zone and accounts for the base-name surplus.
+    """
+    from collections import Counter
+    import copy
+    from gk.exam import compiler
+
+    read = cfg.get("deck_read")
+    tracked = saved.get("deck") or []
+    cfg_deck = cfg.get("deck") or []
+    if (not isinstance(read, dict) or not tracked or not cfg_deck
+            or not read.get("opening") or read.get("source") != "piles"
+            or read.get("turn_at_scan") != 1 or read.get("stop") != "repeat"
+            or read.get("complete") is True):
+        return cfg
+    counts = read.get("counts")
+    observed = read.get("observed")
+    zones = read.get("zones")
+    if (not isinstance(counts, dict) or not isinstance(observed, dict) or not isinstance(zones, dict)
+            or read.get("tab_count") != len(tracked)
+            or sum(counts.values()) != len(tracked)
+            or read.get("observed_count") != len(cfg_deck)
+            or sum(observed.values()) != len(cfg_deck)
+            or len(cfg_deck) <= len(tracked)
+            or any(len(zones.get(z) or ()) != observed.get(z, 0) or observed.get(z, 0) < counts.get(z, 0)
+                   for z in pile_scan.ZONES)):
+        return cfg
+    flattened = [n for z in pile_scan.ZONES for n in zones[z]]
+    if flattened != cfg_deck:
+        return cfg
+    base_tracked = Counter(n.removesuffix("+") for n in tracked)
+    base_scanned = Counter(n.removesuffix("+") for n in cfg_deck)
+    if base_tracked - base_scanned:
+        return cfg
+    extra_base = base_scanned - base_tracked
+    if sum(extra_base.values()) != len(cfg_deck) - len(tracked):
+        return cfg
+
+    removed_deck_indices: list[int] = []
+    removed_by_zone: dict[str, list[int]] = {}
+    remaining_extra = Counter(extra_base)
+    offset = 0
+    for z in pile_scan.ZONES:
+        zcards = zones[z]
+        over = observed[z] - counts[z]
+        if over > 0:
+            if z == "手札":
+                return cfg
+            candidates = [i for i, c in enumerate(zcards)
+                          if not c.endswith("+") and f"{c}+" in zcards and remaining_extra[c] > 0]
+            if len(candidates) != over:
+                return cfg
+            cand_counts = Counter(zcards[i] for i in candidates)
+            if cand_counts - remaining_extra:
+                return cfg
+            remaining_extra -= cand_counts
+            removed_by_zone[z] = candidates
+            removed_deck_indices.extend(offset + i for i in candidates)
+        offset += len(zcards)
+    if remaining_extra or len(removed_deck_indices) != len(cfg_deck) - len(tracked):
+        return cfg
+
+    removed_set = set(removed_deck_indices)
+    existing = cfg.get("custom_instances") or {}
+    if any(str(idx) in existing for idx in removed_set):
+        return cfg
+
+    rebuilt = copy.deepcopy(cfg)
+    rebuilt_read = rebuilt["deck_read"]
+    for z, indices in removed_by_zone.items():
+        for i in reversed(indices):
+            rebuilt_read["zones"][z].pop(i)
+        rebuilt_read["observed"][z] = counts[z]
+    rebuilt["deck"] = [c for i, c in enumerate(cfg_deck) if i not in removed_set]
+    rebuilt_read["observed_count"] = len(rebuilt["deck"])
+    rebuilt_read["complete"] = True
+    rebuilt_read["permanent_inventory"] = {"status": "verified_opening", "count": len(rebuilt["deck"])}
+    if existing:
+        shifted = {}
+        for k, v in existing.items():
+            old_i = int(k)
+            new_i = old_i - sum(1 for r in removed_deck_indices if r < old_i)
+            if rebuilt["deck"][new_i] != v["name"]:
+                return cfg
+            shifted[str(new_i)] = v
+        rebuilt["custom_instances"] = shifted
+    rebuilt.pop("rules", None)
+    return compiler.compile_stage(rebuilt)
+
+
 def _resolve_upgraded_customs(cfg, state, saved):
     """Resolve an archived unverified training copy when either:
     1. extra X+ copies match upgraded base X, or
     2. battle opening reconciliation dropped a phantom pre-battle tracked copy
-       (`spec_deck.count(name) > cfg_deck.count(name) == saved_deck.count(name) == receipt['copies']`).
+       (`spec_deck.count(name) > cfg_deck.count(name) == saved_deck.count(name) == receipt['copies']`), or
+    3. an uncustomized `X` copy was over-tracked as `X+`, so `cfg_deck` has `>= 1` `X+` copy
+       with deficit `receipt['copies'] - cfg_deck.count(name)` matched by extra base `X`
+       (`cfg_deck.count(base) - saved_deck.count(base) >= deficit`).
     """
     from gk.exam import compiler, instances
 
@@ -244,9 +343,16 @@ def _resolve_upgraded_customs(cfg, state, saved):
             if spec_deck.count(name) <= receipt["copies"]:
                 remaining.append(name)
                 continue
+        elif extra > 0:
+            base = name[:-1] if name.endswith("+") else ""
+            if not base or extra > saved_deck.count(base) - cfg_deck.count(base):
+                remaining.append(name)
+                continue
         else:
             base = name[:-1] if name.endswith("+") else ""
-            if not base or extra < 0 or extra > saved_deck.count(base) - cfg_deck.count(base):
+            deficit = -extra
+            if (not base or cfg_deck.count(name) < 1
+                    or cfg_deck.count(base) - saved_deck.count(base) < deficit):
                 remaining.append(name)
                 continue
         idx = cfg_deck.index(name)
@@ -329,6 +435,8 @@ def archived_review(root, state, saved, *, allow_failed=False):
                     and r["hud"]["hand"] == hand and not r["hud"]["select"]}) < 2):
         raise ValueError("unverified initial hand")
     # Never infer a permanent opening inventory from a later in-battle scan.
+    cfg = _dedupe_dropped_plus_overcount(cfg, saved)
+    read = cfg["deck_read"]
     zones = read["zones"]
     if (not pile_scan.verified_opening_read(read, cfg["deck"])
             or Counter(zones["手札"]) != Counter(hand)

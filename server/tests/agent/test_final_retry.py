@@ -861,3 +861,102 @@ def test_w18_reconciled_phantom_custom_copy_keeps_first_place_and_fails_closed(m
     deleted["deck"].remove("エキサイト+")
     with pytest.raises(ValueError, match="training records changed"):
         review_resume.archived_review(root, produce.ProduceState.from_dict(deleted), deleted, allow_failed=True)
+
+
+def test_w18_run12_overtracked_plus_and_dropped_plus_overcount_keeps_second_place_and_fails_closed(
+    monkeypatch, tmp_path
+):
+    """Run #12 W18 (`20261225-101107-初-legend-葛城リーリヤ_白線_`):
+    1. W14 card pick over-tracked a 3rd `本番前夜` as `本番前夜+` (`copies=3`), whereas the actual
+       deck had `2× 本番前夜+` + `1× 本番前夜`, causing `incomplete final rules`.
+    2. W18 opening `read_piles` read `山札` as `19/18` (`28/27`) due to a `+`-dropped scroll
+       duplicate (`オトメゴコロ` alongside `オトメゴコロ+`).
+    Archived review must deduplicate the unambiguous `+`-dropped overcount, resolve `本番前夜+`
+    without losing any trained card, and keep 2nd place (`357,162Pt` -> `次へ`), while failing
+    closed on real deletions, missing base-card balance, or ambiguous overcounts."""
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    root = CONFIG.data
+    run_id = "20261225-101107-初-legend-葛城リーリヤ_白線_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    if not source.exists():
+        pytest.skip("local Run #12 20261225-101107 W18 run absent")
+    saved = json.loads(source.read_text())
+    assert saved["history"][-1]["recommendation"] == {
+        "action": "stop_final_retry", "reason": "incomplete final rules",
+    }
+
+    def run12_ranking_view():
+        return View([
+            El("button", (0.037, 0.2052, 0.2056, 0.1104), "1st", "dim"),
+            El("button", (0.2426, 0.2052, 0.7204, 0.1104), "紫雲 清夏 403,613 Pt", "dim"),
+            El("button", (0.037, 0.3177, 0.9259, 0.1042), "葛城リーリヤ Znd 357,162Pt ログ", "dim"),
+            El("button", (0.037, 0.4302, 0.2074, 0.1042), "3rd", "dim"),
+            El("button", (0.2444, 0.4302, 0.7185, 0.1042), "256,378Pt 有村 麻央", "dim"),
+            El("button", (0.037, 0.5427, 0.9259, 0.1042), "4th 篠澤広 135,611pt", "dim"),
+            El("button", (0.037, 0.6552, 0.2074, 0.1042), "5th", "dim"),
+            El("button", (0.2444, 0.6552, 0.7185, 0.1042), "春野 しおり 116,403 Pt", "dim"),
+            El("button", (0.037, 0.7677, 0.9259, 0.0656), "赤羽カオリ", "dim"),
+            El("button", (0.0278, 0.8625, 0.2556, 0.0437), "再挑戦", "secondary"),
+            El("button", (0.3259, 0.8562, 0.3519, 0.0583), "次へ", "primary"),
+            El("text", (0.0296, 0.8385, 0.2259, 0.024), retry.FREE),
+        ], time.time())
+
+    monkeypatch.setattr(retry, "_claim_path", lambda *_: tmp_path / "unused-claim-run12.json")
+    st = produce.ProduceState.from_dict(saved)
+    st.campaign_parent = run_id
+    guard = ProduceGuard()
+    run = Fresh([run12_ranking_view(), run12_ranking_view()])
+    later = asyncio.run(review_resume.recover(run, root, st, run_id, run12_ranking_view(), guard))
+    assert st.retry_context is not None and st.retry_context.get("restriction") is None
+    assert len(st.retry_context["config"]["deck"]) == 27
+    assert not st.retry_context["config"]["rules"]["partial"]
+    assert {r["name"] for r in st.retry_context["config"]["rules"]["custom_instances"].values()} == {
+        "本番前夜+", "オトメゴコロ+", "思い出し笑い+", "励まし+",
+    }
+    assert st.retry_context["passing_trace"]["rank"] == 2
+    assert st.retry_context["passing_trace"]["score"] == 357162
+
+    monkeypatch.setattr(
+        retry, "_evaluate",
+        lambda c, o: dict(
+            retry=False, reason="keep: limiting recorded turns / resampled opponents, mean gain -680.5, SE 142.0, lower net gain -958.9",
+            semantics="last", delta=-680.54, lower_gain=-958.87, midterm_included=True,
+            current_evaluation=18846, score_is_bound=False,
+            scenarios=[dict(ss_plus_probability=0.71, sss_probability=0.04, worse_probability=0.92)],
+        ),
+    )
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(retry.review(run, root, st, guard, later, report))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"]["label"] == "次へ"
+    assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次へ").centre)
+    assert guard.check_tap(fresh, "次へ", "keep_final")["decision"] == "allow"
+    assert not (tmp_path / "unused-claim-run12.json").exists()
+
+    # Safety 1: if a real copy of 本番前夜+ was deleted (saved_deck count < receipt['copies']), fail closed.
+    deleted = json.loads(json.dumps(saved))
+    deleted["deck"].remove("本番前夜+")
+    with pytest.raises(ValueError, match="unverified initial inventory|training records changed"):
+        review_resume.archived_review(root, produce.ProduceState.from_dict(deleted), deleted, allow_failed=True)
+
+    # Safety 2: if saved_deck already had base 本番前夜 (so cfg_deck has no extra base copy to offset
+    # the deficit), fail closed rather than masking a missing copy.
+    no_base_offset = json.loads(json.dumps(saved))
+    idx_other = no_base_offset["deck"].index("トキメキ")
+    no_base_offset["deck"][idx_other] = "本番前夜"
+    with pytest.raises(ValueError, match="unverified initial inventory|training records changed"):
+        review_resume.archived_review(
+            root, produce.ProduceState.from_dict(no_base_offset), no_base_offset, allow_failed=True,
+        )
+
+    # Safety 3: if tracked deck has an unseen card (base mismatch), _dedupe_dropped_plus_overcount
+    # must refuse to repair the 28/27 overcount.
+    unseen_tracked = json.loads(json.dumps(saved))
+    unseen_tracked["deck"][0] = "魅惑のパフォーマンス+"
+    with pytest.raises(ValueError, match="unverified initial inventory"):
+        review_resume.archived_review(
+            root, produce.ProduceState.from_dict(unseen_tracked), unseen_tracked, allow_failed=True,
+        )
