@@ -14,6 +14,7 @@
 //!   infinite-draw / `ExtraPlay` loops.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use gk_rules::TriggerEvent;
@@ -26,7 +27,7 @@ use crate::search::{
     ActionStats, Objective, PlanWeights, SearchResult, VariantStats, lesson_outcome,
     quantile_sorted, terminal_utility, value, variants, weights_for,
 };
-use crate::state::{Action, DRAW_PER_TURN, ForcedChoice, HAND_MAX, OptionKey, State};
+use crate::state::{Action, DRAW_PER_TURN, ForcedChoice, HAND_MAX, OptionKey, PctKind, State};
 
 /// Configuration for the exact / near-exact endgame expectimax solver (`endgame_evaluate`).
 // POLICY[BATTLE-20] Default endgame solver turn-horizon, world, top-k, and node-budget caps.
@@ -95,16 +96,22 @@ pub fn can_use_endgame(s: &State, max_rem_turns: usize) -> bool {
     !s.done && s.turns_left() <= max_rem_turns
 }
 
-/// Wrapper around an [`ExamRng`] that tracks whether any non-trivial random decision occurred.
+/// Wrapper around an [`ExamRng`] that tracks whether any non-trivial random decision or
+/// discard-to-deck reshuffle occurred.
 struct TrackingRng<R> {
     inner: R,
     used: bool,
+    shuffled: bool,
 }
 
 impl<R: ExamRng> TrackingRng<R> {
     #[inline]
     fn new(inner: R) -> Self {
-        Self { inner, used: false }
+        Self {
+            inner,
+            used: false,
+            shuffled: false,
+        }
     }
 }
 
@@ -139,6 +146,7 @@ impl<R: ExamRng> ExamRng for TrackingRng<R> {
 
     #[inline]
     fn shuffle_instances(&mut self, slice: &mut [usize]) {
+        self.shuffled = true;
         if slice.len() > 1 {
             self.used = true;
         }
@@ -214,139 +222,234 @@ fn drink_slot_value(s: &State, slot: usize) -> Option<u64> {
     None
 }
 
-/// Fast 128-bit SplitMix/FxHash state fingerprint for within-turn / turn-boundary memoization.
-fn state_fingerprint(s: &State) -> (u64, u64) {
-    let mut h1 = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut h2 = 0xbf58_476d_1ce4_e5b9_u64;
+struct MixHasher {
+    h1: u64,
+    h2: u64,
+}
+
+impl MixHasher {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            h1: 0x9e37_79b9_7f4a_7c15_u64,
+            h2: 0xbf58_476d_1ce4_e5b9_u64,
+        }
+    }
+
     #[inline(always)]
-    fn mix(h1: &mut u64, h2: &mut u64, v: u64) {
-        *h1 = h1.wrapping_mul(0x517c_c1b7_2722_0a95).wrapping_add(v ^ (*h1 >> 32));
-        *h2 = (*h2 ^ v).wrapping_mul(0x94d0_49bb_1331_11eb).rotate_left(27);
+    fn mix(&mut self, v: u64) {
+        self.h1 = self
+            .h1
+            .wrapping_mul(0x517c_c1b7_2722_0a95)
+            .wrapping_add(v ^ (self.h1 >> 32));
+        self.h2 = (self.h2 ^ v)
+            .wrapping_mul(0x94d0_49bb_1331_11eb)
+            .rotate_left(27);
     }
 
-    mix(&mut h1, &mut h2, s.turn as u64);
-    mix(&mut h1, &mut h2, s.max_turns as u64);
-    mix(&mut h1, &mut h2, s.score as u64);
-    mix(&mut h1, &mut h2, s.stamina as u64);
-    mix(&mut h1, &mut h2, s.genki as u64);
-    mix(&mut h1, &mut h2, s.impression as u64);
-    mix(&mut h1, &mut h2, s.focus as u64);
-    mix(&mut h1, &mut h2, s.motivation as u64);
-    mix(&mut h1, &mut h2, s.good as u64);
-    mix(&mut h1, &mut h2, s.perfect as u64);
-    mix(&mut h1, &mut h2, s.fullpower as u64);
-    mix(&mut h1, &mut h2, s.fullpower_total as u64);
-    mix(&mut h1, &mut h2, s.enthusiasm as u64);
-    mix(&mut h1, &mut h2, s.consumed_genki as u64);
-    mix(&mut h1, &mut h2, s.consumed_impression as u64);
-    mix(&mut h1, &mut h2, s.consumed_stamina as u64);
-    mix(&mut h1, &mut h2, s.stance.map_or(0, |st| st as u64 + 1));
-    mix(&mut h1, &mut h2, s.stance_level as u64);
-    mix(&mut h1, &mut h2, s.stance_changes as u64);
-    mix(&mut h1, &mut h2, s.cost_cut as u64);
-    mix(&mut h1, &mut h2, s.debuff_immune as u64);
-    mix(&mut h1, &mut h2, s.plays_left as u64);
-    mix(&mut h1, &mut h2, s.cards_used as u64);
-    mix(&mut h1, &mut h2, s.turn_uses as u64);
-    mix(&mut h1, &mut h2, s.turn_active_uses as u64);
-    mix(&mut h1, &mut h2, s.turn_mental_uses as u64);
-    mix(
-        &mut h1,
-        &mut h2,
-        ((s.turn_over as u64) << 1) | (s.done as u64),
-    );
-    mix(&mut h1, &mut h2, s.extra_draw as u64);
-    mix(&mut h1, &mut h2, s.meta as u64);
-    mix(&mut h1, &mut h2, s.fresh_res as u64);
-    mix(&mut h1, &mut h2, s.fresh_tbuff as u64);
-    mix(&mut h1, &mut h2, s.known as u64);
-    mix(&mut h1, &mut h2, s.last_type.map_or(0, |t| t as u64 + 1));
-    if let Some((nc_val, nc_uses)) = s.next_cost {
-        mix(&mut h1, &mut h2, ((nc_val as u64) << 32) ^ (nc_uses as u64));
-    }
-    for &tb in &s.tbuff {
-        mix(&mut h1, &mut h2, tb as u64);
+    #[inline]
+    fn mix_str(&mut self, s: &str) {
+        self.mix(s.len() as u64);
+        for chunk in s.as_bytes().chunks(8) {
+            let mut buf = [0u8; 8];
+            buf[..chunk.len()].copy_from_slice(chunk);
+            self.mix(u64::from_le_bytes(buf));
+        }
     }
 
-    // Hand (order-independent)
-    let mut hand_sorted: SmallVec<[usize; 8]> = s.hand.iter().copied().collect();
-    hand_sorted.sort_unstable();
-    mix(&mut h1, &mut h2, hand_sorted.len() as u64);
-    for inst in hand_sorted {
-        mix(&mut h1, &mut h2, inst as u64);
-        mix(&mut h1, &mut h2, s.cards[inst].0 as u64);
+    #[inline]
+    fn mix_inst(&mut self, s: &State, inst: usize) {
+        self.mix(inst as u64);
+        self.mix(s.cards[inst].0 as u64);
         let m = s.mods[inst];
-        mix(
-            &mut h1,
-            &mut h2,
+        self.mix(
             ((m.param as u64) << 48)
                 ^ ((m.times as u64) << 32)
                 ^ ((m.cost as u64) << 16)
                 ^ (m.genki as u64),
         );
     }
+}
 
-    // Deck (hidden prefix is already sorted; known tail preserves order)
-    mix(&mut h1, &mut h2, s.deck.len() as u64);
-    for &inst in &s.deck {
-        mix(&mut h1, &mut h2, inst as u64);
+impl Hasher for MixHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.h1 ^ self.h2
     }
 
-    // Discard & held (order-independent)
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        self.mix(bytes.len() as u64);
+        for chunk in bytes.chunks(8) {
+            let mut buf = [0u8; 8];
+            buf[..chunk.len()].copy_from_slice(chunk);
+            self.mix(u64::from_le_bytes(buf));
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+}
+
+/// Fast 128-bit SplitMix/FxHash state fingerprint for within-turn / turn-boundary memoization.
+fn state_fingerprint(s: &State) -> (u64, u64) {
+    let mut h = MixHasher::new();
+
+    h.mix(s.turn as u64);
+    h.mix(s.max_turns as u64);
+    h.mix(s.score as u64);
+    h.mix(s.stamina as u64);
+    h.mix(s.genki as u64);
+    h.mix(s.impression as u64);
+    h.mix(s.focus as u64);
+    h.mix(s.motivation as u64);
+    h.mix(s.good as u64);
+    h.mix(s.perfect as u64);
+    h.mix(s.fullpower as u64);
+    h.mix(s.fullpower_total as u64);
+    h.mix(s.enthusiasm as u64);
+    h.mix(s.consumed_genki as u64);
+    h.mix(s.consumed_impression as u64);
+    h.mix(s.consumed_stamina as u64);
+    h.mix(s.stance.map_or(0, |st| st as u64 + 1));
+    h.mix(s.stance_level as u64);
+    h.mix(s.stance_changes as u64);
+    for &sc in &s.stance_counts {
+        h.mix(sc as u64);
+    }
+    h.mix(s.cost_cut as u64);
+    h.mix(s.debuff_immune as u64);
+    h.mix(s.plays_left as u64);
+    h.mix(s.cards_used as u64);
+    h.mix(s.turn_uses as u64);
+    h.mix(s.turn_active_uses as u64);
+    h.mix(s.turn_mental_uses as u64);
+    h.mix(((s.turn_over as u64) << 1) | (s.done as u64));
+    h.mix(s.extra_draw as u64);
+    h.mix(s.meta as u64);
+    h.mix(s.fresh_res as u64);
+    h.mix(s.fresh_tbuff as u64);
+    h.mix(s.known as u64);
+    h.mix(s.trouble as u64);
+    h.mix(s.reshuffle_pos as u64);
+    h.mix(((s.support_spent.0 as u64) << 32) ^ (s.support_spent.1 as u64));
+    h.mix(s.last_type.map_or(0, |t| t as u64 + 1));
+    if let Some((nc_val, nc_uses)) = s.next_cost {
+        h.mix(1);
+        h.mix(((nc_val as u64) << 32) ^ (nc_uses as u64));
+    } else {
+        h.mix(0);
+    }
+    h.mix_str(&s.next_cost_filter);
+    for &tb in &s.tbuff {
+        h.mix(tb as u64);
+    }
+
+    h.mix(s.no_tag_buffs.len() as u64);
+    for (tag, turns) in &s.no_tag_buffs {
+        h.mix_str(tag);
+        h.mix(*turns as u64);
+    }
+    h.mix(s.fresh_no_tag.len() as u64);
+    for tag in &s.fresh_no_tag {
+        h.mix_str(tag);
+    }
+    h.mix(s.whim.len() as u64);
+    for &(inst, cost) in &s.whim {
+        h.mix(((inst as u64) << 32) ^ (cost as u32 as u64));
+    }
+
+    // Hand (order-independent, includes card id + mods)
+    let mut hand_sorted: SmallVec<[usize; 8]> = s.hand.iter().copied().collect();
+    hand_sorted.sort_unstable();
+    h.mix(hand_sorted.len() as u64);
+    for inst in hand_sorted {
+        h.mix_inst(s, inst);
+    }
+
+    // Deck (hidden prefix is already sorted; known tail preserves order; includes card id + mods)
+    h.mix(s.deck.len() as u64);
+    for &inst in &s.deck {
+        h.mix_inst(s, inst);
+    }
+
+    // Discard (order-independent, includes card id + mods)
     let mut disc_sorted: SmallVec<[usize; 32]> = s.discard.iter().copied().collect();
     disc_sorted.sort_unstable();
-    mix(&mut h1, &mut h2, disc_sorted.len() as u64);
+    h.mix(disc_sorted.len() as u64);
     for inst in disc_sorted {
-        mix(&mut h1, &mut h2, inst as u64);
+        h.mix_inst(s, inst);
     }
 
-    mix(&mut h1, &mut h2, s.held.len() as u64);
+    // Removed (order-independent, includes card id + mods)
+    let mut rem_sorted: SmallVec<[usize; 32]> = s.removed.iter().copied().collect();
+    rem_sorted.sort_unstable();
+    h.mix(rem_sorted.len() as u64);
+    for inst in rem_sorted {
+        h.mix_inst(s, inst);
+    }
+
+    // Held (FIFO order-preserving, includes card id + mods)
+    h.mix(s.held.len() as u64);
     for &inst in &s.held {
-        mix(&mut h1, &mut h2, inst as u64);
+        h.mix_inst(s, inst);
     }
 
     // Drinks (slot-preserving)
-    mix(&mut h1, &mut h2, s.drinks.len() as u64);
+    h.mix(s.drinks.len() as u64);
     for (slot, d) in s.drinks.iter().enumerate() {
-        mix(
-            &mut h1,
-            &mut h2,
-            ((slot as u64) << 1) | u64::from(d.is_some()),
-        );
+        h.mix(((slot as u64) << 1) | u64::from(d.is_some()));
+        if let Some(dr) = d {
+            h.mix_str(&dr.name);
+        }
     }
 
-    // Active pct buffs
-    mix(&mut h1, &mut h2, s.pct.len() as u64);
+    // Active pct buffs (including PctKind discriminant & variant payload!)
+    h.mix(s.pct.len() as u64);
     for p in &s.pct {
-        mix(&mut h1, &mut h2, p.value.to_bits());
-        mix(&mut h1, &mut h2, p.turns.map_or(u64::MAX, |t| t as u64));
-        mix(&mut h1, &mut h2, u64::from(p.fresh));
+        p.kind.hash(&mut h);
+        h.mix(p.value.to_bits());
+        h.mix(p.turns.map_or(u64::MAX, |t| t as u64));
+        h.mix(u64::from(p.fresh));
     }
 
-    // Active RepeatNext entries
-    mix(&mut h1, &mut h2, s.repeat.len() as u64);
+    // Active RepeatNext entries (including turns!)
+    h.mix(s.repeat.len() as u64);
     for r in &s.repeat {
-        mix(
-            &mut h1,
-            &mut h2,
+        h.mix(
             ((r.n as u64) << 32)
                 ^ ((r.uses as u64) << 8)
                 ^ (u64::from(r.active_only) << 1)
                 ^ u64::from(r.fresh),
         );
+        h.mix(r.turns.map_or(u64::MAX, |t| t as u64));
     }
 
-    // Triggers & delayed
-    mix(&mut h1, &mut h2, s.delayed.len() as u64);
-    mix(&mut h1, &mut h2, s.triggers.len() as u64);
+    // Delayed entries (full identity, timing, and effect batch pointer/length)
+    h.mix(s.delayed.len() as u64);
+    for d in &s.delayed {
+        h.mix(d.at_turn as u64);
+        h.mix(u64::from(d.at_end));
+        h.mix(d.effects.len() as u64);
+        h.mix(Arc::as_ptr(&d.effects) as *const () as usize as u64);
+    }
+
+    // Triggers (trigger Arc identity + full mutable/metadata fields, not monotonic id alone)
+    h.mix(s.triggers.len() as u64);
     for tr in s.triggers.iter() {
-        mix(&mut h1, &mut h2, tr.id);
-        mix(&mut h1, &mut h2, tr.left.map_or(u64::MAX, |l| l as u64));
-        mix(&mut h1, &mut h2, tr.count as u64);
-        mix(&mut h1, &mut h2, tr.fired_this_turn as u64);
+        h.mix(Arc::as_ptr(&tr.trigger) as usize as u64);
+        h.mix(tr.left.map_or(u64::MAX, |l| l as u64));
+        h.mix(tr.expiry.map_or(u64::MAX, |e| e as u64));
+        h.mix(tr.count as u64);
+        h.mix(tr.owner.map_or(u64::MAX, |o| o as u64));
+        h.mix(tr.per_turn.map_or(u64::MAX, |p| p as u64));
+        h.mix(tr.fired_this_turn as u64);
+        h.mix(u64::from(tr.replay_self));
     }
 
-    (h1, h2)
+    (h.h1, h.h2)
 }
 
 /// Generate all `k`-element index combinations from `0..n` (used for exact small-deck draws, `n <= 5`).
@@ -680,7 +783,7 @@ impl<'a> SolverCtx<'a> {
 
         if !is_stochastic {
             // 100% deterministic transition!
-            update_known_after_draw(&mut probe, deck_before, known_before, false);
+            update_known_after_draw(&mut probe, deck_before, known_before, trng.shuffled);
             canonicalize_hidden_deck(&mut probe);
             if probe.done {
                 let v = self.terminal_val(&probe);
@@ -709,6 +812,7 @@ impl<'a> SolverCtx<'a> {
         // Case A: Exact small-deck enumeration when 1 card is drawn from <= 4 hidden cards with no RNG/reshuffle.
         let drawn = deck_before.saturating_sub(probe.deck.len());
         if !trng.used
+            && !trng.shuffled
             && touched_hidden
             && drawn == 1
             && hidden_before <= 4
@@ -720,6 +824,8 @@ impl<'a> SolverCtx<'a> {
             let mut sum_obj = 0.0_f64;
             let mut sum_hr = 0.0_f64;
             let mut sw = s.clone();
+            let mut used_unexpected = false;
+            let mut local_samples: SmallVec<[f64; 4]> = SmallVec::new();
             for pick_idx in 0..hidden_before {
                 sw.clone_from_state(s);
                 let top = sw.deck.len() - 1;
@@ -728,13 +834,17 @@ impl<'a> SolverCtx<'a> {
                     sw.forced.clear();
                     sw.forced.extend(forced.iter().cloned());
                 }
-                let mut r = Rng::seed_from_u64(self.seeds.probe_seed);
+                let mut r = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
                 apply_with_pool(&mut sw, self.pool, action, &mut r);
                 if !sw.forced.is_empty() {
                     sw.forced.clear();
                 }
                 if sw.turn_over && !sw.done && sw.turn >= sw.max_turns {
                     end_turn_with_pool(&mut sw, self.pool, &mut r);
+                }
+                if r.used || r.shuffled || sw.deck.len() + 1 != deck_before {
+                    used_unexpected = true;
+                    break;
                 }
                 sw.known = 0;
                 canonicalize_hidden_deck(&mut sw);
@@ -745,19 +855,22 @@ impl<'a> SolverCtx<'a> {
                 } else {
                     self.solve_state(&sw, depth + 1, draw_depth + 1, nested_t3)
                 };
-                if let Some(ref mut samples) = out_samples {
-                    samples.push(v.raw);
-                }
+                local_samples.push(v.raw);
                 sum_raw += v.raw;
                 sum_obj += v.obj;
                 sum_hr += v.hit_rate;
             }
-            let n = hidden_before as f64;
-            return EvalVal {
-                raw: sum_raw / n,
-                obj: sum_obj / n,
-                hit_rate: sum_hr / n,
-            };
+            if !used_unexpected {
+                if let Some(samples) = out_samples {
+                    samples.extend_from_slice(&local_samples);
+                }
+                let n = hidden_before as f64;
+                return EvalVal {
+                    raw: sum_raw / n,
+                    obj: sum_obj / n,
+                    hit_rate: sum_hr / n,
+                };
+            }
         }
 
         // Case B: CRN-paired intra-turn draw worlds (decaying fanout on nested intra-turn draws).
@@ -775,21 +888,23 @@ impl<'a> SolverCtx<'a> {
         let mut sw = s.clone();
         for wi in 0..n_worlds {
             let wseed = self.seeds.intra_world_seed(draw_depth, wi);
-            let mut r = Rng::seed_from_u64(wseed);
+            let mut raw_r = Rng::seed_from_u64(wseed);
             sw.clone_from_state(s);
-            shuffle_pile(&mut sw, &mut r);
+            shuffle_pile(&mut sw, &mut raw_r);
             if !forced.is_empty() {
                 sw.forced.clear();
                 sw.forced.extend(forced.iter().cloned());
             }
-            apply_with_pool(&mut sw, self.pool, action, &mut r);
+            let mut tr = TrackingRng::new(raw_r);
+            apply_with_pool(&mut sw, self.pool, action, &mut tr);
             if !sw.forced.is_empty() {
                 sw.forced.clear();
             }
             if sw.turn_over && !sw.done && sw.turn >= sw.max_turns {
-                end_turn_with_pool(&mut sw, self.pool, &mut r);
+                end_turn_with_pool(&mut sw, self.pool, &mut tr);
             }
-            let reshuffled = sw.deck.len() > deck_before || sw.discard.len() < s.discard.len();
+            let reshuffled =
+                tr.shuffled || sw.deck.len() > deck_before || sw.discard.len() < s.discard.len();
             update_known_after_draw(&mut sw, deck_before, known_before, reshuffled);
             canonicalize_hidden_deck(&mut sw);
             let v = if sw.done {
@@ -854,7 +969,9 @@ impl<'a> SolverCtx<'a> {
         let next_nested_t3 = nested_t3 || next_rem >= 2;
 
         // Check for exact deterministic or small-deck exact subset enumeration.
-        let draw_n = (DRAW_PER_TURN as i32 + s.extra_draw).max(0) as usize;
+        // Account for `PctKind::HandDown` identically to `start_turn_with_pool` (`engine.rs:2852-2853`).
+        let hand_down = s.pct_sum(&PctKind::HandDown) as i32;
+        let draw_n = ((DRAW_PER_TURN as i32 - hand_down).max(0) + s.extra_draw).max(0) as usize;
         let deck_before = s.deck.len();
         let known_before = s.known.min(deck_before);
         let hidden_before = deck_before - known_before;
@@ -873,7 +990,8 @@ impl<'a> SolverCtx<'a> {
             let mut trng = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
             end_turn_with_pool(&mut probe, self.pool, &mut trng);
             if !trng.used {
-                let reshuffled = probe.deck.len() > deck_before;
+                let reshuffled =
+                    trng.shuffled || deck_before < draw_n || probe.deck.len() > deck_before;
                 update_known_after_draw(&mut probe, deck_before, known_before, reshuffled);
                 canonicalize_hidden_deck(&mut probe);
                 let v = self.solve_state(&probe, depth + 1, draw_depth, next_nested_t3);
@@ -884,7 +1002,7 @@ impl<'a> SolverCtx<'a> {
             }
         }
 
-        // Case 2: Exact small-deck subset enumeration when `deck_before <= 5` and `deck_before >= draw_n`
+        // Case 2: Exact small-deck subset enumeration when `deck_before <= 5` and `deck_before > draw_n`
         // (at most C(5,3) = 10 possible hands, zero MC noise!).
         if can_exact_no_reshuffle
             && known_before == 0
@@ -916,7 +1034,7 @@ impl<'a> SolverCtx<'a> {
 
                 let mut trng = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
                 end_turn_with_pool(&mut sw, self.pool, &mut trng);
-                if trng.used {
+                if trng.used || trng.shuffled || sw.deck.len() + draw_n != deck_before {
                     used_unexpected_rng = true;
                     break;
                 }
@@ -959,11 +1077,15 @@ impl<'a> SolverCtx<'a> {
         let mut sw = s.clone();
         for wi in 0..n_worlds {
             let wseed = self.seeds.turn_world_seed(next_rem, wi);
-            let mut r = Rng::seed_from_u64(wseed);
+            let mut raw_r = Rng::seed_from_u64(wseed);
             sw.clone_from_state(s);
-            shuffle_pile(&mut sw, &mut r);
-            end_turn_with_pool(&mut sw, self.pool, &mut r);
-            let reshuffled = sw.deck.len() > deck_before || sw.discard.len() < s.discard.len();
+            shuffle_pile(&mut sw, &mut raw_r);
+            let mut tr = TrackingRng::new(raw_r);
+            end_turn_with_pool(&mut sw, self.pool, &mut tr);
+            let reshuffled = tr.shuffled
+                || deck_before < draw_n
+                || sw.deck.len() > deck_before
+                || sw.discard.len() < s.discard.len();
             update_known_after_draw(&mut sw, deck_before, known_before, reshuffled);
             canonicalize_hidden_deck(&mut sw);
             let v = self.solve_state(&sw, depth + 1, draw_depth, next_nested_t3);
@@ -1114,7 +1236,7 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
         }
     }
 
-    if cands.len() <= 1 {
+    if cands.is_empty() || (cands.len() == 1 && cfg.only.is_none()) {
         let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
         let mean = if root.is_lesson {
             root.score as f64
@@ -1760,5 +1882,211 @@ mod tests {
                 r2.action(a).unwrap().mean.to_bits(),
             );
         }
+    }
+
+    /// Regression (1): distinct `PctKind`, `repeat.turns`, `delayed` entries, and non-hand card
+    /// mods must produce distinct `state_fingerprint` keys so memoization never collides.
+    #[test]
+    fn state_fingerprint_distinguishes_pct_kind_delayed_repeat_and_mods() {
+        use crate::state::{DelayedEntry, PctEntry, RepeatEntry};
+
+        let c0 = make_card("C0", CardType::Active, 0, vec![score_eff(10, 1)]);
+        let c1 = make_card("C1", CardType::Mental, 0, vec![]);
+        let mut rng = Rng::seed_from_u64(31);
+        let base = new_state(&[c0, c1], &[10.0, 10.0], 30, &mut rng, Some(30), None, true);
+
+        // Distinct PctKind (ScoreBoost vs ScoreDown, and distinct PctKind::Other strings)
+        let mut s_pct_a = base.clone();
+        s_pct_a.pct.push(PctEntry {
+            kind: PctKind::ScoreBoost,
+            value: 50.0,
+            turns: Some(1),
+            fresh: false,
+        });
+        let mut s_pct_b = base.clone();
+        s_pct_b.pct.push(PctEntry {
+            kind: PctKind::ScoreDown,
+            value: 50.0,
+            turns: Some(1),
+            fresh: false,
+        });
+        assert_ne!(state_fingerprint(&s_pct_a), state_fingerprint(&s_pct_b));
+
+        let mut s_other_a = base.clone();
+        s_other_a.pct.push(PctEntry {
+            kind: PctKind::Other("add_card_impression:0".to_string()),
+            value: 3.0,
+            turns: None,
+            fresh: false,
+        });
+        let mut s_other_b = base.clone();
+        s_other_b.pct.push(PctEntry {
+            kind: PctKind::Other("add_card_impression:1".to_string()),
+            value: 3.0,
+            turns: None,
+            fresh: false,
+        });
+        assert_ne!(state_fingerprint(&s_other_a), state_fingerprint(&s_other_b));
+
+        // Distinct repeat.turns
+        let mut s_rep_a = base.clone();
+        s_rep_a.repeat.push(RepeatEntry {
+            n: 1,
+            active_only: true,
+            uses: 1,
+            turns: Some(1),
+            fresh: false,
+        });
+        let mut s_rep_b = base.clone();
+        s_rep_b.repeat.push(RepeatEntry {
+            n: 1,
+            active_only: true,
+            uses: 1,
+            turns: None,
+            fresh: false,
+        });
+        assert_ne!(state_fingerprint(&s_rep_a), state_fingerprint(&s_rep_b));
+
+        // Distinct delayed entries with equal length
+        let mut s_del_a = base.clone();
+        s_del_a.delayed.push(DelayedEntry {
+            at_turn: 2,
+            at_end: false,
+            effects: Arc::from([score_eff(10, 1)]),
+        });
+        let mut s_del_b = base.clone();
+        s_del_b.delayed.push(DelayedEntry {
+            at_turn: 2,
+            at_end: true,
+            effects: Arc::from([score_eff(10, 1)]),
+        });
+        let mut s_del_c = base.clone();
+        s_del_c.delayed.push(DelayedEntry {
+            at_turn: 2,
+            at_end: false,
+            effects: Arc::from([score_eff(50, 1)]),
+        });
+        assert_ne!(state_fingerprint(&s_del_a), state_fingerprint(&s_del_b));
+        assert_ne!(state_fingerprint(&s_del_a), state_fingerprint(&s_del_c));
+
+        // Distinct card mods on a deck/discard card
+        let mut s_mod_a = base.clone();
+        s_mod_a.deck = SmallVec::from_slice(&[0]);
+        s_mod_a.hand = SmallVec::from_slice(&[1]);
+        let mut s_mod_b = s_mod_a.clone();
+        s_mod_b.mods[0].param = 20;
+        assert_ne!(state_fingerprint(&s_mod_a), state_fingerprint(&s_mod_b));
+    }
+
+    /// Regression (2): `PctKind::HandDown` exact enumeration + extra-draw fallback to CRN +
+    /// hand-only reshuffle resetting `known` to 0.
+    #[test]
+    fn hand_down_exact_enum_extra_draw_fallback_and_hand_only_reshuffle() {
+        use crate::state::{DelayedEntry, PctEntry};
+
+        // Part A: HandDown = 1 on a 4-card deck (draw_n = 2 instead of 3).
+        // Deck has [Jackpot(500), Weak(100), Dud1(0), Dud2(0)].
+        // Exact C(4,2) = 6 hands: 3 contain Jackpot (500 Pt), 2 contain Weak without Jackpot (100 Pt),
+        // 1 contains [Dud1, Dud2] (0 Pt) -> exact mean = (3*500 + 2*100 + 0) / 6 = 1700 / 6.
+        let rest_filler = make_card("Filler0", CardType::Mental, 0, vec![]);
+        let jackpot = make_card("Jackpot", CardType::Active, 0, vec![score_eff(50, 1)]);
+        let weak = make_card("Weak", CardType::Active, 0, vec![score_eff(10, 1)]);
+        let dud1 = make_card("Dud1", CardType::Mental, 0, vec![]);
+        let dud2 = make_card("Dud2", CardType::Mental, 0, vec![]);
+        let deck = vec![rest_filler, jackpot, weak, dud1, dud2];
+        let mut rng = Rng::seed_from_u64(41);
+        let mut s = new_state(&deck, &[10.0, 10.0], 30, &mut rng, Some(30), None, false);
+        s.hand = SmallVec::from_slice(&[0]);
+        s.deck = SmallVec::from_slice(&[1, 2, 3, 4]);
+        s.turn = 1;
+        s.max_turns = 2;
+        s.plays_left = 1;
+        // HandDown for 2 turns so it is still active at Turn 2 start (draw_n = 3 - 1 = 2).
+        s.pct.push(PctEntry {
+            kind: PctKind::HandDown,
+            value: 1.0,
+            turns: Some(2),
+            fresh: false,
+        });
+
+        let cfg = EndgameConfig {
+            max_rem_turns: 2,
+            seed: 99,
+            ..Default::default()
+        };
+        let res = endgame_evaluate(&s, &cfg);
+        let rest_mean = res.action(Action::Rest).unwrap().mean;
+        let expected = 1700.0 / 6.0;
+        assert!(
+            (rest_mean - expected).abs() < 1e-6,
+            "HandDown=1 exact C(4,2) mean expected {expected}, got {rest_mean}"
+        );
+
+        // Part B: Add a Turn-2 start delayed Draw { n: 1 } so actual draws = 3 != draw_n (2);
+        // Case 2 must detect `sw.deck.len() + draw_n != deck_before` and fall back to CRN worlds.
+        let mut s_extra = s.clone();
+        s_extra.delayed.push(DelayedEntry {
+            at_turn: 2,
+            at_end: false,
+            effects: Arc::from([Effect::Draw { n: 1 }]),
+        });
+        let res_extra = endgame_evaluate(&s_extra, &cfg);
+        // With 3 cards drawn out of 4, P(Jackpot) = 3/4 -> mean ~ 400 Pt, strictly > 1700/6 (283.3).
+        let extra_mean = res_extra.action(Action::Rest).unwrap().mean;
+        assert!(
+            extra_mean > expected + 20.0,
+            "extra-draw fallback should reflect 3-card draw, got {extra_mean}"
+        );
+
+        // Part C: Hand-only reshuffle with s.known = 2, s.discard empty, deck_before = 2 < draw_n = 3.
+        // After Turn 1 ends, the 2 known cards are drawn, then hand cards reshuffle into deck and
+        // 1 is drawn, leaving sw.deck.len() == 2 == deck_before. Verify `tr.shuffled` catches it
+        // and resets `known = 0`!
+        let mut s_shuf = new_state(&deck, &[10.0, 10.0, 10.0], 30, &mut rng, Some(30), None, false);
+        s_shuf.hand = SmallVec::from_slice(&[0, 1, 2]);
+        s_shuf.deck = SmallVec::from_slice(&[3, 4]);
+        s_shuf.discard.clear();
+        s_shuf.known = 2;
+        s_shuf.turn = 1;
+        s_shuf.max_turns = 3;
+        s_shuf.plays_left = 1;
+        s_shuf.turn_over = true;
+
+        let mut tr = TrackingRng::new(Rng::seed_from_u64(7));
+        let pool = Arc::clone(&s_shuf.pool);
+        end_turn_with_pool(&mut s_shuf, &pool, &mut tr);
+        assert!(tr.shuffled, "hand-only reshuffle must set TrackingRng::shuffled");
+        assert_eq!(s_shuf.deck.len(), 2, "deck_after equals deck_before after hand-only reshuffle");
+        update_known_after_draw(&mut s_shuf, 2, 2, tr.shuffled);
+        assert_eq!(s_shuf.known, 0, "known must be reset to 0 after hand-only reshuffle");
+    }
+
+    /// Regression (3): `cfg.only = Some(a)` must evaluate `a` instead of short-circuiting to
+    /// unplayed `terminal_utility(&root)` with `rollouts == 0`.
+    #[test]
+    fn cfg_only_evaluates_requested_action() {
+        let hit = make_card("BigHit", CardType::Active, 0, vec![score_eff(50, 1)]);
+        let filler = make_card("Filler", CardType::Mental, 0, vec![]);
+        let mut rng = Rng::seed_from_u64(51);
+        let mut s = new_state(&[hit, filler], &[10.0], 30, &mut rng, Some(30), None, false);
+        s.hand = SmallVec::from_slice(&[0, 1]);
+        s.deck.clear();
+        s.turn = 1;
+        s.max_turns = 1;
+        s.plays_left = 1;
+
+        let cfg = EndgameConfig {
+            only: Some(Action::Play(0)),
+            ..Default::default()
+        };
+        let res = endgame_evaluate(&s, &cfg);
+        assert_eq!(res.best_action, Action::Play(0));
+        let st = res.action(Action::Play(0)).unwrap();
+        assert!(
+            (st.mean - 500.0).abs() < 1e-6,
+            "cfg.only=Some(Play(0)) must evaluate to 500.0, got {}",
+            st.mean
+        );
+        assert!(st.rollouts >= 1, "expected rollouts >= 1, got {}", st.rollouts);
     }
 }
