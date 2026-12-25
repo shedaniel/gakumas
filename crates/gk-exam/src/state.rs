@@ -507,7 +507,7 @@ fn eval_segments_f64(segments: &[(i64, f64, f64)], score: f64) -> f64 {
 }
 
 #[inline]
-fn eval_segments_i64(segments: &[(i64, f64, f64)], score: i64) -> f64 {
+pub fn eval_segments_i64(segments: &[(i64, f64, f64)], score: i64) -> f64 {
     if segments.is_empty() {
         return score as f64;
     }
@@ -520,8 +520,22 @@ fn eval_segments_i64(segments: &[(i64, f64, f64)], score: i64) -> f64 {
     slope * score as f64 + intercept
 }
 
+/// Right-derivative slope of a piecewise-linear segment table at integer `score` (`0.0` for `score < 0`).
+#[inline]
+pub fn eval_segments_slope_i64(segments: &[(i64, f64, f64)], score: i64) -> f64 {
+    if score < 0 || segments.is_empty() {
+        return 0.0;
+    }
+    for &(upper, slope, _) in segments {
+        if score < upper {
+            return slope;
+        }
+    }
+    segments.last().map(|&(_, slope, _)| slope).unwrap_or(0.0)
+}
+
 /// Exact 定期公演『初』 レジェンド Midterm base score-to-評価値 curve (`0..=200k`).
-const LEGEND_MIDTERM_BASE_SEGMENTS: [(i64, f64, f64); 8] = [
+pub const LEGEND_MIDTERM_BASE_SEGMENTS: [(i64, f64, f64); 8] = [
     (10_000, 0.11, 0.0),
     (20_000, 0.08, 300.0),
     (30_000, 0.05, 900.0),
@@ -532,8 +546,11 @@ const LEGEND_MIDTERM_BASE_SEGMENTS: [(i64, f64, f64); 8] = [
     (i64::MAX, 0.0, 2670.0),
 ];
 
+/// Failing Midterm exam score-to-評価値 slope (`rank == 0 || rank >= 4`).
+pub const LEGEND_MIDTERM_FAIL_SLOPE: f64 = 0.22;
+
 /// Exact 定期公演『初』 レジェンド Final base score-to-評価値 curve (`0..=2M`).
-const LEGEND_FINAL_BASE_SEGMENTS: [(i64, f64, f64); 5] = [
+pub const LEGEND_FINAL_BASE_SEGMENTS: [(i64, f64, f64); 5] = [
     (300_000, 0.015, 0.0),
     (500_000, 0.01, 1500.0),
     (600_000, 0.008, 2500.0),
@@ -541,20 +558,35 @@ const LEGEND_FINAL_BASE_SEGMENTS: [(i64, f64, f64); 5] = [
     (i64::MAX, 0.0, 8700.0),
 ];
 
-/// Real 定期公演『初』 レジェンド Final Exam placement cliffs in `評価値` (`rating.rs:70-98`):
+/// Stat bonus added to each of Vo, Da, and Vi after 中間試験 for ranks 1..=3.
+pub const LEGEND_MIDTERM_RANK_STAT_BONUSES: [i32; 3] = [80, 40, 20];
+
+/// Stat bonus added to each of Vo, Da, and Vi after 最終試験 for ranks 1..=3.
+pub const LEGEND_FINAL_RANK_STAT_BONUSES: [i32; 3] = [160, 80, 40];
+
+/// Direct Final Exam placement bonus added to `評価値` for ranks 1..=3.
+pub const LEGEND_FINAL_RANK_BONUSES: [i32; 3] = [1700, 900, 500];
+
+/// Real 定期公演『初』 レジェンド Final Exam placement cliffs in `評価値`:
 /// - 3rd place: `+500` rank bonus + `+40×3` stats (`2.1 × 120 = +252`) = `+752`
 /// - 2nd place: `+900` rank bonus + `+80×3` stats (`2.1 × 240 = +504`) = `+1,404` (`+652` over 3rd)
 /// - 1st place: `+1,700` rank bonus + `+160×3` stats (`2.1 × 480 = +1,008`) = `+2,708` (`+1,304` over 2nd)
-pub const LEGEND_FINAL_RANK3_EVAL: f64 = 752.0;
-pub const LEGEND_FINAL_RANK2_EVAL: f64 = 1404.0;
-pub const LEGEND_FINAL_RANK1_EVAL: f64 = 2708.0;
+pub const LEGEND_FINAL_RANK3_EVAL: f64 =
+    (LEGEND_FINAL_RANK_BONUSES[2] + (3 * LEGEND_FINAL_RANK_STAT_BONUSES[2] * 21) / 10) as f64;
+pub const LEGEND_FINAL_RANK2_EVAL: f64 =
+    (LEGEND_FINAL_RANK_BONUSES[1] + (3 * LEGEND_FINAL_RANK_STAT_BONUSES[1] * 21) / 10) as f64;
+pub const LEGEND_FINAL_RANK1_EVAL: f64 =
+    (LEGEND_FINAL_RANK_BONUSES[0] + (3 * LEGEND_FINAL_RANK_STAT_BONUSES[0] * 21) / 10) as f64;
 
 /// Real 定期公演『初』 レジェンド Midterm placement stat bonuses (`2.1 × 3 × {20, 40, 80}`)
 /// plus W11–W18 pass continuation value (strictly dominating `0.22 × score` fail).
 pub const LEGEND_MIDTERM_PASS_CONTINUATION: f64 = 4000.0;
-pub const LEGEND_MIDTERM_RANK3_STAT_EVAL: f64 = 126.0;
-pub const LEGEND_MIDTERM_RANK2_STAT_EVAL: f64 = 252.0;
-pub const LEGEND_MIDTERM_RANK1_STAT_EVAL: f64 = 504.0;
+pub const LEGEND_MIDTERM_RANK3_STAT_EVAL: f64 =
+    ((3 * LEGEND_MIDTERM_RANK_STAT_BONUSES[2] * 21) / 10) as f64;
+pub const LEGEND_MIDTERM_RANK2_STAT_EVAL: f64 =
+    ((3 * LEGEND_MIDTERM_RANK_STAT_BONUSES[1] * 21) / 10) as f64;
+pub const LEGEND_MIDTERM_RANK1_STAT_EVAL: f64 =
+    ((3 * LEGEND_MIDTERM_RANK_STAT_BONUSES[0] * 21) / 10) as f64;
 
 /// Default Challenge-boosted (`~2.01×`) Legend Final rival bands `(lo, hi)` for 3rd, 2nd, 1st.
 const DEFAULT_FINAL_RIVAL_BANDS: [(i64, i64); 3] = [
@@ -682,7 +714,7 @@ impl ScoreCurve {
         Self::Piecewise {
             segments: LEGEND_MIDTERM_BASE_SEGMENTS.to_vec(),
             fail_score: 0,
-            fail_slope: 0.22,
+            fail_slope: LEGEND_MIDTERM_FAIL_SLOPE,
         }
     }
 
@@ -721,7 +753,7 @@ impl ScoreCurve {
         Self::Piecewise {
             segments: superimpose_rank_tiers(&LEGEND_MIDTERM_BASE_SEGMENTS, tiers),
             fail_score: fail_score.max(0),
-            fail_slope: 0.22,
+            fail_slope: LEGEND_MIDTERM_FAIL_SLOPE,
         }
     }
 
@@ -739,7 +771,7 @@ impl ScoreCurve {
             (r1.0, r1.1, LEGEND_MIDTERM_RANK1_STAT_EVAL - LEGEND_MIDTERM_RANK2_STAT_EVAL),
         ];
         if r3.1 > r3.0 {
-            let fail_at_lo = 0.22 * r3.0 as f64;
+            let fail_at_lo = LEGEND_MIDTERM_FAIL_SLOPE * r3.0 as f64;
             let base_at_hi = eval_segments_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, r3.1);
             // Clamp so passing at `r3.1` is always >= failing at `r3.0` (`chord_slope >= 0.0`).
             let pass_eff = (pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL)
@@ -755,7 +787,7 @@ impl ScoreCurve {
             let chord_slope = ((pass_at_hi - fail_at_lo) / (r3.1 - r3.0) as f64).max(0.0);
             let chord_intercept = fail_at_lo - chord_slope * r3.0 as f64;
             let mut merged: Vec<(i64, f64, f64)> = Vec::with_capacity(segs.len() + 2);
-            merged.push((r3.0, 0.22, 0.0));
+            merged.push((r3.0, LEGEND_MIDTERM_FAIL_SLOPE, 0.0));
             merged.push((r3.1, chord_slope, chord_intercept));
             for (u, s, b) in segs.drain(..) {
                 if u > r3.1 {
@@ -765,7 +797,7 @@ impl ScoreCurve {
             return Self::Piecewise {
                 segments: merged,
                 fail_score: r3.0,
-                fail_slope: 0.22,
+                fail_slope: LEGEND_MIDTERM_FAIL_SLOPE,
             };
         }
         tiers.insert(0, (r3.0, r3.0, pass_base + LEGEND_MIDTERM_RANK3_STAT_EVAL));

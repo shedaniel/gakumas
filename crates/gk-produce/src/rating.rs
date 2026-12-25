@@ -3,6 +3,11 @@
 //! Verified against `ProduceGrade.yaml`, `produce_hajime_legend.json`, and JP evaluation tables
 //! for both **定期公演『初』 レジェンド** and **Regular / Pro / Master** scenarios.
 
+use gk_exam::{
+    LEGEND_FINAL_BASE_SEGMENTS, LEGEND_FINAL_RANK_BONUSES, LEGEND_FINAL_RANK_STAT_BONUSES,
+    LEGEND_MIDTERM_BASE_SEGMENTS, LEGEND_MIDTERM_FAIL_SLOPE, LEGEND_MIDTERM_RANK_STAT_BONUSES,
+    eval_segments_i64, eval_segments_slope_i64,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::master::LEGEND_STAT_CAP;
@@ -58,9 +63,7 @@ impl EvalBreakdown {
 #[inline]
 pub fn midterm_rank_stat_bonus(rank: u8) -> i32 {
     match rank {
-        1 => 80,
-        2 => 40,
-        3 => 20,
+        1..=3 => LEGEND_MIDTERM_RANK_STAT_BONUSES[(rank - 1) as usize],
         _ => 0,
     }
 }
@@ -69,9 +72,7 @@ pub fn midterm_rank_stat_bonus(rank: u8) -> i32 {
 #[inline]
 pub fn final_rank_stat_bonus(rank: u8) -> i32 {
     match rank {
-        1 => 160,
-        2 => 80,
-        3 => 40,
+        1..=3 => LEGEND_FINAL_RANK_STAT_BONUSES[(rank - 1) as usize],
         _ => 0,
     }
 }
@@ -90,65 +91,35 @@ pub fn apply_exam_rank_stat_bonus(stats: [i32; 3], mid_rank: u8, final_rank: u8)
 #[inline]
 pub fn final_rank_bonus(rank: u8) -> i32 {
     match rank {
-        1 => 1700,
-        2 => 900,
-        3 => 500,
+        1..=3 => LEGEND_FINAL_RANK_BONUSES[(rank - 1) as usize],
         _ => 0,
     }
 }
 
 /// Piecewise Midterm exam score contribution to `評価値` for **定期公演『初』 レジェンド**.
 ///
-/// Passing ranks (`1..=3`) use the compressed Legend curve (capped at `2670` above `200,000`);
-/// failing ranks (`>= 4` or `0`) use `floor(0.22 * score)`.
+/// Passing ranks (`1..=3`) use the compressed Legend curve from [`LEGEND_MIDTERM_BASE_SEGMENTS`]
+/// (capped at `2670` above `200,000`); failing ranks (`>= 4` or `0`) use `floor(0.22 * score)`.
 #[inline]
 pub fn midterm_eval_legend(score: i64, rank: u8) -> i32 {
     if score <= 0 {
         return 0;
     }
-    let s = score as f64;
     if rank == 0 || rank >= 4 {
-        return (0.22 * s).floor() as i32;
+        return (LEGEND_MIDTERM_FAIL_SLOPE * score as f64).floor() as i32;
     }
-    if score <= 10_000 {
-        (0.11 * s).floor() as i32
-    } else if score <= 20_000 {
-        (0.08 * s + 300.0).floor() as i32
-    } else if score <= 30_000 {
-        (0.05 * s + 900.0).floor() as i32
-    } else if score <= 40_000 {
-        (0.008 * s + 2160.0).floor() as i32
-    } else if score <= 50_000 {
-        (0.003 * s + 2360.0).floor() as i32
-    } else if score <= 60_000 {
-        (0.002 * s + 2410.0).floor() as i32
-    } else if score <= 200_000 {
-        (0.001 * s + 2470.0).floor() as i32
-    } else {
-        2670
-    }
+    eval_segments_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, score).floor() as i32
 }
 
 /// Piecewise Final exam score contribution to `評価値` for **定期公演『初』 レジェンド**.
 ///
-/// Capped at `8700` above `2,000,000`.
+/// Uses [`LEGEND_FINAL_BASE_SEGMENTS`] (capped at `8700` above `2,000,000`).
 #[inline]
 pub fn final_eval_legend(score: i64) -> i32 {
     if score <= 0 {
         return 0;
     }
-    let s = score as f64;
-    if score <= 300_000 {
-        (0.015 * s).floor() as i32
-    } else if score <= 500_000 {
-        (0.01 * s + 1500.0).floor() as i32
-    } else if score <= 600_000 {
-        (0.008 * s + 2500.0).floor() as i32
-    } else if score <= 2_000_000 {
-        (0.001 * s + 6700.0).floor() as i32
-    } else {
-        8700
-    }
+    eval_segments_i64(&LEGEND_FINAL_BASE_SEGMENTS, score).floor() as i32
 }
 
 /// Exact `評価値` calculator for **定期公演『初』 レジェンド**.
@@ -272,41 +243,11 @@ pub fn grade_for_eval(eval_score: i32) -> &'static str {
 /// Marginal `評価値` gained per point of passing Midterm exam score in **初 レジェンド**.
 #[inline]
 pub fn marginal_midterm_eval(score: i64) -> f64 {
-    if score < 0 {
-        0.0
-    } else if score < 10_000 {
-        0.11
-    } else if score < 20_000 {
-        0.08
-    } else if score < 30_000 {
-        0.05
-    } else if score < 40_000 {
-        0.008
-    } else if score < 50_000 {
-        0.003
-    } else if score < 60_000 {
-        0.002
-    } else if score < 200_000 {
-        0.001
-    } else {
-        0.0
-    }
+    eval_segments_slope_i64(&LEGEND_MIDTERM_BASE_SEGMENTS, score)
 }
 
 /// Marginal `評価値` gained per point of Final exam score in **初 レジェンド**.
 #[inline]
 pub fn marginal_final_eval(score: i64) -> f64 {
-    if score < 0 {
-        0.0
-    } else if score < 300_000 {
-        0.015
-    } else if score < 500_000 {
-        0.01
-    } else if score < 600_000 {
-        0.008
-    } else if score < 2_000_000 {
-        0.001
-    } else {
-        0.0
-    }
+    eval_segments_slope_i64(&LEGEND_FINAL_BASE_SEGMENTS, score)
 }

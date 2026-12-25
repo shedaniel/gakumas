@@ -1,10 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use gk_exam::DistillModel;
+use gk_exam::{
+    DistillModel, LEGEND_FINAL_RANK1_EVAL, LEGEND_FINAL_RANK2_EVAL, LEGEND_FINAL_RANK3_EVAL,
+    LEGEND_MIDTERM_RANK1_STAT_EVAL, LEGEND_MIDTERM_RANK2_STAT_EVAL,
+    LEGEND_MIDTERM_RANK3_STAT_EVAL, ScoreCurve,
+};
 use gk_produce::rating::{
     PRODUCE_GRADE_THRESHOLDS, apply_exam_rank_stat_bonus, eval_legend, eval_legend_pre_bonus,
-    eval_regular_pro_master, final_eval_legend, final_rank_bonus, grade_for_eval,
-    marginal_final_eval, marginal_midterm_eval, midterm_eval_legend,
+    eval_regular_pro_master, final_eval_legend, final_rank_bonus, final_rank_stat_bonus,
+    grade_for_eval, marginal_final_eval, marginal_midterm_eval, midterm_eval_legend,
+    midterm_rank_stat_bonus,
 };
 use gk_produce::sim::{
     ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, SupportLoadout, run_batch,
@@ -181,6 +186,128 @@ fn marginal_derivatives_match_piecewise_slopes() {
     assert!((marginal_final_eval(550_000) - 0.008).abs() < 1e-12);
     assert!((marginal_final_eval(1_000_000) - 0.001).abs() < 1e-12);
     assert!((marginal_final_eval(2_500_000) - 0.0).abs() < 1e-12);
+}
+
+#[test]
+fn legend_rating_parity_with_gk_exam_score_curve() {
+    let mid_curve = ScoreCurve::legend_midterm_base();
+    let final_curve = ScoreCurve::legend_final_base();
+
+    let breakpoints = [
+        -100_i64,
+        -1,
+        0,
+        1,
+        9_999,
+        10_000,
+        10_001,
+        19_999,
+        20_000,
+        20_001,
+        29_999,
+        30_000,
+        30_001,
+        39_999,
+        40_000,
+        40_001,
+        49_999,
+        50_000,
+        50_001,
+        59_999,
+        60_000,
+        60_001,
+        80_000,
+        100_000,
+        199_999,
+        200_000,
+        200_001,
+        299_999,
+        300_000,
+        300_001,
+        400_000,
+        499_999,
+        500_000,
+        500_001,
+        599_999,
+        600_000,
+        600_001,
+        1_000_000,
+        1_999_999,
+        2_000_000,
+        2_000_001,
+        3_000_000,
+    ];
+
+    for &s in &breakpoints {
+        let expected_mid = if s <= 0 {
+            0
+        } else {
+            mid_curve.eval(s).floor() as i32
+        };
+        for rank in 1..=3_u8 {
+            assert_eq!(
+                midterm_eval_legend(s, rank),
+                expected_mid,
+                "midterm parity mismatch at score={s}, rank={rank}"
+            );
+        }
+
+        let expected_final = if s <= 0 {
+            0
+        } else {
+            final_curve.eval(s).floor() as i32
+        };
+        assert_eq!(
+            final_eval_legend(s),
+            expected_final,
+            "final parity mismatch at score={s}"
+        );
+
+        // Verify right-derivative matches curve(s+1) - curve(s) for s >= 0.
+        if s >= 0 {
+            let mid_diff = mid_curve.eval(s + 1) - mid_curve.eval(s);
+            assert!(
+                (marginal_midterm_eval(s) - mid_diff).abs() < 1e-9,
+                "midterm marginal mismatch at score={s}: {} vs {mid_diff}",
+                marginal_midterm_eval(s)
+            );
+            let final_diff = final_curve.eval(s + 1) - final_curve.eval(s);
+            assert!(
+                (marginal_final_eval(s) - final_diff).abs() < 1e-9,
+                "final marginal mismatch at score={s}: {} vs {final_diff}",
+                marginal_final_eval(s)
+            );
+        } else {
+            assert_eq!(marginal_midterm_eval(s), 0.0);
+            assert_eq!(marginal_final_eval(s), 0.0);
+        }
+    }
+
+    // Rank-eval constants in gk-exam match gk-produce rank + stat bonuses exactly.
+    assert_eq!(
+        LEGEND_MIDTERM_RANK1_STAT_EVAL,
+        ((3 * midterm_rank_stat_bonus(1) * 21) / 10) as f64
+    );
+    assert_eq!(
+        LEGEND_MIDTERM_RANK2_STAT_EVAL,
+        ((3 * midterm_rank_stat_bonus(2) * 21) / 10) as f64
+    );
+    assert_eq!(
+        LEGEND_MIDTERM_RANK3_STAT_EVAL,
+        ((3 * midterm_rank_stat_bonus(3) * 21) / 10) as f64
+    );
+    assert_eq!(
+        LEGEND_FINAL_RANK1_EVAL,
+        (final_rank_bonus(1) + (3 * final_rank_stat_bonus(1) * 21) / 10) as f64
+    );
+    assert_eq!(
+        LEGEND_FINAL_RANK2_EVAL,
+        (final_rank_bonus(2) + (3 * final_rank_stat_bonus(2) * 21) / 10) as f64
+    );
+    assert_eq!(
+        LEGEND_FINAL_RANK3_EVAL,
+        (final_rank_bonus(3) + (3 * final_rank_stat_bonus(3) * 21) / 10) as f64
+    );
 }
 
 #[test]
