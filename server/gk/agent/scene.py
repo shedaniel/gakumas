@@ -38,6 +38,7 @@ class El:
     state: str = ""
     badge: bool = False
     tile_class: str = ""
+    score: float | None = None
 
     @property
     def centre(self) -> tuple[float, float]:
@@ -67,6 +68,7 @@ class View:
                 e.get("state", ""),
                 e.get("badge", False),
                 str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
+                float(e["score"]) if e.get("score") is not None else None,
             )
             for e in scene.get("elements", [])
         ]

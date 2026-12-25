@@ -724,17 +724,31 @@ def _find_another_ver_decline_button(v: View) -> El | None:
     return None
 
 
+_PROLONGED_DASH_RE = re.compile(r"(?<=[\u30A1-\u30FA\u3041-\u3096])[-−―—‐‑‒–－]")
+_MEMORY_TILE_LOW_CONF = 0.75
+
+
 def _canonical_memory_card_name(text: str) -> str | None:
     """Resolve a canonical skill card name from a `メモリー効果` OCR label, stripping a leading 1-2 char icon prefix."""
     raw = (text or "").strip()
     if not raw:
         return None
-    name = resolve.rules_canonical("card", raw)
+
+    def _lookup(candidate: str) -> str | None:
+        hit = resolve.rules_canonical("card", candidate)
+        if hit:
+            return hit
+        folded = _PROLONGED_DASH_RE.sub("ー", candidate)
+        if folded != candidate:
+            return resolve.rules_canonical("card", folded)
+        return None
+
+    name = _lookup(raw)
     if name:
         return name
     parts = re.split(r"[\s\u3000]+", raw, maxsplit=1)
     if len(parts) == 2 and 1 <= len(parts[0]) <= 2:
-        return resolve.rules_canonical("card", parts[1])
+        return _lookup(parts[1])
     return None
 
 
@@ -1011,6 +1025,7 @@ def _as_view(scene: Any) -> View:
                         state=str(e.get("state") or ""),
                         badge=bool(e.get("badge", False)),
                         tile_class=str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
+                        score=(float(e["score"]) if e.get("score") is not None else None),
                     ))
                 else:
                     els.append(El("text", (0.1, 0.1 + 0.04 * idx, 0.3, 0.04), str(e)))
@@ -9908,6 +9923,13 @@ def scout_scene(
                 base = resolve.card_key(card_tile.text).removesuffix("+")
                 card_top = card_tile.box[1]
                 card_band_bottom = card_tile.box[1] + card_tile.box[3] + 0.10
+                band_titles = [
+                    name
+                    for e in v.elements
+                    if e.kind in ("text", "button")
+                    and card_top <= e.centre[1] <= card_band_bottom
+                    and (name := _canonical_memory_card_name(e.text))
+                ]
                 if base:
                     titles = {
                         name
@@ -9916,14 +9938,15 @@ def scout_scene(
                         and (name := _canonical_memory_card_name(e.text))
                         and name.removesuffix("+") == base
                     }
+                    if not titles:
+                        unique_band = set(band_titles)
+                        low_tile_conf = (
+                            card_tile.score is not None and card_tile.score < _MEMORY_TILE_LOW_CONF
+                        )
+                        if len(unique_band) == 1 and (len(band_titles) >= 2 or low_tile_conf):
+                            titles = unique_band
                 else:
-                    titles = {
-                        name
-                        for e in v.elements
-                        if e.kind in ("text", "button")
-                        and card_top <= e.centre[1] <= card_band_bottom
-                        and (name := _canonical_memory_card_name(e.text))
-                    }
+                    titles = set(band_titles)
                 if len(titles) == 1 and not any(_clean(e.text) in ("決定", "選択", "キャンセル")
                                                 for e in v.all("button")):
                     name = titles.pop()
