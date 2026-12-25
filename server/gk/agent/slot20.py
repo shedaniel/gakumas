@@ -44,6 +44,7 @@ FREE = "フリー"
 TARGET_PRESET = 20
 PRESET_SETTLE_TIMEOUT_S = 4.0
 PRESET_SETTLE_POLL_S = 0.4
+HEADER_PAGE_TIMEOUT_S = 12.0
 
 # Words a tap here must never carry. The inventory scrape's list (inv.FORBIDDEN_TAPS) minus what setting a
 # formation needs: 決定 (a picker's confirm), OK (only on the キャンセル確認 dialog, see `_cancel_picker`), and
@@ -898,6 +899,22 @@ def memory_header_abilities(scene: dict) -> list[str]:
             if 0.13 < e.cy < bottom and len(_n(e.text)) >= 5]
 
 
+def is_header_page_1(scene: dict) -> bool:
+    """True when the memory picker header is on page 1 (produce card view): either `memory_header(scene)`
+    found 「獲得可能…」 or the header page indicator reads `1/…` (so a transient OCR miss on the heading
+    still recognises the settled page 1)."""
+    if memory_header(scene) is not None:
+        return True
+    pi = page_indicator(scene)
+    return pi is not None and _n(pi.text).startswith("1")
+
+
+def is_header_page_2(scene: dict) -> bool:
+    """True when the memory picker header is on page 2 (ability lines): page indicator reads `2/…`."""
+    pi = page_indicator(scene)
+    return pi is not None and _n(pi.text).startswith("2")
+
+
 def list_band(scene: dict) -> tuple[float, float] | None:
     """The picker's tile list (normalised y range): under the page indicator, above the first of the overlays
     (プラン適正 / 編成詳細 / the Lv sort pill / 所持メモリー)."""
@@ -1427,13 +1444,12 @@ class Writer:
         # the header's › arrow sits right of the page indicator, about 1.6 of its widths from its centre
         await self.tap(scene, pi.cx + 1.6 * pi.w, pi.cy, "›", "show the memory's abilities (header page 2)")
         await asyncio.sleep(0.4)
-        s2 = await self.read(lambda s: bool(page_indicator(s)) and _n(page_indicator(s).text).startswith("2"),
-                             "header page 2", timeout=6.0)
+        s2 = await self.read(is_header_page_2, "header page 2", timeout=HEADER_PAGE_TIMEOUT_S)
         lines = memory_header_abilities(s2)
         pi2 = page_indicator(s2) or pi
         await self.tap(s2, pi2.cx - 1.6 * pi2.w, pi2.cy, "‹", "back to the memory's header page 1")
         await asyncio.sleep(0.4)
-        await self.read(lambda s: memory_header(s) is not None, "header page 1", timeout=6.0)
+        await self.read(is_header_page_1, "header page 1", timeout=HEADER_PAGE_TIMEOUT_S)
 
         def score(m: dict) -> float:
             texts = [_n(a.get("text")) for a in m.get("abilities") or []]

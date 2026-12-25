@@ -1325,29 +1325,166 @@ def test_challenge_panel_detects_equipped_slots_from_scene_and_frame():
     }
     assert z.challenge_panel(anchor_only) is None
 
-    # Synthetic bright-framed equipped tiles (always runs, independent of /tmp).
+    # Synthetic bright-framed equipped tiles (deterministic at 1x and 2x scale, independent of /tmp).
     import numpy as np
     synth = np.full((960, 540, 3), 90, dtype=np.uint8)
     for x0_px in (304, 376, 448):
         synth[445:508, x0_px:x0_px + 60] = 160
         synth[445:452, x0_px:x0_px + 60] = 240  # bright white top & bottom frame of equipped item tile
         synth[501:508, x0_px:x0_px + 60] = 240
-    p_synth = z.challenge_panel(anchor_only, synth)
-    assert p_synth is not None and p_synth.total == 60
-    xs_synth = [x * 540 for x, _ in p_synth.slots]
-    assert abs(xs_synth[0] - 334) < 6 and abs(xs_synth[1] - 406) < 6 and abs(xs_synth[2] - 478) < 6
+    for scale in (1, 2):
+        f = synth if scale == 1 else cv2.resize(synth, (synth.shape[1] * scale, synth.shape[0] * scale))
+        p_synth = z.challenge_panel(anchor_only, f)
+        assert p_synth is not None and p_synth.total == 60
+        xs_synth = [x * 540 for x, _ in p_synth.slots]
+        assert abs(xs_synth[0] - 334) < 6 and abs(xs_synth[1] - 406) < 6 and abs(xs_synth[2] - 478) < 6
 
-    # Live Run #13 parked frame replay when available locally (at 1x and 2x scale).
-    live_jpg = Path("/tmp/run13_ume_end.jpg")
-    if live_jpg.exists():
-        img = cv2.imread(str(live_jpg))
-        assert img is not None
-        for scale in (1, 2):
-            f = img if scale == 1 else cv2.resize(img, (img.shape[1] * scale, img.shape[0] * scale))
-            pf = z.challenge_panel(anchor_only, f)
-            assert pf is not None and pf.total == 60
-            xs_live = [x * 540 for x, _ in pf.slots]
-            assert abs(xs_live[0] - 334) < 6 and abs(xs_live[1] - 406) < 6 and abs(xs_live[2] - 478) < 6
+
+# ── 2026-12-25 Wave 44D regression: Run #13 Ume step3_memory header page 1/2 timeout & parked recovery ──
+
+# Exact perception elements from the live parked Run #13 Ume `所持メモリ` scene (`GET /api/scene`, 2026-12-25).
+_X11_MEMORY_PICKER_UME_20261225 = {
+    "ts": 1798198173.05657,
+    "elements": [
+        {"kind": "button", "box": [0.3333, 0.2135, 0.2259, 0.026], "text": "ロジックのみ", "state": "dim"},
+        {"kind": "icon", "box": [0.4593, 0.4813, 0.1, 0.076], "text": "A"},
+        {"kind": "icon", "box": [0.6444, 0.6062, 0.1222, 0.1083], "text": "S 開"},
+        {"kind": "button", "box": [0.7407, 0.6854, 0.2241, 0.0323], "text": "プラン適正", "state": "secondary"},
+        {"kind": "button", "box": [0.0741, 0.7792, 0.4333, 0.0583], "text": "所持メモリ", "state": "secondary"},
+        {"kind": "button", "box": [0.5074, 0.7792, 0.4185, 0.0583], "text": "レンタル", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3574, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "決定", "state": "primary"},
+        {"kind": "text", "box": [0.2, 0.024, 0.1259, 0.0208], "text": "ボーカル"},
+        {"kind": "text", "box": [0.4111, 0.025, 0.0907, 0.0187], "text": "ダンス"},
+        {"kind": "text", "box": [0.5796, 0.026, 0.1407, 0.0177], "text": "ビジュアル"},
+        {"kind": "text", "box": [0.8426, 0.025, 0.063, 0.0198], "text": "体力"},
+        {"kind": "text", "box": [0.2167, 0.0406, 0.1593, 0.025], "text": "105-10"},
+        {"kind": "text", "box": [0.4056, 0.0385, 0.1426, 0.0292], "text": "192-5"},
+        {"kind": "text", "box": [0.6019, 0.0396, 0.0926, 0.0271], "text": "167"},
+        {"kind": "text", "box": [0.8426, 0.05, 0.0648, 0.025], "text": "44"},
+        {"kind": "text", "box": [0.1926, 0.0677, 0.1333, 0.0208], "text": "33.3%"},
+        {"kind": "text", "box": [0.3833, 0.0677, 0.1352, 0.0208], "text": "31.9%"},
+        {"kind": "text", "box": [0.5796, 0.0698, 0.1889, 0.0177], "text": "19.9%-0.7"},
+        {"kind": "text", "box": [0.0574, 0.1375, 0.3426, 0.026], "text": "獲得可能スキルカード"},
+        {"kind": "text", "box": [0.4315, 0.1417, 0.1852, 0.025], "text": "開始時に獲得"},
+        {"kind": "text", "box": [0.2722, 0.1698, 0.1574, 0.0323], "text": "手拍子+"},
+        {"kind": "text", "box": [0.4074, 0.251, 0.5056, 0.024], "text": "好印象の235％分パラメータ上昇"},
+        {"kind": "text", "box": [0.2815, 0.2792, 0.2259, 0.024], "text": "レッスン中1回"},
+        {"kind": "text", "box": [0.4463, 0.4, 0.1074, 0.0302], "text": "1/2"},
+        {"kind": "text", "box": [0.3556, 0.5427, 0.1222, 0.0208], "text": "05"},
+        {"kind": "text", "box": [0.8574, 0.5792, 0.0963, 0.0219], "text": "編成中"},
+        {"kind": "text", "box": [0.1148, 0.651, 0.0556, 0.0198], "text": "5"},
+        {"kind": "text", "box": [0.3537, 0.6479, 0.1222, 0.024], "text": "05"},
+        {"kind": "text", "box": [0.0611, 0.7271, 0.0333, 0.0167], "text": "国"},
+        {"kind": "text", "box": [0.1148, 0.7219, 0.1463, 0.0281], "text": "編成詳細"},
+        {"kind": "text", "box": [0.5333, 0.7292, 0.1704, 0.025], "text": "ī プロデュ"},
+        {"kind": "text", "box": [0.737, 0.776, 0.1926, 0.024], "text": "本日残り3回"},
+        {"kind": "tile", "box": [0.063, 0.175, 0.2, 0.1125], "text": "手拍子"},
+    ],
+}
+
+_X11_MEMORY_PICKER_UME_PAGE2_20261225 = {
+    "ts": 1798198058.5954974,
+    "elements": [
+        {"kind": "button", "box": [0.0241, 0.1354, 0.4704, 0.0781], "text": "【ロジック専用】1次オ- ディション開始時、50％ の確率でやる気+2", "state": "secondary"},
+        {"kind": "button", "box": [0.5037, 0.1354, 0.4704, 0.0781], "text": "発動不可 【ロジック専用】2次オ- ディション開始時、50％ の確率で 好印象+3", "state": "secondary"},
+        {"kind": "button", "box": [0.0241, 0.2177, 0.4704, 0.0792], "text": "ビジュアルパラメータボー ナス+2.1%", "state": "secondary"},
+        {"kind": "text", "box": [0.2, 0.024, 0.1259, 0.0208], "text": "ボーカル"},
+        {"kind": "text", "box": [0.4111, 0.025, 0.0907, 0.0187], "text": "ダンス"},
+        {"kind": "text", "box": [0.4481, 0.4, 0.1037, 0.0302], "text": "2/2"},
+        {"kind": "button", "box": [0.0741, 0.7792, 0.4333, 0.0583], "text": "所持メモリ", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3574, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "決定", "state": "primary"},
+    ],
+}
+
+
+def test_run13_ume_memory_picker_header_page_predicates_timeout_and_parked_recovery():
+    """Wave 44D: replay the live parked Run #13 Ume `所持メモリ` scene (header page `1/2`, `手拍子+`).
+    Verifies header-page predicates (including OCR-dropped heading fallback), full 12 s timeout in
+    `_identify_memory` on both page 2 and page 1 reads, and clean parked-picker recovery via `×キャンセル`."""
+    raw_p1 = _X11_MEMORY_PICKER_UME_20261225
+    raw_p2 = _X11_MEMORY_PICKER_UME_PAGE2_20261225
+
+    assert z.memory_header(raw_p1) == {
+        "card": "手拍子+",
+        "upgraded": True,
+        "phase": "ProduceStart",
+        "plan": "ロジック",
+    }
+    assert z.is_header_page_1(raw_p1) is True
+    assert z.is_header_page_2(raw_p1) is False
+    assert z.is_header_page_1(raw_p2) is False
+    assert z.is_header_page_2(raw_p2) is True
+
+    # Even if OCR misses 「獲得可能スキルカード」, explicit `1/2` still satisfies `is_header_page_1`.
+    p1_no_heading = {
+        **raw_p1,
+        "elements": [e for e in raw_p1["elements"] if "獲得可能" not in (e.get("text") or "")],
+    }
+    assert z.memory_header(p1_no_heading) is None
+    assert z.is_header_page_1(p1_no_heading) is True
+
+    # `_identify_memory` uses HEADER_PAGE_TIMEOUT_S (>= 12 s) for both page 2 and page 1 flips.
+    assert z.HEADER_PAGE_TIMEOUT_S >= 12.0
+    read_calls: list[tuple[str, float]] = []
+    taps: list[str] = []
+
+    class HeaderFlipRun:
+        tapped_at = 0.0
+        service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+        async def tap(self, el, why, point=None):
+            taps.append(el.text)
+
+    w = z.Writer(HeaderFlipRun(), ProduceGuard(), "ロジック")
+    responses = [raw_p2, raw_p1]
+
+    async def fake_read(want=lambda s: True, what="the screen", allow_dialog=False, timeout=12.0):
+        read_calls.append((what, timeout))
+        sc = responses.pop(0)
+        assert want(sc), f"predicate failed for {what}"
+        return sc
+
+    w.read = fake_read  # type: ignore[method-assign]
+    inv_mems = [
+        {
+            "idx": 10, "plan": "ロジック", "phase": "ProduceStart",
+            "cards": [{"name": "手拍子+", "upgraded": True, "produce": True}],
+            "abilities": [{"text": "【ロジック専用】1次オーディション開始時、50%の確率でやる気+2"}],
+        },
+        {
+            "idx": 11, "plan": "ロジック", "phase": "ProduceStart",
+            "cards": [{"name": "手拍子+", "upgraded": True, "produce": True}],
+            "abilities": [{"text": "ボーカルパラメータボーナス+2.1%"}],
+        },
+    ]
+    matched = asyncio.run(w._identify_memory(raw_p1, inv_mems, lambda name: {"name": name}))
+    assert matched == 10
+    assert taps == ["›", "‹"]
+    assert read_calls == [("header page 2", z.HEADER_PAGE_TIMEOUT_S), ("header page 1", z.HEADER_PAGE_TIMEOUT_S)]
+
+    # Parked-picker recovery: `produce-play` resumes cleanly by cancelling the parked `所持メモリ` picker.
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="run13-ume-parked",
+        scenario="初",
+        difficulty="legend",
+        idol="花海佑芽【The Rolling Riceball】",
+        plan="ロジック",
+        dry_run=False,
+        target_preset=20,
+    )
+    fake_run = SimpleNamespace(service=SimpleNamespace(scene_raw=raw_p1))
+    rep = asyncio.run(produce._scout_live_scene(fake_run, View.parse(raw_p1), st, 9, guard))
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "memory_picker"
+    assert rep["recommendation"] == {"action": "cancel_setup_picker", "step": "memory_picker"}
+    assert not rep.get("target_unreadable")
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "×キャンセル"
+    assert 0.20 < tap["point"][0] < 0.36 and 0.87 < tap["point"][1] < 0.94
+    guard.check_tap(raw_p1, tap["label"], tap["reason"])
 
 
 
