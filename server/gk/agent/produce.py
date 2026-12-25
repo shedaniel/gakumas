@@ -5935,6 +5935,26 @@ def _is_blocked_reward_view(v: View) -> bool:
     return _has_blocked_reward_controls(v)
 
 
+def _effect_readings(below: Sequence[El]) -> list[str]:
+    """Expand below-banner effect elements into whole texts, whitespace-split lines, and adjacent joins."""
+    readings: list[str] = []
+    for e in below:
+        text = e.text
+        if not text:
+            continue
+        readings.append(text)
+        parts = [part for part in re.split(r"\s+", text.strip()) if part]
+        if len(parts) > 1:
+            readings.extend(parts)
+            readings.extend(a + b for a, b in zip(parts, parts[1:]))
+    readings.extend(
+        a.text + b.text
+        for a, b in zip(below, below[1:])
+        if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3], 0.015)
+    )
+    return readings
+
+
 def _card_reveal_effects_match(
     v: View,
     banner: El,
@@ -5961,19 +5981,20 @@ def _card_reveal_effects_match(
     if not effect:
         return False
     below = sorted(
-        (e for e in v.all("text") if e.centre[1] > banner.centre[1]),
+        (
+            e for e in v.elements
+            if e.kind in ("text", "button")
+            and e is not banner
+            and (e.kind == "text" or e.state not in ("primary", "dim"))
+            and e.centre[1] > banner.centre[1]
+        ),
         key=lambda e: (e.centre[1], e.centre[0]),
     )
     if not below:
         return False
     from gk.agent import supply
 
-    readings = [e.text for e in below]
-    readings.extend(
-        a.text + b.text
-        for a, b in zip(below, below[1:])
-        if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3], 0.015)
-    )
+    readings = _effect_readings(below)
     matched = 0
     for line in effect:
         clean_line = _clean(line)
@@ -7131,16 +7152,12 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
         (
             e for e in v.elements
             if e.kind in ("text", "button") and e is not banner
+            and (e.kind == "text" or e.state not in ("primary", "dim"))
             and banner.box[1] + banner.box[3] <= e.centre[1] <= 0.90
         ),
         key=lambda e: (e.centre[1], e.centre[0]),
     )
-    readings = [e.text for e in below]
-    readings.extend(
-        a.text + b.text
-        for a, b in zip(below, below[1:])
-        if abs(b.centre[1] - a.centre[1]) < 2 * max(a.box[3], b.box[3], 0.015)
-    )
+    readings = _effect_readings(below)
     if (
         effect
         and sum(1 for line in effect if any(supply.effect_matches(text, line) for text in readings)) < min(len(effect), 2)

@@ -134,3 +134,111 @@ def test_memory_effect_single_title_contradicted_by_high_conf_tile_fails_closed(
     rep = _scout(v, st)
     assert rep["planned_tap"] is None
     assert "acquired_card" not in rep["parsed"]
+
+
+def _run13_w17_consult_receipt_scene(effect_text: str) -> dict:
+    """Reproduce Run #13 W17 `相談` card-purchase receipt (`元気な挨拶+`, merged `button` effect box)."""
+    return {
+        "ts": 1798214823.9967303,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基準 950", "score": 0.864, "state": "secondary"},
+            {"kind": "button", "box": [0.0685, 0.2625, 0.2056, 0.0375], "text": "カスタマイズ確認", "score": 0.987, "state": "secondary"},
+            {"kind": "button", "box": [0.7852, 0.5385, 0.0759, 0.0698], "text": "青汁", "score": 0.901, "state": "dim"},
+            {"kind": "icon", "box": [0.1315, 0.5573, 0.087, 0.0771], "text": "SALE", "score": 0.994},
+            {"kind": "button", "box": [0.1056, 0.6594, 0.7889, 0.0448], "text": "£ 元気な挨拶+", "score": 0.845, "state": "secondary"},
+            {"kind": "button", "box": [0.1019, 0.7031, 0.7981, 0.1031], "text": effect_text, "score": 0.972, "state": "secondary"},
+            {"kind": "button", "box": [0.0259, 0.8313, 0.2537, 0.0312], "text": "リフレッシュ", "score": 0.99, "state": "secondary"},
+            {"kind": "button", "box": [0.3333, 0.8167, 0.3333, 0.0625], "text": "交換する", "score": 1.0, "state": "dim"},
+            {"kind": "button", "box": [0.7852, 0.8167, 0.2148, 0.0625], "text": "終了", "score": 0.999, "state": "dim"},
+            {"kind": "text", "box": [0.4537, 0.0385, 0.1463, 0.0312], "text": "27/44", "score": 0.963},
+            {"kind": "text", "box": [0.5111, 0.0719, 0.0981, 0.0302], "text": "510", "score": 0.998},
+            {"kind": "text", "box": [0.2815, 0.1344, 0.2333, 0.0302], "text": "元気な挨拶+", "score": 0.997},
+            {"kind": "text", "box": [0.35, 0.1719, 0.1667, 0.0281], "text": "体力消費3", "score": 0.982},
+            {"kind": "text", "box": [0.4111, 0.2031, 0.4759, 0.024], "text": "元気の120％分パラメータ上昇", "score": 0.988},
+            {"kind": "text", "box": [0.287, 0.2313, 0.2278, 0.024], "text": "レッスン中1回", "score": 1.0},
+            {"kind": "text", "box": [0.4074, 0.6094, 0.1833, 0.0271], "text": "元気な挨拶+", "score": 0.99},
+            {"kind": "text", "box": [0.0907, 0.8052, 0.1296, 0.025], "text": "あと1回", "score": 0.995},
+            {"kind": "tile", "box": [0.0667, 0.1385, 0.2037, 0.1146], "class": "card", "text": "元気な挨拶", "ref": {"kind": "card", "id": 56}, "score": 0.988},
+            {"kind": "tile", "box": [0.3574, 0.4313, 0.287, 0.1792], "class": "card", "text": "元気な挨拶", "ref": {"kind": "card", "id": 56}, "score": 0.901},
+        ],
+    }
+
+
+def _run13_w17_consult_state() -> produce.ProduceState:
+    return produce.ProduceState(
+        run_id="run13-w17-consult",
+        idol="花海佑芽【The Rolling Riceball】",
+        week=17,
+        campaign_origin="test",
+        plan="ロジック",
+        p_points=510,
+        deck=["元気な挨拶+"],
+        history=[
+            {
+                "week": 17,
+                "ts": 1798214698.2059073,
+                "screen": "consult",
+                "p_points": 610,
+                "recommendation": {
+                    "best": {
+                        "kind": "confirm_exchange",
+                        "item_kind": "buy_card",
+                        "target": "元気な挨拶+",
+                        "slot": [4, 4],
+                        "price": 100,
+                    }
+                },
+                "planned_tap": {
+                    "label": "交換",
+                    "point": [0.65, 0.65],
+                    "reason": "confirm 相談 P-point exchange (元気な挨拶+)",
+                },
+            }
+        ],
+    )
+
+
+def test_consult_purchase_receipt_merged_button_effect_box():
+    """Run #13 W17 `相談` receipt with multi-line merged `button(secondary)` effect box advances cleanly."""
+    v = produce._as_view(_run13_w17_consult_receipt_scene("体力消費3 元気の120％分パラメータ上昇 レッスン中1回"))
+    st = _run13_w17_consult_state()
+    guard = ProduceGuard()
+
+    receipt = produce._consult_purchase_receipt(v, st)
+    assert receipt is not None
+    banner, name, item_kind = receipt
+    assert banner.text == "£ 元気な挨拶+"
+    assert name == "元気な挨拶+"
+    assert item_kind == "buy_card"
+    assert produce._card_reveal_effects_match(v, banner, name, require_below_banner=True)
+
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st, 16, guard))
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "元気な挨拶+",
+    }
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "£ 元気な挨拶+"
+    assert produce._anchored_tap(v, tap)
+    assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+
+
+def test_consult_purchase_receipt_merged_button_wrong_effect_fails_closed():
+    """Wrong effect lines inside a merged `button(secondary)` box must fail closed (`wait_shop`)."""
+    for wrong_effect in (
+        "体力消費2 やる気+4",
+        "体力消費5 好調3ターン レッスン中1回",
+    ):
+        v = produce._as_view(_run13_w17_consult_receipt_scene(wrong_effect))
+        st = _run13_w17_consult_state()
+        banner = v.find("£ 元気な挨拶+")
+        assert produce._card_reveal_effects_match(v, banner, "元気な挨拶+", require_below_banner=True) is False
+        assert produce._consult_purchase_receipt(v, st) is None
+        rep = _scout(v, st)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"]["action"] == "wait_shop"
