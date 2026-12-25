@@ -5,15 +5,16 @@ use std::time::Instant;
 
 use gk_exam::{
     Action, BattleUtility, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry,
-    DistillModel, ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord, ForcedChoice,
-    MetaPhase, Nested2Config, Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST,
-    RepeatEntry, Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State,
-    SupportUpgrade, TriggerEntry, TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct,
-    beam_evaluate, begin, choice_points, close_turn, draw_cards, end_turn, evaluate,
-    evaluate_choices, evaluate_spread, infer_logic_specialty_for_state, legal_actions,
-    nested2_evaluate, new_state, new_state_with_pool, playable, playout_with_policy, projection,
-    rollout_decks, should_use_heuristic_for_state, shuffle_pile, sleepy_card, stamina_cost, step,
-    upgrade_inst, value, variants, weights_for,
+    DistillModel, EndgameConfig, ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord,
+    ForcedChoice, MetaPhase, Nested2Config, Objective, OptionKey, PctEntry, PctKind, PlanWeights,
+    RACE_Z, REST, RepeatEntry, Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult,
+    StageSetup, State, SupportUpgrade, TriggerEntry, TurnBuff, add_stage, add_stage_opt, apply,
+    apply_effects_direct, beam_evaluate, begin, can_use_endgame, choice_points, close_turn,
+    draw_cards, end_turn, endgame_evaluate, evaluate, evaluate_choices, evaluate_spread,
+    infer_logic_specialty_for_state, legal_actions, nested2_evaluate, new_state,
+    new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
+    should_use_heuristic_for_state, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst,
+    value, variants, weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, Cost, Drink, DrinkRule, Effect, ItemRule, StanceKind,
@@ -3355,6 +3356,84 @@ impl PyExam {
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res =
             py.allow_threads(move || nested2_evaluate(&state_clone, &cfg, model_arc.as_deref()));
+        search_result_to_py(py, &res)
+    }
+
+    #[pyo3(signature = (max_turns=2))]
+    fn can_use_endgame(&self, max_turns: usize) -> bool {
+        can_use_endgame(&self.state, max_turns)
+    }
+
+    #[pyo3(signature = (
+        max_turns=2,
+        worlds_t2=32,
+        worlds_t3=8,
+        worlds_t2_nested=6,
+        intra_draw_worlds=8,
+        top_k_t3=0,
+        node_limit=50_000,
+        max_depth=24,
+        target=None,
+        objective=None,
+        workers=1,
+        seed=0,
+        expand=true,
+        only=None,
+        collect_traces=false,
+        plan_weights=None,
+        battle_utility=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn endgame_evaluate<'py>(
+        &self,
+        py: Python<'py>,
+        max_turns: usize,
+        worlds_t2: usize,
+        worlds_t3: usize,
+        worlds_t2_nested: usize,
+        intra_draw_worlds: usize,
+        top_k_t3: usize,
+        node_limit: usize,
+        max_depth: usize,
+        target: Option<f64>,
+        objective: Option<&str>,
+        workers: usize,
+        seed: u64,
+        expand: bool,
+        only: Option<i32>,
+        collect_traces: bool,
+        plan_weights: Option<&str>,
+        battle_utility: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyDict>> {
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let cfg = EndgameConfig {
+            max_rem_turns: max_turns,
+            worlds_t2: worlds_t2.max(1),
+            worlds_t3: worlds_t3.max(1),
+            worlds_t2_nested: worlds_t2_nested.max(1),
+            intra_draw_worlds: intra_draw_worlds.max(1),
+            top_k_t3,
+            node_limit: node_limit.max(1),
+            max_depth: max_depth.max(1),
+            objective: obj,
+            target,
+            expand,
+            only: only.map(Action::from_i32),
+            workers: workers.max(1),
+            seed,
+            weights: plan_weights.map(PlanWeights::for_plan),
+            collect_traces,
+        };
+        let mut state_clone = self.state.clone();
+        if let Some(ref bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
+        let res = py.allow_threads(move || endgame_evaluate(&state_clone, &cfg));
         search_result_to_py(py, &res)
     }
 

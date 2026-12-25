@@ -4513,6 +4513,9 @@ def test_exam_battles_use_256_rollouts_while_lessons_stay_fast(monkeypatch):
 def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monkeypatch):
     from types import SimpleNamespace
 
+    assert road.LOGIC_EXAM_SOLVER == "nested2:worlds=32,rollouts=4,stage1=64,topk=3,endgame=2"
+    assert road.EXAM_RACE_SOLVER == "race:endgame=2"
+
     logic_state = SimpleNamespace(cards=[SimpleNamespace(plan="ロジック")])
     sense_state = SimpleNamespace(cards=[SimpleNamespace(plan="センス")])
     anom_state = SimpleNamespace(cards=[SimpleNamespace(plan="アノマリー")])
@@ -4520,7 +4523,7 @@ def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monke
 
     for effort in ("semifast", "balanced"):
         monkeypatch.setenv("GK_TERMINAL_EFFORT", effort)
-        # Live Logic Midterm & Final exams route to nested2:worlds=16,rollouts=4
+        # Live Logic Midterm & Final exams route to 2-stage nested2 + endgame=2
         assert road.battle_search_solver(
             r, {"kind": "midterm", "week": 10}, logic_state, is_lesson=False, stage_key="produce-midterm"
         ) == road.LOGIC_EXAM_SOLVER
@@ -4531,16 +4534,19 @@ def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monke
             r, {"kind": "final_exam", "week": 18, "plan": "ロジック"}, is_lesson=False
         ) == road.LOGIC_EXAM_SOLVER
 
-        # Sense & Anomaly exams stay on default race (None -> race r=256)
+        # Sense & Anomaly exams route to race:endgame=2 (race r=256 on turns >2, exact endgame on <=2)
         assert road.battle_search_solver(
             r, {"kind": "midterm", "week": 10}, sense_state, is_lesson=False, stage_key="produce-midterm"
-        ) is None
+        ) == road.EXAM_RACE_SOLVER
         assert road.battle_search_solver(
             r, {"kind": "final", "week": 18}, sense_state, is_lesson=False, stage_key="produce-final"
-        ) is None
+        ) == road.EXAM_RACE_SOLVER
         assert road.battle_search_solver(
             r, {"kind": "final", "week": 18}, anom_state, is_lesson=False, stage_key="produce-final"
-        ) is None
+        ) == road.EXAM_RACE_SOLVER
+        assert road.battle_search_rollouts(
+            r, {"kind": "final", "week": 18}, is_lesson=False, stage_key="produce-final"
+        ) == 256
 
         # Lessons & oikomi stay on default race (None -> race r=16), even for Logic
         assert road.battle_search_solver(
@@ -4552,9 +4558,13 @@ def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monke
         assert road.battle_search_solver(
             r, {"kind": "oikomi", "week": 17}, logic_state, is_lesson=True
         ) is None
+        assert road.battle_search_rollouts(
+            r, {"kind": "lesson", "week": 16}, is_lesson=True, stage_key="produce-lesson"
+        ) == 16
 
         # Non-produce Idol Road battles (`battle_spec is None`) stay on default race
         assert road.battle_search_solver(r, None, logic_state, is_lesson=False, stage_key="road-10") is None
+        assert road.battle_search_solver(r, None, sense_state, is_lesson=False, stage_key="road-10") is None
 
     # Lossless / unset effort keep default race
     for effort in ("lossless", None):
@@ -4564,6 +4574,9 @@ def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monke
             monkeypatch.setenv("GK_TERMINAL_EFFORT", effort)
         assert road.battle_search_solver(
             r, {"kind": "final", "week": 18}, logic_state, is_lesson=False
+        ) is None
+        assert road.battle_search_solver(
+            r, {"kind": "final", "week": 18}, sense_state, is_lesson=False
         ) is None
 
     # Explicit r.args["solver"] override wins; explicit r.args["max_rollouts"] keeps default race
@@ -4575,6 +4588,9 @@ def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monke
     r_rollouts = SimpleNamespace(args={"max_rollouts": "128"})
     assert road.battle_search_solver(
         r_rollouts, {"kind": "final", "week": 18}, logic_state, is_lesson=False
+    ) is None
+    assert road.battle_search_solver(
+        r_rollouts, {"kind": "final", "week": 18}, sense_state, is_lesson=False
     ) is None
 
 

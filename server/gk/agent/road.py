@@ -4789,8 +4789,11 @@ def tile_answers(pre: sim.State, action: int, tapped: list) -> tuple:
 SEMIFAST_ROLLOUTS = 16
 STANDARD_ROLLOUTS = 64
 EXAM_ROLLOUTS = 256
-# POLICY[BATTLE-19] Route live Logic produce exams to non-clairvoyant 2-ply expectimax.
-LOGIC_EXAM_SOLVER = "nested2:worlds=16,rollouts=4"
+# POLICY[BATTLE-20] Enable exact endgame expectimax on the last 2 turns of live produce exams.
+EXAM_ENDGAME_TURNS = 2
+EXAM_RACE_SOLVER = f"race:endgame={EXAM_ENDGAME_TURNS}"
+# POLICY[BATTLE-19] Route live Logic produce exams to 2-stage non-clairvoyant 2-ply expectimax.
+LOGIC_EXAM_SOLVER = f"nested2:worlds=32,rollouts=4,stage1=64,topk=3,endgame={EXAM_ENDGAME_TURNS}"
 
 
 def is_final_exam_battle(
@@ -4867,10 +4870,12 @@ def battle_search_solver(
     Honors an explicit `r.args["solver"]` override; if `r.args["max_rollouts"]` sets a positive
     explicit rollout cap without a `solver` override, returns `None` (default `race`). Otherwise,
     under `effort in ("semifast", "balanced")` (`r.args["effort"]` or `GK_TERMINAL_EFFORT`) for
-    live Logic (`ロジック`) produce exams (`battle_spec is not None`, `not is_lesson`,
-    `kind not in ("lesson", "oikomi")`), selects `LOGIC_EXAM_SOLVER` (`nested2:worlds=16,rollouts=4`).
-    Sense/Anomaly exams stay on `race` (`r=256`), lessons stay on `race` (`r=16`), and
-    `lossless`/unset/Idol Road return `None`.
+    live produce exams (`battle_spec is not None`, `not is_lesson`,
+    `kind not in ("lesson", "oikomi")`):
+    - Logic (`ロジック`) selects `LOGIC_EXAM_SOLVER` (`nested2:worlds=32,rollouts=4,stage1=64,topk=3,endgame=2`).
+    - Sense/Anomaly (and other plans) select `EXAM_RACE_SOLVER` (`race:endgame=2`, using `r=256` on
+      turns `>2` and the exact endgame solver on `rem_turns <= 2`).
+    Lessons stay on `race` (`r=16`), and `lossless`/unset/Idol Road return `None`.
     """
     _ = stage_key
     args = getattr(r, "args", None) or {}
@@ -4897,7 +4902,7 @@ def battle_search_solver(
         eff_plan = str(battle_spec.get("plan") or "").strip()
     if eff_plan == "ロジック":
         return LOGIC_EXAM_SOLVER
-    return None
+    return EXAM_RACE_SOLVER
 
 
 def start_choice(
@@ -6941,7 +6946,8 @@ async def play_battle(
         if search_solver is not None and (not is_lesson) and battle_spec is not None:
             effort_label = str((getattr(r, "args", None) or {}).get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "semifast").strip().lower()
             exam_label = "W18 final exam" if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson) else "exam"
-            await r.step(f"battle search effort: {exam_label} ({effort_label}) -> solver={search_solver}")
+            rollout_suffix = f" (r={search_max_rollouts})" if search_solver.startswith("race:") else ""
+            await r.step(f"battle search effort: {exam_label} ({effort_label}) -> solver={search_solver}{rollout_suffix}")
         elif (not is_lesson) and battle_spec is not None and search_max_rollouts == EXAM_ROLLOUTS:
             effort_label = str((getattr(r, "args", None) or {}).get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "semifast").strip().lower()
             exam_label = "W18 final exam" if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson) else "exam"

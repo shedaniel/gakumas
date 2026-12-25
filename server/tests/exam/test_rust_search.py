@@ -874,3 +874,81 @@ def test_nested2_solver_through_gk_py_and_search_evaluate():
     assert dict(st2_w1) == dict(st2_w2)
     assert st2_w1.value == st2_w2.value
     assert search.best(st2_w1) == search.best(st2_w2)
+
+
+def test_endgame_solver_through_gk_py_and_search_evaluate():
+    _needs_rust()
+    lib = load_cards()
+    deck_names = [
+        "笑顔の基本", "セリフの基本", "ファンサの基本", "目線の基本",
+        "ラブリーウインク+", "イメトレ+", "元気な挨拶+", "ハートの合図+",
+    ]
+    # 4-turn exam starting at turn 1 -> rem_turns == 4 (> 2)
+    s4 = sim.new_state([lib[n] for n in deck_names], [2.0, 2.5, 3.0, 4.0], 30, random.Random(11), lib=lib)
+    ex4 = _rust.state_to_exam(s4, seed=0)
+    assert ex4.can_use_endgame(2) is False
+    assert ex4.can_use_endgame(4) is True
+
+    # 2-turn exam starting at turn 1 -> rem_turns == 2 (<= 2)
+    s2 = sim.new_state([lib[n] for n in deck_names], [3.0, 4.0], 30, random.Random(11), lib=lib)
+    ex2 = _rust.state_to_exam(s2, seed=0)
+    assert ex2.can_use_endgame(2) is True
+    assert ex2.can_use_endgame(1) is False
+
+    # parse_solver supports endgame=2 on race, beam, and nested2
+    base_r, cfg_r = search.parse_solver("race:endgame=2")
+    assert base_r == "race"
+    assert cfg_r["endgame_turns"] == 2
+    assert cfg_r["endgame_worlds"] == 32
+    assert cfg_r["endgame_node_limit"] == 50_000
+
+    base_n, cfg_n = search.parse_solver("nested2:worlds=32,rollouts=4,stage1=64,topk=3,endgame=2,endgame_worlds=16")
+    assert base_n == "nested2"
+    assert cfg_n["worlds"] == 32
+    assert cfg_n["stage1_rollouts"] == 64
+    assert cfg_n["top_k"] == 3
+    assert cfg_n["endgame_turns"] == 2
+    assert cfg_n["endgame_worlds"] == 16
+
+    # Direct PyExam.endgame_evaluate determinism across workers and matching search.evaluate(endgame_turns=2)
+    direct = ex2.endgame_evaluate(max_turns=2, worlds_t2=16, node_limit=50_000, workers=1, seed=12345)
+    direct_w2 = ex2.endgame_evaluate(max_turns=2, worlds_t2=16, node_limit=50_000, workers=2, seed=12345)
+    assert direct["best"] == direct_w2["best"]
+    assert direct["stats"] == direct_w2["stats"]
+    assert direct["value"] == direct_w2["value"]
+
+    # Dispatch via solver token `endgame=2` vs explicit `endgame_turns=2` parameter on rem_turns <= 2
+    st_tok = search.evaluate(s2.copy(), max_rollouts=8, solver="race:endgame=2", rng=random.Random(99), workers=2)
+    st_kw = search.evaluate(s2.copy(), max_rollouts=8, solver="race", rng=random.Random(99), workers=2, endgame_turns=2)
+    st_n2 = search.evaluate(
+        s2.copy(),
+        solver="nested2:worlds=32,rollouts=4,stage1=64,topk=3,endgame=2",
+        rng=random.Random(99),
+        workers=2,
+    )
+    assert dict(st_tok) == dict(st_kw) == dict(st_n2)
+    assert st_tok.value == st_kw.value == st_n2.value
+    assert search.best(st_tok) == search.best(st_kw) == search.best(st_n2)
+
+    # Automatic fallback to base solver when rem_turns > endgame_turns
+    st_fb_tok = search.evaluate(s4.copy(), max_rollouts=12, solver="race:endgame=2", rng=random.Random(42), workers=1)
+    st_fb_base = search.evaluate(s4.copy(), max_rollouts=12, solver="race", rng=random.Random(42), workers=1)
+    assert dict(st_fb_tok) == dict(st_fb_base)
+    assert st_fb_tok.value == st_fb_base.value
+
+    st_fb_kw = search.evaluate(
+        s4.copy(), max_rollouts=12, solver="race", rng=random.Random(42), workers=1, endgame_turns=2
+    )
+    assert dict(st_fb_kw) == dict(st_fb_base)
+
+    # BattleUtility respected via PyExam.endgame_evaluate
+    s2_util = s2.copy()
+    sim.set_battle_utility(s2_util, {"kind": "final", "hp_weight": 0.0, "drink_weight": 0.0})
+    st_util = search.evaluate(s2_util, solver="race:endgame=2", rng=random.Random(99), workers=2)
+    assert abs(st_util[sim.REST][0] - st_tok[sim.REST][0]) > 1.0
+
+    # evaluate_spread forwards endgame_turns cleanly
+    sp = search.evaluate_spread(s2.copy(), solver="race", rng=random.Random(99), workers=2, endgame_turns=2)
+    assert set(sp.keys()) == set(st_kw.keys())
+    for a in st_kw:
+        assert abs(sp[a]["mean"] - st_kw[a][0]) < 1e-6

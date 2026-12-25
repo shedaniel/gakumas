@@ -34,14 +34,15 @@ WORKERS: int | None = None
 
 _RUST_WEIGHTS = frozenset(("", "センス", "センス-timed", "ロジック", "アノマリー",
                            "sense", "sense-timed", "logic", "anomaly"))
+_RUST_ENDGAME_KEYS = frozenset(("endgame", "endgame_turns", "endgame_worlds", "endgame_node_limit"))
 _RUST_RACE_KEYS = frozenset(("eps", "z", "zf", "min_rounds", "elim0", "depth", "expand",
                              "only", "weights", "model", "horizon", "tuned",
-                             "intra_turn_expand"))
+                             "intra_turn_expand")) | _RUST_ENDGAME_KEYS
 _RUST_BEAM_KEYS = frozenset(("width", "depth", "worlds", "expand", "only", "weights",
-                             "model", "rollout_depth", "mode"))
+                             "model", "rollout_depth", "mode")) | _RUST_ENDGAME_KEYS
 _RUST_NESTED2_KEYS = frozenset(("worlds", "rollouts", "leaf_rollouts", "stage1",
                                 "stage1_rollouts", "topk", "top_k", "stage1_z",
-                                "expand", "only", "weights", "model", "rollout_depth"))
+                                "expand", "only", "weights", "model", "rollout_depth")) | _RUST_ENDGAME_KEYS
 _RUST_BEAM_MODES = frozenset(("auto", "pimc", "world", "worlds", "shared", "coupled"))
 
 
@@ -265,6 +266,14 @@ def _parse_kv(args: str) -> dict:
     return {k: val(v) for k, v in (x.split("=", 1) for x in args.split(","))}
 
 
+def _parse_endgame_opts(kw: dict) -> dict:
+    return {
+        "endgame_turns": max(0, int(kw.get("endgame_turns", kw.get("endgame", 0)))),
+        "endgame_worlds": max(1, int(kw.get("endgame_worlds", 32))),
+        "endgame_node_limit": max(1, int(kw.get("endgame_node_limit", 50_000))),
+    }
+
+
 def parse_solver(name: str) -> tuple[str, dict]:
     """Parse a solver spec (`"race"`, `"race:z=1.5,model=..."`, `"beam:width=32,mode=shared"`)."""
     base, _, args = name.partition(":")
@@ -309,6 +318,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "model": model,
             "model_disabled": model_disabled,
             "intra_turn_expand": intra_turn_expand,
+            **_parse_endgame_opts(kw),
         }
     if base == "beam":
         unknown = set(kw) - _RUST_BEAM_KEYS
@@ -345,6 +355,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "plan_weights": plan_weights,
             "model": model,
             "model_disabled": model_disabled,
+            **_parse_endgame_opts(kw),
         }
     if base == "nested2":
         unknown = set(kw) - _RUST_NESTED2_KEYS
@@ -381,6 +392,7 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "plan_weights": plan_weights,
             "model": model,
             "model_disabled": model_disabled,
+            **_parse_endgame_opts(kw),
         }
     return base, kw
 
@@ -437,14 +449,17 @@ def _resolve_search_model(
 
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
              target: float | None = None, solver: str | None = None, workers: int | None = None,
-             objective: str | None = None, policy_path: str | Path | None = None) -> Stats:
+             objective: str | None = None, policy_path: str | Path | None = None,
+             endgame_turns: int = 0) -> Stats:
     """action → (mean final score, rollouts), or (mean, rollouts, P(final ≥ target)) with a target.
 
-    `solver` picks one of `SOLVERS` (`"race"`, `"beam"`, with `"name:key=value,…"` overrides);
+    `solver` picks one of `SOLVERS` (`"race"`, `"beam"`, `"nested2"`, with `"name:key=value,…"` overrides);
     `max_rollouts` replaces the time budget; `workers` sets Rust threads (default `GK_RUST_WORKERS`, else 2).
     `objective` (`OBJECTIVES`; default `"lesson"` when `s.is_lesson`, `"target"` with a target, else `"mean"`)
     is what `best` maximises, in `stats.value`. `policy_path` overrides the auto-discovered distilled rollout
-    policy (`"none"`/`"0"` forces heuristic-only).
+    policy (`"none"`/`"0"` forces heuristic-only). When `endgame_turns > 0` (or solver token `endgame=K`),
+    dispatches to `PyExam.endgame_evaluate` whenever `exam.can_use_endgame(K)` is true and falls back to
+    the base solver otherwise.
     """
     rng = rng or random.Random()
     obj = objective or ("lesson" if s.is_lesson and target is None else "target" if target is not None else "mean")
@@ -460,52 +475,65 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
         return _score(Stats({a: _stat(float(s.score), 0, 0, target) for a in acts}), obj, target)
 
     base, cfg = parse_solver(name)
-    if base == "nested2":
+    if base in ("nested2", "beam", "race"):
         exam = _rust.state_to_exam(s, seed=0)
+        eff_endgame = max(0, int(endgame_turns)) or int(cfg.get("endgame_turns", 0))
+        if eff_endgame > 0 and exam.can_use_endgame(eff_endgame):
+            # POLICY[BATTLE-20] Exact / near-exact expectimax endgame dispatch on final turns.
+            res = exam.endgame_evaluate(
+                max_turns=eff_endgame,
+                worlds_t2=int(cfg.get("endgame_worlds", 32)),
+                node_limit=int(cfg.get("endgame_node_limit", 50_000)),
+                target=None if target is None else float(target),
+                objective=obj,
+                workers=_eff_workers(workers),
+                seed=rng.getrandbits(64),
+                expand=cfg["expand"],
+                only=cfg["only"],
+                collect_traces=True,
+                plan_weights=cfg["plan_weights"],
+            )
+            return _rust_stats(res)
         model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
-        res = exam.nested2_evaluate(
-            worlds=cfg["worlds"],
-            leaf_rollouts=cfg["leaf_rollouts"],
-            target=None if target is None else float(target),
-            objective=obj,
-            workers=_eff_workers(workers),
-            seed=rng.getrandbits(64),
-            expand=cfg["expand"],
-            only=cfg["only"],
-            collect_traces=True,
-            rollout_depth=cfg["rollout_depth"],
-            plan_weights=cfg["plan_weights"],
-            model=model,
-            stage1_rollouts=cfg["stage1_rollouts"],
-            top_k=cfg["top_k"],
-            stage1_z=cfg["stage1_z"],
-        )
-        return _rust_stats(res)
-    if base == "beam":
-        exam = _rust.state_to_exam(s, seed=0)
-        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
-        res = exam.beam_evaluate(
-            budget=float(budget),
-            max_rollouts=max_rollouts,
-            target=None if target is None else float(target),
-            objective=obj,
-            workers=_eff_workers(workers),
-            seed=rng.getrandbits(64),
-            model=model,
-            width=cfg["width"],
-            depth=cfg["depth"],
-            worlds=cfg["worlds"],
-            expand=cfg["expand"],
-            only=cfg["only"],
-            collect_traces=True,
-            rollout_depth=cfg["rollout_depth"],
-            mode=cfg["mode"],
-            plan_weights=cfg["plan_weights"],
-        )
-        return _rust_stats(res)
-    if base == "race":
-        exam = _rust.state_to_exam(s, seed=0)
-        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
+        if base == "nested2":
+            res = exam.nested2_evaluate(
+                worlds=cfg["worlds"],
+                leaf_rollouts=cfg["leaf_rollouts"],
+                target=None if target is None else float(target),
+                objective=obj,
+                workers=_eff_workers(workers),
+                seed=rng.getrandbits(64),
+                expand=cfg["expand"],
+                only=cfg["only"],
+                collect_traces=True,
+                rollout_depth=cfg["rollout_depth"],
+                plan_weights=cfg["plan_weights"],
+                model=model,
+                stage1_rollouts=cfg["stage1_rollouts"],
+                top_k=cfg["top_k"],
+                stage1_z=cfg["stage1_z"],
+            )
+            return _rust_stats(res)
+        if base == "beam":
+            res = exam.beam_evaluate(
+                budget=float(budget),
+                max_rollouts=max_rollouts,
+                target=None if target is None else float(target),
+                objective=obj,
+                workers=_eff_workers(workers),
+                seed=rng.getrandbits(64),
+                model=model,
+                width=cfg["width"],
+                depth=cfg["depth"],
+                worlds=cfg["worlds"],
+                expand=cfg["expand"],
+                only=cfg["only"],
+                collect_traces=True,
+                rollout_depth=cfg["rollout_depth"],
+                mode=cfg["mode"],
+                plan_weights=cfg["plan_weights"],
+            )
+            return _rust_stats(res)
         res = exam.evaluate(
             budget=float(budget),
             max_rollouts=max_rollouts,
@@ -646,7 +674,8 @@ def calibrated(s: State, mean: float, solver: str | None = None) -> float:
 
 def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = None,
                     max_rollouts: int | None = None, solver: str | None = None,
-                    workers: int | None = None, policy_path: str | Path | None = None) -> Stats:
+                    workers: int | None = None, policy_path: str | Path | None = None,
+                    endgame_turns: int = 0) -> Stats:
     """evaluate() with the outcome spread: action → {mean, calibrated, rollouts, p10, p50, p90, sd, se} (see
     `spread`; `calibrated` is the mean corrected by `calibrated`, for display).
     A forced move (one legal action) is not searched by evaluate, so here it gets its own playouts in Rust."""
@@ -679,7 +708,8 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
              for a, r in res["rows"].items()},
             traces={a: [tuple(tr) for tr in trs] for a, trs in res["traces"].items()},
         )
-    stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers, policy_path=policy_path)
+    stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers,
+                     policy_path=policy_path, endgame_turns=endgame_turns)
     sp = spread(stats)
     return Stats({a: {"mean": st[0], "calibrated": calibrated(s, st[0], solver), "rollouts": st[1], **(sp[a] or {})}
                   for a, st in stats.items()},
@@ -698,5 +728,7 @@ def best(stats: dict[int, tuple]) -> int:
 
 def choose(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
            target: float | None = None, solver: str | None = None, workers: int | None = None,
-           objective: str | None = None, policy_path: str | Path | None = None) -> int:
-    return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers, objective, policy_path=policy_path))
+           objective: str | None = None, policy_path: str | Path | None = None,
+           endgame_turns: int = 0) -> int:
+    return best(evaluate(s, budget, rng, max_rollouts, target, solver, workers, objective,
+                         policy_path=policy_path, endgame_turns=endgame_turns))
