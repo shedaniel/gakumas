@@ -719,8 +719,9 @@ def test_search_distill_policy_wiring_cache_and_determinism(monkeypatch):
                                    workers=1, policy_path="none") == []
 
 
-def test_logic_impression_bypasses_distill_in_live_battle_search(monkeypatch):
-    """Wave 37A: Logic 好印象 bypasses q_v2.npz in live battle search while Logic やる気 keeps q_v2.npz."""
+def test_logic_decks_bypass_distill_in_live_battle_search(monkeypatch):
+    """Wave 42A: All Logic (ロジック) decks (both 好印象 and やる気) bypass q_v2.npz in live battle search,
+    while センス / アノマリー and explicit GK_DISTILL_PLANS overrides still load q_v2.npz."""
     _needs_rust()
     monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
     monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
@@ -751,16 +752,7 @@ def test_logic_impression_bypasses_distill_in_live_battle_search(monkeypatch):
     p_imp_none = search.playout(s_imp.copy(), rng=random.Random(23), policy_path="none")
     assert p_imp_default == p_imp_none
 
-    # Explicit GK_DISTILL_PLANS=all still overrides the Logic Impression bypass
-    monkeypatch.setenv("GK_DISTILL_PLANS", "all")
-    st_imp_forced = search.evaluate(s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
-    st_imp_explicit = search.evaluate(
-        s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path=policy_path
-    )
-    assert st_imp_forced == st_imp_explicit
-    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
-
-    # 2. Logic やる気 (Motivation) deck: should_use_heuristic() is False -> default matches explicit q_v2.npz
+    # 2. Logic やる気 (Motivation) deck: should_use_heuristic() is True (Wave 42A) -> default matches policy_path="none"
     mot_deck = [
         "笑顔の基本", "笑顔の基本", "セリフの基本", "ファンサの基本", "目線の基本",
         "イメトレ+", "元気な挨拶+", "ハートの合図+",
@@ -769,10 +761,50 @@ def test_logic_impression_bypasses_distill_in_live_battle_search(monkeypatch):
     assert search.plan_of(s_mot) == "ロジック"
     exam_mot = _rust.state_to_exam(s_mot, seed=0)
     assert exam_mot.logic_specialty() == "motivation"
-    assert exam_mot.should_use_heuristic() is False
+    assert exam_mot.should_use_heuristic() is True
 
     st_mot_default = search.evaluate(s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
-    st_mot_explicit = search.evaluate(
-        s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path=policy_path
+    st_mot_none = search.evaluate(
+        s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path="none"
     )
-    assert st_mot_default == st_mot_explicit
+    assert st_mot_default == st_mot_none
+
+    p_mot_default = search.playout(s_mot.copy(), rng=random.Random(23))
+    p_mot_none = search.playout(s_mot.copy(), rng=random.Random(23), policy_path="none")
+    assert p_mot_default == p_mot_none
+
+    # 3. Explicit GK_DISTILL_PLANS=ロジック / all still overrides the Logic bypass for both specialties
+    for env_val in ("ロジック", "all"):
+        monkeypatch.setenv("GK_DISTILL_PLANS", env_val)
+        st_imp_forced = search.evaluate(s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
+        st_imp_explicit = search.evaluate(
+            s_imp.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path=policy_path
+        )
+        assert st_imp_forced == st_imp_explicit
+
+        st_mot_forced = search.evaluate(s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1)
+        st_mot_explicit = search.evaluate(
+            s_mot.copy(), max_rollouts=48, rng=random.Random(19), workers=1, policy_path=policy_path
+        )
+        assert st_mot_forced == st_mot_explicit
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
+
+    # 4. センス and アノマリー retain q_v2.npz (should_use_heuristic() is False)
+    sense_deck = [
+        "表情の基本", "リアクションの基本", "ステージングの基本", "振る舞いの基本",
+        "アピールの基本", "ポーズの基本", "ファンサ", "軽い足取り", "魅惑の視線", "国民的アイドル",
+    ]
+    s_sense = sim.new_state([lib[n] for n in sense_deck], [3.0] * 6, 30, random.Random(0), lib=lib)
+    assert search.plan_of(s_sense) == "センス"
+    assert _rust.state_to_exam(s_sense, seed=0).should_use_heuristic() is False
+    assert search.evaluate(s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1) == search.evaluate(
+        s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1, policy_path=policy_path
+    )
+
+    anom_cards = [c for c in lib.values() if c.plan == "アノマリー" and not c.unique][:6]
+    s_anom = sim.new_state(anom_cards, [3.0] * 6, 30, random.Random(0), lib=lib)
+    assert search.plan_of(s_anom) == "アノマリー"
+    assert _rust.state_to_exam(s_anom, seed=0).should_use_heuristic() is False
+    assert search.evaluate(s_anom.copy(), max_rollouts=32, rng=random.Random(19), workers=1) == search.evaluate(
+        s_anom.copy(), max_rollouts=32, rng=random.Random(19), workers=1, policy_path=policy_path
+    )

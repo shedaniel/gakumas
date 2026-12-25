@@ -397,7 +397,7 @@ fn select_logic_mature_proxies_for_deck_avoids_finisher_saturation() {
 }
 
 #[test]
-fn should_use_heuristic_for_deck_targets_only_logic_impression() {
+fn should_use_heuristic_for_deck_targets_all_logic_decks() {
     let lib = load_cards(rules_dir()).expect("load cards");
     let custom = BTreeMap::new();
 
@@ -411,13 +411,13 @@ fn should_use_heuristic_for_deck_targets_only_logic_impression() {
         &lib,
         &custom
     ));
-    assert!(!should_use_heuristic_for_deck(
+    assert!(should_use_heuristic_for_deck(
         Some("ロジック"),
         &mot_deck,
         &lib,
         &custom
     ));
-    assert!(!should_use_heuristic_for_deck(
+    assert!(should_use_heuristic_for_deck(
         Some("ロジック"),
         &basic_deck,
         &lib,
@@ -431,6 +431,12 @@ fn should_use_heuristic_for_deck_targets_only_logic_impression() {
     ));
     assert!(!should_use_heuristic_for_deck(
         Some("アノマリー"),
+        &imp_deck,
+        &lib,
+        &custom
+    ));
+    assert!(!should_use_heuristic_for_deck(
+        None,
         &imp_deck,
         &lib,
         &custom

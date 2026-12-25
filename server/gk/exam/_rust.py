@@ -252,8 +252,9 @@ def policy_for_plan(
 
     - `budget is None` (greedy rollouts / `rollout_deck` / fixed `max_rollouts`) or `budget >= 0.5`:
       uses `default_policy_path()` for all 3 plans (`アノマリー`, `センス`, `ロジック`, or `plan=None`),
-      except when `prefer_heuristic=True` (e.g. Logic `好印象` decks classified by Rust
-      `should_use_heuristic_for_state`, where heuristic playouts match/beat `q_v2.npz` faster).
+      except when `prefer_heuristic=True` (e.g. Logic `ロジック` decks classified by Rust
+      `should_use_heuristic_for_state`, where heuristic playouts match/beat `q_v2.npz` faster across
+      both `好印象` and `やる気`).
     - `budget < 0.5` (tight timed battle search): hybrid mode (`アノマリー` + `センス` use `q_v2`,
       `ロジック` falls back to heuristic where faster rollouts win under tight wall-clock).
     - `GK_DISTILL_PLANS` overrides both `prefer_heuristic` and the timed-search plan set

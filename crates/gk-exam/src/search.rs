@@ -459,13 +459,13 @@ pub fn infer_logic_specialty_for_state(s: &State) -> LogicSpecialty {
     classify_logic_specialty_signals(imp_signal, mot_signal)
 }
 
-/// Return `true` when `s` is a Logic Impression (`好印象`) battle, where `weights_for(s)`
-/// (schedule- and finisher-aware heuristic playout) matches or outperforms `q_v2.npz`
-/// (which underplays `%好印象` finishers) while avoiding neural inference overhead.
-// POLICY[BATTLE-12] Bypass distilled policy for Logic Impression decks in live battle search.
+/// Return `true` when `s` is a Logic (`ロジック`) battle (both `好印象` and `やる気`, plus `Mixed`),
+/// where `weights_for(s)` (schedule- and finisher-aware heuristic playout) matches or outperforms
+/// `q_v2.npz` (Wave 18D/37A on `好印象` and Wave 41A 50-run CRN on `やる気`) while avoiding neural
+/// inference overhead.
+// POLICY[BATTLE-12] Bypass distilled policy for all Logic decks in live battle search.
 pub fn should_use_heuristic_for_state(s: &State) -> bool {
     plan_of(s) == "ロジック"
-        && infer_logic_specialty_for_state(s) == LogicSpecialty::Impression
 }
 
 /// Deck- and schedule-derived mechanic profile computed once per battle/search in `weights_for`.
@@ -8059,7 +8059,7 @@ mod intra_turn_unit_tests {
     }
 
     #[test]
-    fn should_use_heuristic_for_state_targets_only_logic_impression() {
+    fn should_use_heuristic_for_state_targets_all_logic_decks() {
         let cards = load_cards(&rules_dir()).expect("load cards");
         let mut rng = Rng::seed_from_u64(42);
 
@@ -8087,7 +8087,7 @@ mod intra_turn_unit_tests {
         );
         assert!(should_use_heuristic_for_state(&imp_state));
 
-        // Logic Motivation (やる気) deck -> false
+        // Logic Motivation (やる気) deck -> true (Wave 42A)
         let mot_state = mk(
             &[
                 "笑顔の基本",
@@ -8103,17 +8103,18 @@ mod intra_turn_unit_tests {
             infer_logic_specialty_for_state(&mot_state),
             LogicSpecialty::Motivation
         );
-        assert!(!should_use_heuristic_for_state(&mot_state));
+        assert!(should_use_heuristic_for_state(&mot_state));
 
-        // Logic basic-only (Mixed) deck -> false
+        // Logic basic-only (Mixed) deck -> true (Wave 42A)
         let mixed_state = mk(&["笑顔の基本", "セリフの基本", "ファンサの基本"], &mut rng);
+        assert_eq!(plan_of(&mixed_state), "ロジック");
         assert_eq!(
             infer_logic_specialty_for_state(&mixed_state),
             LogicSpecialty::Mixed
         );
-        assert!(!should_use_heuristic_for_state(&mixed_state));
+        assert!(should_use_heuristic_for_state(&mixed_state));
 
-        // Logic Motivation per_used Genki signature (おっきなおにぎり) -> Motivation
+        // Logic Motivation per_used Genki signature (おっきなおにぎり) -> Motivation, true
         let riceball_state = mk(
             &[
                 "笑顔の基本",
@@ -8128,9 +8129,9 @@ mod intra_turn_unit_tests {
             infer_logic_specialty_for_state(&riceball_state),
             LogicSpecialty::Motivation
         );
-        assert!(!should_use_heuristic_for_state(&riceball_state));
+        assert!(should_use_heuristic_for_state(&riceball_state));
 
-        // Logic Impression card with per_used Genki + Impression (つかみ取った未来) -> Impression
+        // Logic Impression card with per_used Genki + Impression (つかみ取った未来) -> Impression, true
         let starmine_state = mk(
             &["笑顔の基本", "セリフの基本", "つかみ取った未来"],
             &mut rng,
@@ -8154,5 +8155,16 @@ mod intra_turn_unit_tests {
         );
         assert_eq!(plan_of(&sense_state), "センス");
         assert!(!should_use_heuristic_for_state(&sense_state));
+
+        // Anomaly deck -> false
+        let anomaly_cards: Vec<Card> = cards
+            .values()
+            .filter(|c| c.plan == "アノマリー" && !c.unique)
+            .take(5)
+            .cloned()
+            .collect();
+        let anomaly_state = new_state(&anomaly_cards, &[3.0; 6], 30, &mut rng, None, Some(&cards), true);
+        assert_eq!(plan_of(&anomaly_state), "アノマリー");
+        assert!(!should_use_heuristic_for_state(&anomaly_state));
     }
 }

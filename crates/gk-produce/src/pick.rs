@@ -690,9 +690,7 @@ pub(crate) fn rollout_resolved_decks_coupled(
     };
 
     let plan = infer_plan(norm, &[], cards);
-    let model = if plan == Some("ロジック")
-        && infer_logic_specialty_for_stage(norm, cards) == LogicSpecialty::Impression
-    {
+    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
         None
     } else {
         model
@@ -1168,9 +1166,7 @@ fn rollout_drinks_coupled(
     };
 
     let plan = infer_plan(norm, &[], cards);
-    let model = if plan == Some("ロジック")
-        && infer_logic_specialty_for_stage(norm, cards) == LogicSpecialty::Impression
-    {
+    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
         None
     } else {
         model
@@ -1383,18 +1379,17 @@ pub fn infer_logic_specialty_for_stage(
     }
 }
 
-/// Return `true` when `deck` is a Logic Impression (`好印象`) deck, where `gk_exam::weights_for`
-/// (schedule- and finisher-aware heuristic playout) outperforms `q_v2.npz` (which underplays `%好印象`
-/// finishers) while leaving Sense, Anomaly, and Logic Motivation (`やる気`) on `q_v2.npz`.
+/// Return `true` when `plan` is Logic (`ロジック`, covering both `好印象` and `やる気` plus `Mixed`),
+/// where `gk_exam::weights_for` (schedule- and finisher-aware heuristic playout) outperforms `q_v2.npz`
+/// (Wave 18D + Wave 41A 50-run CRN evidence) while leaving Sense and Anomaly on `q_v2.npz`.
 // POLICY[PICK-03] See docs/decision-policy.md.
 pub fn should_use_heuristic_for_deck(
     plan: Option<&str>,
-    deck: &[String],
-    cards: &BTreeMap<String, Card>,
-    custom_cards: &BTreeMap<String, Card>,
+    _deck: &[String],
+    _cards: &BTreeMap<String, Card>,
+    _custom_cards: &BTreeMap<String, Card>,
 ) -> bool {
     plan == Some("ロジック")
-        && infer_logic_specialty_from_deck(deck, cards, custom_cards) == LogicSpecialty::Impression
 }
 
 /// Count specialty-matched finisher cards (`%好印象` for Impression, `%元気`/`%やる気` for Motivation)

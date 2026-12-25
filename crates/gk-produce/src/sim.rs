@@ -3342,20 +3342,12 @@ impl<'a> SimState<'a> {
                         .max(1),
                 }
             };
-            let battle_model = if self.info.plan == "ロジック" && {
-                let spec = crate::pick::infer_logic_specialty_from_deck(
-                    &self.deck,
-                    &self.env.cards,
-                    &BTreeMap::new(),
-                );
-                let resolved = if spec != crate::pick::LogicSpecialty::Mixed {
-                    spec
-                } else {
-                    crate::pick::logic_specialty_from_idol_info(&self.info)
-                        .unwrap_or(crate::pick::LogicSpecialty::Mixed)
-                };
-                resolved == crate::pick::LogicSpecialty::Impression
-            } {
+            let battle_model = if crate::pick::should_use_heuristic_for_deck(
+                Some(self.info.plan.as_str()),
+                &self.deck,
+                &self.env.cards,
+                &BTreeMap::new(),
+            ) {
                 None
             } else {
                 self.model
