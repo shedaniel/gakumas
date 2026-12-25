@@ -1,6 +1,7 @@
 """Exact P-point confirmation for a controller-selected training enhancement."""
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 
@@ -153,32 +154,8 @@ def _measured_cost(view, state, step, frame):
 
 
 def _fold_blurred_hud_digits(text: str) -> int | None:
-    """Fold classic single-character digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`)
-    for a blurred top-HUD P-balance token. Rejects single-character pure letters
-    (e.g. `"P"`, `"S"`, `"M"`) and multi-character leading zeros (e.g. `"OO"`, `"O5"`),
-    while allowing 2+ char blurred numbers such as `"SO"` → `50`. Mirrors Rust
-    `training_receipt::fold_blurred_hud_digits`."""
-    if not text or not text.isascii() or (len(text) < 2 and not any("0" <= c <= "9" for c in text)):
-        return None
-    out = []
-    for c in text:
-        if "0" <= c <= "9":
-            out.append(c)
-        elif c == "S":
-            out.append("5")
-        elif c == "O":
-            out.append("0")
-        elif c in ("I", "l"):
-            out.append("1")
-        elif c == "B":
-            out.append("8")
-        else:
-            return None
-    joined = "".join(out)
-    if len(joined) >= 2 and joined.startswith("0"):
-        return None
-    val = int(joined)
-    return val if val >= 0 else None
+    """Fold classic digit OCR confusables (`S→5`, `O→0`, `I/l→1`, `B→8`) via Rust."""
+    return _rust.load().training_fold_blurred_hud_digits(text or "")
 
 
 def _hud_balance_matches(el: El, expected: int) -> bool:
@@ -569,63 +546,19 @@ def receipt_lines(view):
 
 def provable_option(entry, prev_counts, step_or_next):
     """True when a 1-step training transition satisfies Rust guard_check_training."""
-    if not entry or entry.get("upgrade") != 1 or not entry.get("id"):
+    if not isinstance(entry, dict) or not entry:
         return False
-    opts = entry.get("options") or ()
     next_picks = list(step_or_next["next_picks"]) if isinstance(step_or_next, dict) else list(step_or_next)
-    if len(prev_counts) != len(opts) or len(next_picks) != len(opts):
+    prev_list = list(prev_counts)
+    if any(type(v) is not int or v < 0 for v in (*prev_list, *next_picks)):
         return False
-    diffs = [i for i, (a, b) in enumerate(zip(prev_counts, next_picks)) if b != a]
-    if len(diffs) != 1:
-        return False
-    index = diffs[0]
-    level = prev_counts[index]
-    if next_picks[index] != level + 1:
-        return False
-    opt = opts[index]
-    if sum(1 for o in opts if o.get("label") == opt.get("label")) != 1:
-        return False
-    points = opt.get("points") or ()
-    grow = opt.get("grow") or ()
-    if not opt.get("label") or level >= len(points) or level >= len(grow) or not grow[level]:
-        return False
-    cost = points[level]
-    if type(cost) is not int or cost <= 0:
-        return False
-    total = sum(next_picks)
-    if total == 0 or total > entry["max"]:
-        return False
-    variants = entry.get("variants") or ()
-    prev_var = next((v for v in variants if list(v.get("picks") or ()) == list(prev_counts)), None)
-    if total > 1 and prev_var is None:
-        return False
-    next_vars = [v for v in variants if list(v.get("picks") or ()) == next_picks]
-    if len(next_vars) != 1:
-        return False
-    next_var = next_vars[0]
-    prev_lines = entry["lines"] if total == 1 else prev_var["lines"]
-    lines = next_var.get("lines") or ()
-    if (not lines or lines == prev_lines or lines == entry["lines"]
-            or any(not norm(str(s)) for s in lines)):
-        return False
-    if lines[:1] == ["好調消費0ターン"]:
-        if (not getattr(_rust.load(), "TRAINING_ZERO_TILE", False)
-                or len(lines) < 2
-                or prev_lines[:1] != ["好調消費1ターン"]
-                or lines[1:] != prev_lines[1:]
-                or list(next_var.get("cost") or ()) != ["ExamParameterBuff", 0]):
-            return False
-    for v in variants:
-        vp = list(v.get("picks") or ())
-        if vp != next_picks and v.get("lines") == lines:
-            if (vp[index] != next_picks[index]
-                    or sum(vp) == total
-                    or (v.get("stamina") == next_var.get("stamina")
-                        and v.get("force_stamina") == next_var.get("force_stamina")
-                        and v.get("cost") == next_var.get("cost")
-                        and v.get("flags") == next_var.get("flags"))):
-                return False
-    return True
+    mod = _rust.load()
+    return mod.training_provable_option(
+        json.dumps(entry, ensure_ascii=False),
+        prev_list,
+        next_picks,
+        bool(getattr(mod, "TRAINING_ZERO_TILE", False)),
+    )
 
 
 def provable_step(name, state, step):
@@ -680,62 +613,12 @@ def cancel_control(view, state, option, frame=None):
 
 
 def _balance_row(view, title, execute):
-    """Locate the `(from_el, to_el, row_top, row_cy)` balance transition row.
-
-    Uses the sole `→` element when present. When OCR drops the thin `→` arrow,
-    accepts two horizontally adjacent same-row numeric buttons (`from_el` left
-    of `to_el`, same `y` and `h` within `0.02`, gap within `[-0.02, 0.02]`)
-    strictly between `title` and `execute` with no extra numeric elements on
-    that row.
-    """
-    arrows = [e for e in view.elements if norm(e.text) == "→"]
-    if len(arrows) > 1:
+    """Locate the `(from_el, to_el, row_top, row_cy)` balance transition row via Rust."""
+    hit = _rust.load().training_find_balance_row(view, title.centre[1], execute.centre[1])
+    if hit is None:
         return None
-    if len(arrows) == 1:
-        arrow = arrows[0]
-        if not title.centre[1] < arrow.centre[1] < execute.centre[1]:
-            return None
-        amounts = sorted(
-            (e for e in view.elements if norm(e.text).isdigit()
-             and abs(e.centre[1] - arrow.centre[1]) < arrow.box[3] / 2),
-            key=lambda e: e.centre[0],
-        )
-        if len(amounts) != 2 or not amounts[0].centre[0] < arrow.centre[0] < amounts[1].centre[0]:
-            return None
-        return amounts[0], amounts[1], arrow.box[1], arrow.centre[1]
-    cands = sorted(
-        (
-            e for e in view.elements
-            if e.kind == "button"
-            and norm(e.text).isdigit()
-            and title.centre[1] < e.centre[1] < execute.centre[1]
-        ),
-        key=lambda e: e.centre[0],
-    )
-    if len(cands) != 2:
-        return None
-    from_el, to_el = cands
-    bx, by, bw, bh = from_el.box
-    ax, ay, _, ah = to_el.box
-    gap = ax - (bx + bw)
-    if not (
-        bx < ax
-        and from_el.centre[0] < to_el.centre[0]
-        and abs(by - ay) <= 0.02
-        and abs(bh - ah) <= 0.02
-        and abs(from_el.centre[1] - to_el.centre[1]) <= 0.02
-        and -0.02 <= gap <= 0.02
-    ):
-        return None
-    row_cy = (from_el.centre[1] + to_el.centre[1]) / 2
-    row_h = max(bh, ah)
-    row_nums = [
-        e for e in view.elements
-        if norm(e.text).isdigit() and abs(e.centre[1] - row_cy) < row_h / 2
-    ]
-    if len(row_nums) != 2:
-        return None
-    return from_el, to_el, min(by, ay), row_cy
+    from_idx, to_idx, row_top, row_cy = hit
+    return view.elements[from_idx], view.elements[to_idx], row_top, row_cy
 
 
 def verify(view, state, option, frame):
@@ -1282,34 +1165,10 @@ SUCCESS_SUFFIX = "をカスタマイズしました"
 def _success_lines(view):
     from dataclasses import replace
 
-    hits = [e for e in view.elements if norm(e.text).endswith(SUCCESS_SUFFIX) and norm(e.text) != SUCCESS_SUFFIX]
-    if hits:
-        return hits
-    texts = sorted(
-        (e for e in view.elements if e.kind == "text" and norm(e.text)),
-        key=lambda e: (e.centre[1], e.centre[0]),
-    )
-    out = []
-    for i, b in enumerate(texts):
-        tb = norm(b.text)
-        if not SUCCESS_SUFFIX.endswith(tb):
-            continue
-        b_left, b_right = b.box[0], b.box[0] + b.box[2]
-        for a in reversed(texts[:i]):
-            dy = b.centre[1] - a.centre[1]
-            line_h = max(a.box[3], b.box[3])
-            if line_h <= 0 or not (0 < dy <= line_h * 2.5):
-                continue
-            a_left, a_right = a.box[0], a.box[0] + a.box[2]
-            if min(a_right, b_right) < max(a_left, b_left):
-                continue
-            joined = norm(a.text) + tb
-            if joined.endswith(SUCCESS_SUFFIX) and joined != SUCCESS_SUFFIX:
-                out.append(replace(a, text=joined))
-                break
-    if out:
-        return out
-    return [e for e in view.elements if norm(e.text) == SUCCESS_SUFFIX]
+    return [
+        replace(view.elements[idx], text=joined) if joined is not None else view.elements[idx]
+        for idx, joined in _rust.load().training_success_matches(view)
+    ]
 
 
 def success(view):

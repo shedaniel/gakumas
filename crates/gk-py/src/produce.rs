@@ -17,9 +17,13 @@ use gk_produce_ui::{
     DangerReport, GuardAuditEntry, GuardDecision, GuardPolicy, InspectOptions, ProduceGuard,
     SceneItem, ScreenCatalog, check_card_reroll_tap, check_tap, classify_danger,
     extract_bottom_bar_drinks as rs_extract_bottom_bar_drinks,
+    extract_training_success_matches as rs_extract_training_success_matches,
+    find_balance_row as rs_find_balance_row,
     find_consult_exit as rs_find_consult_exit,
     find_supply_gift_target as rs_find_supply_gift_target,
+    fold_blurred_hud_digits as rs_fold_blurred_hud_digits,
     inspect_produce_screen as rs_inspect_produce_screen,
+    is_provable_transition as rs_is_provable_transition,
     parse_battle_hud as rs_parse_battle_hud, parse_card_offers as rs_parse_card_offers,
     parse_consult_shop as rs_parse_consult_shop, parse_deck_picker as rs_parse_deck_picker,
     parse_drink_offers as rs_parse_drink_offers, parse_event_choices as rs_parse_event_choices,
@@ -2029,6 +2033,43 @@ pub fn find_supply_gift_target<'py>(
 #[pyfunction]
 pub fn score_overflow_row_text(text: &str) -> f64 {
     rs_score_overflow_row_text(text)
+}
+
+#[pyfunction]
+pub fn training_fold_blurred_hud_digits(text: &str) -> Option<i32> {
+    rs_fold_blurred_hud_digits(text)
+}
+
+#[pyfunction]
+#[pyo3(signature = (entry_json, prev_counts, next_picks, allow_zero_tile=true))]
+pub fn training_provable_option(
+    entry_json: &str,
+    prev_counts: Vec<usize>,
+    next_picks: Vec<usize>,
+    allow_zero_tile: bool,
+) -> bool {
+    let Ok(entry) = serde_json::from_str::<gk_produce::sim::CustomCardEntry>(entry_json) else {
+        return false;
+    };
+    rs_is_provable_transition(&entry, &prev_counts, &next_picks, allow_zero_tile)
+}
+
+#[pyfunction]
+pub fn training_find_balance_row(
+    items: &Bound<'_, PyAny>,
+    title_cy: f64,
+    execute_cy: f64,
+) -> PyResult<Option<(usize, usize, f64, f64)>> {
+    let scene = py_any_to_scene(items)?;
+    Ok(rs_find_balance_row(&scene, title_cy, execute_cy))
+}
+
+#[pyfunction]
+pub fn training_success_matches(
+    items: &Bound<'_, PyAny>,
+) -> PyResult<Vec<(usize, Option<String>)>> {
+    let scene = py_any_to_scene(items)?;
+    Ok(rs_extract_training_success_matches(&scene))
 }
 
 // ───────────────────────────── PyMasterResolver ─────────────────────────────

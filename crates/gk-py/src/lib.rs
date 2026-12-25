@@ -45,7 +45,8 @@ use produce::{
     produce_fallback_stat_mults, produce_marginal_hp_eval, produce_rank_cards,
     produce_rank_customs, produce_rank_deletes, produce_weekly_forecast, produce_terminal, produce_shop_forecast, produce_drink_reserve, produce_rank_drinks, produce_rank_event_choices,
     produce_rank_upgrades, produce_recommend_week, produce_score_event_choice,
-    score_overflow_row_text,
+    score_overflow_row_text, training_find_balance_row, training_fold_blurred_hud_digits,
+    training_provable_option, training_success_matches,
 };
 
 // ───────────────────────────── helpers ─────────────────────────────
@@ -3996,6 +3997,10 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(find_consult_exit, m)?)?;
     m.add_function(wrap_pyfunction!(find_supply_gift_target, m)?)?;
     m.add_function(wrap_pyfunction!(score_overflow_row_text, m)?)?;
+    m.add_function(wrap_pyfunction!(training_fold_blurred_hud_digits, m)?)?;
+    m.add_function(wrap_pyfunction!(training_provable_option, m)?)?;
+    m.add_function(wrap_pyfunction!(training_find_balance_row, m)?)?;
+    m.add_function(wrap_pyfunction!(training_success_matches, m)?)?;
     m.add_function(wrap_pyfunction!(rust_strip_icon_glyphs, m)?)?;
     m.add_function(wrap_pyfunction!(rust_fold_dakuten, m)?)?;
     m.add_function(wrap_pyfunction!(rust_collapse_double_plus, m)?)?;

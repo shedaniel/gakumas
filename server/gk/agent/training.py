@@ -11,6 +11,7 @@ import numpy as np
 
 from gk.agent import ocr_norm
 from gk.agent.scene import El, View, norm
+from gk.exam import _rust
 
 _RANK_CACHE: dict[tuple, tuple[str | None, float | None, list[dict], dict | None]] = {}
 _RANK_CACHE_MAX = 64
@@ -263,7 +264,7 @@ def tile_evidence(frame: np.ndarray, tile: El) -> tuple[bool, bool] | None:
 
 def option_label(text: str) -> str:
     """Drop the price and P-coin glyph. Keep the effect, sign and any explicit level."""
-    return re.sub(r"(?:ポイント)?\d+$", "", ocr_norm.strip_icon_glyphs(text), flags=re.I)
+    return _rust.load().rust_tokubetsu_option_label(text or "")
 
 
 def _strip_trailing_sign(text: str) -> str:
@@ -583,59 +584,7 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
     """Group preview text elements into top-to-bottom visual rows, sorted left-to-right."""
     if not elements:
         return []
-    heights = sorted(e.box[3] for e in elements)
-    typ_h = heights[(len(heights) - 1) // 2]
-    normal = [e for e in elements if e.box[3] <= 1.6 * typ_h]
-    tall = [e for e in elements if e.box[3] > 1.6 * typ_h]
-    if not normal:
-        normal, tall = elements, []
-
-    def _x_overlaps(row: list[El], el: El) -> bool:
-        ex0, ex1 = el.box[0], el.box[0] + el.box[2]
-        return any(
-            min(p.box[0] + p.box[2], ex1) - max(p.box[0], ex0) > 0.15 * min(p.box[2], el.box[2])
-            for p in row
-        )
-
-    rows: list[list[El]] = []
-    for e in sorted(normal, key=lambda x: (x.centre[1], x.centre[0])):
-        if (
-            not rows
-            or abs(e.centre[1] - rows[-1][0].centre[1]) > max(rows[-1][0].box[3], e.box[3]) / 2
-            or _x_overlaps(rows[-1], e)
-        ):
-            rows.append([])
-        rows[-1].append(e)
-
-    normal_rows = list(rows)
-    effective_cy: dict[int, float] = {id(e): e.centre[1] for e in elements}
-
-    for el in sorted(tall, key=lambda x: (x.centre[1], x.centre[0])):
-        etop, ebot, ecy = el.box[1], el.box[1] + el.box[3], el.centre[1]
-        best_idx: int | None = None
-        best_score: tuple[float, float] | None = None
-        for idx, row in enumerate(rows):
-            if _x_overlaps(row, el):
-                continue
-            rtop = min(p.box[1] for p in row)
-            rbot = max(p.box[1] + p.box[3] for p in row)
-            v_ov = min(ebot, rbot) - max(etop, rtop)
-            if v_ov <= 0:
-                continue
-            rcy = sum(p.centre[1] for p in row) / len(row)
-            align_err = min(abs(ebot - rbot), abs(etop - rtop), abs(ecy - rcy))
-            score = (v_ov / max(rbot - rtop, 1e-6), -align_err)
-            if best_score is None or score > best_score:
-                best_idx, best_score = idx, score
-        if best_idx is not None:
-            rows[best_idx].append(el)
-        else:
-            trimmed = trim_tall_icon_box(el, normal_rows, typ_h)
-            effective_cy[id(el)] = trimmed[1] + trimmed[3] / 2
-            rows.append([el])
-
-    rows.sort(key=lambda r: sorted(effective_cy[id(p)] for p in r)[len(r) // 2])
-    return [sorted(row, key=lambda e: e.centre[0]) for row in rows]
+    return [[elements[i] for i in row] for row in _rust.load().rust_group_preview_rows(elements)]
 
 
 _PREVIEW_TEXT_RE = re.compile(r"[0-9A-Za-z+\-−%\u3040-\u30ff\u4e00-\u9fff]")

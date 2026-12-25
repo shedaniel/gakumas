@@ -7,7 +7,7 @@ use crate::guard::{ElementInput, SceneItem, norm_guard_text as norm};
 use crate::ocr_norm::{
     collapse_double_plus, fold_jp_ocr, is_jp_char, norm_ocr, strip_icon_glyphs,
 };
-use gk_produce::sim::CustomCatalog;
+use gk_produce::sim::{CustomCardEntry, CustomCatalog};
 use serde::Deserialize;
 
 /// Suffix of the `特別指導` customization completion popup message.
@@ -177,7 +177,7 @@ fn is_tile_multiplier_suffix(s: &str) -> bool {
 /// for a blurred top-HUD P-balance token. Rejects single-character pure letters
 /// (e.g. `"P"`, `"S"`, `"M"`) and multi-character leading zeros (e.g. `"OO"`, `"O5"`),
 /// while allowing 2+ char blurred numbers such as `"SO"` → `50`.
-fn fold_blurred_hud_digits(s: &str) -> Option<i32> {
+pub fn fold_blurred_hud_digits(s: &str) -> Option<i32> {
     if s.is_empty()
         || !s.is_ascii()
         || (s.len() < 2 && !s.bytes().any(|b| b.is_ascii_digit()))
@@ -1290,36 +1290,236 @@ pub fn group_preview_rows(boxes: &[ElementInput]) -> Vec<Vec<usize>> {
     rows
 }
 
-/// Extract single-line or vertically wrapped `…をカスタマイズしました` completion messages
-/// using suffix-anchored adjacent-line geometry without hardcoded vertical bands.
+/// True when a 1-step training transition on `entry` (`prev_counts` -> `next_picks`)
+/// satisfies the typed `guard_check_training` provability contract.
+///
+/// Mirrors `server/gk/agent/training_debit.py:provable_option`.
+pub fn is_provable_transition(
+    entry: &CustomCardEntry,
+    prev_counts: &[usize],
+    next_picks: &[usize],
+    allow_zero_tile: bool,
+) -> bool {
+    if entry.upgrade != 1 || entry.id.is_empty() {
+        return false;
+    }
+    let opts = &entry.options;
+    if prev_counts.len() != opts.len() || next_picks.len() != opts.len() {
+        return false;
+    }
+    let mut diff_index: Option<usize> = None;
+    for (i, (&prev, &next)) in prev_counts.iter().zip(next_picks.iter()).enumerate() {
+        if next != prev {
+            if diff_index.is_some() || prev.checked_add(1) != Some(next) {
+                return false;
+            }
+            diff_index = Some(i);
+        }
+    }
+    let Some(index) = diff_index else {
+        return false;
+    };
+    let level = prev_counts[index];
+    let opt = &opts[index];
+    if opt.label.is_empty()
+        || opts.iter().filter(|o| o.label == opt.label).count() != 1
+        || !opt.points.get(level).is_some_and(|&cost| cost > 0)
+        || !opt.grow.get(level).is_some_and(|g| !g.is_empty())
+    {
+        return false;
+    }
+    let Some(total) = next_picks
+        .iter()
+        .try_fold(0usize, |acc, &v| acc.checked_add(v))
+    else {
+        return false;
+    };
+    if total == 0 || total > entry.max {
+        return false;
+    }
+    let prev_var = entry.variants.iter().find(|v| v.picks == prev_counts);
+    if total > 1 && prev_var.is_none() {
+        return false;
+    }
+    let mut next_vars = entry.variants.iter().filter(|v| v.picks == next_picks);
+    let Some(next_var) = next_vars.next() else {
+        return false;
+    };
+    if next_vars.next().is_some() {
+        return false;
+    }
+    let prev_lines = if total == 1 {
+        &entry.lines
+    } else {
+        &prev_var.unwrap().lines
+    };
+    let lines = &next_var.lines;
+    if lines.is_empty()
+        || lines == prev_lines
+        || lines == &entry.lines
+        || lines.iter().any(|s| norm(s).is_empty())
+    {
+        return false;
+    }
+    if lines.first().map(String::as_str) == Some("好調消費0ターン")
+        && (!allow_zero_tile
+            || lines.len() < 2
+            || prev_lines.first().map(String::as_str) != Some("好調消費1ターン")
+            || lines[1..] != prev_lines[1..]
+            || !matches!(&next_var.cost, Some((res, 0)) if res == "ExamParameterBuff"))
+    {
+        return false;
+    }
+    !entry.variants.iter().any(|v| {
+        v.picks != next_picks
+            && &v.lines == lines
+            && (v.picks.get(index) != Some(&next_picks[index])
+                || v.picks.iter().sum::<usize>() == total
+                || (v.stamina == next_var.stamina
+                    && v.force_stamina == next_var.force_stamina
+                    && v.cost == next_var.cost
+                    && v.flags == next_var.flags))
+    })
+}
+
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Locate the `(from_idx, to_idx, row_top, row_cy)` balance transition row between
+/// `title_cy` and `execute_cy`.
+///
+/// Uses the sole `→` element when present. When OCR drops the thin `→` arrow,
+/// accepts two horizontally adjacent same-row numeric buttons (`from` left of `to`,
+/// same `y` and `h` within `0.02`, gap within `[-0.02, 0.02]`) strictly between
+/// `title_cy` and `execute_cy` with no extra numeric elements on that row.
+///
+/// Mirrors `server/gk/agent/training_debit.py:_balance_row`.
+pub fn find_balance_row(
+    elements: &[ElementInput],
+    title_cy: f64,
+    execute_cy: f64,
+) -> Option<(usize, usize, f64, f64)> {
+    let mut arrow_hit: Option<&ElementInput> = None;
+    for el in elements {
+        if norm(&el.text) == "→" {
+            if arrow_hit.is_some() {
+                return None;
+            }
+            arrow_hit = Some(el);
+        }
+    }
+    if let Some(arrow) = arrow_hit {
+        let [acx, acy] = arrow.centre();
+        if !(title_cy < acy && acy < execute_cy) {
+            return None;
+        }
+        let half_h = f64::from(arrow.box_or_default()[3]) / 2.0;
+        let mut amounts: Vec<(usize, &ElementInput)> = elements
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let t = norm(&e.text);
+                is_ascii_digits(&t) && (e.centre()[1] - acy).abs() < half_h
+            })
+            .collect();
+        amounts.sort_by(|(_, a), (_, b)| a.centre()[0].total_cmp(&b.centre()[0]));
+        if amounts.len() != 2
+            || !(amounts[0].1.centre()[0] < acx && acx < amounts[1].1.centre()[0])
+        {
+            return None;
+        }
+        return Some((
+            amounts[0].0,
+            amounts[1].0,
+            f64::from(arrow.box_or_default()[1]),
+            acy,
+        ));
+    }
+
+    let mut cands: Vec<(usize, &ElementInput)> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            if e.kind != "button" {
+                return false;
+            }
+            let cy = e.centre()[1];
+            let t = norm(&e.text);
+            is_ascii_digits(&t) && title_cy < cy && cy < execute_cy
+        })
+        .collect();
+    cands.sort_by(|(_, a), (_, b)| a.centre()[0].total_cmp(&b.centre()[0]));
+    if cands.len() != 2 {
+        return None;
+    }
+    let (from_idx, from_el) = cands[0];
+    let (to_idx, to_el) = cands[1];
+    let [bx, by, bw, bh] = from_el.box_or_default().map(f64::from);
+    let [ax, ay, _aw, ah] = to_el.box_or_default().map(f64::from);
+    let gap = ax - (bx + bw);
+    if !(bx < ax
+        && from_el.centre()[0] < to_el.centre()[0]
+        && (by - ay).abs() <= 0.02
+        && (bh - ah).abs() <= 0.02
+        && (from_el.centre()[1] - to_el.centre()[1]).abs() <= 0.02
+        && (-0.02..=0.02).contains(&gap))
+    {
+        return None;
+    }
+    let row_cy = (from_el.centre()[1] + to_el.centre()[1]) / 2.0;
+    let row_h = bh.max(ah);
+    let row_nums = elements
+        .iter()
+        .filter(|e| {
+            let t = norm(&e.text);
+            is_ascii_digits(&t) && (e.centre()[1] - row_cy).abs() < row_h / 2.0
+        })
+        .count();
+    if row_nums != 2 {
+        return None;
+    }
+    Some((from_idx, to_idx, by.min(ay), row_cy))
+}
+
+/// Extract single-line or vertically wrapped `…をカスタマイズしました` completion matches
+/// as `(element_index, optional_joined_text)` pairs, where `None` preserves the element's
+/// original text and `Some(joined)` supplies the concatenated wrapped line text.
 ///
 /// Mirrors `server/gk/agent/training_debit.py:_success_lines`.
-pub fn extract_training_success_lines(elements: &[ElementInput]) -> Vec<String> {
-    let single_hits: Vec<String> = elements
+pub fn extract_training_success_matches(
+    elements: &[ElementInput],
+) -> Vec<(usize, Option<String>)> {
+    let single_hits: Vec<(usize, Option<String>)> = elements
         .iter()
-        .map(|e| norm_ocr(&e.text))
-        .filter(|t| t.ends_with(TRAINING_SUCCESS_SUFFIX) && t != TRAINING_SUCCESS_SUFFIX)
+        .enumerate()
+        .filter_map(|(idx, e)| {
+            let t = norm_ocr(&e.text);
+            (t.ends_with(TRAINING_SUCCESS_SUFFIX) && t != TRAINING_SUCCESS_SUFFIX)
+                .then_some((idx, None))
+        })
         .collect();
     if !single_hits.is_empty() {
         return single_hits;
     }
 
-    let mut texts: Vec<(&ElementInput, String)> = elements
+    let mut texts: Vec<(usize, &ElementInput, String)> = elements
         .iter()
-        .filter(|e| e.kind == "text")
-        .filter_map(|e| {
+        .enumerate()
+        .filter(|(_, e)| e.kind == "text")
+        .filter_map(|(idx, e)| {
             let t = norm_ocr(&e.text);
-            (!t.is_empty()).then_some((e, t))
+            (!t.is_empty()).then_some((idx, e, t))
         })
         .collect();
-    texts.sort_by(|(a, _), (b, _)| {
+    texts.sort_by(|(_, a, _), (_, b, _)| {
         let [acx, acy] = a.centre();
         let [bcx, bcy] = b.centre();
         acy.total_cmp(&bcy).then_with(|| acx.total_cmp(&bcx))
     });
 
-    let mut out: Vec<String> = Vec::new();
-    for (i, (b, tb)) in texts.iter().enumerate() {
+    let mut out: Vec<(usize, Option<String>)> = Vec::new();
+    for (i, &(_, b, ref tb)) in texts.iter().enumerate() {
         if !TRAINING_SUCCESS_SUFFIX.ends_with(tb.as_str()) {
             continue;
         }
@@ -1327,7 +1527,7 @@ pub fn extract_training_success_lines(elements: &[ElementInput]) -> Vec<String> 
         let b_left = bx;
         let b_right = bx + bw;
         let b_cy = b.centre()[1];
-        for (a, ta) in texts[..i].iter().rev() {
+        for &(a_idx, a, ref ta) in texts[..i].iter().rev() {
             let [ax, _ay, aw, ah] = a.box_or_default().map(f64::from);
             let dy = b_cy - a.centre()[1];
             let line_h = ah.max(bh);
@@ -1341,7 +1541,7 @@ pub fn extract_training_success_lines(elements: &[ElementInput]) -> Vec<String> 
             }
             let joined = format!("{ta}{tb}");
             if joined.ends_with(TRAINING_SUCCESS_SUFFIX) && joined != TRAINING_SUCCESS_SUFFIX {
-                out.push(joined);
+                out.push((a_idx, Some(joined)));
                 break;
             }
         }
@@ -1352,8 +1552,21 @@ pub fn extract_training_success_lines(elements: &[ElementInput]) -> Vec<String> 
 
     elements
         .iter()
-        .map(|e| norm_ocr(&e.text))
-        .filter(|t| t == TRAINING_SUCCESS_SUFFIX)
+        .enumerate()
+        .filter_map(|(idx, e)| {
+            (norm_ocr(&e.text) == TRAINING_SUCCESS_SUFFIX).then_some((idx, None))
+        })
+        .collect()
+}
+
+/// Extract single-line or vertically wrapped `…をカスタマイズしました` completion messages
+/// using suffix-anchored adjacent-line geometry without hardcoded vertical bands.
+///
+/// Mirrors `server/gk/agent/training_debit.py:_success_lines`.
+pub fn extract_training_success_lines(elements: &[ElementInput]) -> Vec<String> {
+    extract_training_success_matches(elements)
+        .into_iter()
+        .map(|(idx, joined)| joined.unwrap_or_else(|| norm_ocr(&elements[idx].text)))
         .collect()
 }
 
@@ -1526,5 +1739,65 @@ mod parser_tests {
             extract_training_success_lines(&bare),
             vec!["をカスタマイズしました"]
         );
+        assert_eq!(extract_training_success_matches(&bare), vec![(0, None)]);
+    }
+
+    #[test]
+    fn fold_blurred_hud_digits_and_balance_row_parity() {
+        assert_eq!(fold_blurred_hud_digits("270"), Some(270));
+        assert_eq!(fold_blurred_hud_digits("SO"), Some(50));
+        assert_eq!(fold_blurred_hud_digits("I5B"), Some(158));
+        assert_eq!(fold_blurred_hud_digits("0"), Some(0));
+        for bad in ["", "S", "O", "P", "M", "OO", "05", "O5", "3?0", "５０"] {
+            assert_eq!(fold_blurred_hud_digits(bad), None, "bad={bad:?}");
+        }
+
+        // Arrow-based balance row
+        let with_arrow = vec![
+            ElementInput::with_box("button", "370", [0.074, 0.661, 0.415, 0.075]),
+            ElementInput::with_box("button", "→", [0.489, 0.661, 0.146, 0.075]),
+            ElementInput::with_box("button", "300", [0.635, 0.661, 0.293, 0.075]),
+        ];
+        let (f, t, top, cy) = find_balance_row(&with_arrow, 0.37, 0.90).unwrap();
+        assert_eq!((f, t), (0, 2));
+        assert!((top - 0.661).abs() < 1e-3 && (cy - 0.6985).abs() < 1e-3);
+
+        // Arrowless adjacent button pair
+        let no_arrow = vec![
+            ElementInput::with_box("button", "370", [0.074, 0.661, 0.415, 0.075]),
+            ElementInput::with_box("button", "300", [0.495, 0.661, 0.293, 0.075]),
+        ];
+        let (f2, t2, _, _) = find_balance_row(&no_arrow, 0.37, 0.90).unwrap();
+        assert_eq!((f2, t2), (0, 1));
+
+        // Extra numeric element on the same row fails closed
+        let mut extra = no_arrow.clone();
+        extra.push(ElementInput::with_box("text", "99", [0.80, 0.67, 0.08, 0.03]));
+        assert!(find_balance_row(&extra, 0.37, 0.90).is_none());
+    }
+
+    #[test]
+    fn is_provable_transition_enforces_zero_tile_and_uniqueness() {
+        let entry: CustomCardEntry = serde_json::from_str(
+            r#"{
+                "id": "card_1",
+                "upgrade": 1,
+                "max": 2,
+                "lines": ["好調消費1ターン", "集中+5"],
+                "options": [
+                    {"id": "o1", "label": "好調コスト値-", "points": [40], "grow": [[["cost", -1]]]},
+                    {"id": "o2", "label": "集中+", "points": [40, 40], "grow": [[["focus", 1]], [["focus", 1]]]}
+                ],
+                "variants": [
+                    {"picks": [1, 0], "lines": ["好調消費0ターン", "集中+5"], "cost": ["ExamParameterBuff", 0]},
+                    {"picks": [0, 1], "lines": ["好調消費1ターン", "集中+6"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(is_provable_transition(&entry, &[0, 0], &[1, 0], true));
+        assert!(!is_provable_transition(&entry, &[0, 0], &[1, 0], false));
+        assert!(is_provable_transition(&entry, &[0, 0], &[0, 1], false));
+        assert!(!is_provable_transition(&entry, &[0, 0], &[1, 1], true));
     }
 }
