@@ -201,3 +201,59 @@ def test_masterdata_renders_customisation_picks():
     assert v[(0, 0, 1, 0)]["lines"][2] == "以降、ターン終了時、好印象+1・パラメータ+3"
     assert v[(0, 0, 0, 1)]["lines"] == e["lines"] + ["好印象+2"]
     assert (2, 1, 0, 0) not in v   # 3 levels, the card takes 2
+
+
+def test_card_customs_value_grow_skips_status_enchant_triggers():
+    """Value-grow options (e.g. ReviewAdd) mutate direct play effects, never ExamStatusEnchant triggers."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "exam"))
+    from masterdata import card_customs
+    dot = lambda o: _desc("ProduceDescriptionName", origin=o, targetId="Label_StyleDot")
+    descs = [
+        dot("e1"),
+        _desc("ProduceExamEffectType", "好印象", origin="e1", examEffectType="ProduceExamEffectType_ExamReview"),
+        _desc("PlainText", "+", origin="e1"),
+        _desc("Exam", "4", "CustomizeEffectValue1", "e1", effectValue1=4),
+        dot("e2"),
+        _desc("PlainText", "以降、ターン終了時、", origin="e2"),
+        _desc("ProduceExamEffectType", "好印象", origin="e2", examEffectType="ProduceExamEffectType_ExamReview"),
+        _desc("PlainText", "が3以上の場合、", origin="e2"),
+        _desc("ProduceExamEffectType", "好印象", origin="e2", examEffectType="ProduceExamEffectType_ExamReview"),
+        _desc("PlainText", "+", origin="e2"),
+        _desc("Exam", "3", "CustomizeEffectValue1", "e2", effectValue1=3),
+        _desc("ProduceDescription", "レッスン中1回", targetId="Label_ProduceCardMovePositionType_Lost"),
+    ]
+    card = {
+        "id": "p_card-02-men-3_042",
+        "name": "虹色ドリーマー+",
+        "upgradeCount": 1,
+        "stamina": 9,
+        "forceStamina": 0,
+        "costType": "ExamCostType_Unknown",
+        "maxCustomizeCount": 1,
+        "produceDescriptions": descs,
+        "produceCardCustomizeIds": ["c-rev"],
+    }
+    T = "ProduceCardGrowEffectType_"
+    cust = [{"id": "c-rev", "customizeCount": 1, "description": "", "produceCardGrowEffectIds": ["g-rev"], "producePoint": 70}]
+    grow = [{"id": "g-rev", "effectType": T + "ReviewAdd", "value": 3}]
+    effects = [
+        {"id": "e1", "effectType": "ProduceExamEffectType_ExamReview"},
+        {"id": "e2", "effectType": "ProduceExamEffectType_ExamStatusEnchant"},
+    ]
+    out = card_customs({
+        "ProduceCard": [card],
+        "ProduceCardCustomize": cust,
+        "ProduceCardGrowEffect": grow,
+        "ProduceExamEffect": effects,
+        "ProduceExamTrigger": [],
+        "ProduceCardStatusEnchant": [],
+        "ProduceDescriptionProduceCardGrowEffect": [
+            {"type": T + "ReviewAdd", "produceCardCustomizeDescription": "好印象+"},
+        ],
+    })
+    e = out["虹色ドリーマー+"]
+    assert e["lines"] == ["好印象+4", "以降、ターン終了時、好印象が3以上の場合、好印象+3"]
+    assert len(e["variants"]) == 1
+    assert e["variants"][0]["lines"] == ["好印象+7", "以降、ターン終了時、好印象が3以上の場合、好印象+3"]

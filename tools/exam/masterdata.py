@@ -403,16 +403,21 @@ def render_custom(card: dict, grows: list[dict], effects: dict, triggers: dict, 
         if kind == "ProduceDescriptionType_ProduceExamEffectType":
             label = (d.get("examEffectType") or "").replace(E_, "")
         et = (d.get("examDescriptionType") or "").replace("ExamDescriptionType_", "")
-        if et in ("CustomizeEffectValue1", "CustomizeTurn") and (et, label) in value and d.get("text"):
+        etype = ((effects.get(o_e) or {}).get("effectType") or "").replace(E_, "") if o_e else ""
+        if (
+            et in ("CustomizeEffectValue1", "CustomizeTurn")
+            and (et, label) in value
+            and d.get("text")
+            and etype != "ExamStatusEnchant"
+        ):
             used.add((et, label))
             d = {**d, "text": _num(int(d["text"]) + value[(et, label)])}
         elif et == "CustomizeEffectValuePercent1" and o_e:
-            etype = ((effects.get(o_e) or {}).get("effectType") or "").replace(E_, "")
             if etype in pct:
                 used.add(("pct", etype))
                 d = {**d, "text": _num((d.get("effectValue1", 0) + pct[etype]) / 10)}
-        elif et == "CustomizeLessonCountAdd" and count and (
-            label == "ExamLesson" or ((effects.get(o_e) or {}).get("effectType") or "").startswith(f"{E_}ExamLesson")
+        elif et == "CustomizeLessonCountAdd" and count and etype != "ExamStatusEnchant" and (
+            label == "ExamLesson" or etype.startswith("ExamLesson")
         ):
             used.add(("count",))
             n = max(1, (effects.get(o_e) or {}).get("effectCount") or 1) + count

@@ -66,8 +66,10 @@ fn invalid(reason: &str) -> ProduceError {
     ProduceError::InvalidConfig(format!("training: {reason}"))
 }
 
-// An option level replaces its previous grow value. Traverse nested
-// effect bodies in place so multi-clause cards grow uniformly.
+// An option level replaces its previous grow value. Traverse nested immediate/conditional
+// effect bodies in place so multi-clause cards grow uniformly, but do NOT descend into
+// `Effect::Trigger` (`ExamStatusEnchant` persistent triggers such as `以降、ターン終了時、...`):
+// value-grow commands only mutate direct play effects, never persistent status enchants.
 fn visit_effects(rules: &mut [Effect], apply: &mut impl FnMut(&mut Effect) -> usize) -> usize {
     let mut count = 0;
     for effect in rules {
@@ -76,7 +78,6 @@ fn visit_effects(rules: &mut [Effect], apply: &mut impl FnMut(&mut Effect) -> us
             Effect::If { then, .. }
             | Effect::Delayed { then, .. }
             | Effect::StageStart { then } => count += visit_effects(then, apply),
-            Effect::Trigger(data) => count += visit_effects(&mut data.then, apply),
             _ => {}
         }
     }
@@ -802,7 +803,8 @@ mod tests {
             assert!(edits.iter().any(|(e, _)| e.picks == picks && e.cost == cost), "missing ({picks:?}, {cost})");
         }
 
-        // Multi-effect grow: 飛躍+ (2x Score), 衝動+ (2x Focus), ワクワクが止まらない+ (top + Trigger).
+        // Multi-effect grow: 飛躍+ (2x Score), 衝動+ (2x Focus), while persistent
+        // ExamStatusEnchant triggers on ワクワクが止まらない+ and 虹色ドリーマー+ stay unchanged.
         let leap = compile_picks("飛躍+", &[1, 0, 0]);
         assert!(matches!(leap.rules[0], Effect::Score { value: 16, .. }));
         if let Effect::If { then, .. } = &leap.rules[1] {
@@ -820,9 +822,16 @@ mod tests {
         let waku = compile_picks("ワクワクが止まらない+", &[0, 0, 1]);
         assert!(matches!(waku.rules[0], Effect::Gain { res: Resource::Motivation, amount: 6.0, .. }));
         if let Effect::Trigger(data) = &waku.rules[1] {
-            assert!(matches!(data.then.as_slice(), [Effect::Gain { res: Resource::Motivation, amount: 2.0, .. }]));
+            assert!(matches!(data.then.as_slice(), [Effect::Gain { res: Resource::Motivation, amount: 1.0, .. }]));
         } else {
             panic!("expected trigger motivation on ワクワクが止まらない+");
+        }
+        let rainbow = compile_picks("虹色ドリーマー+", &[0, 1]);
+        assert!(matches!(rainbow.rules[0], Effect::Gain { res: Resource::Impression, amount: 7.0, .. }));
+        if let Effect::Trigger(data) = &rainbow.rules[1] {
+            assert!(matches!(data.then.as_slice(), [Effect::Gain { res: Resource::Impression, amount: 3.0, .. }]));
+        } else {
+            panic!("expected unchanged EoT trigger impression on 虹色ドリーマー+");
         }
 
         // InitialAdd / PlayMovePositionTypeChange / LessonCountAdd / StaminaConsumptionDownTurnAdd / LessonDependBlockAdd.

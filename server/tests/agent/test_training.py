@@ -2734,3 +2734,55 @@ def test_picker_allows_missing_red_price_on_unaffordable_option_and_rejects_viol
         assert rep_bad_lbl["recommendation"]["best"]["reason"] == "training price or label not corroborated"
 
     training.clear_rank_cache()
+
+
+def test_w17_rainbow_dreamer_preview_matches_unchanged_eot_trigger():
+    """Replay Run #12 W17 特別指導 (`虹色ドリーマー+` -> `好印象+` `-70 P`):
+    the live game preview grows only the direct play effect (`好印象+4 -> +7`)
+    and leaves the persistent ExamStatusEnchant EoT trigger (`好印象+3`) unchanged."""
+    v = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 950", "secondary"),
+            El("button", (0.0593, 0.6281, 0.2741, 0.0708), "コスト値-", "primary"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "好印象+ ?", "primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.2593, 0.0719, 0.0907, 0.0323), "-70"),
+            El("text", (0.5056, 0.0698, 0.1074, 0.0344), "355"),
+            El("text", (0.2611, 0.1302, 0.3111, 0.0281), "虹色ドリーマー+"),
+            El("text", (0.3407, 0.1698, 0.063, 0.024), "😊"),
+            El("text", (0.3833, 0.1698, 0.1685, 0.025), "好印象+4"),
+            El("text", (0.2907, 0.1969, 0.363, 0.0271), "以降、ターン終了時、"),
+            El("text", (0.7204, 0.1958, 0.1537, 0.0281), "好印象が"),
+            El("text", (0.263, 0.226, 0.2148, 0.025), "3以上の場合、"),
+            El("text", (0.5481, 0.226, 0.1574, 0.025), "好印象+3"),
+            El("text", (0.2667, 0.2562, 0.3667, 0.0208), "重複不可レッスン中1回"),
+            El("text", (0.263, 0.3625, 0.3111, 0.0271), "虹色ドリーマー+"),
+            El("text", (0.3407, 0.401, 0.0667, 0.025), "😊"),
+            El("text", (0.3852, 0.399, 0.1667, 0.0281), "好印象+7"),
+            El("text", (0.2926, 0.4281, 0.3574, 0.0271), "以降、ターン終了時、"),
+            El("text", (0.7241, 0.4292, 0.15, 0.025), "好印象が"),
+            El("text", (0.2593, 0.4531, 0.2167, 0.0312), "3以上の場合、"),
+            El("text", (0.5463, 0.4573, 0.1593, 0.025), "好印象+3"),
+            El("text", (0.2648, 0.4865, 0.3722, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.3519, 0.5938, 0.2963, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.1259, 0.6104, 0.1333, 0.0219), "あと1回"),
+            El("text", (0.4352, 0.6125, 0.1407, 0.0208), "あと1回"),
+            El("text", (0.1852, 0.6781, 0.0574, 0.024), "20"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "70"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "虹色ドリーマー+", tile_class="card"),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "虹色ドリーマー+", tile_class="card"),
+        ],
+        1798189042.2,
+    )
+    header = next(e for e in v.elements if e.text == "カスタマイズメニュー")
+    previews = sorted((e for e in v.all("tile") if e.tile_class == "card"), key=lambda e: e.centre[1])
+    base_lines = ["好印象+4", "以降、ターン終了時、好印象が3以上の場合、好印象+3"]
+    fixed_lines = ["好印象+7", "以降、ターン終了時、好印象が3以上の場合、好印象+3"]
+    buggy_lines = ["好印象+7", "以降、ターン終了時、好印象が3以上の場合、好印象+6"]
+
+    assert training._changed_preview(v, previews[1], "虹色ドリーマー+", base_lines, fixed_lines, header.box[1]) is True
+    assert training._changed_preview(v, previews[1], "虹色ドリーマー+", base_lines, buggy_lines, header.box[1]) is False
