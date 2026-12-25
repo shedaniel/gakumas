@@ -4789,6 +4789,8 @@ def tile_answers(pre: sim.State, action: int, tapped: list) -> tuple:
 SEMIFAST_ROLLOUTS = 16
 STANDARD_ROLLOUTS = 64
 EXAM_ROLLOUTS = 256
+# POLICY[BATTLE-19] Route live Logic produce exams to non-clairvoyant 2-ply expectimax.
+LOGIC_EXAM_SOLVER = "nested2:worlds=16,rollouts=4"
 
 
 def is_final_exam_battle(
@@ -4848,6 +4850,53 @@ def battle_search_rollouts(
         if not is_lesson and kind not in ("lesson", "oikomi"):
             return EXAM_ROLLOUTS
         return SEMIFAST_ROLLOUTS
+    return None
+
+
+def battle_search_solver(
+    r: Run | None,
+    battle_spec: Mapping[str, Any] | None,
+    state: sim.State | None = None,
+    *,
+    is_lesson: bool = False,
+    stage_key: str | None = None,
+    plan: str | None = None,
+) -> str | None:
+    """Resolve per-battle `solver` for `play_battle`.
+
+    Honors an explicit `r.args["solver"]` override; if `r.args["max_rollouts"]` sets a positive
+    explicit rollout cap without a `solver` override, returns `None` (default `race`). Otherwise,
+    under `effort in ("semifast", "balanced")` (`r.args["effort"]` or `GK_TERMINAL_EFFORT`) for
+    live Logic (`ロジック`) produce exams (`battle_spec is not None`, `not is_lesson`,
+    `kind not in ("lesson", "oikomi")`), selects `LOGIC_EXAM_SOLVER` (`nested2:worlds=16,rollouts=4`).
+    Sense/Anomaly exams stay on `race` (`r=256`), lessons stay on `race` (`r=16`), and
+    `lossless`/unset/Idol Road return `None`.
+    """
+    _ = stage_key
+    args = getattr(r, "args", None) or {}
+    explicit_solver = str(args.get("solver") or "").strip()
+    if explicit_solver:
+        return explicit_solver
+    explicit_rollouts = args.get("max_rollouts")
+    if explicit_rollouts is not None and str(explicit_rollouts).strip() != "":
+        try:
+            if int(explicit_rollouts) > 0:
+                return None
+        except (TypeError, ValueError):
+            pass
+    effort = str(args.get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
+    if effort not in ("semifast", "balanced") or battle_spec is None or is_lesson:
+        return None
+    kind = str(battle_spec.get("kind") or "").strip().lower() if isinstance(battle_spec, Mapping) else ""
+    if kind in ("lesson", "oikomi"):
+        return None
+    eff_plan = str(plan or "").strip()
+    if not eff_plan and state is not None:
+        eff_plan = search.plan_of(state)
+    if not eff_plan and isinstance(battle_spec, Mapping):
+        eff_plan = str(battle_spec.get("plan") or "").strip()
+    if eff_plan == "ロジック":
+        return LOGIC_EXAM_SOLVER
     return None
 
 
@@ -6884,19 +6933,32 @@ async def play_battle(
     await feed.emit(feed.start, m.s)
     log.info("timing battle setup: %s", clock(r).line())
     search_max_rollouts = battle_search_rollouts(r, battle_spec, is_lesson=is_lesson, stage_key=stage_key)
+    search_solver = battle_search_solver(r, battle_spec, m.s, is_lesson=is_lesson, stage_key=stage_key)
+    if search_solver is not None:
+        config["search_solver"] = search_solver
     if search_max_rollouts is not None:
         config["search_max_rollouts"] = search_max_rollouts
-        if (not is_lesson) and battle_spec is not None and search_max_rollouts == EXAM_ROLLOUTS:
+        if search_solver is not None and (not is_lesson) and battle_spec is not None:
+            effort_label = str((getattr(r, "args", None) or {}).get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "semifast").strip().lower()
+            exam_label = "W18 final exam" if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson) else "exam"
+            await r.step(f"battle search effort: {exam_label} ({effort_label}) -> solver={search_solver}")
+        elif (not is_lesson) and battle_spec is not None and search_max_rollouts == EXAM_ROLLOUTS:
             effort_label = str((getattr(r, "args", None) or {}).get("effort") or os.environ.get("GK_TERMINAL_EFFORT") or "semifast").strip().lower()
             exam_label = "W18 final exam" if is_final_exam_battle(battle_spec, stage_key, is_lesson=is_lesson) else "exam"
             await r.step(f"battle search effort: {exam_label} bumped {effort_label} -> exam (r={search_max_rollouts})")
         else:
             await r.step(f"battle search effort: max_rollouts={search_max_rollouts}")
+    elif search_solver is not None:
+        await r.step(f"battle search solver: {search_solver}")
     eval_rollout_kw = {"max_rollouts": search_max_rollouts} if search_max_rollouts is not None else {}
+
+    def _solver_for(st_: sim.State) -> str | None:
+        return known_solver_for(st_) or search_solver
+
     if old := getattr(r, "road_ahead", None):  # a search ahead left by a battle that failed mid-way
         await old.drop()
     ahead = r.road_ahead = Ahead(
-        lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o, solver=known_solver_for(st_), **eval_rollout_kw)
+        lambda st_, b, g, o: search.evaluate(st_, b, target=g, objective=o, solver=_solver_for(st_), **eval_rollout_kw)
     )
     params = (budget, goal, objective)
     dry = None  # the guess's key at a turn change without the list: counted, not searched
@@ -7273,7 +7335,7 @@ async def play_battle(
                     if stats is None:
                         stats = await asyncio.to_thread(
                             lambda: search.evaluate(m.s, budget, target=goal, objective=objective,
-                                                    solver=known_solver_for(m.s), **eval_rollout_kw)
+                                                    solver=_solver_for(m.s), **eval_rollout_kw)
                         )
                         log.info("ahead: T%d searched now, %d rollouts", m.s.turn, rollouts(stats))
                     else:

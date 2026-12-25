@@ -7815,6 +7815,500 @@ pub fn rollout_decks_with_utility(
     })
 }
 
+/// Configuration for true non-clairvoyant nested root 2-ply expectimax (`nested2_evaluate`).
+// POLICY[BATTLE-19] Default nested 2-ply expectimax world and leaf rollout budgets for live Logic exams.
+#[derive(Debug, Clone)]
+pub struct Nested2Config {
+    /// Number of CRN-coupled root chance worlds (`W1`, default 16).
+    pub worlds: usize,
+    /// Number of freshly re-shuffled heuristic leaf rollouts per ply-2 action (`R2`, default 4).
+    pub leaf_rollouts: usize,
+    pub objective: Objective,
+    /// Optional target threshold to report `p_reach` even when `objective != Target`.
+    pub target: Option<f64>,
+    pub expand: bool,
+    pub only: Option<Action>,
+    pub workers: usize,
+    pub seed: u64,
+    pub weights: Option<PlanWeights>,
+    pub collect_traces: bool,
+    pub rollout_depth: usize,
+}
+
+impl Default for Nested2Config {
+    fn default() -> Self {
+        Self {
+            worlds: 16,
+            leaf_rollouts: 4,
+            objective: Objective::Mean,
+            target: None,
+            expand: true,
+            only: None,
+            workers: 1,
+            seed: 0,
+            weights: None,
+            collect_traces: true,
+            rollout_depth: 1,
+        }
+    }
+}
+
+/// True non-clairvoyant nested root 2-ply expectimax search (`solver="nested2"`).
+///
+/// For each root candidate `c1` and each of `cfg.worlds` CRN-coupled world seeds, steps `c1`
+/// (advancing across `turn_over` with `end_turn_with_pool` when a turn ends), then at ply 2
+/// evaluates every legal follow-up action `a2` with `cfg.leaf_rollouts` freshly re-shuffled
+/// Heuristic rollouts (`shuffle_pile` + `playout_with_policy(..., RolloutPolicy::Heuristic)`),
+/// taking `max_{a2}` (or terminal utility if the battle already ended) and averaging across the
+/// `W1` CRN worlds. Respects `BattleUtility` identically to [`evaluate`] and returns the exact
+/// same [`SearchResult`] shape.
+pub fn nested2_evaluate(s: &State, cfg: &Nested2Config) -> SearchResult {
+    let acts = legal_actions(s);
+    let report_target = cfg.target.or(match cfg.objective {
+        Objective::Target(t) => Some(t),
+        _ => None,
+    });
+
+    if acts.is_empty() {
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: Action::Rest,
+            total_rollouts: 0,
+            actions: Vec::new(),
+            variants: Vec::new(),
+        };
+    }
+
+    if acts.len() == 1 && cfg.only.is_none() {
+        let a = acts[0];
+        let mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
+        let p_reach = report_target.map(|_| 0.0);
+        let obj_val = match cfg.objective {
+            Objective::Mean => mean,
+            Objective::Lesson => lesson_outcome(s),
+            Objective::Target(_) => 0.0,
+            Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+        };
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: a,
+            total_rollouts: 0,
+            actions: vec![ActionStats {
+                action: a,
+                mean,
+                rollouts: 0,
+                p_reach,
+                objective_value: obj_val,
+                best_choices: Vec::new(),
+                samples: Vec::new(),
+                traces: Vec::new(),
+            }],
+            variants: Vec::new(),
+        };
+    }
+
+    let mut cands = Vec::new();
+    for &a in &acts {
+        if let Some(only) = cfg.only {
+            if a != only {
+                continue;
+            }
+        }
+        let vs = if cfg.expand {
+            variants(s, a)
+        } else {
+            vec![Vec::new()]
+        };
+        for fk in vs {
+            let fc: Vec<ForcedChoice> = fk.iter().map(option_key_to_forced).collect();
+            cands.push(Candidate {
+                action: a,
+                forced_keys: fk,
+                forced_choices: fc,
+                follow_ups: Vec::new(),
+                ended_at_chance: false,
+            });
+        }
+    }
+
+    if cands.len() <= 1 {
+        // POLICY[BATTLE-14] Use the first action when the restricted nested2 search is empty.
+        let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
+        let mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: a,
+            total_rollouts: 0,
+            actions: acts
+                .into_iter()
+                .map(|act| ActionStats {
+                    action: act,
+                    mean,
+                    rollouts: 0,
+                    p_reach: report_target.map(|_| 0.0),
+                    objective_value: if cfg.objective.quantile().is_some() {
+                        f64::NEG_INFINITY
+                    } else if matches!(cfg.objective, Objective::Target(_)) {
+                        0.0
+                    } else if matches!(cfg.objective, Objective::Lesson) {
+                        lesson_outcome(s)
+                    } else {
+                        mean
+                    },
+                    best_choices: Vec::new(),
+                    samples: Vec::new(),
+                    traces: Vec::new(),
+                })
+                .collect(),
+            variants: Vec::new(),
+        };
+    }
+
+    let worlds = cfg.worlds.max(1);
+    let leaf_rollouts = cfg.leaf_rollouts.max(1);
+    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+    let policy = RolloutPolicy::Heuristic {
+        weights: w,
+        eps: 0.0,
+        depth: cfg.rollout_depth.max(1),
+    };
+    let solver_target = match cfg.objective {
+        Objective::Target(t) => Some(t),
+        _ => None,
+    };
+    let lesson_mode = cfg.objective == Objective::Lesson || (s.is_lesson && solver_target.is_none());
+    let collect_traces = cfg.collect_traces;
+    let nc = cands.len();
+    let pool = Arc::clone(&s.pool);
+
+    let mut master = Rng::seed_from_u64(cfg.seed);
+    let world_seeds: Vec<u64> = (0..worlds).map(|_| master.next_u64()).collect();
+    let leaf_seeds: Vec<Vec<u64>> = (0..worlds)
+        .map(|_| (0..leaf_rollouts).map(|_| master.next_u64()).collect())
+        .collect();
+
+    let eval_world = |w_idx: usize, s1: &mut State, s2: &mut State| -> (Vec<(f64, f64, f64, Vec<i64>)>, usize) {
+        let wseed = world_seeds[w_idx];
+        let r2_seeds = &leaf_seeds[w_idx];
+        let mut per_cand = Vec::with_capacity(nc);
+        let mut world_rollouts = 0usize;
+
+        for cand in &cands {
+            let mut r1 = Rng::seed_from_u64(wseed);
+            s1.clone_from_state(s);
+            shuffle_pile(s1, &mut r1);
+            if !cand.forced_choices.is_empty() {
+                s1.forced.clone_from(&cand.forced_choices);
+            }
+            apply_with_pool(s1, &pool, cand.action, &mut r1);
+            if !s1.forced.is_empty() {
+                s1.forced.clear();
+            }
+
+            let mut prefix_trace = if collect_traces {
+                Vec::with_capacity(s.turns_left())
+            } else {
+                Vec::new()
+            };
+            while s1.turn_over && !s1.done {
+                end_turn_with_pool(s1, &pool, &mut r1);
+                if collect_traces {
+                    prefix_trace.push(s1.score);
+                }
+            }
+
+            if s1.done {
+                let v = if s1.is_lesson {
+                    s1.score as f64
+                } else {
+                    terminal_utility(s1)
+                };
+                let u = match solver_target {
+                    Some(t) => {
+                        let hit = if v >= t { 1.0 } else { 0.0 };
+                        hit + 1e-4 * v / t.max(1.0)
+                    }
+                    None if lesson_mode => lesson_outcome(s1),
+                    None => v,
+                };
+                let hit_rate = match report_target {
+                    Some(t) if v >= t => 1.0,
+                    _ => 0.0,
+                };
+                if collect_traces && prefix_trace.is_empty() {
+                    prefix_trace.push(s1.score);
+                }
+                world_rollouts += 1;
+                per_cand.push((v, u, hit_rate, prefix_trace));
+                continue;
+            }
+
+            let acts2 = legal_actions(s1);
+            if acts2.is_empty() {
+                let v = if s1.is_lesson {
+                    s1.score as f64
+                } else {
+                    terminal_utility(s1)
+                };
+                let u = match solver_target {
+                    Some(t) => {
+                        let hit = if v >= t { 1.0 } else { 0.0 };
+                        hit + 1e-4 * v / t.max(1.0)
+                    }
+                    None if lesson_mode => lesson_outcome(s1),
+                    None => v,
+                };
+                let hit_rate = match report_target {
+                    Some(t) if v >= t => 1.0,
+                    _ => 0.0,
+                };
+                world_rollouts += 1;
+                per_cand.push((v, u, hit_rate, prefix_trace));
+                continue;
+            }
+
+            let mut best_u = f64::NEG_INFINITY;
+            let mut best_v = f64::NEG_INFINITY;
+            let mut best_hit_rate = 0.0_f64;
+            let mut best_tail_trace: Vec<i64> = Vec::new();
+            for a2 in acts2 {
+                let mut sum_v2 = 0.0_f64;
+                let mut sum_u2 = 0.0_f64;
+                let mut sum_hits = 0usize;
+                let mut rep_trace: Vec<i64> = Vec::new();
+                for (ri, &lseed) in r2_seeds.iter().enumerate() {
+                    let mut r2 = Rng::seed_from_u64(lseed);
+                    s2.clone_from_state(s1);
+                    // Non-clairvoyant re-shuffle of remaining hidden draw pile at ply 2.
+                    shuffle_pile(s2, &mut r2);
+                    apply_with_pool(s2, &pool, a2, &mut r2);
+                    let mut tr = if collect_traces && ri == 0 {
+                        Vec::with_capacity(s1.turns_left())
+                    } else {
+                        Vec::new()
+                    };
+                    let v2 = playout_with_policy_with_pool(
+                        s2,
+                        &pool,
+                        &mut r2,
+                        policy,
+                        None,
+                        if collect_traces && ri == 0 {
+                            Some(&mut tr)
+                        } else {
+                            None
+                        },
+                    );
+                    let u2 = match solver_target {
+                        Some(t) => {
+                            let hit = if v2 >= t { 1.0 } else { 0.0 };
+                            hit + 1e-4 * v2 / t.max(1.0)
+                        }
+                        None if lesson_mode => lesson_outcome(s2),
+                        None => v2,
+                    };
+                    if let Some(t) = report_target {
+                        if v2 >= t {
+                            sum_hits += 1;
+                        }
+                    }
+                    sum_v2 += v2;
+                    sum_u2 += u2;
+                    if collect_traces && ri == 0 {
+                        rep_trace = tr;
+                    }
+                    world_rollouts += 1;
+                }
+                let mean_v2 = sum_v2 / leaf_rollouts as f64;
+                let mean_u2 = sum_u2 / leaf_rollouts as f64;
+                let hr2 = sum_hits as f64 / leaf_rollouts as f64;
+                if mean_u2 > best_u || (mean_u2 == best_u && mean_v2 > best_v) {
+                    best_u = mean_u2;
+                    best_v = mean_v2;
+                    best_hit_rate = hr2;
+                    best_tail_trace = rep_trace;
+                }
+            }
+            if collect_traces {
+                prefix_trace.extend_from_slice(&best_tail_trace);
+            }
+            per_cand.push((best_v, best_u, best_hit_rate, prefix_trace));
+        }
+
+        (per_cand, world_rollouts)
+    };
+
+    let workers = cfg.workers.max(1).min(worlds);
+    let world_results: Vec<(Vec<(f64, f64, f64, Vec<i64>)>, usize)> = if workers <= 1 {
+        let mut s1 = s.clone();
+        let mut s2 = s.clone();
+        (0..worlds)
+            .map(|w_idx| eval_world(w_idx, &mut s1, &mut s2))
+            .collect()
+    } else {
+        let indices: Vec<usize> = (0..worlds).collect();
+        let chunk = worlds.div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for w_chunk in indices.chunks(chunk) {
+                let eval_ref = &eval_world;
+                handles.push(scope.spawn(move || {
+                    let mut s1 = s.clone();
+                    let mut s2 = s.clone();
+                    w_chunk
+                        .iter()
+                        .map(|&w_idx| eval_ref(w_idx, &mut s1, &mut s2))
+                        .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        })
+    };
+
+    let total_rollouts: usize = world_results.iter().map(|(_, n)| *n).sum();
+    let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
+
+    let mut variant_rows = Vec::with_capacity(nc);
+    let mut cand_hit_rates = Vec::with_capacity(nc);
+    let mut cand_traces: Vec<Vec<Vec<i64>>> = vec![Vec::new(); nc];
+    let mut min_mean = f64::INFINITY;
+    for ci in 0..nc {
+        let mut samples = Vec::with_capacity(worlds);
+        let mut sum_v = 0.0_f64;
+        let mut sum_u = 0.0_f64;
+        let mut sum_hr = 0.0_f64;
+        let mut traces = if collect_traces {
+            Vec::with_capacity(worlds)
+        } else {
+            Vec::new()
+        };
+        for (per_cand, _) in &world_results {
+            let (v, u, hr, ref tr) = per_cand[ci];
+            samples.push(v);
+            sum_v += v;
+            sum_u += u;
+            sum_hr += hr;
+            if collect_traces && !tr.is_empty() {
+                traces.push(tr.clone());
+            }
+        }
+        let mean = sum_v / worlds as f64;
+        let util_mean = sum_u / worlds as f64;
+        let hit_rate = sum_hr / worlds as f64;
+        if mean < min_mean {
+            min_mean = mean;
+        }
+        let obj_val = if lesson_mode {
+            util_mean
+        } else if solver_target.is_some() {
+            hit_rate
+        } else {
+            variant_objective_value(mean, worlds, &samples, cfg.objective)
+        };
+        cand_hit_rates.push(hit_rate);
+        cand_traces[ci] = traces;
+        variant_rows.push(VariantStats {
+            action: cands[ci].action,
+            forced: cands[ci].forced_keys.clone(),
+            mean,
+            rollouts: worlds,
+            objective_value: obj_val,
+            samples,
+        });
+    }
+    if !min_mean.is_finite() {
+        min_mean = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
+    }
+
+    let mut action_stats = Vec::with_capacity(acts.len());
+    for &a in &acts {
+        let mine: Vec<usize> = (0..nc).filter(|&ci| cands[ci].action == a).collect();
+        if mine.is_empty() {
+            let m = min_mean - 1e-6;
+            action_stats.push(ActionStats {
+                action: a,
+                mean: m,
+                rollouts: 0,
+                p_reach: report_target.map(|_| 0.0),
+                objective_value: match cfg.objective {
+                    Objective::Mean | Objective::Lesson => m,
+                    Objective::Target(_) => 0.0,
+                    Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                },
+                best_choices: Vec::new(),
+                samples: Vec::new(),
+                traces: Vec::new(),
+            });
+            continue;
+        }
+        let top_ci = *mine
+            .iter()
+            .max_by(|&&i, &&j| {
+                variant_rows[i]
+                    .objective_value
+                    .total_cmp(&variant_rows[j].objective_value)
+                    .then_with(|| variant_rows[i].mean.total_cmp(&variant_rows[j].mean))
+                    .then_with(|| variant_rows[i].rollouts.cmp(&variant_rows[j].rollouts))
+            })
+            .unwrap();
+        let vrow = &variant_rows[top_ci];
+        let p_reach = report_target.map(|_| cand_hit_rates[top_ci]);
+        let best_choices = if has_variants && !vrow.forced.is_empty() {
+            vrow.forced.clone()
+        } else {
+            Vec::new()
+        };
+        action_stats.push(ActionStats {
+            action: a,
+            mean: vrow.mean,
+            rollouts: vrow.rollouts,
+            p_reach,
+            objective_value: vrow.objective_value,
+            best_choices,
+            samples: vrow.samples.clone(),
+            traces: cand_traces[top_ci].clone(),
+        });
+    }
+
+    let best_action = action_stats
+        .iter()
+        .max_by(|a, b| {
+            a.objective_value
+                .total_cmp(&b.objective_value)
+                .then_with(|| a.mean.total_cmp(&b.mean))
+                .then_with(|| a.rollouts.cmp(&b.rollouts))
+        })
+        .map(|a| a.action)
+        .unwrap_or(acts[0]);
+
+    SearchResult {
+        objective: cfg.objective,
+        best_action,
+        total_rollouts,
+        actions: action_stats,
+        variants: if has_variants {
+            variant_rows
+        } else {
+            Vec::new()
+        },
+    }
+}
+
 #[cfg(test)]
 mod intra_turn_unit_tests {
     use super::*;
@@ -8166,5 +8660,206 @@ mod intra_turn_unit_tests {
         let anomaly_state = new_state(&anomaly_cards, &[3.0; 6], 30, &mut rng, None, Some(&cards), true);
         assert_eq!(plan_of(&anomaly_state), "アノマリー");
         assert!(!should_use_heuristic_for_state(&anomaly_state));
+    }
+
+    #[test]
+    fn nested2_evaluate_determinism_and_worker_invariance() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let mut rng = Rng::seed_from_u64(101);
+        let deck_names = [
+            "笑顔の基本",
+            "セリフの基本",
+            "ファンサの基本",
+            "目線の基本",
+            "ラブリーウインク+",
+            "イメトレ+",
+            "元気な挨拶+",
+            "ハートの合図+",
+        ];
+        let deck: Vec<Card> = deck_names.iter().map(|&n| cards[n].clone()).collect();
+        let s = new_state(&deck, &[2.0, 2.5, 3.0, 4.0], 30, &mut rng, None, Some(&cards), true);
+        assert!(legal_actions(&s).len() > 1);
+
+        let cfg1 = Nested2Config {
+            worlds: 8,
+            leaf_rollouts: 3,
+            workers: 1,
+            seed: 4242,
+            ..Default::default()
+        };
+        let cfg1_repeat = cfg1.clone();
+        let cfg4 = Nested2Config {
+            workers: 4,
+            ..cfg1.clone()
+        };
+
+        let r1 = nested2_evaluate(&s, &cfg1);
+        let r1_rep = nested2_evaluate(&s, &cfg1_repeat);
+        let r4 = nested2_evaluate(&s, &cfg4);
+
+        assert_eq!(r1.best_action, r1_rep.best_action);
+        assert_eq!(r1.best_action, r4.best_action);
+        assert_eq!(r1.total_rollouts, r1_rep.total_rollouts);
+        assert_eq!(r1.total_rollouts, r4.total_rollouts);
+        assert!(r1.total_rollouts > 0);
+        for ((a, b), c) in r1
+            .actions
+            .iter()
+            .zip(r1_rep.actions.iter())
+            .zip(r4.actions.iter())
+        {
+            assert_eq!(a.action, b.action);
+            assert_eq!(a.action, c.action);
+            assert_eq!(a.rollouts, 8);
+            assert_eq!(a.samples.len(), 8);
+            assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+            assert_eq!(a.mean.to_bits(), c.mean.to_bits());
+            assert_eq!(a.objective_value.to_bits(), c.objective_value.to_bits());
+        }
+    }
+
+    #[test]
+    fn nested2_evaluate_respects_battle_utility() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let drinks = load_drinks(&rules_dir()).expect("load drinks");
+        let mut rng = Rng::seed_from_u64(77);
+        let deck_names = [
+            "笑顔の基本",
+            "セリフの基本",
+            "ファンサの基本",
+            "ラブリーウインク+",
+            "元気な挨拶+",
+        ];
+        let deck: Vec<Card> = deck_names.iter().map(|&n| cards[n].clone()).collect();
+        let mut s = new_state(&deck, &[3.0, 4.0], 30, &mut rng, None, Some(&cards), true);
+        s.set_drinks(&[drinks["ビタミンドリンク"].clone()]);
+        let util = BattleUtility {
+            score_curve: crate::state::ScoreCurve::legend_final(),
+            hp_weight: 2.5,
+            drink_weight: 500.0,
+            drink_values: None,
+            clear_bonus: 0.0,
+            lesson_eval: None,
+        };
+        s.set_utility(Some(util.clone()));
+
+        let cfg = Nested2Config {
+            worlds: 6,
+            leaf_rollouts: 2,
+            workers: 2,
+            seed: 99,
+            ..Default::default()
+        };
+        let res_u = nested2_evaluate(&s, &cfg);
+
+        let mut s_raw = s.clone();
+        s_raw.set_utility(None);
+        let res_raw = nested2_evaluate(&s_raw, &cfg);
+
+        // Under legend_final + hp_weight + drink_weight, utility means differ strictly from raw score means.
+        let rest_u = res_u.action(Action::Rest).expect("rest action");
+        let rest_raw = res_raw.action(Action::Rest).expect("rest action");
+        assert!(
+            (rest_u.mean - rest_raw.mean).abs() > 10.0,
+            "expected BattleUtility to transform nested2 means: util={} raw={}",
+            rest_u.mean,
+            rest_raw.mean
+        );
+        assert_eq!(rest_u.objective_value, rest_u.mean);
+    }
+
+    #[test]
+    fn nested2_evaluate_single_action_and_terminal_turn() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let mut rng = Rng::seed_from_u64(5);
+        let deck = vec![cards["笑顔の基本"].clone(), cards["セリフの基本"].clone()];
+
+        // Single-action fast path: empty hand -> only Action::Rest is legal.
+        let mut s_single = new_state(&deck, &[2.0, 2.0], 30, &mut rng, None, Some(&cards), false);
+        s_single.hand.clear();
+        assert_eq!(legal_actions(&s_single), vec![Action::Rest]);
+        let r_single = nested2_evaluate(&s_single, &Nested2Config::default());
+        assert_eq!(r_single.best_action, Action::Rest);
+        assert_eq!(r_single.total_rollouts, 0);
+        assert_eq!(r_single.actions.len(), 1);
+        assert_eq!(r_single.actions[0].rollouts, 0);
+
+        // Terminal-turn edge case: final turn where every play ends the battle at ply 1.
+        let mut s_term = new_state(&deck, &[5.0], 30, &mut rng, None, Some(&cards), false);
+        s_term.hand.clear();
+        s_term.hand.extend_from_slice(&[0, 1]);
+        s_term.deck.clear();
+        s_term.plays_left = 1;
+        let cfg = Nested2Config {
+            worlds: 4,
+            leaf_rollouts: 3,
+            workers: 2,
+            seed: 123,
+            ..Default::default()
+        };
+        let r_term = nested2_evaluate(&s_term, &cfg);
+        assert!(r_term.total_rollouts > 0);
+        // Playing a scoring card must beat Rest on the final turn.
+        assert_ne!(r_term.best_action, Action::Rest);
+        // Every action's mean equals its exact terminal score.
+        let rest_row = r_term.action(Action::Rest).expect("rest");
+        assert!((rest_row.mean - s_term.score as f64).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nested2_evaluate_non_clairvoyant_ply2_reshuffles_hidden_deck() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let mut rng = Rng::seed_from_u64(2026);
+        // Build a 3-turn state with a diverse hidden deck (`known == 0`) where ply 2 draws
+        // into turn 3 from the hidden draw pile. If ply 2 were clairvoyant (reusing world 1's
+        // fixed deck order without fresh reshuffles), R2=1 and R2=8 would produce identical
+        // leaf averages under deterministic Heuristic rollouts.
+        let deck_names = [
+            "笑顔の基本",
+            "セリフの基本",
+            "ファンサの基本",
+            "目線の基本",
+            "ラブリーウインク+",
+            "イメトレ+",
+            "元気な挨拶+",
+            "ハートの合図+",
+            "届いて！+",
+            "みんな大好き+",
+        ];
+        let deck: Vec<Card> = deck_names.iter().map(|&n| cards[n].clone()).collect();
+        let mut s = new_state(&deck, &[1.5, 2.0, 3.0, 5.0], 35, &mut rng, None, Some(&cards), true);
+        s.known = 0;
+
+        let r_one = nested2_evaluate(
+            &s,
+            &Nested2Config {
+                worlds: 4,
+                leaf_rollouts: 1,
+                workers: 1,
+                seed: 777,
+                ..Default::default()
+            },
+        );
+        let r_eight = nested2_evaluate(
+            &s,
+            &Nested2Config {
+                worlds: 4,
+                leaf_rollouts: 8,
+                workers: 1,
+                seed: 777,
+                ..Default::default()
+            },
+        );
+
+        assert!(r_eight.total_rollouts > r_one.total_rollouts);
+        let any_diff = r_one
+            .actions
+            .iter()
+            .zip(r_eight.actions.iter())
+            .any(|(a, b)| (a.mean - b.mean).abs() > 1e-6);
+        assert!(
+            any_diff,
+            "expected freshly re-shuffled ply-2 leaf rollouts (R2=8 vs R2=1) to differ on hidden deck"
+        );
     }
 }

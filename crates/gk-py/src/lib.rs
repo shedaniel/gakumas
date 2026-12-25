@@ -6,14 +6,14 @@ use std::time::Instant;
 use gk_exam::{
     Action, BattleUtility, BeamConfig, BeamMode, CardMods, CardPool, DRINK_BASE, DelayedEntry,
     DistillModel, ExamRng, FRESH_GOOD, FRESH_IMPRESSION, FRESH_PERFECT, FiredRecord, ForcedChoice,
-    MetaPhase, Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST, RepeatEntry,
-    Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State, SupportUpgrade,
-    TriggerEntry, TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct, beam_evaluate,
-    begin, choice_points, close_turn, draw_cards, end_turn, evaluate, evaluate_choices,
-    evaluate_spread, infer_logic_specialty_for_state, legal_actions, new_state,
-    new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
-    should_use_heuristic_for_state, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst,
-    value, variants, weights_for,
+    MetaPhase, Nested2Config, Objective, OptionKey, PctEntry, PctKind, PlanWeights, RACE_Z, REST,
+    RepeatEntry, Rng, RolloutPolicy, ScoreCurve, SearchConfig, SearchResult, StageSetup, State,
+    SupportUpgrade, TriggerEntry, TurnBuff, add_stage, add_stage_opt, apply, apply_effects_direct,
+    beam_evaluate, begin, choice_points, close_turn, draw_cards, end_turn, evaluate,
+    evaluate_choices, evaluate_spread, infer_logic_specialty_for_state, legal_actions,
+    nested2_evaluate, new_state, new_state_with_pool, playable, playout_with_policy, projection,
+    rollout_decks, should_use_heuristic_for_state, shuffle_pile, sleepy_card, stamina_cost, step,
+    upgrade_inst, value, variants, weights_for,
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, Cost, Drink, DrinkRule, Effect, ItemRule, StanceKind,
@@ -3280,6 +3280,64 @@ impl PyExam {
         }
         let model_arc = model.map(|m| Arc::clone(&m.inner));
         let res = py.allow_threads(move || beam_evaluate(&state_clone, &cfg, model_arc.as_deref()));
+        search_result_to_py(py, &res)
+    }
+
+    #[pyo3(signature = (
+        worlds=16,
+        leaf_rollouts=4,
+        target=None,
+        objective=None,
+        workers=1,
+        seed=0,
+        expand=true,
+        only=None,
+        collect_traces=true,
+        rollout_depth=1,
+        plan_weights=None,
+        battle_utility=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn nested2_evaluate<'py>(
+        &self,
+        py: Python<'py>,
+        worlds: usize,
+        leaf_rollouts: usize,
+        target: Option<f64>,
+        objective: Option<&str>,
+        workers: usize,
+        seed: u64,
+        expand: bool,
+        only: Option<i32>,
+        collect_traces: bool,
+        rollout_depth: usize,
+        plan_weights: Option<&str>,
+        battle_utility: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyDict>> {
+        let eff_obj = objective.or(if self.state.is_lesson && target.is_none() {
+            Some("lesson")
+        } else {
+            None
+        });
+        let obj = Objective::from_name(eff_obj, target).map_err(PyValueError::new_err)?;
+        let cfg = Nested2Config {
+            worlds: worlds.max(1),
+            leaf_rollouts: leaf_rollouts.max(1),
+            objective: obj,
+            target,
+            expand,
+            only: only.map(Action::from_i32),
+            workers: workers.max(1),
+            seed,
+            weights: plan_weights.map(PlanWeights::for_plan),
+            collect_traces,
+            rollout_depth: rollout_depth.max(1),
+        };
+        let mut state_clone = self.state.clone();
+        if let Some(ref bu_dict) = battle_utility {
+            state_clone.set_utility(Some(parse_battle_utility_py(bu_dict)?));
+        }
+        let res = py.allow_threads(move || nested2_evaluate(&state_clone, &cfg));
         search_result_to_py(py, &res)
     }
 

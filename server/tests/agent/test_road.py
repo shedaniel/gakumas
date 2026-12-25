@@ -4510,6 +4510,74 @@ def test_exam_battles_use_256_rollouts_while_lessons_stay_fast(monkeypatch):
     assert road.battle_search_rollouts(r_override_lossless, {"kind": "final", "week": 18}, is_lesson=False) == 128
 
 
+def test_logic_exams_route_to_nested2_while_sense_and_lessons_stay_on_race(monkeypatch):
+    from types import SimpleNamespace
+
+    logic_state = SimpleNamespace(cards=[SimpleNamespace(plan="ロジック")])
+    sense_state = SimpleNamespace(cards=[SimpleNamespace(plan="センス")])
+    anom_state = SimpleNamespace(cards=[SimpleNamespace(plan="アノマリー")])
+    r = SimpleNamespace(args={})
+
+    for effort in ("semifast", "balanced"):
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", effort)
+        # Live Logic Midterm & Final exams route to nested2:worlds=16,rollouts=4
+        assert road.battle_search_solver(
+            r, {"kind": "midterm", "week": 10}, logic_state, is_lesson=False, stage_key="produce-midterm"
+        ) == road.LOGIC_EXAM_SOLVER
+        assert road.battle_search_solver(
+            r, {"kind": "final", "week": 18}, logic_state, is_lesson=False, stage_key="produce-final"
+        ) == road.LOGIC_EXAM_SOLVER
+        assert road.battle_search_solver(
+            r, {"kind": "final_exam", "week": 18, "plan": "ロジック"}, is_lesson=False
+        ) == road.LOGIC_EXAM_SOLVER
+
+        # Sense & Anomaly exams stay on default race (None -> race r=256)
+        assert road.battle_search_solver(
+            r, {"kind": "midterm", "week": 10}, sense_state, is_lesson=False, stage_key="produce-midterm"
+        ) is None
+        assert road.battle_search_solver(
+            r, {"kind": "final", "week": 18}, sense_state, is_lesson=False, stage_key="produce-final"
+        ) is None
+        assert road.battle_search_solver(
+            r, {"kind": "final", "week": 18}, anom_state, is_lesson=False, stage_key="produce-final"
+        ) is None
+
+        # Lessons & oikomi stay on default race (None -> race r=16), even for Logic
+        assert road.battle_search_solver(
+            r, {"kind": "lesson", "week": 16}, logic_state, is_lesson=True, stage_key="produce-lesson"
+        ) is None
+        assert road.battle_search_solver(
+            r, {"kind": "lesson", "week": 16}, logic_state, is_lesson=False
+        ) is None
+        assert road.battle_search_solver(
+            r, {"kind": "oikomi", "week": 17}, logic_state, is_lesson=True
+        ) is None
+
+        # Non-produce Idol Road battles (`battle_spec is None`) stay on default race
+        assert road.battle_search_solver(r, None, logic_state, is_lesson=False, stage_key="road-10") is None
+
+    # Lossless / unset effort keep default race
+    for effort in ("lossless", None):
+        if effort is None:
+            monkeypatch.delenv("GK_TERMINAL_EFFORT", raising=False)
+        else:
+            monkeypatch.setenv("GK_TERMINAL_EFFORT", effort)
+        assert road.battle_search_solver(
+            r, {"kind": "final", "week": 18}, logic_state, is_lesson=False
+        ) is None
+
+    # Explicit r.args["solver"] override wins; explicit r.args["max_rollouts"] keeps default race
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "balanced")
+    r_solver = SimpleNamespace(args={"solver": "race:z=2.0"})
+    assert road.battle_search_solver(
+        r_solver, {"kind": "final", "week": 18}, logic_state, is_lesson=False
+    ) == "race:z=2.0"
+    r_rollouts = SimpleNamespace(args={"max_rollouts": "128"})
+    assert road.battle_search_solver(
+        r_rollouts, {"kind": "final", "week": 18}, logic_state, is_lesson=False
+    ) is None
+
+
 def test_ocr_regions_2d_packs_compact_canvas_and_maps_boxes_with_ocr_only():
     """`ocr_regions` 2D-packs HUD + digit crops into a compact <=540x<960 canvas, passes `ocr_only=True`
     when supported (falling back on legacy reader signatures), and maps 2D boxes accurately back to frame pixels."""

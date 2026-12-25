@@ -11,6 +11,7 @@
 Solvers (`SOLVERS`, `solver=`; `DEFAULT` is `"race"`):
 - `"race"`: CRN racing in Rust (`gk_py.PyExam.evaluate`) with tuned heuristic or distilled `q*.npz` rollouts.
 - `"beam"`: multi-turn beam search in Rust (`gk_py.PyExam.beam_evaluate`) for known-deal positions.
+- `"nested2"`: true non-clairvoyant nested root 2-ply expectimax in Rust (`gk_py.PyExam.nested2_evaluate`).
 Research prototypes (`"mcts"`, `"sh"`) live in `gk.exam.research`.
 """
 from __future__ import annotations
@@ -26,7 +27,7 @@ from .sim import REST, State, choice_points, legal_actions
 
 RACE_Z = 2.5
 DEFAULT = "race"
-SOLVERS = ("race", "beam")
+SOLVERS = ("race", "beam", "nested2")
 OBJECTIVES = {"mean": None, "target": None, "upside": 0.9, "safe": 0.1, "lesson": None}
 MAX_VARIANTS = 24
 WORKERS: int | None = None
@@ -38,6 +39,8 @@ _RUST_RACE_KEYS = frozenset(("eps", "z", "zf", "min_rounds", "elim0", "depth", "
                              "intra_turn_expand"))
 _RUST_BEAM_KEYS = frozenset(("width", "depth", "worlds", "expand", "only", "weights",
                              "model", "rollout_depth", "mode"))
+_RUST_NESTED2_KEYS = frozenset(("worlds", "rollouts", "leaf_rollouts", "expand", "only",
+                                "weights", "rollout_depth"))
 _RUST_BEAM_MODES = frozenset(("auto", "pimc", "world", "worlds", "shared", "coupled"))
 
 
@@ -342,6 +345,25 @@ def parse_solver(name: str) -> tuple[str, dict]:
             "model": model,
             "model_disabled": model_disabled,
         }
+    if base == "nested2":
+        unknown = set(kw) - _RUST_NESTED2_KEYS
+        if unknown:
+            raise ValueError(f"unsupported nested2 option(s): {', '.join(sorted(unknown))}")
+        plan_weights = kw.get("weights")
+        if plan_weights is not None:
+            plan_weights = str(plan_weights)
+            if plan_weights not in _RUST_WEIGHTS:
+                raise ValueError(f"unknown plan weights: {plan_weights!r}")
+        only = kw.get("only")
+        # POLICY[BATTLE-19] Desktop nested 2-ply expectimax world and leaf rollout budgets.
+        return "nested2", {
+            "worlds": max(1, int(kw.get("worlds", 16))),
+            "leaf_rollouts": max(1, int(kw.get("leaf_rollouts", kw.get("rollouts", 4)))),
+            "expand": bool(kw.get("expand", True)),
+            "only": None if only is None else int(only),
+            "rollout_depth": max(1, int(kw.get("rollout_depth", 1))),
+            "plan_weights": plan_weights,
+        }
     return base, kw
 
 
@@ -420,6 +442,22 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
         return _score(Stats({a: _stat(float(s.score), 0, 0, target) for a in acts}), obj, target)
 
     base, cfg = parse_solver(name)
+    if base == "nested2":
+        exam = _rust.state_to_exam(s, seed=0)
+        res = exam.nested2_evaluate(
+            worlds=cfg["worlds"],
+            leaf_rollouts=cfg["leaf_rollouts"],
+            target=None if target is None else float(target),
+            objective=obj,
+            workers=_eff_workers(workers),
+            seed=rng.getrandbits(64),
+            expand=cfg["expand"],
+            only=cfg["only"],
+            collect_traces=True,
+            rollout_depth=cfg["rollout_depth"],
+            plan_weights=cfg["plan_weights"],
+        )
+        return _rust_stats(res)
     if base == "beam":
         exam = _rust.state_to_exam(s, seed=0)
         model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
@@ -600,7 +638,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
         )
         eps = cfg.get("eps", 0.0) if base == "race" else 0.0
         depth = cfg.get("depth", 1) if base == "race" else cfg.get("rollout_depth", 1)
-        plan_weights = cfg.get("plan_weights") if base in ("race", "beam") else None
+        plan_weights = cfg.get("plan_weights") if base in ("race", "beam", "nested2") else None
         res = exam.evaluate_spread(
             budget=float(budget),
             max_rollouts=max_rollouts,

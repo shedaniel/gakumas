@@ -808,3 +808,44 @@ def test_logic_decks_bypass_distill_in_live_battle_search(monkeypatch):
     assert search.evaluate(s_anom.copy(), max_rollouts=32, rng=random.Random(19), workers=1) == search.evaluate(
         s_anom.copy(), max_rollouts=32, rng=random.Random(19), workers=1, policy_path=policy_path
     )
+
+
+def test_nested2_solver_through_gk_py_and_search_evaluate():
+    _needs_rust()
+    lib = load_cards()
+    deck_names = [
+        "笑顔の基本", "セリフの基本", "ファンサの基本", "目線の基本",
+        "ラブリーウインク+", "イメトレ+", "元気な挨拶+", "ハートの合図+",
+    ]
+    s = sim.new_state([lib[n] for n in deck_names], [2.0, 2.5, 3.0, 4.0], 30, random.Random(7), lib=lib)
+    assert "nested2" in search.SOLVERS
+
+    base, cfg = search.parse_solver("nested2:worlds=16,rollouts=4")
+    assert base == "nested2"
+    assert cfg["worlds"] == 16
+    assert cfg["leaf_rollouts"] == 4
+
+    # Determinism across repeated calls and worker counts
+    st1 = search.evaluate(s.copy(), solver="nested2:worlds=6,rollouts=2", rng=random.Random(55), workers=1)
+    st1_rep = search.evaluate(s.copy(), solver="nested2:worlds=6,rollouts=2", rng=random.Random(55), workers=1)
+    st2 = search.evaluate(s.copy(), solver="nested2:worlds=6,rollouts=2", rng=random.Random(55), workers=2)
+    assert dict(st1) == dict(st1_rep) == dict(st2)
+    assert st1.value == st1_rep.value == st2.value
+    assert search.best(st1) == search.best(st2)
+    for a, (mean, n) in st1.items():
+        assert n == 6
+        assert len(st1.samples[a]) == 6
+        assert abs(mean - sum(st1.samples[a]) / 6.0) < 1e-6
+
+    # BattleUtility respected via PyExam.nested2_evaluate
+    s_util = s.copy()
+    sim.set_battle_utility(s_util, {"kind": "final", "hp_weight": 0.0, "drink_weight": 0.0})
+    st_util = search.evaluate(s_util, solver="nested2:worlds=4,rollouts=2", rng=random.Random(55), workers=2)
+    assert abs(st_util[sim.REST][0] - st1[sim.REST][0]) > 1.0
+
+    # Single-action fast path
+    s_single = s.copy()
+    s_single.hand = []
+    st_single = search.evaluate(s_single, solver="nested2:worlds=16,rollouts=4", rng=random.Random(1), workers=2)
+    assert list(st_single.keys()) == [sim.REST]
+    assert st_single[sim.REST][1] == 0
