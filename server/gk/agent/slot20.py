@@ -457,21 +457,14 @@ def challenge_anchor(scene: dict) -> E | None:
     return first([e for e in find(scene, _is_cap_panel, ("button",)) if 0.3 < e.cy < 0.8])
 
 
-def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[float, float], ...] | None:
-    """The three Challenge slot centres from the frame, when OCR found no slot number (the DMM / x11 backend reads
-    none). An empty slot is a dark square right of the panel (median luminance < 80 across the panel's rows).
-    Slots fill from the left, so the empty ones are the last; the pitch is the empty squares' spacing (one empty
-    square: its width × 1.16, the live slot + gap)."""
-    h, w = frame.shape[:2]
-    y0, y1 = int(anchor.y0 * h), int(anchor.y1 * h)
-    x_from = int((anchor.x1 - 0.005) * w)
-    if y1 - y0 < 5 or x_from >= w:
-        return None
-    lum = np.median(frame[y0:y1, x_from:].astype(np.float32).mean(axis=2), axis=0)
-    side = (anchor.y1 - anchor.y0) * h * 0.75  # an empty slot is about ¾ of the panel's height, in px
+_CHALLENGE_BADGE_RE = re.compile(r"^[①-⑳↑⇑⬆+＋^∧△▲○◎●⊕]?[+＋]?(?:10|20|30|40|50)$")
+
+
+def _extract_slot_squares(mask: np.ndarray, side: float) -> list[tuple[float, float]]:
+    """Extract candidate slot squares `(centre_px, width_px)` from a 1D boolean column mask."""
     runs: list[tuple[int, int]] = []
     start = None
-    for x, d in enumerate(np.append(lum < 80, False)):
+    for x, d in enumerate(np.append(mask, False)):
         if d and start is None:
             start = x
         elif not d and start is not None:
@@ -491,26 +484,108 @@ def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[floa
             continue
         wd = (b - a + 1) / n
         squares += [(a + wd * (k + 0.5), wd) for k in range(n)]
-    squares = [q for q in squares if 0.6 * side < q[1] < 1.5 * side]
+    return [q for q in squares if 0.6 * side < q[1] < 1.5 * side]
+
+
+def _centres_from_squares(
+    squares: list[tuple[float, float]], x_from: int, w: int, cy: float, *, anchor_right: bool
+) -> tuple[tuple[float, float], ...] | None:
     if not squares or len(squares) > 3:
         return None
     pitch = (float(np.median(np.diff([q[0] for q in squares]))) if len(squares) > 1
              else squares[0][1] * 1.16)
-    last = squares[-1][0]
-    xs = [last - pitch * (len(squares) - 1 - k) for k in range(len(squares))]
-    if any(abs(a - b[0]) > 0.25 * pitch for a, b in zip(xs, squares)):
-        return None
-    third = last  # slots fill from the left: the last empty square is slot 3
-    centres = [third - pitch * (2 - k) for k in range(3)]
+    if anchor_right:
+        # Empty slots sit on the right (slots fill from the left: the last empty square is slot 3).
+        last = squares[-1][0]
+        xs = [last - pitch * (len(squares) - 1 - k) for k in range(len(squares))]
+        if any(abs(a - b[0]) > 0.25 * pitch for a, b in zip(xs, squares)):
+            return None
+        centres = [last - pitch * (2 - k) for k in range(3)]
+    else:
+        # Equipped slots sit on the left (slots fill from the left: the first equipped square is slot 1).
+        first_c = squares[0][0]
+        xs = [first_c + pitch * k for k in range(len(squares))]
+        if any(abs(a - b[0]) > 0.25 * pitch for a, b in zip(xs, squares)):
+            return None
+        centres = [first_c + pitch * k for k in range(3)]
     if centres[0] < 0 or (x_from + centres[2]) / w > 1.0:
         return None
-    return tuple(((x_from + c) / w, anchor.cy) for c in centres)
+    return tuple(((x_from + c) / w, cy) for c in centres)
+
+
+def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[float, float], ...] | None:
+    """The three Challenge slot centres from the frame, when OCR found no slot numbers or equipped badges.
+    An empty slot is a dark square right of the panel (median luminance < 80 across the panel's rows; slots
+    fill from the left, so empty squares are the rightmost ones). An equipped slot is a bright-framed item
+    tile (90th-percentile luminance > 170 across the panel's rows; equipped squares are the leftmost ones)."""
+    h, w = frame.shape[:2]
+    y0, y1 = int(anchor.y0 * h), int(anchor.y1 * h)
+    x_from = int((anchor.x1 - 0.005) * w)
+    if y1 - y0 < 5 or x_from >= w:
+        return None
+    roi = frame[y0:y1, x_from:].astype(np.float32).mean(axis=2)
+    side = (anchor.y1 - anchor.y0) * h * 0.75  # a slot is about ¾ of the panel's height, in px
+    dark = _extract_slot_squares(np.median(roi, axis=0) < 80, side)
+    if (centres := _centres_from_squares(dark, x_from, w, anchor.cy, anchor_right=True)) is not None:
+        return centres
+    bright = _extract_slot_squares(np.percentile(roi, 90, axis=0) > 170, side)
+    return _centres_from_squares(bright, x_from, w, anchor.cy, anchor_right=False)
+
+
+def _equipped_challenge_slots(scene: dict, anchor: E) -> tuple[tuple[float, float], ...] | None:
+    """Detect all 3 equipped Challenge P-item slot centres right of `anchor` from scene elements:
+    bonus badges (`↑20`/`④20`/`↑30`/`+20`/`+30`, matched before NFKC so `④` is not folded to `4`)
+    and detected `tile` items (`class == 'item'`)."""
+    cands: list[tuple[float, int]] = []  # (cx, priority: 1 for tile/icon/button, 0 for text)
+    for raw in scene.get("elements", []):
+        box = raw.get("box")
+        if not box or len(box) != 4:
+            continue
+        x0, y0, bw, bh = box
+        x1, y1 = x0 + bw, y0 + bh
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if x0 < anchor.x1 - 0.01 or abs(cy - anchor.cy) >= 0.045:
+            continue
+        if y0 < anchor.y0 - 0.015 or y1 > anchor.y1 + 0.015:
+            continue
+        kind = raw.get("kind")
+        if kind == "tile" and raw.get("class") == "item":
+            cands.append((cx, 1))
+            continue
+        if kind in ("text", "icon", "button"):
+            txt = re.sub(r"\s+", "", str(raw.get("text") or ""))
+            if _CHALLENGE_BADGE_RE.match(txt):
+                cands.append((cx, 1 if kind != "text" else 0))
+    if not cands:
+        return None
+    cands.sort(key=lambda c: c[0])
+    clusters: list[list[tuple[float, int]]] = []
+    for c in cands:
+        if clusters and c[0] - clusters[-1][-1][0] <= 0.05:
+            clusters[-1].append(c)
+        else:
+            clusters.append([c])
+    if len(clusters) != 3:
+        return None
+    xs: list[float] = []
+    for grp in clusters:
+        hi = [cx for cx, prio in grp if prio > 0]
+        xs.append(float(np.mean(hi or [cx for cx, _ in grp])))
+    d1, d2 = xs[1] - xs[0], xs[2] - xs[1]
+    if not (0.08 <= d1 <= 0.20 and 0.08 <= d2 <= 0.20):
+        return None
+    if abs(d1 - d2) > 0.25 * max(d1, d2):
+        return None
+    if xs[0] <= anchor.x1 or xs[2] >= 1.0:
+        return None
+    return tuple((x, anchor.cy) for x in xs)
 
 
 def challenge_panel(scene: dict, frame: np.ndarray | None = None) -> ChallengePanel | None:
-    """The Challenge P-item panel of setup steps 1–3. Slot centres come from the numbered slot buttons that OCR
-    found (「2」「3」; 「1」 is often missed) and the panel's right edge: with slot width w and gap g, slot k's left
-    edge is right + k·g + (k−1)·w. Without slot numbers, from the frame (`challenge_slots_from_frame`)."""
+    """The Challenge P-item panel of setup steps 1–3. Slot centres come from:
+    1) numbered empty slot buttons that OCR found (「2」「3」; 「1」 is often missed) and the panel's right edge,
+    2) equipped slot bonus badges (`↑20`/`④20`/`↑30`/`+20`/`+30`) and `tile` items right of the panel, or
+    3) the frame (`challenge_slots_from_frame`: dark empty squares or bright-framed equipped item tiles)."""
     anchor = challenge_anchor(scene)
     if anchor is None:
         return None
@@ -522,7 +597,9 @@ def challenge_panel(scene: dict, frame: np.ndarray | None = None) -> ChallengePa
         if t in ("1", "2", "3") and abs(e.cy - anchor.cy) < 0.04 and e.x0 > anchor.x1 - 0.01:
             found.setdefault(int(t), e)
     if not found:
-        slots = challenge_slots_from_frame(frame, anchor) if frame is not None else None
+        slots = _equipped_challenge_slots(scene, anchor)
+        if slots is None and frame is not None:
+            slots = challenge_slots_from_frame(frame, anchor)
         return ChallengePanel(anchor, total, slots) if slots else None
     gaps, widths = [], []
     for k, e in found.items():

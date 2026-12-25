@@ -1270,5 +1270,84 @@ def test_run9_parked_memory_picker_recovers_via_cancel():
     guard.check_tap(raw, planned["label"], planned.get("reason") or "")
 
 
+# ── 2026-12-25 Wave 44C regression: 2.サポート選択 with all 3 Challenge P-items equipped (合計+60 / ④20) ──
+
+# Exact perception elements from the live parked Run #13 `2.サポート選択` scene (`通常·SPL ッスン上限 合計+60`).
+_X11_STEP2_EQUIPPED_CHALLENGE_20261225 = {
+    "ts": 1798196619.1175866,
+    "elements": [
+        {"kind": "button", "box": [0.0556, 0.0208, 0.2667, 0.0333], "text": "2.サポート選択", "state": "dim"},
+        {"kind": "button", "box": [0.2593, 0.4552, 0.2741, 0.0844], "text": "通常·SPL ッスン上限 合計+60", "state": "primary"},
+        {"kind": "button", "box": [0.0333, 0.5083, 0.1759, 0.0292], "text": "三20/20", "state": "dim"},
+        {"kind": "icon", "box": [0.7037, 0.4708, 0.0889, 0.0604], "text": "④20"},
+        {"kind": "text", "box": [0.5815, 0.5094, 0.0759, 0.0219], "text": "④20"},
+        {"kind": "text", "box": [0.8481, 0.5094, 0.0778, 0.0219], "text": "④20"},
+        {"kind": "tile", "box": [0.8278, 0.4646, 0.1167, 0.0656], "class": "item"},
+        {"kind": "button", "box": [0.6667, 0.6583, 0.2963, 0.0938], "text": "レンタルのみ", "state": "dim"},
+        {"kind": "button", "box": [0.5519, 0.7604, 0.163, 0.0312], "text": "リセット", "state": "secondary"},
+        {"kind": "button", "box": [0.7444, 0.7604, 0.2148, 0.0312], "text": "おまかせ", "state": "secondary"},
+        {"kind": "button", "box": [0.3222, 0.8042, 0.3574, 0.0802], "text": "次", "state": "dim"},
+        {"kind": "text", "box": [0.0352, 0.7667, 0.2981, 0.0208], "text": "サポートカード編成 20"},
+    ],
+}
+
+
+def test_challenge_panel_detects_equipped_slots_from_scene_and_frame():
+    """Wave 44C: `2.サポート選択` with 3 already-equipped `+20` Challenge P-items (`合計+60`, OCR `④20`)
+    must resolve all 3 slot centres via both scene badges/tiles and frame fallback (scale-free)."""
+    p = z.challenge_panel(_X11_STEP2_EQUIPPED_CHALLENGE_20261225)
+    assert p is not None and p.total == 60
+    xs = [x for x, _ in p.slots]
+    ys = [y for _, y in p.slots]
+    assert 0.60 < xs[0] < 0.64 and 0.73 < xs[1] < 0.77 and 0.86 < xs[2] < 0.90
+    assert all(abs(y - p.anchor.cy) < 1e-6 for y in ys)
+
+    # Also accepts `↑30` / `+30` / `④30` badge variants without folding `④` via NFKC.
+    equipped_30 = {
+        "ts": 2.0,
+        "elements": [
+            {"kind": "button", "box": [0.2593, 0.4552, 0.2741, 0.0844], "text": "通常・SPレッスン上限 合計+90", "state": "primary"},
+            {"kind": "text", "box": [0.5815, 0.5094, 0.0759, 0.0219], "text": "↑30"},
+            {"kind": "icon", "box": [0.7037, 0.4708, 0.0889, 0.0604], "text": "+30"},
+            {"kind": "text", "box": [0.8481, 0.5094, 0.0778, 0.0219], "text": "④30"},
+        ],
+    }
+    p30 = z.challenge_panel(equipped_30)
+    assert p30 is not None and p30.total == 90
+    assert [round(x, 2) for x, _ in p30.slots] == [0.62, 0.75, 0.89]
+
+    # When OCR misses all equipped badges, `challenge_slots_from_frame` recovers the 3 bright-framed tiles.
+    anchor_only = {
+        "ts": 3.0,
+        "elements": [
+            {"kind": "button", "box": [0.2593, 0.4552, 0.2741, 0.0844], "text": "通常·SPL ッスン上限 合計+60", "state": "primary"},
+        ],
+    }
+    assert z.challenge_panel(anchor_only) is None
+
+    # Synthetic bright-framed equipped tiles (always runs, independent of /tmp).
+    import numpy as np
+    synth = np.full((960, 540, 3), 90, dtype=np.uint8)
+    for x0_px in (304, 376, 448):
+        synth[445:508, x0_px:x0_px + 60] = 160
+        synth[445:452, x0_px:x0_px + 60] = 240  # bright white top & bottom frame of equipped item tile
+        synth[501:508, x0_px:x0_px + 60] = 240
+    p_synth = z.challenge_panel(anchor_only, synth)
+    assert p_synth is not None and p_synth.total == 60
+    xs_synth = [x * 540 for x, _ in p_synth.slots]
+    assert abs(xs_synth[0] - 334) < 6 and abs(xs_synth[1] - 406) < 6 and abs(xs_synth[2] - 478) < 6
+
+    # Live Run #13 parked frame replay when available locally (at 1x and 2x scale).
+    live_jpg = Path("/tmp/run13_ume_end.jpg")
+    if live_jpg.exists():
+        img = cv2.imread(str(live_jpg))
+        assert img is not None
+        for scale in (1, 2):
+            f = img if scale == 1 else cv2.resize(img, (img.shape[1] * scale, img.shape[0] * scale))
+            pf = z.challenge_panel(anchor_only, f)
+            assert pf is not None and pf.total == 60
+            xs_live = [x * 540 for x, _ in pf.slots]
+            assert abs(xs_live[0] - 334) < 6 and abs(xs_live[1] - 406) < 6 and abs(xs_live[2] - 478) < 6
+
 
 
