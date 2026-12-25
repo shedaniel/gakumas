@@ -215,6 +215,7 @@ const PITEM_POPUP_TRIGGER_PHRASES: &[&str] = &[
     "授業終了時",
     "お出かけ終了時",
     "選択時",
+    "スキルカードチェンジ時",
 ];
 
 const TROUBLE_CARD_NAMES: &[&str] = &[
@@ -4170,13 +4171,24 @@ fn is_produce_complete_view(items: &[SceneItem], joined: &str) -> bool {
 }
 
 /// Return true if `haystack` contains `needle`, rejecting passive ability trigger
-/// toasts where a `...獲得` token is immediately followed by `'時'`
-/// (e.g. `"Pアイテム獲得時、ビジュアル上昇+11"` must never match `"Pアイテム獲得"`).
+/// clauses where an action-header token (`...獲得`, `...強化`, `...削除`, `...チェンジ`,
+/// `...交換`, `...選択`, `...購入`) is immediately followed by `'時'`
+/// (e.g. `"Pアイテム獲得時、ビジュアル上昇+11"` must never match `"Pアイテム獲得"`,
+/// and `"スキルカードチェンジ時、ビジュアルが400以上"` must never match `"スキルカードチェンジ"`).
 fn contains_acquire_header(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    if !needle.ends_with("獲得") {
+    const TRIGGER_ACTION_SUFFIXES: &[&str] = &[
+        "獲得",
+        "強化",
+        "削除",
+        "チェンジ",
+        "交換",
+        "選択",
+        "購入",
+    ];
+    if !TRIGGER_ACTION_SUFFIXES.iter().any(|&s| needle.ends_with(s)) {
         return haystack.contains(needle);
     }
     let mut start = 0;
@@ -4311,7 +4323,7 @@ fn is_dimmed_card_reveal_overlay(items: &[SceneItem], joined: &str) -> bool {
     ];
     if PICK_CONTROL_WORDS
         .iter()
-        .any(|&w| joined.contains(&clean_text(w)))
+        .any(|&w| contains_acquire_header(joined, &clean_text(w)))
     {
         return false;
     }
@@ -5361,7 +5373,7 @@ pub fn inspect_produce_screen(
             "Pアイテム選択",
         ]
         .iter()
-        .any(|&w| joined.contains(w))
+        .any(|&w| contains_acquire_header(&joined, w))
         || matches_receive_pick_prompt(&joined, 12, &["スキルカード", "カード", "ルド", "ド"])
         || matches_receive_pick_prompt(&joined, 8, &["Pドリンク", "ドリンク"])
         || matches_receive_pick_prompt(&joined, 8, &["Pアイテム", "アイテム", "アイテ"])
@@ -5985,11 +5997,11 @@ pub fn inspect_produce_screen(
         .any(|e| e.kind == "tile" && e.centre()[1] >= 0.25);
     let has_upgrade_picker_body = has_deck_tiles
         || joined.contains("スキルカードが選択されていません")
-        || joined.contains("スキルカード強化")
+        || contains_acquire_header(&joined, "スキルカード強化")
         || joined.contains("強化するスキルカード");
     let has_change_picker_body = has_deck_tiles
         || joined.contains("スキルカードが選択されていません")
-        || joined.contains("スキルカードチェンジ")
+        || contains_acquire_header(&joined, "スキルカードチェンジ")
         || joined.contains("チェンジするスキルカード");
     let is_forced_upgrade_picker = (picker_title_upgrade || picker_btn_upgrade)
         && has_upgrade_picker_body
@@ -6105,15 +6117,15 @@ pub fn inspect_produce_screen(
         || (top_left_texts.iter().any(|t| t.contains("特別指導"))
             && (joined.contains("カスタマイズ") || joined.contains("終了")));
 
-    let flag_upgrade =
-        joined.contains("スキルカード強化") || (has_consult_exchange && joined.contains("強化"));
-    let flag_delete =
-        joined.contains("スキルカード削除") || (has_consult_exchange && joined.contains("削除"));
+    let flag_upgrade = contains_acquire_header(&joined, "スキルカード強化")
+        || (has_consult_exchange && joined.contains("強化"));
+    let flag_delete = contains_acquire_header(&joined, "スキルカード削除")
+        || (has_consult_exchange && joined.contains("削除"));
     let flag_exchange = ["スキルカード交換", "スキルカードチェンジ", "交換する"]
         .iter()
-        .any(|&w| joined.contains(w));
-    let flag_drink_buy = joined.contains("Pドリンク購入");
-    let flag_card_buy = joined.contains("スキルカード購入");
+        .any(|&w| contains_acquire_header(&joined, w));
+    let flag_drink_buy = contains_acquire_header(&joined, "Pドリンク購入");
+    let flag_card_buy = contains_acquire_header(&joined, "スキルカード購入");
     let flag_exit = joined.contains("相談を終了")
         || joined.contains("相談終了")
         || (has_consult_exchange && joined.contains("終了"));

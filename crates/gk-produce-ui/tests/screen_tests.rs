@@ -4656,3 +4656,59 @@ fn test_w1_class_card_reveal_with_card_effect_delta_classifies_as_popup_reward()
         ScreenKind::EventChoice
     );
 }
+
+#[test]
+fn test_w1_pitem_reveal_with_card_change_trigger_classifies_as_popup_reward() {
+    // Regression for Wave 47C / Run #13 W1 (`20261225-120458-初-legend-花海佑芽_The_Rolling_Riceball_`):
+    // P-item acquisition reveal overlay whose effect text starts with `スキルカードチェンジ時、...`
+    // must NOT trigger `card_pick` (or `change_pick`/`consult` chrome); it must classify cleanly
+    // as `PopupReward` (`pitem_popup`) with the extracted P-item name.
+    let mut items_names = vec![
+        "美鈴からの贈り物".to_string(),
+        "はつぼしメダル(橙)".to_string(),
+        "初星ブレス".to_string(),
+        "素敵なお仕事".to_string(),
+    ];
+    let cat = ScreenCatalog::from_names(&[], &[], &items_names);
+    let opts = InspectOptions::default();
+
+    let live_run13_w1 = vec![
+        el_state("button", "中間まで 9 週", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "素敵なお仕事", 0.1056, 0.6594, 0.7889, 0.0448, "primary"),
+        el("text", "44/44", 0.4667, 0.051, 0.1333, 0.0281),
+        el("text", "230", 0.5093, 0.0823, 0.1019, 0.0312),
+        el("text", "スキルカードチェンジ時、ビジュアルが400以上", 0.1167, 0.7135, 0.737, 0.024),
+        el("text", "の場合、", 0.1167, 0.7417, 0.1259, 0.026),
+        el("text", "ビジア上昇+25", 0.1426, 0.7677, 0.3463, 0.0271),
+        el("text", "↓体力回復2", 0.1426, 0.7979, 0.2056, 0.025),
+        el("text", "(プロデュース中3回)", 0.1963, 0.8271, 0.3278, 0.024),
+        el("badge", "", 0.1481, 0.0615, 0.0148, 0.0083),
+    ];
+
+    let info = inspect_produce_screen(&live_run13_w1, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "pitem_popup"));
+    assert_eq!(info.acquired_item.as_deref(), Some("素敵なお仕事"));
+
+    // Even with an empty catalog (e.g. garbled P-item title OCR), the `スキルカードチェンジ時`
+    // trigger phrase must still classify as `PopupReward` (`pitem_popup`), never `CardPick`.
+    items_names.clear();
+    let empty_cat = ScreenCatalog::from_names(&[], &[], &items_names);
+    let info_empty = inspect_produce_screen(&live_run13_w1, &empty_cat, opts);
+    assert_eq!(info_empty.kind, ScreenKind::PopupReward);
+    assert!(info_empty.cues.iter().any(|c| c == "pitem_popup"));
+
+    // Negative guard: real `スキルカードチェンジ` deck picker header must still classify as `ChangePick`.
+    let real_change_pick = vec![
+        el_state("button", "スキルカードチェンジ", 0.02, 0.02, 0.40, 0.04, "secondary"),
+        el("text", "チェンジするスキルカードを選択してください", 0.10, 0.14, 0.80, 0.03),
+        el("tile", "アピールの基本", 0.10, 0.35, 0.25, 0.18).with_tile_class("card"),
+        el_state("button", "キャンセル", 0.10, 0.85, 0.35, 0.06, "secondary"),
+        el_state("button", "チェンジ", 0.55, 0.85, 0.35, 0.06, "primary"),
+    ];
+    assert_eq!(
+        inspect_produce_screen(&real_change_pick, &cat, opts).kind,
+        ScreenKind::ChangePick
+    );
+}
