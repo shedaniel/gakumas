@@ -12834,6 +12834,7 @@ _SYSTEM_INTERRUPT_MARKERS: tuple[str, ...] = (
     "データ更新",
     "デタ更新",
     "通信エラー",
+    "認証エラー",
     "日付変更",
 )
 _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
@@ -13124,6 +13125,8 @@ _COMM_ERROR_FORBIDDEN = (
     "別の端末",
     "アクセストークン",
     "有効期限",
+    "認証エラー",
+    "エラーコード:1003",
     "時間が経っている",
     "タイトルに戻します",
     "メンテナンス",

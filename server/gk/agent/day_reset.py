@@ -9,6 +9,17 @@ from gk.agent.scene import norm
 from gk.agent import campaign_state,final_retry
 
 
+_COMM_ERROR_HEADER_RE = re.compile(r"通信[エ工](?:ラ(?:ー|[-−―ｰ─—])?)?")
+_AUTH_ERROR_CODE_RE = re.compile(r"エラーコード:?1003(?!\d)")
+_RETURN_TO_TITLE_BLOCKED = (
+    "メンテナンス",
+    "購入", "消費", "交換", "ガシャ", "ガチャ", "ジュエル", "課金",
+    "決定", "削除", "破棄", "リタイア", "ショップ", "AP回復", "引く",
+    "売却", "初期化", "あきらめる", "諦める", "有償", "決済",
+    "DMMポイント", "DMMPOINT", "円", "¥", "￥",
+)
+
+
 def _is_title_button(e) -> bool:
     return (
         e.state=="secondary"
@@ -16,10 +27,39 @@ def _is_title_button(e) -> bool:
     )
 
 
+def is_session_auth_error(v) -> bool:
+    """Return True for a guarded session-expiry 通信エラー (`認証エラー` / `エラーコード: 1003`) modal."""
+    ordered = [norm(e.text) for e in v.elements if norm(e.text)]
+    if not ordered:
+        return False
+    joined = " ".join(ordered)
+    compact = "".join(ordered)
+    compact_upper = compact.upper()
+    if any(w in compact_upper for w in _RETURN_TO_TITLE_BLOCKED):
+        return False
+    has_comm_header = bool(_COMM_ERROR_HEADER_RE.search(joined))
+    has_auth_error = "認証エラー" in compact
+    has_code_1003 = bool(_AUTH_ERROR_CODE_RE.search(compact))
+    if not ((has_comm_header and (has_auth_error or has_code_1003)) or (has_auth_error and has_code_1003)):
+        return False
+    buttons = v.all("button")
+    hits = [e for e in buttons if _is_title_button(e)]
+    if len(hits) != 1:
+        return False
+    if any(e.state == "primary" for e in buttons):
+        return False
+    if any(norm(e.text) in ("キャンセル", "いいえ") for e in buttons):
+        return False
+    return True
+
+
 def interruption(v):
     ordered=[norm(e.text) for e in v.elements if norm(e.text)]
     labels=set(ordered)
     if "日付変更" in labels and any(t.rstrip("。") == "日付が変わりました" for t in labels):
+        hits=[e for e in v.all("button") if _is_title_button(e)]
+        return hits[0] if len(hits)==1 else None
+    if is_session_auth_error(v):
         hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     joined=" ".join(ordered)

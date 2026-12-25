@@ -17,6 +17,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -750,6 +751,12 @@ class Run:
     async def close_dialog(self, v: View) -> bool:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
+        if (interrupt_btn := day_reset.interruption(v)) is not None:
+            if produce_guard.classify_danger(v).dangerous:
+                raise Failed(f"refusing to dismiss dangerous dialog 「{d.text if d else v.name}」")
+            await self.tap(interrupt_btn, "return to title (guarded interruption)")
+            await asyncio.sleep(4)  # the popup lingers a moment; a re-read would find it again
+            return True
         interrupt_kinds = ("dialog", "icon", "button", "text")
         title = v.find("タイトルへ", ("button", "text")) or next(
             (e for e in v.elements if e.kind in ("button", "text")
@@ -841,6 +848,25 @@ class Run:
             if skip_confirm := _commu_skip_confirm_button(v):
                 steps += 1
                 await self.tap(skip_confirm, f"confirm skip on {v.name}")
+                continue
+            if day_reset.interruption(v) is not None:
+                guard = produce_guard.ProduceGuard()
+                if guard.classify(v).dangerous:
+                    raise Failed(f"refusing to recover dangerous interruption on {v.name}")
+                try:
+                    recovered = await day_reset.recover(
+                        self,
+                        None,
+                        SimpleNamespace(dry_run=False),
+                        guard,
+                        None,
+                        v,
+                    )
+                except ValueError as err:
+                    raise Failed(f"return-to-title recovery failed on {v.name}: {err}") from err
+                if recovered.is_home:
+                    return recovered
+                steps += 1
                 continue
             if await self.close_dialog(v):
                 steps += 1

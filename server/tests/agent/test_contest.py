@@ -475,3 +475,45 @@ def test_contest_exits_to_home_cleanly_on_exhausted_lobby():
     assert r_zero.home_calls == 1
     assert r_zero.taps == []
     assert r_zero.steps == ["0 of 5 attempts left"]
+
+
+def test_open_contest_recovers_from_session_auth_error_1003_and_reenters():
+    """Session-expiry `通信工` / `認証エラーです` / `エラーコード:1003` / `× タイトルへ` both at entry
+    (even with `コンテスト` in the top-left title) and mid-entry triggers `r.home()` recovery and
+    re-enters Contest cleanly."""
+    auth_error_v = View(
+        [
+            El("text", (0.0833, 0.0292, 0.2037, 0.0312), "コンテスト"),
+            El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信工"),
+            El("button", (0.037, 0.7073, 0.7667, 0.049), "通信工", state="dim"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "× タイトルへ", state="secondary"),
+            El("text", (0.0778, 0.7844, 0.2389, 0.024), "認証エラーです"),
+            El("text", (0.0759, 0.8104, 0.3148, 0.0271), "エラーコード:1003"),
+        ],
+        ts=1.0,
+    )
+    home_v = View(
+        [
+            El("text", (0.10, 0.70, 0.20, 0.04), "プロデュース"),
+            El("text", (0.10, 0.50, 0.20, 0.04), "ミッション"),
+            El("button", (0.50, 0.90, 0.15, 0.06), "コンテスト"),
+        ],
+        ts=5.0,
+    )
+    tab_v = View([El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト")], ts=6.0)
+    ready_v = _contest_ready_view(ts=7.0)
+
+    # Case 1: parked on session auth error with `コンテスト` title -> must NOT treat as contest overlay.
+    assert not contest._on_contest_overlay(auth_error_v)
+    r1 = FakeRun([auth_error_v, tab_v, ready_v], home_view=home_v)
+    out1 = asyncio.run(contest.open_contest(r1))
+    assert out1 is ready_v
+    assert r1.home_calls == 1
+    assert [t[0] for t in r1.taps] == ["コンテスト", "コンテスト"]
+
+    # Case 2: session auth error pops up after tapping `コンテスト` button inside `_wait_contest_screen`.
+    r2 = FakeRun([home_v, tab_v, auth_error_v, tab_v, ready_v], home_view=home_v)
+    out2 = asyncio.run(contest.open_contest(r2))
+    assert out2 is ready_v
+    assert r2.home_calls == 2
+    assert [t[0] for t in r2.taps] == ["コンテスト", "コンテスト", "コンテスト", "コンテスト"]

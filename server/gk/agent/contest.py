@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from gk.agent import day_reset
 from gk.agent.scene import El, View, like, norm
 
 if TYPE_CHECKING:
@@ -137,6 +138,8 @@ def has_contest_overlay(v: View) -> bool:
 
 def _on_contest_overlay(v: View) -> bool:
     """Whether `v` is a season-ranking / transition overlay already on the Contest screen."""
+    if day_reset.interruption(v) is not None:
+        return False
     if season_ranking_banner(v):
         return True
     return "コンテスト" in norm(v.title) and has_contest_overlay(v)
@@ -249,6 +252,10 @@ async def _dismiss_contest_overlay(r: Run, v: View) -> bool:
     return False
 
 
+class _ReturnToTitleInterrupt(Exception):
+    """Raised when a guarded return-to-title interruption (day reset / session auth error) appears."""
+
+
 async def _wait_contest_screen(r: Run, first: View | None = None, timeout: float = 30.0) -> View:
     from gk.agent.actions import Failed
 
@@ -262,10 +269,12 @@ async def _wait_contest_screen(r: Run, first: View | None = None, timeout: float
             if left <= 0:
                 raise Failed(f"waited {timeout:.0f} s for the contest screen")
             v = await r.scene(
-                lambda s: _contest_ready(s) or has_contest_overlay(s),
+                lambda s: _contest_ready(s) or has_contest_overlay(s) or day_reset.interruption(s) is not None,
                 "the contest screen",
                 timeout=left,
             )
+        if day_reset.interruption(v) is not None:
+            raise _ReturnToTitleInterrupt(v.name)
         if _contest_ready(v):
             return v
         if has_contest_overlay(v):
@@ -279,34 +288,54 @@ async def _wait_contest_screen(r: Run, first: View | None = None, timeout: float
 
 
 async def open_contest(r: Run) -> View:
+    from gk.agent.actions import Failed
+
     v = await r.scene()
     if _contest_ready(v):
         return v
     if _on_contest_ranking(v):
         nav = _ranking_nav_target(v)
         if nav is None:
-            from gk.agent.actions import Failed
             raise Failed("on ランキング screen with no back/home/menu nav anchor")
         target, why, returns_to_contest = nav
         await r.tap(target, why)
         if returns_to_contest:
-            return await _wait_contest_screen(r, timeout=30.0)
-        await r.scene(lambda s: not _on_contest_ranking(s), "leave the ランキング screen", timeout=12.0)
+            try:
+                return await _wait_contest_screen(r, timeout=30.0)
+            except _ReturnToTitleInterrupt:
+                pass
+        else:
+            await r.scene(lambda s: not _on_contest_ranking(s), "leave the ランキング screen", timeout=12.0)
     elif _on_contest_overlay(v):
-        return await _wait_contest_screen(r, first=v, timeout=30.0)
-    v = await r.home()
-    tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
-    if not tab:
-        from gk.agent.actions import Failed
-        raise Failed("no コンテスト tab on home")
-    await r.tap(tab, "open the コンテスト tab")
-    v = await r.scene(lambda v: any(norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8
-                                     for e in v.elements), "the コンテスト tab")
-    button = next(e for e in v.elements if norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8)
-    await r.tap(button, "open the contest")
-    # A battle cut off (by the daily reset, say) resumes here instead of the contest screen;
-    # at season rollover, a シーズンランキング reward overlay and transition popups appear first.
-    return await _wait_contest_screen(r, timeout=30.0)
+        try:
+            return await _wait_contest_screen(r, first=v, timeout=30.0)
+        except _ReturnToTitleInterrupt:
+            pass
+    for attempt in range(2):
+        try:
+            v = await r.home()
+            tab = next((e for e in v.elements if norm(e.text) == norm("コンテスト") and e.centre[1] > 0.85), None)
+            if not tab:
+                raise Failed("no コンテスト tab on home")
+            await r.tap(tab, "open the コンテスト tab")
+            v = await r.scene(
+                lambda v: day_reset.interruption(v) is not None or any(
+                    norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8
+                    for e in v.elements
+                ),
+                "the コンテスト tab",
+            )
+            if day_reset.interruption(v) is not None:
+                raise _ReturnToTitleInterrupt(v.name)
+            button = next(e for e in v.elements if norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8)
+            await r.tap(button, "open the contest")
+            # A battle cut off (by the daily reset, say) resumes here instead of the contest screen;
+            # at season rollover, a シーズンランキング reward overlay and transition popups appear first.
+            return await _wait_contest_screen(r, timeout=30.0)
+        except _ReturnToTitleInterrupt as err:
+            if attempt == 1:
+                raise Failed(f"contest interrupted by return-to-title modal ({err})") from err
+    raise Failed("could not open contest")
 
 
 async def fight(r: Run, rank: int) -> str:

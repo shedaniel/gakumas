@@ -1640,3 +1640,178 @@ def test_wednesday_gakumas_day_login_bonus_recovery_and_jewel_modal_blocks(tmp_p
     res_entry = asyncio.run(produce.produce_play(run_entry))
     assert "stopped safely" not in res_entry
     assert [t[0] for t in run_entry.taps] == ["毎週水曜日は学マスの日", "プロデュース"]
+
+
+def test_session_auth_error_1003_live_snapshot_and_home_recovery(monkeypatch):
+    """Exact live parked `/api/scene` snapshot (`通信工` + `認証エラーです` + `エラーコード:1003` + `× タイトルへ`)
+    is safely recognized by `day_reset.is_session_auth_error` / `interruption`, recovers cleanly through
+    `Run.home()` -> `day_reset.recover(...)` -> title -> login bonus -> idle Home, and strictly rejects
+    all spend/gacha/purchase/delete/abandon/maintenance dialogs."""
+    import asyncio
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    live_payload = {
+        "ms": 716,
+        "size": [540, 960],
+        "misses": 5,
+        "elements": [
+            {"kind": "dialog", "box": [0.037, 0.7073, 0.9259, 0.199], "text": "通信工", "score": 1.0},
+            {"kind": "button", "box": [0.037, 0.7073, 0.7667, 0.049], "text": "通信工", "score": 0.956, "state": "dim"},
+            {"kind": "button", "box": [0.3222, 0.875, 0.3556, 0.0625], "text": "× タイトルへ", "score": 0.857, "state": "secondary"},
+            {"kind": "text", "box": [0.9074, 0.324, 0.0907, 0.0604], "text": "は", "score": 0.956},
+            {"kind": "text", "box": [0.0833, 0.5375, 0.2481, 0.0333], "text": "RPランキング", "score": 0.795},
+            {"kind": "text", "box": [0.5722, 0.5208, 0.1648, 0.0542], "text": "TOPS", "score": 0.706},
+            {"kind": "text", "box": [0.6315, 0.6781, 0.2093, 0.0281], "text": "コンテスト", "score": 0.841},
+            {"kind": "text", "box": [0.0778, 0.7844, 0.2389, 0.024], "text": "認証エラーです", "score": 0.999},
+            {"kind": "text", "box": [0.0759, 0.8104, 0.3148, 0.0271], "text": "エラーコード:1003", "score": 0.959},
+            {"kind": "badge", "box": [0.9259, 0.9083, 0.0167, 0.0104], "score": 1.0},
+        ],
+        "ts": 1798181695.4767513,
+    }
+    live_view = produce._as_view(live_payload)
+
+    assert reset.is_session_auth_error(live_view) is True
+    btn = reset.interruption(live_view)
+    assert btn is not None and btn.text == "× タイトルへ"
+    ev = reset.step(live_view)
+    assert ev is not None and ev[0] == "reset" and ev[1] is btn
+    assert produce._is_retryable_comm_error_view(live_view) is False
+    assert produce._has_system_interrupt_text(live_view) is True
+
+    guard = produce.ProduceGuard()
+    assert not guard.classify(live_view).dangerous
+    assert guard.check_tap(live_view, btn.text, "return from interruption to Home")["decision"] == "allow"
+
+    # OCR variants (full header, dash jitter, katakana へ, fullwidth colon, clipped header with both body lines).
+    for hdr, body_lines, btn_lbl in (
+        ("通信エラー", ("認証エラーです",), "× タイトルへ"),
+        ("通信エラ-", ("エラーコード: 1003",), "× タイトルヘ"),
+        ("通信工", ("エラーコード：1003",), "タイトルへ"),
+        ("+", ("認証エラーです", "エラーコード:1003"), "× タイトルへ"),
+    ):
+        vv = View(
+            [
+                El("dialog", (0.037, 0.7073, 0.9259, 0.199), hdr),
+                El("button", (0.3222, 0.875, 0.3556, 0.0625), btn_lbl, "secondary"),
+                *[El("text", (0.08, 0.78 + i * 0.03, 0.4, 0.025), line) for i, line in enumerate(body_lines)],
+            ],
+            ts=10.0,
+        )
+        assert reset.is_session_auth_error(vv) is True
+        assert reset.interruption(vv) is not None
+
+    # Plain `通信工` without auth-error / 1003 body cues must NOT match.
+    bare_comm = View(
+        [
+            El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信工"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "× タイトルへ", "secondary"),
+        ],
+        ts=11.0,
+    )
+    assert reset.is_session_auth_error(bare_comm) is False
+    assert reset.interruption(bare_comm) is None
+
+    # Strict negative safety: any spend/gacha/purchase/delete/abandon/maintenance cue or extra primary/cancel
+    # button disqualifies return-to-title recovery even if auth-error text is also present.
+    for blocked in (
+        "購入", "消費", "交換", "ガシャ", "ガチャ", "ジュエル", "課金",
+        "決定", "削除", "破棄", "リタイア", "ショップ", "AP回復",
+        "メンテナンス", "あきらめる", "諦める", "DMMポイント",
+    ):
+        spoofed = View(list(live_view.elements) + [El("text", (0.1, 0.84, 0.4, 0.025), blocked)], ts=12.0)
+        assert reset.is_session_auth_error(spoofed) is False
+        assert reset.interruption(spoofed) is None
+
+    with_primary = View(
+        list(live_view.elements) + [El("button", (0.55, 0.875, 0.35, 0.06), "実行する", "primary")],
+        ts=13.0,
+    )
+    assert reset.is_session_auth_error(with_primary) is False
+    assert reset.interruption(with_primary) is None
+
+    with_cancel = View(
+        list(live_view.elements) + [El("button", (0.05, 0.875, 0.25, 0.06), "キャンセル", "secondary")],
+        ts=14.0,
+    )
+    assert reset.is_session_auth_error(with_cancel) is False
+    assert reset.interruption(with_cancel) is None
+
+    # Run.close_dialog handles the live snapshot cleanly.
+    class _CloseStub:
+        def __init__(self):
+            self.taps = []
+
+        async def tap(self, el, why, point=None):
+            self.taps.append((el.text, why))
+
+    close_stub = _CloseStub()
+    assert asyncio.run(actions.Run.close_dialog(close_stub, live_view)) is True
+    assert [t[0] for t in close_stub.taps] == ["× タイトルへ"]
+
+    # End-to-end Run.home(): live 1003 modal -> fresh verify -> TAP TO START -> Christmas login bonus -> idle Home.
+    live_verify = produce._as_view(dict(live_payload, ts=live_payload["ts"] + 1.0))
+    title_1 = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+        ],
+        ts=live_payload["ts"] + 5.0,
+    )
+    title_2 = View(list(title_1.elements), ts=live_payload["ts"] + 6.0)
+    xmas_login_1 = View(
+        [
+            El("text", (0.25, 0.14, 0.5, 0.04), "クリスマスログインボーナス"),
+            El("text", (0.30, 0.20, 0.4, 0.04), "ログインボーナス"),
+            El("text", (0.30, 0.55, 0.4, 0.04), "SSR確定ガシャチケット"),
+        ],
+        ts=live_payload["ts"] + 10.0,
+    )
+    xmas_login_2 = View(list(xmas_login_1.elements), ts=live_payload["ts"] + 11.0)
+    home_view = View(
+        [
+            El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+            El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+        ],
+        ts=live_payload["ts"] + 15.0,
+    )
+
+    class _HomeRun:
+        home = actions.Run.home
+        close_dialog = actions.Run.close_dialog
+
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+            self.steps = []
+            self.tapped_at = 0.0
+
+        async def scene(self, want=lambda v: True, what="the screen", timeout=12.0):
+            while self.views:
+                cand = self.views.pop(0)
+                if want(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, why, point=None):
+            self.taps.append((el.text, why))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+        async def round_close(self):
+            return False
+
+    run = _HomeRun([live_view, live_verify, title_1, title_2, xmas_login_1, xmas_login_2, home_view])
+    got = asyncio.run(run.home())
+    assert got is home_view
+    assert [t[0] for t in run.taps] == ["× タイトルへ", "TAP TO START", "ログインボーナス"]
