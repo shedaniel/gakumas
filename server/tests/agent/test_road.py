@@ -5879,3 +5879,46 @@ def test_five_card_hand_clipped_dimmed_slot_and_merged_labels(monkeypatch):
     assert [n for n, _ in hud_startup["hand"]] == ["楽観的", "成就", "祝福+", "立ち位置チェック+", "鳴り止まない拍手+"]
     # Explicit verified deck still enforces the ambiguity guard even if `road_tracked_deck` is set.
     assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], ambiguous_deck)) == ([], [])
+
+
+def test_multiplier_sanity_repairs_setup_and_adopts_sane_hud_over_impossible_stored():
+    """Run #13 W18 Final regression: `vi=98.84` (9884% from stray leading '9' on 884%) must be
+    repaired at battle setup and unconditionally overwritten by sane HUD `vi=8.84` if ever stored,
+    while normal small HUD jitter or an absurd HUD `98.84` when stored is `8.84` keeps `8.84`."""
+    # 1. Battle setup sanitization with master `battle_spec["mults"]` (Run #13 W18 Final shape).
+    cleaned, notes = road.sanitize_setup_mults(
+        {"vo": 8.33, "da": 10.97, "vi": 98.84},
+        {"vo": 8.27, "da": 10.94, "vi": 8.82},
+    )
+    assert cleaned == {"vo": 8.33, "da": 10.97, "vi": 8.84}
+    assert any("vi ×98.84 repaired to ×8.84" in n for n in notes)
+
+    # 2. Battle setup sanitization without `battle_spec` (Road stage shape) repairs stray leading digit.
+    cleaned_road, _ = road.sanitize_setup_mults({"vo": 18.4, "da": 3.44, "vi": 98.65})
+    assert cleaned_road == {"vo": 18.4, "da": 3.44, "vi": 8.65}
+
+    # 3. High legitimate Road Stage 26 multiplier (46.98) stays untouched.
+    cleaned_s26, notes_s26 = road.sanitize_setup_mults({"vo": 19.18, "da": 7.77, "vi": 46.98})
+    assert cleaned_s26 == {"vo": 19.18, "da": 7.77, "vi": 46.98} and not notes_s26
+
+    # 4. Irreparable setup multiplier falls back to spec when available, else drops.
+    cleaned_spec, _ = road.sanitize_setup_mults({"vi": 999.0}, {"vi": 8.82})
+    assert cleaned_spec == {"vi": 8.82}
+    cleaned_drop, _ = road.sanitize_setup_mults({"vo": 8.33, "vi": 999.0})
+    assert cleaned_drop == {"vo": 8.33}
+
+    # 5. Live HUD reconcile: stored impossible `98.84` or `<= 0` adopts sane HUD `8.84`.
+    adopted, warn = road.reconcile_hud_mult(8.84, 98.84, "vi")
+    assert adopted == 8.84 and warn is not None and "replaced impossible" in warn
+    adopted_zero, warn_zero = road.reconcile_hud_mult(8.84, 0.0, "vi")
+    assert adopted_zero == 8.84 and warn_zero is not None
+
+    # 6. Live HUD reconcile: absurd HUD `98.84` or stray leading-digit `18.84` keeps stored `8.84`.
+    adopted_absurd, warn_absurd = road.reconcile_hud_mult(98.84, 8.84, "vi")
+    assert adopted_absurd is None and warn_absurd is not None and "kept" in warn_absurd
+    adopted_far, warn_far = road.reconcile_hud_mult(18.84, 8.84, "vi")
+    assert adopted_far is None and warn_far is not None and "kept" in warn_far
+
+    # 7. Normal small HUD jitter / exact match stays accepted without warning.
+    assert road.reconcile_hud_mult(8.84, 8.84, "vi") == (8.84, None)
+    assert road.reconcile_hud_mult(8.85, 8.84, "vi") == (8.85, None)

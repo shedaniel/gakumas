@@ -95,6 +95,86 @@ _TURN_END_CONFIRM_PHRASES: tuple[str, ...] = (
 )
 TYPES = {"ボーカル": "vo", "ダンス": "da", "ビジュアル": "vi"}
 NUM = re.compile(r"\d+")
+MIN_SANE_MULT = 0.5
+MAX_SANE_MULT = 50.0
+
+
+def _sane_mult(value: float | None) -> bool:
+    """True when a battle parameter multiplier is finite and within [0.5, 50.0]
+    (covers Produce lessons/exams and high Road stages up to ~47×, while rejecting
+    stray-digit OCR reads like 98.84 from 9884%)."""
+    return isinstance(value, (int, float)) and math.isfinite(value) and MIN_SANE_MULT <= float(value) <= MAX_SANE_MULT
+
+
+def sanitize_setup_mults(
+    known: dict[str, float],
+    spec_mults: Mapping[str, float] | None = None,
+) -> tuple[dict[str, float], list[str]]:
+    """Repair or drop impossible schedule multipliers at battle setup (e.g. Visual icon OCR'd
+    as a leading '9' turning 884% into 9884% = 98.84). Returns `(cleaned, warnings)`."""
+    cleaned: dict[str, float] = {}
+    notes: list[str] = []
+    for k, v in known.items():
+        if not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            notes.append(f"{k} ×{v} invalid: dropped")
+            continue
+        val = float(v)
+        spec_v = (
+            float(spec_mults[k])
+            if spec_mults and _sane_mult(spec_mults.get(k))
+            else None
+        )
+        bad_abs = not _sane_mult(val)
+        bad_spec = spec_v is not None and abs(val / spec_v - 1.0) > 0.5
+        if not bad_abs and not bad_spec:
+            cleaned[k] = val
+            continue
+        digits = str(round(val * 100))
+        stripped = int(digits[1:]) / 100.0 if len(digits) >= 4 else None
+        if stripped is not None and _sane_mult(stripped) and (
+            spec_v is None or abs(stripped / spec_v - 1.0) <= 0.25
+        ):
+            cleaned[k] = stripped
+            notes.append(f"{k} ×{val:g} repaired to ×{stripped:g} (stripped stray leading digit)")
+        elif spec_v is not None:
+            cleaned[k] = spec_v
+            notes.append(f"{k} ×{val:g} far from spec ×{spec_v:g}: used spec")
+        else:
+            notes.append(f"{k} ×{val:g} out of sane range [{MIN_SANE_MULT:g}, {MAX_SANE_MULT:g}]: dropped")
+    if spec_mults:
+        for k, v in spec_mults.items():
+            if k not in cleaned and _sane_mult(v):
+                cleaned[k] = float(v)
+    return cleaned, notes
+
+
+def reconcile_hud_mult(
+    read: float | None,
+    stored: float | None,
+    kind: str,
+) -> tuple[float | None, str | None]:
+    """Decide whether a live HUD multiplier `read` should replace `stored` for turn type `kind`.
+
+    - Rejects any non-sane HUD read (e.g. 98.84 when stored is 8.84).
+    - Unconditionally adopts a sane HUD read whenever `stored` is missing or non-sane
+      (e.g. stored 98.84 or <= 0 replaced by HUD 8.84).
+    - Otherwise requires `stage.plausible(read, stored)` (±20%) so stray HUD digits are kept out.
+    """
+    from gk.exam.stage import plausible
+
+    if read is None:
+        return None, None
+    if not _sane_mult(read):
+        if stored is not None:
+            return None, f"HUD {kind} ×{read:g} far from ×{stored:g}: kept"
+        return None, f"HUD {kind} ×{read:g} out of sane range: ignored"
+    if stored is None:
+        return float(read), None
+    if not _sane_mult(stored):
+        return float(read), f"HUD {kind} ×{read:g} replaced impossible ×{stored:g}"
+    if plausible(read, stored):
+        return float(read), None
+    return None, f"HUD {kind} ×{read:g} far from ×{stored:g}: kept"
 
 
 # ───────────────────────────── OCR on regions ─────────────────────────────
@@ -6712,18 +6792,22 @@ async def play_battle(
     known = {k: v / 100 for k, v in pct.items()}  # the ones read (stage_turns fills the rest)
     if is_lesson and not known:
         known = {"vo": 1.0, "da": 1.0, "vi": 1.0}
-    if battle_spec and isinstance(battle_spec.get("mults"), dict):
-        for k, v in battle_spec["mults"].items():
-            if k not in known and v:
-                known[k] = float(v)
+    spec_mults = battle_spec.get("mults") if (battle_spec and isinstance(battle_spec.get("mults"), dict)) else None
+    known, mult_notes = sanitize_setup_mults(known, spec_mults)
+    for note in mult_notes:
+        await r.step(f"schedule mult: {note}", "warn")
     lesson_turn_type = battle_spec.get("turn_type") if (is_lesson and isinstance(battle_spec, dict)) else None
     default_lesson_type = lesson_turn_type if lesson_turn_type in TYPES.values() else "vo"
-    cur_type = next((TYPES[n] for n in TYPES if hud["mult"] and pct.get(TYPES[n]) == hud["mult"]), None) or hud["type"] or "?"
+    cur_type = (
+        next((TYPES[n] for n in TYPES if hud["mult"] and round(known.get(TYPES[n], 0) * 100) == hud["mult"]), None)
+        or hud["type"]
+        or "?"
+    )
     if is_lesson and cur_type not in TYPES.values():
         cur_type = default_lesson_type
     types = ([cur_type if cur_type in TYPES.values() else default_lesson_type] * total) if is_lesson else (["?"] * total)
     types[now - 1] = cur_type
-    if cur_type in TYPES.values() and hud["mult"] and cur_type not in known:
+    if cur_type in TYPES.values() and hud["mult"] and cur_type not in known and _sane_mult(hud["mult"] / 100):
         known[cur_type] = hud["mult"] / 100
     for k, typ in sched["later"].items():
         if now + k <= total and typ in TYPES.values():
@@ -7199,10 +7283,11 @@ async def play_battle(
             new = {"mults": dict(stg["mults"]), "turns": list(stg["turns"])}
             new["turns"][m.s.turn - 1] = hud["type"]
             read = hud["mult"] / 100 if hud["mult"] else None
-            if read and plausible(read, known.get(hud["type"])):  # not a misread (670% as 1670%)
-                new["mults"][hud["type"]] = known[hud["type"]] = read
-            elif read:
-                await r.step(f"HUD {hud['type']} ×{read:g} far from ×{known[hud['type']]:g}: kept", "warn")
+            adopted, warn = reconcile_hud_mult(read, known.get(hud["type"]), hud["type"])
+            if adopted is not None:
+                new["mults"][hud["type"]] = known[hud["type"]] = adopted
+            if warn:
+                await r.step(warn, "warn")
             if new != stg:
                 stg = new
                 feed.stage = stg

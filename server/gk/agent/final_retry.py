@@ -29,12 +29,19 @@ def _texts(view):
     return [norm(e.text) for e in view.elements if e.text]
 
 
+def _has_blocked_text(labels: list[str]) -> bool:
+    """True when any blocked word appears in `labels`, ignoring stamina-advice
+    `'体力不足'` within an element so it does not false-trigger the `'不足'` guard."""
+    joined = "".join(t.replace("体力不足", "") for t in labels)
+    return any(word in joined for word in BLOCK)
+
+
 def _payment(view):
     from gk.agent.review_resume import free_dialog
     if free_dialog(view):
         return {"currency":"free","amount":0,"display":FREE}
     labels = _texts(view)
-    if any(word in "".join(labels) for word in BLOCK):
+    if _has_blocked_text(labels):
         return None
     ticket = [t for t in labels if "チケット" in t or "消費" in t or "無料" in t]
     if ticket == [FREE]:
@@ -83,7 +90,7 @@ def _unmodalized_paid_retry(view: View) -> bool:
     if view.dialog or _payment(view) is not None or not _control(view, False):
         return False
     labels = _texts(view)
-    if any(word in "".join(labels) for word in BLOCK):
+    if _has_blocked_text(labels):
         return False
     if any(any(tok in t for tok in ("チケット", "消費", "無料")) for t in labels):
         return False

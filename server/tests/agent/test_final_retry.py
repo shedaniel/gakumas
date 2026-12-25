@@ -960,3 +960,75 @@ def test_w18_run12_overtracked_plus_and_dropped_plus_overcount_keeps_second_plac
         review_resume.archived_review(
             root, produce.ProduceState.from_dict(unseen_tracked), unseen_tracked, allow_failed=True,
         )
+
+
+def test_stamina_advice_text_does_not_block_free_retry_and_real_shortage_still_blocks(monkeypatch, tmp_path):
+    """Run #13 W18 Final (`不合格`): Asari-sensei's stamina advice bubble
+    (`体力不足になってしまったみたいですね 体力配分に気をつけてみましょう`) must not false-trigger
+    the `'不足'` payment block in `_payment(view)`, while genuine currency/ticket/attempt
+    shortages (`ジュエル不足`, `再挑戦回数不足`, `チケット不足`, `コイン不足`, lone `不足`)
+    remain strictly fail-closed."""
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    def run13_view(*extra, cost=retry.FREE):
+        return View([
+            El("button", (0.3222, 0.0979, 0.5815, 0.0542),
+               "体力不足になってしまったみたいですね 体力配分に気をつけてみましょう", "secondary"),
+            El("button", (0.037, 0.2052, 0.2037, 0.1042), "1st", "dim"),
+            El("button", (0.2407, 0.2052, 0.7222, 0.1042), "花海咲季 393,372Pt", "dim"),
+            El("text", (0.2944, 0.3354, 0.1741, 0.0323), "月村手毬"),
+            El("text", (0.2926, 0.3729, 0.2019, 0.0312), "253,706Pt"),
+            El("button", (0.037, 0.4302, 0.9259, 0.1073), "3rd 139,967Pt 葛城リーリヤ", "dim"),
+            El("button", (0.037, 0.5427, 0.9259, 0.1073), "久我山ユリ fth 123,518Pt", "dim"),
+            El("button", (0.0352, 0.6542, 0.2056, 0.1115), "5th", "dim"),
+            El("button", (0.2407, 0.6542, 0.7222, 0.1115), "蔓日ユミ 119,328Pt", "dim"),
+            El("button", (0.8315, 0.8052, 0.0963, 0.0271), "ログ", "secondary"),
+            El("button", (0.0278, 0.8625, 0.2556, 0.0437), "再挑戦", "secondary"),
+            El("button", (0.3259, 0.8562, 0.35, 0.0583), "次", "primary"),
+            El("text", (0.0426, 0.1042, 0.2019, 0.0406), "不合格"),
+            El("text", (0.2944, 0.7854, 0.1722, 0.0323), "花海 佑芽"),
+            *([El("text", (0.0296, 0.8385, 0.2259, 0.024), cost)] if cost else []),
+            *extra,
+        ], time.time())
+
+    # Positive: stamina advice + free daily retry badge returns free payment.
+    v_free = run13_view()
+    assert retry._payment(v_free) == {"currency": "free", "amount": 0, "display": retry.FREE}
+    assert retry._control(v_free, False).text == "再挑戦"
+    assert ProduceGuard().classify(v_free).dangerous is False
+
+    # Positive: stamina advice + unmodalized `あと3回` still recognized as keep-only.
+    v_paid = run13_view(cost="あと3回")
+    assert retry._payment(v_paid) is None
+    assert retry._unmodalized_paid_retry(v_paid) is True
+
+    # Negative: real resource/attempt shortages remain strictly blocked, even alongside `体力不足`.
+    for bad in ("ジュエル不足", "再挑戦回数不足", "チケット不足", "コイン不足", "不足"):
+        assert retry._payment(run13_view(_el("text", bad))) is None, bad
+        assert retry._unmodalized_paid_retry(run13_view(_el("text", bad), cost="あと3回")) is False, bad
+
+    # Real Run #13 W18 archived review resume when local data exists:
+    # repairs impossible opening `vi=98.84` -> `8.84` and authorizes free retry (`再挑戦`).
+    root = CONFIG.data
+    run_id = "20261225-162016-初-legend-花海佑芽_The_Rolling_Riceball_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    if not source.exists():
+        return
+    saved = json.loads(source.read_text())
+    monkeypatch.setattr(retry, "_claim_path", lambda *_: tmp_path / "unused-claim-run13.json")
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = produce.ProduceState.from_dict(saved)
+    st.campaign_parent = run_id
+    guard = ProduceGuard()
+    run = Fresh([run13_view(), run13_view()])
+    later = asyncio.run(review_resume.recover(run, root, st, run_id, run13_view(), guard))
+    assert st.retry_context is not None and st.retry_context.get("restriction") is None
+    assert st.retry_context["config"]["mults"] == {"vo": 8.33, "da": 10.97, "vi": 8.84}
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(retry.review(run, root, st, guard, later, report))
+    assert report["recommendation"]["action"] == "retry_final"
+    assert report["planned_tap"]["label"] == "再挑戦"
+    assert report["retry_review"]["payment"] == {"currency": "free", "amount": 0, "display": retry.FREE}
+    assert authorize(st, tmp_path, report, fresh, guard=guard)["payment"]["amount"] == 0

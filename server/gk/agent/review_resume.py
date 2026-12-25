@@ -408,6 +408,13 @@ def archived_review(root, state, saved, *, allow_failed=False):
         current, plays, rows = cfg, archive_rows[:-1], [archive_rows[-1]]
         combined = plays
     terminal = rows[-1]
+    if (cfg.get("mults") == current.get("mults") and isinstance(cfg.get("mults"), dict)
+            and any(not retry.road._sane_mult(v) for v in cfg["mults"].values())):
+        spec_mults = (saved.get("last_battle_spec") or {}).get("mults")
+        repaired, _ = retry.road.sanitize_setup_mults(cfg["mults"], spec_mults)
+        if set(repaired) == set(cfg["mults"]) and all(retry.road._sane_mult(v) for v in repaired.values()):
+            cfg = dict(cfg, mults=repaired)
+            current = dict(current, mults=repaired)
     for i, row in enumerate(combined):
         if (i and row.get("mult") is None and combined[i-1].get("mult") is not None
                 and all(combined[i-1].get(k) == row.get(k) for k in ("turn", "type", "turns_left"))):
