@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::pool::{CardId, CardPool};
-use crate::state::{PctKind, State, TURN_BUFF_COUNT, TurnBuff};
+use crate::state::{PctEntry, PctKind, State, TURN_BUFF_COUNT, TurnBuff};
 
 static NEXT_MODEL_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -546,6 +546,60 @@ pub fn m_left(s: &State) -> f64 {
     sum.max(1.0)
 }
 
+/// Map a `PctKind` to its fixed dense-feature slot in `q_v2.npz` (`learned.PCTS`, indices 57..77).
+/// Exhaustive over both `PctKind` and `PctKind::Gain(Resource)` so new variants fail to compile
+/// until explicitly mapped.
+#[inline]
+fn pct_feature_slot(kind: &PctKind) -> Option<usize> {
+    match kind {
+        PctKind::ScoreBoost => Some(0),
+        PctKind::Gain(res) => match res {
+            Resource::Focus => Some(1),
+            Resource::Impression => Some(2),
+            Resource::Good => Some(3),
+            Resource::Motivation => Some(4),
+            Resource::Genki => Some(5),
+            // Not present in q_v2.npz `learned.PCTS` feature schema.
+            Resource::Perfect
+            | Resource::Fullpower
+            | Resource::Stamina
+            | Resource::Enthusiasm => None,
+        },
+        PctKind::BoostImpression => Some(6),
+        PctKind::Timid => Some(7),
+        PctKind::HandDown => Some(8),
+        PctKind::ScoreDown => Some(9),
+        // Not present in q_v2.npz `learned.PCTS` feature schema.
+        PctKind::ImpressionExtra
+        | PctKind::Nervous
+        | PctKind::BoostFocus
+        | PctKind::BoostGood
+        | PctKind::BoostFullpower
+        | PctKind::BoostEnthusiasm
+        | PctKind::Add(_)
+        | PctKind::Other(_) => None,
+    }
+}
+
+/// Accumulate `(sum_val, sum_val_x_min_turns)` across the 10 `learned.PCTS` dense feature slots.
+#[inline]
+fn accumulate_pct_features(pct: &[PctEntry], left: usize) -> ([f64; 10], [f64; 10]) {
+    let mut pct_sum = [0.0f64; 10];
+    let mut pct_wt = [0.0f64; 10];
+    for entry in pct {
+        let Some(slot) = pct_feature_slot(&entry.kind) else {
+            continue;
+        };
+        pct_sum[slot] += entry.value;
+        let t = entry
+            .turns
+            .filter(|&t| t > 0)
+            .map_or(left, |t| (t as usize).min(left));
+        pct_wt[slot] += entry.value * t as f64;
+    }
+    (pct_sum, pct_wt)
+}
+
 /// Encode `State` into the exact 82-element dense feature vector matching `learned.dense(s)`.
 #[inline]
 pub fn encode_dense(s: &State, out: &mut [f32; N_DENSE]) {
@@ -629,29 +683,7 @@ pub fn encode_dense(s: &State, out: &mut [f32; N_DENSE]) {
     if s.pct.is_empty() {
         out[57..77].fill(0.0);
     } else {
-        let mut pct_sum = [0.0f64; 10];
-        let mut pct_wt = [0.0f64; 10];
-        for entry in &s.pct {
-            let slot = match entry.kind {
-                PctKind::ScoreBoost => 0,
-                PctKind::Gain(Resource::Focus) => 1,
-                PctKind::Gain(Resource::Impression) => 2,
-                PctKind::Gain(Resource::Good) => 3,
-                PctKind::Gain(Resource::Motivation) => 4,
-                PctKind::Gain(Resource::Genki) => 5,
-                PctKind::BoostImpression => 6,
-                PctKind::Timid => 7,
-                PctKind::HandDown => 8,
-                PctKind::ScoreDown => 9,
-                _ => continue,
-            };
-            pct_sum[slot] += entry.value;
-            let t = match entry.turns {
-                Some(t) if t > 0 => (t as usize).min(left),
-                _ => left,
-            };
-            pct_wt[slot] += entry.value * t as f64;
-        }
+        let (pct_sum, pct_wt) = accumulate_pct_features(&s.pct, left);
         idx = 57;
         for slot in 0..10 {
             out[idx] = pct_sum[slot] as f32;
@@ -736,29 +768,7 @@ fn encode_dense_from_slot(s: &State, slot: usize, scratch: &mut DistillScratch) 
     if s.pct.is_empty() {
         out[57..77].fill(0.0);
     } else {
-        let mut pct_sum = [0.0f64; 10];
-        let mut pct_wt = [0.0f64; 10];
-        for entry in &s.pct {
-            let slot = match entry.kind {
-                PctKind::ScoreBoost => 0,
-                PctKind::Gain(Resource::Focus) => 1,
-                PctKind::Gain(Resource::Impression) => 2,
-                PctKind::Gain(Resource::Good) => 3,
-                PctKind::Gain(Resource::Motivation) => 4,
-                PctKind::Gain(Resource::Genki) => 5,
-                PctKind::BoostImpression => 6,
-                PctKind::Timid => 7,
-                PctKind::HandDown => 8,
-                PctKind::ScoreDown => 9,
-                _ => continue,
-            };
-            pct_sum[slot] += entry.value;
-            let t = match entry.turns {
-                Some(t) if t > 0 => (t as usize).min(left),
-                _ => left,
-            };
-            pct_wt[slot] += entry.value * t as f64;
-        }
+        let (pct_sum, pct_wt) = accumulate_pct_features(&s.pct, left);
         idx = 57;
         for slot in 0..10 {
             out[idx] = pct_sum[slot] as f32;
@@ -974,29 +984,7 @@ unsafe fn collect_dense_deltas_from_slot(
         && scratch.base_pct_eq_parent[slot]
         && child.pct.as_slice() == parent.pct.as_slice())
     {
-        let mut pct_sum = [0.0f64; 10];
-        let mut pct_wt = [0.0f64; 10];
-        for entry in &child.pct {
-            let pslot = match entry.kind {
-                PctKind::ScoreBoost => 0,
-                PctKind::Gain(Resource::Focus) => 1,
-                PctKind::Gain(Resource::Impression) => 2,
-                PctKind::Gain(Resource::Good) => 3,
-                PctKind::Gain(Resource::Motivation) => 4,
-                PctKind::Gain(Resource::Genki) => 5,
-                PctKind::BoostImpression => 6,
-                PctKind::Timid => 7,
-                PctKind::HandDown => 8,
-                PctKind::ScoreDown => 9,
-                _ => continue,
-            };
-            pct_sum[pslot] += entry.value;
-            let t = match entry.turns {
-                Some(t) if t > 0 => (t as usize).min(left),
-                _ => left,
-            };
-            pct_wt[pslot] += entry.value * t as f64;
-        }
+        let (pct_sum, pct_wt) = accumulate_pct_features(&child.pct, left);
         for pslot in 0..10 {
             let idx0 = 57 + pslot * 2;
             let d0 = (pct_sum[pslot] as f32) - bd[idx0];

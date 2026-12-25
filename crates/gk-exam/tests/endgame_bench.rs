@@ -570,7 +570,7 @@ fn run_base(view: &State, ws: &mut SearchWorkspace, seed: u64, base: BaseSolver)
                 collect_traces: false,
                 ..Default::default()
             };
-            nested2_evaluate(view, &cfg)
+            nested2_evaluate(view, &cfg, None)
         }
     }
 }

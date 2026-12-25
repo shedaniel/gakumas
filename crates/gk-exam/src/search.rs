@@ -1081,15 +1081,502 @@ pub fn value(s: &State, w: &PlanWeights) -> f64 {
     exam_interior_utility(s, m * v, rem_drinks)
 }
 
+#[derive(Clone, Copy)]
+enum EffectEvalMode {
+    /// Active installed trigger (`eval_triggers_val`).
+    Trigger {
+        fires: f64,
+        rem_f: f64,
+        w_foc: f64,
+        w_mot_scale: f64,
+    },
+    /// Top-level pending delayed effect (`eval_delayed_val`).
+    Delayed {
+        at_turn: usize,
+        at_end: bool,
+        is_future: bool,
+    },
+    /// Branch body of a conditional delayed gimmick (`Delayed -> If { then }`).
+    DelayedIf { dist: usize, rem_after: usize },
+    /// Nested trigger body installed by a conditional delayed gimmick (`Delayed -> If -> Trigger`).
+    DelayedIfTrigger { dist: usize, rem_after: usize },
+}
+
+#[derive(Clone, Copy)]
+struct EffectEvalCtx<'a> {
+    mode: EffectEvalMode,
+    good_m: f64,
+    tm_raw: f64,
+    tm_eff: f64,
+    max_m: f64,
+    w: &'a PlanWeights,
+    imp_rate: f64,
+}
+
+fn eval_delayed_if_cond(
+    s: &State,
+    cond: &Cond,
+    at_turn: usize,
+    at_end: bool,
+    dist: usize,
+    rew: f64,
+) -> f64 {
+    let dist_f = dist as f64;
+    match cond {
+        Cond::StaminaPct {
+            op: CmpOp::Ge,
+            value: thr,
+        } => {
+            let pct = 100.0 * s.stamina as f64 / s.max_stamina.max(1) as f64;
+            let sat = if pct >= *thr {
+                1.0
+            } else {
+                (1.0 - (thr - pct) / 30.0).max(0.0)
+            };
+            sat * rew / (1.0 + 0.15 * dist_f)
+        }
+        Cond::Res {
+            res,
+            op: CmpOp::Ge,
+            value: thr,
+        } if *thr > 0.0 => {
+            let have = value_source_num(s, *res);
+            let sat = if have >= *thr {
+                1.0
+            } else {
+                (have / thr).clamp(0.0, 1.0) * 0.85
+            };
+            sat * rew / (1.0 + 0.10 * dist_f)
+        }
+        Cond::Res {
+            res,
+            op: CmpOp::Le,
+            value: thr,
+        } => {
+            let have = value_source_num(s, *res);
+            if have <= *thr {
+                rew / (1.0 + 0.15 * dist_f)
+            } else {
+                0.0
+            }
+        }
+        Cond::Active { res } => {
+            if resource_num(s, *res) > 0.0 {
+                rew / (1.0 + 0.15 * dist_f)
+            } else {
+                0.0
+            }
+        }
+        Cond::LastType { name, negate }
+            if (at_turn == s.turn + 1 && !at_end) || (at_turn == s.turn && at_end) =>
+        {
+            if (s.last_type == Some(*name)) ^ *negate {
+                rew
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    }
+}
+
+/// Exhaustive heuristic value for a single `Effect` across trigger, delayed, and conditional
+/// delayed contexts. Every `Effect` variant is matched explicitly (no `_ =>` wildcard) so adding
+/// a new AST effect triggers a compile error until explicitly priced or documented as `0.0`.
+fn eval_effect_value(s: &State, effect: &Effect, ctx: &EffectEvalCtx<'_>) -> f64 {
+    match effect {
+        Effect::Score {
+            value,
+            times,
+            focus_mult,
+            good_mult,
+            enth_mult,
+            fp_pct: _,
+            per_used: _,
+        } => match ctx.mode {
+            EffectEvalMode::Trigger { fires, .. } => {
+                let hit = (*value as f64
+                    + s.focus as f64 * focus_mult
+                    + s.enthusiasm as f64 * enth_mult)
+                    * (*times as f64)
+                    * ctx.good_m;
+                fires * hit * ctx.tm_eff
+            }
+            EffectEvalMode::Delayed { .. } => {
+                let gm = if s.good > 0 {
+                    ctx.good_m.powf(*good_mult)
+                } else {
+                    1.0
+                };
+                let hit = (*value as f64 + s.focus as f64 * focus_mult) * (*times as f64) * gm;
+                hit * ctx.tm_eff * 0.85
+            }
+            // Conditional delayed `If` / nested `Trigger` branches do not currently price flat Score.
+            EffectEvalMode::DelayedIf { .. } | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::ScorePct { res, pct, per: _ } => match ctx.mode {
+            EffectEvalMode::Trigger { fires, rem_f, .. } => match res {
+                ValueSource::Genki => {
+                    fires
+                        * (pct / 100.0)
+                        * (s.genki as f64 + s.motivation as f64 * rem_f * 0.4)
+                        * ctx.tm_eff
+                }
+                ValueSource::Impression => {
+                    fires
+                        * (pct / 100.0)
+                        * (s.impression as f64 + 0.5 * ctx.imp_rate * rem_f)
+                        * ctx.tm_eff
+                }
+                ValueSource::Motivation => {
+                    fires * (pct / 100.0) * s.motivation as f64 * ctx.tm_eff
+                }
+                ValueSource::ConsumedStamina => {
+                    fires * (pct / 100.0) * s.consumed_stamina as f64 * ctx.tm_eff
+                }
+                ValueSource::ConsumedGenki => {
+                    fires * (pct / 100.0) * s.consumed_genki as f64 * ctx.tm_eff
+                }
+                ValueSource::ConsumedImpression => {
+                    fires * (pct / 100.0) * s.consumed_impression as f64 * ctx.tm_eff
+                }
+                ValueSource::FullpowerTotal => {
+                    fires * (pct / 100.0) * s.fullpower_total as f64 * ctx.tm_eff
+                }
+                // Unpriced ScorePct sources in trigger heuristic
+                ValueSource::Focus
+                | ValueSource::Good
+                | ValueSource::Perfect
+                | ValueSource::Fullpower
+                | ValueSource::Stamina
+                | ValueSource::Enthusiasm
+                | ValueSource::Score => 0.0,
+            },
+            EffectEvalMode::Delayed { .. } => match res {
+                ValueSource::Genki
+                | ValueSource::Impression
+                | ValueSource::Motivation
+                | ValueSource::ConsumedStamina
+                | ValueSource::ConsumedGenki
+                | ValueSource::ConsumedImpression
+                | ValueSource::FullpowerTotal => {
+                    let src = value_source_num(s, *res);
+                    if src != 0.0 {
+                        (pct / 100.0) * src * ctx.tm_eff * 0.85
+                    } else {
+                        0.0
+                    }
+                }
+                // Unpriced ScorePct sources in delayed heuristic
+                ValueSource::Focus
+                | ValueSource::Good
+                | ValueSource::Perfect
+                | ValueSource::Fullpower
+                | ValueSource::Stamina
+                | ValueSource::Enthusiasm
+                | ValueSource::Score => 0.0,
+            },
+            EffectEvalMode::DelayedIf { dist, .. } => {
+                let dist_f = dist as f64;
+                match res {
+                    ValueSource::Genki => {
+                        (pct / 100.0)
+                            * (s.genki as f64 + s.motivation as f64 * dist_f * 0.5)
+                            * ctx.tm_eff
+                            * 0.7
+                    }
+                    ValueSource::Motivation => {
+                        (pct / 100.0) * s.motivation as f64 * ctx.tm_eff * 0.7
+                    }
+                    ValueSource::Impression => {
+                        (pct / 100.0) * s.impression as f64 * ctx.tm_eff * 0.7
+                    }
+                    ValueSource::ConsumedStamina => {
+                        (pct / 100.0) * s.consumed_stamina as f64 * ctx.tm_eff * 0.7
+                    }
+                    // Unpriced ScorePct sources in delayed-if heuristic
+                    ValueSource::Focus
+                    | ValueSource::Good
+                    | ValueSource::Perfect
+                    | ValueSource::Fullpower
+                    | ValueSource::Stamina
+                    | ValueSource::Enthusiasm
+                    | ValueSource::Score
+                    | ValueSource::FullpowerTotal
+                    | ValueSource::ConsumedGenki
+                    | ValueSource::ConsumedImpression => 0.0,
+                }
+            }
+            EffectEvalMode::DelayedIfTrigger { dist, rem_after } => match res {
+                ValueSource::Genki => {
+                    (rem_after as f64)
+                        * (pct / 100.0)
+                        * (s.genki as f64 + s.motivation as f64 * (dist as f64) * 0.4)
+                        * ctx.tm_raw
+                        * 0.5
+                }
+                // Unpriced ScorePct sources in nested delayed-if trigger heuristic
+                ValueSource::Impression
+                | ValueSource::Focus
+                | ValueSource::Motivation
+                | ValueSource::Good
+                | ValueSource::Perfect
+                | ValueSource::Fullpower
+                | ValueSource::Stamina
+                | ValueSource::Enthusiasm
+                | ValueSource::Score
+                | ValueSource::FullpowerTotal
+                | ValueSource::ConsumedGenki
+                | ValueSource::ConsumedImpression
+                | ValueSource::ConsumedStamina => 0.0,
+            },
+        },
+        Effect::Gain {
+            res,
+            amount,
+            mot_mult,
+            fixed,
+            per_used: _,
+            turns: _,
+        } => match ctx.mode {
+            EffectEvalMode::Trigger {
+                fires,
+                rem_f,
+                w_foc,
+                w_mot_scale,
+            } => match res {
+                Resource::Motivation => fires * amount * (rem_f * 0.5) * w_mot_scale * ctx.tm_raw,
+                Resource::Focus => fires * amount * (rem_f * 0.5) * w_foc * ctx.tm_raw,
+                Resource::Impression => fires * amount * (rem_f * 0.5) * ctx.w.imp * ctx.tm_raw,
+                Resource::Good => fires * amount * 30.0 * ctx.tm_raw,
+                Resource::Genki => {
+                    let g = amount
+                        + if *fixed {
+                            0.0
+                        } else {
+                            s.motivation as f64 * mot_mult
+                        };
+                    fires * g * 1.5 * ctx.tm_raw
+                }
+                // Unpriced Gain resources in trigger heuristic
+                Resource::Perfect
+                | Resource::Fullpower
+                | Resource::Stamina
+                | Resource::Enthusiasm => 0.0,
+            },
+            // Top-level delayed Gain is currently unpriced.
+            EffectEvalMode::Delayed { .. } => 0.0,
+            EffectEvalMode::DelayedIf { rem_after, .. } => match res {
+                Resource::Motivation => {
+                    amount * (rem_after.min(12) as f64) * ctx.w.motivation.max(0.5) * ctx.tm_raw
+                }
+                Resource::Focus => amount * (rem_after.min(12) as f64) * 10.0 * ctx.tm_raw,
+                Resource::Good => amount * 40.0 * ctx.tm_raw,
+                Resource::Perfect => amount * 35.0 * ctx.tm_raw,
+                Resource::Impression => {
+                    amount * (rem_after.min(12) as f64) * ctx.w.imp * ctx.tm_raw
+                }
+                Resource::Genki => {
+                    let g = amount
+                        + if *fixed {
+                            0.0
+                        } else {
+                            s.motivation as f64 * mot_mult
+                        };
+                    g * 1.5 * ctx.tm_raw
+                }
+                // Unpriced Gain resources in delayed-if heuristic
+                Resource::Fullpower | Resource::Stamina | Resource::Enthusiasm => 0.0,
+            },
+            EffectEvalMode::DelayedIfTrigger { rem_after, .. } => match res {
+                Resource::Motivation | Resource::Focus | Resource::Good | Resource::Genki => {
+                    (rem_after as f64) * amount * 15.0 * ctx.tm_raw
+                }
+                // Unpriced Gain resources in nested delayed-if trigger heuristic
+                Resource::Impression
+                | Resource::Perfect
+                | Resource::Fullpower
+                | Resource::Stamina
+                | Resource::Enthusiasm => 0.0,
+            },
+        },
+        Effect::MulRes { res, factor } => match ctx.mode {
+            EffectEvalMode::DelayedIf { dist, rem_after } if *factor > 1.0 => {
+                let dist_f = dist as f64;
+                let rem_f = rem_after as f64;
+                match res {
+                    Resource::Genki => {
+                        (factor - 1.0)
+                            * (s.genki as f64 + s.motivation as f64 * dist_f * 0.5)
+                            * ctx.max_m
+                            * 1.5
+                    }
+                    Resource::Impression => {
+                        let proj_imp = s.impression as f64 + ctx.imp_rate * dist_f;
+                        (factor - 1.0) * proj_imp * rem_f * ctx.w.imp * ctx.tm_raw
+                    }
+                    // Unpriced MulRes targets in delayed-if heuristic
+                    Resource::Focus
+                    | Resource::Motivation
+                    | Resource::Good
+                    | Resource::Perfect
+                    | Resource::Fullpower
+                    | Resource::Stamina
+                    | Resource::Enthusiasm => 0.0,
+                }
+            }
+            EffectEvalMode::Trigger { .. }
+            | EffectEvalMode::Delayed { .. }
+            | EffectEvalMode::DelayedIf { .. }
+            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::Buff {
+            kind,
+            value,
+            turns,
+            per: _,
+        } => match ctx.mode {
+            EffectEvalMode::Trigger { fires, .. } => {
+                if kind == "score_boost" {
+                    fires * (value / 100.0) * 15.0 * ctx.tm_raw
+                } else {
+                    0.0
+                }
+            }
+            EffectEvalMode::DelayedIf { rem_after, .. } => match kind.as_str() {
+                "score_boost" => {
+                    let bt = turns
+                        .map(|t| (t.max(0) as usize).min(rem_after))
+                        .unwrap_or(rem_after) as f64;
+                    let scale = (s.genki as f64 * 0.5
+                        + s.motivation as f64 * 4.0
+                        + s.impression as f64 * 3.0
+                        + s.focus as f64 * 8.0
+                        + s.good as f64 * 4.0)
+                        .max(60.0);
+                    (value / 100.0) * scale * bt * ctx.tm_raw * 0.35
+                }
+                "gain_focus" | "gain_motivation" | "gain_impression" | "gain_genki" => {
+                    (value / 100.0) * 18.0 * (rem_after.min(6) as f64) * ctx.tm_raw
+                }
+                "debuff_immune" => value.min(5.0) * 20.0 * ctx.tm_raw,
+                "debuff_cure" => value * 30.0 * (s.debuff_order.len().min(6) as f64) * ctx.tm_raw,
+                "cost_add" | "whim" | "no_active" | "no_mental" | "no_card" | "slump"
+                | "double_cost" | "res_cost_up" | "bad" | "anxiety" | "no_genki" => {
+                    let dt = turns
+                        .map(|t| (t.max(0) as usize).min(rem_after))
+                        .unwrap_or(rem_after)
+                        .max(1) as f64;
+                    -35.0 * dt * ctx.tm_raw
+                }
+                _ => 0.0,
+            },
+            EffectEvalMode::Delayed { .. } | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::Draw { n } => match ctx.mode {
+            EffectEvalMode::Delayed { .. } => *n as f64 * 12.0 * ctx.tm_raw,
+            // Trigger / DelayedIf / DelayedIfTrigger Draw currently unpriced (pending CRN calibration).
+            EffectEvalMode::Trigger { .. }
+            | EffectEvalMode::DelayedIf { .. }
+            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::ExtraPlay { n } => match ctx.mode {
+            EffectEvalMode::DelayedIf { .. } => *n as f64 * 80.0 * ctx.max_m,
+            // Trigger / Delayed / DelayedIfTrigger ExtraPlay currently unpriced (pending CRN calibration).
+            EffectEvalMode::Trigger { .. }
+            | EffectEvalMode::Delayed { .. }
+            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::ExtraTurn { n } => match ctx.mode {
+            EffectEvalMode::DelayedIf { .. } => *n as f64 * 80.0 * ctx.max_m,
+            EffectEvalMode::DelayedIfTrigger { rem_after, .. } => {
+                (rem_after.min(2) as f64) * (*n as f64) * 100.0 * ctx.max_m
+            }
+            EffectEvalMode::Trigger { .. } | EffectEvalMode::Delayed { .. } => 0.0,
+        },
+        Effect::Zone { op, .. } => match ctx.mode {
+            EffectEvalMode::DelayedIf { .. } if op == "unremove" => {
+                120.0 * (s.removed.len().min(6) as f64) * ctx.max_m
+            }
+            EffectEvalMode::Trigger { .. }
+            | EffectEvalMode::Delayed { .. }
+            | EffectEvalMode::DelayedIf { .. }
+            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::If { cond, then } => match ctx.mode {
+            EffectEvalMode::Delayed {
+                at_turn,
+                at_end,
+                is_future: true,
+            } => {
+                let dist = at_turn.saturating_sub(s.turn);
+                let rem_after = s.max_turns.saturating_sub(at_turn) + 1;
+                let if_ctx = EffectEvalCtx {
+                    mode: EffectEvalMode::DelayedIf { dist, rem_after },
+                    ..*ctx
+                };
+                let rew: f64 = then
+                    .iter()
+                    .map(|te| eval_effect_value(s, te, &if_ctx))
+                    .sum();
+                if rew == 0.0 {
+                    return 0.0;
+                }
+                eval_delayed_if_cond(s, cond, at_turn, at_end, dist, rew)
+            }
+            EffectEvalMode::Trigger { .. }
+            | EffectEvalMode::Delayed {
+                is_future: false, ..
+            }
+            | EffectEvalMode::DelayedIf { .. }
+            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        Effect::Trigger(tr) => match ctx.mode {
+            EffectEvalMode::DelayedIf { dist, rem_after } => {
+                let trig_ctx = EffectEvalCtx {
+                    mode: EffectEvalMode::DelayedIfTrigger { dist, rem_after },
+                    ..*ctx
+                };
+                tr.then
+                    .iter()
+                    .map(|sub| eval_effect_value(s, sub, &trig_ctx))
+                    .sum()
+            }
+            EffectEvalMode::Trigger { .. }
+            | EffectEvalMode::Delayed { .. }
+            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+        },
+        // Unparsed effect text: no heuristic value.
+        Effect::Unknown { .. } => 0.0,
+        // Resource consumption / overwrite / conversion: unpriced in trigger & delayed heuristics.
+        Effect::Consume { .. } | Effect::SetRes { .. } | Effect::Convert { .. } => 0.0,
+        // Stamina recovery / loss: unpriced in trigger & delayed heuristics.
+        Effect::Heal { .. } | Effect::LoseStamina { .. } => 0.0,
+        // Stance transition: unpriced in trigger & delayed heuristics.
+        Effect::Stance { .. } => 0.0,
+        // Card modification & next-card buffs: unpriced in trigger & delayed heuristics.
+        Effect::CardMod(..) | Effect::RepeatNext { .. } | Effect::NextCost { .. } => 0.0,
+        // Nested delayed scheduling: unpriced in trigger & delayed heuristics.
+        Effect::Delayed { .. } => 0.0,
+        // Stage-start / growth / replay hooks: resolved outside per-turn trigger/delayed value.
+        Effect::StageStart { .. } | Effect::Growth { .. } | Effect::Replay { .. } => 0.0,
+        // Card-level metadata items (normally lifted out of `rules` by the compiler): no runtime effect.
+        Effect::UseCond { .. }
+        | Effect::ResCost { .. }
+        | Effect::StaminaCostLine { .. }
+        | Effect::StartInHand {}
+        | Effect::OnceLine {} => 0.0,
+    }
+}
+
 // POLICY[BATTLE-03] Approximate future trigger rewards without playing the line.
 fn eval_triggers_val(
     s: &State,
     n: usize,
     avg_m: f64,
     eff_avg_m: f64,
-    w_foc: f64,
-    w_mot_scale: f64,
-    w_imp: f64,
+    max_m: f64,
+    w: &PlanWeights,
     imp_rate: f64,
 ) -> f64 {
     let mut val = 0.0;
@@ -1107,6 +1594,8 @@ fn eval_triggers_val(
     } else {
         1.0
     };
+    let w_foc = w.focus * 0.5;
+    let w_mot_scale = w.mot_genki * 2.0;
     for tr in s.triggers.iter() {
         let rem_t = match tr.expiry {
             None => n,
@@ -1139,89 +1628,22 @@ fn eval_triggers_val(
         if trig.cond.is_some() {
             fires *= 0.7;
         }
+        let ctx = EffectEvalCtx {
+            mode: EffectEvalMode::Trigger {
+                fires,
+                rem_f,
+                w_foc,
+                w_mot_scale,
+            },
+            good_m,
+            tm_raw: avg_m,
+            tm_eff: eff_avg_m,
+            max_m,
+            w,
+            imp_rate,
+        };
         for e in &trig.then {
-            match e {
-                Effect::Gain {
-                    res,
-                    amount,
-                    mot_mult,
-                    fixed,
-                    ..
-                } => match res {
-                    Resource::Motivation => {
-                        val += fires * amount * (rem_f * 0.5) * w_mot_scale * avg_m;
-                    }
-                    Resource::Focus => {
-                        val += fires * amount * (rem_f * 0.5) * w_foc * avg_m;
-                    }
-                    Resource::Impression => {
-                        val += fires * amount * (rem_f * 0.5) * w_imp * avg_m;
-                    }
-                    Resource::Good => {
-                        val += fires * amount * 30.0 * avg_m;
-                    }
-                    Resource::Genki => {
-                        let g = amount
-                            + if *fixed {
-                                0.0
-                            } else {
-                                s.motivation as f64 * mot_mult
-                            };
-                        val += fires * g * 1.5 * avg_m;
-                    }
-                    _ => {}
-                },
-                Effect::Score {
-                    value,
-                    times,
-                    focus_mult,
-                    enth_mult,
-                    ..
-                } => {
-                    let hit = (*value as f64
-                        + s.focus as f64 * focus_mult
-                        + s.enthusiasm as f64 * enth_mult)
-                        * (*times as f64)
-                        * good_m;
-                    val += fires * hit * eff_avg_m;
-                }
-                Effect::ScorePct { res, pct, .. } => match res {
-                    ValueSource::Genki => {
-                        val += fires
-                            * (pct / 100.0)
-                            * (s.genki as f64 + s.motivation as f64 * rem_f * 0.4)
-                            * eff_avg_m;
-                    }
-                    ValueSource::Impression => {
-                        val += fires
-                            * (pct / 100.0)
-                            * (s.impression as f64 + 0.5 * imp_rate * rem_f)
-                            * eff_avg_m;
-                    }
-                    ValueSource::Motivation => {
-                        val += fires * (pct / 100.0) * s.motivation as f64 * eff_avg_m;
-                    }
-                    ValueSource::ConsumedStamina => {
-                        val += fires * (pct / 100.0) * s.consumed_stamina as f64 * eff_avg_m;
-                    }
-                    ValueSource::ConsumedGenki => {
-                        val += fires * (pct / 100.0) * s.consumed_genki as f64 * eff_avg_m;
-                    }
-                    ValueSource::ConsumedImpression => {
-                        val += fires * (pct / 100.0) * s.consumed_impression as f64 * eff_avg_m;
-                    }
-                    ValueSource::FullpowerTotal => {
-                        val += fires * (pct / 100.0) * s.fullpower_total as f64 * eff_avg_m;
-                    }
-                    _ => {}
-                },
-                Effect::Buff { kind, value, .. } => {
-                    if kind == "score_boost" {
-                        val += fires * (value / 100.0) * 15.0 * avg_m;
-                    }
-                }
-                _ => {}
-            }
+            val += eval_effect_value(s, e, &ctx);
         }
     }
     val
@@ -1260,171 +1682,6 @@ fn resource_num(s: &State, res: Resource) -> f64 {
     }
 }
 
-fn eval_if_then_reward(
-    s: &State,
-    then: &[Effect],
-    dist: usize,
-    rem_after: usize,
-    tm_raw: f64,
-    tm_eff: f64,
-    max_m: f64,
-    w_imp: f64,
-    w_mot: f64,
-    imp_rate: f64,
-) -> f64 {
-    let mut rew = 0.0;
-    let rem_f = rem_after as f64;
-    let dist_f = dist as f64;
-    for te in then {
-        match te {
-            Effect::Buff {
-                kind, value, turns, ..
-            } => match kind.as_str() {
-                "score_boost" => {
-                    let bt = turns
-                        .map(|t| (t.max(0) as usize).min(rem_after))
-                        .unwrap_or(rem_after) as f64;
-                    let scale = (s.genki as f64 * 0.5
-                        + s.motivation as f64 * 4.0
-                        + s.impression as f64 * 3.0
-                        + s.focus as f64 * 8.0
-                        + s.good as f64 * 4.0)
-                        .max(60.0);
-                    rew += (value / 100.0) * scale * bt * tm_raw * 0.35;
-                }
-                "gain_focus" | "gain_motivation" | "gain_impression" | "gain_genki" => {
-                    rew += (value / 100.0) * 18.0 * (rem_after.min(6) as f64) * tm_raw;
-                }
-                "debuff_immune" => {
-                    rew += value.min(5.0) * 20.0 * tm_raw;
-                }
-                "debuff_cure" => {
-                    rew += value * 30.0 * (s.debuff_order.len().min(6) as f64) * tm_raw;
-                }
-                "cost_add" | "whim" | "no_active" | "no_mental" | "no_card" | "slump"
-                | "double_cost" | "res_cost_up" | "bad" | "anxiety" | "no_genki" => {
-                    let dt = turns
-                        .map(|t| (t.max(0) as usize).min(rem_after))
-                        .unwrap_or(rem_after)
-                        .max(1) as f64;
-                    rew -= 35.0 * dt * tm_raw;
-                }
-                _ => {}
-            },
-            Effect::ScorePct { res, pct, .. } => match res {
-                ValueSource::Genki => {
-                    rew += (pct / 100.0)
-                        * (s.genki as f64 + s.motivation as f64 * dist_f * 0.5)
-                        * tm_eff
-                        * 0.7;
-                }
-                ValueSource::Motivation => {
-                    rew += (pct / 100.0) * s.motivation as f64 * tm_eff * 0.7;
-                }
-                ValueSource::Impression => {
-                    rew += (pct / 100.0) * s.impression as f64 * tm_eff * 0.7;
-                }
-                ValueSource::ConsumedStamina => {
-                    rew += (pct / 100.0) * s.consumed_stamina as f64 * tm_eff * 0.7;
-                }
-                _ => {}
-            },
-            Effect::MulRes { res, factor } => {
-                if *factor > 1.0 {
-                    match res {
-                        Resource::Genki => {
-                            rew += (factor - 1.0)
-                                * (s.genki as f64 + s.motivation as f64 * dist_f * 0.5)
-                                * max_m
-                                * 1.5;
-                        }
-                        Resource::Impression => {
-                            let proj_imp = s.impression as f64 + imp_rate * dist_f;
-                            rew += (factor - 1.0) * proj_imp * rem_f * w_imp * tm_raw;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Effect::Gain {
-                res,
-                amount,
-                mot_mult,
-                fixed,
-                ..
-            } => match res {
-                Resource::Motivation => {
-                    rew += amount * (rem_after.min(12) as f64) * w_mot.max(0.5) * tm_raw;
-                }
-                Resource::Focus => {
-                    rew += amount * (rem_after.min(12) as f64) * 10.0 * tm_raw;
-                }
-                Resource::Good => {
-                    rew += amount * 40.0 * tm_raw;
-                }
-                Resource::Perfect => {
-                    rew += amount * 35.0 * tm_raw;
-                }
-                Resource::Impression => {
-                    rew += amount * (rem_after.min(12) as f64) * w_imp * tm_raw;
-                }
-                Resource::Genki => {
-                    let g = amount
-                        + if *fixed {
-                            0.0
-                        } else {
-                            s.motivation as f64 * mot_mult
-                        };
-                    rew += g * 1.5 * tm_raw;
-                }
-                _ => {}
-            },
-            Effect::ExtraPlay { n } | Effect::ExtraTurn { n } => {
-                rew += *n as f64 * 80.0 * max_m;
-            }
-            Effect::Zone { op, .. } => {
-                if op == "unremove" {
-                    rew += 120.0 * (s.removed.len().min(6) as f64) * max_m;
-                }
-            }
-            Effect::Trigger(tr) => {
-                for sub in &tr.then {
-                    match sub {
-                        Effect::ScorePct {
-                            res: ValueSource::Genki,
-                            pct,
-                            ..
-                        } => {
-                            rew += rem_f
-                                * (pct / 100.0)
-                                * (s.genki as f64 + s.motivation as f64 * dist_f * 0.4)
-                                * tm_raw
-                                * 0.5;
-                        }
-                        Effect::Gain {
-                            res:
-                                Resource::Motivation
-                                | Resource::Focus
-                                | Resource::Good
-                                | Resource::Genki,
-                            amount,
-                            ..
-                        } => {
-                            rew += rem_f * amount * 15.0 * tm_raw;
-                        }
-                        Effect::ExtraTurn { n } => {
-                            rew += (rem_after.min(2) as f64) * (*n as f64) * 100.0 * max_m;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    rew
-}
-
 // POLICY[BATTLE-03] Estimate scheduled effects using current resources.
 fn eval_delayed_val(
     s: &State,
@@ -1445,6 +1702,7 @@ fn eval_delayed_val(
     } else {
         1.0
     };
+    let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
     for entry in &s.delayed {
         if entry.at_turn > s.max_turns {
             continue;
@@ -1461,116 +1719,21 @@ fn eval_delayed_val(
             eff_avg_m
         };
         let is_future = entry.at_turn > s.turn || (entry.at_turn == s.turn && entry.at_end);
+        let ctx = EffectEvalCtx {
+            mode: EffectEvalMode::Delayed {
+                at_turn: entry.at_turn,
+                at_end: entry.at_end,
+                is_future,
+            },
+            good_m,
+            tm_raw,
+            tm_eff,
+            max_m,
+            w,
+            imp_rate,
+        };
         for e in entry.effects.iter() {
-            match e {
-                Effect::Score {
-                    value,
-                    times,
-                    focus_mult,
-                    good_mult,
-                    ..
-                } => {
-                    let gm = if s.good > 0 {
-                        good_m.powf(*good_mult)
-                    } else {
-                        1.0
-                    };
-                    let hit = (*value as f64 + s.focus as f64 * focus_mult) * (*times as f64) * gm;
-                    val += hit * tm_eff * 0.85;
-                }
-                Effect::ScorePct { res, pct, .. } => {
-                    let src = match res {
-                        ValueSource::Genki => s.genki as f64,
-                        ValueSource::Impression => s.impression as f64,
-                        ValueSource::Motivation => s.motivation as f64,
-                        ValueSource::ConsumedStamina => s.consumed_stamina as f64,
-                        ValueSource::ConsumedGenki => s.consumed_genki as f64,
-                        ValueSource::ConsumedImpression => s.consumed_impression as f64,
-                        ValueSource::FullpowerTotal => s.fullpower_total as f64,
-                        _ => 0.0,
-                    };
-                    if src != 0.0 {
-                        val += (pct / 100.0) * src * tm_eff * 0.85;
-                    }
-                }
-                Effect::Draw { n } => {
-                    val += *n as f64 * 12.0 * tm_raw;
-                }
-                Effect::If { cond, then } if is_future => {
-                    let dist = entry.at_turn.saturating_sub(s.turn);
-                    let rem_after = s.max_turns.saturating_sub(entry.at_turn) + 1;
-                    let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
-                    let rew = eval_if_then_reward(
-                        s,
-                        then,
-                        dist,
-                        rem_after,
-                        tm_raw,
-                        tm_eff,
-                        max_m,
-                        w.imp,
-                        w.motivation,
-                        imp_rate,
-                    );
-                    if rew == 0.0 {
-                        continue;
-                    }
-                    let dist_f = dist as f64;
-                    match cond {
-                        Cond::StaminaPct {
-                            op: CmpOp::Ge,
-                            value: thr,
-                        } => {
-                            let pct = 100.0 * s.stamina as f64 / s.max_stamina.max(1) as f64;
-                            let sat = if pct >= *thr {
-                                1.0
-                            } else {
-                                (1.0 - (thr - pct) / 30.0).max(0.0)
-                            };
-                            val += sat * rew / (1.0 + 0.15 * dist_f);
-                        }
-                        Cond::Res {
-                            res,
-                            op: CmpOp::Ge,
-                            value: thr,
-                        } if *thr > 0.0 => {
-                            let have = value_source_num(s, *res);
-                            let sat = if have >= *thr {
-                                1.0
-                            } else {
-                                (have / thr).clamp(0.0, 1.0) * 0.85
-                            };
-                            val += sat * rew / (1.0 + 0.10 * dist_f);
-                        }
-                        Cond::Res {
-                            res,
-                            op: CmpOp::Le,
-                            value: thr,
-                        } => {
-                            let have = value_source_num(s, *res);
-                            if have <= *thr {
-                                val += rew / (1.0 + 0.15 * dist_f);
-                            }
-                        }
-                        Cond::Active { res } => {
-                            if resource_num(s, *res) > 0.0 {
-                                val += rew / (1.0 + 0.15 * dist_f);
-                            }
-                        }
-                        Cond::LastType { name, negate }
-                            if (entry.at_turn == s.turn + 1 && !entry.at_end)
-                                || (entry.at_turn == s.turn && entry.at_end) =>
-                        {
-                            let ok = (s.last_type == Some(*name)) ^ *negate;
-                            if ok {
-                                val += rew;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
+            val += eval_effect_value(s, e, &ctx);
         }
     }
     val
@@ -1617,12 +1780,9 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     let mut gain_buff_v = 0.0;
     let tick_off = if s.turn_over { 1 } else { 0 };
     for entry in &s.pct {
-        match entry.kind {
+        match &entry.kind {
             PctKind::ScoreBoost => {
-                let t_raw = match entry.turns {
-                    Some(t) if t > 0 => t,
-                    _ => n as i32,
-                };
+                let t_raw = entry.turns.filter(|&t| t > 0).unwrap_or(n as i32);
                 bsum += entry.value * sum_k(t_raw);
                 let rem = match entry.turns {
                     None => n,
@@ -1645,24 +1805,41 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
             }
             PctKind::ImpressionExtra => imp_extra_sum += entry.value,
             PctKind::BoostImpression => imp_boost_sum += entry.value,
-            PctKind::Gain(res) if w.buff != 0.0 => {
-                let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
-                let kw = match res {
-                    Resource::Motivation => (w.motivation * 2.0).max(2.0),
-                    Resource::Impression => (w.imp * imp_rate * 2.5).max(4.0),
-                    Resource::Genki => w.genki * 18.0,
-                    Resource::Focus => w.focus * 2.35,
-                    _ => 0.0,
-                };
-                if kw != 0.0 {
-                    let rem = match entry.turns {
-                        Some(t) if t > 0 => t.min(n as i32),
-                        _ => n as i32,
+            PctKind::Gain(res) => {
+                if w.buff != 0.0 {
+                    let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
+                    let kw = match res {
+                        Resource::Motivation => (w.motivation * 2.0).max(2.0),
+                        Resource::Impression => (w.imp * imp_rate * 2.5).max(4.0),
+                        Resource::Genki => w.genki * 18.0,
+                        Resource::Focus => w.focus * 2.35,
+                        // Currently unpriced in baseline PlanWeights (pending SPSA calibration).
+                        Resource::Good
+                        | Resource::Perfect
+                        | Resource::Fullpower
+                        | Resource::Stamina
+                        | Resource::Enthusiasm => 0.0,
                     };
-                    gain_buff_v += kw * (entry.value / 100.0) * rem as f64 * avg_m;
+                    if kw != 0.0 {
+                        let rem = entry
+                            .turns
+                            .filter(|&t| t > 0)
+                            .map_or(n as i32, |t| t.min(n as i32));
+                        gain_buff_v += kw * (entry.value / 100.0) * rem as f64 * avg_m;
+                    }
                 }
             }
-            _ => {}
+            // Currently unpriced in baseline value_timed (explicitly enumerated for exhaustiveness;
+            // Sense/Anomaly PctKind weights will be calibrated in a dedicated CRN wave).
+            PctKind::Timid
+            | PctKind::Nervous
+            | PctKind::HandDown
+            | PctKind::BoostFocus
+            | PctKind::BoostGood
+            | PctKind::BoostFullpower
+            | PctKind::BoostEnthusiasm
+            | PctKind::Add(_)
+            | PctKind::Other(_) => {}
         }
     }
     let mut eff_fut = SmallVec::<[f64; 32]>::with_capacity(n);
@@ -1897,17 +2074,7 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     // Installed triggers & pending delayed effects
     if w.trig != 0.0 {
         let imp_rate = if w.imp_rate > 0.0 { w.imp_rate } else { 0.5 };
-        v += w.trig
-            * eval_triggers_val(
-                s,
-                n,
-                avg_m,
-                eff_avg_m,
-                w.focus * 0.5,
-                w.mot_genki * 2.0,
-                w.imp,
-                imp_rate,
-            );
+        v += w.trig * eval_triggers_val(s, n, avg_m, eff_avg_m, max_m, w, imp_rate);
     }
     if w.delayed != 0.0 {
         v += w.delayed * eval_delayed_val(s, start, &eff_fut, avg_m, eff_avg_m, max_m, w);
