@@ -1,4 +1,5 @@
 pub mod distill;
+pub mod endgame;
 pub mod engine;
 pub mod pool;
 pub mod rng;
@@ -9,6 +10,7 @@ pub use distill::{
     AHEAD, DistillError, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, PoolVocabMap,
     encode_dense, m_left,
 };
+pub use endgame::{EndgameConfig, can_use_endgame, endgame_evaluate};
 pub use engine::{
     add_stage, add_stage_opt, apply, apply_effects, apply_effects_direct, begin, choice_points,
     choose, close_turn, distinct, draw_cards, end_turn, eval_cond, legal_actions, new_state,

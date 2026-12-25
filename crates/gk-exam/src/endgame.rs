@@ -1,0 +1,1764 @@
+//! Wave 47D: Exact / Near-Exact Expectimax Endgame Solver (`rem_turns <= 2..3`).
+//!
+//! On the final 1–3 turns of an exam, score multipliers (`絶好調×集中`, `好印象`, `やる気×元気`)
+//! peak and the remaining draw pile is small or empty. This module solves those turns with:
+//! - Exact deterministic DFS on `rem_turns == 1` (handling drinks, `ExtraPlay`, `RepeatNext`,
+//!   `ExtraTurn`, `Rest`, choice points, and `BattleUtility`), with exact small-deck enumeration
+//!   or CRN-paired draw worlds whenever an intra-turn action touches hidden deck order or RNG.
+//! - Non-clairvoyant expectimax on `rem_turns == 2` and `rem_turns == 3`: exact subset
+//!   enumeration when `deck.len() <= 5` (no reshuffle) and CRN-paired next-turn draw worlds
+//!   otherwise, calling the exact solver on subsequent turns.
+//! - Strict non-clairvoyance: the hidden portion of `s.deck` is canonicalized (sorted) at entry
+//!   and after every draw so hidden deck order can never leak into decisions.
+//! - Hard node-budget (`node_limit`) and depth (`max_depth`) fail-safes against pathological
+//!   infinite-draw / `ExtraPlay` loops.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gk_rules::TriggerEvent;
+use smallvec::SmallVec;
+
+use crate::engine::{apply_with_pool, end_turn_with_pool, legal_actions, shuffle_pile};
+use crate::pool::CardPool;
+use crate::rng::{ExamRng, Rng};
+use crate::search::{
+    ActionStats, Objective, PlanWeights, SearchResult, VariantStats, lesson_outcome,
+    quantile_sorted, terminal_utility, value, variants, weights_for,
+};
+use crate::state::{Action, DRAW_PER_TURN, ForcedChoice, HAND_MAX, OptionKey, State};
+
+/// Configuration for the exact / near-exact endgame expectimax solver (`endgame_evaluate`).
+// POLICY[BATTLE-20] Default endgame solver turn-horizon, world, top-k, and node-budget caps.
+#[derive(Debug, Clone)]
+pub struct EndgameConfig {
+    /// Maximum `turns_left()` (inclusive) at which this solver is intended to run (default 2).
+    pub max_rem_turns: usize,
+    /// CRN-paired draw worlds across the `rem_turns == 2 -> 1` turn boundary (default 16).
+    pub worlds_t2: usize,
+    /// CRN-paired draw worlds across the `rem_turns == 3 -> 2` turn boundary (default 8).
+    pub worlds_t3: usize,
+    /// CRN-paired draw worlds across the nested `2 -> 1` boundary inside a `rem_turns == 3` solve (default 6).
+    pub worlds_t2_nested: usize,
+    /// CRN-paired draw worlds when an intra-turn action draws from a hidden deck or uses RNG (default 8).
+    pub intra_draw_worlds: usize,
+    /// Optional top-K action pruning at `rem_turns == 3` / nested `rem_turns == 2` (`0` = disabled, default `0`).
+    pub top_k_t3: usize,
+    /// Hard DFS node budget per root candidate to fail-safe cleanly on infinite-draw loops (default 50_000).
+    pub node_limit: usize,
+    /// Maximum recursive action depth per solve (default 24).
+    pub max_depth: usize,
+    /// Ranking objective (`Mean`, `Target`, `Upside`, `Safe`, `Lesson`).
+    pub objective: Objective,
+    /// Optional target threshold to report `p_reach` even when `objective != Target`.
+    pub target: Option<f64>,
+    /// Expand card/drink choice points (`variants(s, a)`). Default `true`.
+    pub expand: bool,
+    /// Restrict root evaluation to a single action.
+    pub only: Option<Action>,
+    /// Worker threads for root candidate parallelism (default 1).
+    pub workers: usize,
+    /// Deterministic RNG seed.
+    pub seed: u64,
+    /// Optional `PlanWeights` used for `top_k_t3` screening and `node_limit` fallback.
+    pub weights: Option<PlanWeights>,
+    /// Whether to collect score traces (kept for `SearchResult` parity).
+    pub collect_traces: bool,
+}
+
+impl Default for EndgameConfig {
+    fn default() -> Self {
+        Self {
+            max_rem_turns: 2,
+            worlds_t2: 16,
+            worlds_t3: 8,
+            worlds_t2_nested: 6,
+            intra_draw_worlds: 8,
+            top_k_t3: 0,
+            node_limit: 50_000,
+            max_depth: 24,
+            objective: Objective::Mean,
+            target: None,
+            expand: true,
+            only: None,
+            workers: 1,
+            seed: 0,
+            weights: None,
+            collect_traces: false,
+        }
+    }
+}
+
+/// Returns `true` when `s` is within the endgame solver's active turn horizon.
+#[inline]
+pub fn can_use_endgame(s: &State, max_rem_turns: usize) -> bool {
+    !s.done && s.turns_left() <= max_rem_turns
+}
+
+/// Wrapper around an [`ExamRng`] that tracks whether any non-trivial random decision occurred.
+struct TrackingRng<R> {
+    inner: R,
+    used: bool,
+}
+
+impl<R: ExamRng> TrackingRng<R> {
+    #[inline]
+    fn new(inner: R) -> Self {
+        Self { inner, used: false }
+    }
+}
+
+impl<R: ExamRng> ExamRng for TrackingRng<R> {
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        self.used = true;
+        self.inner.next_u64()
+    }
+
+    #[inline]
+    fn next_f64(&mut self) -> f64 {
+        self.used = true;
+        self.inner.next_f64()
+    }
+
+    #[inline]
+    fn gen_range(&mut self, upper: usize) -> usize {
+        if upper > 1 {
+            self.used = true;
+        }
+        self.inner.gen_range(upper)
+    }
+
+    #[inline]
+    fn shuffle<T>(&mut self, slice: &mut [T]) {
+        if slice.len() > 1 {
+            self.used = true;
+        }
+        self.inner.shuffle(slice);
+    }
+
+    #[inline]
+    fn shuffle_instances(&mut self, slice: &mut [usize]) {
+        if slice.len() > 1 {
+            self.used = true;
+        }
+        self.inner.shuffle_instances(slice);
+    }
+
+    #[inline]
+    fn support_roll(&mut self, turn: usize, inst: usize, key: u64) -> u32 {
+        self.used = true;
+        self.inner.support_roll(turn, inst, key)
+    }
+}
+
+#[inline]
+fn option_key_to_forced(k: &OptionKey) -> ForcedChoice {
+    match k {
+        OptionKey::None => ForcedChoice::None,
+        OptionKey::Card { .. } => ForcedChoice::Exact(k.clone()),
+    }
+}
+
+/// Canonicalize the hidden portion of `s.deck` by sorting it in place.
+///
+/// Because `s.deck[..hidden]` is never inspected in its raw order before sorting,
+/// any two states differing only in their hidden draw-pile permutation become
+/// bit-for-bit identical — mathematically guaranteeing zero clairvoyance.
+#[inline]
+fn canonicalize_hidden_deck(s: &mut State) {
+    let k = s.known.min(s.deck.len());
+    let hidden = s.deck.len() - k;
+    if hidden > 1 {
+        s.deck[..hidden].sort_unstable();
+    }
+}
+
+#[inline]
+fn update_known_after_draw(s: &mut State, deck_before: usize, known_before: usize, reshuffled: bool) {
+    if reshuffled {
+        s.known = 0;
+    } else if s.deck.len() < deck_before {
+        let popped = deck_before - s.deck.len();
+        s.known = known_before.saturating_sub(popped).min(s.deck.len());
+    } else {
+        s.known = known_before.min(s.deck.len());
+    }
+}
+
+#[inline]
+fn has_move_trigger(s: &State) -> bool {
+    s.triggers
+        .iter()
+        .any(|t| t.trigger.event == TriggerEvent::Move)
+}
+
+#[inline]
+fn owns_trigger(s: &State, inst: usize) -> bool {
+    s.triggers.iter().any(|t| t.owner == Some(inst))
+}
+
+#[inline]
+fn drink_slot_value(s: &State, slot: usize) -> Option<u64> {
+    let u = s.utility()?;
+    if let Some(v) = u
+        .lesson_eval
+        .as_ref()
+        .and_then(|le| le.drink_exam_values.get(slot))
+    {
+        return Some(v.to_bits());
+    }
+    if let Some(v) = u.drink_values.as_ref().and_then(|dv| dv.get(slot)) {
+        return Some(v.to_bits());
+    }
+    None
+}
+
+/// Fast 128-bit SplitMix/FxHash state fingerprint for within-turn / turn-boundary memoization.
+fn state_fingerprint(s: &State) -> (u64, u64) {
+    let mut h1 = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut h2 = 0xbf58_476d_1ce4_e5b9_u64;
+    #[inline(always)]
+    fn mix(h1: &mut u64, h2: &mut u64, v: u64) {
+        *h1 = h1.wrapping_mul(0x517c_c1b7_2722_0a95).wrapping_add(v ^ (*h1 >> 32));
+        *h2 = (*h2 ^ v).wrapping_mul(0x94d0_49bb_1331_11eb).rotate_left(27);
+    }
+
+    mix(&mut h1, &mut h2, s.turn as u64);
+    mix(&mut h1, &mut h2, s.max_turns as u64);
+    mix(&mut h1, &mut h2, s.score as u64);
+    mix(&mut h1, &mut h2, s.stamina as u64);
+    mix(&mut h1, &mut h2, s.genki as u64);
+    mix(&mut h1, &mut h2, s.impression as u64);
+    mix(&mut h1, &mut h2, s.focus as u64);
+    mix(&mut h1, &mut h2, s.motivation as u64);
+    mix(&mut h1, &mut h2, s.good as u64);
+    mix(&mut h1, &mut h2, s.perfect as u64);
+    mix(&mut h1, &mut h2, s.fullpower as u64);
+    mix(&mut h1, &mut h2, s.fullpower_total as u64);
+    mix(&mut h1, &mut h2, s.enthusiasm as u64);
+    mix(&mut h1, &mut h2, s.consumed_genki as u64);
+    mix(&mut h1, &mut h2, s.consumed_impression as u64);
+    mix(&mut h1, &mut h2, s.consumed_stamina as u64);
+    mix(&mut h1, &mut h2, s.stance.map_or(0, |st| st as u64 + 1));
+    mix(&mut h1, &mut h2, s.stance_level as u64);
+    mix(&mut h1, &mut h2, s.stance_changes as u64);
+    mix(&mut h1, &mut h2, s.cost_cut as u64);
+    mix(&mut h1, &mut h2, s.debuff_immune as u64);
+    mix(&mut h1, &mut h2, s.plays_left as u64);
+    mix(&mut h1, &mut h2, s.cards_used as u64);
+    mix(&mut h1, &mut h2, s.turn_uses as u64);
+    mix(&mut h1, &mut h2, s.turn_active_uses as u64);
+    mix(&mut h1, &mut h2, s.turn_mental_uses as u64);
+    mix(
+        &mut h1,
+        &mut h2,
+        ((s.turn_over as u64) << 1) | (s.done as u64),
+    );
+    mix(&mut h1, &mut h2, s.extra_draw as u64);
+    mix(&mut h1, &mut h2, s.meta as u64);
+    mix(&mut h1, &mut h2, s.fresh_res as u64);
+    mix(&mut h1, &mut h2, s.fresh_tbuff as u64);
+    mix(&mut h1, &mut h2, s.known as u64);
+    mix(&mut h1, &mut h2, s.last_type.map_or(0, |t| t as u64 + 1));
+    if let Some((nc_val, nc_uses)) = s.next_cost {
+        mix(&mut h1, &mut h2, ((nc_val as u64) << 32) ^ (nc_uses as u64));
+    }
+    for &tb in &s.tbuff {
+        mix(&mut h1, &mut h2, tb as u64);
+    }
+
+    // Hand (order-independent)
+    let mut hand_sorted: SmallVec<[usize; 8]> = s.hand.iter().copied().collect();
+    hand_sorted.sort_unstable();
+    mix(&mut h1, &mut h2, hand_sorted.len() as u64);
+    for inst in hand_sorted {
+        mix(&mut h1, &mut h2, inst as u64);
+        mix(&mut h1, &mut h2, s.cards[inst].0 as u64);
+        let m = s.mods[inst];
+        mix(
+            &mut h1,
+            &mut h2,
+            ((m.param as u64) << 48)
+                ^ ((m.times as u64) << 32)
+                ^ ((m.cost as u64) << 16)
+                ^ (m.genki as u64),
+        );
+    }
+
+    // Deck (hidden prefix is already sorted; known tail preserves order)
+    mix(&mut h1, &mut h2, s.deck.len() as u64);
+    for &inst in &s.deck {
+        mix(&mut h1, &mut h2, inst as u64);
+    }
+
+    // Discard & held (order-independent)
+    let mut disc_sorted: SmallVec<[usize; 32]> = s.discard.iter().copied().collect();
+    disc_sorted.sort_unstable();
+    mix(&mut h1, &mut h2, disc_sorted.len() as u64);
+    for inst in disc_sorted {
+        mix(&mut h1, &mut h2, inst as u64);
+    }
+
+    mix(&mut h1, &mut h2, s.held.len() as u64);
+    for &inst in &s.held {
+        mix(&mut h1, &mut h2, inst as u64);
+    }
+
+    // Drinks (slot-preserving)
+    mix(&mut h1, &mut h2, s.drinks.len() as u64);
+    for (slot, d) in s.drinks.iter().enumerate() {
+        mix(
+            &mut h1,
+            &mut h2,
+            ((slot as u64) << 1) | u64::from(d.is_some()),
+        );
+    }
+
+    // Active pct buffs
+    mix(&mut h1, &mut h2, s.pct.len() as u64);
+    for p in &s.pct {
+        mix(&mut h1, &mut h2, p.value.to_bits());
+        mix(&mut h1, &mut h2, p.turns.map_or(u64::MAX, |t| t as u64));
+        mix(&mut h1, &mut h2, u64::from(p.fresh));
+    }
+
+    // Active RepeatNext entries
+    mix(&mut h1, &mut h2, s.repeat.len() as u64);
+    for r in &s.repeat {
+        mix(
+            &mut h1,
+            &mut h2,
+            ((r.n as u64) << 32)
+                ^ ((r.uses as u64) << 8)
+                ^ (u64::from(r.active_only) << 1)
+                ^ u64::from(r.fresh),
+        );
+    }
+
+    // Triggers & delayed
+    mix(&mut h1, &mut h2, s.delayed.len() as u64);
+    mix(&mut h1, &mut h2, s.triggers.len() as u64);
+    for tr in s.triggers.iter() {
+        mix(&mut h1, &mut h2, tr.id);
+        mix(&mut h1, &mut h2, tr.left.map_or(u64::MAX, |l| l as u64));
+        mix(&mut h1, &mut h2, tr.count as u64);
+        mix(&mut h1, &mut h2, tr.fired_this_turn as u64);
+    }
+
+    (h1, h2)
+}
+
+/// Generate all `k`-element index combinations from `0..n` (used for exact small-deck draws, `n <= 5`).
+fn combinations(n: usize, k: usize) -> Vec<SmallVec<[usize; 5]>> {
+    let mut out = Vec::new();
+    if k == 0 {
+        out.push(SmallVec::new());
+        return out;
+    }
+    if k > n {
+        return out;
+    }
+    fn rec(start: usize, n: usize, k: usize, cur: &mut SmallVec<[usize; 5]>, out: &mut Vec<SmallVec<[usize; 5]>>) {
+        if cur.len() == k {
+            out.push(cur.clone());
+            return;
+        }
+        let need = k - cur.len();
+        for i in start..=(n - need) {
+            cur.push(i);
+            rec(i + 1, n, k, cur, out);
+            cur.pop();
+        }
+    }
+    let mut cur = SmallVec::new();
+    rec(0, n, k, &mut cur, &mut out);
+    out
+}
+
+#[derive(Clone, Copy)]
+struct EvalVal {
+    /// Raw exam/lesson utility (`terminal_utility(s)` or `s.score as f64` for lessons).
+    raw: f64,
+    /// Optimization objective scalar (`raw` for Mean, `lesson_outcome` for Lesson, hit+tiebreak for Target).
+    obj: f64,
+    /// Probability of hitting `report_target` (0.0..=1.0).
+    hit_rate: f64,
+}
+
+impl EvalVal {
+    const NEG_INF: Self = Self {
+        raw: f64::NEG_INFINITY,
+        obj: f64::NEG_INFINITY,
+        hit_rate: 0.0,
+    };
+
+    #[inline]
+    fn better_than(self, other: Self) -> bool {
+        self.obj > other.obj || (self.obj == other.obj && self.raw > other.raw)
+    }
+}
+
+struct SeedBank {
+    /// `turn_seeds[rem_bucket][world_idx]`: shared CRN world seeds for turn-boundary draws.
+    turn_seeds: Vec<Vec<u64>>,
+    /// `intra_seeds[draw_depth][world_idx]`: shared CRN world seeds for intra-turn draws/RNG.
+    intra_seeds: Vec<Vec<u64>>,
+    probe_seed: u64,
+}
+
+impl SeedBank {
+    fn new(seed: u64, max_turn_worlds: usize, max_intra_worlds: usize) -> Self {
+        let mut rng = Rng::seed_from_u64(seed ^ 0x454e_4447_414d_4531);
+        let probe_seed = rng.next_u64();
+        let turn_buckets = 6; // covers rem_turns 0..=5 (including ExtraTurn extensions)
+        let mut turn_seeds = Vec::with_capacity(turn_buckets);
+        for _ in 0..turn_buckets {
+            let mut row = Vec::with_capacity(max_turn_worlds);
+            for _ in 0..max_turn_worlds {
+                row.push(rng.next_u64());
+            }
+            turn_seeds.push(row);
+        }
+        let intra_buckets = 8;
+        let mut intra_seeds = Vec::with_capacity(intra_buckets);
+        for _ in 0..intra_buckets {
+            let mut row = Vec::with_capacity(max_intra_worlds);
+            for _ in 0..max_intra_worlds {
+                row.push(rng.next_u64());
+            }
+            intra_seeds.push(row);
+        }
+        Self {
+            turn_seeds,
+            intra_seeds,
+            probe_seed,
+        }
+    }
+
+    #[inline]
+    fn turn_world_seed(&self, next_rem: usize, wi: usize) -> u64 {
+        let b = next_rem.min(self.turn_seeds.len() - 1);
+        self.turn_seeds[b][wi % self.turn_seeds[b].len()]
+    }
+
+    #[inline]
+    fn intra_world_seed(&self, draw_depth: usize, wi: usize) -> u64 {
+        let b = draw_depth.min(self.intra_seeds.len() - 1);
+        self.intra_seeds[b][wi % self.intra_seeds[b].len()]
+    }
+}
+
+struct SolverCtx<'a> {
+    pool: &'a CardPool,
+    cfg: &'a EndgameConfig,
+    weights: PlanWeights,
+    seeds: &'a SeedBank,
+    solver_target: Option<f64>,
+    report_target: Option<f64>,
+    lesson_mode: bool,
+    nodes: usize,
+    hit_limit: bool,
+    memo: HashMap<(u64, u64, bool), EvalVal>,
+}
+
+impl<'a> SolverCtx<'a> {
+    #[inline]
+    fn terminal_val(&self, s: &State) -> EvalVal {
+        let raw = if s.is_lesson {
+            s.score as f64
+        } else {
+            terminal_utility(s)
+        };
+        let obj = match self.solver_target {
+            Some(t) => {
+                let hit = if raw >= t { 1.0 } else { 0.0 };
+                hit + 1e-4 * raw / t.max(1.0)
+            }
+            None if self.lesson_mode => lesson_outcome(s),
+            None => raw,
+        };
+        let hit_rate = match self.report_target {
+            Some(t) if raw >= t => 1.0,
+            _ => 0.0,
+        };
+        EvalVal { raw, obj, hit_rate }
+    }
+
+    #[inline]
+    fn fallback_val(&self, s: &State) -> EvalVal {
+        if s.done {
+            return self.terminal_val(s);
+        }
+        let v = value(s, &self.weights);
+        let obj = match self.solver_target {
+            Some(t) => {
+                let hit = if v >= t { 1.0 } else { 0.0 };
+                hit + 1e-4 * v / t.max(1.0)
+            }
+            None if self.lesson_mode => v,
+            None => v,
+        };
+        let hit_rate = match self.report_target {
+            Some(t) if v >= t => 1.0,
+            _ => 0.0,
+        };
+        EvalVal {
+            raw: v,
+            obj,
+            hit_rate,
+        }
+    }
+
+    /// Solve a state `s` (whose hidden deck is already canonicalized) to terminal or horizon.
+    fn solve_state(
+        &mut self,
+        s: &State,
+        depth: usize,
+        draw_depth: usize,
+        nested_t3: bool,
+    ) -> EvalVal {
+        if s.done {
+            return self.terminal_val(s);
+        }
+        if self.nodes >= self.cfg.node_limit || depth >= self.cfg.max_depth {
+            self.hit_limit = true;
+            return self.fallback_val(s);
+        }
+        self.nodes += 1;
+
+        if s.turn_over {
+            return self.solve_turn_boundary(s, depth, draw_depth, nested_t3, None);
+        }
+
+        let (h1, h2) = state_fingerprint(s);
+        let memo_key = (h1, h2, nested_t3);
+        if let Some(&cached) = self.memo.get(&memo_key) {
+            return cached;
+        }
+
+        let acts = legal_actions(s);
+        if acts.is_empty() {
+            return self.terminal_val(s);
+        }
+
+        let prev_hit = self.hit_limit;
+        let rem = s.turns_left();
+
+        // Build deduplicated candidate list for interior nodes.
+        let mut cands: SmallVec<[(Action, SmallVec<[ForcedChoice; 2]>); 12]> = SmallVec::new();
+        let mut seen_cards: SmallVec<[(crate::pool::CardId, crate::state::CardMods); 6]> =
+            SmallVec::new();
+        let mut seen_drinks: SmallVec<[(&str, Option<u64>); 4]> = SmallVec::new();
+
+        for &a in &acts {
+            match a {
+                Action::Play(inst) => {
+                    if !owns_trigger(s, inst) {
+                        let key = (s.cards[inst], s.mods[inst]);
+                        if seen_cards.contains(&key) {
+                            continue;
+                        }
+                        seen_cards.push(key);
+                    }
+                }
+                Action::Drink(slot) => {
+                    if let Some(Some(d)) = s.drinks.get(slot) {
+                        let dkey = (d.name.as_str(), drink_slot_value(s, slot));
+                        if seen_drinks.contains(&dkey) {
+                            continue;
+                        }
+                        seen_drinks.push(dkey);
+                    }
+                }
+                Action::Rest => {}
+            }
+
+            if self.cfg.expand {
+                let vs = variants(s, a);
+                for fk in vs {
+                    let fc: SmallVec<[ForcedChoice; 2]> =
+                        fk.iter().map(option_key_to_forced).collect();
+                    cands.push((a, fc));
+                }
+            } else {
+                cands.push((a, SmallVec::new()));
+            }
+        }
+
+        // Optional top-K screening when solving rem_turns == 3 or nested rem_turns == 2.
+        let apply_top_k = self.cfg.top_k_t3 > 0
+            && (rem >= 3 || (nested_t3 && rem == 2))
+            && cands.len() > self.cfg.top_k_t3;
+        if apply_top_k {
+            let mut scored: SmallVec<[(usize, f64); 16]> = SmallVec::with_capacity(cands.len());
+            let mut tmp = s.clone();
+            for (idx, (a, fc)) in cands.iter().enumerate() {
+                tmp.clone_from_state(s);
+                if !fc.is_empty() {
+                    tmp.forced.clear();
+                    tmp.forced.extend(fc.iter().cloned());
+                }
+                let mut r = Rng::seed_from_u64(self.seeds.probe_seed);
+                apply_with_pool(&mut tmp, self.pool, *a, &mut r);
+                if !tmp.forced.is_empty() {
+                    tmp.forced.clear();
+                }
+                let sc = if tmp.done {
+                    self.terminal_val(&tmp).obj
+                } else {
+                    value(&tmp, &self.weights)
+                };
+                scored.push((idx, sc));
+            }
+            scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+            let keep = self.cfg.top_k_t3.min(scored.len());
+            let mut pruned = SmallVec::with_capacity(keep);
+            for &(idx, _) in scored.iter().take(keep) {
+                pruned.push(cands[idx].clone());
+            }
+            cands = pruned;
+        }
+
+        let mut best = EvalVal::NEG_INF;
+        for (a, fc) in cands {
+            let v = self.eval_action_from(s, a, &fc, depth, draw_depth, nested_t3, None);
+            if v.better_than(best) {
+                best = v;
+            }
+        }
+
+        if !self.hit_limit || prev_hit {
+            // Only cache if this subtree did not freshly truncate due to node_limit.
+            if !self.hit_limit {
+                self.memo.insert(memo_key, best);
+            }
+        }
+        best
+    }
+
+    /// Evaluate taking `(action, forced)` from canonicalized state `s`.
+    /// If `out_samples` is `Some`, populates per-world raw utility samples when a root chance
+    /// boundary is hit directly.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_action_from(
+        &mut self,
+        s: &State,
+        action: Action,
+        forced: &[ForcedChoice],
+        depth: usize,
+        draw_depth: usize,
+        nested_t3: bool,
+        mut out_samples: Option<&mut Vec<f64>>,
+    ) -> EvalVal {
+        let deck_before = s.deck.len();
+        let known_before = s.known.min(deck_before);
+        let hidden_before = deck_before - known_before;
+
+        // Probe step to determine whether this action is purely deterministic or crosses a chance boundary.
+        let mut probe = s.clone();
+        if !forced.is_empty() {
+            probe.forced.clear();
+            probe.forced.extend(forced.iter().cloned());
+        }
+        let mut trng = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
+        apply_with_pool(&mut probe, self.pool, action, &mut trng);
+        if !probe.forced.is_empty() {
+            probe.forced.clear();
+        }
+
+        // If we are on the final turn and turn_over is already true (no ExtraTurn), close turn now.
+        let closed_final_turn = probe.turn_over && !probe.done && probe.turn >= probe.max_turns;
+        if closed_final_turn {
+            end_turn_with_pool(&mut probe, self.pool, &mut trng);
+        }
+
+        let touched_hidden = hidden_before > 1
+            && (probe.deck.len() < hidden_before
+                || probe.deck[..hidden_before] != s.deck[..hidden_before]);
+        let is_stochastic = trng.used || touched_hidden;
+
+        if !is_stochastic {
+            // 100% deterministic transition!
+            update_known_after_draw(&mut probe, deck_before, known_before, false);
+            canonicalize_hidden_deck(&mut probe);
+            if probe.done {
+                let v = self.terminal_val(&probe);
+                if let Some(samples) = out_samples {
+                    samples.push(v.raw);
+                }
+                return v;
+            }
+            if probe.turn_over {
+                return self.solve_turn_boundary(
+                    &probe,
+                    depth + 1,
+                    draw_depth,
+                    nested_t3,
+                    out_samples,
+                );
+            }
+            let v = self.solve_state(&probe, depth + 1, draw_depth, nested_t3);
+            if let Some(samples) = out_samples {
+                samples.push(v.raw);
+            }
+            return v;
+        }
+
+        // Stochastic intra-turn transition (draws from hidden deck or uses RNG).
+        // Case A: Exact small-deck enumeration when 1 card is drawn from <= 4 hidden cards with no RNG/reshuffle.
+        let drawn = deck_before.saturating_sub(probe.deck.len());
+        if !trng.used
+            && touched_hidden
+            && drawn == 1
+            && hidden_before <= 4
+            && known_before == 0
+            && deck_before >= 1
+            && probe.deck.len() + 1 == deck_before
+        {
+            let mut sum_raw = 0.0_f64;
+            let mut sum_obj = 0.0_f64;
+            let mut sum_hr = 0.0_f64;
+            let mut sw = s.clone();
+            for pick_idx in 0..hidden_before {
+                sw.clone_from_state(s);
+                let top = sw.deck.len() - 1;
+                sw.deck.swap(pick_idx, top);
+                if !forced.is_empty() {
+                    sw.forced.clear();
+                    sw.forced.extend(forced.iter().cloned());
+                }
+                let mut r = Rng::seed_from_u64(self.seeds.probe_seed);
+                apply_with_pool(&mut sw, self.pool, action, &mut r);
+                if !sw.forced.is_empty() {
+                    sw.forced.clear();
+                }
+                if sw.turn_over && !sw.done && sw.turn >= sw.max_turns {
+                    end_turn_with_pool(&mut sw, self.pool, &mut r);
+                }
+                sw.known = 0;
+                canonicalize_hidden_deck(&mut sw);
+                let v = if sw.done {
+                    self.terminal_val(&sw)
+                } else if sw.turn_over {
+                    self.solve_turn_boundary(&sw, depth + 1, draw_depth + 1, nested_t3, None)
+                } else {
+                    self.solve_state(&sw, depth + 1, draw_depth + 1, nested_t3)
+                };
+                if let Some(ref mut samples) = out_samples {
+                    samples.push(v.raw);
+                }
+                sum_raw += v.raw;
+                sum_obj += v.obj;
+                sum_hr += v.hit_rate;
+            }
+            let n = hidden_before as f64;
+            return EvalVal {
+                raw: sum_raw / n,
+                obj: sum_obj / n,
+                hit_rate: sum_hr / n,
+            };
+        }
+
+        // Case B: CRN-paired intra-turn draw worlds (decaying fanout on nested intra-turn draws).
+        let n_worlds = if draw_depth == 0 {
+            self.cfg.intra_draw_worlds.max(1)
+        } else if draw_depth == 1 {
+            (self.cfg.intra_draw_worlds / 2).max(2)
+        } else {
+            1
+        };
+
+        let mut sum_raw = 0.0_f64;
+        let mut sum_obj = 0.0_f64;
+        let mut sum_hr = 0.0_f64;
+        let mut sw = s.clone();
+        for wi in 0..n_worlds {
+            let wseed = self.seeds.intra_world_seed(draw_depth, wi);
+            let mut r = Rng::seed_from_u64(wseed);
+            sw.clone_from_state(s);
+            shuffle_pile(&mut sw, &mut r);
+            if !forced.is_empty() {
+                sw.forced.clear();
+                sw.forced.extend(forced.iter().cloned());
+            }
+            apply_with_pool(&mut sw, self.pool, action, &mut r);
+            if !sw.forced.is_empty() {
+                sw.forced.clear();
+            }
+            if sw.turn_over && !sw.done && sw.turn >= sw.max_turns {
+                end_turn_with_pool(&mut sw, self.pool, &mut r);
+            }
+            let reshuffled = sw.deck.len() > deck_before || sw.discard.len() < s.discard.len();
+            update_known_after_draw(&mut sw, deck_before, known_before, reshuffled);
+            canonicalize_hidden_deck(&mut sw);
+            let v = if sw.done {
+                self.terminal_val(&sw)
+            } else if sw.turn_over {
+                self.solve_turn_boundary(&sw, depth + 1, draw_depth + 1, nested_t3, None)
+            } else {
+                self.solve_state(&sw, depth + 1, draw_depth + 1, nested_t3)
+            };
+            if let Some(ref mut samples) = out_samples {
+                samples.push(v.raw);
+            }
+            sum_raw += v.raw;
+            sum_obj += v.obj;
+            sum_hr += v.hit_rate;
+        }
+        let n = n_worlds as f64;
+        EvalVal {
+            raw: sum_raw / n,
+            obj: sum_obj / n,
+            hit_rate: sum_hr / n,
+        }
+    }
+
+    /// Solve across a turn boundary (`s.turn_over && !s.done`), transitioning from turn `t` to `t+1`.
+    fn solve_turn_boundary(
+        &mut self,
+        s: &State,
+        depth: usize,
+        draw_depth: usize,
+        nested_t3: bool,
+        mut out_samples: Option<&mut Vec<f64>>,
+    ) -> EvalVal {
+        if s.done {
+            let v = self.terminal_val(s);
+            if let Some(samples) = out_samples {
+                samples.push(v.raw);
+            }
+            return v;
+        }
+
+        // Fast-path: final turn closing (`s.turn >= s.max_turns`, no ExtraTurn pending).
+        if s.turn >= s.max_turns {
+            let mut probe = s.clone();
+            let mut trng = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
+            end_turn_with_pool(&mut probe, self.pool, &mut trng);
+            if !trng.used || probe.done {
+                let v = if probe.done {
+                    self.terminal_val(&probe)
+                } else {
+                    canonicalize_hidden_deck(&mut probe);
+                    self.solve_state(&probe, depth + 1, draw_depth, nested_t3)
+                };
+                if let Some(samples) = out_samples {
+                    samples.push(v.raw);
+                }
+                return v;
+            }
+        }
+
+        let next_rem = s.max_turns.saturating_sub(s.turn); // turns_left() on the upcoming turn
+        let next_nested_t3 = nested_t3 || next_rem >= 2;
+
+        // Check for exact deterministic or small-deck exact subset enumeration.
+        let draw_n = (DRAW_PER_TURN as i32 + s.extra_draw).max(0) as usize;
+        let deck_before = s.deck.len();
+        let known_before = s.known.min(deck_before);
+        let hidden_before = deck_before - known_before;
+        let can_exact_no_reshuffle = s.support_upgrades.is_none()
+            && s.reshuffle_u.is_none()
+            && !has_move_trigger(s)
+            && draw_n <= HAND_MAX;
+
+        // Case 1: 100% deterministic next-turn draw (all remaining cards drawn with no reshuffle,
+        // or <= 1 hidden card with no reshuffle needed).
+        let all_drawn_no_reshuffle = can_exact_no_reshuffle
+            && ((deck_before <= draw_n && s.discard.is_empty() && s.hand.is_empty())
+                || (hidden_before <= 1 && deck_before >= draw_n));
+        if all_drawn_no_reshuffle {
+            let mut probe = s.clone();
+            let mut trng = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
+            end_turn_with_pool(&mut probe, self.pool, &mut trng);
+            if !trng.used {
+                let reshuffled = probe.deck.len() > deck_before;
+                update_known_after_draw(&mut probe, deck_before, known_before, reshuffled);
+                canonicalize_hidden_deck(&mut probe);
+                let v = self.solve_state(&probe, depth + 1, draw_depth, next_nested_t3);
+                if let Some(samples) = out_samples {
+                    samples.push(v.raw);
+                }
+                return v;
+            }
+        }
+
+        // Case 2: Exact small-deck subset enumeration when `deck_before <= 5` and `deck_before >= draw_n`
+        // (at most C(5,3) = 10 possible hands, zero MC noise!).
+        if can_exact_no_reshuffle
+            && known_before == 0
+            && deck_before > draw_n
+            && deck_before <= 5
+            && draw_n > 0
+        {
+            let combs = combinations(deck_before, draw_n);
+            let mut sum_raw = 0.0_f64;
+            let mut sum_obj = 0.0_f64;
+            let mut sum_hr = 0.0_f64;
+            let mut used_unexpected_rng = false;
+            let mut sw = s.clone();
+            let mut local_samples: SmallVec<[f64; 12]> = SmallVec::new();
+
+            for comb in &combs {
+                sw.clone_from_state(s);
+                // Place non-selected cards at the bottom (sorted) and selected cards at the top.
+                let mut reordered = SmallVec::<[usize; 32]>::with_capacity(deck_before);
+                for (i, &inst) in s.deck.iter().enumerate() {
+                    if !comb.contains(&i) {
+                        reordered.push(inst);
+                    }
+                }
+                for &i in comb {
+                    reordered.push(s.deck[i]);
+                }
+                sw.deck = reordered;
+
+                let mut trng = TrackingRng::new(Rng::seed_from_u64(self.seeds.probe_seed));
+                end_turn_with_pool(&mut sw, self.pool, &mut trng);
+                if trng.used {
+                    used_unexpected_rng = true;
+                    break;
+                }
+                sw.known = 0;
+                canonicalize_hidden_deck(&mut sw);
+                let v = self.solve_state(&sw, depth + 1, draw_depth, next_nested_t3);
+                local_samples.push(v.raw);
+                sum_raw += v.raw;
+                sum_obj += v.obj;
+                sum_hr += v.hit_rate;
+            }
+
+            if !used_unexpected_rng {
+                if let Some(samples) = out_samples {
+                    samples.extend_from_slice(&local_samples);
+                }
+                let n = combs.len() as f64;
+                return EvalVal {
+                    raw: sum_raw / n,
+                    obj: sum_obj / n,
+                    hit_rate: sum_hr / n,
+                };
+            }
+        }
+
+        // Case 3: CRN-paired next-turn draw worlds (decay fanout on deep ExtraTurn chains).
+        let n_worlds = if depth >= 6 {
+            1
+        } else if next_rem >= 2 {
+            self.cfg.worlds_t3.max(1)
+        } else if nested_t3 {
+            self.cfg.worlds_t2_nested.max(1)
+        } else {
+            self.cfg.worlds_t2.max(1)
+        };
+
+        let mut sum_raw = 0.0_f64;
+        let mut sum_obj = 0.0_f64;
+        let mut sum_hr = 0.0_f64;
+        let mut sw = s.clone();
+        for wi in 0..n_worlds {
+            let wseed = self.seeds.turn_world_seed(next_rem, wi);
+            let mut r = Rng::seed_from_u64(wseed);
+            sw.clone_from_state(s);
+            shuffle_pile(&mut sw, &mut r);
+            end_turn_with_pool(&mut sw, self.pool, &mut r);
+            let reshuffled = sw.deck.len() > deck_before || sw.discard.len() < s.discard.len();
+            update_known_after_draw(&mut sw, deck_before, known_before, reshuffled);
+            canonicalize_hidden_deck(&mut sw);
+            let v = self.solve_state(&sw, depth + 1, draw_depth, next_nested_t3);
+            if let Some(ref mut samples) = out_samples {
+                samples.push(v.raw);
+            }
+            sum_raw += v.raw;
+            sum_obj += v.obj;
+            sum_hr += v.hit_rate;
+        }
+        let n = n_worlds as f64;
+        EvalVal {
+            raw: sum_raw / n,
+            obj: sum_obj / n,
+            hit_rate: sum_hr / n,
+        }
+    }
+}
+
+#[inline]
+fn variant_objective_value(mean: f64, samples: &[f64], objective: Objective) -> f64 {
+    match objective.quantile() {
+        Some(q) => {
+            if samples.is_empty() {
+                return f64::NEG_INFINITY;
+            }
+            let mut sorted = samples.to_vec();
+            sorted.sort_unstable_by(|a, b| a.total_cmp(b));
+            quantile_sorted(&sorted, q)
+        }
+        None => mean,
+    }
+}
+
+struct RootCand {
+    action: Action,
+    forced_keys: Vec<OptionKey>,
+    forced_choices: Vec<ForcedChoice>,
+    /// Optional index of an earlier identical root candidate whose result can be reused.
+    dup_of: Option<usize>,
+}
+
+/// Evaluate all legal root actions from `s` using the exact / near-exact expectimax endgame solver.
+///
+/// Returns the exact same [`SearchResult`] shape as [`crate::evaluate`] and [`crate::nested2_evaluate`].
+/// Strictly non-clairvoyant: hidden deck order in `s` is canonicalized before any inspection.
+pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
+    let mut root = s.clone();
+    canonicalize_hidden_deck(&mut root);
+
+    let acts = legal_actions(&root);
+    let report_target = cfg.target.or(match cfg.objective {
+        Objective::Target(t) => Some(t),
+        _ => None,
+    });
+
+    if acts.is_empty() {
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: Action::Rest,
+            total_rollouts: 0,
+            actions: Vec::new(),
+            variants: Vec::new(),
+        };
+    }
+
+    if acts.len() == 1 && cfg.only.is_none() {
+        let a = acts[0];
+        let mean = if root.is_lesson {
+            root.score as f64
+        } else {
+            terminal_utility(&root)
+        };
+        let obj_val = match cfg.objective {
+            Objective::Mean => mean,
+            Objective::Lesson => lesson_outcome(&root),
+            Objective::Target(_) => 0.0,
+            Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+        };
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: a,
+            total_rollouts: 0,
+            actions: vec![ActionStats {
+                action: a,
+                mean,
+                rollouts: 0,
+                p_reach: report_target.map(|_| 0.0),
+                objective_value: obj_val,
+                best_choices: Vec::new(),
+                samples: Vec::new(),
+                traces: Vec::new(),
+            }],
+            variants: Vec::new(),
+        };
+    }
+
+    // Build root candidates and tag exact duplicates (identical hand cards / identical drinks).
+    let mut cands: Vec<RootCand> = Vec::new();
+    let mut card_first: HashMap<(crate::pool::CardId, crate::state::CardMods, Vec<OptionKey>), usize> =
+        HashMap::new();
+    let mut drink_first: HashMap<(String, Option<u64>, Vec<OptionKey>), usize> = HashMap::new();
+
+    for &a in &acts {
+        if let Some(only) = cfg.only {
+            if a != only {
+                continue;
+            }
+        }
+        let vs = if cfg.expand {
+            variants(&root, a)
+        } else {
+            vec![Vec::new()]
+        };
+        for fk in vs {
+            let dup_of = match a {
+                Action::Play(inst) if !owns_trigger(&root, inst) => {
+                    let key = (root.cards[inst], root.mods[inst], fk.clone());
+                    if let Some(&prev) = card_first.get(&key) {
+                        Some(prev)
+                    } else {
+                        card_first.insert(key, cands.len());
+                        None
+                    }
+                }
+                Action::Drink(slot) => {
+                    if let Some(Some(d)) = root.drinks.get(slot) {
+                        let key = (d.name.clone(), drink_slot_value(&root, slot), fk.clone());
+                        if let Some(&prev) = drink_first.get(&key) {
+                            Some(prev)
+                        } else {
+                            drink_first.insert(key, cands.len());
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let fc: Vec<ForcedChoice> = fk.iter().map(option_key_to_forced).collect();
+            cands.push(RootCand {
+                action: a,
+                forced_keys: fk,
+                forced_choices: fc,
+                dup_of,
+            });
+        }
+    }
+
+    if cands.len() <= 1 {
+        let a = cands.first().map(|c| c.action).unwrap_or(acts[0]);
+        let mean = if root.is_lesson {
+            root.score as f64
+        } else {
+            terminal_utility(&root)
+        };
+        return SearchResult {
+            objective: cfg.objective,
+            best_action: a,
+            total_rollouts: 0,
+            actions: acts
+                .into_iter()
+                .map(|act| ActionStats {
+                    action: act,
+                    mean,
+                    rollouts: 0,
+                    p_reach: report_target.map(|_| 0.0),
+                    objective_value: match cfg.objective {
+                        Objective::Mean => mean,
+                        Objective::Lesson => lesson_outcome(&root),
+                        Objective::Target(_) => 0.0,
+                        Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                    },
+                    best_choices: Vec::new(),
+                    samples: Vec::new(),
+                    traces: Vec::new(),
+                })
+                .collect(),
+            variants: Vec::new(),
+        };
+    }
+
+    let solver_target = match cfg.objective {
+        Objective::Target(t) => Some(t),
+        _ => None,
+    };
+    let lesson_mode =
+        cfg.objective == Objective::Lesson || (root.is_lesson && solver_target.is_none());
+    let weights = cfg.weights.unwrap_or_else(|| weights_for(&root));
+    let max_turn_worlds = cfg
+        .worlds_t2
+        .max(cfg.worlds_t3)
+        .max(cfg.worlds_t2_nested)
+        .max(1);
+    let max_intra_worlds = cfg.intra_draw_worlds.max(1);
+    let seeds = SeedBank::new(cfg.seed, max_turn_worlds, max_intra_worlds);
+    let pool = Arc::clone(&root.pool);
+    let root_nested_t3 = root.turns_left() >= 3;
+
+    // Evaluate unique root candidates (parallelized across root candidates when cfg.workers > 1).
+    let unique_indices: Vec<usize> = cands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.dup_of.is_none().then_some(i))
+        .collect();
+
+    let eval_one = |ci: usize| -> (usize, EvalVal, Vec<f64>, usize) {
+        let cand = &cands[ci];
+        let mut ctx = SolverCtx {
+            pool: &pool,
+            cfg,
+            weights,
+            seeds: &seeds,
+            solver_target,
+            report_target,
+            lesson_mode,
+            nodes: 0,
+            hit_limit: false,
+            memo: HashMap::new(),
+        };
+        let mut samples = Vec::new();
+        let val = ctx.eval_action_from(
+            &root,
+            cand.action,
+            &cand.forced_choices,
+            0,
+            0,
+            root_nested_t3,
+            Some(&mut samples),
+        );
+        (ci, val, samples, ctx.nodes.max(1))
+    };
+
+    let workers = cfg.workers.max(1).min(unique_indices.len().max(1));
+    let evaluated: Vec<(usize, EvalVal, Vec<f64>, usize)> = if workers <= 1 {
+        unique_indices.iter().map(|&ci| eval_one(ci)).collect()
+    } else {
+        let chunk = unique_indices.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for ch in unique_indices.chunks(chunk) {
+                let eval_ref = &eval_one;
+                handles.push(scope.spawn(move || {
+                    ch.iter().map(|&ci| eval_ref(ci)).collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        })
+    };
+
+    let mut per_cand: Vec<Option<(EvalVal, Vec<f64>, usize)>> = vec![None; cands.len()];
+    let mut total_nodes = 0usize;
+    for (ci, val, samples, nodes) in evaluated {
+        total_nodes += nodes;
+        per_cand[ci] = Some((val, samples, nodes));
+    }
+
+    let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
+    let mut variant_rows = Vec::with_capacity(cands.len());
+    let mut cand_hit_rates = Vec::with_capacity(cands.len());
+    let mut min_mean = f64::INFINITY;
+
+    for (ci, cand) in cands.iter().enumerate() {
+        let src_idx = cand.dup_of.unwrap_or(ci);
+        let (val, samples, nodes) = per_cand[src_idx]
+            .as_ref()
+            .expect("unique candidate must be evaluated");
+        let mean = val.raw;
+        if mean < min_mean {
+            min_mean = mean;
+        }
+        let obj_val = if lesson_mode {
+            val.obj
+        } else if solver_target.is_some() {
+            val.hit_rate
+        } else {
+            variant_objective_value(mean, samples, cfg.objective)
+        };
+        cand_hit_rates.push(val.hit_rate);
+        variant_rows.push(VariantStats {
+            action: cand.action,
+            forced: cand.forced_keys.clone(),
+            mean,
+            rollouts: *nodes,
+            objective_value: obj_val,
+            samples: samples.clone(),
+        });
+    }
+
+    if !min_mean.is_finite() {
+        min_mean = if root.is_lesson {
+            root.score as f64
+        } else {
+            terminal_utility(&root)
+        };
+    }
+
+    let mut action_stats = Vec::with_capacity(acts.len());
+    for &a in &acts {
+        let mine: Vec<usize> = (0..cands.len()).filter(|&ci| cands[ci].action == a).collect();
+        if mine.is_empty() {
+            let m = min_mean - 1e-6;
+            action_stats.push(ActionStats {
+                action: a,
+                mean: m,
+                rollouts: 0,
+                p_reach: report_target.map(|_| 0.0),
+                objective_value: match cfg.objective {
+                    Objective::Mean | Objective::Lesson => m,
+                    Objective::Target(_) => 0.0,
+                    Objective::Upside | Objective::Safe => f64::NEG_INFINITY,
+                },
+                best_choices: Vec::new(),
+                samples: Vec::new(),
+                traces: Vec::new(),
+            });
+            continue;
+        }
+        let top_ci = *mine
+            .iter()
+            .max_by(|&&i, &&j| {
+                variant_rows[i]
+                    .objective_value
+                    .total_cmp(&variant_rows[j].objective_value)
+                    .then_with(|| variant_rows[i].mean.total_cmp(&variant_rows[j].mean))
+            })
+            .unwrap();
+        let top = &variant_rows[top_ci];
+        let total_act_nodes: usize = mine.iter().map(|&ci| variant_rows[ci].rollouts).sum();
+        action_stats.push(ActionStats {
+            action: a,
+            mean: top.mean,
+            rollouts: total_act_nodes,
+            p_reach: report_target.map(|_| cand_hit_rates[top_ci]),
+            objective_value: top.objective_value,
+            best_choices: top.forced.clone(),
+            samples: top.samples.clone(),
+            traces: Vec::new(),
+        });
+    }
+
+    action_stats.sort_by(|a, b| {
+        b.objective_value
+            .total_cmp(&a.objective_value)
+            .then_with(|| b.mean.total_cmp(&a.mean))
+    });
+    let best_action = action_stats
+        .first()
+        .map(|a| a.action)
+        .unwrap_or(Action::Rest);
+
+    SearchResult {
+        objective: cfg.objective,
+        best_action,
+        total_rollouts: total_nodes,
+        actions: action_stats,
+        variants: if has_variants {
+            variant_rows
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{new_state, step};
+    use crate::state::BattleUtility;
+    use gk_rules::{Card, CardType, Drink, Effect, Resource};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    fn make_card(name: &str, card_type: CardType, cost: i32, effects: Vec<Effect>) -> Card {
+        Card {
+            name: name.to_string(),
+            plan: String::new(),
+            card_type,
+            rarity: String::new(),
+            upgraded: false,
+            cost,
+            direct: false,
+            res_costs: Vec::new(),
+            conds: Vec::new(),
+            effects,
+            once: false,
+            unique: false,
+            start_in_hand: false,
+            lines: Vec::new(),
+            unknown: Vec::new(),
+            tags: BTreeSet::new(),
+        }
+    }
+
+    fn make_drink(name: &str, effects: Vec<Effect>) -> Drink {
+        Drink {
+            name: name.to_string(),
+            plan: String::new(),
+            rarity: String::new(),
+            effects,
+            lines: Vec::new(),
+            unknown: Vec::new(),
+        }
+    }
+
+    fn score_eff(value: i32, times: i32) -> Effect {
+        Effect::Score {
+            value,
+            times,
+            focus_mult: 1.0,
+            good_mult: 1.0,
+            enth_mult: 1.0,
+            fp_pct: 0,
+            per_used: None,
+        }
+    }
+
+    /// Verify exact 1-turn solver finds strictly optimal multi-card + drink finisher order:
+    /// Drink (+6 Focus) -> RepeatNext + ExtraPlay card -> 2-hit Score card beats any wrong order.
+    #[test]
+    fn exact_final_turn_finds_optimal_drink_and_combo_order() {
+        let repeat_extra = make_card(
+            "RepeatExtra",
+            CardType::Mental,
+            0,
+            vec![
+                Effect::RepeatNext {
+                    n: 1,
+                    active_only: true,
+                    uses: 1,
+                    turns: None,
+                },
+                Effect::ExtraPlay { n: 1 },
+            ],
+        );
+        let buff_extra = make_card(
+            "BuffExtra",
+            CardType::Mental,
+            0,
+            vec![
+                Effect::Gain {
+                    res: Resource::Good,
+                    amount: 2.0,
+                    mot_mult: 1.0,
+                    fixed: false,
+                    per_used: None,
+                    turns: None,
+                },
+                Effect::ExtraPlay { n: 1 },
+            ],
+        );
+        let finisher = make_card("Finisher", CardType::Active, 0, vec![score_eff(10, 2)]);
+        let focus_drink = make_drink(
+            "FocusDrink",
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 6.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+
+        let deck = vec![repeat_extra, buff_extra, finisher];
+        let mut rng = Rng::seed_from_u64(1);
+        let mut s = new_state(&deck, &[10.0], 30, &mut rng, Some(30), None, true);
+        s.set_drinks(&[focus_drink]);
+        assert_eq!(s.turns_left(), 1);
+        assert!(s.deck.is_empty());
+
+        let cfg = EndgameConfig::default();
+        // Play out the full optimal sequence step by step using endgame_evaluate.
+        let mut sim = s.clone();
+        let mut srng = Rng::seed_from_u64(99);
+        let mut played = Vec::new();
+        while !sim.done {
+            let res = endgame_evaluate(&sim, &cfg);
+            played.push(res.best_action);
+            step(&mut sim, res.best_action, &mut srng);
+        }
+
+        // Optimal sequence: FocusDrink (+6 Focus), BuffExtra (+Good 1.5x, +1 play),
+        // RepeatExtra (repeat next active +1, +1 play), Finisher (2 hits × 2 repeats).
+        // Each hit = ceil((10 + 6) * 1.5 * 10.0) = 240; 4 hits = 960 Pt!
+        // Note: FocusDrink, BuffExtra, RepeatExtra commute among themselves before Finisher,
+        // and Finisher MUST be played last after all three!
+        assert_eq!(sim.score, 960, "played={played:?}, score={}", sim.score);
+        assert_eq!(played.len(), 4);
+        assert!(matches!(played[3], Action::Play(inst) if s.card(inst).name == "Finisher"));
+    }
+
+    /// Verify exact 2-turn solver maximizes 2-turn value across deterministic next-turn draw:
+    /// Turn 1 has a setup card (+10 Focus) and a weak score card (10 Pt), Turn 2 draws a 3-hit
+    /// finisher (10×3 at 20x mult). Setting up Focus on Turn 1 strictly beats scoring on Turn 1.
+    #[test]
+    fn exact_two_turn_solver_prefers_setup_for_next_turn_finisher() {
+        let setup = make_card(
+            "SetupFocus",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 10.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let weak_hit = make_card("WeakHit", CardType::Active, 0, vec![score_eff(15, 1)]);
+        let filler = make_card("Filler", CardType::Mental, 0, vec![]);
+        let big_finisher = make_card("BigFinisher", CardType::Active, 0, vec![score_eff(10, 3)]);
+
+        let deck = vec![setup, weak_hit, filler, big_finisher];
+        let mut rng = Rng::seed_from_u64(7);
+        let mut s = new_state(&deck, &[10.0, 20.0], 30, &mut rng, Some(30), None, false);
+        // Put SetupFocus, WeakHit, Filler in hand (Turn 1); BigFinisher alone in deck (Turn 2).
+        s.hand = SmallVec::from_slice(&[0, 1, 2]);
+        s.deck = SmallVec::from_slice(&[3]);
+        s.turn = 1;
+        s.max_turns = 2;
+        s.plays_left = 1;
+
+        let cfg = EndgameConfig {
+            max_rem_turns: 2,
+            ..Default::default()
+        };
+        let res = endgame_evaluate(&s, &cfg);
+        assert_eq!(res.best_action, Action::Play(0), "should play SetupFocus on turn 1");
+        // SetupFocus -> Turn 2 BigFinisher: 3 * (10 + 10) * 20 = 1200 Pt
+        // WeakHit -> Turn 1 150 + Turn 2 BigFinisher 3 * 10 * 20 = 750 Pt
+        let setup_mean = res.action(Action::Play(0)).unwrap().mean;
+        let weak_mean = res.action(Action::Play(1)).unwrap().mean;
+        assert!((setup_mean - 1200.0).abs() < 1e-6, "setup_mean={setup_mean}");
+        assert!((weak_mean - 750.0).abs() < 1e-6, "weak_mean={weak_mean}");
+    }
+
+    /// Verify strict non-clairvoyance: permuting the hidden draw pile must produce bit-identical
+    /// `SearchResult` values and action choice, even when a card in hand draws from the deck.
+    #[test]
+    fn non_clairvoyance_invariant_to_hidden_deck_order() {
+        let draw_play = make_card(
+            "DrawAndPlay",
+            CardType::Mental,
+            0,
+            vec![Effect::Draw { n: 1 }, Effect::ExtraPlay { n: 1 }],
+        );
+        let safe_hit = make_card("SafeHit", CardType::Active, 0, vec![score_eff(20, 1)]);
+        let jackpot = make_card("Jackpot", CardType::Active, 0, vec![score_eff(100, 1)]);
+        let dud1 = make_card("Dud1", CardType::Mental, 0, vec![]);
+        let dud2 = make_card("Dud2", CardType::Mental, 0, vec![]);
+        let dud3 = make_card("Dud3", CardType::Mental, 0, vec![]);
+
+        let deck = vec![draw_play, safe_hit, jackpot, dud1, dud2, dud3];
+        let mut rng = Rng::seed_from_u64(11);
+        let mut s_top = new_state(&deck, &[10.0], 30, &mut rng, Some(30), None, false);
+        s_top.hand = SmallVec::from_slice(&[0, 1]);
+        // Hidden deck order A: Jackpot on top of deck!
+        s_top.deck = SmallVec::from_slice(&[3, 4, 5, 2]);
+        s_top.known = 0;
+
+        let mut s_bot = s_top.clone();
+        // Hidden deck order B: Jackpot at bottom of deck!
+        s_bot.deck = SmallVec::from_slice(&[2, 5, 4, 3]);
+
+        let cfg = EndgameConfig {
+            seed: 12345,
+            ..Default::default()
+        };
+        let r_top = endgame_evaluate(&s_top, &cfg);
+        let r_bot = endgame_evaluate(&s_bot, &cfg);
+
+        assert_eq!(r_top.best_action, r_bot.best_action);
+        for a in legal_actions(&s_top) {
+            let m1 = r_top.action(a).unwrap().mean;
+            let m2 = r_bot.action(a).unwrap().mean;
+            assert_eq!(
+                m1.to_bits(),
+                m2.to_bits(),
+                "action {a:?} leaked hidden deck order: {m1} vs {m2}"
+            );
+        }
+        // With 4 hidden cards [Jackpot, Dud1, Dud2, Dud3], exact expectation of DrawAndPlay:
+        // 1/4 draw Jackpot (1000 Pt) + 3/4 draw Dud then play SafeHit (200 Pt) = 400 Pt!
+        let draw_mean = r_top.action(Action::Play(0)).unwrap().mean;
+        assert!(
+            (draw_mean - 400.0).abs() < 1e-6,
+            "expected exact 400.0 Pt from 4-card exact draw enum, got {draw_mean}"
+        );
+    }
+
+    /// Verify `ExtraTurn` continues exact DFS into the extra turn.
+    #[test]
+    fn extra_turn_continues_exact_dfs() {
+        let mut extra_turn = make_card(
+            "ExtraTurnCard",
+            CardType::Mental,
+            0,
+            vec![Effect::ExtraTurn { n: 1 }],
+        );
+        extra_turn.once = true;
+        let small_hit = make_card("SmallHit", CardType::Active, 0, vec![score_eff(15, 1)]);
+        let next_finisher = make_card("NextFinisher", CardType::Active, 0, vec![score_eff(50, 1)]);
+
+        let deck = vec![extra_turn, small_hit, next_finisher];
+        let mut rng = Rng::seed_from_u64(3);
+        let mut s = new_state(&deck, &[10.0], 30, &mut rng, Some(30), None, false);
+        s.hand = SmallVec::from_slice(&[0, 1]);
+        s.deck = SmallVec::from_slice(&[2]);
+        s.turn = 1;
+        s.max_turns = 1;
+        s.plays_left = 1;
+
+        let res = endgame_evaluate(&s, &EndgameConfig::default());
+        assert_eq!(
+            res.best_action,
+            Action::Play(0),
+            "ExtraTurnCard should beat SmallHit by unlocking NextFinisher on the extra turn"
+        );
+        let extra_mean = res.action(Action::Play(0)).unwrap().mean;
+        assert!((extra_mean - 500.0).abs() < 1e-6, "extra_mean={extra_mean}");
+    }
+
+    /// Verify `BattleUtility` (drink conservation + HP weight) is respected.
+    #[test]
+    fn respects_battle_utility_drink_and_hp_weights() {
+        let small_hit = make_card("SmallHit", CardType::Active, 5, vec![score_eff(5, 1)]);
+        let tiny_drink = make_drink(
+            "TinyDrink",
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 1.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+
+        let deck = vec![small_hit];
+        let mut rng = Rng::seed_from_u64(5);
+        let mut s = new_state(&deck, &[1.0], 20, &mut rng, Some(30), None, true);
+        s.set_drinks(&[tiny_drink]);
+        // High HP weight & drink weight -> Rest (+2 HP, keeps drink) beats spending drink + 5 HP for 6 Pt!
+        s.utility = Some(Arc::new(BattleUtility {
+            hp_weight: 100.0,
+            drink_weight: 500.0,
+            ..Default::default()
+        }));
+
+        let res = endgame_evaluate(&s, &EndgameConfig::default());
+        assert_eq!(res.best_action, Action::Rest);
+    }
+
+    /// Verify node-budget fail-safe terminates cleanly on pathological ExtraPlay + zero-cost loop.
+    #[test]
+    fn node_budget_failsafe_terminates_cleanly() {
+        let loop_card = make_card(
+            "LoopCard",
+            CardType::Mental,
+            0,
+            vec![Effect::ExtraPlay { n: 1 }, Effect::Draw { n: 1 }],
+        );
+        // 4 cards in hand + 6 in deck so every play draws & grants ExtraPlay, creating a deep
+        // exponential branching tree that exercises node_limit cleanly.
+        let deck: Vec<Card> = (0..10)
+            .map(|i| {
+                let mut c = loop_card.clone();
+                c.name = format!("LoopCard{i}");
+                c
+            })
+            .collect();
+        let mut rng = Rng::seed_from_u64(13);
+        let s = new_state(&deck, &[10.0], 30, &mut rng, Some(30), None, true);
+
+        let cfg = EndgameConfig {
+            node_limit: 50,
+            max_depth: 16,
+            intra_draw_worlds: 4,
+            ..Default::default()
+        };
+        let res = endgame_evaluate(&s, &cfg);
+        assert!(res.total_rollouts <= 50 * 5 + 16, "total_rollouts={}", res.total_rollouts);
+        assert!(!res.actions.is_empty());
+    }
+
+    /// Verify 3-turn endgame solver finds multi-turn setup -> buff -> finisher chain.
+    #[test]
+    fn exact_three_turn_solver_plans_three_turn_chain() {
+        let focus_setup = make_card(
+            "FocusSetup",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 10.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let weak_hit = make_card("WeakHit", CardType::Active, 0, vec![score_eff(10, 1)]);
+        let good_buff = make_card(
+            "GoodBuff",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Good,
+                amount: 3.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let filler1 = make_card("Filler1", CardType::Mental, 0, vec![]);
+        let filler2 = make_card("Filler2", CardType::Mental, 0, vec![]);
+        let finisher = make_card("MegaFinisher", CardType::Active, 0, vec![score_eff(10, 4)]);
+
+        let deck = vec![focus_setup, weak_hit, good_buff, filler1, filler2, finisher];
+        let mut rng = Rng::seed_from_u64(19);
+        let mut s = new_state(&deck, &[10.0, 10.0, 20.0], 30, &mut rng, Some(30), None, false);
+        // Turn 1 hand: [FocusSetup(0), WeakHit(1)]
+        // Known top-of-deck order: Turn 2 draws [GoodBuff(2), Filler1(3), Filler2(4)], Turn 3 draws [MegaFinisher(5)]
+        s.hand = SmallVec::from_slice(&[0, 1]);
+        s.deck = SmallVec::from_slice(&[5, 4, 3, 2]);
+        s.known = 4;
+        s.turn = 1;
+        s.max_turns = 3;
+        s.plays_left = 1;
+
+        let cfg = EndgameConfig {
+            max_rem_turns: 3,
+            ..Default::default()
+        };
+        let res = endgame_evaluate(&s, &cfg);
+        assert_eq!(res.best_action, Action::Play(0));
+        // Turn 1 FocusSetup (+10 Focus) -> Turn 2 GoodBuff (+3 Good) -> Turn 3 MegaFinisher:
+        // 4 hits × ceil((10 + 10) * 1.5 * 20) = 4 × 600 = 2400 Pt!
+        let best_mean = res.action(Action::Play(0)).unwrap().mean;
+        assert!((best_mean - 2400.0).abs() < 1e-6, "best_mean={best_mean}");
+    }
+
+    /// Verify determinism and worker-count invariance (`workers = 1` vs `workers = 2`).
+    #[test]
+    fn workers_determinism_invariant() {
+        let draw_play = make_card(
+            "DrawPlay",
+            CardType::Mental,
+            0,
+            vec![Effect::Draw { n: 1 }, Effect::ExtraPlay { n: 1 }],
+        );
+        let hit_a = make_card("HitA", CardType::Active, 0, vec![score_eff(12, 2)]);
+        let hit_b = make_card("HitB", CardType::Active, 0, vec![score_eff(25, 1)]);
+        let buff = make_card(
+            "Buff",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 5.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let deck = vec![draw_play, hit_a, hit_b, buff.clone(), buff.clone(), buff];
+        let mut rng = Rng::seed_from_u64(23);
+        let s = new_state(&deck, &[10.0, 20.0], 30, &mut rng, Some(30), None, true);
+
+        let cfg1 = EndgameConfig {
+            seed: 777,
+            workers: 1,
+            worlds_t2: 8,
+            ..Default::default()
+        };
+        let cfg2 = EndgameConfig {
+            workers: 2,
+            ..cfg1.clone()
+        };
+        let r1 = endgame_evaluate(&s, &cfg1);
+        let r2 = endgame_evaluate(&s, &cfg2);
+        assert_eq!(r1.best_action, r2.best_action);
+        for a in legal_actions(&s) {
+            assert_eq!(
+                r1.action(a).unwrap().mean.to_bits(),
+                r2.action(a).unwrap().mean.to_bits(),
+            );
+        }
+    }
+}
