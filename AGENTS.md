@@ -42,6 +42,7 @@ Hardcoded strategic choices are allowed only if you document their scope, ration
 | Units, code layout, wire protocol, streaming | Agents | [docs/architecture.md](docs/architecture.md) |
 | Detailed milestone exit criteria and workstreams (M1–M5) | Agents | [docs/roadmap.md](docs/roadmap.md) |
 | Track wave progress, CRN results, and per-wave reports | Agents | [docs/waves/README.md](docs/waves/README.md) |
+| Live Produce run index, personal bests, and run highlights | Agents & Humans | [docs/runs/README.md](docs/runs/README.md) |
 | Web console UI work | Agents | [web/AGENTS.md](web/AGENTS.md) |
 
 ## No hardcoded coordinates

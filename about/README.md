@@ -26,6 +26,7 @@ Read the [third Agitato campaign review](agitato-third-review.md) for the SS+ re
   - Wave 34A (`contest.py` `0/5` exhausted-lobby exit + W17 exam-excluded `基本` pruning under active `remove_basic`), Wave 36A (multi-copy trained card fallback, Turn-1 opening `X → X+` upgrade promotion, calibrated `POLICY[RETRY-03]` free daily retry for `18,000 <= eval < 20,000`), and Wave 37A (optional `q_v2.npz` with Heuristic fallback + unified Logic `好印象` Heuristic bypass, backed by Wave 37 ablations showing pure Heuristic matches or beats `q_v2.npz` on Sense and Logic `好印象` while running **`8.8%–20.1%` faster** per live Final Exam decision).
 - **Earlier baseline milestones (Waves 14C–21C):** Wave 14C Agitato **`SS 16,031`** (`3.11×` Battle OCR speedup), Wave 15 first Logic `白線` **`SS 16,543`**, and Waves 21A–C `produce_sim` live-parity calibration (`max_stamina = 45`, `base_sp_rate = 0.10`; see [docs/architecture.md](../docs/architecture.md#waves-3037-benchmarks-parity--live-run-records-runs-411)).
 - **Full wave progress log:** See [docs/waves/README.md](../docs/waves/README.md) for the reverse-chronological wave index, CRN results, and per-wave step reports.
+- **Live Produce run index:** See [docs/runs/README.md](../docs/runs/README.md) for the reverse-chronological table of live `初` Legend runs, personal bests, and key highlights.
 
 ## Which decisions still rely on estimates?
 
