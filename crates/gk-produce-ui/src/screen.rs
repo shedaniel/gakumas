@@ -11,9 +11,9 @@ use gk_rules::{Card, CardType, Drink, ItemRule, RuleAliases};
 use serde::{Deserialize, Serialize};
 
 use crate::guard::{
-    DangerReport, SceneItem, classify_danger, compose_dakuten, compose_handakuten, fix_ocr_char,
-    halfwidth_kana_to_full, is_bare_home_scene, norm_guard_text,
+    DangerReport, SceneItem, classify_danger, is_bare_home_scene, norm_guard_text,
 };
+use crate::ocr_norm::{TextNormOptions, normalize_text};
 use gk_produce::master::{LEGEND_MIDTERM_WEEK, LEGEND_TOTAL_WEEKS, ProduceMaster, sequence_matcher_ratio};
 use gk_produce::pick::DEFAULT_MAX_DRINK_SLOTS;
 
@@ -1362,55 +1362,7 @@ pub fn clean_text(text: &str) -> String {
 
 /// Normalize scene text matching Python `scene.norm(text)` (NFKC + `OCR_FIXES`, strip spaces, no `KATA_TA`).
 pub fn norm_scene_text(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let mapped = match c {
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
-            ' ' | '\u{3000}' | '\u{00A0}' => continue,
-            '\u{FFE0}' => '¢',
-            '\u{FFE1}' => '£',
-            '\u{FFE2}' => '¬',
-            '\u{FFE3}' => '¯',
-            '\u{FFE4}' => '¦',
-            '\u{FFE5}' => '¥',
-            '\u{FFE6}' => '₩',
-            '\u{FF9E}' | '\u{3099}' => {
-                if let Some(prev) = out.chars().next_back() {
-                    if let Some(comp) = compose_dakuten(prev) {
-                        out.pop();
-                        out.push(comp);
-                        continue;
-                    }
-                }
-                '゛'
-            }
-            '\u{FF9F}' | '\u{309A}' => {
-                if let Some(prev) = out.chars().next_back() {
-                    if let Some(comp) = compose_handakuten(prev) {
-                        out.pop();
-                        out.push(comp);
-                        continue;
-                    }
-                }
-                '゜'
-            }
-            _ => {
-                if let Some(fk) = halfwidth_kana_to_full(c) {
-                    fk
-                } else {
-                    fix_ocr_char(c)
-                }
-            }
-        };
-        let fixed = fix_ocr_char(mapped);
-        if fixed != ' ' {
-            out.push(fixed);
-        }
-    }
-    out
+    normalize_text(text, &TextNormOptions::SCENE_STRIP_SPACES)
 }
 
 /// Canonical comparison key matching Python `road.name_key(text)`.
@@ -2020,17 +1972,7 @@ fn find_ppoint_short_re(s: &str) -> Option<i32> {
 
 /// Normalize fullwidth ASCII/currency symbols to ASCII while preserving whitespace boundaries.
 fn nfkc_preserve_spaces(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for c in raw.chars() {
-        let mapped = match c {
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
-            '\u{3000}' | '\u{00A0}' => ' ',
-            '\u{FFE5}' => '¥',
-            _ => c,
-        };
-        out.push(mapped);
-    }
-    out.trim().to_string()
+    normalize_text(raw, &TextNormOptions::NFKC_PRESERVE_SPACES)
 }
 
 /// Parses a merged top-HUD stamina + P-point pill (e.g. `'45/45 370'`).

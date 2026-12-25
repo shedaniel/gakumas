@@ -469,3 +469,15 @@ def test_rust_python_parity_over_masterdata_and_rule_catalog():
         if len(diffs) >= 10:
             break
     assert diffs == [], f"Rust/Python parity mismatches: {diffs}"
+
+
+def test_simplified_betsu_ocr_fix_parity():
+    """`'别' -> '別'` must match across `scene.norm`, `scene.fix_ocr`, and Rust/Python `ocr_norm`."""
+    from gk.agent import scene
+
+    assert scene.fix_ocr("特别 指導") == "特別 指導"
+    assert scene.norm("特别 指導") == "特別指導"
+    assert ocr_norm.strip_icon_glyphs("℗ 特别指導") == "特別指導"
+    assert ocr_norm._py_strip_icon_glyphs("℗ 特别指導") == "特別指導"
+    assert ocr_norm.fold_jp_ocr("特别指導") == "特別指導"
+    assert ocr_norm._py_fold_jp_ocr("特别指導") == "特別指導"

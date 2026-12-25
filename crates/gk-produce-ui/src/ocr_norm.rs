@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::guard::{ElementInput, compose_dakuten, compose_handakuten, halfwidth_kana_to_full};
+use crate::guard::ElementInput;
 use gk_produce::master::sequence_matcher_ratio;
 
 /// Unicode General Category `Sc` (Currency Symbol) and `So` (Other Symbol) inclusive ranges,
@@ -137,8 +137,8 @@ fn is_non_pictogram_char(c: char) -> bool {
         || ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-/// Simplified-Chinese kanji OCR fixes matching Python `gk.agent.scene.OCR_FIXES` exactly.
-fn fix_scene_ocr_char(c: char) -> char {
+/// Canonical simplified-Chinese kanji OCR fixes (all 13 entries, matching Python `gk.agent.scene.OCR_FIXES`).
+pub(crate) fn fix_ocr_char(c: char) -> char {
     match c {
         '费' => '費',
         '爱' => '愛',
@@ -152,15 +152,107 @@ fn fix_scene_ocr_char(c: char) -> char {
         '选' => '選',
         '动' => '動',
         '复' => '複',
+        '别' => '別',
         _ => c,
     }
 }
 
-fn compose_dakuten_any(base: char) -> Option<char> {
-    if let Some(c) = compose_dakuten(base) {
-        return Some(c);
-    }
+fn is_katakana(c: char) -> bool {
+    ('\u{30A0}'..='\u{30FF}').contains(&c)
+}
+
+fn halfwidth_kana_to_full(c: char) -> Option<char> {
+    let out = match c {
+        '\u{FF61}' => '。',
+        '\u{FF62}' => '「',
+        '\u{FF63}' => '」',
+        '\u{FF64}' => '、',
+        '\u{FF65}' => '・',
+        '\u{FF66}' => 'ヲ',
+        '\u{FF67}' => 'ァ',
+        '\u{FF68}' => 'ィ',
+        '\u{FF69}' => 'ゥ',
+        '\u{FF6A}' => 'ェ',
+        '\u{FF6B}' => 'ォ',
+        '\u{FF6C}' => 'ャ',
+        '\u{FF6D}' => 'ュ',
+        '\u{FF6E}' => 'ョ',
+        '\u{FF6F}' => 'ッ',
+        '\u{FF70}' => 'ー',
+        '\u{FF71}' => 'ア',
+        '\u{FF72}' => 'イ',
+        '\u{FF73}' => 'ウ',
+        '\u{FF74}' => 'エ',
+        '\u{FF75}' => 'オ',
+        '\u{FF76}' => 'カ',
+        '\u{FF77}' => 'キ',
+        '\u{FF78}' => 'ク',
+        '\u{FF79}' => 'ケ',
+        '\u{FF7A}' => 'コ',
+        '\u{FF7B}' => 'サ',
+        '\u{FF7C}' => 'シ',
+        '\u{FF7D}' => 'ス',
+        '\u{FF7E}' => 'セ',
+        '\u{FF7F}' => 'ソ',
+        '\u{FF80}' => 'タ',
+        '\u{FF81}' => 'チ',
+        '\u{FF82}' => 'ツ',
+        '\u{FF83}' => 'テ',
+        '\u{FF84}' => 'ト',
+        '\u{FF85}' => 'ナ',
+        '\u{FF86}' => 'ニ',
+        '\u{FF87}' => 'ヌ',
+        '\u{FF88}' => 'ネ',
+        '\u{FF89}' => 'ノ',
+        '\u{FF8A}' => 'ハ',
+        '\u{FF8B}' => 'ヒ',
+        '\u{FF8C}' => 'フ',
+        '\u{FF8D}' => 'ヘ',
+        '\u{FF8E}' => 'ホ',
+        '\u{FF8F}' => 'マ',
+        '\u{FF90}' => 'ミ',
+        '\u{FF91}' => 'ム',
+        '\u{FF92}' => 'メ',
+        '\u{FF93}' => 'モ',
+        '\u{FF94}' => 'ヤ',
+        '\u{FF95}' => 'ユ',
+        '\u{FF96}' => 'ヨ',
+        '\u{FF97}' => 'ラ',
+        '\u{FF98}' => 'リ',
+        '\u{FF99}' => 'ル',
+        '\u{FF9A}' => 'レ',
+        '\u{FF9B}' => 'ロ',
+        '\u{FF9C}' => 'ワ',
+        '\u{FF9D}' => 'ン',
+        _ => return None,
+    };
+    Some(out)
+}
+
+fn compose_dakuten(base: char) -> Option<char> {
     let out = match base {
+        'カ' => 'ガ',
+        'キ' => 'ギ',
+        'ク' => 'グ',
+        'ケ' => 'ゲ',
+        'コ' => 'ゴ',
+        'サ' => 'ザ',
+        'シ' => 'ジ',
+        'ス' => 'ズ',
+        'セ' => 'ゼ',
+        'ソ' => 'ゾ',
+        'タ' => 'ダ',
+        'チ' => 'ヂ',
+        'ツ' => 'ヅ',
+        'テ' => 'デ',
+        'ト' => 'ド',
+        'ハ' => 'バ',
+        'ヒ' => 'ビ',
+        'フ' => 'ブ',
+        'ヘ' => 'ベ',
+        'ホ' => 'ボ',
+        'ウ' => 'ヴ',
+        'ワ' => 'ヷ',
         'ヰ' => 'ヸ',
         'ヱ' => 'ヹ',
         'ヲ' => 'ヺ',
@@ -192,11 +284,13 @@ fn compose_dakuten_any(base: char) -> Option<char> {
     Some(out)
 }
 
-fn compose_handakuten_any(base: char) -> Option<char> {
-    if let Some(c) = compose_handakuten(base) {
-        return Some(c);
-    }
+fn compose_handakuten(base: char) -> Option<char> {
     let out = match base {
+        'ハ' => 'パ',
+        'ヒ' => 'ピ',
+        'フ' => 'プ',
+        'ヘ' => 'ペ',
+        'ホ' => 'ポ',
         'は' => 'ぱ',
         'ひ' => 'ぴ',
         'ふ' => 'ぷ',
@@ -207,114 +301,231 @@ fn compose_handakuten_any(base: char) -> Option<char> {
     Some(out)
 }
 
-/// NFKC width/kana/circled normalization + `scene.OCR_FIXES`, preserving whitespace.
-fn nfkc_and_ocr_fixes(text: &str) -> String {
+/// Options controlling [`normalize_text`], the single shared NFKC + OCR normalizer
+/// used across `ocr_norm`, `guard`, and `screen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextNormOptions {
+    /// Apply the canonical 13-char simplified-Chinese kanji OCR fix table (`fix_ocr_char`).
+    pub apply_ocr_fixes: bool,
+    /// Convert `夕` adjacent to Katakana (`\u{30A0}..=\u{30FF}`) to `タ` (matching `scene.fix_ocr`).
+    pub apply_kata_ta: bool,
+    /// Fold half-width katakana (`\u{FF61}..=\u{FF9D}`), voiced marks (`\u{FF9E}`/`\u{3099}`,
+    /// `\u{FF9F}`/`\u{309A}`), and full-width currency/punctuation (`\u{FFE0}..=\u{FFE6}`).
+    pub fold_kana_and_currency: bool,
+    /// Fold extended NFKC symbols: circled Latin/digits (`Ⓐ..Ⓩ`, `⓪..⑳`), Roman numerals
+    /// (`Ⅰ..Ⅹ`), dots/ellipsis/double-punct/degree (`…`, `‼`, `℃`), standalone voiced marks
+    /// (`゛`/`゜`), kana digraphs (`ゟ`, `ヿ`), extra Unicode spaces, and `\u{FFE3}` -> `" \u{0304}"`.
+    pub fold_extended_nfkc: bool,
+    /// Strip ASCII spaces (`' '`) after normalization.
+    pub strip_spaces: bool,
+    /// Trim leading and trailing whitespace when `strip_spaces` is `false`.
+    pub trim_spaces: bool,
+}
+
+impl TextNormOptions {
+    /// Full NFKC + `fix_ocr_char`, preserving whitespace (for `strip_icon_glyphs`).
+    pub const OCR_PRESERVE_SPACES: Self = Self {
+        apply_ocr_fixes: true,
+        apply_kata_ta: false,
+        fold_kana_and_currency: true,
+        fold_extended_nfkc: true,
+        strip_spaces: false,
+        trim_spaces: false,
+    };
+
+    /// Full NFKC + `fix_ocr_char`, stripping ASCII spaces (for `norm_ocr` / `fold_jp_ocr`).
+    pub const OCR_STRIP_SPACES: Self = Self {
+        strip_spaces: true,
+        ..Self::OCR_PRESERVE_SPACES
+    };
+
+    /// Guard/produce clean normalization (`fix_ocr_char` + `KATA_TA` + width/kana NFKC, strip spaces).
+    pub const GUARD_STRIP_SPACES: Self = Self {
+        apply_ocr_fixes: true,
+        apply_kata_ta: true,
+        fold_kana_and_currency: true,
+        fold_extended_nfkc: false,
+        strip_spaces: true,
+        trim_spaces: false,
+    };
+
+    /// Guard normalization preserving ASCII spaces (for price-label matching).
+    pub const GUARD_PRESERVE_SPACES: Self = Self {
+        strip_spaces: false,
+        ..Self::GUARD_STRIP_SPACES
+    };
+
+    /// Scene normalization (`fix_ocr_char` + width/kana NFKC, strip spaces, no `KATA_TA`).
+    pub const SCENE_STRIP_SPACES: Self = Self {
+        apply_kata_ta: false,
+        ..Self::GUARD_STRIP_SPACES
+    };
+
+    /// Lightweight width/yen NFKC preserving interior whitespace and trimming ends (for HUD/price pills).
+    pub const NFKC_PRESERVE_SPACES: Self = Self {
+        apply_ocr_fixes: false,
+        apply_kata_ta: false,
+        fold_kana_and_currency: false,
+        fold_extended_nfkc: false,
+        strip_spaces: false,
+        trim_spaces: true,
+    };
+}
+
+/// Unified NFKC width/kana/symbol + OCR kanji normalizer parameterized by [`TextNormOptions`].
+pub fn normalize_text(text: &str, opts: &TextNormOptions) -> String {
     if text.is_empty() {
         return String::new();
     }
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    let mut prev_raw: Option<char> = None;
+    let mut iter = text.chars().peekable();
+    while let Some(raw_c) = iter.next() {
+        let c = if opts.apply_kata_ta && raw_c == '夕' {
+            let prev_kata = prev_raw.is_some_and(is_katakana);
+            let next_kata = iter.peek().copied().is_some_and(is_katakana);
+            if prev_kata || next_kata { 'タ' } else { raw_c }
+        } else {
+            raw_c
+        };
+        prev_raw = Some(raw_c);
+
         match c {
             // Fullwidth ASCII (`！`..`～`) -> ASCII (`!`..`~`)
             '\u{FF01}'..='\u{FF5E}' => {
                 out.push(char::from_u32((c as u32) - 0xFEE0).unwrap_or(c));
             }
-            // Spaces normalized to ASCII space under NFKC
-            '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => {
-                out.push(' ');
+            // Core spaces normalized to ASCII space under NFKC
+            ' ' | '\u{00A0}' | '\u{3000}' => {
+                if !opts.strip_spaces {
+                    out.push(' ');
+                }
             }
-            // Fullwidth currency & symbols
-            '\u{FFE0}' => out.push('¢'),
-            '\u{FFE1}' => out.push('£'),
-            '\u{FFE2}' => out.push('¬'),
-            '\u{FFE3}' => out.push_str(" \u{0304}"),
-            '\u{FFE4}' => out.push('¦'),
+            // Extra Unicode spaces under full NFKC
+            '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' if opts.fold_extended_nfkc => {
+                if !opts.strip_spaces {
+                    out.push(' ');
+                }
+            }
+            // Fullwidth Yen sign (always folded, including `NFKC_PRESERVE_SPACES`)
             '\u{FFE5}' => out.push('¥'),
-            '\u{FFE6}' => out.push('₩'),
+            // Fullwidth currency & symbols
+            '\u{FFE0}' if opts.fold_kana_and_currency => out.push('¢'),
+            '\u{FFE1}' if opts.fold_kana_and_currency => out.push('£'),
+            '\u{FFE2}' if opts.fold_kana_and_currency => out.push('¬'),
+            '\u{FFE3}' if opts.fold_kana_and_currency => {
+                if opts.fold_extended_nfkc {
+                    if !opts.strip_spaces {
+                        out.push(' ');
+                    }
+                    out.push('\u{0304}');
+                } else {
+                    out.push('¯');
+                }
+            }
+            '\u{FFE4}' if opts.fold_kana_and_currency => out.push('¦'),
+            '\u{FFE6}' if opts.fold_kana_and_currency => out.push('₩'),
             // Circled Latin letters (`Ⓐ`..`Ⓩ`, `ⓐ`..`ⓩ`) -> ASCII (`A`..`Z`, `a`..`z`), e.g. `Ⓟ` -> `P`
-            '\u{24B6}'..='\u{24CF}' => {
+            '\u{24B6}'..='\u{24CF}' if opts.fold_extended_nfkc => {
                 out.push(char::from_u32((c as u32) - 0x24B6 + ('A' as u32)).unwrap_or(c));
             }
-            '\u{24D0}'..='\u{24E9}' => {
+            '\u{24D0}'..='\u{24E9}' if opts.fold_extended_nfkc => {
                 out.push(char::from_u32((c as u32) - 0x24D0 + ('a' as u32)).unwrap_or(c));
             }
             // Circled digits (`⓪`, `①`..`⑳`)
-            '\u{24EA}' => out.push('0'),
-            '\u{2460}'..='\u{2468}' => {
+            '\u{24EA}' if opts.fold_extended_nfkc => out.push('0'),
+            '\u{2460}'..='\u{2468}' if opts.fold_extended_nfkc => {
                 out.push(char::from_u32((c as u32) - 0x2460 + ('1' as u32)).unwrap_or(c));
             }
-            '\u{2469}'..='\u{2473}' => {
+            '\u{2469}'..='\u{2473}' if opts.fold_extended_nfkc => {
                 let n = (c as u32) - 0x2469 + 10;
                 out.push_str(&n.to_string());
             }
             // Roman numerals (`Ⅰ`..`Ⅹ`)
-            '\u{2160}' => out.push('I'),
-            '\u{2161}' => out.push_str("II"),
-            '\u{2162}' => out.push_str("III"),
-            '\u{2163}' => out.push_str("IV"),
-            '\u{2164}' => out.push('V'),
-            '\u{2165}' => out.push_str("VI"),
-            '\u{2166}' => out.push_str("VII"),
-            '\u{2167}' => out.push_str("VIII"),
-            '\u{2168}' => out.push_str("IX"),
-            '\u{2169}' => out.push('X'),
+            '\u{2160}' if opts.fold_extended_nfkc => out.push('I'),
+            '\u{2161}' if opts.fold_extended_nfkc => out.push_str("II"),
+            '\u{2162}' if opts.fold_extended_nfkc => out.push_str("III"),
+            '\u{2163}' if opts.fold_extended_nfkc => out.push_str("IV"),
+            '\u{2164}' if opts.fold_extended_nfkc => out.push('V'),
+            '\u{2165}' if opts.fold_extended_nfkc => out.push_str("VI"),
+            '\u{2166}' if opts.fold_extended_nfkc => out.push_str("VII"),
+            '\u{2167}' if opts.fold_extended_nfkc => out.push_str("VIII"),
+            '\u{2168}' if opts.fold_extended_nfkc => out.push_str("IX"),
+            '\u{2169}' if opts.fold_extended_nfkc => out.push('X'),
             // Dots, ellipsis, double punctuation, and degree symbols under NFKC
-            '\u{2024}' => out.push('.'),
-            '\u{2025}' => out.push_str(".."),
-            '\u{2026}' => out.push_str("..."),
-            '\u{203C}' => out.push_str("!!"),
-            '\u{2047}' => out.push_str("??"),
-            '\u{2048}' => out.push_str("?!"),
-            '\u{2049}' => out.push_str("!?"),
-            '\u{2103}' => out.push_str("°C"),
-            '\u{2109}' => out.push_str("°F"),
+            '\u{2024}' if opts.fold_extended_nfkc => out.push('.'),
+            '\u{2025}' if opts.fold_extended_nfkc => out.push_str(".."),
+            '\u{2026}' if opts.fold_extended_nfkc => out.push_str("..."),
+            '\u{203C}' if opts.fold_extended_nfkc => out.push_str("!!"),
+            '\u{2047}' if opts.fold_extended_nfkc => out.push_str("??"),
+            '\u{2048}' if opts.fold_extended_nfkc => out.push_str("?!"),
+            '\u{2049}' if opts.fold_extended_nfkc => out.push_str("!?"),
+            '\u{2103}' if opts.fold_extended_nfkc => out.push_str("°C"),
+            '\u{2109}' if opts.fold_extended_nfkc => out.push_str("°F"),
             // Standalone katakana-hiragana voiced/semi-voiced marks under NFKC
-            '\u{309B}' => out.push_str(" \u{3099}"),
-            '\u{309C}' => out.push_str(" \u{309A}"),
-            // Half-width / combining dakuten
-            '\u{FF9E}' | '\u{3099}' => {
-                if let Some(prev) = out.chars().next_back() {
-                    if let Some(comp) = compose_dakuten_any(prev) {
-                        out.pop();
-                        out.push(comp);
-                        continue;
-                    }
+            '\u{309B}' if opts.fold_extended_nfkc => {
+                if !opts.strip_spaces {
+                    out.push(' ');
                 }
                 out.push('\u{3099}');
             }
-            // Half-width / combining handakuten
-            '\u{FF9F}' | '\u{309A}' => {
+            '\u{309C}' if opts.fold_extended_nfkc => {
+                if !opts.strip_spaces {
+                    out.push(' ');
+                }
+                out.push('\u{309A}');
+            }
+            // Half-width / combining dakuten
+            '\u{FF9E}' | '\u{3099}' if opts.fold_kana_and_currency => {
                 if let Some(prev) = out.chars().next_back() {
-                    if let Some(comp) = compose_handakuten_any(prev) {
+                    if let Some(comp) = compose_dakuten(prev) {
                         out.pop();
                         out.push(comp);
                         continue;
                     }
                 }
-                out.push('\u{309A}');
+                out.push(if opts.fold_extended_nfkc { '\u{3099}' } else { '゛' });
+            }
+            // Half-width / combining handakuten
+            '\u{FF9F}' | '\u{309A}' if opts.fold_kana_and_currency => {
+                if let Some(prev) = out.chars().next_back() {
+                    if let Some(comp) = compose_handakuten(prev) {
+                        out.pop();
+                        out.push(comp);
+                        continue;
+                    }
+                }
+                out.push(if opts.fold_extended_nfkc { '\u{309A}' } else { '゜' });
             }
             // Kana digraphs under NFKC
-            '\u{309F}' => out.push_str("より"),
-            '\u{30FF}' => out.push_str("コト"),
+            '\u{309F}' if opts.fold_extended_nfkc => out.push_str("より"),
+            '\u{30FF}' if opts.fold_extended_nfkc => out.push_str("コト"),
             _ => {
-                if let Some(fk) = halfwidth_kana_to_full(c) {
-                    out.push(fk);
-                } else {
-                    out.push(fix_scene_ocr_char(c));
+                if opts.fold_kana_and_currency {
+                    if let Some(fk) = halfwidth_kana_to_full(c) {
+                        out.push(fk);
+                        continue;
+                    }
                 }
+                out.push(if opts.apply_ocr_fixes {
+                    fix_ocr_char(c)
+                } else {
+                    c
+                });
             }
         }
     }
-    out
+    if opts.trim_spaces && !opts.strip_spaces {
+        out.trim().to_string()
+    } else {
+        out
+    }
 }
 
 /// Normalize OCR text matching Python `gk.agent.scene.norm(text)`:
 /// NFKC + `OCR_FIXES` + strip ASCII spaces.
 pub(crate) fn norm_ocr(text: &str) -> String {
-    nfkc_and_ocr_fixes(text)
-        .chars()
-        .filter(|&c| c != ' ')
-        .collect()
+    normalize_text(text, &TextNormOptions::OCR_STRIP_SPACES)
 }
 
 /// Strip isolated runs of `'P'` (`(?<![A-Za-z])P+(?![A-Za-z])`).
@@ -347,7 +558,7 @@ fn strip_isolated_p(s: &str) -> String {
 ///
 /// Mirrors `server/gk/agent/ocr_norm.py:strip_icon_glyphs`.
 pub fn strip_icon_glyphs(text: &str, strip_p: bool) -> String {
-    let normalized = nfkc_and_ocr_fixes(text);
+    let normalized = normalize_text(text, &TextNormOptions::OCR_PRESERVE_SPACES);
     let filtered: String = normalized
         .chars()
         .filter(|&ch| {
@@ -1096,5 +1307,33 @@ mod tests {
             ..IconGlyphOptions::default()
         };
         assert!(is_aligned_icon_glyph_f64(&peers[0], &peers, Some(0), &exclude_cc));
+    }
+
+    #[test]
+    fn unified_normalizer_fixes_simplified_betsu_consistently_across_modules() {
+        // Active drift regression test: `'别' => '別'` must apply identically across
+        // `ocr_norm`, `guard`, and `screen`.
+        assert_eq!(fix_ocr_char('别'), '別');
+        assert_eq!(norm_ocr("特别 指導"), "特別指導");
+        assert_eq!(strip_icon_glyphs("℗ 特别指導", true), "特別指導");
+        assert_eq!(fold_jp_ocr("特别指導"), "特別指導");
+        assert_eq!(crate::guard::norm_guard_text("特别 指導"), "特別指導");
+        assert_eq!(crate::screen::norm_scene_text("特别 指導"), "特別指導");
+        assert_eq!(crate::screen::clean_text("特别指導終了確認"), "特別指導終了確認");
+
+        // Preset semantic boundaries:
+        // 1. KATA_TA applies in guard/clean_text (non-cascading on `ス夕夕`), not in scene/ocr_norm.
+        assert_eq!(crate::guard::norm_guard_text("ス夕ミナ"), "スタミナ");
+        assert_eq!(crate::guard::norm_guard_text("ス夕夕"), "スタ夕");
+        assert_eq!(crate::screen::norm_scene_text("ス夕ミナ"), "ス夕ミナ");
+        assert_eq!(norm_ocr("ス夕ミナ"), "ス夕ミナ");
+        // 2. Extended NFKC (ellipsis/circled) applies in ocr_norm, preserved in guard/screen.
+        assert_eq!(norm_ocr("Ⓟ こうかい…"), "Pこうかい...");
+        assert_eq!(crate::guard::norm_guard_text("こうかい…"), "こうかい…");
+        // 3. NFKC_PRESERVE_SPACES preserves interior spaces, trims ends, and skips OCR kanji fixes.
+        assert_eq!(
+            normalize_text("  ４５/４５　￥370 特别 ", &TextNormOptions::NFKC_PRESERVE_SPACES),
+            "45/45 ¥370 特别"
+        );
     }
 }

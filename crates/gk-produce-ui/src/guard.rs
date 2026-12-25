@@ -13,6 +13,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ocr_norm::{TextNormOptions, normalize_text};
+
 // ───────────────────────────── public portable types ─────────────────────────────
 
 fn default_kind_text() -> String {
@@ -716,233 +718,23 @@ const PRODUCE_RESUME_MODAL_DISQUALIFIERS: &[&str] = &[
 
 // ───────────────────────────── OCR + NFKC normalization ─────────────────────────────
 
-pub(crate) fn fix_ocr_char(c: char) -> char {
-    match c {
-        '费' => '費',
-        '爱' => '愛',
-        '联' => '取',
-        '值' => '値',
-        '增' => '増',
-        '强' => '強',
-        '气' => '気',
-        '择' => '択',
-        '续' => '続',
-        '选' => '選',
-        '动' => '動',
-        '复' => '複',
-        '别' => '別',
-        _ => c,
-    }
-}
-
-fn is_katakana(c: char) -> bool {
-    ('\u{30A0}'..='\u{30FF}').contains(&c)
-}
-
 fn is_cjk_ideograph(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-pub(crate) fn halfwidth_kana_to_full(c: char) -> Option<char> {
-    let out = match c {
-        '\u{FF61}' => '。',
-        '\u{FF62}' => '「',
-        '\u{FF63}' => '」',
-        '\u{FF64}' => '、',
-        '\u{FF65}' => '・',
-        '\u{FF66}' => 'ヲ',
-        '\u{FF67}' => 'ァ',
-        '\u{FF68}' => 'ィ',
-        '\u{FF69}' => 'ゥ',
-        '\u{FF6A}' => 'ェ',
-        '\u{FF6B}' => 'ォ',
-        '\u{FF6C}' => 'ャ',
-        '\u{FF6D}' => 'ュ',
-        '\u{FF6E}' => 'ョ',
-        '\u{FF6F}' => 'ッ',
-        '\u{FF70}' => 'ー',
-        '\u{FF71}' => 'ア',
-        '\u{FF72}' => 'イ',
-        '\u{FF73}' => 'ウ',
-        '\u{FF74}' => 'エ',
-        '\u{FF75}' => 'オ',
-        '\u{FF76}' => 'カ',
-        '\u{FF77}' => 'キ',
-        '\u{FF78}' => 'ク',
-        '\u{FF79}' => 'ケ',
-        '\u{FF7A}' => 'コ',
-        '\u{FF7B}' => 'サ',
-        '\u{FF7C}' => 'シ',
-        '\u{FF7D}' => 'ス',
-        '\u{FF7E}' => 'セ',
-        '\u{FF7F}' => 'ソ',
-        '\u{FF80}' => 'タ',
-        '\u{FF81}' => 'チ',
-        '\u{FF82}' => 'ツ',
-        '\u{FF83}' => 'テ',
-        '\u{FF84}' => 'ト',
-        '\u{FF85}' => 'ナ',
-        '\u{FF86}' => 'ニ',
-        '\u{FF87}' => 'ヌ',
-        '\u{FF88}' => 'ネ',
-        '\u{FF89}' => 'ノ',
-        '\u{FF8A}' => 'ハ',
-        '\u{FF8B}' => 'ヒ',
-        '\u{FF8C}' => 'フ',
-        '\u{FF8D}' => 'ヘ',
-        '\u{FF8E}' => 'ホ',
-        '\u{FF8F}' => 'マ',
-        '\u{FF90}' => 'ミ',
-        '\u{FF91}' => 'ム',
-        '\u{FF92}' => 'メ',
-        '\u{FF93}' => 'モ',
-        '\u{FF94}' => 'ヤ',
-        '\u{FF95}' => 'ユ',
-        '\u{FF96}' => 'ヨ',
-        '\u{FF97}' => 'ラ',
-        '\u{FF98}' => 'リ',
-        '\u{FF99}' => 'ル',
-        '\u{FF9A}' => 'レ',
-        '\u{FF9B}' => 'ロ',
-        '\u{FF9C}' => 'ワ',
-        '\u{FF9D}' => 'ン',
-        _ => return None,
-    };
-    Some(out)
-}
-
-pub(crate) fn compose_dakuten(base: char) -> Option<char> {
-    let out = match base {
-        'カ' => 'ガ',
-        'キ' => 'ギ',
-        'ク' => 'グ',
-        'ケ' => 'ゲ',
-        'コ' => 'ゴ',
-        'サ' => 'ザ',
-        'シ' => 'ジ',
-        'ス' => 'ズ',
-        'セ' => 'ゼ',
-        'ソ' => 'ゾ',
-        'タ' => 'ダ',
-        'チ' => 'ヂ',
-        'ツ' => 'ヅ',
-        'テ' => 'デ',
-        'ト' => 'ド',
-        'ハ' => 'バ',
-        'ヒ' => 'ビ',
-        'フ' => 'ブ',
-        'ヘ' => 'ベ',
-        'ホ' => 'ボ',
-        'ウ' => 'ヴ',
-        'ワ' => 'ヷ',
-        _ => return None,
-    };
-    Some(out)
-}
-
-pub(crate) fn compose_handakuten(base: char) -> Option<char> {
-    let out = match base {
-        'ハ' => 'パ',
-        'ヒ' => 'ピ',
-        'フ' => 'プ',
-        'ヘ' => 'ペ',
-        'ホ' => 'ポ',
-        _ => return None,
-    };
-    Some(out)
-}
-
-fn norm_guard_text_inner(text: &str, strip_ws: bool) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    // Step 1: OCR_FIXES
-    let fixed: Vec<char> = text.chars().map(fix_ocr_char).collect();
-
-    // Step 2: KATA_TA (`(?<=[\u30A0-\u30FF])夕|夕(?=[\u30A0-\u30FF])` -> `タ`)
-    let mut after_kata: Vec<char> = Vec::with_capacity(fixed.len());
-    for (i, &c) in fixed.iter().enumerate() {
-        if c == '夕' {
-            let prev_kata = i > 0 && is_katakana(fixed[i - 1]);
-            let next_kata = i + 1 < fixed.len() && is_katakana(fixed[i + 1]);
-            if prev_kata || next_kata {
-                after_kata.push('タ');
-                continue;
-            }
-        }
-        after_kata.push(c);
-    }
-
-    // Step 3: NFKC width / kana folding + optional ASCII space stripping (matching `norm()`).
-    let mut out = String::with_capacity(text.len());
-    for c in after_kata {
-        let mapped = match c {
-            // Full-width ASCII variants (`！`..`～`) -> ASCII (`!`..`~`)
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
-            // Spaces normalized to ASCII space by NFKC (stripped when `strip_ws` is true)
-            ' ' | '\u{3000}' | '\u{00A0}' => {
-                if strip_ws {
-                    continue;
-                }
-                ' '
-            }
-            // Full-width currency / punctuation symbols
-            '\u{FFE0}' => '¢',
-            '\u{FFE1}' => '£',
-            '\u{FFE2}' => '¬',
-            '\u{FFE3}' => '¯',
-            '\u{FFE4}' => '¦',
-            '\u{FFE5}' => '¥',
-            '\u{FFE6}' => '₩',
-            // Half-width dakuten / handakuten
-            '\u{FF9E}' | '\u{3099}' => {
-                if let Some(prev) = out.chars().next_back() {
-                    if let Some(comp) = compose_dakuten(prev) {
-                        out.pop();
-                        out.push(comp);
-                        continue;
-                    }
-                }
-                '゛'
-            }
-            '\u{FF9F}' | '\u{309A}' => {
-                if let Some(prev) = out.chars().next_back() {
-                    if let Some(comp) = compose_handakuten(prev) {
-                        out.pop();
-                        out.push(comp);
-                        continue;
-                    }
-                }
-                '゜'
-            }
-            _ => {
-                if let Some(fk) = halfwidth_kana_to_full(c) {
-                    fk
-                } else {
-                    fix_ocr_char(c)
-                }
-            }
-        };
-        if !strip_ws || mapped != ' ' {
-            out.push(mapped);
-        }
-    }
-    out
-}
-
 /// Normalize OCR text matching `gk.agent.scene.norm(fix_ocr(text))`:
-/// 1. Undo PP-OCR simplified-Chinese kanji confusions (`费` → `費`, etc.).
+/// 1. Undo PP-OCR simplified-Chinese kanji confusions (`费` → `費`, `别` → `別`, etc.).
 /// 2. Convert `夕` adjacent to Katakana (`\u{30A0}..\u{30FF}`) to `タ`.
 /// 3. Apply NFKC width/kana folding (full-width ASCII, Yen sign, half-width katakana + voiced marks,
 ///    full-width/NBSP spaces) and strip ASCII spaces.
 pub fn norm_guard_text(text: &str) -> String {
-    norm_guard_text_inner(text, true)
+    normalize_text(text, &TextNormOptions::GUARD_STRIP_SPACES)
 }
 
 /// Same OCR + NFKC normalization as [`norm_guard_text`], but preserves spaces as `' '`
 /// so price-label matching can distinguish struck-through sale prices (`P $7 52`) from USD.
 fn norm_guard_text_preserve_ws(text: &str) -> String {
-    norm_guard_text_inner(text, false)
+    normalize_text(text, &TextNormOptions::GUARD_PRESERVE_SPACES)
 }
 
 // ───────────────────────────── pure-Rust pattern matchers ─────────────────────────────

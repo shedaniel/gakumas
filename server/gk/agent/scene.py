@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
 # Simplified-Chinese forms PP-OCR (trained mostly on Chinese) returns for Japanese kanji.
+# Keep in sync with `crates/gk-produce-ui/src/ocr_norm.rs::fix_ocr_char` (13 entries).
 OCR_FIXES = str.maketrans({"费": "費", "爱": "愛", "联": "取", "值": "値", "增": "増", "强": "強", "气": "気",
-                           "择": "択", "续": "続", "选": "選", "动": "動", "复": "複"})
+                           "择": "択", "续": "続", "选": "選", "动": "動", "复": "複", "别": "別"})
 KATA_TA = re.compile(r"(?<=[\u30A0-\u30FF])夕|夕(?=[\u30A0-\u30FF])")
 
 
