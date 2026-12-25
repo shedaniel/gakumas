@@ -15,6 +15,7 @@ The docs must let a new agent rebuild and run this whole setup from them alone, 
 - A new or changed process, endpoint, message or protocol field goes into [docs/architecture.md](docs/architecture.md).
 - A one-off experiment that worked becomes a script under `tools/` and a line in the docs. A scratchpad that gets wiped is not a record.
 - Keep **`about/`** (human-facing overview and per-component docs, indexed at [about/README.md](about/README.md)) up to date alongside **`docs/`** (agent-facing technical specs and runbooks) whenever a component, capability, benchmark, or milestone changes.
+- Every wave delegate must save its concise step report to `docs/waves/wave-<id>.md` and add a reverse-chronological row to [docs/waves/README.md](docs/waves/README.md).
 
 A change is done when someone following the docs on a fresh box would end up with the same result.
 
@@ -40,6 +41,7 @@ Hardcoded strategic choices are allowed only if you document their scope, ration
 | Game won't render, is slow, exits, or the display changes | Agents | [docs/display.md](docs/display.md) |
 | Units, code layout, wire protocol, streaming | Agents | [docs/architecture.md](docs/architecture.md) |
 | Detailed milestone exit criteria and workstreams (M1–M5) | Agents | [docs/roadmap.md](docs/roadmap.md) |
+| Track wave progress, CRN results, and per-wave reports | Agents | [docs/waves/README.md](docs/waves/README.md) |
 | Web console UI work | Agents | [web/AGENTS.md](web/AGENTS.md) |
 
 ## No hardcoded coordinates
