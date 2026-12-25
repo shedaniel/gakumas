@@ -5922,3 +5922,51 @@ def test_multiplier_sanity_repairs_setup_and_adopts_sane_hud_over_impossible_sto
     # 7. Normal small HUD jitter / exact match stays accepted without warning.
     assert road.reconcile_hud_mult(8.84, 8.84, "vi") == (8.84, None)
     assert road.reconcile_hud_mult(8.85, 8.84, "vi") == (8.85, None)
+
+
+def test_inventory_title_accepts_truncated_prefix_only_when_corroborated():
+    """Run #13 W18 Attempt 2 regression: truncated/garbled top-left title (`所持スキルカ`,
+    `所持スキルカ 人"`, `所持Pアイテ`, `所持Pアイテ ム"`) must match `scroll_anchor` and
+    `card_panel` when corroborated by the `スキルカード(26)` + `Pアイテム` tab row and `閉じる`
+    button, and fail closed when corroborating modal chrome is absent or displaced."""
+    from gk.agent import pile_scan
+    from gk.agent.actions import Failed
+    from gk.agent.scene import El, View
+
+    def make_modal(title_text: str, *, with_card_tab=True, with_item_tab=True, with_close=True,
+                   title_y=0.0219, with_dialog=False) -> View:
+        els = [El("button", (0.0, title_y, 0.3944, 0.0437), title_text, state="secondary")]
+        if with_card_tab:
+            els.append(El("button", (0.037, 0.7885, 0.4889, 0.0583), "スキルカード(26)", state="secondary"))
+        if with_item_tab:
+            els.append(El("button", (0.5259, 0.7885, 0.437, 0.0583), "Pアイテム", state="secondary"))
+        if with_close:
+            els.append(El("button", (0.3222, 0.875, 0.3556, 0.0625), "閉じる", state="secondary"))
+        if with_dialog:
+            els.append(El("dialog", (0.1, 0.4, 0.8, 0.1), "確認"))
+        return View(elements=els, ts=10.0)
+
+    for title_text in ("所持スキルカ", '所持スキルカ 人"', "所持スキル", '□ 所持スキルカ 人"'):
+        v = make_modal(title_text)
+        assert pile_scan.card_panel(v) is True, title_text
+        anchor = pile_scan.scroll_anchor(v, (540, 960))
+        assert 250 <= anchor[0] <= 310 and 380 <= anchor[1] <= 440, (title_text, anchor)
+
+    for item_title in ("所持Pアイテ", '所持Pアイテ ム"'):
+        v = make_modal(item_title)
+        anchor = pile_scan.scroll_anchor(v, (540, 960))
+        assert 250 <= anchor[0] <= 310 and 380 <= anchor[1] <= 440, (item_title, anchor)
+
+    # Without corroborating tabs, `閉じる`, top-band placement, or clean non-dialog state,
+    # garbled truncated titles must fail closed.
+    for bad_view in (
+        make_modal('所持スキルカ 人"', with_card_tab=False),
+        make_modal('所持スキルカ 人"', with_item_tab=False),
+        make_modal('所持スキルカ 人"', with_close=False),
+        make_modal('所持スキルカ 人"', title_y=0.35),
+        make_modal('所持スキルカ 人"', with_dialog=True),
+        make_modal('所持Pアイテ ム"', with_close=False),
+    ):
+        assert pile_scan.card_panel(bad_view) is False
+        with pytest.raises(Failed, match="could not locate the inventory title and tab row"):
+            pile_scan.scroll_anchor(bad_view, (540, 960))

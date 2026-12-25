@@ -77,15 +77,85 @@ def tab_count(view: View) -> int | None:
     return values.pop() if len(values) == 1 else None
 
 
+def _inventory_tabs(view: View) -> tuple[El | None, El | None]:
+    """Locate the paired `スキルカード(N)` and `Pアイテム` tabs on the same row, if unique."""
+    cards = [e for e in view.all("button") if card_tab_count(e.text) is not None]
+    items = [e for e in view.all("button") if norm(e.text).startswith("Pアイテム")]
+    if len(cards) != 1 or len(items) != 1:
+        return None, None
+    left, right = cards[0], items[0]
+    if (left.centre[0] >= right.centre[0]
+            or abs(left.centre[1] - right.centre[1]) >= min(left.box[3], right.box[3]) / 2):
+        return None, None
+    return left, right
+
+
+def _has_inventory_close_below_tabs(view: View, left: El, right: El) -> bool:
+    """Whether a unique non-dim `閉じる` button sits below the corroborated tab row."""
+    tab_bottom = max(left.box[1] + left.box[3], right.box[1] + right.box[3])
+    closes = [
+        e for e in view.all("button")
+        if norm(e.text) == "閉じる" and e.state != "dim" and e.centre[1] > tab_bottom
+    ]
+    return len(closes) == 1
+
+
+def _is_corroborated_truncated_card_title(text: str) -> bool:
+    """Truncated/garbled-tail `所持スキルカ...` heading; valid only with corroborated modal chrome."""
+    cleaned = _clean_inventory_title(text)
+    return cleaned.startswith(("所持スキルカ", "所持スキル")) and len(cleaned) <= 14
+
+
+def _is_corroborated_truncated_item_title(text: str) -> bool:
+    """Truncated/garbled-tail `所持Pアイテ...` heading; valid only with corroborated modal chrome."""
+    cleaned = _clean_inventory_title(text)
+    return cleaned.startswith("所持Pアイテ") and len(cleaned) <= 14
+
+
+def card_inventory_titles(view: View) -> list[El]:
+    """Locate `所持スキルカード` heading elements, accepting truncated/garbled-tail prefixes
+    in the top title band only when corroborated by the tab row and `閉じる` button."""
+    exact = [e for e in view.elements if is_card_inventory_title(e.text)]
+    if exact:
+        return exact
+    if view.dialog:
+        return []
+    left, right = _inventory_tabs(view)
+    if not left or not right or not _has_inventory_close_below_tabs(view, left, right):
+        return []
+    tab_top = min(left.box[1], right.box[1])
+    return [
+        e for e in view.elements
+        if e.centre[1] < tab_top and e.box[1] < 0.25 * tab_top
+        and _is_corroborated_truncated_card_title(e.text)
+    ]
+
+
+def item_inventory_titles(view: View) -> list[El]:
+    """Locate `所持Pアイテム` heading elements, accepting truncated/garbled-tail prefixes
+    in the top title band only when corroborated by the tab row and `閉じる` button."""
+    exact = [e for e in view.elements if is_item_inventory_title(e.text)]
+    if exact:
+        return exact
+    if view.dialog:
+        return []
+    left, right = _inventory_tabs(view)
+    if not left or not right or not _has_inventory_close_below_tabs(view, left, right):
+        return []
+    tab_top = min(left.box[1], right.box[1])
+    return [
+        e for e in view.elements
+        if e.centre[1] < tab_top and e.box[1] < 0.25 * tab_top
+        and _is_corroborated_truncated_item_title(e.text)
+    ]
+
+
 def scroll_anchor(view: View, size: tuple[int, int]) -> tuple[int, int]:
     """Inside the list, vertically between the title and the tabs and horizontally at the tab seam."""
     from gk.agent.actions import Failed
 
-    title = next(
-        (e for e in view.elements
-         if is_card_inventory_title(e.text) or is_item_inventory_title(e.text)),
-        None,
-    )
+    titles = card_inventory_titles(view) or item_inventory_titles(view)
+    title = titles[0] if titles else None
     right = next((e for e in view.all("button") if norm(e.text).startswith("Pアイテム")), None)
     left = next((e for e in view.all("button") if card_tab_count(e.text) is not None), None)
     tab = right or left
@@ -118,14 +188,14 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
     if icon := view_icon(view):
         cx, cy = icon.centre
         if (icon.text == "view-grid" and tab_count(view)
-                and any(is_card_inventory_title(e.text) for e in view.elements)
+                and card_inventory_titles(view)
                 and tx + tw/2 < cx < tx + tw + th/2 and 0 < ty - cy < 3*th
                 and 0 < icon.box[2] < tw and 0 < icon.box[3] < th):
             return round(cx*w), round(cy*h)
         return None
     # The grid icon is four little squares, often recognized as 品. The
     # white button background can merge with a tile below it during glow.
-    if (any(is_card_inventory_title(e.text) for e in view.elements)
+    if (card_inventory_titles(view)
             and any(card_tab_count(e.text) is not None for e in view.all("button"))):
         controls = [e for e in view.all("button") if norm(e.text) == "品" and e.state != "dim"
                     and tx < e.centre[0] < tx + tw and 0 < ty - e.centre[1] < 1.4 * th
@@ -137,7 +207,7 @@ def grid_toggle(frame: np.ndarray, view: View) -> tuple[int, int] | None:
             return None
     # The surrounding white pill can join the card illustration. Look for
     # four equally sized dark hollow squares independently of that background.
-    if (not view.dialog and any(is_card_inventory_title(e.text) for e in view.elements)
+    if (not view.dialog and card_inventory_titles(view)
             and tab_count(view) and view.find("スキルカードが選択されていません")):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         _, _, boxes, _ = cv2.connectedComponentsWithStats((gray < 155).astype(np.uint8))
@@ -260,7 +330,7 @@ def panel_evidence(view: View) -> dict:
 
 def card_panel(view: View) -> bool:
     """Both tabs must belong to the same row below the card inventory heading."""
-    titles = [e for e in view.elements if is_card_inventory_title(e.text)]
+    titles = card_inventory_titles(view)
     cards = [e for e in view.all("button") if card_tab_count(e.text) is not None]
     items = [e for e in view.all("button") if norm(e.text) == "Pアイテム"]
     if view.dialog or not tab_count(view) or not len(titles) == len(cards) == len(items) == 1:

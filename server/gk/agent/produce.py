@@ -14400,17 +14400,18 @@ def _restore_training_menu(data_dir, state, source, views):
 
 
 def _interrupted_inventory_close(v: View) -> El | None:
-    """A lesson inventory is not a reward picker even when it includes 獲得ガイド."""
+    """A lesson/exam inventory is not a reward picker even when it includes 獲得ガイド."""
     from gk.agent import pile_scan
 
     labels = [_clean(e.text) for e in v.elements]
-    has_card_title = any(pile_scan.is_card_inventory_title(t) for t in labels)
-    has_item_title = any(pile_scan.is_item_inventory_title(t) for t in labels)
+    has_card_title = bool(pile_scan.card_inventory_titles(v))
+    has_item_title = bool(pile_scan.item_inventory_titles(v))
     has_zone = any(z in t for t in labels for z in pile_scan.ZONES)
+    has_battle_detail = any(_clean(e.text) == "枚数詳細" for e in v.all("button"))
     if (v.dialog or not (has_card_title or has_item_title)
             or not any(pile_scan.card_tab_count(t) is not None for t in labels)
             or "Pアイテム" not in labels
-            or not (has_zone or has_item_title)):
+            or not (has_zone or has_item_title or has_battle_detail)):
         return None
     found = [e for e in v.all("button") if _clean(e.text) == "閉じる" and e.state != "dim"]
     return found[0] if len(found) == 1 else None
@@ -15413,6 +15414,18 @@ async def produce_play(r: Run) -> str:
                 opening="recovered_shop"
             except (KeyError,ValueError,TypeError,OSError) as exc:
                 return f"stopped safely: unverified retry continuation ({exc})"
+        elif campaign_id and _interrupted_inventory_close(first_view) is not None:
+            from gk.agent import exam_resume
+            try:
+                first_view = await exam_resume.verify(
+                    r, data_dir, state, guard, campaign_id, initial=first_view,
+                )
+                exam_id = campaign_id
+                opening = "recovered_shop"
+            except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                return f"stopped safely: interrupted exam inventory verification failed ({exc})"
+            if dry_run:
+                return "dry_run: matching interrupted exam checkpoint, schedule not opened"
         elif campaign_id and training_debit.success(first_view):
             try:
                 campaign_state.restore(data_dir, state, expected_id=campaign_id)

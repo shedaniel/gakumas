@@ -775,3 +775,118 @@ def test_state_snapshot_round_trip_preserves_repeat_fresh():
     sim.step(restored_old, sim.REST, random.Random(0))
     assert restored_old.turn == 2
     assert len(restored_old.repeat) == 0
+
+
+def test_resume_parked_turn1_scrolled_inventory_modal_via_resume_campaign_and_exam(tmp_path, monkeypatch):
+    """Run #13 W18 Attempt 2 regression: a Turn-1 `所持スキルカード` modal scrolled past zone
+    headers (showing `枚数詳細` + `スキルカード(26)` + `Pアイテム` + `閉じる`, even with garbled
+    title `所持スキルカ 人"`) must be recognized by `_interrupted_inventory_close` and cleanly
+    resumed via both `resume_exam` and `resume_campaign`."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+
+    run_id = "20261225-172008-初-legend-花海佑芽_The_Rolling_Riceball_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    deck = ["仕草の基本"] * 26
+    checkpoint = {
+        "run_id": run_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": "花海佑芽【The Rolling Riceball】",
+        "plan": "ロジック",
+        "known_plan": True,
+        "specialty": "やる気",
+        "family": "ロジック",
+        "dry_run": False,
+        "status": "failed",
+        "started_at": 1798219220.0,
+        "updated_at": 1798219317.0,
+        "week": 18,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "weeks_remaining": 0,
+        "weeks_to_exam": 0,
+        "stamina": 28,
+        "max_stamina": 44,
+        "p_points": 360,
+        "stats": {"vo": 970, "da": 1305, "vi": 1156},
+        "stat_weights": {"vo": 0.2, "da": 0.45, "vi": 0.35},
+        "deck": deck,
+        "items": [],
+        "drinks": [],
+        "custom_cards": {},
+        "custom_card_slots": {},
+        "custom_receipts": {},
+        "challenge_triggers": {"slot1": 0, "school_end": 0, "every3": 0, "cards_acquired": 0},
+        "campaign_origin": run_id,
+        "campaign_parent": None,
+        "campaign_sources": [],
+        "post_produce": False,
+        "final_retries_used": 1,
+        "last_battle_spec": {"kind": "final", "week": 18, "turns": 12},
+        "history": [
+            {
+                "ts": 1798219246.0,
+                "step": 9,
+                "screen": "lesson_or_exam",
+                "week": 18,
+                "recommendation": {"action": "handoff_battle", "reason": "delegate to battle solver loop"},
+                "planned_tap": None,
+            },
+        ],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(checkpoint, ensure_ascii=False))
+
+    def make_scrolled_inventory(title_text: str, ts: float, *, with_detail: bool = True) -> View:
+        els = [
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), title_text, state="secondary"),
+            El("button", (0.7926, 0.0344, 0.1741, 0.0312), "獲得ガイド", state="dim"),
+            El("text", (0.2648, 0.1385, 0.213, 0.0281), "仕草の基本"),
+            El("icon", (0.8407, 0.7396, 0.1185, 0.0312), "view-list"),
+            El("button", (0.037, 0.7885, 0.4889, 0.0583), "スキルカード(26)", state="secondary"),
+            El("button", (0.5259, 0.7885, 0.437, 0.0583), "Pアイテム", state="secondary"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "閉じる", state="secondary"),
+        ]
+        if with_detail:
+            els.append(El("button", (0.037, 0.8844, 0.2593, 0.0448), "枚数詳細", state="secondary"))
+        return View(elements=els, ts=ts)
+
+    v1 = make_scrolled_inventory('所持スキルカ 人"', 200.0)
+    v2 = make_scrolled_inventory("所持スキルカ", 201.0)
+    assert produce._interrupted_inventory_close(v1) is not None
+    assert produce._interrupted_inventory_close(v2) is not None
+    # Map inventory without zone headers and without `枚数詳細` still fails closed.
+    assert produce._interrupted_inventory_close(make_scrolled_inventory("所持スキルカード", 202.0, with_detail=False)) is None
+
+    # 1. `exam_resume.verify` dry_run succeeds with `initial=v1` and second scene `v2`.
+    views = iter([v2])
+    r = SimpleNamespace(scene=lambda pred=None, what="", timeout=10: asyncio.sleep(0, result=next(views)))
+    st = produce.ProduceState(
+        run_id="probe-exam", scenario="初", difficulty="legend", idol="", plan="ロジック", dry_run=True,
+    )
+    assert asyncio.run(exam_resume.verify(r, tmp_path, st, ProduceGuard(), run_id, initial=v1)) is None
+    assert st.idol == "花海佑芽【The Rolling Riceball】" and st.week == 18 and len(st.deck) == 26
+
+    # 2. `produce_play` with `resume_campaign=run_id` routes the parked inventory modal
+    # through `exam_resume.verify` (not `card_pick`) and cleanly returns dry_run verification.
+    play_views = iter([v1, v2])
+    service = SimpleNamespace(cfg=SimpleNamespace(data=tmp_path))
+    run_campaign = SimpleNamespace(
+        service=service,
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "花海佑芽【The Rolling Riceball】",
+            "plan": "ロジック",
+            "dry_run": "1",
+            "resume_campaign": run_id,
+        },
+        scene=lambda pred=None, what="", timeout=10: asyncio.sleep(0, result=next(play_views)),
+        step=lambda *a, **kw: asyncio.sleep(0),
+    )
+    msg = asyncio.run(produce.produce_play(run_campaign))
+    assert msg == "dry_run: matching interrupted exam checkpoint, schedule not opened"

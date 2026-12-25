@@ -282,13 +282,15 @@ def same_exam_inventory(data, saved, count):
             and count == read["tab_count"] == read["observed_count"] == len(cfg["deck"]))
 
 
-async def verify(r, data_dir, state, guard, source):
+async def verify(r, data_dir, state, guard, source, *, initial: View | None = None):
     from gk.agent import campaign_state, produce as p
 
     if campaign_state.restore(data_dir, state, expected_id=source, interrupted_battle=True) != source:
         raise ValueError("exam checkpoint superseded")
     saved = entry(data_dir, state, source)
-    first = await r.scene(lambda v: v.ts >= state.started_at, what="verify interrupted exam")
+    first = initial if initial is not None else await r.scene(
+        lambda v: v.ts >= state.started_at, what="verify interrupted exam",
+    )
     close = p._interrupted_inventory_close(first)
     if any(road._is_drink_header(e.text, "Pドリンク使用確認") for e in first.elements) or road._drink_button(first, "使う"):
         name = interrupted_drink(data_dir, source, saved)
