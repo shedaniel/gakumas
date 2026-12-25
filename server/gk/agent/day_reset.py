@@ -241,6 +241,8 @@ def step(v):
 
 
 _POLL_SLEEP_S = 0.5
+_DANGER_CONFIRM_READS = 3
+_DANGER_RECHECK_SLEEP_S = 1.0
 
 
 def _prior_rollover_matches(root, st, *, is_final=False):
@@ -394,6 +396,7 @@ async def recover(r,root,st,guard,source,view):
     last_title_ts=None
     last_title_mono=None
     blank=0
+    danger_streak=0
     deadline=time.monotonic()+180.0
 
     def _cooldown_ready(view_ts,last_view_ts,last_mono,cooldown=4.0):
@@ -412,7 +415,17 @@ async def recover(r,root,st,guard,source,view):
         if time.monotonic()>=deadline:
             break
         if guard.classify(view).dangerous:
-            raise ValueError("unsafe transition")
+            danger_streak+=1
+            if danger_streak>=_DANGER_CONFIRM_READS:
+                raise ValueError("unsafe transition")
+            t_sleep0=time.monotonic()
+            await asyncio.sleep(_DANGER_RECHECK_SLEEP_S)
+            min_ts=_after_sleep_min_ts(view.ts,time.monotonic()-t_sleep0)
+            if time.monotonic()>=deadline:
+                break
+            view=await r.scene(lambda v,_min=min_ts:v.ts>_min,"recheck dangerous transition",timeout=18)
+            continue
+        danger_streak=0
         event=step(view)
         can_tap=bool(event) and (
             login_taps<8 if event[0]=="login"

@@ -1815,3 +1815,188 @@ def test_session_auth_error_1003_live_snapshot_and_home_recovery(monkeypatch):
     got = asyncio.run(run.home())
     assert got is home_view
     assert [t[0] for t in run.taps] == ["× タイトルへ", "TAP TO START", "ログインボーナス"]
+
+
+def test_day_reset_recover_transient_home_fade_in_and_persistent_danger(tmp_path, monkeypatch):
+    """A 1-frame partial Home fade-in after `TAP TO START` that transiently trips `guard.classify(view).dangerous`
+    (before `プロデュース` and bottom nav finish rendering) settles into a verified non-dangerous `view.is_home`
+    with zero taps on the dangerous frame; even an `is_home=True` frame that is still `dangerous=True` waits
+    to settle rather than bypassing `guard.classify`; and a persistent dangerous screen (3 consecutive dangerous
+    reads, including a dialog-less dangerous overlay over Home) fails closed with `ValueError('unsafe transition')`
+    and zero taps."""
+    import asyncio
+    from gk.agent.scene import El, View
+
+    sleeps = []
+
+    async def _fast_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+
+    def _auth_err(ts: float) -> View:
+        return View(
+            [
+                El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信エラー"),
+                El("button", (0.3222, 0.875, 0.3556, 0.0625), "× タイトルへ", "secondary"),
+                El("text", (0.0778, 0.7844, 0.2389, 0.024), "認証エラーです"),
+                El("text", (0.0759, 0.8104, 0.3148, 0.0271), "エラーコード:1003"),
+            ],
+            ts=ts,
+        )
+
+    def _title(ts: float) -> View:
+        return View(
+            [
+                El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+                El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+                El("text", (0.25, 0.75, 0.5, 0.05), "+TAP TO START"),
+            ],
+            ts=ts,
+        )
+
+    # Partial Home fade-in frame: `ショップ` rendered before `プロデュース` and bottom nav.
+    partial_home_fade = View(
+        [
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+            El("icon", (0.8056, 0.6885, 0.1519, 0.1042), "ショップ"),
+        ],
+        ts=10.0,
+    )
+    # Home frame where `is_home` is already True (`プロデュース` + `プレゼント`) while bottom nav hasn't rendered yet.
+    partial_home_with_produce = View(
+        [
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+            El("icon", (0.8056, 0.6885, 0.1519, 0.1042), "ショップ"),
+        ],
+        ts=11.0,
+    )
+    settled_home = View(
+        [
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+            El("icon", (0.8333, 0.4167, 0.1407, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+            El("icon", (0.8056, 0.6885, 0.1519, 0.1042), "ショップ"),
+            El("text", (0.04, 0.90, 0.14, 0.04), "ホーム"),
+            El("text", (0.25, 0.90, 0.12, 0.04), "アイドル"),
+            El("text", (0.61, 0.90, 0.15, 0.04), "コンテスト"),
+        ],
+        ts=12.0,
+    )
+    guard = produce.ProduceGuard()
+    assert guard.classify(partial_home_fade).dangerous is True
+    assert partial_home_fade.is_home is False
+    assert guard.classify(partial_home_with_produce).dangerous is True
+    assert partial_home_with_produce.is_home is True
+    assert guard.classify(settled_home).dangerous is False
+    assert settled_home.is_home is True
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    # 1. Transient 1-frame dangerous fade-in followed by settled Home succeeds with zero taps on the dangerous frame.
+    st_ok = produce.ProduceState(
+        run_id="fade-ok",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    run_ok = _RunStub([_auth_err(2.0), _title(5.0), _title(6.0), partial_home_fade, settled_home])
+    got_ok = asyncio.run(reset.recover(run_ok, tmp_path, st_ok, guard, None, _auth_err(1.0)))
+    assert got_ok is settled_home
+    assert [t[0] for t in run_ok.taps] == ["× タイトルへ", "+TAP TO START"]
+    assert reset._DANGER_RECHECK_SLEEP_S in sleeps
+
+    # 2. Even when `view.is_home` is already True while `guard.classify(view).dangerous` is still True,
+    #    recover() does NOT bypass the guard: it waits through the settle loop (zero taps) and returns `settled_home`.
+    st_home_settle = produce.ProduceState(
+        run_id="fade-home-settle",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    run_home_settle = _RunStub([_auth_err(2.0), _title(5.0), _title(6.0), partial_home_with_produce, settled_home])
+    got_settled = asyncio.run(reset.recover(run_home_settle, tmp_path, st_home_settle, guard, None, _auth_err(1.0)))
+    assert got_settled is settled_home
+    assert not guard.classify(got_settled).dangerous
+    assert [t[0] for t in run_home_settle.taps] == ["× タイトルへ", "+TAP TO START"]
+
+    # 3. Persistent dangerous screen (3 consecutive dangerous reads) still raises `ValueError("unsafe transition")`
+    #    with zero taps on the dangerous screen — including a dialog-less dangerous overlay over `is_home=True`.
+    def _gacha_spend(ts: float) -> View:
+        return View(
+            [
+                El("dialog", (0.05, 0.20, 0.90, 0.60), "ガシャ購入確認"),
+                El("text", (0.15, 0.35, 0.70, 0.05), "有償ジュエルを消費して10回引く"),
+                El("button", (0.55, 0.72, 0.30, 0.06), "購入する", "primary"),
+            ],
+            ts=ts,
+        )
+
+    assert guard.classify(_gacha_spend(20.0)).dangerous is True
+    st_bad = produce.ProduceState(
+        run_id="fade-persistent-danger",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    run_bad = _RunStub(
+        [_auth_err(2.0), _title(5.0), _title(6.0), _gacha_spend(20.0), _gacha_spend(21.5), _gacha_spend(23.0)]
+    )
+    with pytest.raises(ValueError, match="unsafe transition"):
+        asyncio.run(reset.recover(run_bad, tmp_path, st_bad, guard, None, _auth_err(1.0)))
+    assert [t[0] for t in run_bad.taps] == ["× タイトルへ", "+TAP TO START"]
+
+    def _home_overlay_spend(ts: float) -> View:
+        return View(
+            [
+                El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+                El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+                El("text", (0.15, 0.35, 0.70, 0.05), "有償ジュエルを消費して10回引く"),
+            ],
+            ts=ts,
+        )
+
+    assert _home_overlay_spend(30.0).is_home is True
+    assert guard.classify(_home_overlay_spend(30.0)).dangerous is True
+    st_bad_home = produce.ProduceState(
+        run_id="fade-persistent-home-overlay",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    run_bad_home = _RunStub(
+        [
+            _auth_err(2.0),
+            _title(5.0),
+            _title(6.0),
+            _home_overlay_spend(30.0),
+            _home_overlay_spend(31.5),
+            _home_overlay_spend(33.0),
+        ]
+    )
+    with pytest.raises(ValueError, match="unsafe transition"):
+        asyncio.run(reset.recover(run_bad_home, tmp_path, st_bad_home, guard, None, _auth_err(1.0)))
+    assert [t[0] for t in run_bad_home.taps] == ["× タイトルへ", "+TAP TO START"]
