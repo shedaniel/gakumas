@@ -3776,3 +3776,70 @@ fn login_bonus_overlay_with_gacha_ticket_reward_allowed_but_real_gacha_strictly_
         );
     }
 }
+
+#[test]
+fn yen_leading_zero_ocr_gibberish_ignored_while_real_prices_stay_blocked() {
+    // Run #13 `1.アイドル選択`: bottom idol-thumbnail strip OCR'd as `￥080个0880080:00818`.
+    // Real JPY prices never start with `0`, so leading-zero `¥`/`￥` amounts must not trip `real_money`.
+    let step1_idol_run13 = vec![
+        SceneItem::with_box("text", "1.アイドル選択", [0.06, 0.03, 0.34, 0.035]),
+        SceneItem::with_box("text", "プロデュースアイドル", [0.18, 0.11, 0.40, 0.03]),
+        SceneItem::with_box("text", "花海佑芽", [0.22, 0.28, 0.25, 0.035]),
+        SceneItem::with_box("text", "ステータス", [0.10, 0.42, 0.22, 0.03]),
+        SceneItem::with_box("text", "￥080个0880080:00818", [0.12, 0.72, 0.76, 0.055]),
+        SceneItem::with_box("button", "次へ", [0.55, 0.90, 0.35, 0.055]).with_state("primary"),
+    ];
+    let rep = classify_danger(&step1_idol_run13);
+    assert!(
+        !rep.dangerous,
+        "Run #13 `1.アイドル選択` OCR gibberish `￥080个0880080:00818` must not trigger real_money: {:?}",
+        rep.matches
+    );
+    let dec = check_tap(
+        &step1_idol_run13,
+        "次へ",
+        "advance from step1_idol",
+        GuardPolicy::strict(),
+    );
+    assert!(dec.allowed, "expected allow on step1_idol, got {:?}", dec.block_reason);
+
+    // Leading-zero yen gibberish and 0円 must not trigger `real_money` even on a generic scene.
+    for non_price in ["￥080个0880080:00818", "¥080", "￥00160", "¥ 080", "0円"] {
+        let generic = vec![
+            SceneItem::with_box("text", non_price, [0.20, 0.40, 0.60, 0.04]),
+            SceneItem::with_box("button", "次へ", [0.55, 0.90, 0.35, 0.055]),
+        ];
+        let rep = classify_danger(&generic);
+        assert!(
+            !rep.categories.iter().any(|c| c == "real_money"),
+            "`{non_price}` must not trigger real_money, got {:?}",
+            rep.matches
+        );
+    }
+
+    // Real JPY and USD prices MUST remain strictly blocked as `real_money`.
+    for real_price in [
+        "￥160",
+        "¥1,000",
+        "￥10,000",
+        "¥480",
+        "¥ 1,200",
+        "￥10000",
+        "160円",
+        "$0.99",
+    ] {
+        let scene = vec![
+            SceneItem::with_box("text", real_price, [0.30, 0.45, 0.40, 0.04]),
+            SceneItem::with_box("button", "次へ", [0.55, 0.90, 0.35, 0.055]),
+        ];
+        let rep = classify_danger(&scene);
+        assert!(
+            rep.dangerous && rep.categories.iter().any(|c| c == "real_money"),
+            "real price `{real_price}` must trigger real_money, got {:?}",
+            rep.matches
+        );
+        let dec = check_tap(&scene, "次へ", "must block real price", GuardPolicy::strict());
+        assert!(!dec.allowed, "check_tap must block on `{real_price}`");
+        assert_eq!(dec.category.as_deref(), Some("real_money"));
+    }
+}

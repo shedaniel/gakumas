@@ -1161,10 +1161,11 @@ fn is_standalone_span(chars: &[char], start: usize, end: usize) -> bool {
 }
 
 /// Matches plausible positive (> 0) real-currency price labels:
-/// `(?:¥|￥|\$)\s*<pos>|<pos>\s*円|(?:JPY|USD)\s*<pos>` (case-insensitive for JPY/USD),
+/// `(?:¥|￥)\s*[1-9]...|\$\s*<pos>|<pos>\s*円|(?:JPY|USD)\s*<pos>` (case-insensitive for JPY/USD),
 /// after stripping explicitly exempt zero-yen skill card names (`費用0円愛情MAX[+]`),
-/// enforcing currency-specific plausible IAP ranges, and rejecting `$` OCR misreads of
-/// struck-through 相談 P-point sale prices (`P $7 52`, `$7 52`).
+/// requiring a non-zero leading digit (`1`..=`9`) for `¥`/`￥` amounts (rejecting leading-zero OCR
+/// gibberish like `￥080个0880080:00818`), enforcing currency-specific plausible IAP ranges, and
+/// rejecting `$` OCR misreads of struck-through 相談 P-point sale prices (`P $7 52`, `$7 52`).
 fn matches_price_re(raw_text: &str) -> bool {
     let normalized = norm_guard_text_preserve_ws(raw_text);
     let stripped: std::borrow::Cow<'_, str> = if PRICE_EXEMPT_CARD_NAMES
@@ -1197,6 +1198,13 @@ fn matches_price_re(raw_text: &str) -> bool {
             let mut j = i + 1;
             while j < n && chars[j].is_whitespace() {
                 j += 1;
+            }
+            // Real JPY prices never start with `0` (guards against RapidOCR gibberish
+            // such as `￥080个0880080:00818` from the idol-thumbnail strip).
+            if matches!(currency, PriceCurrency::Jpy)
+                && !chars.get(j).is_some_and(|ch| ('1'..='9').contains(ch))
+            {
+                continue;
             }
             if let Some(parsed) = parse_positive_price_number(&chars, j) {
                 if parsed.is_plausible(currency) {
