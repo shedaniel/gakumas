@@ -2693,3 +2693,176 @@ fn lesson_outcome_perfect_safety_margin_beats_borderline_skip_hp_tiebreak() {
         "final-turn search must still pick SKIP (581, HP 45) once safely above perfect_score + margin"
     );
 }
+
+#[test]
+fn wave49a_plan_parameterized_sense_heuristics_and_expiry_rules() {
+    use gk_exam::{DelayedEntry, PctEntry, RepeatEntry, TriggerEntry};
+    use gk_rules::{TriggerData, TriggerEvent};
+    use std::sync::Arc;
+
+    // 1. Plan isolation: Logic keeps all new Sense-only PlanWeights fields at 0.0.
+    let wl = PlanWeights::logic();
+    assert_eq!(wl.trig_extra_play, 0.0);
+    assert_eq!(wl.trig_draw, 0.0);
+    assert_eq!(wl.delayed_extra_play, 0.0);
+    assert_eq!(wl.delayed_gain_good, 0.0);
+    assert_eq!(wl.pct_add_good, 0.0);
+    assert_eq!(wl.pct_gain_good, 0.0);
+    assert_eq!(wl.pct_boost_sense, 0.0);
+
+    let ws = PlanWeights::sense();
+    assert!(ws.trig_extra_play > 0.0);
+    assert!(ws.trig_draw > 0.0);
+    assert!(ws.delayed_extra_play > 0.0);
+    assert!(ws.delayed_gain_good > 0.0);
+    assert!(ws.pct_add_good > 0.0);
+    assert!(ws.pct_gain_good > 0.0);
+    assert!(ws.pct_boost_sense > 0.0);
+
+    let deck = make_sense_deck();
+    let mut rng = Rng::seed_from_u64(42);
+    let mut base = new_state(&deck, &[2.0, 2.0, 4.0, 6.0, 10.0], 30, &mut rng, None, None, true);
+    base.turn = 2;
+    base.turn_over = false;
+    base.focus = 10;
+    base.good = 6;
+    base.stamina = 20;
+
+    // 2. Trigger ExtraPlay/Draw valued on Sense, zero on Logic.
+    let mut s_trig = base.clone();
+    s_trig.triggers.push(TriggerEntry {
+        id: 1,
+        trigger: Arc::new(TriggerData {
+            event: TriggerEvent::TurnStart,
+            filter: String::new(),
+            n: 0,
+            then: vec![Effect::Draw { n: 2 }, Effect::ExtraPlay { n: 1 }],
+            limit: None,
+            turns: Some(3),
+            cond: None,
+            until: None,
+            direct: false,
+        }),
+        left: None,
+        expiry: Some(5),
+        count: 0,
+        owner: None,
+        per_turn: None,
+        fired_this_turn: 0,
+        replay_self: false,
+    });
+    assert!(
+        value_timed(&s_trig, &ws) > value_timed(&base, &ws),
+        "Sense must price trigger Draw + ExtraPlay positively"
+    );
+    assert!(
+        (value_timed(&s_trig, &wl) - value_timed(&base, &wl)).abs() < 1e-9,
+        "Logic must leave trigger Draw + ExtraPlay at 0.0"
+    );
+
+    // 3. Delayed ExtraPlay + Gain(Good) valued on Sense, zero on Logic.
+    let mut s_del = base.clone();
+    s_del.delayed.push(DelayedEntry {
+        at_turn: 3,
+        at_end: false,
+        effects: Arc::from(vec![
+            Effect::ExtraPlay { n: 1 },
+            Effect::Gain {
+                res: Resource::Good,
+                amount: 3.0,
+                mot_mult: 0.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            },
+        ]),
+    });
+    assert!(
+        value_timed(&s_del, &ws) > value_timed(&base, &ws),
+        "Sense must price delayed ExtraPlay + Gain(Good) positively"
+    );
+    assert!(
+        (value_timed(&s_del, &wl) - value_timed(&base, &wl)).abs() < 1e-9,
+        "Logic must leave delayed ExtraPlay + Gain(Good) at 0.0"
+    );
+
+    // 4. PctKind::Add(Good) / Gain(Good) / BoostFocus / BoostGood valued on Sense, zero on Logic.
+    for kind in [
+        PctKind::Add(Resource::Good),
+        PctKind::Gain(Resource::Good),
+        PctKind::BoostFocus,
+        PctKind::BoostGood,
+    ] {
+        let mut s_pct = base.clone();
+        s_pct.pct.push(PctEntry {
+            kind: kind.clone(),
+            value: 50.0,
+            turns: Some(2),
+            fresh: true,
+        });
+        assert!(
+            value_timed(&s_pct, &ws) > value_timed(&base, &ws),
+            "Sense must price {kind:?} positively"
+        );
+        assert!(
+            (value_timed(&s_pct, &wl) - value_timed(&base, &wl)).abs() < 1e-9,
+            "Logic must leave {kind:?} at 0.0"
+        );
+    }
+
+    // 5. ScoreBoost turn_over && !fresh expiry: 1-turn non-fresh expires at turn_over, fresh survives.
+    let mut s_over = base.clone();
+    s_over.turn_over = true;
+    let mut s_sb_exp = s_over.clone();
+    s_sb_exp.pct.push(PctEntry {
+        kind: PctKind::ScoreBoost,
+        value: 50.0,
+        turns: Some(1),
+        fresh: false,
+    });
+    let mut s_sb_fresh = s_over.clone();
+    s_sb_fresh.pct.push(PctEntry {
+        kind: PctKind::ScoreBoost,
+        value: 50.0,
+        turns: Some(1),
+        fresh: true,
+    });
+    assert!(
+        (value_timed(&s_sb_exp, &ws) - value_timed(&s_over, &ws)).abs() < 1e-9,
+        "non-fresh 1-turn ScoreBoost must expire at turn_over"
+    );
+    assert!(
+        value_timed(&s_sb_fresh, &ws) > value_timed(&s_over, &ws),
+        "fresh 1-turn ScoreBoost must survive turn_over"
+    );
+
+    // 6. RepeatNext with plays_left == 0 and non-fresh turns == Some(1) expires unused.
+    let mut s_no_play = base.clone();
+    s_no_play.plays_left = 0;
+    let mut s_rep_wasted = s_no_play.clone();
+    s_rep_wasted.repeat.push(RepeatEntry {
+        n: 1,
+        active_only: false,
+        uses: 1,
+        turns: Some(1),
+        fresh: false,
+    });
+    assert!(
+        (value_timed(&s_rep_wasted, &ws) - value_timed(&s_no_play, &ws)).abs() < 1e-9,
+        "non-fresh 1-turn RepeatNext with plays_left == 0 must have 0 value"
+    );
+
+    // 7. Final turn (future_turns == 0) disables low HP deficit penalty.
+    let mut s_last_hi = base.clone();
+    s_last_hi.turn = 5;
+    s_last_hi.turn_over = false;
+    s_last_hi.stamina = 8;
+    let mut s_last_lo = s_last_hi.clone();
+    s_last_lo.stamina = 2;
+    let diff_last = value_timed(&s_last_hi, &ws) - value_timed(&s_last_lo, &ws);
+    let expected_stamina_only = ws.stamina * 6.0 * 10.0;
+    assert!(
+        (diff_last - expected_stamina_only).abs() < 1e-6,
+        "final turn should only charge linear stamina weight, not low deficit penalty: diff={diff_last} expected={expected_stamina_only}"
+    );
+}

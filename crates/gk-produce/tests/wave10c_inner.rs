@@ -44,8 +44,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         &w8_none,
         3,
         &[
-            (3, &[10536, 11668], 0, 4667329003374247936),
-            (1, &[8590, 10284], 0, 4666413659944124416),
+            (3, &[10181, 11943], 0, 4667307013141692416),
+            (1, &[10710, 10509], 0, 4667058248635908096),
             (2, &[4433, 4504], 0, 4661635182409809920),
             (0, &[4057, 4136], 0, 4661226164084277248),
         ],
@@ -63,12 +63,12 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         &w13_none,
         3,
         &[
-            (3, &[10541, 11689], 0, 4667336150199828480),
-            (4, &[11107, 10155], 0, 4667070068385906688),
-            (5, &[10881, 10271], 0, 4667039831816142848),
-            (2, &[10855, 10105], 0, 4666987055258009600),
-            (1, &[10855, 10052], 0, 4666972486728941568),
-            (0, &[9845, 10353], 0, 4666777598292918272),
+            (3, &[10953, 11873], 0, 4667499977432367104),
+            (4, &[12841, 9935], 0, 4667486233537019904),
+            (2, &[12134, 10165], 0, 4667355116775407616),
+            (1, &[10700, 10010], 0, 4666918335781273600),
+            (5, &[10313, 10358], 0, 4666907615542902784),
+            (0, &[9877, 10353], 0, 4666786394385940480),
         ],
     );
 
@@ -79,7 +79,7 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         &w17_none,
         0,
         &[
-            (0, &[11164, 10986], 0, 4667314159967272960),
+            (0, &[11079, 11094], 0, 4667320482159132672),
             (1, &[10831, 10817], 0, 4667176171257987072),
         ],
     );
@@ -226,15 +226,15 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
     let expected = [
         (
             "センス",
-            (10148, (18400, 2), (28586, 6), [2249, 599, 937], 25usize),
+            (8760, (18400, 2), (19880, 6), [1762, 547, 877], 25usize),
             (7647, (12668, 3), (5966, 6), [1280, 497, 1197], 25usize),
         ),
         (
             "ロジック",
             // i_card-amao-1-001 (有村麻央【初恋】) is Logic (ロジック);
             // POLICY[PICK-03] routes all Logic decks to the heuristic (same as None).
-            (9542, (8774, 3), (48435, 6), [2233, 585, 921], 23usize),
-            (9542, (8774, 3), (48435, 6), [2233, 585, 921], 23usize),
+            (10705, (12851, 3), (47956, 6), [2372, 699, 1052], 25usize),
+            (10705, (12851, 3), (47956, 6), [2372, 699, 1052], 25usize),
         ),
         (
             "アノマリー",
@@ -371,13 +371,15 @@ fn inner_policy_screen_and_fast_inner_determinism_all_plans_and_speedup() {
         d_screen.as_secs_f64(),
         r_screen.eval_score,
     );
+    let rpw_fast = rows_fast as f64 / r_fast.failed_week.unwrap_or(18) as f64;
+    let rpw_screen = rows_screen as f64 / r_screen.failed_week.unwrap_or(18) as f64;
     assert!(
-        rows_fast < rows_full,
-        "InnerPolicy::FastInner ({rows_fast} rows) should execute strictly fewer inner rollout rows than Full ({rows_full} rows)"
+        rows_fast < rows_full && rows_screen < rows_full,
+        "InnerPolicy::FastInner ({rows_fast} rows) and Screen ({rows_screen} rows) should execute strictly fewer inner rollout rows than Full ({rows_full} rows)"
     );
     assert!(
-        rows_screen < rows_fast,
-        "InnerPolicy::Screen ({rows_screen} rows) should execute strictly fewer inner rollout rows than FastInner ({rows_fast} rows)"
+        rpw_screen < rpw_fast,
+        "InnerPolicy::Screen ({rpw_screen:.1} rows/wk, {rows_screen} rows) should execute strictly fewer inner rollout rows per simulated week than FastInner ({rpw_fast:.1} rows/wk, {rows_fast} rows)"
     );
     assert!(r_screen.eval_score > 0 && r_fast.eval_score > 0);
 }

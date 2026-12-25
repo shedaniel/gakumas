@@ -96,6 +96,27 @@ pub struct PlanWeights {
     /// (projects future `好印象` for `%好印象` finishers & triggers).
     #[serde(default)]
     pub imp_rate: f64,
+    /// Value per expected `Effect::ExtraPlay` firing in active triggers (`eval_effect_value`).
+    #[serde(default)]
+    pub trig_extra_play: f64,
+    /// Value per expected `Effect::Draw` card in active triggers (`eval_effect_value`).
+    #[serde(default)]
+    pub trig_draw: f64,
+    /// Value per pending delayed `Effect::ExtraPlay` (`eval_effect_value`).
+    #[serde(default)]
+    pub delayed_extra_play: f64,
+    /// Value multiplier (in units of `w.good`) per pending delayed `Effect::Gain(Resource::Good)`.
+    #[serde(default)]
+    pub delayed_gain_good: f64,
+    /// Value multiplier (in units of `w.good`) for `PctKind::Add(Resource::Good)` buffs.
+    #[serde(default)]
+    pub pct_add_good: f64,
+    /// Value multiplier (in units of `w.good`) for `PctKind::Gain(Resource::Good)` pct buffs.
+    #[serde(default)]
+    pub pct_gain_good: f64,
+    /// Value multiplier for `PctKind::BoostFocus` / `PctKind::BoostGood` buffs.
+    #[serde(default)]
+    pub pct_boost_sense: f64,
 }
 
 impl Default for PlanWeights {
@@ -137,6 +158,13 @@ impl PlanWeights {
             trouble: 0.0,
             no_genki: 0.0,
             imp_rate: 0.5,
+            trig_extra_play: 0.0,
+            trig_draw: 0.0,
+            delayed_extra_play: 0.0,
+            delayed_gain_good: 0.0,
+            pct_add_good: 0.0,
+            pct_gain_good: 0.0,
+            pct_boost_sense: 0.0,
         }
     }
 
@@ -171,6 +199,13 @@ impl PlanWeights {
             trouble: 12.8,
             no_genki: 0.0,
             imp_rate: 0.5,
+            trig_extra_play: 80.0,
+            trig_draw: 12.0,
+            delayed_extra_play: 80.0,
+            delayed_gain_good: 0.7,
+            pct_add_good: 1.0,
+            pct_gain_good: 0.5,
+            pct_boost_sense: 0.5,
         }
     }
 
@@ -205,6 +240,13 @@ impl PlanWeights {
             trouble: 0.0,
             no_genki: 0.0,
             imp_rate: 0.5,
+            trig_extra_play: 0.0,
+            trig_draw: 0.0,
+            delayed_extra_play: 0.0,
+            delayed_gain_good: 0.0,
+            pct_add_good: 0.0,
+            pct_gain_good: 0.0,
+            pct_boost_sense: 0.0,
         }
     }
 
@@ -239,6 +281,13 @@ impl PlanWeights {
             trouble: 14.0,
             no_genki: 1.0,
             imp_rate: 0.5,
+            trig_extra_play: 0.0,
+            trig_draw: 0.0,
+            delayed_extra_play: 0.0,
+            delayed_gain_good: 0.0,
+            pct_add_good: 0.0,
+            pct_gain_good: 0.0,
+            pct_boost_sense: 0.0,
         }
     }
 
@@ -1364,8 +1413,21 @@ fn eval_effect_value(s: &State, effect: &Effect, ctx: &EffectEvalCtx<'_>) -> f64
                 | Resource::Stamina
                 | Resource::Enthusiasm => 0.0,
             },
-            // Top-level delayed Gain is currently unpriced.
-            EffectEvalMode::Delayed { .. } => 0.0,
+            // Top-level delayed Gain (plan-parameterized for Good; other resources unpriced).
+            EffectEvalMode::Delayed { .. } => match res {
+                Resource::Good if ctx.w.delayed_gain_good != 0.0 => {
+                    amount * ctx.w.good * ctx.w.delayed_gain_good * ctx.tm_raw
+                }
+                Resource::Good
+                | Resource::Focus
+                | Resource::Perfect
+                | Resource::Impression
+                | Resource::Motivation
+                | Resource::Genki
+                | Resource::Fullpower
+                | Resource::Stamina
+                | Resource::Enthusiasm => 0.0,
+            },
             EffectEvalMode::DelayedIf { rem_after, .. } => match res {
                 Resource::Motivation => {
                     amount * (rem_after.min(12) as f64) * ctx.w.motivation.max(0.5) * ctx.tm_raw
@@ -1474,18 +1536,35 @@ fn eval_effect_value(s: &State, effect: &Effect, ctx: &EffectEvalCtx<'_>) -> f64
             EffectEvalMode::Delayed { .. } | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
         },
         Effect::Draw { n } => match ctx.mode {
+            EffectEvalMode::Trigger { fires, .. } => {
+                if ctx.w.trig_draw != 0.0 {
+                    fires * (*n as f64) * ctx.w.trig_draw * ctx.tm_raw
+                } else {
+                    0.0
+                }
+            }
             EffectEvalMode::Delayed { .. } => *n as f64 * 12.0 * ctx.tm_raw,
-            // Trigger / DelayedIf / DelayedIfTrigger Draw currently unpriced (pending CRN calibration).
-            EffectEvalMode::Trigger { .. }
-            | EffectEvalMode::DelayedIf { .. }
-            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+            // DelayedIf / DelayedIfTrigger Draw currently unpriced.
+            EffectEvalMode::DelayedIf { .. } | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
         },
         Effect::ExtraPlay { n } => match ctx.mode {
+            EffectEvalMode::Trigger { fires, .. } => {
+                if ctx.w.trig_extra_play != 0.0 {
+                    fires * (*n as f64) * ctx.w.trig_extra_play * ctx.tm_raw
+                } else {
+                    0.0
+                }
+            }
+            EffectEvalMode::Delayed { .. } => {
+                if ctx.w.delayed_extra_play != 0.0 {
+                    (*n as f64) * ctx.w.delayed_extra_play * ctx.tm_raw
+                } else {
+                    0.0
+                }
+            }
             EffectEvalMode::DelayedIf { .. } => *n as f64 * 80.0 * ctx.max_m,
-            // Trigger / Delayed / DelayedIfTrigger ExtraPlay currently unpriced (pending CRN calibration).
-            EffectEvalMode::Trigger { .. }
-            | EffectEvalMode::Delayed { .. }
-            | EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
+            // DelayedIfTrigger ExtraPlay currently unpriced.
+            EffectEvalMode::DelayedIfTrigger { .. } => 0.0,
         },
         Effect::ExtraTurn { n } => match ctx.mode {
             EffectEvalMode::DelayedIf { .. } => *n as f64 * 80.0 * ctx.max_m,
@@ -1778,16 +1857,15 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     let mut imp_boost_sum = 0.0;
     let mut bsum = 0.0;
     let mut gain_buff_v = 0.0;
-    let tick_off = if s.turn_over { 1 } else { 0 };
     for entry in &s.pct {
+        let tick_off = if s.turn_over && !entry.fresh { 1 } else { 0 };
         match &entry.kind {
             PctKind::ScoreBoost => {
-                let t_raw = entry.turns.filter(|&t| t > 0).unwrap_or(n as i32);
-                bsum += entry.value * sum_k(t_raw);
                 let rem = match entry.turns {
                     None => n,
                     Some(t) => ((t - tick_off).max(0) as usize).min(n),
                 };
+                bsum += entry.value * sum_k(rem as i32);
                 let add = entry.value / 100.0;
                 for slot in sb_per.iter_mut().take(rem) {
                     *slot += add;
@@ -1813,32 +1891,84 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
                         Resource::Impression => (w.imp * imp_rate * 2.5).max(4.0),
                         Resource::Genki => w.genki * 18.0,
                         Resource::Focus => w.focus * 2.35,
-                        // Currently unpriced in baseline PlanWeights (pending SPSA calibration).
-                        Resource::Good
-                        | Resource::Perfect
+                        Resource::Good => w.good * w.pct_gain_good,
+                        // Currently unpriced in baseline PlanWeights.
+                        Resource::Perfect
                         | Resource::Fullpower
                         | Resource::Stamina
                         | Resource::Enthusiasm => 0.0,
                     };
                     if kw != 0.0 {
-                        let rem = entry
-                            .turns
-                            .filter(|&t| t > 0)
-                            .map_or(n as i32, |t| t.min(n as i32));
-                        gain_buff_v += kw * (entry.value / 100.0) * rem as f64 * avg_m;
+                        let rem = match entry.turns {
+                            None => n,
+                            Some(t) => ((t - tick_off).max(0) as usize).min(n),
+                        };
+                        if rem > 0 {
+                            gain_buff_v += kw * (entry.value / 100.0) * rem as f64 * avg_m;
+                        }
                     }
                 }
             }
-            // Currently unpriced in baseline value_timed (explicitly enumerated for exhaustiveness;
-            // Sense/Anomaly PctKind weights will be calibrated in a dedicated CRN wave).
+            PctKind::Add(res) => {
+                if w.buff != 0.0 {
+                    let kw = match res {
+                        Resource::Good if w.pct_add_good != 0.0 => w.good * w.pct_add_good,
+                        Resource::Good
+                        | Resource::Focus
+                        | Resource::Perfect
+                        | Resource::Impression
+                        | Resource::Motivation
+                        | Resource::Genki
+                        | Resource::Fullpower
+                        | Resource::Stamina
+                        | Resource::Enthusiasm => 0.0,
+                    };
+                    if kw != 0.0 {
+                        let rem = match entry.turns {
+                            None => n,
+                            Some(t) => ((t - tick_off).max(0) as usize).min(n),
+                        };
+                        if rem > 0 {
+                            gain_buff_v += kw * entry.value * rem as f64 * avg_m;
+                        }
+                    }
+                }
+            }
+            PctKind::BoostFocus => {
+                if w.buff != 0.0 && w.pct_boost_sense != 0.0 {
+                    let rem = match entry.turns {
+                        None => n,
+                        Some(t) => ((t - tick_off).max(0) as usize).min(n),
+                    };
+                    if rem > 0 {
+                        gain_buff_v += w.pct_boost_sense
+                            * (entry.value / 100.0)
+                            * (10.0 + s.focus as f64)
+                            * sum_k(rem as i32);
+                    }
+                }
+            }
+            PctKind::BoostGood => {
+                if w.buff != 0.0 && w.pct_boost_sense != 0.0 && s.good > 0 {
+                    let rem = match entry.turns {
+                        None => n,
+                        Some(t) => ((t - tick_off).max(0) as usize).min(n),
+                    };
+                    let eff_rem = rem.min(s.good.max(0) as usize);
+                    if eff_rem > 0 {
+                        gain_buff_v += w.pct_boost_sense
+                            * (entry.value / 100.0)
+                            * (10.0 + s.focus as f64)
+                            * sum_k(eff_rem as i32);
+                    }
+                }
+            }
+            // Currently unpriced in baseline value_timed (explicitly enumerated for exhaustiveness).
             PctKind::Timid
             | PctKind::Nervous
             | PctKind::HandDown
-            | PctKind::BoostFocus
-            | PctKind::BoostGood
             | PctKind::BoostFullpower
             | PctKind::BoostEnthusiasm
-            | PctKind::Add(_)
             | PctKind::Other(_) => {}
         }
     }
@@ -1892,7 +2022,7 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
     if w.boost != 0.0 && bsum != 0.0 {
         v += w.boost * bsum / 100.0 * (10.0 + s.focus as f64);
     }
-    if w.low != 0.0 {
+    if w.low != 0.0 && future_turns > 0 {
         let whim_on = s.tbuff(TurnBuff::Whim) > 0;
         let thresh = if whim_on { 14 } else { 8 };
         let deficit = (thresh - s.stamina - s.genki).max(0) as f64;
@@ -2042,7 +2172,28 @@ pub fn value_timed(s: &State, w: &PlanWeights) -> f64 {
                 + s.focus as f64 * 4.0
                 + s.good as f64 * 3.0)
                 .max(25.0);
-            v += w.buff * s.repeat.len() as f64 * rep_scale * max_m;
+            let win_start = if !s.turn_over && s.plays_left <= 0 {
+                1
+            } else {
+                0
+            };
+            for rep in &s.repeat {
+                let tick_off = if s.turn_over && !rep.fresh { 1 } else { 0 };
+                let extra = if !s.turn_over && rep.fresh { 1 } else { 0 };
+                let rem = match rep.turns {
+                    None => n,
+                    Some(t) => ((t + extra - tick_off).max(0) as usize).min(n),
+                };
+                if rem <= win_start {
+                    continue;
+                }
+                let best_m = fut[win_start..rem]
+                    .iter()
+                    .copied()
+                    .fold(0.0_f64, f64::max);
+                let reps = (rep.n.max(1) * rep.uses.max(1)) as f64;
+                v += w.buff * reps * rep_scale * best_m;
+            }
         }
         if s.debuff_immune > 0 {
             v += w.buff * s.debuff_immune.min(6) as f64 * 25.0 * avg_m;
