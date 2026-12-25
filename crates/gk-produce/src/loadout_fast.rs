@@ -99,10 +99,17 @@ impl Search<'_> {
         Ok(cur)
     }
 
-    /// Infer the idol's Logic sub-specialty (`Impression` vs `Motivation` vs `Mixed`) directly from
-    /// its signature card's AST effects in masterdata (zero idol-name hardcoding).
+    /// Infer the idol's Logic sub-specialty (`Impression` vs `Motivation` vs `Mixed`), reading
+    /// `IdolPlanInfo.specialty` / `family` first and falling back to its signature card's AST
+    /// effects only when masterdata specialty/family is missing or unrecognized.
     fn idol_logic_specialty(&self, info: &IdolPlanInfo) -> Option<LogicSpecialty> {
-        if self.plan != "ロジック" || info.signature_card_name.is_empty() {
+        if self.plan != "ロジック" {
+            return None;
+        }
+        if let Some(spec) = crate::pick::logic_specialty_from_idol_info(info) {
+            return Some(spec);
+        }
+        if info.signature_card_name.is_empty() {
             return None;
         }
         let deck = [info.signature_card_name.clone()];

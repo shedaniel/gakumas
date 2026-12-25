@@ -204,6 +204,7 @@ pub struct NormalizedStage {
     pub mults: StatMap,
     pub turns: Vec<TurnType>,
     pub plan: Option<String>,
+    pub idol_logic_specialty: Option<LogicSpecialty>,
     pub custom_cards: BTreeMap<String, Card>,
     pub custom_instances: BTreeMap<usize, Card>,
     pub is_lesson: bool,
@@ -365,14 +366,20 @@ pub fn normalize_stage_spec(
     let max_stamina = spec.max_stamina.unwrap_or(stamina).max(stamina);
 
     let idol_name = spec.idol.as_deref().map(str::trim).unwrap_or("");
+    let idol_info = if !idol_name.is_empty() {
+        master.and_then(|m| m.idol_plan(idol_name))
+    } else {
+        None
+    };
     let mut plan = spec.plan.clone().filter(|p| !p.is_empty());
-    if !idol_name.is_empty() && plan.is_none() {
-        if let Some(info) = master.and_then(|m| m.idol_plan(idol_name)) {
+    if plan.is_none() {
+        if let Some(info) = idol_info {
             if !info.plan.is_empty() {
                 plan = Some(info.plan.clone());
             }
         }
     }
+    let idol_logic_specialty = idol_info.and_then(logic_specialty_from_idol_info);
 
     let inferred_kind: Option<String> = match spec.exam_kind.as_deref().filter(|s| !s.is_empty()) {
         Some(k) => Some(k.to_string()),
@@ -492,6 +499,7 @@ pub fn normalize_stage_spec(
         mults,
         turns,
         plan,
+        idol_logic_specialty,
         custom_instances: instances::compile_instances(&spec.deck, &custom_cards, &spec.custom_instances)?,
         custom_cards,
         is_lesson,
@@ -682,7 +690,9 @@ pub(crate) fn rollout_resolved_decks_coupled(
     };
 
     let plan = infer_plan(norm, &[], cards);
-    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
+    let model = if plan == Some("ロジック")
+        && infer_logic_specialty_for_stage(norm, cards) == LogicSpecialty::Impression
+    {
         None
     } else {
         model
@@ -1158,7 +1168,9 @@ fn rollout_drinks_coupled(
     };
 
     let plan = infer_plan(norm, &[], cards);
-    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
+    let model = if plan == Some("ロジック")
+        && infer_logic_specialty_for_stage(norm, cards) == LogicSpecialty::Impression
+    {
         None
     } else {
         model
@@ -1323,6 +1335,22 @@ pub(crate) fn infer_plan(
     }
 }
 
+/// Map an idol's `specialty` or `family` string (`やる気`/`card_play_aggressive`,
+/// `好印象`/`review`) to `LogicSpecialty` when recognized.
+pub fn logic_specialty_from_label(label: &str) -> Option<LogicSpecialty> {
+    match crate::master::specialty_to_family(label.trim()) {
+        "card_play_aggressive" => Some(LogicSpecialty::Motivation),
+        "review" => Some(LogicSpecialty::Impression),
+        _ => None,
+    }
+}
+
+/// Read the Logic sub-specialty directly from `IdolPlanInfo` (`specialty` / `family`).
+pub fn logic_specialty_from_idol_info(info: &IdolPlanInfo) -> Option<LogicSpecialty> {
+    logic_specialty_from_label(&info.specialty)
+        .or_else(|| logic_specialty_from_label(&info.family))
+}
+
 /// Infer Logic specialty (`Impression` / `Motivation` / `Mixed`) from the current deck's
 /// non-basic card effects (weighting idol-unique cards 3× so W1–W3 decks resolve cleanly).
 pub fn infer_logic_specialty_from_deck(
@@ -1334,6 +1362,25 @@ pub fn infer_logic_specialty_from_deck(
         deck.iter()
             .filter_map(|name| custom_cards.get(name).or_else(|| cards.get(name))),
     )
+}
+
+/// Infer Logic specialty for a normalized stage, combining deck cards and equipped P-items,
+/// and falling back to `norm.idol_logic_specialty` when the deck+item signal is `Mixed`.
+pub fn infer_logic_specialty_for_stage(
+    norm: &NormalizedStage,
+    cards: &BTreeMap<String, Card>,
+) -> LogicSpecialty {
+    let spec = gk_exam::infer_logic_specialty_from_cards_and_items(
+        norm.deck
+            .iter()
+            .filter_map(|name| norm.custom_cards.get(name).or_else(|| cards.get(name))),
+        &norm.setup.items,
+    );
+    if spec != LogicSpecialty::Mixed {
+        spec
+    } else {
+        norm.idol_logic_specialty.unwrap_or(LogicSpecialty::Mixed)
+    }
 }
 
 /// Return `true` when `deck` is a Logic Impression (`好印象`) deck, where `gk_exam::weights_for`
@@ -1657,7 +1704,7 @@ fn mature_blend_weight(
     let size_deficit = ((16.0 - norm.deck.len() as f64) / 8.0).clamp(0.0, 1.0);
     let lookup = |name: &str| norm.custom_cards.get(name).or_else(|| cards.get(name));
     let logic_spec = if plan == "ロジック" {
-        infer_logic_specialty_from_deck(&norm.deck, cards, &norm.custom_cards)
+        infer_logic_specialty_for_stage(norm, cards)
     } else {
         LogicSpecialty::Mixed
     };
@@ -1684,7 +1731,7 @@ fn build_projected_mature_stage(
     let proxies: Vec<&str> = match plan {
         "センス" => SENSE_MATURE_PROXIES.to_vec(),
         "ロジック" => {
-            let spec = infer_logic_specialty_from_deck(&norm.deck, cards, &norm.custom_cards);
+            let spec = infer_logic_specialty_for_stage(norm, cards);
             dynamic_logic = select_logic_mature_proxies_for_deck(
                 spec,
                 &norm.deck,
@@ -4769,7 +4816,7 @@ pub fn score_event_choice(
         };
         let query = event_text(text);
         let query = query
-            .strip_suffix("Tトラブル追加")
+            .strip_suffix("tトラブル追加")
             .or_else(|| query.strip_suffix("トラブル追加"))
             .unwrap_or(&query);
         match_event_effect(query, state, m)
@@ -4836,12 +4883,12 @@ pub fn score_event_choice(
             known = true;
             s -= if low_hp { 50.0 } else { 6.0 };
         }
-        if combined.contains("Pポイント+") {
+        if combined.contains("pポイント+") {
             known = true;
             s += 18.0;
         }
         if combined.contains("獲得") {
-            if combined.contains("Pドリンク") {
+            if combined.contains("pドリンク") {
                 known = true;
                 s += if drink_slots_open { 28.0 } else { 8.0 };
             }
@@ -4851,9 +4898,9 @@ pub fn score_event_choice(
             }
         }
         for (st_key, markers) in [
-            ("vo", ["Vo+", "ボーカル+"]),
-            ("da", ["Da+", "ダンス+"]),
-            ("vi", ["Vi+", "ビジュアル+"]),
+            ("vo", ["vo+", "ボーカル+"]),
+            ("da", ["da+", "ダンス+"]),
+            ("vi", ["vi+", "ビジュアル+"]),
         ] {
             if markers.iter().any(|m| combined.contains(m)) {
                 known = true;

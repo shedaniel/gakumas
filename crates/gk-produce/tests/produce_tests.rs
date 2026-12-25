@@ -402,6 +402,17 @@ fn idol_plan_strips_brackets_and_resolves_exact_card_names() {
               "plan": "ロジック",
               "specialty": "やる気",
               "family": "card_play_aggressive"
+            },
+            "i_card-hume-3-000": {
+              "id": "i_card-hume-3-000",
+              "character_id": "hume",
+              "character_name": "花海佑芽",
+              "card_name": "The Rolling Riceball",
+              "full_name": "花海佑芽【The Rolling Riceball】",
+              "rarity": "SSR",
+              "plan": "ロジック",
+              "specialty": "やる気",
+              "family": "card_play_aggressive"
             }
           }
         }"#,
@@ -411,9 +422,24 @@ fn idol_plan_strips_brackets_and_resolves_exact_card_names() {
     // Bracketed card-only OCR boxes resolve cleanly to the exact card.
     assert_eq!(m.idol_plan("[Agitato]").unwrap().id, "i_card-kllj-3-022");
     assert_eq!(m.idol_plan("【Agitato】").unwrap().id, "i_card-kllj-3-022");
+    assert_eq!(m.idol_plan("[agitato]").unwrap().id, "i_card-kllj-3-022");
     assert_eq!(
         m.idol_plan("[キミとセミブルー]").unwrap().id,
         "i_card-ssmk-3-001"
+    );
+
+    // Case-insensitive ASCII matching handles PP-OCR capitalization drift on English titles.
+    assert_eq!(
+        m.idol_plan("[The rolling riceball]").unwrap().id,
+        "i_card-hume-3-000"
+    );
+    assert_eq!(
+        m.idol_plan("[the rolling riceball]").unwrap().id,
+        "i_card-hume-3-000"
+    );
+    assert_eq!(
+        m.idol_plan("花海佑芽【The rolling riceball】").unwrap().id,
+        "i_card-hume-3-000"
     );
 
     // Combined character + bracketed card queries resolve to the exact card (not default SSR).

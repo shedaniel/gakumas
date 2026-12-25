@@ -58,6 +58,8 @@ pub struct Comparison {
     pub one_or_skip: Vec<Edit>,
     pub reference: Vec<Edit>,
     pub ranked: Vec<Estimate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_variants: Vec<Edit>,
 }
 
 fn invalid(reason: &str) -> ProduceError {
@@ -441,6 +443,7 @@ pub fn evaluate(
         .collect::<Result<Vec<_>, _>>()?;
     let mut slots = HashSet::new();
     let mut singles = Vec::new();
+    let mut skipped_variants = Vec::new();
     let mut variants = BTreeMap::new();
     for m in &request.menus {
         if !slots.insert(m.index)
@@ -457,22 +460,32 @@ pub fn evaluate(
             .get(&m.name)
             .ok_or_else(|| invalid("missing base rule"))?;
         let choices = alternatives(m, entry, request.budget)?;
-        let resolve = |picks: &Vec<usize>| {
-            let v = entry
+        let find_variant = |picks: &Vec<usize>| {
+            entry
                 .variants
                 .iter()
                 .find(|v| v.picks == *picks)
-                .ok_or_else(|| invalid("missing variant"))?;
-            compile(rule, entry, v)
-                .map(|r| r.to_card(m.name.clone()))
-                .ok_or_else(|| invalid(&format!("unsupported variant {} {:?}", m.name, picks)))
+                .ok_or_else(|| invalid("missing variant"))
         };
         if m.picks.iter().any(|p| *p != 0) {
-            base[m.index] = resolve(&m.picks)?;
+            let v = find_variant(&m.picks)?;
+            base[m.index] = compile(rule, entry, v)
+                .map(|r| r.to_card(m.name.clone()))
+                .ok_or_else(|| {
+                    invalid(&format!("unsupported variant {} {:?}", m.name, m.picks))
+                })?;
         }
         for edit in choices {
-            variants.insert((m.index, edit.picks.clone()), resolve(&edit.picks)?);
-            singles.push(edit);
+            let v = find_variant(&edit.picks)?;
+            match compile(rule, entry, v) {
+                Some(compiled) => {
+                    variants.insert((m.index, edit.picks.clone()), compiled.to_card(m.name.clone()));
+                    singles.push(edit);
+                }
+                None => {
+                    skipped_variants.push(edit);
+                }
+            }
         }
     }
     if request.focus.is_some_and(|i| !slots.contains(&i)) {
@@ -550,6 +563,7 @@ pub fn evaluate(
         one_or_skip,
         reference: request.reference.clone(),
         ranked,
+        skipped_variants,
     })
 }
 
@@ -835,5 +849,123 @@ mod tests {
         let seiso_change = seiso.variants.iter().find(|v| v.picks == [1, 0]).unwrap();
         assert!(compile(&env.card_rules["盛装の華形+"], seiso, seiso_change).is_none());
         assert!(parse_exact_added_line("元気+3（やる気効果を1.5倍適用）").is_none());
+    }
+
+    #[test]
+    fn evaluate_skips_unsupported_effect_change_and_keeps_valid_variants() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let data = std::env::var_os("GK_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.join("data"));
+        if !data.join("master/customs.json").is_file() {
+            eprintln!("skipping: no masterdata extract");
+            return;
+        }
+        let env =
+            ProduceSimEnv::load(data.join("master"), root.join("server/gk/exam/rules")).unwrap();
+        let catalog = env.customs.as_ref().unwrap();
+        let onigiri = "おっきなおにぎり+";
+        let daydream = "デイドリーミング+";
+        let onigiri_entry = catalog.get(onigiri).expect("おっきなおにぎり+ in customs");
+        let daydream_entry = catalog.get(daydream).expect("デイドリーミング+ in customs");
+
+        let spec = ProduceStageSpec {
+            deck: vec![
+                onigiri.into(),
+                daydream.into(),
+                "笑顔の基本".into(),
+                "セリフの基本".into(),
+            ],
+            turn_count: Some(2),
+            ..Default::default()
+        };
+        let req = Request {
+            budget: 150,
+            cards_left: 1,
+            menus: vec![
+                Menu {
+                    index: 0,
+                    name: onigiri.into(),
+                    picks: vec![0, 0],
+                    prices: onigiri_entry
+                        .options
+                        .iter()
+                        .map(|o| o.points.clone())
+                        .collect(),
+                    remaining: onigiri_entry.max,
+                },
+                Menu {
+                    index: 1,
+                    name: daydream.into(),
+                    picks: vec![0, 0, 0],
+                    prices: daydream_entry
+                        .options
+                        .iter()
+                        .map(|o| o.points.clone())
+                        .collect(),
+                    remaining: daydream_entry.max,
+                },
+            ],
+            focus: None,
+            shortlist: None,
+            reference: vec![],
+        };
+        let opts = RolloutOptions {
+            deals: 4,
+            workers: 1,
+            seed0: 42,
+        };
+
+        let cmp = evaluate(&env, &spec, &req, opts, None)
+            .expect("evaluate must skip unsupported EffectChange/PlayTriggerChange variants");
+
+        // おっきなおにぎり+ [0, 1] (スキルカード使用数+) must be evaluated; [1, 0] (EffectChange) skipped.
+        assert!(
+            cmp.ranked.iter().any(|row| {
+                matches!(row.edits.as_slice(), [e] if e.index == 0 && e.picks == [0, 1])
+            }),
+            "expected [0, 1] on {onigiri} to be evaluated: {:?}",
+            cmp.ranked
+        );
+        assert!(
+            cmp.skipped_variants
+                .iter()
+                .any(|e| e.index == 0 && e.picks == [1, 0]),
+            "expected [1, 0] on {onigiri} in skipped_variants: {:?}",
+            cmp.skipped_variants
+        );
+
+        // デイドリーミング+ [1, 0, 0] (CostPenetrateReduce) must be evaluated; PlayTriggerChange/EffectChange skipped.
+        assert!(
+            cmp.ranked.iter().any(|row| {
+                matches!(row.edits.as_slice(), [e] if e.index == 1 && e.picks == [1, 0, 0])
+            }),
+            "expected [1, 0, 0] on {daydream} to be evaluated: {:?}",
+            cmp.ranked
+        );
+        assert!(
+            cmp.skipped_variants
+                .iter()
+                .any(|e| e.index == 1 && e.picks == [0, 1, 0]),
+            "expected [0, 1, 0] on {daydream} in skipped_variants: {:?}",
+            cmp.skipped_variants
+        );
+
+        // Strict fail-closed preserved: explicitly shortlisting or having already-applied unsupported [1, 0] errors.
+        let mut req_shortlist = req;
+        req_shortlist.shortlist = Some(vec![vec![Edit {
+            index: 0,
+            name: onigiri.into(),
+            picks: vec![1, 0],
+            cost: 100,
+            steps: 1,
+        }]]);
+        assert!(evaluate(&env, &spec, &req_shortlist, opts, None).is_err());
+
+        req_shortlist.shortlist = None;
+        req_shortlist.menus[0].picks = vec![1, 0];
+        req_shortlist.menus[0].prices[0].clear();
+        req_shortlist.menus[0].remaining = 0;
+        assert!(evaluate(&env, &spec, &req_shortlist, opts, None).is_err());
     }
 }

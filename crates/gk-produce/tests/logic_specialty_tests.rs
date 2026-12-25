@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use gk_produce::pick::{
-    LogicSpecialty, infer_logic_specialty_from_deck, is_plan_engine_card_for_specialty,
-    select_logic_mature_proxies, select_logic_mature_proxies_for_deck,
-    should_use_heuristic_for_deck,
+    LogicSpecialty, ProduceStageSpec, infer_logic_specialty_for_stage,
+    infer_logic_specialty_from_deck, is_plan_engine_card_for_specialty,
+    logic_specialty_from_idol_info, normalize_stage_spec, select_logic_mature_proxies,
+    select_logic_mature_proxies_for_deck, should_use_heuristic_for_deck,
 };
-use gk_rules::{Card, Effect, Resource, ValueSource, load_cards};
+use gk_rules::{Card, Effect, Resource, ValueSource, load_cards, load_item_db};
 
 fn rules_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -100,6 +101,141 @@ fn infer_logic_specialty_distinguishes_impression_motivation_and_mixed() {
     assert_eq!(
         infer_logic_specialty_from_deck(&basic_only, &lib, &custom),
         LogicSpecialty::Mixed
+    );
+
+    // 花海佑芽【The Rolling Riceball】 starter deck: おっきなおにぎり (per_used Genki) -> Motivation
+    let rolling_riceball_w1: Vec<String> = vec![
+        "笑顔の基本",
+        "笑顔の基本",
+        "セリフの基本",
+        "ファンサの基本",
+        "目線の基本",
+        "おっきなおにぎり",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(
+        infer_logic_specialty_from_deck(&rolling_riceball_w1, &lib, &custom),
+        LogicSpecialty::Motivation
+    );
+
+    // 葛城リーリヤ【白線】 with Genki cards in deck must still stay Impression
+    let hakusen_with_genki: Vec<String> = vec![
+        "笑顔の基本",
+        "セリフの基本",
+        "もう怖くないから",
+        "深呼吸+",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(
+        infer_logic_specialty_from_deck(&hakusen_with_genki, &lib, &custom),
+        LogicSpecialty::Impression
+    );
+
+    // 花海佑芽【Star-mine】 signature card つかみ取った未来 has per_used Genki + Impression -> Impression
+    let starmine_w1: Vec<String> = vec![
+        "笑顔の基本",
+        "セリフの基本",
+        "つかみ取った未来",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(
+        infer_logic_specialty_from_deck(&starmine_w1, &lib, &custom),
+        LogicSpecialty::Impression
+    );
+
+    // Stage inference with P-item 転がり続ける元気の源 resolves even a basic-only deck to Motivation
+    let items = load_item_db(rules_dir()).expect("load items");
+    let riceball_item = items
+        .get("転がり続ける元気の源")
+        .expect("転がり続ける元気の源")
+        .rules
+        .clone();
+    let spec_with_item = ProduceStageSpec {
+        deck: basic_only.clone(),
+        items: vec![riceball_item],
+        plan: Some("ロジック".into()),
+        ..Default::default()
+    };
+    let norm_with_item = normalize_stage_spec(&spec_with_item, None).expect("normalize");
+    assert_eq!(
+        infer_logic_specialty_for_stage(&norm_with_item, &lib),
+        LogicSpecialty::Motivation
+    );
+}
+
+#[test]
+fn idol_plan_specialty_resolves_all_logic_idols_and_stage_fallback() {
+    let data = std::env::var_os("GK_DATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("data")
+        });
+    let master_path = data.join("master/produce_hajime_legend.json");
+    if !master_path.is_file() {
+        eprintln!("skipping: no masterdata extract at {}", master_path.display());
+        return;
+    }
+    let master = gk_produce::master::ProduceMaster::from_file(&master_path).expect("load master");
+    let lib = load_cards(rules_dir()).expect("load cards");
+
+    // Every Logic idol in masterdata must resolve cleanly via specialty/family.
+    let mut logic_count = 0usize;
+    for info in master.idols.values() {
+        if info.plan != "ロジック" {
+            continue;
+        }
+        logic_count += 1;
+        let expected = match info.specialty.as_str() {
+            "やる気" => LogicSpecialty::Motivation,
+            "好印象" => LogicSpecialty::Impression,
+            other => panic!("unexpected Logic specialty {other:?} on {}", info.full_name),
+        };
+        assert_eq!(
+            logic_specialty_from_idol_info(info),
+            Some(expected),
+            "idol {} failed specialty lookup",
+            info.full_name
+        );
+    }
+    assert!(logic_count >= 50, "expected >= 50 Logic idols, got {logic_count}");
+
+    // Basic-only deck with idol metadata falls back to idol_logic_specialty cleanly.
+    let spec_riceball = ProduceStageSpec {
+        deck: vec!["笑顔の基本".into(), "セリフの基本".into()],
+        idol: Some("花海佑芽【The Rolling Riceball】".into()),
+        ..Default::default()
+    };
+    let norm_riceball = normalize_stage_spec(&spec_riceball, Some(&master)).expect("normalize");
+    assert_eq!(
+        norm_riceball.idol_logic_specialty,
+        Some(LogicSpecialty::Motivation)
+    );
+    assert_eq!(
+        infer_logic_specialty_for_stage(&norm_riceball, &lib),
+        LogicSpecialty::Motivation
+    );
+
+    let spec_hakusen = ProduceStageSpec {
+        deck: vec!["笑顔の基本".into(), "セリフの基本".into()],
+        idol: Some("葛城リーリヤ【白線】".into()),
+        ..Default::default()
+    };
+    let norm_hakusen = normalize_stage_spec(&spec_hakusen, Some(&master)).expect("normalize");
+    assert_eq!(
+        norm_hakusen.idol_logic_specialty,
+        Some(LogicSpecialty::Impression)
+    );
+    assert_eq!(
+        infer_logic_specialty_for_stage(&norm_hakusen, &lib),
+        LogicSpecialty::Impression
     );
 }
 

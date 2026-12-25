@@ -25,7 +25,7 @@ pub use search::{
     beam_evaluate, build_keyed_state, build_keyed_state_with, calibrated, choose_action,
     compute_spread_row, evaluate, evaluate_choices, evaluate_spread, evaluate_with_options,
     evaluate_with_pool_map, infer_logic_specialty_for_state, infer_logic_specialty_from_cards,
-    lesson_effective_end_hp, lesson_outcome, lesson_perfect_safety_margin, plan_of, playout,
+    infer_logic_specialty_from_cards_and_items, lesson_effective_end_hp, lesson_outcome, lesson_perfect_safety_margin, plan_of, playout,
     playout_with_policy, projection, quantile_sorted, rollout_decks, rollout_decks_with_utility,
     should_use_heuristic_for_state, terminal_utility, value, value_timed, variants, weights_for,
 };

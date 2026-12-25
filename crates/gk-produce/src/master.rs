@@ -623,7 +623,7 @@ pub struct IdolPlanInfo {
     pub audition_difficulty_id: String,
 }
 
-/// Strip whitespace, slashes, middots, and brackets matching `produce_master._norm_text`.
+/// Strip whitespace, slashes, middots, and brackets, and fold ASCII case matching `produce_master._norm_text`.
 pub(crate) fn norm_text(s: &str) -> String {
     s.chars()
         .filter(|c| {
@@ -633,6 +633,7 @@ pub(crate) fn norm_text(s: &str) -> String {
                     '/' | '／' | '・' | '\u{3000}' | '[' | ']' | '［' | '］' | '【' | '】'
                 )
         })
+        .map(|c| c.to_ascii_lowercase())
         .collect()
 }
 

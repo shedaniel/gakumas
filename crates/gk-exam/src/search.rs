@@ -299,77 +299,79 @@ impl LogicSpecialty {
     }
 }
 
-/// Infer Logic specialty (`Impression` / `Motivation` / `Mixed`) from non-basic, non-trouble
-/// card effects (weighting idol-unique cards 3× so early decks resolve cleanly).
-pub fn infer_logic_specialty_from_cards<'a>(
-    cards: impl IntoIterator<Item = &'a Card>,
-) -> LogicSpecialty {
-    let mut imp_signal = 0.0_f64;
-    let mut mot_signal = 0.0_f64;
-
-    for card in cards {
-        if card.name.contains("の基本") || card.card_type == CardType::Trouble {
-            continue;
+fn accumulate_logic_specialty_effects(
+    effs: &[Effect],
+    w: f64,
+    imp_signal: &mut f64,
+    mot_signal: &mut f64,
+    per_used_genki: &mut f64,
+) {
+    gk_rules::walk_effects(effs, &mut |eff| match eff {
+        Effect::Gain {
+            res: Resource::Impression,
+            amount,
+            ..
+        } if *amount > 0.0 => {
+            *imp_signal += w * amount;
         }
-        let w = if card.unique { 3.0 } else { 1.0 };
-        gk_rules::walk_effects(&card.effects, &mut |eff| match eff {
-            Effect::Gain {
-                res: Resource::Impression,
-                amount,
-                ..
-            } if *amount > 0.0 => {
-                imp_signal += w * amount;
-            }
-            Effect::ScorePct {
-                res: ValueSource::Impression,
-                pct,
-                ..
-            } if *pct > 0.0 => {
-                imp_signal += w * (pct / 25.0);
-            }
-            Effect::Buff { kind, .. }
-                if matches!(
-                    kind.as_str(),
-                    "boost_impression" | "gain_impression" | "impression_extra"
-                ) =>
-            {
-                imp_signal += w * 4.0;
-            }
-            Effect::MulRes {
-                res: Resource::Impression,
-                factor,
-            } if *factor > 1.0 => {
-                imp_signal += w * 6.0;
-            }
-            Effect::Gain {
-                res: Resource::Motivation,
-                amount,
-                ..
-            } if *amount > 0.0 => {
-                mot_signal += w * amount;
-            }
-            Effect::ScorePct {
-                res: ValueSource::Genki | ValueSource::Motivation,
-                pct,
-                ..
-            } if *pct > 0.0 => {
-                mot_signal += w * (pct / 25.0);
-            }
-            Effect::Buff { kind, .. }
-                if matches!(kind.as_str(), "gain_motivation" | "gain_genki") =>
-            {
-                mot_signal += w * 4.0;
-            }
-            Effect::MulRes {
-                res: Resource::Motivation | Resource::Genki,
-                factor,
-            } if *factor > 1.0 => {
-                mot_signal += w * 6.0;
-            }
-            _ => {}
-        });
-    }
+        Effect::ScorePct {
+            res: ValueSource::Impression,
+            pct,
+            ..
+        } if *pct > 0.0 => {
+            *imp_signal += w * (pct / 25.0);
+        }
+        Effect::Buff { kind, .. }
+            if matches!(
+                kind.as_str(),
+                "boost_impression" | "gain_impression" | "impression_extra"
+            ) =>
+        {
+            *imp_signal += w * 4.0;
+        }
+        Effect::MulRes {
+            res: Resource::Impression,
+            factor,
+        } if *factor > 1.0 => {
+            *imp_signal += w * 6.0;
+        }
+        Effect::Gain {
+            res: Resource::Motivation,
+            amount,
+            ..
+        } if *amount > 0.0 => {
+            *mot_signal += w * amount;
+        }
+        Effect::Gain {
+            res: Resource::Genki,
+            per_used: Some((_, step)),
+            ..
+        } if *step > 0 => {
+            *per_used_genki += f64::from(*step);
+        }
+        Effect::ScorePct {
+            res: ValueSource::Genki | ValueSource::Motivation,
+            pct,
+            ..
+        } if *pct > 0.0 => {
+            *mot_signal += w * (pct / 25.0);
+        }
+        Effect::Buff { kind, .. }
+            if matches!(kind.as_str(), "gain_motivation" | "gain_genki") =>
+        {
+            *mot_signal += w * 4.0;
+        }
+        Effect::MulRes {
+            res: Resource::Motivation | Resource::Genki,
+            factor,
+        } if *factor > 1.0 => {
+            *mot_signal += w * 6.0;
+        }
+        _ => {}
+    });
+}
 
+fn classify_logic_specialty_signals(imp_signal: f64, mot_signal: f64) -> LogicSpecialty {
     if imp_signal > 0.0 && imp_signal > mot_signal * 1.25 {
         LogicSpecialty::Impression
     } else if mot_signal > 0.0 && mot_signal > imp_signal * 1.25 {
@@ -379,9 +381,82 @@ pub fn infer_logic_specialty_from_cards<'a>(
     }
 }
 
-/// Infer Logic specialty directly from a live battle `State`'s cards.
+/// Infer Logic specialty (`Impression` / `Motivation` / `Mixed`) from non-basic, non-trouble
+/// card effects and optional P-item effects (weighting idol-unique cards 3× so early decks
+/// resolve cleanly).
+pub fn infer_logic_specialty_from_cards_and_items<'a>(
+    cards: impl IntoIterator<Item = &'a Card>,
+    items: &[Vec<Effect>],
+) -> LogicSpecialty {
+    let mut imp_signal = 0.0_f64;
+    let mut mot_signal = 0.0_f64;
+
+    for card in cards {
+        if card.name.contains("の基本") || card.card_type == CardType::Trouble {
+            continue;
+        }
+        let w = if card.unique { 3.0 } else { 1.0 };
+        let mut card_imp = 0.0_f64;
+        let mut card_mot = 0.0_f64;
+        let mut per_used_genki = 0.0_f64;
+        accumulate_logic_specialty_effects(
+            &card.effects,
+            w,
+            &mut card_imp,
+            &mut card_mot,
+            &mut per_used_genki,
+        );
+        // Only treat per-used Genki scaling (e.g. やる気/元気 signature cards) as a Motivation
+        // signal when the card has no Impression effect, so hybrid Impression cards stay Impression.
+        if card_imp == 0.0 && per_used_genki > 0.0 {
+            card_mot += w * per_used_genki;
+        }
+        imp_signal += card_imp;
+        mot_signal += card_mot;
+    }
+
+    for item_effs in items {
+        let mut per_used_genki = 0.0_f64;
+        accumulate_logic_specialty_effects(
+            item_effs,
+            2.0,
+            &mut imp_signal,
+            &mut mot_signal,
+            &mut per_used_genki,
+        );
+    }
+
+    classify_logic_specialty_signals(imp_signal, mot_signal)
+}
+
+/// Infer Logic specialty (`Impression` / `Motivation` / `Mixed`) from non-basic, non-trouble
+/// card effects (weighting idol-unique cards 3× so early decks resolve cleanly).
+pub fn infer_logic_specialty_from_cards<'a>(
+    cards: impl IntoIterator<Item = &'a Card>,
+) -> LogicSpecialty {
+    infer_logic_specialty_from_cards_and_items(cards, &[])
+}
+
+/// Infer Logic specialty directly from a live battle `State`'s cards (falling back to active
+/// triggers from P-items when the card signal alone is `Mixed`).
 pub fn infer_logic_specialty_for_state(s: &State) -> LogicSpecialty {
-    infer_logic_specialty_from_cards(s.cards.iter().map(|&cid| s.pool.get(cid)))
+    let spec = infer_logic_specialty_from_cards(s.cards.iter().map(|&cid| s.pool.get(cid)));
+    if spec != LogicSpecialty::Mixed || s.triggers.is_empty() {
+        return spec;
+    }
+    let mut imp_signal = 0.0_f64;
+    let mut mot_signal = 0.0_f64;
+    let mut per_used_genki = 0.0_f64;
+    for tr in s.triggers.iter() {
+        accumulate_logic_specialty_effects(
+            &tr.trigger.then,
+            2.0,
+            &mut imp_signal,
+            &mut mot_signal,
+            &mut per_used_genki,
+        );
+    }
+    classify_logic_specialty_signals(imp_signal, mot_signal)
 }
 
 /// Return `true` when `s` is a Logic Impression (`好印象`) battle, where `weights_for(s)`
@@ -8037,6 +8112,34 @@ mod intra_turn_unit_tests {
             LogicSpecialty::Mixed
         );
         assert!(!should_use_heuristic_for_state(&mixed_state));
+
+        // Logic Motivation per_used Genki signature (おっきなおにぎり) -> Motivation
+        let riceball_state = mk(
+            &[
+                "笑顔の基本",
+                "セリフの基本",
+                "ファンサの基本",
+                "目線の基本",
+                "おっきなおにぎり",
+            ],
+            &mut rng,
+        );
+        assert_eq!(
+            infer_logic_specialty_for_state(&riceball_state),
+            LogicSpecialty::Motivation
+        );
+        assert!(!should_use_heuristic_for_state(&riceball_state));
+
+        // Logic Impression card with per_used Genki + Impression (つかみ取った未来) -> Impression
+        let starmine_state = mk(
+            &["笑顔の基本", "セリフの基本", "つかみ取った未来"],
+            &mut rng,
+        );
+        assert_eq!(
+            infer_logic_specialty_for_state(&starmine_state),
+            LogicSpecialty::Impression
+        );
+        assert!(should_use_heuristic_for_state(&starmine_state));
 
         // Sense deck -> false
         let sense_state = mk(

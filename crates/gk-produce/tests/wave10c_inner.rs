@@ -476,8 +476,10 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         ),
         (
             "ロジック",
+            // i_card-amao-1-001 (有村麻央【初恋】) is Logic Impression (好印象);
+            // POLICY[PICK-03] routes Logic Impression to the heuristic (same as None).
             (9770, (8774, 3), (63656, 6), [2233, 585, 921], 23usize),
-            (11514, (18829, 2), (90614, 6), [2318, 657, 1001], 25usize),
+            (9770, (8774, 3), (63656, 6), [2233, 585, 921], 23usize),
         ),
         (
             "アノマリー",
