@@ -2992,3 +2992,251 @@ def test_run16_w9_sonzaikan_zero_cost_and_tall_unique_icon(monkeypatch, tmp_path
         st_live.training_execution = (bad_view.ts, btn.centre, reason, zero_box)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st_live, CONFIG.data)
+
+
+def test_run16_w9_miwaku_maxed_card_slot_shift_live_and_resume(monkeypatch, tmp_path):
+    """Wave 57E (Live Run #16 W9): customizing a maxed card (`存在感+`, max=1) at slot [6, 6]
+    vacates that customizable grid slot on `一覧に戻る`, shifting `魅惑の視線+` into [6, 6].
+    `ProduceGuard.check_training` must allow `魅惑の視線+` (live & post-restore) while still
+    blocking unmaxed same-visit slot collisions, unconfirmed receipts, and tampered modals."""
+    import asyncio
+    import copy
+    from types import SimpleNamespace
+    from gk.agent import produce_guard
+
+    if not debit.typed_guard():
+        pytest.skip("needs typed training release")
+
+    sonzaikan_var = {
+        "effects": [{"kind": "value", "line": "好調消費1ターン", "to": "好調消費0ターン"}],
+        "source": "master",
+        "picks": ["好調コスト値-"],
+        "pick_counts": [1, 0],
+    }
+    miwaku_var = {
+        "effects": [{"kind": "value", "line": "集中消費3", "to": "集中消費2"}],
+        "source": "master",
+        "picks": ["集中コスト値-"],
+        "pick_counts": [1, 0],
+    }
+
+    def make_view(ts: float):
+        return p._as_view({
+            "ts": ts,
+            "elements": [
+                {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-40", "state": "secondary"},
+                {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+                {"kind": "text", "box": [0.387, 0.2792, 0.2259, 0.025], "text": "集中コスト値-"},
+                {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "40"},
+                {"kind": "button", "box": [0.0741, 0.6604, 0.4926, 0.075], "text": "110", "state": "secondary"},
+                {"kind": "button", "box": [0.5667, 0.6604, 0.3593, 0.075], "text": "70", "state": "secondary"},
+                {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+                {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+                {"kind": "text", "box": [0.4593, 0.0521, 0.1352, 0.0281], "text": "45/45"},
+                {"kind": "text", "box": [0.413, 0.0948, 0.0241, 0.0125], "text": "P"},
+                {"kind": "text", "box": [0.5037, 0.0813, 0.1056, 0.0365], "text": "110"},
+                {"kind": "text", "box": [0.0852, 0.2188, 0.8204, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+                {"kind": "text", "box": [0.0759, 0.3573, 0.1204, 0.0302], "text": "実行後"},
+                {"kind": "text", "box": [0.2889, 0.4021, 0.2315, 0.0281], "text": "魅惑の視線+"},
+                {"kind": "text", "box": [0.3574, 0.4271, 0.1685, 0.0281], "text": "集中消費2"},
+                {"kind": "text", "box": [0.4185, 0.4573, 0.2333, 0.025], "text": "絶好調5タン"},
+                {"kind": "text", "box": [0.4222, 0.4844, 0.3315, 0.0271], "text": "消費体力減少5ターン"},
+                {"kind": "text", "box": [0.3648, 0.5115, 0.4815, 0.0281], "text": "スキルカード使用数追加+1"},
+                {"kind": "text", "box": [0.2944, 0.5417, 0.3685, 0.024], "text": "重複不可レッスン中1回"},
+                {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+                {"kind": "text", "box": [0.187, 0.8094, 0.6278, 0.025], "text": "「メニュー>設定」からいつでも変更できます。"},
+                {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115], "text": ""},
+                {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": "魅惑の視線"},
+            ],
+        })
+
+    view1 = make_view(1798310373.0)
+    view2 = make_view(1798310374.0)
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    w9_history = [
+        {
+            "week": 9, "screen": "week_schedule", "p_points": 150, "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {"kind": "select_custom_card", "target": "存在感+", "option": "好調コスト値-", "slot": [6, 6]}},
+            "planned_tap": {"label": "存在感", "point": [0.612, 0.552]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {"kind": "confirm_customize", "target": "存在感+", "option": "好調コスト値-", "cost": 40, "variant": copy.deepcopy(sonzaikan_var)}},
+            "planned_tap": {"label": "実行する", "point": [0.697, 0.906]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 110, "dry_run": False,
+            "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "存在感+", "cost": 40, "balance": 110}},
+            "planned_tap": {"label": "存在感+をカスタマイズしました", "point": [0.437, 0.772]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 110, "dry_run": False,
+            "recommendation": {"best": {"kind": "cancel_custom_picker", "target": "存在感+"}},
+            "planned_tap": {"label": "一覧に戻る", "point": [0.297, 0.848]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 110, "dry_run": False,
+            "recommendation": {"best": {"kind": "select_custom_card", "target": "魅惑の視線+", "option": "集中コスト値-", "cost": 40, "slot": [6, 6]}},
+            "planned_tap": {"label": "魅惑の視線", "point": [0.611, 0.552]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 110, "dry_run": False,
+            "recommendation": {"best": {"kind": "tap_customize", "target": "魅惑の視線+", "option": "集中コスト値-", "cost": 40, "slot": [6, 6]}},
+            "planned_tap": {"label": "カスタマイズ", "point": [0.501, 0.848]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 110, "dry_run": False,
+            "recommendation": {"best": {"kind": "select_custom_option", "target": "魅惑の視線+", "option": "集中コスト値-", "cost": 40, "variant": copy.deepcopy(miwaku_var)}},
+            "planned_tap": {"label": "集中コスト値-", "point": [0.194, 0.654]},
+        },
+        {
+            "week": 9, "screen": "consult", "p_points": 110, "dry_run": False,
+            "recommendation": {"best": {"kind": "tap_customize_confirm", "target": "魅惑の視線+", "option": "集中コスト値-", "cost": 40, "variant": copy.deepcopy(miwaku_var)}},
+            "planned_tap": {"label": "実行する", "point": [0.690, 0.847]},
+        },
+    ]
+
+    # 1. Live-in-session check.
+    st_live = p.ProduceState(
+        run_id="run16-w9b-live",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 253, "da": 841, "vi": 906},
+        deck=["存在感+", "魅惑の視線+", "楽観的+"],
+        items=[],
+        drinks=[],
+        campaign_origin="run16-origin",
+        custom_cards={"存在感+": copy.deepcopy(sonzaikan_var)},
+        custom_card_slots={"存在感+": [6, 6]},
+        custom_receipts={"存在感+": {"variant": copy.deepcopy(sonzaikan_var), "slot": [6, 6], "copies": 1}},
+        tokubetsu_customize_count=1,
+        tokubetsu_target_card="魅惑の視線+",
+        tokubetsu_selected_slot=[6, 6],
+        tokubetsu_target_option="集中コスト値-",
+        tokubetsu_pending_cost=40,
+        tokubetsu_pending_variant=copy.deepcopy(miwaku_var),
+        prior_history=copy.deepcopy(w9_history),
+    )
+    step = debit.quoted_step(st_live)
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 449.31))
+    reason = "confirm verified training at 40P 魅惑の視線+ 集中コスト値- 1,0"
+    guard = produce_guard.ProduceGuard()
+    fake_run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        step=lambda _msg: asyncio.sleep(0),
+        campaign_estimates={},
+    )
+    asyncio.run(debit.authorize_async(fake_run, st_live, view1, view2, object(), 16, first_frame=object()))
+    rep_live = asyncio.run(p._scout_live_scene(fake_run, view2, st_live, 16, guard))
+    assert rep_live["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert rep_live["planned_tap"]["reason"] == reason
+    dec_live = guard.check_training(
+        view2,
+        rep_live["planned_tap"]["label"],
+        rep_live["planned_tap"]["reason"],
+        tuple(rep_live["planned_tap"]["point"]),
+        st_live,
+        CONFIG.data,
+    )
+    assert dec_live["decision"] == "allow"
+
+    # 2. Post-campaign_state.restore + _restore_training_menu check.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    seg_id = "20261226-183809-test-w9b"
+    saved_st = copy.deepcopy(st_live)
+    saved_st.run_id = seg_id
+    saved_st.campaign_origin = seg_id
+    saved_st.tokubetsu_target_card = None
+    saved_st.tokubetsu_selected_slot = None
+    saved_st.tokubetsu_target_option = None
+    saved_st.tokubetsu_pending_cost = None
+    saved_st.tokubetsu_pending_variant = None
+    saved_st.history = copy.deepcopy(w9_history)
+    saved_st.prior_history = []
+    row = saved_st.to_dict()
+    row["status"] = "guard_blocked"
+    row["started_at"] = 1798310289.0
+    row["updated_at"] = 1798310347.0
+    (runs_dir / f"{seg_id}.json").write_text(json.dumps(row, ensure_ascii=False))
+
+    st_resumed = p.ProduceState("run16-w9b-resumed", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    p._restore_training_menu(tmp_path, st_resumed, seg_id, (view1, view2))
+    assert st_resumed.tokubetsu_target_card == "魅惑の視線+"
+    assert st_resumed.tokubetsu_selected_slot == [6, 6]
+    asyncio.run(debit.authorize_async(fake_run, st_resumed, view1, view2, object(), 16, first_frame=object()))
+    rep_resumed = asyncio.run(p._scout_live_scene(fake_run, view2, st_resumed, 16, guard))
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    dec_resumed = guard.check_training(
+        view2,
+        rep_resumed["planned_tap"]["label"],
+        rep_resumed["planned_tap"]["reason"],
+        tuple(rep_resumed["planned_tap"]["point"]),
+        st_resumed,
+        CONFIG.data,
+    )
+    assert dec_resumed["decision"] == "allow"
+
+    # 3. Fail-closed negative mutations.
+    btn = debit.verify(view2, st_live, step, object())
+    assert btn is not None and btn.text == "実行する"
+
+    # 3a. Unmaxed card (`楽観的+`, max=2, pick_counts=[1, 0]) still occupies [6, 6] in the same visit.
+    rakkanteki_step = next(s for s in p._training_steps("楽観的+", st_live) if s["option_label"] == "パラメータ追加")
+    st_unmaxed = copy.deepcopy(st_live)
+    st_unmaxed.custom_cards = {"楽観的+": copy.deepcopy(rakkanteki_step["record"])}
+    st_unmaxed.custom_card_slots = {"楽観的+": [6, 6]}
+    st_unmaxed.custom_receipts = {"楽観的+": {"variant": copy.deepcopy(rakkanteki_step["record"]), "slot": [6, 6], "copies": 1}}
+    st_unmaxed.prior_history = [
+        {**ev, "recommendation": {"best": {**ev["recommendation"]["best"], "target": "楽観的+"}}}
+        if (ev.get("recommendation") or {}).get("best", {}).get("target") == "存在感+"
+        else ev
+        for ev in copy.deepcopy(w9_history)
+    ]
+    st_unmaxed.training_execution = (view2.ts, btn.centre, reason)
+    with pytest.raises(produce_guard.GuardBlocked, match="training receipt conflicts with slot"):
+        guard.check_training(view2, btn.text, reason, btn.centre, st_unmaxed, CONFIG.data)
+
+    # 3b. Maxed card at [6, 6] without confirmed receipt still blocks.
+    for mut_name, mut_st in [
+        ("missing_receipt", lambda s: setattr(s, "custom_receipts", {})),
+        ("wrong_receipt_copies", lambda s: s.custom_receipts["存在感+"].__setitem__("copies", 2)),
+        ("corrupted_pick_counts", lambda s: (
+            s.custom_cards["存在感+"].__setitem__("pick_counts", [0, 0]),
+            s.custom_receipts["存在感+"]["variant"].__setitem__("pick_counts", [0, 0]),
+        )),
+        ("target_in_slots", lambda s: s.custom_card_slots.__setitem__("魅惑の視線+", [2, 6])),
+        ("target_in_receipts", lambda s: s.custom_receipts.__setitem__("魅惑の視線+", {"variant": copy.deepcopy(miwaku_var), "slot": [2, 6], "copies": 1})),
+    ]:
+        bad_st = copy.deepcopy(st_live)
+        mut_st(bad_st)
+        bad_st.training_execution = (view2.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked, match="training receipt conflicts with slot"):
+            guard.check_training(view2, btn.text, reason, btn.centre, bad_st, CONFIG.data)
+
+    # 3c. Receipt tampering still blocks fail-closed.
+    for mut in (
+        lambda els: [replace(e, text="70") if e.kind == "text" and e.text == "40" else e for e in els],
+        lambda els: [replace(e, text="100") if e.kind == "button" and e.text == "110" else e for e in els],
+        lambda els: [replace(e, text="集中消費1") if e.text == "集中消費2" else e for e in els],
+    ):
+        bad_view = replace(view2, elements=mut(view2.elements))
+        st_live.training_execution = (bad_view.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st_live, CONFIG.data)

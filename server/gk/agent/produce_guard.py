@@ -422,24 +422,50 @@ class ProduceGuard:
             block("training control changed")
         try:
             step = training_debit.quoted_step(state)
-            master = customs.master_customs(data_dir)[customs.fold(name)]
+            customs_master = customs.master_customs(data_dir)
+            master = customs_master[customs.fold(name)]
             previous = [0] * len(master["options"])
             if name in state.custom_cards:
                 if (not training.confirmed_copy(state, name)
                         or state.custom_card_slots[name] != state.tokubetsu_selected_slot):
                     block("training slot changed")
                 previous = state.custom_receipts[name]["variant"]["pick_counts"]
-            elif (
-                name in state.custom_receipts
-                or name in state.custom_card_slots
-                or tuple(state.tokubetsu_selected_slot) in (
-                    {tuple(state.custom_card_slots[k]) for k in targets if k in state.custom_card_slots}
-                    if len(targets := training.visit_targets(state))
-                    >= int(getattr(state, "tokubetsu_customize_count", 0) or 0)
-                    else {tuple(v) for v in state.custom_card_slots.values()}
-                )
-            ):
-                block("training receipt conflicts with slot")
+            else:
+                def _slot_still_occupied(card_name: str) -> bool:
+                    # A card customized to its master `max` with a confirmed receipt
+                    # leaves the customizable top section of the 特別指導 grid when
+                    # returning via `一覧に戻る`, allowing the next card to shift into
+                    # its former grid cell within the same visit.
+                    if not training.confirmed_copy(state, card_name):
+                        return True
+                    entry_k = customs_master.get(customs.fold(card_name))
+                    max_picks = entry_k.get("max") if isinstance(entry_k, dict) else None
+                    if type(max_picks) is not int or max_picks < 1:
+                        return True
+                    picks_k = (state.custom_cards.get(card_name) or {}).get("pick_counts")
+                    if not isinstance(picks_k, list) or any(type(v) is not int or v < 0 for v in picks_k):
+                        return True
+                    return sum(picks_k) < max_picks
+
+                targets = training.visit_targets(state)
+                if len(targets) >= int(getattr(state, "tokubetsu_customize_count", 0) or 0):
+                    occupied_slots = {
+                        tuple(state.custom_card_slots[k])
+                        for k in targets
+                        if k in state.custom_card_slots and _slot_still_occupied(k)
+                    }
+                else:
+                    occupied_slots = {
+                        tuple(v)
+                        for k, v in state.custom_card_slots.items()
+                        if _slot_still_occupied(k)
+                    }
+                if (
+                    name in state.custom_receipts
+                    or name in state.custom_card_slots
+                    or tuple(state.tokubetsu_selected_slot) in occupied_slots
+                ):
+                    block("training receipt conflicts with slot")
             quote = dict(name=name, card_id=master["id"], previous=previous, option=step["option_label"],
                          next=step["record"]["pick_counts"], cost=step["cost"], balance=state.p_points,
                          automatic_preview=training_debit.automatic_preview(state))
