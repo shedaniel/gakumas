@@ -1833,25 +1833,48 @@ pub fn inspect_produce_screen(
             popup_hits.push("pitem_popup".to_string());
         }
     }
+    let has_top_produce_activity = items.iter().any(|e| {
+        e.centre()[1] < 0.15 && {
+            let ct = clean_text(&e.text);
+            [
+                "授業",
+                "中間まで",
+                "最終まで",
+                "お出かけ",
+                "おでかけ",
+                "相談",
+                "活動支給",
+                "差し入れ",
+            ]
+            .iter()
+            .any(|&w| ct.contains(w))
+        }
+    });
+    let has_top_left_produce_pill = items.iter().any(|e| {
+        let [cx, cy] = e.centre();
+        cy < 0.15
+            && cx < 0.45
+            && {
+                let ct = clean_text(&e.text);
+                [
+                    "レッスン",
+                    "中間試験",
+                    "最終試験",
+                    "授業",
+                    "お出かけ",
+                    "おでかけ",
+                    "相談",
+                    "活動支給",
+                    "差し入れ",
+                    "特別指導",
+                ]
+                .iter()
+                .any(|&w| ct.contains(w))
+            }
+    });
     let has_in_produce_hud = has_produce_hud_bar
-        || (has_stamina_hud
-            && items.iter().any(|e| {
-                e.centre()[1] < 0.15 && {
-                    let ct = clean_text(&e.text);
-                    [
-                        "授業",
-                        "中間まで",
-                        "最終まで",
-                        "お出かけ",
-                        "おでかけ",
-                        "相談",
-                        "活動支給",
-                        "差し入れ",
-                    ]
-                    .iter()
-                    .any(|&w| ct.contains(w))
-                }
-            }));
+        || (has_stamina_hud && has_top_produce_activity)
+        || (has_criteria_hud && has_top_left_produce_pill);
     let has_week_action_y20 = !week_action_els.is_empty()
         || items.iter().any(|e| is_week_action_item(e, 0.20));
     const CARD_POPUP_EXACT_CHROME: &[&str] = &[

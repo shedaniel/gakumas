@@ -137,7 +137,7 @@ fn is_non_pictogram_char(c: char) -> bool {
         || ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-/// Canonical simplified-Chinese kanji OCR fixes (all 13 entries, matching Python `gk.agent.scene.OCR_FIXES`).
+/// Canonical Chinese/variant kanji OCR fixes (all 14 entries, matching Python `gk.agent.scene.OCR_FIXES`).
 pub(crate) fn fix_ocr_char(c: char) -> char {
     match c {
         '费' => '費',
@@ -153,6 +153,7 @@ pub(crate) fn fix_ocr_char(c: char) -> char {
         '动' => '動',
         '复' => '複',
         '别' => '別',
+        '絕' => '絶',
         _ => c,
     }
 }
@@ -305,7 +306,7 @@ fn compose_handakuten(base: char) -> Option<char> {
 /// used across `ocr_norm`, `guard`, and `screen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextNormOptions {
-    /// Apply the canonical 13-char simplified-Chinese kanji OCR fix table (`fix_ocr_char`).
+    /// Apply the canonical 14-char Chinese/variant kanji OCR fix table (`fix_ocr_char`).
     pub apply_ocr_fixes: bool,
     /// Convert `夕` adjacent to Katakana (`\u{30A0}..=\u{30FF}`) to `タ` (matching `scene.fix_ocr`).
     pub apply_kata_ta: bool,
@@ -1311,15 +1312,19 @@ mod tests {
 
     #[test]
     fn unified_normalizer_fixes_simplified_betsu_consistently_across_modules() {
-        // Active drift regression test: `'别' => '別'` must apply identically across
-        // `ocr_norm`, `guard`, and `screen`.
+        // Active drift regression test: `'别' => '別'` and `'絕' => '絶'` must apply identically
+        // across `ocr_norm`, `guard`, and `screen`.
         assert_eq!(fix_ocr_char('别'), '別');
+        assert_eq!(fix_ocr_char('絕'), '絶');
         assert_eq!(norm_ocr("特别 指導"), "特別指導");
+        assert_eq!(norm_ocr("絕好調1ターン"), "絶好調1ターン");
         assert_eq!(strip_icon_glyphs("℗ 特别指導", true), "特別指導");
         assert_eq!(fold_jp_ocr("特别指導"), "特別指導");
+        assert_eq!(fold_jp_ocr("絕好調1ターン"), "絶好調1ターン");
         assert_eq!(crate::guard::norm_guard_text("特别 指導"), "特別指導");
         assert_eq!(crate::screen::norm_scene_text("特别 指導"), "特別指導");
         assert_eq!(crate::screen::clean_text("特别指導終了確認"), "特別指導終了確認");
+        assert_eq!(crate::screen::clean_text("絕好調1ターン"), "絶好調1ターン");
 
         // Preset semantic boundaries:
         // 1. KATA_TA applies in guard/clean_text (non-cascading on `ス夕夕`), not in scene/ocr_norm.

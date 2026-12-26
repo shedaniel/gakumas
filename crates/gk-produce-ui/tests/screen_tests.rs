@@ -4944,3 +4944,89 @@ fn test_w10_post_midterm_pdrink_reveal_with_attached_effect_button_and_negatives
     let info_danger = inspect_produce_screen(&danger_scene, &cat, InspectOptions::default());
     assert_eq!(info_danger.kind, ScreenKind::Danger);
 }
+
+#[test]
+fn test_w14_post_lesson_text_banner_pdrink_reveal_and_negatives() {
+    // Exact Live Run #16 W14 post-lesson P-drink acquisition reveal overlay:
+    // - Stamina fraction (`45/45`) was dropped by OCR, leaving top-left `Vo.レッスン ...` + top-right `審查基准 950`.
+    // - Drink banner `スタミナ爆発ドリンク` was emitted as centered `kind="text"` (`w=0.3926`).
+    // - Effect line 1 used traditional kanji `絕好調1ターン` (`絕` vs `絶`).
+    let cat = ScreenCatalog::from_names(
+        &[],
+        &[
+            "スタミナ爆発ドリンク".to_string(),
+            "初星ホエイプロテイン".to_string(),
+        ],
+        &[],
+    )
+    .with_drink_descs([
+        (
+            "スタミナ爆発ドリンク".to_string(),
+            vec!["絶好調1ターン", "元気+9"],
+        ),
+        (
+            "初星ホエイプロテイン".to_string(),
+            vec!["スキルカード使用数追加+1"],
+        ),
+    ]);
+    let run16_w14_reveal = vec![
+        el_state("button", "Vo.レッスン 日 心 SP", 0.0444, 0.0187, 0.2241, 0.0927, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "絕好調1ターン", 0.1759, 0.7104, 0.237, 0.0312),
+        el("text", "元気+9", 0.1778, 0.7396, 0.1278, 0.0302),
+        el("text", "スタミナ爆発ドリンク", 0.3093, 0.6635, 0.3926, 0.0344),
+        el_state("button", "Q", 0.1241, 0.7771, 0.1519, 0.0187, "secondary"),
+        el_state("button", "三", 0.8519, 0.9167, 0.1111, 0.0625, "dim"),
+        el("text", "410", 0.5093, 0.0729, 0.1019, 0.0302),
+        el("text", "80", 0.8074, 0.5833, 0.0741, 0.0281),
+    ];
+    let info = inspect_produce_screen(&run16_w14_reveal, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "drink_popup"), "{info:?}");
+
+    // Negative 1: missing effect lines below the text banner must NOT match drink_popup.
+    let no_desc: Vec<_> = run16_w14_reveal
+        .iter()
+        .filter(|e| e.text != "絕好調1ターン" && e.text != "元気+9")
+        .cloned()
+        .collect();
+    let info_no_desc = inspect_produce_screen(&no_desc, &cat, InspectOptions::default());
+    assert!(!info_no_desc.cues.iter().any(|c| c == "drink_popup"), "{info_no_desc:?}");
+
+    // Negative 2: unrelated effect text below a text banner must NOT match drink_popup.
+    let mut wrong_desc = run16_w14_reveal.clone();
+    wrong_desc[2] = el("text", "スキルカード使用数追加+1", 0.1759, 0.7104, 0.35, 0.0312);
+    wrong_desc[3] = el("text", "手札をすべて入れ替える", 0.1778, 0.7396, 0.35, 0.0302);
+    let info_wrong = inspect_produce_screen(&wrong_desc, &cat, InspectOptions::default());
+    assert!(!info_wrong.cues.iter().any(|c| c == "drink_popup"), "{info_wrong:?}");
+
+    // Negative 3: multiple distinct drinks in the reveal band must NOT match drink_popup.
+    let mut two_drinks = run16_w14_reveal.clone();
+    two_drinks.push(el("text", "初星ホエイプロテイン", 0.3093, 0.60, 0.3926, 0.0344));
+    let info_two = inspect_produce_screen(&two_drinks, &cat, InspectOptions::default());
+    assert!(!info_two.cues.iter().any(|c| c == "drink_popup"), "{info_two:?}");
+
+    // Negative 4: drink picker / overflow / consult / shop prompts must NOT match drink_popup.
+    for prompt in [
+        "保持しておくドリンクを選択",
+        "Pドリンク所持上限",
+        "選んでください",
+        "受け取る",
+        "相談を終了",
+        "交換",
+    ] {
+        let mut blocked = run16_w14_reveal.clone();
+        blocked.push(el("text", prompt, 0.15, 0.22, 0.70, 0.04));
+        let info_b = inspect_produce_screen(&blocked, &cat, InspectOptions::default());
+        assert!(
+            !info_b.cues.iter().any(|c| c == "drink_popup"),
+            "prompt={prompt} unexpectedly matched drink_popup: {info_b:?}"
+        );
+    }
+
+    // Negative 5: danger / gacha dialog must classify as Danger, never PopupReward.
+    let mut danger_scene = run16_w14_reveal.clone();
+    danger_scene.push(el("dialog", "ジュエル購入確認", 0.10, 0.25, 0.80, 0.50));
+    let info_danger = inspect_produce_screen(&danger_scene, &cat, InspectOptions::default());
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+}

@@ -852,20 +852,25 @@ pub(super) fn extract_pitem_popup_name(items: &[SceneItem], catalog: &ScreenCata
 
 pub(super) fn extract_drink_popup_match(items: &[SceneItem], catalog: &ScreenCatalog) -> Option<(usize, String)> {
     let mut best: Option<(usize, String, f64)> = None;
+    let mut distinct_drinks: HashSet<String> = HashSet::new();
     for (idx, e) in items.iter().enumerate() {
-        // Only match the wide primary reveal banner (same geometry as SSR card reveals) so
-        // non-button text reveals continue through their existing receipt verification path.
-        if e.kind != "button" || e.state != "primary" {
-            continue;
-        }
         let Some([_, _, w, _]) = e.box_xywh else {
             continue;
         };
-        if f64::from(w) < 0.40 {
+        let [cx, cy] = e.centre();
+        if !(0.56..=0.75).contains(&cy) {
             continue;
         }
-        let cy = e.centre()[1];
-        if !(0.56..=0.75).contains(&cy) {
+        // Match either the wide primary reveal banner (same geometry as SSR card reveals) or a
+        // horizontally centered non-dim text banner when the orange gradient bar is not segmented
+        // as a button (e.g., post-lesson P-drink reveal overlays).
+        let is_wide_primary_banner =
+            e.kind == "button" && e.state == "primary" && f64::from(w) >= 0.40;
+        let is_centered_text_banner = e.kind == "text"
+            && e.state != "dim"
+            && e.state != "disabled"
+            && (0.30..=0.70).contains(&cx);
+        if !is_wide_primary_banner && !is_centered_text_banner {
             continue;
         }
         let raw = e.text.trim();
@@ -894,12 +899,27 @@ pub(super) fn extract_drink_popup_match(items: &[SceneItem], catalog: &ScreenCat
                 &catalog.drink_descs,
                 0.75,
             ) {
+                distinct_drinks.insert(matched.clone());
+                // For non-button text banners, also require description corroboration whenever
+                // the catalogue carries `source_text` for the matched drink.
+                if is_centered_text_banner {
+                    if let Some(db_desc) = catalog.drink_descs.get(matched.as_str()) {
+                        let desc_ok = DescEntry::from_text(&desc)
+                            .is_some_and(|ocr_d| desc_similarity(&ocr_d, db_desc) >= 0.65);
+                        if !desc_ok {
+                            break;
+                        }
+                    }
+                }
                 if best.as_ref().is_none_or(|(_, _, prev)| score > *prev) {
                     best = Some((idx, matched, score));
                 }
                 break;
             }
         }
+    }
+    if distinct_drinks.len() != 1 {
+        return None;
     }
     best.map(|(idx, name, _)| (idx, name))
 }
