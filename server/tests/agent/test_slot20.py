@@ -1487,4 +1487,133 @@ def test_run13_ume_memory_picker_header_page_predicates_timeout_and_parked_recov
     guard.check_tap(raw_p1, tap["label"], tap["reason"])
 
 
+# ── 2026-12-26 Wave 52A regression: mixed button+text Challenge rows + icon title (Live Run #14) ──
+
+# Exact perception payload from /tmp/run14_agitato_scene.json (seq=172885, 葛城リーリヤ【Agitato】).
+_X11_CHALLENGE_PICKER_MIXED_20261226 = {
+    "ts": 1798267530.2113793,
+    "elements": [
+        {"kind": "button", "box": [0.6741, 0.0406, 0.0944, 0.0531], "text": "▼", "score": 0.512, "state": "secondary"},
+        {"kind": "button", "box": [0.0, 0.1292, 1.0, 0.0917], "text": "チャレンジ アアイテム ④30 0 ④30 30 合計④）+90 通常・SPレッスン上限", "score": 0.969, "state": "primary"},
+        {"kind": "icon", "box": [0.3185, 0.1469, 0.337, 0.1115], "text": "ボイスレコーダー", "score": 0.989},
+        {"kind": "button", "box": [0.7926, 0.4677, 0.1481, 0.0312], "text": "外す", "score": 0.962, "state": "secondary"},
+        {"kind": "button", "box": [0.0556, 0.5625, 0.8889, 0.0833], "text": "ボーカル上昇 通常・SPレッス上限 0 ライバルのスコア +30", "score": 0.674, "state": "secondary"},
+        {"kind": "text", "box": [0.2537, 0.6781, 0.1241, 0.0219], "text": "ダンス上昇", "score": 0.962},
+        {"kind": "text", "box": [0.6944, 0.6729, 0.2389, 0.0198], "text": "通常・SPレッス上限", "score": 0.936},
+        {"kind": "text", "box": [0.2519, 0.7094, 0.1907, 0.024], "text": "ライバルのスコア", "score": 0.986},
+        {"kind": "text", "box": [0.8056, 0.7063, 0.0852, 0.0229], "text": "+30", "score": 0.993},
+        {"kind": "text", "box": [0.2537, 0.7802, 0.1667, 0.0219], "text": "ピュアル上昇", "score": 0.829},
+        {"kind": "text", "box": [0.6963, 0.7771, 0.237, 0.0177], "text": "通常・SPレッスン上限", "score": 0.957},
+        {"kind": "text", "box": [0.2519, 0.8115, 0.1907, 0.024], "text": "ライバルのスコア", "score": 0.986},
+        {"kind": "text", "box": [0.8037, 0.8083, 0.087, 0.0229], "text": "+30", "score": 0.994},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "キャンセル", "score": 1.0, "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.3519, 0.0583], "text": "決定", "score": 0.965, "state": "primary"},
+        {"kind": "text", "box": [0.1407, 0.0208, 0.1185, 0.0281], "text": "Agitato", "score": 0.996},
+        {"kind": "text", "box": [0.1426, 0.0406, 0.2944, 0.0354], "text": "葛城リーリヤ", "score": 0.946},
+        {"kind": "text", "box": [0.3352, 0.2615, 0.1481, 0.0219], "text": "【高難易度】", "score": 0.998},
+        {"kind": "text", "box": [0.3222, 0.2833, 0.563, 0.024], "text": "スキルカード獲得時、所持スキルカードが17", "score": 0.993},
+        {"kind": "text", "box": [0.3204, 0.3042, 0.1889, 0.0271], "text": "枚以上の場合、", "score": 0.984},
+        {"kind": "text", "box": [0.3426, 0.3271, 0.2648, 0.026], "text": "ボーカ上昇+15", "score": 0.841},
+        {"kind": "text", "box": [0.3444, 0.3521, 0.3889, 0.024], "text": "ライバルのスコアが8％増加", "score": 0.984},
+        {"kind": "text", "box": [0.3426, 0.374, 0.3185, 0.026], "text": "(プロデュース中5回)", "score": 0.95},
+        {"kind": "text", "box": [0.3222, 0.4156, 0.3, 0.024], "text": "通常・SPレッスン上限", "score": 0.924},
+        {"kind": "text", "box": [0.7815, 0.4135, 0.0981, 0.026], "text": "+30", "score": 0.987},
+        {"kind": "text", "box": [0.0519, 0.4719, 0.3926, 0.024], "text": "チャレンジPアイテム選択", "score": 0.992},
+        {"kind": "text", "box": [0.2611, 0.5125, 0.1667, 0.0135], "text": "ライハルのスコン", "score": 0.821},
+        {"kind": "text", "box": [0.8222, 0.5094, 0.0685, 0.0156], "text": "ZU", "score": 0.608},
+    ],
+}
+
+
+def test_challenge_picker_mixed_button_and_text_rows_and_icon_title_wave52a():
+    import numpy as np
+
+    cp = z.challenge_picker(_X11_CHALLENGE_PICKER_MIXED_20261226)
+    assert cp is not None
+    # Detail-panel title emitted as `kind="icon"` is recognised instead of falling through to description text.
+    assert cp["selected"] == "ボイスレコーダー"
+    assert cp["selected_text"] == "ボイスレコーダー"
+    # All 3 visible rows are recovered: the highlighted `button` row + the 2 unselected `text` rows below it.
+    assert len(cp["rows"]) == 3
+    ys = [r.cy for r in cp["rows"]]
+    assert 0.58 < ys[0] < 0.63
+    assert 0.68 < ys[1] < 0.73
+    assert 0.78 < ys[2] < 0.83
+    assert "ボーカル" in cp["rows"][0].text
+    assert "ダンス" in cp["rows"][1].text
+    assert "ピュアル" in cp["rows"][2].text
+
+    # `_select_challenge` taps row 2 (ダンス上昇) and verifies ポータブルスピーカー even when its title is `kind="icon"`.
+    row_names = ["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"]
+
+    def _with_icon_title(title: str, ts: float) -> dict:
+        els = [
+            ({**e, "text": title} if e.get("kind") == "icon" and e.get("text") == "ボイスレコーダー" else dict(e))
+            for e in _X11_CHALLENGE_PICKER_MIXED_20261226["elements"]
+        ]
+        return {"ts": ts, "elements": els}
+
+    class MixedPickerRun:
+        def __init__(self):
+            self.ts = 10.0
+            self.tapped_at = 0.0
+            self.selected = "ボイスレコーダー"
+            self.taps: list[tuple[float, float]] = []
+            self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+            self.args = {}
+
+        def _raw(self) -> dict:
+            self.ts += 1.0
+            sc = _with_icon_title(self.selected, self.ts)
+            self.service.scene_raw = sc
+            return sc
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0) -> View:
+            return View.parse(self._raw())
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(point)
+            _, y = point
+            idx = min(range(len(ys)), key=lambda i: abs(ys[i] - y))
+            self.selected = row_names[idx]
+
+        async def wheel(self, *a, **k):
+            pass
+
+        async def frame(self):
+            return np.zeros((960, 540, 3), np.uint8)
+
+    run = MixedPickerRun()
+    w = z.Writer(run, ProduceGuard(), "センス")
+    hit = asyncio.run(w._select_challenge(_X11_CHALLENGE_PICKER_MIXED_20261226, "ポータブルスピーカー"))
+    hit_cp = z.challenge_picker(hit)
+    assert hit_cp is not None
+    assert hit_cp["selected"] == "ポータブルスピーカー"
+    assert any(0.68 < y < 0.73 for _, y in run.taps)
+
+    # Parked-modal recovery: fresh `produce` on this exact parked `チャレンジPアイテム選択` cancels cleanly.
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="run14-agitato-parked",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        target_preset=20,
+    )
+    fake_run = SimpleNamespace(service=SimpleNamespace(scene_raw=_X11_CHALLENGE_PICKER_MIXED_20261226))
+    rep = asyncio.run(
+        produce._scout_live_scene(fake_run, View.parse(_X11_CHALLENGE_PICKER_MIXED_20261226), st, 1, guard)
+    )
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "challenge_item_picker"
+    assert rep["recommendation"] == {"action": "cancel_setup_picker", "step": "challenge_item_picker"}
+    assert not rep.get("target_unreadable")
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "キャンセル"
+    assert 0.25 < tap["point"][0] < 0.36 and 0.88 < tap["point"][1] < 0.93
+    guard.check_tap(_X11_CHALLENGE_PICKER_MIXED_20261226, tap["label"], tap["reason"])
+
+
 

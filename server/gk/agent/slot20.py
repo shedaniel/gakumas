@@ -712,10 +712,12 @@ def picker_footer_buttons(scene: dict) -> tuple[E | None, E | None]:
 def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
     """List rows between `heading` and `cancel` on the Challenge P-item picker.
 
-    Prefers `button` rows (excluding any merged footer button). When perception emits row labels as `text`
-    elements instead of `button`s (e.g. DMM / x11 reads), clusters left-column effect lines by vertical
-    proximity into one row per card, keeping a margin above `cancel.y0` so a partially-occluded row behind
-    the floating footer buttons is not included.
+    Combines `button` rows (excluding any merged footer button) with any non-overlapping `text` rows:
+    on DMM / x11 reads perception often emits only the currently-selected highlighted row as a `button`
+    while emitting the remaining visible rows as `text` elements. Left-column `text` effect lines that
+    do not vertically overlap a `button` row are clustered by vertical proximity into one row per card,
+    keeping a margin above `cancel.y0` so a partially-occluded row behind the floating footer buttons
+    is not included.
     """
     def _is_row_text(t: str) -> bool:
         return ("ライバル" in t or "上昇" in t) and "キャンセル" not in t and "決定" not in t
@@ -730,8 +732,6 @@ def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
         ],
         key=lambda e: e.cy,
     )
-    if btn_rows:
-        return btn_rows
 
     text_els = sorted(
         [
@@ -740,6 +740,7 @@ def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
             and e.y0 >= heading.y1 - 0.005
             and e.y1 <= cancel.y0 - 0.02
             and e.cx < 0.6
+            and not any(b.y0 - 0.015 <= e.cy <= b.y1 + 0.015 for b in btn_rows)
         ],
         key=lambda e: e.cy,
     )
@@ -749,7 +750,7 @@ def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
             clusters[-1].append(e)
         else:
             clusters.append([e])
-    return [
+    text_rows = [
         El.from_xyxy(
             "text",
             min(x.x0 for x in grp),
@@ -760,6 +761,7 @@ def _challenge_picker_rows(scene: dict, heading: E, cancel: E) -> list[E]:
         )
         for grp in clusters
     ]
+    return sorted(btn_rows + text_rows, key=lambda e: e.cy)
 
 
 def challenge_picker(scene: dict) -> dict | None:
@@ -772,9 +774,32 @@ def challenge_picker(scene: dict) -> dict | None:
     if heading is None or cancel is None:
         return None
     rows = _challenge_picker_rows(scene, heading, cancel)
-    panel = [e for e in els(scene, ("text",)) if e.y1 <= heading.y0 and e.y0 > 0.13 and e.cx > 0.3
-             and "上限" not in e.text and "+" not in e.text and "【" not in e.text]
-    name = first(panel)
+
+    def _in_detail_panel(e: E) -> bool:
+        return (
+            e.y1 <= heading.y0
+            and e.y0 > 0.13
+            and e.cx > 0.3
+            and e.w < 0.8
+            and "上限" not in e.text
+            and "+" not in e.text
+            and "【" not in e.text
+        )
+
+    panel = [e for e in els(scene, ("text", "icon")) if _in_detail_panel(e)]
+    snapped = [
+        e for e in sorted(panel, key=lambda e: (e.cy, e.cx))
+        if snap_challenge_name(e.text) is not None
+    ]
+    if not snapped:
+        snapped = sorted(
+            [
+                e for e in els(scene, ("button",))
+                if _in_detail_panel(e) and snap_challenge_name(e.text) is not None
+            ],
+            key=lambda e: (e.cy, e.cx),
+        )
+    name = snapped[0] if snapped else first(panel)
     return {"heading": heading, "cancel": cancel, "confirm": confirm, "rows": rows,
             "selected": snap_challenge_name(name.text) if name else None,
             "selected_text": name.text if name else None}
