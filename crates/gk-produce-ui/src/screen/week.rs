@@ -104,6 +104,11 @@ pub(super) fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
     if stamina_anchor.is_none() {
+        if let Some((cur, mx, cy, _)) = parse_split_stamina_from_elements(items) {
+            stamina_anchor = Some((cy, cur, mx));
+        }
+    }
+    if stamina_anchor.is_none() {
         stamina_anchor = items
             .iter()
             .filter_map(|e| {
@@ -174,6 +179,134 @@ pub(super) fn parse_ppoints_from_elements(items: &[SceneItem]) -> Option<i32> {
     None
 }
 
+/// Recovers top-HUD stamina when OCR splits `cur/max` across horizontally adjacent
+/// top-bar boxes (e.g. `"22"` + `"/44"`, `"22/"` + `"44"`, or `"22"` + `"/"` + `"44"`).
+/// Anchor-relative (`is_top_hud_bar_item(..., true)`); zero hardcoded coordinates.
+pub(super) fn parse_split_stamina_from_elements(
+    items: &[SceneItem],
+) -> Option<(i32, i32, f64, [f64; 4])> {
+    let parse_u = |s: &str| -> Option<i32> {
+        if !is_pure_int(s, 1, 3) || (s.len() >= 2 && s.starts_with('0')) {
+            return None;
+        }
+        s.parse::<i32>().ok()
+    };
+    let top_els: Vec<([f64; 4], String)> = items
+        .iter()
+        .filter(|e| {
+            matches!(e.kind.as_str(), "text" | "button") && is_top_hud_bar_item(e, items, true)
+        })
+        .filter_map(|e| {
+            let b = e.box_xywh?.map(f64::from);
+            if b[2] <= 0.0 || b[3] <= 0.0 {
+                return None;
+            }
+            let ct = clean_text(&e.text);
+            if ct.is_empty() {
+                return None;
+            }
+            Some((b, ct))
+        })
+        .collect();
+
+    let aligned_pair = |lb: [f64; 4], rb: [f64; 4]| -> Option<f64> {
+        let lcy = lb[1] + lb[3] / 2.0;
+        let rcy = rb[1] + rb[3] / 2.0;
+        let max_h = lb[3].max(rb[3]);
+        if (lcy - rcy).abs() > max_h * 0.85 {
+            return None;
+        }
+        if rb[0] < lb[0] {
+            return None;
+        }
+        let gap = rb[0] - (lb[0] + lb[2]);
+        let min_w = lb[2].min(rb[2]);
+        if gap < -min_w * 0.6 || gap > max_h * 1.5 {
+            return None;
+        }
+        Some(gap.abs())
+    };
+
+    let merge_boxes = |a: [f64; 4], b: [f64; 4]| -> [f64; 4] {
+        let x0 = a[0].min(b[0]);
+        let y0 = a[1].min(b[1]);
+        let x1 = (a[0] + a[2]).max(b[0] + b[2]);
+        let y1 = (a[1] + a[3]).max(b[1] + b[3]);
+        [x0, y0, x1 - x0, y1 - y0]
+    };
+
+    let mut matches: Vec<(f64, i32, i32, [f64; 4])> = Vec::new();
+    for (i, (lb, lt)) in top_els.iter().enumerate() {
+        // Pattern A: `"22"` + `"/44"`
+        if let Some(cur) = parse_u(lt) {
+            for (j, (rb, rt)) in top_els.iter().enumerate() {
+                if j == i {
+                    continue;
+                }
+                if let Some(rest) = rt.strip_prefix('/').or_else(|| rt.strip_prefix('／')) {
+                    if let Some(mx) = parse_u(rest) {
+                        if 0 <= cur && cur <= mx && (10..=250).contains(&mx) {
+                            if let Some(cost) = aligned_pair(*lb, *rb) {
+                                matches.push((cost, cur, mx, merge_boxes(*lb, *rb)));
+                            }
+                        }
+                    }
+                }
+            }
+            // Pattern C: `"22"` + `"/"` + `"44"`
+            for (m, (mb, mt)) in top_els.iter().enumerate() {
+                if m == i || !matches!(mt.as_str(), "/" | "／") {
+                    continue;
+                }
+                let Some(c1) = aligned_pair(*lb, *mb) else {
+                    continue;
+                };
+                for (j, (rb, rt)) in top_els.iter().enumerate() {
+                    if j == i || j == m {
+                        continue;
+                    }
+                    if let Some(mx) = parse_u(rt) {
+                        if 0 <= cur && cur <= mx && (10..=250).contains(&mx) {
+                            if let Some(c2) = aligned_pair(*mb, *rb) {
+                                matches.push((c1 + c2, cur, mx, merge_boxes(*lb, *rb)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Pattern B: `"22/"` + `"44"`
+        if let Some(lhs) = lt.strip_suffix('/').or_else(|| lt.strip_suffix('／')) {
+            if let Some(cur) = parse_u(lhs) {
+                for (j, (rb, rt)) in top_els.iter().enumerate() {
+                    if j == i {
+                        continue;
+                    }
+                    if let Some(mx) = parse_u(rt) {
+                        if 0 <= cur && cur <= mx && (10..=250).contains(&mx) {
+                            if let Some(cost) = aligned_pair(*lb, *rb) {
+                                matches.push((cost, cur, mx, merge_boxes(*lb, *rb)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if matches.is_empty() {
+        return None;
+    }
+    matches.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (_, cur, mx, bbox) = matches[0];
+    // Fail closed if top HUD contains conflicting split stamina readings.
+    if matches.iter().any(|m| m.1 != cur || m.2 != mx) {
+        return None;
+    }
+    let cy = bbox[1] + bbox[3] / 2.0;
+    Some((cur, mx, cy, bbox))
+}
+
 pub(super) fn parse_stamina_from_elements(items: &[SceneItem]) -> (Option<i32>, Option<i32>) {
     let mut candidates: Vec<(i32, i32, i32)> = Vec::new();
     for e in items {
@@ -219,6 +352,11 @@ pub(super) fn parse_stamina_from_elements(items: &[SceneItem]) -> (Option<i32>, 
                 }
             }
         }
+    }
+
+    // Horizontally adjacent split stamina tokens in the top HUD bar (e.g. `"22"` + `"/44"`).
+    if let Some((cur, mx, _, _)) = parse_split_stamina_from_elements(items) {
+        return (Some(cur), Some(mx));
     }
 
     // Fallback: top-HUD stamina slash misread (e.g. `'33745'` -> `33/45`) when no `/`
@@ -758,6 +896,21 @@ pub(super) fn visit_budget(items: &[SceneItem], stamina: Option<(i32, i32)>) -> 
             };
             if adjacent {
                 values.insert(label.parse().ok()?);
+            }
+        }
+    }
+    if let Some((cur, mx, y, [bx, by, w, h])) = parse_split_stamina_from_elements(items) {
+        if stamina == Some((cur, mx)) {
+            let x = bx + w / 2.0;
+            for num in items {
+                let [nx, ny] = num.centre();
+                let label = clean_text(&num.text);
+                if !is_pure_int(&label, 1, 4) {
+                    continue;
+                }
+                if (nx - x).abs() <= w / 2.0 && ny > by + h * 0.85 && ny - y <= 2.5 * h {
+                    values.insert(label.parse().ok()?);
+                }
             }
         }
     }

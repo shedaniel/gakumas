@@ -4806,3 +4806,91 @@ fn test_w1_pitem_reveal_with_card_change_trigger_classifies_as_popup_reward() {
         ScreenKind::ChangePick
     );
 }
+
+#[test]
+fn test_w11_split_stamina_top_hud_parses_stamina_ppoints_and_stats() {
+    // Regression for Wave 55B / Run #15 W11 (`20261226-115924-初-legend-花海佑芽_The_Rolling_Riceball_`):
+    // Top-HUD stamina `22/44` split across two horizontally adjacent text boxes (`"22"` + `"/44"`)
+    // must parse cleanly as `stamina = 22, max_stamina = 44`, keep `p_points = 470` anchored below
+    // (never confusing `"22"` with P-points), and preserve all three stat values.
+    let run15_w11 = vec![
+        el_state("button", "最終まで 7 週", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "470", 0.4796, 0.0729, 0.1315, 0.0333, "dim"),
+        el("icon", "887", 0.2315, 0.4573, 0.1426, 0.1073),
+        el("icon", "612", 0.6296, 0.4583, 0.1426, 0.1031),
+        el("icon", "P手帳", 0.8222, 0.4844, 0.1296, 0.0896),
+        el("icon", "休む", 0.8556, 0.6271, 0.0759, 0.0771),
+        el("text", "22", 0.4574, 0.0406, 0.0704, 0.026),
+        el("text", "/44", 0.5093, 0.0448, 0.0889, 0.0219),
+        el("text", "540", 0.4759, 0.5354, 0.0963, 0.0229),
+        el("text", "/3000", 0.2556, 0.5604, 0.1019, 0.0229),
+        el("text", "/3000", 0.4481, 0.5594, 0.1093, 0.025),
+        el("text", "/3000", 0.6537, 0.5594, 0.1056, 0.025),
+        el("text", "六36.1%", 0.2278, 0.5875, 0.1296, 0.0177),
+        el("text", "31.9%", 0.4259, 0.5865, 0.1315, 0.0208),
+        el("text", "六19.9%", 0.6278, 0.5875, 0.1296, 0.0177),
+        el("text", "行動を選択してく", 0.3444, 0.6656, 0.2278, 0.0208),
+        el("text", "おでかけ", 0.313, 0.8292, 0.1481, 0.0281),
+        el("text", "活動支給", 0.537, 0.8292, 0.1481, 0.0292),
+    ];
+
+    let ws = parse_week_status(&run15_w11, 18, 10);
+    assert_eq!(ws.week, Some(11));
+    assert_eq!(ws.stamina, Some(22));
+    assert_eq!(ws.max_stamina, Some(44));
+    assert_eq!(ws.p_points, Some(470));
+    assert_eq!(ws.stats.vo, Some(887));
+    assert_eq!(ws.stats.da, Some(540));
+    assert_eq!(ws.stats.vi, Some(612));
+    let kinds: Vec<&str> = ws.options.iter().map(|o| o.kind.as_str()).collect();
+    assert!(kinds.contains(&"outing") && kinds.contains(&"allowance") && kinds.contains(&"rest"));
+
+    // Also support `"22/"` + `"44"` and `"22"` + `"/"` + `"44"` splits, including W17 `visit_budget`.
+    let w17_split = vec![
+        el_state("button", "最終まで 1 週", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "22/", 0.4574, 0.0406, 0.0704, 0.026),
+        el("text", "44", 0.5280, 0.0420, 0.0600, 0.024),
+        el("text", "470", 0.4796, 0.0729, 0.1315, 0.0333),
+    ];
+    let ws17 = parse_week_status(&w17_split, 18, 10);
+    assert_eq!(ws17.week, Some(17));
+    assert_eq!(ws17.stamina, Some(22));
+    assert_eq!(ws17.max_stamina, Some(44));
+    assert_eq!(ws17.p_points, Some(470));
+
+    let three_token = vec![
+        el_state("button", "最終まで 7 週", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "22", 0.450, 0.041, 0.050, 0.025),
+        el("text", "/", 0.502, 0.042, 0.020, 0.024),
+        el("text", "44", 0.525, 0.041, 0.050, 0.025),
+        el("text", "470", 0.480, 0.073, 0.120, 0.032),
+    ];
+    let ws3 = parse_week_status(&three_token, 18, 10);
+    assert_eq!(ws3.stamina, Some(22));
+    assert_eq!(ws3.max_stamina, Some(44));
+    assert_eq!(ws3.p_points, Some(470));
+
+    // Negative fail-closed tests:
+    // 1. Body numbers below top HUD must never be parsed as split stamina.
+    let body_only = vec![
+        el_state("button", "最終まで 7 週", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "22", 0.4574, 0.5500, 0.0704, 0.026),
+        el("text", "/44", 0.5093, 0.5520, 0.0889, 0.022),
+    ];
+    let ws_body = parse_week_status(&body_only, 18, 10);
+    assert_eq!((ws_body.stamina, ws_body.max_stamina), (None, None));
+
+    // 2. Vertically misaligned or overly distant tokens must not be merged.
+    let distant = vec![
+        el_state("button", "最終まで 7 週", 0.0444, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "22", 0.3500, 0.0406, 0.0500, 0.026),
+        el("text", "/44", 0.5500, 0.0448, 0.0800, 0.022),
+    ];
+    let ws_dist = parse_week_status(&distant, 18, 10);
+    assert_eq!((ws_dist.stamina, ws_dist.max_stamina), (None, None));
+}

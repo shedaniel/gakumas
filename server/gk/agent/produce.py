@@ -7742,6 +7742,14 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
     v = await _reread_week_banner(r, v, state)
     if state.terminal_version:
         recovered_stats = await growth.missing_map_stats(r, v, state)
+        for axis, value in recovered_stats.items():
+            cur = state.stats.get(axis)
+            if isinstance(cur, int) and value < cur:
+                # Full-frame + >=3 multi-scale/mask crops unanimously verified a lower stat
+                # than a stale single-frame upward misread; re-seed the filter so resume proceeds.
+                state.stats[axis] = value
+                state._stat_filter.seed(axis, value)
+                state.stats_suspect.pop(axis, None)
         v_applied = growth.apply_map_stats(v, recovered_stats)
         if v_applied is v:
             # Only feed `StatFilter` directly if `apply_map_stats` did not inject into `v`;

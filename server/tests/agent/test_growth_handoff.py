@@ -263,3 +263,172 @@ def test_missing_map_stats_fails_closed_on_nonmonotonic_or_invalid_growth(monkey
     })
     assert asyncio.run(growth.missing_map_stats(run, _run14_w2_scene_view(), st_verified)) == {}
     assert not called
+
+
+def _run15_w11_scene_view() -> View:
+    """Exact Run #15 W11 `week_schedule` scene: split stamina `22`+`/44` and `Vo 887 / Da 540 / Vi 612`."""
+    return View([
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "最終まで 7 週", "secondary", True),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 950", "secondary"),
+        El("button", (0.4796, 0.0729, 0.1315, 0.0333), "470", "dim"),
+        El("icon", (0.2315, 0.4573, 0.1426, 0.1073), "887"),
+        El("icon", (0.6296, 0.4583, 0.1426, 0.1031), "612"),
+        El("icon", (0.8222, 0.4844, 0.1296, 0.0896), "P手帳"),
+        El("icon", (0.8556, 0.6271, 0.0759, 0.0771), "休む"),
+        El("text", (0.4574, 0.0406, 0.0704, 0.026), "22"),
+        El("text", (0.5093, 0.0448, 0.0889, 0.0219), "/44"),
+        El("text", (0.4759, 0.5354, 0.0963, 0.0229), "540"),
+        El("text", (0.2556, 0.5604, 0.1019, 0.0229), "/3000"),
+        El("text", (0.4481, 0.5594, 0.1093, 0.025), "/3000"),
+        El("text", (0.6537, 0.5594, 0.1056, 0.025), "/3000"),
+        El("text", (0.2278, 0.5875, 0.1296, 0.0177), "六36.1%"),
+        El("text", (0.4259, 0.5865, 0.1315, 0.0208), "31.9%"),
+        El("text", (0.6278, 0.5875, 0.1296, 0.0177), "六19.9%"),
+        El("text", (0.8426, 0.6021, 0.1111, 0.0219), "あと3回"),
+        El("text", (0.8185, 0.6198, 0.0556, 0.024), "22"),
+        El("text", (0.3444, 0.6656, 0.2278, 0.0208), "行動を選択してく"),
+        El("text", (0.313, 0.8292, 0.1481, 0.0281), "おでかけ"),
+        El("text", (0.537, 0.8292, 0.1481, 0.0292), "活動支給"),
+    ], 1798286904.69)
+
+
+def test_run15_w11_split_stamina_and_corroborated_da_drop_plans_activity(monkeypatch, tmp_path):
+    """Wave 55B regression: split stamina (`22`+`/44`) + stale `da=640` vs corroborated `540` plans W11 activity."""
+    import numpy as np
+    from gk.agent import road, terminal
+
+    view = _run15_w11_scene_view()
+    ume_idol = "花海佑芽【The Rolling Riceball】"
+    state = produce.ProduceState(
+        run_id="run15-w11-regression",
+        scenario="初",
+        difficulty="legend",
+        idol=ume_idol,
+        plan="ロジック",
+        week=11,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=22,
+        max_stamina=44,
+        p_points=470,
+        stats={"vo": 887, "da": 640, "vi": 612},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hume-3-000",
+            "growth_pct": {"vo": 36.1, "da": 31.9, "vi": 19.9},
+        },
+        midterm_result={"passed": True, "rank": 1, "score": 30000},
+        terminal_version=1,
+    )
+    state._stat_filter.seed_all(state.stats)
+    frame = np.full((960, 540, 3), 245, dtype=np.uint8)
+
+    async def fake_ocr_regions(run, img, regions):
+        # Mirror live OCR on `/tmp/run15_ume_w9_end.jpg`: unmasked scales read `540`, masked scales read `3540`/`35401`.
+        return {
+            key: [{"text": "540" if key.endswith("-0") else "35401"}]
+            for key in regions
+        }
+
+    def fake_terminal_activity(st, options, deals):
+        assert st.stats == {"vo": 887, "da": 540, "vi": 612}
+        assert (st.stamina, st.max_stamina, st.p_points) == (22, 44, 470)
+        opt = next(o for o in options if o["kind"] == "outing")
+        rec = produce_pick.WeekRecommendation(
+            kind=opt["kind"],
+            stat=None,
+            score=17000.0,
+            reason="mean final evaluation",
+            action=opt,
+            ranked=(produce_pick.WeekActionScore(
+                option=opt, kind=opt["kind"], stat=None, sp=False, score=17000.0, reason="mean final evaluation",
+            ),),
+        )
+        return rec, {"source": "test"}
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(terminal, "activity", fake_terminal_activity)
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        service=SimpleNamespace(reader=lambda img, **kw: {"elements": []}, cfg=SimpleNamespace(data=tmp_path)),
+    )
+
+    guard = produce.ProduceGuard()
+    report = asyncio.run(produce._scout_live_scene(run, view, state, deals=4, guard=guard))
+    assert state.stats == {"vo": 887, "da": 540, "vi": 612}
+    assert not state.stats_suspect
+    assert report["screen"] == "week_schedule"
+    assert report["recommendation"]["kind"] == "outing"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "おでかけ"
+    decision = guard.check_tap(view, report["planned_tap"]["label"], report["planned_tap"]["reason"])
+    assert decision["decision"] == "allow"
+
+
+def test_missing_map_stats_downward_correction_fails_closed_on_truncation_or_disagreement(monkeypatch):
+    """Downward stat correction rejects prefix/suffix digit truncations, <3 crops, and stale-value disagreement."""
+    import numpy as np
+    from gk.agent import road
+
+    frame = np.full((960, 540, 3), 245, dtype=np.uint8)
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+    ume_idol = "花海佑芽【The Rolling Riceball】"
+
+    def make_state(da_cur: int):
+        return produce.ProduceState(
+            run_id="r",
+            idol=ume_idol,
+            week=11,
+            stats={"vo": 887, "da": da_cur, "vi": 612},
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hume-3-000",
+                "growth_pct": {"vo": 36.1, "da": 31.9, "vi": 19.9},
+            },
+            terminal_version=1,
+        )
+
+    def view_with_da(da_text: str) -> View:
+        v = _run15_w11_scene_view()
+        for e in v.elements:
+            if e.text == "540":
+                e.text = da_text
+        return v
+
+    # 1. Leading-digit truncation (`cur=1540`, `parsed=540`, crops=`540`) is rejected.
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(0, result={k: [{"text": "540"}] for k in regions}),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, view_with_da("540"), make_state(1540))) == {}
+
+    # 2. Trailing-digit truncation (`cur=540`, `parsed=54`, crops=`54`) is rejected.
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(0, result={k: [{"text": "54"}] for k in regions}),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, view_with_da("54"), make_state(540))) == {}
+
+    # 3. Fewer than 3 agreeing crops (`2` of `6`) is rejected.
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(
+            0,
+            result={k: [{"text": "540" if i < 2 else "35401"}] for i, k in enumerate(regions)},
+        ),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, view_with_da("540"), make_state(640))) == {}
+
+    # 4. Crop still reads stale `cur=640` alongside `540` -> rejected (no downward overwrite).
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(
+            0,
+            result={k: [{"text": "640" if i == 0 else "540"}] for i, k in enumerate(regions)},
+        ),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, view_with_da("540"), make_state(640))) == {}

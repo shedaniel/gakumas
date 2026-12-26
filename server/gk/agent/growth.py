@@ -167,6 +167,7 @@ async def missing_map_stats(run, view, state):
             if len(nums) == 1:
                 values.append(nums[0])
         cur = state.stats.get(AXES[i])
+        parsed_val = parsed.stats.get(AXES[i])
         monotonic = cur is not None and (getattr(state, "week", 0) or 0) > 1
         candidates = [v for v in values if not monotonic or v >= cur]
         preferred = [v for v in candidates if cur is None or v >= cur]
@@ -178,6 +179,19 @@ async def missing_map_stats(run, view, state):
             result[AXES[i]] = candidates[0]
         elif not monotonic and candidates and Counter(candidates).most_common(1)[0][1] >= 3:
             result[AXES[i]] = Counter(candidates).most_common(1)[0][0]
+        elif (
+            monotonic
+            and parsed_val is not None
+            and 0 < parsed_val < cur
+            and not str(cur).endswith(str(parsed_val))
+            and not str(cur).startswith(str(parsed_val))
+            and values.count(parsed_val) >= 3
+            and values.count(parsed_val) > len(values) / 2
+            and cur not in values
+        ):
+            # Full-frame OCR and >=3 independent multi-scale/mask crops unanimously
+            # corroborate a lower non-truncated stat than a stale single-frame misread.
+            result[AXES[i]] = parsed_val
     return result
 
 
@@ -201,16 +215,27 @@ def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
             continue
         rate = rates[i]
         rx0, rx1 = rate.box[0] - 0.02, rate.box[0] + rate.box[2] + 0.05
+        has_val = False
+        has_cap = False
         for idx, e in enumerate(view.elements):
             if not (rx0 <= e.centre[0] <= rx1 and top - 0.14 <= e.centre[1] <= top + 0.04):
                 continue
             t = norm(e.text)
-            if t.isdigit() and int(t) != recovered[key] and e.centre[1] < top + 0.01:
-                drop.add(idx)
+            if t.isdigit() and e.centre[1] < top + 0.01:
+                if int(t) == recovered[key]:
+                    has_val = True
+                else:
+                    drop.add(idx)
+            elif t == f"/{cap}":
+                has_cap = True
             elif len(t) == len(str(cap)) + 1 and t.endswith(str(cap)) and t != f"/{cap}":
                 drop.add(idx)
         cx = rate.centre[0]
-        extra.append(El("text", (cx - 0.04, top - 0.032, 0.08, 0.03), str(recovered[key])))
-        extra.append(El("text", (cx - 0.045, top, 0.09, 0.024), f"/{cap}"))
+        if not has_val:
+            extra.append(El("text", (cx - 0.04, top - 0.032, 0.08, 0.03), str(recovered[key])))
+        if not has_cap:
+            extra.append(El("text", (cx - 0.045, top, 0.09, 0.024), f"/{cap}"))
+    if not drop and not extra:
+        return view
     kept = [e for idx, e in enumerate(view.elements) if idx not in drop]
     return View([*kept, *extra], view.ts)
