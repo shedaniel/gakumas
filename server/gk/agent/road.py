@@ -7559,7 +7559,8 @@ async def play_battle(
                         if (meant in all_custom and verdict != "wrong"
                                 and trained_hand.training_suffix(meant, title, all_custom[meant])):
                             # Multi-copy cards still require the same physical slot and a new full effect read below.
-                            if meant in mixed and not proof.get(str(m.s.hand.index(a)), {}).get("custom"):
+                            slot_proof = proof.get(str(m.s.hand.index(a)), {})
+                            if meant in mixed and not (slot_proof.get("custom") or slot_proof.get("battle_growth")):
                                 raise trained_hand.CardReadMismatch(meant, x, "training marker changed")
                             verdict, title = "ok", meant
                         if is_lesson and verdict == "unknown" and not title:
@@ -7664,9 +7665,8 @@ async def play_battle(
 
                             pos = m.s.hand.index(a)
                             if (x != hand[pos][1] or str(pos) not in proof or
-                                    await trained_hand.read_preview(r, x, meant, mixed[meant]) != (
-                                        {"battle_score": proof[str(pos)]["battle_score"]}
-                                        if "battle_score" in proof[str(pos)] else proof[str(pos)]["custom"])):
+                                    await trained_hand.read_preview(r, x, meant, mixed[meant])
+                                    != trained_hand.expected_preview(proof[str(pos)])):
                                 raise trained_hand.CardReadMismatch(meant,x,f"training copy changed for {meant}")
                         await _confirm_lift(r, x, meant)
                     if attempt:

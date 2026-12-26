@@ -117,6 +117,112 @@ def battle_reduced_stamina(name, record, text):
     return val if 0 <= val < base else None
 
 
+def battle_ordinary_growth(name, record, text):
+    """A marked (blue '+') ordinary copy can grow in battle along one axis while remaining
+    strictly distinguishable from the trained variant."""
+    from gk.exam import rulelang
+
+    entry = rulelang.card_db().get(name)
+    if not entry:
+        return False
+    base_lines = entry.get("source_text") or []
+    base_key = customs.key("".join(base_lines))
+    custom_key = customs.key("".join(customs.card_lines(name, record)))
+    text_key = customs.key(text)
+    if not base_key or not custom_key or base_key == custom_key or text_key in (base_key, custom_key):
+        return False
+
+    # (regex_in_base, replacement_template, increasing?)
+    axes = (
+        (r"(好印象|やる気|元気|集中)の(\d+)%分パラメータ上昇", lambda m: rf"{re.escape(m.group(1))}の([1-9][0-9]{{0,3}})%分パラメータ上昇", True, 2),
+        (r"(集中|好印象|やる気|元気|全力値)\+(\d+)", lambda m: rf"{re.escape(m.group(1))}\+([1-9][0-9]{{0,3}})", True, 2),
+        (r"パラメータ\+(\d+)", lambda _m: r"パラメータ\+([1-9][0-9]{0,3})", True, 1),
+        (r"体力消費(\d+)", lambda _m: r"体力消費([0-9]{1,2})", False, 1),
+    )
+    for rx, repl_fn, increasing, val_group in axes:
+        found = [m for line in base_lines for m in re.finditer(rx, customs.key(line))]
+        if len(found) != 1:
+            continue
+        m = found[0]
+        base_val = int(m.group(val_group))
+        pattern = re.escape(base_key).replace(re.escape(m.group(0)), repl_fn(m), 1)
+        match = re.fullmatch(pattern, text_key)
+        if not match:
+            continue
+        val = int(match.group(1))
+        if increasing:
+            if val <= base_val:
+                continue
+        else:
+            if not (0 <= val < base_val):
+                continue
+        # If the trained copy edits the exact same axis, require the observed value to lie
+        # strictly between base and trained so a battle-grown trained copy can never collide.
+        custom_match = re.fullmatch(pattern, custom_key)
+        if custom_match:
+            custom_val = int(custom_match.group(1))
+            if increasing:
+                if not (base_val < val < custom_val):
+                    continue
+            else:
+                if not (custom_val < val < base_val):
+                    continue
+        return True
+    return False
+
+
+_JP_CHAR_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def is_tooltip_icon_glyph(el, peers) -> bool:
+    """True for a stat/buff icon glyph aligned to the left of Japanese effect text inside a tooltip.
+
+    Handles both standard OCR text glyphs (via `ocr_norm.is_aligned_icon_glyph`) and
+    detector-misclassified `button` icon badges (e.g. blue 元気 diamond read as `'C'`)
+    whose bounding box can overlap the left edge of the Japanese effect line.
+    Never strips digits, '+'/'-' signs, or Japanese text.
+    """
+    if ocr_norm.is_aligned_icon_glyph(el, peers):
+        return True
+    if el.kind not in ("button", "text"):
+        return False
+    tok = norm(el.text)
+    if not (1 <= len(tok) <= 2):
+        return False
+    is_single_letter = len(tok) == 1 and tok.isascii() and tok.isalpha()
+    is_symbol = all(
+        not ch.isalnum()
+        and ch not in "+＋-−ー%％()（）・"
+        and not _JP_CHAR_RE.match(ch)
+        for ch in tok
+    )
+    if not (is_single_letter or is_symbol):
+        return False
+    ex, _ey, ew, eh = el.box
+    ecx, ecy = el.centre
+    for peer in peers:
+        if peer is el or peer.kind != "text" or not _JP_CHAR_RE.search(peer.text):
+            continue
+        px, _py, _pw, ph = peer.box
+        pcx, pcy = peer.centre
+        if abs(pcy - ecy) >= max(ph, eh) * 0.6:
+            continue
+        if eh > ph * 2.0:
+            continue
+        if ex < px and ecx < pcx and (px - (ex + ew)) <= 1.2 * ew:
+            return True
+    return False
+
+
+def expected_preview(slot_proof: dict):
+    """Expected `read_preview` return value corresponding to a verified `proof[pos]` entry."""
+    if "battle_score" in slot_proof:
+        return {"battle_score": slot_proof["battle_score"]}
+    if slot_proof.get("battle_growth") and not slot_proof.get("custom"):
+        return {"custom": False, "battle_growth": True}
+    return slot_proof.get("custom")
+
+
 def is_title_cost_badge(text: str, cx: float, left: float, width: float) -> bool:
     """Top-right resource cost badge (icon glyph like '?' + '-N' number) sits far off-centre in the title band.
     Never strips '+'/'++' training suffixes or Japanese title text."""
@@ -168,8 +274,9 @@ def preview_copy(frame, view, x, name, record, evidence=None):
         elif norm(e.text).lower() not in ("mental", "active", "trouble", "↓"):
             if growth_y is not None and cy >= growth_y - .01 * width:
                 continue
-            # Strip standalone stat/buff icon glyphs (e.g. 'M' for the 集中 flame icon) aligned to Japanese effect text.
-            if ocr_norm.is_aligned_icon_glyph(e, panel_els):
+            # Strip standalone stat/buff icon glyphs (e.g. 'M' for the 集中 flame icon or
+            # button-classified 'C' for the blue 元気 diamond icon) aligned to Japanese effect text.
+            if is_tooltip_icon_glyph(e, panel_els):
                 continue
             body.append((cy, cx, e.text))
     marked = len(titles) == 1 and training_suffix(name, titles[0], record)
@@ -184,6 +291,7 @@ def preview_copy(frame, view, x, name, record, evidence=None):
     text = "".join(t for _, row in lines for _, t in sorted(row))
     text = re.sub(r"(?<=\d)タン", "ターン", text.replace("絕", "絶"))
     value = instances.matches(name, record, text)
+    ordinary_grown = False
     if marked and value is None:
         if (score := battle_score(name, record, text)) is not None:
             if evidence is not None:
@@ -195,7 +303,13 @@ def preview_copy(frame, view, x, name, record, evidence=None):
             value = True
         elif battle_reduced_stamina(name, record, text) is not None:
             value = True
-    if marked and value is not True:
+        elif battle_ordinary_growth(name, record, text):
+            if evidence is not None:
+                evidence["custom"] = False
+                evidence["battle_growth"] = True
+            value = False
+            ordinary_grown = True
+    if marked and value is not True and not ordinary_grown:
         return None
     if value is False and any(e["kind"] == "add" for e in record["effects"]):
         # An OCR omission of the added line cannot turn it into the ordinary card.
@@ -325,9 +439,11 @@ async def identify(r, s, hud, hand, names, records):
         # The controller handles typed mismatches in one place. It verifies
         # the marker before at most one dismissal, then observes the settled HUD.
         edited = await read_preview(r, x, name, records[name])
-        if marked and not edited:
+        is_custom = edited["custom"] if isinstance(edited, dict) and "custom" in edited else bool(edited)
+        ordinary_grown = isinstance(edited, dict) and bool(edited.get("battle_growth")) and not is_custom
+        if marked and not is_custom and not ordinary_grown:
             raise CardReadMismatch(name, x, f"training marker conflicts with ordinary copy of {name}")
-        proof[str(pos)] = {"name": name, "custom": bool(edited)}
+        proof[str(pos)] = {"name": name, "custom": is_custom}
         if isinstance(edited, dict):
             proof[str(pos)].update(edited)
         await road._deselect_lift(r)
