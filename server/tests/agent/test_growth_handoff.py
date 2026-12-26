@@ -116,3 +116,150 @@ def test_step4_confirm_accepts_bracketed_name_and_single_arrow_glyph():
     bad_misaligned = View(list(view.elements), 3.0)
     bad_misaligned.elements[-1] = El("text", (.83, .60, .13, .018), "A20.1%")
     assert growth.observation(bad_misaligned, IDOL) is None
+
+
+def _run14_w2_scene_view() -> View:
+    """Exact W2 week_schedule OCR elements from Run #14 (`Da=275` dropped over bright whiteboard)."""
+    return View([
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "70", "secondary"),
+        El("icon", (0.2296, 0.4583, 0.1444, 0.101), "115"),
+        El("icon", (0.6037, 0.4729, 0.1889, 0.0927), "340"),
+        El("icon", (0.8296, 0.4885, 0.1111, 0.0854), "P手帳"),
+        El("text", (0.0944, 0.0281, 0.1222, 0.0219), "中間まで"),
+        El("text", (0.4056, 0.0385, 0.1944, 0.0312), "40/45"),
+        El("text", (0.1019, 0.0594, 0.113, 0.0448), "8週"),
+        El("text", (0.2611, 0.5573, 0.1, 0.026), "73000"),
+        El("text", (0.4593, 0.5604, 0.0963, 0.0229), "13000"),
+        El("text", (0.6093, 0.5583, 0.15, 0.0281), "石3000"),
+        El("text", (0.2315, 0.5854, 0.1278, 0.0208), "20.1%"),
+        El("text", (0.4259, 0.5833, 0.137, 0.024), "22.8%"),
+        El("text", (0.6259, 0.5854, 0.1333, 0.0208), "28.0%"),
+        El("text", (0.3426, 0.6625, 0.2759, 0.024), "行動を選択してくだ"),
+        El("text", (0.4556, 0.8271, 0.087, 0.0312), "授業"),
+    ], 1798269889.35)
+
+
+def test_missing_map_stats_recovers_da_without_growth_reading_and_plans_class(monkeypatch, tmp_path):
+    """Run #14 W2 regression: `growth_reading=None` + dropped `Da=275` over bright whiteboard."""
+    import numpy as np
+    from gk.agent import road, terminal
+
+    view = _run14_w2_scene_view()
+    state = produce.ProduceState(
+        run_id="run14-w2-regression",
+        scenario="初",
+        difficulty="legend",
+        idol=IDOL,
+        plan="センス",
+        week=2,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=40,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 115, "da": 243, "vi": 340},
+        growth_reading=None,
+        terminal_version=1,
+    )
+    frame = np.full((960, 540, 3), 245, dtype=np.uint8)
+    seen_regions: dict[str, tuple[int, ...]] = {}
+
+    async def fake_ocr_regions(run, img, regions):
+        seen_regions.update(regions)
+        return {key: [{"text": "275"}] for key in regions}
+
+    def fake_terminal_activity(st, options, deals):
+        assert st.stats == {"vo": 115, "da": 275, "vi": 340}
+        opt = options[0]
+        rec = produce_pick.WeekRecommendation(
+            kind=opt["kind"],
+            stat=opt.get("stat"),
+            score=18809.0,
+            reason="mean final evaluation",
+            action=opt,
+            ranked=(produce_pick.WeekActionScore(
+                option=opt, kind=opt["kind"], stat=opt.get("stat"), sp=False, score=18809.0, reason="mean final evaluation",
+            ),),
+        )
+        return rec, {"source": "test"}
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(terminal, "activity", fake_terminal_activity)
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        service=SimpleNamespace(reader=lambda img, **kw: {"elements": []}, cfg=SimpleNamespace(data=tmp_path)),
+    )
+
+    guard = produce.ProduceGuard()
+    report = asyncio.run(produce._scout_live_scene(run, view, state, deals=4, guard=guard))
+    assert seen_regions and all(k.startswith("1-") for k in seen_regions)
+    assert state.stats == {"vo": 115, "da": 275, "vi": 340}
+    assert report["screen"] == "week_schedule"
+    assert report["recommendation"]["kind"] == "class"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "授業"
+    decision = guard.check_tap(view, report["planned_tap"]["label"], report["planned_tap"]["reason"])
+    assert decision["decision"] == "allow"
+
+
+def test_missing_map_stats_fails_closed_on_nonmonotonic_or_invalid_growth(monkeypatch):
+    """Anchor-derived stat rescue rejects decreasing W2+ values, out-of-cap reads, and bad growth rates."""
+    import numpy as np
+    from gk.agent import road
+
+    frame = np.full((960, 540, 3), 245, dtype=np.uint8)
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+
+    def make_state(**overrides):
+        base = dict(
+            run_id="r",
+            idol=IDOL,
+            week=2,
+            stats={"vo": 115, "da": 243, "vi": 340},
+            growth_reading=None,
+            terminal_version=1,
+        )
+        base.update(overrides)
+        return produce.ProduceState(**base)
+
+    # 1. Decreasing read on W2 (`75 < 243`) is rejected fail-closed.
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(0, result={k: [{"text": "75"}] for k in regions}),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, _run14_w2_scene_view(), make_state())) == {}
+
+    # 2. Out-of-cap read (`3501 > 3000`) is rejected fail-closed.
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(0, result={k: [{"text": "3501"}] for k in regions}),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, _run14_w2_scene_view(), make_state())) == {}
+
+    # 3. Growth rate below idol base (`5.0%` < Agitato base Vo `14.0%`) is rejected before OCR.
+    called = False
+
+    async def should_not_run(r, img, regions):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(road, "ocr_regions", should_not_run)
+    bad_rate_view = _run14_w2_scene_view()
+    for el in bad_rate_view.elements:
+        if el.text == "20.1%":
+            el.text = "5.0%"
+    assert asyncio.run(growth.missing_map_stats(run, bad_rate_view, make_state())) == {}
+    assert not called
+
+    # 4. Disagreement with a verified `growth_reading` is rejected before OCR.
+    st_verified = make_state(growth_reading={
+        "source": "week_schedule",
+        "idol_id": "i_card-kllj-3-022",
+        "growth_pct": {"vo": 20.1, "da": 25.0, "vi": 28.0},
+    })
+    assert asyncio.run(growth.missing_map_stats(run, _run14_w2_scene_view(), st_verified)) == {}
+    assert not called

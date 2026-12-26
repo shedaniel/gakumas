@@ -114,7 +114,7 @@ async def missing_map_stats(run, view, state):
     from gk.agent import produce, road
 
     if (view.dialog or not hasattr(run, "frame") or not view.find("行動を選択")
-            or not view.find("P手帳") or not validated(state.growth_reading, state.idol)):
+            or not view.find("P手帳")):
         return {}
     rates = sorted([e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
                    key=lambda e: e.centre[0])
@@ -124,9 +124,15 @@ async def missing_map_stats(run, view, state):
             or (len(norm(e.text)) == len(str(cap)) + 1 and norm(e.text).endswith(str(cap)))]
     if len(rates) != 3 or len(caps) not in (2, 3):
         return {}
-    readings = state.growth_reading["growth_pct"]
-    if any(ocr_norm.parse_pct_with_icon(e.text) != readings[k] for e, k in zip(rates, AXES)):
-        return {}
+    parsed_rates = {k: ocr_norm.parse_pct_with_icon(e.text) for e, k in zip(rates, AXES)}
+    verified = validated(state.growth_reading, state.idol)
+    if verified is not None:
+        if any(parsed_rates[k] != verified["growth_pct"][k] for k in AXES):
+            return {}
+    else:
+        info = produce_master.idol_plan(state.idol) if state.idol else None
+        if not info or validated({"source": "week_schedule", "idol_id": info.id, "growth_pct": parsed_rates}, state.idol) is None:
+            return {}
     parsed = produce.parse_week_status(view)
     absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None
               or parsed.stats[key] < (state.stats.get(key) or 0)]
@@ -161,13 +167,17 @@ async def missing_map_stats(run, view, state):
             if len(nums) == 1:
                 values.append(nums[0])
         cur = state.stats.get(AXES[i])
-        plausible = [v for v in values if cur is None or v >= cur]
-        if len(plausible) >= 2 and len(set(plausible)) == 1:
-            result[AXES[i]] = plausible[0]
-        elif len(values) >= 2 and len(set(values)) == 1:
-            result[AXES[i]] = values[0]
-        elif values and Counter(values).most_common(1)[0][1] >= 3:
-            result[AXES[i]] = Counter(values).most_common(1)[0][0]
+        monotonic = cur is not None and (getattr(state, "week", 0) or 0) > 1
+        candidates = [v for v in values if not monotonic or v >= cur]
+        preferred = [v for v in candidates if cur is None or v >= cur]
+        if len(preferred) >= 2 and len(set(preferred)) == 1:
+            result[AXES[i]] = preferred[0]
+        elif preferred and Counter(preferred).most_common(1)[0][1] >= 3:
+            result[AXES[i]] = Counter(preferred).most_common(1)[0][0]
+        elif not monotonic and len(candidates) >= 2 and len(set(candidates)) == 1:
+            result[AXES[i]] = candidates[0]
+        elif not monotonic and candidates and Counter(candidates).most_common(1)[0][1] >= 3:
+            result[AXES[i]] = Counter(candidates).most_common(1)[0][0]
     return result
 
 
