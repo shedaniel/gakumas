@@ -2901,17 +2901,28 @@ impl<'a> SimState<'a> {
     }
 
     /// Build a `ProduceStageSpec` for `pick.rs` evaluation against the upcoming exam.
-    fn eval_stage_spec(&self, week: u32) -> ProduceStageSpec {
+    pub(super) fn eval_stage_spec(&self, week: u32) -> ProduceStageSpec {
         let midterm_wk = self.env.master.midterm_week();
         let exam_kind = if week <= midterm_wk { "midterm" } else { "final" };
+        self.eval_stage_spec_for(week, exam_kind)
+    }
+
+    /// Build a `ProduceStageSpec` for a specific `exam_kind` (`"midterm"` or `"final"`),
+    /// deriving turns, turn-type weights, and gimmicks from `ProduceMaster`.
+    pub(super) fn eval_stage_spec_for(&self, week: u32, exam_kind: &str) -> ProduceStageSpec {
+        let midterm_wk = self.env.master.midterm_week();
         let ex = self
             .env
             .master
             .exam_spec(exam_kind, Some(&self.info.id), None, None);
         let turns = ex.as_ref().map(|e| e.turns as usize).unwrap_or(12);
-        let exam_hp = (self.stamina + (self.max_stamina * 7) / 10)
-            .min(self.max_stamina)
-            .max(15);
+        let exam_hp = if exam_kind == "final" && week < midterm_wk {
+            self.max_stamina.max(15)
+        } else {
+            (self.stamina + (self.max_stamina * 7) / 10)
+                .min(self.max_stamina)
+                .max(15)
+        };
         ProduceStageSpec {
             deck: self.deck.clone(),
             stamina: exam_hp,
@@ -3911,9 +3922,24 @@ impl<'a> SimState<'a> {
             if is_final_visit { 6 } else { 4 },
             |s| s.cards.len() + s.drinks.len() + 2,
         );
+        let midterm_wk = self.env.master.midterm_week();
+        let pre_midterm = week < midterm_wk;
+        // Derive the plan's expected Midterm `remove_basic` R+ threshold directly from
+        // `self.env.items` (e.g. `DeckRarityGe { name: "R", value: 21 }`), with zero
+        // hardcoded item names or thresholds.
+        let expected_remove_threshold: Option<usize> = if !self.legacy_mechanics && pre_midterm {
+            let reward_rules: Vec<Vec<Effect>> = removal_rewards(&self.env.items, &self.info.plan)
+                .into_iter()
+                .filter_map(|name| self.env.items.get(name).map(|ir| ir.rules.clone()))
+                .collect();
+            crate::shop_forecast::removal_threshold(&reward_rules)
+        } else {
+            None
+        };
         for _ in 0..max_actions {
             let spec = self.eval_stage_spec(week);
             let mut best_kind: Option<(&str, String, i32, f64)> = None;
+            let mut mid_base_mean: Option<f64> = None;
 
             // Compare unlike purchases on the same deals. Retain the exact
             // drink replacement selected by the ranker instead of paying and
@@ -4003,6 +4029,12 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
+                    if mid_base_mean.is_none() {
+                        mid_base_mean = dr
+                            .iter()
+                            .find(|x| x.candidate.is_none())
+                            .map(|x| x.mean_score);
+                    }
                     let drink_price_of = |name: &str| {
                         let r = self
                             .env
@@ -4055,6 +4087,12 @@ impl<'a> SimState<'a> {
                     opts,
                     self.model,
                 ) {
+                    if mid_base_mean.is_none() {
+                        mid_base_mean = cr
+                            .iter()
+                            .find(|x| x.candidate.is_none())
+                            .map(|x| x.mean_score);
+                    }
                     let card_price_of = |name: &str| {
                         if let Some(s) = shelf {
                             return s.cards[name];
@@ -4129,6 +4167,12 @@ impl<'a> SimState<'a> {
                         opts,
                         self.model,
                     ) {
+                        if mid_base_mean.is_none() {
+                            mid_base_mean = ur
+                                .iter()
+                                .find(|x| x.candidate.is_none())
+                                .map(|x| x.mean_score);
+                        }
                         if let Some(top) = ur
                             .into_iter()
                             .filter(|x| {
@@ -4158,23 +4202,43 @@ impl<'a> SimState<'a> {
                 .consult_cost("delete", self.delete_count, None)
                 .unwrap_or(100 + 25 * self.delete_count);
             let del_cost = shelf.map_or(del_cost, |s| s.delete);
+            let prune_basic_deletes = prune_basics || expected_remove_threshold.is_some();
+            let protect_rare_for_removal = expected_remove_threshold.is_some_and(|thresh| {
+                let r_plus = self
+                    .deck
+                    .iter()
+                    .filter(|c| {
+                        self.env
+                            .cards
+                            .get(c.as_str())
+                            .is_some_and(crate::shop_forecast::rare)
+                    })
+                    .count();
+                r_plus < thresh
+            });
             if !used_delete && self.p_points >= del_cost && self.deck.len() > 6 {
                 let removable: Vec<String> = self
                     .deck
                     .iter()
                     .filter(|c| {
-                        (!prune_basics || !c.contains("基本"))
-                            && self
-                                .env
-                                .cards
-                                .get(c.as_str())
-                                .is_some_and(|card| card.card_type != CardType::Trouble)
+                        (!prune_basic_deletes || !c.contains("基本"))
+                            && self.env.cards.get(c.as_str()).is_some_and(|card| {
+                                card.card_type != CardType::Trouble
+                                    && (!protect_rare_for_removal
+                                        || !crate::shop_forecast::rare(card))
+                            })
                     })
                     .cloned()
                     .collect();
                 if !removable.is_empty() {
+                    let delete_spec = if pre_midterm && !self.legacy_mechanics {
+                        Some(self.eval_stage_spec_for(week, "final"))
+                    } else {
+                        None
+                    };
+                    let eval_spec = delete_spec.as_ref().unwrap_or(&spec);
                     if let Ok(dlr) = rank_deletes(
-                        &spec,
+                        eval_spec,
                         Some(&removable),
                         true,
                         &self.env.cards,
@@ -4183,18 +4247,36 @@ impl<'a> SimState<'a> {
                         opts,
                         self.model,
                     ) {
+                        let scale = if delete_spec.is_some() {
+                            let final_base = dlr
+                                .iter()
+                                .find(|x| x.candidate.is_none())
+                                .map(|x| x.mean_score);
+                            match (mid_base_mean, final_base) {
+                                (Some(m), Some(f)) if m > 0.0 && f > 0.0 => (m / f).min(1.0),
+                                _ => 1.0,
+                            }
+                        } else {
+                            1.0
+                        };
                         if let Some(top) = dlr
                             .into_iter()
                             .filter(|x| {
                                 x.candidate.is_some()
-                                    && net_score(x.delta_vs_base, x.se, del_cost) > 0.0
+                                    && net_score(x.delta_vs_base * scale, x.se * scale, del_cost)
+                                        > 0.0
                             })
                             .max_by(|a, b| {
-                                net_score(a.delta_vs_base, a.se, del_cost)
-                                    .total_cmp(&net_score(b.delta_vs_base, b.se, del_cost))
+                                net_score(a.delta_vs_base * scale, a.se * scale, del_cost)
+                                    .total_cmp(&net_score(
+                                        b.delta_vs_base * scale,
+                                        b.se * scale,
+                                        del_cost,
+                                    ))
                             })
                         {
-                            let score = net_score(top.delta_vs_base, top.se, del_cost);
+                            let score =
+                                net_score(top.delta_vs_base * scale, top.se * scale, del_cost);
                             if best_kind.as_ref().is_none_or(|b| score > b.3) {
                                 let name = top.candidate.unwrap();
                                 best_kind = Some(("delete", name, del_cost, score));
@@ -6347,6 +6429,54 @@ mod offer_tests {
         assert_eq!(state.custom_count, 0);
         assert_eq!(receipt, "none (P=445)");
         assert!(!env.customs.as_ref().unwrap().get("静かな意志+").unwrap().options.is_empty());
+    }
+
+    #[test]
+    fn pre_midterm_eval_stage_spec_for_final_uses_master_final_turns_and_max_hp() {
+        let Some(env) = load_env() else { return };
+        let mut state = initial_state(&env, &ProduceSimConfig::default(), None, 2403).unwrap();
+        state.begin_week(5);
+        state.stamina = 10;
+        state.max_stamina = 36;
+        let mid_spec = state.eval_stage_spec(5);
+        let fin_spec = state.eval_stage_spec_for(5, "final");
+        let expected_mid_turns = env
+            .master
+            .exam_spec("midterm", Some(&state.info.id), None, None)
+            .unwrap()
+            .turns as usize;
+        let expected_fin_turns = env
+            .master
+            .exam_spec("final", Some(&state.info.id), None, None)
+            .unwrap()
+            .turns as usize;
+        assert_eq!(mid_spec.exam_kind.as_deref(), Some("midterm"));
+        assert_eq!(mid_spec.turn_count, Some(expected_mid_turns));
+        assert_eq!(fin_spec.exam_kind.as_deref(), Some("final"));
+        assert_eq!(fin_spec.turn_count, Some(expected_fin_turns));
+        assert_eq!(fin_spec.stamina, state.max_stamina);
+        assert!(fin_spec.forecast.is_none());
+    }
+
+    #[test]
+    fn pre_midterm_consult_protects_basics_and_rares_below_expected_remove_basic_threshold() {
+        let Some(env) = load_env() else { return };
+        let mut state = initial_state(&env, &ProduceSimConfig::default(), None, 2404).unwrap();
+        state.begin_week(5);
+        state.p_points = 300;
+        let start_deck = state.deck.clone();
+        // Empty shop stock & high upgrade cost via shelf so only paid delete is affordable.
+        let shelf = shop_replay::Shelf {
+            cards: BTreeMap::new(),
+            drinks: BTreeMap::new(),
+            delete: 100,
+            upgrade: 9999,
+            mode: shop_replay::Pricing::ExchangeAndAcquisition,
+        };
+        let (_, receipt) = state.shop_stock(5, Some(&shelf), vec![], vec![]).unwrap();
+        assert_eq!(state.delete_count, 0, "unexpected pre-midterm delete: {receipt}");
+        assert_eq!(state.deck, start_deck);
+        assert_eq!(state.p_points, 300);
     }
 
     #[test]
