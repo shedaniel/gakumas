@@ -324,6 +324,161 @@ def _ranking_pt_update_ok_button(v: View) -> El | None:
     return primaries[0] if primaries else cands[0]
 
 
+_EVENT_PT_SUMMARY_FORBIDDEN_CUES: tuple[str, ...] = (
+    *_RANKING_PT_FORBIDDEN_CUES,
+    "不足",
+    "足り",
+    "支払",
+    "決済",
+    "DMM",
+    "チケット",
+)
+_EVENT_PT_SUMMARY_BLOCKED_BUTTONS: frozenset[str] = frozenset({
+    "閉じる",
+    "キャンセル",
+    "いいえ",
+    "戻る",
+    "購入",
+    "交換",
+    "決定",
+    "決定する",
+    "はい",
+})
+_EVENT_PT_SUMMARY_DIALOG_TITLES: tuple[str, ...] = (
+    "シナリオイベントコミュ",
+    "イベントPT",
+    "獲得イベントPT",
+    "累計イベントPT",
+    "イベントポイント",
+    "イベント報酬進",
+)
+_EVENT_PT_PRICE_RE = re.compile(
+    r"(?:[¥￥$]\s*[1-9]\d{0,5}|[1-9]\d{0,5}\s*円|\b(?:JPY|USD)\s*[1-9]\d*)",
+    re.IGNORECASE,
+)
+_REWARD_RECEIVED_CUES: tuple[str, ...] = (
+    "受取完了",
+    "受け取り完了",
+    "報酬獲得",
+    "イベント報酬獲得",
+)
+
+
+def _is_scenario_event_pt_summary(v: View) -> bool:
+    """True on a non-dangerous post-produce Scenario Event Pt / reward progress summary screen.
+
+    Strictly fail-closed: rejects any danger report, spend/jewel/purchase/gacha/retire/confirm cue,
+    real-currency price, cancel/close/confirm modal button, or unrelated `v.dialog` title.
+    Never matches specific event names.
+    """
+    if produce_guard.classify_danger(v).dangerous:
+        return False
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if _EVENT_PT_PRICE_RE.search(raw_joined):
+        return False
+    comp_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
+        return False
+    if v.dialog is not None:
+        dlg_up = norm(v.dialog.text).upper()
+        if not any(tok in dlg_up for tok in _EVENT_PT_SUMMARY_DIALOG_TITLES):
+            return False
+    for b in v.all("button"):
+        bt = norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ")
+        if bt in _EVENT_PT_SUMMARY_BLOCKED_BUTTONS:
+            return False
+    has_reward_progress = "イベント報酬進" in comp_up
+    has_event_pt = "イベントPT" in comp_up or "イベントポイント" in comp_up
+    has_pt_detail = any(
+        tok in comp_up
+        for tok in (
+            "獲得イベントPT",
+            "累計イベントPT",
+            "イベントPTボーナス",
+            "獲得イベントポイント",
+            "累計イベントポイント",
+            "イベントポイントボーナス",
+            "シナリオイベントコミュ",
+        )
+    )
+    return has_reward_progress or (has_event_pt and has_pt_detail)
+
+
+def _scenario_event_pt_next_candidates(v: View) -> list[El]:
+    """Return non-dim OCR `次へ` button (or lower-band text) candidates on a Scenario Event Pt summary."""
+    btn_cands = [
+        b
+        for b in v.all("button")
+        if b.state != "dim"
+        and norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ") == "次へ"
+    ]
+    if btn_cands:
+        return btn_cands
+    return [
+        e
+        for e in v.elements
+        if e.kind == "text"
+        and e.state != "dim"
+        and e.centre[1] >= 0.70
+        and norm(e.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ") == "次へ"
+    ]
+
+
+def _scenario_event_pt_next_button(v: View) -> El | None:
+    """Return the unique non-dim OCR `次へ` button on a verified Scenario Event Pt summary, or None."""
+    if not _is_scenario_event_pt_summary(v):
+        return None
+    cands = _scenario_event_pt_next_candidates(v)
+    return cands[0] if len(cands) == 1 else None
+
+
+async def _scenario_event_pt_target(run: Run, v: View) -> El | None:
+    """Locate the `次へ` target on a verified Scenario Event Pt summary via unique OCR or orange-pill detector."""
+    if not _is_scenario_event_pt_summary(v):
+        return None
+    cands = _scenario_event_pt_next_candidates(v)
+    if len(cands) > 1:
+        return None
+    if len(cands) == 1:
+        return cands[0]
+    if hasattr(run, "frame"):
+        frame = await run.frame()
+        if frame is not None:
+            if box := contest.orange_button(frame):
+                return El("button", box, "次へ", "primary")
+    return None
+
+
+def _reward_received_close_button(v: View) -> El | None:
+    """Return the unique non-dim `閉じる` (or non-cancel `OK`) button on a safe `受取完了` reward popup."""
+    if produce_guard.classify_danger(v).dangerous:
+        return None
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if _EVENT_PT_PRICE_RE.search(raw_joined):
+        return None
+    comp_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
+        return None
+    if not any(tok in comp_up for tok in _REWARD_RECEIVED_CUES):
+        return None
+    if v.dialog is not None:
+        dlg_up = norm(v.dialog.text).upper()
+        if not any(tok in dlg_up for tok in _REWARD_RECEIVED_CUES):
+            return None
+    buttons = [b for b in v.all("button") if b.state != "dim"]
+    if any(like(b.text, "キャンセル") or like(b.text, "いいえ") for b in buttons):
+        return None
+    close_btns = [b for b in buttons if like(b.text, "閉じる") and "べて" not in norm(b.text)]
+    if close_btns:
+        return close_btns[0] if len(close_btns) == 1 else None
+    ok_btns = [
+        b
+        for b in buttons
+        if norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ").upper() == "OK"
+    ]
+    return ok_btns[0] if len(ok_btns) == 1 else None
+
+
 async def _completion_target(run: Run, v: View) -> El | None:
     """Find 次へ / 終了 / 完了する on a completion screen via OCR or the bottom vivid-orange pill."""
     for e in v.all("button"):
@@ -867,6 +1022,16 @@ class Run:
                 if recovered.is_home:
                     return recovered
                 steps += 1
+                continue
+            if _is_scenario_event_pt_summary(v):
+                target = await _scenario_event_pt_target(self, v)
+                if target:
+                    transient_waits = 0
+                    steps += 1
+                    await self.tap(target, f"dismiss scenario event Pt summary on {v.name}")
+                else:
+                    waits += 1
+                    self.tapped_at = v.ts
                 continue
             if await self.close_dialog(v):
                 steps += 1

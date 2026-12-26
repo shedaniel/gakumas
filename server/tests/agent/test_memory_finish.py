@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 
 from gk.agent import actions, memory_finish
@@ -1476,5 +1479,289 @@ def test_memory_confirm_modal_allows_garbled_card_desc_cost_and_blocks_real_spen
         ok, btn, _ = memory_finish._assess_memory_confirm_safety(unsafe_above, pick="after")
         assert ok is False, f"expected above-header {bad_above!r} to be blocked"
         assert btn is None
+
+
+def _run14_scenario_event_pt_scene(ts: float = 1798280197.8, *, extra: list[El] | None = None) -> View:
+    """Exact replay of Run #14 `/tmp/run14_agitato_w14_scene.json` post-produce Scenario Event Pt summary."""
+    payload = {
+        "elements": [
+            {"kind": "dialog", "box": [0.0, 0.3448, 0.963, 0.174], "text": "シナリオイベントコミュ", "score": 1.0},
+            {"kind": "button", "box": [0.0741, 0.2781, 0.3185, 0.0292], "text": "累計イベントPt", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.037, 0.3448, 0.9259, 0.0333], "text": "シナリオイベントコミュ", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.6111, 0.449, 0.1481, 0.0292], "text": "解放数", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.037, 0.5167, 0.7444, 0.0375], "text": "イベント報酬進抄", "score": 0.912, "state": "primary"},
+            {"kind": "button", "box": [0.2556, 0.5542, 0.7074, 0.051], "text": "300", "score": 0.998, "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.6021, 0.7019, 0.1], "text": "ベテランノート 100", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.0444, 0.7479, 0.2074, 0.0375], "text": "20,000", "score": 0.99, "state": "primary"},
+            {"kind": "button", "box": [0.2593, 0.7083, 0.3481, 0.1156], "text": "件酒", "score": 0.58, "state": "secondary"},
+            {"kind": "button", "box": [0.6074, 0.7083, 0.3556, 0.1156], "text": "第3話", "score": 0.88, "state": "secondary"},
+            {"kind": "text", "box": [0.4, 0.151, 0.2056, 0.025], "text": "イベントPt", "score": 0.999},
+            {"kind": "text", "box": [0.0759, 0.199, 0.2074, 0.0208], "text": "獲得イベントPt", "score": 0.994},
+            {"kind": "text", "box": [0.6963, 0.1938, 0.2222, 0.0312], "text": "21,763pt", "score": 0.95},
+            {"kind": "text", "box": [0.0778, 0.2354, 0.2574, 0.0208], "text": "イベントPtボーナス", "score": 0.976},
+            {"kind": "text", "box": [0.8519, 0.2344, 0.0667, 0.0229], "text": "0%", "score": 0.991},
+            {"kind": "text", "box": [0.613, 0.2656, 0.3167, 0.0542], "text": "23.763pt", "score": 0.96},
+            {"kind": "text", "box": [0.05, 0.3792, 0.1, 0.026], "text": "NEW", "score": 0.991},
+            {"kind": "text", "box": [0.5333, 0.3844, 0.2074, 0.024], "text": "次のコミ解放", "score": 0.923},
+            {"kind": "text", "box": [0.6519, 0.4042, 0.287, 0.0375], "text": "あと11,237pt", "score": 0.982},
+            {"kind": "text", "box": [0.7889, 0.4479, 0.1185, 0.0292], "text": "3/5", "score": 0.931},
+            {"kind": "text", "box": [0.0815, 0.6427, 0.1296, 0.0271], "text": "25,000", "score": 0.965},
+            {"kind": "text", "box": [0.0926, 0.8677, 0.1167, 0.0177], "text": "15.000", "score": 0.997},
+        ],
+        "ts": ts,
+    }
+    v = View.parse(payload)
+    if extra:
+        v = View([*v.elements, *extra], ts=ts)
+    return v
+
+
+def _synthetic_orange_pill_frame() -> np.ndarray:
+    """Synthetic 960x540 BGR frame with a vivid-orange bottom pill matching `contest.orange_button`."""
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+    # Vivid orange in BGR (H~12, S>220, V>240) at the bottom pill region.
+    frame[820:880, 174:366] = (20, 130, 255)
+    return frame
+
+
+def _reward_received_popup(ts: float = 1798280200.0, *, with_dialog: bool = True, extra: list[El] | None = None) -> View:
+    els = [
+        _el("text", "イベント報酬を獲得しました", 0.15, 0.42, 0.70, 0.04),
+        _el("text", "ベテランノート ×100", 0.25, 0.50, 0.50, 0.04),
+        _el("button", "閉じる", 0.32, 0.86, 0.36, 0.06, state="secondary"),
+    ]
+    if with_dialog:
+        els.insert(0, _el("dialog", "受取完了", 0.05, 0.30, 0.90, 0.62))
+    else:
+        els.insert(0, _el("text", "受取完了", 0.35, 0.32, 0.30, 0.04))
+    if extra:
+        els.extend(extra)
+    return View(els, ts=ts)
+
+
+def test_home_and_produce_memory_dismiss_run14_scenario_event_pt_summary(monkeypatch):
+    """Exact Run #14 Scenario Event Pt summary (`イベントPt` / `イベント報酬進抄` + `シナリオイベントコミュ`
+    banner parsed as `v.dialog`) advances via `次へ` (both OCR and orange-pill detector) and closes
+    any follow-up `受取完了` / `閉じる` popup cleanly back to idle Home."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+
+    run14_scene = _run14_scenario_event_pt_scene()
+    assert actions._is_scenario_event_pt_summary(run14_scene) is True
+    assert memory_finish.is_post_memory_completion(run14_scene) is True
+    # Without OCR `次へ`, the OCR-only helper returns None (never invents fixed coordinates).
+    assert actions._scenario_event_pt_next_button(run14_scene) is None
+
+    # With OCR `次へ` button present, the OCR helper returns it directly (no frame needed).
+    ocr_next = _el("button", "→ 次へ", 0.3222, 0.8542, 0.3556, 0.0625, state="primary")
+    run14_with_ocr = _run14_scenario_event_pt_scene(extra=[ocr_next])
+    found_ocr = actions._scenario_event_pt_next_button(run14_with_ocr)
+    assert found_ocr is not None and found_ocr.centre == ocr_next.centre
+
+    class _EventHomeRun(actions.Run):
+        def __init__(self, views: list[View], frame_img: np.ndarray | None = None):
+            self._views = list(views)
+            self._frame_img = frame_img
+            self.args = {"mode": "auto", "pick": "current"}
+            self.taps: list[tuple[str, tuple[float, float]]] = []
+            self.steps_log: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append((el.text, el.centre))
+
+        async def step(self, text: str, kind: str = "info") -> None:
+            self.steps_log.append(text)
+
+        async def frame(self, *_a, **_kw):
+            return self._frame_img
+
+        async def round_close(self) -> bool:
+            return False
+
+    # 1. `Run.home()` on exact Run #14 scene + synthetic orange pill + follow-up `受取完了` popup → Home.
+    frame_img = _synthetic_orange_pill_frame()
+    saved_jpg = Path("/tmp/run14_agitato_w14_end.jpg")
+    if saved_jpg.is_file():
+        loaded = cv2.imread(str(saved_jpg))
+        if loaded is not None:
+            frame_img = loaded
+
+    home_run = _EventHomeRun(
+        [run14_scene, _reward_received_popup(with_dialog=True), _plain_home_view(ts=1798280205.0)],
+        frame_img=frame_img,
+    )
+    got_home = asyncio.run(home_run.home())
+    assert got_home.is_home
+    assert [lbl for lbl, _ in home_run.taps] == ["次へ", "閉じる"]
+
+    # 2. `produce_memory` (`mode="auto"`) parked on Run #14 event Pt summary + follow-up overlay → idle Home.
+    auto_run = _EventHomeRun(
+        [run14_with_ocr, _reward_received_popup(with_dialog=False), _plain_home_view(ts=1798280206.0)],
+        frame_img=frame_img,
+    )
+    res = asyncio.run(memory_finish.produce_memory(auto_run))
+    assert "finished produce-memory" in res
+    assert "Home verified" in res
+    assert [lbl for lbl, _ in auto_run.taps] == ["→ 次へ", "閉じる"]
+
+
+def test_scenario_event_pt_summary_guards_fail_closed(monkeypatch):
+    """Spend/jewel/gacha/retire cues, unrelated dialogs, dim/duplicate `次へ`, and generic dialogs
+    without `イベントPt`/`イベント報酬進捗` must NEVER tap `次へ`."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    ocr_next = _el("button", "次へ", 0.3222, 0.8542, 0.3556, 0.0625, state="primary")
+
+    # 1. Forbidden spend / jewel / purchase / gacha / retire / confirm / price cues reject summary.
+    for cue in (
+        "ジュエル消費",
+        "購入確認",
+        "ガシャ",
+        "ガチャ",
+        "リタイア",
+        "メモリー削除",
+        "¥480",
+        "キャンセル",
+    ):
+        v = _run14_scenario_event_pt_scene(extra=[ocr_next, _el("text", cue, 0.2, 0.45, 0.6, 0.04)])
+        assert actions._is_scenario_event_pt_summary(v) is False, f"expected rejection for {cue!r}"
+        assert actions._scenario_event_pt_next_button(v) is None
+
+    # 2. Unrelated dialog on top of event Pt summary rejects summary.
+    unrelated_dlg = View(
+        [
+            _el("dialog", "お知らせ", 0.05, 0.20, 0.90, 0.65),
+            _el("text", "イベントPt", 0.40, 0.25, 0.20, 0.03),
+            _el("text", "イベント報酬進捗", 0.10, 0.35, 0.50, 0.03),
+            ocr_next,
+        ],
+        ts=100.0,
+    )
+    assert actions._is_scenario_event_pt_summary(unrelated_dlg) is False
+    assert actions._scenario_event_pt_next_button(unrelated_dlg) is None
+
+    # 3. Dim `次へ` or multiple `次へ` buttons refuse to tap.
+    dim_next = _run14_scenario_event_pt_scene(
+        extra=[_el("button", "次へ", 0.3222, 0.8542, 0.3556, 0.0625, state="dim")]
+    )
+    assert actions._scenario_event_pt_next_button(dim_next) is None
+
+    dup_next = _run14_scenario_event_pt_scene(
+        extra=[
+            ocr_next,
+            _el("button", "次へ", 0.3222, 0.75, 0.3556, 0.0625, state="primary"),
+        ]
+    )
+    assert actions._scenario_event_pt_next_button(dup_next) is None
+
+    # 4. Generic dialog with `次へ` (no `イベントPt`/`イベント報酬進捗`) fails closed in `Run.home()`.
+    generic_dialog = View(
+        [
+            _el("dialog", "重要なお知らせ", 0.05, 0.25, 0.90, 0.55),
+            _el("text", "内容を確認してください", 0.15, 0.45, 0.70, 0.04),
+            ocr_next,
+        ],
+        ts=101.0,
+    )
+    assert actions._is_scenario_event_pt_summary(generic_dialog) is False
+
+    class _FailRun(actions.Run):
+        def __init__(self, view: View):
+            self._view = view
+            self.taps: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._view
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append(el.text)
+
+        async def round_close(self) -> bool:
+            return False
+
+    fail_run = _FailRun(generic_dialog)
+    with pytest.raises(actions.Failed, match="has no 閉じる"):
+        asyncio.run(fail_run.home())
+    assert fail_run.taps == []
+
+    # 5. `_reward_received_close_button` rejects spend/cancel/danger cues and unrelated dialogs.
+    for cue in ("ジュエル消費", "購入", "ガシャ", "確認"):
+        bad_popup = _reward_received_popup(extra=[_el("text", cue, 0.2, 0.6, 0.5, 0.04)])
+        assert actions._reward_received_close_button(bad_popup) is None
+
+    unrelated_reward_dlg = View(
+        [
+            _el("dialog", "お知らせ", 0.05, 0.30, 0.90, 0.62),
+            _el("text", "受取完了", 0.35, 0.35, 0.30, 0.04),
+            _el("button", "閉じる", 0.32, 0.86, 0.36, 0.06, state="secondary"),
+        ],
+        ts=102.0,
+    )
+    assert actions._reward_received_close_button(unrelated_reward_dlg) is None
+
+
+def test_continuous_post_confirm_flow_dismisses_event_pt_and_reward_dialogs(monkeypatch):
+    """After confirming `メモリー確定確認` (`confirmed_choice=True`, `memory_confirm_tapped=True`),
+    both `run_auto_memory` and `_run_choose` must NOT misclassify Run #14's Scenario Event Pt summary
+    (`v.dialog='シナリオイベントコミュ'`) or a follow-up `受取完了` dialog as a persisted memory-confirm
+    modal; both must advance cleanly via `次へ` → `閉じる` → Idle Home."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+
+    confirm_modal = _view(
+        _el("button", "メモリー確定確認", 0.037, 0.6792, 0.7667, 0.049, state="secondary"),
+        _el("text", "再生成1回目の内容でメモリーを生成します。よろしいですか？", 0.10, 0.74, 0.80, 0.04),
+        _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "生成する", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ts=1798280190.0,
+    )
+    run14_scene = _run14_scenario_event_pt_scene(ts=1798280197.8)
+    reward_dlg = _reward_received_popup(ts=1798280200.0, with_dialog=True)
+    home_v = _plain_home_view(ts=1798280205.0)
+    frame_img = _synthetic_orange_pill_frame()
+
+    class _ContinuousRun(actions.Run):
+        def __init__(self, views: list[View], mode: str):
+            self._views = list(views)
+            self.args = {"mode": mode, "pick": "after"}
+            self.taps: list[str] = []
+            self.steps_log: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append(el.text)
+
+        async def step(self, text: str, kind: str = "info") -> None:
+            self.steps_log.append(text)
+
+        async def frame(self, *_a, **_kw):
+            return frame_img
+
+        async def round_close(self) -> bool:
+            return False
+
+    for mode in ("auto", "choose"):
+        run = _ContinuousRun([confirm_modal, run14_scene, reward_dlg, home_v], mode=mode)
+        res = asyncio.run(memory_finish.produce_memory(run))
+        assert "finished produce-memory" in res
+        assert "Home verified" in res
+        assert run.taps == ["生成する", "次へ", "閉じる"], f"mode={mode} taps={run.taps}"
 
 

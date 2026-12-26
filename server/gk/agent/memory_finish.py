@@ -403,9 +403,17 @@ def has_reroll_comparison(v: View) -> bool:
 
 
 def is_post_memory_completion(v: View) -> bool:
-    from gk.agent.actions import _is_completion_screen, _ranking_pt_update_ok_button
+    from gk.agent.actions import (
+        _is_completion_screen,
+        _is_scenario_event_pt_summary,
+        _ranking_pt_update_ok_button,
+    )
 
-    if v.dialog or _is_memory_confirm_modal(v) or is_generated_memory_detail(v) or has_reroll_comparison(v):
+    if _is_memory_confirm_modal(v) or is_generated_memory_detail(v) or has_reroll_comparison(v):
+        return False
+    if _is_scenario_event_pt_summary(v):
+        return True
+    if v.dialog:
         return False
     if _is_completion_screen(v) or _ranking_pt_update_ok_button(v) is not None:
         return True
@@ -2480,7 +2488,15 @@ async def run_auto_memory(
                 report=report,
             )
 
-        if _is_memory_confirm_modal(v) or (v.dialog and confirmed_choice):
+        from gk.agent import actions as _actions
+
+        is_post_choice_event_or_reward = (
+            _actions._is_scenario_event_pt_summary(v)
+            or _actions._reward_received_close_button(v) is not None
+        )
+        if _is_memory_confirm_modal(v) or (
+            v.dialog and confirmed_choice and not is_post_choice_event_or_reward
+        ):
             wait_streak = 0
             if memory_confirm_tapped:
                 memory_confirm_wait_streak += 1
@@ -2710,6 +2726,33 @@ async def run_auto_memory(
             await _tap(v, tap_el, "advance post-memory screen")
             continue
 
+        if _actions._is_scenario_event_pt_summary(v):
+            target = await _actions._scenario_event_pt_target(r, v)
+            if target is not None:
+                wait_streak = 0
+                await _tap(v, target, "dismiss scenario event Pt summary")
+                left_memory_detail = True
+                continue
+            wait_streak += 1
+            if wait_streak > 45:
+                raise Failed(f"auto produce-memory stalled on scenario event Pt summary ({v.name})")
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
+
+        if close_btn := _actions._reward_received_close_button(v):
+            wait_streak = 0
+            is_close = like(close_btn.text, "閉じる")
+            await _tap(
+                v,
+                close_btn,
+                "close post-produce reward popup",
+                allow_cancel=is_close,
+                allow_unknown_dialog=not is_close,
+            )
+            left_memory_detail = True
+            continue
+
         modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
         if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
             wait_streak = 0
@@ -2820,7 +2863,15 @@ async def _run_choose(r: Run, pick: str) -> str:
                 report=report,
             )
 
-        if _is_memory_confirm_modal(v) or (v.dialog and confirmed_choice):
+        from gk.agent import actions as _actions
+
+        is_post_choice_event_or_reward = (
+            _actions._is_scenario_event_pt_summary(v)
+            or _actions._reward_received_close_button(v) is not None
+        )
+        if _is_memory_confirm_modal(v) or (
+            v.dialog and confirmed_choice and not is_post_choice_event_or_reward
+        ):
             if memory_confirm_tapped:
                 memory_confirm_wait_streak += 1
                 if memory_confirm_wait_streak >= 10:
@@ -2955,6 +3006,29 @@ async def _run_choose(r: Run, pick: str) -> str:
 
         if not v.dialog and (tap_el := _find_tap_advance(v)):
             await _guarded_tap(r, v, tap_el, "advance post-memory screen")
+            continue
+
+        if _actions._is_scenario_event_pt_summary(v):
+            target = await _actions._scenario_event_pt_target(r, v)
+            if target is not None:
+                await _guarded_tap(r, v, target, "dismiss scenario event Pt summary")
+                left_memory_detail = True
+                continue
+            r.tapped_at = v.ts
+            await asyncio.sleep(0.5)
+            continue
+
+        if close_btn := _actions._reward_received_close_button(v):
+            is_close = like(close_btn.text, "閉じる")
+            await _guarded_tap(
+                r,
+                v,
+                close_btn,
+                "close post-produce reward popup",
+                allow_cancel=is_close,
+                allow_unknown_dialog=not is_close,
+            )
+            left_memory_detail = True
             continue
 
         modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
