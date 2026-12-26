@@ -466,3 +466,279 @@ fn wave47d_endgame_crn_benchmark() {
         |seed| build_ume_mot_state(&lib, &items_db, &drinks_db, seed),
     );
 }
+
+fn run_wave51c_suite<F>(
+    name: &str,
+    n_deals: usize,
+    base: BaseSolver,
+    base_name: &str,
+    candidates: &[(&str, EndgameConfig)],
+    builder: F,
+) where
+    F: Fn(u64) -> (State, Rng) + Sync,
+{
+    println!("\n=== Wave 51C | {name} | Baseline: {base_name} + endgame<=2 (W32, w=4) | N={n_deals} CRN deals ===");
+
+    let cfg_t2 = EndgameConfig {
+        max_rem_turns: 2,
+        worlds_t2: 32,
+        intra_draw_worlds: 8,
+        node_limit: 50_000,
+        workers: 4,
+        ..Default::default()
+    };
+
+    // 3 outer deal threads x 4 inner solver workers = 12 threads (no oversubscription on 12-core box).
+    let outer_workers = 3usize.min(n_deals.max(1));
+    let indices: Vec<usize> = (0..n_deals).collect();
+    let chunk = n_deals.div_ceil(outer_workers);
+
+    let run_one = |i: usize| -> (i64, f64, f64, Vec<(i64, f64, f64)>) {
+        let seed = 1000 + i as u64;
+        let (mut s, mut brng) = builder(seed);
+        let mut hide_rng = Rng::seed_from_u64(seed ^ 0x686964655f736565);
+        let mut search_rng = Rng::seed_from_u64(seed ^ 0x7365617263685f30);
+
+        let t_pref = Instant::now();
+        let mut ws = SearchWorkspace::for_state(&s, None);
+        let mut view = s.clone();
+        while !s.done && s.turns_left() > 3 {
+            let acts = legal_actions(&s);
+            if acts.is_empty() {
+                break;
+            }
+            let (chosen, forced) = pick_action(
+                &s,
+                &mut ws,
+                &mut view,
+                &mut hide_rng,
+                &mut search_rng,
+                base,
+                None,
+            );
+            if !forced.is_empty() {
+                s.forced = forced;
+            }
+            apply(&mut s, chosen, &mut brng);
+            s.forced.clear();
+            while s.turn_over && !s.done {
+                gk_exam::end_turn(&mut s, &mut brng);
+            }
+        }
+        let pref_ms = t_pref.elapsed().as_secs_f64() * 1000.0;
+
+        let (s2, m2) = play_to_end(
+            s.clone(),
+            brng.clone(),
+            hide_rng.clone(),
+            search_rng.clone(),
+            base,
+            Some(&cfg_t2),
+        );
+        let mut cand_res = Vec::with_capacity(candidates.len());
+        for (_, ccfg) in candidates {
+            let (sc, mc) = play_to_end(
+                s.clone(),
+                brng.clone(),
+                hide_rng.clone(),
+                search_rng.clone(),
+                base,
+                Some(ccfg),
+            );
+            cand_res.push((sc, pref_ms + mc, mc));
+        }
+        (s2, pref_ms + m2, m2, cand_res)
+    };
+
+    let rows: Vec<_> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(outer_workers);
+        for ch in indices.chunks(chunk) {
+            let run_ref = &run_one;
+            handles.push(scope.spawn(move || {
+                ch.iter().map(|&i| run_ref(i)).collect::<Vec<_>>()
+            }));
+        }
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect()
+    });
+
+    let mut base_scores = Vec::with_capacity(n_deals);
+    let mut base_ms = Vec::with_capacity(n_deals);
+    let mut base_eg = Vec::with_capacity(n_deals);
+    let mut cand_scores: Vec<Vec<i64>> = vec![Vec::with_capacity(n_deals); candidates.len()];
+    let mut cand_ms: Vec<Vec<f64>> = vec![Vec::with_capacity(n_deals); candidates.len()];
+    let mut cand_eg: Vec<Vec<f64>> = vec![Vec::with_capacity(n_deals); candidates.len()];
+
+    for (sb, fb, eb, cres) in rows {
+        base_scores.push(sb);
+        base_ms.push(fb);
+        base_eg.push(eb);
+        for (j, (sc, fc, ec)) in cres.into_iter().enumerate() {
+            cand_scores[j].push(sc);
+            cand_ms[j].push(fc);
+            cand_eg[j].push(ec);
+        }
+    }
+
+    summarize(
+        &format!("{base_name} + eg<=2 (W32) [base]"),
+        &base_scores,
+        &base_scores,
+        &base_ms,
+        &base_eg,
+    );
+    for (j, (label, _)) in candidates.iter().enumerate() {
+        summarize(
+            label,
+            &base_scores,
+            &cand_scores[j],
+            &cand_ms[j],
+            &cand_eg[j],
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn wave51c_capped_endgame_crn_benchmark() {
+    let rdir = rules_dir();
+    let lib = load_cards(&rdir).expect("load cards");
+    let items_db = load_item_db(&rdir).expect("load items");
+    let drinks_db = load_drinks(&rdir).expect("load drinks");
+
+    let n_deals: usize = std::env::var("GK_BENCH_DEALS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
+
+    let candidates: Vec<(&str, EndgameConfig)> = vec![
+        (
+            "eg<=3 W8x4 k4 nl3=50k ms=0",
+            EndgameConfig {
+                max_rem_turns: 3,
+                worlds_t2: 32,
+                worlds_t3: 8,
+                worlds_t2_nested: 4,
+                intra_draw_worlds: 8,
+                top_k_t3: 4,
+                node_limit: 50_000,
+                node_limit_t3: 50_000,
+                max_ms: 0,
+                workers: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            "eg<=3 W8x4 k4 nl3=4k ms=0",
+            EndgameConfig {
+                max_rem_turns: 3,
+                worlds_t2: 32,
+                worlds_t3: 8,
+                worlds_t2_nested: 4,
+                intra_draw_worlds: 8,
+                top_k_t3: 4,
+                node_limit: 50_000,
+                node_limit_t3: 4_000,
+                max_ms: 0,
+                workers: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            "eg<=3 W8x4 k4 nl3=4k ms=400",
+            EndgameConfig {
+                max_rem_turns: 3,
+                worlds_t2: 32,
+                worlds_t3: 8,
+                worlds_t2_nested: 4,
+                intra_draw_worlds: 8,
+                top_k_t3: 4,
+                node_limit: 50_000,
+                node_limit_t3: 4_000,
+                max_ms: 400,
+                workers: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            "eg<=3 W8x4 k4 nl3=8k ms=500",
+            EndgameConfig {
+                max_rem_turns: 3,
+                worlds_t2: 32,
+                worlds_t3: 8,
+                worlds_t2_nested: 4,
+                intra_draw_worlds: 8,
+                top_k_t3: 4,
+                node_limit: 50_000,
+                node_limit_t3: 8_000,
+                max_ms: 500,
+                workers: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            "eg<=3 W12x4 k4 nl3=6k ms=600",
+            EndgameConfig {
+                max_rem_turns: 3,
+                worlds_t2: 32,
+                worlds_t3: 12,
+                worlds_t2_nested: 4,
+                intra_draw_worlds: 8,
+                top_k_t3: 4,
+                node_limit: 50_000,
+                node_limit_t3: 6_000,
+                max_ms: 600,
+                workers: 4,
+                ..Default::default()
+            },
+        ),
+        (
+            "eg<=3 W8x4 k0 nl3=4k ms=500",
+            EndgameConfig {
+                max_rem_turns: 3,
+                worlds_t2: 32,
+                worlds_t3: 8,
+                worlds_t2_nested: 4,
+                intra_draw_worlds: 8,
+                top_k_t3: 0,
+                node_limit: 50_000,
+                node_limit_t3: 4_000,
+                max_ms: 500,
+                workers: 4,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    // 1. Sense Agitato (live baseline: race r=256 + endgame<=2 W32)
+    run_wave51c_suite(
+        "Sense Agitato",
+        n_deals,
+        BaseSolver::Race(256),
+        "race r=256",
+        &candidates,
+        |seed| build_agitato_sense_state(&lib, &items_db, Some(&drinks_db), seed),
+    );
+
+    // 2. Logic 好印象 (白線) (race r=256 + endgame<=2 W32)
+    run_wave51c_suite(
+        "Logic 好印象 (白線)",
+        n_deals,
+        BaseSolver::Race(256),
+        "race r=256",
+        &candidates,
+        |seed| build_hakusen_imp_state(&lib, &items_db, Some(&drinks_db), seed),
+    );
+
+    // 3. Logic やる気 (Ume) (race r=256 + endgame<=2 W32)
+    run_wave51c_suite(
+        "Logic やる気 (Ume)",
+        n_deals,
+        BaseSolver::Race(256),
+        "race r=256",
+        &candidates,
+        |seed| build_ume_mot_state(&lib, &items_db, &drinks_db, seed),
+    );
+}

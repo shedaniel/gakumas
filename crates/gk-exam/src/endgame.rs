@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use gk_rules::TriggerEvent;
 use smallvec::SmallVec;
@@ -24,8 +26,8 @@ use crate::engine::{apply_with_pool, end_turn_with_pool, legal_actions, shuffle_
 use crate::pool::CardPool;
 use crate::rng::{ExamRng, Rng};
 use crate::search::{
-    ActionStats, Objective, PlanWeights, SearchResult, VariantStats, lesson_outcome,
-    quantile_sorted, terminal_utility, value, variants, weights_for,
+    ActionStats, Objective, PlanWeights, SearchConfig, SearchResult, VariantStats, evaluate,
+    lesson_outcome, quantile_sorted, terminal_utility, value, variants, weights_for,
 };
 use crate::state::{Action, DRAW_PER_TURN, ForcedChoice, HAND_MAX, OptionKey, PctKind, State};
 
@@ -47,6 +49,12 @@ pub struct EndgameConfig {
     pub top_k_t3: usize,
     /// Hard DFS node budget per root candidate to fail-safe cleanly on infinite-draw loops (default 50_000).
     pub node_limit: usize,
+    /// Optional tighter DFS node budget per root candidate per `worlds_t3` round at `rem_turns >= 3`
+    /// (`0` = use `node_limit`, default `0`).
+    pub node_limit_t3: usize,
+    /// Optional wall-time cap in milliseconds per `endgame_evaluate` decision
+    /// (`0` = disabled for strictly bit-deterministic offline runs, default `0`).
+    pub max_ms: u64,
     /// Maximum recursive action depth per solve (default 24).
     pub max_depth: usize,
     /// Ranking objective (`Mean`, `Target`, `Upside`, `Safe`, `Lesson`).
@@ -77,6 +85,8 @@ impl Default for EndgameConfig {
             intra_draw_worlds: 8,
             top_k_t3: 0,
             node_limit: 50_000,
+            node_limit_t3: 0,
+            max_ms: 0,
             max_depth: 24,
             objective: Objective::Mean,
             target: None,
@@ -560,12 +570,43 @@ struct SolverCtx<'a> {
     solver_target: Option<f64>,
     report_target: Option<f64>,
     lesson_mode: bool,
+    effective_node_limit: usize,
+    t3_world_slice: Option<usize>,
+    used_t3_world: bool,
+    deadline: Option<Instant>,
+    cancel: Option<&'a AtomicBool>,
     nodes: usize,
     hit_limit: bool,
+    timed_out: bool,
     memo: HashMap<(u64, u64, bool), EvalVal>,
 }
 
 impl<'a> SolverCtx<'a> {
+    #[inline]
+    fn check_deadline(&mut self) -> bool {
+        if self.timed_out {
+            return true;
+        }
+        if let Some(cancel) = self.cancel {
+            if cancel.load(Ordering::Relaxed) {
+                self.timed_out = true;
+                self.hit_limit = true;
+                return true;
+            }
+        }
+        if let Some(dl) = self.deadline {
+            if Instant::now() >= dl {
+                self.timed_out = true;
+                self.hit_limit = true;
+                if let Some(cancel) = self.cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     #[inline]
     fn terminal_val(&self, s: &State) -> EvalVal {
         let raw = if s.is_lesson {
@@ -624,8 +665,14 @@ impl<'a> SolverCtx<'a> {
         if s.done {
             return self.terminal_val(s);
         }
-        if self.nodes >= self.cfg.node_limit || depth >= self.cfg.max_depth {
+        if self.timed_out
+            || self.nodes >= self.effective_node_limit
+            || depth >= self.cfg.max_depth
+        {
             self.hit_limit = true;
+            return self.fallback_val(s);
+        }
+        if self.deadline.is_some() && (self.nodes & 0x3FF) == 0 && self.check_deadline() {
             return self.fallback_val(s);
         }
         self.nodes += 1;
@@ -725,10 +772,16 @@ impl<'a> SolverCtx<'a> {
 
         let mut best = EvalVal::NEG_INF;
         for (a, fc) in cands {
+            if self.timed_out {
+                break;
+            }
             let v = self.eval_action_from(s, a, &fc, depth, draw_depth, nested_t3, None);
             if v.better_than(best) {
                 best = v;
             }
+        }
+        if self.timed_out {
+            return self.fallback_val(s);
         }
 
         if !self.hit_limit || prev_hit {
@@ -827,6 +880,9 @@ impl<'a> SolverCtx<'a> {
             let mut used_unexpected = false;
             let mut local_samples: SmallVec<[f64; 4]> = SmallVec::new();
             for pick_idx in 0..hidden_before {
+                if self.timed_out || (self.deadline.is_some() && self.check_deadline()) {
+                    return self.fallback_val(s);
+                }
                 sw.clone_from_state(s);
                 let top = sw.deck.len() - 1;
                 sw.deck.swap(pick_idx, top);
@@ -887,6 +943,9 @@ impl<'a> SolverCtx<'a> {
         let mut sum_hr = 0.0_f64;
         let mut sw = s.clone();
         for wi in 0..n_worlds {
+            if self.timed_out || (self.deadline.is_some() && self.check_deadline()) {
+                return self.fallback_val(s);
+            }
             let wseed = self.seeds.intra_world_seed(draw_depth, wi);
             let mut raw_r = Rng::seed_from_u64(wseed);
             sw.clone_from_state(s);
@@ -1019,6 +1078,9 @@ impl<'a> SolverCtx<'a> {
             let mut local_samples: SmallVec<[f64; 12]> = SmallVec::new();
 
             for comb in &combs {
+                if self.timed_out || (self.deadline.is_some() && self.check_deadline()) {
+                    return self.fallback_val(s);
+                }
                 sw.clone_from_state(s);
                 // Place non-selected cards at the bottom (sorted) and selected cards at the top.
                 let mut reordered = SmallVec::<[usize; 32]>::with_capacity(deck_before);
@@ -1061,6 +1123,35 @@ impl<'a> SolverCtx<'a> {
         }
 
         // Case 3: CRN-paired next-turn draw worlds (decay fanout on deep ExtraTurn chains).
+        // When solving `rem_turns >= 3` in iterative-world mode (`t3_world_slice = Some(wi)`),
+        // evaluate only the single CRN world `wi` at the `3 -> 2` boundary; the outer root loop
+        // averages across completed worlds `0..K` so `max_ms` truncation stays strictly paired.
+        if next_rem >= 2 {
+            if let Some(wi) = self.t3_world_slice {
+                self.used_t3_world = true;
+                if self.timed_out || (self.deadline.is_some() && self.check_deadline()) {
+                    return self.fallback_val(s);
+                }
+                let wseed = self.seeds.turn_world_seed(next_rem, wi);
+                let mut raw_r = Rng::seed_from_u64(wseed);
+                let mut sw = s.clone();
+                shuffle_pile(&mut sw, &mut raw_r);
+                let mut tr = TrackingRng::new(raw_r);
+                end_turn_with_pool(&mut sw, self.pool, &mut tr);
+                let reshuffled = tr.shuffled
+                    || deck_before < draw_n
+                    || sw.deck.len() > deck_before
+                    || sw.discard.len() < s.discard.len();
+                update_known_after_draw(&mut sw, deck_before, known_before, reshuffled);
+                canonicalize_hidden_deck(&mut sw);
+                let v = self.solve_state(&sw, depth + 1, draw_depth, next_nested_t3);
+                if let Some(samples) = out_samples {
+                    samples.push(v.raw);
+                }
+                return v;
+            }
+        }
+
         let n_worlds = if depth >= 6 {
             1
         } else if next_rem >= 2 {
@@ -1076,6 +1167,9 @@ impl<'a> SolverCtx<'a> {
         let mut sum_hr = 0.0_f64;
         let mut sw = s.clone();
         for wi in 0..n_worlds {
+            if self.timed_out || (self.deadline.is_some() && self.check_deadline()) {
+                return self.fallback_val(s);
+            }
             let wseed = self.seeds.turn_world_seed(next_rem, wi);
             let mut raw_r = Rng::seed_from_u64(wseed);
             sw.clone_from_state(s);
@@ -1285,6 +1379,16 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
     let seeds = SeedBank::new(cfg.seed, max_turn_worlds, max_intra_worlds);
     let pool = Arc::clone(&root.pool);
     let root_nested_t3 = root.turns_left() >= 3;
+    let effective_node_limit = if root_nested_t3 && cfg.node_limit_t3 > 0 {
+        cfg.node_limit_t3.min(cfg.node_limit).max(1)
+    } else {
+        cfg.node_limit.max(1)
+    };
+    let deadline = if cfg.max_ms > 0 {
+        Some(Instant::now() + Duration::from_millis(cfg.max_ms))
+    } else {
+        None
+    };
 
     // Evaluate unique root candidates (parallelized across root candidates when cfg.workers > 1).
     let unique_indices: Vec<usize> = cands
@@ -1293,58 +1397,230 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
         .filter_map(|(i, c)| c.dup_of.is_none().then_some(i))
         .collect();
 
-    let eval_one = |ci: usize| -> (usize, EvalVal, Vec<f64>, usize) {
-        let cand = &cands[ci];
-        let mut ctx = SolverCtx {
-            pool: &pool,
-            cfg,
-            weights,
-            seeds: &seeds,
-            solver_target,
-            report_target,
-            lesson_mode,
-            nodes: 0,
-            hit_limit: false,
-            memo: HashMap::new(),
+    let fallback_race = || -> SearchResult {
+        let rcfg = SearchConfig {
+            budget_s: 0.0,
+            max_rollouts: Some(256),
+            objective: cfg.objective,
+            target: cfg.target,
+            expand: cfg.expand,
+            only: cfg.only,
+            workers: cfg.workers.max(1),
+            seed: cfg.seed,
+            weights: Some(weights),
+            collect_traces: cfg.collect_traces,
+            ..Default::default()
         };
-        let mut samples = Vec::new();
-        let val = ctx.eval_action_from(
-            &root,
-            cand.action,
-            &cand.forced_choices,
-            0,
-            0,
-            root_nested_t3,
-            Some(&mut samples),
-        );
-        (ci, val, samples, ctx.nodes.max(1))
-    };
-
-    let workers = cfg.workers.max(1).min(unique_indices.len().max(1));
-    let evaluated: Vec<(usize, EvalVal, Vec<f64>, usize)> = if workers <= 1 {
-        unique_indices.iter().map(|&ci| eval_one(ci)).collect()
-    } else {
-        let chunk = unique_indices.len().div_ceil(workers);
-        std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(workers);
-            for ch in unique_indices.chunks(chunk) {
-                let eval_ref = &eval_one;
-                handles.push(scope.spawn(move || {
-                    ch.iter().map(|&ci| eval_ref(ci)).collect::<Vec<_>>()
-                }));
-            }
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap())
-                .collect()
-        })
+        evaluate(&root, &rcfg, None)
     };
 
     let mut per_cand: Vec<Option<(EvalVal, Vec<f64>, usize)>> = vec![None; cands.len()];
     let mut total_nodes = 0usize;
-    for (ci, val, samples, nodes) in evaluated {
-        total_nodes += nodes;
-        per_cand[ci] = Some((val, samples, nodes));
+
+    if root_nested_t3 {
+        // Iterative-world CRN evaluation across `0..worlds_t3`:
+        // Every round `wi` evaluates all unique root candidates on the same `t3` CRN world `wi`.
+        // If `max_ms` expires mid-round, the incomplete round is discarded so all candidates
+        // remain strictly CRN-paired over the exact same `completed_rounds` worlds.
+        let n_rounds = cfg.worlds_t3.max(1);
+        let n_unique = unique_indices.len();
+        let mut sum_raw = vec![0.0_f64; n_unique];
+        let mut sum_obj = vec![0.0_f64; n_unique];
+        let mut sum_hr = vec![0.0_f64; n_unique];
+        let mut acc_samples: Vec<Vec<f64>> = vec![Vec::new(); n_unique];
+        let mut acc_nodes = vec![0usize; n_unique];
+        let mut world_indep: Vec<Option<(EvalVal, Vec<f64>)>> = vec![None; n_unique];
+        let mut completed_rounds = 0usize;
+
+        for wi in 0..n_rounds {
+            if wi > 0 {
+                if let Some(dl) = deadline {
+                    if Instant::now() >= dl {
+                        break;
+                    }
+                }
+            }
+
+            let active: Vec<usize> = (0..n_unique)
+                .filter(|&u| world_indep[u].is_none())
+                .collect();
+            if active.is_empty() {
+                break;
+            }
+
+            let round_cancel = AtomicBool::new(false);
+            let cancel_ref = deadline.map(|_| &round_cancel);
+
+            let eval_slice = |u: usize| -> (usize, EvalVal, Vec<f64>, usize, bool, bool) {
+                let ci = unique_indices[u];
+                let cand = &cands[ci];
+                let mut ctx = SolverCtx {
+                    pool: &pool,
+                    cfg,
+                    weights,
+                    seeds: &seeds,
+                    solver_target,
+                    report_target,
+                    lesson_mode,
+                    effective_node_limit,
+                    t3_world_slice: Some(wi),
+                    used_t3_world: false,
+                    deadline,
+                    cancel: cancel_ref,
+                    nodes: 0,
+                    hit_limit: false,
+                    timed_out: false,
+                    memo: HashMap::new(),
+                };
+                let mut samples = Vec::new();
+                let val = ctx.eval_action_from(
+                    &root,
+                    cand.action,
+                    &cand.forced_choices,
+                    0,
+                    0,
+                    true,
+                    Some(&mut samples),
+                );
+                (
+                    u,
+                    val,
+                    samples,
+                    ctx.nodes.max(1),
+                    ctx.used_t3_world,
+                    ctx.timed_out,
+                )
+            };
+
+            let workers = cfg.workers.max(1).min(active.len().max(1));
+            let round_res: Vec<(usize, EvalVal, Vec<f64>, usize, bool, bool)> = if workers <= 1 {
+                active.iter().map(|&u| eval_slice(u)).collect()
+            } else {
+                let chunk = active.len().div_ceil(workers);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for ch in active.chunks(chunk) {
+                        let eval_ref = &eval_slice;
+                        handles.push(scope.spawn(move || {
+                            ch.iter().map(|&u| eval_ref(u)).collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(|h| h.join().unwrap())
+                        .collect()
+                })
+            };
+
+            let any_timed_out =
+                round_cancel.load(Ordering::Relaxed) || round_res.iter().any(|r| r.5);
+            if any_timed_out {
+                break;
+            }
+
+            // Commit this completed round across all unique candidates.
+            for (u, val, samples, nodes, used_t3, _) in round_res {
+                if wi == 0 && !used_t3 {
+                    world_indep[u] = Some((val, samples.clone()));
+                }
+                sum_raw[u] += val.raw;
+                sum_obj[u] += val.obj;
+                sum_hr[u] += val.hit_rate;
+                acc_samples[u].extend_from_slice(&samples);
+                acc_nodes[u] += nodes;
+                total_nodes += nodes;
+            }
+            if wi > 0 {
+                for u in 0..n_unique {
+                    if let Some((val, ref cached_samples)) = world_indep[u] {
+                        sum_raw[u] += val.raw;
+                        sum_obj[u] += val.obj;
+                        sum_hr[u] += val.hit_rate;
+                        acc_samples[u].extend_from_slice(cached_samples);
+                    }
+                }
+            }
+            completed_rounds += 1;
+        }
+
+        if completed_rounds == 0 {
+            return fallback_race();
+        }
+
+        let denom = completed_rounds as f64;
+        for (u, &ci) in unique_indices.iter().enumerate() {
+            let val = EvalVal {
+                raw: sum_raw[u] / denom,
+                obj: sum_obj[u] / denom,
+                hit_rate: sum_hr[u] / denom,
+            };
+            per_cand[ci] = Some((val, std::mem::take(&mut acc_samples[u]), acc_nodes[u].max(1)));
+        }
+    } else {
+        let round_cancel = AtomicBool::new(false);
+        let cancel_ref = deadline.map(|_| &round_cancel);
+
+        let eval_one = |ci: usize| -> (usize, EvalVal, Vec<f64>, usize, bool) {
+            let cand = &cands[ci];
+            let mut ctx = SolverCtx {
+                pool: &pool,
+                cfg,
+                weights,
+                seeds: &seeds,
+                solver_target,
+                report_target,
+                lesson_mode,
+                effective_node_limit,
+                t3_world_slice: None,
+                used_t3_world: false,
+                deadline,
+                cancel: cancel_ref,
+                nodes: 0,
+                hit_limit: false,
+                timed_out: false,
+                memo: HashMap::new(),
+            };
+            let mut samples = Vec::new();
+            let val = ctx.eval_action_from(
+                &root,
+                cand.action,
+                &cand.forced_choices,
+                0,
+                0,
+                false,
+                Some(&mut samples),
+            );
+            (ci, val, samples, ctx.nodes.max(1), ctx.timed_out)
+        };
+
+        let workers = cfg.workers.max(1).min(unique_indices.len().max(1));
+        let evaluated: Vec<(usize, EvalVal, Vec<f64>, usize, bool)> = if workers <= 1 {
+            unique_indices.iter().map(|&ci| eval_one(ci)).collect()
+        } else {
+            let chunk = unique_indices.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for ch in unique_indices.chunks(chunk) {
+                    let eval_ref = &eval_one;
+                    handles.push(scope.spawn(move || {
+                        ch.iter().map(|&ci| eval_ref(ci)).collect::<Vec<_>>()
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap())
+                    .collect()
+            })
+        };
+
+        if round_cancel.load(Ordering::Relaxed) || evaluated.iter().any(|r| r.4) {
+            return fallback_race();
+        }
+
+        for (ci, val, samples, nodes, _) in evaluated {
+            total_nodes += nodes;
+            per_cand[ci] = Some((val, samples, nodes));
+        }
     }
 
     let has_variants = cands.iter().any(|c| !c.forced_keys.is_empty());
@@ -2088,5 +2364,265 @@ mod tests {
             st.mean
         );
         assert!(st.rollouts >= 1, "expected rollouts >= 1, got {}", st.rollouts);
+    }
+
+    /// Wave 51C: `node_limit_t3` bounds per-round DFS nodes at `rem_turns == 3` deterministically
+    /// across `workers=1` vs `workers=2`, while leaving `rem_turns <= 2` governed by `node_limit`.
+    #[test]
+    fn node_limit_t3_terminates_cleanly_and_is_deterministic() {
+        let draw_play = make_card(
+            "DrawPlay",
+            CardType::Mental,
+            0,
+            vec![Effect::Draw { n: 1 }, Effect::ExtraPlay { n: 1 }],
+        );
+        let hit_a = make_card("HitA", CardType::Active, 0, vec![score_eff(15, 2)]);
+        let hit_b = make_card("HitB", CardType::Active, 0, vec![score_eff(20, 1)]);
+        let buff = make_card(
+            "Buff",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 6.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let deck: Vec<Card> = vec![
+            draw_play.clone(),
+            hit_a.clone(),
+            hit_b.clone(),
+            buff.clone(),
+            draw_play,
+            hit_a,
+            hit_b,
+            buff.clone(),
+            buff.clone(),
+            buff,
+        ];
+        let mut rng = Rng::seed_from_u64(61);
+        let s = new_state(&deck, &[10.0, 10.0, 20.0], 30, &mut rng, Some(30), None, true);
+        assert_eq!(s.turns_left(), 3);
+
+        let cfg1 = EndgameConfig {
+            max_rem_turns: 3,
+            worlds_t3: 4,
+            worlds_t2_nested: 2,
+            intra_draw_worlds: 4,
+            node_limit: 50_000,
+            node_limit_t3: 40,
+            max_ms: 0,
+            workers: 1,
+            seed: 4242,
+            ..Default::default()
+        };
+        let cfg2 = EndgameConfig {
+            workers: 2,
+            ..cfg1.clone()
+        };
+        let r1 = endgame_evaluate(&s, &cfg1);
+        let r2 = endgame_evaluate(&s, &cfg2);
+
+        assert_eq!(r1.best_action, r2.best_action);
+        assert!(!r1.actions.is_empty());
+        // Per-round node_limit_t3=40 across 4 rounds and at most 4 unique root cands.
+        assert!(
+            r1.total_rollouts <= 40 * 4 * 5 + 32,
+            "total_rollouts={} exceeded bounded t3 budget",
+            r1.total_rollouts
+        );
+        for a in legal_actions(&s) {
+            let m1 = r1.action(a).unwrap().mean;
+            let m2 = r2.action(a).unwrap().mean;
+            assert!(m1.is_finite(), "action {a:?} produced non-finite mean {m1}");
+            assert_eq!(
+                m1.to_bits(),
+                m2.to_bits(),
+                "node_limit_t3 workers=1 vs 2 mismatch on {a:?}: {m1} vs {m2}"
+            );
+        }
+    }
+
+    /// Wave 51C: `max_ms = 0` is strictly bit-deterministic on stochastic `rem_turns == 3` states
+    /// across repeated calls and `workers=1` vs `workers=2`.
+    #[test]
+    fn max_ms_zero_is_strictly_bit_deterministic_at_t3() {
+        let buff = make_card(
+            "FocusBuff",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 8.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let hit = make_card("BigHit", CardType::Active, 0, vec![score_eff(20, 2)]);
+        let filler = make_card("Filler", CardType::Mental, 0, vec![]);
+        let deck = vec![
+            buff.clone(),
+            hit.clone(),
+            filler.clone(),
+            buff,
+            hit.clone(),
+            hit,
+            filler.clone(),
+            filler.clone(),
+            filler,
+        ];
+        let mut rng = Rng::seed_from_u64(71);
+        let s = new_state(&deck, &[10.0, 15.0, 20.0], 30, &mut rng, Some(30), None, true);
+        assert_eq!(s.turns_left(), 3);
+
+        let cfg1 = EndgameConfig {
+            max_rem_turns: 3,
+            worlds_t3: 6,
+            worlds_t2_nested: 3,
+            node_limit_t3: 2_000,
+            max_ms: 0,
+            workers: 1,
+            seed: 98765,
+            ..Default::default()
+        };
+        let cfg2 = EndgameConfig {
+            workers: 2,
+            ..cfg1.clone()
+        };
+        let ra = endgame_evaluate(&s, &cfg1);
+        let rb = endgame_evaluate(&s, &cfg1);
+        let rc = endgame_evaluate(&s, &cfg2);
+
+        assert_eq!(ra.best_action, rb.best_action);
+        assert_eq!(ra.best_action, rc.best_action);
+        for a in legal_actions(&s) {
+            let ma = ra.action(a).unwrap().mean;
+            let mb = rb.action(a).unwrap().mean;
+            let mc = rc.action(a).unwrap().mean;
+            assert_eq!(ma.to_bits(), mb.to_bits());
+            assert_eq!(ma.to_bits(), mc.to_bits());
+        }
+    }
+
+    /// Wave 51C: `max_ms > 0` terminates cleanly within wall-time budget and preserves strict
+    /// paired CRN unbiasedness across symmetric root candidates (identical-effect cards with
+    /// distinct names that are NOT deduplicated by `CardId` still get identical CRN-paired means).
+    #[test]
+    fn max_ms_clean_termination_and_paired_unbiasedness() {
+        let sym_a = make_card(
+            "SymA",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 5.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let sym_b = make_card(
+            "SymB",
+            CardType::Mental,
+            0,
+            vec![Effect::Gain {
+                res: Resource::Focus,
+                amount: 5.0,
+                mot_mult: 1.0,
+                fixed: false,
+                per_used: None,
+                turns: None,
+            }],
+        );
+        let loop_draw = make_card(
+            "LoopDraw",
+            CardType::Mental,
+            0,
+            vec![Effect::ExtraPlay { n: 1 }, Effect::Draw { n: 1 }],
+        );
+        let finisher = make_card("Finisher", CardType::Active, 0, vec![score_eff(20, 2)]);
+        let mut deck = vec![sym_a, sym_b, loop_draw.clone()];
+        for i in 0..8 {
+            let mut c = if i % 2 == 0 {
+                loop_draw.clone()
+            } else {
+                finisher.clone()
+            };
+            c.name = format!("DeckCard{i}");
+            deck.push(c);
+        }
+        let mut rng = Rng::seed_from_u64(83);
+        let mut s = new_state(&deck, &[10.0, 15.0, 20.0], 30, &mut rng, Some(30), None, false);
+        s.hand = SmallVec::from_slice(&[0, 1, 2]);
+        s.deck = SmallVec::from_slice(&[3, 4, 5, 6, 7, 8, 9, 10]);
+        s.turn = 1;
+        s.max_turns = 3;
+        s.plays_left = 1;
+
+        // 1. Very tight deadline (`max_ms = 1`) must terminate quickly without hanging or returning garbage.
+        let cfg_tight = EndgameConfig {
+            max_rem_turns: 3,
+            worlds_t3: 32,
+            worlds_t2_nested: 8,
+            intra_draw_worlds: 8,
+            node_limit: 50_000,
+            node_limit_t3: 50_000,
+            max_ms: 1,
+            workers: 1,
+            seed: 5151,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let res_tight = endgame_evaluate(&s, &cfg_tight);
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(
+            elapsed_ms < 500,
+            "tight max_ms=1 took {elapsed_ms} ms (expected prompt termination)"
+        );
+        assert!(!res_tight.actions.is_empty());
+        for act in &res_tight.actions {
+            assert!(
+                act.mean.is_finite() && act.mean >= 0.0,
+                "invalid mean {} for {:?}",
+                act.mean,
+                act.action
+            );
+        }
+        // SymA (inst 0) and SymB (inst 1) have distinct CardIds (not deduplicated) but identical
+        // effects; under CRN-paired completed worlds (or fallback race), their means must match.
+        let ma = res_tight.action(Action::Play(0)).unwrap().mean;
+        let mb = res_tight.action(Action::Play(1)).unwrap().mean;
+        assert!(
+            (ma - mb).abs() < 1e-6,
+            "SymA vs SymB CRN bias under tight max_ms=1: {ma} vs {mb}"
+        );
+
+        // 2. Moderate deadline where multiple rounds can complete before truncation.
+        let cfg_mid = EndgameConfig {
+            worlds_t3: 64,
+            worlds_t2_nested: 4,
+            node_limit_t3: 2_000,
+            max_ms: 15,
+            ..cfg_tight
+        };
+        let t1 = Instant::now();
+        let res_mid = endgame_evaluate(&s, &cfg_mid);
+        let elapsed_mid = t1.elapsed().as_millis();
+        assert!(
+            elapsed_mid < 500,
+            "max_ms=15 took {elapsed_mid} ms (expected prompt termination)"
+        );
+        let ma2 = res_mid.action(Action::Play(0)).unwrap().mean;
+        let mb2 = res_mid.action(Action::Play(1)).unwrap().mean;
+        assert!(
+            (ma2 - mb2).abs() < 1e-6,
+            "SymA vs SymB CRN bias under max_ms=15: {ma2} vs {mb2}"
+        );
     }
 }
