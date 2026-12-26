@@ -280,7 +280,8 @@ def test_lesson_dark_first_card_does_not_shift_the_other_slots(narrow):
         names = sorted(set(json.loads(cfg.read_text())["deck"]) | {"眠気"})
     hud = asyncio.run(road._read_lesson_hud(run, frame, names,
                                             {"clear_score":190, "perfect_score":400}))
-    assert [name for name, _ in hud["hand"]] == ["眠気", "なりきりデビル", "スリリング", "軌道修正+"]
+    expected_devil = "なりきりデビル+" if narrow else "なりきりデビル"
+    assert [name for name, _ in hud["hand"]] == ["眠気", expected_devil, "スリリング", "軌道修正+"]
     assert hud["turns_left"] == 3 and hud["score"] == 155
 
 
@@ -305,7 +306,7 @@ def test_w16_split_merged_lesson_labels():
     frame = cv2.imread(str(path))
     run = SimpleNamespace(service=SimpleNamespace(reader=Reader()))
     hud = asyncio.run(road._read_lesson_hud(run, frame, names, {"clear_score":455, "perfect_score":800}))
-    assert [name for name, _ in hud["hand"]] == ["眠気", "エキサイト+", "無自覚チャーム", "ひと呼吸+"]
+    assert [name for name, _ in hud["hand"]] == ["眠気", "エキサイト+", "無自覚チャーム+", "ひと呼吸+"]
     assert hud["turns_left"] == 2 and hud["score"] == 734
 
 

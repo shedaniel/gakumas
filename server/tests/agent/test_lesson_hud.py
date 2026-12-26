@@ -706,3 +706,170 @@ def test_lesson_crowded_four_card_hand_per_slot_ocr_recovers_merged_labels(monke
 
     monkeypatch.setattr(road, "ocr_regions", fake_ocr_selected_slot)
     assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])
+
+
+def test_lesson_hud_preserves_isolated_four_card_trouble_hand_with_clipped_plus(monkeypatch):
+    """Run #16 W4 `Da.レッスン` (SP) regression: a settled 4-card hand (`眠気`, `エキサイト`,
+    `シュプレヒコール+`, `視線の基本`) where `card_bands` misses dark `眠気` and splits the 3 bright
+    strips into 4 shifted bands, and OCR reads right-clipped `シプレヒコール`/`シュプレヒコール`,
+    must preserve all 4 exact cards without falling into `card_bands`/enlarged `disagreed`."""
+    archived = CONFIG.data / "produce/evidence/20261226-152154-初-legend-葛城リーリヤ_Agitato_/scene-1415.png"
+    if archived.is_file():
+        frame = cv2.imread(str(archived))
+    else:
+        frame = np.zeros((960, 540, 3), np.uint8)
+        cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+        cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+        cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+        reg0 = lesson_boxes(frame)
+        assert reg0 and "hand" in reg0
+        _, hy0, _, hh0 = reg0["hand"][:4]
+        edges = [14, 136, 260, 384, 526]
+        by0, by1 = max(0, hy0 - round(2.0 * hh0)), hy0 + round(0.9 * hh0)
+        for idx, (a, b) in enumerate(zip(edges, edges[1:])):
+            frame[by0:by1, a + 2:b - 1] = (175, 175, 180) if idx == 0 else (235, 235, 235)
+            frame[by0 + 20:by0 + 70, a + 20:b - 20] = (120, 120, 130) if idx == 0 else (140, 160, 210)
+            if idx == 0:
+                frame[hy0 + round(0.4 * hh0):by1, a + 2:b - 1] = (79, 77, 86)
+        for edge in edges:
+            frame[by0:by1, edge - 1:edge + 1] = (30, 30, 30)
+
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    assert len(road.card_slots(frame, regions["hand"])) == 4
+    _, hy, _, hh = regions["hand"][:4]
+    title_y = hy + round(0.44 * hh)
+    deck = [
+        "エキサイト", "シュプレヒコール+", "ステップの基本", "スポットライト",
+        "スリリング", "タイミングの基本+", "存在感+", "思考の基本",
+        "成功への道筋", "無自覚チャーム+", "眠気", "視線の基本",
+    ]
+    spec = {"turns": 8, "clear_score": 85, "perfect_score": 250}
+
+    async def fake_ocr_isolated(r, f, regs):
+        return {
+            "turn": [{"text": "3", "box": regs["turn"][:4]}],
+            "hp": [{"text": "40", "box": regs["hp"][:4]}],
+            "genki": [],
+            "meter": [{"text": "52", "box": regs["meter"][:4]}],
+            "goal": [{"text": "PERFECTまで", "box": regs["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+            "hand": [
+                {"text": "眠気", "box": (67.0, float(title_y), 36.0, 22.0)},
+                {"text": "エキサイト", "box": (169.0, float(title_y), 82.0, 21.0)},
+                {"text": "シプレヒコール", "box": (259.0, float(title_y - 3), 127.0, 26.0)},
+                {"text": "視線の基本", "box": (413.0, float(title_y - 3), 84.0, 26.0)},
+            ],
+        }
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("full-frame OCR should not run when isolated_labels already succeeded")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_isolated)
+    monkeypatch.setattr(road, "card_bands", lambda *a: [186.25, 282.75, 379.25, 475.75])
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson=spec,
+        road_tracked_deck=deck,
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, deck))
+    assert hud["exact_slots"] is True
+    assert hud["turns_left"] == 3 and hud["hp"] == 40 and hud["score"] == 198
+    assert [n for n, _ in hud["hand"]] == ["眠気", "エキサイト", "シュプレヒコール+", "視線の基本"]
+
+    # Per-slot fallback: clipped `シュプレヒコール` promotes to `シュプレヒコール+` only when base is absent.
+    async def fake_ocr_slots(r, f, regs):
+        slot_texts = ["眠気", "エキサイト", "シュプレヒコール", "視線の基本"]
+        return {
+            f"slot{i}": [{"text": txt, "box": (float(regs[f"slot{i}"][0] + 2), float(title_y), float(regs[f"slot{i}"][2] - 4), 20.0)}]
+            for i, txt in enumerate(slot_texts)
+            if f"slot{i}" in regs
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_slots)
+    _, slot_labels = asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck))
+    assert [n for n, _ in slot_labels] == ["眠気", "エキサイト", "シュプレヒコール+", "視線の基本"]
+
+    # Ambiguous deck containing BOTH `シュプレヒコール` and `シュプレヒコール+` must NOT promote.
+    ambig_deck = [*deck, "シュプレヒコール"]
+    r_ambig = SimpleNamespace(road_tracked_deck=ambig_deck)
+    _, ambig_labels = asyncio.run(road._read_hand_slots(r_ambig, frame, regions["hand"], ambig_deck))
+    assert [n for n, _ in ambig_labels] == ["眠気", "エキサイト", "シュプレヒコール", "視線の基本"]
+
+
+def test_lesson_hud_fail_closed_on_selected_lifted_or_partial_four_card_hand(monkeypatch):
+    """Fail-closed negative guards: lifted/selected cards, out-of-row/overlapping boxes, and
+    ambiguous enlarged upgrade disagreements must still be rejected."""
+    frame = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    regions = lesson_boxes(frame)
+    assert regions and "hand" in regions
+    _, hy, _, hh = regions["hand"][:4]
+    title_y = hy + round(0.44 * hh)
+    deck = ["眠気", "エキサイト", "シュプレヒコール+", "視線の基本"]
+    spec = {"turns": 8, "clear_score": 85, "perfect_score": 250}
+
+    base_got = {
+        "turn": [{"text": "3", "box": regions["turn"][:4]}],
+        "hp": [{"text": "40", "box": regions["hp"][:4]}],
+        "genki": [],
+        "meter": [{"text": "52", "box": regions["meter"][:4]}],
+        "goal": [{"text": "PERFECTまで", "box": regions["goal"][:4]}],
+        "icon": [],
+        "before": [],
+        "cleared": [],
+        "skip": [{"text": "SKIP", "box": regions["skip"][:4]}],
+        "hand": [
+            {"text": "眠気", "box": (67.0, float(title_y), 36.0, 22.0)},
+            {"text": "エキサイト", "box": (169.0, float(title_y), 82.0, 21.0)},
+            {"text": "シプレヒコール", "box": (259.0, float(title_y - 3), 127.0, 26.0)},
+            {"text": "視線の基本", "box": (413.0, float(title_y - 3), 84.0, 26.0)},
+        ],
+    }
+
+    # 1. Selected card via detector (`selected_card` non-None): `select=True`, `exact_slots=False`.
+    async def fake_ocr_base(r, f, regs):
+        return base_got
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_base)
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: (198, 700, 120, 160))
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson=spec,
+        service=SimpleNamespace(reader=lambda f: {"elements": []}),
+    )
+    hud_sel = asyncio.run(road.read_hud(r, deck))
+    assert hud_sel["select"] is True and hud_sel["exact_slots"] is False
+
+    # 2. Selected card via `SELECT` OCR text: `select=True`, `exact_slots=False`.
+    async def fake_ocr_select_text(r, f, regs):
+        return {**base_got, "hand": [*base_got["hand"], {"text": "SELECT", "box": (175.0, float(hy + 4), 60.0, 18.0)}]}
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_select_text)
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    hud_sel_txt = asyncio.run(road.read_hud(r, deck))
+    assert hud_sel_txt["select"] is True and hud_sel_txt["exact_slots"] is False
+
+    # 3. Partial / mid-animation overlapping boxes (box 2 overlaps box 1): `exact_slots=False`.
+    async def fake_ocr_overlap(r, f, regs):
+        return {
+            **base_got,
+            "hand": [
+                {"text": "眠気", "box": (67.0, float(title_y), 36.0, 22.0)},
+                {"text": "エキサイト", "box": (169.0, float(title_y), 110.0, 21.0)},
+                {"text": "シプレヒコール", "box": (259.0, float(title_y - 3), 127.0, 26.0)},
+                {"text": "視線の基本", "box": (413.0, float(title_y - 3), 84.0, 26.0)},
+            ],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_overlap)
+    monkeypatch.setattr(road, "card_bands", lambda *a: [])
+    hud_overlap = asyncio.run(road.read_hud(r, deck))
+    assert hud_overlap["exact_slots"] is False

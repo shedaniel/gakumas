@@ -895,6 +895,9 @@ async def _read_hand_slots(
             plus_canon = _canonical_hand_card(norm(txt) + "+", candidates=narrow)
             if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
                 canon = plus_canon
+        elif (canon is not None and not canon.endswith("+") and deck_keys
+              and "+" not in norm(txt) and canon not in deck_keys and f"{canon}+" in deck_keys):
+            canon = f"{canon}+"
         occluded_right = i + 1 < len(slots) and slots[i + 1][0] - x1 <= max(12, round(0.25 * hh))
         if canon is None and occluded_right and narrow:
             canon = _match_clipped_slot_card(txt, narrow)
@@ -1368,10 +1371,20 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
     # The heart and shield already include costs while a card is lifted.
     if selected:
         hud["preview_hp"] = scalar("hp")
+    tracked = getattr(r, "road_tracked_deck", None)
+    deck_for_match = (
+        list(tracked)
+        if tracked and CATALOGUE and (names is CATALOGUE or len(names) >= len(CATALOGUE))
+        else names
+    )
+    deck_keys = {resolve.card_key(d) for d in deck_for_match if resolve.card_key(d)} if deck_for_match else set()
     labels = read_hand(hand, names)
     slot_exact: list[tuple[str, float]] = []
     if not selected and "hand" in regions:
-        if not exam_observation.isolated_labels(hand, labels, regions["hand"], deck=names):
+        iso = exam_observation.isolated_labels(hand, labels, regions["hand"], deck=deck_for_match)
+        if iso:
+            labels, slot_exact = iso, iso
+        else:
             slot_els, slot_labels = await _read_hand_slots(r, f, regions["hand"], names)
             if slot_labels:
                 hand, labels, slot_exact = slot_els, slot_labels, slot_labels
@@ -1401,8 +1414,8 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                     if (all(n for n, _ in printed) and Counter(n.removesuffix("+") for n, _ in printed)
                             == Counter(resolve.card_key(n).removesuffix("+") for n, _ in labels)):
                         aligned = visible_exam_slots(view, f, printed, lesson_row=regions["hand"][:4])
-                aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4], deck=names)
-                if not aligned or not exam_observation.isolated_labels(hand, aligned, regions["hand"]):
+                aligned = aligned or visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4], deck=deck_for_match)
+                if not aligned or not exam_observation.isolated_labels(hand, aligned, regions["hand"], deck=deck_for_match):
                     prev_aligned = aligned
                     aligned = []
                     disagreed = False
@@ -1413,13 +1426,16 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                         if cand:
                             aligned = cand
                             title_els = [e for e in readings if e["box"][1] + e["box"][3] / 2 >= top + .35 * height]
-                            if exam_observation.isolated_labels(title_els, aligned, regions["hand"]):
+                            if exam_observation.isolated_labels(title_els, aligned, regions["hand"], deck=deck_for_match):
                                 hand = title_els
                                 break
                             continue
                         if prev_aligned:
                             base_cands = {n.rstrip("+") for n, _ in prev_aligned} | {f"{n.rstrip('+')}+" for n, _ in prev_aligned}
-                            seen = Counter(c for e in readings if (c := _canonical_hand_card(e["text"], candidates=base_cands)))
+                            seen = Counter(
+                                f"{c}+" if (not c.endswith("+") and deck_keys and c not in deck_keys and f"{c}+" in deck_keys) else c
+                                for e in readings if (c := _canonical_hand_card(e["text"], candidates=base_cands))
+                            )
                             prev_counts = Counter(n for n, _ in prev_aligned)
                             if (seen and Counter(n.rstrip("+") for n in seen.elements()) == Counter(n.rstrip("+") for n in prev_counts.elements())
                                     and seen != prev_counts):
@@ -1439,13 +1455,13 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
             # A dark card or 眠気 label can be invisible to the band detector;
             # recover exact slot centres from full-frame OCR before falling back to linear split.
             aligned = []
-            if not exam_observation.isolated_labels(hand, labels, regions["hand"]):
+            if not exam_observation.isolated_labels(hand, labels, regions["hand"], deck=deck_for_match):
                 with clock(r).span("ocr"):
                     raw = await asyncio.to_thread(r.service.reader, f)
                 view = View.parse({"ts": time.time(), **raw})
                 if _battle_recorder(r) is not None:
                     hud["evidence_obstructed"] = _obstructed_scene(view)
-                aligned = visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4], deck=names)
+                aligned = visible_exam_slots(view, f, labels, lesson_row=regions["hand"][:4], deck=deck_for_match)
                 if aligned:
                     labels = aligned
                     keys = {resolve.card_key(n) for n, _ in aligned}
@@ -1468,7 +1484,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                         ],
                         key=lambda item: item["box"][0],
                     )
-                    if exam_observation.isolated_labels(view_hand, labels, regions["hand"]):
+                    if exam_observation.isolated_labels(view_hand, labels, regions["hand"], deck=deck_for_match):
                         hand = view_hand
             if not aligned:
                 # A dark 眠気 label can be invisible to the band detector.
@@ -1476,7 +1492,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                     near = [i for i, (_, cx) in enumerate(labels) if abs(cx - band) < .65 * w]
                     if len(near) == 1:
                         labels[near[0]] = (labels[near[0]][0], band)
-    exact = (slot_exact or exam_observation.isolated_labels(hand, labels, regions["hand"], deck=names)
+    exact = (slot_exact or exam_observation.isolated_labels(hand, labels, regions["hand"], deck=deck_for_match)
              if labels and not selected and "hand" in regions else [])
     hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")),
                hp=None if selected else hp_val,
