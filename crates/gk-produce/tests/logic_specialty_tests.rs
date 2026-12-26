@@ -384,7 +384,7 @@ fn select_logic_mature_proxies_for_deck_avoids_finisher_saturation() {
 }
 
 #[test]
-fn should_use_heuristic_for_deck_targets_all_logic_decks() {
+fn should_use_heuristic_for_deck_targets_logic_and_sense_decks() {
     let lib = load_cards(rules_dir()).expect("load cards");
     let custom = BTreeMap::new();
 
@@ -410,7 +410,7 @@ fn should_use_heuristic_for_deck_targets_all_logic_decks() {
         &lib,
         &custom
     ));
-    assert!(!should_use_heuristic_for_deck(
+    assert!(should_use_heuristic_for_deck(
         Some("センス"),
         &imp_deck,
         &lib,

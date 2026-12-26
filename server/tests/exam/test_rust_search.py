@@ -635,16 +635,16 @@ def test_distill_policy_hybrid_plan_selection(monkeypatch, tmp_path):
     monkeypatch.setenv("GK_DISTILL_POLICY", str(fake_model))
     monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
 
-    # Timed search at budget < 0.5s: hybrid (アノマリー + センス use q_v2, ロジック uses heuristic)
+    # Timed search at budget < 0.5s: hybrid (アノマリー uses q_v2; センス and ロジック use heuristic)
     assert _rust.policy_for_plan("アノマリー", budget=0.25) == fake_model.resolve()
-    assert _rust.policy_for_plan("センス", budget=0.25) == fake_model.resolve()
     assert _rust.policy_for_plan("anomaly", budget=0.25) == fake_model.resolve()
-    assert _rust.policy_for_plan("sense", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("センス", budget=0.25) is None
+    assert _rust.policy_for_plan("sense", budget=0.25) is None
     assert _rust.policy_for_plan("ロジック", budget=0.25) is None
     assert _rust.policy_for_plan("logic", budget=0.25) is None
     assert _rust.policy_for_plan("", budget=0.25) is None
 
-    # budget >= 0.5s or budget=None (greedy / fixed max_rollouts): all 3 plans use q_v2
+    # budget >= 0.5s or budget=None (greedy / fixed max_rollouts): all 3 plans use q_v2 when prefer_heuristic=False
     for b in (0.5, 1.0, None):
         assert _rust.policy_for_plan("アノマリー", budget=b) == fake_model.resolve()
         assert _rust.policy_for_plan("センス", budget=b) == fake_model.resolve()
@@ -655,11 +655,14 @@ def test_distill_policy_hybrid_plan_selection(monkeypatch, tmp_path):
     # prefer_heuristic=True bypasses q_v2 across all budgets when GK_DISTILL_PLANS is unset
     for b in (0.25, 0.5, 1.0, None):
         assert _rust.policy_for_plan("ロジック", budget=b, prefer_heuristic=True) is None
+        assert _rust.policy_for_plan("センス", budget=b, prefer_heuristic=True) is None
 
-    # GK_DISTILL_PLANS=all enables ロジック even at budget < 0.5s or prefer_heuristic=True
+    # GK_DISTILL_PLANS=all enables ロジック and センス even at budget < 0.5s or prefer_heuristic=True
     monkeypatch.setenv("GK_DISTILL_PLANS", "all")
     assert _rust.policy_for_plan("ロジック", budget=0.25) == fake_model.resolve()
     assert _rust.policy_for_plan("ロジック", budget=1.0, prefer_heuristic=True) == fake_model.resolve()
+    assert _rust.policy_for_plan("センス", budget=0.25) == fake_model.resolve()
+    assert _rust.policy_for_plan("センス", budget=1.0, prefer_heuristic=True) == fake_model.resolve()
     assert _rust.policy_for_plan("", budget=0.25) == fake_model.resolve()
 
     # GK_DISTILL_PLANS=ロジック restricts to ロジック (and overrides prefer_heuristic=True)
@@ -684,14 +687,11 @@ def test_search_distill_policy_wiring_cache_and_determinism(monkeypatch):
     m2 = _rust.distill_model(policy_path)
     assert m1 is not None and m1 is m2
 
-    # Build a real センス state so plan_of(s) == "センス"
+    # Build a real アノマリー state so plan_of(s) == "アノマリー" (which still defaults to q_v2.npz)
     lib = load_cards()
-    deck_names = [
-        "表情の基本", "リアクションの基本", "ステージングの基本", "振る舞いの基本",
-        "アピールの基本", "ポーズの基本", "ファンサ", "軽い足取り", "魅惑の視線", "国民的アイドル",
-    ]
-    s = sim.new_state([lib[n] for n in deck_names], [3.0] * 6, 30, random.Random(0), lib=lib)
-    assert search.plan_of(s) == "センス"
+    anom_cards = [c for c in lib.values() if c.plan == "アノマリー" and not c.unique][:6]
+    s = sim.new_state(anom_cards, [3.0] * 6, 30, random.Random(0), lib=lib)
+    assert search.plan_of(s) == "アノマリー"
 
     # Default policy is deterministic and matches explicit policy_path=q_v2.npz
     st_default = search.evaluate(s.copy(), max_rollouts=64, rng=random.Random(13), workers=2)
@@ -719,9 +719,10 @@ def test_search_distill_policy_wiring_cache_and_determinism(monkeypatch):
                                    workers=1, policy_path="none") == []
 
 
-def test_logic_decks_bypass_distill_in_live_battle_search(monkeypatch):
-    """Wave 42A: All Logic (ロジック) decks (both 好印象 and やる気) bypass q_v2.npz in live battle search,
-    while センス / アノマリー and explicit GK_DISTILL_PLANS overrides still load q_v2.npz."""
+def test_logic_and_sense_decks_bypass_distill_in_live_battle_search(monkeypatch):
+    """Wave 42A + Wave 54A: Logic (ロジック: 好印象 & やる気) and Sense (センス) decks bypass
+    q_v2.npz in live battle search, while アノマリー and explicit GK_DISTILL_PLANS / policy_path
+    overrides still load q_v2.npz."""
     _needs_rust()
     monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
     monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
@@ -789,18 +790,29 @@ def test_logic_decks_bypass_distill_in_live_battle_search(monkeypatch):
         assert st_mot_forced == st_mot_explicit
     monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
 
-    # 4. センス and アノマリー retain q_v2.npz (should_use_heuristic() is False)
+    # 4. センス also bypasses q_v2.npz by default (Wave 54A: should_use_heuristic() is True),
+    #    while explicit GK_DISTILL_PLANS=センス / all and policy_path=q_v2.npz still load q_v2.npz.
     sense_deck = [
         "表情の基本", "リアクションの基本", "ステージングの基本", "振る舞いの基本",
         "アピールの基本", "ポーズの基本", "ファンサ", "軽い足取り", "魅惑の視線", "国民的アイドル",
     ]
     s_sense = sim.new_state([lib[n] for n in sense_deck], [3.0] * 6, 30, random.Random(0), lib=lib)
     assert search.plan_of(s_sense) == "センス"
-    assert _rust.state_to_exam(s_sense, seed=0).should_use_heuristic() is False
+    assert _rust.state_to_exam(s_sense, seed=0).should_use_heuristic() is True
     assert search.evaluate(s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1) == search.evaluate(
-        s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1, policy_path=policy_path
+        s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1, policy_path="none"
     )
+    assert search.playout(s_sense.copy(), rng=random.Random(23)) == search.playout(
+        s_sense.copy(), rng=random.Random(23), policy_path="none"
+    )
+    for env_val in ("センス", "all"):
+        monkeypatch.setenv("GK_DISTILL_PLANS", env_val)
+        assert search.evaluate(s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1) == search.evaluate(
+            s_sense.copy(), max_rollouts=32, rng=random.Random(19), workers=1, policy_path=policy_path
+        )
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
 
+    # 5. アノマリー retains q_v2.npz (should_use_heuristic() is False)
     anom_cards = [c for c in lib.values() if c.plan == "アノマリー" and not c.unique][:6]
     s_anom = sim.new_state(anom_cards, [3.0] * 6, 30, random.Random(0), lib=lib)
     assert search.plan_of(s_anom) == "アノマリー"

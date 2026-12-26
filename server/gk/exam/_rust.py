@@ -7,7 +7,7 @@ Controlled by environment variables:
   only as a fallback if `target/release/libgk_py.so` does not exist.
 - `GK_RUST_WORKERS=N` sets the default worker thread count for Rust search (default: 2).
 - `GK_DISTILL_POLICY=/path/to/q_v2.npz` overrides the distilled rollout policy path (`none`/`0` disables it).
-- `GK_DISTILL_PLANS=アノマリー,センス|all|none` overrides which plans use the distilled policy in timed search.
+- `GK_DISTILL_PLANS=アノマリー|all|none` overrides which plans use the distilled policy in timed search.
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ _VALID_PROFILES = frozenset(("release", "dev-release"))
 _DEFAULT_POLICY_NAME = "q_v2.npz"
 # POLICY[BATTLE-12] Switch rollout policy by time budget and plan.
 _HYBRID_BUDGET_THRESHOLD = 0.5
-_DEFAULT_HYBRID_PLANS = frozenset(("アノマリー", "センス"))
+_DEFAULT_HYBRID_PLANS = frozenset(("アノマリー",))
 _ALL_PLANS = frozenset(PLANS)
 _DISABLE_VALUES = frozenset(("none", "0", "off", "false"))
 _PLAN_ALIASES = {
@@ -254,11 +254,10 @@ def policy_for_plan(
 
     - `budget is None` (greedy rollouts / `rollout_deck` / fixed `max_rollouts`) or `budget >= 0.5`:
       uses `default_policy_path()` for all 3 plans (`アノマリー`, `センス`, `ロジック`, or `plan=None`),
-      except when `prefer_heuristic=True` (e.g. Logic `ロジック` decks classified by Rust
-      `should_use_heuristic_for_state`, where heuristic playouts match/beat `q_v2.npz` faster across
-      both `好印象` and `やる気`).
-    - `budget < 0.5` (tight timed battle search): hybrid mode (`アノマリー` + `センス` use `q_v2`,
-      `ロジック` falls back to heuristic where faster rollouts win under tight wall-clock).
+      except when `prefer_heuristic=True` (e.g. Logic `ロジック` and Sense `センス` decks classified by
+      Rust `should_use_heuristic_for_state`, where heuristic playouts match/beat `q_v2.npz` faster).
+    - `budget < 0.5` (tight timed battle search): hybrid mode (`アノマリー` uses `q_v2`; `センス` and
+      `ロジック` fall back to heuristic where tuned heuristic playouts win).
     - `GK_DISTILL_PLANS` overrides both `prefer_heuristic` and the timed-search plan set
       (`"all"`, `"none"`/`"0"`, or a comma-separated list such as `"アノマリー,センス"`).
     """

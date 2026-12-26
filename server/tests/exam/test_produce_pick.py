@@ -240,11 +240,11 @@ def test_rank_customs_compiles_variants_and_ranks_above_base():
 # ───────────────────────────── deletions ─────────────────────────────
 
 def test_rank_deletions_prefers_removing_weak_over_core():
-    cfg = _sense_produce_cfg(deck_size=20)
+    cfg = _sense_produce_cfg(deck_size=22)
     removable = ["アピールの基本", "ポーズの基本", "国民的アイドル" if "国民的アイドル" in cfg["deck"] else "ファンサ"]
     removable = [c for c in removable if c in cfg["deck"]]
 
-    ranked = produce_pick.rank_deletions(cfg, removable, allow_skip=True, deals=32)
+    ranked = produce_pick.rank_deletions(cfg, removable, allow_skip=True, deals=64)
     assert len(ranked) == len(removable) + 1
     assert [r.delta_vs_base for r in ranked] == sorted((r.delta_vs_base for r in ranked), reverse=True)
 

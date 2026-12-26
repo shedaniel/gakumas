@@ -1371,9 +1371,10 @@ pub fn infer_logic_specialty_for_stage(
     }
 }
 
-/// Return `true` when `plan` is Logic (`ロジック`, covering both `好印象` and `やる気` plus `Mixed`),
-/// where `gk_exam::weights_for` (schedule- and finisher-aware heuristic playout) outperforms `q_v2.npz`
-/// (Wave 18D + Wave 41A 50-run CRN evidence) while leaving Sense and Anomaly on `q_v2.npz`.
+/// Return `true` when `plan` is Logic (`ロジック`, covering both `好印象` and `やる気` plus `Mixed`)
+/// or Sense (`センス`), where `gk_exam::weights_for` (schedule- and finisher-aware Logic heuristic /
+/// Wave 51B SPSA-tuned `PlanWeights::sense()`) outperforms `q_v2.npz` (Wave 18D + Wave 41A + Wave 51B
+/// 50-run CRN evidence) while leaving Anomaly on `q_v2.npz`.
 // POLICY[PICK-03] See docs/decision-policy.md.
 pub fn should_use_heuristic_for_deck(
     plan: Option<&str>,
@@ -1381,7 +1382,7 @@ pub fn should_use_heuristic_for_deck(
     _cards: &BTreeMap<String, Card>,
     _custom_cards: &BTreeMap<String, Card>,
 ) -> bool {
-    plan == Some("ロジック")
+    matches!(plan, Some("ロジック" | "センス"))
 }
 
 /// Count specialty-matched finisher cards (`%好印象` for Impression, `%元気`/`%やる気` for Motivation)

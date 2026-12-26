@@ -534,13 +534,14 @@ pub fn infer_logic_specialty_for_state(s: &State) -> LogicSpecialty {
     classify_logic_specialty_signals(imp_signal, mot_signal)
 }
 
-/// Return `true` when `s` is a Logic (`ロジック`) battle (both `好印象` and `やる気`, plus `Mixed`),
-/// where `weights_for(s)` (schedule- and finisher-aware heuristic playout) matches or outperforms
-/// `q_v2.npz` (Wave 18D/37A on `好印象` and Wave 41A 50-run CRN on `やる気`) while avoiding neural
-/// inference overhead.
-// POLICY[BATTLE-12] Bypass distilled policy for all Logic decks in live battle search.
+/// Return `true` when `s` is a Logic (`ロジック`) or Sense (`センス`) battle, where
+/// `weights_for(s)` (schedule- and finisher-aware heuristic playout for Logic; Wave 51B
+/// SPSA-tuned `PlanWeights::sense()` for Sense) matches or outperforms `q_v2.npz`
+/// (Wave 18D/37A on Logic `好印象`, Wave 41A 50-run CRN on Logic `やる気`, and Wave 51B
+/// 50-run CRN on Sense) while avoiding neural inference overhead.
+// POLICY[BATTLE-12] Bypass distilled policy for Logic and Sense decks in live battle search.
 pub fn should_use_heuristic_for_state(s: &State) -> bool {
-    plan_of(s) == "ロジック"
+    matches!(plan_of(s), "ロジック" | "センス")
 }
 
 /// Deck- and schedule-derived mechanic profile computed once per battle/search in `weights_for`.
@@ -9373,7 +9374,7 @@ mod intra_turn_unit_tests {
     }
 
     #[test]
-    fn should_use_heuristic_for_state_targets_all_logic_decks() {
+    fn should_use_heuristic_for_state_targets_logic_and_sense_decks() {
         let cards = load_cards(&rules_dir()).expect("load cards");
         let mut rng = Rng::seed_from_u64(42);
 
@@ -9456,7 +9457,7 @@ mod intra_turn_unit_tests {
         );
         assert!(should_use_heuristic_for_state(&starmine_state));
 
-        // Sense deck -> false
+        // Sense deck -> true (Wave 54A)
         let sense_state = mk(
             &[
                 "表情の基本",
@@ -9468,7 +9469,7 @@ mod intra_turn_unit_tests {
             &mut rng,
         );
         assert_eq!(plan_of(&sense_state), "センス");
-        assert!(!should_use_heuristic_for_state(&sense_state));
+        assert!(should_use_heuristic_for_state(&sense_state));
 
         // Anomaly deck -> false
         let anomaly_cards: Vec<Card> = cards

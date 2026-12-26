@@ -202,7 +202,16 @@ fn eval_drink_loadouts(
 
     let deals = opts.deals.max(1);
     let workers = opts.workers.max(1);
-    let model = state.model;
+    let model = if crate::pick::should_use_heuristic_for_deck(
+        Some(state.info.plan.as_str()),
+        &norm.deck,
+        &state.env.cards,
+        &norm.custom_cards,
+    ) {
+        None
+    } else {
+        state.model
+    };
     let cache = memo::active();
     let (compiled, deck_ids) = memo::prepare(
         cache.as_deref(),

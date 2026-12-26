@@ -99,18 +99,9 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     );
 
     if let Some(m) = model.as_ref() {
+        // POLICY[PICK-03] (Wave 54A): Sense routes to Pure Heuristic, so Some(m) matches None bit-for-bit.
         let w8_m = terminal::evaluate_with_model(&env, serde_json::from_value(w8_request(4)).unwrap(), Some(m)).unwrap();
-        assert_report_sig(
-            "W8 model",
-            &w8_m,
-            1,
-            &[
-                (1, &[10707, 9995], 0, 4666916136758018048),
-                (3, &[8843, 10897], 0, 4666651704211537920),
-                (2, &[4547, 4614], 0, 4661758327712120832),
-                (0, &[4105, 4205], 0, 4661290485514502144),
-            ],
-        );
+        assert_reports_bit_exact("W8 model == none (POLICY[PICK-03])", &w8_m, &w8_none);
 
         let w13_m = terminal::evaluate_with_model(
             &env,
@@ -118,44 +109,15 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
             Some(m),
         )
         .unwrap();
-        assert_report_sig(
-            "W13 model",
-            &w13_m,
-            0,
-            &[
-                (0, &[11304, 10461], 0, 4667208331973099520),
-                (3, &[10714, 10300], 0, 4667001898664984576),
-                (2, &[10695, 10058], 0, 4666930155531272192),
-                (1, &[10714, 10004], 0, 4666920534804529152),
-                (5, &[10647, 9957], 0, 4666889198723137536),
-                (4, &[10773, 9710], 0, 4666855938496397312),
-            ],
-        );
+        assert_reports_bit_exact("W13 model == none (POLICY[PICK-03])", &w13_m, &w13_none);
 
         let w17_m =
             terminal::evaluate_with_model(&env, serde_json::from_value(w17_visit_request(4)).unwrap(), Some(m)).unwrap();
-        assert_report_sig(
-            "W17 model",
-            &w17_m,
-            0,
-            &[
-                (0, &[11014, 11005], 0, 4667278150961463296),
-                (1, &[10834, 10793], 0, 4667170398821941248),
-            ],
-        );
+        assert_reports_bit_exact("W17 model == none (POLICY[PICK-03])", &w17_m, &w17_none);
 
         let w17g_m =
             terminal::evaluate_with_model(&env, serde_json::from_value(w17_greedy_request(4)).unwrap(), Some(m)).unwrap();
-        assert_report_sig(
-            "W17_GREEDY model",
-            &w17g_m,
-            1,
-            &[
-                (1, &[11189, 11197], 0, 4667379031153311744),
-                (2, &[10737, 11185], 0, 4667251487804489728),
-                (0, &[10742, 10730], 0, 4667127792746364928),
-            ],
-        );
+        assert_reports_bit_exact("W17_GREEDY model == none (POLICY[PICK-03])", &w17g_m, &w17g_none);
     }
 }
 
@@ -203,6 +165,7 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         vec![0, 0, 4589199961266728298]
     );
     if let Some(m) = model.as_ref() {
+        // POLICY[PICK-03] (Wave 54A): Sense routes to Pure Heuristic, matching None bit-for-bit.
         let dr_m = drink_reserve(
             &dr_spec,
             &env.cards,
@@ -214,11 +177,11 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         .unwrap();
         assert_eq!(
             dr_m.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            vec![4598485097603795512, 4598485097603795512, 4608190534374526291]
+            dr_none.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
         assert_eq!(
             dr_m.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            vec![0, 0, 4603652785795879776]
+            dr_none.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
     }
 
@@ -226,8 +189,9 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
     let expected = [
         (
             "センス",
+            // POLICY[PICK-03] (Wave 54A) routes all Sense decks to Pure Heuristic (same as None).
             (8952, (12726, 3), (31034, 6), [1239, 699, 1476], 24usize),
-            (7647, (12668, 3), (5966, 6), [1280, 497, 1197], 25usize),
+            (8952, (12726, 3), (31034, 6), [1239, 699, 1476], 24usize),
         ),
         (
             "ロジック",

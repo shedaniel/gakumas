@@ -229,23 +229,14 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
     );
 
     if let Some(m) = model.as_ref() {
+        // POLICY[PICK-03] (Wave 54A): Sense routes to Pure Heuristic, so Some(m) matches None bit-for-bit.
         let w8_m4 = terminal::evaluate_with_model(
             &env,
             serde_json::from_value(w8_request(4)).unwrap(),
             Some(m),
         )
         .unwrap();
-        assert_report_sig(
-            "W8 model",
-            &w8_m4,
-            1,
-            &[
-                (1, &[10707, 9995], 0, 4666916136758018048),
-                (3, &[8843, 10897], 0, 4666651704211537920),
-                (2, &[4547, 4614], 0, 4661758327712120832),
-                (0, &[4105, 4205], 0, 4661290485514502144),
-            ],
-        );
+        assert_reports_bit_exact("W8 model == none (POLICY[PICK-03])", &w8_m4, &w8_4);
 
         let w13_m4 = terminal::evaluate_with_model(
             &env,
@@ -253,19 +244,7 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
             Some(m),
         )
         .unwrap();
-        assert_report_sig(
-            "W13 model",
-            &w13_m4,
-            0,
-            &[
-                (0, &[11304, 10461], 0, 4667208331973099520),
-                (3, &[10714, 10300], 0, 4667001898664984576),
-                (2, &[10695, 10058], 0, 4666930155531272192),
-                (1, &[10714, 10004], 0, 4666920534804529152),
-                (5, &[10647, 9957], 0, 4666889198723137536),
-                (4, &[10773, 9710], 0, 4666855938496397312),
-            ],
-        );
+        assert_reports_bit_exact("W13 model == none (POLICY[PICK-03])", &w13_m4, &w13_4);
 
         let w17_m1 = terminal::evaluate_with_model(
             &env,
@@ -280,15 +259,7 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
         )
         .unwrap();
         assert_reports_bit_exact("W17 model lossless 1w vs 4w", &w17_m1, &w17_m4);
-        assert_report_sig(
-            "W17 model",
-            &w17_m4,
-            0,
-            &[
-                (0, &[11014, 11005], 0, 4667278150961463296),
-                (1, &[10834, 10793], 0, 4667170398821941248),
-            ],
-        );
+        assert_reports_bit_exact("W17 model == none (POLICY[PICK-03])", &w17_m4, &w17_4);
 
         let w17g_m4 = terminal::evaluate_with_model(
             &env,
@@ -296,16 +267,7 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
             Some(m),
         )
         .unwrap();
-        assert_report_sig(
-            "W17_GREEDY model",
-            &w17g_m4,
-            1,
-            &[
-                (1, &[11189, 11197], 0, 4667379031153311744),
-                (2, &[10737, 11185], 0, 4667251487804489728),
-                (0, &[10742, 10730], 0, 4667127792746364928),
-            ],
-        );
+        assert_reports_bit_exact("W17_GREEDY model == none (POLICY[PICK-03])", &w17g_m4, &w17g_4);
     }
 }
 
