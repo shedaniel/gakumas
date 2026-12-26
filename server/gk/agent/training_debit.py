@@ -319,7 +319,7 @@ def receipt_lines(view):
         elif not fee_cands:
             pill_cands = [
                 e for e in view.elements
-                if e.kind == "button" and e.state == "primary"
+                if e.kind == "button" and e.state in ("primary", "secondary")
                 and prompt_el.centre[1] < e.centre[1] < after_el.centre[1]
             ]
             if len(pill_cands) == 1:
@@ -417,7 +417,7 @@ def receipt_lines(view):
             )
             edits[id(first)] = [replace(first, kind="text", text=target, box=trimmed_box)]
             continue
-        if (stripped := training.strip_leading_stat_icon(joined)) != joined:
+        if (stripped := training.strip_inline_stat_icons(joined)) != joined:
             target = (
                 stripped
                 if stripped in effects
@@ -465,7 +465,7 @@ def receipt_lines(view):
                 continue
         prev = first
         best_match: tuple[int, str] | None = None
-        joined_clean = training.strip_leading_stat_icon(
+        joined_clean = training.strip_inline_stat_icons(
             ocr_norm.strip_icon_glyphs(joined, strip_p=False)
         )
         for j, nxt in enumerate(fragments[i+1:i+6], i+1):
@@ -480,7 +480,7 @@ def receipt_lines(view):
             if nr == pr + 1 and row_span[nr][0] - row_span[pr][0] > 1.8 * max(row_span[pr][1], row_span[nr][1]):
                 break
             joined += nxt_norm
-            joined_clean += training.strip_leading_stat_icon(
+            joined_clean += training.strip_inline_stat_icons(
                 ocr_norm.strip_icon_glyphs(nxt_norm, strip_p=False)
             )
             target = (
@@ -662,7 +662,7 @@ def verify(view, state, option, frame):
         return None
     from_el, to_el, row_top, row_cy = row
     if (execute.kind != "button" or execute.state != "primary"
-            or not ((effect.kind == "button" and effect.state == "primary")
+            or not ((effect.kind == "button" and effect.state in ("primary", "secondary"))
                     or (effect.kind == "text" and not effect.state))
             or not header.centre[1] < prompt.centre[1] < effect.centre[1] < title.centre[1]
             < row_cy < execute.centre[1]):

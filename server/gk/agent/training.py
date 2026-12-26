@@ -720,6 +720,14 @@ def strip_leading_stat_icon(text: str) -> str:
     return s
 
 
+def strip_inline_stat_icons(text: str) -> str:
+    """Strip a single merged stat/card-type icon glyph at the start of `text` or after `、`."""
+    s = norm(text)
+    if "、" not in s:
+        return strip_leading_stat_icon(s)
+    return "、".join(strip_leading_stat_icon(part) if part else "" for part in s.split("、"))
+
+
 def is_preview_text_icon(el: El) -> bool:
     """True when perception emitted an unstyled `icon` carrying real effect text."""
     return el.kind == "icon" and not el.state and bool(_PREVIEW_TEXT_RE.search(norm(el.text)))
@@ -744,7 +752,7 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     observed = ["".join(norm(e.text) for e in row) for row in groups]
     observed_clean = [
         "".join(
-            strip_leading_stat_icon(ocr_norm.strip_icon_glyphs(norm(e.text), strip_p=False))
+            strip_inline_stat_icons(ocr_norm.strip_icon_glyphs(norm(e.text), strip_p=False))
             for e in row
         )
         for row in groups
@@ -758,7 +766,7 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
         icon_stripped = ocr_norm.strip_icon_glyphs(cleaned, strip_p=False)
         if icon_stripped != cleaned and effect_matches(icon_stripped, target):
             return True
-        stripped = strip_leading_stat_icon(icon_stripped)
+        stripped = strip_inline_stat_icons(icon_stripped)
         return stripped != icon_stripped and effect_matches(stripped, target)
 
     def _line_matches(raw_line: str, clean_line: str, target: str) -> bool:
