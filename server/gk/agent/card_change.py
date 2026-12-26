@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from gk.agent import slot20
+from gk.agent import ocr_norm, slot20
 from gk.agent.scene import norm
 from gk.exam import produce_pick, resolve, rulelang
 
@@ -12,6 +12,57 @@ _PASSIVE_SELECT_DESC_RE = re.compile(
     r"(?:[0-9０-９一二三四五]?枚|まで)?選択(?:時|して(?!くだ)|て獲得|し(?!てくだ)|肢を追加)"
 )
 _CHANGE_BLOCKED_WORDS = ("選択", "決定", "キャンセル", "受け取", "交換", "購入", "捨てる", "ますか")
+_FOLDED_CARD_CACHE: tuple[int, dict[str, set[str]]] | None = None
+
+
+def _folded_card_index() -> dict[str, set[str]]:
+    """Map `ocr_norm.fold_jp_ocr(key)` → set of canonical card names, cached per `card_db` object."""
+    global _FOLDED_CARD_CACHE
+    db = rulelang.card_db()
+    if _FOLDED_CARD_CACHE is not None and _FOLDED_CARD_CACHE[0] == id(db):
+        return _FOLDED_CARD_CACHE[1]
+    index: dict[str, set[str]] = {}
+    for key, entry in db.items():
+        canon = str(entry.get("alias_of") or key)
+        folded = ocr_norm.fold_jp_ocr(key)
+        if folded:
+            index.setdefault(folded, set()).add(canon)
+    _FOLDED_CARD_CACHE = (id(db), index)
+    return index
+
+
+def _canonical_card(text: str) -> str | None:
+    """Resolve a card name via exact/width-folded rule-DB lookup, falling back to a unique
+    `ocr_norm.fold_jp_ocr` match (e.g. `願いのカ` → `願いの力`). Fail-closed on ambiguity."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    if exact := resolve.rules_canonical("card", cleaned):
+        return exact
+    if "++" in cleaned:
+        return None
+    folded = ocr_norm.fold_jp_ocr(cleaned)
+    if not folded:
+        return None
+    matches = _folded_card_index().get(folded)
+    if matches and len(matches) == 1:
+        return next(iter(matches))
+    return None
+
+
+def _strip_old_prefix(prefix: str, old_variants: tuple[str, ...]) -> str:
+    """Strip `<old>(」)?[がを]` from a change announcement prefix, allowing JP OCR lookalikes."""
+    for particle in ("が", "を"):
+        for variant in old_variants:
+            for old_cand in (variant, f"{variant}」"):
+                if prefix.startswith(old_cand + particle):
+                    return prefix[len(old_cand + particle):]
+    folded_variants = {ocr_norm.fold_jp_ocr(v) for v in old_variants}
+    for sep in re.finditer(r"[をが]", prefix):
+        head = prefix[:sep.start()].strip("「」")
+        if head and "++" not in head and ocr_norm.fold_jp_ocr(head) in folded_variants:
+            return prefix[sep.end():]
+    return prefix
 
 
 def _preview_matches_old(state, old: str, candidate: str) -> bool:
@@ -154,21 +205,9 @@ def receipt(state, view):
         if not m:
             continue
         lines.append(el)
-        prefix = m[1].lstrip("「")
-        for particle in ("が", "を"):
-            for variant in old_variants:
-                for old_cand in (variant, f"{variant}」"):
-                    if prefix.startswith(old_cand + particle):
-                        prefix = prefix[len(old_cand + particle):]
-                        break
-                else:
-                    continue
-                break
-            else:
-                continue
-            break
+        prefix = _strip_old_prefix(m[1].lstrip("「"), old_variants)
         if prefix:
-            name = resolve.rules_canonical("card", prefix.strip("「」"))
+            name = _canonical_card(prefix.strip("「」"))
             if not name:
                 return None
             replacement.add(name)
@@ -176,7 +215,7 @@ def receipt(state, view):
     if len(lines) != 1 or lines[0].state in ("dim", "disabled"):
         return None
     for e in view.elements:
-        if e.kind in ("text", "button") and (name := resolve.rules_canonical("card", e.text)) and name not in old_variants:
+        if e.kind in ("text", "button") and (name := _canonical_card(e.text)) and name not in old_variants:
             replacement.add(name)
     if len(replacement) != 1:
         return None
@@ -272,8 +311,8 @@ def passive_receipt(state, view):
             continue
         body = m[1]
         for sep in re.finditer(r"[をが]", body):
-            old = resolve.rules_canonical("card", body[:sep.start()].strip("「」"))
-            new = resolve.rules_canonical("card", body[sep.end():].strip("「」"))
+            old = _canonical_card(body[:sep.start()].strip("「」"))
+            new = _canonical_card(body[sep.end():].strip("「」"))
             if old and new:
                 matched = (old, new, tap_el)
                 break
@@ -292,7 +331,7 @@ def passive_receipt(state, view):
         e.kind in ("text", "button")
         and tile.centre[1] < e.centre[1] < tap_el.centre[1]
         and abs(e.centre[0] - tile.centre[0]) <= max(tile.box[2], 0.15)
-        and resolve.rules_canonical("card", e.text) == new
+        and _canonical_card(e.text) == new
         for e in view.elements
     )
     if not has_card_label:

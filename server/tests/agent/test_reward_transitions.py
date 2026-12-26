@@ -4997,3 +4997,220 @@ def test_w14_post_lesson_text_banner_pdrink_reveal_traditional_kanji_run16_step1
     assert "reached max_steps=1" in out
     assert [t[0] for t in r.taps] == ["スタミナ爆発ドリンク"]
 
+
+def test_w15_card_change_receipt_kanji_katakana_lookalike_run16_step54(tmp_path, monkeypatch):
+    """Wave 57I: Run #16 W15 step 54 (`演出計画を願いのカにチェンジしました`, `力` -> katakana `カ`)
+    must advance safely and record canonical `願いの力` on both live-in-session (`receipt`) and
+    post-restore (`passive_receipt`) paths, while staying strictly fail-closed on mismatches/ambiguity."""
+    from gk.agent import card_change
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.exam import rulelang
+
+    def _run16_w15_change_view(
+        *,
+        bubble: str = "演出計画を願いのカにチェンジしました",
+        card_label: str = "願いの力",
+        ts: float = 1798321431.3894563,
+        extra: tuple = (),
+    ) -> p.View:
+        return p.View(
+            [
+                _el("button", "授業", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基准 950", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("text", "45/45", (0.4574, 0.0521, 0.1407, 0.026)),
+                _el("text", "410", (0.5074, 0.0823, 0.1037, 0.0323)),
+                _el("text", card_label, (0.4241, 0.6188, 0.15, 0.0312)),
+                _el("text", "あさり先生", (0.0759, 0.7104, 0.1815, 0.0281)),
+                _el("text", bubble, (0.163, 0.7604, 0.6741, 0.024)),
+                _el("tile", "", (0.3407, 0.4177, 0.3204, 0.2031), tile_class="card"),
+                *extra,
+            ],
+            ts=ts,
+        )
+
+    guard = ProduceGuard()
+    base_deck = ["始まりの合図", "ステップの基本", "演出計画", "存在感+"]
+
+    # 1. Live-in-session path (`pending_change` set from `confirm_change` of `演出計画`).
+    v = _run16_w15_change_view()
+    st_live = p.ProduceState(
+        run_id="run16-w15-change-live",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=15,
+        stamina=45,
+        max_stamina=45,
+        p_points=410,
+        deck=list(base_deck),
+    )
+    card_change.remember(st_live, p.View([], ts=v.ts - 3.0), {"action": "confirm_change", "change": "演出計画"})
+    rep_live = p.scout_scene(v, st_live, guard=guard)
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["にチェンジ"],
+        "outgoing": "演出計画",
+        "replacement": "願いの力",
+        "deck_count": len(base_deck),
+    }
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "演出計画を願いのカにチェンジしました"
+    assert rep_live["planned_tap"]["reason"] == "advance verified card replacement"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+    assert st_live.pending_change is None
+    assert "演出計画" not in st_live.deck
+    assert "願いの力" in st_live.deck
+    assert "願いのカ" not in st_live.deck
+    assert len(st_live.deck) == len(base_deck)
+
+    # 2. Post-restore / passive path (`pending_change is None`), plus repeat-frame dedupe guard.
+    st_passive = p.ProduceState(
+        run_id="run16-w15-change-passive",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=15,
+        stamina=45,
+        max_stamina=45,
+        p_points=410,
+        deck=list(base_deck),
+    )
+    rep_passive = p.scout_scene(v, st_passive, guard=guard)
+    assert rep_passive["screen"] == "popup_reward"
+    assert rep_passive["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["にチェンジ"],
+        "outgoing": "演出計画",
+        "replacement": "願いの力",
+        "deck_count": len(base_deck),
+    }
+    assert rep_passive["planned_tap"] is not None
+    assert rep_passive["planned_tap"]["label"] == "演出計画を願いのカにチェンジしました"
+    assert rep_passive["planned_tap"]["reason"] == "advance verified card replacement"
+    assert guard.check_tap(v, rep_passive["planned_tap"]["label"], rep_passive["planned_tap"]["reason"])["decision"] == "allow"
+    assert "演出計画" not in st_passive.deck
+    assert "願いの力" in st_passive.deck
+    assert "願いのカ" not in st_passive.deck
+    rep_repeat = p.scout_scene(_run16_w15_change_view(ts=v.ts + 1.0), st_passive, guard=guard)
+    assert rep_repeat["recommendation"] == {"action": "wait_reward_transition", "cues": ["にチェンジ"]}
+    assert rep_repeat["planned_tap"] is None
+    assert st_passive.deck.count("願いの力") == 1
+
+    # 3. Outgoing OCR lookalike (`願いのカを演出計画にチェンジしました`) & card-label lookalike (`願いのカ`).
+    v_out = _run16_w15_change_view(bubble="願いのカを演出計画にチェンジしました", card_label="演出計画")
+    st_out_live = p.ProduceState("out-live", plan="センス", week=15, deck=["始まりの合図", "願いの力"])
+    card_change.remember(st_out_live, p.View([], ts=v_out.ts - 2.0), {"action": "confirm_change", "change": "願いの力"})
+    got_out_live = card_change.receipt(st_out_live, v_out)
+    assert got_out_live is not None and got_out_live[1]["outgoing"] == "願いの力" and got_out_live[1]["replacement"] == "演出計画"
+    assert st_out_live.deck == ["始まりの合図", "演出計画"]
+
+    st_out_passive = p.ProduceState("out-passive", plan="センス", week=15, deck=["始まりの合図", "願いの力"])
+    got_out_passive = card_change.passive_receipt(st_out_passive, v_out)
+    assert got_out_passive is not None and got_out_passive[1]["outgoing"] == "願いの力" and got_out_passive[1]["replacement"] == "演出計画"
+    assert st_out_passive.deck == ["始まりの合図", "演出計画"]
+
+    v_lbl = _run16_w15_change_view(bubble="演出計画を願いの力にチェンジしました", card_label="願いのカ")
+    st_lbl = p.ProduceState("lbl-passive", plan="センス", week=15, deck=list(base_deck))
+    got_lbl = card_change.passive_receipt(st_lbl, v_lbl)
+    assert got_lbl is not None and got_lbl[1]["replacement"] == "願いの力"
+    assert "願いの力" in st_lbl.deck and "願いのカ" not in st_lbl.deck
+
+    # 4. Fail-closed negatives:
+    # 4a. Unrecognized incoming card name must block `receipt` (-> `wait_change`) and `passive_receipt`.
+    v_unknown = _run16_w15_change_view(bubble="演出計画を謎のカードにチェンジしました", card_label="願いの力")
+    st_unk_live = p.ProduceState("unk-live", plan="センス", week=15, deck=list(base_deck))
+    card_change.remember(st_unk_live, p.View([], ts=v.ts - 2.0), {"action": "confirm_change", "change": "演出計画"})
+    rep_unk_live = p.scout_scene(v_unknown, st_unk_live, guard=guard)
+    assert rep_unk_live["recommendation"] == {"action": "wait_change", "reason": "change receipt incomplete"}
+    assert rep_unk_live["planned_tap"] is None
+    assert st_unk_live.deck == base_deck
+    st_unk_passive = p.ProduceState("unk-passive", plan="センス", week=15, deck=list(base_deck))
+    assert card_change.passive_receipt(st_unk_passive, v_unknown) is None
+    assert st_unk_passive.deck == base_deck
+
+    # 4b. Mismatched card tile label vs announcement must fail closed on both paths.
+    v_mismatch = _run16_w15_change_view(bubble="演出計画を願いのカにチェンジしました", card_label="スポットライト")
+    st_mis_live = p.ProduceState("mis-live", plan="センス", week=15, deck=list(base_deck))
+    card_change.remember(st_mis_live, p.View([], ts=v.ts - 2.0), {"action": "confirm_change", "change": "演出計画"})
+    assert card_change.receipt(st_mis_live, v_mismatch) is None
+    assert st_mis_live.deck == base_deck
+    st_mis_passive = p.ProduceState("mis-passive", plan="センス", week=15, deck=list(base_deck))
+    assert card_change.passive_receipt(st_mis_passive, v_mismatch) is None
+    assert st_mis_passive.deck == base_deck
+
+    # 4c. Garbled double-plus (`願いのカ++`) must NOT silently collapse to `願いの力+`.
+    assert card_change._canonical_card("願いのカ++") is None
+    v_dbl = _run16_w15_change_view(bubble="演出計画を願いのカ++にチェンジしました", card_label="願いの力+")
+    st_dbl = p.ProduceState("dbl-live", plan="センス", week=15, deck=list(base_deck))
+    card_change.remember(st_dbl, p.View([], ts=v.ts - 2.0), {"action": "confirm_change", "change": "演出計画"})
+    assert card_change.receipt(st_dbl, v_dbl) is None
+    assert card_change.passive_receipt(p.ProduceState("dbl-p", plan="センス", week=15, deck=list(base_deck)), v_dbl) is None
+
+    # 4d. Wrong outgoing card in live receipt must fail closed.
+    v_wrong_out = _run16_w15_change_view(bubble="存在感+を願いのカにチェンジしました", card_label="願いの力")
+    st_wout = p.ProduceState("wout", plan="センス", week=15, deck=list(base_deck))
+    card_change.remember(st_wout, p.View([], ts=v.ts - 2.0), {"action": "confirm_change", "change": "演出計画"})
+    assert card_change.receipt(st_wout, v_wrong_out) is None
+    assert st_wout.deck == base_deck
+
+    # 4e. Danger dialog and blocked control text must fail closed.
+    v_danger = _run16_w15_change_view(extra=(_el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),))
+    assert card_change.passive_receipt(p.ProduceState("dng", plan="センス", week=15, deck=list(base_deck)), v_danger) is None
+    v_blocked = _run16_w15_change_view(extra=(_el("button", "選択", (0.35, 0.88, 0.30, 0.06), "secondary"),))
+    assert card_change.passive_receipt(p.ProduceState("blk", plan="センス", week=15, deck=list(base_deck)), v_blocked) is None
+
+    # 4f. Ambiguous `fold_jp_ocr` collision in card_db must fail closed (`_canonical_card` returns None).
+    fake_db_ambig = {"仮名力": {"plan": "センス"}, "仮名カ": {"plan": "センス"}}
+    with monkeypatch.context() as mp:
+        mp.setattr(rulelang, "card_db", lambda: fake_db_ambig)
+        # Neither exact key matches `仮名力` vs `仮名カ` when queried via a folded variant `仮名ガ`.
+        assert card_change._canonical_card("仮名ガ") is None
+
+    # 5. Self-contained `resume_campaign` replay onto parked Run #16 W15 step 54.
+    syn_root = tmp_path / "run16_w15_change_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261226-214031-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=15,
+        stamina=45,
+        max_stamina=45,
+        p_points=410,
+        stats={"vo": 846, "da": 1223, "vi": 1525},
+        deck=list(base_deck),
+        drinks=["初星ホエイプロテイン", "スタミナ爆発ドリンク"],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1798318831.0,
+        updated_at=1798321432.0,
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [_run16_w15_change_view(ts=1798321435.0)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["演出計画を願いのカにチェンジしました"]
+    resumed_files = sorted(p for p in syn_runs.glob("*.json") if p.stem != syn_id)
+    assert resumed_files
+    resumed_state = json.loads(resumed_files[-1].read_text(encoding="utf-8"))
+    assert "演出計画" not in resumed_state["deck"]
+    assert "願いの力" in resumed_state["deck"]
+    assert "願いのカ" not in resumed_state["deck"]
+
