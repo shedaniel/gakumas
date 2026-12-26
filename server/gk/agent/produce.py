@@ -7383,8 +7383,15 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
         or cp.confirm_el is None
         or cp.confirm_el.state != "dim"
         or cp.candidates
-        or any(e.tile_class == "card" for e in v.all("tile"))
+        or any(
+            any(word in _clean(e.text) for word in ("選んでください", "Pドリンク所持上限", "保持しておく", "残す"))
+            for e in v.elements
+        )
     ):
+        return None
+    card_tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+    body_tiles = [e for e in v.all("tile") if e.centre[1] < cp.confirm_el.box[1]]
+    if len(card_tiles) > 1 or len(body_tiles) > 1:
         return None
     from gk.agent import supply
 
@@ -7398,6 +7405,18 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
     if len(titles) != 1:
         return None
     title, name = titles[0]
+    # The centered P-drink bottle artwork directly above the reveal banner is occasionally
+    # emitted by the tile detector as a single unnamed `tile` (`class="card"` or `"drink"`).
+    # Allow at most one such unnamed tile strictly above and aligned with the drink banner and
+    # dimmed `受け取る` button; reject any named, multi-tile, or off-center card/drink tile.
+    for tile in (*card_tiles, *body_tiles):
+        if (
+            _clean(tile.text)
+            or tile.box[1] + tile.box[3] > title.box[1] + 0.02
+            or abs(tile.centre[0] - title.centre[0]) > max(title.box[2] * 0.5, tile.box[2])
+            or abs(tile.centre[0] - cp.confirm_el.centre[0]) > cp.confirm_el.box[2] * 0.5
+        ):
+            return None
     effect = rulelang.drink_db()[name].get("source_text", [])
     exact_primary_banner = (
         title.kind == "button"
