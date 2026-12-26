@@ -265,14 +265,17 @@ pub(crate) fn verified(
         ("button", "キャンセル"),
         ("button", "実行する"),
     ];
+    let total_picks: usize = quote.next.iter().sum();
+    let total_picks_text = total_picks.to_string();
     let mut fields = required.map(|_| None);
     let mut option_buttons = Vec::new();
     let mut nums = Vec::new();
     let mut effects = Vec::new();
     let mut inline_effect_buttons = Vec::new();
     let mut preview_icons = Vec::new();
+    let mut tile_custom_count_icon = None;
     let mut drink_tiles = Vec::new();
-    let mut currency = None;
+    let mut p_glyphs = Vec::new();
     let mut projection = None;
     let mut projection_has_p = false;
     let mut glyph = None;
@@ -331,7 +334,7 @@ pub(crate) fn verified(
                 projection = Some(item);
             }
             ("tile", _) if item.tile_class == "drink" => drink_tiles.push(item),
-            ("text" | "button", "P") if currency.is_none() => currency = Some(item),
+            ("text" | "button", "P") if p_glyphs.len() < 2 => p_glyphs.push(item),
             ("text", "重複不可") if unique.is_none() => unique = Some(item),
             ("text", "レッスン中1回") if once.is_none() => once = Some(item),
             ("text", "M") if focus_icon.is_none() => focus_icon = Some(item),
@@ -357,6 +360,13 @@ pub(crate) fn verified(
                     return false;
                 };
                 nums.push((item, n));
+            }
+            ("icon", s)
+                if item.state.is_empty()
+                    && s == total_picks_text
+                    && tile_custom_count_icon.is_none() =>
+            {
+                tile_custom_count_icon = Some(item);
             }
             ("icon", s)
                 if !s.chars().any(|c| {
@@ -636,6 +646,30 @@ pub(crate) fn verified(
             && (-0.02..=0.02).contains(&gap);
         (by.min(ay), (before.centre()[1] + after.centre()[1]) / 2.0, ok)
     };
+    // Partition `"P"` currency glyphs into at most one top-HUD glyph above `header`
+    // and at most one fee-row glyph (`kind == "text"`, no state) inside the option pill
+    // band `(payment.cy..result.cy)`. Any other or duplicate `"P"` rejects.
+    let mut currency: Option<&SceneItem> = None;
+    let mut fee_currency: Option<&SceneItem> = None;
+    for p in p_glyphs {
+        let [_, py, _, ph] = p.box_or_default();
+        let pcy = p.centre()[1];
+        if py + ph < header_top {
+            if currency.replace(p).is_some() {
+                return false;
+            }
+        } else if p.kind == "text"
+            && p.state.is_empty()
+            && pcy > payment.centre()[1]
+            && pcy < result.centre()[1]
+        {
+            if fee_currency.replace(p).is_some() {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
     let ordered_bot = [
         fee.centre()[1],
         result.centre()[1],
@@ -675,6 +709,16 @@ pub(crate) fn verified(
                     && w < 0.10
                     && h < 0.08
             }
+        })
+        && fee_currency.is_none_or(|p| {
+            let [px, _, pw, ph] = p.box_or_default();
+            let gap = fee.box_or_default()[0] - (px + pw);
+            aligned(fee, p)
+                && p.centre()[0] < fee.centre()[0]
+                && (0.0..=0.10).contains(&gap)
+                && (f64::from(opt_x0)..=f64::from(opt_x1)).contains(&p.centre()[0])
+                && pw < 0.10
+                && ph < 0.08
         })
         && cancel.centre()[0] < confirm.centre()[0]
         && aligned(confirm, cancel)
@@ -749,6 +793,18 @@ pub(crate) fn verified(
                 })
                 .count()
                 != 1
+        {
+            return false;
+        }
+    }
+    if let Some(icon) = tile_custom_count_icon {
+        let [ix, iy, iw, ih] = icon.box_or_default();
+        if ix < tx
+            || ix + iw > tx + tw
+            || iy < ty
+            || iy + ih > ty + th
+            || iw >= tw * 0.65
+            || ih >= th * 0.70
         {
             return false;
         }

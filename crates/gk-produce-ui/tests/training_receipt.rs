@@ -2860,3 +2860,158 @@ fn split_in_tile_multiplier_suffix_on_tachiichi_check_w17_step8() {
         );
     }
 }
+
+#[test]
+fn run15_w9_yurufuwa_oshaberi_wrapped_sign_and_in_tile_custom_count_icon() {
+    let cat = catalog();
+    let Some(entry) = cat.get("ゆるふわおしゃべり+") else {
+        return;
+    };
+    let quote = TrainingDebit {
+        name: "ゆるふわおしゃべり+".into(),
+        card_id: entry.id.clone(),
+        previous: vec![0, 2, 0],
+        option: "元気分パラメータ+".into(),
+        next: vec![0, 2, 1],
+        cost: 40,
+        balance: 510,
+        automatic_preview: false,
+        zero_tile: None,
+    };
+    let r = reason(&quote);
+    // Exact Live Run #15 W9 scene (`seq=178355`, raw 1x OCR before `receipt_lines`):
+    // - Option pill wraps `"元気分パラメータ"` + `"+"` across two lines, with `"P"` + `"40"` below
+    // - Blurred top HUD P-balance reads as `"S10"` (folded to 510)
+    // - Card tile displays green customization-count icon `"3"` (`0 + 2 + 1 == 3`)
+    let raw_items = vec![
+        SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3296, 0.099])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "P", [0.3852, 0.025, 0.0667, 0.099]).with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "カスタマイズ実行確認",
+            [0.037, 0.1417, 0.7667, 0.049],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "元気分パラメータ", [0.3796, 0.2698, 0.237, 0.025]),
+        SceneItem::with_box("text", "P", [0.4074, 0.3198, 0.0352, 0.0187]),
+        SceneItem::with_box("text", "+", [0.487, 0.2938, 0.0259, 0.0146]),
+        SceneItem::with_box("text", "40", [0.4889, 0.3167, 0.0593, 0.025]),
+        SceneItem::with_box("icon", "3", [0.1185, 0.4344, 0.0778, 0.0594]),
+        SceneItem::with_box("button", "510", [0.0741, 0.6604, 0.4148, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "→", [0.4889, 0.6604, 0.1444, 0.075]).with_state("secondary"),
+        SceneItem::with_box("button", "470", [0.6333, 0.6604, 0.2926, 0.075])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "S10", [0.5056, 0.0844, 0.1037, 0.0302]),
+        SceneItem::with_box(
+            "text",
+            "Pポイントを消費して以下のカスタマイズを実行します",
+            [0.0833, 0.2167, 0.8259, 0.024],
+        ),
+        SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "ゆるふわおしゃべり+", [0.2926, 0.4021, 0.387, 0.0271]),
+        SceneItem::with_box("text", "体力消費4", [0.3593, 0.4271, 0.1685, 0.0281]),
+        SceneItem::with_box("text", "やる気+6", [0.3648, 0.4531, 0.2204, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "元気の100%分パラメータ上昇",
+            [0.4111, 0.4844, 0.4852, 0.0271],
+        ),
+        SceneItem::with_box("text", "レッスン中1回", [0.2963, 0.5135, 0.2278, 0.024]),
+        SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+        SceneItem::with_box(
+            "text",
+            "「メニュー>設定」からいつでも変更できます。",
+            [0.1852, 0.8083, 0.6296, 0.026],
+        ),
+        SceneItem::with_box("badge", "", [0.237, 0.45, 0.0204, 0.0115]),
+        SceneItem::with_box("tile", "ゆるふわおしゃべり", [0.0778, 0.4031, 0.2, 0.1125])
+            .with_tile_class("card"),
+    ];
+    // Raw 1x scene must allow.
+    assert!(check_training_tap(&raw_items, "実行する", &r, &cat, &quote).allowed);
+
+    // Post-`receipt_lines` scene (merged `"元気分パラメータ+"`, fee `"P"` removed, `"icon 3"` retained) must allow.
+    let mut cleaned = raw_items.clone();
+    cleaned.retain(|i| !(i.kind == "text" && matches!(i.text.as_str(), "P" | "+")));
+    let opt = cleaned
+        .iter_mut()
+        .find(|i| i.text == "元気分パラメータ")
+        .unwrap();
+    opt.text = "元気分パラメータ+".into();
+    opt.box_xywh = Some([0.3796, 0.2698, 0.237, 0.0386]);
+    assert!(check_training_tap(&cleaned, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 1: wrong option sign (`-` instead of `+`) must reject.
+    let mut wrong_sign = raw_items.clone();
+    wrong_sign.iter_mut().find(|i| i.text == "+").unwrap().text = "-".into();
+    assert!(!check_training_tap(&wrong_sign, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 2: wrong customization-count icon (`"2"` or `"4"` instead of `"3"`),
+    // moved outside tile, oversized, duplicated, or non-empty state must reject.
+    for wrong_count in ["0", "1", "2", "4", "30", "-3", "3P"] {
+        let mut bad = cleaned.clone();
+        bad.iter_mut().find(|i| i.kind == "icon").unwrap().text = wrong_count.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "wrong_count={wrong_count}"
+        );
+    }
+    for bad_box in [
+        [0.30, 0.4344, 0.0778, 0.0594],
+        [0.1185, 0.55, 0.0778, 0.0594],
+        [0.08, 0.41, 0.15, 0.0594],
+        [0.1185, 0.41, 0.0778, 0.09],
+    ] {
+        let mut bad = cleaned.clone();
+        bad.iter_mut().find(|i| i.kind == "icon").unwrap().box_xywh = Some(bad_box);
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "bad_box={bad_box:?}"
+        );
+    }
+    let mut dup_icon = cleaned.clone();
+    dup_icon.push(SceneItem::with_box("icon", "3", [0.10, 0.41, 0.05, 0.04]));
+    assert!(!check_training_tap(&dup_icon, "実行する", &r, &cat, &quote).allowed);
+
+    let mut stateful_icon = cleaned.clone();
+    stateful_icon
+        .iter_mut()
+        .find(|i| i.kind == "icon")
+        .unwrap()
+        .state = "primary".into();
+    assert!(!check_training_tap(&stateful_icon, "実行する", &r, &cat, &quote).allowed);
+
+    // Negative 3: wrong cost, tampered payment row, missing `→` with non-adjacent gap,
+    // stray fee `"P"` outside option pill, or unrelated modal header must reject.
+    for (from, to) in [
+        ("40", "70"),
+        ("-40", "-70"),
+        ("510", "520"),
+        ("470", "460"),
+        ("カスタマイズ実行確認", "購入確認"),
+    ] {
+        let mut bad = raw_items.clone();
+        bad.iter_mut().find(|i| i.text == from).unwrap().text = to.into();
+        assert!(
+            !check_training_tap(&bad, "実行する", &r, &cat, &quote).allowed,
+            "tamper {from} -> {to}"
+        );
+    }
+    let mut missing_arrow = raw_items.clone();
+    missing_arrow.retain(|i| i.text != "→");
+    assert!(!check_training_tap(&missing_arrow, "実行する", &r, &cat, &quote).allowed);
+
+    let mut stray_p = raw_items.clone();
+    stray_p
+        .iter_mut()
+        .find(|i| i.kind == "text" && i.text == "P")
+        .unwrap()
+        .box_xywh = Some([0.56, 0.3198, 0.0352, 0.0187]);
+    assert!(!check_training_tap(&stray_p, "実行する", &r, &cat, &quote).allowed);
+}

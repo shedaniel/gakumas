@@ -2367,3 +2367,110 @@ def test_w9_hitokokyu_blurred_hud_so_for_50_verifies_strictly(monkeypatch):
         st.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st, CONFIG.data)
+
+
+def test_run15_w9_yurufuwa_wrapped_sign_and_custom_count_icon(monkeypatch):
+    """Live Run #15 W9 (`ゆるふわおしゃべり+` → `元気分パラメータ+`, 40P, 510 → 470):
+    wrapped `+` + fee `P` + blurred `S10` + in-tile customization-count icon `'3'`."""
+    from dataclasses import replace
+    from gk.agent import produce_guard
+
+    st = p.ProduceState(
+        run_id="run15-w9-yurufuwa",
+        scenario="初",
+        difficulty="legend",
+        idol="花海佑芽【The Rolling Riceball】",
+        plan="ロジック",
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=510,
+        deck=["ゆるふわおしゃべり+", "距離感の基本+"],
+        campaign_origin="run15-origin",
+        tokubetsu_target_card="ゆるふわおしゃべり+",
+        tokubetsu_selected_slot=[6, 6],
+        custom_cards={
+            "ゆるふわおしゃべり+": {
+                "effects": [{"kind": "value", "line": "やる気+4", "to": "やる気+6"}],
+                "source": "master",
+                "picks": ["やる気+ Lv2"],
+                "pick_counts": [0, 2, 0],
+            }
+        },
+        custom_card_slots={"ゆるふわおしゃべり+": [6, 6]},
+        custom_receipts={
+            "ゆるふわおしゃべり+": {
+                "variant": {
+                    "effects": [{"kind": "value", "line": "やる気+4", "to": "やる気+6"}],
+                    "source": "master",
+                    "picks": ["やる気+ Lv2"],
+                    "pick_counts": [0, 2, 0],
+                },
+                "slot": [6, 6],
+                "copies": 1,
+            }
+        },
+    )
+    st.prior_history = [
+        {"week": 9, "screen": "week_schedule", "dry_run": False,
+         "recommendation": {"kind": "special_guidance"},
+         "planned_tap": {"label": "特別指導", "point": [0.5, 0.6]}},
+    ]
+    step = next(
+        s for s in p._training_steps("ゆるふわおしゃべり+", st)
+        if s["option_label"] == "元気分パラメータ+"
+    )
+    assert step["cost"] == 40
+    assert step["record"]["pick_counts"] == [0, 2, 1]
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    elements = [
+        {"kind": "button", "state": "secondary", "text": "-40", "box": [0.0556, 0.025, 0.3296, 0.099]},
+        {"kind": "button", "state": "secondary", "text": "P", "box": [0.3852, 0.025, 0.0667, 0.099]},
+        {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.037, 0.1417, 0.7667, 0.049]},
+        {"kind": "text", "text": "元気分パラメータ", "box": [0.3796, 0.2698, 0.237, 0.025]},
+        {"kind": "text", "text": "P", "box": [0.4074, 0.3198, 0.0352, 0.0187]},
+        {"kind": "text", "text": "+", "box": [0.487, 0.2938, 0.0259, 0.0146]},
+        {"kind": "text", "text": "40", "box": [0.4889, 0.3167, 0.0593, 0.025]},
+        {"kind": "icon", "text": "3", "box": [0.1185, 0.4344, 0.0778, 0.0594], "badge": True},
+        {"kind": "button", "state": "secondary", "text": "510", "box": [0.0741, 0.6604, 0.4148, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "→", "box": [0.4889, 0.6604, 0.1444, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "470", "box": [0.6333, 0.6604, 0.2926, 0.075]},
+        {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0625]},
+        {"kind": "button", "state": "primary", "text": "実行する", "box": [0.5222, 0.8771, 0.35, 0.0583]},
+        {"kind": "text", "text": "S10", "box": [0.5056, 0.0844, 0.1037, 0.0302]},
+        {"kind": "text", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.0833, 0.2167, 0.8259, 0.024]},
+        {"kind": "text", "text": "実行後", "box": [0.0759, 0.3573, 0.1204, 0.0302]},
+        {"kind": "text", "text": "ゆるふわおしゃべり+", "box": [0.2926, 0.4021, 0.387, 0.0271]},
+        {"kind": "text", "text": "体力消費4", "box": [0.3593, 0.4271, 0.1685, 0.0281]},
+        {"kind": "text", "text": "やる気+6", "box": [0.3648, 0.4531, 0.2204, 0.0312]},
+        {"kind": "text", "text": "元気の100%分パラメータ上昇", "box": [0.4111, 0.4844, 0.4852, 0.0271]},
+        {"kind": "text", "text": "レッスン中1回", "box": [0.2963, 0.5135, 0.2278, 0.024]},
+        {"kind": "text", "text": "次回以降表示しない", "box": [0.3574, 0.7708, 0.3148, 0.024]},
+        {"kind": "text", "text": "「メニュー>設定」からいつでも変更できます。", "box": [0.1852, 0.8083, 0.6296, 0.026]},
+        {"kind": "badge", "text": "", "box": [0.237, 0.45, 0.0204, 0.0115]},
+        {"kind": "tile", "class": "card", "text": "ゆるふわおしゃべり", "box": [0.0778, 0.4031, 0.2, 0.1125]},
+    ]
+    view = p._as_view({"ts": 1798284708.34, "elements": elements})
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    reason = "confirm verified training at 40P ゆるふわおしゃべり+ 元気分パラメータ+ 0,2,1"
+    guard = produce_guard.ProduceGuard()
+    btn = debit.verify(view, st, step, object())
+    assert btn is not None and btn.text == "実行する"
+    st.training_execution = (view.ts, btn.centre, reason)
+    assert guard.check_training(view, btn.text, reason, btn.centre, st, CONFIG.data)["decision"] == "allow"
+
+    for label_mut, mut in [
+        ("wrong_sign", lambda els: [replace(e, text="-") if e.text == "+" else e for e in els]),
+        ("wrong_custom_count", lambda els: [replace(e, text="2") if e.kind == "icon" and e.text == "3" else e for e in els]),
+        ("icon_outside_tile", lambda els: [replace(e, box=(0.30, 0.4344, 0.0778, 0.0594)) if e.kind == "icon" else e for e in els]),
+        ("wrong_cost", lambda els: [replace(e, text="70") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("missing_arrow", lambda els: [e for e in els if e.text != "→"]),
+    ]:
+        bad = replace(view, elements=mut(view.elements))
+        st.training_execution = (bad.ts, btn.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked, match="unverified training"):
+            guard.check_training(bad, btn.text, reason, btn.centre, st, CONFIG.data)
