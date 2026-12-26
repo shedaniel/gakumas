@@ -355,7 +355,11 @@ def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False,
     buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
     if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
             or (not allow_preview and any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements))
-            or (not allow_fee and any(re.fullmatch(r"[-−]\d+P?", norm(e.text)) for e in v.elements))):
+            or (not allow_fee and (
+                st.tokubetsu_pending_cost is not None
+                or st.tokubetsu_pending_variant is not None
+                or any(re.fullmatch(r"[-−]\d+P?", norm(e.text)) for e in v.elements)
+            ))):
         return produce._training_wait(result, "await verified return to training list")
     result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
                                 "options": result["parsed"]["training"]["ranked"]}
@@ -671,8 +675,11 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
         cleaned = line.removeprefix("←")
         if effect_matches(cleaned, target):
             return True
-        stripped = strip_leading_stat_icon(cleaned)
-        return stripped != cleaned and effect_matches(stripped, target)
+        icon_stripped = ocr_norm.strip_icon_glyphs(cleaned, strip_p=False)
+        if icon_stripped != cleaned and effect_matches(icon_stripped, target):
+            return True
+        stripped = strip_leading_stat_icon(icon_stripped)
+        return stripped != icon_stripped and effect_matches(stripped, target)
 
     if len(observed) == len(expected) and all(
         _line_matches(line, target) for line, target in zip(observed, expected)

@@ -3055,3 +3055,203 @@ def test_w17_rainbow_dreamer_stale_master_variant_resume_returns_to_grid(tmp_pat
             run_bad_cost,
             (v1, v2),
         )
+
+
+def test_w9_post_receipt_max_custom_returns_to_list_and_fails_closed(tmp_path, monkeypatch):
+    """Wave 53C: replay Run #14 W9 `特別指導` (`シュプレヒコール+` after `スキルカード強化追加` 70P).
+
+    After `ack_custom_receipt` dismisses the completion banner, the game stays on the card's
+    customization picker with both options at `カスタマイズ上限`, `実行する` dim, and `あと1枚` /
+    `一覧に戻る` ready. PP-OCR reads the bullet + inline upgrade icon on the newly added 5th line
+    as `🌟手札をすべてû！` + `レッスン中強化`. Stripping Unicode symbol/emoji icon glyphs in
+    `_preview_matches` verifies the customized card and returns to the training list via `一覧に戻る`
+    (both live-step and after `campaign_state.restore()`), while keeping unpaid pending debits,
+    active `実行する`, unconfirmed receipts, fee overlays, and wrong effect lines fail-closed.
+    """
+    import copy
+
+    from gk.agent import campaign_state
+
+    def _run14_w9_view(
+        ts: float = 1798273189.83,
+        *,
+        execute_state: str = "dim",
+        fifth_line_left: str = "🌟手札をすべてû！",
+        fifth_line_right: str = "レッスン中強化",
+        param_line: str = "パラメータ+6",
+        extra_elements: list[El] = (),
+    ) -> View:
+        els = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "340", "dim"),
+            El("button", (0.0593, 0.6281, 0.2741, 0.0708), "集中コスト値- ? 40", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "スキルカード強化 追加 P 70", "dim"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.213, 0.7844, 0.1667, 0.0396), "あと1枚", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0625), "実行する", execute_state),
+            El("text", (0.45, 0.0396, 0.15, 0.0292), "45/45"),
+            El("text", (0.2648, 0.1313, 0.3444, 0.0271), "シュプレヒコール+"),
+            El("text", (0.3278, 0.1677, 0.1704, 0.0281), "集中消費2"),
+            El("text", (0.2722, 0.1635, 0.0667, 0.0375), "M", badge=True),
+            El("text", (0.2907, 0.1979, 0.2593, 0.025), param_line),
+            El("text", (0.2981, 0.2292, 0.0333, 0.0187), "↓"),
+            El("text", (0.3352, 0.2229, 0.2574, 0.0302), "好調3ターン"),
+            El("text", (0.2907, 0.2521, 0.5278, 0.0281), "スキルカード使用数追加+1"),
+            El("text", (0.2944, 0.2833, 0.3167, 0.024), fifth_line_left),
+            El("text", (0.587, 0.2802, 0.2519, 0.0271), fifth_line_right),
+            El("text", (0.2611, 0.3104, 0.1444, 0.025), "重複不可"),
+            El("text", (0.2815, 0.4562, 0.4352, 0.0208), "メニューを選択してください"),
+            El("text", (0.3537, 0.5938, 0.2926, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.0722, 0.6969, 0.2556, 0.0208), "カスタマイズ上限"),
+            El("text", (0.3722, 0.6969, 0.2556, 0.0208), "カスタマイズ上限"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "シュプレヒコール", tile_class="card"),
+            *extra_elements,
+        ]
+        return View(els, ts)
+
+    variant = {
+        "effects": [{"kind": "add", "to": "手札をすべてレッスン中強化", "after": "スキルカード使用数追加+1"}],
+        "source": "master",
+        "picks": ["スキルカード強化追加"],
+        "pick_counts": [0, 1],
+    }
+
+    def _make_state(run_id: str = "run14-w9", *, with_target: bool = True) -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+        )
+        st.campaign_origin = run_id
+        st.week = 9
+        st.total_weeks = 18
+        st.midterm_week = 10
+        st.stamina = 45
+        st.max_stamina = 45
+        st.p_points = 340
+        st.deck = ["シュプレヒコール+", "エキサイト+", "楽観的+"]
+        st.custom_cards = {"シュプレヒコール+": copy.deepcopy(variant)}
+        st.custom_card_slots = {"シュプレヒコール+": [2, 6]}
+        st.custom_receipts = {
+            "シュプレヒコール+": {"variant": copy.deepcopy(variant), "slot": [2, 6], "copies": 1}
+        }
+        st.tokubetsu_customize_count = 1
+        if with_target:
+            st.tokubetsu_target_card = "シュプレヒコール+"
+            st.tokubetsu_selected_slot = [2, 6]
+        st.history = [
+            {
+                "step": 268,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 340,
+                "planned_tap": {
+                    "label": "シュプレヒコール+をカスタマイズしました",
+                    "point": [0.49075, 0.77085],
+                    "reason": "advance verified training result",
+                },
+                "recommendation": {
+                    "best": {
+                        "kind": "ack_custom_receipt",
+                        "target": "シュプレヒコール+",
+                        "cost": 70,
+                        "balance": 340,
+                        "reason": "training completed",
+                    }
+                },
+            },
+            {
+                "step": 270,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 340,
+                "planned_tap": None,
+                "recommendation": {
+                    "best": {"kind": "wait_training_grid", "reason": "training original level changed"}
+                },
+            },
+        ]
+        return st
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    v = _run14_w9_view()
+    guard = ProduceGuard()
+
+    # Positive 1 (live step): plans tapping 一覧に戻る and passes ProduceGuard.check_tap.
+    st_live = _make_state(with_target=True)
+    rep_live = produce.scout_scene(v, st_live, deals=16, guard=guard, training_frame=frame)
+    best_live = rep_live["recommendation"]["best"]
+    assert best_live["kind"] == "cancel_custom_picker"
+    assert best_live["target"] == "シュプレヒコール+"
+    assert best_live["reason"] == "verified maximum levels on this card"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "一覧に戻る"
+    assert rep_live["planned_tap"]["point"] == pytest.approx([0.29725, 0.84795], abs=1e-4)
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Positive 2 (post-restore resume): campaign_state.restore clears tokubetsu_target_card,
+    # plan_menu recovers it from step 268 ack_custom_receipt, and scout_scene taps 一覧に戻る.
+    run_id = "20261226-074216-run14-w9-resume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_state(run_id, with_target=False)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    restored = produce.ProduceState("resumed-run14")
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    assert restored.tokubetsu_target_card is None
+    rep_resumed = produce.scout_scene(v, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "cancel_custom_picker"
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "一覧に戻る"
+    assert guard.check_tap(v, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative 1: unpaid pending debit must NOT blindly tap 一覧に戻る.
+    st_pending = _make_state(with_target=True)
+    st_pending.tokubetsu_pending_cost = 70
+    st_pending.tokubetsu_pending_variant = copy.deepcopy(variant)
+    rep_pending = produce.scout_scene(v, st_pending, deals=16, guard=guard, training_frame=frame)
+    assert rep_pending["planned_tap"] is None
+    assert rep_pending["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_pending["recommendation"]["best"]["reason"] == "await verified return to training list"
+
+    # Negative 2: active primary 実行する must NOT tap 一覧に戻る.
+    rep_active = produce.scout_scene(
+        _run14_w9_view(execute_state="primary"), _make_state(with_target=True), deals=16, guard=guard, training_frame=frame
+    )
+    assert rep_active["planned_tap"] is None
+    assert rep_active["recommendation"]["best"]["reason"] == "await completed training menu"
+
+    # Negative 3: unconfirmed custom_receipts must NOT tap 一覧に戻る.
+    st_unconfirmed = _make_state(with_target=True)
+    st_unconfirmed.custom_receipts.clear()
+    rep_unconfirmed = produce.scout_scene(v, st_unconfirmed, deals=16, guard=guard, training_frame=frame)
+    assert rep_unconfirmed["planned_tap"] is None
+    assert rep_unconfirmed["recommendation"]["best"]["reason"] == "await verified return to training list"
+
+    # Negative 4: fee badge (-70P) still visible must NOT tap 一覧に戻る.
+    v_fee = _run14_w9_view(extra_elements=[El("text", (0.2593, 0.0719, 0.0907, 0.0323), "-70P")])
+    rep_fee = produce.scout_scene(v_fee, _make_state(with_target=True), deals=16, guard=guard, training_frame=frame)
+    assert rep_fee["planned_tap"] is None
+    assert rep_fee["recommendation"]["best"]["reason"] == "await verified return to training list"
+
+    # Negative 5: wrong digit, wrong kanji, or stray uppercase ASCII in preview must still fail closed.
+    for bad_view in (
+        _run14_w9_view(param_line="🌟パラメータ+7"),
+        _run14_w9_view(fifth_line_right="レッスン中削除"),
+        _run14_w9_view(fifth_line_left="🌟手札をすべてA！"),
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_target=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["reason"] == "training original level changed"
