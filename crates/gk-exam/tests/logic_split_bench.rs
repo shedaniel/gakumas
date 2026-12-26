@@ -196,16 +196,16 @@ fn deck_calculated_weights_separate_impression_and_motivation_logic_decks() {
 
     let (hakusen, _) = build_hakusen_imp_state(&lib, &items_db, 0);
     let w_imp = weights_for(&hakusen);
-    assert!(w_imp.imp_rate > 5.0, "hakusen imp_rate={}", w_imp.imp_rate);
+    assert!(w_imp.imp_rate > 4.5, "hakusen imp_rate={}", w_imp.imp_rate);
     assert!(w_imp.imp > 1.3, "hakusen imp={}", w_imp.imp);
-    assert!(w_imp.imp_finisher >= 0.85, "hakusen imp_finisher={}", w_imp.imp_finisher);
+    assert!(w_imp.imp_finisher >= 0.80, "hakusen imp_finisher={}", w_imp.imp_finisher);
     assert!(w_imp.motivation < 2.0, "hakusen motivation should stay low, got {}", w_imp.motivation);
 
     let (mot, _) = build_logic_mot_state(&lib, &items_db, 0);
     let w_mot = weights_for(&mot);
-    assert!(w_mot.motivation >= 8.0, "logic_mot motivation={}", w_mot.motivation);
+    assert!(w_mot.motivation >= 7.5, "logic_mot motivation={}", w_mot.motivation);
     assert!(w_mot.mot_genki >= 0.8, "logic_mot mot_genki={}", w_mot.mot_genki);
-    assert!(w_mot.genki >= 0.9, "logic_mot genki={}", w_mot.genki);
+    assert!(w_mot.genki >= 0.65, "logic_mot genki={}", w_mot.genki);
     assert!(w_mot.imp_rate < 2.5, "logic_mot imp_rate={}", w_mot.imp_rate);
 
     let (agitato, _) = build_agitato_sense_state(&lib, &items_db, 0);

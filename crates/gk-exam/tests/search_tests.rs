@@ -148,7 +148,7 @@ fn logic_value_holds_once_finisher_and_tracks_stage_events() {
     assert_eq!(plan_of(&s), "ロジック");
     let w = weights_for(&s);
     assert!(w.timed);
-    assert!(w.finisher >= 0.9, "expected genki finisher weight, got {}", w.finisher);
+    assert!(w.finisher >= 0.6, "expected genki finisher weight, got {}", w.finisher);
     assert!(w.mot_genki > 0.5, "expected positive mot_genki from deck, got {}", w.mot_genki);
     assert!(w.motivation > 2.0, "expected positive deck-derived motivation weight, got {}", w.motivation);
 
@@ -2709,6 +2709,19 @@ fn wave49a_plan_parameterized_sense_heuristics_and_expiry_rules() {
     assert_eq!(wl.pct_add_good, 0.0);
     assert_eq!(wl.pct_gain_good, 0.0);
     assert_eq!(wl.pct_boost_sense, 0.0);
+
+    // 1b. Logic override hook isolates Sense and Anomaly bit-exact.
+    let sense_before = PlanWeights::for_plan("センス");
+    let anomaly_before = PlanWeights::for_plan("アノマリー");
+    let mut custom_logic = PlanWeights::logic();
+    custom_logic.turn_val = 77.7;
+    gk_exam::set_logic_weights_override(Some(custom_logic));
+    assert_eq!(PlanWeights::for_plan("ロジック"), custom_logic);
+    assert_eq!(PlanWeights::for_plan("logic"), custom_logic);
+    assert_eq!(PlanWeights::for_plan("センス"), sense_before);
+    assert_eq!(PlanWeights::for_plan("アノマリー"), anomaly_before);
+    gk_exam::set_logic_weights_override(None);
+    assert_eq!(PlanWeights::for_plan("ロジック"), PlanWeights::logic());
 
     let ws = PlanWeights::sense();
     assert!(ws.trig_extra_play > 0.0);

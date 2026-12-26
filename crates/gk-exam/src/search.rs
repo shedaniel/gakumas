@@ -250,18 +250,19 @@ impl PlanWeights {
         }
     }
 
-    /// Tuned schedule- and finisher-aware ロジック weights (`WEIGHTS["ロジック"]`, covers やる気 and 好印象).
+    /// Tuned schedule- and finisher-aware ロジック weights (`WEIGHTS["ロジック"]`, covers やる気 and 好印象;
+    /// jointly SPSA-tuned in Wave 57A with `α=0.50` log-space shrinkage).
     pub const fn logic() -> Self {
         Self {
-            imp: 1.3,
+            imp: 1.5973,
             focus: 1.0,
             focus_h: 6,
             good: 4.0,
             perfect: 3.0,
-            motivation: 10.0,
+            motivation: 9.2626,
             mot_h: 18,
-            genki: 1.0,
-            stamina: 1.5,
+            genki: 0.7082,
+            stamina: 1.3942,
             fullpower: 1.0,
             good_focus: 0.0,
             boost: 0.0,
@@ -269,18 +270,18 @@ impl PlanWeights {
             perfect_good: 0.0,
             timed: true,
             good_excess: 0.0,
-            finisher: 0.95,
-            imp_finisher: 0.90,
-            mot_genki: 1.0,
-            play: 1.0,
-            turn_val: 40.0,
-            buff: 1.0,
-            debuff: 20.0,
-            trig: 0.8,
-            delayed: 0.8,
-            trouble: 14.0,
-            no_genki: 1.0,
-            imp_rate: 0.5,
+            finisher: 0.6728,
+            imp_finisher: 0.8448,
+            mot_genki: 0.9937,
+            play: 0.7961,
+            turn_val: 50.778,
+            buff: 0.8269,
+            debuff: 19.4759,
+            trig: 0.7921,
+            delayed: 0.7538,
+            trouble: 11.6384,
+            no_genki: 1.252,
+            imp_rate: 0.4514,
             trig_extra_play: 0.0,
             trig_draw: 0.0,
             delayed_extra_play: 0.0,
@@ -311,7 +312,17 @@ impl PlanWeights {
                 Self::sense()
             }
             "センス-timed" | "sense-timed" => Self::sense_timed(),
-            "ロジック" | "logic" => Self::logic(),
+            "ロジック" | "logic" => {
+                if LOGIC_WEIGHTS_OVERRIDE_SET.load(Ordering::Acquire) {
+                    if let Some(w) = *LOGIC_WEIGHTS_OVERRIDE
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                    {
+                        return w;
+                    }
+                }
+                Self::logic()
+            }
             "アノマリー" | "anomaly" => Self::anomaly(),
             _ => Self::default_plan(),
         }
@@ -332,6 +343,22 @@ pub fn set_sense_weights_override(weights: Option<PlanWeights>) {
         .unwrap_or_else(|e| e.into_inner());
     *guard = weights;
     SENSE_WEIGHTS_OVERRIDE_SET.store(weights.is_some(), Ordering::Release);
+}
+
+static LOGIC_WEIGHTS_OVERRIDE_SET: AtomicBool = AtomicBool::new(false);
+static LOGIC_WEIGHTS_OVERRIDE: std::sync::RwLock<Option<PlanWeights>> =
+    std::sync::RwLock::new(None);
+
+/// Temporarily override `PlanWeights::for_plan("ロジック")` process-wide for offline tuning.
+///
+/// When `None`, `PlanWeights::for_plan("ロジック")` returns `PlanWeights::logic()` via a single
+/// atomic load with zero lock contention. Never affects Sense or Anomaly plans.
+pub fn set_logic_weights_override(weights: Option<PlanWeights>) {
+    let mut guard = LOGIC_WEIGHTS_OVERRIDE
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = weights;
+    LOGIC_WEIGHTS_OVERRIDE_SET.store(weights.is_some(), Ordering::Release);
 }
 
 // POLICY[BATTLE-03] Choose a weight table by majority non-free plan.
@@ -811,20 +838,33 @@ pub fn weights_for(s: &State) -> PlanWeights {
 
     match plan {
         "ロジック" => {
-            w.imp_rate = (prof.imp_gain_total / turns_f).clamp(0.5, 16.0);
-            w.imp_finisher = 0.90;
-            w.imp = (1.0 + 0.35 * prof.imp_amp + 0.30 * prof.imp_trig_pct).clamp(1.0, 1.8);
-            w.mot_genki = prof.mot_genki_rate.clamp(0.0, 1.5);
+            // Scale deck-calculated resource weights relative to canonical pre-tuning Logic
+            // baselines (imp=1.3, imp_rate=0.5, motivation=10.0, mot_genki=1.0, genki=1.0,
+            // no_genki=1.0, trig=0.8) so baseline PlanWeights::logic() is bit-exact while
+            // SPSA overrides and tuned constants scale both 好印象 and やる気 decks cleanly.
+            let imp_scale = w.imp / 1.3;
+            let imp_rate_scale = w.imp_rate / 0.5;
+            let mot_scale = w.motivation / 10.0;
+            let mot_genki_scale = w.mot_genki;
+            let genki_scale = w.genki;
+            let no_genki_scale = w.no_genki;
+
+            w.imp_rate = (prof.imp_gain_total / turns_f).clamp(0.5, 16.0) * imp_rate_scale;
+            w.imp = (1.0 + 0.35 * prof.imp_amp + 0.30 * prof.imp_trig_pct).clamp(1.0, 1.8)
+                * imp_scale;
+            let base_mot_genki = prof.mot_genki_rate.clamp(0.0, 1.5);
+            w.mot_genki = base_mot_genki * mot_genki_scale;
             let genki_payoff =
                 prof.genki_once_pct + prof.genki_rep_pct * rep_cycles + prof.mot_once_pct;
             w.motivation = (0.4
-                + 0.85 * w.mot_genki * genki_payoff
+                + 0.85 * base_mot_genki * genki_payoff
                 + if prof.has_mot_gimmick { 1.5 } else { 0.0 })
-            .clamp(0.4, 10.0);
-            w.genki = (0.35 + 0.12 * genki_payoff).clamp(0.35, 1.0);
-            w.no_genki = (0.2 + 0.15 * genki_payoff).clamp(0.2, 1.0);
+            .clamp(0.4, 10.0)
+                * mot_scale;
+            w.genki = (0.35 + 0.12 * genki_payoff).clamp(0.35, 1.0) * genki_scale;
+            w.no_genki = (0.2 + 0.15 * genki_payoff).clamp(0.2, 1.0) * no_genki_scale;
             if prof.imp_trig_pct > 0.0 {
-                w.trig = 1.0;
+                w.trig *= 1.25;
             }
         }
         "センス" => {
