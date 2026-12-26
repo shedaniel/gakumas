@@ -665,7 +665,7 @@ _PREVIEW_TEXT_RE = re.compile(r"[0-9A-Za-z+\-−%\u3040-\u30ff\u4e00-\u9fff]")
 
 _PROTECTED_STAT_PREFIXES = tuple(
     ocr_norm.fold_jp_ocr(prefix)
-    for prefix in ("絶好調", "非全力", "非温存", "非メンタル", "非アクティブ", "非トラブル")
+    for prefix in ("絶好調", "非全力", "非温存", "非強気", "非メンタル", "非アクティブ", "非トラブル")
 )
 _STAT_ICON_EFFECT_PREFIXES = tuple(
     ocr_norm.fold_jp_ocr(prefix)
@@ -687,9 +687,9 @@ _STAT_ICON_EFFECT_PREFIXES = tuple(
         "熱意",
         "低下状態無効",
         "指針固定",
-        "メンタルスキルカード",
-        "アクティブスキルカード",
-        "トラブルカード",
+        "メンタル",
+        "アクティブ",
+        "トラブル",
     )
 )
 
@@ -698,10 +698,12 @@ def strip_leading_stat_icon(text: str) -> str:
     """Strip a single merged leading non-numeric stat-icon OCR glyph before a stat effect token.
 
     PP-OCR can merge an inline stat icon directly left of an effect line into the same text box
-    (for example, the blue `やる気` fist icon read as `"今やる気+5"`). Only strips a single leading
-    non-digit, non-sign, non-currency character when the remainder begins with a known stat-icon
-    effect prefix (after JP OCR folding) and the original text does not already begin with a
-    real stat prefix or semantic modifier (`絶好調`, `非全力`, `非温存`).
+    (for example, the blue `やる気` fist icon read as `"今やる気+5"` or the `(M)` card-type badge
+    read as `"Mメンタルスルカド使用"`). Only strips a single leading non-digit, non-sign,
+    non-currency character when the remainder begins with a known stat/card-type icon prefix
+    (after JP OCR folding) and the original text does not already begin with a real stat prefix
+    or semantic modifier (`絶好調`, `非全力`, `非温存`, `非強気`, `非メンタル`, `非アクティブ`,
+    `非トラブル`).
     """
     s = norm(text)
     if len(s) < 2:

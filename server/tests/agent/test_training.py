@@ -3511,3 +3511,243 @@ def test_run15_w17_wakuwaku_preview_matches_inline_icons_and_resumes_fail_closed
     rep_no_slot = produce.scout_scene(v, st_no_slot, deals=16, guard=guard, training_frame=frame)
     assert rep_no_slot["planned_tap"] is None
     assert rep_no_slot["recommendation"]["best"]["reason"] == "training picker lacks a matching prior selection"
+
+
+def test_run15_w17_wakuwaku_second_custom_short_cardtype_icon_prefix_and_resume(monkeypatch, tmp_path):
+    """Wave 55F: exact Live Run #15 W17 `ワクワクが止まらない+` -> `やる気+` (-40P) after
+    `開始時手札に入る` must verify `_verified_current` when PP-OCR drops chars from
+    `メンタルスキルカード使用` (`以降、Mメンタルスルカド使用` + `時、` + `'やる気+1`),
+    both live and post-`restore()`, while keeping fail-closed negative guards intact."""
+    import copy
+    from gk.agent import campaign_state, supply
+
+    def _run15_w17_second_view(
+        *,
+        top_third_line: str = "以降、Mメンタルスルカド使用",
+        top_fourth_right: str = "'やる気+1",
+        fee_text: str = "-40",
+    ) -> View:
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 950", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "640", "dim"),
+            El("button", (0.05, 0.6229, 0.2944, 0.0958), "開始時手札に入る 70", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "コスト値-", "primary"),
+            El("button", (0.6667, 0.6281, 0.2741, 0.0708), "やる気+ ?", "primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.4463, 0.0396, 0.1537, 0.0292), "32/44"),
+            El("text", (0.263, 0.1281, 0.4259, 0.0302), "ワクワクが止まらない+"),
+            El("text", (0.2704, 0.1698, 0.4, 0.024), "レッスン開始時手札に入る", badge=True),
+            El("text", (0.287, 0.1958, 0.2648, 0.0281), "ゃる気+5"),
+            El("text", (0.2889, 0.224, 0.6167, 0.0271), top_third_line),
+            El("text", (0.2648, 0.2531, 0.0778, 0.0271), "時、"),
+            El("text", (0.337, 0.2542, 0.213, 0.025), top_fourth_right),
+            El("text", (0.263, 0.2802, 0.3741, 0.0271), "重複不可レッスン中1回"),
+            El("text", (0.263, 0.3604, 0.4259, 0.0292), "ワクワクが止まらない+"),
+            El("text", (0.2685, 0.4021, 0.4019, 0.024), "レッスン開始時手札に入る", badge=True),
+            El("text", (0.337, 0.4292, 0.2148, 0.025), "'やる気+6"),
+            El("text", (0.1963, 0.4531, 0.0481, 0.0208), "3"),
+            El("text", (0.2907, 0.4562, 0.6148, 0.0271), "以降、Mメンタルスキルカード使用"),
+            El("text", (0.2648, 0.4844, 0.0796, 0.0271), "時、"),
+            El("text", (0.3241, 0.4833, 0.2259, 0.0271), "今ゃる気+1"),
+            El("text", (0.2648, 0.5135, 0.3722, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.3519, 0.5938, 0.2944, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.437, 0.6125, 0.1315, 0.0208), "あと1回"),
+            El("text", (0.737, 0.6115, 0.137, 0.0219), "あと2回"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "20"),
+            El("text", (0.7963, 0.6802, 0.0519, 0.0208), "40"),
+            El("text", (0.0704, 0.6969, 0.2537, 0.0208), "カスタマイズ上限"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ワクワクが止まらない", tile_class="card"),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ワクワクが止まらない", tile_class="card"),
+        ]
+        if fee_text:
+            elements.append(El("button", (0.2352, 0.075, 0.1519, 0.0292), fee_text, "secondary"))
+        return View(elements, 1798294482.0)
+
+    # 1. Unit-level checks for shortened card-type icon prefixes, protected prefixes, and effect_matches.
+    assert training.strip_leading_stat_icon("Mメンタルスルカド使用") == "メンタルスルカド使用"
+    assert training.strip_inline_stat_icons("以降、Mメンタルスルカド使用") == "以降、メンタルスルカド使用"
+    assert training.strip_inline_stat_icons("以降、Aアクティブスルカド使用") == "以降、アクティブスルカド使用"
+    assert training.strip_inline_stat_icons("以降、Tトラブルカドが2枚以上") == "以降、トラブルカドが2枚以上"
+    for untouched in (
+        "非メンタルスルカド使用",
+        "非アクティブスルカド使用",
+        "非トラブルカド",
+        "以降の5ターンの間、ターン開始時、非強気状態の場合、強気に変更",
+        "2メンタルスルカド使用",
+        "Pメンタルスルカド使用",
+        "+メンタルスルカド使用",
+        "以降、MMメンタルスルカド使用",
+    ):
+        assert training.strip_inline_stat_icons(untouched) == untouched
+
+    assert supply.effect_matches("以降、メンタルスルカド使用時、やる気+1", "以降、メンタルスキルカード使用時、やる気+1")
+    assert not supply.effect_matches("以降、Mメンタルスルカド使用時、やる気+1", "以降、メンタルスキルカード使用時、やる気+1")
+    assert not supply.effect_matches("以降、メンタルスカド使用時、やる気+1", "以降、メンタルスキルカード使用時、やる気+1")
+    assert not supply.effect_matches("以降、メンタルスルカド使用時、やる気+2", "以降、メンタルスキルカード使用時、やる気+1")
+
+    base_variant = {
+        "effects": [{"kind": "add", "to": "レッスン開始時手札に入る", "after": None}],
+        "source": "master",
+        "picks": ["開始時手札に入る"],
+        "pick_counts": [1, 0, 0],
+    }
+    next_variant = {
+        "effects": [
+            {"kind": "change", "line": "やる気+5", "to": "レッスン開始時手札に入る"},
+            {"kind": "add", "to": "やる気+6", "after": "レッスン開始時手札に入る"},
+        ],
+        "source": "master",
+        "picks": ["開始時手札に入る + やる気+ Lv1"],
+        "pick_counts": [1, 0, 1],
+    }
+
+    def _make_state(run_id: str = "run15-w17-second", *, with_live_context: bool = True):
+        history = [
+            {
+                "step": 3,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 640,
+                "dry_run": False,
+                "planned_tap": {"label": "ワクワクが止まらない+をカスタマイズしました", "point": [0.49265, 0.7724]},
+                "recommendation": {
+                    "best": {
+                        "kind": "ack_custom_receipt",
+                        "target": "ワクワクが止まらない+",
+                        "cost": 70,
+                        "balance": 640,
+                        "reason": "training completed",
+                    }
+                },
+            },
+            {
+                "step": 5,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 640,
+                "dry_run": False,
+                "planned_tap": {"label": "やる気+", "point": [0.80275, 0.6521]},
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "target": "ワクワクが止まらない+",
+                        "option": "やる気+",
+                        "step_label": "やる気+ Lv1",
+                        "cost": 40,
+                        "variant": copy.deepcopy(next_variant),
+                        "delta_vs_base": 990.67,
+                    }
+                },
+            },
+        ]
+        return produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="花海佑芽【The Rolling Riceball】",
+            plan="ロジック",
+            dry_run=False,
+            week=17,
+            p_points=640,
+            stamina=32,
+            max_stamina=44,
+            stats={"vo": 1823, "da": 1372, "vi": 1116},
+            deck=["ワクワクが止まらない+", "届いて！+"],
+            drinks=[],
+            items=[],
+            custom_cards={"ワクワクが止まらない+": copy.deepcopy(base_variant)},
+            custom_card_slots={"ワクワクが止まらない+": [2, 6]},
+            custom_receipts={
+                "ワクワクが止まらない+": {
+                    "variant": copy.deepcopy(base_variant),
+                    "slot": [2, 6],
+                    "copies": 1,
+                }
+            },
+            tokubetsu_customize_count=2,
+            tokubetsu_target_card="ワクワクが止まらない+" if with_live_context else None,
+            tokubetsu_selected_slot=[2, 6] if with_live_context else None,
+            tokubetsu_target_option="やる気+" if with_live_context else None,
+            tokubetsu_pending_cost=40 if with_live_context else None,
+            tokubetsu_pending_variant=copy.deepcopy(next_variant) if with_live_context else None,
+            history=history,
+        )
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 990.67 if (card_name == "ワクワクが止まらない+" and s["option_label"] == "やる気+") else 100.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 16000.0 + delta,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.83,
+                "se": 50.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        return max(scored, key=lambda x: x[1]) if scored else None
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "_picker_option_selected", lambda _v, _f, _el, **_kw: True)
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    v = _run15_w17_second_view()
+    guard = ProduceGuard()
+
+    # 2. Positive live step: verifies _verified_current and plans tapping 実行する.
+    rep_live = produce.scout_scene(v, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+    best_live = rep_live["recommendation"]["best"]
+    assert best_live["kind"] == "tap_customize_confirm"
+    assert best_live["target"] == "ワクワクが止まらない+"
+    assert best_live["option"] == "やる気+"
+    assert best_live["cost"] == 40
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Positive post-restore resume: restore() + plan_menu recovers context and plans tapping 実行する.
+    run_id = "20261226-141354-run15-w17-second-resume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_state(run_id, with_live_context=False)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    restored = produce.ProduceState("resumed-run15-second", scenario="初", difficulty="legend", dry_run=False)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    assert restored.tokubetsu_target_card is None
+    assert restored.tokubetsu_pending_cost is None
+    rep_resumed = produce.scout_scene(v, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_resumed["recommendation"]["best"]["option"] == "やる気+"
+    assert rep_resumed["recommendation"]["best"]["cost"] == 40
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Fail-closed negative checks on top-card _verified_current.
+    for bad_view in (
+        _run15_w17_second_view(top_third_line="以降、MMメンタルスルカド使用"),
+        _run15_w17_second_view(top_third_line="以降、Pメンタルスルカド使用"),
+        _run15_w17_second_view(top_third_line="以降、2メンタルスルカド使用"),
+        _run15_w17_second_view(top_third_line="以降、Aアクティブスルカド使用"),
+        _run15_w17_second_view(top_third_line="以降、非メンタルスルカド使用"),
+        _run15_w17_second_view(top_third_line="以降、Mメンタルスカド使用"),
+        _run15_w17_second_view(top_fourth_right="'やる気+2"),
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == "training original level changed"
