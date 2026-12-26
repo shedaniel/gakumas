@@ -2224,3 +2224,245 @@ def test_data_download_recover_waits_past_180s_and_home_invokes_recover(tmp_path
     got_home = asyncio.run(home_run.home())
     assert got_home is home_view
     assert [t[0] for t in home_run.taps] == ["決定"]
+
+
+def test_stylized_campaign_login_bonus_wave57g_positive_and_fail_closed(tmp_path, monkeypatch):
+    """Wave 57G: Stylized campaign login bonus with garbled `ログインボーナス` (`ロブインポケス`)
+    and `dim` `開催期間:YYYY/MM/DD...まで` pill is recognized via anchor-derived structural cues
+    (zero hardcoded campaign names or coordinates), recovers across OCR jitter to `プロデュース中`,
+    and strictly rejects gacha/shop/news/spend/dialog/button screens that also have `開催期間`."""
+    import asyncio
+    from copy import deepcopy
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+
+    def _run16_campaign_login(ts: float = 10.0, *, header_text: str = "ロブインポケス", ribbon: str | None = "TVCM放映記念") -> View:
+        els = [
+            El("button", (0.1722, 0.1667, 0.6556, 0.0271), "開催期間:2027/02/0110:59まで", "dim"),
+            El("icon", (0.5259, 0.6885, 0.1593, 0.0885), "100,000"),
+            El("icon", (0.4426, 0.7917, 0.15, 0.0979), "50,000"),
+            El("text", (0.1519, 0.0833, 0.6852, 0.0583), header_text),
+            El("text", (0.4759, 0.5427, 0.1148, 0.0271), "3,000"),
+            El("text", (0.3815, 0.5938, 0.2389, 0.024), "レッスンノート"),
+            El("text", (0.2815, 0.8646, 0.1148, 0.025), "2,000"),
+            El("text", (0.8444, 0.8531, 0.0481, 0.0281), "-"),
+            El("text", (0.2963, 0.9125, 0.0574, 0.0333), "■"),
+            El("badge", (0.313, 0.0344, 0.0315, 0.0187), ""),
+        ]
+        if ribbon is not None:
+            els.append(El("text", (0.3556, 0.0354, 0.2833, 0.0417), ribbon, badge=True))
+        return View(els, ts=ts)
+
+    guard = produce.ProduceGuard()
+
+    # Positive: exact Run #16 scene + arbitrary/missing campaign ribbon + fuzzy OCR variants.
+    for hdr, rib in (
+        ("ロブインポケス", "TVCM放映記念"),
+        ("ロブインポケス", "新シーズン記念"),
+        ("ロブインポケス", None),
+        ("ログインボーナス", "記念キャンペーン"),
+        ("ロクインボーナス", None),
+        ("ログインポナス", None),
+    ):
+        v = _run16_campaign_login(10.0, header_text=hdr, ribbon=rib)
+        assert not guard.classify(v).dangerous
+        ev = reset.step(v)
+        assert ev is not None and ev[0] == "login"
+        assert ev[1].text == hdr
+        assert ev[1].kind == "text"
+        assert guard.check_tap(v, ev[1].text, "return from daily reset to Produce")["decision"] == "allow"
+
+    # Positive: `開催期間` emitted as `text` (no buttons) with start~end range also works.
+    text_period_v = View(
+        [
+            El("text", (0.15, 0.08, 0.68, 0.06), "ロブインポケス"),
+            El("text", (0.17, 0.17, 0.66, 0.03), "開催期間:2027/01/01 11:00〜2027/02/01 10:59まで"),
+            El("text", (0.45, 0.54, 0.12, 0.03), "3,000"),
+        ],
+        ts=11.0,
+    )
+    ev_tp = reset.step(text_period_v)
+    assert ev_tp is not None and ev_tp[0] == "login" and ev_tp[1].text == "ロブインポケス"
+
+    # Negative: missing `開催期間` banner, missing header, wrong header, header below period, or missing reward qty.
+    no_period = _run16_campaign_login(12.0)
+    no_period.elements = [e for e in no_period.elements if "開催期間" not in e.text]
+    assert reset.step(no_period) is None
+
+    for unrelated_hdr in ("イベント開催", "プラチナガシャ", "キャンペーン", "期間限定ミッション", "特別パック", "お知らせ"):
+        wrong_hdr = _run16_campaign_login(12.5, header_text=unrelated_hdr)
+        assert reset.step(wrong_hdr) is None
+
+    header_below_period = View(
+        [
+            El("button", (0.17, 0.08, 0.66, 0.03), "開催期間:2027/02/0110:59まで", "dim"),
+            El("text", (0.15, 0.25, 0.68, 0.06), "ロブインポケス"),
+            El("text", (0.45, 0.54, 0.12, 0.03), "3,000"),
+        ],
+        ts=13.0,
+    )
+    assert reset.step(header_below_period) is None
+
+    no_reward_qty = View(
+        [
+            El("text", (0.15, 0.08, 0.68, 0.06), "ロブインポケス"),
+            El("button", (0.17, 0.17, 0.66, 0.03), "開催期間:2027/02/0110:59まで", "dim"),
+            El("text", (0.38, 0.59, 0.24, 0.03), "レッスンノート"),
+        ],
+        ts=13.5,
+    )
+    assert reset.step(no_reward_qty) is None
+
+    # Negative: gacha/shop/news/spend/announcement/modal cues with `開催期間:...まで` are strictly rejected
+    # even if a spoofed screen also contains `ロブインポケス` and numeric quantities.
+    for blocked in (
+        "ガシャ", "ガチャ", "ショップ", "購入", "消費", "交換", "ジュエル", "課金",
+        "お知らせ", "詳細", "規約", "データ連携", "タイトル", "メンテナンス",
+        "リタイア", "削除", "破棄", "決定", "AP回復", "引く", "DMMポイント", "100円", "¥500",
+    ):
+        spoofed = _run16_campaign_login(14.0)
+        spoofed.elements.append(El("text", (0.2, 0.4, 0.6, 0.04), blocked))
+        assert reset.step(spoofed) is None, f"must reject blocked cue {blocked!r}"
+
+    # Negative: open `dialog` or any interactive button (`閉じる`, `決定`, `キャンセル`, `はい`, `いいえ`,
+    # `詳細`, `購入`, `タイトルへ`, or non-dim `開催期間`) is strictly rejected.
+    with_dialog = _run16_campaign_login(15.0)
+    with_dialog.elements.insert(0, El("dialog", (0.05, 0.2, 0.9, 0.6), "確認"))
+    assert reset.step(with_dialog) is None
+
+    for btn_label, btn_state in (
+        ("決定", "primary"),
+        ("キャンセル", "secondary"),
+        ("はい", "primary"),
+        ("いいえ", "secondary"),
+        ("詳細", "secondary"),
+        ("購入", "primary"),
+        ("交換", "primary"),
+        ("タイトルへ", "secondary"),
+        ("開催期間:2027/02/0110:59まで", "secondary"),
+    ):
+        with_btn = _run16_campaign_login(15.5)
+        if btn_label.startswith("開催期間"):
+            with_btn.elements = [e for e in with_btn.elements if "開催期間" not in e.text]
+        with_btn.elements.append(El("button", (0.3, 0.85, 0.4, 0.06), btn_label, btn_state))
+        assert reset.step(with_btn) is None, f"must reject interactive button {btn_label!r} ({btn_state})"
+
+    # Note: a screen with `閉じる` button + `開催期間` is handled only by `notice_close` (never `login`).
+    with_close = _run16_campaign_login(16.0)
+    with_close.elements.append(El("button", (0.3, 0.85, 0.4, 0.06), "閉じる", "secondary"))
+    close_ev = reset.step(with_close)
+    assert close_ev is None or close_ev[0] == "notice_close"
+
+    # End-to-end `day_reset.recover()`: `日付変更` -> `TAP TO START` -> stylized campaign login bonus
+    # (with frame-to-frame OCR jitter `ロブインポケス` -> `ロクインポケス`) -> Home `プロデュース中 11週目`.
+    reset_v = View(
+        [
+            El("dialog", (0.037, 0.7365, 0.9278, 0.1708), "+"),
+            El("button", (0.037, 0.7365, 0.7667, 0.049), "日付変更", "dim"),
+            El("button", (0.037, 0.7906, 0.9278, 0.1167), "日付が変わりました。", "secondary"),
+            El("button", (0.3241, 0.876, 0.3537, 0.0625), "× タイトルへ", "secondary"),
+        ],
+        ts=1.0,
+    )
+    title_v = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+        ],
+        ts=4.0,
+    )
+    reopen_v = View(
+        [El("button", (0.2407, 0.7375, 0.3889, 0.1104), "プロデュース中 11週目", "secondary")],
+        ts=12.0,
+    )
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason, el.centre))
+
+    st = produce.ProduceState(
+        run_id="wave57g-recover",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    run = _RunStub(
+        [
+            deepcopy(reset_v).__class__(list(reset_v.elements), ts=2.0),
+            title_v,
+            View(list(title_v.elements), ts=5.0),
+            _run16_campaign_login(7.0, header_text="ロブインポケス"),
+            _run16_campaign_login(8.0, header_text="ロクインポケス"),
+            reopen_v,
+        ]
+    )
+    got = asyncio.run(reset.recover(run, tmp_path, st, guard, None, reset_v))
+    assert got is reopen_v
+    assert [t[0] for t in run.taps] == ["× タイトルへ", "TAP TO START", "ロクインポケス"]
+
+    # Direct parked resume (`can_resume_entry` + `recover` starting on the stylized login bonus screen).
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    source = "20261226-202213-初-legend-葛城リーリヤ_Agitato_"
+    (runs_dir / f"{source}.json").write_text(
+        json.dumps(
+            {
+                "run_id": source,
+                "idol": "葛城リーリヤ【Agitato】",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 11,
+                "total_weeks": 18,
+                "stamina": 34,
+                "max_stamina": 45,
+                "p_points": 70,
+                "stats": {"vo": 333, "da": 984, "vi": 1061},
+                "deck": ["ステップの基本"],
+                "items": ["天性の才能"],
+                "drinks": ["初星ホエイプロテイン"],
+                "campaign_origin": "origin-run16",
+                "started_at": 100.0,
+                "updated_at": 200.0,
+                "history": [{"screen": "unknown", "week": 11}],
+            },
+            ensure_ascii=False,
+        )
+    )
+    parked = _run16_campaign_login(20.0, header_text="ロブインポケス")
+    assert reset.can_resume_entry(tmp_path, source, parked) is True
+    st_parked = produce.ProduceState(
+        run_id="wave57g-parked",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    reopen_v2 = View(list(reopen_v.elements), ts=25.0)
+    run_parked = _RunStub([_run16_campaign_login(21.0, header_text="ロブインポケス"), reopen_v2])
+    got_parked = asyncio.run(reset.recover(run_parked, tmp_path, st_parked, guard, source, parked))
+    assert got_parked is reopen_v2
+    assert [t[0] for t in run_parked.taps] == ["ロブインポケス"]

@@ -4,10 +4,12 @@ from pathlib import Path
 import json
 import re
 import time
+import unicodedata
 
 from gk.agent.scene import norm
 from gk.agent import campaign_state,final_retry
 from gk.config import runs_dir
+from gk.exam.customs import edit_distance
 
 
 _COMM_ERROR_HEADER_RE = re.compile(r"通信[エ工](?:ラ(?:ー|[-−―ｰ─—])?)?")
@@ -228,6 +230,103 @@ def _norm_wednesday(text: str) -> str:
     return norm(text).replace("每", "毎")
 
 
+_PERIOD_BANNER_RE = re.compile(
+    r"^開催期間[:：]?(?:\d{4}/\d{1,2}/\d{1,2}(?:\d{1,2}:\d{2})?[〜~ー\-])?"
+    r"\d{4}/\d{1,2}/\d{1,2}\d{1,2}:\d{2}まで$"
+)
+_REWARD_QTY_RE = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)$")
+_KATAKANA_ONLY_RE = re.compile(r"^[\u30A1-\u30FA]+$")
+_CAMPAIGN_LOGIN_BLOCKED = tuple(
+    dict.fromkeys(
+        (
+            *_RETURN_TO_TITLE_BLOCKED,
+            *_LOGIN_BONUS_BLOCKED,
+            "お知らせ", "詳細", "規約", "データ連携", "タイトル",
+            "エラー", "不具合", "アンケート", "ミッション", "プレゼント",
+            "プロデュース", "コンテスト", "ホーム",
+            "閉じる", "戻る", "はい", "いいえ", "キャンセル",
+        )
+    )
+)
+
+
+def _fold_login_bonus_kana(text: str) -> str:
+    s = re.sub(r"[ー\-−―ｰ─—]", "", norm(text))
+    nfd = unicodedata.normalize("NFD", s)
+    return "".join(ch for ch in nfd if ch not in ("\u3099", "\u309a"))
+
+
+_LOGIN_BONUS_FOLDED_TARGET = _fold_login_bonus_kana("ログインボーナス")
+
+
+def _is_fuzzy_login_bonus_header(text: str) -> bool:
+    """Match stylized OCR readings of `ログインボーナス` (e.g. `ロブインポケス`) strictly."""
+    folded = _fold_login_bonus_kana(text)
+    if not (6 <= len(folded) <= 9) or not _KATAKANA_ONLY_RE.match(folded):
+        return False
+    return edit_distance(folded, _LOGIN_BONUS_FOLDED_TARGET) <= 2
+
+
+def _campaign_login_bonus_anchor(v, guard=None):
+    """Return the unique fuzzy `ログインボーナス` header on a stylized campaign login bonus screen.
+
+    Requires:
+    - No open dialog and no interactive buttons (at most one `dim` `開催期間:YYYY/MM/DD...まで` pill).
+    - Zero danger classification (`guard.classify(v).dangerous` is False) and zero blocked
+      spend/gacha/shop/announcement/modal/navigation tokens anywhere on screen.
+    - Exactly one `開催期間:...まで` date-range banner (`text`/`icon` or `dim` `button`).
+    - Exactly one fuzzy `ログインボーナス` header (`text`/`icon`) positioned strictly above
+      and horizontally overlapping the `開催期間` banner.
+    - At least one numeric reward quantity (`text`/`icon`) strictly below the `開催期間` banner.
+    """
+    if v.dialog:
+        return None
+    buttons = v.all("button")
+    if any(b.state != "dim" or not _PERIOD_BANNER_RE.match(norm(b.text)) for b in buttons):
+        return None
+    labels = [norm(e.text) for e in v.elements if norm(e.text)]
+    if not labels:
+        return None
+    labels_upper = [t.upper() for t in labels]
+    if any(t in ("OK", "はい", "いいえ", "閉じる") for t in labels_upper):
+        return None
+    if any(w in t for t in labels_upper for w in _CAMPAIGN_LOGIN_BLOCKED):
+        return None
+    periods = [
+        e for e in v.elements
+        if (e.kind in ("text", "icon") or (e.kind == "button" and e.state == "dim"))
+        and _PERIOD_BANNER_RE.match(norm(e.text))
+    ]
+    if len(periods) != 1:
+        return None
+    period = periods[0]
+    px0, px1 = period.box[0], period.box[0] + period.box[2]
+    headers = [
+        e for e in v.elements
+        if e.kind in ("text", "icon")
+        and _is_fuzzy_login_bonus_header(e.text)
+        and e.centre[1] < period.centre[1]
+        and min(e.box[0] + e.box[2], px1) > max(e.box[0], px0)
+    ]
+    if len(headers) != 1:
+        return None
+    has_reward_qty = any(
+        e.kind in ("text", "icon")
+        and e.centre[1] > period.centre[1]
+        and _REWARD_QTY_RE.match(norm(e.text))
+        for e in v.elements
+    )
+    if not has_reward_qty:
+        return None
+    if guard is None:
+        from gk.agent import produce_guard
+        if produce_guard.classify_danger(v).dangerous:
+            return None
+    elif guard.classify(v).dangerous:
+        return None
+    return headers[0]
+
+
 def _wednesday_login_anchor(v):
     if v.dialog or v.all("button"):
         return None
@@ -262,6 +361,8 @@ def step(v):
         return "login",bonuses[0]
     if (bonus_anchor := _login_bonus_overlay_anchor(v)) is not None:
         return "login", bonus_anchor
+    if (campaign_anchor := _campaign_login_bonus_anchor(v)) is not None:
+        return "login", campaign_anchor
     if (wed_anchor := _wednesday_login_anchor(v)) is not None:
         return "login", wed_anchor
     if not v.dialog:
@@ -507,7 +608,13 @@ async def recover(r,root,st,guard,source,view):
                 if label=="reset"
                 else (
                     again is not None
-                    and _norm_wednesday(again[1].text) == _norm_wednesday(target.text)
+                    and (
+                        _norm_wednesday(again[1].text) == _norm_wednesday(target.text)
+                        or (
+                            _is_fuzzy_login_bonus_header(again[1].text)
+                            and _is_fuzzy_login_bonus_header(target.text)
+                        )
+                    )
                 ) if label=="login"
                 else (again is not None and norm(again[1].text)==norm(target.text))
             )
