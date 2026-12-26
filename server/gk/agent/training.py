@@ -1629,17 +1629,22 @@ def zero_cost_glyph(frame, tile):
     height,width=frame.shape[:2]
     x,y,w,h=(round(a*b) for a,b in zip(tile.box,(width,height,width,height)))
     crop=cv2.cvtColor(frame[y:y+h,x:x+w],cv2.COLOR_BGR2GRAY)
+    # On small tiles (~108px at 540x960), a half-pixel phase shift on the 13x15px glyph
+    # drops integer-grid TM_CCOEFF_NORMED below 0.90; upsampling 2x restores sub-pixel
+    # alignment without relaxing the 0.90 correlation threshold.
+    up = 2 if min(w, h) < 160 else 1
+    match_crop = cv2.resize(crop, (w * up, h * up), interpolation=cv2.INTER_CUBIC) if up > 1 else crop
     # The reference was observed on a 110-pixel tile. Keep a small, scale-relative tolerance.
     best=None
     for scale in (.96,1,1.04):
-        tw,th=(round(m*scale*min(w,h)/110) for m in shape.shape[::-1])
-        if min(tw,th)<7:
+        tw,th=(round(m*scale*min(w,h)*up/110) for m in shape.shape[::-1])
+        if min(tw,th)<7*up:
             continue
-        template=cv2.resize(shape,(tw,th))
-        scores=cv2.matchTemplate(crop,template,cv2.TM_CCOEFF_NORMED)
+        template=cv2.resize(shape,(tw,th),interpolation=cv2.INTER_CUBIC if up > 1 else cv2.INTER_LINEAR)
+        scores=cv2.matchTemplate(match_crop,template,cv2.TM_CCOEFF_NORMED)
         _,score,_,(left,top)=cv2.minMaxLoc(scores)
-        if score < .90 or not (.69*w<left+tw/2<.95*w and .72*h<top+th/2<.96*h):
+        if score < .90 or not (.69*w*up<left+tw/2<.95*w*up and .72*h*up<top+th/2<.96*h*up):
             continue
         if best is None or score>best[0]:
-            best=(score,((x+left)/width,(y+top)/height,tw/width,th/height))
+            best=(score,((x+left/up)/width,(y+top/up)/height,(tw/up)/width,(th/up)/height))
     return best[1] if best else None

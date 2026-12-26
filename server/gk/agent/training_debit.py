@@ -402,7 +402,20 @@ def receipt_lines(view):
             continue
         joined = norm(first.text)
         if joined == "重複不可レッスン中1回":
-            edits[id(first)] = [replace(first, kind="text", text=w) for w in ("重複不可", "レッスン中1回")]
+            trimmed_box = (
+                training.trim_tall_icon_box(first, normal_rows, typ_h)
+                if first.kind == "icon"
+                else first.box
+            )
+            edits[id(first)] = [
+                replace(first, kind="text", text=w, box=trimmed_box)
+                for w in ("重複不可", "レッスン中1回")
+            ]
+            continue
+        if joined in ("重複不可", "レッスン中1回"):
+            if first.kind == "icon":
+                trimmed_box = training.trim_tall_icon_box(first, normal_rows, typ_h)
+                edits[id(first)] = [replace(first, kind="text", text=joined, box=trimmed_box)]
             continue
         if joined in effects:
             if first.kind == "icon":

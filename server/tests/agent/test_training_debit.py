@@ -2720,3 +2720,275 @@ def test_run15_w17_wakuwaku_secondary_pill_and_mid_clause_icon_live_and_resume(m
         st_live.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st_live, CONFIG.data)
+
+
+def test_run16_w9_sonzaikan_zero_cost_and_tall_unique_icon(monkeypatch, tmp_path):
+    """Run #16 W9 存在感+ 好調コスト値- (40P, 150->110): half-pixel zero glyph & tall icon 重複不可."""
+    import copy
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    from gk.agent import produce_guard, training
+
+    def make_elements():
+        return [
+            {"kind": "button", "state": "secondary", "text": "-40", "box": [0.0556, 0.025, 0.3963, 0.099]},
+            {"kind": "button", "state": "secondary", "text": "カスタマイズ実行確認", "box": [0.037, 0.1417, 0.7667, 0.049]},
+            {"kind": "text", "text": "好調コスト値-", "box": [0.3833, 0.2781, 0.2315, 0.0281]},
+            {"kind": "text", "text": "40", "box": [0.4889, 0.3167, 0.0593, 0.025]},
+            {"kind": "icon", "text": "重複不可", "badge": True, "box": [0.2907, 0.424, 0.1389, 0.0854]},
+            {"kind": "button", "state": "secondary", "text": "150", "box": [0.0741, 0.6604, 0.4185, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "→", "box": [0.4926, 0.6604, 0.1407, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "110", "box": [0.6333, 0.6604, 0.2926, 0.075]},
+            {"kind": "button", "state": "secondary", "text": "×キャンセル", "box": [0.1259, 0.875, 0.3556, 0.0625]},
+            {"kind": "button", "state": "primary", "text": "実行する", "box": [0.5222, 0.8771, 0.35, 0.0583]},
+            {"kind": "text", "text": "45/45", "box": [0.4593, 0.0531, 0.1352, 0.0271]},
+            {"kind": "text", "text": "P", "box": [0.413, 0.0948, 0.0241, 0.0125]},
+            {"kind": "text", "text": "150", "box": [0.5056, 0.0844, 0.1019, 0.0312]},
+            {"kind": "text", "text": "Pポイントを消費して以下のカスタマイズを実行します", "box": [0.0852, 0.2188, 0.8204, 0.0208]},
+            {"kind": "text", "text": "実行後", "box": [0.0759, 0.3573, 0.1204, 0.0302]},
+            {"kind": "text", "text": "存在感+", "box": [0.287, 0.4, 0.1593, 0.0323]},
+            {"kind": "text", "text": "集中+5", "box": [0.3722, 0.4271, 0.1759, 0.0292]},
+            {"kind": "text", "text": "スキルカード使用数追加+1", "box": [0.3667, 0.4573, 0.4778, 0.024]},
+            {"kind": "text", "text": "次回以降表示しない", "box": [0.3574, 0.7708, 0.3148, 0.024]},
+            {"kind": "text", "text": "「メ二ュ>設定」からいつでも変更できます。", "box": [0.1852, 0.8083, 0.6296, 0.026]},
+            {"kind": "badge", "text": "", "box": [0.237, 0.45, 0.0204, 0.0115]},
+            {"kind": "tile", "class": "card", "text": "存在感", "box": [0.0778, 0.4031, 0.2, 0.1125]},
+        ]
+
+    view1 = p._as_view({"ts": 1798304832.68, "elements": make_elements()})
+    view2 = p._as_view({"ts": 1798304833.68, "elements": make_elements()})
+
+    # Synthesize a 540x960 frame with the free-cost '0' glyph placed at half-pixel offset
+    # (82.5, 84.5) inside the 108x108 card tile (exact Run #16 W9 sub-pixel phase shift).
+    ref_path = Path(training.__file__).parent / "refs/training/free-cost.png"
+    shape = cv2.imread(str(ref_path), cv2.IMREAD_GRAYSCALE)
+    assert shape is not None
+    tile_hi = np.full((216, 216), 140, dtype=np.uint8)
+    glyph_hi = cv2.resize(shape, (shape.shape[1] * 2, shape.shape[0] * 2), interpolation=cv2.INTER_CUBIC)
+    tile_hi[169:169 + glyph_hi.shape[0], 165:165 + glyph_hi.shape[1]] = glyph_hi
+    tile_lo = cv2.resize(tile_hi, (108, 108), interpolation=cv2.INTER_AREA)
+    frame1 = np.full((960, 540, 3), 140, dtype=np.uint8)
+    frame1[387:387 + 108, 42:42 + 108] = cv2.cvtColor(tile_lo, cv2.COLOR_GRAY2BGR)
+    frame2 = frame1.copy()
+    frame3 = frame1.copy()
+
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+
+    # 1. Sub-pixel zero_cost_glyph succeeds on the half-pixel shifted tile, fails when blanked.
+    tile_el = next(e for e in view1.all("tile") if e.tile_class == "card")
+    zero_box = training.zero_cost_glyph(frame1, tile_el)
+    assert zero_box is not None
+    blank_frame = np.full_like(frame1, 140)
+    assert training.zero_cost_glyph(blank_frame, tile_el) is None
+
+    # 2. receipt_lines converts tall icon 重複不可 -> text with trimmed cy below スキルカード使用数追加+1.
+    rview = debit.receipt_lines(view1)
+    unique_els = [e for e in rview.elements if e.text == "重複不可"]
+    last_eff = next(e for e in rview.elements if e.text == "スキルカード使用数追加+1")
+    assert len(unique_els) == 1
+    assert unique_els[0].kind == "text"
+    assert unique_els[0].centre[1] > last_eff.centre[1]
+
+    w9_visit_history = [
+        {
+            "step": 29, "week": 9, "screen": "week_schedule", "p_points": 150, "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+        },
+        {
+            "step": 33, "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "select_custom_card", "target": "存在感+",
+                "option": "好調コスト値-", "cost": 40, "slot": [6, 6],
+            }},
+            "planned_tap": {"label": "存在感", "point": [0.61, 0.61]},
+        },
+        {
+            "step": 34, "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "tap_customize", "target": "存在感+",
+                "option": "好調コスト値-", "cost": 40, "slot": [6, 6],
+            }},
+            "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.84785]},
+        },
+    ]
+
+    st_live = p.ProduceState(
+        run_id="run16-w9-live",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=150,
+        stats={"vo": 253, "da": 841, "vi": 906},
+        deck=["存在感+"],
+        items=[],
+        drinks=[],
+        campaign_origin="run16-origin",
+        tokubetsu_target_card="存在感+",
+        tokubetsu_selected_slot=[6, 6],
+        history=copy.deepcopy(w9_visit_history),
+    )
+    step = next(
+        s for s in p._training_steps("存在感+", st_live)
+        if s["option_label"] == "好調コスト値-"
+    )
+    assert step["cost"] == 40
+    assert step["record"]["pick_counts"] == [1, 0]
+    st_live.tokubetsu_target_option = step["option_label"]
+    st_live.tokubetsu_pending_variant = copy.deepcopy(step["record"])
+    st_live.tokubetsu_pending_cost = step["cost"]
+
+    reason = "confirm verified training at 40P 存在感+ 好調コスト値- 1,0"
+    guard = produce_guard.ProduceGuard()
+    monkeypatch.setattr(p, "_rank_training", lambda *_, **__: (step, 19130.19))
+
+    # 3. Live-step path: continue_review -> plan -> ProduceGuard.check_training.
+    frames_live = iter([frame1, frame2, frame3])
+    fake_run_live = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=next(frames_live)),
+        scene=lambda _pred, _msg: asyncio.sleep(0, result=view2),
+        service=SimpleNamespace(reader=lambda _img: {"elements": []}),
+    )
+    st_live.tokubetsu_pending_confirm = ("tap_customize_confirm", view1.ts - 1.0, 150)
+    returned = asyncio.run(debit.continue_review(fake_run_live, st_live, view1, 16))
+    assert returned.ts == view2.ts
+    assert st_live.training_authorization is not None
+    assert len(st_live.training_authorization) == 3
+    rep_live = asyncio.run(debit.plan(fake_run_live, returned, st_live, {"parsed": {}}))
+    assert rep_live["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert rep_live["planned_tap"]["reason"] == reason
+    dec_live = guard.check_training(
+        returned,
+        rep_live["planned_tap"]["label"],
+        rep_live["planned_tap"]["reason"],
+        tuple(rep_live["planned_tap"]["point"]),
+        st_live,
+        CONFIG.data,
+    )
+    assert dec_live["decision"] == "allow"
+
+    # 4. Post-restore resume path: _restore_training_menu -> authorize_async -> _scout_live_scene -> check_training.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    seg_id = "20261226-170358-run16-w9"
+    seg_history = copy.deepcopy(w9_visit_history) + [
+        {
+            "step": 35, "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "select_custom_option", "target": "存在感+",
+                "option": "好調コスト値-", "cost": 40, "variant": copy.deepcopy(step["record"]),
+            }},
+            "planned_tap": {"label": "好調コスト値-", "point": [0.22, 0.68]},
+        },
+        {
+            "step": 36, "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "tap_customize_confirm", "target": "存在感+",
+                "option": "好調コスト値-", "cost": 40, "variant": copy.deepcopy(step["record"]),
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.68985, 0.8469]},
+        },
+        {
+            "step": 37, "week": 9, "screen": "consult", "p_points": 150, "dry_run": False,
+            "recommendation": {"best": {"kind": "wait_training_grid", "reason": "fresh training receipt required"}},
+            "planned_tap": None,
+        },
+    ]
+    saved_st = p.ProduceState(
+        run_id=seg_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=45,
+        max_stamina=45,
+        p_points=150,
+        stats={"vo": 253, "da": 841, "vi": 906},
+        deck=["存在感+"],
+        items=[],
+        drinks=[],
+        campaign_origin=seg_id,
+        history=seg_history,
+    )
+    row = saved_st.to_dict()
+    row["status"] = "stopped"
+    row["started_at"] = 1798304700.0
+    row["updated_at"] = 1798304802.0
+    (runs_dir / f"{seg_id}.json").write_text(json.dumps(row, ensure_ascii=False))
+
+    st_resumed = p.ProduceState("run16-w9-resumed", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    p._restore_training_menu(tmp_path, st_resumed, seg_id, (view1, view2))
+    assert st_resumed.tokubetsu_target_card == "存在感+"
+    assert st_resumed.tokubetsu_target_option == "好調コスト値-"
+    assert st_resumed.tokubetsu_pending_cost == 40
+    fake_run_resume = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame3.copy()),
+        step=lambda _msg: asyncio.sleep(0),
+        campaign_estimates={},
+    )
+    asyncio.run(debit.authorize_async(fake_run_resume, st_resumed, view1, view2, frame2.copy(), 16, first_frame=frame1.copy()))
+    rep_resumed = asyncio.run(p._scout_live_scene(fake_run_resume, view2, st_resumed, 16, guard))
+    assert rep_resumed["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    assert rep_resumed["planned_tap"]["reason"] == reason
+    dec_resumed = guard.check_training(
+        view2,
+        rep_resumed["planned_tap"]["label"],
+        rep_resumed["planned_tap"]["reason"],
+        tuple(rep_resumed["planned_tap"]["point"]),
+        st_resumed,
+        CONFIG.data,
+    )
+    assert dec_resumed["decision"] == "allow"
+
+    # 5. Stale authorization & same-frame / blank-glyph authorization still fail closed.
+    btn = debit.verify(view1, st_live, step, frame1)
+    assert btn is not None and btn.text == "実行する"
+    st_live.training_authorization = (view1.ts - 1.0, btn.centre, zero_box)
+    rep_stale = asyncio.run(debit.plan(fake_run_resume, view1, st_live, {"parsed": {}}))
+    assert rep_stale["planned_tap"] is None
+    assert rep_stale["recommendation"]["best"]["reason"] == "fresh training receipt required"
+    with pytest.raises(ValueError, match="cost icon was not stable"):
+        debit.authorize(st_live, view1, view2, frame1, 16, first_frame=frame1)
+    with pytest.raises(ValueError, match="unverified training debit or effect"):
+        debit.authorize(st_live, view1, view2, blank_frame, 16, first_frame=frame1)
+
+    # 6. Fail-closed negative mutations: payment, option, effect, and flag icon tampering.
+    mutations = [
+        ("wrong_cost", lambda els: [replace(e, text="50") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_option", lambda els: [replace(e, text="スキルカード強化追加") if e.text == "好調コスト値-" else e for e in els]),
+        ("wrong_balance", lambda els: [replace(e, text="100") if e.kind == "button" and e.text == "110" else e for e in els]),
+        ("wrong_debit_projection", lambda els: [replace(e, text="-50") if e.text == "-40" else e for e in els]),
+        ("wrong_effect_digit", lambda els: [replace(e, text="集中+6") if e.text == "集中+5" else e for e in els]),
+    ]
+    for label_mut, mut in mutations:
+        bad_view = replace(view1, elements=mut(view1.elements))
+        assert debit.verify(bad_view, st_live, step, frame1) is None, f"verify allowed {label_mut}"
+        st_live.training_execution = (bad_view.ts, btn.centre, reason, zero_box)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st_live, CONFIG.data)
+
+    # Guard must still reject missing 重複不可 (zero_tile requires unique flag) and wrong flag icon レッスン中1回.
+    for label_mut, mut in (
+        ("missing_unique_flag", lambda els: [e for e in els if e.text != "重複不可"]),
+        ("wrong_once_flag_icon", lambda els: [replace(e, text="レッスン中1回") if e.text == "重複不可" else e for e in els]),
+    ):
+        bad_view = replace(view1, elements=mut(view1.elements))
+        st_live.training_execution = (bad_view.ts, btn.centre, reason, zero_box)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, btn.text, reason, btn.centre, st_live, CONFIG.data)
