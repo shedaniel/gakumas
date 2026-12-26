@@ -39,6 +39,7 @@ class El:
     badge: bool = False
     tile_class: str = ""
     score: float | None = None
+    ref: dict | None = None
 
     @classmethod
     def from_xyxy(cls, kind: str, x0: float, y0: float, x1: float, y1: float, text: str = "", state: str = "") -> El:
@@ -89,6 +90,7 @@ class View:
                 bool(e.get("badge", False)),
                 str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
                 float(e["score"]) if e.get("score") is not None else None,
+                dict(e["ref"]) if isinstance(e.get("ref"), dict) else None,
             )
             for e in scene.get("elements", [])
         ]

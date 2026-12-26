@@ -1027,6 +1027,7 @@ def _as_view(scene: Any) -> View:
                         badge=bool(e.get("badge", False)),
                         tile_class=str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
                         score=(float(e["score"]) if e.get("score") is not None else None),
+                        ref=(dict(e["ref"]) if isinstance(e.get("ref"), Mapping) else None),
                     ))
                 else:
                     els.append(El("text", (0.1, 0.1 + 0.04 * idx, 0.3, 0.04), str(e)))
@@ -1072,6 +1073,8 @@ def _as_view(scene: Any) -> View:
                     str(entry.get("state") or ""),
                     bool(entry.get("badge", False)),
                     str(entry.get("class") or (entry.get("ref") or {}).get("kind") or ""),
+                    (float(entry["score"]) if entry.get("score") is not None else None),
+                    (dict(entry["ref"]) if isinstance(entry.get("ref"), Mapping) else None),
                 ))
             else:
                 els.append(El("text", (0.1, min(0.92, 0.08 + 0.05 * i), 0.5, 0.04), str(entry)))

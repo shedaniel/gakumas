@@ -385,6 +385,79 @@ def card_title(text):
     return matches[0] if len(matches) == 1 else None
 
 
+def _has_valid_card_ref(tile: El) -> bool:
+    """True when `tile` carries a positive card detector reference (`ref={'kind':'card','id':...}`)."""
+    if tile.kind != "tile" or tile.tile_class != "card" or not isinstance(tile.ref, dict):
+        return False
+    if tile.ref.get("kind") != "card":
+        return False
+    ref_id = tile.ref.get("id")
+    if isinstance(ref_id, bool) or ref_id is None:
+        return False
+    if isinstance(ref_id, int):
+        return ref_id >= 0
+    return isinstance(ref_id, str) and bool(ref_id.strip())
+
+
+def _edit_distance_at_most_one(a: str, b: str) -> bool:
+    """True when `a` and `b` differ by at most one single-character edit (sub, ins, or del)."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        return sum(1 for ca, cb in zip(a, b) if ca != cb) <= 1
+    short, long = (a, b) if la < lb else (b, a)
+    i = j = diffs = 0
+    while i < len(short) and j < len(long):
+        if short[i] == long[j]:
+            i += 1
+            j += 1
+        else:
+            diffs += 1
+            if diffs > 1:
+                return False
+            j += 1
+    return True
+
+
+def corroborated_card_title(text: str, tile: El, catalog) -> str | None:
+    """Reconcile a 1-char OCR-corrupted upgraded card title (e.g. dropped small `ュ`)
+    only when strictly corroborated by the detected card tile's `ref`, an exact single
+    trailing `+` suffix, <=1-edit distance on the folded base name, and a unique match
+    across the full card database."""
+    from gk.exam import customs, resolve, rulelang
+
+    if not _has_valid_card_ref(tile):
+        return None
+    obs = norm(text)
+    if not obs.endswith("+") or obs.endswith("++") or len(obs) < 4:
+        return None
+    if card_title(obs) is not None:
+        return None
+    tile_key = resolve.card_key(tile.text)
+    if not tile_key:
+        return None
+    tile_base = tile_key.removesuffix("+")
+    tile_canon = f"{tile_base}+"
+    if not tile_base or customs.fold(tile_canon) not in catalog:
+        return None
+    obs_folded = ocr_norm.fold_jp_ocr(obs[:-1]).translate(_SMALL_KANA)
+    canon_folded = ocr_norm.fold_jp_ocr(norm(tile_base)).translate(_SMALL_KANA)
+    if not obs_folded or not canon_folded or not _edit_distance_at_most_one(obs_folded, canon_folded):
+        return None
+    matched = ocr_norm.match_canonical(
+        obs,
+        rulelang.card_db().keys(),
+        min_similarity=0.85,
+        min_margin=0.08,
+        exact_digits=True,
+        preserve_plus=True,
+    )
+    return tile_canon if matched == tile_canon else None
+
+
 def plan_menu(v, cs, st, result, frame, deals):
     """Verify the chosen card and its horizontal price menu before opening the actual picker."""
     from gk.agent import produce, vision

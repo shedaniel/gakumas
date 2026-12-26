@@ -224,6 +224,17 @@ def receipt_lines(view):
     catalog = customs.master_customs()
     titles = [(e, name) for e in text if (name := training.card_title(e.text))
               and name.endswith("+") and customs.fold(name) in catalog]
+    if not titles:
+        preview_band = [
+            e for e in text
+            if tile.box[1] - 0.1 * tile.box[3] <= e.centre[1] <= tile.box[1] + tile.box[3]
+        ]
+        if not any(training.card_title(e.text) for e in preview_band):
+            titles = [
+                (e, name)
+                for e in preview_band
+                if (name := training.corroborated_card_title(e.text, tile, catalog)) is not None
+            ]
     if len(titles) != 1:
         return view
     title, name = titles[0]

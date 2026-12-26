@@ -3240,3 +3240,162 @@ def test_run16_w9_miwaku_maxed_card_slot_shift_live_and_resume(monkeypatch, tmp_
         st_live.training_execution = (bad_view.ts, btn.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, btn.text, reason, btn.centre, st_live, CONFIG.data)
+
+
+def test_w17_corroborated_title_ocr_drop_small_kana_passes_and_fails_closed(monkeypatch, tmp_path):
+    """Wave 57J: W17 `カスタマイズ実行確認` reconciles a 1-char dropped small kana (`シプレヒコール+`)
+    to `シュプレヒコール+` only when strictly corroborated by card tile `ref`, exact single `+`
+    suffix, <=1-edit distance, and unique card_db match; all tamper/mismatch cases fail closed."""
+    import copy
+    from gk.agent import produce_guard
+
+    elements = [
+        {"kind": "button", "box": [0.0556, 0.025, 0.3963, 0.099], "text": "-40", "state": "secondary"},
+        {"kind": "button", "box": [0.037, 0.1417, 0.7667, 0.049], "text": "カスタマイズ実行確認", "state": "secondary"},
+        {"kind": "text", "box": [0.387, 0.2792, 0.2259, 0.025], "text": "集中コスト値-"},
+        {"kind": "text", "box": [0.4889, 0.3167, 0.0593, 0.025], "text": "40"},
+        {"kind": "button", "box": [0.0741, 0.6604, 0.4148, 0.075], "text": "490", "state": "secondary"},
+        {"kind": "button", "box": [0.4889, 0.6604, 0.1444, 0.075], "text": "→", "state": "secondary"},
+        {"kind": "button", "box": [0.6333, 0.6604, 0.2926, 0.075], "text": "450", "state": "secondary"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "実行する", "state": "primary"},
+        {"kind": "text", "box": [0.4593, 0.0521, 0.1352, 0.0281], "text": "45/45"},
+        {"kind": "text", "box": [0.5074, 0.0833, 0.0981, 0.0312], "text": "490"},
+        {"kind": "text", "box": [0.0852, 0.2188, 0.8204, 0.0208], "text": "Pポイントを消費して以下のカスタマイズを実行します"},
+        {"kind": "text", "box": [0.0759, 0.3563, 0.1204, 0.0302], "text": "実行後"},
+        {"kind": "text", "box": [0.2944, 0.4021, 0.3426, 0.0281], "text": "シプレヒコール+"},
+        {"kind": "text", "box": [0.3556, 0.4271, 0.1704, 0.0281], "text": "集中消費1"},
+        {"kind": "text", "box": [0.3185, 0.4531, 0.263, 0.0302], "text": "パラメータ+6"},
+        {"kind": "text", "box": [0.3667, 0.4854, 0.2537, 0.025], "text": "好調3ターン"},
+        {"kind": "text", "box": [0.363, 0.5115, 0.4815, 0.0281], "text": "スキルカード使用数追加+1"},
+        {"kind": "text", "box": [0.2926, 0.5417, 0.1426, 0.025], "text": "重複不可"},
+        {"kind": "text", "box": [0.3574, 0.7708, 0.3148, 0.024], "text": "次回以降表示しない"},
+        {"kind": "text", "box": [0.187, 0.8094, 0.6278, 0.025], "text": "「メニュ>設定」からいつでも変更できます。"},
+        {"kind": "badge", "box": [0.237, 0.45, 0.0204, 0.0115]},
+        {"kind": "tile", "box": [0.0778, 0.4031, 0.2, 0.1125], "class": "card", "text": "シュプレヒコール",
+         "ref": {"kind": "card", "id": 126}, "score": 0.934},
+    ]
+    view1 = p._as_view({"elements": elements, "ts": 1000.0})
+    view2 = replace(view1, ts=1000.5)
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+
+    st = p.ProduceState("run16-w17-test", scenario="初", difficulty="legend",
+                        idol="葛城リーリヤ【Agitato】", plan="センス", dry_run=False)
+    st.campaign_origin = "run16-w17-test"
+    st.final_visit_confirmed = True
+    st.week = st.total_weeks - 1
+    st.p_points = 490
+    st.deck = ["シュプレヒコール+", "楽観的+"]
+    st.tokubetsu_target_card = "シュプレヒコール+"
+    st.tokubetsu_selected_slot = [2, 6]
+    step = next(s for s in p._training_steps("シュプレヒコール+", st) if s["option_label"] == "集中コスト値-")
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_cost = step["cost"]
+    st.tokubetsu_pending_variant = copy.deepcopy(step["record"])
+    w17_history = [
+        {"week": 17, "screen": "consult", "p_points": 490, "dry_run": False,
+         "planned_tap": {"label": "シュプレヒコール+", "point": [0.2, 0.6]},
+         "recommendation": {"best": {"kind": "select_custom_card", "target": "シュプレヒコール+",
+                                     "slot": [2, 6], "option": "集中コスト値-", "cost": 40}}},
+        {"week": 17, "screen": "consult", "p_points": 490, "dry_run": False,
+         "planned_tap": {"label": "カスタマイズ", "point": [0.69, 0.85]},
+         "recommendation": {"best": {"kind": "tap_customize", "target": "シュプレヒコール+",
+                                     "slot": [2, 6], "option": "集中コスト値-", "cost": 40}}},
+        {"week": 17, "screen": "consult", "p_points": 490, "dry_run": False,
+         "planned_tap": {"label": "集中コスト値-", "point": [0.35, 0.52]},
+         "recommendation": {"best": {"kind": "select_custom_option", "target": "シュプレヒコール+",
+                                     "option": "集中コスト値-", "cost": 40,
+                                     "variant": copy.deepcopy(step["record"])}}},
+        {"week": 17, "screen": "consult", "p_points": 490, "dry_run": False,
+         "planned_tap": {"label": "実行する", "point": [0.69, 0.85]},
+         "recommendation": {"best": {"kind": "tap_customize_confirm", "target": "シュプレヒコール+",
+                                     "option": "集中コスト値-", "cost": 40,
+                                     "variant": copy.deepcopy(step["record"])}}},
+    ]
+    st.prior_history = copy.deepcopy(w17_history)
+    monkeypatch.setattr(p, "_rank_training", lambda *a, **kw: (step, 629.0))
+
+    # 1. Positive live-in-session check: receipt_lines, verify, authorize_async, _scout_live_scene, ProduceGuard.
+    cleaned = debit.receipt_lines(view2)
+    assert any(e.kind == "text" and e.text == "シュプレヒコール+" for e in cleaned.elements)
+    fake_run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=object()),
+        scene=lambda *a, **kw: asyncio.sleep(0, result=view2),
+        service=SimpleNamespace(reader=None),
+    )
+    guard = produce_guard.ProduceGuard()
+    asyncio.run(debit.authorize_async(fake_run, st, view1, view2, object(), 16, first_frame=object()))
+    rep = asyncio.run(p._scout_live_scene(fake_run, view2, st, 16, guard))
+    assert rep["planned_tap"] and rep["planned_tap"]["label"] == "実行する"
+    reason = rep["planned_tap"]["reason"]
+    dec = guard.check_training(view2, rep["planned_tap"]["label"], reason, tuple(rep["planned_tap"]["point"]), st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # 2. Positive post-campaign_state.restore + _restore_training_menu check.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    seg_id = "20261226-220021-test-w17"
+    saved = copy.deepcopy(st)
+    saved.run_id = seg_id
+    saved.campaign_origin = seg_id
+    saved.tokubetsu_target_card = None
+    saved.tokubetsu_selected_slot = None
+    saved.tokubetsu_target_option = None
+    saved.tokubetsu_pending_cost = None
+    saved.tokubetsu_pending_variant = None
+    saved.history = copy.deepcopy(w17_history)
+    saved.prior_history = []
+    row = saved.to_dict()
+    row["status"] = "stopped"
+    row["started_at"] = 1798322700.0
+    row["updated_at"] = 1798322766.0
+    (runs_dir / f"{seg_id}.json").write_text(json.dumps(row, ensure_ascii=False))
+
+    st_resumed = p.ProduceState("run16-w17-resumed", scenario="初", difficulty="legend", idol="", plan="", dry_run=False)
+    p._restore_training_menu(tmp_path, st_resumed, seg_id, (view1, view2))
+    assert st_resumed.tokubetsu_target_card == "シュプレヒコール+"
+    assert st_resumed.tokubetsu_selected_slot == [2, 6]
+    asyncio.run(debit.authorize_async(fake_run, st_resumed, view1, view2, object(), 16, first_frame=object()))
+    rep_resumed = asyncio.run(p._scout_live_scene(fake_run, view2, st_resumed, 16, guard))
+    assert rep_resumed["planned_tap"] and rep_resumed["planned_tap"]["label"] == "実行する"
+    dec_resumed = guard.check_training(
+        view2,
+        rep_resumed["planned_tap"]["label"],
+        rep_resumed["planned_tap"]["reason"],
+        tuple(rep_resumed["planned_tap"]["point"]),
+        st_resumed,
+        CONFIG.data,
+    )
+    assert dec_resumed["decision"] == "allow"
+
+    # 3. Fail-closed negative mutations (both verify() and Rust guard_check_training must block).
+    exec_el = debit._only(view2, "実行する")
+    assert exec_el is not None
+    negative_mutations = [
+        ("missing_plus_corrupted", lambda els: [replace(e, text="シプレヒコール") if e.text == "シプレヒコール+" else e for e in els]),
+        ("missing_plus_exact", lambda els: [replace(e, text="シュプレヒコール") if e.text == "シプレヒコール+" else e for e in els]),
+        ("double_plus", lambda els: [replace(e, text="シプレヒコール++") if e.text == "シプレヒコール+" else e for e in els]),
+        ("missing_tile_ref", lambda els: [replace(e, ref=None) if e.kind == "tile" else e for e in els]),
+        ("empty_tile_ref", lambda els: [replace(e, ref={}) if e.kind == "tile" else e for e in els]),
+        ("drink_tile_ref", lambda els: [replace(e, ref={"kind": "drink", "id": 126}) if e.kind == "tile" else e for e in els]),
+        ("none_tile_ref_id", lambda els: [replace(e, ref={"kind": "card", "id": None}) if e.kind == "tile" else e for e in els]),
+        ("bool_tile_ref_id", lambda els: [replace(e, ref={"kind": "card", "id": True}) if e.kind == "tile" else e for e in els]),
+        ("neg_tile_ref_id", lambda els: [replace(e, ref={"kind": "card", "id": -1}) if e.kind == "tile" else e for e in els]),
+        ("mismatched_tile_card", lambda els: [replace(e, text="楽観的", ref={"kind": "card", "id": 5}) if e.kind == "tile" else e for e in els]),
+        ("wrong_card_title", lambda els: [replace(e, text="楽観的+") if e.text == "シプレヒコール+" else e for e in els]),
+        ("truncated_title_dist_gt_1", lambda els: [replace(e, text="シプレヒコ+") if e.text == "シプレヒコール+" else e for e in els]),
+        ("wrong_option", lambda els: [replace(e, text="スキルカード強化追加") if e.text == "集中コスト値-" else e for e in els]),
+        ("wrong_fee", lambda els: [replace(e, text="70") if e.kind == "text" and e.text == "40" else e for e in els]),
+        ("wrong_balance", lambda els: [replace(e, text="440") if e.kind == "button" and e.text == "450" else e for e in els]),
+        ("wrong_effect", lambda els: [replace(e, text="集中消費2") if e.text == "集中消費1" else e for e in els]),
+    ]
+    for label, mutate in negative_mutations:
+        bad_view = replace(view2, elements=mutate(view2.elements))
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify should block: {label}"
+        st.training_execution = (bad_view.ts, exec_el.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, exec_el.text, reason, exec_el.centre, st, CONFIG.data)
+
+    # 4. Stale/blank frame (`tile_evidence` returns None) must still fail closed.
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: None)
+    assert debit.verify(view2, st, step, object()) is None
