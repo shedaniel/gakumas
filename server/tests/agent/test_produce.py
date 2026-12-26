@@ -10174,6 +10174,189 @@ def test_event_choice_review_converges_merged_cost_badge_prefix(prev_choice1, cu
     assert produce._anchored_tap(step1, rep1["planned_tap"])
 
 
+def test_event_choice_short_primary_pill_reconciles_live_w13_outing():
+    """Wave 53D (Run #14 W13 おでかけ): when the selected `primary` pill OCRs as 1 char
+    (`'キ'` for `'ケーキ'`), reconcile it structurally + against `prior.review` so all 3
+    choices and the preview tooltip are read and the next unscored choice is previewed."""
+    w13_selected_scene = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 950", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "最大体力の60％分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得", 0.1778, 0.374, 0.7444, 0.125, state="secondary"),
+        _el("button", "シュークリーム", 0.0741, 0.5167, 0.8519, 0.0583, state="secondary"),
+        _el("button", "P -80", 0.8, 0.5781, 0.1389, 0.0344, state="dim"),
+        _el("button", "キ", 0.063, 0.5958, 0.8741, 0.0573, state="primary"),
+        _el("button", "プリン", 0.0741, 0.675, 0.8519, 0.0583, state="secondary"),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        _el("text", "16/45", 0.4444, 0.049, 0.1556, 0.0323),
+        _el("text", "480", 0.5093, 0.0823, 0.1019, 0.0312),
+        ts=1798276193.0,
+    )
+    prior_event = {
+        "screen": "event_choice",
+        "recommendation": {
+            "action": "preview_choice",
+            "choice_index": 1,
+            "review": {
+                "enabled": [True, True, True],
+                "expected": 1,
+                "labels": ["シュークリーム", "ケーキ", "プリン"],
+                "plan": "センス",
+                "previews": [
+                    "最大体力の60%分回復Pドリンク(SR以上)を選択して獲得好調関係のスキルカードを選択して獲得",
+                    None,
+                    None,
+                ],
+                "week": 13,
+            },
+        },
+    }
+
+    for use_prior_history in (False, True):
+        st = produce.ProduceState(
+            run_id="w13-short-primary-pill",
+            week=13,
+            plan="センス",
+            known_plan="センス",
+            family="parameter_buff",
+            stamina=16,
+            max_stamina=45,
+            p_points=480,
+            stats={"vo": 1039, "da": 803, "vi": 1023},
+        )
+        if use_prior_history:
+            st.prior_history.append(prior_event)
+        else:
+            st.history.append(prior_event)
+
+        guard = produce.ProduceGuard()
+        rep = produce.scout_scene(w13_selected_scene, st, guard=guard)
+        assert rep["screen"] == "event_choice"
+        assert rep["parsed"]["choices"] == ["シュークリーム", "ケーキ", "プリン"]
+        assert rep["parsed"]["selected_choice"] == "ケーキ"
+        rec = rep["recommendation"]
+        assert rec["action"] == "preview_choice"
+        assert rec["choice_index"] == 2
+        assert rec["choice"] == "プリン"
+        assert rec["review"]["expected"] == 2
+        assert rec["review"]["previews"][1] is not None
+        by_idx = {r["choice_index"]: r for r in rec["ranked"]}
+        assert by_idx[1]["effect_source"] == "master"
+        assert by_idx[1]["score"] is not None
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "プリン"
+        assert produce._anchored_tap(w13_selected_scene, rep["planned_tap"])
+        audit = guard.check_tap(w13_selected_scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+        assert audit["decision"] == "allow"
+
+
+def test_event_choice_short_primary_pill_confirm_tap_anchors_raw_label():
+    """Confirming a 1-char `primary` choice pill must keep the raw scene label (`'キ'`) on
+    `planned_tap` so `_anchored_tap` and `ProduceGuard.check_tap` validate against the live view."""
+    scene = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "最大体力の60％分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得", 0.1778, 0.374, 0.7444, 0.125, state="secondary"),
+        _el("button", "シュークリーム", 0.0741, 0.5167, 0.8519, 0.0583, state="dim"),
+        _el("button", "P -80", 0.8, 0.5781, 0.1389, 0.0344, state="dim"),
+        _el("button", "キ", 0.063, 0.5958, 0.8741, 0.0573, state="primary"),
+        _el("button", "プリン", 0.0741, 0.675, 0.8519, 0.0583, state="dim"),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        ts=1798276200.0,
+    )
+    st = produce.ProduceState(
+        run_id="w13-short-primary-confirm",
+        week=13,
+        plan="センス",
+        known_plan="センス",
+        family="parameter_buff",
+        stamina=16,
+        max_stamina=45,
+        p_points=480,
+        stats={"vo": 1039, "da": 803, "vi": 1023},
+    )
+    st.history.append({
+        "screen": "event_choice",
+        "recommendation": {
+            "action": "preview_choice",
+            "choice_index": 1,
+            "review": {
+                "enabled": [False, True, False],
+                "expected": 1,
+                "labels": ["シュークリーム", "ケーキ", "プリン"],
+                "plan": "センス",
+                "previews": [None, None, None],
+                "week": 13,
+            },
+        },
+    })
+
+    guard = produce.ProduceGuard()
+    rep = produce.scout_scene(scene, st, guard=guard)
+    rec = rep["recommendation"]
+    assert rec["action"] == "confirm_choice"
+    assert rec["choice_index"] == 1
+    assert rec["choice"] == "ケーキ"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "キ"
+    assert produce._anchored_tap(scene, rep["planned_tap"])
+    audit = guard.check_tap(scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert audit["decision"] == "allow"
+
+
+@pytest.mark.parametrize(
+    "case_name,cand_el,expected_idx,sibling0,include_prior",
+    [
+        ("narrow_hud_button", _el("button", "キ", 0.80, 0.5958, 0.12, 0.04, state="primary"), 1, "シュークリーム", True),
+        ("non_primary_pill", _el("button", "キ", 0.063, 0.5958, 0.8741, 0.0573, state="secondary"), 1, "シュークリーム", True),
+        ("unrelated_char", _el("button", "あ", 0.063, 0.5958, 0.8741, 0.0573, state="primary"), 1, "シュークリーム", True),
+        ("wrong_expected_slot", _el("button", "キ", 0.063, 0.5958, 0.8741, 0.0573, state="primary"), 0, "シュークリーム", True),
+        ("mismatched_sibling", _el("button", "キ", 0.063, 0.5958, 0.8741, 0.0573, state="primary"), 1, "別イベント選択肢", True),
+        ("no_prior_review", _el("button", "キ", 0.063, 0.5958, 0.8741, 0.0573, state="primary"), 1, "シュークリーム", False),
+    ],
+)
+def test_event_choice_short_primary_pill_fail_closed(case_name, cand_el, expected_idx, sibling0, include_prior):
+    """Random 1-char HUD/non-primary/mismatched buttons or missing prior review must still fail closed."""
+    scene = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "最大体力の60％分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得", 0.1778, 0.374, 0.7444, 0.125, state="secondary"),
+        _el("button", sibling0, 0.0741, 0.5167, 0.8519, 0.0583, state="secondary"),
+        cand_el,
+        _el("button", "プリン", 0.0741, 0.675, 0.8519, 0.0583, state="secondary"),
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        ts=1798276210.0,
+    )
+    st = produce.ProduceState(
+        run_id=f"w13-fail-closed-{case_name}",
+        week=13,
+        plan="センス",
+        known_plan="センス",
+        family="parameter_buff",
+        stamina=16,
+        max_stamina=45,
+        p_points=480,
+        stats={"vo": 1039, "da": 803, "vi": 1023},
+    )
+    if include_prior:
+        st.history.append({
+            "screen": "event_choice",
+            "recommendation": {
+                "action": "preview_choice",
+                "choice_index": expected_idx,
+                "review": {
+                    "enabled": [True, True, True],
+                    "expected": expected_idx,
+                    "labels": ["シュークリーム", "ケーキ", "プリン"],
+                    "plan": "センス",
+                    "previews": [None, None, None],
+                    "week": 13,
+                },
+            },
+        })
+
+    rep = produce.scout_scene(scene, st)
+    assert rep["recommendation"]["action"] == "wait_event_effects", case_name
+    assert rep["planned_tap"] is None, case_name
+
+
 def test_outing_unaffordable_dimmed_text_choices_preview_and_confirm_sole_enabled():
     """Run #8 Week 3 `おでかけ` at 70 P < 80 P: both `-80 P` choices emitted as `text`
     (or flickering between `text` and `button state='dim'`) recover as disabled rows so

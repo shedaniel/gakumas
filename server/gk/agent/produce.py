@@ -4232,6 +4232,121 @@ def _stabilize_event_review(
     return v, prior
 
 
+_SHORT_CHOICE_EXCLUDED_CHARS = frozenset(">»》<×✕+-/|()[]「」『』")
+
+
+def _reconcile_short_primary_choice(
+    v: View,
+    ev: EventScreen,
+    prior: Mapping[str, Any] | None,
+) -> tuple[View, EventScreen, list[El] | None]:
+    """Recover a selected primary choice pill whose OCR collapsed to 1 char (e.g. orange pill white text).
+
+    Fail-closed: requires an active prior review with exactly one missing choice slot matching
+    `prior["expected"]`, all surviving sibling labels matching `prior["labels"]`, exactly one
+    unparsed 1-char `primary` button structurally aligned in the sibling choice stack, and
+    folded-character corroboration against the expected prior label.
+    """
+    if (
+        ev.selected_choice is not None
+        or not ev.choices
+        or not isinstance(prior, Mapping)
+    ):
+        return v, ev, None
+    labels = prior.get("labels")
+    expected = prior.get("expected")
+    if (
+        not isinstance(labels, list)
+        or len(labels) != len(ev.choices) + 1
+        or not isinstance(expected, int)
+        or not (0 <= expected < len(labels))
+    ):
+        return v, ev, None
+    enabled = prior.get("enabled")
+    if isinstance(enabled, list) and len(enabled) == len(labels) and not enabled[expected]:
+        return v, ev, None
+    pill_siblings = [
+        c for c in ev.choices
+        if c.kind == "button" and c.box[0] < 0.18 and c.box[2] >= 0.50
+    ]
+    if not pill_siblings:
+        return v, ev, None
+
+    excluded_ids = {id(c) for c in ev.choices} | {
+        id(el) for el in (ev.skip_el, ev.fast_forward_el, ev.advance_el) if el is not None
+    }
+    candidates: list[El] = []
+    for el in v.elements:
+        if id(el) in excluded_ids or el.kind != "button" or el.state != "primary":
+            continue
+        ct = _clean(el.text)
+        if len(ct) != 1 or ct.isdigit() or ct in _SHORT_CHOICE_EXCLUDED_CHARS:
+            continue
+        bx, _, bw, bh = el.box
+        cy = el.centre[1]
+        if not (0.46 <= cy <= 0.78) or bx >= 0.18 or bw < 0.50:
+            continue
+        if not all(
+            abs(bx - c.box[0]) <= 0.04
+            and abs(bw - c.box[2]) <= 0.08
+            and abs(bh - c.box[3]) <= 0.025
+            for c in pill_siblings
+        ):
+            continue
+        if any(abs(cy - c.centre[1]) < 0.055 for c in ev.choices):
+            continue
+        if not any(
+            0.060 <= abs(cy - c.centre[1]) <= 0.100 or 0.140 <= abs(cy - c.centre[1]) <= 0.180
+            for c in ev.choices
+        ):
+            continue
+        candidates.append(el)
+    if len(candidates) != 1:
+        return v, ev, None
+
+    cand = candidates[0]
+    combined = sorted([*ev.choices, cand], key=lambda e: e.centre[1])
+    slot_idx = combined.index(cand)
+    if slot_idx != expected:
+        return v, ev, None
+
+    for idx, choice in enumerate(combined):
+        if idx == slot_idx:
+            continue
+        prev_s = str(labels[idx])
+        cur_s = choice.text
+        if (
+            _clean(prev_s) != _clean(cur_s)
+            and ocr_norm.fold_jp_ocr(_clean(prev_s)) != ocr_norm.fold_jp_ocr(_clean(cur_s))
+            and _converge_choice_icon_prefix(prev_s, cur_s) is None
+        ):
+            return v, ev, None
+
+    missing_label = _clean(str(labels[slot_idx]))
+    folded_ct = ocr_norm.fold_jp_ocr(_clean(cand.text))
+    folded_missing = ocr_norm.fold_jp_ocr(missing_label)
+    if len(missing_label) < 2 or len(folded_ct) != 1 or folded_ct not in folded_missing:
+        return v, ev, None
+
+    reconciled_v = View(
+        [replace(e, text=missing_label) if e is cand else e for e in v.elements],
+        v.ts,
+    )
+    reconciled_ev = parse_event_screen(reconciled_v)
+    if (
+        len(reconciled_ev.choices) != len(labels)
+        or reconciled_ev.selected_choice is None
+        or reconciled_ev.selected_choice not in reconciled_ev.choices
+        or reconciled_ev.choices.index(reconciled_ev.selected_choice) != slot_idx
+        or any(
+            abs(a.centre[1] - b.centre[1]) >= 0.001
+            for a, b in zip(reconciled_ev.choices, combined)
+        )
+    ):
+        return v, ev, None
+    return reconciled_v, reconciled_ev, combined
+
+
 def _review_event(
     v: View,
     ev: EventScreen,
@@ -4241,9 +4356,12 @@ def _review_event(
     deals: int = 32,
 ) -> None:
     """Only the immediately preceding event step can supply preview evidence."""
-    v = _separate_class_cost(v, ev, st)
     previous = st.history[-1] if st.history else (st.prior_history[-1] if st.prior_history else {})
     prior = (previous.get("recommendation") or {}).get("review") if previous.get("screen") == "event_choice" else None
+    v, ev, orig_choices = _reconcile_short_primary_choice(v, ev, prior)
+    if orig_choices is not None:
+        result["parsed"] = ev.to_dict()
+    v = _separate_class_cost(v, ev, st)
     decide = getattr(_rust.load(), "produce_event_decision", None)
     if decide is None:
         result["recommendation"] = {"action": "wait_event_effects", "reason": "Event evaluator unavailable"}
@@ -4350,8 +4468,9 @@ def _review_event(
                 rec["review"] = review_obj
                 rec["reason"] = "Select highest terminal E[Eval] answer for verification"
     if rec["action"] in ("preview_choice", "confirm_choice"):
-        pick = ev.choices[rec["choice_index"]]
-        rec["choice"] = pick.text
+        tap_choices = orig_choices if orig_choices is not None else ev.choices
+        pick = tap_choices[rec["choice_index"]]
+        rec["choice"] = ev.choices[rec["choice_index"]].text
         result["planned_tap"] = {
             "label": pick.text, "point": list(pick.centre),
             "reason": "confirm event choice (2nd tap)" if rec["action"] == "confirm_choice"
