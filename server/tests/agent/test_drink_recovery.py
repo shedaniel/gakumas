@@ -612,3 +612,124 @@ def test_is_drink_header_and_interrupted_drink_confirm_ocr_variants():
     if source is not None:
         saved = json.loads(source.read_text())
         assert exam_resume.interrupted_drink(DATA, source.stem, saved) == "フレッシュビネガー"
+
+
+def test_complete_drink_bar_masked_edge_handles_seam_and_stays_fail_closed(monkeypatch):
+    """Wave 54B: translucent empty cup over bright garment + dark seam must match,
+    while unconsumed drinks and cupless seams remain strictly fail-closed."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gk.agent import pile_scan
+    from gk.agent.actions import Failed
+    from gk.exam import sim
+
+    tpl = cv2.imread(
+        str(Path(road.__file__).with_name("refs") / "inventory/empty-drink.png"),
+        cv2.IMREAD_GRAYSCALE,
+    )
+    assert tpl is not None
+    th, tw = tpl.shape
+
+    zukan_root = DATA / "zukan"
+    zukan = json.loads((zukan_root / "zukan.json").read_text())
+    drinks_meta = {e["name"]: e for e in zukan["kinds"]["drink"]}
+    vinegar_img = cv2.imread(str(zukan_root / drinks_meta["フレッシュビネガー"]["icon"]))
+    macchiato_img = cv2.imread(str(zukan_root / drinks_meta["厳選初星マキアート"]["icon"]))
+    assert vinegar_img is not None and macchiato_img is not None
+
+    def make_base_frame():
+        frame = np.full((road.H, road.W, 3), 55, dtype=np.uint8)
+        cv2.rectangle(frame, (478, 889), (503, 891), (245, 245, 245), -1)
+        cv2.rectangle(frame, (478, 899), (503, 901), (245, 245, 245), -1)
+        cv2.rectangle(frame, (478, 909), (503, 912), (245, 245, 245), -1)
+        cv2.rectangle(frame, (405, 896), (431, 915), (245, 245, 245), 2)
+        cv2.rectangle(frame, (412, 886), (424, 891), (245, 245, 245), 2)
+        assert pile_scan.inventory_button(frame) is not None
+        sz = road._DRINK_MATCH_SIZE
+        icon0 = cv2.resize(vinegar_img, (sz, sz), interpolation=cv2.INTER_AREA)
+        frame[900 - sz // 2:900 - sz // 2 + sz, 46 - sz // 2:46 - sz // 2 + sz] = icon0
+        # Bright hoodie + soft diagonal sleeve seam behind slot 1 (x=110, y=900)
+        frame[872:928, 82:138] = (224, 224, 228)
+        cv2.line(frame, (86, 874), (134, 926), (175, 177, 184), 4)
+        # Slot 2 (x=174, y=900): clean translucent empty cup
+        cup_f = tpl.astype(np.float32)
+        roi2 = frame[900 - th // 2:900 - th // 2 + th, 174 - tw // 2:174 - tw // 2 + tw].astype(np.float32)
+        frame[900 - th // 2:900 - th // 2 + th, 174 - tw // 2:174 - tw // 2 + tw] = np.clip(
+            roi2 + 0.45 * np.maximum(0.0, cup_f[..., None] - 80.0), 0, 255
+        ).astype(np.uint8)
+        return frame
+
+    # Negative 1: bright hoodie + seam with NO empty cup drawn in slot 1 -> fail-closed
+    no_cup_frame = make_base_frame()
+    icons_no_cup = road.read_battle_drinks(no_cup_frame, zukan_root=zukan_root, held_row=True)
+    assert [n for _, n, _ in icons_no_cup] == ["フレッシュビネガー"]
+    assert not road.complete_drink_bar(no_cup_frame, icons_no_cup)
+
+    # Positive: low-contrast translucent empty cup over the bright hoodie + diagonal seam
+    seam_cup_frame = make_base_frame()
+    cup_f = tpl.astype(np.float32)
+    roi1 = seam_cup_frame[900 - th // 2:900 - th // 2 + th, 110 - tw // 2:110 - tw // 2 + tw].astype(np.float32)
+    seam_cup_frame[900 - th // 2:900 - th // 2 + th, 110 - tw // 2:110 - tw // 2 + tw] = np.clip(
+        roi1 + 0.22 * (cup_f[..., None] - cup_f.mean()), 0, 255
+    ).astype(np.uint8)
+    icons_seam = road.read_battle_drinks(seam_cup_frame, zukan_root=zukan_root, held_row=True)
+    assert [n for _, n, _ in icons_seam] == ["フレッシュビネガー"]
+    assert road.complete_drink_bar(seam_cup_frame, icons_seam)
+    # Fail-closed: omitting the filled drink in slot 0 must NOT pass
+    assert not road.complete_drink_bar(seam_cup_frame, [])
+
+    # Negative 2: unconsumed 2nd drink in slot 1 -> complete_drink_bar must reject 1-drink list
+    unconsumed_frame = make_base_frame()
+    sz = road._DRINK_MATCH_SIZE
+    icon1 = cv2.resize(macchiato_img, (sz, sz), interpolation=cv2.INTER_AREA)
+    unconsumed_frame[900 - sz // 2:900 - sz // 2 + sz, 110 - sz // 2:110 - sz // 2 + sz] = icon1
+    icons_both = road.read_battle_drinks(unconsumed_frame, zukan_root=zukan_root, held_row=True)
+    assert [n for _, n, _ in icons_both] == ["フレッシュビネガー", "厳選初星マキアート"]
+    assert road.complete_drink_bar(unconsumed_frame, icons_both)
+    assert not road.complete_drink_bar(unconsumed_frame, icons_both[:1])
+
+    # End-to-end reconcile_drink on synthetic consumed vs unconsumed frames
+    deck = ["完全無欠", "至高のエンタメ+", "パンプアップ+"]
+    cards_db = sim.load_cards()
+    before = road.Mirror(deck, [1.0] * 8, 45, cards_db, drinks=["フレッシュビネガー", "厳選初星マキアート"])
+    trial = road.Mirror(deck, [1.0] * 8, 45, cards_db, drinks=["フレッシュビネガー", "厳選初星マキアート"])
+    trial.play_drink(1)
+    hud = {"turns_left": 8, "skip": True, "select": False}
+    fake_run = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=DATA)))
+
+    async def fake_nap(_r, _dt):
+        return None
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+    monkeypatch.setattr(road, "read_hud", lambda _r, _names: asyncio.sleep(0, result={**hud, "frame": seam_cup_frame}))
+    asyncio.run(road.reconcile_drink(fake_run, before, trial, deck, hud, "厳選初星マキアート"))
+
+    monkeypatch.setattr(road, "read_hud", lambda _r, _names: asyncio.sleep(0, result={**hud, "frame": unconsumed_frame}))
+    with pytest.raises(Failed, match="unresolved inventory after 使う"):
+        asyncio.run(road.reconcile_drink(fake_run, before, trial, deck, hud, "厳選初星マキアート"))
+
+    # Archived Run #14 W14 (20261226-092325) frames when present in DATA
+    ev_dir = DATA / "produce/evidence/20261226-092325-初-legend-葛城リーリヤ_Agitato_"
+    if (ev_dir / "hud-006.png").is_file():
+        for post_name in ("hud-006.png", "hud-007.png", "hud-008.png"):
+            img = cv2.imread(str(ev_dir / post_name))
+            arch_icons = road.read_battle_drinks(img, zukan_root=zukan_root, held_row=True)
+            assert [n for _, n, _ in arch_icons] == ["フレッシュビネガー"]
+            assert road.complete_drink_bar(img, arch_icons)
+            assert not road.complete_drink_bar(img, [])
+            monkeypatch.setattr(road, "read_hud", lambda _r, _names, f=img: asyncio.sleep(0, result={**hud, "frame": f}))
+            asyncio.run(road.reconcile_drink(fake_run, before, trial, deck, hud, "厳選初星マキアート"))
+        # Pre-use frame hud-005.png still has both drinks -> must fail closed if claiming consumption
+        pre_img = cv2.imread(str(ev_dir / "hud-005.png"))
+        pre_icons = road.read_battle_drinks(pre_img, zukan_root=zukan_root, held_row=True)
+        assert [n for _, n, _ in pre_icons] == ["フレッシュビネガー", "厳選初星マキアート"]
+        assert road.complete_drink_bar(pre_img, pre_icons)
+        assert not road.complete_drink_bar(pre_img, pre_icons[:1])
+        monkeypatch.setattr(road, "read_hud", lambda _r, _names: asyncio.sleep(0, result={**hud, "frame": pre_img}))
+        with pytest.raises(Failed, match="unresolved inventory after 使う"):
+            asyncio.run(road.reconcile_drink(fake_run, before, trial, deck, hud, "厳選初星マキアート"))
+        # Also verify hud-001.png (2 drinks + bright-background empty cup in slot 2)
+        hud1 = cv2.imread(str(ev_dir / "hud-001.png"))
+        hud1_icons = road.read_battle_drinks(hud1, zukan_root=zukan_root, held_row=True)
+        assert [n for _, n, _ in hud1_icons] == ["フレッシュビネガー", "厳選初星マキアート"]
+        assert road.complete_drink_bar(hud1, hud1_icons)

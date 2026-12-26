@@ -3334,7 +3334,21 @@ def complete_drink_bar(frame: np.ndarray, icons: list) -> bool:
         cv2.matchTemplate(sx, tx, cv2.TM_CCOEFF_NORMED)
         + cv2.matchTemplate(sy, ty, cv2.TM_CCOEFF_NORMED)
     )
-    scores = np.maximum(raw - 0.66, edge - 0.45)
+    # Mask Sobel matching to the cup outline (top-30% template gradients) so a
+    # bright garment or clothing seam behind the translucent slot cannot dilute
+    # the empty-cup correlation.
+    tmag = np.hypot(tx, ty)
+    tmask = (tmag > np.percentile(tmag, 70)).astype(np.uint8)
+    ex_m = np.nan_to_num(
+        cv2.matchTemplate(sx, tx, cv2.TM_CCOEFF_NORMED, mask=tmask),
+        nan=-1.0, posinf=-1.0, neginf=-1.0,
+    )
+    ey_m = np.nan_to_num(
+        cv2.matchTemplate(sy, ty, cv2.TM_CCOEFF_NORMED, mask=tmask),
+        nan=-1.0, posinf=-1.0, neginf=-1.0,
+    )
+    edge_masked = 0.5 * (ex_m + ey_m)
+    scores = np.maximum(np.maximum(raw - 0.66, edge - 0.45), edge_masked - 0.52)
     for _ in range(3):
         _, margin, _, (x, y) = cv2.minMaxLoc(scores)
         if margin < 0.0:
