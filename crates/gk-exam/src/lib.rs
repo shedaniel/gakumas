@@ -31,7 +31,8 @@ pub use search::{
     lesson_effective_end_hp, lesson_outcome, lesson_perfect_safety_margin, nested2_evaluate,
     plan_of, playout,
     playout_with_policy, projection, quantile_sorted, rollout_decks, rollout_decks_with_utility,
-    should_use_heuristic_for_state, terminal_utility, value, value_timed, variants, weights_for,
+    set_sense_weights_override, should_use_heuristic_for_state, terminal_utility, value,
+    value_timed, variants, weights_for,
 };
 pub use state::{
     ANXIETY_MULT, Action, BAD_MULT, BattleUtility, CardMods, ChoiceRecord, DOUBLE_COST_MULT,

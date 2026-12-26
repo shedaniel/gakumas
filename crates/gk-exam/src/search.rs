@@ -168,44 +168,44 @@ impl PlanWeights {
         }
     }
 
-    /// Tuned schedule-aware センス weights (`WEIGHTS["センス"]`).
+    /// Tuned schedule-aware センス weights (`WEIGHTS["センス"]`, SPSA-tuned in Wave 51B).
     pub const fn sense() -> Self {
         Self {
             imp: 1.0,
-            focus: 10.6436,
+            focus: 7.0721,
             focus_h: 18,
-            good: 80.0,
-            perfect: 19.2308,
+            good: 105.2298,
+            perfect: 37.4752,
             motivation: 0.6,
             mot_h: 6,
             genki: 0.35,
-            stamina: 2.5,
+            stamina: 3.1158,
             fullpower: 1.0,
-            good_focus: 0.88,
-            boost: 0.5,
-            low: -12.48,
-            perfect_good: 1.5,
+            good_focus: 0.7048,
+            boost: 0.348,
+            low: -6.686,
+            perfect_good: 2.1114,
             timed: true,
-            good_excess: 25.0,
+            good_excess: 28.5735,
             finisher: 0.0,
             imp_finisher: 0.0,
             mot_genki: 0.0,
-            play: 1.2,
-            turn_val: 40.0,
-            buff: 0.625,
+            play: 1.7392,
+            turn_val: 72.8523,
+            buff: 0.8747,
             debuff: 12.0,
-            trig: 1.664,
-            delayed: 0.5312,
+            trig: 2.3302,
+            delayed: 0.6729,
             trouble: 12.8,
             no_genki: 0.0,
             imp_rate: 0.5,
-            trig_extra_play: 80.0,
-            trig_draw: 12.0,
-            delayed_extra_play: 80.0,
-            delayed_gain_good: 0.7,
-            pct_add_good: 1.0,
-            pct_gain_good: 0.5,
-            pct_boost_sense: 0.5,
+            trig_extra_play: 158.7471,
+            trig_draw: 13.7301,
+            delayed_extra_play: 56.0923,
+            delayed_gain_good: 0.6224,
+            pct_add_good: 1.9263,
+            pct_gain_good: 0.9775,
+            pct_boost_sense: 0.3903,
         }
     }
 
@@ -299,13 +299,39 @@ impl PlanWeights {
     /// Look up named weights preset (`""`, `"センス"`, `"センス-timed"`, `"ロジック"`, `"アノマリー"`).
     pub fn for_plan(plan: &str) -> Self {
         match plan {
-            "センス" | "sense" => Self::sense(),
+            "センス" | "sense" => {
+                if SENSE_WEIGHTS_OVERRIDE_SET.load(Ordering::Acquire) {
+                    if let Some(w) = *SENSE_WEIGHTS_OVERRIDE
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                    {
+                        return w;
+                    }
+                }
+                Self::sense()
+            }
             "センス-timed" | "sense-timed" => Self::sense_timed(),
             "ロジック" | "logic" => Self::logic(),
             "アノマリー" | "anomaly" => Self::anomaly(),
             _ => Self::default_plan(),
         }
     }
+}
+
+static SENSE_WEIGHTS_OVERRIDE_SET: AtomicBool = AtomicBool::new(false);
+static SENSE_WEIGHTS_OVERRIDE: std::sync::RwLock<Option<PlanWeights>> =
+    std::sync::RwLock::new(None);
+
+/// Temporarily override `PlanWeights::for_plan("センス")` process-wide for offline tuning.
+///
+/// When `None`, `PlanWeights::for_plan("センス")` returns `PlanWeights::sense()` via a single
+/// atomic load with zero lock contention. Never affects Logic or Anomaly plans.
+pub fn set_sense_weights_override(weights: Option<PlanWeights>) {
+    let mut guard = SENSE_WEIGHTS_OVERRIDE
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = weights;
+    SENSE_WEIGHTS_OVERRIDE_SET.store(weights.is_some(), Ordering::Release);
 }
 
 // POLICY[BATTLE-03] Choose a weight table by majority non-free plan.

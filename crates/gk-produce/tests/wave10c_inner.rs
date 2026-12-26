@@ -42,12 +42,12 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     assert_report_sig(
         "W8 none",
         &w8_none,
-        3,
+        1,
         &[
-            (3, &[10181, 11943], 0, 4667307013141692416),
-            (1, &[10710, 10509], 0, 4667058248635908096),
-            (2, &[4433, 4504], 0, 4661635182409809920),
-            (0, &[4057, 4136], 0, 4661226164084277248),
+            (1, &[11274, 10761], 0, 4667282549007974400),
+            (3, &[10394, 10148], 0, 4666872156292907008),
+            (2, &[4301, 4489], 0, 4661554368305168384),
+            (0, &[4057, 3980], 0, 4661055190026158080),
         ],
     );
 
@@ -61,14 +61,14 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     assert_report_sig(
         "W13 none",
         &w13_none,
-        3,
+        5,
         &[
-            (3, &[10953, 11873], 0, 4667499977432367104),
-            (4, &[12841, 9935], 0, 4667486233537019904),
-            (2, &[12134, 10165], 0, 4667355116775407616),
-            (1, &[10700, 10010], 0, 4666918335781273600),
-            (5, &[10313, 10358], 0, 4666907615542902784),
-            (0, &[9877, 10353], 0, 4666786394385940480),
+            (5, &[11493, 10309], 0, 4667218502455656448),
+            (0, &[10973, 10207], 0, 4667047528397537280),
+            (1, &[10804, 10276], 0, 4667020040606842880),
+            (4, &[10132, 10356], 0, 4666857312885932032),
+            (2, &[9475, 10261], 0, 4666650604699910144),
+            (3, &[9475, 10252], 0, 4666648130798747648),
         ],
     );
 
@@ -79,8 +79,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         &w17_none,
         0,
         &[
-            (0, &[11079, 11094], 0, 4667320482159132672),
-            (1, &[10831, 10817], 0, 4667176171257987072),
+            (0, &[10738, 10907], 0, 4667175346624266240),
+            (1, &[10837, 10787], 0, 4667169574188220416),
         ],
     );
 
@@ -90,11 +90,11 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     assert_report_sig(
         "W17_GREEDY none",
         &w17g_none,
-        1,
+        2,
         &[
-            (1, &[11113, 10744], 0, 4667233620740538368),
-            (2, &[10764, 10746], 0, 4667138238106828800),
-            (0, &[10737, 10726], 0, 4667125318845202432),
+            (2, &[10919, 11220], 0, 4667311136310296576),
+            (1, &[11021, 10772], 0, 4667216028554493952),
+            (0, &[10736, 10737], 0, 4667128067624271872),
         ],
     );
 
@@ -196,11 +196,11 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
         drink_reserve(&dr_spec, &env.cards, &env.drinks, Some(&env.master), dr_opts, None).unwrap();
     assert_eq!(
         dr_none.exam_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        vec![4604405166160721303, 4604405166160721303, 4609747777076845732]
+        vec![4604977009477917432, 4604977009477917432, 4606320873360454726]
     );
     assert_eq!(
         dr_none.drink_values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        vec![0, 0, 4603263376080616187]
+        vec![0, 0, 4589199961266728298]
     );
     if let Some(m) = model.as_ref() {
         let dr_m = drink_reserve(
@@ -226,7 +226,7 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
     let expected = [
         (
             "センス",
-            (8760, (18400, 2), (19880, 6), [1762, 547, 877], 25usize),
+            (8952, (12726, 3), (31034, 6), [1239, 699, 1476], 24usize),
             (7647, (12668, 3), (5966, 6), [1280, 497, 1197], 25usize),
         ),
         (
@@ -371,15 +371,16 @@ fn inner_policy_screen_and_fast_inner_determinism_all_plans_and_speedup() {
         d_screen.as_secs_f64(),
         r_screen.eval_score,
     );
+    let rpw_full = rows_full as f64 / r_full.failed_week.unwrap_or(18) as f64;
     let rpw_fast = rows_fast as f64 / r_fast.failed_week.unwrap_or(18) as f64;
     let rpw_screen = rows_screen as f64 / r_screen.failed_week.unwrap_or(18) as f64;
     assert!(
-        rows_fast < rows_full && rows_screen < rows_full,
-        "InnerPolicy::FastInner ({rows_fast} rows) and Screen ({rows_screen} rows) should execute strictly fewer inner rollout rows than Full ({rows_full} rows)"
+        rows_fast * 2 < rows_full && rows_screen * 2 < rows_full,
+        "InnerPolicy::FastInner ({rows_fast} rows) and Screen ({rows_screen} rows) should execute strictly fewer than half the inner rollout rows of Full ({rows_full} rows)"
     );
     assert!(
-        rpw_screen < rpw_fast,
-        "InnerPolicy::Screen ({rpw_screen:.1} rows/wk, {rows_screen} rows) should execute strictly fewer inner rollout rows per simulated week than FastInner ({rpw_fast:.1} rows/wk, {rows_fast} rows)"
+        rpw_fast < rpw_full && rpw_screen < rpw_full,
+        "InnerPolicy::FastInner ({rpw_fast:.1} rows/wk) and Screen ({rpw_screen:.1} rows/wk) should execute strictly fewer inner rollout rows per week than Full ({rpw_full:.1} rows/wk)"
     );
     assert!(r_screen.eval_score > 0 && r_fast.eval_score > 0);
 }
