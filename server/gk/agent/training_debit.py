@@ -465,6 +465,9 @@ def receipt_lines(view):
                 continue
         prev = first
         best_match: tuple[int, str] | None = None
+        joined_clean = training.strip_leading_stat_icon(
+            ocr_norm.strip_icon_glyphs(joined, strip_p=False)
+        )
         for j, nxt in enumerate(fragments[i+1:i+6], i+1):
             if id(nxt) in edits or (nxt.kind == "text" and training.is_stat_pictogram(nxt, fragments, tile)):
                 break
@@ -477,11 +480,25 @@ def receipt_lines(view):
             if nr == pr + 1 and row_span[nr][0] - row_span[pr][0] > 1.8 * max(row_span[pr][1], row_span[nr][1]):
                 break
             joined += nxt_norm
+            joined_clean += training.strip_leading_stat_icon(
+                ocr_norm.strip_icon_glyphs(nxt_norm, strip_p=False)
+            )
             target = (
                 joined
                 if joined in effects
                 else (cand if (cand := ocr_norm.match_canonical(joined, effects)) and supply.effect_matches(joined, cand) else None)
             )
+            if target is None and joined_clean != joined:
+                target = (
+                    joined_clean
+                    if joined_clean in effects
+                    else (
+                        cand
+                        if (cand := ocr_norm.match_canonical(joined_clean, effects))
+                        and supply.effect_matches(joined_clean, cand)
+                        else None
+                    )
+                )
             if target is not None:
                 best_match = (j, target)
             prev = nxt

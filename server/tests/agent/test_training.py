@@ -3255,3 +3255,259 @@ def test_w9_post_receipt_max_custom_returns_to_list_and_fails_closed(tmp_path, m
         rep_bad = produce.scout_scene(bad_view, _make_state(with_target=True), deals=16, guard=guard, training_frame=frame)
         assert rep_bad["planned_tap"] is None
         assert rep_bad["recommendation"]["best"]["reason"] == "training original level changed"
+
+
+def test_run15_w17_wakuwaku_preview_matches_inline_icons_and_resumes_fail_closed(monkeypatch, tmp_path):
+    """Wave 55D: exact Live Run #15 W17 `ワクワクが止まらない+` -> `開始時手札に入る` (-70P)
+    preview must verify on live and post-restore resume while keeping wrong digits, effects,
+    uppercase ASCII, debits, and uncorroborated resume contexts strictly fail-closed."""
+    import copy
+    from gk.agent import campaign_state, training_debit
+
+    def _run15_w17_view(
+        *,
+        fee_text: str = "-70",
+        first_effect: str = "レッスン開始時手札に入る",
+        second_effect: str = "'やる気+5",
+        third_right: str = "Mメンタルスキルカード使用",
+        fourth_right: str = "今ゃる気+1",
+    ) -> View:
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 950", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "710", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "コスト値-", "primary"),
+            El("button", (0.6667, 0.6281, 0.2741, 0.0708), "やる気+ ? 40", "primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.4093, 0.0385, 0.1907, 0.0292), "32/44"),
+            El("text", (0.263, 0.1281, 0.4241, 0.0302), "ワクワクが止まらない+"),
+            El("text", (0.3352, 0.1677, 0.2185, 0.0281), "やる気+5"),
+            El("text", (0.2907, 0.1948, 0.6148, 0.0302), "以降、メンタルスキルカド使用"),
+            El("text", (0.263, 0.225, 0.0611, 0.026), "時、"),
+            El("text", (0.337, 0.224, 0.213, 0.0281), "ゃる気+1"),
+            El("text", (0.2667, 0.2562, 0.3667, 0.0208), "重複不可レッスン中1回"),
+            El("text", (0.263, 0.3604, 0.4259, 0.0292), "ワクワクが止まらない+"),
+            El("text", (0.2685, 0.4021, 0.4019, 0.024), first_effect, badge=True),
+            El("text", (0.337, 0.4292, 0.2148, 0.025), second_effect),
+            El("text", (0.2, 0.4552, 0.0444, 0.0187), "3"),
+            El("text", (0.2926, 0.4583, 0.1574, 0.0219), "★以降、"),
+            El("text", (0.4333, 0.4573, 0.4704, 0.024), third_right),
+            El("text", (0.263, 0.4844, 0.0815, 0.0271), "時、"),
+            El("text", (0.3241, 0.4833, 0.2259, 0.0271), fourth_right),
+            El("text", (0.2648, 0.5135, 0.3722, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.3519, 0.5938, 0.2944, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.1259, 0.6125, 0.1352, 0.0208), "あと1回"),
+            El("text", (0.437, 0.6125, 0.1315, 0.0208), "あと1回"),
+            El("text", (0.737, 0.6104, 0.137, 0.025), "あと2回"),
+            El("text", (0.0574, 0.6396, 0.2778, 0.0281), "開始時手札に入る"),
+            El("text", (0.113, 0.6823, 0.0241, 0.0156), "P"),
+            El("text", (0.1889, 0.6792, 0.0519, 0.0219), "70"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "20"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ワクワクが止まらない", tile_class="card"),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ワクワクが止まらない", tile_class="card"),
+        ]
+        if fee_text:
+            elements.append(El("text", (0.2593, 0.0729, 0.0907, 0.0312), fee_text))
+        return View(elements, 1798290212.0)
+
+    # 1. Unit-level checks for group_preview_rows and strip_leading_stat_icon.
+    same_row_pair = [
+        El("text", (0.263, 0.4844, 0.0815, 0.0271), "時、"),
+        El("text", (0.3241, 0.4833, 0.2259, 0.0271), "今ゃる気+1"),
+    ]
+    grouped = training.group_preview_rows(same_row_pair)
+    assert [[e.text for e in row] for row in grouped] == [["時、", "今ゃる気+1"]]
+
+    assert training.strip_leading_stat_icon("Mメンタルスキルカード使用") == "メンタルスキルカード使用"
+    assert training.strip_leading_stat_icon("Aアクティブスキルカード使用") == "アクティブスキルカード使用"
+    assert training.strip_leading_stat_icon("Tトラブルカードが2枚以上") == "トラブルカードが2枚以上"
+    for untouched in (
+        "非メンタルスキルカード使用",
+        "非アクティブスキルカード使用",
+        "非トラブルカード",
+        "2メンタルスキルカード使用",
+        "Pメンタルスキルカード使用",
+        "+メンタルスキルカード使用",
+    ):
+        assert training.strip_leading_stat_icon(untouched) == untouched
+
+    variant = {
+        "effects": [{"kind": "add", "to": "レッスン開始時手札に入る", "after": None}],
+        "source": "master",
+        "picks": ["開始時手札に入る"],
+        "pick_counts": [1, 0, 0],
+    }
+
+    def _make_state(run_id: str = "run15-w17", *, with_live_context: bool = True, with_slot_history: bool = True):
+        history = []
+        if with_slot_history:
+            history.extend([
+                {
+                    "step": 220,
+                    "screen": "consult",
+                    "week": 17,
+                    "p_points": 710,
+                    "dry_run": False,
+                    "planned_tap": {"label": "ワクワクが止まらない", "point": [0.1667, 0.5521]},
+                    "recommendation": {
+                        "best": {
+                            "kind": "select_custom_card",
+                            "target": "ワクワクが止まらない+",
+                            "option": "開始時手札に入る",
+                            "step_label": "開始時手札に入る",
+                            "cost": 70,
+                            "slot": [2, 6],
+                        }
+                    },
+                },
+                {
+                    "step": 221,
+                    "screen": "consult",
+                    "week": 17,
+                    "p_points": 710,
+                    "dry_run": False,
+                    "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.8479]},
+                    "recommendation": {
+                        "best": {
+                            "kind": "tap_customize",
+                            "target": "ワクワクが止まらない+",
+                            "slot": [2, 6],
+                            "option": "開始時手札に入る",
+                            "step_label": "開始時手札に入る",
+                            "cost": 70,
+                        }
+                    },
+                },
+            ])
+        history.append({
+            "step": 222,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 710,
+            "dry_run": False,
+            "planned_tap": {"label": "開始時手札に入る", "point": [0.1972, 0.6531]},
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_option",
+                    "target": "ワクワクが止まらない+",
+                    "option": "開始時手札に入る",
+                    "step_label": "開始時手札に入る",
+                    "cost": 70,
+                    "variant": copy.deepcopy(variant),
+                    "delta_vs_base": 1091.81,
+                }
+            },
+        })
+        st = produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="花海佑芽【The Rolling Riceball】",
+            plan="ロジック",
+            dry_run=False,
+            week=17,
+            p_points=710,
+            stamina=32,
+            max_stamina=44,
+            stats={"vo": 1050, "da": 950, "vi": 950},
+            deck=["ワクワクが止まらない+", "届いて！+"],
+            drinks=[],
+            items=[],
+            tokubetsu_customize_count=1,
+            tokubetsu_target_card="ワクワクが止まらない+" if with_live_context else None,
+            tokubetsu_selected_slot=[2, 6] if with_live_context else None,
+            tokubetsu_target_option="開始時手札に入る" if with_live_context else None,
+            tokubetsu_pending_cost=70 if with_live_context else None,
+            tokubetsu_pending_variant=copy.deepcopy(variant) if with_live_context else None,
+            history=history,
+        )
+        return st
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 1091.81 if (card_name == "ワクワクが止まらない+" and s["option_label"] == "開始時手札に入る") else 200.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 16000.0 + delta,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.7,
+                "se": 50.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        return max(scored, key=lambda x: x[1]) if scored else None
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "_picker_option_selected", lambda _v, _f, _el, **_kw: True)
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    v = _run15_w17_view()
+    guard = ProduceGuard()
+
+    # 2. Positive live step: verifies preview and plans tapping 実行する.
+    rep_live = produce.scout_scene(v, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+    best_live = rep_live["recommendation"]["best"]
+    assert best_live["kind"] == "tap_customize_confirm"
+    assert best_live["target"] == "ワクワクが止まらない+"
+    assert best_live["option"] == "開始時手札に入る"
+    assert best_live["cost"] == 70
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Positive post-restore resume: restore() clears ephemeral tokubetsu_* fields,
+    # plan_menu recovers them from prior_history, and scout_scene plans tapping 実行する.
+    run_id = "20261226-123655-run15-w17-resume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_state(run_id, with_live_context=False, with_slot_history=True)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    restored = produce.ProduceState("resumed-run15", scenario="初", difficulty="legend", dry_run=False)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    assert restored.tokubetsu_target_card is None
+    assert restored.tokubetsu_pending_cost is None
+    rep_resumed = produce.scout_scene(v, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Receipt cleanup also merges the wrapped inline-icon fragments cleanly.
+    receipt_view = View([e for e in v.elements if e.box[1] >= 0.35 and e.box[1] < 0.55], v.ts)
+    cleaned_receipt = training_debit.receipt_lines(receipt_view)
+    assert "以降、メンタルスキルカード使用時、やる気+1" in [e.text for e in cleaned_receipt.elements if e.kind == "text"]
+
+    # 5. Negative fail-closed checks: wrong digit, wrong effect, extra ASCII, wrong debit.
+    for bad_view in (
+        _run15_w17_view(fourth_right="今ゃる気+2"),
+        _run15_w17_view(second_effect="'やる気+6"),
+        _run15_w17_view(third_right="Aアクティブスキルカード使用"),
+        _run15_w17_view(third_right="MMメンタルスキルカード使用"),
+        _run15_w17_view(third_right="Pメンタルスキルカード使用"),
+        _run15_w17_view(first_effect="レッスン中強化"),
+        _run15_w17_view(fee_text="-40"),
+        _run15_w17_view(fee_text=""),
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+    # 6. Negative resume: missing slot provenance in prior history must fail closed.
+    st_no_slot = _make_state("run15-no-slot", with_live_context=False, with_slot_history=False)
+    rep_no_slot = produce.scout_scene(v, st_no_slot, deals=16, guard=guard, training_frame=frame)
+    assert rep_no_slot["planned_tap"] is None
+    assert rep_no_slot["recommendation"]["best"]["reason"] == "training picker lacks a matching prior selection"

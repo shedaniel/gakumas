@@ -396,7 +396,12 @@ def plan_menu(v, cs, st, result, frame, deals):
     execute = [e for e in v.all("button") if norm(e.text) == "実行する"]
     if len(headers) == 1 and execute and any(norm(e.text) == "一覧に戻る" for e in v.all("button")):
         if not st.tokubetsu_target_card:
-            previous = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
+            history = [*st.prior_history, *st.history]
+            prev_idx = next(
+                (i for i in range(len(history) - 1, -1, -1) if history[i].get("planned_tap")),
+                None,
+            )
+            previous = history[prev_idx] if prev_idx is not None else {}
             ack = (previous.get("recommendation") or {}).get("best") or {}
             target = ack.get("target")
             if (ack.get("kind") == "ack_custom_receipt" and ack.get("balance") == st.p_points
@@ -404,6 +409,46 @@ def plan_menu(v, cs, st, result, frame, deals):
                     and confirmed_copy(st, target)):
                 st.tokubetsu_target_card = target
                 st.tokubetsu_selected_slot = list(st.custom_card_slots[target])
+            elif (
+                ack.get("kind") == "select_custom_option"
+                and not previous.get("dry_run")
+                and previous.get("screen") == "consult"
+                and previous.get("week") == st.week
+                and previous.get("p_points") == st.p_points
+                and isinstance(target, str)
+                and target in st.deck
+                and isinstance(ack.get("option"), str)
+                and ack.get("option")
+                and isinstance(ack.get("cost"), int)
+                and isinstance(ack.get("variant"), dict)
+            ):
+                slot = None
+                if confirmed_copy(st, target) and st.custom_card_slots.get(target):
+                    slot = list(st.custom_card_slots[target])
+                else:
+                    for ev in reversed(history[:prev_idx]):
+                        if not isinstance(ev, dict) or not ev.get("planned_tap"):
+                            continue
+                        if ev.get("week") != st.week or ev.get("p_points") != st.p_points:
+                            break
+                        ev_best = (ev.get("recommendation") or {}).get("best") or {}
+                        ev_kind = ev_best.get("kind")
+                        if ev_kind in _MUTATING_CONSULT_KINDS or ev_kind == "cancel_custom_picker":
+                            break
+                        if (
+                            ev_kind in ("tap_customize", "select_custom_card")
+                            and ev_best.get("target") == target
+                            and isinstance(ev_best.get("slot"), list)
+                            and len(ev_best["slot"]) == 2
+                        ):
+                            slot = list(ev_best["slot"])
+                            break
+                if slot is not None:
+                    st.tokubetsu_target_card = target
+                    st.tokubetsu_selected_slot = slot
+                    st.tokubetsu_target_option = ack["option"]
+                    st.tokubetsu_pending_cost = ack["cost"]
+                    st.tokubetsu_pending_variant = copy.deepcopy(ack["variant"])
         return _picker(v, cs, st, result, frame, deals, headers[0], execute)
     if cs.is_custom_picker:
         return None
@@ -588,14 +633,39 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
     """Group preview text elements into top-to-bottom visual rows, sorted left-to-right."""
     if not elements:
         return []
-    return [[elements[i] for i in row] for row in _rust.load().rust_group_preview_rows(elements)]
+    rows = [[elements[i] for i in row] for row in _rust.load().rust_group_preview_rows(elements)]
+    if len(rows) <= 1:
+        return rows
+    # Horizontally split fragments on one baseline (e.g. `時、` + `今ゃる気+1` where PP-OCR's
+    # right-hand box expands left over an inline stat icon) can overlap by 15%-50% of the
+    # narrower box width; merge adjacent same-baseline rows unless they heavily overlap (> 50%).
+    merged: list[list[El]] = [list(rows[0])]
+    for row in rows[1:]:
+        prev = merged[-1]
+        prev_cy = sorted(e.centre[1] for e in prev)[len(prev) // 2]
+        row_cy = sorted(e.centre[1] for e in row)[len(row) // 2]
+        prev_h = sorted(e.box[3] for e in prev)[(len(prev) - 1) // 2]
+        row_h = sorted(e.box[3] for e in row)[(len(row) - 1) // 2]
+        same_baseline = abs(row_cy - prev_cy) <= 0.5 * max(prev_h, row_h)
+        heavy_x_overlap = any(
+            min(a.box[0] + a.box[2], b.box[0] + b.box[2]) - max(a.box[0], b.box[0])
+            > 0.5 * min(a.box[2], b.box[2])
+            for a in prev
+            for b in row
+        )
+        if same_baseline and not heavy_x_overlap:
+            prev.extend(row)
+            prev.sort(key=lambda e: e.centre[0])
+        else:
+            merged.append(list(row))
+    return merged
 
 
 _PREVIEW_TEXT_RE = re.compile(r"[0-9A-Za-z+\-−%\u3040-\u30ff\u4e00-\u9fff]")
 
 _PROTECTED_STAT_PREFIXES = tuple(
     ocr_norm.fold_jp_ocr(prefix)
-    for prefix in ("絶好調", "非全力", "非温存")
+    for prefix in ("絶好調", "非全力", "非温存", "非メンタル", "非アクティブ", "非トラブル")
 )
 _STAT_ICON_EFFECT_PREFIXES = tuple(
     ocr_norm.fold_jp_ocr(prefix)
@@ -617,6 +687,9 @@ _STAT_ICON_EFFECT_PREFIXES = tuple(
         "熱意",
         "低下状態無効",
         "指針固定",
+        "メンタルスキルカード",
+        "アクティブスキルカード",
+        "トラブルカード",
     )
 )
 
@@ -669,9 +742,16 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
         return False
     groups = group_preview_rows([e for e in lines if e not in titles])
     observed = ["".join(norm(e.text) for e in row) for row in groups]
+    observed_clean = [
+        "".join(
+            strip_leading_stat_icon(ocr_norm.strip_icon_glyphs(norm(e.text), strip_p=False))
+            for e in row
+        )
+        for row in groups
+    ]
     from gk.agent.supply import effect_matches
 
-    def _line_matches(line: str, target: str) -> bool:
+    def _line_matches_text(line: str, target: str) -> bool:
         cleaned = line.removeprefix("←")
         if effect_matches(cleaned, target):
             return True
@@ -681,8 +761,14 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
         stripped = strip_leading_stat_icon(icon_stripped)
         return stripped != icon_stripped and effect_matches(stripped, target)
 
+    def _line_matches(raw_line: str, clean_line: str, target: str) -> bool:
+        if _line_matches_text(raw_line, target):
+            return True
+        return clean_line != raw_line and _line_matches_text(clean_line, target)
+
     if len(observed) == len(expected) and all(
-        _line_matches(line, target) for line, target in zip(observed, expected)
+        _line_matches(raw_line, clean_line, target)
+        for raw_line, clean_line, target in zip(observed, observed_clean, expected)
     ):
         return True
     if len(observed) <= len(expected):
@@ -700,8 +786,9 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
             return memo[key]
         ok = False
         for span in range(1, min(4, len(observed) - i + 1)):
-            joined = "".join(observed[i:i + span])
-            if _line_matches(joined, expected[j]) and _match_wrapped(i + span, j + 1):
+            joined_raw = "".join(observed[i:i + span])
+            joined_clean = "".join(observed_clean[i:i + span])
+            if _line_matches(joined_raw, joined_clean, expected[j]) and _match_wrapped(i + span, j + 1):
                 ok = True
                 break
         memo[key] = ok
