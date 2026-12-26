@@ -4894,3 +4894,53 @@ fn test_w11_split_stamina_top_hud_parses_stamina_ppoints_and_stats() {
     let ws_dist = parse_week_status(&distant, 18, 10);
     assert_eq!((ws_dist.stamina, ws_dist.max_stamina), (None, None));
 }
+
+#[test]
+fn test_w10_post_midterm_pdrink_reveal_with_attached_effect_button_and_negatives() {
+    let cat = ScreenCatalog::from_names(&[], &["初星ホエイプロテイン".to_string()], &[]);
+    let run16_w10_reveal = vec![
+        el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "中間試験", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "初星ホエイプロテイン", 0.1056, 0.6594, 0.7889, 0.0448, "primary"),
+        el_state("button", "スカド使用数追加+1", 0.1019, 0.7031, 0.7981, 0.0469, "secondary"),
+        el("text", "29/45", 0.4463, 0.051, 0.1519, 0.0281),
+        el("text", "70", 0.537, 0.0833, 0.0741, 0.0312),
+        el("text", "メンタルスキルカー", 0.2352, 0.3573, 0.2889, 0.0281),
+        el("text", "時、", 0.1685, 0.3906, 0.0722, 0.024),
+        el("text", "ビジュア", 0.2241, 0.3906, 0.137, 0.0219),
+        el("text", "……はい。これからも、", 0.1148, 0.7635, 0.3815, 0.0271),
+        el("text", "よろしくお願いします……！", 0.1037, 0.7906, 0.4759, 0.0271),
+    ];
+    let info = inspect_produce_screen(&run16_w10_reveal, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::PopupReward);
+    assert!(info.cues.iter().any(|c| c == "drink_popup"), "{info:?}");
+
+    // Negative 1: real event_choice with fast-forward control must stay EventChoice.
+    let mut with_ff = run16_w10_reveal.clone();
+    with_ff.push(el_state("button", "早送り", 0.82, 0.90, 0.14, 0.05, "secondary"));
+    let info_ff = inspect_produce_screen(&with_ff, &cat, InspectOptions::default());
+    assert_eq!(info_ff.kind, ScreenKind::EventChoice);
+
+    // Negative 2: real 2-button event_choice (non-effect second button) must stay EventChoice.
+    let mut real_choices = run16_w10_reveal.clone();
+    real_choices[3] = el_state("button", "別の選択肢を選ぶ", 0.1019, 0.7031, 0.7981, 0.0469, "secondary");
+    let info_real = inspect_produce_screen(&real_choices, &cat, InspectOptions::default());
+    assert_eq!(info_real.kind, ScreenKind::EventChoice);
+
+    // Negative 3: drink overflow / picker prompt must NOT classify as drink_popup.
+    for prompt in ["保持しておくドリンクを選択", "Pドリンク所持上限", "選んでください"] {
+        let mut overflow = run16_w10_reveal.clone();
+        overflow.push(el("text", prompt, 0.15, 0.22, 0.70, 0.04));
+        let info_ov = inspect_produce_screen(&overflow, &cat, InspectOptions::default());
+        assert!(
+            !info_ov.cues.iter().any(|c| c == "drink_popup"),
+            "prompt={prompt} unexpectedly matched drink_popup: {info_ov:?}"
+        );
+    }
+
+    // Negative 4: danger dialog must classify as Danger, never PopupReward.
+    let mut danger_scene = run16_w10_reveal.clone();
+    danger_scene.push(el("dialog", "ジュエル購入確認", 0.10, 0.25, 0.80, 0.50));
+    let info_danger = inspect_produce_screen(&danger_scene, &cat, InspectOptions::default());
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+}

@@ -2216,6 +2216,7 @@ pub fn inspect_produce_screen(
         && ![
             "使う",
             "選択",
+            "選んでください",
             "決定",
             "キャンセル",
             "受け取",
@@ -2223,6 +2224,9 @@ pub fn inspect_produce_screen(
             "捨てる",
             "再抽選",
             "獲得Pポ",
+            "保持しておく",
+            "残す",
+            "Pドリンク所持上限",
         ]
         .iter()
         .any(|&w| joined.contains(w))
@@ -2238,17 +2242,41 @@ pub fn inspect_produce_screen(
                 .collect();
             let tiles_ok = body_tiles.is_empty()
                 || (body_tiles.len() == 1 && banner.centre()[1] > body_tiles[0].centre()[1]);
-            let choices_are_only_banner = event_choices.is_empty()
-                || (event_choices.len() == 1 && {
-                    let c = &event_choices[0];
-                    let icon_stripped = crate::ocr_norm::strip_icon_glyphs(&c.text, false);
-                    let ct = clean_text(&icon_stripped);
-                    let banner_clean =
-                        clean_text(&crate::ocr_norm::strip_icon_glyphs(&banner.text, false));
-                    ct == banner_clean
-                        || name_key(&ct, true) == name_key(&drink_name, false)
-                        || crate::ocr_norm::fold_jp_ocr(&ct)
-                            == crate::ocr_norm::fold_jp_ocr(&drink_name)
+            let banner_box = banner.box_or_default();
+            let banner_bottom = f64::from(banner_box[1] + banner_box[3]);
+            let banner_clean =
+                clean_text(&crate::ocr_norm::strip_icon_glyphs(&banner.text, false));
+            let is_banner_choice = |c: &UiTarget| {
+                let icon_stripped = crate::ocr_norm::strip_icon_glyphs(&c.text, false);
+                let ct = clean_text(&icon_stripped);
+                ct == banner_clean
+                    || name_key(&ct, true) == name_key(&drink_name, false)
+                    || crate::ocr_norm::fold_jp_ocr(&ct)
+                        == crate::ocr_norm::fold_jp_ocr(&drink_name)
+            };
+            let is_attached_effect_strip = |c: &UiTarget| {
+                if c.state == "primary" || !looks_like_effect_desc(&c.text) {
+                    return false;
+                }
+                let cb = c.box_xywh;
+                let cy_top = f64::from(cb[1]);
+                f64::from(cb[2]) >= 0.35
+                    && (f64::from(cb[0]) - f64::from(banner_box[0])).abs() <= 0.08
+                    && (f64::from(cb[2]) - f64::from(banner_box[2])).abs() <= 0.12
+                    && cy_top >= banner_bottom - 0.015
+                    && cy_top <= banner_bottom + 0.025
+            };
+            let mut saw_effect_strip = false;
+            let choices_are_only_banner = event_choices.len() <= 2
+                && event_choices.iter().all(|c| {
+                    if is_banner_choice(c) {
+                        true
+                    } else if !saw_effect_strip && is_attached_effect_strip(c) {
+                        saw_effect_strip = true;
+                        true
+                    } else {
+                        false
+                    }
                 });
             if !has_other_primary && tiles_ok && choices_are_only_banner {
                 popup_hits.push("drink_popup".to_string());

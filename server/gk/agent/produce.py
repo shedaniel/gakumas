@@ -7325,16 +7325,44 @@ def _consult_drink_receipt(v: View, state: ProduceState, cs: Any | None = None) 
     return None
 
 
+def _attached_drink_effect_matches(observed: str, expected: str) -> bool:
+    """Strict subsequence OCR check for a drink effect strip directly attached below an exact primary drink banner."""
+    obs = _clean(observed)
+    exp = _clean(expected)
+    if not obs or not exp:
+        return False
+    obs_folded = ocr_norm.fold_jp_ocr(obs)
+    exp_folded = ocr_norm.fold_jp_ocr(exp)
+    if (
+        re.findall(r"[0-9+\-%]", obs) != re.findall(r"[0-9+\-%]", exp)
+        or re.findall(r"[A-Z]", obs) != re.findall(r"[A-Z]", exp)
+        or re.findall(r"[\u4e00-\u9fff]", obs_folded) != re.findall(r"[\u4e00-\u9fff]", exp_folded)
+    ):
+        return False
+    if len(exp_folded) < 10 or len(obs_folded) < 6 or len(obs_folded) > len(exp_folded):
+        return False
+    if len(exp_folded) - len(obs_folded) > 4:
+        return False
+    it = iter(exp_folded)
+    if not all(ch in it for ch in obs_folded):
+        return False
+    return ocr_norm.match_canonical(obs, (exp,), min_similarity=0.80) == exp
+
+
 def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tuple[El, str] | None:
     """Detect a standalone P-drink acquisition reveal banner (name + exact rule text) over in-produce dialogue."""
     if v.dialog:
         return None
+    _disallowed = (
+        "使う", "選択", "選んでください", "決定", "キャンセル", "受け取",
+        "捨てる", "再抽選", "獲得Pポ", "保持しておく", "残す", "Pドリンク所持上限",
+    )
     if allow_dim_consult:
         exit_btn = _consult_exit_button(v)
         if exit_btn is not None and exit_btn.state not in ("dim", "disabled"):
             return None
         if any(
-            any(word in _clean(e.text) for word in ("使う", "選択", "決定", "キャンセル", "受け取", "捨てる", "再抽選", "獲得Pポ"))
+            any(word in _clean(e.text) for word in _disallowed)
             or (
                 "交換" in _clean(e.text)
                 and "交換済" not in _clean(e.text)
@@ -7344,7 +7372,7 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
         ):
             return None
     elif any(
-        any(word in _clean(e.text) for word in ("使う", "選択", "決定", "キャンセル", "受け取", "交換", "捨てる", "再抽選", "獲得Pポ"))
+        any(word in _clean(e.text) for word in (*_disallowed, "交換"))
         for e in v.elements
     ):
         return None
@@ -7372,7 +7400,33 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
     if not effect or any(e != title and e.state == "primary" for e in v.all("button")):
         return None
     if not supply.drink_effects(v.elements, title, effect):
-        return None
+        exact_primary_banner = (
+            title.kind == "button"
+            and title.state == "primary"
+            and title.box[2] >= 0.40
+            and 0.56 <= title.centre[1] <= 0.75
+            and ocr_norm.fold_jp_ocr(_clean(title.text)) == ocr_norm.fold_jp_ocr(name)
+        )
+        if not exact_primary_banner:
+            return None
+        tx, ty, tw, th = title.box
+        attached = [
+            e for e in v.elements
+            if e is not title
+            and e.kind in ("button", "text")
+            and e.state != "primary"
+            and e.box[2] >= 0.35
+            and abs(e.box[0] - tx) <= 0.08
+            and abs(e.box[2] - tw) <= 0.12
+            and ty + th - 0.015 <= e.box[1] <= ty + th + 0.025
+        ]
+        expected_lines = ["".join(effect)] if len(effect) > 1 else list(effect)
+        if not any(
+            _attached_drink_effect_matches(e.text, exp_line)
+            for e in attached
+            for exp_line in (*effect, *expected_lines)
+        ):
+            return None
     return title, name
 
 

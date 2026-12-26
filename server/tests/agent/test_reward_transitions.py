@@ -4716,3 +4716,139 @@ def test_consult_acquired_card_reveal_blank_tile_and_icon_prefix_w8_step7(tmp_pa
     assert "reached max_steps=1" in out
     assert [t[0] for t in r.taps] == ["ファンシーチャーム+"]
 
+
+def test_w10_post_midterm_pdrink_reveal_attached_effect_strip_run16_step60(tmp_path):
+    """Exact Live Run #16 W10 post-midterm P-drink acquisition reveal (`初星ホエイプロテイン`,
+    overlaid on passive P-item toasts + post-midterm dialogue):
+    The white effect strip directly below the wide primary drink banner is emitted as a
+    secondary `button` with dropped katakana OCR (`スカド使用数追加+1` for `スキルカード使用数追加+1`).
+    Must classify as `popup_reward` (`drink_popup`), match `_standalone_drink_reveal`,
+    record the drink in `st.drinks`, pass `ProduceGuard.check_tap`, and recover via `resume_campaign`,
+    while failing closed on real `event_choice`, overflow/picker prompts, mutated effects, and danger dialogs.
+    """
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _run16_w10_view(
+        ts: float = 1798312622.370603,
+        *,
+        effect_text: str = "スカド使用数追加+1",
+        effect_kind: str = "button",
+        effect_state: str = "secondary",
+    ) -> p.View:
+        return p.View(
+            [
+                _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "中間試験", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "初星ホエイプロテイン", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el(effect_kind, effect_text, (0.1019, 0.7031, 0.7981, 0.0469), effect_state),
+                _el("text", "29/45", (0.4463, 0.051, 0.1519, 0.0281)),
+                _el("text", "70", (0.537, 0.0833, 0.0741, 0.0312)),
+                _el("text", "メンタルスキルカー", (0.2352, 0.3573, 0.2889, 0.0281)),
+                _el("text", "時、", (0.1685, 0.3906, 0.0722, 0.024)),
+                _el("text", "ビジュア", (0.2241, 0.3906, 0.137, 0.0219)),
+                _el("text", "……はい。これからも、", (0.1148, 0.7635, 0.3815, 0.0271)),
+                _el("text", "よろしくお願いします……！", (0.1037, 0.7906, 0.4759, 0.0271)),
+            ],
+            ts=ts,
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Positive: exact Run #16 W10 scene classifies as popup_reward (drink_popup) and plans allowed tap.
+    v = _run16_w10_view()
+    info = p.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "popup_reward"
+    assert "drink_popup" in info.cues
+
+    st = p.ProduceState(
+        run_id="run16-w10-whey-reveal",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=10,
+        stamina=29,
+        max_stamina=45,
+        p_points=70,
+        drinks=[],
+    )
+    rep = p.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"drink": "初星ホエイプロテイン"}
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "初星ホエイプロテイン"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "初星ホエイプロテイン"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert st.drinks == ["初星ホエイプロテイン"]
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Fail-closed negatives:
+    # 2a. Missing effect strip below banner must block `_standalone_drink_reveal`.
+    v_no_effect = p.View([e for e in v.elements if e.text != "スカド使用数追加+1"], ts=v.ts)
+    assert p._standalone_drink_reveal(v_no_effect) is None
+
+    # 2b. Mutated digit (+2 vs +1) or different kanji must block `_standalone_drink_reveal`.
+    assert p._standalone_drink_reveal(_run16_w10_view(effect_text="スカド使用数追加+2")) is None
+    assert p._standalone_drink_reveal(_run16_w10_view(effect_text="スカド消費数追加+1")) is None
+
+    # 2c. Real event_choice with choice buttons must stay event_choice and never match drink reveal.
+    v_event = p.View(
+        [
+            *_run16_w10_view(effect_text="別の選択肢を選ぶ").elements,
+            _el("button", "早送り", (0.82, 0.90, 0.14, 0.05), "secondary"),
+        ],
+        ts=v.ts,
+    )
+    assert p.inspect_produce_screen(v_event, guard=guard).kind == "event_choice"
+    assert p._standalone_drink_reveal(v_event) is None
+
+    # 2d. Drink overflow / picker prompts must never match `_standalone_drink_reveal`.
+    for prompt in ("保持しておくドリンクを選択", "Pドリンク所持上限", "選んでください", "受け取る"):
+        v_ov = p.View([*v.elements, _el("text", prompt, (0.15, 0.22, 0.70, 0.04))], ts=v.ts)
+        assert p._standalone_drink_reveal(v_ov) is None
+
+    # 2e. Danger dialog must classify as danger and never match `_standalone_drink_reveal`.
+    v_danger = p.View([*v.elements, _el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50))], ts=v.ts)
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p._standalone_drink_reveal(v_danger) is None
+
+    # 3. Self-contained `resume_campaign` replay onto parked Run #16 W10 step 60.
+    syn_root = tmp_path / "run16_w10_whey_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261226-190643-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=10,
+        stamina=29,
+        max_stamina=45,
+        p_points=70,
+        stats={"vo": 253, "da": 841, "vi": 906},
+        deck=["完全無欠", "国民的アイドル+"],
+        drinks=[],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1798310000.0,
+        updated_at=1798312608.0,
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict()), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [_run16_w10_view(ts=1798312622.370603)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["初星ホエイプロテイン"]
+
