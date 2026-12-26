@@ -5224,7 +5224,7 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
         )
     if cs.p_points is None:
         return wait("unknown training balance")
-    completed = training.completed_grid(v, cs, st)
+    completed = training.completed_grid(v, cs, st, frame=frame)
     if not completed and (menu := training.plan_menu(v, cs, st, result, frame, deals)):
         return menu
     if cs.is_custom_picker:
@@ -14277,7 +14277,7 @@ def _reconcile_unreceipted_consult_delete_after_reopen(
     return True
 
 
-def _restore_training_menu(data_dir, state, source, views):
+def _restore_training_menu(data_dir, state, source, views, *, frames=None):
     """Restore only the selected training card. Payment authority never survives a restart."""
     campaign_state.restore(data_dir, state, expected_id=source)
     from gk.agent import training_debit
@@ -14335,7 +14335,12 @@ def _restore_training_menu(data_dir, state, source, views):
             return
     recent = list(reversed(actions))
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
-        if not all(training.completed_grid(v,parse_consult_screen(v),state) or training.exhausted_grid(v,parse_consult_screen(v),state) for v in views):
+        frame_seq = frames if frames is not None else (None,) * len(views)
+        if not all(
+            training.completed_grid(v, parse_consult_screen(v), state, frame=f)
+            or training.exhausted_grid(v, parse_consult_screen(v), state)
+            for v, f in zip(views, frame_seq, strict=True)
+        ):
             raise ValueError("unverified completed training grid")
         state.tokubetsu_customize_count = training.visit_count(state)
         return
@@ -15588,17 +15593,19 @@ async def produce_play(r: Run) -> str:
             ))
         ):
             try:
-                has_reader = getattr(getattr(r, "service", None), "reader", None) is not None and hasattr(r, "frame")
+                has_frame = hasattr(r, "frame")
+                has_reader = getattr(getattr(r, "service", None), "reader", None) is not None and has_frame
+                needs_menu_frame = lambda vw: bool(has_frame and any(_clean(e.text) == "カスタマイズメニュー" for e in vw.elements))
                 needs_menu_preview = lambda vw: bool(has_reader and any(_clean(e.text) == "カスタマイズメニュー" for e in vw.elements))
-                first_frame = await r.frame() if (training_debit.present(first_view) or needs_menu_preview(first_view)) else None
+                first_frame = await r.frame() if (training_debit.present(first_view) or needs_menu_frame(first_view)) else None
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
-                later_frame = await r.frame() if (training_debit.present(later) or needs_menu_preview(later)) else None
+                later_frame = await r.frame() if (training_debit.present(later) or needs_menu_frame(later)) else None
                 if first_frame is not None and training_debit.present(first_view):
                     first_view = await training_debit.enrich_view(r, first_view, first_frame)
                 if later_frame is not None and training_debit.present(later):
                     later = await training_debit.enrich_view(r, later, later_frame)
                 try:
-                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
+                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later), frames=(first_frame, later_frame))
                 except ValueError:
                     if not (
                         (first_frame is not None and not training_debit.present(first_view) and needs_menu_preview(first_view))
@@ -15609,7 +15616,7 @@ async def produce_play(r: Run) -> str:
                         first_view = await _enrich_training_preview_view(r, first_view, first_frame)
                     if later_frame is not None and not training_debit.present(later) and needs_menu_preview(later):
                         later = await _enrich_training_preview_view(r, later, later_frame)
-                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later))
+                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later), frames=(first_frame, later_frame))
                 if training_debit.present(later):
                     step = training_debit.quoted_step(state)
                     if training_debit.provable_step(state.tokubetsu_target_card, state, step):

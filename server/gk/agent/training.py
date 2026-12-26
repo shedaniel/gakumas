@@ -485,7 +485,7 @@ def plan_menu(v, cs, st, result, frame, deals):
     current = next((c for c in entry["variants"] if c["picks"] == counts), None) if (entry and repeated) else entry
     # An unchanged 40P price can also describe the second level. Check the
     # displayed card text against the current effects before assuming a level.
-    if not current or not _preview_matches(v, preview[0], name, current["lines"], header.box[1]):
+    if not current or not _verified_current(v, frame, preview[0], name, current["lines"], header.box[1]):
         return wait("training menu effect level unverified")
     height, width = frame.shape[:2]
     selected = []
@@ -1566,7 +1566,7 @@ def occluded_customizing_card(v: View, tile: El, base_name: str, slot: list[int]
     return upgraded if has_customizing_badge(v, tile) else None
 
 
-def completed_grid(view, cs, st):
+def completed_grid(view, cs, st, *, frame=None):
     """After returning via 一覧に戻る, the previous card's preview stays visible above other tiles."""
     from gk.agent import produce
     from gk.exam import resolve, customs
@@ -1614,7 +1614,8 @@ def completed_grid(view, cs, st):
         expected = entry["lines"]
     previews = [e for e in view.all("tile") if e.tile_class == "card" and e.centre[1] < headers[0].box[1]]
     remaining = [int(m[1]) for e in view.elements if (m := re.fullmatch(r"カスタマイズ可能スキルカードあと(\d+)枚", norm(e.text)))]
-    return bool(expected and len(previews) == 1 and _preview_matches(view, previews[0], name, expected, headers[0].box[1])
+    return bool(expected and len(previews) == 1
+                and _verified_current(view, frame, previews[0], name, expected, headers[0].box[1])
                 and remaining == [produce.TOKUBETSU_MAX_PER_VISIT - visit_count(st)])
 
 

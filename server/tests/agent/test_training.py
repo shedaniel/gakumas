@@ -3751,3 +3751,225 @@ def test_run15_w17_wakuwaku_second_custom_short_cardtype_icon_prefix_and_resume(
         assert rep_bad["planned_tap"] is None
         assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
         assert rep_bad["recommendation"]["best"]["reason"] == "training original level changed"
+
+
+def test_completed_grid_and_restore_verify_zero_cost_preview(monkeypatch, tmp_path):
+    """Wave 57D: After returning via 一覧に戻る from a zero-cost customized card (好調消費0ターン),
+    completed_grid and _restore_training_menu must verify the preview via _verified_current
+    (zero_cost_glyph + remaining lines) and fail closed when the frame or glyph is missing."""
+    from pathlib import Path
+    import copy
+    import cv2
+    from gk.agent import campaign_state, produce
+
+    def _make_grid_view(ts: float = 1798307191.94, *, focus_line: str = "集中+5") -> View:
+        return View(
+            [
+                El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+                El("button", (0.3889, 0.0729, 0.2222, 0.0333), "110", "dim"),
+                El("tile", (0.05, 0.1417, 0.2037, 0.1146), "存在感", tile_class="card"),
+                El("text", (0.2611, 0.1354, 0.1593, 0.0302), "存在感+"),
+                El("text", (0.3963, 0.176, 0.1241, 0.026), focus_line),
+                El("text", (0.3407, 0.2062, 0.4722, 0.0208), "スキルカード使用数追加+1"),
+                El("text", (0.2056, 0.2313, 0.0241, 0.0156), "0"),
+                El("text", (0.263, 0.2323, 0.1444, 0.025), "重複不可"),
+                El("text", (0.3537, 0.3573, 0.2944, 0.0177), "カスタマイズメニュー"),
+                El("button", (0.0593, 0.3865, 0.2741, 0.0708), "好調コスト値- 40", "dim"),
+                El("button", (0.363, 0.3865, 0.2741, 0.0708), "スキルカード強化 追加 P 70", "dim"),
+                El("text", (0.0704, 0.4552, 0.2648, 0.0208), "カスタマイズ上限"),
+                El("text", (0.3722, 0.4552, 0.2537, 0.0208), "カスタマイズ上限"),
+                El("tile", (0.0667, 0.4958, 0.2, 0.1125), "シュプレヒコール", tile_class="card"),
+                El("tile", (0.2889, 0.4958, 0.2019, 0.1125), "成功への道筋", tile_class="card"),
+                El("tile", (0.5111, 0.4958, 0.2, 0.1125), "魅惑の視線", tile_class="card"),
+                El("tile", (0.7333, 0.4958, 0.2, 0.1125), "軽い足取り", tile_class="card"),
+                El("text", (0.2463, 0.7854, 0.5111, 0.0177), "カスタマイズ可能スキルカードあと1枚"),
+                El("button", (0.3222, 0.8167, 0.3556, 0.0625), "カスタマイズ", "dim"),
+                El("button", (0.7852, 0.8167, 0.2148, 0.0625), "×終了", "secondary"),
+            ],
+            ts=ts,
+            size=(540, 960),
+        )
+
+    # Synthesize a 540x960 frame with the free-cost '0' glyph inside the preview tile (27, 136, 110, 110).
+    ref_path = Path(training.__file__).parent / "refs/training/free-cost.png"
+    shape = cv2.imread(str(ref_path), cv2.IMREAD_GRAYSCALE)
+    assert shape is not None
+    tile_hi = np.full((220, 220), 140, dtype=np.uint8)
+    glyph_hi = cv2.resize(shape, (shape.shape[1] * 2, shape.shape[0] * 2), interpolation=cv2.INTER_CUBIC)
+    tile_hi[174:174 + glyph_hi.shape[0], 168:168 + glyph_hi.shape[1]] = glyph_hi
+    tile_lo = cv2.resize(tile_hi, (110, 110), interpolation=cv2.INTER_AREA)
+    frame = np.full((960, 540, 3), 140, dtype=np.uint8)
+    frame[136:136 + 110, 27:27 + 110] = cv2.cvtColor(tile_lo, cv2.COLOR_GRAY2BGR)
+    blank_frame = np.full_like(frame, 140)
+
+    def _make_run16_state(run_id: str = "20261226-174520-test-zero-grid") -> produce.ProduceState:
+        st = produce.ProduceState(run_id, scenario="初", difficulty="legend", dry_run=False)
+        st.campaign_origin = run_id
+        st.idol = "葛城リーリヤ【Agitato】"
+        st.plan = "センス"
+        st.week = 9
+        st.midterm_week = 10
+        st.total_weeks = 18
+        st.p_points = 110
+        st.stamina = 45
+        st.max_stamina = 45
+        st.stats = {"vo": 253, "da": 841, "vi": 906}
+        st.items = ["思い出のノート"]
+        st.drinks = ["ミックススムージー"]
+        st.deck = ["存在感+", "シュプレヒコール+", "成功への道筋+", "魅惑の視線+", "軽い足取り+"]
+        variant = {
+            "effects": [{"kind": "value", "line": "好調消費1ターン", "to": "好調消費0ターン"}],
+            "source": "master",
+            "picks": ["好調コスト値-"],
+            "pick_counts": [1, 0],
+        }
+        st.custom_cards = {"存在感+": copy.deepcopy(variant)}
+        st.custom_card_slots = {"存在感+": [6, 6]}
+        st.custom_receipts = {"存在感+": {"variant": copy.deepcopy(variant), "slot": [6, 6], "copies": 1}}
+        st.tokubetsu_customize_count = 1
+        st.tokubetsu_target_card = None
+        st.tokubetsu_selected_slot = None
+        st.history = [
+            {
+                "ts": 100.0,
+                "week": 9,
+                "screen": "week_schedule",
+                "p_points": 150,
+                "dry_run": False,
+                "recommendation": {"kind": "special_guidance"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+            },
+            {
+                "ts": 100.5,
+                "week": 9,
+                "screen": "week_schedule",
+                "p_points": 150,
+                "dry_run": False,
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+            },
+            {
+                "ts": 101.0,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 150,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "confirm_customize",
+                        "target": "存在感+",
+                        "option": "好調コスト値-",
+                        "variant": copy.deepcopy(variant),
+                        "cost": 40,
+                    }
+                },
+                "planned_tap": {"label": "実行する", "point": [0.7, 0.9]},
+            },
+            {
+                "ts": 102.0,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 110,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "ack_custom_receipt",
+                        "target": "存在感+",
+                        "cost": 40,
+                        "balance": 110,
+                    }
+                },
+                "planned_tap": {"label": "存在感+をカスタマイズしました", "point": [0.44, 0.77]},
+            },
+            {
+                "ts": 103.0,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 110,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "cancel_custom_picker",
+                        "target": "存在感+",
+                        "reason": "verified maximum levels on this card",
+                    }
+                },
+                "planned_tap": {"label": "一覧に戻る", "point": [0.3, 0.85]},
+            },
+        ]
+        return st
+
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _tile: (True, False))
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 420.0 if (card_name == "成功への道筋+" and s["option_label"] == "好調コスト値-") else -50.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 16000.0 + delta,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.7 if delta > 0 else 0.4,
+                "se": 40.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            if delta > 0:
+                scored.append((s, delta))
+        return max(scored, key=lambda x: x[1]) if scored else None
+
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    v1 = _make_grid_view(ts=1798307191.94)
+    v2 = _make_grid_view(ts=1798307192.94)
+    cs1 = produce.parse_consult_screen(v1)
+    st = _make_run16_state()
+
+    # 1. Positive: completed_grid verifies zero-cost preview with frame and scout_scene selects next card.
+    assert training.completed_grid(v1, cs1, st, frame=frame) is True
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v1, st, deals=16, guard=guard, training_frame=frame)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep["recommendation"]["best"]["target"] == "成功への道筋+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "成功への道筋"
+    assert guard.check_tap(v1, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Negative fail-closed: missing frame, blank frame (no '0' glyph), or mismatched remaining line all fail.
+    assert training.completed_grid(v1, cs1, st, frame=None) is False
+    assert training.completed_grid(v1, cs1, st, frame=blank_frame) is False
+    bad_v = _make_grid_view(focus_line="集中+4")
+    assert training.completed_grid(bad_v, produce.parse_consult_screen(bad_v), st, frame=frame) is False
+
+    rep_blank = produce.scout_scene(v1, _make_run16_state(), deals=16, guard=guard, training_frame=blank_frame)
+    assert rep_blank["planned_tap"] is None
+    assert rep_blank["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert rep_blank["recommendation"]["best"]["reason"] == "unverified training menu context"
+
+    # 3. Positive + fail-closed negative on _restore_training_menu with saved campaign checkpoint.
+    run_id = "20261226-174520-test-zero-grid"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_run16_state(run_id)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    resumed = produce.ProduceState("resumed-zero-grid", scenario="初", difficulty="legend", dry_run=False)
+    produce._restore_training_menu(tmp_path, resumed, run_id, (v1, v2), frames=(frame, frame))
+    assert resumed.tokubetsu_customize_count == 1
+    rep_resumed = produce.scout_scene(v1, resumed, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep_resumed["recommendation"]["best"]["target"] == "成功への道筋+"
+    assert rep_resumed["planned_tap"]["label"] == "成功への道筋"
+
+    for bad_frames in (None, (blank_frame, blank_frame), (frame, blank_frame)):
+        neg_st = produce.ProduceState("resumed-zero-neg", scenario="初", difficulty="legend", dry_run=False)
+        with pytest.raises(ValueError, match="unverified completed training grid"):
+            produce._restore_training_menu(tmp_path, neg_st, run_id, (v1, v2), frames=bad_frames)
