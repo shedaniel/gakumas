@@ -734,6 +734,118 @@ fn recommend_week_action_and_event_choices() {
 }
 
 #[test]
+fn score_event_choice_penalizes_logic_orthogonal_family_mismatch() {
+    let mut m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
+    let mut w15 = m.week_schedule(1).unwrap().clone();
+    w15.week = 15;
+    w15.event_phase = Some("final".into());
+    w15.steps = vec!["school".into()];
+    m.schedule.push(w15);
+    m.events.suggestions.extend([
+        gk_produce::master::EventSuggestionRecord {
+            id: "school-final-da-review".into(),
+            kind: Some("school".into()),
+            phase: Some("final".into()),
+            plan: Some("ロジック".into()),
+            stat: Some("da".into()),
+            action: Some("get_review".into()),
+            text: "ダンス上昇+200 / 好印象関係のスキルカードを選択して獲得".into(),
+            always_successful: true,
+            success_rate: 1.0,
+            effects: vec![
+                serde_json::json!({"type": "stat_gain", "stat": "da", "min": 200, "max": 200}),
+                serde_json::json!({"type": "card_select", "family": "review"}),
+            ],
+            ..Default::default()
+        },
+        gk_produce::master::EventSuggestionRecord {
+            id: "school-final-vo-aggressive".into(),
+            kind: Some("school".into()),
+            phase: Some("final".into()),
+            plan: Some("ロジック".into()),
+            stat: Some("vo".into()),
+            action: Some("get_card_play_aggressive".into()),
+            text: "ボーカル上昇+200 / やる気関係のスキルカードを選択して獲得".into(),
+            always_successful: true,
+            success_rate: 1.0,
+            effects: vec![
+                serde_json::json!({"type": "stat_gain", "stat": "vo", "min": 200, "max": 200}),
+                serde_json::json!({"type": "card_select", "family": "card_play_aggressive"}),
+            ],
+            ..Default::default()
+        },
+        gk_produce::master::EventSuggestionRecord {
+            id: "school-final-da-lesson-buff".into(),
+            kind: Some("school".into()),
+            phase: Some("final".into()),
+            plan: Some("センス".into()),
+            stat: Some("da".into()),
+            action: Some("get_lesson_buff".into()),
+            text: "ダンス上昇+200 / 集中関係のスキルカードを選択して獲得".into(),
+            always_successful: true,
+            success_rate: 1.0,
+            effects: vec![
+                serde_json::json!({"type": "stat_gain", "stat": "da", "min": 200, "max": 200}),
+                serde_json::json!({"type": "card_select", "family": "lesson_buff"}),
+            ],
+            ..Default::default()
+        },
+    ]);
+
+    let choices = vec![
+        EventChoiceInput {
+            text: "ダンス上昇+200 / 好印象関係のスキルカードを選択して獲得".into(),
+            tooltip: None,
+        },
+        EventChoiceInput {
+            text: "ボーカル上昇+200 / やる気関係のスキルカードを選択して獲得".into(),
+            tooltip: None,
+        },
+    ];
+    // やる気 idol with higher Da weight (1.30 vs Vo 1.00 -> +21.0 stat gap) still picks
+    // specialty-matched やる気 card_select (+8.0 vs -25.0 = 33.0 swing > 21.0).
+    let motivation_state = EventEvalState {
+        stamina: 30,
+        max_stamina: 40,
+        week: 15,
+        plan: Some("ロジック".into()),
+        family: Some("card_play_aggressive".into()),
+        event_phase: Some("final".into()),
+        stat_weights: StatMap::new(1.0, 1.3, 0.8),
+        ..Default::default()
+    };
+    let ranked_mot = rank_event_choices(&choices, &motivation_state, Some(&m));
+    assert_eq!(ranked_mot[0].choice_index, 1);
+    assert!(ranked_mot[0].score.unwrap() > ranked_mot[1].score.unwrap());
+
+    // 好印象 idol with higher Vo weight (1.30 vs Da 1.00) still picks specialty-matched 好印象.
+    let impression_state = EventEvalState {
+        family: Some("review".into()),
+        stat_weights: StatMap::new(1.3, 1.0, 0.8),
+        ..motivation_state.clone()
+    };
+    let ranked_imp = rank_event_choices(&choices, &impression_state, Some(&m));
+    assert_eq!(ranked_imp[0].choice_index, 0);
+    assert!(ranked_imp[0].score.unwrap() > ranked_imp[1].score.unwrap());
+
+    // Sense (parameter_buff vs lesson_buff) receives no orthogonal penalty (20.0 base).
+    let sense_state = EventEvalState {
+        plan: Some("センス".into()),
+        family: Some("parameter_buff".into()),
+        stat_weights: StatMap::new(1.0, 1.0, 1.0),
+        ..motivation_state
+    };
+    let sense_score = score_event_choice(
+        "ダンス上昇+200 / 集中関係のスキルカードを選択して獲得",
+        None,
+        &sense_state,
+        Some(&m),
+    );
+    // 200 * 0.35 * 1.0 + 20.0 = 90.0 (no off-specialty penalty)
+    assert_eq!(sense_score.score, Some(90.0));
+}
+
+#[test]
 fn rank_cards_starter_sense_deck_values_active_finishers() {
     let cards = load_cards(&rules_dir()).unwrap();
     let drinks = load_drinks(&rules_dir()).unwrap();

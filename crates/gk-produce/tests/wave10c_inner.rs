@@ -197,9 +197,9 @@ fn lossless_sim_run_and_drink_reserve_dedup_bit_exact() {
             "ロジック",
             // i_card-amao-1-001 (有村麻央【初恋】) is Logic (ロジック);
             // POLICY[PICK-03] routes all Logic decks to the heuristic (same as None).
-            // Updated in Wave 55C (POLICY[WEEK-11] pre-Midterm remove_basic-aware rank_deletes).
-            (11581, (21088, 2), (73778, 6), [2347, 682, 1029], 24usize),
-            (11581, (21088, 2), (73778, 6), [2347, 682, 1029], 24usize),
+            // Updated in Wave 56A (POLICY[PICK-06] Logic orthogonal specialty fit in school/activity events).
+            (11361, (24643, 2), (70933, 6), [2062, 629, 1198], 25usize),
+            (11361, (24643, 2), (70933, 6), [2062, 629, 1198], 25usize),
         ),
         (
             "アノマリー",

@@ -4749,6 +4749,16 @@ fn match_event_effect<'a>(
     hits.next().is_none().then_some(hit)
 }
 
+/// True when a Logic (`ロジック`) idol with a known sub-archetype specialty (`review` = 好印象
+/// or `card_play_aggressive` = やる気) is offered a card from the orthogonal Logic sub-archetype.
+/// Sense (`parameter_buff` / `lesson_buff`) and Anomaly families are unaffected.
+fn is_logic_orthogonal_mismatch(state_family: Option<&str>, offer_family: &str) -> bool {
+    matches!(
+        (state_family, offer_family),
+        (Some("review"), "card_play_aggressive") | (Some("card_play_aggressive"), "review")
+    )
+}
+
 // POLICY[PICK-06] See docs/decision-policy.md.
 fn score_structured_event_effect(eff: &EventSuggestionRecord, state: &EventEvalState) -> f64 {
     let max_hp = state.max_stamina.max(1);
@@ -4812,6 +4822,8 @@ fn score_structured_event_effect(eff: &EventSuggestionRecord, state: &EventEvalS
                 let fam = item.get("family").and_then(|v| v.as_str()).unwrap_or("");
                 let bonus = if state.family.as_deref().is_some_and(|f| !f.is_empty() && f == fam) {
                     8.0
+                } else if is_logic_orthogonal_mismatch(state.family.as_deref(), fam) {
+                    -25.0
                 } else {
                     0.0
                 };
@@ -4821,6 +4833,8 @@ fn score_structured_event_effect(eff: &EventSuggestionRecord, state: &EventEvalS
                 let fam = item.get("family").and_then(|v| v.as_str()).unwrap_or("");
                 let bonus = if state.family.as_deref().is_some_and(|f| !f.is_empty() && f == fam) {
                     6.0
+                } else if is_logic_orthogonal_mismatch(state.family.as_deref(), fam) {
+                    -18.75
                 } else {
                     0.0
                 };
