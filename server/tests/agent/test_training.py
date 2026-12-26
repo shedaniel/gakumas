@@ -3973,3 +3973,285 @@ def test_completed_grid_and_restore_verify_zero_cost_preview(monkeypatch, tmp_pa
         neg_st = produce.ProduceState("resumed-zero-neg", scenario="初", difficulty="legend", dry_run=False)
         with pytest.raises(ValueError, match="unverified completed training grid"):
             produce._restore_training_menu(tmp_path, neg_st, run_id, (v1, v2), frames=bad_frames)
+
+
+def test_w17_run16_preview_mid_clause_card_type_badge_and_prior_history_reuse(monkeypatch):
+    """Wave 57K: strip mid-clause circular card-type badges (`A`/`M`/`T`) before their matching
+    keyword in 特別指導 previews and reuse `prior_history` grid evaluations after restore."""
+    from gk.agent import produce, training
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+
+    training.clear_rank_cache()
+
+    # 1. Unit-level checks for mid-clause card-type badge stripping.
+    assert training.strip_inline_stat_icons("除外以外にあるＴトラブルカードが") == "除外以外にあるトラブルカードが"
+    assert (
+        training.strip_inline_stat_icons("除外以外にあるTトラブルカードが2枚以上の場合、パラメータ+3")
+        == "除外以外にあるトラブルカードが2枚以上の場合、パラメータ+3"
+    )
+    assert (
+        training.strip_inline_stat_icons("次に使用するAアクティブスキルカードの効果をもう1回発動（1回・1ターン）")
+        == "次に使用するアクティブスキルカードの効果をもう1回発動(1回・1ターン)"
+    )
+    assert training.strip_inline_stat_icons("除外以外にあるMメンタルスキルカード") == "除外以外にあるメンタルスキルカード"
+    assert training.strip_inline_stat_icons("除外以外にあるTトラフルカドが") == "除外以外にあるトラフルカドが"
+
+    for untouched in (
+        "除外以外にあるTTトラブルカードが",
+        "以降、MMメンタルスルカド使用",
+        "次に使用するAAアクティブスキルカード",
+        "除外以外にあるAトラブルカードが",
+        "除外以外にあるMトラブルカードが",
+        "次に使用するTアクティブスキルカード",
+        "除外以外にある非トラブルカードが",
+        "非Tトラブルカード",
+        "除外以外にある2トラブルカードが",
+        "除外以外にある+トラブルカードが",
+        "除外以外にあるPトラブルカードが",
+    ):
+        assert training.strip_inline_stat_icons(untouched) == untouched
+
+    def _make_view(
+        *,
+        top_title: str = "軌道修正+",
+        top_focus: str = "集中+3",
+        top_trouble: str = "除外以外にあるＴトラブルカードが",
+        top_cond: str = "2枚以上の場合、パラメータ+3",
+        bot_focus: str = "集中+4",
+        bot_trouble: str = "除外以外にあるＴトラブルカードが",
+        bot_cond: str = "2枚以上の場合、パラメータ+3",
+        fee_text: str = "-40",
+    ) -> View:
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 950", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "450", "dim"),
+            El("text", (0.4481, 0.0396, 0.1519, 0.0292), "45/45"),
+            El("text", (0.263, 0.0729, 0.087, 0.0312), fee_text),
+            # Top preview (current card)
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "軌道修正", tile_class="card"),
+            El("text", (0.2611, 0.1292, 0.1926, 0.0281), top_title),
+            El("text", (0.2907, 0.1688, 0.2574, 0.024), "パラメータ+6"),
+            El("text", (0.3889, 0.1969, 0.1315, 0.026), top_focus),
+            El("text", (0.2907, 0.226, 0.6148, 0.024), top_trouble),
+            El("text", (0.2685, 0.2542, 0.4685, 0.024), top_cond),
+            El("text", (0.2722, 0.2844, 0.2222, 0.0208), "レッスン中1回"),
+            # Bottom preview (after customization)
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "軌道修正", tile_class="card"),
+            El("text", (0.2611, 0.3604, 0.1944, 0.0281), "軌道修正+"),
+            El("text", (0.2926, 0.401, 0.2593, 0.025), "パラメータ+6"),
+            El("text", (0.3889, 0.4271, 0.1315, 0.0292), bot_focus),
+            El("text", (0.2926, 0.4573, 0.613, 0.024), bot_trouble),
+            El("text", (0.2667, 0.4854, 0.4722, 0.024), bot_cond),
+            El("text", (0.2704, 0.5156, 0.2259, 0.0208), "レッスン中1回"),
+            # Picker header + options + action buttons
+            El("text", (0.35, 0.5917, 0.2981, 0.0208), "カスタマイズメニュー"),
+            El("text", (0.1315, 0.6115, 0.1296, 0.0219), "あと1回"),
+            El("text", (0.4352, 0.6125, 0.1444, 0.0208), "あと3回"),
+            El("text", (0.737, 0.6115, 0.1352, 0.0219), "あと1回"),
+            El("text", (0.1222, 0.6396, 0.15, 0.0281), "好調追加"),
+            El("text", (0.1852, 0.6781, 0.0593, 0.024), "70"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "集中+", "primary"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "40"),
+            El("button", (0.6667, 0.6281, 0.2741, 0.0708), "元気追加", "primary"),
+            El("text", (0.7907, 0.6781, 0.0611, 0.024), "70"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと3回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+        ]
+        return View(elements, 1798324009.6)
+
+    variant = {
+        "effects": [{"kind": "value", "line": "集中+3", "to": "集中+4"}],
+        "source": "master",
+        "picks": ["集中+ Lv1"],
+        "pick_counts": [0, 1, 0],
+    }
+    deck = ["軌道修正+", "シュプレヒコール+", "準備運動+"]
+    stats = {"vo": 1184, "da": 1372, "vi": 2370}
+    ranked_rows = [
+        {
+            "target": "軌道修正+",
+            "candidate": "集中+ Lv1",
+            "mean_score": 20711.62,
+            "delta_vs_base": 551.81,
+            "win_rate_vs_base": 0.625,
+            "se": 582.91,
+            "cost": 40,
+            "effects": [{"kind": "value", "line": "集中+3", "to": "集中+4"}],
+        },
+        {
+            "target": "軌道修正+",
+            "candidate": "好調追加",
+            "mean_score": 18788.25,
+            "delta_vs_base": 389.5,
+            "win_rate_vs_base": 0.75,
+            "se": 442.0,
+            "cost": 70,
+            "effects": [
+                {
+                    "kind": "add",
+                    "to": "好調2ターン",
+                    "after": "除外以外にあるトラブルカードが2枚以上の場合、パラメータ+3",
+                }
+            ],
+        },
+        {
+            "target": "軌道修正+",
+            "candidate": "元気追加",
+            "mean_score": 18531.42,
+            "delta_vs_base": 132.67,
+            "win_rate_vs_base": 0.8333,
+            "se": 473.74,
+            "cost": 70,
+            "effects": [
+                {
+                    "kind": "add",
+                    "to": "元気+9",
+                    "after": "除外以外にあるトラブルカードが2枚以上の場合、パラメータ+3",
+                }
+            ],
+        },
+    ]
+
+    def _make_state(*, post_restore: bool = False):
+        prior_events = [
+            {
+                "step": 7,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 450,
+                "stats": dict(stats),
+                "dry_run": False,
+                "planned_tap": {"label": "軌道修正", "point": [0.8333, 0.67705]},
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_card",
+                        "target": "軌道修正+",
+                        "option": "集中+",
+                        "step_label": "集中+ Lv1",
+                        "cost": 40,
+                        "slot": [8, 7],
+                    }
+                },
+                "training": {
+                    "deals": 16,
+                    "budget": 450,
+                    "deck": list(deck),
+                    "ranked": ranked_rows,
+                    "terminal": {"policy": "distill"},
+                },
+            },
+            {
+                "step": 8,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 450,
+                "stats": dict(stats),
+                "dry_run": False,
+                "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.84785]},
+                "recommendation": {
+                    "best": {
+                        "kind": "tap_customize",
+                        "target": "軌道修正+",
+                        "slot": [8, 7],
+                        "option": "集中+",
+                        "step_label": "集中+ Lv1",
+                        "cost": 40,
+                    }
+                },
+            },
+            {
+                "step": 9,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 450,
+                "stats": dict(stats),
+                "dry_run": False,
+                "planned_tap": {"label": "集中+", "point": [0.50005, 0.6635]},
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "target": "軌道修正+",
+                        "option": "集中+",
+                        "step_label": "集中+ Lv1",
+                        "cost": 40,
+                        "variant": dict(variant),
+                    }
+                },
+            },
+        ]
+        st = produce.ProduceState("run16-w17-test", scenario="初", difficulty="legend", idol="葛城リーリヤ", plan="sense", dry_run=False)
+        st.week = 17
+        st.total_weeks = 18
+        st.midterm_week = 10
+        st.p_points = 450
+        st.stamina = 45
+        st.max_stamina = 45
+        st.stats = dict(stats)
+        st.deck = list(deck)
+        st.terminal_version = 1
+        st.tokubetsu_customize_count = 1
+        if post_restore:
+            st.prior_history = prior_events
+            st.history = []
+        else:
+            st.prior_history = []
+            st.history = prior_events
+            st.tokubetsu_target_card = "軌道修正+"
+            st.tokubetsu_selected_slot = [8, 7]
+            st.tokubetsu_target_option = "集中+"
+            st.tokubetsu_pending_cost = 40
+            st.tokubetsu_pending_variant = dict(variant)
+        return st
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "_picker_option_selected", lambda _v, _f, el, **_kw: el.text == "集中+")
+
+    # Verify default _rank_training is NEVER invoked when grid_history reuse hits (including via prior_history).
+    def _must_not_rerank(*_args, **_kwargs):
+        raise AssertionError("_rank_training should have been satisfied by grid_history reuse")
+
+    monkeypatch.setattr(produce, "_DEFAULT_RANK_TRAINING", _must_not_rerank)
+    monkeypatch.setattr(produce, "_rank_training", _must_not_rerank)
+
+    v = _make_view()
+    guard = ProduceGuard()
+
+    # 2. Positive: live-in-session & post-restore both plan 実行する and pass ProduceGuard.
+    for post_restore in (False, True):
+        training.clear_rank_cache()
+        st = _make_state(post_restore=post_restore)
+        rep = produce.scout_scene(v, st, deals=16, guard=guard, training_frame=frame)
+        best = rep["recommendation"]["best"]
+        assert best["kind"] == "tap_customize_confirm"
+        assert best["target"] == "軌道修正+"
+        assert best["option"] == "集中+"
+        assert best["cost"] == 40
+        assert rep["parsed"]["training"].get("reused_eval") == "grid_history"
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "実行する"
+        assert rep["planned_tap"]["reason"] == "review 軌道修正+ 集中+ for 40P"
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Fail-closed negatives: wrong card, wrong level, wrong effect digits/badges, wrong preview, wrong debit.
+    for overrides, expected_reason in (
+        ({"top_title": "準備運動+"}, "training picker lacks a matching prior selection"),
+        ({"top_focus": "集中+4"}, "training original level changed"),
+        ({"top_cond": "3枚以上の場合、パラメータ+3"}, "training original level changed"),
+        ({"top_cond": "2枚以上の場合、パラメータ+4"}, "training original level changed"),
+        ({"top_trouble": "除外以外にあるAトラブルカードが"}, "training original level changed"),
+        ({"top_trouble": "除外以外にあるTTトラブルカードが"}, "training original level changed"),
+        ({"bot_focus": "集中+5"}, "training preview does not match the requested effect and debit"),
+        ({"bot_trouble": "除外以外にあるAトラブルカードが"}, "training preview does not match the requested effect and debit"),
+        ({"fee_text": "-70"}, "training preview does not match the requested effect and debit"),
+    ):
+        training.clear_rank_cache()
+        bad_v = _make_view(**overrides)
+        rep = produce.scout_scene(bad_v, _make_state(post_restore=False), deals=16, guard=guard, training_frame=frame)
+        assert rep["planned_tap"] is None, f"expected wait for {overrides}"
+        assert rep["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep["recommendation"]["best"]["reason"] == expected_reason

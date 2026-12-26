@@ -109,7 +109,7 @@ def _reuse_grid_history_eval(
     if not affordable or name in (getattr(st, "custom_cards", None) or {}):
         return None
     by_label = {s["step_label"]: s for s in affordable}
-    for event in reversed(getattr(st, "history", ()) or ()):
+    for event in reversed((*getattr(st, "prior_history", ()), *getattr(st, "history", ()))):
         if not isinstance(event, dict):
             continue
         if event.get("week") != st.week or event.get("p_points") != st.p_points:
@@ -795,12 +795,56 @@ def strip_leading_stat_icon(text: str) -> str:
     return s
 
 
+_MID_CLAUSE_CARD_TYPE_BADGES = (
+    ("A", ocr_norm.fold_jp_ocr("アクティブ")),
+    ("M", ocr_norm.fold_jp_ocr("メンタル")),
+    ("T", ocr_norm.fold_jp_ocr("トラブル")),
+)
+_JP_CHAR_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def _strip_mid_clause_card_type_badges(clause: str) -> str:
+    """Strip a single mid-clause card-type badge letter (`A`/`M`/`T`) before its matching keyword.
+
+    PP-OCR can merge an inline circular card-type badge inside a Japanese clause (for example,
+    `"除外以外にあるＴトラブルカードが"` -> `"除外以外にあるTトラブルカードが"`, or
+    `"次に使用するAアクティブスキルカード..."`). Only strips the exact single badge letter
+    matching the following card-type keyword when immediately preceded by a Japanese character
+    other than `非`, leaving doubled badges (`TT`, `MM`), mismatched letters (`Aトラブル`),
+    digits, signs, currency (`P`), and semantic prefixes (`非トラブル`) untouched.
+    """
+    if len(clause) < 5:
+        return clause
+    out: list[str] = []
+    i = 0
+    n = len(clause)
+    while i < n:
+        ch = clause[i]
+        if (
+            i > 0
+            and ch in ("A", "M", "T")
+            and clause[i - 1] != "非"
+            and _JP_CHAR_RE.fullmatch(clause[i - 1])
+        ):
+            rest_folded = ocr_norm.fold_jp_ocr(clause[i + 1:])
+            if any(ch == badge and rest_folded.startswith(kw) for badge, kw in _MID_CLAUSE_CARD_TYPE_BADGES):
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def strip_inline_stat_icons(text: str) -> str:
-    """Strip a single merged stat/card-type icon glyph at the start of `text` or after `、`."""
+    """Strip a single merged stat/card-type icon glyph at the start of `text`, after `、`,
+    or mid-clause immediately before its matching card-type keyword (`A`/`M`/`T`)."""
     s = norm(text)
     if "、" not in s:
-        return strip_leading_stat_icon(s)
-    return "、".join(strip_leading_stat_icon(part) if part else "" for part in s.split("、"))
+        return _strip_mid_clause_card_type_badges(strip_leading_stat_icon(s))
+    return "、".join(
+        _strip_mid_clause_card_type_badges(strip_leading_stat_icon(part)) if part else ""
+        for part in s.split("、")
+    )
 
 
 def is_preview_text_icon(el: El) -> bool:
