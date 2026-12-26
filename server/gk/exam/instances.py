@@ -1,7 +1,15 @@
 """Instance-specific training effects for simulated decks and verified hands."""
 from __future__ import annotations
 
-from . import customs, rulelang
+from . import customs, resolve, rulelang
+
+
+def _same_card(a: str, b: str) -> bool:
+    """True when `a` and `b` are identical or share the same rule-DB canonical card name."""
+    if a == b:
+        return True
+    ca = resolve.rules_canonical("card", a)
+    return bool(ca and ca == resolve.rules_canonical("card", b))
 
 
 def _valid(name, receipt):
@@ -27,10 +35,10 @@ def config(deck, records, receipts, *, slots=None, pile_texts=None):
     """
     ordinary, instances, uncertain = {}, {}, []
     for name, record in records.items():
-        indices = [i for i, n in enumerate(deck) if n == name]
+        indices = [i for i, n in enumerate(deck) if _same_card(n, name)]
         receipt = receipts.get(name)
         if (len(indices) == 1 and not receipt and name not in (slots or {})):
-            ordinary[name] = record  # legacy, single-title deck
+            ordinary[deck[indices[0]]] = record  # legacy, single-title deck
             continue
         if (not _valid(name, receipt) or receipt["variant"] != record
                 or slots is not None and receipt["slot"] != slots.get(name)):
@@ -50,28 +58,28 @@ def config(deck, records, receipts, *, slots=None, pile_texts=None):
                 if len(pile_texts) != len(deck):
                     uncertain.append(name)
                     continue
-                verdicts = [(i, matches(name, record, pile_texts[i])) for i in indices]
+                verdicts = [(i, matches(deck[i], record, pile_texts[i])) for i in indices]
                 matched = [i for i, v in verdicts if v is True]
                 if len(matched) > 1:
                     uncertain.append(name)
                     continue
                 if len(matched) == 1:
-                    instances[str(matched[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "pile_text"}
+                    instances[str(matched[0])] = {"name": deck[matched[0]], "record": record, "slot": receipt["slot"], "basis": "pile_text"}
                     continue
-                instances[str(indices[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
+                instances[str(indices[0])] = {"name": deck[indices[0]], "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
                 continue
-            instances[str(indices[0])] = {"name": name, "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
+            instances[str(indices[0])] = {"name": deck[indices[0]], "record": record, "slot": receipt["slot"], "basis": "exchangeable"}
             continue
         idx = indices[0]
         basis = "exchangeable"
         if pile_texts and len(pile_texts) == len(deck):
-            matched = [i for i in indices if matches(name, record, pile_texts[i]) is True]
+            matched = [i for i in indices if matches(deck[i], record, pile_texts[i]) is True]
             if len(matched) > 1:
                 uncertain.append(name)
                 continue
             if matched:
                 idx, basis = matched[0], "pile_text"
-        instances[str(idx)] = {"name": name, "record": record, "slot": receipt["slot"], "basis": basis}
+        instances[str(idx)] = {"name": deck[idx], "record": record, "slot": receipt["slot"], "basis": basis}
     return {"custom": ordinary, **({"custom_instances": instances} if instances else {}),
             **({"custom_unresolved": uncertain} if uncertain else {})}
 

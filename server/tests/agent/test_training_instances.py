@@ -494,6 +494,60 @@ def test_parse_piles_drops_unambiguous_dropped_plus_scroll_duplicate():
     assert len(ambiguous["山札"]) == 4
 
 
+def test_parse_piles_and_instances_config_canonicalize_rule_db_alias():
+    """Rule-DB OCR alias spellings (e.g. halfwidth `届いて!+` for canonical `届いて！+`)
+    must canonicalize in `parse_piles` and match in `instances.config`, while unrelated
+    or missing cards still fail closed into `custom_unresolved`."""
+    from gk.exam import compiler, customs, instances
+
+    entry = customs.master_customs()[customs.fold("届いて！+")]
+    variant = next(v for v in entry["variants"] if v["picks"] == [1, 0])
+    record = {**customs.master_variant(entry, variant), "pick_counts": [1, 0]}
+    receipt = {"variant": record, "slot": [8, 7], "copies": 1}
+
+    # 1. `parse_piles` canonicalizes `届いて!+` -> `届いて！+` even when `names` lists the alias first.
+    pages = [
+        [
+            {"text": "山札(2)", "box": [30, 120, 100, 30]},
+            {"text": "届いて!+", "box": [130, 200, 150, 30]},
+            {"text": "本番前夜+", "box": [130, 320, 150, 30]},
+        ],
+    ]
+    piles = road.parse_piles(pages, ["届いて!+", "届いて！+", "本番前夜+"])
+    assert piles["山札"] == ["届いて！+", "本番前夜+"]
+
+    # 2. `instances.config` resolves an alias-spelled deck entry (`届いて!+`) against canonical receipt (`届いて！+`).
+    cfg = instances.config(
+        ["本番前夜+", "届いて!+"],
+        {"届いて！+": record},
+        {"届いて！+": receipt},
+        slots={"届いて！+": [8, 7]},
+    )
+    assert not cfg.get("custom_unresolved")
+    assert cfg["custom_instances"]["1"]["name"] == "届いて!+"
+    compiled = compiler.compile_stage({
+        "idol": "花海佑芽【The Rolling Riceball】",
+        "deck": ["本番前夜+", "届いて!+"],
+        "turns": ["da"] * 12,
+        "mults": {"vo": 15.0, "da": 13.0, "vi": 10.0},
+        "stamina": 44,
+        "items": [],
+        "events": {},
+        **cfg,
+    })
+    assert not compiled["rules"]["partial"]
+    assert "1" in compiled["rules"]["custom_instances"]
+
+    # 3. Fail closed: an unrelated card or missing copy still lands in `custom_unresolved`.
+    missing = instances.config(
+        ["本番前夜+"],
+        {"届いて！+": record},
+        {"届いて！+": receipt},
+        slots={"届いて！+": [8, 7]},
+    )
+    assert missing.get("custom_unresolved") == ["届いて！+"]
+
+
 def test_tooltip_matches_full_effect_and_marker(monkeypatch):
     frame = np.full((800, 500, 3), 248, np.uint8)
     monkeypatch.setattr(battle_targets, "tooltip", lambda f: (50, 200, 400, 170))

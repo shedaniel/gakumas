@@ -318,9 +318,11 @@ def _resolve_upgraded_customs(cfg, state, saved):
        (`spec_deck.count(name) > cfg_deck.count(name) == saved_deck.count(name) == receipt['copies']`), or
     3. an uncustomized `X` copy was over-tracked as `X+`, so `cfg_deck` has `>= 1` `X+` copy
        with deficit `receipt['copies'] - cfg_deck.count(name)` matched by extra base `X`
-       (`cfg_deck.count(base) - saved_deck.count(base) >= deficit`).
+       (`cfg_deck.count(base) - saved_deck.count(base) >= deficit`), or
+    4. the opening pile scan stored a rule-DB OCR alias spelling (`届いて!+` for `届いて！+`)
+       with the exact tracked copy count (`receipt['copies']`) and no conflicting `custom` record.
     """
-    from gk.exam import compiler, instances
+    from gk.exam import compiler, instances, resolve
 
     unresolved = list(cfg.get("custom_unresolved") or ())
     if not unresolved:
@@ -329,42 +331,64 @@ def _resolve_upgraded_customs(cfg, state, saved):
     saved_deck = saved.get("deck") or []
     spec_deck = (saved.get("last_battle_spec") or {}).get("deck") or []
     existing = dict(cfg.get("custom_instances") or {})
-    existing_names = {r["name"] for r in existing.values()}
+    existing_keys = {resolve.rules_canonical("card", r["name"]) or r["name"] for r in existing.values()}
+    custom_map = dict(cfg.get("custom") or {})
     remaining = []
     changed = False
     for name in unresolved:
+        canon = resolve.rules_canonical("card", name) or name
         receipt = state.custom_receipts.get(name)
         record = state.custom_cards.get(name)
-        if (name in existing_names or not instances._valid(name, receipt)
+        saved_count = sum(1 for c in saved_deck if instances._same_card(c, name))
+        if (canon in existing_keys or not instances._valid(name, receipt)
                 or receipt["variant"] != record or receipt["slot"] != state.custom_card_slots.get(name)
-                or saved_deck.count(name) != receipt["copies"]):
+                or saved_count != receipt["copies"]):
             remaining.append(name)
             continue
-        extra = cfg_deck.count(name) - receipt["copies"]
+        matched_indices = [i for i, c in enumerate(cfg_deck) if instances._same_card(c, name)]
+        spec_count = sum(1 for c in spec_deck if instances._same_card(c, name))
+        extra = len(matched_indices) - receipt["copies"]
         if extra == 0:
-            if spec_deck.count(name) <= receipt["copies"]:
+            has_alias_mismatch = any(cfg_deck[i] != name for i in matched_indices)
+            if spec_count <= receipt["copies"] and not has_alias_mismatch:
                 remaining.append(name)
                 continue
         elif extra > 0:
-            base = name[:-1] if name.endswith("+") else ""
-            if not base or extra > saved_deck.count(base) - cfg_deck.count(base):
+            base = canon[:-1] if canon.endswith("+") else ""
+            saved_base = sum(1 for c in saved_deck if instances._same_card(c, base)) if base else 0
+            cfg_base = sum(1 for c in cfg_deck if instances._same_card(c, base)) if base else 0
+            if not base or extra > saved_base - cfg_base:
                 remaining.append(name)
                 continue
         else:
-            base = name[:-1] if name.endswith("+") else ""
+            base = canon[:-1] if canon.endswith("+") else ""
             deficit = -extra
-            if (not base or cfg_deck.count(name) < 1
-                    or cfg_deck.count(base) - saved_deck.count(base) < deficit):
+            saved_base = sum(1 for c in saved_deck if instances._same_card(c, base)) if base else 0
+            cfg_base = sum(1 for c in cfg_deck if instances._same_card(c, base)) if base else 0
+            if not base or len(matched_indices) < 1 or cfg_base - saved_base < deficit:
                 remaining.append(name)
                 continue
-        idx = cfg_deck.index(name)
-        existing[str(idx)] = {"name": name, "record": receipt["variant"], "slot": receipt["slot"],
+        # Fail closed if an alias-keyed `custom` entry exists with conflicting effects.
+        alias_custom_keys = [k for k in custom_map if instances._same_card(k, name)]
+        if any(
+            not isinstance(custom_map[k], dict)
+            or custom_map[k].get("source") != "master"
+            or custom_map[k].get("unresolved")
+            or custom_map[k].get("effects") != receipt["variant"].get("effects")
+            for k in alias_custom_keys
+        ):
+            remaining.append(name)
+            continue
+        for k in alias_custom_keys:
+            custom_map.pop(k, None)
+        idx = matched_indices[0]
+        existing[str(idx)] = {"name": cfg_deck[idx], "record": receipt["variant"], "slot": receipt["slot"],
                               "basis": "exchangeable"}
-        existing_names.add(name)
+        existing_keys.add(canon)
         changed = True
     if not changed:
         return cfg
-    rebuilt = dict(cfg, custom_instances=existing)
+    rebuilt = dict(cfg, custom=custom_map, custom_instances=existing)
     if remaining:
         rebuilt["custom_unresolved"] = remaining
     else:
@@ -453,8 +477,13 @@ def archived_review(root, state, saved, *, allow_failed=False):
             or Counter(n for zone in zones.values() for n in zone) != Counter(cfg["deck"])):
         raise ValueError("unverified initial inventory")
     cfg = _resolve_upgraded_customs(cfg, state, saved)
-    records = {r["name"]:(r["record"],r["slot"]) for r in cfg.get("custom_instances",{}).values()}
-    if records != {name:(r["variant"],r["slot"]) for name,r in state.custom_receipts.items()}:
+    from gk.exam import resolve
+    custom_inst = cfg.get("custom_instances", {})
+    records = {resolve.rules_canonical("card", r["name"]) or r["name"]: (r["record"], r["slot"])
+               for r in custom_inst.values()}
+    expected_records = {resolve.rules_canonical("card", name) or name: (r["variant"], r["slot"])
+                        for name, r in state.custom_receipts.items()}
+    if len(records) != len(custom_inst) or records != expected_records:
         raise ValueError("training records changed")
     state.last_battle_spec = saved["last_battle_spec"]
     retry.capture(state, cfg, {"is_lesson": False, "outcome": result, "score": terminal.get("mirror")}, before["started_at"])

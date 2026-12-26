@@ -2363,11 +2363,20 @@ def join_pages(pages: list[list[tuple]]) -> list[tuple]:  # noqa: C901
     return joined
 
 
+def _canonical_pile_entries(entries: list[tuple]) -> list[tuple]:
+    """Map rule-DB OCR aliases (`届いて!+` → `届いて！+`) to canonical card names in pile reads."""
+    return [
+        (o[0], resolve.rules_canonical("card", o[1]) or o[1], *o[2:])
+        if o[0] == "entry" else o
+        for o in entries
+    ]
+
+
 def parse_piles(pages: list[list[dict]], names: list[str]) -> dict:
     piles: dict = {"手札": [], "山札": [], "捨札": [], "除外": [], "counts": {}, "texts": {}}
     texts = {z: [] for z in pile_scan.ZONES}
     cur = None
-    for o in join_pages([page_entries(p, names) for p in pages]):
+    for o in join_pages([_canonical_pile_entries(page_entries(p, names)) for p in pages]):
         if o[0] == "pile":
             cur = o[1]
             piles["counts"][cur] = o[2]
@@ -6667,16 +6676,17 @@ async def play_battle(
     if spec.get("custom_cards"):
         # The inventory reader's title map can contain only one text per name.
         # Never promote that accidental last row to every copy of a trained card.
-        for name in spec["custom_cards"]:
-            custom_lines.pop(name, None)
+        spec_keys = {resolve.card_key(name) for name in spec["custom_cards"]}
+        for k in [k for k in custom_lines if resolve.card_key(k) in spec_keys]:
+            custom_lines.pop(k, None)
         copy_cfg = instances.config(deck, spec["custom_cards"], spec.get("custom_receipts", {}),
                                     slots=spec.get("custom_card_slots", {}),
                                     pile_texts=piles.get("copy_texts") if deck_read.get("source") == "piles" else None)
         custom_lines.update(copy_cfg.pop("custom"))
         if cached and cached.get("custom_instances") and not copy_cfg.get("custom_unresolved"):
             cached_rows = cached["custom_instances"]
-            expected = {v["name"]: (v["record"], v["slot"]) for v in copy_cfg.get("custom_instances", {}).values()}
-            if expected != {v["name"]: (v["record"], v["slot"]) for v in cached_rows.values()}:
+            expected = {resolve.card_key(v["name"]): (v["record"], v["slot"]) for v in copy_cfg.get("custom_instances", {}).values()}
+            if expected != {resolve.card_key(v["name"]): (v["record"], v["slot"]) for v in cached_rows.values()}:
                 raise ValueError("verified training receipts changed across resume")
             copy_cfg["custom_instances"] = cached_rows
         for idx, row in copy_cfg.get("custom_instances", {}).items():

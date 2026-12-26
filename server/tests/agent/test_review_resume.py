@@ -612,3 +612,104 @@ def test_w18_step74_dropped_2nd_and_single_turn_null_mult_resume(monkeypatch, tm
     assert report["planned_tap"]["label"] == "次"
     assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次").centre)
     assert not claim_unused.exists()
+
+
+def test_w18_run15_alias_custom_unresolved_and_merged_log_row(monkeypatch, tmp_path):
+    """Reproduce Live Run #15 W18 (`20261226-143713`) where `届いて!+` (rule-DB alias of `届いて！+`)
+    left `custom_unresolved=['届いて！+']` (`incomplete final rules`) and `exam_ranking` merged
+    the player row into `"2nd 278,093Pt 花海佑芽 ログ"`. Also verify fail-closed negative guards."""
+    import asyncio
+    import copy
+    import time
+    from gk.agent.produce_guard import ProduceGuard
+    from test_final_retry import Fresh
+
+    live_root = CONFIG.data
+    run_id = "20261226-143713-初-legend-花海佑芽_The_Rolling_Riceball_"
+    run_path = live_root / "produce/runs" / f"{run_id}.json"
+    if not run_path.exists():
+        pytest.skip("local Run #15 W18 run absent")
+    saved = json.loads(run_path.read_text())
+    assert saved["history"][-1]["recommendation"] == {
+        "action": "stop_final_retry", "reason": "incomplete final rules",
+    }
+
+    def ranking_scene(include_next=True):
+        return produce._as_view({
+            "ms": 921, "size": [540, 960], "misses": 20, "ts": time.time(),
+            "elements": [
+                {"kind": "button", "box": [0.037, 0.2052, 0.2037, 0.1042], "text": "1st", "score": 0.977, "state": "dim"},
+                {"kind": "button", "box": [0.2407, 0.2052, 0.7222, 0.1042], "text": "花海 咲季 393,639Pt", "score": 0.926, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.3177, 0.9259, 0.1042], "text": "2nd 278,093Pt 花海佑芽 ログ", "score": 1.0, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.4302, 0.2074, 0.1042], "text": "3rd", "score": 0.962, "state": "dim"},
+                {"kind": "button", "box": [0.2444, 0.4302, 0.7185, 0.1042], "text": "月村手毬 259,900Pt", "score": 0.994, "state": "dim"},
+                {"kind": "button", "box": [0.0278, 0.8625, 0.2556, 0.0437], "text": "再挑戦", "score": 0.971, "state": "secondary"},
+                *([{"kind": "button", "box": [0.3259, 0.8562, 0.3519, 0.0583], "text": "次へ", "score": 0.99, "state": "primary"}] if include_next else []),
+                {"kind": "text", "box": [0.1759, 0.1281, 0.0407, 0.0177], "text": "位", "score": 1.0},
+                {"kind": "text", "box": [0.2944, 0.5615, 0.2463, 0.0312], "text": "葛城リーリヤ", "score": 0.999},
+                {"kind": "text", "box": [0.0796, 0.5844, 0.0963, 0.0354], "text": "4th", "score": 0.997},
+                {"kind": "text", "box": [0.2926, 0.5979, 0.2, 0.0281], "text": "147,827Pt", "score": 0.95},
+                {"kind": "text", "box": [0.0407, 0.676, 0.1556, 0.0635], "text": "5th", "score": 0.953},
+                {"kind": "text", "box": [0.2926, 0.6719, 0.2074, 0.0344], "text": "久我山ユリ", "score": 0.994},
+                {"kind": "text", "box": [0.2907, 0.7094, 0.2037, 0.0302], "text": "122,695 Pt", "score": 0.908},
+                {"kind": "text", "box": [0.0278, 0.8385, 0.2278, 0.024], "text": final_retry.FREE, "score": 0.998},
+            ],
+        })
+
+    claim_unused = tmp_path / "unused.json"
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: claim_unused)
+    state = produce.ProduceState.from_dict(saved)
+    state.campaign_parent = run_id
+    first = ranking_scene()
+    run = Fresh([ranking_scene(), ranking_scene()])
+    guard = ProduceGuard()
+
+    later = asyncio.run(review_resume.recover(run, live_root, state, run_id, first, guard))
+    ctx = state.retry_context
+    assert ctx is not None and ctx.get("restriction") is None
+    assert not ctx["config"].get("custom_unresolved")
+    assert not ctx["config"]["rules"]["partial"]
+    assert "4" in ctx["config"]["rules"]["custom_instances"]
+
+    monkeypatch.setattr(
+        final_retry, "_evaluate",
+        lambda c, o: {
+            "retry": False,
+            "reason": "keep: limiting recorded turns / observed opponents, mean gain -893.1, SE 179.3, lower net gain -1244.6",
+            "semantics": "last", "delta": -893.125, "lower_gain": -1244.61, "midterm_included": True,
+            "current_evaluation": 16841, "score_is_bound": False,
+            "scenarios": [{"ss_plus_probability": 0.0, "sss_probability": 0.0, "worse_probability": 0.75}],
+        },
+    )
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(final_retry.review(run, live_root, state, guard, later, report))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"]["label"] == "次へ"
+    target = next(e for e in fresh.elements if e.text == "次へ")
+    assert guard.check_tap(fresh, target, report["planned_tap"]["point"])["decision"] == "allow"
+    assert not claim_unused.exists()
+
+    # Fail-closed 1: conflicting `custom["届いて!+"]` effects must NOT be overwritten.
+    cfg_raw, _, _ = review_resume._final_archive(live_root, run_id)
+    bad_cfg = copy.deepcopy(cfg_raw)
+    bad_cfg["custom"]["届いて!+"]["effects"] = [{"kind": "value", "line": "x", "to": "y"}]
+    resolved_bad = review_resume._resolve_upgraded_customs(bad_cfg, state, saved)
+    assert resolved_bad.get("custom_unresolved") == ["届いて！+"]
+
+    # Fail-closed 2: genuine unresolved card not in deck stays unresolved.
+    bad_cfg2 = copy.deepcopy(cfg_raw)
+    bad_cfg2["custom_unresolved"] = ["届いて！+", "未対応カード+"]
+    resolved_bad2 = review_resume._resolve_upgraded_customs(bad_cfg2, state, saved)
+    assert resolved_bad2.get("custom_unresolved") == ["未対応カード+"]
+    assert any("未対応カード+" in p for p in resolved_bad2["rules"]["partial"])
+
+    # Fail-closed 3: non-log words ending in `ログ` do not match `_log_elements`.
+    non_log_view = produce._as_view({
+        "ms": 100, "size": [540, 960], "misses": 0, "ts": time.time(),
+        "elements": [
+            {"kind": "text", "box": [0.1, 0.2, 0.3, 0.05], "text": "カタログ"},
+            {"kind": "text", "box": [0.1, 0.3, 0.3, 0.05], "text": "プロローグ"},
+            {"kind": "text", "box": [0.1, 0.4, 0.3, 0.05], "text": "ログイン"},
+        ],
+    })
+    assert final_retry._log_elements(non_log_view) == []

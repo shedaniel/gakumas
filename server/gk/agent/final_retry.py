@@ -209,7 +209,13 @@ def _row_has_ordinal_suffix(row_els, rank: int) -> bool:
 
 
 def _log_elements(view: View):
-    return [e for e in view.elements if _LOG_ROW.search(norm(e.text))]
+    out = []
+    for e in view.elements:
+        raw = (e.text or "").strip()
+        nt = norm(raw)
+        if _LOG_ROW.search(nt) or _LOG_ROW.search(raw) or (nt.endswith("ログ") and road.PT.search(nt)):
+            out.append(e)
+    return out
 
 
 def _row_ordinal_ranks(view: View, log_el) -> set[int]:
@@ -823,8 +829,12 @@ def linked_opening(data, state, trace, current, scope):
                 or opening["mults"]!=current["mults"]
                 or opening.get("challenge")!=current.get("challenge")):
             return None
-        records={rec["name"]: (rec["record"],rec["slot"]) for rec in opening.get("custom_instances",{}).values()}
-        if records!={k:(r["variant"],r["slot"]) for k,r in state.custom_receipts.items()}:
+        custom_inst = opening.get("custom_instances", {})
+        records = {resolve.rules_canonical("card", rec["name"]) or rec["name"]: (rec["record"], rec["slot"])
+                   for rec in custom_inst.values()}
+        expected_records = {resolve.rules_canonical("card", k) or k: (r["variant"], r["slot"])
+                            for k, r in state.custom_receipts.items()}
+        if len(records) != len(custom_inst) or records != expected_records:
             return None
         rows,_=traces.read_file(path)
         if (not rows or rows[0]["turn"]!=1 or not saved<=rows[0]["t"]
