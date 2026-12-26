@@ -4011,6 +4011,47 @@ fn best_weighted_stat(weights: StatMap) -> &'static str {
     best
 }
 
+/// Minimum P-point cost of a non-trouble `"activity"` (`おでかけ`) choice for `week`'s
+/// `event_phase`, returned only when a cheaper trouble-granting choice exists.
+fn min_clean_outing_cost(
+    master: &ProduceMaster,
+    week: u32,
+    idol_plan: Option<&str>,
+) -> Option<i32> {
+    let phase = master.week_schedule(week)?.event_phase.as_deref()?;
+    let is_trouble = |s: &EventSuggestionRecord| -> bool {
+        match s.granted_card_id.as_deref() {
+            Some("") => false,
+            Some(_) => true,
+            None => s.action.as_deref().is_some_and(|a| a.starts_with("change_")),
+        }
+    };
+    let check = |filter_plan: Option<&str>| -> Option<i32> {
+        let mut min_clean: Option<i32> = None;
+        let mut min_trouble: Option<i32> = None;
+        for s in &master.events.suggestions {
+            if s.kind.as_deref() != Some("activity") || s.phase.as_deref() != Some(phase) {
+                continue;
+            }
+            if let Some(p) = filter_plan {
+                if s.plan.as_deref() != Some(p) {
+                    continue;
+                }
+            }
+            if is_trouble(s) {
+                min_trouble = Some(min_trouble.map_or(s.p_point_cost, |m| m.min(s.p_point_cost)));
+            } else {
+                min_clean = Some(min_clean.map_or(s.p_point_cost, |m| m.min(s.p_point_cost)));
+            }
+        }
+        match (min_clean, min_trouble) {
+            (Some(c), Some(t)) if t < c => Some(c),
+            _ => None,
+        }
+    };
+    idol_plan.and_then(|p| check(Some(p))).or_else(|| check(None))
+}
+
 /// Principled weekly schedule heuristic for 定期公演『初』.
 pub fn recommend_week_action(
     status: &WeekStatus,
@@ -4066,6 +4107,13 @@ pub fn recommend_week_action(
     } else {
         StatMap::uniform(1.0)
     };
+    let idol_plan = status
+        .idol
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|idol| master.and_then(|m| m.idol_plan(idol)))
+        .map(|info| info.plan.as_str())
+        .filter(|p| !p.is_empty());
 
     let p_points = status.p_points;
     let drinks_count = status.drinks_count;
@@ -4551,6 +4599,37 @@ pub fn recommend_week_action(
             score: round2(score),
             reason: reasons.join("; "),
         });
+    }
+
+    // POLICY[WEEK-09] Penalize `"outing"` when P-points cannot afford any non-trouble
+    // (`!granted_card_id`) activity choice for this week's `event_phase`, provided stamina is
+    // not below floor and a non-`"rest"` alternative (e.g. `"allowance"` / `"consult"`) beats
+    // `"rest"` (so we flip to P-point/card/drink gain rather than wasting a week on `"rest"`).
+    if !low_stamina {
+        if let Some(min_clean) = master.and_then(|m| min_clean_outing_cost(m, week, idol_plan)) {
+            if p_points < min_clean {
+                let best_rest = scored
+                    .iter()
+                    .filter(|s| s.kind == "rest")
+                    .map(|s| s.score)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let best_other = scored
+                    .iter()
+                    .filter(|s| s.kind != "outing" && s.kind != "rest")
+                    .map(|s| s.score)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if best_other > best_rest {
+                    for s in &mut scored {
+                        if s.kind == "outing" {
+                            s.score = round2(s.score - 120.0);
+                            s.reason.push_str(&format!(
+                                "; Pポイント {p_points} < {min_clean} forces trouble card (眠気)"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     scored.sort_by(|a, b| b.score.total_cmp(&a.score));

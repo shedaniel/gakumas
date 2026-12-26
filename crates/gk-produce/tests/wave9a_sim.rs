@@ -353,3 +353,86 @@ fn trouble_card_is_rejected_for_paid_consult_delete_but_allowed_for_free_delete(
         "future_deck free Remove (price=0) on 眠気 must remain legal"
     );
 }
+
+#[test]
+fn recommend_week_action_avoids_low_p_outing_trouble_trap() {
+    let Some(master_dir) = find_master_dir() else {
+        return;
+    };
+    let master = ProduceMaster::from_file(master_dir.join("produce_hajime_legend.json")).unwrap();
+    let options = vec![
+        WeekOptionInput {
+            kind: Some("outing".into()),
+            ..Default::default()
+        },
+        WeekOptionInput {
+            kind: Some("allowance".into()),
+            ..Default::default()
+        },
+        WeekOptionInput {
+            kind: Some("rest".into()),
+            ..Default::default()
+        },
+    ];
+    let base = WeekStatus {
+        week: 11,
+        total_weeks: Some(18),
+        midterm_week: Some(10),
+        difficulty: Some("legend".into()),
+        idol: Some("葛城リーリヤ【Agitato】".into()),
+        stamina: Some(24),
+        max_stamina: Some(36),
+        rests_left: Some(2),
+        stats: StatMap::new(600.0, 900.0, 1200.0),
+        p_points: 40,
+        drinks_count: 1,
+        max_drinks: Some(3),
+        deck_size: Some(20),
+        weeks_to_exam: Some(7),
+        ..Default::default()
+    };
+
+    // P < 80 with healthy HP where allowance > rest: outing is penalized and flips to allowance.
+    let low_p = recommend_week_action(&base, &options, Some(&master), WeekHeuristicParams::legend())
+        .unwrap();
+    assert_eq!(
+        low_p.kind, "allowance",
+        "W11 P=40 HP=24/36 should flip from outing+眠気 to allowance (ranked={:?})",
+        low_p.ranked
+    );
+    let outing_row = low_p.ranked.iter().find(|r| r.kind == "outing").unwrap();
+    assert!(
+        outing_row.reason.contains("眠気"),
+        "outing reason should explain trouble-card penalty, got: {}",
+        outing_row.reason
+    );
+
+    // P >= 80 unlocks clean get_* outing options: no trouble penalty.
+    let clean_p = WeekStatus {
+        p_points: 100,
+        ..base.clone()
+    };
+    let clean =
+        recommend_week_action(&clean_p, &options, Some(&master), WeekHeuristicParams::legend())
+            .unwrap();
+    let clean_outing = clean.ranked.iter().find(|r| r.kind == "outing").unwrap();
+    assert!(
+        !clean_outing.reason.contains("眠気"),
+        "P>=80 outing should not receive trouble penalty, got: {}",
+        clean_outing.reason
+    );
+
+    // Moderate-low HP (17/36) where rest > allowance: do not yield outing to rest.
+    let mid_hp = WeekStatus {
+        stamina: Some(17),
+        ..base
+    };
+    let keep_outing =
+        recommend_week_action(&mid_hp, &options, Some(&master), WeekHeuristicParams::legend())
+            .unwrap();
+    assert_eq!(
+        keep_outing.kind, "outing",
+        "W11 P=40 HP=17/36 where rest > allowance must not flip outing to rest (ranked={:?})",
+        keep_outing.ranked
+    );
+}
