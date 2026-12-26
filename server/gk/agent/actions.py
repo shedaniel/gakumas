@@ -849,7 +849,7 @@ class Run:
                 steps += 1
                 await self.tap(skip_confirm, f"confirm skip on {v.name}")
                 continue
-            if day_reset.interruption(v) is not None:
+            if day_reset.interruption(v) is not None or day_reset.is_data_download_prompt(v):
                 guard = produce_guard.ProduceGuard()
                 if guard.classify(v).dangerous:
                     raise Failed(f"refusing to recover dangerous interruption on {v.name}")

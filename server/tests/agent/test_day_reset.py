@@ -2000,3 +2000,227 @@ def test_day_reset_recover_transient_home_fade_in_and_persistent_danger(tmp_path
     with pytest.raises(ValueError, match="unsafe transition"):
         asyncio.run(reset.recover(run_bad_home, tmp_path, st_bad_home, guard, None, _auth_err(1.0)))
     assert [t[0] for t in run_bad_home.taps] == ["× タイトルへ", "+TAP TO START"]
+
+
+def test_data_download_prompt_dec26_positive_and_fail_closed():
+    """Wave 51D: `データダウンロード` confirmation modal (`決定`) is recognized cleanly on the
+    Dec 26 1.54 GB patch scene (with or without a `dialog` frame), while any spend/jewel/delete
+    or active-download screen fails closed."""
+    from gk.agent.scene import El, View
+
+    guard = produce.ProduceGuard()
+
+    # Exact Dec 26 1.54 GB patch scene structure (/tmp/dec26_contest_scene.json).
+    dec26_view = View(
+        [
+            El("button", (0.037, 0.6667, 0.7667, 0.049), "データダウンロード", "dim"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "primary"),
+            El("text", (0.0833, 0.7406, 0.6056, 0.0271), "ゲームデータのダウンロードを行います"),
+            El("text", (0.387, 0.7937, 0.2278, 0.0354), "1.54GB"),
+        ],
+        ts=1798265398.7566853,
+    )
+    assert guard.classify(dec26_view).dangerous is False
+    assert reset.is_data_download_prompt(dec26_view) is True
+    ev = reset.step(dec26_view)
+    assert ev is not None
+    assert ev[0] == "data_download"
+    assert ev[1].text == "決定"
+    assert guard.check_tap(dec26_view, ev[1].text, "confirm guarded data download")["decision"] == "allow"
+
+    # Also accepted when perception emits a `dialog` bounding box around the same modal.
+    dec26_with_dialog = View(
+        [El("dialog", (0.037, 0.6667, 0.926, 0.28), "データダウンロード"), *dec26_view.elements],
+        ts=1798265399.5,
+    )
+    assert guard.classify(dec26_with_dialog).dangerous is False
+    assert reset.is_data_download_prompt(dec26_with_dialog) is True
+    assert reset.step(dec26_with_dialog)[0] == "data_download"
+    assert (
+        guard.check_tap(
+            dec26_with_dialog,
+            "決定",
+            "confirm guarded data download",
+            allow_unknown_dialog=True,
+        )["decision"]
+        == "allow"
+    )
+
+    # Negative fail-closed: any blocked spend/jewel/purchase/delete/gacha/currency token -> False.
+    for blocked_word in ("ジュエル", "購入", "削除", "消費", "ガシャ", "ショップ", "AP回復", "課金", "100円", "¥500"):
+        bad_view = View(
+            [
+                El("button", (0.037, 0.6667, 0.7667, 0.049), "データダウンロード", "dim"),
+                El("text", (0.0833, 0.7406, 0.6056, 0.0271), f"ゲームデータのダウンロードを行います {blocked_word}"),
+                El("text", (0.387, 0.7937, 0.2278, 0.0354), "1.54GB"),
+                El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+                El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "primary"),
+            ],
+            ts=10.0,
+        )
+        assert reset.is_data_download_prompt(bad_view) is False, f"must reject {blocked_word}"
+        assert reset.step(bad_view) is None, f"step() must reject {blocked_word}"
+
+    # Negative: active download screen (`データダウンロード中`) must NOT trigger `決定` tap.
+    active_dl_view = View(
+        [
+            El("text", (0.2, 0.70, 0.6, 0.04), "データダウンロード中"),
+            El("text", (0.387, 0.7937, 0.2278, 0.0354), "1.54GB"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "primary"),
+        ],
+        ts=11.0,
+    )
+    assert reset.is_data_download_prompt(active_dl_view) is False
+    assert reset.step(active_dl_view) is None
+
+    # Negative: dim `決定` or missing body cue -> False.
+    dim_view = View(
+        [
+            El("button", (0.037, 0.6667, 0.7667, 0.049), "データダウンロード", "dim"),
+            El("text", (0.0833, 0.7406, 0.6056, 0.0271), "ゲームデータのダウンロードを行います"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "dim"),
+        ],
+        ts=12.0,
+    )
+    assert reset.is_data_download_prompt(dim_view) is False
+
+    no_body_view = View(
+        [
+            El("button", (0.037, 0.6667, 0.7667, 0.049), "データダウンロード", "dim"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "primary"),
+        ],
+        ts=13.0,
+    )
+    assert reset.is_data_download_prompt(no_body_view) is False
+
+
+def test_data_download_recover_waits_past_180s_and_home_invokes_recover(tmp_path, monkeypatch):
+    """Wave 51D: `day_reset.recover()` taps `決定`, extends its deadline cleanly across a long
+    `データダウンロード中` patch (>180s and >300 polls, capped at 1200s), and lands on Home;
+    `Run.home()` routes `データダウンロード` through `day_reset.recover()` without ever tapping
+    `×キャンセル` via `close_dialog`."""
+    import asyncio
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    fake_mono = [1000.0]
+
+    async def _advance_sleep(delay):
+        fake_mono[0] += float(delay)
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _advance_sleep)
+    monkeypatch.setattr(reset.time, "monotonic", lambda: fake_mono[0])
+
+    def _dl_prompt(ts: float, *, with_dialog: bool = False) -> View:
+        els = [
+            El("button", (0.037, 0.6667, 0.7667, 0.049), "データダウンロード", "dim"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "primary"),
+            El("text", (0.0833, 0.7406, 0.6056, 0.0271), "ゲームデータのダウンロードを行います"),
+            El("text", (0.387, 0.7937, 0.2278, 0.0354), "1.54GB"),
+        ]
+        if with_dialog:
+            els.insert(0, El("dialog", (0.037, 0.6667, 0.926, 0.28), "データダウンロード"))
+        return View(els, ts=ts)
+
+    def _downloading(ts: float, pct: int) -> View:
+        return View(
+            [
+                El("text", (0.25, 0.82, 0.5, 0.04), f"データダウンロード中 {pct}%"),
+            ],
+            ts=ts,
+        )
+
+    home_view = View(
+        [
+            El("icon", (0.8315, 0.326, 0.1426, 0.0771), "プレゼント"),
+            El("icon", (0.8333, 0.4167, 0.1407, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+        ],
+        ts=5000.0,
+    )
+
+    class _RunStub:
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+
+        async def scene(self, pred, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+    # 1. Long download: 320 `データダウンロード中` frames * 2.0 s = 640 s (> 180 s default deadline
+    #    and > 300 iterations, < 1200 s safety cap) -> succeeds and returns Home.
+    dl_frames = [_downloading(10.0 + i, min(99, i // 3)) for i in range(320)]
+    run_long = _RunStub([_dl_prompt(2.0), *dl_frames, home_view])
+    st_long = produce.ProduceState(
+        run_id="dl-long",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    got = asyncio.run(reset.recover(run_long, tmp_path, st_long, produce.ProduceGuard(), None, _dl_prompt(1.0)))
+    assert got is home_view
+    assert [t[0] for t in run_long.taps] == ["決定"]
+    assert fake_mono[0] - 1000.0 > 600.0
+
+    # 2. Safety cap: stalled download exceeding 1200 s fails closed instead of hanging forever.
+    fake_mono[0] = 2000.0
+    stalled_frames = [_downloading(10.0 + i, 50) for i in range(700)]
+    run_stall = _RunStub([_dl_prompt(2.0), *stalled_frames])
+    with pytest.raises(ValueError, match="daily transition unresolved"):
+        asyncio.run(reset.recover(run_stall, tmp_path, st_long, produce.ProduceGuard(), None, _dl_prompt(1.0)))
+    assert [t[0] for t in run_stall.taps] == ["決定"]
+    assert fake_mono[0] - 2000.0 >= reset._DOWNLOAD_MAX_CAP_S
+
+    # 3. `Run.home()` with `dialog` present on `データダウンロード` invokes `day_reset.recover()`
+    #    and taps `決定` (NEVER `×キャンセル` via `close_dialog`).
+    fake_mono[0] = 3000.0
+
+    class _HomeRun:
+        home = actions.Run.home
+        close_dialog = actions.Run.close_dialog
+
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+            self.steps = []
+            self.tapped_at = 0.0
+
+        async def scene(self, want=lambda v: True, what="the screen", timeout=12.0):
+            while self.views:
+                cand = self.views.pop(0)
+                if want(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, why, point=None):
+            self.taps.append((el.text, why))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+        async def round_close(self):
+            return False
+
+    home_run = _HomeRun(
+        [
+            _dl_prompt(1.0, with_dialog=True),
+            _dl_prompt(2.0, with_dialog=True),
+            _downloading(5.0, 25),
+            _downloading(7.0, 80),
+            home_view,
+        ]
+    )
+    got_home = asyncio.run(home_run.home())
+    assert got_home is home_view
+    assert [t[0] for t in home_run.taps] == ["決定"]

@@ -12,6 +12,7 @@ from gk.config import runs_dir
 
 _COMM_ERROR_HEADER_RE = re.compile(r"通信[エ工](?:ラ(?:ー|[-−―ｰ─—])?)?")
 _AUTH_ERROR_CODE_RE = re.compile(r"エラーコード:?1003(?!\d)")
+_DOWNLOAD_SIZE_RE = re.compile(r"\d+(?:\.\d+)?(?:MB|GB)")
 _RETURN_TO_TITLE_BLOCKED = (
     "メンテナンス",
     "購入", "消費", "交換", "ガシャ", "ガチャ", "ジュエル", "課金",
@@ -19,6 +20,49 @@ _RETURN_TO_TITLE_BLOCKED = (
     "売却", "初期化", "あきらめる", "諦める", "有償", "決済",
     "DMMポイント", "DMMPOINT", "円", "¥", "￥",
 )
+_DATA_DOWNLOAD_BLOCKED = tuple(w for w in _RETURN_TO_TITLE_BLOCKED if w != "決定")
+
+
+def _data_download_confirm_button(v, guard=None):
+    """Return the unique non-dim `決定` button on a safe `データダウンロード` confirmation modal, or None."""
+    ordered = [norm(e.text) for e in v.elements if norm(e.text)]
+    if not ordered:
+        return None
+    compact = "".join(ordered)
+    compact_upper = compact.upper()
+    if any(w in compact_upper for w in _DATA_DOWNLOAD_BLOCKED):
+        return None
+    if "データダウンロード" not in compact:
+        return None
+    if "データダウンロード中" in compact or "ダウンロード中" in compact:
+        return None
+    has_body_cue = (
+        "ゲームデータのダウンロード" in compact
+        or "ダウンロードを行います" in compact
+        or bool(_DOWNLOAD_SIZE_RE.search(compact_upper))
+    )
+    if not has_body_cue:
+        return None
+    confirms = [
+        e for e in v.all("button")
+        if e.state != "dim" and norm(e.text) == "決定"
+    ]
+    if len(confirms) != 1:
+        return None
+    if any(e is not confirms[0] and "決定" in norm(e.text) for e in v.elements):
+        return None
+    if guard is None:
+        from gk.agent import produce_guard
+        if produce_guard.classify_danger(v).dangerous:
+            return None
+    elif guard.classify(v).dangerous:
+        return None
+    return confirms[0]
+
+
+def is_data_download_prompt(v, guard=None) -> bool:
+    """Return True for a guarded `データダウンロード` confirmation modal with a unique `決定` button."""
+    return _data_download_confirm_button(v, guard=guard) is not None
 
 
 def _is_title_button(e) -> bool:
@@ -202,6 +246,8 @@ def _wednesday_login_anchor(v):
 def step(v):
     if (target:=interruption(v)):
         return "reset", target
+    if (dl_confirm := _data_download_confirm_button(v)) is not None:
+        return "data_download", dl_confirm
     labels=[norm(e.text) for e in v.elements]
     labels_upper=[t.upper() for t in labels]
     bonuses=[e for e in v.elements if norm(e.text)=="ログインボーナス" and e.kind in ("text","icon")]
@@ -242,6 +288,9 @@ def step(v):
 
 
 _POLL_SLEEP_S = 0.5
+_DOWNLOAD_POLL_SLEEP_S = 2.0
+_DEFAULT_DEADLINE_S = 180.0
+_DOWNLOAD_MAX_CAP_S = 1200.0
 _DANGER_CONFIRM_READS = 3
 _DANGER_RECHECK_SLEEP_S = 1.0
 
@@ -302,7 +351,7 @@ def can_resume_entry(root, source, view):
     if not source or Path(source).name != source:
         return False
     root = Path(root)
-    if interruption(view) or is_title(view):
+    if interruption(view) or is_title(view) or is_data_download_prompt(view):
         return True
     ev = step(view)
     if ev is not None and ev[0] == "login":
@@ -356,7 +405,7 @@ async def recover(r,root,st,guard,source,view):
     info = None
     mark = None
     if home_only:
-        if not (interruption(view) or ((ev0 := step(view)) is not None and ev0[0] == "login")):
+        if not (interruption(view) or ((ev0 := step(view)) is not None and ev0[0] in ("login", "data_download"))):
             raise ValueError("expected exact return-to-title interruption")
     else:
         if not source or Path(source).name!=source:
@@ -379,6 +428,7 @@ async def recover(r,root,st,guard,source,view):
                 raise ValueError("day-change checkpoint differs")
         elif not (
             interruption(view)
+            or is_data_download_prompt(view, guard=guard)
             or (not is_final and is_title(view))
             or (not is_final and (ev0 := step(view)) is not None and ev0[0] == "login")
             or (
@@ -392,13 +442,19 @@ async def recover(r,root,st,guard,source,view):
     notice_taps=0
     reset_taps=0
     title_taps=0
+    download_taps=0
     last_reset_ts=None
     last_reset_mono=None
     last_title_ts=None
     last_title_mono=None
+    last_download_ts=None
+    last_download_mono=None
     blank=0
     danger_streak=0
-    deadline=time.monotonic()+180.0
+    started_mono=time.monotonic()
+    deadline=started_mono+_DEFAULT_DEADLINE_S
+    max_deadline=started_mono+_DOWNLOAD_MAX_CAP_S
+    non_download_iters=0
 
     def _cooldown_ready(view_ts,last_view_ts,last_mono,cooldown=4.0):
         if last_view_ts is None or last_mono is None:
@@ -412,10 +468,11 @@ async def recover(r,root,st,guard,source,view):
             return max(base_ts,time.time())
         return base_ts
 
-    for _ in range(300):
+    while non_download_iters<300:
         if time.monotonic()>=deadline:
             break
         if guard.classify(view).dangerous:
+            non_download_iters+=1
             danger_streak+=1
             if danger_streak>=_DANGER_CONFIRM_READS:
                 raise ValueError("unsafe transition")
@@ -433,9 +490,11 @@ async def recover(r,root,st,guard,source,view):
             else notice_taps<8 if event[0] in ("tap_next","notice_close")
             else (reset_taps<2 and _cooldown_ready(view.ts,last_reset_ts,last_reset_mono)) if event[0]=="reset"
             else (title_taps<3 and _cooldown_ready(view.ts,last_title_ts,last_title_mono)) if event[0]=="title"
+            else (download_taps<2 and _cooldown_ready(view.ts,last_download_ts,last_download_mono)) if event[0]=="data_download"
             else False
         )
         tapped=False
+        is_active_download=False
         min_ts=view.ts
         if can_tap:
             label,target=event
@@ -463,11 +522,21 @@ async def recover(r,root,st,guard,source,view):
                 with mark.open("x") as out:
                     json.dump(info,out)
             tap_reason=(
-                "return from interruption to Home" if home_only
+                "confirm guarded data download" if label=="data_download"
+                else "return from interruption to Home" if home_only
                 else "return from daily reset to the existing final" if is_final
                 else "return from daily reset to Produce"
             )
-            await p.guarded_tap(r,guard,fresh,again[1],tap_reason,state=st,data_dir=root)
+            await p.guarded_tap(
+                r,
+                guard,
+                fresh,
+                again[1],
+                tap_reason,
+                allow_unknown_dialog=(label=="data_download"),
+                state=st,
+                data_dir=root,
+            )
             if label=="login":
                 login_taps+=1
                 sleep_s=1.5
@@ -478,6 +547,11 @@ async def recover(r,root,st,guard,source,view):
                 reset_taps+=1
                 last_reset_ts=fresh.ts
                 last_reset_mono=time.monotonic()
+                sleep_s=1.5
+            elif label=="data_download":
+                download_taps+=1
+                last_download_ts=fresh.ts
+                last_download_mono=time.monotonic()
                 sleep_s=1.5
             else:
                 title_taps+=1
@@ -491,11 +565,16 @@ async def recover(r,root,st,guard,source,view):
             blank=0
             view=fresh
         elif not event:
+            is_active_download = any(
+                t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ")
+            )
             downloading = (
                 p._has_loading_text(view)
                 or p._is_loading_or_transition_scene(view)
-                or any(t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ"))
+                or is_active_download
             )
+            if is_active_download:
+                deadline = min(max_deadline, max(deadline, time.monotonic() + _DEFAULT_DEADLINE_S))
             kind=p.inspect_produce_screen(view,guard=guard).kind
             if (
                 not downloading
@@ -531,13 +610,21 @@ async def recover(r,root,st,guard,source,view):
                 blank+=1
                 if blank>=10:
                     raise ValueError("unrecognized daily transition")
-        if not tapped and _POLL_SLEEP_S>0:
-            t_sleep0=time.monotonic()
-            await asyncio.sleep(_POLL_SLEEP_S)
-            min_ts=_after_sleep_min_ts(min_ts,time.monotonic()-t_sleep0)
+        if not is_active_download:
+            non_download_iters+=1
+        if not tapped:
+            poll_sleep = (
+                max(_POLL_SLEEP_S, _DOWNLOAD_POLL_SLEEP_S)
+                if is_active_download and _POLL_SLEEP_S > 0
+                else _POLL_SLEEP_S
+            )
+            if poll_sleep>0:
+                t_sleep0=time.monotonic()
+                await asyncio.sleep(poll_sleep)
+                min_ts=_after_sleep_min_ts(min_ts,time.monotonic()-t_sleep0)
         if time.monotonic()>=deadline:
             break
-        wait_s = 30 if p._has_loading_text(view) or any(
+        wait_s = 30 if p._has_loading_text(view) or is_active_download or any(
             t in norm(e.text) for e in view.elements for t in ("ダウンロード", "セットアップ")
         ) else 18
         view=await r.scene(lambda v,_min=min_ts:v.ts>_min,"wait for same final after daily change",timeout=wait_s)
