@@ -3399,3 +3399,185 @@ def test_w17_corroborated_title_ocr_drop_small_kana_passes_and_fails_closed(monk
     # 4. Stale/blank frame (`tile_evidence` returns None) must still fail closed.
     monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: None)
     assert debit.verify(view2, st, step, object()) is None
+
+
+def test_stacked_modal_and_collect_accept_in_tile_stamina_cost_badge_and_fail_closed(monkeypatch):
+    """Wave 58P: On `カスタマイズ実行確認` and completion receipt for stacked `ファンシーチャーム+`
+    ([1,0,0] -> [1,0,1], `好印象+`, 40P, 290 -> 250), a single unstyled `-4` stamina heart inside
+    the card tile's bottom-right corner normalizes to `4` for Rust `guard_check_training` and is
+    ignored by `collect()`; floating, `P`-suffixed, wrong-cost, button, or duplicate badges fail closed."""
+    import copy
+    from gk.agent import produce_guard
+
+    prior_variant = {
+        "effects": [{"kind": "add", "to": "レッスン開始時手札に入る", "after": None}],
+        "source": "master",
+        "picks": ["開始時手札に入る"],
+        "pick_counts": [1, 0, 0],
+    }
+    st = p.ProduceState(
+        "run18-w9-modal-test",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    st.campaign_origin = "run18-w9-modal-test"
+    st.week = 9
+    st.midterm_week = 10
+    st.total_weeks = 18
+    st.p_points = 290
+    st.deck = ["ファンシーチャーム+", "アピールの基本"]
+    st.custom_cards = {"ファンシーチャーム+": copy.deepcopy(prior_variant)}
+    st.custom_card_slots = {"ファンシーチャーム+": [6, 7]}
+    st.custom_receipts = {
+        "ファンシーチャーム+": {
+            "variant": copy.deepcopy(prior_variant),
+            "slot": [6, 7],
+            "copies": 1,
+        },
+    }
+    st.tokubetsu_customize_count = 1
+    st.tokubetsu_target_card = "ファンシーチャーム+"
+    st.tokubetsu_selected_slot = [6, 7]
+    step = next(s for s in p._training_steps("ファンシーチャーム+", st) if s["option_label"] == "好印象+")
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_cost = step["cost"]
+    st.tokubetsu_pending_variant = copy.deepcopy(step["record"])
+    st.prior_history = [
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "p_points": 290,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "ack_custom_receipt",
+                    "target": "ファンシーチャーム+",
+                    "cost": 70,
+                    "balance": 290,
+                },
+            },
+            "planned_tap": {"label": "ファンシーチャーム+をカスタマイズしました", "point": [0.5, 0.78]},
+        },
+    ]
+
+    tile_box = (0.08, 0.50, 0.20, 0.115)
+    stamina_box = (
+        tile_box[0] + 0.7545 * tile_box[2],
+        tile_box[1] + 0.781 * tile_box[3],
+        0.1816 * tile_box[2],
+        0.136 * tile_box[3],
+    )
+
+    def _modal_view(stamina_els: list[p.El]) -> p.View:
+        return p.View(
+            [
+                p.El("button", (0.2352, 0.075, 0.1519, 0.0292), "-40", "secondary"),
+                p.El("text", (0.45, 0.075, 0.10, 0.03), "290"),
+                p.El("button", (0.25, 0.20, 0.50, 0.04), "カスタマイズ実行確認", "secondary"),
+                p.El("text", (0.10, 0.27, 0.80, 0.03), "Pポイントを消費して以下のカスタマイズを実行します"),
+                p.El("button", (0.36, 0.33, 0.28, 0.06), "好印象+", "primary"),
+                p.El("text", (0.46, 0.40, 0.08, 0.03), "40"),
+                p.El("text", (0.45, 0.45, 0.10, 0.03), "実行後"),
+                p.El("tile", tile_box, "ファンシーチャーム", tile_class="card", ref={"kind": "card", "id": 172}),
+                p.El("text", (0.30, 0.50, 0.38, 0.027), "ファンシーチャーム+"),
+                p.El("text", (0.30, 0.535, 0.40, 0.025), "レッスン開始時手札に入る"),
+                p.El("text", (0.30, 0.565, 0.17, 0.025), "好印象+6"),
+                p.El("text", (0.30, 0.595, 0.50, 0.025), "以降、メンタルスキルカード使用"),
+                p.El("text", (0.30, 0.625, 0.30, 0.025), "時、好印象+1"),
+                p.El("text", (0.30, 0.655, 0.37, 0.024), "重複不可レッスン中1回"),
+                p.El("button", (0.32, 0.72, 0.10, 0.035), "290", "secondary"),
+                p.El("button", (0.47, 0.72, 0.06, 0.035), "→", "secondary"),
+                p.El("button", (0.58, 0.72, 0.10, 0.035), "250", "secondary"),
+                p.El("button", (0.15, 0.80, 0.30, 0.06), "キャンセル", "secondary"),
+                p.El("button", (0.55, 0.80, 0.30, 0.06), "実行する", "primary"),
+                *stamina_els,
+            ],
+            1798351220.0,
+        )
+
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+    guard = produce_guard.ProduceGuard()
+    reason = "confirm verified training at 40P ファンシーチャーム+ 好印象+ 1,0,1"
+
+    # 1. Positive: in-tile `-4` normalizes to `4` and passes both verify() and ProduceGuard.
+    ok_view = _modal_view([p.El("text", stamina_box, "-4")])
+    cleaned = debit.receipt_lines(ok_view)
+    assert any(e.kind == "text" and e.text == "4" and e.box == stamina_box for e in cleaned.elements)
+    exec_el = debit.verify(ok_view, st, step, object())
+    assert exec_el is not None and exec_el.text == "実行する"
+    st.training_execution = (ok_view.ts, exec_el.centre, reason)
+    dec = guard.check_training(ok_view, exec_el.text, reason, exec_el.centre, st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # 2. Fail-closed negatives: outside tile, P-suffixed, wrong stamina, button, duplicate.
+    for label, bad_stamina in (
+        ("outside_tile", [p.El("text", (0.31, stamina_box[1], stamina_box[2], stamina_box[3]), "-4")]),
+        ("p_suffix", [p.El("text", stamina_box, "-4P")]),
+        ("wrong_stamina", [p.El("text", stamina_box, "-7")]),
+        ("button_kind", [p.El("button", stamina_box, "-4", "secondary")]),
+        ("duplicate", [
+            p.El("text", stamina_box, "-4"),
+            p.El("text", (tile_box[0] + 0.70 * tile_box[2], tile_box[1] + 0.72 * tile_box[3], stamina_box[2], stamina_box[3]), "-4"),
+        ]),
+    ):
+        bad_view = _modal_view(bad_stamina)
+        assert debit.verify(bad_view, st, step, object()) is None, f"verify should block: {label}"
+        st.training_execution = (bad_view.ts, exec_el.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, exec_el.text, reason, exec_el.centre, st, CONFIG.data)
+
+    # 3. Completion popup `collect()` ignores a single verified in-tile `-4`, fails closed on floating `-4`.
+    st_collect = copy.deepcopy(st)
+    st_collect.custom_cards["ファンシーチャーム+"] = copy.deepcopy(step["record"])
+    st_collect.history = [
+        {
+            "week": 9,
+            "screen": "consult",
+            "p_points": 290,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_customize",
+                    "target": "ファンシーチャーム+",
+                    "option": "好印象+",
+                    "variant": copy.deepcopy(step["record"]),
+                    "cost": 40,
+                },
+            },
+            "planned_tap": {"label": "実行する", "point": [0.70, 0.83]},
+        },
+    ]
+
+    def _collect_view(extra_el: p.El) -> p.View:
+        return p.View(
+            [
+                p.El("button", (0.2352, 0.075, 0.1519, 0.0292), "-40", "secondary"),
+                p.El("text", (0.45, 0.075, 0.10, 0.03), "290"),
+                p.El("tile", tile_box, "ファンシーチャーム", tile_class="card"),
+                p.El("text", (0.20, 0.75, 0.60, 0.03), "ファンシーチャーム+をカスタマイズしました"),
+                extra_el,
+            ],
+            1798351225.0,
+        )
+
+    rep_ok = debit.collect(_collect_view(p.El("text", stamina_box, "-4")), copy.deepcopy(st_collect))
+    assert rep_ok["planned_tap"] is not None
+    assert rep_ok["recommendation"]["best"]["kind"] == "ack_custom_receipt"
+    assert rep_ok["recommendation"]["best"]["balance"] == 250
+
+    rep_bad = debit.collect(
+        _collect_view(p.El("text", (0.31, stamina_box[1], stamina_box[2], stamina_box[3]), "-4")),
+        copy.deepcopy(st_collect),
+    )
+    assert rep_bad["planned_tap"] is None
+    assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"

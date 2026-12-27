@@ -372,6 +372,14 @@ def receipt_lines(view):
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
+    stamina_costs = training._entry_stamina_costs(entry)
+    tile_stamina = [
+        e for e in view.elements
+        if id(e) not in edits and training.is_tile_stamina_cost_badge(e, tile, stamina_costs)
+    ]
+    if len(tile_stamina) == 1:
+        badge = tile_stamina[0]
+        edits[id(badge)] = [replace(badge, text=norm(badge.text).lstrip("-−"))]
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
     icon_fragments = [
         e for e in view.elements
@@ -1250,9 +1258,27 @@ def collect(view, state):
             or type(cost) is not int or type(before) is not int or not 0 < cost <= before
             or state.p_points not in (before, before-cost)):
         return wait()
+    from gk.exam import customs
+
+    entry = p._custom_entry_for_card(name, customs.master_customs())
+    stamina_costs = training._entry_stamina_costs(entry)
+    ignored_stamina: set[int] = set()
+    for tile in view.all("tile"):
+        if tile.tile_class != "card":
+            continue
+        tile_matches = [
+            e for e in view.elements
+            if training.is_tile_stamina_cost_badge(e, tile, stamina_costs)
+        ]
+        if len(tile_matches) == 1:
+            ignored_stamina.add(id(tile_matches[0]))
     matches = [e for e in _success_lines(view) if norm(e.text) == norm(name + SUCCESS_SUFFIX)]
     line = matches[0] if len(matches) == 1 else None
-    signed = [norm(e.text) for e in view.elements if norm(e.text).startswith(("-", "−"))]
+    signed = [
+        norm(e.text)
+        for e in view.elements
+        if id(e) not in ignored_stamina and norm(e.text).startswith(("-", "−"))
+    ]
     retained = (not signed and decision.get("automatic_preview") and len(actions) >= 2
                 and actions[-2]["recommendation"]["best"].get("automatic_preview")
                 and actions[-2]["recommendation"]["best"].get("variant") == decision["variant"]

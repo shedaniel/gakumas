@@ -4824,3 +4824,263 @@ def test_run18_w9_fancy_charm_katakana_drop_preview_and_resume(monkeypatch, tmp_
         assert rep_bad["planned_tap"] is None
         assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
         assert rep_bad["recommendation"]["best"]["reason"] == expected_reason
+
+
+def test_run18_w9_stacked_preview_in_tile_stamina_cost_badge_and_resume(monkeypatch, tmp_path):
+    """Wave 58P: Live Run #18 W9 step 12 (`ファンシーチャーム+` [1,0,0] -> [1,0,1], `好印象+`
+    for 40P, P=290) paused with `training preview does not match the requested effect and debit`
+    because PP-OCR read the green `-4` stamina cost heart inside `previews[1]`'s bottom-right
+    corner (`fees == [40, 4] != [40]`). Verify that a single verified in-tile stamina cost badge
+    is excluded from P-point debit projections while all tamper/mismatch cases fail closed."""
+    import copy
+    from gk.agent import campaign_state
+
+    # 1. Unit checks on `is_tile_stamina_cost_badge` and `_debit_projection_elements`.
+    tile = El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ファンシーチャーム", tile_class="card")
+    ok_badge = El("text", (0.2037, 0.4562, 0.037, 0.0156), "-4")
+    ok_unicode_minus = El("text", (0.2037, 0.4562, 0.037, 0.0156), "−4")
+    assert training.is_tile_stamina_cost_badge(ok_badge, tile, {4})
+    assert training.is_tile_stamina_cost_badge(ok_unicode_minus, tile, {4})
+    for bad_el in (
+        El("text", (0.2037, 0.4562, 0.037, 0.0156), "-7"),          # wrong stamina cost
+        El("text", (0.2037, 0.4562, 0.037, 0.0156), "-4P"),         # P suffix (debit, not stamina)
+        El("text", (0.2037, 0.4562, 0.037, 0.0156), "-0"),          # zero
+        El("text", (0.2037, 0.4562, 0.037, 0.0156), "-04"),         # leading zero
+        El("button", (0.2037, 0.4562, 0.037, 0.0156), "-4", "secondary"),  # button kind
+        El("text", (0.2037, 0.4562, 0.037, 0.0156), "-4", "dim"),   # stateful text
+        El("text", (0.07, 0.38, 0.037, 0.0156), "-4"),              # top-left of tile, not cost corner
+        El("text", (0.27, 0.4562, 0.037, 0.0156), "-4"),            # outside right of tile
+        El("text", (0.2352, 0.075, 0.037, 0.0156), "-4"),           # HUD band
+    ):
+        assert not training.is_tile_stamina_cost_badge(bad_el, tile, {4})
+    # Duplicate matching badges on the same tile must NOT be excluded (fail closed).
+    dup_view = View([
+        tile,
+        El("button", (0.2352, 0.075, 0.1519, 0.0292), "-40", "secondary"),
+        ok_badge,
+        El("text", (0.195, 0.452, 0.037, 0.0156), "-4"),
+    ], 100.0)
+    assert len(training._debit_projection_elements(dup_view, [(tile, {4})])) == 3
+
+    def _run18_w9_stacked_view(
+        *,
+        fee_text: str = "-40",
+        stamina_el: El | None = None,
+        extra_elements: list[El] = (),
+        bottom_title: str = "ファンシーチャーム+",
+        bottom_buff: str = "好印象+6",
+    ) -> View:
+        if stamina_el is None:
+            stamina_el = El("text", (0.2037, 0.4562, 0.037, 0.0156), "-4")
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "290", "dim"),
+            El("icon", (0.2593, 0.4167, 0.2944, 0.0979), "時、好印象+1", badge=True),
+            El("button", (0.05, 0.6229, 0.2944, 0.0958), "開始時手札に入る ? 70", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "コスト値-", "primary"),
+            El("button", (0.6667, 0.6281, 0.2741, 0.0708), "好印象+", "primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.4111, 0.0385, 0.1889, 0.0292), "36/36"),
+            El("text", (0.2685, 0.1302, 0.3796, 0.0271), "ファンシーチャーム+"),
+            El("text", (0.2704, 0.1719, 0.3981, 0.0208), "レッスン開始時手札に入る", badge=True),
+            El("text", (0.2926, 0.2, 0.0463, 0.0208), "↓"),
+            El("text", (0.3333, 0.1927, 0.2204, 0.0333), "好印象+5"),
+            El("text", (0.2926, 0.2271, 0.1537, 0.0219), "★以降、"),
+            El("text", (0.4315, 0.226, 0.4722, 0.024), "Mメンタルスキルカード使用"),
+            El("text", (0.263, 0.2521, 0.0648, 0.0281), "時、"),
+            El("text", (0.3889, 0.2542, 0.1611, 0.025), "好印象+1"),
+            El("text", (0.2648, 0.2823, 0.3704, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.2667, 0.3604, 0.3815, 0.0271), bottom_title),
+            El("text", (0.2648, 0.401, 0.4056, 0.025), "レッスン開始時手札に入る"),
+            El("text", (0.3889, 0.4271, 0.1648, 0.0281), bottom_buff),
+            stamina_el,
+            El("text", (0.2889, 0.4552, 0.1574, 0.0271), "以降、"),
+            El("text", (0.4889, 0.4573, 0.4148, 0.024), "メンタルスキルカード使用"),
+            El("text", (0.2648, 0.5135, 0.3722, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.3519, 0.5938, 0.2944, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.437, 0.6125, 0.1315, 0.0208), "あと1回"),
+            El("text", (0.737, 0.6115, 0.137, 0.0219), "あと2回"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "20"),
+            El("text", (0.7963, 0.6802, 0.0519, 0.0208), "40"),
+            El("text", (0.0685, 0.6969, 0.2556, 0.0208), "カスタマイズ上限"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ファンシーチャーム", tile_class="card", ref={"kind": "card", "id": 172}),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ファンシーチャーム", tile_class="card", ref={"kind": "card", "id": 172}),
+            *extra_elements,
+        ]
+        if fee_text:
+            elements.append(El("button", (0.2352, 0.075, 0.1519, 0.0292), fee_text, "secondary"))
+        return View(elements, 1798351215.8)
+
+    prior_variant = {
+        "effects": [{"kind": "add", "to": "レッスン開始時手札に入る", "after": None}],
+        "source": "master",
+        "picks": ["開始時手札に入る"],
+        "pick_counts": [1, 0, 0],
+    }
+    next_variant = {
+        "effects": [
+            {"kind": "change", "line": "好印象+5", "to": "レッスン開始時手札に入る"},
+            {"kind": "add", "to": "好印象+6", "after": "レッスン開始時手札に入る"},
+        ],
+        "source": "master",
+        "picks": ["開始時手札に入る + 好印象+ Lv1"],
+        "pick_counts": [1, 0, 1],
+    }
+
+    def _make_state(run_id: str = "run18-w9-stacked", *, with_live_context: bool = True):
+        history = [
+            {
+                "step": 6,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 290,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "ack_custom_receipt",
+                        "target": "ファンシーチャーム+",
+                        "cost": 70,
+                        "balance": 290,
+                    },
+                },
+                "planned_tap": {"label": "ファンシーチャーム+をカスタマイズしました", "point": [0.5, 0.78]},
+            },
+            {
+                "step": 8,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 290,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "reason": "preview ファンシーチャーム+ 好印象+ for 40P",
+                        "target": "ファンシーチャーム+",
+                        "option": "好印象+",
+                        "step_label": "好印象+ Lv1",
+                        "cost": 40,
+                        "variant": copy.deepcopy(next_variant),
+                        "delta_vs_base": 548.75,
+                    },
+                },
+                "planned_tap": {
+                    "label": "好印象+",
+                    "point": [0.80375, 0.6635],
+                    "reason": "preview ファンシーチャーム+ 好印象+ for 40P",
+                },
+            },
+        ]
+        return produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=9,
+            midterm_week=10,
+            total_weeks=18,
+            p_points=290,
+            stamina=36,
+            max_stamina=36,
+            stats={"vo": 241, "da": 715, "vi": 869},
+            deck=["ファンシーチャーム+", "アピールの基本", "ポーズの基本"],
+            custom_cards={"ファンシーチャーム+": copy.deepcopy(prior_variant)},
+            custom_card_slots={"ファンシーチャーム+": [6, 7]},
+            custom_receipts={
+                "ファンシーチャーム+": {
+                    "variant": copy.deepcopy(prior_variant),
+                    "slot": [6, 7],
+                    "copies": 1,
+                },
+            },
+            tokubetsu_customize_count=1,
+            tokubetsu_target_card="ファンシーチャーム+" if with_live_context else None,
+            tokubetsu_selected_slot=[6, 7] if with_live_context else None,
+            tokubetsu_target_option="好印象+" if with_live_context else None,
+            tokubetsu_pending_cost=40 if with_live_context else None,
+            tokubetsu_pending_variant=copy.deepcopy(next_variant) if with_live_context else None,
+            history=history,
+        )
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 548.75 if (card_name == "ファンシーチャーム+" and s["option_label"] == "好印象+") else -100.0
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 15000.0 + delta,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.72,
+                "se": 210.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        pos = [(s, d) for s, d in scored if d > 0]
+        return max(pos, key=lambda x: x[1]) if pos else None
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "_picker_option_selected", lambda _v, _f, _el, **_kw: True)
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    v = _run18_w9_stacked_view()
+    guard = ProduceGuard()
+
+    # 2. Positive live-in-session replay.
+    rep_live = produce.scout_scene(v, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+    best_live = rep_live["recommendation"]["best"]
+    assert best_live["kind"] == "tap_customize_confirm"
+    assert best_live["target"] == "ファンシーチャーム+"
+    assert best_live["option"] == "好印象+"
+    assert best_live["cost"] == 40
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert rep_live["planned_tap"]["reason"] == "review ファンシーチャーム+ 好印象+ for 40P"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Positive post-restore replay.
+    run_id = "20261227-055907-run18-w9-stacked-resume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_state(run_id, with_live_context=False)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    restored = produce.ProduceState("resumed-run18-w9-stacked", scenario="初", difficulty="legend", dry_run=False)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    assert restored.tokubetsu_target_card is None
+    rep_resumed = produce.scout_scene(v, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_resumed["recommendation"]["best"]["option"] == "好印象+"
+    assert rep_resumed["recommendation"]["best"]["cost"] == 40
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    assert rep_resumed["planned_tap"]["reason"] == "review ファンシーチャーム+ 好印象+ for 40P"
+    assert guard.check_tap(v, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Fail-closed negative checks.
+    for bad_view in (
+        _run18_w9_stacked_view(fee_text="-70"),
+        _run18_w9_stacked_view(bottom_title="ワクワクが止まらない+"),
+        _run18_w9_stacked_view(bottom_buff="好印象+7"),
+        _run18_w9_stacked_view(stamina_el=El("text", (0.28, 0.4562, 0.037, 0.0156), "-4")),
+        _run18_w9_stacked_view(stamina_el=El("text", (0.2037, 0.4562, 0.037, 0.0156), "-4P")),
+        _run18_w9_stacked_view(stamina_el=El("text", (0.2037, 0.4562, 0.037, 0.0156), "-7")),
+        _run18_w9_stacked_view(stamina_el=El("button", (0.2037, 0.4562, 0.037, 0.0156), "-4", "secondary")),
+        _run18_w9_stacked_view(extra_elements=[El("text", (0.195, 0.452, 0.037, 0.0156), "-4")]),
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"

@@ -349,16 +349,84 @@ def confirmed_copy(st, name):
                 and st.deck.count(name) == receipt.get("copies"))
 
 
+def _entry_stamina_costs(entry: dict | None, variants=None) -> set[int]:
+    """Return positive stamina / force_stamina costs declared for a card entry or variant(s)."""
+    sources = list(variants) if variants is not None else (
+        [entry, *(entry.get("variants") or ())] if isinstance(entry, dict) else []
+    )
+    costs: set[int] = set()
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        for key in ("stamina", "force_stamina"):
+            val = src.get(key)
+            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                costs.add(val)
+    return costs
+
+
+def is_tile_stamina_cost_badge(el: El, tile: El, allowed_costs: set[int]) -> bool:
+    """True when `el` is an unstyled negative stamina cost digit (`-4`) inside `tile`'s
+    bottom-right cost heart, matching a positive stamina cost in `allowed_costs`.
+
+    Never matches `button` elements, `P`-suffixed debits (`-4P`), zero/leading-zero
+    tokens, wrong costs, or elements outside the tile's bottom-right corner.
+    """
+    if el.kind != "text" or el.state or not allowed_costs:
+        return False
+    m = re.fullmatch(r"[-−]([1-9]\d*)", norm(el.text))
+    if not m or int(m[1]) not in allowed_costs:
+        return False
+    tx, ty, tw, th = tile.box
+    x, y, w, h = el.box
+    if tw <= 0 or th <= 0 or w <= 0 or h <= 0:
+        return False
+    return (
+        x > tx + 0.65 * tw
+        and y > ty + 0.65 * th
+        and x + w <= tx + tw
+        and y + h <= ty + th
+        and 0.04 <= w / tw <= 0.25
+        and 0.06 <= h / th <= 0.28
+    )
+
+
+def _debit_projection_elements(
+    v: View,
+    tile_costs: list[tuple[El, set[int]]] = (),
+) -> list[El]:
+    """Return all `-N` / `-NP` P-point debit projection elements, excluding at most one
+    verified in-tile stamina cost heart badge per card tile in `tile_costs`."""
+    candidates = [e for e in v.elements if re.fullmatch(r"[-−]\d+P?", norm(e.text))]
+    if not candidates or not tile_costs:
+        return candidates
+    ignored: set[int] = set()
+    for tile, costs in tile_costs:
+        if not costs:
+            continue
+        matches = [e for e in candidates if is_tile_stamina_cost_badge(e, tile, costs)]
+        if len(matches) == 1:
+            ignored.add(id(matches[0]))
+    return [e for e in candidates if id(e) not in ignored]
+
+
 def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False, allow_fee: bool = False):
     from gk.agent import produce
+    from gk.exam import customs
 
+    entry = produce._custom_entry_for_card(name, customs.master_customs())
+    tile_costs = [
+        (t, _entry_stamina_costs(entry))
+        for t in v.all("tile")
+        if t.tile_class == "card"
+    ]
     buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
     if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
             or (not allow_preview and any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements))
             or (not allow_fee and (
                 st.tokubetsu_pending_cost is not None
                 or st.tokubetsu_pending_variant is not None
-                or any(re.fullmatch(r"[-−]\d+P?", norm(e.text)) for e in v.elements)
+                or bool(_debit_projection_elements(v, tile_costs))
             ))):
         return produce._training_wait(result, "await verified return to training list")
     result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
@@ -1309,7 +1377,14 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     affordable = [s for s in provable if s["cost"] <= st.p_points]
     best = _rank_training_cached(st, name, affordable, audit, deals)
     if not best:
-        fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))]
+        picker_tile_costs = [(previews[0], _entry_stamina_costs(entry, [current]))]
+        if len(previews) > 1:
+            picker_tile_costs.append((previews[1], _entry_stamina_costs(entry)))
+        fees = [
+            int(m[1])
+            for e in _debit_projection_elements(v, picker_tile_costs)
+            if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))
+        ]
         last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
         ack = (last.get("recommendation") or {}).get("best") or {}
         cancelled_preview_leave = bool(
@@ -1388,7 +1463,19 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         return wait("no verified positive training option")
     step, delta = best
     el = hits.get(step["option_label"])
-    fees = [int(m[1]) for e in v.elements if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))]
+    step_tile_costs = [(previews[0], _entry_stamina_costs(entry, [current]))]
+    if len(previews) > 1:
+        next_variants = (
+            [step["variant"]]
+            if not st.tokubetsu_target_option or st.tokubetsu_target_option == step["option_label"]
+            else None
+        )
+        step_tile_costs.append((previews[1], _entry_stamina_costs(entry, next_variants)))
+    fees = [
+        int(m[1])
+        for e in _debit_projection_elements(v, step_tile_costs)
+        if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))
+    ]
     if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
         preview_matches_new = (
             len(previews) == 2
