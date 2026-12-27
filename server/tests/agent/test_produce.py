@@ -13609,6 +13609,242 @@ def test_stale_delete_pick_after_confirm_delete_payment_waits_for_toast(tmp_path
     assert r_resume.taps[0][0] == "元気な挨拶+を削除しました"
 
 
+def test_stale_delete_pick_preview_after_confirm_delete_waits_for_modal_and_resumes(tmp_path: Path):
+    """Wave 58H: A stale pre-modal `delete_pick` preview frame within 5s of `confirm_delete`
+    waits (`wait_delete_modal`, `planned_tap=None`, preserving `pending_delete`) instead of
+    hard-stopping with `stop_unverified_delete`, then confirms the subsequent verified
+    `スキルカード削除` modal (`330 → 230`, `100P`). Mismatched preview cards, expired wait
+    windows, partial modal headers, wrong modal card/`+`/debit/prompt, or danger cues still
+    fail closed (`stop_unverified_delete` / `GuardBlocked`). Post-`campaign_state.restore`
+    resume on a parked `スキルカード削除` modal also recovers cleanly.
+    """
+    from copy import deepcopy
+
+    target = "軌道修正+"
+
+    def _stale_preview(*, selected_text: str = target, with_modal_header: bool = False, ts: float = 1001.9) -> View:
+        els = [
+            _el("button", "削除", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+            _el("text", selected_text, 0.263, 0.0813, 0.2, 0.0281),
+            _el("text", "パラメータ+6", 0.2907, 0.1187, 0.2611, 0.0271),
+            _el("text", "削除するスキルカードを選んでください", 0.12, 0.27, 0.76, 0.025),
+            _el("tile", selected_text, 0.05, 0.0854, 0.2, 0.1125),
+            _el("tile", "ステージングの基本", 0.1111, 0.3104, 0.1667, 0.0938),
+            _el("tile", "ステップの基本", 0.3148, 0.3104, 0.1667, 0.0927),
+            _el("tile", target, 0.7222, 0.3104, 0.1648, 0.0938),
+            _el("button", "X キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "削除", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+        ]
+        if with_modal_header:
+            els.append(_el("button", "スキルカード削除", 0.037, 0.4281, 0.7667, 0.049, state="dim"))
+        return _view(*els, ts=ts)
+
+    def _confirm_modal(
+        *,
+        card_text: str = target,
+        before_p: str = "330",
+        arrow_text: str = "→",
+        after_p: str = "230",
+        prompt_text: str = "Pポイントを使用してスキルカードを削除しますか?",
+        extra_els: tuple = (),
+        ts: float = 1003.4,
+    ) -> View:
+        els = [
+            _el("button", "削除", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+            _el("button", "スキルカード削除", 0.037, 0.4281, 0.7667, 0.049, state="dim"),
+            _el("button", "X キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "削除", 0.5222, 0.8771, 0.3519, 0.0583, state="primary"),
+            _el("text", target, 0.263, 0.0813, 0.2, 0.0281),
+            _el("text", card_text, 0.2796, 0.5604, 0.2019, 0.0281),
+            _el("text", "パラメータ+6", 0.3074, 0.5969, 0.2574, 0.025),
+            _el("text", "集中+3", 0.4093, 0.626, 0.1259, 0.026),
+            _el("text", before_p, 0.4296, 0.7823, 0.0907, 0.026),
+            _el("text", after_p, 0.6426, 0.7844, 0.0833, 0.0229),
+            _el("badge", "", 0.2315, 0.6, 0.0204, 0.0115),
+            _el("tile", target, 0.05, 0.0854, 0.2, 0.1125),
+            _el("tile", "軌道修正", 0.0944, 0.5604, 0.1778, 0.1),
+            _el("tile", "ステップの基本", 0.3148, 0.3104, 0.1667, 0.0927),
+            _el("tile", target, 0.7222, 0.3104, 0.1648, 0.0938),
+        ]
+        if prompt_text:
+            els.append(_el("text", prompt_text, 0.0704, 0.5052, 0.7889, 0.0208))
+        if arrow_text:
+            els.append(_el("text", arrow_text, 0.55, 0.7854, 0.0481, 0.0198))
+        els.extend(extra_els)
+        return _view(*els, ts=ts)
+
+    def _state(run_id: str) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=run_id,
+            campaign_origin=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+            week=5,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=38,
+            max_stamina=45,
+            p_points=330,
+            stats={"vo": 281, "da": 452, "vi": 74},
+            deck=["ステップの基本", "ステージングの基本", target, "無自覚チャーム"],
+            consult_delete_count=0,
+            consult_delete_request={"kind": "delete", "target": target, "price": 100},
+            pending_delete=(target, "modal", 1000.0),
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Positive live-in-session: stale pre-modal preview waits and preserves `pending_delete`,
+    #    then the next frame with the open confirmation modal confirms `削除` (100P) and passes guard.
+    st_live = _state("t-w5-delete-modal-wait")
+    v_stale = _stale_preview(ts=1001.9)
+    rep_wait = asyncio.run(produce._scout_live_scene(FakeProduceRun([v_stale], data_dir=tmp_path), v_stale, st_live, 0, guard))
+    assert rep_wait["planned_tap"] is None
+    assert rep_wait["recommendation"]["action"] == "wait_delete_modal"
+    assert rep_wait["recommendation"]["delete"] == target
+    assert st_live.pending_delete == (target, "modal", 1000.0)
+
+    v_modal = _confirm_modal(ts=1003.4)
+    rep_modal = asyncio.run(produce._scout_live_scene(FakeProduceRun([v_modal], data_dir=tmp_path), v_modal, st_live, 0, guard))
+    assert rep_modal["screen"] == "setup_modal"
+    assert rep_modal["recommendation"]["action"] == "confirm_delete_payment"
+    assert rep_modal["recommendation"]["delete"] == target
+    assert rep_modal["recommendation"]["delete_cost"] == 100
+    assert rep_modal["planned_tap"] is not None
+    assert rep_modal["planned_tap"]["label"] == "削除"
+    verdict = guard.check_tap(v_modal, rep_modal["planned_tap"]["label"], reason=rep_modal["planned_tap"]["reason"])
+    assert verdict["decision"] == "allow"
+
+    # 2. Fail-closed negatives on stale preview:
+    # (a) Different selected card on stale preview
+    st_wrong_sel = _state("t-w5-delete-wrong-sel")
+    v_wrong_sel = _stale_preview(selected_text="ステップの基本", ts=1001.9)
+    rep_wrong_sel = asyncio.run(produce._scout_live_scene(FakeProduceRun([v_wrong_sel], data_dir=tmp_path), v_wrong_sel, st_wrong_sel, 0, guard))
+    assert rep_wrong_sel["planned_tap"] is None
+    assert rep_wrong_sel["recommendation"]["action"] == "stop_unverified_delete"
+    assert st_wrong_sel.pending_delete is None
+
+    # (b) Past the 5s settling window
+    st_expired = _state("t-w5-delete-expired")
+    v_expired = _stale_preview(ts=1006.0)
+    rep_expired = asyncio.run(produce._scout_live_scene(FakeProduceRun([v_expired], data_dir=tmp_path), v_expired, st_expired, 0, guard))
+    assert rep_expired["planned_tap"] is None
+    assert rep_expired["recommendation"]["action"] == "stop_unverified_delete"
+    assert st_expired.pending_delete is None
+
+    # (c) Partial `スキルカード削除` header present without verified prompt/debit
+    st_partial = _state("t-w5-delete-partial-hdr")
+    v_partial = _stale_preview(with_modal_header=True, ts=1001.9)
+    rep_partial = asyncio.run(produce._scout_live_scene(FakeProduceRun([v_partial], data_dir=tmp_path), v_partial, st_partial, 0, guard))
+    assert rep_partial["planned_tap"] is None
+    assert rep_partial["recommendation"]["action"] == "stop_unverified_delete"
+    assert st_partial.pending_delete is None
+
+    # 3. Fail-closed negatives on confirmation modal: wrong card, wrong `+`, wrong debit, missing arrow, missing prompt, danger cue
+    for bad_label, bad_modal in (
+        ("wrong_card", _confirm_modal(card_text="ステップの基本")),
+        ("missing_plus", _confirm_modal(card_text="軌道修正")),
+        ("wrong_debit", _confirm_modal(after_p="250")),
+        ("missing_arrow", _confirm_modal(arrow_text="")),
+        ("missing_prompt", _confirm_modal(prompt_text="")),
+    ):
+        st_bad = _state(f"t-w5-delete-bad-{bad_label}")
+        rep_bad = asyncio.run(produce._scout_live_scene(FakeProduceRun([bad_modal], data_dir=tmp_path), bad_modal, st_bad, 0, guard))
+        assert rep_bad["planned_tap"] is None, bad_label
+        assert rep_bad["recommendation"]["action"] == "stop_unverified_delete", bad_label
+        assert st_bad.pending_delete is None, bad_label
+
+    v_danger = _confirm_modal(extra_els=(_el("text", "ジュエルを消費して購入", 0.2, 0.74, 0.6, 0.025),))
+    assert guard.classify(v_danger).dangerous
+    with pytest.raises(produce.GuardBlocked):
+        guard.check_tap(v_danger, "削除", reason="test danger")
+
+    # 4. Post-`campaign_state.restore` resume on parked `スキルカード削除` modal recovers cleanly.
+    d = tmp_path / "resume_w5_paid_delete"
+    parent_id = "20261227-014056-初-legend-test-agitato"
+    parent = produce.ProduceState(
+        run_id=parent_id,
+        campaign_origin=parent_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=5,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=38,
+        max_stamina=45,
+        p_points=330,
+        stats={"vo": 281, "da": 452, "vi": 74},
+        deck=["ステップの基本", "ステージングの基本", target, "無自覚チャーム"],
+        items=["天性の才能"],
+        drinks=["リカバリドリンク"],
+        consult_delete_count=0,
+        started_at=900.0,
+        updated_at=1001.3,
+        history=[
+            {
+                "ts": 993.6,
+                "week": 5,
+                "p_points": 330,
+                "screen": "consult",
+                "recommendation": {"best": {"kind": "delete", "target": target, "price": 100, "delta_vs_base": 215.7}},
+                "planned_tap": {"label": "削除 100"},
+            },
+            {
+                "ts": 996.7,
+                "week": 5,
+                "p_points": 330,
+                "screen": "delete_pick",
+                "recommendation": {"action": "select_delete", "delete": target, "price": 100},
+                "planned_tap": {"label": "軌道修正"},
+            },
+            {
+                "ts": 999.4,
+                "week": 5,
+                "p_points": 330,
+                "screen": "delete_pick",
+                "recommendation": {"action": "confirm_delete", "delete": target},
+                "planned_tap": {"label": "削除"},
+            },
+            {
+                "ts": 1001.3,
+                "week": 5,
+                "p_points": 330,
+                "screen": "delete_pick",
+                "recommendation": {"action": "stop_unverified_delete", "reason": "Unverified card deletion target or debit"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(d, parent)
+    m1 = _confirm_modal(ts=1031.4)
+    m2 = deepcopy(m1)
+    m2.ts = m1.ts + 1.0
+    r_resume = FakeProduceRun(
+        [m1, m2],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "",
+            "plan": "",
+            "resume_campaign": parent_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=d,
+    )
+    out_resume = asyncio.run(produce.produce_play(r_resume))
+    assert not out_resume.startswith("stopped safely"), out_resume
+    assert len(r_resume.taps) == 1
+    assert r_resume.taps[0][0] == "削除"
+
+
 def test_skip_dialogue_uses_moderate_settle():
     """`skip_dialogue` uses `SETTLE_MODERATE_S` so pre-MV / cutscene skip fade-outs don't trip 1-step repeat-tap."""
     assert produce._post_tap_settle_s("dialogue", {"action": "skip_dialogue"}, {"label": "DSKIP"}) == produce.SETTLE_MODERATE_S

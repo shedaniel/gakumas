@@ -8130,6 +8130,32 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             report.update(screen="setup_modal", recommendation=rec,
                           planned_tap={"label": buttons[0].text, "point": list(buttons[0].centre),
                                        "reason": f"confirm matched shop deletion {previous[0]}"})
+    if (
+        previous
+        and previous[1] == "modal"
+        and preview
+        and not payment
+        and not modal
+        and not v.dialog
+        and 0 < v.ts - previous[2] <= 5.0
+        and (not state.consult_delete_request or previous[0] == state.consult_delete_request.get("target"))
+        and not any(_clean(e.text) == "スキルカード削除" for e in v.elements)
+    ):
+        name = report["parsed"].get("selected_name")
+        if (
+            name
+            and name not in report["parsed"].get("incompatible_tiles", ())
+            and resolve.card_key(name) == resolve.card_key(previous[0])
+            and any(e.kind == "text" and _clean(e.text) == _clean(name) for e in v.elements)
+        ):
+            state.pending_delete = previous
+            report["planned_tap"] = None
+            report["recommendation"] = {
+                "action": "wait_delete_modal",
+                "delete": previous[0],
+                "reason": "awaiting deletion confirmation modal",
+            }
+            return report
     if not previous and (payment or preview or modal) and _recent_delete_payment_confirm(state, v.ts):
         report["planned_tap"] = None
         report["recommendation"] = {
@@ -17676,6 +17702,7 @@ async def produce_play(r: Run) -> str:
                         "wait_start",
                         "wait_shop_transition",
                         "wait_setup_transition",
+                        "wait_delete_modal",
                     )
                     supply_entry_wait = (
                         screen == "popup_reward"
