@@ -666,3 +666,99 @@ def test_play_ranked_drink_retries_transient_empty_hand_only(monkeypatch):
     r3 = SimpleNamespace(road_produce=True, service=SimpleNamespace(cfg=CONFIG), _scene=scene)
     assert not asyncio.run(road.play_ranked_drink(r3, m2, a, {a: (1., 1)}, hud, [], None))
     assert reads_hp.await_count == 1 and r3.road_drink_stale is True
+
+
+@pytest.mark.parametrize("case", ["full", "empty", "mixed_modified"])
+def test_pile_drink_withholds_cleanly_in_live_produce_before_input(case):
+    m = mirror("初星黒酢")
+    a = sim.drink_action(0)
+    stats = search.Stats({a: (1.0, 1)})
+    if case == "full":
+        m.sync_hand(m.names)
+    elif case == "empty":
+        m.s.removed, m.s.deck = list(m.s.deck), []
+    else:
+        stats.choices[a] = (sim.option_key(m.s, 3),)
+    before = road.search_key(m.s), m.rng.getstate()
+    r = SimpleNamespace(road_produce=True, poke=AsyncMock(), tap=AsyncMock())
+    assert asyncio.run(road.play_ranked_drink(r, m, a, stats, {}, [], None)) is False
+    assert r.road_drink_state == "refused"
+    assert r.road_drink_stale is False
+    assert r.road_drink_refusal
+    assert (road.search_key(m.s), m.rng.getstate()) == before
+    r.poke.assert_not_awaited()
+    r.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["consumed", "stale", "stale_on_full"])
+def test_pile_drink_still_fails_closed_on_mirror_desync_in_live_produce(case):
+    m = mirror("初星黒酢")
+    a = sim.drink_action(0)
+    stats = search.Stats({a: (1.0, 1)})
+    target = sim.option_key(m.s, 3)
+    if case == "consumed":
+        m.s.drinks[0] = None
+        stats.choices[a] = (target,)
+    elif case == "stale":
+        m.s.mods[3] = (2, 0, 0, 0)
+        stats.choices[a] = (target,)
+    else:
+        m.sync_hand(m.names)
+        stats.choices[a] = (target,)
+    before = road.search_key(m.s)
+    r = SimpleNamespace(road_produce=True, poke=AsyncMock(), tap=AsyncMock())
+    with pytest.raises(Failed, match="target|illegal"):
+        asyncio.run(road.play_ranked_drink(r, m, a, stats, {}, [], None))
+    assert road.search_key(m.s) == before
+    r.poke.assert_not_awaited()
+    r.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("drink_name", "desc_line"), [
+    ("初星黒酢", "山札か捨札にあるスキルカードを選択し、手"),
+    ("ほっと緑茶", "山札か捨札にあるスキルカードを選択し、保留"),
+])
+def test_pile_drink_detail_matches_own_choice_description_and_stays_fail_closed(drink_name, desc_line):
+    # Live W16 T1/T2 popup structure: header as dim button, drink title as text,
+    # description mentioning `選択`, `キャンセル` + `使う`, plus icon tiles.
+    detail = View([
+        El("button", (.037, .554, .767, .049), "Pドリンク詳細", state="dim"),
+        El("button", (.759, .621, .167, .033), "捨てる", state="dim"),
+        El("button", (.126, .875, .356, .063), "キャンセル", state="secondary"),
+        El("button", (.522, .877, .352, .058), "使う", state="primary"),
+        El("text", (.259, .627, .174, .029), drink_name),
+        El("text", (.265, .672, .670, .021), desc_line),
+        El("text", (.261, .700, .143, .022), "札に移動"),
+        El("tile", (.070, .624, .178, .100), drink_name),
+        El("tile", (.054, .906, .080, .044), drink_name),
+    ], 10.0, size=(540, 960))
+    assert road._drink_modal_matches(detail, drink_name) is True
+
+    # Opening detail before `使う` settles is accepted as incomplete, not rejected.
+    opening = View([e for e in detail.elements if e.text != "使う"], 10.0, size=(540, 960))
+    assert road._drink_incomplete(opening, drink_name) is True
+
+    # Wrong drink requested against the same popup must fail closed.
+    assert road._drink_modal_matches(detail, "厳選初星マキアート") is False
+    assert road._drink_incomplete(opening, "厳選初星マキアート") is False
+
+    # Non-pile drink with `選択` text must remain rejected.
+    non_pile = View(
+        [El(e.kind, e.box, "初星水" if e.text == drink_name else e.text, state=e.state) for e in detail.elements],
+        10.0,
+        size=(540, 960),
+    )
+    assert road._drink_modal_matches(non_pile, "初星水") is False
+    assert road._drink_incomplete(
+        View([e for e in non_pile.elements if e.text != "使う"], 10.0, size=(540, 960)),
+        "初星水",
+    ) is False
+
+    # Any modal with a `決定` button + `選択` (secondary confirm / pile picker) must remain rejected.
+    with_confirm = View(
+        detail.elements + [El("button", (.55, .86, .35, .06), "決定", state="primary")],
+        10.0,
+        size=(540, 960),
+    )
+    assert road._drink_modal_matches(with_confirm, drink_name) is False
+    assert road._drink_incomplete(with_confirm, drink_name) is False

@@ -6304,35 +6304,40 @@ def _check_pile_drink_target(
     slot: int,
     name: str,
     forced: tuple,
-) -> tuple[str, tuple[int, ...]] | None:
-    """Validate a pile-drink choice target before spending the drink; fail closed on ambiguity."""
+) -> tuple[tuple[str, tuple[int, ...]] | None, str | None]:
+    """Validate a pile-drink choice target before spending the drink.
+
+    Returns `(pile_target, refusal_reason)` where `refusal_reason` is a pre-tap refusal that
+    live produce may safely withhold and replan without touching the game. Raises `Failed` on
+    mirror desync (target missing from pile).
+    """
     from gk.agent.actions import Failed
 
     drink = m.s.drinks[slot]
     if not forced and not _pile_drink(drink):
-        return None
+        return None, None
     if (not _supported_pile_drink(drink) or len(forced) != 1
             or not isinstance(forced[0], tuple) or len(forced[0]) != 2
             or not isinstance(forced[0][0], str) or not forced[0][0]
             or not isinstance(forced[0][1], tuple)):
-        raise Failed(f"{name} slot {slot} target {forced!r}: unsupported pile picker target; drink untouched")
+        return None, f"{name} slot {slot} target {forced!r}: unsupported pile picker target; drink untouched"
     target_name, target_mods = forced[0]
     pool = list(m.s.deck) + list(m.s.discard)
     same_name = [i for i in pool if m.s.cards[i].name == target_name]
     if not same_name:
         raise Failed(f"{name} slot {slot} target {forced!r}: target missing from pile; drink untouched")
     if any(sim.option_key(m.s, i) != (target_name, target_mods) for i in same_name):
-        raise Failed(
+        return None, (
             f"{name} slot {slot} target {forced!r}: cannot distinguish modified copies of "
             f"{target_name} in pile; drink untouched"
         )
     ref_card = _comparison_card(m.s, m.s.cards[same_name[0]])
     if any(_comparison_card(m.s, m.s.cards[i]) != ref_card for i in same_name[1:]):
-        raise Failed(
+        return None, (
             f"{name} slot {slot} target {forced!r}: cannot distinguish mixed custom copies of "
             f"{target_name} in pile; drink untouched"
         )
-    return (target_name, target_mods)
+    return (target_name, target_mods), None
 
 
 def _drink_button(v: View, label: str) -> El | None:
@@ -6352,29 +6357,43 @@ def _is_drink_header(text: str, title: str = "Pドリンク詳細") -> bool:
     return False
 
 
+def _drink_allows_choice_desc(v: View, drink: sim.Drink | None) -> bool:
+    """Supported pile drinks (`hand_pick`/`hold_pick`) describe `選択` in their own detail text."""
+    return (
+        drink is not None
+        and _supported_pile_drink(drink)
+        and not any(norm(e.text) == "決定" for e in v.elements if e.kind == "button")
+        and battle_targets.pile_picker_modal(v) is None
+    )
+
+
 def _drink_modal_matches(v: View, name: str) -> bool:
     # Background inventory tiles do not establish the identity of the open detail.
     labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
-    drinks = sim.load_drinks()
-    keys = {name_key(n) for n in drinks}
-    recognized = [e for e in v.elements if e.kind in ("button", "text") and name_key(e.text) in keys]
+    by_key = {name_key(n): d for n, d in sim.load_drinks().items()}
+    target_key = name_key(name)
+    recognized = [e for e in v.elements if e.kind in ("button", "text") and name_key(e.text) in by_key]
+    choice_ok = _drink_allows_choice_desc(v, by_key.get(target_key)) or not any("選択" in t for t in labels)
     # Android sometimes gives the icon its own secondary button bearing the
     # same name as the title. Two distinct title readings remain ambiguous.
     return (not v.dialog and sum(_is_drink_header(t) for t in labels) == 1
-            and {name_key(e.text) for e in recognized} == {name_key(name)}
+            and {name_key(e.text) for e in recognized} == {target_key}
             and len({e.kind for e in recognized}) == len(recognized)
-            and not any("選択" in t for t in labels))
+            and choice_ok)
 
 
 def _drink_incomplete(v, name):
     """Only allow another observation of an incomplete, uncontradicted detail."""
-    if v.dialog or any("選択" in norm(e.text) for e in v.elements):
+    by_key = {name_key(n): d for n, d in sim.load_drinks().items()}
+    target_key = name_key(name)
+    if v.dialog or (not _drink_allows_choice_desc(v, by_key.get(target_key))
+                    and any("選択" in norm(e.text) for e in v.elements)):
         return False
     labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
     if sum(_is_drink_header(t) for t in labels) != 1 or not _drink_modal_close_btn(v):
         return False
-    recognized = set(labels).intersection(name_key(n) for n in sim.load_drinks())
-    if recognized - {name_key(name)} or labels.count(name_key(name)) > 1:
+    recognized = set(labels).intersection(by_key)
+    if recognized - {target_key} or labels.count(target_key) > 1:
         return False
     controls = [e for e in v.all("button") if norm(e.text) == "使う"]
     return not controls or len(controls) == 1 and controls[0].state == "primary"
@@ -6722,12 +6741,8 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         raise Failed(f"unranked P-drink action {a}")
     slot = sim.drink_slot(a)
     forced = getattr(stats, "choices", {}).get(a, ())
-    trial = copy.copy(m)
-    trial.s, trial.rng = m.s.copy(), copy.copy(m.rng)
-    name = trial.play_drink(slot, forced)
-    pile_target = _check_pile_drink_target(m, slot, name, forced)
-    if trial.s.chosen and pile_target is None:
-        raise Failed(f"{name} slot {slot} target {forced!r}: unexpected drink choice without pile target")
+    d = m.s.drinks[slot] if 0 <= slot < len(m.s.drinks) else None
+    name = d.name if d is not None else f"slot {slot}"
 
     def withheld(reason, *, stale=False):
         r.road_drink_state = "refused"
@@ -6737,6 +6752,22 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         return False
 
     r.road_drink_refusal = None
+    if (d is not None and a in sim.legal_actions(m.s)
+            and _pile_drink(d) and not forced and not sim.choice_points(m.s, a)):
+        reason = f"{d.name} slot {slot}: no available pile target or destination"
+        if getattr(r, "road_produce", False):
+            return withheld(reason)
+        raise Failed(reason)
+    trial = copy.copy(m)
+    trial.s, trial.rng = m.s.copy(), copy.copy(m.rng)
+    name = trial.play_drink(slot, forced)
+    pile_target, pile_refusal = _check_pile_drink_target(m, slot, name, forced)
+    if pile_refusal is not None:
+        if getattr(r, "road_produce", False):
+            return withheld(pile_refusal)
+        raise Failed(pile_refusal)
+    if trial.s.chosen and pile_target is None:
+        raise Failed(f"{name} slot {slot} target {forced!r}: unexpected drink choice without pile target")
     # The scene started alongside search can predate the decision. Read both the
     # guard scene and the actual battle HUD again, including the current icon row.
     if hud.get("hand_partial"):
