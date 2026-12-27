@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
+from gk.agent import day_reset
 from gk.agent.produce_guard import ProduceGuard
 from gk.agent.scene import El, View, fix_ocr, norm
 from gk.config import PLANS
@@ -937,6 +938,11 @@ class Scraper:
             v = View.parse(s)
             if v.is_home and not v.dialog:
                 return
+            if day_reset.is_title_redirect(v):
+                recovered = await day_reset.recover_to_home(self.r, v, guard=self.guard)
+                if recovered.is_home and not recovered.dialog:
+                    return
+                continue
             if v.dialog:
                 close = self.find_el(s, "閉じる", (600, H))
                 if not close:

@@ -145,22 +145,24 @@ def is_session_auth_error(v) -> bool:
 def interruption(v):
     ordered=[norm(e.text) for e in v.elements if norm(e.text)]
     labels=set(ordered)
+    buttons=v.all("button")
     if "日付変更" in labels and any(t.rstrip("。") == "日付が変わりました" for t in labels):
-        hits=[e for e in v.all("button") if _is_title_button(e)]
+        hits=[e for e in buttons if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     if is_session_auth_error(v) or is_data_update_redirect(v):
-        hits=[e for e in v.all("button") if _is_title_button(e)]
+        hits=[e for e in buttons if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     joined=" ".join(ordered)
     compact="".join(ordered)
-    if not re.search(r"通信エラ(?:ー|[-−―ｰ─—])", joined):
+    compact_upper=compact.upper()
+    if not _COMM_ERROR_HEADER_RE.search(joined):
         return None
     if (
         any("時間が経っているのでタイトルに戻します" in t for t in labels)
         and not any(w in compact for w in ("別の端末", "アクセストークン", "有効期限"))
     ):
         hits=[
-            e for e in v.all("button")
+            e for e in buttons
             if e.state=="secondary" and norm(e.text).upper() in ("閉じる","×閉じる","X閉じる","メ閉じる")
         ]
         return hits[0] if len(hits)==1 else None
@@ -169,9 +171,11 @@ def interruption(v):
         "アクセストークン" in compact
         and ("有効期限" in compact or "期限が切れた" in compact)
         and "タイトルへ戻ります" in compact_he
-        and not any(w in compact for w in ("メンテナンス", *_POPUP_BLOCKED))
+        and not any(w in compact_upper for w in _RETURN_TO_TITLE_BLOCKED)
+        and not any(e.state == "primary" for e in buttons)
+        and not any(norm(e.text) in ("キャンセル", "いいえ") for e in buttons)
     ):
-        hits=[e for e in v.all("button") if _is_title_button(e)]
+        hits=[e for e in buttons if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     return None
 
@@ -179,6 +183,15 @@ def interruption(v):
 def is_return_to_title_dialog(v) -> bool:
     """Return True for any guarded return-to-title interruption modal."""
     return interruption(v) is not None
+
+
+def is_title_redirect(v) -> bool:
+    """Return True for a guarded return-to-title interruption, Title Screen, or data-download prompt."""
+    return (
+        is_return_to_title_dialog(v)
+        or is_data_download_prompt(v)
+        or (not v.dialog and is_title(v))
+    )
 
 
 def midrun_evidence(root,st,source):
@@ -849,6 +862,31 @@ async def recover(r,root,st,guard,source,view):
         ) else 18
         view=await r.scene(lambda v,_min=min_ts:v.ts>_min,"wait for same final after daily change",timeout=wait_s)
     raise ValueError("daily transition unresolved")
+
+
+async def recover_to_home(r, view, *, guard=None):
+    """Recover from a guarded return-to-title interruption, Title Screen, or data-download prompt to Home.
+
+    Raises `actions.Failed` if the screen is dangerous or `recover()` cannot reach Home.
+    """
+    from types import SimpleNamespace
+    from gk.agent import produce_guard
+    from gk.agent.actions import Failed
+
+    guard = guard or produce_guard.ProduceGuard()
+    if guard.classify(view).dangerous:
+        raise Failed(f"refusing to recover dangerous interruption on {view.name}")
+    try:
+        return await recover(
+            r,
+            None,
+            SimpleNamespace(dry_run=False),
+            guard,
+            None,
+            view,
+        )
+    except ValueError as err:
+        raise Failed(f"return-to-title recovery failed on {view.name}: {err}") from err
 
 
 def completed(v):

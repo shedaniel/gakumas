@@ -136,13 +136,7 @@ def has_contest_overlay(v: View) -> bool:
     )
 
 
-def _is_title_redirect(v: View) -> bool:
-    """Whether `v` is a guarded return-to-title interruption, Title Screen, or data-download prompt."""
-    return (
-        day_reset.is_return_to_title_dialog(v)
-        or (not v.dialog and day_reset.is_title(v))
-        or day_reset.is_data_download_prompt(v)
-    )
+_is_title_redirect = day_reset.is_title_redirect
 
 
 def _on_contest_overlay(v: View) -> bool:

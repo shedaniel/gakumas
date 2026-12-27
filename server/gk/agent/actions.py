@@ -17,7 +17,6 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -1091,25 +1090,8 @@ class Run:
                 steps += 1
                 await self.tap(skip_confirm, f"confirm skip on {v.name}")
                 continue
-            if (
-                day_reset.is_return_to_title_dialog(v)
-                or day_reset.is_data_download_prompt(v)
-                or (not v.dialog and day_reset.is_title(v))
-            ):
-                guard = produce_guard.ProduceGuard()
-                if guard.classify(v).dangerous:
-                    raise Failed(f"refusing to recover dangerous interruption on {v.name}")
-                try:
-                    recovered = await day_reset.recover(
-                        self,
-                        None,
-                        SimpleNamespace(dry_run=False),
-                        guard,
-                        None,
-                        v,
-                    )
-                except ValueError as err:
-                    raise Failed(f"return-to-title recovery failed on {v.name}: {err}") from err
+            if day_reset.is_title_redirect(v):
+                recovered = await day_reset.recover_to_home(self, v)
                 if recovered.is_home:
                     return recovered
                 steps += 1
@@ -1180,23 +1162,6 @@ class Run:
                 # Login bonus or campaign bonus (e.g. 学マス水曜日): tap safe empty header space above banner.
                 steps += 1
                 await self.tap(El("icon", (0.4, 0.17, 0.2, 0.04), "empty space"), f"move on from {v.name}")
-                continue
-            if day_reset.is_title(v):
-                # Title screen without TAP TO START read yet: wait briefly for initialization, then tap logo.
-                if waits < 5:
-                    waits += 1
-                    self.tapped_at = v.ts
-                    await asyncio.sleep(1.0)
-                    continue
-                skip = ("プロデューサーID", "タップで表示", "メニュー", "データ引き継ぎ", "キャッシュ", "VER", "UID")
-                logo = next(
-                    (e for e in v.elements if e.kind == "text" and not any(w in norm(e.text).upper() for w in skip)),
-                    None,
-                )
-                if logo is None:
-                    raise Failed(f"no start target on {v.name}")
-                steps += 1
-                await self.tap(logo, f"start from {v.name}")
                 continue
             if not any(e.kind != "badge" for e in v.elements):
                 # Nothing readable: mid-transition, or home with its UI hidden. Wait once, then tap

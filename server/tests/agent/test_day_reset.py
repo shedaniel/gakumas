@@ -2632,3 +2632,178 @@ def test_dec27_data_update_redirect_and_parked_title_recovery(tmp_path, monkeypa
     )
     assert got_direct is home_view
     assert [t[0] for t in run_direct.taps] == ["THE IDOLM@STER"]
+
+
+def test_wave60b_comm_error_no_prolonged_mark_home_and_inventory_recovery(monkeypatch):
+    """Wave 60B: `通信エラ` (missing trailing `ー`) token-expiry modal (`/tmp/inv_comm_err_scene.json`)
+    reuses `_COMM_ERROR_HEADER_RE` in `day_reset.interruption()` and recovers cleanly through the
+    shared `day_reset.is_title_redirect()` / `day_reset.recover_to_home()` helper in both
+    `Run.home()` and `inventory.Scraper.go_home()`, while failing closed on maintenance, spend,
+    primary-button, cancel-button, and unknown `通信エラ` modals."""
+    import asyncio
+    from types import SimpleNamespace
+    from gk.agent import actions, contest, inventory
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(inventory.asyncio, "sleep", _fast_sleep)
+
+    def _inv_comm_err(ts: float = 1798369715.41, *, btn_state: str = "secondary") -> View:
+        """Exact OCR elements from `/tmp/inv_comm_err_scene.json` (`通信エラ`, no trailing `ー`)."""
+        return View(
+            [
+                El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信エラ"),
+                El("button", (0.037, 0.7073, 0.7667, 0.049), "通信エラ", "secondary"),
+                El("button", (0.3222, 0.875, 0.3556, 0.0625), "X タイトルヘ", btn_state),
+                El("text", (0.0407, 0.2687, 0.0759, 0.0437), "R"),
+                El("text", (0.0741, 0.7792, 0.463, 0.0302), "別の端末でログインされたか、"),
+                El("text", (0.5352, 0.7802, 0.3815, 0.0271), "アクセストークンの有効"),
+                El("text", (0.0759, 0.8104, 0.2981, 0.025), "期限が切れたため、"),
+                El("text", (0.3704, 0.8073, 0.3315, 0.0302), "タイトルへ戻ります。"),
+            ],
+            ts=ts,
+        )
+
+    guard = produce.ProduceGuard()
+    comm_v = _inv_comm_err()
+    btn = reset.interruption(comm_v)
+    assert btn is not None and btn.text == "X タイトルヘ"
+    assert reset.is_return_to_title_dialog(comm_v) is True
+    assert reset.is_title_redirect(comm_v) is True
+    assert contest._is_title_redirect is reset.is_title_redirect
+    assert guard.classify(comm_v).dangerous is False
+    assert guard.check_tap(comm_v, btn.text, "return from interruption to Home")["decision"] == "allow"
+
+    # Negative fail-closed cases on `通信エラ` (no trailing `ー`):
+    # 1. Primary `X タイトルヘ` button or extra primary / cancel button.
+    assert reset.interruption(_inv_comm_err(btn_state="primary")) is None
+    with_extra_primary = _inv_comm_err()
+    with_extra_primary.elements.append(El("button", (0.68, 0.875, 0.25, 0.06), "OK", "primary"))
+    assert reset.interruption(with_extra_primary) is None
+    for cancel_lbl in ("キャンセル", "いいえ"):
+        with_cancel = _inv_comm_err()
+        with_cancel.elements.append(El("button", (0.10, 0.875, 0.22, 0.06), cancel_lbl, "secondary"))
+        assert reset.interruption(with_cancel) is None
+
+    # 2. Maintenance and spend/billing/destructive cues.
+    for blocked in ("メンテナンス", "購入", "消費", "ジュエル", "ガシャ", "課金", "削除", "DMMポイント", "¥500"):
+        bad = _inv_comm_err()
+        bad.elements.append(El("text", (0.10, 0.74, 0.80, 0.03), blocked))
+        assert reset.interruption(bad) is None, f"must reject {blocked!r}"
+        assert reset.is_title_redirect(bad) is False
+
+    # 3. Unknown `通信エラ` without token-expiry or timeout body.
+    unknown_comm = View(
+        [
+            El("dialog", (0.037, 0.7073, 0.9259, 0.199), "通信エラ"),
+            El("text", (0.08, 0.78, 0.80, 0.04), "サーバーに接続できませんでした。タイトルへ戻ります。"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "X タイトルヘ", "secondary"),
+        ],
+        ts=2.0,
+    )
+    assert reset.interruption(unknown_comm) is None
+    assert reset.is_title_redirect(unknown_comm) is False
+
+    title_v = View(
+        [
+            El("text", (0.1, 0.9, 0.3, 0.03), "VER.3.7.1"),
+            El("text", (0.1, 0.94, 0.5, 0.03), "BANDAI NAMCO"),
+            El("text", (0.25, 0.75, 0.5, 0.05), "TAP TO START"),
+        ],
+        ts=10.0,
+    )
+    login_v = View(
+        [
+            El("text", (0.2, 0.12, 0.6, 0.05), "LOGIN BONUS"),
+            El("text", (0.2, 0.18, 0.6, 0.05), "ログインボーナス"),
+        ],
+        ts=15.0,
+    )
+    notice_v = View(
+        [
+            El("dialog", (0.05, 0.2, 0.9, 0.6), "お知らせ"),
+            El("text", (0.1, 0.25, 0.8, 0.05), "お知らせ キャンペーン開催中"),
+            El("button", (0.3, 0.82, 0.4, 0.06), "閉じる", "secondary"),
+        ],
+        ts=18.0,
+    )
+    home_v = View(
+        [
+            El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+            El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+        ],
+        ts=22.0,
+    )
+
+    class _HomeRun:
+        home = actions.Run.home
+        close_dialog = actions.Run.close_dialog
+
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+            self.steps = []
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(scene_raw={})
+
+        async def scene(self, want=lambda v: True, what="the screen", timeout=12.0):
+            while self.views:
+                cand = self.views.pop(0)
+                if want(cand):
+                    return cand
+            raise actions.Failed(f"no scene left for {what}")
+
+        async def tap(self, el, why, point=None):
+            self.taps.append((el.text, why, el.centre))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+        async def round_close(self):
+            return False
+
+    # End-to-end `Run.home()` recovery: `通信エラ` -> `TAP TO START` -> login bonus -> notice -> Home.
+    run_home = _HomeRun(
+        [
+            _inv_comm_err(1.0),
+            _inv_comm_err(2.0),
+            title_v,
+            View(list(title_v.elements), ts=11.0),
+            login_v,
+            View(list(login_v.elements), ts=16.0),
+            notice_v,
+            View(list(notice_v.elements), ts=19.0),
+            home_v,
+        ]
+    )
+    got_home = asyncio.run(run_home.home())
+    assert got_home is home_v
+    assert [t[0] for t in run_home.taps] == ["X タイトルヘ", "TAP TO START", "ログインボーナス", "閉じる"]
+
+    # End-to-end `inventory.Scraper.go_home()` recovery on the exact `通信エラ` dialog.
+    run_inv = _HomeRun(
+        [
+            _inv_comm_err(1.0),
+            _inv_comm_err(2.0),
+            title_v,
+            View(list(title_v.elements), ts=11.0),
+            home_v,
+        ]
+    )
+    scraper = inventory.Scraper(run_inv)
+    asyncio.run(scraper.go_home())
+    assert [t[0] for t in run_inv.taps] == ["X タイトルヘ", "TAP TO START"]
+
+    # Fail-closed `Run.home()` on `メンテナンス` `通信エラ` modal: zero taps, raises Failed.
+    maint_comm = _inv_comm_err(1.0)
+    maint_comm.elements.append(El("text", (0.10, 0.74, 0.80, 0.03), "メンテナンス中"))
+    run_maint = _HomeRun([maint_comm])
+    with pytest.raises(actions.Failed):
+        asyncio.run(run_maint.home())
+    assert run_maint.taps == []
