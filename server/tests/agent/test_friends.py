@@ -936,3 +936,224 @@ def test_follow_friends_fast_entry_already_on_modal_and_friends_screen():
         asyncio.run(friends.follow_friends(run_danger))  # type: ignore[arg-type]
     assert run_danger.home_calls == 0
     assert run_danger.events == []
+
+
+# ---------------------------------------------------------------------------
+# Dash OCR normalization (`フォロ-`), `プロフィール` screen, `フォロー解除`, `back` loop
+# ---------------------------------------------------------------------------
+
+def _live_profile_view(
+    *,
+    pid: str = "KKNT8B3R",
+    follow_label: str = "フォロ-",
+    follow_state: str = "primary",
+    include_header: bool = True,
+    include_back: bool = True,
+    extra: tuple[El, ...] = (),
+) -> View:
+    """Reproduces `/tmp/follow_friends_scene5.json`: live Producer `プロフィール` screen."""
+    els: list[El] = [
+        El("button", (0.7852, 0.0396, 0.1722, 0.0312), "名刺プロック", "secondary"),
+        El("button", (0.4333, 0.4083, 0.2556, 0.0458), "名刺をもらう", "primary"),
+        El("button", (0.7074, 0.4083, 0.2556, 0.0458), follow_label, follow_state),
+        El("button", (0.0389, 0.8208, 0.4611, 0.0583), "基本情報", "secondary"),
+        El("button", (0.5, 0.8208, 0.463, 0.0583), "活動履歷", "secondary"),
+        El("text", (0.4685, 0.274, 0.2204, 0.0208), f"PID {pid}"),
+        El("text", (0.0796, 0.4844, 0.1074, 0.0344), "かゆ"),
+        El("icon", (0.0815, 0.925, 0.0778, 0.0458), "home"),
+        El("icon", (0.8704, 0.9292, 0.0704, 0.0396), "menu"),
+    ]
+    if include_header:
+        els.insert(0, El("button", (0.0, 0.0219, 0.3944, 0.0437), "8プロフィール", "secondary"))
+    if include_back:
+        els.append(El("icon", (0.3741, 0.925, 0.0815, 0.0458), "back"))
+    els.extend(extra)
+    return _view(*els)
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("フォロ-", "フォロー"),
+        ("フォロ−", "フォロー"),
+        ("フォロ－", "フォロー"),
+        ("フォロ―", "フォロー"),
+        ("フォロ—", "フォロー"),
+        ("フォロ一", "フォロー"),
+        ("フォロ-する", "フォローする"),
+        ("フォロ-中", "フォロー中"),
+        ("フォロ-解除", "フォロー解除"),
+        ("相互フォロ-", "相互フォロー"),
+    ],
+)
+def test_norm_follow_label_normalizes_dash_lookalikes(raw: str, expected: str):
+    assert friends._norm_follow_label(raw) == expected
+
+
+def test_profile_screen_detection_and_dash_ocr_classification():
+    v = _live_profile_view(pid="KKNT8B3R", follow_label="フォロ-")
+    assert friends._is_profile_screen(v) is True
+    assert friends._ocr_has_friend_id(v, "KKNT8B3R") is True
+    assert friends._ocr_has_friend_id(v, "OTHER123") is False
+
+    outcome, target = friends._classify_search_result(v)
+    assert outcome == "followable"
+    assert target is not None
+    assert target.text == "フォロ-"
+    assert target.box == (0.7074, 0.4083, 0.2556, 0.0458)
+
+    # Header-less fallback via 基本情報 + 活動履 / PID still detects Profile screen.
+    no_hdr = _live_profile_view(include_header=False)
+    assert friends._is_profile_screen(no_hdr) is True
+
+    # Home menu overlay and Friends list are NEVER misclassified as Profile screens.
+    assert friends._is_profile_screen(_home_menu_with_shop_view()) is False
+    assert friends._is_profile_screen(_menu_view()) is False
+    assert friends._is_profile_screen(_live_friend_list_view()) is False
+    assert friends._is_profile_screen(_live_id_search_modal_view()) is False
+
+
+@pytest.mark.parametrize("label", ["フォロー解除", "フォロ-解除", "フォロー中", "フォロ-中", "相互フォロ-"])
+def test_profile_unfollow_and_followed_labels_are_already_followed_and_follow_done(label: str):
+    v = _live_profile_view(follow_label=label, follow_state="secondary")
+    outcome, target = friends._classify_search_result(v)
+    assert outcome == "already_followed"
+    assert target is not None and target.text == label
+    assert friends._is_follow_done(v) is True
+
+    # Meanwhile, フォロー解除 rows on the Friends list screen must stay pending (not already_followed).
+    assert friends._classify_search_result(_live_friend_list_view()) == ("pending", None)
+    assert friends._is_follow_done(_live_friend_list_view()) is False
+
+
+def test_dash_lookalike_in_confirm_and_unfollow_modals():
+    confirm_modal = _view(
+        El("dialog", (0.08, 0.30, 0.84, 0.35), "フォロ-確認"),
+        El("button", (0.15, 0.56, 0.30, 0.06), "キャンセル", "secondary"),
+        El("button", (0.55, 0.56, 0.30, 0.06), "フォロ-する", "primary"),
+    )
+    assert friends._is_follow_confirm_modal(confirm_modal) is True
+    btn = friends._find_follow_confirm_button(confirm_modal)
+    assert btn is not None and btn.text == "フォロ-する"
+
+    unfollow_modal = _view(
+        El("dialog", (0.08, 0.30, 0.84, 0.35), "フォロ-解除確認"),
+        El("button", (0.15, 0.56, 0.30, 0.06), "キャンセル", "secondary"),
+        El("button", (0.55, 0.56, 0.30, 0.06), "OK", "primary"),
+    )
+    assert friends._is_follow_confirm_modal(unfollow_modal) is False
+
+
+def test_follow_friends_profile_back_qid_search_multi_id_loop():
+    id1, id2 = "KKNT8B3R", "ZX98YQ76"
+    scenes = [
+        _menu_view(),
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=f"{id1} 0"),
+        _live_profile_view(pid=id1, follow_label="フォロ-"),
+        # After tapping フォロ-, Profile button flips to フォロー解除 -> follow confirmed, NEVER tapped!
+        _live_profile_view(pid=id1, follow_label="フォロー解除", follow_state="secondary"),
+        # Multi-ID loop taps back -> フレンド -> QID検索 -> ID検索 modal
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=f"{id2} 0"),
+        # Second user already followed (shown as フォロ-解除 on Profile) -> NEVER tapped!
+        _live_profile_view(pid=id2, follow_label="フォロ-解除", follow_state="secondary"),
+    ]
+    run = ScriptedRun({"ids": f"{id1}, {id2}"}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{id1}'], already=['{id2}'], not_found=[]"
+    assert run.events == [
+        ("tap", "menu"),
+        ("tap", "フレンド"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id1),
+        ("tap", "決定"),
+        ("tap", "フォロ-"),
+        ("tap", "back"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id2),
+        ("tap", "決定"),
+    ]
+    assert ("tap", "フォロー解除") not in run.events
+    assert ("tap", "フォロ-解除") not in run.events
+    assert ("tap", "名刺プロック") not in run.events
+
+
+def test_follow_friends_fast_entry_on_matching_and_other_profile():
+    id1, id2 = "KKNT8B3R", "ZX98YQ76"
+
+    # Case 1: already on target's Profile screen -> follow ids[0] directly, then back -> QID検索 for ids[1]
+    run_match = ScriptedRun(
+        {"ids": f"{id1}, {id2}"},
+        [
+            _live_profile_view(pid=id1, follow_label="フォロー解除", follow_state="secondary"),
+            _live_friend_list_view(),
+            _live_id_search_modal_view(),
+            _live_id_search_modal_view(input_text=id2),
+            _live_profile_view(pid=id2, follow_label="フォロ-中", follow_state="secondary"),
+        ],
+        initial_view=_live_profile_view(pid=id1, follow_label="フォロ-"),
+    )
+    summary1 = asyncio.run(friends.follow_friends(run_match))  # type: ignore[arg-type]
+    assert summary1 == f"followed=['{id1}'], already=['{id2}'], not_found=[]"
+    assert run_match.home_calls == 1  # final r.home() only
+    assert run_match.events == [
+        ("tap", "フォロ-"),
+        ("tap", "back"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id2),
+        ("tap", "決定"),
+    ]
+    assert ("tap", "フォロー解除") not in run_match.events
+    assert ("tap", "名刺プロック") not in run_match.events
+
+    # Case 2: already on a DIFFERENT user's Profile screen -> tap back first, then QID検索 for id1
+    run_other = ScriptedRun(
+        {"ids": id1},
+        [
+            _live_friend_list_view(),
+            _live_id_search_modal_view(),
+            _live_id_search_modal_view(input_text=id1),
+            _live_profile_view(pid=id1, follow_label="フォロ-"),
+            _live_profile_view(pid=id1, follow_label="フォロー解除", follow_state="secondary"),
+        ],
+        initial_view=_live_profile_view(pid="OTHER123", follow_label="フォロ-"),
+    )
+    summary2 = asyncio.run(friends.follow_friends(run_other))  # type: ignore[arg-type]
+    assert summary2 == f"followed=['{id1}'], already=[], not_found=[]"
+    assert run_other.home_calls == 1
+    assert run_other.events == [
+        ("tap", "back"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id1),
+        ("tap", "決定"),
+        ("tap", "フォロ-"),
+    ]
+
+    # Case 3: Profile screen missing back icon fails closed
+    run_no_back = ScriptedRun(
+        {"ids": id1},
+        [],
+        initial_view=_live_profile_view(pid="OTHER123", include_back=False),
+    )
+    with pytest.raises(act.Failed, match="back icon missing on プロフィール"):
+        asyncio.run(friends.follow_friends(run_no_back))  # type: ignore[arg-type]
+    assert run_no_back.events == []
+
+    # Case 4: fast entry on a Profile screen with a danger cue aborts immediately
+    bad_profile = _live_profile_view(
+        pid=id1,
+        extra=(El("text", (0.20, 0.50, 0.60, 0.04), "ジュエルを消費しますか？"),),
+    )
+    run_danger = ScriptedRun({"ids": id1}, [], initial_view=bad_profile)
+    with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
+        asyncio.run(friends.follow_friends(run_danger))  # type: ignore[arg-type]
+    assert run_danger.home_calls == 0
+    assert run_danger.events == []
