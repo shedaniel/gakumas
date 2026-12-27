@@ -1997,7 +1997,8 @@ pub fn inspect_produce_screen(
                 })
         })
     };
-    if has_pitem_reveal_context
+    if popup_hits.is_empty()
+        && has_pitem_reveal_context
         && !has_picker_or_battle_chrome
         && !["選択してください", "を選んで", "選択肢"]
             .iter()

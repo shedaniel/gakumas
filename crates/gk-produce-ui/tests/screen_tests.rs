@@ -5030,3 +5030,74 @@ fn test_w14_post_lesson_text_banner_pdrink_reveal_and_negatives() {
     let info_danger = inspect_produce_screen(&danger_scene, &cat, InspectOptions::default());
     assert_eq!(info_danger.kind, ScreenKind::Danger);
 }
+
+#[test]
+fn post_midterm_pitem_picker_and_deduped_passive_toast() {
+    // Live Run #17 W10 (`20261227-025810-初-legend-葛城リーリヤ_Agitato_`):
+    // 1. Post-Midterm 3-choice P-item picker (`受け取るPアイテムを選んでください。` + dim `受け取る`
+    //    + 3 item tiles) must classify as `DrinkPick` (`受け取るPアイテム`), never `PopupReward`.
+    let cat = ScreenCatalog::from_names(
+        &[],
+        &[],
+        &[
+            "はつぼしメダル（橙）".to_string(),
+            "ガラスはつみ（橙）".to_string(),
+            "はつぼし記章".to_string(),
+        ],
+    );
+    let opts = InspectOptions::default();
+
+    let pitem_picker = vec![
+        el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "中間試験", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "0", 0.3852, 0.0813, 0.2315, 0.0385, "secondary"),
+        el_state("button", "受け取る", 0.3222, 0.825, 0.3556, 0.0615, "dim"),
+        el("text", "36/45", 0.4444, 0.05, 0.1537, 0.0292),
+        el("text", "受け取るPアイテムを選んでください。", 0.2037, 0.4781, 0.5741, 0.025),
+        el("tile", "はつぼしメダル(橙)", 0.4111, 0.6406, 0.1778, 0.1).with_tile_class("item"),
+        el("tile", "ガラスはつみ（橙)", 0.2185, 0.6406, 0.1778, 0.1).with_tile_class("item"),
+        el("tile", "はつぼし記章", 0.6037, 0.6406, 0.1778, 0.1).with_tile_class("item"),
+    ];
+    let info = inspect_produce_screen(&pitem_picker, &cat, opts);
+    assert_eq!(info.kind, ScreenKind::DrinkPick, "{info:?}");
+    assert_eq!(info.cues, vec!["受け取るPアイテム".to_string()]);
+    let offers = parse_drink_offers(&pitem_picker, &cat);
+    assert!(offers.is_pitem, "{offers:?}");
+    assert_eq!(offers.slot_count, 3);
+
+    // Even if a lingering passive trigger toast line overlaps the picker transition,
+    // `受け取るPアイテムを選んでください。` + `受け取る` must still classify as `DrinkPick`.
+    let mut picker_with_lingering_toast = pitem_picker.clone();
+    picker_with_lingering_toast.push(el_state(
+        "button",
+        "試験終了時、ビジュアル上昇+11",
+        0.037,
+        0.3417,
+        0.6296,
+        0.0938,
+        "secondary",
+    ));
+    let info_overlap = inspect_produce_screen(&picker_with_lingering_toast, &cat, opts);
+    assert_eq!(info_overlap.kind, ScreenKind::DrinkPick, "{info_overlap:?}");
+
+    // 2. Fail-closed negative: a genuine passive P-item trigger toast matching BOTH
+    //    `PITEM_POPUP_TRIGGER_PHRASES` (`試験終了時`) and `PASSIVE_TOAST_TRIGGER_PHRASES` (`終了時、`)
+    //    must still classify as `PopupReward` with a single deduplicated `"pitem_popup"` cue.
+    let passive_toast = vec![
+        el_state("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, "secondary"),
+        el_state("button", "中間試験", 0.0444, 0.0292, 0.2222, 0.0917, "secondary"),
+        el("text", "36/45", 0.4444, 0.05, 0.1537, 0.0292),
+        el_state(
+            "button",
+            "試験終了時、ビジュアル上昇+11",
+            0.037,
+            0.5458,
+            0.6296,
+            0.0938,
+            "secondary",
+        ),
+    ];
+    let toast_info = inspect_produce_screen(&passive_toast, &cat, opts);
+    assert_eq!(toast_info.kind, ScreenKind::PopupReward, "{toast_info:?}");
+    assert_eq!(toast_info.cues, vec!["pitem_popup".to_string()]);
+}

@@ -17855,11 +17855,23 @@ async def produce_play(r: Run) -> str:
                         screen == "popup_reward"
                         and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))
                     )
+                    passive_toast_wait = (
+                        screen == "popup_reward"
+                        and rec_action == "wait_reward_transition"
+                        and rec.get("reason") in (
+                            "passive P-item trigger toast",
+                            "end-of-lesson support stat-up banner",
+                        )
+                    )
                     is_wait_no_tap = activity_wait or settling or supply_entry_wait
                     if is_wait_no_tap:
                         settling_streak += 1
                         streak = settling_streak
-                        limit = UNKNOWN_HUD_MAX_RETRIES
+                        limit = (
+                            IN_PRODUCE_TRANSITION_MAX_RETRIES
+                            if passive_toast_wait
+                            else UNKNOWN_HUD_MAX_RETRIES
+                        )
                     else:
                         no_tap_streak += 1
                         streak = no_tap_streak

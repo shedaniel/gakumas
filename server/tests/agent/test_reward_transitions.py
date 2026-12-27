@@ -5427,3 +5427,142 @@ def test_w8_consult_drink_reveal_inline_stat_icon_and_shelf_collision_run17_step
     assert resumed_state["drinks"] == ["アイスコーヒー", "烏龍茶"]
     assert resumed_state["p_points"] == 35
 
+
+def _run17_w10_pitem_picker_view(ts: float = 1798340740.08) -> p.View:
+    """Saved Run #17 W10 post-Midterm 3-choice P-item picker."""
+    return p.View(
+        [
+            _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("button", "中間試験", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("button", "0", (0.3852, 0.0813, 0.2315, 0.0385), "secondary"),
+            _el("button", "受け取る", (0.3222, 0.825, 0.3556, 0.0615), "dim"),
+            _el("text", "36/45", (0.4444, 0.05, 0.1537, 0.0292)),
+            _el("text", "受け取るPアイテムを選んでください。", (0.2037, 0.4781, 0.5741, 0.025)),
+            _el("tile", "はつぼしメダル(橙)", (0.4111, 0.6406, 0.1778, 0.1), tile_class="item"),
+            _el("tile", "ガラスはつみ（橙)", (0.2185, 0.6406, 0.1778, 0.1), tile_class="item"),
+            _el("tile", "はつぼし記章", (0.6037, 0.6406, 0.1778, 0.1), tile_class="item"),
+        ],
+        ts=ts,
+    )
+
+
+def _run17_w10_passive_toast_view(ts: float) -> p.View:
+    """Post-Midterm passive P-item trigger toast matching both trigger tables (`試験終了時` + `終了時、`)."""
+    return p.View(
+        [
+            _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("button", "中間試験", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("text", "36/45", (0.4444, 0.05, 0.1537, 0.0292)),
+            _el("button", "試験終了時、ビジュアル上昇+11", (0.037, 0.5458, 0.6296, 0.0938), "secondary"),
+        ],
+        ts=ts,
+    )
+
+
+def test_post_midterm_passive_toast_chain_exceeding_10_polls_advances_to_pitem_picker(
+    tmp_path: Path, monkeypatch
+):
+    """Wave 58L: post-Midterm passive P-item trigger toast chains > 10 polls must wait up to
+    `IN_PRODUCE_TRANSITION_MAX_RETRIES` (24) and then pick cleanly on the 3-choice P-item picker,
+    while exceeding 24 consecutive passive toast polls still stops safely (fail-closed)."""
+    async def _noop_sleep(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(p.asyncio, "sleep", _noop_sleep)
+
+    # 1. Direct classification check: passive toast has single deduplicated `pitem_popup` cue,
+    #    while 3-choice P-item picker classifies as `drink_pick` (`受け取るPアイテム`).
+    toast_info = p.inspect_produce_screen(_run17_w10_passive_toast_view(ts=100.0))
+    assert toast_info.kind == "popup_reward"
+    assert toast_info.cues == ("pitem_popup",)
+
+    picker_view = _run17_w10_pitem_picker_view(ts=1798340740.08)
+    picker_info = p.inspect_produce_screen(picker_view)
+    assert picker_info.kind == "drink_pick"
+    assert picker_info.cues == ("受け取るPアイテム",)
+
+    # 2. Positive: 12 consecutive passive toast polls (> UNKNOWN_HUD_MAX_RETRIES=10) followed by
+    #    the 3-choice P-item picker must NOT stop at step 10 and must select a P-item cleanly.
+    def _seed_w10_campaign(root: Path, run_id: str) -> None:
+        runs_dir = root / "produce" / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        saved = p.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            known_plan="センス",
+            specialty="好調",
+            family="parameter_buff",
+            dry_run=False,
+            status="stopped",
+            week=10,
+            stamina=36,
+            max_stamina=45,
+            p_points=0,
+            stats={"vo": 453, "da": 555, "vi": 963},
+            deck=["ステップの基本+", "無自覚チャーム+", "国民的アイドル+"],
+            items=["天性の才能", "素敵なお仕事"],
+            drinks=[],
+            campaign_origin=run_id,
+            terminal_version=0,
+            started_at=1798340290.8,
+            updated_at=1798340715.0,
+        )
+        (runs_dir / f"{run_id}.json").write_text(
+            json.dumps(saved.to_dict(), ensure_ascii=False), encoding="utf-8"
+        )
+
+    toast_count = p.UNKNOWN_HUD_MAX_RETRIES + 2
+    assert toast_count < p.IN_PRODUCE_TRANSITION_MAX_RETRIES
+    ok_root = tmp_path / "toast_then_picker"
+    ok_id = "20261227-025810-syn-w10-ok"
+    _seed_w10_campaign(ok_root, ok_id)
+    frames = [
+        *(_run17_w10_passive_toast_view(ts=1798340716.0 + i) for i in range(toast_count)),
+        picker_view,
+    ]
+    r_ok = FakeProduceRun(
+        frames,
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": ok_id,
+            "dry_run": "0",
+            "deals": "1",
+            "max_steps": str(toast_count + 1),
+        },
+        data_dir=ok_root,
+    )
+    out_ok = asyncio.run(p.produce_play(r_ok))
+    assert f"reached max_steps={toast_count + 1}" in out_ok
+    assert len(r_ok.taps) == 1
+    assert r_ok.taps[0][0] in ("はつぼしメダル(橙)", "ガラスはつみ（橙)", "はつぼし記章")
+    guard_chk = p.ProduceGuard().check_tap(picker_view, r_ok.taps[0][0], "select detected P-item")
+    assert guard_chk["decision"] == "allow"
+
+    # 3. Fail-closed negative: exceeding IN_PRODUCE_TRANSITION_MAX_RETRIES (24) consecutive passive
+    #    toast polls must still stop safely with zero taps.
+    cap = p.IN_PRODUCE_TRANSITION_MAX_RETRIES
+    stop_root = tmp_path / "toast_stuck_cap"
+    stop_id = "20261227-025810-syn-w10-stop"
+    _seed_w10_campaign(stop_root, stop_id)
+    r_stop = FakeProduceRun(
+        [_run17_w10_passive_toast_view(ts=1798340716.0 + i) for i in range(cap + 2)],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": stop_id,
+            "dry_run": "0",
+            "deals": "1",
+            "max_steps": str(cap + 2),
+        },
+        data_dir=stop_root,
+    )
+    out_stop = asyncio.run(p.produce_play(r_stop))
+    assert out_stop == f"stopped safely: screen=popup_reward had no planned tap {cap} times"
+    assert r_stop.taps == []
+
