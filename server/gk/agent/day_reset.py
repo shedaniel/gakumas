@@ -74,6 +74,48 @@ def _is_title_button(e) -> bool:
     )
 
 
+_DATA_UPDATE_REDIRECT_CUES = (
+    "データ更新",
+    "デタ更新",
+    "データが更新",
+    "新しいデータ",
+    "シーズンが切り替",
+    "タイトルへ戻ります",
+    "タイトルに戻ります",
+    "タイトルへ戻します",
+    "タイトルに戻します",
+)
+
+
+def is_data_update_redirect(v) -> bool:
+    """Return True for a guarded data-update / season-reset return-to-title modal (`× タイトルへ`)."""
+    ordered = [norm(e.text) for e in v.elements if norm(e.text)]
+    if not ordered:
+        return False
+    joined = " ".join(ordered)
+    compact = "".join(ordered)
+    compact_upper = compact.upper()
+    compact_he = compact.replace("ヘ", "へ")
+    if any(w in compact_upper for w in _RETURN_TO_TITLE_BLOCKED):
+        return False
+    if "別の端末" in compact or _COMM_ERROR_HEADER_RE.search(joined):
+        return False
+    if not any(tok in compact_he for tok in _DATA_UPDATE_REDIRECT_CUES):
+        return False
+    buttons = v.all("button")
+    hits = [e for e in buttons if _is_title_button(e)]
+    if len(hits) != 1:
+        return False
+    if any(e.state == "primary" for e in buttons):
+        return False
+    if any(norm(e.text) in ("キャンセル", "いいえ") for e in buttons):
+        return False
+    from gk.agent import produce_guard
+    if produce_guard.classify_danger(v).dangerous:
+        return False
+    return True
+
+
 def is_session_auth_error(v) -> bool:
     """Return True for a guarded session-expiry 通信エラー (`認証エラー` / `エラーコード: 1003`) modal."""
     ordered = [norm(e.text) for e in v.elements if norm(e.text)]
@@ -106,7 +148,7 @@ def interruption(v):
     if "日付変更" in labels and any(t.rstrip("。") == "日付が変わりました" for t in labels):
         hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
-    if is_session_auth_error(v):
+    if is_session_auth_error(v) or is_data_update_redirect(v):
         hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     joined=" ".join(ordered)
@@ -132,6 +174,11 @@ def interruption(v):
         hits=[e for e in v.all("button") if _is_title_button(e)]
         return hits[0] if len(hits)==1 else None
     return None
+
+
+def is_return_to_title_dialog(v) -> bool:
+    """Return True for any guarded return-to-title interruption modal."""
+    return interruption(v) is not None
 
 
 def midrun_evidence(root,st,source):
@@ -342,6 +389,71 @@ def _wednesday_login_anchor(v):
     return headers[0] if len(headers) == 1 else None
 
 
+_TITLE_SKIP_TOKENS = (
+    "プロデューサーID",
+    "タップで表示",
+    "データ連携",
+    "データ引き継ぎ",
+    "メニュー",
+    "メニュ",
+    "キャッシュ",
+    "VER.",
+    "UID",
+    "BANDAI",
+    "NAMCO",
+    "CRIWARE",
+    "QUALIARTS",
+    "ENTERTAINMENT",
+    "©",
+)
+_TITLE_WAIT_TOKENS = (
+    "LOADING",
+    "CONNECTING",
+    "ダウンロード",
+    "セットアップ",
+    "通信中",
+    "エラー",
+    "メンテナンス",
+    "不具合",
+)
+
+
+def _title_start_target(v):
+    """Return the safe tap target on the Title Screen (`TAP TO START` or centered title logo), or None."""
+    if v.dialog or not is_title(v):
+        return None
+    choices = [
+        e for e in v.elements
+        if norm(e.text).upper().strip("+◇✦◆・⋆*/") in ("タップしてスタート", "TAPTOSTART", "タップでスタート")
+    ]
+    if len(choices) == 1:
+        return choices[0]
+    if v.all("button"):
+        return None
+    compact_upper = "".join(norm(e.text).upper() for e in v.elements if norm(e.text))
+    if any(w in compact_upper for w in _RETURN_TO_TITLE_BLOCKED):
+        return None
+    if any(w in compact_upper for w in _TITLE_WAIT_TOKENS):
+        return None
+    from gk.agent import produce_guard
+    if produce_guard.classify_danger(v).dangerous:
+        return None
+    candidates = [
+        e for e in v.elements
+        if e.kind == "text"
+        and norm(e.text)
+        and 0.20 < e.centre[1] < 0.85
+        and 0.15 < e.centre[0] < 0.85
+        and not any(tok in norm(e.text).upper() for tok in _TITLE_SKIP_TOKENS)
+    ]
+    if not candidates:
+        return None
+    idolmaster = [e for e in candidates if "IDOLM@STER" in norm(e.text).upper()]
+    if len(idolmaster) == 1:
+        return idolmaster[0]
+    return max(candidates, key=lambda e: e.box[2] * e.box[3])
+
+
 def step(v):
     if (target:=interruption(v)):
         return "reset", target
@@ -365,11 +477,8 @@ def step(v):
         return "login", campaign_anchor
     if (wed_anchor := _wednesday_login_anchor(v)) is not None:
         return "login", wed_anchor
-    if not v.dialog:
-        choices=[e for e in v.elements if norm(e.text).upper().strip("+◇✦◆・⋆*/") in
-                 ("タップしてスタート","TAPTOSTART","タップでスタート")]
-        if len(choices)==1 and is_title(v):
-            return "title",choices[0]
+    if (title_target := _title_start_target(v)) is not None:
+        return "title", title_target
     if not any(w in t for t in labels for w in _POPUP_BLOCKED):
         if not v.dialog:
             nexts=[
@@ -506,7 +615,11 @@ async def recover(r,root,st,guard,source,view):
     info = None
     mark = None
     if home_only:
-        if not (interruption(view) or ((ev0 := step(view)) is not None and ev0[0] in ("login", "data_download"))):
+        if not (
+            interruption(view)
+            or (not view.dialog and is_title(view))
+            or ((ev0 := step(view)) is not None and ev0[0] in ("login", "data_download", "title"))
+        ):
             raise ValueError("expected exact return-to-title interruption")
     else:
         if not source or Path(source).name!=source:

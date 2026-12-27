@@ -2466,3 +2466,169 @@ def test_stylized_campaign_login_bonus_wave57g_positive_and_fail_closed(tmp_path
     got_parked = asyncio.run(reset.recover(run_parked, tmp_path, st_parked, guard, source, parked))
     assert got_parked is reopen_v2
     assert [t[0] for t in run_parked.taps] == ["ロブインポケス"]
+
+
+def test_dec27_data_update_redirect_and_parked_title_recovery(tmp_path, monkeypatch):
+    """Wave 58C: `データ更新` / season-reset `× タイトルヘ` modals and parked Title Screens where
+    OCR omits `TAP TO START` (`/tmp/dec27_contest_scene.json`) are recognized via anchor-derived
+    elements with `ProduceGuard.check_tap == 'allow'`, recover cleanly via `day_reset.recover()`
+    and `Run.home()`, and strictly fail closed on maintenance/spend/dialog screens."""
+    import asyncio
+    from types import SimpleNamespace
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    def _dec27_title(ts: float = 1798330781.777629) -> View:
+        """Exact OCR elements from `/tmp/dec27_contest_scene.json` (no `TAP TO START` read)."""
+        return View(
+            [
+                El("icon", (0.8389, 0.8948, 0.1074, 0.0823), "メ二ュ"),
+                El("text", (0.0389, 0.0219, 0.1389, 0.0208), "Ver.3.7.1"),
+                El("text", (0.8167, 0.0281, 0.1241, 0.0219), "BANDAI"),
+                El("text", (0.037, 0.0479, 0.4222, 0.024), "プロデューサーID:タップで表示"),
+                El("text", (0.6741, 0.0521, 0.0907, 0.0208), "CRIWARE"),
+                El("text", (0.8185, 0.0427, 0.1241, 0.0208), "NAMCO"),
+                El("text", (0.0407, 0.0792, 0.1778, 0.0323), "データ連携"),
+                El("text", (0.0574, 0.4562, 0.8148, 0.1167), "学国学化ルマスタ"),
+                El("text", (0.3574, 0.5552, 0.2907, 0.0167), "THE IDOLM@STER"),
+                El("text", (0.0444, 0.9417, 0.7259, 0.0167), 'THE IDOLM@STER"& ©Bandai Namco Entertainment Inc.'),
+                El("text", (0.0426, 0.9646, 0.3574, 0.0177), "Developed by QualiArts Inc."),
+                El("icon", (0.863, 0.9062, 0.0704, 0.0396), "menu"),
+            ],
+            ts=ts,
+        )
+
+    guard = produce.ProduceGuard()
+    title_v = _dec27_title()
+    assert reset.is_title(title_v) is True
+    assert reset.can_resume_entry(tmp_path, "dummy-source", title_v) is True
+    ev = reset.step(title_v)
+    assert ev is not None and ev[0] == "title"
+    assert ev[1].text == "THE IDOLM@STER"
+    assert 0.35 < ev[1].centre[0] < 0.65 and 0.40 < ev[1].centre[1] < 0.70
+    assert guard.classify(title_v).dangerous is False
+    assert guard.check_tap(title_v, ev[1].text, "return from interruption to Home")["decision"] == "allow"
+
+    # Positive: `データ更新` / season-reset `× タイトルヘ` modals recognized by `is_return_to_title_dialog`.
+    for hdr, body, btn_text in (
+        ("データ更新", "データが更新されました。タイトルへ戻ります。", "× タイトルヘ"),
+        ("デタ更新", "新しいデータがあります。タイトルへ戻ります。", "× タイトルへ"),
+        ("確認", "シーズンが切り替わりました。タイトルに戻ります。", "タイトルヘ"),
+    ):
+        modal = View(
+            [
+                El("dialog", (0.04, 0.70, 0.92, 0.22), hdr),
+                El("text", (0.08, 0.78, 0.80, 0.04), body),
+                El("button", (0.32, 0.875, 0.36, 0.06), btn_text, "secondary"),
+            ],
+            ts=2.0,
+        )
+        assert reset.is_data_update_redirect(modal) is True
+        assert reset.is_return_to_title_dialog(modal) is True
+        m_ev = reset.step(modal)
+        assert m_ev is not None and m_ev[0] == "reset" and m_ev[1].text == btn_text
+        assert guard.check_tap(modal, btn_text, "return from interruption to Home")["decision"] == "allow"
+
+    # Negative fail-closed: maintenance, spend/jewel/gacha/delete, other-device login, or extra primary/cancel.
+    for bad_text in (
+        "メンテナンス中です。タイトルへ戻ります。",
+        "ジュエルを消費してデータ更新します。タイトルへ戻ります。",
+        "購入確認 データ更新 タイトルへ戻ります。",
+        "別の端末でログインされました。タイトルへ戻ります。",
+    ):
+        bad_modal = View(
+            [
+                El("dialog", (0.04, 0.70, 0.92, 0.22), "データ更新"),
+                El("text", (0.08, 0.78, 0.80, 0.04), bad_text),
+                El("button", (0.32, 0.875, 0.36, 0.06), "× タイトルヘ", "secondary"),
+            ],
+            ts=3.0,
+        )
+        assert reset.is_data_update_redirect(bad_modal) is False
+        assert reset.is_return_to_title_dialog(bad_modal) is False
+        assert reset.interruption(bad_modal) is None
+
+    # Negative fail-closed on Title Screen fallback: open dialog, button, maintenance, loading, or spend cue.
+    title_with_dialog = View([El("dialog", (0.05, 0.30, 0.90, 0.40), "お知らせ"), *title_v.elements], ts=4.0)
+    assert reset.step(title_with_dialog) is None
+    title_with_btn = View([*title_v.elements, El("button", (0.30, 0.70, 0.40, 0.06), "購入", "primary")], ts=4.5)
+    assert reset.step(title_with_btn) is None
+    title_maint = View([*title_v.elements, El("text", (0.20, 0.30, 0.60, 0.04), "メンテナンス中")], ts=5.0)
+    assert reset.step(title_maint) is None
+    title_downloading = View([*title_v.elements, El("text", (0.20, 0.80, 0.60, 0.04), "データダウンロード中")], ts=5.5)
+    assert reset.step(title_downloading) is None
+
+    # End-to-end `Run.home()` starting directly on parked `/tmp/dec27_contest_scene.json` -> `データダウンロード`
+    # -> Home recovers cleanly through `day_reset.recover()`.
+    dl_prompt = View(
+        [
+            El("button", (0.037, 0.6667, 0.7667, 0.049), "データダウンロード", "dim"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "決定", "primary"),
+            El("text", (0.0833, 0.7406, 0.6056, 0.0271), "ゲームデータのダウンロードを行います"),
+            El("text", (0.387, 0.7937, 0.2278, 0.0354), "42.5MB"),
+        ],
+        ts=1798330790.0,
+    )
+    home_view = View(
+        [
+            El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+            El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+        ],
+        ts=1798330800.0,
+    )
+
+    class _HomeRun:
+        home = actions.Run.home
+        close_dialog = actions.Run.close_dialog
+
+        def __init__(self, views):
+            self.views = list(views)
+            self.taps = []
+            self.steps = []
+            self.tapped_at = 0.0
+
+        async def scene(self, want=lambda v: True, what="the screen", timeout=12.0):
+            while self.views:
+                cand = self.views.pop(0)
+                if want(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, why, point=None):
+            self.taps.append((el.text, why, el.centre))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+        async def round_close(self):
+            return False
+
+    run = _HomeRun(
+        [
+            _dec27_title(10.0),
+            _dec27_title(11.0),
+            dl_prompt,
+            View(list(dl_prompt.elements), ts=dl_prompt.ts + 1.0),
+            home_view,
+        ]
+    )
+    got = asyncio.run(run.home())
+    assert got is home_view
+    assert [t[0] for t in run.taps] == ["THE IDOLM@STER", "決定"]
+
+    # Direct `day_reset.recover(..., source=None, view=_dec27_title)` also succeeds.
+    run_direct = _HomeRun([_dec27_title(11.0), home_view])
+    got_direct = asyncio.run(
+        reset.recover(run_direct, None, SimpleNamespace(dry_run=False), guard, None, _dec27_title(10.0))
+    )
+    assert got_direct is home_view
+    assert [t[0] for t in run_direct.taps] == ["THE IDOLM@STER"]

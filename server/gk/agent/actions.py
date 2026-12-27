@@ -925,6 +925,10 @@ class Run:
             or v.find("データ更新", interrupt_kinds)
             or v.find("デタ更新", interrupt_kinds)
         ):
+            if produce_guard.classify_danger(v).dangerous or any(
+                "メンテナンス" in norm(e.text) for e in v.elements if e.text
+            ):
+                raise Failed(f"refusing to dismiss dangerous dialog 「{d.text if d else v.name}」")
             if title:
                 # 通信エラー: a login on another device (the user playing elsewhere) or an expired token.
                 # データ更新: a server data push requiring a return to the title screen.
@@ -1004,7 +1008,11 @@ class Run:
                 steps += 1
                 await self.tap(skip_confirm, f"confirm skip on {v.name}")
                 continue
-            if day_reset.interruption(v) is not None or day_reset.is_data_download_prompt(v):
+            if (
+                day_reset.is_return_to_title_dialog(v)
+                or day_reset.is_data_download_prompt(v)
+                or (not v.dialog and day_reset.is_title(v))
+            ):
                 guard = produce_guard.ProduceGuard()
                 if guard.classify(v).dangerous:
                     raise Failed(f"refusing to recover dangerous interruption on {v.name}")

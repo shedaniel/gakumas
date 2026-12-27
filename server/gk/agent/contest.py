@@ -136,9 +136,18 @@ def has_contest_overlay(v: View) -> bool:
     )
 
 
+def _is_title_redirect(v: View) -> bool:
+    """Whether `v` is a guarded return-to-title interruption, Title Screen, or data-download prompt."""
+    return (
+        day_reset.is_return_to_title_dialog(v)
+        or (not v.dialog and day_reset.is_title(v))
+        or day_reset.is_data_download_prompt(v)
+    )
+
+
 def _on_contest_overlay(v: View) -> bool:
     """Whether `v` is a season-ranking / transition overlay already on the Contest screen."""
-    if day_reset.interruption(v) is not None:
+    if _is_title_redirect(v):
         return False
     if season_ranking_banner(v):
         return True
@@ -226,8 +235,13 @@ def attempts(v: View) -> int | None:
 
 
 async def _dismiss_contest_overlay(r: Run, v: View) -> bool:
+    from gk.agent import produce_guard
     from gk.agent.actions import Failed
 
+    if produce_guard.classify_danger(v).dangerous or any(
+        "メンテナンス" in norm(e.text) for e in v.elements if e.text
+    ):
+        raise Failed(f"refusing to dismiss dangerous contest overlay ({v.name})")
     if v.dialog:
         try:
             if await r.close_dialog(v):
@@ -269,11 +283,11 @@ async def _wait_contest_screen(r: Run, first: View | None = None, timeout: float
             if left <= 0:
                 raise Failed(f"waited {timeout:.0f} s for the contest screen")
             v = await r.scene(
-                lambda s: _contest_ready(s) or has_contest_overlay(s) or day_reset.interruption(s) is not None,
+                lambda s: _contest_ready(s) or has_contest_overlay(s) or _is_title_redirect(s),
                 "the contest screen",
                 timeout=left,
             )
-        if day_reset.interruption(v) is not None:
+        if _is_title_redirect(v):
             raise _ReturnToTitleInterrupt(v.name)
         if _contest_ready(v):
             return v
@@ -319,13 +333,13 @@ async def open_contest(r: Run) -> View:
                 raise Failed("no コンテスト tab on home")
             await r.tap(tab, "open the コンテスト tab")
             v = await r.scene(
-                lambda v: day_reset.interruption(v) is not None or any(
+                lambda v: _is_title_redirect(v) or any(
                     norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8
                     for e in v.elements
                 ),
                 "the コンテスト tab",
             )
-            if day_reset.interruption(v) is not None:
+            if _is_title_redirect(v):
                 raise _ReturnToTitleInterrupt(v.name)
             button = next(e for e in v.elements if norm(e.text) == norm("コンテスト") and 0.6 < e.centre[1] < 0.8)
             await r.tap(button, "open the contest")

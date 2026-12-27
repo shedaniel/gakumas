@@ -517,3 +517,207 @@ def test_open_contest_recovers_from_session_auth_error_1003_and_reenters():
     assert out2 is ready_v
     assert r2.home_calls == 2
     assert [t[0] for t in r2.taps] == ["コンテスト", "コンテスト", "コンテスト", "コンテスト"]
+
+
+def _dec27_title_view(ts: float = 1798330781.777629) -> View:
+    """Exact OCR elements from `/tmp/dec27_contest_scene.json` (Title Screen without `TAP TO START`)."""
+    return View(
+        [
+            El("icon", (0.8389, 0.8948, 0.1074, 0.0823), "メ二ュ"),
+            El("text", (0.0389, 0.0219, 0.1389, 0.0208), "Ver.3.7.1"),
+            El("text", (0.8167, 0.0281, 0.1241, 0.0219), "BANDAI"),
+            El("text", (0.037, 0.0479, 0.4222, 0.024), "プロデューサーID:タップで表示"),
+            El("text", (0.6741, 0.0521, 0.0907, 0.0208), "CRIWARE"),
+            El("text", (0.8185, 0.0427, 0.1241, 0.0208), "NAMCO"),
+            El("text", (0.0407, 0.0792, 0.1778, 0.0323), "データ連携"),
+            El("text", (0.0574, 0.4562, 0.8148, 0.1167), "学国学化ルマスタ"),
+            El("text", (0.3574, 0.5552, 0.2907, 0.0167), "THE IDOLM@STER"),
+            El("text", (0.0444, 0.9417, 0.7259, 0.0167), 'THE IDOLM@STER"& ©Bandai Namco Entertainment Inc.'),
+            El("text", (0.0426, 0.9646, 0.3574, 0.0177), "Developed by QualiArts Inc."),
+            El("icon", (0.863, 0.9062, 0.0704, 0.0396), "menu"),
+        ],
+        ts=ts,
+    )
+
+
+def _home_with_contest_tab(ts: float = 20.0) -> View:
+    return View(
+        [
+            El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+            El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース", "secondary"),
+            El("button", (0.50, 0.90, 0.15, 0.06), "コンテスト", "secondary"),
+        ],
+        ts=ts,
+    )
+
+
+class _RealHomeRun:
+    """Test harness wiring real `actions.Run.home` + `actions.Run.close_dialog` + `day_reset.recover`."""
+
+    def __init__(self, scenes: list[View]):
+        from gk.agent import actions
+
+        self.scenes = list(scenes)
+        self.taps: list[tuple[str, tuple[float, float], str]] = []
+        self.steps: list[tuple[str, str]] = []
+        self.tapped_at = 0.0
+        self._home_impl = actions.Run.home
+        self._close_dialog_impl = actions.Run.close_dialog
+
+    async def home(self) -> View:
+        return await self._home_impl(self)
+
+    async def close_dialog(self, v: View) -> bool:
+        return await self._close_dialog_impl(self, v)
+
+    async def scene(self, want=lambda v: True, what: str = "the screen", timeout: float = 12.0) -> View:
+        while self.scenes:
+            v = self.scenes.pop(0)
+            if want(v):
+                return v
+        raise Failed(f"waited {timeout:.0f} s for {what}, ran out of scenes")
+
+    async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+        self.taps.append((el.text, point or el.centre, why))
+        self.tapped_at += 1.0
+
+    async def step(self, msg: str, kind: str = "info") -> None:
+        self.steps.append((msg, kind))
+
+    async def round_close(self) -> bool:
+        return False
+
+
+def test_open_contest_recovers_from_data_update_title_redirect_and_reenters(monkeypatch):
+    """Wave 58C: tapping `コンテスト` -> `データ更新` `× タイトルヘ` -> Title Screen -> optional
+    `データダウンロード` -> Home -> re-entering `コンテスト` succeeds cleanly without timing out."""
+    from gk.agent import actions, day_reset
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(day_reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(day_reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    home_1 = _home_with_contest_tab(ts=1.0)
+    tab_1 = View([El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト")], ts=2.0)
+    data_update_modal = View(
+        [
+            El("dialog", (0.04, 0.70, 0.92, 0.22), "データ更新"),
+            El("text", (0.08, 0.78, 0.80, 0.04), "データが更新されました。タイトルへ戻ります。"),
+            El("button", (0.32, 0.875, 0.36, 0.06), "× タイトルヘ", "secondary"),
+        ],
+        ts=3.0,
+    )
+    data_update_verify = View(list(data_update_modal.elements), ts=4.0)
+    title_1 = _dec27_title_view(ts=8.0)
+    title_2 = _dec27_title_view(ts=9.0)
+    home_2 = _home_with_contest_tab(ts=15.0)
+    tab_2 = View([El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト")], ts=16.0)
+    ready_v = _contest_ready_view(ts=17.0)
+
+    r = _RealHomeRun(
+        [
+            home_1,  # open_contest initial scene
+            home_1,  # attempt 0 r.home()
+            tab_1,  # after tapping コンテスト tab
+            data_update_modal,  # _wait_contest_screen catches _ReturnToTitleInterrupt
+            data_update_modal,  # attempt 1 r.home() -> day_reset.recover()
+            data_update_verify,  # day_reset.recover() fresh verify of × タイトルヘ
+            title_1,  # Title Screen
+            title_2,  # fresh verify of Title Screen
+            home_2,  # settled Home
+            tab_2,  # re-enter コンテスト tab
+            ready_v,  # Contest lobby ready
+        ]
+    )
+    out = asyncio.run(contest.open_contest(r))
+    assert out is ready_v
+    assert [t[0] for t in r.taps] == [
+        "コンテスト",
+        "コンテスト",
+        "× タイトルヘ",
+        "THE IDOLM@STER",
+        "コンテスト",
+        "コンテスト",
+    ]
+
+
+def test_open_contest_recovers_when_started_parked_on_dec27_title_screen(monkeypatch):
+    """Wave 58C: starting `contest` while already parked on `/tmp/dec27_contest_scene.json`
+    recovers via `Run.home()` -> `day_reset.recover()` -> Home -> Contest lobby."""
+    from gk.agent import actions, day_reset
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(day_reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(day_reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    title_0 = _dec27_title_view(ts=1.0)
+    title_1 = _dec27_title_view(ts=2.0)
+    title_2 = _dec27_title_view(ts=3.0)
+    home_v = _home_with_contest_tab(ts=10.0)
+    tab_v = View([El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト")], ts=11.0)
+    ready_v = _contest_ready_view(ts=12.0)
+
+    r = _RealHomeRun([title_0, title_1, title_2, home_v, tab_v, ready_v])
+    out = asyncio.run(contest.open_contest(r))
+    assert out is ready_v
+    assert [t[0] for t in r.taps] == ["THE IDOLM@STER", "コンテスト", "コンテスト"]
+
+
+def test_contest_recovery_fails_closed_on_dangerous_and_maintenance_dialogs(monkeypatch):
+    """Wave 58C: dangerous spend/jewel and maintenance dialogs during Contest entry or recovery
+    fail closed with zero taps on the dangerous/maintenance modal."""
+    from gk.agent import actions, day_reset
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(day_reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(day_reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    home_v = _home_with_contest_tab(ts=1.0)
+    tab_v = View([El("button", (0.25, 0.68, 0.50, 0.08), "コンテスト")], ts=2.0)
+
+    # 1. Maintenance modal with `× タイトルヘ` inside `_wait_contest_screen` must fail closed (zero taps on it).
+    maint_modal = View(
+        [
+            El("dialog", (0.04, 0.70, 0.92, 0.22), "メンテナンス"),
+            El("text", (0.08, 0.78, 0.80, 0.04), "メンテナンス中です。タイトルへ戻ります。"),
+            El("button", (0.32, 0.875, 0.36, 0.06), "× タイトルヘ", "secondary"),
+        ],
+        ts=3.0,
+    )
+    r_maint = _RealHomeRun([home_v, home_v, tab_v, maint_modal])
+    with pytest.raises(Failed, match="dangerous contest overlay"):
+        asyncio.run(contest.open_contest(r_maint))
+    assert [t[0] for t in r_maint.taps] == ["コンテスト", "コンテスト"]
+
+    # 2. Jewel-spend modal appearing during `day_reset.recover()` after Title Screen fails closed (zero taps on spend).
+    spend_modal = View(
+        [
+            El("dialog", (0.05, 0.20, 0.90, 0.60), "ガシャ購入確認"),
+            El("text", (0.15, 0.35, 0.70, 0.05), "有償ジュエルを消費して10回引く"),
+            El("button", (0.55, 0.72, 0.30, 0.06), "購入する", "primary"),
+        ],
+        ts=10.0,
+    )
+    r_spend = _RealHomeRun(
+        [
+            _dec27_title_view(ts=1.0),
+            _dec27_title_view(ts=2.0),
+            _dec27_title_view(ts=3.0),
+            spend_modal,
+            View(list(spend_modal.elements), ts=11.0),
+            View(list(spend_modal.elements), ts=12.0),
+        ]
+    )
+    with pytest.raises(Failed, match="unsafe transition"):
+        asyncio.run(contest.open_contest(r_spend))
+    assert [t[0] for t in r_spend.taps] == ["THE IDOLM@STER"]
