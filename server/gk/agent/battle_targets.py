@@ -1,6 +1,8 @@
 """Locate live battle controls, returning no target on an ambiguous or changed screen."""
 from __future__ import annotations
 
+import re
+
 import cv2
 import numpy as np
 
@@ -150,6 +152,200 @@ def choice_button(view: View, index: int, count: int) -> El | None:
     if len(choices) != count or any(abs(e.centre[1]-choices[0].centre[1]) > e.box[3]/3 for e in choices):
         return None
     return choices[index] if choices[index].state not in ("disabled", "dim") else None
+
+
+_PILE_ZONE_HEADER_RE = re.compile(r"^[+＋]?(?:山札|捨札)(?:\(\d+\))?$")
+
+
+def _pile_picker_confirm(view: View) -> El | None:
+    """Return the unique `決定` button on a battle pile-picker modal, or None."""
+    buttons = [e for e in view.all("button") if norm(e.text) == "決定"]
+    return buttons[0] if len(buttons) == 1 else None
+
+
+def _is_pile_zone_header(text: str) -> bool:
+    return bool(_PILE_ZONE_HEADER_RE.fullmatch(norm(text)))
+
+
+def _is_card_tile(el: El) -> bool:
+    if el.kind != "tile" or el.state in ("disabled", "dim"):
+        return False
+    if el.tile_class:
+        return el.tile_class == "card"
+    if isinstance(el.ref, dict) and el.ref.get("kind"):
+        return el.ref.get("kind") == "card"
+    return bool(el.text)
+
+
+def _row_major_tiles(tiles: list[El]) -> list[El]:
+    rows: list[list[El]] = []
+    for t in sorted(tiles, key=lambda e: (e.centre[1], e.centre[0])):
+        if not rows or t.centre[1] - rows[-1][0].centre[1] > max(t.box[3] / 2, 1e-4):
+            rows.append([])
+        rows[-1].append(t)
+    return [t for row in rows for t in sorted(row, key=lambda e: e.centre[0])]
+
+
+def pile_picker_modal(view: View) -> tuple[El, list[El]] | None:
+    """Locate the `決定` button and selectable card tiles of a battle pile-selection modal."""
+    if view.dialog or view.find("SKIP", ("button",)):
+        return None
+    confirm = _pile_picker_confirm(view)
+    if confirm is None:
+        return None
+    zone_headers = [e for e in view.elements if e.centre[1] < confirm.box[1] and _is_pile_zone_header(e.text)]
+    prompts = [e for e in view.elements if e.centre[1] < confirm.box[1] and "選択" in norm(e.text)]
+    if not zone_headers and not prompts:
+        return None
+    top_y = min(h.box[1] for h in zone_headers) if zone_headers else max(p.centre[1] for p in prompts)
+    tiles = [e for e in view.all("tile") if _is_card_tile(e) and top_y < e.centre[1] < confirm.box[1]]
+    if not tiles:
+        return None
+    return confirm, _row_major_tiles(tiles)
+
+
+def _ref_mods_mismatch(el: El, target_mods: tuple[int, ...]) -> bool:
+    """Reject a tile or preview whose explicit ref metadata contradicts `target_mods`."""
+    if not isinstance(el.ref, dict):
+        return False
+    for key in ("custom_levels", "mods"):
+        raw = el.ref.get(key)
+        if isinstance(raw, (list, tuple)) and tuple(raw) != tuple(target_mods):
+            return True
+    if "custom" in el.ref and isinstance(el.ref["custom"], bool):
+        if any(target_mods) and not el.ref["custom"]:
+            return True
+    return False
+
+
+def _known_card_keys() -> set[str]:
+    """Canonical keys of all known cards from masterdata."""
+    from gk.exam import resolve, sim
+
+    return {resolve.card_key(n) for n in sim.load_cards()}
+
+
+def _tile_nearby_card_labels(
+    view: View,
+    tile: El,
+    bottom_y: float,
+    known: set[str] | None = None,
+) -> list[str]:
+    """Canonical card names from OCR text elements directly attached to `tile`."""
+    from gk.exam import resolve
+
+    known_keys = _known_card_keys() if known is None else known
+    out: list[str] = []
+    for e in view.elements:
+        if e.kind != "text" or not e.text:
+            continue
+        if _is_pile_zone_header(e.text) or "選択" in norm(e.text):
+            continue
+        if not (tile.y0 - 0.25 * tile.h <= e.centre[1] <= min(bottom_y, tile.y1 + 0.60 * tile.h)):
+            continue
+        if not (tile.x0 <= e.centre[0] <= tile.x1):
+            continue
+        key = resolve.card_key(e.text)
+        if key and key in known_keys:
+            out.append(key)
+    return out
+
+
+def pile_picker_candidates(
+    view: View,
+    target_name: str,
+    *,
+    target_mods: tuple[int, ...] = (0, 0, 0, 0),
+) -> list[tuple[El, bool]]:
+    """Return `(tile, label_exact)` candidates matching `target_name` in reading order.
+
+    `label_exact=True` means an OCR label directly attached to the tile confirmed the exact
+    canonical name including `+` upgrade parity. Art-only tile matches carry `label_exact=False`
+    and MUST be verified via the post-tap preview before confirming `決定`.
+    """
+    from gk.exam import resolve
+
+    modal = pile_picker_modal(view)
+    if modal is None:
+        return []
+    confirm, tiles = modal
+    target_canon = resolve.card_key(target_name)
+    if not target_canon:
+        return []
+    target_base = target_canon.removesuffix("+")
+    want_plus = target_canon.endswith("+")
+    known = _known_card_keys()
+    exact_hits: list[tuple[El, bool]] = []
+    art_hits: list[tuple[El, bool]] = []
+    for tile in tiles:
+        if _ref_mods_mismatch(tile, target_mods):
+            continue
+        labels = _tile_nearby_card_labels(view, tile, confirm.box[1], known=known)
+        if labels:
+            if all(lbl == target_canon for lbl in labels):
+                exact_hits.append((tile, True))
+            continue
+        tile_canon = resolve.card_key(tile.text) if tile.text else ""
+        if not tile_canon or tile_canon.removesuffix("+") != target_base:
+            continue
+        if tile_canon.endswith("+") and not want_plus:
+            continue
+        art_hits.append((tile, False))
+    return exact_hits + art_hits
+
+
+def pile_picker_selection_matches(
+    view: View,
+    target_name: str,
+    *,
+    target_mods: tuple[int, ...] = (0, 0, 0, 0),
+    label_exact: bool = False,
+) -> El | None:
+    """Verify the selected card after tapping a pile tile and return the enabled `決定` button."""
+    from gk.exam import resolve
+
+    modal = pile_picker_modal(view)
+    if modal is None:
+        return None
+    confirm, tiles = modal
+    if confirm.state != "primary" or view.find("選択されていません"):
+        return None
+    target_canon = resolve.card_key(target_name)
+    if not target_canon:
+        return None
+    tile_top = min(t.y0 for t in tiles)
+    known = _known_card_keys()
+    preview_cards: list[str] = []
+    for e in view.elements:
+        if e.centre[1] >= tile_top:
+            continue
+        if _ref_mods_mismatch(e, target_mods):
+            return None
+        if e.kind != "text" or not e.text or _is_pile_zone_header(e.text) or "選択" in norm(e.text):
+            continue
+        key = resolve.card_key(e.text)
+        if key and key in known:
+            preview_cards.append(key)
+    if preview_cards:
+        return confirm if set(preview_cards) == {target_canon} else None
+    return confirm if label_exact else None
+
+
+def pile_picker_scroll_anchor(
+    view: View,
+    size: tuple[int, int] | None = None,
+) -> tuple[int, int] | None:
+    """Derive a scroll point inside the detected pile-picker tile grid."""
+    modal = pile_picker_modal(view)
+    dims = size or view.size
+    if modal is None or not dims or dims[0] <= 0 or dims[1] <= 0:
+        return None
+    confirm, tiles = modal
+    cx = (min(t.x0 for t in tiles) + max(t.x1 for t in tiles)) / 2
+    cy = (min(t.y0 for t in tiles) + min(confirm.y0, max(t.y1 for t in tiles))) / 2
+    if not (0 < cx < 1 and 0 < cy < 1):
+        return None
+    return round(cx * dims[0]), round(cy * dims[1])
 
 
 def hand_and_skip(frame: np.ndarray) -> dict[str, tuple[int, int, int, int]]:

@@ -6251,6 +6251,16 @@ def retire_trace_row(m: Mirror, hud: dict, hand: list[tuple[str, float]], st: di
             "sim_before": state, "sim_after": state, **({"misplay": misplay} if misplay else {})}
 
 
+def _comparison_card(s: sim.State, card):
+    """Normalize generated 眠気 metadata so custom-card identity comparisons stay accurate."""
+    if card == sim.SLEEPY and card.name in s.lib:
+        from dataclasses import replace
+        canonical = s.lib[card.name]
+        if replace(card, plan=canonical.plan, rarity=canonical.rarity) == canonical:
+            return canonical
+    return card
+
+
 def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]], proof=None) -> float:
     """Keep the ranked instance aligned with the observed slots. Labels alone cannot separate different mods."""
     from gk.agent.actions import Failed
@@ -6261,16 +6271,7 @@ def _playable_card_x(s: sim.State, a: int, hand: list[tuple[str, float]], proof=
     key = sim.option_key(s, a)
     if any(s.cards[i].name == key[0] and sim.option_key(s, i) != key for i in s.hand):
         raise Failed(f"cannot distinguish modified copies of {key[0]} by label")
-    def comparison_card(card):
-        # Generated 眠気 can lack the catalogue metadata on an older simulator.
-        # Normalize those two blank fields only after every other field agrees.
-        if card == sim.SLEEPY and card.name in s.lib:
-            from dataclasses import replace
-            canonical = s.lib[card.name]
-            if replace(card,plan=canonical.plan,rarity=canonical.rarity)==canonical:
-                return canonical
-        return card
-    if any(s.cards[i].name == key[0] and comparison_card(s.cards[i]) != comparison_card(s.cards[a])
+    if any(s.cards[i].name == key[0] and _comparison_card(s, s.cards[i]) != _comparison_card(s, s.cards[a])
            for i in s.hand):
         for pos, i in enumerate(s.hand):
             if s.cards[i].name != key[0]:
@@ -6286,6 +6287,52 @@ def _pile_drink(drink: sim.Drink) -> bool:
     # A full hand or an empty pile suppresses the simulated prompt. The drink
     # still needs a supported picker before the desktop can safely spend it.
     return any(isinstance(e, Zone) and e.op in ("hand_pick", "hold_pick", "top_pick") for e in drink.effects)
+
+
+def _supported_pile_drink(drink: sim.Drink) -> bool:
+    """True when `drink` has a single live-supported pile-picker effect (`hand_pick` or `hold_pick`)."""
+    picks = [e for e in drink.effects if isinstance(e, Zone) and e.op in ("hand_pick", "hold_pick", "top_pick")]
+    return len(picks) == 1 and picks[0].op in ("hand_pick", "hold_pick") and picks[0].n == 1
+
+
+def _unsupported_pile_drink(drink: sim.Drink) -> bool:
+    return _pile_drink(drink) and not _supported_pile_drink(drink)
+
+
+def _check_pile_drink_target(
+    m: Mirror,
+    slot: int,
+    name: str,
+    forced: tuple,
+) -> tuple[str, tuple[int, ...]] | None:
+    """Validate a pile-drink choice target before spending the drink; fail closed on ambiguity."""
+    from gk.agent.actions import Failed
+
+    drink = m.s.drinks[slot]
+    if not forced and not _pile_drink(drink):
+        return None
+    if (not _supported_pile_drink(drink) or len(forced) != 1
+            or not isinstance(forced[0], tuple) or len(forced[0]) != 2
+            or not isinstance(forced[0][0], str) or not forced[0][0]
+            or not isinstance(forced[0][1], tuple)):
+        raise Failed(f"{name} slot {slot} target {forced!r}: unsupported pile picker target; drink untouched")
+    target_name, target_mods = forced[0]
+    pool = list(m.s.deck) + list(m.s.discard)
+    same_name = [i for i in pool if m.s.cards[i].name == target_name]
+    if not same_name:
+        raise Failed(f"{name} slot {slot} target {forced!r}: target missing from pile; drink untouched")
+    if any(sim.option_key(m.s, i) != (target_name, target_mods) for i in same_name):
+        raise Failed(
+            f"{name} slot {slot} target {forced!r}: cannot distinguish modified copies of "
+            f"{target_name} in pile; drink untouched"
+        )
+    ref_card = _comparison_card(m.s, m.s.cards[same_name[0]])
+    if any(_comparison_card(m.s, m.s.cards[i]) != ref_card for i in same_name[1:]):
+        raise Failed(
+            f"{name} slot {slot} target {forced!r}: cannot distinguish mixed custom copies of "
+            f"{target_name} in pile; drink untouched"
+        )
+    return (target_name, target_mods)
 
 
 def _drink_button(v: View, label: str) -> El | None:
@@ -6362,6 +6409,124 @@ def _is_drink_modal_view(v: View | None) -> bool:
     )
 
 
+def _pile_picker_page_signature(v: View) -> tuple[tuple[str, str], ...]:
+    """Stable signature of the visible pile-picker tiles and texts for scroll-end detection."""
+    modal = battle_targets.pile_picker_modal(v)
+    if modal is None:
+        return ()
+    confirm, tiles = modal
+    tile_top = min(t.y0 for t in tiles)
+    entries = [(t.kind, norm(t.text)) for t in tiles]
+    entries.extend(
+        (e.kind, norm(e.text))
+        for e in v.elements
+        if e.kind == "text" and tile_top <= e.centre[1] < confirm.y0 and e.text
+    )
+    return tuple(entries)
+
+
+def _describe_modal_elements(v: View) -> list[tuple]:
+    return [
+        (e.kind, e.text, e.state, e.tile_class, tuple(round(x, 3) for x in e.box))
+        for e in v.elements
+        if e.kind in ("text", "button", "tile")
+    ]
+
+
+async def _pick_pile_drink_card(
+    r: Run,
+    drink_name: str,
+    pile_target: tuple[str, tuple[int, ...]],
+    *,
+    after_ts: float,
+    guard: ProduceGuard | None = None,
+    max_scrolls: int = 8,
+) -> None:
+    """Locate, verify, select and confirm `pile_target` inside the battle pile-picker modal."""
+    from gk.agent.actions import Failed
+
+    target_name, target_mods = pile_target
+    try:
+        modal = await r._scene(
+            lambda v: v.ts > after_ts and battle_targets.pile_picker_modal(v) is not None,
+            f"{drink_name} pile picker",
+            15.0,
+        )
+    except Failed as exc:
+        log.warning("P-drink %s pile picker modal did not appear: %s", drink_name, exc)
+        raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う ({exc})") from exc
+    if modal.ts <= after_ts or battle_targets.pile_picker_modal(modal) is None:
+        log.warning("P-drink %s unrecognized pile modal: %s", drink_name, _describe_modal_elements(modal))
+        raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う")
+
+    for page in range(max_scrolls + 1):
+        tried: set[tuple[int, int]] = set()
+        candidates = battle_targets.pile_picker_candidates(modal, target_name, target_mods=target_mods)
+        for tile, label_exact in candidates:
+            pos_key = (round(tile.cx * 1000), round(tile.cy * 1000))
+            if pos_key in tried:
+                continue
+            tried.add(pos_key)
+            if guard is not None:
+                guard.check_tap(modal, tile.text or target_name, f"select {target_name} for {drink_name}")
+            await r.tap(tile, f"{drink_name}: select {target_name}")
+            await nap(r, 0.5)
+            selected = await r._scene(lambda v: v.ts > modal.ts, f"{drink_name} pile selection", 10.0)
+            if selected.ts <= modal.ts:
+                raise Failed(f"{drink_name}: stale screen after tapping pile card {target_name}")
+            confirm = battle_targets.pile_picker_selection_matches(
+                selected, target_name, target_mods=target_mods, label_exact=label_exact,
+            )
+            if confirm is not None:
+                if guard is not None:
+                    guard.check_tap(selected, confirm.text, f"confirm {target_name} for {drink_name}")
+                await r.tap(confirm, f"{drink_name}: confirm {target_name}")
+                await nap(r, 0.5)
+                post = await r._scene(
+                    lambda v: v.ts > selected.ts and battle_targets.pile_picker_modal(v) is None,
+                    f"{drink_name} pile picker close",
+                    15.0,
+                )
+                if (post.ts <= selected.ts or post.dialog or _is_drink_modal_view(post)
+                        or battle_targets.pile_picker_modal(post) is not None):
+                    log.warning("P-drink %s unresolved post-confirm view: %s", drink_name, _describe_modal_elements(post))
+                    raise Failed(f"{drink_name}: pile picker did not close after 決定")
+                return
+            log.info(
+                "P-drink %s candidate tile for %s rejected on selection preview; observed=%s",
+                drink_name, target_name, _describe_modal_elements(selected),
+            )
+            if battle_targets.pile_picker_modal(selected) is None:
+                raise Failed(f"{drink_name}: pile picker lost after tapping candidate {target_name}")
+            modal = selected
+
+        if page >= max_scrolls:
+            break
+        anchor = battle_targets.pile_picker_scroll_anchor(modal, size=modal.size or (W, H))
+        if anchor is None or not hasattr(r, "wheel"):
+            break
+        page_sig = _pile_picker_page_signature(modal)
+        prev_frame = await r.frame() if hasattr(r, "frame") else None
+        await r.wheel(*anchor, 6)
+        if hasattr(r, "frame"):
+            await _wait_scroll_frame(r, prev_frame, notches=6, expect_change=True)
+        else:
+            await nap(r, 0.4)
+        next_modal = await r._scene(lambda v: v.ts > modal.ts, f"{drink_name} pile scroll", 10.0)
+        if next_modal.ts <= modal.ts or battle_targets.pile_picker_modal(next_modal) is None:
+            log.warning("P-drink %s pile picker lost during scroll: %s", drink_name, _describe_modal_elements(next_modal))
+            raise Failed(f"{drink_name}: pile picker lost during scroll")
+        if _pile_picker_page_signature(next_modal) == page_sig:
+            break
+        modal = next_modal
+
+    log.warning(
+        "P-drink %s target %r unverified/not found in pile picker; observed=%s",
+        drink_name, pile_target, _describe_modal_elements(modal),
+    )
+    raise Failed(f"{drink_name}: target {pile_target!r} not found or unverified in pile picker")
+
+
 async def use_drink(
     r: Run,
     slot: int,
@@ -6370,13 +6535,22 @@ async def use_drink(
     coord: tuple[int, int],
     guard: ProduceGuard | None = None,
     cur_view: View | None = None,
+    pile_target: tuple[str, tuple[int, ...]] | None = None,
 ) -> bool:
     """Confirm a supported drink only. After 使う, uncertainty must stop the run, never retry the spend."""
     from gk.agent.actions import Failed
 
     drink = sim.load_drinks().get(drink_name)
-    if drink is None or not drink.parsed or _pile_drink(drink):
+    if drink is None or not drink.parsed or _unsupported_pile_drink(drink):
         raise Failed(f"{drink_name}: unsupported P-drink confirmation or pile picker")
+    is_pile = _pile_drink(drink)
+    if is_pile:
+        if (not isinstance(pile_target, tuple) or len(pile_target) != 2
+                or not isinstance(pile_target[0], str) or not pile_target[0]
+                or not isinstance(pile_target[1], tuple)):
+            raise Failed(f"{drink_name}: unsupported P-drink confirmation or missing pile target")
+    elif pile_target is not None:
+        raise Failed(f"{drink_name}: unexpected pile target for non-pile P-drink")
     if guard is not None:
         v0 = cur_view
         if v0 is None:
@@ -6428,6 +6602,9 @@ async def use_drink(
     r.road_drink_state = "unresolved"
     await r.tap(use_btn, f"use P-drink {drink_name}")
     await nap(r, 0.5)
+    if is_pile:
+        await _pick_pile_drink_card(r, drink_name, pile_target, after_ts=confirm_view.ts, guard=guard)
+        return True
     post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 15.0)
     if post.ts <= confirm_view.ts or any("選択" in norm(e.text) for e in post.elements):
         raise Failed(f"{drink_name}: stale screen or unexpected card choice after 使う")
@@ -6464,6 +6641,11 @@ async def reconcile_drink(r, before, trial, names, hud, name):
     from gk.agent.actions import Failed
 
     expected = [name_key(n) for n in trial.remaining_drinks()]
+    picked_to_hand = (
+        len(trial.s.hand) > len(before.s.hand)
+        and any(kind == "hand_pick" for kind, *_ in (trial.s.chosen or ()))
+    )
+    expected_hand = Counter(resolve.card_key(trial.s.cards[i].name) for i in trial.s.hand) if picked_to_hand else None
     for _ in range(3):
         after = await read_hud(r, names)
         if (after.get("skip") and not after.get("select") and after.get("frame") is not None
@@ -6471,7 +6653,13 @@ async def reconcile_drink(r, before, trial, names, hud, name):
             frame = after["frame"]
             icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
             if complete_drink_bar(frame, icons) and [name_key(n) for _, n, _ in icons] == expected:
-                break
+                hand_ok = (
+                    not picked_to_hand
+                    or (not after.get("hand_partial")
+                        and Counter(resolve.card_key(n) for n, _ in (after.get("hand") or ())) == expected_hand)
+                )
+                if hand_ok:
+                    break
         await nap(r, .25)
     else:
         raise Failed(f"{name}: unresolved inventory after 使う")
@@ -6537,9 +6725,9 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     trial = copy.copy(m)
     trial.s, trial.rng = m.s.copy(), copy.copy(m.rng)
     name = trial.play_drink(slot, forced)
-    if forced or trial.s.chosen:
-        raise Failed(f"{name} slot {slot} target {forced!r}: no verified pile picker, "
-                     "card identity or selection confirmation; drink untouched")
+    pile_target = _check_pile_drink_target(m, slot, name, forced)
+    if trial.s.chosen and pile_target is None:
+        raise Failed(f"{name} slot {slot} target {forced!r}: unexpected drink choice without pile target")
 
     def withheld(reason, *, stale=False):
         r.road_drink_state = "refused"
@@ -6630,7 +6818,10 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     if not (0 < x < frame.shape[1] and 0 < y < frame.shape[0]):
         return withheld("slot outside current frame")
     r.road_drink_state = "attempted"
-    if not await use_drink(r, screen_slot, name, coord=(x, y), guard=guard, cur_view=view):
+    use_kwargs = {"coord": (x, y), "guard": guard, "cur_view": view}
+    if pile_target is not None:
+        use_kwargs["pile_target"] = pile_target
+    if not await use_drink(r, screen_slot, name, **use_kwargs):
         return withheld("unverified drink detail or use control")
     r.road_drink_state = "unresolved"
     await reconcile_drink(r, m, trial, names, hud, name)

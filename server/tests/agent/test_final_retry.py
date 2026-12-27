@@ -180,8 +180,7 @@ def test_midterm_identity_and_score_capture():
     assert produce.ProduceState.from_dict(st.to_dict()).midterm_result == st.midterm_result
 
 
-@pytest.mark.parametrize("extra", [{"drinks": ["初星黒酢"]}, {"drinks": ["ほっと緑茶"]},
-                                     {"drinks": ["unrecognized"]}, {"rules": {"partial": ["unread effect"]}},
+@pytest.mark.parametrize("extra", [{"drinks": ["unrecognized"]}, {"rules": {"partial": ["unread effect"]}},
                                      {"deck_read": {"complete": False, "opening": True}}])
 def test_unplayable_opening_setup_blocks_before_spending(tmp_path, monkeypatch, extra):
     def never(*args):
@@ -190,6 +189,13 @@ def test_unplayable_opening_setup_blocks_before_spending(tmp_path, monkeypatch, 
     report, _ = plan(setup(**extra), tmp_path, ranking())
     assert report["planned_tap"] is None
     assert not (tmp_path / "produce/retries").exists()
+
+
+@pytest.mark.parametrize("drink", ["初星黒酢", "ほっと緑茶"])
+def test_supported_pile_drinks_allowed_in_final_retry(tmp_path, monkeypatch, drink):
+    st = setup(drinks=[drink])
+    assert st.retry_context is not None
+    assert st.retry_context["restriction"] is None
 
 
 def test_controller_retries_only_once_and_restores_opening_inventory(tmp_path, monkeypatch):

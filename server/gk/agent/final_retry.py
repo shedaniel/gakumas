@@ -446,7 +446,7 @@ def capture(state, stage, result, started):
     missing = []
     for name in cfg["drinks"]:
         drink = sim.load_drinks().get(resolve.rules_canonical("drink", name) or name)
-        if not drink or not drink.parsed or road._pile_drink(drink):
+        if not drink or not drink.parsed or road._unsupported_pile_drink(drink):
             missing.append(name)
     restriction = None
     if missing:

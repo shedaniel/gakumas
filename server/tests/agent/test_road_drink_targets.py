@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import cv2
 import pytest
 
-from gk.agent import road
+from gk.agent import battle_targets, road
 from gk.agent.actions import Failed
 from gk.agent.scene import El, View
 from gk.config import CONFIG
@@ -51,19 +51,381 @@ def test_drink_keeps_exact_instance_on_same_turn_and_reordered_hand(discard):
 
 
 @pytest.mark.parametrize("name", ["初星黒酢", "ほっと緑茶"])
-def test_ranked_drink_passes_real_search_target_but_stops_before_unseen_picker(name):
+def test_pile_drink_rejects_missing_target_or_mixed_modified_copies_before_spending(name):
     m = mirror("初星水", name)
     a = sim.drink_action(1)
-    stats = search.evaluate(m.s, rng=random.Random(44), max_rollouts=64, workers=1)
-    target, = stats.choices[a]
+    target = sim.option_key(m.s, 3)  # ('目線の基本', (1, 0, 0, 0)) — another unmodified copy sits in deck
+    stats = search.Stats({a: (1.0, 1)})
+    stats.choices[a] = (target,)
     before = road.search_key(m.s), m.rng.getstate()
-    # No scene lookup, slot tap or confirmation is allowed, even for a valid target.
-    with pytest.raises(Failed, match="no verified pile picker") as exc:
+    with pytest.raises(Failed, match="cannot distinguish modified copies") as exc:
         asyncio.run(road.play_ranked_drink(SimpleNamespace(), m, a, stats, {}, [], None))
     assert repr(target) in str(exc.value)
     assert (road.search_key(m.s), m.rng.getstate()) == before
     with pytest.raises(Failed, match="unsupported"):
         asyncio.run(road.use_drink(SimpleNamespace(), 1, name, coord=(0, 0)))
+
+
+def _drink_detail_view(drink_name: str, ts: float) -> View:
+    box = (.2, .1, .5, .05)
+    return View([
+        El("text", box, "Pドリンク詳細"),
+        El("text", (.2, .2, .5, .05), drink_name),
+        El("button", (.3, .8, .4, .06), "使う", state="primary"),
+    ], ts, size=(540, 960))
+
+
+def _pile_modal_view(
+    ts: float,
+    tiles: list[tuple[str, tuple[float, float, float, float], dict | None]],
+    *,
+    labels: list[tuple[str, tuple[float, float, float, float]]] = (),
+    preview: str | None = None,
+    confirm_state: str | None = "dim",
+    placeholder: bool = True,
+) -> View:
+    els: list[El] = [
+        El("text", (.15, .06, .70, .04), "山札か捨札にあるスキルカードを選択"),
+        El("text", (.08, .34, .22, .03), "山札(4)"),
+    ]
+    if placeholder:
+        els.append(El("text", (.20, .18, .60, .04), "スキルカードが選択されていません"))
+    if preview is not None:
+        els.append(El("text", (.20, .14, .50, .04), preview))
+    for text, box, ref in tiles:
+        els.append(El("tile", box, text, tile_class="card", ref=ref or {"kind": "card"}))
+    for text, box in labels:
+        els.append(El("text", box, text))
+    if confirm_state is not None:
+        els.append(El("button", (.55, .86, .35, .06), "決定", state=confirm_state))
+    return View(els, ts, size=(540, 960))
+
+
+@pytest.mark.parametrize("drink_name", ["初星黒酢", "ほっと緑茶"])
+def test_pile_drink_verified_picker_exact_match_and_reconcile(drink_name, monkeypatch):
+    import numpy as np
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    m = road.Mirror(["表情の基本", "祝福", "ラブリーウインク", "ポーズの基本"],
+                    [10.] * 6, 30, road.load_cards(), drinks=["初星水", drink_name])
+    m.s.turn = 2
+    m.sync_hand(["表情の基本"])
+    a = sim.drink_action(1)
+    target = sim.option_key(m.s, 1)
+    assert target == ("祝福", (0, 0, 0, 0))
+    stats = search.Stats({a: (1.0, 1)})
+    stats.choices[a] = (target,)
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    hud_before = dict(
+        turns_left=8, hand=[("表情の基本", 120.)], hp=30, score=0, genki=0,
+        type="vi", mult=10., select=False, skip=True, frame=frame,
+    )
+    is_kurozu = drink_name == "初星黒酢"
+    hud_after = dict(
+        hud_before,
+        hand=[("表情の基本", 120.), ("祝福", 280.)] if is_kurozu else [("表情の基本", 120.)],
+        hp=28 if is_kurozu else 30,
+    )
+    now = time.time() + 10.0
+    toolbar_view = View([], now, size=(540, 960))
+    detail_view = _drink_detail_view(drink_name, now + 1.0)
+    modal_open = _pile_modal_view(
+        now + 2.0,
+        [("ラブリーウインク", (.10, .42, .22, .16), None), ("祝福", (.38, .42, .22, .16), None)],
+        labels=[("ラブリーウインク", (.10, .59, .22, .03)), ("祝福", (.38, .59, .22, .03))],
+        confirm_state="dim",
+    )
+    modal_selected = _pile_modal_view(
+        now + 3.0,
+        [("ラブリーウインク", (.10, .42, .22, .16), None), ("祝福", (.38, .42, .22, .16), None)],
+        labels=[("ラブリーウインク", (.10, .59, .22, .03)), ("祝福", (.38, .59, .22, .03))],
+        preview="祝福",
+        confirm_state="primary",
+        placeholder=False,
+    )
+    modal_closed = View([El("button", (.85, .58, .12, .06), "SKIP", state="secondary")], now + 4.0, size=(540, 960))
+
+    scenes = iter([toolbar_view, detail_view, modal_open, modal_selected, modal_closed])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=CONFIG),
+        _scene=fake_scene,
+        poke=AsyncMock(),
+        tap=fake_tap,
+        wheel=AsyncMock(),
+    )
+    icons_before = [(0, "初星水", (80, 900)), (1, drink_name, (160, 900))]
+    icons_after = [(0, "初星水", (80, 900))]
+    hud_calls = AsyncMock(side_effect=[hud_before, hud_after])
+    monkeypatch.setattr(road, "read_hud", hud_calls)
+    monkeypatch.setattr(road, "read_battle_drinks", lambda source, **kw: (
+        [] if isinstance(source, View) else (icons_after if len(taps) >= 3 else icons_before)
+    ))
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value={"消費体力増加": {"turns": 1}}))
+
+    assert asyncio.run(road.play_ranked_drink(r, m, a, stats, hud_before, [], None)) is True
+    assert taps == ["使う", "祝福", "決定"]
+    assert m.remaining_drinks() == ["初星水"]
+    if is_kurozu:
+        assert [m.s.cards[i].name for i in m.s.hand] == ["表情の基本", "祝福"]
+        assert m.s.stamina == 28
+        assert m.s.tbuff.get("double_cost") == 1
+        assert m.s.next_cost == (0, 2)
+    else:
+        assert [m.s.cards[i].name for i in m.s.held] == ["祝福"]
+        assert m.s.stance == "preserve"
+
+
+def test_pile_drink_picker_scrolls_to_find_offscreen_target(monkeypatch):
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    detail = _drink_detail_view("初星黒酢", 2.0)
+    page1 = _pile_modal_view(
+        3.0,
+        [("ラブリーウインク", (.10, .42, .22, .16), None), ("ポーズの基本", (.38, .42, .22, .16), None)],
+        labels=[("ラブリーウインク", (.10, .59, .22, .03)), ("ポーズの基本", (.38, .59, .22, .03))],
+        confirm_state="dim",
+    )
+    page2 = _pile_modal_view(
+        4.0,
+        [("祝福", (.10, .42, .22, .16), None)],
+        labels=[("祝福", (.10, .59, .22, .03))],
+        confirm_state="dim",
+    )
+    selected = _pile_modal_view(
+        5.0,
+        [("祝福", (.10, .42, .22, .16), None)],
+        labels=[("祝福", (.10, .59, .22, .03))],
+        preview="祝福",
+        confirm_state="primary",
+        placeholder=False,
+    )
+    closed = View([El("button", (.85, .58, .12, .06), "SKIP", state="secondary")], 6.0, size=(540, 960))
+    scenes = iter([detail, page1, page2, selected, closed])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    wheels: list[tuple[int, int, int]] = []
+    taps: list[str] = []
+
+    async def fake_wheel(x, y, notches):
+        wheels.append((x, y, notches))
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(_scene=fake_scene, poke=AsyncMock(), tap=fake_tap, wheel=fake_wheel)
+    ok = asyncio.run(road.use_drink(
+        r, 1, "初星黒酢", coord=(160, 900), cur_view=View([], 1.0), pile_target=("祝福", (0, 0, 0, 0)),
+    ))
+    assert ok is True
+    assert len(wheels) == 1 and wheels[0][2] == 6
+    assert taps == ["使う", "祝福", "決定"]
+
+
+def test_pile_drink_picker_skips_wrong_upgrade_copy_and_confirms_exact_copy(monkeypatch):
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    detail = _drink_detail_view("初星黒酢", 2.0)
+    # Two art-only tiles (no OCR labels): left is 祝福+, right is 祝福.
+    page = _pile_modal_view(
+        3.0,
+        [("祝福", (.10, .42, .22, .16), None), ("祝福", (.38, .42, .22, .16), None)],
+        confirm_state="dim",
+    )
+    wrong_preview = _pile_modal_view(
+        4.0,
+        [("祝福", (.10, .42, .22, .16), None), ("祝福", (.38, .42, .22, .16), None)],
+        preview="祝福+",
+        confirm_state="primary",
+        placeholder=False,
+    )
+    right_preview = _pile_modal_view(
+        5.0,
+        [("祝福", (.10, .42, .22, .16), None), ("祝福", (.38, .42, .22, .16), None)],
+        preview="祝福",
+        confirm_state="primary",
+        placeholder=False,
+    )
+    closed = View([El("button", (.85, .58, .12, .06), "SKIP", state="secondary")], 6.0, size=(540, 960))
+    scenes = iter([detail, page, wrong_preview, right_preview, closed])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    tapped_xs: list[tuple[str, float]] = []
+
+    async def fake_tap(el, *args):
+        tapped_xs.append((el.text, round(el.cx, 2)))
+
+    r = SimpleNamespace(_scene=fake_scene, poke=AsyncMock(), tap=fake_tap)
+    ok = asyncio.run(road.use_drink(
+        r, 1, "初星黒酢", coord=(160, 900), cur_view=View([], 1.0), pile_target=("祝福", (0, 0, 0, 0)),
+    ))
+    assert ok is True
+    assert tapped_xs == [("使う", 0.5), ("祝福", 0.21), ("祝福", 0.49), ("決定", 0.73)]
+
+
+def test_pile_picker_ignores_cost_digits_and_adjacent_column_labels():
+    # Tight 3-column grid (0.01 horizontal gap < 0.25 * 0.21) with overlaid cost digits & badge text.
+    view = _pile_modal_view(
+        3.0,
+        [
+            ("祝福", (.06, .42, .21, .16), None),
+            ("祝福", (.28, .42, .21, .16), None),
+            ("ポーズの基本", (.50, .42, .21, .16), None),
+        ],
+        labels=[
+            ("祝福+", (.06, .59, .21, .03)),
+            ("祝福", (.28, .59, .21, .03)),
+            ("ポーズの基本", (.50, .59, .21, .03)),
+            ("2", (.29, .43, .04, .03)),
+            ("3", (.07, .43, .04, .03)),
+            ("0", (.51, .43, .04, .03)),
+            ("SSR", (.43, .43, .05, .03)),
+        ],
+        confirm_state="dim",
+    )
+    _, tiles = battle_targets.pile_picker_modal(view)
+    assert battle_targets._tile_nearby_card_labels(view, tiles[0], 0.86) == ["祝福+"]
+    assert battle_targets._tile_nearby_card_labels(view, tiles[1], 0.86) == ["祝福"]
+    assert battle_targets._tile_nearby_card_labels(view, tiles[2], 0.86) == ["ポーズの基本"]
+
+    base_hits = battle_targets.pile_picker_candidates(view, "祝福")
+    assert len(base_hits) == 1
+    assert base_hits[0] == (tiles[1], True)
+
+    plus_hits = battle_targets.pile_picker_candidates(view, "祝福+")
+    assert len(plus_hits) == 1
+    assert plus_hits[0] == (tiles[0], True)
+
+
+@pytest.mark.parametrize("case", [
+    "custom_mismatch",
+    "missing_confirm",
+    "dim_confirm",
+    "wrong_card",
+    "unverified_plus",
+    "scroll_exhausted",
+])
+def test_pile_drink_picker_fail_closed_negative_cases(case, monkeypatch):
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    detail = _drink_detail_view("初星黒酢", 2.0)
+
+    if case == "custom_mismatch":
+        page = _pile_modal_view(
+            3.0,
+            [("祝福", (.10, .42, .22, .16), {"kind": "card", "custom_levels": (1, 0, 0, 0)})],
+            labels=[("祝福", (.10, .59, .22, .03))],
+            confirm_state="dim",
+        )
+        seq = [detail, page]
+    elif case == "missing_confirm":
+        page = _pile_modal_view(
+            3.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            confirm_state=None,
+        )
+        seq = [detail, page]
+    elif case == "dim_confirm":
+        page = _pile_modal_view(
+            3.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            labels=[("祝福", (.10, .59, .22, .03))],
+            confirm_state="dim",
+        )
+        after_tap = _pile_modal_view(
+            4.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            labels=[("祝福", (.10, .59, .22, .03))],
+            preview="祝福",
+            confirm_state="dim",
+            placeholder=False,
+        )
+        seq = [detail, page, after_tap]
+    elif case == "wrong_card":
+        page = _pile_modal_view(
+            3.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            confirm_state="dim",
+        )
+        after_tap = _pile_modal_view(
+            4.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            preview="静かな意志",
+            confirm_state="primary",
+            placeholder=False,
+        )
+        seq = [detail, page, after_tap]
+    elif case == "unverified_plus":
+        # Art-only tile with no label AND no preview text cannot prove 祝福 vs 祝福+.
+        page = _pile_modal_view(
+            3.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            confirm_state="dim",
+        )
+        after_tap = _pile_modal_view(
+            4.0,
+            [("祝福", (.10, .42, .22, .16), None)],
+            preview=None,
+            confirm_state="primary",
+            placeholder=False,
+        )
+        seq = [detail, page, after_tap]
+    else:  # scroll_exhausted
+        page1 = _pile_modal_view(
+            3.0,
+            [("ラブリーウインク", (.10, .42, .22, .16), None)],
+            labels=[("ラブリーウインク", (.10, .59, .22, .03))],
+            confirm_state="dim",
+        )
+        page2 = _pile_modal_view(
+            4.0,
+            [("ラブリーウインク", (.10, .42, .22, .16), None)],
+            labels=[("ラブリーウインク", (.10, .59, .22, .03))],
+            confirm_state="dim",
+        )
+        seq = [detail, page1, page2]
+
+    scenes = iter(seq)
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        if not want(v):
+            raise Failed(f"waited for {what}")
+        return v
+
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        _scene=fake_scene,
+        poke=AsyncMock(),
+        tap=fake_tap,
+        **({"wheel": AsyncMock()} if case == "scroll_exhausted" else {}),
+    )
+    with pytest.raises(Failed):
+        asyncio.run(road.use_drink(
+            r, 1, "初星黒酢", coord=(160, 900), cur_view=View([], 1.0), pile_target=("祝福", (0, 0, 0, 0)),
+        ))
+    assert "決定" not in taps
 
 
 @pytest.mark.parametrize("case", ["missing", "stale", "name_only", "full", "empty", "consumed", "duplicate"])
