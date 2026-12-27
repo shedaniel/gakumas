@@ -1206,3 +1206,42 @@ def test_consult_acquired_card_reveal_dismiss_allowed_over_dimmed_shop_bar():
     assert audit["in_consult_shop"] is True
 
 
+def test_caution_pass_word_allows_pastel_and_blocks_real_passes():
+    """`パス` caution keyword allows `パステル気分`/`パステルカラー`/`N.I.Aパスケース` but blocks real passes/passwords."""
+    guard = ProduceGuard()
+    for benign in ("パステル気分", "パステル気分+", "パステルカラー", "N.I.Aパスケース"):
+        scene = View(
+            [
+                El(kind="text", box=(0.06, 0.14, 0.34, 0.02), text="獲得可能スキルカード"),
+                El(kind="text", box=(0.27, 0.17, 0.43, 0.03), text="魅惑のパフォーマンス+"),
+                El(kind="tile", box=(0.05, 0.93, 0.11, 0.06), text=benign, tile_class="card"),
+                El(kind="button", box=(0.52, 0.88, 0.35, 0.06), text="決定", state="primary"),
+            ],
+            ts=6000.0,
+        )
+        res = guard.check_tap(scene, "決定", "put memory #25 in slot 2 of preset 20")
+        assert res["decision"] == "allow", f"{benign!r} should be allowed"
+
+    for caution in (
+        "パス",
+        "プレミアムパス",
+        "シーズンパス",
+        "初星パス",
+        "ミッションパス",
+        "パス購入",
+        "パスを購入",
+        "パスワード",
+        "パスコード",
+        "パステル気分とプレミアムパス",
+    ):
+        scene = View(
+            [
+                El(kind="text", box=(0.20, 0.40, 0.60, 0.04), text=caution),
+                El(kind="button", box=(0.52, 0.88, 0.35, 0.06), text="決定", state="primary"),
+            ],
+            ts=6001.0,
+        )
+        with pytest.raises(GuardBlocked):
+            guard.check_tap(scene, "決定", "must block real pass")
+
+

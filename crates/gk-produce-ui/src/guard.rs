@@ -722,6 +722,31 @@ fn is_cjk_ideograph(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
+fn is_katakana_letter(c: char) -> bool {
+    ('\u{30A1}'..='\u{30FA}').contains(&c) || c == '\u{30FC}'
+}
+
+/// Matches `"パス"` as a standalone/suffix loanword ("Pass") or `"パスワード"` / `"パスコード"`,
+/// avoiding false positives when `"パス"` is merely the prefix of an unrelated katakana word
+/// such as `パステル気分`, `パステルカラー`, or `N.I.Aパスケース`.
+fn matches_caution_pass_word(nt: &str) -> bool {
+    let mut rest = nt;
+    while let Some(pos) = rest.find("パス") {
+        let from_pass = &rest[pos..];
+        let after = &from_pass["パス".len()..];
+        if from_pass.starts_with("パスワード") || from_pass.starts_with("パスコード") {
+            return true;
+        }
+        match after.chars().next() {
+            None => return true,
+            Some(next_ch) if !is_katakana_letter(next_ch) => return true,
+            Some(_) => {}
+        }
+        rest = after;
+    }
+    false
+}
+
 /// Normalize OCR text matching `gk.agent.scene.norm(fix_ocr(text))`:
 /// 1. Undo PP-OCR simplified-Chinese kanji confusions (`费` → `費`, `别` → `別`, etc.).
 /// 2. Convert `夕` adjacent to Katakana (`\u{30A0}..\u{30FF}`) to `タ`.
@@ -3104,7 +3129,12 @@ fn check_tap_inner(
                     {
                         continue;
                     }
-                    if it.norm_text.contains(kw) {
+                    let matched = if kw == "パス" {
+                        matches_caution_pass_word(&it.norm_text)
+                    } else {
+                        it.norm_text.contains(kw)
+                    };
+                    if matched {
                         return make_decision(
                             false,
                             Some("blind_confirm".to_string()),

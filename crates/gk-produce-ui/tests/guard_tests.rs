@@ -3843,3 +3843,64 @@ fn yen_leading_zero_ocr_gibberish_ignored_while_real_prices_stay_blocked() {
         assert_eq!(dec.category.as_deref(), Some("real_money"));
     }
 }
+
+#[test]
+fn caution_pass_word_allows_katakana_compounds_and_blocks_real_passes() {
+    // Run #19 `step3_memory` regression: `パステル気分` tile at the bottom of the memory
+    // picker must not trip `CAUTION_KEYWORDS` `"パス"` on `決定`.
+    for benign in [
+        "パステル気分",
+        "パステル気分+",
+        "パステルカラー",
+        "N.I.Aパスケース",
+        "試験ごとに、以降2回まで、パステル気分使用後、スキルカード使用数追加+1",
+    ] {
+        let scene = vec![
+            SceneItem::with_box("text", "獲得可能スキルカード", [0.06, 0.14, 0.34, 0.02]),
+            SceneItem::with_box("text", "魅惑のパフォーマンス+", [0.27, 0.17, 0.43, 0.03]),
+            SceneItem::with_box("tile", benign, [0.05, 0.93, 0.11, 0.06]).with_tile_class("card"),
+            SceneItem::with_box("button", "決定", [0.52, 0.88, 0.35, 0.06]).with_state("primary"),
+        ];
+        let dec = check_tap(
+            &scene,
+            "決定",
+            "put memory #25 in slot 2 of preset 20",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            dec.allowed,
+            "benign katakana word `{benign}` must not block confirm tap: {:?}",
+            dec.block_reason
+        );
+        assert_eq!(dec.decision, "allow");
+    }
+
+    // Real Pass / Password / Billing caution strings MUST remain strictly blocked.
+    for caution in [
+        "パス",
+        "プレミアムパス",
+        "シーズンパス",
+        "初星パス",
+        "ミッションパス",
+        "パス購入",
+        "パスを購入",
+        "パスワード",
+        "パスワード入力",
+        "パスコード",
+        "パス特典",
+        "パス・パック",
+        "パステル気分とプレミアムパス",
+        "パステル気分とパスワード",
+    ] {
+        let scene = vec![
+            SceneItem::with_box("text", caution, [0.20, 0.40, 0.60, 0.04]),
+            SceneItem::with_box("button", "決定", [0.52, 0.88, 0.35, 0.06]).with_state("primary"),
+        ];
+        let dec = check_tap(&scene, "決定", "must block real pass", GuardPolicy::strict());
+        assert!(
+            !dec.allowed,
+            "real pass/password caution `{caution}` MUST block confirm tap"
+        );
+        assert_eq!(dec.decision, "block");
+    }
+}
