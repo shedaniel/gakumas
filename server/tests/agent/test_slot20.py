@@ -1616,4 +1616,264 @@ def test_challenge_picker_mixed_button_and_text_rows_and_icon_title_wave52a():
     guard.check_tap(_X11_CHALLENGE_PICKER_MIXED_20261226, tap["label"], tap["reason"])
 
 
+# ── 2026-12-27 Wave 58D: zero-score-loss Setup speedup tests ──
+
+
+def test_memory_thumbnail_reference_plus_fallback_wave58d(tmp_path):
+    """Wave 58D: `memory_thumbnail.reference()` falls back to `name.rstrip('+＋')` when exact name is absent,
+    while preserving exact matches first and returning None for unknown cards."""
+    import numpy as np
+    from gk.agent import memory_thumbnail as mt
+
+    root = tmp_path / "zukan"
+    icons = root / "icons" / "card"
+    icons.mkdir(parents=True)
+    (root / "zukan.json").write_text(json.dumps({
+        "kinds": {
+            "card": [
+                {"id": 237, "name": "届いて！"},
+                {"id": 700, "name": "届いて!+"},
+                {"id": 100, "name": "存在感"},
+                {"id": 101, "name": "存在感+"},
+            ]
+        }
+    }))
+    img_base = np.full((32, 32, 3), 23, dtype=np.uint8)
+    img_exact_base = np.full((32, 32, 3), 10, dtype=np.uint8)
+    img_exact_plus = np.full((32, 32, 3), 20, dtype=np.uint8)
+    cv2.imwrite(str(icons / "0237.png"), img_base)
+    cv2.imwrite(str(icons / "0100.png"), img_exact_base)
+    cv2.imwrite(str(icons / "0101.png"), img_exact_plus)
+
+    run = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)))
+
+    # Upgraded fullwidth `届いて！+` (not exact in zukan.json) falls back to base `届いて！` (id=237).
+    ref_plus = mt.reference(run, "届いて！+")
+    assert ref_plus is not None and int(ref_plus[0, 0, 0]) == 23
+    ref_fullwidth_plus = mt.reference(run, "届いて！＋")
+    assert ref_fullwidth_plus is not None and int(ref_fullwidth_plus[0, 0, 0]) == 23
+
+    # Exact match takes precedence over base-name fallback.
+    ref_exact = mt.reference(run, "存在感+")
+    assert ref_exact is not None and int(ref_exact[0, 0, 0]) == 20
+    ref_unupgraded = mt.reference(run, "存在感")
+    assert ref_unupgraded is not None and int(ref_unupgraded[0, 0, 0]) == 10
+
+    # Unknown cards and bare `+` return None.
+    assert mt.reference(run, "未知カード+") is None
+    assert mt.reference(run, "未知カード") is None
+    assert mt.reference(run, "+") is None
+    assert mt.reference(run, "＋") is None
+
+
+def test_identify_memory_early_exit_skips_page2_when_target_not_in_cands_wave58d():
+    """Wave 58D: `_identify_memory(..., target_idx=...)` returns None with 0 page-2 flips when `target_idx`
+    is not in `cands`, and still performs full page-2 ability verification when `target_idx` is in `cands`
+    with `len(cands) > 1`."""
+    raw_p1 = _X11_MEMORY_PICKER_UME_20261225
+    raw_p2 = _X11_MEMORY_PICKER_UME_PAGE2_20261225
+    inv_mems = [
+        {
+            "idx": 10, "plan": "ロジック", "phase": "ProduceStart",
+            "cards": [{"name": "手拍子+", "upgraded": True, "produce": True}],
+            "abilities": [{"text": "【ロジック専用】1次オーディション開始時、50%の確率でやる気+2"}],
+        },
+        {
+            "idx": 11, "plan": "ロジック", "phase": "ProduceStart",
+            "cards": [{"name": "手拍子+", "upgraded": True, "produce": True}],
+            "abilities": [{"text": "ボーカルパラメータボーナス+2.1%"}],
+        },
+        {
+            "idx": 99, "plan": "ロジック", "phase": "ProduceStart",
+            "cards": [{"name": "届いて！+", "upgraded": True, "produce": True}],
+            "abilities": [{"text": "ボーカルパラメータボーナス+3.0%"}],
+        },
+    ]
+
+    def _make_writer():
+        taps: list[str] = []
+        reads: list[str] = []
+        responses = [raw_p2, raw_p1]
+
+        class FlipRun:
+            tapped_at = 0.0
+            service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+            async def tap(self, el, why, point=None):
+                taps.append(el.text)
+
+        w = z.Writer(FlipRun(), ProduceGuard(), "ロジック")
+
+        async def fake_read(want=lambda s: True, what="the screen", allow_dialog=False, timeout=12.0):
+            reads.append(what)
+            sc = responses.pop(0)
+            assert want(sc)
+            return sc
+
+        w.read = fake_read  # type: ignore[method-assign]
+        return w, taps, reads
+
+    # Target idx 99 is NOT in cands ([10, 11]): early-exit with 0 page-2 flips!
+    w1, taps1, reads1 = _make_writer()
+    assert asyncio.run(w1._identify_memory(raw_p1, inv_mems, lambda n: {"name": n}, target_idx=99)) is None
+    assert taps1 == []
+    assert reads1 == []
+
+    # Target idx 10 IS in cands ([10, 11]) with len(cands) > 1: flips to page 2 and verifies abilities.
+    w2, taps2, reads2 = _make_writer()
+    assert asyncio.run(w2._identify_memory(raw_p1, inv_mems, lambda n: {"name": n}, target_idx=10)) == 10
+    assert taps2 == ["›", "‹"]
+    assert reads2 == ["header page 2", "header page 1"]
+
+    # Target idx 11 IS in cands ([10, 11]): flips to page 2, identifies 10 (!= 11).
+    w3, taps3, reads3 = _make_writer()
+    assert asyncio.run(w3._identify_memory(raw_p1, inv_mems, lambda n: {"name": n}, target_idx=11)) == 10
+    assert taps3 == ["›", "‹"]
+
+    # Default target_idx=None preserves full identification behavior.
+    w4, taps4, reads4 = _make_writer()
+    assert asyncio.run(w4._identify_memory(raw_p1, inv_mems, lambda n: {"name": n})) == 10
+    assert taps4 == ["›", "‹"]
+
+
+def test_equip_challenge_fast_path_and_single_pass_stop_wave58d():
+    """Wave 58D: `equip_challenge` cancels cleanly with 0 scrolls and 0 row taps when the top recommended
+    item is already equipped (`決定` dim), and stops on a single pass when scanning finds the target."""
+    import numpy as np
+    rec = ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"]
+    base_picker = _X11_CHALLENGE_PICKER_MIXED_20261226
+    cp_base = z.challenge_picker(base_picker)
+    assert cp_base is not None
+    row_ys = [r.cy for r in cp_base["rows"]]
+
+    def _picker_scene(title: str, confirm_state: str, ts: float) -> dict:
+        els = []
+        for e in base_picker["elements"]:
+            ne = dict(e)
+            if ne.get("kind") == "icon" and ne.get("text") == "ボイスレコーダー":
+                ne["text"] = title
+            elif ne.get("kind") == "button" and ne.get("text") == "決定":
+                ne["state"] = confirm_state
+            els.append(ne)
+        return {"ts": ts, "elements": els}
+
+    # Subcase A: all 3 slots already have their top recommended item equipped (`決定` dim) -> 0 scrolls, 0 row taps.
+    class AlreadyEquippedRun:
+        def __init__(self):
+            self.ts = 10.0
+            self.tapped_at = 0.0
+            self.slot = -1
+            self.in_picker = False
+            self.taps: list[str] = []
+            self.wheels = 0
+            self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+            self.args = {}
+
+        def _raw(self) -> dict:
+            self.ts += 1.0
+            sc = _picker_scene(rec[self.slot], "dim", self.ts) if self.in_picker else scene("step2-support-20", self.ts)
+            self.service.scene_raw = sc
+            return sc
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0) -> View:
+            return View.parse(self._raw())
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(el.text)
+            if not self.in_picker:
+                self.slot += 1
+                self.in_picker = True
+            elif "キャンセル" in el.text:
+                self.in_picker = False
+            else:
+                raise AssertionError(f"unexpected tap during already-equipped fast-path: {el.text}")
+
+        async def wheel(self, *a, **k):
+            self.wheels += 1
+
+        async def frame(self):
+            return np.zeros((960, 540, 3), np.uint8)
+
+    run_a = AlreadyEquippedRun()
+    w_a = z.Writer(run_a, ProduceGuard(), "センス")
+    got_a = asyncio.run(w_a.equip_challenge(scene("step2-support-20"), rec, ["vi", "da", "vo"]))
+    assert got_a == rec
+    assert run_a.wheels == 0
+    assert "チャレンジPアイテム行" not in run_a.taps
+    assert run_a.taps.count("キャンセル") == 3
+    assert "決定" not in run_a.taps
+
+    # Subcase B: slot 1 opens on a different item (`ボイスレコーダー`, `決定` dim) and finds `メイクアップミラー`
+    # on row 3 in a single pass without rescanning; slot 2 is already equipped (`決定` dim); slot 3 already
+    # highlights the target (`決定` primary) and equips directly.
+    slot1_rows = ["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"]
+
+    class MixedEquipRun:
+        def __init__(self):
+            self.ts = 10.0
+            self.tapped_at = 0.0
+            self.slot = -1
+            self.in_picker = False
+            self.selected = ""
+            self.confirm_state = "dim"
+            self.taps: list[str] = []
+            self.row_taps = 0
+            self.wheels = 0
+            self.equipped_via_confirm: list[str] = []
+            self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+            self.args = {}
+
+        def _raw(self) -> dict:
+            self.ts += 1.0
+            if self.in_picker:
+                sc = _picker_scene(self.selected, self.confirm_state, self.ts)
+            else:
+                sc = scene("step2-support-20", self.ts)
+            self.service.scene_raw = sc
+            return sc
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0) -> View:
+            return View.parse(self._raw())
+
+        async def tap(self, el, why, point=None):
+            self.taps.append(el.text)
+            if not self.in_picker:
+                self.slot += 1
+                self.in_picker = True
+                if self.slot == 0:
+                    self.selected, self.confirm_state = "ボイスレコーダー", "dim"
+                elif self.slot == 1:
+                    self.selected, self.confirm_state = "はつぼし手鏡（紫）", "dim"
+                else:
+                    self.selected, self.confirm_state = "初星名刺ケース（橙）", "primary"
+            elif "キャンセル" in el.text:
+                self.in_picker = False
+            elif el.text == "決定":
+                assert self.confirm_state != "dim"
+                self.equipped_via_confirm.append(self.selected)
+                self.in_picker = False
+            else:
+                self.row_taps += 1
+                _, y = point
+                idx = min(range(len(row_ys)), key=lambda i: abs(row_ys[i] - y))
+                self.selected = slot1_rows[idx]
+                self.confirm_state = "dim" if self.selected == "ボイスレコーダー" else "primary"
+
+        async def wheel(self, *a, **k):
+            self.wheels += 1
+
+        async def frame(self):
+            return np.zeros((960, 540, 3), np.uint8)
+
+    run_b = MixedEquipRun()
+    w_b = z.Writer(run_b, ProduceGuard(), "センス")
+    got_b = asyncio.run(w_b.equip_challenge(scene("step2-support-20"), rec, ["vi", "da", "vo"]))
+    assert got_b == rec
+    # Single-pass scan on slot 1 (3 row taps, 0 second-pass rescan); 0 row taps on slots 2 & 3.
+    assert run_b.row_taps == 3
+    assert run_b.wheels == 1  # only the initial scroll-to-top on slot 1; 0 scrolls on slots 2 & 3
+    assert run_b.equipped_via_confirm == ["メイクアップミラー", "初星名刺ケース（橙）"]
+    assert run_b.taps.count("キャンセル") == 1
+
+
 

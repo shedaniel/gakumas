@@ -805,6 +805,19 @@ def challenge_picker(scene: dict) -> dict | None:
             "selected_text": name.text if name else None}
 
 
+def _top_challenge_target(recommended: list[str], stat_order: list[str], exclude: list[str]) -> str | None:
+    """Highest-priority Challenge P-item in `choose_challenge_items` order not in `exclude`.
+    If this item is present in the current slot, it is guaranteed to be chosen regardless of any other rows."""
+    order = list(recommended)
+    order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 30]
+    order += [n for n, (_, c) in CHALLENGE_ITEMS.items() if c == 30]
+    order += [n for s in stat_order for n, (k, c) in CHALLENGE_ITEMS.items() if k == s and c == 20]
+    for name in order:
+        if name not in exclude:
+            return name
+    return None
+
+
 def choose_challenge_items(owned: list[str], recommended: list[str], stat_order: list[str],
                            exclude: list[str] = (), n: int = 3) -> list[str]:
     """`n` distinct owned items not in `exclude`: the master recommendation first (`recommend_challenge_p_items`,
@@ -1092,11 +1105,28 @@ class Writer:
             x, y = slots[k]
             await self.tap(s, x, y, f"チャレンジPアイテム{k + 1}", f"open Challenge P-item slot {k + 1}")
             p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
-            owned = await self._challenge_catalog(p)
+            top = _top_challenge_target(recommended, stat_order, equipped)
+            cp0 = challenge_picker(p)
+            if top is not None and cp0 is not None and cp0["selected"] == top and cp0["confirm"] is not None:
+                if cp0["confirm"].state == "dim":
+                    await self.say(
+                        f"Challenge item {top} already equipped in slot {k + 1} (決定 dim); cancelling picker"
+                    )
+                    s = await self._cancel_picker(p, "Challenge P-item picker",
+                                                  returned=lambda sc: challenge_anchor(sc) is not None)
+                    equipped.append(top)
+                    continue
+                await self.say(f"Challenge slot {k + 1} already selects {top}; equipping")
+                await self.tap_el(p, cp0["confirm"], f"equip {top} in Challenge slot {k + 1}")
+                equipped.append(top)
+                s = await self.read(lambda s: challenge_anchor(s) is not None, "the setup step")
+                continue
+            owned, p = await self._challenge_catalog(p, stop_on=top)
             chosen = choose_challenge_items(owned, recommended, stat_order, exclude=equipped, n=1)
             await self.say(f"Challenge slot {k + 1} lists: {', '.join(owned) or 'none'}; equipping "
                            f"{', '.join(chosen) or 'none'}")
-            p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
+            if challenge_picker(p) is None:
+                p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
             if not chosen:
                 s = await self._cancel_picker(p, "Challenge P-item picker",
                                               returned=lambda sc: challenge_anchor(sc) is not None)
@@ -1124,10 +1154,16 @@ class Writer:
         cp = challenge_picker(p)
         return cp["rows"] if cp else []
 
-    async def _challenge_catalog(self, p: dict) -> list[str]:
-        """Tap every row of the picker, top to bottom, and read each item's name from the detail panel."""
-        p, _ = await self._scroll_rows(p, down=False, to_end=True)
+    async def _challenge_catalog(self, p: dict, *, stop_on: str | None = None) -> tuple[list[str], dict]:
+        """Tap rows of the picker, top to bottom, and read each item's name from the detail panel.
+        Stops early and returns `(names, p)` once `stop_on` is selected in the detail panel."""
         names: list[str] = []
+        cur = (challenge_picker(p) or {}).get("selected")
+        if cur:
+            names.append(cur)
+            if stop_on is not None and cur == stop_on:
+                return names, p
+        p, _ = await self._scroll_rows(p, down=False, to_end=True)
         for _ in range(20):
             rows = await self._visible_rows(p)
             for row in rows:
@@ -1135,12 +1171,14 @@ class Writer:
                 name = (challenge_picker(p) or {}).get("selected")
                 if name and name not in names:
                     names.append(name)
+                if stop_on is not None and name == stop_on:
+                    return names, p
             if not rows or challenge_picker(p) is None:
                 break
             p, moved = await self._scroll_rows(p, down=True)
             if not moved:
                 break  # the end of the list
-        return names
+        return names, p
 
     async def _tap_row(self, p: dict, row: E) -> dict:
         await self.tap(p, row.cx, row.cy, "チャレンジPアイテム行", "select a Challenge P-item row to read its name")
@@ -1373,7 +1411,9 @@ class Writer:
                 raise Stop("no 所持メモリー tab on the memory picker")
 
             async def check(scene: dict, target=m) -> bool:
-                return (await self._identify_memory(scene, inventory, resolve_card)) == target["idx"]
+                return (
+                    await self._identify_memory(scene, inventory, resolve_card, target_idx=target["idx"])
+                ) == target["idx"]
 
             art = memory_thumbnail.reference(self.r, memory_card(m).get("name"))
             hit = await self._search_grid(p, check, "memory", thumbnail=art)
@@ -1408,9 +1448,11 @@ class Writer:
                 raise Stop(f"unexpected dialog after picking memory #{m['idx']}: {View.parse(s).name}")
 
     async def _identify_memory(self, scene: dict, inventory: list[dict],
-                               resolve_card: Callable[[str], dict | None]) -> int | None:
+                               resolve_card: Callable[[str], dict | None],
+                               target_idx: int | None = None) -> int | None:
         """The inventory idx of the memory selected in the picker: its produce card (name, upgrade, phase); when
-        several owned memories share it, header page 2's ability lines decide (best text match)."""
+        several owned memories share it, header page 2's ability lines decide (best text match). When `target_idx`
+        is given and is absent from `cands`, returns None immediately without flipping to header page 2."""
         hdr = memory_header(scene)
         if not hdr or not hdr.get("card"):
             return None
@@ -1429,6 +1471,8 @@ class Writer:
                 if hdr.get("plan") and hdr["plan"] != FREE and m_plan and hdr["plan"] != m_plan:
                     continue
                 cands.append(m)
+        if target_idx is not None and all(m["idx"] != target_idx for m in cands):
+            return None
         if len(cands) <= 1:
             return cands[0]["idx"] if cands else None
         pi = page_indicator(scene)

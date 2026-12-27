@@ -13,9 +13,15 @@ def reference(run, name):
     root = Path(data) / "zukan"
     try:
         cards = json.loads((root / "zukan.json").read_text())["kinds"]["card"]
-        card_id = next(c["id"] for c in cards if c.get("name") == name)
+        card_id = next((c["id"] for c in cards if c.get("name") == name), None)
+        if card_id is None and isinstance(name, str) and name.endswith(("+", "＋")):
+            base = name.rstrip("+＋")
+            if base:
+                card_id = next((c["id"] for c in cards if c.get("name") == base), None)
+        if card_id is None:
+            return None
         return cv2.imread(str(root / "icons" / "card" / f"{card_id:04d}.png"))
-    except (StopIteration, OSError, ValueError, TypeError, KeyError, AttributeError, cv2.error):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, cv2.error):
         return None
 
 
