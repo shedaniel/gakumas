@@ -630,3 +630,105 @@ def test_real_shop_screen_and_post_menu_shop_screen_abort():
     with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[premium_shop\]"):
         asyncio.run(friends.follow_friends(run2))  # type: ignore[arg-type]
     assert ("tap", "検索") not in run2.events
+
+
+# ---------------------------------------------------------------------------
+# Live dark-grey `🔍 ID検索` pill (`QID検索`, `state="dim"`) & bottom-pill header rules
+# ---------------------------------------------------------------------------
+
+def _live_friend_list_view(id_pill_text: str = "QID検索", id_pill_state: str = "dim") -> View:
+    """Reproduces `/tmp/follow_friends_scene3.json`: live Friends list with dark-grey pills."""
+    return _view(
+        El("text", (0.0111, 0.0208, 0.2444, 0.0427), "9フレンド"),
+        El("button", (0.0407, 0.15, 0.1759, 0.0312), "友達招待", "secondary"),
+        El("button", (0.5333, 0.1688, 0.2074, 0.0292), "フォロー数", "primary"),
+        El("text", (0.7981, 0.1698, 0.1185, 0.026), "36/50"),
+        El("text", (0.7574, 0.2698, 0.1815, 0.0281), "フォロー解除"),
+        El("text", (0.7593, 0.6885, 0.1778, 0.025), "フォロー解除"),
+        El("button", (0.037, 0.7667, 0.2, 0.0333), "レンタル", "dim"),
+        El("button", (0.4463, 0.7646, 0.1759, 0.0354), id_pill_text, id_pill_state),
+        El("button", (0.637, 0.7667, 0.2, 0.0333), "PLv", "dim"),
+        El("button", (0.0389, 0.8208, 0.287, 0.0583), "フォロ", "secondary"),
+        El("button", (0.3259, 0.8208, 0.3352, 0.0583), "フォロワー", "secondary"),
+        El("button", (0.6611, 0.8208, 0.3019, 0.0583), "おすすめ", "secondary"),
+    )
+
+
+@pytest.mark.parametrize("label", ["ID検索", "QID検索", "OID検索", "0ID検索", "○ID検索", "◎ID検索", "●ID検索", "🔍ID検索"])
+def test_find_id_search_tab_matches_live_dim_pill_and_icon_prefixes(label: str):
+    v = _live_friend_list_view(id_pill_text=label, id_pill_state="dim")
+    tab = friends._find_id_search_tab(v)
+    assert tab is not None
+    assert tab.kind == "button"
+    assert tab.text == label
+    assert tab.state == "dim"
+    assert tab.box == (0.4463, 0.7646, 0.1759, 0.0354)
+    assert friends._is_friends_screen(v) is True
+
+
+@pytest.mark.parametrize("bad_label", ["QQID検索", "PID検索", "ID検索結果", "フォロー解除", "レンタル"])
+def test_find_id_search_tab_rejects_unrelated_labels_and_duplicates(bad_label: str):
+    v = _live_friend_list_view(id_pill_text=bad_label, id_pill_state="dim")
+    assert friends._find_id_search_tab(v) is None
+    assert friends._is_friends_screen(v) is False
+
+    # Ambiguous duplicate buttons must fail closed.
+    dup = _view(
+        El("button", (0.4463, 0.7646, 0.1759, 0.0354), "QID検索", "dim"),
+        El("button", (0.62, 0.12, 0.28, 0.05), "ID検索", "secondary"),
+    )
+    assert friends._find_id_search_tab(dup) is None
+
+
+def test_follow_friends_taps_live_dim_qid_search_pill():
+    fid = "AB12CD34"
+    scenes = [
+        _menu_view(),
+        _live_friend_list_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=fid),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー", "primary"),
+        ),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim"),
+        ),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{fid}'], already=[], not_found=[]"
+    assert run.events[:4] == [
+        ("tap", "menu"),
+        ("tap", "フレンド"),
+        ("tap", "QID検索"),
+        ("tap", "プロデューサーIDを入力"),
+    ]
+    assert ("tap", "フォロー解除") not in run.events
+    assert ("tap", "レンタル") not in run.events
+
+
+def test_classify_search_result_bottom_pill_and_lower_search_btn_do_not_block_result_card():
+    # Live bottom pill `QID検索` + lower-half `検索` button (e.g. inside an ID検索 modal)
+    # must NOT filter out a result card rendered in the middle of the screen.
+    id_pill = El("button", (0.4463, 0.7646, 0.1759, 0.0354), "QID検索", "dim")
+    lower_search = El("button", (0.65, 0.65, 0.22, 0.06), "検索", "primary")
+    result_btn = El("button", (0.65, 0.45, 0.25, 0.06), "フォロー", "primary")
+    modal_result = _view(
+        El("dialog", (0.06, 0.25, 0.88, 0.50), "ID検索"),
+        El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+        result_btn,
+        lower_search,
+        id_pill,
+    )
+    assert friends._classify_search_result(modal_result) == ("followable", result_btn)
+
+    # A result card just above the bottom pill row (y=0.68) must also not be filtered out.
+    low_result_btn = El("button", (0.65, 0.68, 0.25, 0.06), "フォロー", "primary")
+    assert friends._classify_search_result(_view(low_result_btn, id_pill)) == ("followable", low_result_btn)
+
+    # An element on the exact same narrow horizontal band as `QID検索` IS still excluded.
+    same_row_pill = El("button", (0.037, 0.7667, 0.2, 0.0333), "フォロー", "dim")
+    assert friends._classify_search_result(_view(same_row_pill, id_pill)) == ("pending", None)

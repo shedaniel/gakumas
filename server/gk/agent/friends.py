@@ -21,6 +21,7 @@ log = logging.getLogger("gk.friends")
 
 _ID_RE = re.compile(r"^[A-Z0-9]{8}$")
 _ALNUM_STRIP_RE = re.compile(r"[^A-Z0-9]")
+_ID_SEARCH_LABEL_RE = re.compile(r"^[QO0○◎●🔍]?ID検索$")
 _CONFIRM_PREFIXES = "→>＞✓✔○●・▶▷» "
 
 _PLACEHOLDER_CUES = ("IDを入力", "プロデューサーID", "8桁", "半角英数")
@@ -207,8 +208,7 @@ def _find_id_search_tab(v: View) -> El | None:
     cands = [
         e for e in v.elements
         if e.kind in ("button", "text")
-        and e.state != "dim"
-        and norm(e.text).upper() == "ID検索"
+        and _ID_SEARCH_LABEL_RE.fullmatch(norm(e.text).upper())
     ]
     if len(cands) == 1:
         return cands[0]
@@ -336,6 +336,10 @@ def _on_id_search_screen(v: View) -> bool:
     return inp is not None
 
 
+def _is_friends_screen(v: View) -> bool:
+    return _on_id_search_screen(v) or _find_id_search_tab(v) is not None
+
+
 def _ocr_has_friend_id(v: View, friend_id: str) -> bool:
     target = friend_id.upper()
     for e in v.elements:
@@ -350,9 +354,9 @@ def _ocr_has_friend_id(v: View, friend_id: str) -> bool:
 
 
 def _in_search_header(e: El, id_tab: El | None, search_btn: El | None) -> bool:
-    if id_tab is not None and abs(e.cy - id_tab.cy) <= max(0.04, id_tab.h * 1.2):
+    if id_tab is not None and abs(e.cy - id_tab.cy) <= max(0.02, id_tab.h * 0.8):
         return True
-    if search_btn is not None and e.cy <= search_btn.y1:
+    if search_btn is not None and search_btn.cy < 0.5 and e.cy <= search_btn.y1:
         return True
     return False
 
@@ -541,7 +545,7 @@ async def follow_friends(r: Run) -> str:
 
     v = await _guarded_scene(
         r,
-        lambda s: _on_id_search_screen(s) or _find_id_search_tab(s) is not None,
+        _is_friends_screen,
         "フレンド画面",
         allow_home_menu_shop=True,
     )
