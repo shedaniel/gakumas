@@ -2807,3 +2807,22 @@ def test_wave60b_comm_error_no_prolonged_mark_home_and_inventory_recovery(monkey
     with pytest.raises(actions.Failed):
         asyncio.run(run_maint.home())
     assert run_maint.taps == []
+
+
+@pytest.mark.parametrize("label", ["×タイトルへ", "× タイトルへ", "×タイトルヘ", "タイトルへ"])
+def test_day_reset_interruption_accepts_recovered_secondary_title_pill(label):
+    from gk.agent.scene import El, View
+
+    base_elements = [
+        El("dialog", (0.037, 0.7354, 0.9259, 0.1708), "日付変更"),
+        El("button", (0.037, 0.7354, 0.7667, 0.049), "日付変更", "dim"),
+        El("button", (0.037, 0.7896, 0.9259, 0.1167), "日付が変わりました。", "secondary"),
+    ]
+    # Without the recovered pill, interruption() fails closed.
+    assert reset.interruption(View(list(base_elements), ts=1.0)) is None
+
+    # With the recovered white secondary pill, interruption() selects it and ProduceGuard allows tapping it.
+    v = View(base_elements + [El("button", (0.3222, 0.875, 0.3556, 0.0625), label, "secondary")], ts=2.0)
+    btn = reset.interruption(v)
+    assert btn is not None and btn.text == label and btn.state == "secondary"
+    assert produce.ProduceGuard().check_tap(v, btn.text, "daily reset return to title")["decision"] == "allow"

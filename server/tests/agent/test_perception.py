@@ -361,7 +361,7 @@ def test_blank_frame_skips_yolo_detector(tmp_path, monkeypatch):
     asyncio.run(exercise())
 
 
-def test_recover_primary_buttons_handles_remote_drop_and_skips_covered_or_local(tmp_path):
+def test_recover_dropped_buttons_handles_remote_drop_and_skips_covered_or_local(tmp_path):
     """Perception recovers dropped primary orange pills on remote scenes without extra OCR when already covered."""
     frame = np.full((960, 540, 3), 40, np.uint8)
     frame[840:900, 174:366] = (66, 110, 255)
@@ -384,7 +384,7 @@ def test_recover_primary_buttons_handles_remote_drop_and_skips_covered_or_local(
 
     # 1. Remote scene with dropped bottom button -> recovers primary button via ocr_only crop.
     remote_scene = {"size": [540, 960], "ms": 200, "by": "remote", "elements": []}
-    watcher.recover_primary_buttons(frame, remote_scene)
+    watcher.recover_dropped_buttons(frame, remote_scene)
     assert ocr_only_calls == [(192, 60)]
     assert len(remote_scene["elements"]) == 1
     btn = remote_scene["elements"][0]
@@ -394,11 +394,58 @@ def test_recover_primary_buttons_handles_remote_drop_and_skips_covered_or_local(
     assert btn["box"] == [0.3222, 0.875, 0.3556, 0.0625]
 
     # 2. Calling again when already covered does ZERO extra OCR calls.
-    watcher.recover_primary_buttons(frame, remote_scene)
+    watcher.recover_dropped_buttons(frame, remote_scene)
     assert ocr_only_calls == [(192, 60)]
 
-    # 3. Local scenes are skipped (local Recogniser already performs primary-pill recovery).
+    # 3. Local scenes are skipped (local Recogniser already performs dropped-pill recovery).
     local_scene = {"size": [540, 960], "ms": 200, "by": "local", "elements": []}
-    watcher.recover_primary_buttons(frame, local_scene)
+    watcher.recover_dropped_buttons(frame, local_scene)
     assert ocr_only_calls == [(192, 60)]
     assert local_scene["elements"] == []
+
+
+def test_recover_dropped_buttons_recovers_dialog_white_secondary_pill_on_remote_scene(tmp_path):
+    """Remote dialog scenes recover dropped bottom-straddling white secondary pills (`×タイトルへ`) with 0 extra calls once covered."""
+    frame = np.full((960, 540, 3), 40, np.uint8)
+    frame[706:754, 20:520] = (40, 180, 255)
+    frame[758:870, 20:520] = (255, 255, 255)
+    frame[836:902, 170:370] = (110, 110, 110)
+    frame[840:898, 174:366] = (250, 250, 250)
+    frame[860:880, 210:330:4] = (70, 70, 70)
+
+    ocr_only_calls: list[tuple[int, int]] = []
+
+    def fake_reader(img: np.ndarray, *, ocr_only: bool = False) -> dict:
+        assert ocr_only is True
+        h, w = img.shape[:2]
+        ocr_only_calls.append((w, h))
+        return {
+            "size": [w, h],
+            "ms": 14,
+            "by": "remote",
+            "elements": [{"kind": "text", "box": [0.18, 0.25, 0.65, 0.45], "text": "×タイトルへ", "score": 0.95}],
+        }
+
+    watcher = _make_watcher(tmp_path, grab_fn=lambda: frame, reader_fn=fake_reader)
+    remote_scene = {
+        "size": [540, 960],
+        "ms": 200,
+        "by": "remote",
+        "elements": [
+            {"kind": "dialog", "box": [0.037, 0.7354, 0.9259, 0.1708], "text": "日付変更", "score": 1.0},
+            {"kind": "button", "box": [0.037, 0.7354, 0.7667, 0.049], "text": "日付変更", "score": 0.998, "state": "dim"},
+            {"kind": "button", "box": [0.037, 0.7896, 0.9259, 0.1167], "text": "日付が変わりました。", "score": 1.0, "state": "secondary"},
+        ],
+    }
+
+    watcher.recover_dropped_buttons(frame, remote_scene)
+    assert ocr_only_calls == [(192, 58)]
+    recovered = [e for e in remote_scene["elements"] if e.get("text") == "×タイトルへ"]
+    assert len(recovered) == 1
+    assert recovered[0]["kind"] == "button"
+    assert recovered[0]["state"] == "secondary"
+    assert recovered[0]["box"] == [0.3222, 0.875, 0.3556, 0.0604]
+
+    # Second pass when button is present makes ZERO extra OCR calls.
+    watcher.recover_dropped_buttons(frame, remote_scene)
+    assert ocr_only_calls == [(192, 58)]

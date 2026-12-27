@@ -109,3 +109,79 @@ def test_find_primary_pill_candidates_filters_covered_and_non_button_shapes():
 
     # Once covered by an existing button or text box, no recovery candidate is emitted.
     assert vision.find_primary_pill_candidates(f, existing_boxes=[(176, 840, 189, 58)]) == []
+
+
+def _synthetic_dialog_with_secondary_pill() -> np.ndarray:
+    """540x960 dark frame with a modal dialog and a white secondary pill straddling its bottom edge."""
+    bgr = np.full((960, 540, 3), 40, np.uint8)
+    # Saturated orange dialog header band: y=706..754, x=20..520
+    bgr[706:754, 20:520] = (40, 180, 255)
+    # White dialog body panel: y=758..870, x=20..520
+    bgr[758:870, 20:520] = (255, 255, 255)
+    # Dark gray pill border/shadow straddling dialog bottom y=870
+    bgr[836:902, 170:370] = (110, 110, 110)
+    # White secondary pill interior: x=174..366 (w=192), y=840..898 (h=58)
+    bgr[840:898, 174:366] = (250, 250, 250)
+    # Dark text strokes inside the white pill (~6% dark pixel ratio)
+    bgr[860:880, 210:330:4] = (70, 70, 70)
+    return bgr
+
+
+def test_recogniser_recovers_dropped_dialog_white_secondary_pill():
+    bgr = _synthetic_dialog_with_secondary_pill()
+    calls: list[tuple[int, int]] = []
+
+    def fake_ocr(img: np.ndarray) -> list[Element]:
+        h, w = img.shape[:2]
+        calls.append((w, h))
+        if (w, h) == (540, 960):
+            # Simulate full-frame Det reading header & dialog body, but dropping `× タイトルへ`.
+            return [
+                Element("text", (40, 718, 110, 24), "日付変更", 0.998),
+                Element("text", (40, 784, 210, 24), "日付が変わりました。", 1.0),
+            ]
+        return [Element("text", (35, 16, 128, 26), "×タイトルへ", 0.94)]
+
+    rec = Recogniser.__new__(Recogniser)
+    rec.ocr = fake_ocr
+    rec.icons = lambda f: []
+    elements = rec(bgr)
+
+    assert calls == [(540, 960), (192, 58)]
+    dialogs = [e for e in elements if e.kind == "dialog"]
+    assert len(dialogs) == 1 and dialogs[0].text == "日付変更"
+    recovered = [e for e in elements if e.kind == "button" and e.state == "secondary" and e.text == "×タイトルへ"]
+    assert len(recovered) == 1
+    assert recovered[0].box == (174, 840, 192, 58)
+    assert recovered[0].score == pytest.approx(0.94)
+
+
+def test_find_dialog_secondary_pill_candidates_anchors_to_dialog_and_ignores_wide_body_panel():
+    bgr = _synthetic_dialog_with_secondary_pill()
+    # Add a white box high above the dialog bottom (outside bottom band) — must be ignored.
+    bgr[400:458, 174:366] = (250, 250, 250)
+    bgr[420:440, 210:330:4] = (70, 70, 70)
+    # Add a blank white pill straddling the left of the dialog bottom (no dark text) — must be ignored.
+    bgr[836:902, 24:150] = (110, 110, 110)
+    bgr[840:898, 28:146] = (250, 250, 250)
+
+    f = vision.Frame(bgr)
+    dialog_box = (20, 706, 500, 164)
+    dialog_body_panel = (20, 758, 500, 112)
+
+    # Without a dialog box, no dialog-secondary candidates are emitted.
+    assert vision.find_dialog_secondary_pill_candidates(f, dialog_boxes=[], existing_boxes=[]) == []
+
+    # Wide dialog body panel overlapping >35% of the bottom-straddling pill must NOT mask it.
+    cands = vision.find_dialog_secondary_pill_candidates(
+        f, dialog_boxes=[dialog_box], existing_boxes=[dialog_body_panel]
+    )
+    assert [box for box, _ in cands] == [(174, 840, 192, 58)]
+
+    # Once covered by an existing button or interior text box, 0 candidates are emitted.
+    assert vision.find_dialog_secondary_pill_candidates(
+        f, dialog_boxes=[dialog_box], existing_boxes=[dialog_body_panel, (174, 840, 192, 58)]
+    ) == []
+    assert vision.find_dialog_secondary_pill_candidates(
+        f, dialog_boxes=[dialog_box], existing_boxes=[dialog_body_panel, (220, 856, 100, 24)]
+    ) == []

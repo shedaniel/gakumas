@@ -21,7 +21,14 @@ from gk.agent.detector import Detector
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
 from gk.agent.produce_evidence import perception_image, mode as evidence_mode
-from gk.agent.vision import Element, Frame, find_primary_pill_candidates, read_primary_pill_text
+from gk.agent.vision import (
+    Box,
+    Element,
+    Frame,
+    _iou,
+    find_dropped_pill_candidates,
+    read_pill_text,
+)
 from gk.config import Config
 from gk.proto import envelope
 
@@ -192,7 +199,7 @@ class Perception:
                 named_ok = True
                 try:
                     if not is_blank_frame(frame):
-                        await asyncio.to_thread(self.recover_primary_buttons, frame, scene)
+                        await asyncio.to_thread(self.recover_dropped_buttons, frame, scene)
                     await asyncio.to_thread(self.name_tiles, frame, scene, found)
                 except Exception:  # naming is extra: a bug in it must not stop the reads
                     named_ok = False
@@ -221,11 +228,11 @@ class Perception:
                 except websockets.WebSocketException:
                     pass
 
-    def recover_primary_buttons(self, frame: np.ndarray, scene: dict) -> None:
-        """Recover primary orange button pills dropped by remote full-frame OCR `Det`.
+    def recover_dropped_buttons(self, frame: np.ndarray, scene: dict) -> None:
+        """Recover primary orange pills and dialog-bottom white secondary pills dropped by remote OCR `Det`.
 
-        Local `Recogniser` already runs `find_primary_pill_candidates`; doing the same fast HSV check
-        here ensures remote `gk-ocr` helpers also recover dropped primary pills before they are rebuilt.
+        Local `Recogniser` already runs `find_dropped_pill_candidates`; doing the same fast geometry check
+        here ensures remote `gk-ocr` helpers also recover dropped pills before they are rebuilt.
         """
         if scene.get("by") != "remote":
             return
@@ -233,25 +240,31 @@ class Perception:
         elements = scene.get("elements")
         if not isinstance(elements, list):
             return
-        covered_boxes = [
-            (round(b[0] * fw), round(b[1] * fh), round(b[2] * fw), round(b[3] * fh))
-            for e in elements
-            if isinstance(e, dict)
-            and e.get("kind") in ("button", "text", "icon", "dialog", "tile")
-            and isinstance((b := e.get("box")), (list, tuple))
-            and len(b) == 4
-        ]
-        candidates = find_primary_pill_candidates(Frame(frame), covered_boxes)
+        covered_boxes: list[Box] = []
+        dialog_boxes: list[Box] = []
+        for e in elements:
+            if not isinstance(e, dict):
+                continue
+            b = e.get("box")
+            if not (isinstance(b, (list, tuple)) and len(b) == 4):
+                continue
+            px_box = (round(b[0] * fw), round(b[1] * fh), round(b[2] * fw), round(b[3] * fh))
+            kind = e.get("kind")
+            if kind == "dialog":
+                dialog_boxes.append(px_box)
+            elif kind in ("button", "text", "icon", "tile"):
+                covered_boxes.append(px_box)
+        candidates = find_dropped_pill_candidates(Frame(frame), covered_boxes, dialog_boxes=dialog_boxes)
         if not candidates:
             return
-        for box, fill_rgb in candidates:
+        for box, fill_rgb, state in candidates:
             px, py, pw, ph = box
             crop = frame[py:py + ph, px:px + pw]
             sub = self.reader(crop, ocr_only=True)
-            parsed = read_primary_pill_text(sub.get("elements", []))
+            parsed = read_pill_text(sub.get("elements", []))
             if parsed is not None:
                 text, score = parsed
-                elements.append(Element("button", box, text, score, fill_rgb, "primary").as_dict((fw, fh)))
+                elements.append(Element("button", box, text, score, fill_rgb, state).as_dict((fw, fh)))
 
     def name_tiles(self, frame: np.ndarray, scene: dict, found: list) -> None:
         """Name every tile from the P図鑑 catalogue (`text` the name, `ref` {kind, id}, `score` the match), and
@@ -288,14 +301,6 @@ class Perception:
             entry, score = m
             e.update(text=entry["name"], ref={"kind": entry["kind"], "id": entry["id"]}, score=round(score, 3))
 
-
-def _iou(a: tuple, b: tuple) -> float:
-    ax, ay, aw, ah = a
-    bx, by, bw, bh = b
-    ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
-    iy = max(0, min(ay + ah, by + bh) - max(ay, by))
-    inter = ix * iy
-    return inter / max(1, aw * ah + bw * bh - inter)
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")

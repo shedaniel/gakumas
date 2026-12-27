@@ -64,6 +64,15 @@ def _overlap(a: Box, b: Box) -> float:
     return ix * iy / max(1, min(aw * ah, bw * bh))
 
 
+def _iou(a: Box, b: Box) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ix = max(0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0, min(ay + ah, by + bh) - max(ay, by))
+    inter = ix * iy
+    return inter / max(1, aw * ah + bw * bh - inter)
+
+
 def _parse_ocr_threads() -> int | None:
     raw = os.environ.get("GK_OCR_THREADS")
     if raw is None or not raw.strip():
@@ -269,6 +278,28 @@ def find_button(f: Frame, t: Element) -> Element | None:
     return Element("button", best, t.text, t.score, fill_rgb, state)
 
 
+def _is_pill_geometry(f: Frame, w: int, h: int, area: float) -> bool:
+    return (
+        0.15 * f.w <= w <= 0.65 * f.w
+        and 0.03 * f.h <= h <= 0.09 * f.h
+        and 1.8 <= w / max(1, h) <= 6.0
+        and area / max(1, w * h) >= 0.70
+    )
+
+
+def _pill_is_covered(box: Box, existing_boxes: Sequence[Box]) -> bool:
+    """Whether `box` is already represented in `existing_boxes`, without letting wide dialog panels mask pills."""
+    _, _, pw, ph = box
+    for eb in existing_boxes:
+        _, _, ew, eh = eb
+        if ew > 1.35 * pw or eh > 1.6 * ph:
+            if _iou(box, eb) > 0.35:
+                return True
+        elif _overlap(box, eb) > 0.35:
+            return True
+    return False
+
+
 def find_primary_pill_candidates(
     f: Frame,
     existing_boxes: Sequence[Box],
@@ -292,22 +323,14 @@ def find_primary_pill_candidates(
     out: list[tuple[Box, tuple[int, int, int]]] = []
     for c in contours:
         x, y, w, h = cv2.boundingRect(c)
-        area = cv2.contourArea(c)
-        fill = area / max(1, w * h)
-        aspect = w / max(1, h)
-        if not (
-            0.15 * f.w <= w <= 0.65 * f.w
-            and 0.03 * f.h <= h <= 0.09 * f.h
-            and 1.8 <= aspect <= 6.0
-            and fill >= 0.70
-        ):
+        if not _is_pill_geometry(f, w, h, cv2.contourArea(c)):
             continue
         roi_hsv = hsv[y:y + h, x:x + w]
         white_ratio = float(((roi_hsv[:, :, 1] < 60) & (roi_hsv[:, :, 2] > 220)).mean())
         if not (0.015 <= white_ratio <= 0.50):
             continue
         box = (int(x), int(y), int(w), int(h))
-        if any(_overlap(box, eb) > 0.35 for eb in existing_boxes):
+        if _pill_is_covered(box, existing_boxes):
             continue
         fill_rgb, state = _button_fill_and_state(f, box)
         if state != "primary":
@@ -317,8 +340,77 @@ def find_primary_pill_candidates(
     return out[:limit]
 
 
-def read_primary_pill_text(texts: Sequence[Element | Mapping[str, Any]]) -> tuple[str, float] | None:
-    """Join OCR text elements read from a single cropped primary button pill in reading order."""
+def find_dialog_secondary_pill_candidates(
+    f: Frame,
+    dialog_boxes: Sequence[Box],
+    existing_boxes: Sequence[Box],
+    *,
+    limit: int = 4,
+) -> list[tuple[Box, tuple[int, int, int]]]:
+    """Uncovered white secondary pill buttons anchored to the bottom band of a detected `dialog` box.
+
+    On lossless frames, PP-OCRv5 `Det` can also drop dark text on white secondary pills straddling a
+    modal's bottom edge (for example `× タイトルへ` on `日付変更`). Each pill is separated from the
+    white dialog body by its rounded border/shadow and detected purely by relative geometry anchored
+    to `dialog.box` (never fixed coordinates).
+    """
+    if f.w < 32 or f.h < 32 or not dialog_boxes:
+        return []
+    band_half = max(1, int(0.08 * f.h))
+    max_center_offset = 0.05 * f.h
+    out: list[tuple[Box, tuple[int, int, int]]] = []
+    for dx, dy, dw, dh in dialog_boxes:
+        bottom = dy + dh
+        y0, y1 = max(0, bottom - band_half), min(f.h, bottom + band_half)
+        x0, x1 = max(0, dx), min(f.w, dx + dw)
+        if y1 <= y0 or x1 <= x0:
+            continue
+        band_hsv = f.hsv[y0:y1, x0:x1]
+        white = ((band_hsv[:, :, 1] < 40) & (band_hsv[:, :, 2] > 220)).astype(np.uint8) * 255
+        contours, _ = cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in contours:
+            cx, cy, cw, ch = cv2.boundingRect(c)
+            if not _is_pill_geometry(f, cw, ch, cv2.contourArea(c)):
+                continue
+            box = (int(x0 + cx), int(y0 + cy), int(cw), int(ch))
+            if abs((box[1] + box[3] / 2.0) - bottom) > max_center_offset:
+                continue
+            roi_hsv = band_hsv[cy:cy + ch, cx:cx + cw]
+            dark_ratio = float((roi_hsv[:, :, 2] < 180).mean())
+            if not (0.015 <= dark_ratio <= 0.50):
+                continue
+            if _pill_is_covered(box, existing_boxes) or any(_overlap(box, prev) > 0.35 for prev, _ in out):
+                continue
+            fill_rgb, state = _button_fill_and_state(f, box)
+            if state != "secondary":
+                continue
+            out.append((box, fill_rgb))
+    out.sort(key=lambda item: (item[0][1], item[0][0]))
+    return out[:limit]
+
+
+def find_dropped_pill_candidates(
+    f: Frame,
+    existing_boxes: Sequence[Box],
+    *,
+    dialog_boxes: Sequence[Box] = (),
+    limit: int = 4,
+) -> list[tuple[Box, tuple[int, int, int], str]]:
+    """Uncovered primary orange pills and dialog-bottom white secondary pills missed by full-frame `Det`."""
+    out: list[tuple[Box, tuple[int, int, int], str]] = [
+        (box, fill_rgb, "primary")
+        for box, fill_rgb in find_primary_pill_candidates(f, existing_boxes, limit=limit)
+    ]
+    for box, fill_rgb in find_dialog_secondary_pill_candidates(f, dialog_boxes, existing_boxes, limit=limit):
+        if any(_overlap(box, prev) > 0.35 for prev, _, _ in out):
+            continue
+        out.append((box, fill_rgb, "secondary"))
+    out.sort(key=lambda item: (item[0][1], item[0][0]))
+    return out[:limit]
+
+
+def read_pill_text(texts: Sequence[Element | Mapping[str, Any]]) -> tuple[str, float] | None:
+    """Join OCR text elements read from a single cropped button pill in reading order."""
     kept: list[Element | Mapping[str, Any]] = []
     for t in texts:
         txt = (t.get("text", "") if isinstance(t, Mapping) else t.text).strip()
@@ -842,13 +934,14 @@ class Recogniser:
         out.extend(tiles)
         if d := find_dialog(f, texts):
             out.insert(0, d)
-        covered_boxes = [e.box for e in out if e.kind in ("button", "text", "icon", "dialog", "tile")]
-        for box, fill_rgb in find_primary_pill_candidates(f, covered_boxes):
+        dialog_boxes = [d.box] if d is not None else []
+        covered_boxes = [e.box for e in out if e.kind in ("button", "text", "icon", "tile")]
+        for box, fill_rgb, state in find_dropped_pill_candidates(f, covered_boxes, dialog_boxes=dialog_boxes):
             px, py, pw, ph = box
-            parsed = read_primary_pill_text(self.ocr(bgr[py:py + ph, px:px + pw]))
+            parsed = read_pill_text(self.ocr(bgr[py:py + ph, px:px + pw]))
             if parsed is not None:
                 text, score = parsed
-                out.append(Element("button", box, text, score, fill_rgb, "primary"))
+                out.append(Element("button", box, text, score, fill_rgb, state))
         return out
 
 
