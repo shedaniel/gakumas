@@ -816,16 +816,11 @@ def apply_dimmed_hand_guards(
     return bans, newly_refused
 
 
-def _match_clipped_slot_card(text: str, names: list[str]) -> str | None:
-    """Resolve a right-clipped card title inside an occluded slot against unique deck keys.
-
-    In crowded 4–5 card hands, cards 0..N-2 are physically overlapped on the right by the next
-    card, truncating long titles and any trailing `+` (e.g. `立ち位置チェック+` -> `立ち位置千`).
-    Returns a canonical key only when one distinct deck card uniquely matches the leading prefix
-    with >= 0.08 margin (refusing to guess when both `X` and `X+` are in the deck)."""
+def _clipped_slot_matches(text: str, names: list[str]) -> list[tuple[float, str]]:
+    """Candidate `(score, key)` matches for a right-clipped card title inside an occluded slot."""
     q = name_key(text)
-    if len(q) < 4 or "+" in q or not names:
-        return None
+    if len(q) < 3 or "+" in q or not names:
+        return []
     q_fold = ocr_norm.fold_jp_ocr(q).upper()
     deck_keys = {resolve.card_key(d) for d in names if resolve.card_key(d)}
     scored: list[tuple[float, str]] = []
@@ -837,14 +832,31 @@ def _match_clipped_slot_card(text: str, names: list[str]) -> str | None:
         sub_fold = ocr_norm.fold_jp_ocr(sub).upper()
         if q_fold[:3] != sub_fold[:3]:
             continue
+        if len(q) == 3:
+            if q_fold != sub_fold:
+                continue
+            scored.append((1.0, dk))
+            continue
         raw_s = SequenceMatcher(None, q, sub).ratio()
         fold_s = SequenceMatcher(None, q_fold, sub_fold).ratio()
         s = 0.95 * fold_s + 0.05 * raw_s if fold_s > raw_s else raw_s
         if s >= 0.75:
             scored.append((s, dk))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored
+
+
+def _match_clipped_slot_card(text: str, names: list[str]) -> str | None:
+    """Resolve a right-clipped card title inside an occluded slot against unique deck keys.
+
+    In crowded 4–5 card hands, cards 0..N-2 are physically overlapped on the right by the next
+    card, truncating long titles and any trailing `+` (e.g. `立ち位置チェック+` -> `立ち位置千`,
+    `バズワード+` -> `バズワー`/`バズワ`). Returns a canonical key only when one distinct card
+    uniquely matches the leading prefix with >= 0.08 margin (refusing to guess when both `X` and
+    `X+` are in `names`, or when a 3-char prefix is not an exact folded prefix)."""
+    scored = _clipped_slot_matches(text, names)
     if not scored:
         return None
-    scored.sort(key=lambda item: item[0], reverse=True)
     best_s, best_key = scored[0]
     if any(k != best_key and best_s - s < 0.08 for s, k in scored[1:]):
         return None
@@ -863,8 +875,12 @@ async def _read_hand_slots(
     if not slots:
         return [], []
     hx, hy, hw, hh = (int(v) for v in hand_box[:4])
-    ly0 = hy + round(0.35 * hh)
-    lh = hh - round(0.35 * hh)
+    if hh > round(0.095 * hw):
+        ly0 = hy + round(0.43 * hh)
+        lh = round(0.54 * hh)
+    else:
+        ly0 = hy
+        lh = hh
     if lh <= 0 or ly0 + lh > frame.shape[0]:
         return [], []
     slot_regs = {
@@ -879,6 +895,8 @@ async def _read_hand_slots(
     use_tracked = bool(tracked) and bool(CATALOGUE) and (names is CATALOGUE or len(names) >= len(CATALOGUE))
     narrow = list(tracked) if use_tracked else names
     deck_keys = {resolve.card_key(d) for d in narrow if resolve.card_key(d)} if narrow else set()
+    narrow_is_deck = bool(deck_keys) and bool(CATALOGUE) and narrow is not CATALOGUE and len(narrow) < len(CATALOGUE)
+    cat_bases: list[str] | None = None
     slot_els: list[dict] = []
     slot_labels: list[tuple[str, float]] = []
     for i, (x0, x1) in enumerate(slots):
@@ -890,17 +908,41 @@ async def _read_hand_slots(
             return [], []
         els.sort(key=lambda e: e["box"][0])
         txt = "".join(e["text"] for e in els)
-        canon = _canonical_hand_card(txt, candidates=names)
-        if canon is None and deck_keys and "+" not in norm(txt):
-            plus_canon = _canonical_hand_card(norm(txt) + "+", candidates=narrow)
-            if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
-                canon = plus_canon
-        elif (canon is not None and not canon.endswith("+") and deck_keys
-              and "+" not in norm(txt) and canon not in deck_keys and f"{canon}+" in deck_keys):
-            canon = f"{canon}+"
         occluded_right = i + 1 < len(slots) and slots[i + 1][0] - x1 <= max(12, round(0.25 * hh))
-        if canon is None and occluded_right and narrow:
-            canon = _match_clipped_slot_card(txt, narrow)
+        norm_txt = norm(txt)
+        exact_canon = resolve.rules_canonical("card", norm_txt.replace("！", "!").replace("＋", "+"))
+        if exact_canon is not None:
+            canon = exact_canon
+            if (not canon.endswith("+") and deck_keys and "+" not in norm_txt
+                    and canon not in deck_keys and f"{canon}+" in deck_keys):
+                canon = f"{canon}+"
+        elif occluded_right and "+" not in norm_txt and narrow:
+            narrow_hits = _clipped_slot_matches(txt, narrow)
+            if narrow_hits:
+                best_s, best_key = narrow_hits[0]
+                canon = None if any(k != best_key and best_s - s < 0.08 for s, k in narrow_hits[1:]) else best_key
+            else:
+                canon = _canonical_hand_card(txt, candidates=narrow)
+                if canon is None and deck_keys:
+                    plus_canon = _canonical_hand_card(norm_txt + "+", candidates=narrow)
+                    if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
+                        canon = plus_canon
+                elif (canon is not None and not canon.endswith("+") and deck_keys
+                      and canon not in deck_keys and f"{canon}+" in deck_keys):
+                    canon = f"{canon}+"
+                if canon is None and narrow_is_deck:
+                    if cat_bases is None:
+                        cat_bases = sorted({resolve.card_key(c).rstrip("+") for c in CATALOGUE if resolve.card_key(c)})
+                    canon = _match_clipped_slot_card(txt, cat_bases)
+        else:
+            canon = _canonical_hand_card(txt, candidates=names)
+            if canon is None and deck_keys and "+" not in norm_txt:
+                plus_canon = _canonical_hand_card(norm_txt + "+", candidates=narrow)
+                if plus_canon and plus_canon.endswith("+") and plus_canon[:-1] not in deck_keys:
+                    canon = plus_canon
+            elif (canon is not None and not canon.endswith("+") and deck_keys
+                  and "+" not in norm_txt and canon not in deck_keys and f"{canon}+" in deck_keys):
+                canon = f"{canon}+"
         if canon is None:
             return [], []
         bx0 = min(e["box"][0] for e in els)
@@ -3908,6 +3950,11 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
                 source = "snapshot" if snap.is_file() else "read"
                 n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
                 restored = bool(n)
+            if restored and rows and getattr(r, "road_tracked_deck", None) is not None:
+                for row in rows:
+                    for card_name in row.get("hand") or ():
+                        if card_name and card_name not in r.road_tracked_deck:
+                            r.road_tracked_deck.append(card_name)
             if restored and snap.is_file() and (cfg.get("custom_instances") or cfg.get("custom")):
                 # Replay/snapshot restored the opening cards, even when a later OCR pass
                 # named one duplicate incorrectly. Require their previews too.
@@ -7045,6 +7092,9 @@ async def play_battle(
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:
         await resume_from_trace(r, m, config, now, hud)
+        for card_name in getattr(r, "road_tracked_deck", None) or ():
+            if card_name and card_name not in names:
+                names.append(card_name)
         if m.s.turn > now:  # resumed in a turn a ターン追加 added (dial 1): the trace's rows know which one
             now = m.s.turn
             total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
@@ -7420,6 +7470,11 @@ async def play_battle(
                 await r.step(f"exam preview verified {title} before re-ranking")
         hand = apply_verified_slots(hud["hand"], verified_slots)
         inst = m.sync_hand([n for n, _ in hand])
+        for card_name, _ in hand:
+            if card_name and card_name not in names:
+                names.append(card_name)
+            if getattr(r, "road_tracked_deck", None) is not None and card_name and card_name not in r.road_tracked_deck:
+                r.road_tracked_deck.append(card_name)
         at = (m.s.turn, tuple(n for n, _ in hand), hud.get("hp"), hud.get("genki"), hud.get("score"))
         if at != refused_at:
             refused, refused_at = {}, at

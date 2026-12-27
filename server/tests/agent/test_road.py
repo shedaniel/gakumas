@@ -5881,6 +5881,139 @@ def test_five_card_hand_clipped_dimmed_slot_and_merged_labels(monkeypatch):
     assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], ambiguous_deck)) == ([], [])
 
 
+def test_five_card_hand_slot_ocr_generated_clipped_card_and_fail_closed(monkeypatch):
+    """Wave 58M regression: 5-card overlapping hand after drink-generated cards (Run #17 W14 T1)
+    resolves right-clipped deck and unique generated cards with exact_slots=True while failing
+    closed on ambiguous, too-short, unoccluded-clipped, or selected hands."""
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+
+    frame = np.full((960, 540, 3), 210, dtype=np.uint8)
+    regions = {
+        "turn": (15, 22, 120, 70),
+        "hp": (428, 128, 44, 30),
+        "genki": (472, 128, 36, 30),
+        "meter": (218, 66, 104, 58),
+        "goal": (222, 46, 96, 24),
+        "icon": (245, 26, 48, 24),
+        "before": (218, 66, 104, 58),
+        "cleared": (222, 46, 96, 24),
+        "skip": (468, 558, 60, 56),
+        "hand": (0, 796, 540, 66),
+    }
+    monkeypatch.setattr(road, "lesson_boxes", lambda _f: dict(regions))
+    monkeypatch.setattr(road, "lesson_meter", lambda _f, _r, v: v)
+    monkeypatch.setattr(road, "lesson_turn", lambda _f, _r, v: v)
+
+    hx, hy, hw, hh = regions["hand"]
+    edges = [14, 106, 202, 294, 384, 526]
+    body_y0 = max(0, hy - round(2.0 * hh))
+    body_y1 = hy + round(0.9 * hh)
+    strip_y0 = hy + round(0.43 * hh)
+    strip_y1 = hy + round(0.94 * hh)
+    for x0, x1 in zip(edges, edges[1:]):
+        frame[body_y0:strip_y0, x0 + 2:x1 - 1] = 220
+        frame[body_y0 + 14:body_y0 + 54, x0 + 12:x1 - 12] = 140
+        frame[strip_y0:strip_y1, x0 + 2:x1 - 1] = 245
+        frame[strip_y0 + 8:strip_y0 + 18, x0 + 8:x1 - 8] = 40
+    for edge in edges:
+        frame[body_y0:body_y1, edge - 1:edge + 1] = 30
+
+    deck = ["静かな意志", "ステージングの基本", "ステップの基本+", "鳴り止まない拍手"]
+    catalogue = sorted(set(deck) | {
+        "静かな意志+", "ステージングの基本+", "バズワード", "バズワード+",
+        "叶えたい夢", "叶えたい夢+", "アピール", "アピールの基本",
+    })
+    monkeypatch.setattr(road, "CATALOGUE", list(catalogue))
+
+    title_y = hy + round(0.45 * hh)
+    slot_texts = ["静かな意", "静かな意", "ステージンク", "バズワー", "叶えたい夢+"]
+    seen_slot_y0s: list[int] = []
+
+    async def fake_ocr_regions(_r, _f, regs):
+        if "hand" in regs:
+            return {
+                "turn": [{"text": "8", "box": regs["turn"][:4]}],
+                "hp": [{"text": "45", "box": regs["hp"][:4]}],
+                "genki": [],
+                "meter": [{"text": "245", "box": regs["meter"][:4]}],
+                "goal": [{"text": "CLEARまで", "box": regs["goal"][:4]}],
+                "icon": [],
+                "before": [],
+                "cleared": [],
+                "skip": [{"text": "SKIP", "box": regs["skip"][:4]}],
+                "hand": [
+                    {"text": "静かな意", "box": (45.0, float(title_y), 64.0, 20.0)},
+                    {"text": "静かな意ステーング", "box": (136.0, float(title_y), 160.0, 22.0)},
+                    {"text": "バズワー", "box": (313.0, float(title_y), 71.0, 24.0)},
+                    {"text": "叶えたい夢+", "box": (409.0, float(title_y), 90.0, 20.0)},
+                ],
+            }
+        out = {}
+        for i, txt in enumerate(slot_texts):
+            key = f"slot{i}"
+            if key in regs:
+                sx, sy, sw, sh = regs[key][:4]
+                seen_slot_y0s.append(int(sy))
+                out[key] = [{"text": txt, "box": (float(sx + 2), float(title_y), float(sw - 4), 20.0)}]
+        return out
+
+    def fail_reader(*_args, **_kwargs):
+        raise AssertionError("full-frame OCR fallback should not run when per-slot OCR resolves all 5 cards")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 245, "perfect_score": 470},
+        road_tracked_deck=list(deck),
+        service=SimpleNamespace(reader=fail_reader),
+    )
+
+    # 1. Starting deck without generated バズワード: resolves via unique catalogue base name.
+    hud = asyncio.run(road.read_hud(r, deck))
+    assert hud["exact_slots"] is True
+    assert [n for n, _ in hud["hand"]] == ["静かな意志", "静かな意志", "ステージングの基本", "バズワード", "叶えたい夢+"]
+    assert seen_slot_y0s and all(y0 >= hy + round(0.42 * hh) for y0 in seen_slot_y0s)
+
+    # 2. 3-char exact folded prefix (`バズワ`) with tracked `バズワード+` preserves `+` upgrade.
+    slot_texts[3] = "バズワ"
+    r.road_tracked_deck = [*deck, "バズワード+"]
+    hud_plus = asyncio.run(road.read_hud(r, [*deck, "バズワード+"]))
+    assert hud_plus["exact_slots"] is True
+    assert [n for n, _ in hud_plus["hand"]] == ["静かな意志", "静かな意志", "ステージングの基本", "バズワード+", "叶えたい夢+"]
+
+    # 3. Startup `CATALOGUE` with `road_tracked_deck` also resolves cleanly.
+    hud_cat = asyncio.run(road.read_hud(r, catalogue))
+    assert hud_cat["exact_slots"] is True
+    assert [n for n, _ in hud_cat["hand"]] == ["静かな意志", "静かな意志", "ステージングの基本", "バズワード+", "叶えたい夢+"]
+
+    # 4. Fail-closed negative cases:
+    # (a) Ambiguous deck with both `静かな意志` and `静かな意志+` must refuse to guess.
+    ambiguous_deck = [*deck, "静かな意志+", "バズワード+"]
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], ambiguous_deck)) == ([], [])
+
+    # (b) Ambiguous 3-char catalogue prefix (`アピー` -> `アピール` & `アピールの基本`) fails closed.
+    slot_texts[3] = "アピー"
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])
+
+    # (c) Too-short 2-char prefix or non-exact 3-char typo fails closed.
+    slot_texts[3] = "バズ"
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])
+    slot_texts[3] = "バズア"
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])
+
+    # (d) Selected/lifted card (`SELEC`) fails closed.
+    slot_texts[3] = "SELECT"
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])
+
+    # (e) Unoccluded rightmost slot with clipped text fails closed.
+    slot_texts[3] = "バズワー"
+    slot_texts[4] = "叶えたい"
+    assert asyncio.run(road._read_hand_slots(r, frame, regions["hand"], deck)) == ([], [])
+
+
 def test_multiplier_sanity_repairs_setup_and_adopts_sane_hud_over_impossible_stored():
     """Run #13 W18 Final regression: `vi=98.84` (9884% from stray leading '9' on 884%) must be
     repaired at battle setup and unconditionally overwritten by sane HUD `vi=8.84` if ever stored,
