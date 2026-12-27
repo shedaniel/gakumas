@@ -1876,4 +1876,168 @@ def test_equip_challenge_fast_path_and_single_pass_stop_wave58d():
     assert run_b.taps.count("キャンセル") == 1
 
 
+# ── 2026-12-27 Wave 58F regression: Run #17 `4.開始確認` `④合計 +90` & icon-glyph Challenge total badge ──
+
+# Exact perception elements from Live Run #17 `4.開始確認` (`/tmp/run17_agitato_scene.json`, seq=190344).
+_X11_STEP4_CONFIRM_EQUIPPED_20261227 = {
+    "ts": 1798332291.8166497,
+    "size": [540, 960],
+    "elements": [
+        {"kind": "button", "box": [0.1648, 0.0208, 0.2667, 0.0333], "text": "4.開始確認", "score": 0.998, "state": "dim"},
+        {"kind": "button", "box": [0.4704, 0.349, 0.1704, 0.0573], "text": "④合計 +90", "score": 0.854, "state": "primary"},
+        {"kind": "button", "box": [0.0, 0.6896, 0.4593, 0.0563], "text": "イベントボーナス", "score": 0.987, "state": "secondary"},
+        {"kind": "button", "box": [0.4593, 0.6896, 0.3296, 0.0563], "text": "+45.0%", "score": 0.996, "state": "secondary"},
+        {"kind": "button", "box": [0.7889, 0.6896, 0.2111, 0.0563], "text": "+0.0%", "score": 0.995, "state": "secondary"},
+        {"kind": "icon", "box": [0.7315, 0.7438, 0.0889, 0.0688], "text": "使う", "score": 0.926},
+        {"kind": "icon", "box": [0.8537, 0.7427, 0.087, 0.0698], "text": "使う", "score": 0.946},
+        {"kind": "button", "box": [0.3222, 0.8208, 0.3556, 0.0625], "text": "プロデュース開始 100→80", "score": 1.0, "state": "primary"},
+        {"kind": "button", "box": [0.7074, 0.8292, 0.2556, 0.0437], "text": "国 編成詳細", "score": 0.987, "state": "secondary"},
+        {"kind": "text", "box": [0.5463, 0.7292, 0.15, 0.0219], "text": "獲得量上昇", "score": 0.997},
+        {"kind": "text", "box": [0.5463, 0.7479, 0.1222, 0.025], "text": "アイテム", "score": 0.964},
+        {"kind": "tile", "box": [0.6648, 0.3542, 0.0815, 0.0469], "detected": 0.954, "class": "item"},
+        {"kind": "tile", "box": [0.7685, 0.3542, 0.0833, 0.0469], "detected": 0.959, "class": "item"},
+        {"kind": "tile", "box": [0.8722, 0.3542, 0.0815, 0.0469], "detected": 0.953, "class": "item"},
+    ],
+}
+
+
+def _step4_variant(badge_text: str, *, state: str = "primary", box: list[float] | None = None,
+                   n_tiles: int = 3, header: str | None = "4.開始確認",
+                   extra_els: list[dict] | None = None) -> dict:
+    els = []
+    if header is not None:
+        els.append({"kind": "button", "box": [0.1648, 0.0208, 0.2667, 0.0333], "text": header, "state": "dim"})
+    els.append({
+        "kind": "button",
+        "box": box or [0.4704, 0.349, 0.1704, 0.0573],
+        "text": badge_text,
+        "state": state,
+    })
+    tile_xs = (0.6648, 0.7685, 0.8722)
+    for x in tile_xs[:n_tiles]:
+        els.append({"kind": "tile", "box": [x, 0.3542, 0.0815, 0.0469], "class": "item"})
+    els.extend([
+        {"kind": "text", "box": [0.5463, 0.7292, 0.15, 0.0219], "text": "獲得量上昇"},
+        {"kind": "text", "box": [0.5463, 0.7479, 0.1222, 0.025], "text": "アイテム"},
+        {"kind": "icon", "box": [0.7315, 0.7438, 0.0889, 0.0688], "text": "使う"},
+        {"kind": "icon", "box": [0.8537, 0.7427, 0.087, 0.0698], "text": "使う"},
+        {"kind": "button", "box": [0.3222, 0.8208, 0.3556, 0.0625], "text": "プロデュース開始 100→80", "state": "primary"},
+    ])
+    if extra_els:
+        els.extend(extra_els)
+    return {"ts": 10.0, "size": [540, 960], "elements": els}
+
+
+@pytest.mark.parametrize(
+    "badge_text,expected_total",
+    [
+        ("④合計 +90", 90),
+        ("P合計 +90", 90),
+        ("合計④）+90", 90),
+        ("合計④+90", 90),
+        ("合計(④）+90", 90),
+        ("↑合計 +60", 60),
+        ("合計 +90", 90),
+    ],
+)
+def test_wave58f_step4_challenge_panel_and_start_produce_with_icon_glyphs(badge_text, expected_total):
+    """Wave 58F: `4.開始確認` Challenge P-item badge with leading/inline icon glyphs (`④合計 +90`,
+    `P合計 +90`, `合計④）+90`, etc.) verifies `+N`/3-slot `challenge_panel()` and allows `プロデュース開始`."""
+    sc = _X11_STEP4_CONFIRM_EQUIPPED_20261227 if badge_text == "④合計 +90" else _step4_variant(badge_text)
+    p = z.challenge_panel(sc)
+    assert p is not None
+    assert p.total == expected_total
+    assert len(p.slots) == 3
+    xs = [x for x, _ in p.slots]
+    assert 0.69 < xs[0] < 0.72 and 0.79 < xs[1] < 0.82 and 0.90 < xs[2] < 0.93
+    assert z.step4_empty_challenge_slots(sc) == 0
+
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="wave58f-test", difficulty="legend", setup_challenge_equipped=["A", "B", "C"])
+    rep = produce.scout_scene(View.parse(sc), st, deals=16, guard=guard)
+    assert rep["recommendation"]["action"] == "start_produce"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "プロデュース開始"
+    assert guard.check_tap(sc, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave58f_step2_inline_circled_glyph_total_and_frame_fallback():
+    """Wave 58F: `合計④）+90` on `2.サポート選択` parses `total == 90`, and `4.開始確認` frame fallback
+    accepts bright-framed equipped tiles while rejecting dark empty squares."""
+    import numpy as np
+
+    step2_glyph = {
+        "ts": 11.0,
+        "elements": [
+            {"kind": "button", "box": [0.2593, 0.4552, 0.2741, 0.0844], "text": "通常・SPレッスン上限 合計④）+90", "state": "primary"},
+            {"kind": "text", "box": [0.5815, 0.5094, 0.0759, 0.0219], "text": "④30"},
+            {"kind": "icon", "box": [0.7037, 0.4708, 0.0889, 0.0604], "text": "④30"},
+            {"kind": "text", "box": [0.8481, 0.5094, 0.0778, 0.0219], "text": "④30"},
+        ],
+    }
+    p2 = z.challenge_panel(step2_glyph)
+    assert p2 is not None and p2.total == 90 and len(p2.slots) == 3
+
+    no_tiles = _step4_variant("④合計 +90", n_tiles=0)
+    assert z.challenge_panel(no_tiles) is None
+
+    # Bright-framed equipped tiles on a synthetic 540×960 frame resolve all 3 slots.
+    bright_frame = np.full((960, 540, 3), 90, dtype=np.uint8)
+    for x0_px in (359, 415, 471):
+        bright_frame[340:385, x0_px:x0_px + 44] = 160
+        bright_frame[340:345, x0_px:x0_px + 44] = 240
+        bright_frame[380:385, x0_px:x0_px + 44] = 240
+    pb = z.challenge_panel(no_tiles, bright_frame)
+    assert pb is not None and pb.total == 90 and len(pb.slots) == 3
+
+    # Dark empty squares on `4.開始確認` must NOT satisfy equipped-slot verification (`allow_empty=False`).
+    dark_frame = np.full((960, 540, 3), 130, dtype=np.uint8)
+    for x0_px in (359, 415, 471):
+        dark_frame[340:385, x0_px:x0_px + 44] = 40
+    assert z.challenge_panel(no_tiles, dark_frame) is None
+
+
+def test_wave58f_challenge_panel_fail_closed_negatives():
+    """Wave 58F: strict fail-closed rejection on `+0`/unequipped, `< 3` slots, `未設定`, missing/garbled
+    badges, non-primary/out-of-band buttons, and wrong screens."""
+    # Unequipped `+0` (even if 3 tiles were somehow present) must reject.
+    sc_zero = _step4_variant("④合計 +0", n_tiles=3)
+    assert z.challenge_panel(sc_zero) is None
+    assert z.step4_empty_challenge_slots(sc_zero) == 3
+
+    # `< 3` slots (0, 1, 2) must reject.
+    for k in (0, 1, 2):
+        assert z.challenge_panel(_step4_variant("④合計 +90", n_tiles=k)) is None
+
+    # Any `未設定` slot next to the badge must reject.
+    sc_unset = _step4_variant(
+        "④合計 +60",
+        n_tiles=3,
+        extra_els=[{"kind": "button", "box": [0.8722, 0.3542, 0.0815, 0.0469], "text": "未股定", "state": "dim"}],
+    )
+    assert z.challenge_panel(sc_unset) is None
+    assert z.step4_empty_challenge_slots(sc_unset) == 1
+
+    # Missing `合計`, real ASCII digits between `合計` and `+`, or percentage must reject.
+    for bad_text in ("+90", "④+90", "合計4+90", "合計12+90", "合計 +45.0%", "合計あと2回", "イベントボーナス +90"):
+        sc_bad = _step4_variant(bad_text, n_tiles=3)
+        assert z.challenge_panel(sc_bad) is None, bad_text
+        assert z.step4_empty_challenge_slots(sc_bad) is None, bad_text
+
+    # Non-primary state or out-of-band vertical position must reject.
+    assert z.challenge_panel(_step4_variant("④合計 +90", state="secondary")) is None
+    assert z.challenge_panel(_step4_variant("④合計 +90", state="dim")) is None
+    assert z.challenge_panel(_step4_variant("④合計 +90", box=[0.4704, 0.18, 0.1704, 0.0573])) is None
+    assert z.challenge_panel(_step4_variant("④合計 +90", box=[0.4704, 0.65, 0.1704, 0.0573])) is None
+
+    # Wrong screens (non-setup top-left header or Challenge picker heading) must reject.
+    for wrong_header in ("相談", "特別指導", "営業", "Vo.レッスン"):
+        assert z.challenge_panel(_step4_variant("④合計 +90", header=wrong_header)) is None
+    sc_picker = _step4_variant(
+        "④合計 +90",
+        header=None,
+        extra_els=[{"kind": "text", "box": [0.05, 0.47, 0.39, 0.024], "text": "チャレンジPアイテム選択"}],
+    )
+    assert z.challenge_panel(sc_picker) is None
+
 

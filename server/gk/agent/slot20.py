@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import cv2
 import numpy as np
 
-from gk.agent import inventory as inv, memory_thumbnail
+from gk.agent import inventory as inv, memory_thumbnail, ocr_norm
 from gk.agent.scene import El, View, fix_ocr, norm
 from gk.config import FREE_PLAN as FREE, PLANS
 
@@ -406,12 +406,43 @@ def slot_is_empty(scene: dict, grid: SlotGrid, i: int) -> bool:
     return any(abs(e.cx - cx) <= 0.25 * w and abs(e.cy - cy) <= 0.25 * h for e in markers)
 
 
-# Challenge panel (steps 1–3): 「通常・SPレッスン上限 合計 +N」 then slots 1 2 3 to its right.
-TOTAL_RE = re.compile(r"合[計叶計]?\D{0,3}[+＋]\s*(\d{1,3})")
+# Challenge panel (steps 1–3: 「通常・SPレッスン上限 合計 +N」; step 4: compact 「合計 +N」) + slots 1 2 3 to its right.
+_CHALLENGE_ICON_GLYPHS_RE = re.compile(r"[①-⑳↑⇑⬆^∧△▲○◎●⊕]")
+TOTAL_RE = re.compile(r"合[計叶]?\D{0,3}[+＋]\s*(\d{1,3})(?![\d.%])")
+_SETUP_STEP_TITLE_RE = re.compile(r"(?:[1-4][.．]|開始確認|アイドル選択|サポート|メモリー)")
+
+
+def _clean_challenge_total_text(text: str | None) -> str:
+    """Strip circled-digit / arrow icon glyphs before NFKC (so `④` is not folded to `4`), then run
+    `ocr_norm.strip_icon_glyphs` (handling leading `P合計 +90`, `🏡 合計+0`, etc.) and OCR normalization."""
+    raw = _CHALLENGE_ICON_GLYPHS_RE.sub("", text or "")
+    return _n(ocr_norm.strip_icon_glyphs(raw, strip_p=True))
+
+
+def _parse_challenge_total(text: str | None) -> int | None:
+    m = TOTAL_RE.search(_clean_challenge_total_text(text))
+    return int(m.group(1)) if m else None
 
 
 def _is_cap_panel(t: str) -> bool:
     return "上限" in t and ("合" in t or "+" in t)
+
+
+def _is_compact_total_panel(text: str | None) -> bool:
+    """Compact 「合計 +N」 Challenge P-item badge (e.g. `4.開始確認`: `④合計 +90`, `P合計 +90`, `合計④）+90`)."""
+    cleaned = _clean_challenge_total_text(text).lstrip("()（）・·.:")
+    return bool(TOTAL_RE.fullmatch(cleaned))
+
+
+def _has_conflicting_non_setup_header(scene: dict) -> bool:
+    """True when the scene visibly belongs to a picker or non-setup screen."""
+    if find(scene, lambda t: "アイテム選択" in t or "キャンセル確認" in t, ("button", "text")):
+        return True
+    top_btns = [
+        _n(e.text) for e in els(scene, ("button",))
+        if e.y0 < 0.08 and e.x0 < 0.4 and len(_n(e.text)) >= 2
+    ]
+    return bool(top_btns) and not any(_SETUP_STEP_TITLE_RE.search(t) for t in top_btns)
 
 
 @dataclass(frozen=True)
@@ -422,8 +453,21 @@ class ChallengePanel:
 
 
 def challenge_anchor(scene: dict) -> E | None:
-    """The 「通常・SPレッスン上限 合計 +N」 panel of setup steps 1–3."""
-    return first([e for e in find(scene, _is_cap_panel, ("button",)) if 0.3 < e.cy < 0.8])
+    """The 「通常・SPレッスン上限 合計 +N」 panel of setup steps 1–3, or the compact primary
+    「合計 +N」 (`N > 0`) Challenge badge on `4.開始確認`."""
+    cap = first([e for e in find(scene, _is_cap_panel, ("button",)) if 0.3 < e.cy < 0.8])
+    if cap is not None:
+        return cap
+    if _has_conflicting_non_setup_header(scene):
+        return None
+    return first([
+        e for e in els(scene, ("button",))
+        if e.state == "primary"
+        and 0.25 < e.cy < 0.6
+        and 0.2 <= e.x0 and e.x1 <= 0.72
+        and _is_compact_total_panel(e.text)
+        and (_parse_challenge_total(e.text) or 0) > 0
+    ])
 
 
 _CHALLENGE_BADGE_RE = re.compile(r"^[①-⑳↑⇑⬆+＋^∧△▲○◎●⊕]?[+＋]?(?:10|20|30|40|50)$")
@@ -482,7 +526,9 @@ def _centres_from_squares(
     return tuple(((x_from + c) / w, cy) for c in centres)
 
 
-def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[float, float], ...] | None:
+def challenge_slots_from_frame(
+    frame: np.ndarray, anchor: E, *, allow_empty: bool = True
+) -> tuple[tuple[float, float], ...] | None:
     """The three Challenge slot centres from the frame, when OCR found no slot numbers or equipped badges.
     An empty slot is a dark square right of the panel (median luminance < 80 across the panel's rows; slots
     fill from the left, so empty squares are the rightmost ones). An equipped slot is a bright-framed item
@@ -494,9 +540,10 @@ def challenge_slots_from_frame(frame: np.ndarray, anchor: E) -> tuple[tuple[floa
         return None
     roi = frame[y0:y1, x_from:].astype(np.float32).mean(axis=2)
     side = (anchor.y1 - anchor.y0) * h * 0.75  # a slot is about ¾ of the panel's height, in px
-    dark = _extract_slot_squares(np.median(roi, axis=0) < 80, side)
-    if (centres := _centres_from_squares(dark, x_from, w, anchor.cy, anchor_right=True)) is not None:
-        return centres
+    if allow_empty:
+        dark = _extract_slot_squares(np.median(roi, axis=0) < 80, side)
+        if (centres := _centres_from_squares(dark, x_from, w, anchor.cy, anchor_right=True)) is not None:
+            return centres
     bright = _extract_slot_squares(np.percentile(roi, 90, axis=0) > 170, side)
     return _centres_from_squares(bright, x_from, w, anchor.cy, anchor_right=False)
 
@@ -550,16 +597,35 @@ def _equipped_challenge_slots(scene: dict, anchor: E) -> tuple[tuple[float, floa
     return tuple((x, anchor.cy) for x in xs)
 
 
+def _step4_unset_count(scene: dict, anchor: E) -> int:
+    unset = [e for e in els(scene, ("button", "text")) if _n(e.text).startswith("未") and "定" in _n(e.text)
+             and abs(e.cy - anchor.cy) < 0.05 and e.x0 > anchor.x1 - 0.01]
+    # the button and its caption can both be read: count distinct slots by x
+    xs: list[float] = []
+    for e in sorted(unset, key=lambda e: e.cx):
+        if not xs or e.cx - xs[-1] > 0.05:
+            xs.append(e.cx)
+    return len(xs)
+
+
 def challenge_panel(scene: dict, frame: np.ndarray | None = None) -> ChallengePanel | None:
-    """The Challenge P-item panel of setup steps 1–3. Slot centres come from:
+    """The Challenge P-item panel of setup steps 1–3 (empty or equipped) and `4.開始確認` (verified equipped
+    `+N > 0` with 3 slots). Slot centres come from:
     1) numbered empty slot buttons that OCR found (「2」「3」; 「1」 is often missed) and the panel's right edge,
     2) equipped slot bonus badges (`↑20`/`④20`/`↑30`/`+20`/`+30`) and `tile` items right of the panel, or
-    3) the frame (`challenge_slots_from_frame`: dark empty squares or bright-framed equipped item tiles)."""
+    3) the frame (`challenge_slots_from_frame`: dark empty squares on steps 1–3, or bright-framed equipped
+       item tiles)."""
     anchor = challenge_anchor(scene)
     if anchor is None:
         return None
-    m = TOTAL_RE.search(_n(anchor.text))
-    total = int(m.group(1)) if m else None
+    total = _parse_challenge_total(anchor.text)
+    if not _is_cap_panel(_n(anchor.text)):
+        if total is None or total <= 0 or _step4_unset_count(scene, anchor) > 0:
+            return None
+        slots = _equipped_challenge_slots(scene, anchor)
+        if slots is None and frame is not None:
+            slots = challenge_slots_from_frame(frame, anchor, allow_empty=False)
+        return ChallengePanel(anchor, total, slots) if slots else None
     found: dict[int, E] = {}
     for e in els(scene, ("button",)):
         t = _n(e.text)
@@ -588,18 +654,16 @@ def challenge_panel(scene: dict, frame: np.ndarray | None = None) -> ChallengePa
 def step4_empty_challenge_slots(scene: dict) -> int | None:
     """「4. 開始確認」 shows the Challenge slots read-only: how many read 「未設定」 (OCR 「未股定」), next to the
     「合計」 panel. None when the panel is not found."""
-    anchor = first([e for e in find(scene, lambda t: bool(TOTAL_RE.search(t)), ("button", "text"))
-                    if 0.25 < e.cy < 0.6])
+    anchor = first([
+        e for e in els(scene, ("button", "text"))
+        if 0.25 < e.cy < 0.6 and _parse_challenge_total(e.text) is not None
+    ])
     if anchor is None:
         return None
-    unset = [e for e in els(scene, ("button", "text")) if _n(e.text).startswith("未") and "定" in _n(e.text)
-             and abs(e.cy - anchor.cy) < 0.05 and e.x0 > anchor.x1 - 0.01]
-    # the button and its caption can both be read: count distinct slots by x
-    xs: list[float] = []
-    for e in sorted(unset, key=lambda e: e.cx):
-        if not xs or e.cx - xs[-1] > 0.05:
-            xs.append(e.cx)
-    return len(xs)
+    unset = _step4_unset_count(scene, anchor)
+    if unset == 0 and (_parse_challenge_total(anchor.text) or 0) <= 0:
+        return 3
+    return unset
 
 
 # Challenge picker
@@ -1146,8 +1210,8 @@ class Writer:
             equipped.append(target)
             s = await self.read(lambda s: challenge_anchor(s) is not None, "the setup step")
         a = challenge_anchor(s)
-        m = TOTAL_RE.search(_n(a.text)) if a else None
-        await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{m.group(1) if m else '?'})")
+        total = _parse_challenge_total(a.text) if a else None
+        await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{total if total is not None else '?'})")
         return equipped
 
     async def _visible_rows(self, p: dict) -> list[E]:
