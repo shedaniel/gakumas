@@ -1435,3 +1435,181 @@ def test_pile_picker_title_rejects_non_header_or_invalid_prefix(bad_el):
     ], 4020.0, size=(540, 960))
     assert battle_targets.pile_picker_op(v) is None
     assert battle_targets.is_battle_pile_picker(v) is False
+
+
+def test_turn1_pile_picker_recovery_without_jsonl_or_config_and_fail_closed(tmp_path, monkeypatch):
+    """Turn 1 pause before the first action completes has `current.json` + `<trace>.state.json`
+    (no `.jsonl` yet, and on pre-60N runs no `.config.json` either)."""
+    import json
+    from gk.exam import sim, traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    lib = road.load_cards()
+    idol = "葛城リーリヤ【Agitato】"
+    battle_spec = {"kind": "lesson", "turn_type": "vi", "turns": 8, "clear_score": 60, "perfect_score": 210}
+    deck = [
+        "エキサイト", "ステップの基本", "タイミングの基本",
+        "シュプレヒコール+", "アドリブ", "軽い足取り", "トークタイム", "ステージングの基本",
+        "無自覚チャーム+", "スリリング+", "ひと呼吸", "視線の基本", "眠気",
+    ]
+    m = road.Mirror(
+        deck,
+        [1.0] * 8,
+        45,
+        lib,
+        drinks=["センブリソーダ", "初星黒酢"],
+        is_lesson=True,
+        clear_score=60,
+        perfect_score=210,
+    )
+    m.s.turn_types = ["vi"] * 8
+    m.sync_hand(["エキサイト", "ステップの基本", "タイミングの基本"])
+
+    run20_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "口 手札へ移動", state="secondary"),
+        El("icon", (0.2648, 0.0219, 0.1722, 0.0896), "ひと呼吸"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+        El("tile", (0.1111, 0.3115, 0.1667, 0.0927), "ステージングの基本", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.3148, 0.3115, 0.1667, 0.0938), "軽い足取り", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.5185, 0.3115, 0.1667, 0.0927), "トークタイム", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.7222, 0.3115, 0.1667, 0.0927), "シュプレヒコール", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.1111, 0.426, 0.1667, 0.0927), "アドリブ", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.3148, 0.426, 0.1667, 0.0927), "視線の基本", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.5185, 0.425, 0.1667, 0.0927), "ひと呼吸", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.7241, 0.426, 0.1648, 0.0938), "スリリング", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.113, 0.5406, 0.1648, 0.0927), "無自覚チャーム", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.3148, 0.5396, 0.1667, 0.0938), "眠気", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.0648, 0.6896, 0.2685, 0.176), "タイミングの基本", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.3648, 0.6906, 0.2685, 0.1729), "ステップの基本", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.6667, 0.6906, 0.2685, 0.1729), "エキサイト", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+    ], 5010.0, size=(540, 960))
+
+    monkeypatch.setattr(
+        road.search,
+        "evaluate_choices",
+        lambda s, a, **kw: [((("ひと呼吸", (0, 0, 0, 0)),), 210.0, 20, 210.0)],
+    )
+
+    trace_name = "test-t1-produce-lesson-5000.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    snap_path = traces.snapshot_path(trace_path)
+    state_snap_path = traces.state_snapshot_path(trace_path)
+    windows = [(5000.0, 5009.0)]
+
+    def write_t1_state(*, cur_t=5002.0, snap_t=5002.5, turn=1, last_row_t=None, state_override=None):
+        st_dict = m.s.to_snapshot()
+        if state_override:
+            st_dict.update(state_override)
+        (road_dir / "current.json").write_text(json.dumps({
+            "idol": idol, "stage": None, "stage_key": "produce-lesson", "trace": trace_name, "t": cur_t,
+        }, ensure_ascii=False))
+        state_snap_path.write_text(json.dumps({
+            "version": 1, "t": snap_t, "turn": turn, "turns_left": 8, "last_row_t": last_row_t, "state": st_dict,
+        }, ensure_ascii=False))
+        for p in (trace_path, snap_path):
+            if p.exists():
+                p.unlink()
+
+    # 1. Exact Run #20 T1 layout: only `current.json` + `.state.json` (no `.jsonl`, no `.config.json`).
+    write_t1_state()
+    closed_hud = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 5012.0, size=(540, 960))
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        args={"idol": idol},
+        lesson_trace_windows=windows,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=run20_modal),
+        _scene=AsyncMock(return_value=closed_hud),
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5)) is True
+    assert taps == ["移動"]
+    updated = json.loads(state_snap_path.read_text())
+    restored = sim.State.from_snapshot(updated["state"], lib=lib)
+    assert [restored.cards[i].name for i in restored.hand] == ["エキサイト", "ステップの基本", "タイミングの基本", "ひと呼吸"]
+    assert [d.name if d else None for d in restored.drinks] == ["センブリソーダ", None]
+    assert restored.tbuff.get("double_cost") == 1 and restored.next_cost == (0, 2)
+    assert updated["last_row_t"] is None
+    # `lesson_trace_fits` accepts the post-recovery Turn-1 snapshot on now=1, rejects now=2 or wrong target.
+    assert road.lesson_trace_fits(trace_path, 1, 8, battle_spec) is True
+    assert road.lesson_trace_fits(trace_path, 2, 8, battle_spec) is False
+    assert road.lesson_trace_fits(trace_path, 1, 8, {**battle_spec, "perfect_score": 250}) is False
+
+    # 2. Forward-fix layout: `_save_trace_config` persists `.config.json` at battle start alongside `.state.json`
+    #    before any `.jsonl` row exists.
+    write_t1_state()
+    r_cfg = SimpleNamespace(road_saved={
+        "idol": idol, "stage_key": "produce-lesson", "saved": 5002.0, "turns": ["vi"] * 8,
+    })
+    road._save_trace_config(r_cfg, trace_path)
+    assert snap_path.is_file() and not trace_path.exists()
+    taps.clear()
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5)) is True
+    assert taps == ["移動"]
+
+    # 3. Fail-closed negative checks (zero taps in all cases).
+    def make_fail_run(view=run20_modal):
+        return SimpleNamespace(
+            args={"idol": idol},
+            lesson_trace_windows=windows,
+            service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=view),
+            tap=AsyncMock(),
+            step=AsyncMock(),
+        )
+
+    # 3a. Missing `.state.json` -> fail closed.
+    write_t1_state()
+    state_snap_path.unlink()
+    r_fail = make_fail_run()
+    with pytest.raises(Failed, match="missing lesson trace or state snapshot"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5))
+    r_fail.tap.assert_not_awaited()
+
+    # 3b. Trace has completed actions (`rows` non-empty) but `.config.json` is missing -> fail closed.
+    write_t1_state(turn=2, last_row_t=5005.0)
+    trace_path.write_text(json.dumps({"t": 5005.0, "turn": 1, "turns_left": 8, "hud": {}, "play": "エキサイト"}) + "\n")
+    r_fail = make_fail_run()
+    with pytest.raises(Failed, match="missing lesson trace or state snapshot"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5))
+    r_fail.tap.assert_not_awaited()
+
+    # 3c. No `.jsonl`/`.config.json` but snapshot claims turn != 1 or non-null last_row_t -> fail closed.
+    for bad_kw in ({"turn": 2}, {"last_row_t": 5003.0}):
+        write_t1_state(**bad_kw)
+        r_fail = make_fail_run()
+        with pytest.raises(Failed, match="state snapshot out of sync with trace"):
+            asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5))
+        r_fail.tap.assert_not_awaited()
+
+    # 3d. No `.jsonl`/`.config.json` with timestamp outside `windows` or wrong `turn_types` -> fail closed.
+    for bad_kw in (
+        {"cur_t": 4990.0},
+        {"snap_t": 5020.0},
+        {"state_override": {"turn_types": ["vo"] * 8}},
+        {"state_override": {"is_lesson": False}},
+    ):
+        write_t1_state(**bad_kw)
+        r_fail = make_fail_run()
+        with pytest.raises(Failed, match="does not match resumed run window"):
+            asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5))
+        r_fail.tap.assert_not_awaited()
+
+    # 3e. Visible tile not in Turn-1 snapshot pile -> fail closed.
+    write_t1_state()
+    bad_tile_modal = View(
+        run20_modal.elements + [El("tile", (0.5185, 0.5396, 0.1667, 0.0938), "飛躍+", tile_class="card", ref={"kind": "card"})],
+        5010.0,
+        size=(540, 960),
+    )
+    r_fail = make_fail_run(view=bad_tile_modal)
+    with pytest.raises(Failed, match="not in snapshot pile"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5))
+    r_fail.tap.assert_not_awaited()

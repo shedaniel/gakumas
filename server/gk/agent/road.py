@@ -1321,9 +1321,24 @@ def lesson_position(remaining: int | None, total: int, previous: int | None = No
 def lesson_trace_fits(path: Path, now: int, total: int, spec: dict) -> bool:
     """Only replay a matching, unfinished lesson that has not run ahead of the verified dial."""
     try:
+        rows, marks = traces.read_file(path) if path.is_file() else ([], [])
+        if traces.final_mark(marks):
+            return False
+        if not rows:
+            if now != 1:
+                return False
+            snap_meta = json.loads(traces.state_snapshot_path(path).read_text())
+            state = snap_meta.get("state") if isinstance(snap_meta, dict) else None
+            return bool(
+                isinstance(state, dict)
+                and snap_meta.get("turn") == 1
+                and snap_meta.get("last_row_t") is None
+                and state.get("is_lesson")
+                and state.get("max_turns") == total
+                and all(state.get(k) == spec.get(k) for k in ("clear_score", "perfect_score"))
+            )
         snapshot = json.loads(traces.snapshot_path(path).read_text())
-        rows, marks = traces.read_file(path)
-        return bool(rows and not traces.final_mark(marks) and snapshot.get("is_lesson")
+        return bool(snapshot.get("is_lesson")
                     and len(snapshot["turns"]) == total
                     and all(snapshot.get(k) == spec.get(k) for k in ("clear_score", "perfect_score"))
                     and all(1 <= row["turn"] <= now and row["turn"] + row["turns_left"] == total + 1
@@ -3244,6 +3259,21 @@ def trace_name(r: Run) -> str:
     return f"{norm(r.args.get('idol') or 'unknown')}-{stage}-{int(time.time())}.jsonl"
 
 
+def _save_trace_config(r: Run, trace_path: Path) -> None:
+    """Atomically persist `<trace>.config.json` from `r.road_saved` when available."""
+    saved = getattr(r, "road_saved", None)
+    if not saved:
+        return
+    try:
+        cfg_path = traces.snapshot_path(trace_path)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cfg_path.with_name(cfg_path.name + ".tmp")
+        tmp.write_text(json.dumps(saved, ensure_ascii=False, indent=1))
+        os.replace(tmp, cfg_path)
+    except Exception as exc:
+        log.warning("battle config snapshot save failed (%s: %s)", type(exc).__name__, exc)
+
+
 def trace(r: Run, row: dict) -> None:
     """One line per play under data/road/traces/<idol>-<stage>-<start>.jsonl: the screen before (HUD,
     statuses at the turn's start), the play, and the engine's state before and after it. The next row's
@@ -3256,9 +3286,7 @@ def trace(r: Run, row: dict) -> None:
     if not (root / name).is_file():  # the battle's first row
         if getattr(r, "road_memset", None):  # the set road-clear formed (memform)
             row = {**row, "memset": r.road_memset}
-        if getattr(r, "road_saved", None):  # the stage as this battle read it: data/road/stages is overwritten
-            (root / name.replace(".jsonl", ".config.json")).write_text(
-                json.dumps(r.road_saved, ensure_ascii=False, indent=1))
+        _save_trace_config(r, root / name)
     with open(root / name, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
     recorder = _battle_recorder(r)
@@ -7157,23 +7185,40 @@ async def _maybe_recover_open_pile_picker(
     path = r.service.cfg.data / "road" / "traces" / trace_file
     snap_path = traces.snapshot_path(path)
     state_snap_path = traces.state_snapshot_path(path)
-    if not (path.is_file() and snap_path.is_file() and state_snap_path.is_file()):
+    if not state_snap_path.is_file():
         raise Failed("resume_lesson pile picker: missing lesson trace or state snapshot")
-    rows, marks = traces.read_file(path)
+    rows, marks = traces.read_file(path) if path.is_file() else ([], [])
     if traces.final_mark(marks):
         raise Failed("resume_lesson pile picker: lesson trace already has final mark")
-    cfg = json.loads(snap_path.read_text())
+    if rows and not snap_path.is_file():
+        raise Failed("resume_lesson pile picker: missing lesson trace or state snapshot")
     expected_turns = [battle_spec["turn_type"]] * int(battle_spec["turns"])
-    if (cfg.get("idol") != cur["idol"] or cfg.get("stage_key") != "produce-lesson"
-            or cfg.get("turns") != expected_turns
-            or not any(a <= cfg["saved"] <= b for a, b in windows)
-            or (rows and not any(a <= rows[-1]["t"] <= b for a, b in windows))):
-        raise Failed("resume_lesson pile picker: lesson trace does not match resumed run window")
     snap_meta = json.loads(state_snap_path.read_text())
     expected_row_t = rows[-1].get("t") if rows else None
     if (not isinstance(snap_meta, dict) or not isinstance(snap_meta.get("state"), dict)
-            or snap_meta.get("last_row_t") != expected_row_t):
+            or snap_meta.get("last_row_t") != expected_row_t
+            or (not rows and snap_meta.get("turn") != 1)):
         raise Failed("resume_lesson pile picker: state snapshot out of sync with trace")
+    if snap_path.is_file():
+        cfg = json.loads(snap_path.read_text())
+        if (cfg.get("idol") != cur["idol"] or cfg.get("stage_key") != "produce-lesson"
+                or cfg.get("turns") != expected_turns
+                or not any(a <= cfg["saved"] <= b for a, b in windows)
+                or (rows and not any(a <= rows[-1]["t"] <= b for a, b in windows))):
+            raise Failed("resume_lesson pile picker: lesson trace does not match resumed run window")
+    else:
+        # Turn 1 pause before the first action completes: `.jsonl` and `.config.json` are not yet on disk,
+        # so anchor identity and run-window membership on `current.json` + `<trace>.state.json`.
+        cur_t = cur.get("t")
+        snap_t = snap_meta.get("t")
+        snap_state = snap_meta["state"]
+        if (not isinstance(cur_t, (int, float)) or not any(a <= cur_t <= b for a, b in windows)
+                or not isinstance(snap_t, (int, float)) or not any(a <= snap_t <= b for a, b in windows)
+                or not snap_state.get("is_lesson")
+                or snap_state.get("turn") != 1
+                or snap_state.get("max_turns") != len(expected_turns)
+                or snap_state.get("turn_types") != expected_turns):
+            raise Failed("resume_lesson pile picker: lesson trace does not match resumed run window")
     s = sim.State.from_snapshot(snap_meta["state"], lib=lib)
     expected_op = battle_targets.pile_picker_op(view)
     legal = set(sim.legal_actions(s))
@@ -7269,7 +7314,8 @@ async def play_battle(
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     resuming_exam = bool(getattr(r, "verified_exam", None))
     if is_lesson and battle_spec and getattr(r, "lesson_trace_windows", None):
-        await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard)
+        if await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard):
+            r.road_resumed = True
     hud = await wait_ready(r, catalogue, allow_empty=resuming_exam)
     opening_hud = hud
     if getattr(r, "road_inventory", None) and hud and hud.get("frame") is not None:
@@ -7698,6 +7744,8 @@ async def play_battle(
         pass
     last_traced_t: float | None = getattr(r, "_road_last_traced_t", None) if resumed else None
     if not resumed:
+        if getattr(r, "road_trace", None):
+            _save_trace_config(r, r.service.cfg.data / "road" / "traces" / r.road_trace)
         save_battle_state(r, m.s, last_row_t=None, turns_left=hud.get("turns_left"))
     deal = await attach_deal(r, m, deck, [n for n, _ in hud["hand"]], now == 1 and not resumed)
     await feed.emit(feed.start, m.s)
