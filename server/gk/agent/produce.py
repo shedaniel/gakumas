@@ -532,21 +532,101 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
     return match if not known_chars or _norm_idol_text(match.character_name) in known_chars else None
 
 
+IDOL_CAROUSEL_ORDER_REL = Path("produce") / "idol_carousel_order.json"
+
+
+def _load_idol_carousel_order(data_dir: Path | None) -> dict[str, int]:
+    """Read cached `(idol_id -> carousel_index)` map from `$GK_DATA/produce/idol_carousel_order.json`.
+
+    Never raises: returns `{}` if `data_dir` is unset or the file is absent, unreadable, or malformed.
+    """
+    if data_dir is None:
+        return {}
+    path = data_dir / IDOL_CAROUSEL_ORDER_REL
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    order_raw = raw.get("order") if isinstance(raw, dict) and "order" in raw else raw
+    out: dict[str, int] = {}
+    if isinstance(order_raw, dict):
+        for k, v in order_raw.items():
+            if isinstance(k, str) and k.strip() and isinstance(v, int) and not isinstance(v, bool):
+                out[k.strip()] = v
+    elif isinstance(order_raw, list):
+        for idx, k in enumerate(order_raw):
+            if isinstance(k, str) and k.strip() and k.strip() not in out:
+                out[k.strip()] = idx
+    return out
+
+
+def _save_idol_carousel_order(data_dir: Path | None, trail: Mapping[str, int]) -> bool:
+    """Merge observed `(idol_id -> relative_index)` positions into `$GK_DATA/produce/idol_carousel_order.json`.
+
+    Read-only / unwritable fallback: silently returns `False` on any filesystem error.
+    """
+    if data_dir is None or len(trail) < 2:
+        return False
+    clean_trail = {
+        str(k).strip(): int(v)
+        for k, v in trail.items()
+        if isinstance(k, str) and k.strip() and isinstance(v, int) and not isinstance(v, bool)
+    }
+    if len(clean_trail) < 2:
+        return False
+    cached = _load_idol_carousel_order(data_dir)
+    overlap = [k for k in clean_trail if k in cached]
+    if overlap:
+        anchor = overlap[0]
+        offset = cached[anchor] - clean_trail[anchor]
+        merged = dict(cached)
+        for k, pos in clean_trail.items():
+            merged[k] = pos + offset
+    elif not cached or len(clean_trail) > len(cached):
+        merged = dict(clean_trail)
+    else:
+        return False
+    min_pos = min(merged.values())
+    normalized = {
+        k: int(v - min_pos)
+        for k, v in sorted(merged.items(), key=lambda kv: (kv[1], kv[0]))
+    }
+    path = data_dir / IDOL_CAROUSEL_ORDER_REL
+    payload = json.dumps({"version": 1, "order": normalized}, ensure_ascii=False, indent=2) + "\n"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".tmp.{os.getpid()}")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
 def _step1_idol_initial_dir(
     st: ProduceState, header_info: produce_master.IdolPlanInfo | None
 ) -> str:
     """Choose the initial carousel scan direction on `step1_idol`.
 
-    The default sort (`特訓段階` / `レアリティ` descending) places high-training SSRs on the left
-    and lower-rarity SR/R cards on the right. When currently parked on a lower-rarity card than
-    the requested target (e.g. R/SR card while targeting an SSR), start scanning left (`"prev"`)
-    directly toward the SSRs instead of walking right through low-rarity cards first.
+    First consults the dynamically persisted `$GK_DATA/produce/idol_carousel_order.json` cache:
+    when both the current card and the requested exact card are present, steps in the shorter
+    direction (`"prev"` if `target_pos < cur_pos`, else `"next"`). Otherwise falls back to rarity
+    rank (default sort places high-training SSRs on the left and SR/R cards on the right, so
+    parked on a lower-rarity card while targeting an SSR starts scanning `"prev"`).
     """
     if header_info is None or not st.idol:
         return "next"
     req_info = produce_master.idol_plan(st.idol)
     if req_info is None:
         return "next"
+    if header_info.id and exact_idol(st.idol) is not None:
+        cached = _load_idol_carousel_order(st.run_data_dir)
+        cur_pos = cached.get(header_info.id)
+        req_pos = cached.get(req_info.id)
+        if cur_pos is not None and req_pos is not None and cur_pos != req_pos:
+            return "prev" if req_pos < cur_pos else "next"
     cur_rank = _IDOL_RARITY_RANK.get(str(header_info.rarity).upper(), 0)
     req_rank = _IDOL_RARITY_RANK.get(str(req_info.rarity).upper(), 0)
     if cur_rank and req_rank and cur_rank < req_rank:
@@ -3176,6 +3256,9 @@ class ProduceState:
     setup_idol_last_key: str = ""
     setup_idol_reversed: bool = False
     setup_idol_unchanged_streak: int = 0
+    setup_idol_trail: dict[str, int] = field(default_factory=dict, repr=False)
+    setup_idol_pos: int = field(default=0, repr=False)
+    setup_idol_last_id: str = field(default="", repr=False)
     plan_explicit: bool = False
     # The plan as known from the idol (or given explicitly), "" while `plan` is only the センス default or a
     # deck guess. Only this one narrows masterdata name resolution: a wrong plan filter snaps reads to
@@ -8785,7 +8868,34 @@ def scout_scene(
                 options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
                            and (o.kind != "rest" or st.rests_left() > 0)]
                 try:
-                    rec, result["parsed"]["terminal"] = terminal.activity(st, options, deals)
+                    if len(options) == 1:
+                        sole = options[0]
+                        sole_choice = terminal._activity_choice(sole)
+                        sole_score = produce_pick.WeekActionScore(
+                            sole,
+                            sole["kind"],
+                            sole.get("stat"),
+                            bool(sole.get("sp", False)),
+                            0.0,
+                            "sole legal schedule action (skipped terminal MC)",
+                        )
+                        rec = produce_pick.WeekRecommendation(
+                            sole,
+                            sole_score.kind,
+                            sole_score.stat,
+                            sole_score.score,
+                            sole_score.reason,
+                            (sole_score,),
+                        )
+                        result["parsed"]["terminal"] = {
+                            "skipped": True,
+                            "reason": "sole_legal_option",
+                            "choices": [sole_choice],
+                            "best_index": 0,
+                            "ranked": [{"index": 0, "mean_grade": 0.0, "seeds_evaluated": 0}],
+                        }
+                    else:
+                        rec, result["parsed"]["terminal"] = terminal.activity(st, options, deals)
                 except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
                     result["recommendation"] = {"kind": "wait_activity", "reason": str(exc)}
                     return result
@@ -11495,6 +11605,16 @@ def scout_scene(
                 result["parsed"]["detected_card"] = header_info.full_name
                 result["parsed"]["detected_card_id"] = header_info.id
                 result["parsed"]["detected_plan"] = header_info.plan
+                if header_info.id:
+                    if not st.setup_idol_trail:
+                        st.setup_idol_pos = 0
+                        st.setup_idol_trail[header_info.id] = 0
+                    elif header_info.id != st.setup_idol_last_id:
+                        st.setup_idol_pos += 1 if st.setup_idol_dir == "next" else -1
+                        st.setup_idol_trail[header_info.id] = st.setup_idol_pos
+                        if not st.dry_run and len(st.setup_idol_trail) >= 2:
+                            _save_idol_carousel_order(st.run_data_dir, st.setup_idol_trail)
+                    st.setup_idol_last_id = header_info.id
             if header_info is None or (not st.idol and not _step1_idol_matches(st, header_info)):
                 result["recommendation"] = {"action": "wait_idol", "reason": "need an unambiguous matching idol card"}
                 return result
@@ -11510,6 +11630,9 @@ def scout_scene(
                     st.setup_idol_last_key = ""
                     st.setup_idol_reversed = False
                     st.setup_idol_unchanged_streak = 0
+                    st.setup_idol_trail.clear()
+                    st.setup_idol_pos = 0
+                    st.setup_idol_last_id = ""
                 else:
                     # Requested idol does not match the highlighted header card:
                     # NEVER fall through to `次へ`; step the bottom carousel instead.
@@ -13766,17 +13889,73 @@ async def produce_scout(r: Run) -> str:
 LOADOUT_DEFAULT = Path("produce") / "loadout.json"
 
 
-def _loadout_path(arg: str, data_dir: Path) -> Path | None:
-    """`loadout=auto` → `$GK_DATA/produce/loadout.json`; `keep` → None (keep preset 20 as it is); else a path."""
+def _loadout_matches_idol(raw: Mapping[str, Any], idol: str) -> bool:
+    """Return True when parsed loadout JSON `raw` matches the requested `idol` by `idol_id` or `idol`."""
+    req = str(idol or "").strip()
+    if not req:
+        return False
+    raw_idol_id = str(raw.get("idol_id") or "").strip()
+    raw_idol = str(raw.get("idol") or "").strip()
+    if not raw_idol_id and not raw_idol:
+        return False
+    if "supports" in raw and not isinstance(raw.get("supports"), list):
+        return False
+    if "memories" in raw and not isinstance(raw.get("memories"), list):
+        return False
+    req_info = exact_idol(req)
+    if req_info is not None:
+        if raw_idol_id and raw_idol_id == req_info.id:
+            return True
+        if raw_idol:
+            if exact_idol(raw_idol) == req_info:
+                return True
+            if _norm_idol_text(raw_idol) == _norm_idol_text(req_info.full_name):
+                return True
+        return False
+    if raw_idol_id and raw_idol_id == req:
+        return True
+    return bool(raw_idol and _norm_idol_text(raw_idol) == _norm_idol_text(req))
+
+
+def _loadout_path(arg: str, data_dir: Path, *, idol: str = "") -> Path | None:
+    """`loadout=auto` → newest matching `$GK_DATA/produce/loadout*.json` (excluding `*.bak.json`) for `idol`,
+    falling back to `$GK_DATA/produce/loadout.json`; `keep` → None (keep preset 20 as it is); else a path."""
     if arg == "keep":
         return None
-    p = data_dir / LOADOUT_DEFAULT if arg in ("", "auto") else Path(arg)
-    return p if p.is_absolute() else (data_dir / p)
+    if arg not in ("", "auto"):
+        p = Path(arg)
+        return p if p.is_absolute() else (data_dir / p)
+    default_path = data_dir / LOADOUT_DEFAULT
+    req_idol = str(idol or "").strip()
+    if not req_idol:
+        return default_path
+    produce_dir = data_dir / "produce"
+    if not produce_dir.is_dir():
+        return default_path
+    matches: list[tuple[int, bool, str, Path]] = []
+    for cand in produce_dir.glob("loadout*.json"):
+        if cand.name.lower().endswith(".bak.json") or not cand.is_file():
+            continue
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, Mapping) or not _loadout_matches_idol(raw, req_idol):
+            continue
+        try:
+            mtime_ns = cand.stat().st_mtime_ns
+        except OSError:
+            continue
+        matches.append((mtime_ns, cand.name != LOADOUT_DEFAULT.name, cand.name, cand))
+    if matches:
+        matches.sort(reverse=True)
+        return matches[0][3]
+    return default_path
 
 
-def _load_loadout_data(loadout_arg: str, data_dir: Path) -> dict[str, Any] | None:
+def _load_loadout_data(loadout_arg: str, data_dir: Path, *, idol: str = "") -> dict[str, Any] | None:
     """Read and parse the configured loadout JSON if present and valid."""
-    path = _loadout_path(loadout_arg, data_dir)
+    path = _loadout_path(loadout_arg, data_dir, idol=idol)
     if path is None or not path.is_file():
         return None
     try:
@@ -13788,7 +13967,7 @@ def _load_loadout_data(loadout_arg: str, data_dir: Path) -> dict[str, Any] | Non
 
 def _hydrate_state_from_loadout(state: ProduceState, loadout_arg: str, data_dir: Path) -> bool:
     """Populate blank idol/plan (and auto-started terminal setup) from the configured loadout JSON."""
-    raw = _load_loadout_data(loadout_arg, data_dir)
+    raw = _load_loadout_data(loadout_arg, data_dir, idol=state.idol)
     if not raw:
         return False
     loadout_idol = str(raw.get("idol") or "").strip()
@@ -13895,7 +14074,7 @@ async def _slot20_hook(
         return "challenge_equipped"
     if rec.get("action") != "write_slot20" or step not in ("step2_support", "step3_memory"):
         return None
-    path = _loadout_path(loadout_arg, data_dir)
+    path = _loadout_path(loadout_arg, data_dir, idol=state.idol)
     if path is None:
         await r.step(f"loadout=keep: preset 20 kept as it is on {step}")
         state.slot20_done[step] = True
@@ -17147,7 +17326,7 @@ async def produce_play(r: Run) -> str:
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id
                         state.terminal_version = 1
-                        setup_file = _loadout_path(loadout_arg, data_dir)
+                        setup_file = _loadout_path(loadout_arg, data_dir, idol=state.idol)
                         if setup_file:
                             try:
                                 state.terminal_setup = json.loads(setup_file.read_text())
@@ -18107,7 +18286,7 @@ def procedures(make, param) -> list:
                 param("resume_exam", "Verify the latest interrupted exam by exact run ID (optional)", ""),
                 param("resume_lesson", "Continue the latest interrupted lesson by exact run ID (optional)", ""),
                 param("target_preset", "The one formation it edits", "20", ("20",)),
-                param("loadout", "Slot 20: auto ($GK_DATA/produce/loadout.json), a report path, or keep",
+                param("loadout", "Slot 20: auto (newest matching $GK_DATA/produce/loadout*.json), a report path, or keep",
                       "auto"),
                 param(
                     "memory",
