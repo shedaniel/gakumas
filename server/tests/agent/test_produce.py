@@ -20519,3 +20519,67 @@ def test_consult_shelf_drink_items_not_treated_as_reveal():
     assert rep["planned_tap"] is None
     assert rep["recommendation"] == {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
     assert st.drinks == ["ブーストエキス"]
+
+
+def test_wave58n_produce_play_step4_challenge_panel_settles_and_fails_closed(tmp_path: Path):
+    """Wave 58N: in `produce_play`, a transient missing Challenge P-item panel on `4.開始確認`
+    settles via `wait_step4_challenge_panel` and proceeds to `プロデュース開始`, whereas a
+    persistently missing panel stops safely with `stop_challenge_items_missing`."""
+    def _unsettled_step4(ts: float) -> View:
+        return _view(
+            _el("button", "4.開始確認", 0.1648, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("text", "獲得量上昇", 0.5463, 0.7292, 0.15, 0.0219),
+            _el("text", "アイテム", 0.5463, 0.7479, 0.1222, 0.025),
+            _el("icon", "使う", 0.7315, 0.7438, 0.0889, 0.0688),
+            _el("icon", "使う", 0.8537, 0.7427, 0.087, 0.0698),
+            _el("text", "100→80", 0.42, 0.78, 0.16, 0.025),
+            _el("button", "プロデュース開始", 0.3222, 0.8208, 0.3556, 0.0625, state="primary"),
+            ts=ts,
+        )
+
+    def _settled_step4(ts: float) -> View:
+        return _view(
+            _el("button", "4.開始確認", 0.1648, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("button", "④合計 +90", 0.4704, 0.349, 0.1704, 0.0573, state="primary"),
+            _el("text", "獲得量上昇", 0.5463, 0.7292, 0.15, 0.0219),
+            _el("text", "アイテム", 0.5463, 0.7479, 0.1222, 0.025),
+            _el("icon", "使う", 0.7315, 0.7438, 0.0889, 0.0688),
+            _el("icon", "使う", 0.8537, 0.7427, 0.087, 0.0698),
+            _el("text", "100→80", 0.42, 0.78, 0.16, 0.025),
+            _el("button", "プロデュース開始", 0.3222, 0.8208, 0.3556, 0.0625, state="primary"),
+            ts=ts,
+        )
+
+    # 1. Positive: 2 transient transition frames (`None`) -> settled `④合計 +90` (`0`) taps `プロデュース開始`.
+    t0 = 1797673000.0
+    r_ok = FakeProduceRun(
+        [_unsettled_step4(t0), _unsettled_step4(t0 + 0.5), _settled_step4(t0 + 1.0)],
+        args={
+            "dry_run": "0",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "loadout": "keep",
+            "max_steps": "3",
+        },
+        data_dir=tmp_path / "run_step4_settle_ok",
+    )
+    out_ok = asyncio.run(produce.produce_play(r_ok))
+    assert not out_ok.startswith("stopped safely"), out_ok
+    assert [t[0] for t in r_ok.taps] == ["プロデュース開始"]
+
+    # 2. Negative: persistent missing panel stops cleanly after STEP4_CHALLENGE_PANEL_MAX_WAITS waits with 0 taps.
+    n_frames = produce.STEP4_CHALLENGE_PANEL_MAX_WAITS + 1
+    r_stop = FakeProduceRun(
+        [_unsettled_step4(t0 + i * 0.5) for i in range(n_frames)],
+        args={
+            "dry_run": "0",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "loadout": "keep",
+            "max_steps": str(n_frames + 1),
+        },
+        data_dir=tmp_path / "run_step4_settle_stop",
+    )
+    out_stop = asyncio.run(produce.produce_play(r_stop))
+    assert out_stop == "stopped safely on step4_confirm: Challenge P-item panel not found on 開始確認"
+    assert r_stop.taps == []

@@ -3249,6 +3249,7 @@ class ProduceState:
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
     setup_challenge_equipped: list[str] = field(default_factory=list)
+    _step4_challenge_panel_waits: int = field(default=0, init=False, repr=False, compare=False)
     growth_reading: dict | None = None  # two matching full displayed rows for this idol card
     setup_idol_steps: int = 0
     setup_idol_seen: list[str] = field(default_factory=list)
@@ -8693,6 +8694,8 @@ def scout_scene(
         st.week_confirm_pending = None
     if info.kind not in ("consult", "drink_pick"):
         st.pending_drink_replace = None
+    if info.kind != "setup_wizard":
+        st._step4_challenge_panel_waits = 0
     pending_reroll, st.pending_reroll = st.pending_reroll, None
     pending_training, st.tokubetsu_pending_confirm = st.tokubetsu_pending_confirm, None
     if state is not None:
@@ -11219,6 +11222,7 @@ def scout_scene(
         step_tag = info.cues[1] if len(info.cues) > 1 else ""
         if step_tag != "step4_confirm":
             st.growth_reading = None  # revisiting support or memory setup invalidates prior totals
+            st._step4_challenge_panel_waits = 0
         if step_tag != "rental_picker":
             st.setup_rental_filter_toggled = False
         joined_wizard = " ".join(_all_texts(v))
@@ -11261,6 +11265,7 @@ def scout_scene(
             result["parsed"]["ap_after"] = ap_after
             result["parsed"]["ap_sufficient"] = ap_ok
             if not ap_ok:
+                st._step4_challenge_panel_waits = 0
                 result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
                 return result
 
@@ -11268,19 +11273,43 @@ def scout_scene(
 
             empty_challenge = slot20.step4_empty_challenge_slots(_view_to_scene(v))
             result["parsed"]["challenge_empty_slots"] = empty_challenge
-            if st.difficulty == "legend" and (empty_challenge is None or empty_challenge > 0):
-                result["recommendation"] = {
-                    "action": "stop_challenge_items_missing",
-                    "step": step_tag,
-                    "challenge_empty_slots": empty_challenge,
-                    "challenge_equipped": list(st.setup_challenge_equipped),
-                    "reason": (
-                        "Challenge P-item panel not found on 開始確認"
-                        if empty_challenge is None
-                        else f"{empty_challenge} Challenge P-item slot(s) 未設定"
-                    ),
-                }
-                return result
+            if st.difficulty == "legend":
+                if empty_challenge is None:
+                    if st._step4_challenge_panel_waits < STEP4_CHALLENGE_PANEL_MAX_WAITS:
+                        st._step4_challenge_panel_waits += 1
+                        result["recommendation"] = {
+                            "action": "wait_step4_challenge_panel",
+                            "step": step_tag,
+                            "challenge_empty_slots": None,
+                            "challenge_equipped": list(st.setup_challenge_equipped),
+                            "wait_count": st._step4_challenge_panel_waits,
+                            "wait_limit": STEP4_CHALLENGE_PANEL_MAX_WAITS,
+                            "reason": (
+                                "awaiting Challenge P-item panel on 開始確認 "
+                                f"({st._step4_challenge_panel_waits}/{STEP4_CHALLENGE_PANEL_MAX_WAITS})"
+                            ),
+                        }
+                        return result
+                    result["recommendation"] = {
+                        "action": "stop_challenge_items_missing",
+                        "step": step_tag,
+                        "challenge_empty_slots": None,
+                        "challenge_equipped": list(st.setup_challenge_equipped),
+                        "reason": "Challenge P-item panel not found on 開始確認",
+                    }
+                    return result
+                st._step4_challenge_panel_waits = 0
+                if empty_challenge > 0:
+                    result["recommendation"] = {
+                        "action": "stop_challenge_items_missing",
+                        "step": step_tag,
+                        "challenge_empty_slots": empty_challenge,
+                        "challenge_equipped": list(st.setup_challenge_equipped),
+                        "reason": f"{empty_challenge} Challenge P-item slot(s) 未設定",
+                    }
+                    return result
+            else:
+                st._step4_challenge_panel_waits = 0
             if st.campaign_origin == st.run_id or any(
                 (row.get("recommendation") or {}).get("action") == "start_produce"
                 and row.get("planned_tap") for row in st.history
@@ -13302,6 +13331,7 @@ SETTLE_FAST_S = 0.18
 SETTLE_MODERATE_S = 0.45
 SETTLE_SETUP_TRANSITION_S = 0.85
 SETUP_NEXT_TRANSITION_WAIT_S = 4.5
+STEP4_CHALLENGE_PANEL_MAX_WAITS = 4
 WAIT_PRODUCE_SCREEN_TIMEOUT_S = 25.0  # normal commus, 3-stat rank-ups & concerts take 13–22s
 _SETUP_WIZARD_ADVANCE_STEPS: tuple[str, ...] = ("step1_idol", "step2_support", "step3_memory")
 
@@ -17850,6 +17880,7 @@ async def produce_play(r: Run) -> str:
                         "wait_shop_transition",
                         "wait_setup_transition",
                         "wait_delete_modal",
+                        "wait_step4_challenge_panel",
                     )
                     supply_entry_wait = (
                         screen == "popup_reward"
@@ -17898,7 +17929,9 @@ async def produce_play(r: Run) -> str:
                     _align_poll_ts(r, v)
                     await nap(
                         r,
-                        UNKNOWN_RETRY_SLEEP_S if rec_action == "wait_setup_transition" else SETTLE_FAST_S,
+                        UNKNOWN_RETRY_SLEEP_S
+                        if rec_action in ("wait_setup_transition", "wait_step4_challenge_panel")
+                        else SETTLE_FAST_S,
                     )
 
             state.history.append(event)

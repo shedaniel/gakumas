@@ -2041,3 +2041,93 @@ def test_wave58f_challenge_panel_fail_closed_negatives():
     assert z.challenge_panel(sc_picker) is None
 
 
+def _step4_unsettled_scene(ts: float = 10.0) -> dict:
+    """`4.開始確認` transition frame before the Challenge P-item panel (`④合計 +90`) has rendered."""
+    return {
+        "ts": ts,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.1648, 0.0208, 0.2667, 0.0333], "text": "4.開始確認", "state": "dim"},
+            {"kind": "text", "box": [0.5463, 0.7292, 0.15, 0.0219], "text": "獲得量上昇"},
+            {"kind": "text", "box": [0.5463, 0.7479, 0.1222, 0.025], "text": "アイテム"},
+            {"kind": "icon", "box": [0.7315, 0.7438, 0.0889, 0.0688], "text": "使う"},
+            {"kind": "icon", "box": [0.8537, 0.7427, 0.087, 0.0698], "text": "使う"},
+            {"kind": "button", "box": [0.3222, 0.8208, 0.3556, 0.0625], "text": "プロデュース開始 100→80", "state": "primary"},
+        ],
+    }
+
+
+def test_wave58n_step4_transient_missing_challenge_panel_waits_then_starts():
+    """Wave 58N: transient `step4_empty_challenge_slots == None` on `4.開始確認` emits bounded
+    `wait_step4_challenge_panel` (`planned_tap=None`) and proceeds to `プロデュース開始` once settled."""
+    sc_unsettled = _step4_unsettled_scene(ts=10.0)
+    assert z.step4_empty_challenge_slots(sc_unsettled) is None
+
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="wave58n-pos", difficulty="legend", setup_challenge_equipped=["A", "B", "C"])
+
+    # Up to STEP4_CHALLENGE_PANEL_MAX_WAITS transient missing-panel frames wait without tapping.
+    for i in range(1, produce.STEP4_CHALLENGE_PANEL_MAX_WAITS + 1):
+        rep = produce.scout_scene(View.parse(_step4_unsettled_scene(ts=10.0 + i * 0.5)), st, deals=16, guard=guard)
+        assert rep["screen"] == "setup_wizard"
+        assert rep["recommendation"]["action"] == "wait_step4_challenge_panel"
+        assert rep["recommendation"]["wait_count"] == i
+        assert rep["recommendation"]["wait_limit"] == produce.STEP4_CHALLENGE_PANEL_MAX_WAITS
+        assert rep["planned_tap"] is None
+
+    # Next frame settles with `④合計 +90` (`empty_challenge == 0`): counter resets and starts Produce.
+    rep_ok = produce.scout_scene(View.parse(_X11_STEP4_CONFIRM_EQUIPPED_20261227), st, deals=16, guard=guard)
+    assert rep_ok["recommendation"]["action"] == "start_produce"
+    assert rep_ok["planned_tap"] is not None
+    assert rep_ok["planned_tap"]["label"] == "プロデュース開始"
+    assert st._step4_challenge_panel_waits == 0
+    assert guard.check_tap(
+        _X11_STEP4_CONFIRM_EQUIPPED_20261227,
+        rep_ok["planned_tap"]["label"],
+        rep_ok["planned_tap"]["reason"],
+    )["decision"] == "allow"
+
+
+def test_wave58n_step4_persistent_missing_or_empty_challenge_panel_fails_closed():
+    """Wave 58N: persistent `None` fails closed with `stop_challenge_items_missing` after bounded
+    retries, while explicitly observed `empty > 0` stops immediately on frame 1."""
+    guard = ProduceGuard()
+
+    # 1. Persistent `None` waits STEP4_CHALLENGE_PANEL_MAX_WAITS times, then stops on the next frame.
+    st_persist = produce.ProduceState(run_id="wave58n-persist", difficulty="legend", setup_challenge_equipped=["A", "B", "C"])
+    for i in range(1, produce.STEP4_CHALLENGE_PANEL_MAX_WAITS + 1):
+        rep = produce.scout_scene(View.parse(_step4_unsettled_scene(ts=20.0 + i * 0.5)), st_persist, deals=16, guard=guard)
+        assert rep["recommendation"]["action"] == "wait_step4_challenge_panel"
+        assert rep["planned_tap"] is None
+    rep_stop = produce.scout_scene(View.parse(_step4_unsettled_scene(ts=25.0)), st_persist, deals=16, guard=guard)
+    assert rep_stop["recommendation"]["action"] == "stop_challenge_items_missing"
+    assert rep_stop["recommendation"]["challenge_empty_slots"] is None
+    assert rep_stop["planned_tap"] is None
+
+    # 2. Explicitly observed `empty > 0` (`未設定` or `+0`) fails closed immediately with 0 waits.
+    for sc_empty, expected_empty in (
+        (_step4_variant("④合計 +0", n_tiles=3), 3),
+        (
+            _step4_variant(
+                "④合計 +60",
+                n_tiles=3,
+                extra_els=[{"kind": "button", "box": [0.8722, 0.3542, 0.0815, 0.0469], "text": "未股定", "state": "dim"}],
+            ),
+            1,
+        ),
+    ):
+        st_empty = produce.ProduceState(run_id="wave58n-empty", difficulty="legend")
+        rep_empty = produce.scout_scene(View.parse(sc_empty), st_empty, deals=16, guard=guard)
+        assert rep_empty["recommendation"]["action"] == "stop_challenge_items_missing"
+        assert rep_empty["recommendation"]["challenge_empty_slots"] == expected_empty
+        assert rep_empty["planned_tap"] is None
+        assert st_empty._step4_challenge_panel_waits == 0
+
+    # 3. Leaving `step4_confirm` resets the wait counter.
+    st_reset = produce.ProduceState(run_id="wave58n-reset", difficulty="legend")
+    produce.scout_scene(View.parse(_step4_unsettled_scene(ts=30.0)), st_reset, deals=16, guard=guard)
+    assert st_reset._step4_challenge_panel_waits == 1
+    produce.scout_scene(View.parse({"ts": 31.0, "size": [540, 960], "elements": []}), st_reset, deals=16, guard=guard)
+    assert st_reset._step4_challenge_panel_waits == 0
+
+
