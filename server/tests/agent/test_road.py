@@ -5970,3 +5970,237 @@ def test_inventory_title_accepts_truncated_prefix_only_when_corroborated():
         assert pile_scan.card_panel(bad_view) is False
         with pytest.raises(Failed, match="could not locate the inventory title and tab row"):
             pile_scan.scroll_anchor(bad_view, (540, 960))
+
+
+def test_landed_skip_requires_hud_confirmation_after_transient_skip_flicker(monkeypatch):
+    """Wave 58G (Run #17 W4 T6): for `is_skip=True`, a transient local SKIP disappearance (camera cut)
+    must NOT mark SKIP landed when `read_hud` still shows SKIP on the same turn; it must return False
+    so the attempt loop retries `tap_battle_skip`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    f_gone = np.zeros((960, 540, 3), np.uint8)
+    f_back = np.full((960, 540, 3), 255, np.uint8)
+    sig = (["眠気", "なりきりデビル+", "視線の基本"], 3)
+
+    # 1. Negative (swallowed SKIP + transient pixel flicker): local SKIP disappears briefly, but
+    #    read_hud still shows skip=True, turns_left=3, same hand -> _landed must return False.
+    now = [100.0]
+    monkeypatch.setattr(road.time, "time", lambda: now[0])
+
+    async def fake_nap(r, s):
+        now[0] += max(s, 1.5)
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+    monkeypatch.setattr(road, "skip_changes", lambda *a, **kw: asyncio.sleep(0, result=True))
+    monkeypatch.setattr(road, "_skip_visible", lambda r, f: f is f_back)
+
+    async def fake_hud_still_t6(r, names):
+        return {
+            "turns_left": 3,
+            "hand": [("眠気", 100.0), ("なりきりデビル+", 270.0), ("視線の基本", 440.0)],
+            "skip": True,
+            "select": False,
+            "frame": f_back,
+        }
+
+    monkeypatch.setattr(road, "read_hud", fake_hud_still_t6)
+    r_swallowed = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f_gone), _skip_local_trusted=True)
+    assert asyncio.run(road._landed(r_swallowed, ["眠気", "なりきりデビル+", "視線の基本"], sig, is_skip=True)) is False
+
+    # 2. Positive (modal opened / turn ended): read_hud confirms skip=False -> returns True.
+    now[0] = 100.0
+
+    async def fake_hud_modal(r, names):
+        return {"turns_left": 3, "hand": [], "skip": False, "select": False, "frame": f_gone}
+
+    monkeypatch.setattr(road, "read_hud", fake_hud_modal)
+    assert asyncio.run(road._landed(r_swallowed, ["眠気", "なりきりデビル+", "視線の基本"], sig, is_skip=True)) is True
+
+    # 3. Positive (turn already decremented): read_hud shows turns_left=2 < 3 -> returns True.
+    now[0] = 100.0
+
+    async def fake_hud_next_turn(r, names):
+        return {"turns_left": 2, "hand": [("視線の基本", 270.0)], "skip": True, "select": False, "frame": f_back}
+
+    monkeypatch.setattr(road, "read_hud", fake_hud_next_turn)
+    assert asyncio.run(road._landed(r_swallowed, ["眠気", "なりきりデビル+", "視線の基本"], sig, is_skip=True)) is True
+
+
+def test_skip_swallowed_predicate_positive_and_fail_closed():
+    """Wave 58G: `_skip_swallowed` matches only when SKIP is still visible on an unpartial identical
+    hand with unchanged score/HP/genki, and fails closed on any state change or partial read."""
+    from types import SimpleNamespace
+
+    pre = SimpleNamespace(score=143.0, stamina=32, genki=0)
+    before = ["眠気", "なりきりデビル+", "視線の基本"]
+    same_hud = {
+        "skip": True,
+        "hand_partial": False,
+        "hand": [("眠気", 100.0), ("なりきりデビル+", 270.0), ("視線の基本", 440.0)],
+        "score": 143,
+        "hp": 32,
+        "genki": 0,
+    }
+
+    assert road._skip_swallowed(("SKIP", before), same_hud, pre) is True
+    # Fail-closed negatives:
+    assert road._skip_swallowed(("視線の基本", before), same_hud, pre) is False
+    assert road._skip_swallowed(None, same_hud, pre) is False
+    assert road._skip_swallowed(("SKIP", before), {**same_hud, "skip": False}, pre) is False
+    assert road._skip_swallowed(("SKIP", before), {**same_hud, "hand_partial": True}, pre) is False
+    assert road._skip_swallowed(("SKIP", before), {**same_hud, "hp": 34}, pre) is False
+    assert road._skip_swallowed(("SKIP", before), {**same_hud, "score": 160}, pre) is False
+    assert road._skip_swallowed(("SKIP", before), {**same_hud, "genki": 5}, pre) is False
+    assert road._skip_swallowed(("SKIP", before), {**same_hud, "hand": same_hud["hand"][:2]}, pre) is False
+
+
+def test_play_battle_lesson_swallowed_skip_recovers_and_bounds_retries(tmp_path, monkeypatch):
+    """Wave 58G (Run #17 W4 T6): when a lesson SKIP does not register (turns_left=3 unchanged with
+    identical hand/HP/score/genki and SKIP visible), `play_battle` rolls back the mirror and retries
+    cleanly; if SKIP keeps failing past MAX_SKIP_SWALLOWS (or if HUD changed), it fails closed."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from gk.agent.actions import Failed
+    from gk.exam import search, sim
+
+    deck = ["視線の基本", "視線の基本", "視線の基本", "眠気", "眠気", "眠気"]
+    (tmp_path / "zukan").mkdir(exist_ok=True)
+    (tmp_path / "zukan" / "zukan.json").write_text('{"kinds": {"item": [], "card": [], "drink": []}}')
+
+    def make_run():
+        steps = []
+        r = SimpleNamespace(
+            args={"fast": "1", "script": "SKIP*"},
+            road_produce=True,
+            road_lesson={"turns": 8, "clear_score": 85, "perfect_score": 250, "max_stamina": 45, "turn_type": "da"},
+            road_trace=None,
+            road_deck_read=None,
+            road_drinks=[],
+            road_items=[],
+            service=SimpleNamespace(
+                cfg=SimpleNamespace(data=tmp_path, logs=tmp_path),
+                send=lambda *a, **kw: asyncio.sleep(0),
+            ),
+            tapped_at=0.0,
+            steps=steps,
+        )
+        async def _step(msg, level="info"):
+            steps.append((level, msg))
+        async def _frame():
+            return np.zeros((960, 540, 3), np.uint8)
+        async def _scene(*a, **kw):
+            from gk.agent.scene import View
+            return View([], 0.0)
+        r.step = _step
+        r.frame = _frame
+        r._scene = _scene
+        return r
+
+    def hud(turns_left, hp=32, score=143, hand=None):
+        h = hand if hand is not None else [("眠気", 100.0), ("視線の基本", 270.0), ("視線の基本", 440.0)]
+        return {
+            "turns_left": turns_left,
+            "lesson_dial": True,
+            "hp": hp,
+            "genki": 0,
+            "score": score,
+            "rivals": [],
+            "type": "da",
+            "mult": 1.0,
+            "skip": True,
+            "select": False,
+            "hand": h,
+            "hand_count": len(h),
+            "hand_partial": False,
+            "frame": np.zeros((960, 540, 3), np.uint8),
+        }
+
+    def run_scenario(wait_seq):
+        seq = list(wait_seq)
+        skip_taps = []
+
+        async def fake_wait_ready(r, names, timeout=30, allow_empty=False, *, prior=None):
+            return seq.pop(0) if seq else None
+
+        async def fake_read_piles(r, names, item_names=()):
+            return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [],
+                    "counts": {"手札": 3, "山札": 3, "捨札": 0, "除外": 0}, "texts": {}, "items": {}}
+
+        async def fake_read_statuses(r):
+            return None
+
+        async def fake_tap_skip(r):
+            skip_taps.append(True)
+
+        async def fake_landed(r, names, sig):
+            return True
+
+        async def fake_skip_changes(r, limit, shown):
+            return True
+
+        async def fake_nap(r, s):
+            pass
+
+        monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
+        monkeypatch.setattr(road, "read_piles", fake_read_piles)
+        monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+        monkeypatch.setattr(road, "tap_battle_skip", fake_tap_skip)
+        monkeypatch.setattr(road, "landed", fake_landed)
+        monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+        monkeypatch.setattr(road, "nap", fake_nap)
+        monkeypatch.setattr(road, "save_battle_state", lambda *a, **kw: None)
+        monkeypatch.setattr(road, "trace", lambda *a, **kw: None)
+        monkeypatch.setattr(search, "evaluate", lambda s, budget, **kw: search.Stats({sim.REST: (s.score, 10)}, samples={sim.REST: [s.score] * 10}))
+
+        r = make_run()
+        spec = {
+            "kind": "lesson",
+            "deck": list(deck),
+            "stamina": 32,
+            "max_stamina": 45,
+            "turns": 8,
+            "turn_type": "da",
+            "clear_score": 85,
+            "perfect_score": 250,
+            "items": [],
+        }
+        asyncio.run(road.play_battle(r, 0.05, is_lesson=True, clear_score=85, perfect_score=250, battle_spec=spec))
+        return r, skip_taps
+
+    # 1. Positive: first SKIP swallowed (two settled reads stay at turns_left=3 with identical HUD),
+    #    mirror rolls back and retries SKIP -> second SKIP advances to turns_left=2 -> lesson ends cleanly.
+    r_ok, taps_ok = run_scenario([
+        hud(3),  # opening before read_piles
+        hud(3),  # loop iter 1 T6 -> taps SKIP #1
+        hud(3),  # post-SKIP #1 read 1 (swallowed)
+        hud(3),  # post-SKIP #1 re-read `again` (still swallowed -> rollback & retry -> taps SKIP #2)
+        hud(2, hp=34),  # post-SKIP #2 read (turn advanced!)
+        None,    # post-status confirm -> battle over
+    ])
+    assert len(taps_ok) == 2
+    assert any("rolling back mirror and retrying (1/2)" in msg for _, msg in r_ok.steps)
+
+    # 2. Fail-closed negative: SKIP stays swallowed past MAX_SKIP_SWALLOWS (2) -> raises Failed.
+    with pytest.raises(Failed, match="lesson counter stayed at 3 after turn end"):
+        run_scenario([
+            hud(3),  # opening
+            hud(3),  # loop iter 1
+            hud(3), hud(3),  # swallow 1 -> retry
+            hud(3), hud(3),  # swallow 2 -> retry
+            hud(3), hud(3),  # swallow 3 -> exceeds MAX_SKIP_SWALLOWS -> fail closed!
+        ])
+
+    # 3. Fail-closed negative: HP changed (32 -> 34) while turns_left stayed at 3 -> NOT a swallowed SKIP -> raises Failed immediately.
+    with pytest.raises(Failed, match="lesson counter stayed at 3 after turn end"):
+        run_scenario([
+            hud(3, hp=32),  # opening
+            hud(3, hp=32),  # loop iter 1
+            hud(3, hp=34),
+            hud(3, hp=34),
+        ])

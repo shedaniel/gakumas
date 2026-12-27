@@ -12214,6 +12214,8 @@ def _pre_lesson_transition(event: Mapping[str, Any], week: int) -> bool:
         return not event.get("planned_tap") or rec.get("action") == "dismiss_popup"
     if screen in ("card_pick", "drink_pick") and not event.get("planned_tap") and not event.get("recommendation"):
         return True
+    if screen == "scenario_select" and not event.get("planned_tap"):
+        return True
     return False
 
 

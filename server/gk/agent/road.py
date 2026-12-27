@@ -4641,7 +4641,18 @@ async def landed(r: Run, names: list[str], sig: tuple) -> bool:
         return await _landed(r, names, sig)
 
 
-async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
+_default_landed = landed
+
+
+async def _check_landed(r: Run, names: list[str], sig: tuple, *, is_skip: bool = False) -> bool:
+    """Call `landed`, using stricter SKIP confirmation when `landed` is not monkeypatched."""
+    if is_skip and landed is _default_landed:
+        with clock(r).phase("landed"):
+            return await _landed(r, names, sig, is_skip=True)
+    return await landed(r, names, sig)
+
+
+async def _landed(r: Run, names: list[str], sig: tuple, *, is_skip: bool = False) -> bool:
     end = time.time() + 4
     local = getattr(r, "_skip_local_trusted", True)  # the button's pixels end the 0.6 s wait early while trusted
     hand_changed_streak = 0
@@ -4652,10 +4663,21 @@ async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
                 and getattr(r, "_skip_local_trusted", False) is True
                 and hasattr(r, "frame")
             ):
-                await nap(r, 0.08)
+                await nap(r, 0.25 if is_skip else 0.08)
                 follow = await r.frame()
                 if isinstance(follow, np.ndarray) and follow.ndim == 3 and not _skip_visible(r, follow):
-                    return True
+                    if not is_skip:
+                        return True
+                    # A transient camera cut (e.g. CLEAR celebration -> idle) can hide SKIP briefly even
+                    # when the SKIP tap was swallowed. Confirm via HUD that SKIP actually left or the turn dropped.
+                    hud = await read_hud(r, names)
+                    if not hud["skip"]:
+                        return True
+                    tl = hud["turns_left"]
+                    if tl is not None and sig[1] is not None and tl < sig[1]:
+                        return True
+                    local = False
+                    continue
         else:
             await nap(r, 0.6)
         hud = await read_hud(r, names)
@@ -4679,6 +4701,21 @@ async def _landed(r: Run, names: list[str], sig: tuple) -> bool:
         else:
             hand_changed_streak = 0
     return False
+
+
+MAX_SKIP_SWALLOWS = 2  # bounded mirror rollbacks when a SKIP tap left the same turn, hand, and HUD unchanged
+
+
+def _skip_swallowed(tapped: tuple[str, list[str]] | None, hud: dict, pre: sim.State) -> bool:
+    """Whether a settled HUD on the same turn proves a SKIP tap was swallowed: SKIP is still visible,
+    the full hand matches pre-SKIP, and score/HP/genki all match the pre-SKIP state."""
+    if not tapped or tapped[0] != "SKIP" or hud.get("hand_partial") or not hud.get("skip"):
+        return False
+    same_hand = Counter(n for n, _ in hud["hand"]) == Counter(tapped[1])
+    return same_hand and all(
+        hud.get(k) is None or hud[k] == v
+        for k, v in (("score", round(pre.score)), ("hp", pre.stamina), ("genki", pre.genki))
+    )
 
 
 def played_nothing(tapped: tuple[str, list[str]] | None, hud: dict, pre: sim.State) -> bool:
@@ -7111,6 +7148,7 @@ async def play_battle(
     play_idx = 0  # 0-based play index within the current turn (for scripted multi-play turns)
     fresh_status = True  # `st` was read this turn (for the trace)
     misses = 0  # rounds of taps in a row that did not land
+    skip_swallows = 0  # consecutive swallowed SKIP rollbacks on the current turn
     check = None  # (mirror before the last play, the card meant): which card landed is checked on the next read
     misplay = None  # {"meant", "played"} when that check found the tap played another card (for the trace)
     tapped = None  # (the card tapped or "SKIP", the hand read before it): checked on the next read (tap_landed)
@@ -7165,6 +7203,7 @@ async def play_battle(
         if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
             hud["turns_left"] = turn_seen
         added = 0
+        skip_rolled_back = False
         if hud["turns_left"] == turn_seen and not fresh and m.s.turn_over:
             hand_changed = sorted(n for n, _ in hud["hand"]) != sorted(m.s.cards[i].name for i in m.s.hand)
             rivals_up = (not is_lesson) and rivals_advanced(prev_rivals, hud.get("rivals"))
@@ -7182,8 +7221,22 @@ async def play_battle(
                         continue
                     lesson_position(again["turns_left"], total, turn_seen)
                     if again["turns_left"] == turn_seen and not (turn_seen == 1 and m.s.max_turns > total):
-                        raise Failed(f"lesson counter stayed at {turn_seen} after turn end")
-                    hud = again
+                        if check and _skip_swallowed(tapped, again, check[0]) and skip_swallows < MAX_SKIP_SWALLOWS:
+                            skip_swallows += 1
+                            m.s = check[0]
+                            play_idx = max(0, play_idx - 1)
+                            await ahead.drop()
+                            await r.step(
+                                f"SKIP did not register (lesson counter stayed at {turn_seen} with unchanged "
+                                f"hand/HUD); rolling back mirror and retrying ({skip_swallows}/{MAX_SKIP_SWALLOWS})",
+                                "warn",
+                            )
+                            hud = again
+                            skip_rolled_back = True
+                        else:
+                            raise Failed(f"lesson counter stayed at {turn_seen} after turn end")
+                    else:
+                        hud = again
                 elif turn_seen > 1:
                     if is_lesson and raw_turns_left is None:
                         hud = {**hud, "turns_left": turn_seen - 1}
@@ -7201,15 +7254,28 @@ async def play_battle(
                             hud = {**cur_hud, "turns_left": turn_seen - 1}
                             await r.step(f"T{m.s.turn + 1}: the dial still reads {turn_seen}, rival scores advanced: "
                                          f"a turn change")
+                        elif check and _skip_swallowed(tapped, cur_hud, check[0]) and skip_swallows < MAX_SKIP_SWALLOWS:
+                            skip_swallows += 1
+                            m.s = check[0]
+                            play_idx = max(0, play_idx - 1)
+                            await ahead.drop()
+                            await r.step(
+                                f"SKIP did not register (turn counter stayed at {turn_seen} with unchanged "
+                                f"hand/HUD); rolling back mirror and retrying ({skip_swallows}/{MAX_SKIP_SWALLOWS})",
+                                "warn",
+                            )
+                            hud = cur_hud
+                            skip_rolled_back = True
                         elif is_lesson:
                             hud = {**cur_hud, "turns_left": turn_seen - 1}
                             await r.step(f"T{m.s.turn + 1}: lesson dial still reads {turn_seen}, hand/play advanced: "
                                          f"a turn change")
-                if held_dial_is_added_turn(turn_seen, hud["turns_left"]):
+                if not skip_rolled_back and held_dial_is_added_turn(turn_seen, hud["turns_left"]):
                     added = 1
                     total += 1
                     await r.step(f"a turn was added (now {total})")
         if hud["turns_left"] < turn_seen or added:
+            skip_swallows = 0
             verified_slots.clear()
             m.last_verified_row = None
             tapped_before_status = getattr(r, "tapped_at", 0) or 0
@@ -7280,7 +7346,9 @@ async def play_battle(
                 f"{k} {first.get(k)} → {hud.get(k)}" for k in ("score", "hp", "genki", "turns_left")
                 if first.get(k) != hud.get(k)) or "as the first")
         elif not fresh:
-            if check and played_nothing(tapped, hud, check[0]):
+            if skip_rolled_back:
+                pass
+            elif check and played_nothing(tapped, hud, check[0]):
                 m.s = check[0]
                 play_idx = max(0, play_idx - 1)
                 refused[tapped[0]] = refused.get(tapped[0]) or "the tap played nothing"
@@ -7717,7 +7785,7 @@ async def play_battle(
                             await r.step(f"the game refused {m.s.cards[a].name}: 「{why}」", "warn")
                             ok = False
                             break
-                if await landed(r, names, sig):
+                if await _check_landed(r, names, sig, is_skip=(a == sim.REST)):
                     if a != sim.REST and use_drag and attempt > 0 and not prefer_drag:
                         prefer_drag = True
                         await r.step("card play landed via upward drag; using drag-to-play for this battle")

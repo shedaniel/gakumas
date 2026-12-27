@@ -77,6 +77,32 @@ def test_verification_only_resume_links_only_to_confirmed_matching_lesson(tmp_pa
     assert not produce._resume_stopped_lesson(tmp_path, st, "failed")
 
 
+def test_resume_stopped_lesson_allows_passive_scenario_select_transition_and_rejects_tapped(tmp_path):
+    """Wave 58G (Run #17 W4): passive (`planned_tap=None`) `scenario_select` transition misclassifications
+    between confirmed `Da.レッスン` and `lesson_or_exam` must not block `_resume_stopped_lesson`, while a
+    tapped `scenario_select` event must still fail closed."""
+    prior = _prior(tmp_path)
+    prior.status = "failed"
+    prior.history = [
+        *prior.history[:-1],
+        {"screen": "scenario_select", "week": 4, "recommendation": {"action": "switch_scenario"}, "planned_tap": None},
+        {"screen": "popup_reward", "week": 4, "recommendation": {"action": "dismiss_popup"}, "planned_tap": {"label": "?素敵なお仕事"}},
+        {"screen": "scenario_select", "week": 4, "recommendation": {"action": "switch_scenario"}, "planned_tap": None},
+        {"screen": "unknown", "week": 4, "planned_tap": None},
+        prior.history[-1],
+    ]
+    produce.save_run(tmp_path, prior)
+    st = produce.ProduceState(run_id="resume-ok", idol=prior.idol, dry_run=False)
+    assert produce._resume_stopped_lesson(tmp_path, st, prior.run_id) is True
+    assert st.week == 4 and st.resume_lesson["stat"] == "vi"
+
+    # Negative (fail-closed): an actual scenario_select tap breaks the pre-lesson transition chain.
+    prior.history[-3]["planned_tap"] = {"label": "前のシナリオ (<)"}
+    produce.save_run(tmp_path, prior)
+    st_bad = produce.ProduceState(run_id="resume-bad", idol=prior.idol, dry_run=False)
+    assert produce._resume_stopped_lesson(tmp_path, st_bad, prior.run_id) is False
+
+
 def test_resume_after_verified_stat_gain_matches_multiple_totals(tmp_path):
     prior = _prior(tmp_path)
     prior.stats = {"vo": 469, "da": 190, "vi": 346}
