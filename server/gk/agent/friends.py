@@ -23,6 +23,10 @@ _ID_RE = re.compile(r"^[A-Z0-9]{8}$")
 _ALNUM_STRIP_RE = re.compile(r"[^A-Z0-9]")
 _ID_SEARCH_LABEL_RE = re.compile(r"^[QO0○◎●🔍]?ID検索$")
 _CONFIRM_PREFIXES = "→>＞✓✔○●・▶▷» "
+_MODAL_PROMPT_CUES = ("P-ID", "IDを入力")
+_MODAL_SUBMIT_LABELS = frozenset({"決定", "検索"})
+_MODAL_INPUT_MIN_WIDTH = 0.40
+_MODAL_EXISTING_ID_MIN_LEN = 4
 
 _PLACEHOLDER_CUES = ("IDを入力", "プロデューサーID", "8桁", "半角英数")
 _OWN_ID_CUES = ("あなたのID", "自分のID", "マイID", "コピー")
@@ -205,6 +209,8 @@ def _find_friend_menu_item(v: View) -> El | None:
 
 
 def _find_id_search_tab(v: View) -> El | None:
+    if v.dialog is not None:
+        return None
     cands = [
         e for e in v.elements
         if e.kind in ("button", "text")
@@ -216,7 +222,78 @@ def _find_id_search_tab(v: View) -> El | None:
     return btns[0] if len(btns) == 1 else None
 
 
+def _find_id_search_modal_prompt(v: View) -> El | None:
+    d = v.dialog
+    if d is None or norm(d.text).upper() != "ID検索":
+        return None
+    prompts = [
+        e for e in v.elements
+        if e.kind == "text"
+        and d.y0 <= e.y0
+        and e.cy <= d.y1
+        and any(cue in norm(e.text).upper() for cue in _MODAL_PROMPT_CUES)
+        and not any(bad in norm(e.text) for bad in (*_OWN_ID_CUES, *_NOT_FOUND_CUES, *_FORBIDDEN_MODAL_CUES))
+    ]
+    return prompts[0] if len(prompts) == 1 else None
+
+
+def _find_modal_search_button(v: View, *, allow_dim: bool = False) -> El | None:
+    d = v.dialog
+    if d is None or norm(d.text).upper() != "ID検索":
+        return None
+    cands = [
+        b for b in v.dialog_buttons()
+        if b.kind == "button"
+        and norm(b.text).lstrip(_CONFIRM_PREFIXES) in _MODAL_SUBMIT_LABELS
+        and (allow_dim or b.state != "dim")
+    ]
+    if len(cands) == 1:
+        return cands[0]
+    primaries = [b for b in cands if b.state == "primary"]
+    return primaries[0] if len(primaries) == 1 else None
+
+
+def _is_id_search_modal(v: View) -> bool:
+    """Strictly verify `v` is the live `ID検索` modal (dialog + P-ID prompt + submit button)."""
+    if _find_id_search_modal_prompt(v) is None:
+        return False
+    return _find_modal_search_button(v, allow_dim=True) is not None
+
+
+def _find_modal_input_field(v: View) -> El | None:
+    """Locate the unique wide secondary input button inside the `ID検索` modal."""
+    prompt = _find_id_search_modal_prompt(v)
+    submit_btn = _find_modal_search_button(v, allow_dim=True)
+    if prompt is None or submit_btn is None:
+        return None
+
+    bottom_actions = [submit_btn]
+    for b in v.dialog_buttons():
+        if b.kind != "button":
+            continue
+        lbl = norm(b.text).lstrip(_CONFIRM_PREFIXES + "×✕Xx")
+        if lbl in ("キャンセル", "閉じる"):
+            bottom_actions.append(b)
+    bottom_y = min(b.y0 for b in bottom_actions)
+
+    excluded_labels = {"ID検索", "決定", "検索", "キャンセル", "閉じる"}
+    cands = [
+        b for b in v.dialog_buttons()
+        if b.kind == "button"
+        and b.state == "secondary"
+        and b.w >= _MODAL_INPUT_MIN_WIDTH
+        and prompt.y1 <= b.y0
+        and b.y1 <= bottom_y
+        and b not in bottom_actions
+        and norm(b.text).lstrip(_CONFIRM_PREFIXES + "×✕Xx").upper() not in excluded_labels
+        and not _is_own_id_element(v, b)
+    ]
+    return cands[0] if len(cands) == 1 else None
+
+
 def _find_search_button(v: View, *, allow_dim: bool = False) -> El | None:
+    if _is_id_search_modal(v):
+        return _find_modal_search_button(v, allow_dim=allow_dim)
     cands = [
         e for e in v.elements
         if e.kind in ("button", "text")
@@ -271,6 +348,13 @@ def _find_id_input_target(v: View) -> tuple[El | None, bool]:
 
     Returns `(element, has_existing_text)` or `(None, False)` when missing or ambiguous.
     """
+    if _is_id_search_modal(v):
+        modal_inp = _find_modal_input_field(v)
+        if modal_inp is None:
+            return None, False
+        alnum = _ALNUM_STRIP_RE.sub("", norm(modal_inp.text).upper())
+        return modal_inp, len(alnum) >= _MODAL_EXISTING_ID_MIN_LEN
+
     placeholders = [
         e for e in v.elements
         if e.kind in ("button", "text")
@@ -327,13 +411,20 @@ def _find_id_input_target(v: View) -> tuple[El | None, bool]:
     return None, False
 
 
+def _find_input_field(v: View) -> El | None:
+    """Return the detected ID input field element, or None when missing/ambiguous."""
+    inp, _ = _find_id_input_target(v)
+    return inp
+
+
 def _on_id_search_screen(v: View) -> bool:
+    if _is_id_search_modal(v):
+        return _find_modal_input_field(v) is not None
     if v.dialog is not None:
         return False
     if _find_search_button(v, allow_dim=True) is None:
         return False
-    inp, _ = _find_id_input_target(v)
-    return inp is not None
+    return _find_input_field(v) is not None
 
 
 def _is_friends_screen(v: View) -> bool:
@@ -349,6 +440,12 @@ def _ocr_has_friend_id(v: View, friend_id: str) -> bool:
             continue
         cleaned = _ALNUM_STRIP_RE.sub("", norm(e.text).upper())
         if cleaned == target:
+            return True
+        tokens = [
+            _ALNUM_STRIP_RE.sub("", tok)
+            for tok in unicodedata.normalize("NFKC", e.text or "").upper().split()
+        ]
+        if target in tokens:
             return True
     return False
 
@@ -367,6 +464,8 @@ def _classify_search_result(v: View) -> tuple[str, El | None]:
         return "limit_error", None
     if any(cue in joined for cue in _NOT_FOUND_CUES):
         return "not_found", None
+    if _is_id_search_modal(v):
+        return "pending", None
 
     id_tab = _find_id_search_tab(v)
     search_btn = _find_search_button(v, allow_dim=True)
@@ -532,29 +631,41 @@ async def _open_friend_menu(r: Run, v: View) -> View:
     return v
 
 
+async def _ensure_id_search_screen(r: Run, v: View, label: str = "ID検索画面") -> View:
+    """From either the `フレンド` screen or `ID検索` screen/modal, reach `_on_id_search_screen`."""
+    if _on_id_search_screen(v):
+        return v
+    tab_el = _find_id_search_tab(v)
+    if tab_el is None:
+        raise _failed(f"ID検索 tab missing or ambiguous on フレンド screen; {_scene_diag(v)}")
+    await r.tap(tab_el, "open ID検索")
+    return await _guarded_scene(r, _on_id_search_screen, label)
+
+
 async def follow_friends(r: Run) -> str:
     """Guarded procedure to follow one or more friends by 8-char Producer ID."""
     ids = parse_friend_ids(r.args.get("ids", ""))
 
-    v = await r.home()
-    v = await _open_friend_menu(r, v)
-    friend_el = _find_friend_menu_item(v)
-    if friend_el is None:
-        raise _failed(f"フレンド menu item missing or ambiguous; {_scene_diag(v)}")
-    await r.tap(friend_el, "open フレンド")
+    initial = await r.scene(lambda _s: True, "current screen")
+    if _is_friends_screen(initial):
+        _guard_scene(initial)
+        v = initial
+    else:
+        v = await r.home()
+        v = await _open_friend_menu(r, v)
+        friend_el = _find_friend_menu_item(v)
+        if friend_el is None:
+            raise _failed(f"フレンド menu item missing or ambiguous; {_scene_diag(v)}")
+        await r.tap(friend_el, "open フレンド")
 
-    v = await _guarded_scene(
-        r,
-        _is_friends_screen,
-        "フレンド画面",
-        allow_home_menu_shop=True,
-    )
-    if not _on_id_search_screen(v):
-        tab_el = _find_id_search_tab(v)
-        if tab_el is None:
-            raise _failed(f"ID検索 tab missing or ambiguous on フレンド screen; {_scene_diag(v)}")
-        await r.tap(tab_el, "open ID検索")
-        v = await _guarded_scene(r, _on_id_search_screen, "ID検索画面")
+        v = await _guarded_scene(
+            r,
+            _is_friends_screen,
+            "フレンド画面",
+            allow_home_menu_shop=True,
+        )
+
+    v = await _ensure_id_search_screen(r, v, "ID検索画面")
 
     followed: list[str] = []
     already_followed: list[str] = []
@@ -562,7 +673,12 @@ async def follow_friends(r: Run) -> str:
 
     for idx, friend_id in enumerate(ids):
         if idx > 0:
-            v = await _guarded_scene(r, _on_id_search_screen, f"ID検索画面 (next: {friend_id})")
+            v = await _guarded_scene(
+                r,
+                _is_friends_screen,
+                f"フレンド/ID検索画面 (next: {friend_id})",
+            )
+            v = await _ensure_id_search_screen(r, v, f"ID検索画面 (next: {friend_id})")
 
         input_el, has_existing = _find_id_input_target(v)
         if input_el is None:
@@ -594,7 +710,7 @@ async def follow_friends(r: Run) -> str:
 
         search_btn = _find_search_button(v, allow_dim=False)
         if search_btn is None:
-            raise _failed(f"non-dim 検索 button missing or ambiguous for {friend_id}; {_scene_diag(v)}")
+            raise _failed(f"non-dim 検索/決定 button missing or ambiguous for {friend_id}; {_scene_diag(v)}")
         await r.tap(search_btn, f"search friend ID {friend_id}")
 
         v = await _guarded_scene(

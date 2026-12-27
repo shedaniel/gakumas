@@ -58,10 +58,17 @@ def _id_search_view(placeholder: str = "プロデューサーIDを入力", *, ex
 class ScriptedRun:
     """Minimal deterministic Run double that replays queued scenes and records inputs."""
 
-    def __init__(self, args: dict[str, str], scenes: list[View], *, home_view: View | None = None) -> None:
+    def __init__(
+        self,
+        args: dict[str, str],
+        scenes: list[View],
+        *,
+        home_view: View | None = None,
+        initial_view: View | None = None,
+    ) -> None:
         self.args = args
-        self._scenes = list(scenes)
         self._home_view = home_view if home_view is not None else _home_view()
+        self._scenes = [initial_view if initial_view is not None else self._home_view, *scenes]
         self.home_calls = 0
         self.events: list[tuple[str, str]] = []
         self.steps: list[str] = []
@@ -732,3 +739,200 @@ def test_classify_search_result_bottom_pill_and_lower_search_btn_do_not_block_re
     # An element on the exact same narrow horizontal band as `QID検索` IS still excluded.
     same_row_pill = El("button", (0.037, 0.7667, 0.2, 0.0333), "フォロー", "dim")
     assert friends._classify_search_result(_view(same_row_pill, id_pill)) == ("pending", None)
+
+
+# ---------------------------------------------------------------------------
+# Live `ID検索` modal (`P-IDを入力してください。`, `"0"` input box, `決定` submit)
+# ---------------------------------------------------------------------------
+
+def _live_id_search_modal_view(
+    *,
+    input_text: str = "0",
+    submit_text: str = "決定",
+    submit_state: str = "primary",
+    include_input: bool = True,
+    include_prompt: bool = True,
+    dialog_title: str = "ID検索",
+    extra: tuple[El, ...] = (),
+) -> View:
+    """Reproduces `/tmp/follow_friends_scene4.json`: real live `ID検索` modal."""
+    els: list[El] = [
+        El("dialog", (0.037, 0.65, 0.9259, 0.2562), dialog_title),
+        El("button", (0.0, 0.0365, 0.3963, 0.0417), "フレンド", "secondary"),
+        El("button", (0.537, 0.1812, 0.1926, 0.0229), "フォロー8", "dim"),
+        El("button", (0.037, 0.65, 0.7667, 0.049), dialog_title, "secondary"),
+        El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+        El("button", (0.5222, 0.8771, 0.35, 0.0583), submit_text, submit_state),
+        El("text", (0.8074, 0.1823, 0.087, 0.0177), "16/50"),
+        El("text", (0.0704, 0.276, 0.1204, 0.0292), "ひひの"),
+    ]
+    if include_input:
+        els.append(El("button", (0.1556, 0.7833, 0.6889, 0.0458), input_text, "secondary"))
+    if include_prompt:
+        els.append(El("text", (0.2889, 0.7219, 0.4037, 0.0312), "P-IDを入力してください。"))
+    els.extend(extra)
+    return _view(*els)
+
+
+def test_live_id_search_modal_detection_and_anchors():
+    v = _live_id_search_modal_view()
+    assert friends._is_id_search_modal(v) is True
+    assert friends._on_id_search_screen(v) is True
+    assert friends._is_friends_screen(v) is True
+    assert friends._find_id_search_tab(v) is None  # never match the dialog header
+
+    submit = friends._find_search_button(v)
+    assert submit is not None
+    assert submit.text == "決定"
+    assert submit.box == (0.5222, 0.8771, 0.35, 0.0583)
+
+    inp = friends._find_input_field(v)
+    assert inp is not None
+    assert inp.text == "0"
+    assert inp.box == (0.1556, 0.7833, 0.6889, 0.0458)
+
+    # Pencil-icon OCR noise `"0"` must NOT be treated as an existing 8-char ID.
+    assert friends._find_id_input_target(v) == (inp, False)
+
+    # An existing 8-char ID (with or without trailing pencil icon OCR) sets has_existing=True.
+    filled = _live_id_search_modal_view(input_text="AB12CD34 0")
+    filled_inp, has_existing = friends._find_id_input_target(filled)
+    assert filled_inp is not None and filled_inp.box == (0.1556, 0.7833, 0.6889, 0.0458)
+    assert has_existing is True
+    assert friends._ocr_has_friend_id(filled, "AB12CD34") is True
+    assert friends._ocr_has_friend_id(filled, "AB12CD35") is False
+
+
+def test_live_id_search_modal_fail_closed_rejections():
+    # Wrong dialog title
+    wrong_dialog = _live_id_search_modal_view(dialog_title="確認")
+    assert friends._is_id_search_modal(wrong_dialog) is False
+    assert friends._on_id_search_screen(wrong_dialog) is False
+
+    # Missing prompt text
+    no_prompt = _live_id_search_modal_view(include_prompt=False)
+    assert friends._is_id_search_modal(no_prompt) is False
+    assert friends._on_id_search_screen(no_prompt) is False
+
+    # Missing input box must NOT fall back to header, prompt text, or ×キャンセル
+    no_input = _live_id_search_modal_view(include_input=False)
+    assert friends._is_id_search_modal(no_input) is True
+    assert friends._find_input_field(no_input) is None
+    assert friends._on_id_search_screen(no_input) is False
+
+    # Narrow secondary button (w < 0.40) rejected
+    narrow_input = _live_id_search_modal_view(
+        include_input=False,
+        extra=(El("button", (0.30, 0.7833, 0.30, 0.0458), "0", "secondary"),),
+    )
+    assert friends._find_input_field(narrow_input) is None
+    assert friends._on_id_search_screen(narrow_input) is False
+
+    # Ambiguous duplicate wide secondary buttons between prompt and action row rejected
+    dup_input = _live_id_search_modal_view(
+        extra=(El("button", (0.1556, 0.8300, 0.6889, 0.0350), "extra", "secondary"),),
+    )
+    assert friends._find_input_field(dup_input) is None
+    assert friends._on_id_search_screen(dup_input) is False
+
+    # Dim 決定 still recognized as modal screen, but allow_dim=False rejects submission
+    dim_submit = _live_id_search_modal_view(submit_state="dim")
+    assert friends._on_id_search_screen(dim_submit) is True
+    assert friends._find_search_button(dim_submit, allow_dim=True) is not None
+    assert friends._find_search_button(dim_submit, allow_dim=False) is None
+
+
+def test_follow_friends_live_modal_flow_and_multi_id_reopen():
+    id1, id2 = "AB12CD34", "ZX98YQ76"
+    scenes = [
+        _menu_view(),
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=f"{id1} 0"),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP1"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー", "primary"),
+        ),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP1"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim"),
+        ),
+        # Second ID returns to フレンド screen -> must reopen modal via QID検索
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=id2),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP2"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim"),
+        ),
+    ]
+    run = ScriptedRun({"ids": f"{id1}, {id2}"}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{id1}'], already=['{id2}'], not_found=[]"
+    assert ("key", "BackSpace") not in run.events
+    assert run.events == [
+        ("tap", "menu"),
+        ("tap", "フレンド"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id1),
+        ("tap", "決定"),
+        ("tap", "フォロー"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id2),
+        ("tap", "決定"),
+    ]
+
+
+def test_follow_friends_fast_entry_already_on_modal_and_friends_screen():
+    fid = "AB12CD34"
+    # Case 1: already on live ID検索 modal -> skip r.home() -> menu -> フレンド -> QID検索
+    run_modal = ScriptedRun(
+        {"ids": fid},
+        [
+            _live_id_search_modal_view(input_text=fid),
+            _view(El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim")),
+        ],
+        initial_view=_live_id_search_modal_view(),
+    )
+    summary1 = asyncio.run(friends.follow_friends(run_modal))  # type: ignore[arg-type]
+    assert summary1 == f"followed=[], already=['{fid}'], not_found=[]"
+    assert run_modal.home_calls == 1  # final r.home() only
+    assert run_modal.events == [
+        ("tap", "0"),
+        ("text", fid),
+        ("tap", "決定"),
+    ]
+
+    # Case 2: already on フレンド list -> skip r.home() -> menu -> フレンド, tap QID検索 directly
+    run_friends = ScriptedRun(
+        {"ids": fid},
+        [
+            _live_id_search_modal_view(),
+            _live_id_search_modal_view(input_text=fid),
+            _view(El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim")),
+        ],
+        initial_view=_live_friend_list_view(),
+    )
+    summary2 = asyncio.run(friends.follow_friends(run_friends))  # type: ignore[arg-type]
+    assert summary2 == f"followed=[], already=['{fid}'], not_found=[]"
+    assert run_friends.home_calls == 1
+    assert run_friends.events == [
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", fid),
+        ("tap", "決定"),
+    ]
+
+    # Case 3: fast entry on a Friends screen with a danger cue aborts immediately
+    bad_friends = _view(
+        *_live_friend_list_view().elements,
+        El("text", (0.20, 0.50, 0.60, 0.04), "ジュエルを消費しますか？"),
+    )
+    run_danger = ScriptedRun({"ids": fid}, [], initial_view=bad_friends)
+    with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
+        asyncio.run(friends.follow_friends(run_danger))  # type: ignore[arg-type]
+    assert run_danger.home_calls == 0
+    assert run_danger.events == []
