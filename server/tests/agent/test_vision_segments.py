@@ -53,3 +53,59 @@ def test_nested_labels_cannot_cross_the_suggested_boundary():
     labels = [Element("text", (5, 5, 230, 25), "確認"), Element("text", (40, 8, 40, 20), "購入"),
               Element("text", (175, 5, 86, 25), "キャンセル")]
     assert _segments(parent, labels) == labels
+
+
+def _synthetic_orange_pill_frame() -> np.ndarray:
+    """540x960 dark frame with a bright orange-yellow primary pill containing white text strokes."""
+    bgr = np.full((960, 540, 3), 40, np.uint8)
+    # Bright orange pill (BGR=(66, 110, 255) -> HSV H≈8, S≈189, V=255)
+    bgr[840:900, 174:366] = (66, 110, 255)
+    # White glyph/text pixels inside the pill (~5% white ratio)
+    bgr[860:882, 240:320:4] = (255, 255, 255)
+    return bgr
+
+
+def test_recogniser_recovers_primary_orange_pill_dropped_by_full_frame_det():
+    bgr = _synthetic_orange_pill_frame()
+    calls: list[tuple[int, int]] = []
+
+    def fake_ocr(img: np.ndarray) -> list[Element]:
+        h, w = img.shape[:2]
+        calls.append((w, h))
+        if (w, h) == (540, 960):
+            return []  # Simulate full-frame Det dropping white-on-orange pill text
+        return [Element("text", (68, 17, 88, 26), "チェンジ", 0.998)]
+
+    rec = Recogniser.__new__(Recogniser)
+    rec.ocr = fake_ocr
+    rec.icons = lambda f: []
+    elements = rec(bgr)
+
+    assert calls == [(540, 960), (192, 60)]
+    primaries = [e for e in elements if e.kind == "button" and e.state == "primary"]
+    assert len(primaries) == 1
+    assert primaries[0].text == "チェンジ"
+    assert primaries[0].box == (174, 840, 192, 60)
+    assert primaries[0].score == pytest.approx(0.998)
+
+
+def test_find_primary_pill_candidates_filters_covered_and_non_button_shapes():
+    bgr = _synthetic_orange_pill_frame()
+    # Wide dialog header (aspect > 6.0 and w > 0.65 * fw) — must be ignored
+    bgr[120:170, 20:500] = (66, 110, 255)
+    bgr[135:155, 100:260:4] = (255, 255, 255)
+    # Square orange tile (aspect < 1.8) — must be ignored
+    bgr[320:410, 60:150] = (66, 110, 255)
+    bgr[345:375, 80:130:4] = (255, 255, 255)
+    # Solid orange bar with no white text — must be ignored
+    bgr[500:555, 174:366] = (66, 110, 255)
+    # Dimmed orange pill (V=150) — must be ignored
+    bgr[620:678, 174:366] = (40, 65, 150)
+    bgr[640:660, 240:320:4] = (255, 255, 255)
+
+    f = vision.Frame(bgr)
+    cands = vision.find_primary_pill_candidates(f, existing_boxes=[])
+    assert [box for box, _ in cands] == [(174, 840, 192, 60)]
+
+    # Once covered by an existing button or text box, no recovery candidate is emitted.
+    assert vision.find_primary_pill_candidates(f, existing_boxes=[(176, 840, 189, 58)]) == []

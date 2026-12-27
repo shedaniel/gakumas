@@ -225,6 +225,27 @@ def _button_sized(t: Box, rect: Box, f: Frame) -> bool:
     return _inside(t, rect, slack=1) and rw * rh <= 0.12 * f.w * f.h and rh <= 4 * h + 30 and rw >= w + 8
 
 
+def _button_fill_and_state(f: Frame, box: Box) -> tuple[tuple[int, int, int], str]:
+    bx, by, bw, bh = box
+    y0, y1 = max(0, by + bh // 2 - 2), min(f.h, by + bh // 2 + 2)
+    x0, x1 = max(0, bx + 3), min(f.w, bx + 8)
+    patch = f.bgr[y0:y1, x0:x1]
+    if patch.size == 0:
+        patch = f.bgr[max(0, by):min(f.h, by + bh), max(0, bx):min(f.w, bx + bw)]
+    face = patch.reshape(-1, 3).mean(0)
+    b, g, r = (int(v) for v in face)
+    hsv = cv2.cvtColor(np.uint8([[[b, g, r]]]), cv2.COLOR_BGR2HSV)[0, 0]
+    if hsv[1] > 120 and hsv[2] > 220:
+        state = "primary"
+    elif hsv[1] > 120:  # the game dims a used-up primary button rather than greying it
+        state = "dim"
+    elif hsv[2] > 200:
+        state = "secondary"
+    else:
+        state = "dim"
+    return (r, g, b), state
+
+
 def find_button(f: Frame, t: Element) -> Element | None:
     """The flat shape or closed outline a text line sits on, if it is button-sized."""
     x, y, w, h = t.box
@@ -244,19 +265,72 @@ def find_button(f: Frame, t: Element) -> Element | None:
         best = min(fits, key=lambda r: r[2] * r[3], default=None)
     if best is None:
         return None
-    bx, by, bw, bh = best
-    face = f.bgr[by + bh // 2 - 2: by + bh // 2 + 2, bx + 3: bx + 8].reshape(-1, 3).mean(0)
-    b, g, r = (int(v) for v in face)
-    hsv = cv2.cvtColor(np.uint8([[[b, g, r]]]), cv2.COLOR_BGR2HSV)[0, 0]
-    if hsv[1] > 120 and hsv[2] > 220:
-        state = "primary"
-    elif hsv[1] > 120:  # the game dims a used-up primary button rather than greying it
-        state = "dim"
-    elif hsv[2] > 200:
-        state = "secondary"
-    else:
-        state = "dim"
-    return Element("button", best, t.text, t.score, (r, g, b), state)
+    fill_rgb, state = _button_fill_and_state(f, best)
+    return Element("button", best, t.text, t.score, fill_rgb, state)
+
+
+def find_primary_pill_candidates(
+    f: Frame,
+    existing_boxes: Sequence[Box],
+    *,
+    limit: int = 4,
+) -> list[tuple[Box, tuple[int, int, int]]]:
+    """Bright saturated orange-yellow primary button pills missed by full-frame text detection.
+
+    PP-OCRv5 mobile `Det` occasionally drops white text rendered over bright orange gradient pills on
+    lossless frames. Detecting uncovered primary pill geometry in HSV (relative to frame size, never
+    fixed coordinates) lets callers re-read only those cropped pills.
+    """
+    if f.w < 32 or f.h < 32:
+        return []
+    hsv = f.hsv
+    orange = (hsv[:, :, 0] >= 5) & (hsv[:, :, 0] <= 25) & (hsv[:, :, 1] > 120) & (hsv[:, :, 2] > 200)
+    if not orange.any():
+        return []
+    mask = cv2.morphologyEx(orange.astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    out: list[tuple[Box, tuple[int, int, int]]] = []
+    for c in contours:
+        x, y, w, h = cv2.boundingRect(c)
+        area = cv2.contourArea(c)
+        fill = area / max(1, w * h)
+        aspect = w / max(1, h)
+        if not (
+            0.15 * f.w <= w <= 0.65 * f.w
+            and 0.03 * f.h <= h <= 0.09 * f.h
+            and 1.8 <= aspect <= 6.0
+            and fill >= 0.70
+        ):
+            continue
+        roi_hsv = hsv[y:y + h, x:x + w]
+        white_ratio = float(((roi_hsv[:, :, 1] < 60) & (roi_hsv[:, :, 2] > 220)).mean())
+        if not (0.015 <= white_ratio <= 0.50):
+            continue
+        box = (int(x), int(y), int(w), int(h))
+        if any(_overlap(box, eb) > 0.35 for eb in existing_boxes):
+            continue
+        fill_rgb, state = _button_fill_and_state(f, box)
+        if state != "primary":
+            continue
+        out.append((box, fill_rgb))
+    out.sort(key=lambda item: (item[0][1], item[0][0]))
+    return out[:limit]
+
+
+def read_primary_pill_text(texts: Sequence[Element | Mapping[str, Any]]) -> tuple[str, float] | None:
+    """Join OCR text elements read from a single cropped primary button pill in reading order."""
+    kept: list[Element | Mapping[str, Any]] = []
+    for t in texts:
+        txt = (t.get("text", "") if isinstance(t, Mapping) else t.text).strip()
+        score = float(t.get("score", 1.0) if isinstance(t, Mapping) else t.score)
+        if txt and score >= Ocr.MIN_SCORE:
+            kept.append(t)
+    if not kept:
+        return None
+    ordered = order_reading_rows(kept)
+    joined = " ".join((t.get("text", "") if isinstance(t, Mapping) else t.text).strip() for t in ordered)
+    score = min(float(t.get("score", 1.0) if isinstance(t, Mapping) else t.score) for t in ordered)
+    return joined, round(score, 3)
 
 
 def find_icon(f: Frame, t: Element) -> Element | None:
@@ -768,6 +842,13 @@ class Recogniser:
         out.extend(tiles)
         if d := find_dialog(f, texts):
             out.insert(0, d)
+        covered_boxes = [e.box for e in out if e.kind in ("button", "text", "icon", "dialog", "tile")]
+        for box, fill_rgb in find_primary_pill_candidates(f, covered_boxes):
+            px, py, pw, ph = box
+            parsed = read_primary_pill_text(self.ocr(bgr[py:py + ph, px:px + pw]))
+            if parsed is not None:
+                text, score = parsed
+                out.append(Element("button", box, text, score, fill_rgb, "primary"))
         return out
 
 

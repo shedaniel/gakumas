@@ -196,7 +196,7 @@ Every element has a `kind`, a `box` normalised to the frame (x, y, w, h) and usu
 |---|---|
 | `text` | OCR. PP-OCRv5 mobile through RapidOCR on OpenVINO (CPU), Chinese model, which reads the game's Japanese well |
 | `timer` | text that looks like `3:11:26` |
-| `button` | the flat-filled shape around a text line, or a closed outline around it (white pills on white cards). `state` is `primary` (bright saturated face), `dim` (a used-up primary, or grey) or `secondary` |
+| `button` | the flat-filled shape around a text line, or a closed outline around it (white pills on white cards). `state` is `primary` (bright saturated face), `dim` (a used-up primary, or grey) or `secondary`. When full-frame PP-OCRv5 `Det` drops white text over a bright orange-yellow gradient primary pill on lossless frames, `vision.find_primary_pill_candidates` finds uncovered primary pills by relative HSV geometry (zero fixed coordinates) and re-reads only those cropped pills via `vision.read_primary_pill_text` (in both local `Recogniser` and `gk-perception`'s `recover_primary_buttons` for remote `gk-ocr` scenes) |
 | `icon` | a round shape (Hough circle) right above a short label, a match against `refs/` (home, back), or the 所持スキルカード view toggle (text `view-grid` / `view-list`, see below) |
 | `badge` | a small saturated red disc. The nearest button, icon or text within 30 px gets `badge: true` |
 | `dialog` | a wide flat white panel right under a saturated header band. `text` is the header title |

@@ -359,3 +359,46 @@ def test_blank_frame_skips_yolo_detector(tmp_path, monkeypatch):
                 await task
 
     asyncio.run(exercise())
+
+
+def test_recover_primary_buttons_handles_remote_drop_and_skips_covered_or_local(tmp_path):
+    """Perception recovers dropped primary orange pills on remote scenes without extra OCR when already covered."""
+    frame = np.full((960, 540, 3), 40, np.uint8)
+    frame[840:900, 174:366] = (66, 110, 255)
+    frame[860:882, 240:320:4] = (255, 255, 255)
+
+    ocr_only_calls: list[tuple[int, int]] = []
+
+    def fake_reader(img: np.ndarray, *, ocr_only: bool = False) -> dict:
+        assert ocr_only is True
+        h, w = img.shape[:2]
+        ocr_only_calls.append((w, h))
+        return {
+            "size": [w, h],
+            "ms": 12,
+            "by": "remote",
+            "elements": [{"kind": "text", "box": [0.35, 0.28, 0.45, 0.43], "text": "チェンジ", "score": 1.0}],
+        }
+
+    watcher = _make_watcher(tmp_path, grab_fn=lambda: frame, reader_fn=fake_reader)
+
+    # 1. Remote scene with dropped bottom button -> recovers primary button via ocr_only crop.
+    remote_scene = {"size": [540, 960], "ms": 200, "by": "remote", "elements": []}
+    watcher.recover_primary_buttons(frame, remote_scene)
+    assert ocr_only_calls == [(192, 60)]
+    assert len(remote_scene["elements"]) == 1
+    btn = remote_scene["elements"][0]
+    assert btn["kind"] == "button"
+    assert btn["state"] == "primary"
+    assert btn["text"] == "チェンジ"
+    assert btn["box"] == [0.3222, 0.875, 0.3556, 0.0625]
+
+    # 2. Calling again when already covered does ZERO extra OCR calls.
+    watcher.recover_primary_buttons(frame, remote_scene)
+    assert ocr_only_calls == [(192, 60)]
+
+    # 3. Local scenes are skipped (local Recogniser already performs primary-pill recovery).
+    local_scene = {"size": [540, 960], "ms": 200, "by": "local", "elements": []}
+    watcher.recover_primary_buttons(frame, local_scene)
+    assert ocr_only_calls == [(192, 60)]
+    assert local_scene["elements"] == []
