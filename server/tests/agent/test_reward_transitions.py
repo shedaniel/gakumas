@@ -5214,3 +5214,216 @@ def test_w15_card_change_receipt_kanji_katakana_lookalike_run16_step54(tmp_path,
     assert "願いの力" in resumed_state["deck"]
     assert "願いのカ" not in resumed_state["deck"]
 
+
+def test_w8_consult_drink_reveal_inline_stat_icon_and_shelf_collision_run17_step147(tmp_path):
+    """Live regression (Run #17 W8 `相談` step 147 `20261227-020402-初-legend-葛城リーリヤ_Agitato_`):
+    After confirming `交換` on `烏龍茶`, the centered P-drink reveal overlay shows
+    `button(secondary, '烏龍茶')` + `button(secondary, 'C 元気+7')` (merged leading inline stat-icon
+    OCR glyph `C`) while the dimmed background shop shelf exposes bottle label
+    `button(secondary, '星水')` at `(0.7833, 0.5344)`.
+    Must dismiss via `dismiss_popup` on `烏龍茶`, pass `ProduceGuard`, never double-add `烏龍茶`,
+    and fail closed on active shop controls, overflow/picker prompts, mutated effects, and dialogs.
+    """
+    guard = p.ProduceGuard()
+
+    def _run17_w8_consult_oolong_view(
+        *,
+        ts: float = 1798337867.4666831,
+        effect_text: str | None = "C 元気+7",
+        exchange_state: str = "dim",
+        exit_state: str = "dim",
+        extra: tuple = (),
+    ) -> p.View:
+        els = [
+            _el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基準 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "星水", (0.7833, 0.5344, 0.0778, 0.075), "secondary"),
+            _el("button", "75 52", (0.0833, 0.6271, 0.1907, 0.026), "dim"),
+            _el("button", "烏龍茶", (0.1056, 0.6594, 0.7889, 0.0448), "secondary"),
+            _el("button", "あと1回", (0.0815, 0.8063, 0.1407, 0.025), "dim"),
+            _el("button", "リフレッシュ", (0.0259, 0.8313, 0.2537, 0.0312), "secondary"),
+            _el("button", "交換する", (0.3333, 0.8167, 0.3333, 0.0625), exchange_state),
+            _el("button", "終了", (0.7852, 0.8167, 0.2148, 0.0625), exit_state),
+            _el("text", "37/45", (0.4481, 0.0385, 0.15, 0.0323)),
+            _el("text", "35", (0.5389, 0.0729, 0.0685, 0.0292)),
+            _el("text", "烏龍茶", (0.2852, 0.1365, 0.1259, 0.0292)),
+            _el("text", "元気+7", (0.3463, 0.1729, 0.1259, 0.0292)),
+            _el("text", "SALE", (0.1389, 0.4688, 0.0722, 0.0177)),
+            _el("text", "100", (0.8019, 0.4844, 0.0685, 0.0198)),
+            _el("text", "50", (0.8093, 0.6292, 0.0519, 0.0208)),
+            _el("text", "强化次125", (0.1704, 0.7458, 0.2685, 0.025)),
+            _el("text", "削除次150", (0.6093, 0.7458, 0.2685, 0.025)),
+            _el("text", "交换済", (0.2296, 0.7635, 0.0981, 0.024)),
+            _el("text", "交换済", (0.6704, 0.7667, 0.0963, 0.0187)),
+            _el("tile", "烏龍茶", (0.0667, 0.1385, 0.2037, 0.1146), tile_class="drink"),
+            _el("tile", "静かな意志", (0.0907, 0.376, 0.1778, 0.099), tile_class="card"),
+            _el("tile", "軽い足取り", (0.7333, 0.376, 0.1778, 0.1), tile_class="card"),
+            _el("tile", "", (0.7333, 0.5219, 0.1778, 0.1), tile_class="drink"),
+            _el("tile", "フレッシュビネガー", (0.0907, 0.5219, 0.1741, 0.099), tile_class="drink"),
+        ]
+        if effect_text is not None:
+            els.append(_el("button", effect_text, (0.1019, 0.7031, 0.7981, 0.0469), "secondary"))
+        els.extend(extra)
+        return p.View(els, ts=ts)
+
+    v = _run17_w8_consult_oolong_view()
+    assert p.inspect_produce_screen(v, guard=guard).kind == "consult"
+    assert p._standalone_drink_reveal(v) is None
+    reveal = p._standalone_drink_reveal(v, allow_dim_consult=True)
+    assert reveal is not None and reveal[0].text == "烏龍茶" and reveal[1] == "烏龍茶"
+
+    confirm_ev = {
+        "ts": 1798337846.850491,
+        "step": 142,
+        "screen": "consult",
+        "week": 8,
+        "stamina": 37,
+        "max_stamina": 45,
+        "p_points": 85,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_drink",
+                "target": "烏龍茶",
+                "slot": [6, 6],
+                "price": 50,
+            }
+        },
+        "planned_tap": {"label": "交換", "point": [0.69815, 0.90625]},
+    }
+
+    # 1. Live-in-session post-`confirm_exchange` replay: matches receipt, allows tap, no duplicate drink.
+    st_live = p.ProduceState(
+        run_id="run17-w8-oolong-live",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=8,
+        stamina=37,
+        max_stamina=45,
+        p_points=35,
+        drinks=["アイスコーヒー", "烏龍茶"],
+        history=[deepcopy(confirm_ev)],
+    )
+    got_receipt = p._consult_purchase_receipt(v, st_live)
+    assert got_receipt is not None and got_receipt[0].text == "烏龍茶" and got_receipt[1] == "烏龍茶" and got_receipt[2] == "buy_drink"
+    rep_live = p.scout_scene(v, st_live, guard=guard)
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"] == {"action": "dismiss_popup", "receipt_only": True, "drink": "烏龍茶"}
+    assert rep_live["planned_tap"] is not None and rep_live["planned_tap"]["label"] == "烏龍茶"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+    assert st_live.drinks == ["アイスコーヒー", "烏龍茶"]
+
+    # 2. Standalone bonus-drink consult path (no prior `confirm_exchange`): adds once when absent, never duplicates.
+    st_bonus_new = p.ProduceState(
+        run_id="run17-w8-oolong-bonus-new",
+        week=8,
+        stamina=37,
+        max_stamina=45,
+        p_points=35,
+        drinks=["アイスコーヒー"],
+    )
+    rep_bonus_new = p.scout_scene(v, st_bonus_new, guard=guard)
+    assert rep_bonus_new["screen"] == "popup_reward"
+    assert rep_bonus_new["recommendation"] == {"action": "dismiss_popup", "drink": "烏龍茶"}
+    assert rep_bonus_new["planned_tap"] is not None and rep_bonus_new["planned_tap"]["label"] == "烏龍茶"
+    assert guard.check_tap(v, rep_bonus_new["planned_tap"]["label"], rep_bonus_new["planned_tap"]["reason"])["decision"] == "allow"
+    assert st_bonus_new.drinks == ["アイスコーヒー", "烏龍茶"]
+    # Second evaluation on same state must not double-add `烏龍茶`.
+    rep_bonus_repeat = p.scout_scene(v, st_bonus_new, guard=guard)
+    assert rep_bonus_repeat["recommendation"] == {"action": "dismiss_popup", "drink": "烏龍茶"}
+    assert st_bonus_new.drinks == ["アイスコーヒー", "烏龍茶"]
+
+    # 3a. Negative safety: active `相談` controls (`交換する`, `終了`, `削除` button) must block reveal.
+    assert p._standalone_drink_reveal(_run17_w8_consult_oolong_view(exchange_state="primary"), allow_dim_consult=True) is None
+    assert p._standalone_drink_reveal(_run17_w8_consult_oolong_view(exchange_state="secondary"), allow_dim_consult=True) is None
+    assert p._standalone_drink_reveal(_run17_w8_consult_oolong_view(exit_state="secondary"), allow_dim_consult=True) is None
+    v_active_del = _run17_w8_consult_oolong_view(
+        extra=(_el("button", "削除 次 150", (0.55, 0.73, 0.35, 0.05), "secondary"),)
+    )
+    assert p._standalone_drink_reveal(v_active_del, allow_dim_consult=True) is None
+
+    # 3b. Negative safety: missing or mutated effect lines must block both receipt and standalone reveal.
+    for bad_eff in (None, "元気+5", "CC 元気+7", "1元気+7", "-元気+7", "C 好調+7"):
+        v_bad = _run17_w8_consult_oolong_view(effect_text=bad_eff)
+        assert p._consult_purchase_receipt(v_bad, st_live) is None
+        assert p._standalone_drink_reveal(v_bad, allow_dim_consult=True) is None
+
+    # 3c. Negative safety: drink picker / overflow prompts must never match `_standalone_drink_reveal`.
+    for cue in ("選んでください", "Pドリンク所持上限", "保持しておく", "残す"):
+        v_ov = _run17_w8_consult_oolong_view(extra=(_el("text", cue, (0.20, 0.25, 0.60, 0.04)),))
+        assert p._standalone_drink_reveal(v_ov, allow_dim_consult=True) is None
+
+    # 3d. Negative safety: dialog / danger modal must block both helpers and flag danger.
+    v_danger = _run17_w8_consult_oolong_view(extra=(_el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),))
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p._consult_purchase_receipt(v_danger, st_live) is None
+    assert p._standalone_drink_reveal(v_danger, allow_dim_consult=True) is None
+
+    # 4. Self-contained `resume_campaign` replay parked on Run #17 W8 step 147.
+    syn_root = tmp_path / "run17_w8_consult_oolong_resume"
+    syn_runs = p.runs_dir(syn_root)
+    syn_id = "20261227-020402-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=8,
+        stamina=37,
+        max_stamina=45,
+        p_points=35,
+        stats={"vo": 453, "da": 521, "vi": 934},
+        deck=["ステップの基本", "無自覚チャーム+"],
+        drinks=["アイスコーヒー", "烏龍茶"],
+        consult_upgrade_count=1,
+        consult_delete_count=2,
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1798337042.9,
+        updated_at=1798337852.8,
+        history=[
+            deepcopy(confirm_ev),
+            {
+                "ts": 1798337852.8471742,
+                "step": 147,
+                "screen": "consult",
+                "week": 8,
+                "stamina": 37,
+                "max_stamina": 45,
+                "p_points": 35,
+                "recommendation": {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    (syn_runs / f"{syn_id}.json").write_text(json.dumps(saved.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [
+            _run17_w8_consult_oolong_view(ts=1798337867.4666831),
+            _run17_w8_consult_oolong_view(ts=1798337868.5),
+        ],
+        args={
+            "idol": "葛城リーリヤ【Agitato】",
+            "scenario": "初",
+            "difficulty": "legend",
+            "resume_campaign": syn_id,
+            "dry_run": "0",
+            "deals": "4",
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r))
+    assert "reached max_steps=1" in out
+    assert [t[0] for t in r.taps] == ["烏龍茶"]
+    resumed_files = sorted(f for f in syn_runs.glob("*.json") if f.stem != syn_id)
+    assert len(resumed_files) == 1
+    resumed_state = json.loads(resumed_files[0].read_text(encoding="utf-8"))
+    assert resumed_state["drinks"] == ["アイスコーヒー", "烏龍茶"]
+    assert resumed_state["p_points"] == 35
+

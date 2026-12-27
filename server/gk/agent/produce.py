@@ -7313,7 +7313,7 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
         if any(e is not title and e.state == "primary" for e in v.all("button")):
             return None
         effect = rulelang.drink_db()[name].get("source_text", [])
-        if not supply.drink_effects(body_els, title, effect):
+        if not _drink_effects_match(body_els, title, effect):
             return None
         return title, name, "buy_drink"
 
@@ -7435,6 +7435,27 @@ def _attached_drink_effect_matches(observed: str, expected: str) -> bool:
     return ocr_norm.match_canonical(obs, (exp,), min_similarity=0.80) == exp
 
 
+def _drink_effects_match(elements: Sequence[El], title: El, effect: Sequence[str]) -> bool:
+    """Verify drink rule text below `title`, tolerating a single merged inline stat-icon glyph."""
+    from gk.agent import supply
+
+    if supply.drink_effects(elements, title, effect):
+        return True
+    cleaned_els: list[El] = []
+    changed = False
+    for e in elements:
+        if e is not title and e.centre[1] > title.centre[1]:
+            cleaned = training.strip_inline_stat_icons(
+                ocr_norm.strip_icon_glyphs(e.text, strip_p=False)
+            )
+            if cleaned and cleaned != e.text:
+                cleaned_els.append(replace(e, text=cleaned))
+                changed = True
+                continue
+        cleaned_els.append(e)
+    return changed and supply.drink_effects(cleaned_els, title, effect)
+
+
 def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tuple[El, str] | None:
     """Detect a standalone P-drink acquisition reveal banner (name + exact rule text) over in-produce dialogue."""
     if v.dialog:
@@ -7452,6 +7473,11 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
             or (
                 "交換" in _clean(e.text)
                 and "交換済" not in _clean(e.text)
+                and e.state not in ("dim", "disabled")
+            )
+            or (
+                e.kind == "button"
+                and "削除" in _clean(e.text)
                 and e.state not in ("dim", "disabled")
             )
             for e in v.elements
@@ -7477,7 +7503,12 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
     titles = [
         (el, name)
         for el, name in supply.drink_titles([e for e in v.elements if e.kind in ("text", "button")], v.all("text"))
-        if el.state not in ("dim", "disabled") and 0.45 <= el.centre[1] <= 0.78
+        if el.state not in ("dim", "disabled")
+        and (
+            (0.60 <= el.centre[1] <= 0.78 and 0.25 <= el.centre[0] <= 0.75)
+            if allow_dim_consult
+            else (0.45 <= el.centre[1] <= 0.78)
+        )
     ]
     if len(titles) != 1:
         return None
@@ -7485,7 +7516,7 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
     effect = rulelang.drink_db()[name].get("source_text", [])
     if not effect or any(e != title and e.state == "primary" for e in v.all("button")):
         return None
-    if not supply.drink_effects(v.elements, title, effect):
+    if not _drink_effects_match(v.elements, title, effect):
         exact_primary_banner = (
             title.kind == "button"
             and title.state == "primary"
@@ -7593,7 +7624,7 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
     ):
         return None
     effect_elements = [e for e in v.elements if e.kind in ("text", "button") and e is not title]
-    if not supply.drink_effects(effect_elements, title, effect) and not exact_primary_banner:
+    if not _drink_effects_match(effect_elements, title, effect) and not exact_primary_banner:
         return None
     return title, name
 
