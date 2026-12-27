@@ -6421,15 +6421,26 @@ _EVENT_TOOLTIP_HINTS: tuple[str, ...] = (
 )
 
 
-async def _reread_crop_text(
+_FALLBACK_P_POINTS_READER: Any = None
+
+
+def _get_fallback_p_points_reader() -> Any:
+    global _FALLBACK_P_POINTS_READER
+    if _FALLBACK_P_POINTS_READER is None:
+        from gk.agent.reader import Reader
+        _FALLBACK_P_POINTS_READER = Reader()
+    return _FALLBACK_P_POINTS_READER
+
+
+def _reread_crop_text_sync(
     frame: Any,
     box: tuple[float, float, float, float],
     reader: Any,
     *,
     scale: int = 1,
 ) -> str | None:
-    """Re-read a normalized box crop with optional cubic upscaling and 24 px replicate padding."""
-    if frame is None or getattr(frame, "ndim", 0) < 2:
+    """Synchronously re-read a normalized box crop with optional cubic upscaling and 24 px replicate padding."""
+    if frame is None or getattr(frame, "ndim", 0) < 2 or reader is None:
         return None
     fh, fw = frame.shape[:2]
     x0 = max(0, int(math.floor(box[0] * fw)))
@@ -6444,7 +6455,7 @@ async def _reread_crop_text(
     if scale > 1:
         crop = cv2.resize(crop, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     padded = cv2.copyMakeBorder(crop, 24, 24, 24, 24, cv2.BORDER_REPLICATE)
-    scene = await asyncio.to_thread(reader, padded)
+    scene = reader(padded)
     items = [
         item for item in ((scene or {}).get("elements") or ())
         if isinstance(item, Mapping)
@@ -6458,6 +6469,17 @@ async def _reread_crop_text(
     ordered = vision.order_reading_rows(items, row_tol=0.5)
     joined = " ".join(str(item.get("text") or "").strip() for item in ordered).strip()
     return joined or None
+
+
+async def _reread_crop_text(
+    frame: Any,
+    box: tuple[float, float, float, float],
+    reader: Any,
+    *,
+    scale: int = 1,
+) -> str | None:
+    """Re-read a normalized box crop with optional cubic upscaling and 24 px replicate padding."""
+    return await asyncio.to_thread(_reread_crop_text_sync, frame, box, reader, scale=scale)
 
 
 async def _reread_event_tooltip(
@@ -6641,17 +6663,21 @@ def _training_grid_contradicts_low_pp(v: View, p_points: int) -> bool:
     return any(not training.has_insufficient_pp_badge(v, tile) for tile in tiles)
 
 
-async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = None) -> View:
-    """Re-read top-bar P-points with 2x/3x padded crops derived from the stamina anchor when full-frame OCR drops or truncates digits."""
-    reader = getattr(getattr(r, "service", None), "reader", None)
-    if (v.dialog or not hasattr(r, "frame") or not reader
+def _week_p_points_crop_plan(
+    v: View,
+    state: ProduceState | None = None,
+    *,
+    force_on_mismatch: bool = False,
+) -> tuple[tuple[float, float, float, float], list[El], int | None, bool] | None:
+    """Compute stamina-anchored P-point crop box and base elements when top-bar P-points need re-reading."""
+    if (v.dialog
             or not any(w in e.text for e in v.elements for w in (
                 "行動を選択", "選んでください", "受け取る", "特別指導", "特别指導", "相談", "カスタマイズメニュー",
             ))):
-        return v
+        return None
     ws = parse_week_status(v)
     if ws.stamina is None or ws.max_stamina is None:
-        return v
+        return None
     suspect_truncation = (
         ws.p_points is not None
         and (
@@ -6659,8 +6685,14 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
             or _training_grid_contradicts_low_pp(v, ws.p_points)
         )
     )
-    if ws.p_points is not None and not suspect_truncation:
-        return v
+    mismatch = (
+        force_on_mismatch
+        and state is not None
+        and ws.p_points is not None
+        and ws.p_points != state.p_points
+    )
+    if ws.p_points is not None and not suspect_truncation and not mismatch:
+        return None
     stamina_cands = [
         e for e in v.elements
         if e.kind in ("text", "button")
@@ -6670,7 +6702,7 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
         and re.fullmatch(r"[^\d\s/]{0,2}(?:\d{1,3}[/|｜lI!]\d{1,3}|\d{1,2}[17Il|]\d{2})", norm(e.text))
     ]
     if len(stamina_cands) != 1:
-        return v
+        return None
     bx, by, bw, bh = stamina_cands[0].box
     if bh >= 0.06:
         crop_box = (bx + 0.40 * bw, by + 0.60 * bh, 0.60 * bw, 0.40 * bh + 0.01)
@@ -6689,14 +6721,9 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
         crop_w = min(max(bw, right_limit - bx), bw * 1.30)
         crop_h = min(0.055, max(0.042, 2.0 * bh))
         crop_box = (bx, by + bh, crop_w, min(crop_h, max(0.0, 1.0 - (by + bh))))
-    from gk.agent.actions import Failed
-    try:
-        frame = await r.frame()
-    except (Failed, OSError, TimeoutError):
-        return v
     stamina_cy = stamina_cands[0].centre[1]
     base_elements = list(v.elements)
-    if suspect_truncation:
+    if suspect_truncation or mismatch:
         old_str = str(ws.p_points)
         old_els = [
             e for e in base_elements
@@ -6717,18 +6744,72 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
             crop_box = (cx0, cy0, cx1 - cx0, cy1 - cy0)
             old_set = set(id(e) for e in old_els)
             base_elements = [e for e in base_elements if id(e) not in old_set]
+    return crop_box, base_elements, ws.p_points, suspect_truncation
+
+
+def _apply_reread_p_points(
+    v: View,
+    joined: str | None,
+    crop_box: tuple[float, float, float, float],
+    base_elements: list[El],
+    old_pp: int | None,
+    suspect_truncation: bool,
+) -> View | None:
+    if not joined:
+        return None
+    digits = re.sub(r"\s+", "", _clean(joined))
+    if not re.fullmatch(r"\d{1,4}", digits):
+        return None
+    if suspect_truncation and int(digits) == old_pp:
+        return None
+    updated = View([*base_elements, El("text", crop_box, digits)], v.ts)
+    if parse_week_status(updated).p_points == int(digits):
+        return updated
+    return None
+
+
+def _reread_week_p_points_from_frame(
+    v: View,
+    frame: Any,
+    *,
+    state: ProduceState | None = None,
+    reader: Any = None,
+    force_on_mismatch: bool = False,
+) -> View:
+    """Synchronously re-read top-bar P-points from a captured frame using the stamina-anchored crop."""
+    if frame is None or getattr(frame, "ndim", 0) < 2:
+        return v
+    plan = _week_p_points_crop_plan(v, state=state, force_on_mismatch=force_on_mismatch)
+    if plan is None:
+        return v
+    crop_box, base_elements, old_pp, suspect_truncation = plan
+    ocr_reader = reader if reader is not None else _get_fallback_p_points_reader()
+    for scale in (2, 3):
+        joined = _reread_crop_text_sync(frame, crop_box, ocr_reader, scale=scale)
+        updated = _apply_reread_p_points(v, joined, crop_box, base_elements, old_pp, suspect_truncation)
+        if updated is not None:
+            return updated
+    return v
+
+
+async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = None) -> View:
+    """Re-read top-bar P-points with 2x/3x padded crops derived from the stamina anchor when full-frame OCR drops or truncates digits."""
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if not hasattr(r, "frame") or not reader:
+        return v
+    plan = _week_p_points_crop_plan(v, state=state)
+    if plan is None:
+        return v
+    crop_box, base_elements, old_pp, suspect_truncation = plan
+    from gk.agent.actions import Failed
+    try:
+        frame = await r.frame()
+    except (Failed, OSError, TimeoutError):
+        return v
     for scale in (2, 3):
         joined = await _reread_crop_text(frame, crop_box, reader, scale=scale)
-        if not joined:
-            continue
-        digits = re.sub(r"\s+", "", _clean(joined))
-        if not re.fullmatch(r"\d{1,4}", digits):
-            continue
-        if suspect_truncation and int(digits) == ws.p_points:
-            continue
-        updated = View([*base_elements, El("text", crop_box, digits)], v.ts)
-        updated_ws = parse_week_status(updated)
-        if updated_ws.p_points == int(digits):
+        updated = _apply_reread_p_points(v, joined, crop_box, base_elements, old_pp, suspect_truncation)
+        if updated is not None:
             return updated
     return v
 
@@ -14572,7 +14653,7 @@ def _reconcile_unreceipted_consult_delete_after_reopen(
     return True
 
 
-def _restore_training_menu(data_dir, state, source, views, *, frames=None):
+def _restore_training_menu(data_dir, state, source, views, *, frames=None, reader=None):
     """Restore only the selected training card. Payment authority never survives a restart."""
     campaign_state.restore(data_dir, state, expected_id=source)
     from gk.agent import training_debit
@@ -14590,44 +14671,66 @@ def _restore_training_menu(data_dir, state, source, views, *, frames=None):
     if 0 <= state.tokubetsu_customize_count <= TOKUBETSU_MAX_PER_VISIT:
         remaining = TOKUBETSU_MAX_PER_VISIT - state.tokubetsu_customize_count
         grid_parsed = [parse_consult_screen(view) for view in views]
-        grid_pp = {cs.p_points for cs in grid_parsed}
-        if (
-            len(grid_pp) == 1
-            and (obs_pp := next(iter(grid_pp))) is not None
-            and (
+        initial_grid_ok = all(
+            not view.dialog
+            and not inspect_produce_screen(view).danger.dangerous
+            and not training_debit.present(view)
+            and not training_debit.success(view)
+            and not any(
+                _clean(e.text) in ("カスタマイズメニュー", "実行する", "カスタマイズ実行確認", "特別指導終了確認")
+                for e in view.elements
+            )
+            and cs.is_tokubetsu_shido
+            and not cs.is_custom_picker
+            and not cs.is_customize_confirm
+            and not cs.is_exit_confirm
+            and cs.cards
+            and cs.customize_el is not None
+            and cs.customize_el.state == "dim"
+            and {int(m[1]) for e in view.elements
+                 if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {remaining}
+            for view, cs in zip(views, grid_parsed)
+        )
+        if initial_grid_ok:
+            grid_pp = {cs.p_points for cs in grid_parsed}
+            obs_pp = next(iter(grid_pp)) if len(grid_pp) == 1 else None
+            pp_ok = obs_pp is not None and (
                 obs_pp == state.p_points
                 or _recovered_truncated_training_ppoints(state, obs_pp)
             )
-            and all(
-                not view.dialog
-                and not inspect_produce_screen(view).danger.dangerous
-                and not training_debit.present(view)
-                and not training_debit.success(view)
-                and not any(
-                    _clean(e.text) in ("カスタマイズメニュー", "実行する", "カスタマイズ実行確認", "特別指導終了確認")
-                    for e in view.elements
+            if (
+                not pp_ok
+                and frames is not None
+                and len(frames) == len(views)
+                and all(frame is not None for frame in frames)
+            ):
+                reread_views = [
+                    _reread_week_p_points_from_frame(
+                        view,
+                        frame,
+                        state=state,
+                        reader=reader,
+                        force_on_mismatch=True,
+                    )
+                    for view, frame in zip(views, frames, strict=True)
+                ]
+                grid_parsed = [parse_consult_screen(view) for view in reread_views]
+                grid_pp = {cs.p_points for cs in grid_parsed}
+                obs_pp = next(iter(grid_pp)) if len(grid_pp) == 1 else None
+                pp_ok = obs_pp is not None and (
+                    obs_pp == state.p_points
+                    or _recovered_truncated_training_ppoints(state, obs_pp)
                 )
-                and cs.is_tokubetsu_shido
-                and not cs.is_custom_picker
-                and not cs.is_customize_confirm
-                and not cs.is_exit_confirm
-                and cs.cards
-                and cs.customize_el is not None
-                and cs.customize_el.state == "dim"
-                and {int(m[1]) for e in view.elements
-                     if (m := re.search(r"カスタマイズ可能.*あと(\d+)枚", _clean(e.text)))} == {remaining}
-                for view, cs in zip(views, grid_parsed)
-            )
-        ):
-            if obs_pp != state.p_points:
-                state.p_points = obs_pp
-            state.tokubetsu_target_card = None
-            state.tokubetsu_selected_slot = None
-            state.tokubetsu_target_option = None
-            state.tokubetsu_pending_variant = None
-            state.tokubetsu_pending_cost = None
-            state.tokubetsu_stale_preview = False
-            return
+            if pp_ok:
+                if obs_pp != state.p_points:
+                    state.p_points = obs_pp
+                state.tokubetsu_target_card = None
+                state.tokubetsu_selected_slot = None
+                state.tokubetsu_target_option = None
+                state.tokubetsu_pending_variant = None
+                state.tokubetsu_pending_cost = None
+                state.tokubetsu_stale_preview = False
+                return
     recent = list(reversed(actions))
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind")=="cancel_custom_picker":
         frame_seq = frames if frames is not None else (None,) * len(views)
@@ -15889,18 +15992,28 @@ async def produce_play(r: Run) -> str:
         ):
             try:
                 has_frame = hasattr(r, "frame")
-                has_reader = getattr(getattr(r, "service", None), "reader", None) is not None and has_frame
-                needs_menu_frame = lambda vw: bool(has_frame and any(_clean(e.text) == "カスタマイズメニュー" for e in vw.elements))
+                service_reader = getattr(getattr(r, "service", None), "reader", None)
+                has_reader = service_reader is not None and has_frame
+                needs_training_frame = lambda vw: bool(
+                    has_frame and (
+                        training_debit.present(vw)
+                        or any(_clean(e.text) == "カスタマイズメニュー" for e in vw.elements)
+                        or parse_consult_screen(vw).is_tokubetsu_shido
+                    )
+                )
                 needs_menu_preview = lambda vw: bool(has_reader and any(_clean(e.text) == "カスタマイズメニュー" for e in vw.elements))
-                first_frame = await r.frame() if (training_debit.present(first_view) or needs_menu_frame(first_view)) else None
+                first_frame = await r.frame() if needs_training_frame(first_view) else None
                 later = await r.scene(lambda v: v.ts > first_view.ts, "second training menu observation")
-                later_frame = await r.frame() if (training_debit.present(later) or needs_menu_frame(later)) else None
+                later_frame = await r.frame() if needs_training_frame(later) else None
                 if first_frame is not None and training_debit.present(first_view):
                     first_view = await training_debit.enrich_view(r, first_view, first_frame)
                 if later_frame is not None and training_debit.present(later):
                     later = await training_debit.enrich_view(r, later, later_frame)
                 try:
-                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later), frames=(first_frame, later_frame))
+                    _restore_training_menu(
+                        data_dir, state, campaign_id, (first_view, later),
+                        frames=(first_frame, later_frame), reader=service_reader,
+                    )
                 except ValueError:
                     if not (
                         (first_frame is not None and not training_debit.present(first_view) and needs_menu_preview(first_view))
@@ -15911,7 +16024,10 @@ async def produce_play(r: Run) -> str:
                         first_view = await _enrich_training_preview_view(r, first_view, first_frame)
                     if later_frame is not None and not training_debit.present(later) and needs_menu_preview(later):
                         later = await _enrich_training_preview_view(r, later, later_frame)
-                    _restore_training_menu(data_dir, state, campaign_id, (first_view, later), frames=(first_frame, later_frame))
+                    _restore_training_menu(
+                        data_dir, state, campaign_id, (first_view, later),
+                        frames=(first_frame, later_frame), reader=service_reader,
+                    )
                 if training_debit.present(later):
                     step = training_debit.quoted_step(state)
                     if training_debit.provable_step(state.tokubetsu_target_card, state, step):

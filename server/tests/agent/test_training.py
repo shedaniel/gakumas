@@ -4423,3 +4423,166 @@ def test_training_grid_zero_budget_ocr_dropped_badges_exits_and_missing_badge_fa
             "kind": "wait_training_grid",
             "reason": "training balance conflicts with affordable cards on grid",
         }
+
+
+def test_restore_training_menu_rereads_missing_zero_p_points_from_frames_and_fails_closed(tmp_path):
+    """Wave 58K (Run #17 W9): when full-frame OCR drops the `0` P-point badge on the
+    initial 特別指導 card grid (`p_points is None`), `_restore_training_menu` must
+    corroborate P-points from `(first_frame, later_frame)` via the stamina-anchored crop
+    and succeed when both reads match `state.p_points`, while still failing closed with
+    `ValueError("unmatched training selection")` when `frames` is missing/blank or the
+    re-read P-points disagree with `state.p_points`."""
+    run_id = "20261227-023105-test-zero-pp-resume"
+    st = produce.ProduceState(
+        run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    st.campaign_origin = run_id
+    st.week = 9
+    st.total_weeks = 18
+    st.midterm_week = 10
+    st.p_points = 0
+    st.stamina = 37
+    st.max_stamina = 45
+    st.tokubetsu_customize_count = 0
+    st.deck = ["シュプレヒコール+", "存在感+", "ステップの基本"]
+    st.history = [
+        {
+            "ts": 10.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "p_points": 0,
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "ts": 11.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "p_points": 0,
+            "dry_run": False,
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+    ]
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    saved = st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    def _grid_view(ts: float, *, stamina_text: str = "37145", p_text: str | None = None) -> View:
+        els = [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "特別指導", "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 300", "state": "secondary"},
+            {"kind": "text", "box": [0.4444, 0.0375, 0.1537, 0.0344], "text": stamina_text},
+            {"kind": "text", "box": [0.1074, 0.2917, 0.787, 0.0208], "text": "カスタマイズするスキルカードを1つ選んでください"},
+            {"kind": "tile", "box": [0.0667, 0.4958, 0.2, 0.1125], "text": "シュプレヒコール", "class": "card"},
+            {"kind": "text", "box": [0.0741, 0.4969, 0.1796, 0.0208], "text": "Pポント不足", "badge": True},
+            {"kind": "text", "box": [0.2444, 0.7833, 0.5148, 0.0208], "text": "カスタマイズ可能スキルカードあと2枚"},
+            {"kind": "button", "box": [0.3222, 0.8167, 0.3556, 0.0625], "text": "カスタマイズ", "state": "dim"},
+            {"kind": "button", "box": [0.7963, 0.8187, 0.2037, 0.0583], "text": "×終了", "state": "secondary"},
+        ]
+        if p_text is not None:
+            els.append({"kind": "text", "box": [0.49, 0.078, 0.08, 0.03], "text": p_text})
+        return produce._as_view({"ts": ts, "elements": els})
+
+    def _fresh_state(name: str) -> produce.ProduceState:
+        s = produce.ProduceState(
+            name,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+        )
+        s.tokubetsu_target_card = "stale"
+        s.tokubetsu_selected_slot = [0, 0]
+        s.tokubetsu_target_option = "stale_opt"
+        return s
+
+    def _make_reader(outputs: list[str | None]):
+        seq = iter(outputs)
+
+        def _read(_img):
+            val = next(seq, None)
+            if val is None:
+                return {"elements": []}
+            return {"elements": [{"kind": "text", "box": [0.1, 0.1, 0.8, 0.8], "text": val}]}
+
+        return _read
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    v1 = _grid_view(100.0, stamina_text="37145", p_text=None)
+    v2 = _grid_view(101.0, stamina_text="37/45", p_text=None)
+    assert produce.parse_consult_screen(v1).p_points is None
+    assert produce.parse_consult_screen(v2).p_points is None
+
+    # Positive: both frames re-read "0" -> matches state.p_points == 0 and clears stale fields.
+    resumed = _fresh_state("resumed-zero-pp")
+    produce._restore_training_menu(
+        tmp_path,
+        resumed,
+        run_id,
+        (v1, v2),
+        frames=(frame, frame),
+        reader=_make_reader(["0", "0"]),
+    )
+    assert resumed.p_points == 0
+    assert resumed.tokubetsu_customize_count == 0
+    assert resumed.tokubetsu_target_card is None
+    assert resumed.tokubetsu_selected_slot is None
+    assert resumed.tokubetsu_target_option is None
+
+    # Fail-closed negative 1: p_points=None with frames=None -> unmatched training selection.
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(tmp_path, _fresh_state("neg-no-frames"), run_id, (v1, v2), frames=None)
+
+    # Fail-closed negative 2: one missing frame -> unmatched training selection.
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(
+            tmp_path,
+            _fresh_state("neg-half-frames"),
+            run_id,
+            (v1, v2),
+            frames=(frame, None),
+            reader=_make_reader(["0", "0"]),
+        )
+
+    # Fail-closed negative 3: blank/unreadable frames (reader returns no text) -> unmatched training selection.
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(
+            tmp_path,
+            _fresh_state("neg-blank-frames"),
+            run_id,
+            (v1, v2),
+            frames=(frame, frame),
+            reader=_make_reader([None, None, None, None]),
+        )
+
+    # Fail-closed negative 4: frame reread returns 120 != 0 -> unmatched training selection.
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(
+            tmp_path,
+            _fresh_state("neg-mismatch-120"),
+            run_id,
+            (v1, v2),
+            frames=(frame, frame),
+            reader=_make_reader(["120", "120"]),
+        )
+
+    # Fail-closed negative 5: independent frames disagree (0 vs 120) -> unmatched training selection.
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(
+            tmp_path,
+            _fresh_state("neg-disagree"),
+            run_id,
+            (v1, v2),
+            frames=(frame, frame),
+            reader=_make_reader(["0", "120"]),
+        )
