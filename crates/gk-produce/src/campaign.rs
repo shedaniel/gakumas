@@ -198,7 +198,7 @@ impl SimState<'_> {
                     });
                 }
             }
-            let opts = self.rollout_opts();
+            let opts = self.shop_training_opts();
             let spec = self.eval_stage_spec(week);
             let Ok(mut norm) = normalize_stage_spec(&spec, Some(&self.env.master)) else {
                 break;
@@ -288,12 +288,17 @@ impl SimState<'_> {
             {
                 break;
             }
-            // POLICY[SHOP-05] Take the highest positive mean before pricing another copy.
+            // POLICY[SHOP-05] Take the highest positive LCB-gated edit before pricing another copy.
+            let base_scores = &scores[0].scores;
             let Some(((edit, rule), _)) = candidates
                 .into_iter()
                 .zip(&scores[1..])
-                .filter(|(_, r)| r.mean > scores[0].mean)
-                .max_by(|a, b| a.1.mean.total_cmp(&b.1.mean))
+                .filter_map(|(cand, r)| {
+                    let (_, delta, _, se) = crate::pick::paired_stats(&r.scores, base_scores);
+                    let sc = Self::shop_training_lcb_score(delta, se, opts.deals);
+                    (sc > 0.0).then_some((cand, sc))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
             else {
                 break;
             };

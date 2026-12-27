@@ -2690,17 +2690,22 @@ def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
             terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
         rec, report = terminal.activity(st, options, 16)
         assert rec.kind == "lesson" and rec.stat == "vi" and rec.score == 15100.0
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 96
         assert seen_reqs[-1]["adaptive_z"] == 2.0
         assert report["seeds"][-2:] == [1016, 1017]
         assert len(report["seeds"]) == 18
+
+        # 48 deals still extends up to the 96-deal week_schedule cap when contenders are close.
+        terminal.activity(st, options, 48)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 96
+        assert seen_reqs[-1]["adaptive_z"] == 2.0
 
         # Single-option week_schedule does NOT request adaptive refinement.
         terminal.activity(st, [options[0]], 16)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
-        # Already at/above the 48-deal cap does NOT request adaptive refinement.
-        terminal.activity(st, options, 48)
+        # Already at/above the 96-deal cap does NOT request adaptive refinement.
+        terminal.activity(st, options, 96)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
         # Subsequent non-activity terminal.evaluate must NOT inherit adaptive_max_seeds.

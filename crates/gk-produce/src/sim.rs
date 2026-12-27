@@ -1499,8 +1499,15 @@ pub const DEFAULT_BASE_SP_RATE: f64 = 0.10;
 /// Legacy pre-Wave-21C base SP lesson occurrence probability retained for `legacy_mechanics`.
 pub const LEGACY_BASE_SP_RATE: f64 = 0.25;
 
-/// The user's producer level (2026-12-12).
-pub const DEFAULT_PRODUCER_LEVEL: u32 = 60;
+/// The user's producer level (2026-12-27).
+pub const DEFAULT_PRODUCER_LEVEL: u32 = 61;
+
+/// Minimum coupled rollout deals for inner `shop_stock` / `finish_training` decisions,
+/// preventing low-deal (`<= 3`) winner's curse under `Effort::Balanced`.
+pub(super) const SHOP_TRAINING_MIN_DEALS: usize = 6;
+/// LCB z-multiplier (`delta - z * se > 0`) for inner `shop_stock` / `finish_training`
+/// decisions whenever `opts.deals >= 4`.
+pub(super) const SHOP_TRAINING_LCB_Z: f64 = 0.5;
 
 fn default_producer_level() -> u32 {
     DEFAULT_PRODUCER_LEVEL
@@ -2973,6 +2980,22 @@ impl<'a> SimState<'a> {
         }
     }
 
+    pub(super) fn shop_training_opts(&mut self) -> RolloutOptions {
+        let mut opts = self.rollout_opts();
+        if self.inner_policy != InnerPolicy::Screen {
+            opts.deals = opts.deals.max(SHOP_TRAINING_MIN_DEALS);
+        }
+        opts
+    }
+
+    pub(super) fn shop_training_lcb_score(delta: f64, se: f64, deals: usize) -> f64 {
+        if deals >= 4 {
+            delta - SHOP_TRAINING_LCB_Z * se
+        } else {
+            delta
+        }
+    }
+
     fn rollout_opts(&mut self) -> RolloutOptions {
         // Keyed by (week, decision index), not by the stream position, so two loadouts that
         // reach the same decision score it with the same rollouts.
@@ -3789,14 +3812,13 @@ impl<'a> SimState<'a> {
     }
 
     /// Estimate the best upcoming `特別指導` (`special_guidance`) edits on the current deck
-    /// in the same units as `shop_stock` (`score_of(delta, se)`), so `shop_stock` can price
+    /// in the same units as `shop_stock` (`shop_training_lcb_score`), so `shop_stock` can price
     /// the exact opportunity cost `T(p_points) - T(p_points - price)` of spending P-points
     /// immediately before a `special_guidance` week.
     fn upcoming_training_edits(
         &self,
         spec: &ProduceStageSpec,
         opts: RolloutOptions,
-        use_lcb: bool,
     ) -> Vec<(usize, i32, f64)> {
         if self.p_points <= 0 {
             return Vec::new();
@@ -3852,7 +3874,7 @@ impl<'a> SimState<'a> {
             .zip(&rows[1..])
             .filter_map(|((edit, _), row)| {
                 let (_, delta, _, se) = crate::pick::paired_stats(&row.scores, base_scores);
-                let val = if use_lcb { delta - se } else { delta };
+                let val = Self::shop_training_lcb_score(delta, se, opts.deals);
                 (val > 0.0).then_some((edit.index, edit.cost, val))
             })
             .collect()
@@ -3913,8 +3935,6 @@ impl<'a> SimState<'a> {
             .as_ref()
             .map(|c| c.max_per_visit.max(1) as usize)
             .unwrap_or(2);
-        let use_lcb = !is_final_visit && self.deals > 3;
-        let score_of = |delta: f64, se: f64| if use_lcb { delta - se } else { delta };
 
         // One sale per recorded slot plus at most one of each service. No second shelf.
         // POLICY[WEEK-11] See docs/decision-policy.md.
@@ -3944,9 +3964,11 @@ impl<'a> SimState<'a> {
             // Compare unlike purchases on the same deals. Retain the exact
             // drink replacement selected by the ranker instead of paying and
             // then running a second vote that can decline the purchase.
-            let opts = self.rollout_opts();
+            let opts = self.shop_training_opts();
+            let use_lcb = opts.deals >= 4;
+            let score_of = |delta: f64, se: f64| Self::shop_training_lcb_score(delta, se, opts.deals);
             let training_edits = if next_week_is_training && use_lcb {
-                self.upcoming_training_edits(&spec, opts, use_lcb)
+                self.upcoming_training_edits(&spec, opts)
             } else {
                 Vec::new()
             };
@@ -6738,17 +6760,17 @@ mod offer_tests {
         }
         assert!(p60.iter().all(|n| ix.unlock_plv_of(n) <= 60));
         assert!(p60.contains("魅惑のパフォーマンス"));
-        // Every offer of a PLv 60 run is unlocked at 60.
+        // Every offer of a default PLv run is unlocked at DEFAULT_PRODUCER_LEVEL (61).
         let cfg = ProduceSimConfig {
             deals: 1,
             exam_rollouts: Some(8),
             lesson_rollouts: Some(4),
             ..ProduceSimConfig::default()
         };
-        assert_eq!(cfg.producer_level, 60);
+        assert_eq!(cfg.producer_level, 61);
         let r = simulate_produce_run(&env, &cfg, None, 3).unwrap();
         assert!(!r.offers.is_empty());
-        assert!(r.offers.iter().all(|o| ix.unlock_plv_of(&o.card) <= 60), "{:?}", r.offers);
+        assert!(r.offers.iter().all(|o| ix.unlock_plv_of(&o.card) <= 61), "{:?}", r.offers);
     }
 
     #[test]

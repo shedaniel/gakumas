@@ -16,6 +16,27 @@ if TYPE_CHECKING:
 
 VENUES = {"consult", "special_guidance"}
 LABELS = {"相談": "consult", "特別指導": "special_guidance", "休む": "rest"}
+_W17_BASE_DEALS = 96
+_W17_ADAPTIVE_MAX_DEALS = 192
+_W17_ADAPTIVE_Z = 2.0
+_DEFAULT_PRE_EXAM_RECOVERY_PERMIL = 700
+
+
+def _pre_exam_recovery_permil() -> int:
+    try:
+        settings = produce_master.load_hajime_legend()["scenario"]["settings"]
+        val = int(settings.get("before_audition_refresh_stamina_recovery_permil") or 0)
+        if val > 0:
+            return val
+    except Exception:
+        pass
+    return _DEFAULT_PRE_EXAM_RECOVERY_PERMIL
+
+
+def _is_noop_final_rest(stamina: int | None, max_stamina: int | None) -> bool:
+    if stamina is None or max_stamina is None or max_stamina <= 0:
+        return False
+    return stamina + (max_stamina * _pre_exam_recovery_permil() // 1000) >= max_stamina
 
 
 def indexed_forecast(st, rest_available, deals):
@@ -27,14 +48,20 @@ def indexed_forecast(st, rest_available, deals):
     kinds = ["save", "consult", "special_guidance"]
     choices = [{"kind": "save"}, {"kind": "activity", "name": "consult"},
                {"kind": "activity", "name": "training"}]
-    if rest_available:
+    if rest_available and not _is_noop_final_rest(st.stamina, st.max_stamina):
         recovery = produce_master.load_hajime_legend()["scenario"]["settings"]["refresh_stamina_recovery_permil"]
         if recovery <= 0:
             raise ValueError("unknown rest recovery")
         kinds.append("rest")
         choices.append({"kind": "event", "hp": st.max_stamina * recovery // 1000})
-    count = max(48, int(deals)) if getattr(st, "terminal_version", 0) > 0 else max(64, int(deals))
-    report = terminal.evaluate(st, choices, count)
+    count = max(_W17_BASE_DEALS, int(deals)) if getattr(st, "terminal_version", 0) > 0 else max(64, int(deals))
+    with terminal._adaptive_refinement(
+        choices,
+        count,
+        max_deals=_W17_ADAPTIVE_MAX_DEALS,
+        z=_W17_ADAPTIVE_Z,
+    ):
+        report = terminal.evaluate(st, choices, count)
     rows = report["ranked"]
     if (sorted(r["index"] for r in rows) != list(range(len(kinds))) or
             any(len(r.get("grades") or ()) < 2 for r in rows) or
@@ -149,6 +176,8 @@ def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deal
         tiles[opt.kind] = opt
     active = {k: o for k, o in tiles.items() if o.el.state != "dim"}
     if not st.rests_left() or (ws.stamina is not None and ws.stamina == ws.max_stamina):
+        active.pop("rest", None)
+    elif (VENUES & active.keys()) and _is_noop_final_rest(ws.stamina, ws.max_stamina):
         active.pop("rest", None)
     badges = []
     for e in v.elements:

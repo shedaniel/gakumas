@@ -30,7 +30,7 @@ _EFFORT_RANK = {
 }
 _ADAPTIVE_MAX_DEALS = 48
 _ADAPTIVE_Z = 2.0
-_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = _ADAPTIVE_MAX_DEALS
+_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 96
 _WEEK_SCHEDULE_ADAPTIVE_Z = _ADAPTIVE_Z
 
 
@@ -73,11 +73,17 @@ def effort_floor(tier: str):
 
 
 @contextmanager
-def _adaptive_refinement(choices, deals: int):
+def _adaptive_refinement(
+    choices,
+    deals: int,
+    *,
+    max_deals: int = _ADAPTIVE_MAX_DEALS,
+    z: float = _ADAPTIVE_Z,
+):
     # POLICY[TERM-02] Adaptively extend paired deals on close multi-choice comparisons.
     token = (
-        _adaptive_spec.set((_ADAPTIVE_MAX_DEALS, _ADAPTIVE_Z))
-        if len(choices) >= 2 and int(deals) < _ADAPTIVE_MAX_DEALS
+        _adaptive_spec.set((int(max_deals), float(z)))
+        if len(choices) >= 2 and int(deals) < int(max_deals)
         else None
     )
     try:
@@ -1199,7 +1205,12 @@ def _activity_choice(option: dict) -> dict:
 
 def activity(state, options, deals):
     choices = [_activity_choice(o) for o in options]
-    with _adaptive_refinement(choices, deals):
+    with _adaptive_refinement(
+        choices,
+        deals,
+        max_deals=_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS,
+        z=_WEEK_SCHEDULE_ADAPTIVE_Z,
+    ):
         report = evaluate(state, choices, deals)
     ranked = []
     for row in report["ranked"]:

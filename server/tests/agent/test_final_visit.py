@@ -13,8 +13,8 @@ REST = _el("button", "休む", .77, .81, .14, .05)
 BUDGET = _el("text", "445", .42, .08, .15, .035)
 
 
-def schedule(*tiles, budget=BUDGET, week="最終まで 1週"):
-    return _view(_el("text", week, .05, .04), _el("text", "32/45", .42, .04, .15, .035),
+def schedule(*tiles, budget=BUDGET, week="最終まで 1週", hp="10/45"):
+    return _view(_el("text", week, .05, .04), _el("text", hp, .42, .04, .15, .035),
                  _el("text", "Vo 1361", .08, .2), _el("text", "Da 928", .41, .2),
                  _el("text", "Vi 2422", .72, .2), _el("text", "行動を選択してください", .33, .65),
                  *([budget] if budget else []), *tiles)
@@ -27,7 +27,7 @@ def state():
 
 def choice(monkeypatch, winner):
     def evaluate(st, rest_available, deals):
-        assert st.p_points == 445 and st.stamina == 32 and rest_available
+        assert st.p_points == 445 and st.stamina == 10 and rest_available
         return {"winner": winner, "margin": 120, "margin_se": 5, "ranked": []}
     monkeypatch.setattr(final_visit, "forecast", evaluate)
     monkeypatch.setenv("GK_W17_FORECAST", "1")
@@ -118,30 +118,95 @@ def test_terminal_visit_compares_each_venue_with_exit_and_full_rest(monkeypatch)
     from gk.agent import terminal
     st = state()
     st.max_stamina = 36
-    st.stamina = 17
+    st.stamina = 10
     st.terminal_version = 1
     st.week = 17
     scores = [10, 40, 80, 20]
     seen_counts = []
+    seen_adaptive = []
 
     def compare(state, choices, count):
         seen_counts.append(count)
+        seen_adaptive.append(terminal._adaptive_spec.get())
         assert choices == [{"kind":"save"}, {"kind":"activity","name":"consult"},
              {"kind":"activity","name":"training"}, {"kind":"event","hp":25}]
         return {"ranked":[{"index":i,"grades":[scores[i]] * count} for i in (2,1,3,0)], "seeds":list(range(count))}
 
     monkeypatch.setattr(terminal, "evaluate", compare)
-    assert final_visit.forecast(st,True,32)["winner"] == "special_guidance"
-    assert seen_counts[-1] == 48
+    assert final_visit.forecast(st, True, 32)["winner"] == "special_guidance"
+    assert seen_counts[-1] == 96
+    assert seen_adaptive[-1] == (192, 2.0)
+    assert terminal._adaptive_spec.get() is None
     scores[1] = 80
-    assert final_visit.forecast(st,True,32)["margin"] == 0
-    assert seen_counts[-1] == 48
-    assert final_visit.forecast(st, True, 64)["deals"] == 64
-    assert seen_counts[-1] == 64
+    assert final_visit.forecast(st, True, 32)["margin"] == 0
+    assert seen_counts[-1] == 96
+    assert final_visit.forecast(st, True, 128)["deals"] == 128
+    assert seen_counts[-1] == 128
+    assert seen_adaptive[-1] == (192, 2.0)
     # Non-terminal fallback in indexed_forecast retains the 64-deal floor.
     st.terminal_version = 0
     assert final_visit.indexed_forecast(st, True, 32)["deals"] == 64
     assert seen_counts[-1] == 64
+
+
+def test_final_visit_omits_noop_rest_when_pre_exam_recovery_fills_stamina(monkeypatch):
+    from gk.agent import terminal
+
+    # Run #17 W17: 37/45 HP -> 37 + floor(45 * 700 / 1000) = 68 >= 45 -> rest is a mathematical no-op.
+    seen_rest_flags = []
+
+    def fake_forecast(st, rest_available, deals):
+        seen_rest_flags.append((st.stamina, st.max_stamina, rest_available))
+        return {"winner": "special_guidance", "margin": 120.0, "margin_se": 15.0, "ranked": []}
+
+    monkeypatch.setattr(final_visit, "forecast", fake_forecast)
+    monkeypatch.setenv("GK_W17_FORECAST", "1")
+
+    # High HP (37/45) and exact boundary (14/45: 14 + 31 == 45) omit rest.
+    for hp in ("37/45", "14/45"):
+        st = state()
+        report = produce.scout_scene(schedule(SHOP, TRAIN, REST, hp=hp), st)
+        assert report["planned_tap"]["label"] == TRAIN.text
+        assert seen_rest_flags[-1][2] is False
+
+    # Low HP (13/45: 13 + 31 == 44 < 45) keeps rest selectable.
+    st_low = state()
+    report_low = produce.scout_scene(schedule(SHOP, TRAIN, REST, hp="13/45"), st_low)
+    assert report_low["planned_tap"]["label"] == TRAIN.text
+    assert seen_rest_flags[-1] == (13, 45, True)
+
+    # Direct indexed_forecast also omits rest when HP + pre_exam_recovery >= max_stamina.
+    st_direct = state()
+    st_direct.terminal_version = 1
+    st_direct.week = 17
+    st_direct.stamina = 37
+    st_direct.max_stamina = 45
+    seen_choices = []
+
+    def compare(st_arg, choices, count):
+        seen_choices.append(choices)
+        return {
+            "ranked": [
+                {"index": 2, "grades": [20000.0] * count},
+                {"index": 1, "grades": [19900.0] * count},
+                {"index": 0, "grades": [19500.0] * count},
+            ],
+            "seeds": list(range(count)),
+        }
+
+    monkeypatch.setattr(terminal, "evaluate", compare)
+    res = final_visit.indexed_forecast(st_direct, True, 32)
+    assert res["winner"] == "special_guidance"
+    assert [c["kind"] for c in seen_choices[-1]] == ["save", "activity", "activity"]
+    assert all(r["kind"] != "rest" for r in res["ranked"])
+
+    # If only one venue is active alongside a no-op rest, select that sole venue directly without MC.
+    monkeypatch.setattr(final_visit, "forecast", lambda *_: pytest.fail("should not MC vs no-op rest"))
+    dim_shop = _el("button", "相談", *SHOP.box, state="dim")
+    st_sole = state()
+    report_sole = produce.scout_scene(schedule(dim_shop, TRAIN, REST, hp="37/45"), st_sole)
+    assert report_sole["planned_tap"]["label"] == TRAIN.text
+    assert report_sole["recommendation"]["kind"] == "special_guidance"
 
 
 def test_w17_dance_confirmation_needs_the_actual_number():

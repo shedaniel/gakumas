@@ -3181,7 +3181,7 @@ mod tests {
         let close_req: Request = serde_json::from_value(json!({
             "config": {"exam_rollouts": 0, "lesson_rollouts": 0, "deals": 2},
             "week": 12,
-            "stats": [900, 900, 900],
+            "stats": [900, 900, 1400],
             "max_stamina": 45,
             "stamina": 35,
             "p_points": 200,
