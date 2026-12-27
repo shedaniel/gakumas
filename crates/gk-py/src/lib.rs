@@ -32,8 +32,8 @@ mod produce;
 use ocr_norm::{
     rust_collapse_double_plus, rust_extract_training_success_lines, rust_fold_dakuten,
     rust_fold_jp_ocr, rust_group_preview_rows, rust_is_aligned_icon_glyph, rust_match_canonical,
-    rust_parse_pct_with_icon, rust_strip_icon_glyphs, rust_tokubetsu_card_title,
-    rust_tokubetsu_match_card_title, rust_tokubetsu_option_label,
+    rust_parse_pct_with_icon, rust_strip_icon_glyphs, rust_strip_picker_icon_prefix,
+    rust_tokubetsu_card_title, rust_tokubetsu_match_card_title, rust_tokubetsu_option_label,
 };
 
 use produce::{
@@ -4008,6 +4008,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(training_find_balance_row, m)?)?;
     m.add_function(wrap_pyfunction!(training_success_matches, m)?)?;
     m.add_function(wrap_pyfunction!(rust_strip_icon_glyphs, m)?)?;
+    m.add_function(wrap_pyfunction!(rust_strip_picker_icon_prefix, m)?)?;
     m.add_function(wrap_pyfunction!(rust_fold_dakuten, m)?)?;
     m.add_function(wrap_pyfunction!(rust_collapse_double_plus, m)?)?;
     m.add_function(wrap_pyfunction!(rust_fold_jp_ocr, m)?)?;

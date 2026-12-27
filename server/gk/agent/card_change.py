@@ -101,6 +101,15 @@ def _source(state, view, phase):
     return old
 
 
+def _is_change_confirm_label(text: str) -> bool:
+    """Match `チェンジ` / `チェンジする` allowing at most one leading OCR icon glyph via shared Rust `ocr_norm`."""
+    cleaned = norm(ocr_norm.strip_icon_glyphs(text, strip_p=False))
+    return any(
+        ocr_norm.strip_picker_icon_prefix(cleaned, verb) == verb
+        for verb in ("チェンジ", "チェンジする", "チエンジ", "チエンジする")
+    )
+
+
 def confirmation(state, view, report):
     """Accept a canonical preview of the just-tapped tile, or its own continuation modal."""
     rec = report.get("recommendation") or {}
@@ -117,7 +126,8 @@ def confirmation(state, view, report):
               and (name := resolve.rules_canonical("card", e.text))}
     if modal:
         return (view.dialog is not None and norm(view.dialog.text) in MODALS
-                and norm(buttons[0].text) in ("決定", "チェンジ", "はい", "OK")
+                and (norm(buttons[0].text) in ("決定", "はい", "OK")
+                     or _is_change_confirm_label(buttons[0].text))
                 and all(_preview_matches_old(state, old, t) for t in titles)
                 and any("スキルカードをチェンジしますか" in norm(e.text) for e in view.elements))
     selected = report["parsed"].get("selected_name")
@@ -125,7 +135,7 @@ def confirmation(state, view, report):
         return False
     sel_key = resolve.card_key(selected)
     return (not view.dialog and _preview_matches_old(state, old, sel_key)
-            and sel_key in titles and norm(buttons[0].text) in ("チェンジ", "チェンジする"))
+            and sel_key in titles and _is_change_confirm_label(buttons[0].text))
 
 
 def reselect_for_resume(state, view, report):

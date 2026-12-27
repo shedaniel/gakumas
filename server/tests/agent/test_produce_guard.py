@@ -1245,3 +1245,36 @@ def test_caution_pass_word_allows_pastel_and_blocks_real_passes():
             guard.check_tap(scene, "決定", "must block real pass")
 
 
+def test_w3_change_pick_customize_preview_pill_allows_and_real_training_modal_blocks():
+    """Run #19 W3 `change_pick` with `ニチェンジ` header, `カスタマイズ確認` pill, and dropped bottom
+    button allows tile/confirm taps (`in_consult_shop=False`), while real `カスタマイズ実行確認`
+    modals remain strictly blocked."""
+    guard = ProduceGuard()
+    scene = View(
+        [
+            El(kind="button", box=(0.0, 0.0219, 0.3944, 0.0437), text="ニチェンジ", state="secondary"),
+            El(kind="button", box=(0.0463, 0.2083, 0.2093, 0.0375), text="カスタマイズ確認", state="secondary"),
+            El(kind="text", box=(0.2648, 0.0813, 0.3611, 0.0281), text="シュプレヒコール+"),
+            El(kind="tile", box=(0.05, 0.0854, 0.2, 0.1125), text="シュプレヒコール", tile_class="card"),
+            El(kind="tile", box=(0.7241, 0.3104, 0.1667, 0.0927), text="シュプレヒコール", tile_class="card"),
+            El(kind="tile", box=(0.5204, 0.3115, 0.1648, 0.0927), text="エキサイト", tile_class="card"),
+        ],
+        ts=6100.0,
+    )
+    res = guard.check_tap(scene, "シュプレヒコール", "change シュプレヒコール+ (delta=+1092.0)")
+    assert res["decision"] == "allow"
+    assert res["in_consult_shop"] is False
+
+    real_modal = View(
+        [
+            El(kind="button", box=(0.037, 0.1417, 0.7685, 0.05), text="カスタマイズ実行確認", state="secondary"),
+            El(kind="text", box=(0.15, 0.45, 0.70, 0.04), text="Pポイントを消費してカスタマイズしますか？"),
+            El(kind="button", box=(0.52, 0.87, 0.35, 0.06), text="実行する", state="primary"),
+        ],
+        ts=6101.0,
+    )
+    with pytest.raises(GuardBlocked) as exc_info:
+        guard.check_tap(real_modal, "実行する", "unverified training confirm")
+    assert exc_info.value.category == "blind_confirm"
+
+

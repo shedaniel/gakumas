@@ -718,9 +718,7 @@ const PRODUCE_RESUME_MODAL_DISQUALIFIERS: &[&str] = &[
 
 // ───────────────────────────── OCR + NFKC normalization ─────────────────────────────
 
-fn is_cjk_ideograph(c: char) -> bool {
-    ('\u{4E00}'..='\u{9FFF}').contains(&c)
-}
+use crate::ocr_norm::{is_cjk_ideograph, strip_picker_icon_prefix};
 
 fn is_katakana_letter(c: char) -> bool {
     ('\u{30A1}'..='\u{30FA}').contains(&c) || c == '\u{30FC}'
@@ -1246,25 +1244,14 @@ fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
 
 // ───────────────────────────── scene classifier ─────────────────────────────
 
-fn strip_picker_header_prefix<'a>(nt: &'a str, verb: &'a str) -> &'a str {
-    if nt == verb {
-        return nt;
-    }
-    if let Some(prefix) = nt.strip_suffix(verb) {
-        let mut chars = prefix.chars();
-        if let (Some(first), None) = (chars.next(), chars.next()) {
-            if matches!(first, '区' | '図' | '回' | '口' | 'く' | 'レ' | '二' | 'ニ')
-                || (!first.is_alphanumeric() && !is_cjk_ideograph(first))
-            {
-                return verb;
-            }
-        }
-    }
-    nt
+fn matches_picker_verb_labels(nt: &str, labels: &[&str]) -> bool {
+    labels
+        .iter()
+        .any(|&lbl| strip_picker_icon_prefix(nt, lbl) == lbl)
 }
 
 fn is_top_left_picker_header(it: &NormItem<'_>, verb: &str) -> bool {
-    if it.kind != "button" || strip_picker_header_prefix(&it.norm_text, verb) != verb {
+    if it.kind != "button" || strip_picker_icon_prefix(&it.norm_text, verb) != verb {
         return false;
     }
     let Some([x, y, w, h]) = it.box_xywh else {
@@ -1282,8 +1269,7 @@ fn is_bottom_right_picker_confirm(it: &NormItem<'_>, labels: &[&str]) -> bool {
     if it.kind != "button" {
         return false;
     }
-    let matched = labels.contains(&it.norm_text.as_str())
-        || (labels.contains(&"強化") && it.norm_text == "+強化");
+    let matched = matches_picker_verb_labels(&it.norm_text, labels);
     if !matched {
         return false;
     }
@@ -1337,7 +1323,7 @@ fn is_bottom_center_upgrade_confirm(it: &NormItem<'_>) -> bool {
 }
 
 fn is_bottom_center_change_confirm(it: &NormItem<'_>) -> bool {
-    if it.kind != "button" || !CHANGE_CONFIRM_LABELS.contains(&it.norm_text.as_str()) {
+    if it.kind != "button" || !matches_picker_verb_labels(&it.norm_text, CHANGE_CONFIRM_LABELS) {
         return false;
     }
     let Some([x, y, w, h]) = it.box_xywh else {
@@ -2664,6 +2650,10 @@ fn is_consult_card_preview_toggle(
                 .iter()
                 .any(|other| is_top_left_picker_header(other, "削除")));
 
+    let has_p_points = norm_items
+        .iter()
+        .any(|other| other.norm_text.contains("Pポイント"));
+    let tile_count = norm_items.iter().filter(|other| other.kind == "tile").count();
     let has_upgrade_header = norm_items
         .iter()
         .any(|other| is_top_left_picker_header(other, "強化"));
@@ -2675,8 +2665,8 @@ fn is_consult_card_preview_toggle(
             && norm_items.iter().any(is_bottom_left_cancel_button)
             && norm_items.iter().any(is_bottom_right_upgrade_confirm))
             || (!has_cancel
-                && norm_items.iter().any(is_bottom_center_upgrade_confirm)
-                && norm_items.iter().filter(|other| other.kind == "tile").count() >= 2));
+                && ((norm_items.iter().any(is_bottom_center_upgrade_confirm) && tile_count >= 2)
+                    || (!has_p_points && tile_count >= 3))));
     let has_change_header = norm_items.iter().any(|other| {
         is_top_left_picker_header(other, "チェンジ")
             || is_top_left_picker_header(other, "スキルカードチェンジ")
@@ -2692,8 +2682,8 @@ fn is_consult_card_preview_toggle(
             && norm_items.iter().any(is_bottom_left_cancel_button)
             && norm_items.iter().any(is_bottom_right_change_confirm))
             || (!has_cancel
-                && norm_items.iter().any(is_bottom_center_change_confirm)
-                && norm_items.iter().filter(|other| other.kind == "tile").count() >= 2));
+                && ((norm_items.iter().any(is_bottom_center_change_confirm) && tile_count >= 2)
+                    || (!has_p_points && tile_count >= 3))));
 
     let is_free_picker = is_free_upgrade_picker || is_free_change_picker;
     if !in_consult_shop && !is_free_picker {

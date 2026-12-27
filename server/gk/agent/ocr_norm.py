@@ -18,6 +18,11 @@ def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:
     return _rust.load().rust_strip_icon_glyphs(text or "", strip_p)
 
 
+def strip_picker_icon_prefix(text: str, verb: str) -> str:
+    """Strip at most one leading OCR icon/arrow/box glyph before `verb` (e.g. `ニチェンジ` -> `チェンジ`)."""
+    return _rust.load().rust_strip_picker_icon_prefix(text or "", verb or "")
+
+
 def fold_dakuten(text: str) -> str:
     """Fold Japanese dakuten/handakuten combining marks (e.g. `プ`/`ブ` -> `フ`) while preserving `+`."""
     return _rust.load().rust_fold_dakuten(text or "")

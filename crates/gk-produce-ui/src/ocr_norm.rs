@@ -574,6 +574,32 @@ pub fn strip_icon_glyphs(text: &str, strip_p: bool) -> String {
     after_p.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+pub(crate) fn is_cjk_ideograph(c: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&c)
+}
+
+/// Strip at most one leading OCR icon/arrow/box glyph (e.g. `ニ`, `二`, `区`, `図`, `回`, `口`,
+/// `く`, `レ`, or a non-alphanumeric non-CJK symbol such as `⇄` / `+`) immediately preceding
+/// `verb` (e.g. `"ニチェンジ"` -> `"チェンジ"`, `"図強化"` -> `"強化"`).
+///
+/// Returns `text` unchanged if `text` does not equal `verb` or `<single-icon-glyph><verb>`.
+pub fn strip_picker_icon_prefix<'a>(text: &'a str, verb: &'a str) -> &'a str {
+    if text == verb {
+        return text;
+    }
+    if let Some(prefix) = text.strip_suffix(verb) {
+        let mut chars = prefix.chars();
+        if let (Some(first), None) = (chars.next(), chars.next()) {
+            if matches!(first, '区' | '図' | '回' | '口' | 'く' | 'レ' | '二' | 'ニ')
+                || (!first.is_alphanumeric() && !is_cjk_ideograph(first))
+            {
+                return verb;
+            }
+        }
+    }
+    text
+}
+
 /// Fold Japanese dakuten/handakuten combining marks (e.g. `プ`/`ブ` -> `フ`) while preserving `+`.
 ///
 /// Mirrors `server/gk/agent/ocr_norm.py:fold_dakuten` over all of `U+3040..=U+30FF`.

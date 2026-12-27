@@ -17,7 +17,7 @@ pub use guard::{
 pub use ocr_norm::{
     IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, fold_dakuten,
     fold_jp_ocr, is_aligned_icon_glyph, is_aligned_icon_glyph_f64, match_canonical,
-    parse_pct_with_icon, strip_icon_glyphs,
+    parse_pct_with_icon, strip_icon_glyphs, strip_picker_icon_prefix,
 };
 
 pub use screen::{

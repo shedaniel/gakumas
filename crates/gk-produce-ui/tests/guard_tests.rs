@@ -3622,6 +3622,101 @@ fn w3_change_pick_clipped_header_with_customize_preview_toggle_allows_tile_and_b
 }
 
 #[test]
+fn w3_change_pick_dropped_bottom_button_and_icon_prefixed_confirm_allow_while_training_blocks() {
+    // Exact live Run #19 Week 3 `change_pick` frame (`/tmp/run19_agitato_scene2.json`):
+    // top-left header OCR `ニチェンジ`, selected customizable `+` card `シュプレヒコール+` shows
+    // lone `カスタマイズ確認` pill below preview tile (no `強化確認`), 14 deck grid tiles, and
+    // perception dropped the bottom `チェンジ` button.
+    let dropped_btn_scene = vec![
+        SceneItem::with_box("button", "ニチェンジ", [0.0, 0.0219, 0.3944, 0.0437]).with_state("secondary"),
+        SceneItem::with_box("button", "カスタマイズ確認", [0.0463, 0.2083, 0.2093, 0.0375]).with_state("secondary"),
+        SceneItem::with_box("text", "シュプレヒコール+", [0.2648, 0.0813, 0.3611, 0.0281]),
+        SceneItem::with_box("text", "集中消費2", [0.3315, 0.1229, 0.163, 0.0219]),
+        SceneItem::with_box("text", "パラメータ+6", [0.2944, 0.15, 0.2574, 0.025]),
+        SceneItem::with_box("text", "好調3ターン", [0.3889, 0.1781, 0.2019, 0.024]),
+        SceneItem::with_box("tile", "シュプレヒコール", [0.05, 0.0854, 0.2, 0.1125]).with_tile_class("card"),
+        SceneItem::with_box("tile", "シュプレヒコール", [0.7241, 0.3104, 0.1667, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "エキサイト", [0.5204, 0.3115, 0.1648, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ステップの基本", [0.3167, 0.3115, 0.1648, 0.0927]).with_tile_class("card"),
+        SceneItem::with_box("tile", "ブーストエキス", [0.0389, 0.9094, 0.0907, 0.0552]).with_tile_class("drink"),
+    ];
+
+    let tile_dec = check_tap(
+        &dropped_btn_scene,
+        "シュプレヒコール",
+        "change シュプレヒコール+ (delta=+1092.0)",
+        GuardPolicy::strict(),
+    );
+    assert!(
+        tile_dec.allowed,
+        "free change_pick with dropped bottom button and preview カスタマイズ確認 must allow tile tap: {:?}",
+        tile_dec.block_reason
+    );
+    assert!(!tile_dec.in_consult_shop);
+
+    // Bottom confirm button with leading OCR swap-icon prefix (`ニチェンジ`, `二チェンジ`, `⇄チェンジ`) also allows.
+    for btn_txt in ["ニチェンジ", "二チェンジ", "⇄チェンジ", "ニチェンジする"] {
+        let mut with_btn = dropped_btn_scene.clone();
+        with_btn.push(
+            SceneItem::with_box("button", btn_txt, [0.3259, 0.8771, 0.35, 0.0583])
+                .with_state("primary"),
+        );
+        let confirm_dec = check_tap(&with_btn, btn_txt, "confirm skill card change", GuardPolicy::strict());
+        assert!(
+            confirm_dec.allowed,
+            "bottom confirm `{btn_txt}` on change_pick must allow: {:?}",
+            confirm_dec.block_reason
+        );
+        assert!(!confirm_dec.in_consult_shop);
+    }
+
+    // Strictly fail-closed: adding any training/modal cue onto the dropped-bottom-button scene MUST hard-block.
+    for (kind, text, box_xywh) in [
+        ("text", "Pポイントを消費してカスタマイズしますか？", [0.15, 0.45, 0.70, 0.04]),
+        ("button", "カスタマイズ実行確認", [0.037, 0.1417, 0.7685, 0.05]),
+        ("button", "実行する", [0.52, 0.87, 0.35, 0.06]),
+        ("text", "特別指導", [0.02, 0.02, 0.25, 0.04]),
+        ("text", "カスタマイズメニュー", [0.04, 0.14, 0.60, 0.05]),
+        ("dialog", "カスタマイズ確認", [0.05, 0.30, 0.90, 0.45]),
+    ] {
+        let mut bad = dropped_btn_scene.clone();
+        bad.push(SceneItem::with_box(kind, text, box_xywh));
+        let dec = check_tap(&bad, "シュプレヒコール", "must block training/paid", GuardPolicy::strict());
+        assert!(
+            !dec.allowed,
+            "adding ({kind}, `{text}`) onto dropped-button change_pick MUST block"
+        );
+    }
+
+    // Fewer than 3 tiles without a bottom confirm button MUST still fail closed.
+    let sparse_tiles: Vec<SceneItem> = dropped_btn_scene
+        .iter()
+        .filter(|it| it.kind != "tile")
+        .cloned()
+        .chain(
+            dropped_btn_scene
+                .iter()
+                .filter(|it| it.kind == "tile")
+                .take(2)
+                .cloned(),
+        )
+        .collect();
+    let sparse_dec = check_tap(
+        &sparse_tiles,
+        "シュプレヒコール",
+        "must block sparse tiles without bottom confirm",
+        GuardPolicy::strict(),
+    );
+    assert!(!sparse_dec.allowed, "dropped-button change_pick with <3 tiles MUST block");
+
+    // Forbidden/dangerous tap labels still hard-block (`in_consult_shop` stays false).
+    for forbidden in ["削除", "購入"] {
+        let dec = check_tap(&dropped_btn_scene, forbidden, "must block forbidden tap", GuardPolicy::strict());
+        assert!(!dec.allowed, "forbidden tap `{forbidden}` must block on free change_pick");
+    }
+}
+
+#[test]
 fn support_picker_skill_card_delete_effect_is_not_destructive_action() {
     // Exact live Run #6 step 204 (`食欲の秋なんです` selected in support picker):
     // header has `スキルカードを選択して削除 Lv40で解放` + `スキルカードサポート：ALすベてのレッスン/確率中`.

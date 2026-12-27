@@ -3,7 +3,7 @@
 use gk_produce_ui::ocr_norm::{
     IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, fold_dakuten,
     fold_jp_ocr, is_aligned_icon_glyph_f64, match_canonical, parse_pct_with_icon,
-    strip_icon_glyphs,
+    strip_icon_glyphs, strip_picker_icon_prefix,
 };
 use gk_produce_ui::training_receipt::{
     extract_training_success_lines, group_preview_rows, tokubetsu_card_title,
@@ -76,6 +76,11 @@ fn py_iter_to_items(obj: &Bound<'_, PyAny>) -> PyResult<Vec<ElementInput>> {
 #[pyo3(signature = (text, strip_p=true))]
 pub(crate) fn rust_strip_icon_glyphs(text: &str, strip_p: bool) -> String {
     strip_icon_glyphs(text, strip_p)
+}
+
+#[pyfunction]
+pub(crate) fn rust_strip_picker_icon_prefix(text: &str, verb: &str) -> String {
+    strip_picker_icon_prefix(text, verb).to_string()
 }
 
 #[pyfunction]

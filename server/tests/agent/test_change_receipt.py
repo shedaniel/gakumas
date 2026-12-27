@@ -493,3 +493,63 @@ def test_upgrade_pick_and_delete_pick_skip_disproved_tile_and_fail_closed(monkey
     d3 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), _del_scene("ポーズの基本", 304.0), st_del, 1, produce.ProduceGuard()))
     assert d3["recommendation"]["action"] in ("wait_delete", "stop_unverified_delete")
     assert d3["planned_tap"] is None
+
+
+@pytest.mark.parametrize("btn_text", ["チェンジ", "チェンジする", "ニチェンジ", "二チェンジ", "⇄チェンジ", "ニチェンジする"])
+def test_change_confirmation_accepts_icon_prefixed_confirm_button_and_rejects_bad_labels(btn_text):
+    st = state()
+    card_change.remember(st, view(ts=1), {"change": OLD})
+    btn = El("button", (0.3259, 0.8771, 0.35, 0.0583), btn_text, "primary")
+    scene = View([El("text", (0.26, 0.08, 0.36, 0.03), OLD), btn], ts=2)
+    rep = dict(
+        recommendation=dict(action="confirm_change", change=OLD),
+        planned_tap=dict(label=btn.text, point=list(btn.centre)),
+        parsed=dict(selected_name=OLD),
+    )
+    assert card_change.confirmation(st, scene, rep)
+
+    for bad_label in ("実行する", "購入", "スキルカードチェンジ確認", "キャンセル", "決定"):
+        bad_btn = El("button", (0.3259, 0.8771, 0.35, 0.0583), bad_label, "primary")
+        bad_scene = View([El("text", (0.26, 0.08, 0.36, 0.03), OLD), bad_btn], ts=2)
+        bad_rep = dict(
+            recommendation=dict(action="confirm_change", change=OLD),
+            planned_tap=dict(label=bad_btn.text, point=list(bad_btn.centre)),
+            parsed=dict(selected_name=OLD),
+        )
+        assert not card_change.confirmation(st, bad_scene, bad_rep)
+
+
+def test_w3_run19_change_pick_with_customize_toggle_and_icon_prefixed_confirm():
+    st = produce.ProduceState(
+        run_id="run19-w3",
+        week=3,
+        plan="センス",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        campaign_origin="origin-run19",
+        deck=["シュプレヒコール+", "ステップの基本", "エキサイト+", "覚醒"],
+    )
+    card_change.remember(st, View([], ts=100.0), {"change": "シュプレヒコール+"})
+    st.last_change_pick_base = "シュプレヒコール"
+    st.last_change_pick_point = (0.8065, 0.35785)
+
+    els = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "ニチェンジ", "secondary"),
+        El("button", (0.0463, 0.2083, 0.2093, 0.0375), "カスタマイズ確認", "secondary"),
+        El("button", (0.3259, 0.8771, 0.35, 0.0583), "ニチェンジ", "primary"),
+        El("text", (0.2648, 0.0813, 0.3611, 0.0281), "シュプレヒコール+"),
+        El("text", (0.3315, 0.1229, 0.163, 0.0219), "集中消費2"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "シュプレヒコール", tile_class="card"),
+        El("tile", (0.7241, 0.3104, 0.1667, 0.0927), "シュプレヒコール", tile_class="card"),
+        El("tile", (0.5204, 0.3115, 0.1648, 0.0927), "エキサイト", tile_class="card"),
+        El("tile", (0.3167, 0.3115, 0.1648, 0.0927), "ステップの基本", tile_class="card"),
+    ]
+    scene = View(els, ts=102.0)
+    guard = produce.ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene, st, 1, guard))
+    assert rep["screen"] == "change_pick"
+    assert rep["recommendation"] == {"action": "confirm_change", "change": "シュプレヒコール+"}
+    assert rep["planned_tap"]["label"] == "ニチェンジ"
+    dec = guard.check_tap(scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
+    assert dec["decision"] == "allow"
+    assert dec["in_consult_shop"] is False
