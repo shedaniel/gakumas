@@ -362,10 +362,32 @@ def test_ocr_norm_idempotency_over_masterdata_and_rule_catalog():
 
 
 def test_simplified_betsu_ocr_fix_parity():
-    """`'别' -> '別'` must match across `scene.norm`, `scene.fix_ocr`, and Rust `ocr_norm`."""
+    """`'别' -> '別'` and `'黑' -> '黒'` must match across `scene.norm`, `scene.fix_ocr`, and Rust `ocr_norm`."""
     from gk.agent import scene
 
     assert scene.fix_ocr("特别 指導") == "特別 指導"
     assert scene.norm("特别 指導") == "特別指導"
     assert ocr_norm.strip_icon_glyphs("℗ 特别指導") == "特別指導"
     assert ocr_norm.fold_jp_ocr("特别指導") == "特別指導"
+
+    assert scene.fix_ocr("初星黑酢") == "初星黒酢"
+    assert scene.norm("初星黑酢") == "初星黒酢"
+    assert ocr_norm.strip_icon_glyphs("初星黑酢") == "初星黒酢"
+    assert ocr_norm.fold_jp_ocr("初星黑酢") == "初星黒酢"
+
+
+def test_contains_ui_select_cue():
+    """`contains_ui_select_cue` rejects UI picker/choice cues while allowing tutor effect clauses."""
+    assert ocr_norm.contains_ui_select_cue("山札か捨札にあるスキルカードを選択し、手札に移動") is False
+    assert ocr_norm.contains_ui_select_cue("山札か捨札にあるスキルカードを選択し、保留に移動") is False
+    for prompt in (
+        "選択",
+        "選択する",
+        "選択肢",
+        "選択してください",
+        "スキルカードを選択してください",
+        "選択したスキルカードを削除しますか？",
+        "保持しておくドリンクを選択",
+        "Pドリンク選択",
+    ):
+        assert ocr_norm.contains_ui_select_cue(prompt) is True

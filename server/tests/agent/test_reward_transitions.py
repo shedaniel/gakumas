@@ -5566,3 +5566,113 @@ def test_post_midterm_passive_toast_chain_exceeding_10_polls_advances_to_pitem_p
     assert out_stop == f"stopped safely: screen=popup_reward had no planned tap {cap} times"
     assert r_stop.taps == []
 
+
+def test_w12_kurozu_pdrink_reveal_run19_step386():
+    """Exact Live Run #19 W12 `初星黒酢` P-drink acquisition reveal (step 386):
+    - Banner OCR'd as `初星黑酢` (`黑` U+9ED1 vs `黒` U+9ED2).
+    - Multi-line tutor effect text below banner contains `山札か捨札にあるスキルカードを選択し、手札に`
+      (`選択し、`), plus two fading passive P-item banners above (`集中効果のスキルカード獲得時...`).
+    Must classify as `popup_reward` (`drink_popup`), match `_standalone_drink_reveal`,
+    plan `dismiss_popup` on `初星黑酢` with `ProduceGuard.check_tap == "allow"`, and fail
+    closed on real `event_choice`, UI selection prompts, above-banner/button `選択し、`,
+    missing/mutated effects, overflow/picker prompts, and danger dialogs.
+    """
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _run19_w12_view(
+        ts: float = 1798399836.6693268,
+        *,
+        effect_cost_line: str = "固定体力消費2",
+    ) -> p.View:
+        return p.View(
+            [
+                _el("button", "Vo.レッスン 日 SP 心", (0.0444, 0.0187, 0.2241, 0.0927), "secondary"),
+                _el("button", "審查基准 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+                _el("button", "初星黑酢", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("button", "国", (0.5852, 0.9167, 0.1111, 0.0625), "dim"),
+                _el("button", "三", (0.8519, 0.9167, 0.1111, 0.0625), "dim"),
+                _el("text", "36/45", (0.4444, 0.0385, 0.1593, 0.0312)),
+                _el("text", "450", (0.5093, 0.0729, 0.1019, 0.0302)),
+                _el("text", "集中効果のスキルカード獲得時、ダンスが700以上の場合、", (0.2741, 0.35, 0.6111, 0.0177)),
+                _el("text", "以上の場", (0.7852, 0.45, 0.1019, 0.0177)),
+                _el("text", "山札か捨札にあるスキルカードを選択し、手札に", (0.1167, 0.7135, 0.7426, 0.024)),
+                _el("text", "移動", (0.113, 0.7406, 0.0833, 0.0271)),
+                _el("text", "次に使用したスキルカードの消費体カを0にする", (0.1185, 0.7719, 0.7241, 0.0208)),
+                _el("text", "(2回)", (0.1315, 0.7969, 0.0981, 0.0271)),
+                _el("text", effect_cost_line, (0.1852, 0.826, 0.2259, 0.025)),
+                _el("text", "消費体力增加1ターン", (0.1815, 0.8531, 0.3278, 0.0271)),
+            ],
+            ts=ts,
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Positive: exact Run #19 W12 scene classifies as popup_reward (drink_popup) and plans allowed tap.
+    v = _run19_w12_view()
+    info = p.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "popup_reward"
+    assert "drink_popup" in info.cues
+
+    st = p.ProduceState(
+        run_id="run19-w12-kurozu-reveal",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=12,
+        stamina=36,
+        max_stamina=45,
+        p_points=450,
+        drinks=["センブリソーダ"],
+    )
+    rep = p.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"drink": "初星黒酢"}
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "初星黒酢"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "初星黑酢"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert st.drinks == ["センブリソーダ", "初星黒酢"]
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Fail-closed negatives:
+    # 2a. Missing or mutated effect lines must block `_standalone_drink_reveal`.
+    v_no_effect = p.View([e for e in v.elements if e.box[1] < 0.71 or e.kind == "button"], ts=v.ts)
+    assert p._standalone_drink_reveal(v_no_effect) is None
+    assert p._standalone_drink_reveal(_run19_w12_view(effect_cost_line="固定体力消費5")) is None
+
+    # 2b. UI selection / picker / overflow prompts and above-banner or button `選択し、` must block.
+    for kind, prompt, y in (
+        ("text", "スキルカードを選択してください", 0.76),
+        ("text", "選択したスキルカードを削除", 0.76),
+        ("text", "保持しておくドリンクを選択", 0.22),
+        ("text", "Pドリンク所持上限", 0.22),
+        ("text", "選んでください", 0.22),
+        ("text", "受け取る", 0.88),
+        ("text", "交換", 0.22),
+        ("text", "山札か捨札にあるスキルカードを選択し、手札に", 0.22),
+        ("button", "山札か捨札にあるスキルカードを選択し、手札に", 0.72),
+    ):
+        v_ov = p.View([*v.elements, _el(kind, prompt, (0.12, y, 0.74, 0.03))], ts=v.ts)
+        assert p._standalone_drink_reveal(v_ov) is None
+
+    # 2c. Real event_choice with choice buttons must stay event_choice and never match drink reveal.
+    v_event = p.View(
+        [
+            _el("button", "Vo.レッスン 日 SP 心", (0.0444, 0.0187, 0.2241, 0.0927), "secondary"),
+            _el("button", "審查基准 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("text", "36/45", (0.4444, 0.0385, 0.1593, 0.0312)),
+            _el("text", "450", (0.5093, 0.0729, 0.1019, 0.0302)),
+            _el("button", "初星黒酢をもらう", (0.10, 0.60, 0.80, 0.06), "secondary"),
+            _el("button", "別の選択肢を選ぶ", (0.10, 0.70, 0.80, 0.06), "secondary"),
+            _el("button", "早送り", (0.82, 0.90, 0.14, 0.05), "secondary"),
+        ],
+        ts=v.ts,
+    )
+    assert p.inspect_produce_screen(v_event, guard=guard).kind == "event_choice"
+    assert p._standalone_drink_reveal(v_event) is None
+
+    # 2d. Danger dialog must classify as danger and never match `_standalone_drink_reveal`.
+    v_danger = p.View([*v.elements, _el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50))], ts=v.ts)
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p._standalone_drink_reveal(v_danger) is None
+

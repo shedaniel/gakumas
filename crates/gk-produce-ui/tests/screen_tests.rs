@@ -5101,3 +5101,78 @@ fn post_midterm_pitem_picker_and_deduped_passive_toast() {
     assert_eq!(toast_info.kind, ScreenKind::PopupReward, "{toast_info:?}");
     assert_eq!(toast_info.cues, vec!["pitem_popup".to_string()]);
 }
+
+#[test]
+fn test_w12_kurozu_pdrink_reveal_traditional_kanji_and_tutor_select_clause() {
+    // Exact Live Run #19 W12 post-lesson P-drink acquisition reveal overlay (`初星黒酢`):
+    // - Drink banner OCR'd as `初星黑酢` (`黑` U+9ED1 vs `黒` U+9ED2).
+    // - Multi-line tutor effect text below the banner contains `山札か捨札にあるスキルカードを選択し、手札に`
+    //   (`選択し、`), which previously tripped the raw `"選択"` exclusion and fell through to `EventChoice`.
+    let cat = ScreenCatalog::from_names(&[], &["初星黒酢".to_string()], &[]).with_drink_descs([(
+        "初星黒酢".to_string(),
+        vec![
+            "山札か捨札にあるスキルカードを選択し、手札に移動",
+            "次に使用したスキルカードの消費体力を0にする（2回）",
+            "固定体力消費2",
+            "消費体力増加1ターン",
+        ],
+    )]);
+    let run19_w12_reveal = vec![
+        el_state("button", "Vo.レッスン 日 SP 心", 0.0444, 0.0187, 0.2241, 0.0927, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el_state("button", "初星黑酢", 0.1056, 0.6594, 0.7889, 0.0448, "primary"),
+        el_state("button", "国", 0.5852, 0.9167, 0.1111, 0.0625, "dim"),
+        el_state("button", "三", 0.8519, 0.9167, 0.1111, 0.0625, "dim"),
+        el("text", "36/45", 0.4444, 0.0385, 0.1593, 0.0312),
+        el("text", "450", 0.5093, 0.0729, 0.1019, 0.0302),
+        el("text", "集中効果のスキルカード獲得時、ダンスが700以上の場合、", 0.2741, 0.35, 0.6111, 0.0177),
+        el("text", "以上の場", 0.7852, 0.45, 0.1019, 0.0177),
+        el("text", "山札か捨札にあるスキルカードを選択し、手札に", 0.1167, 0.7135, 0.7426, 0.024),
+        el("text", "移動", 0.113, 0.7406, 0.0833, 0.0271),
+        el("text", "次に使用したスキルカードの消費体カを0にする", 0.1185, 0.7719, 0.7241, 0.0208),
+        el("text", "(2回)", 0.1315, 0.7969, 0.0981, 0.0271),
+        el("text", "固定体力消費2", 0.1852, 0.826, 0.2259, 0.025),
+        el("text", "消費体力增加1ターン", 0.1815, 0.8531, 0.3278, 0.0271),
+    ];
+
+    let info = inspect_produce_screen(&run19_w12_reveal, &cat, InspectOptions::default());
+    assert_eq!(info.kind, ScreenKind::PopupReward, "{info:?}");
+    assert!(info.cues.iter().any(|c| c == "drink_popup"), "{info:?}");
+
+    // Negative 1: real `event_choice` with choice buttons must stay `EventChoice`.
+    let real_event = vec![
+        el_state("button", "Vo.レッスン 日 SP 心", 0.0444, 0.0187, 0.2241, 0.0927, "secondary"),
+        el_state("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, "secondary"),
+        el("text", "36/45", 0.4444, 0.0385, 0.1593, 0.0312),
+        el("text", "450", 0.5093, 0.0729, 0.1019, 0.0302),
+        el_state("button", "初星黒酢をもらう", 0.10, 0.60, 0.80, 0.06, "secondary"),
+        el_state("button", "別の選択肢を選ぶ", 0.10, 0.70, 0.80, 0.06, "secondary"),
+        el_state("button", "早送り", 0.82, 0.90, 0.14, 0.05, "secondary"),
+    ];
+    let info_event = inspect_produce_screen(&real_event, &cat, InspectOptions::default());
+    assert_eq!(info_event.kind, ScreenKind::EventChoice, "{info_event:?}");
+
+    // Negative 2: UI selection / picker / overflow prompts (above or below banner) must NOT match `drink_popup`.
+    for (kind, prompt, y) in [
+        ("text", "スキルカードを選択してください", 0.76),
+        ("text", "選択したスキルカードを削除", 0.76),
+        ("text", "保持しておくドリンクを選択", 0.22),
+        ("text", "Pドリンク所持上限", 0.22),
+        ("text", "山札か捨札にあるスキルカードを選択し、手札に", 0.22),
+        ("button", "山札か捨札にあるスキルカードを選択し、手札に", 0.72),
+    ] {
+        let mut blocked = run19_w12_reveal.clone();
+        blocked.push(el(kind, prompt, 0.12, y, 0.74, 0.03));
+        let info_b = inspect_produce_screen(&blocked, &cat, InspectOptions::default());
+        assert!(
+            !info_b.cues.iter().any(|c| c == "drink_popup"),
+            "({kind}, {prompt}, y={y}) unexpectedly matched drink_popup: {info_b:?}"
+        );
+    }
+
+    // Negative 3: danger dialog must stay `Danger`.
+    let mut danger_scene = run19_w12_reveal.clone();
+    danger_scene.push(el("dialog", "ジュエル購入確認", 0.10, 0.25, 0.80, 0.50));
+    let info_danger = inspect_produce_screen(&danger_scene, &cat, InspectOptions::default());
+    assert_eq!(info_danger.kind, ScreenKind::Danger);
+}

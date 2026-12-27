@@ -1,8 +1,8 @@
 //! PyO3 bindings exposing `gk-produce-ui::ocr_norm` and pure `特別指導` OCR-box parsers to Python.
 
 use gk_produce_ui::ocr_norm::{
-    IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, fold_dakuten,
-    fold_jp_ocr, is_aligned_icon_glyph_f64, match_canonical, parse_pct_with_icon,
+    IconGlyphOptions, MatchCanonicalOptions, OcrBox, collapse_double_plus, contains_ui_select_cue,
+    fold_dakuten, fold_jp_ocr, is_aligned_icon_glyph_f64, match_canonical, parse_pct_with_icon,
     strip_icon_glyphs, strip_picker_icon_prefix,
 };
 use gk_produce_ui::training_receipt::{
@@ -81,6 +81,11 @@ pub(crate) fn rust_strip_icon_glyphs(text: &str, strip_p: bool) -> String {
 #[pyfunction]
 pub(crate) fn rust_strip_picker_icon_prefix(text: &str, verb: &str) -> String {
     strip_picker_icon_prefix(text, verb).to_string()
+}
+
+#[pyfunction]
+pub(crate) fn rust_contains_ui_select_cue(text: &str) -> bool {
+    contains_ui_select_cue(text)
 }
 
 #[pyfunction]

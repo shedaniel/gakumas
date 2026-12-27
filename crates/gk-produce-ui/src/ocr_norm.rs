@@ -137,7 +137,7 @@ fn is_non_pictogram_char(c: char) -> bool {
         || ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-/// Canonical Chinese/variant kanji OCR fixes (all 14 entries, matching Python `gk.agent.scene.OCR_FIXES`).
+/// Canonical Chinese/variant kanji OCR fixes (all 15 entries, matching Python `gk.agent.scene.OCR_FIXES`).
 pub(crate) fn fix_ocr_char(c: char) -> char {
     match c {
         '费' => '費',
@@ -154,6 +154,7 @@ pub(crate) fn fix_ocr_char(c: char) -> char {
         '复' => '複',
         '别' => '別',
         '絕' => '絶',
+        '黑' => '黒',
         _ => c,
     }
 }
@@ -306,7 +307,7 @@ fn compose_handakuten(base: char) -> Option<char> {
 /// used across `ocr_norm`, `guard`, and `screen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextNormOptions {
-    /// Apply the canonical 14-char Chinese/variant kanji OCR fix table (`fix_ocr_char`).
+    /// Apply the canonical 15-char Chinese/variant kanji OCR fix table (`fix_ocr_char`).
     pub apply_ocr_fixes: bool,
     /// Convert `夕` adjacent to Katakana (`\u{30A0}..=\u{30FF}`) to `タ` (matching `scene.fix_ocr`).
     pub apply_kata_ta: bool,
@@ -598,6 +599,27 @@ pub fn strip_picker_icon_prefix<'a>(text: &'a str, verb: &'a str) -> &'a str {
         }
     }
     text
+}
+
+/// Returns `true` if `text` contains a UI selection/picker cue (`選択`, `選択する`, `選択中`,
+/// `選択肢`, `選択してください`, `選択した...`, `選択します`, `...選択`) rather than a battle
+/// card-tutor effect clause (`...を選択し、...`, e.g. `山札か捨札にあるスキルカードを選択し、手札に移動`).
+pub fn contains_ui_select_cue(text: &str) -> bool {
+    let clean = normalize_text(text, &TextNormOptions::GUARD_STRIP_SPACES);
+    let mut start = 0;
+    while let Some(pos) = clean[start..].find("選択") {
+        let after = start + pos + "選択".len();
+        let rest = &clean[after..];
+        let is_effect_clause = rest.starts_with('し')
+            && !rest.starts_with("して")
+            && !rest.starts_with("した")
+            && !rest.starts_with("しま");
+        if !is_effect_clause {
+            return true;
+        }
+        start = after;
+    }
+    false
 }
 
 /// Fold Japanese dakuten/handakuten combining marks (e.g. `プ`/`ブ` -> `フ`) while preserving `+`.
@@ -1338,19 +1360,25 @@ mod tests {
 
     #[test]
     fn unified_normalizer_fixes_simplified_betsu_consistently_across_modules() {
-        // Active drift regression test: `'别' => '別'` and `'絕' => '絶'` must apply identically
-        // across `ocr_norm`, `guard`, and `screen`.
+        // Active drift regression test: `'别' => '別'`, `'絕' => '絶'`, and `'黑' => '黒'` must
+        // apply identically across `ocr_norm`, `guard`, and `screen`.
         assert_eq!(fix_ocr_char('别'), '別');
         assert_eq!(fix_ocr_char('絕'), '絶');
+        assert_eq!(fix_ocr_char('黑'), '黒');
         assert_eq!(norm_ocr("特别 指導"), "特別指導");
         assert_eq!(norm_ocr("絕好調1ターン"), "絶好調1ターン");
+        assert_eq!(norm_ocr("初星黑酢"), "初星黒酢");
         assert_eq!(strip_icon_glyphs("℗ 特别指導", true), "特別指導");
         assert_eq!(fold_jp_ocr("特别指導"), "特別指導");
         assert_eq!(fold_jp_ocr("絕好調1ターン"), "絶好調1ターン");
+        assert_eq!(fold_jp_ocr("初星黑酢"), "初星黒酢");
         assert_eq!(crate::guard::norm_guard_text("特别 指導"), "特別指導");
+        assert_eq!(crate::guard::norm_guard_text("初星黑酢"), "初星黒酢");
         assert_eq!(crate::screen::norm_scene_text("特别 指導"), "特別指導");
+        assert_eq!(crate::screen::norm_scene_text("初星黑酢"), "初星黒酢");
         assert_eq!(crate::screen::clean_text("特别指導終了確認"), "特別指導終了確認");
         assert_eq!(crate::screen::clean_text("絕好調1ターン"), "絶好調1ターン");
+        assert_eq!(crate::screen::clean_text("初星黑酢"), "初星黒酢");
 
         // Preset semantic boundaries:
         // 1. KATA_TA applies in guard/clean_text (non-cascading on `ス夕夕`), not in scene/ocr_norm.
@@ -1366,5 +1394,40 @@ mod tests {
             normalize_text("  ４５/４５　￥370 特别 ", &TextNormOptions::NFKC_PRESERVE_SPACES),
             "45/45 ¥370 特别"
         );
+    }
+
+    #[test]
+    fn contains_ui_select_cue_distinguishes_ui_prompts_from_tutor_clauses() {
+        // Tutor effect clauses must NOT trigger UI selection cues.
+        assert!(!contains_ui_select_cue(
+            "山札か捨札にあるスキルカードを選択し、手札に移動"
+        ));
+        assert!(!contains_ui_select_cue(
+            "山札か捨札にあるスキルカードを選択し、手札に"
+        ));
+        assert!(!contains_ui_select_cue(
+            "山札か捨札にあるスキルカードを選択し、保留に移動"
+        ));
+        // Real UI prompts, buttons, and confirmation modals MUST trigger.
+        for prompt in [
+            "選択",
+            "選択する",
+            "選択中",
+            "選択肢",
+            "選択してください",
+            "スキルカードを選択してください",
+            "選択したスキルカードを削除しますか？",
+            "スキルカードを選択しますか？",
+            "保持しておくドリンクを選択",
+            "Pドリンク選択",
+            "スキルカード選択",
+            "行動を選択",
+            "山札か捨札にあるスキルカードを選択し、手札に 保持しておくドリンクを選択",
+        ] {
+            assert!(
+                contains_ui_select_cue(prompt),
+                "expected UI select cue for {prompt:?}"
+            );
+        }
     }
 }

@@ -23,6 +23,11 @@ def strip_picker_icon_prefix(text: str, verb: str) -> str:
     return _rust.load().rust_strip_picker_icon_prefix(text or "", verb or "")
 
 
+def contains_ui_select_cue(text: str) -> bool:
+    """True for UI selection/picker cues (`選択`, `選択してください`, `選択肢`, etc.), false for tutor clauses (`選択し、`)."""
+    return _rust.load().rust_contains_ui_select_cue(text or "")
+
+
 def fold_dakuten(text: str) -> str:
     """Fold Japanese dakuten/handakuten combining marks (e.g. `プ`/`ブ` -> `フ`) while preserving `+`."""
     return _rust.load().rust_fold_dakuten(text or "")

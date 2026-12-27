@@ -2237,9 +2237,9 @@ pub fn inspect_produce_screen(
         && !has_picker_or_battle_chrome
         && !matches_event_delta_re(&joined)
         && !items.iter().any(|e| e.kind == "dialog")
+        && !crate::ocr_norm::contains_ui_select_cue(&joined)
         && ![
             "使う",
-            "選択",
             "選んでください",
             "決定",
             "キャンセル",
@@ -2302,7 +2302,12 @@ pub fn inspect_produce_screen(
                         false
                     }
                 });
-            if !has_other_primary && tiles_ok && choices_are_only_banner {
+            let select_only_below_banner = items.iter().all(|e| {
+                !clean_text(&e.text).contains("選択")
+                    || (e.kind == "text" && e.centre()[1] > banner.centre()[1])
+            });
+            if !has_other_primary && tiles_ok && choices_are_only_banner && select_only_below_banner
+            {
                 popup_hits.push("drink_popup".to_string());
             }
         }

@@ -7543,7 +7543,7 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
     if v.dialog:
         return None
     _disallowed = (
-        "使う", "選択", "選んでください", "決定", "キャンセル", "受け取",
+        "使う", "選んでください", "決定", "キャンセル", "受け取",
         "捨てる", "再抽選", "獲得Pポ", "保持しておく", "残す", "Pドリンク所持上限",
     )
     if allow_dim_consult:
@@ -7552,6 +7552,7 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
             return None
         if any(
             any(word in _clean(e.text) for word in _disallowed)
+            or ocr_norm.contains_ui_select_cue(e.text)
             or (
                 "交換" in _clean(e.text)
                 and "交換済" not in _clean(e.text)
@@ -7567,6 +7568,7 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
             return None
     elif any(
         any(word in _clean(e.text) for word in (*_disallowed, "交換"))
+        or ocr_norm.contains_ui_select_cue(e.text)
         for e in v.elements
     ):
         return None
@@ -7595,6 +7597,11 @@ def _standalone_drink_reveal(v: View, *, allow_dim_consult: bool = False) -> tup
     if len(titles) != 1:
         return None
     title, name = titles[0]
+    if any(
+        "選択" in _clean(e.text) and (e.kind != "text" or e.centre[1] <= title.centre[1])
+        for e in v.elements
+    ):
+        return None
     effect = rulelang.drink_db()[name].get("source_text", [])
     if not effect or any(e != title and e.state == "primary" for e in v.all("button")):
         return None
