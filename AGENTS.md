@@ -6,6 +6,11 @@ An ML agent that plays 学マス (Gakuen Idolmaster, DMM PC version) on this hea
 
 The main agent (the one talking to the human) must not do anything other than trivial jobs — it must orchestrate, delegate non-trivial implementation, investigation, and supervision to subagents or delegated tasks, integrate verified results, and push every few coherent commits once verified. Subagents and delegated tasks must not push.
 
+## Code quality and Critic reviews
+
+- **Fast live-ops loop:** During an active live produce run, prioritize diagnosis → fix → fast saved-frame replay → resume the live run immediately, then run the full test suite and independent Critic review in parallel before pushing to `origin/main`.
+- **No tech debt in Critic reviews:** Every Critic review must explicitly check and fail commits that introduce tech debt — including band-aid / symptom-specific workarounds instead of fixing the root cause, DRY violations (copy-pasted OCR normalization, guard logic, or parsing that should reuse or extract a shared helper across modules or Rust/Python), dead code or stray unrelated edits, weakened fail-closed guards, or hardcoded coordinates/names.
+
 ## Document everything
 
 The docs must let a new agent rebuild and run this whole setup from them alone, without reading code. Treat docs as part of every change:
