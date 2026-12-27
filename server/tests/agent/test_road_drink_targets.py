@@ -1172,3 +1172,103 @@ def test_pile_picker_icon_preview_base_match_and_already_selected_initial_modal(
     battle_spec = {"kind": "lesson", "turn_type": "vi", "turns": 8}
     assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5)) is True
     assert taps == ["移動"]
+
+
+def test_resume_lesson_precheck_selected_pile_picker_and_rejects_non_lesson_screens(tmp_path):
+    from gk.agent import produce
+    from test_produce import FakeProduceRun
+
+    # Exact live W16c selected `ひと呼吸+` inside `手札へ移動`: card preview contains `集中+5` /
+    # `好調4ターン` / `レッスン中1回`, which previously tripped Rust `event_choice` classification
+    # and caused `produce_play(resume_lesson=...)` to abort with `cannot resume a lesson without a live lesson HUD`.
+    selected_w16c = _live_move_to_hand_view(
+        3010.0,
+        confirm_state="primary",
+        preview_card=None,
+        preview_thumb=False,
+        placeholder=False,
+    )
+    selected_w16c = View(
+        [
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+            El("icon", (0.2648, 0.0229, 0.1981, 0.0875), "ひと呼吸+"),
+            El("button", (0.8778, 0.0833, 0.0741, 0.0385), "7", state="dim"),
+            El("text", (0.6648, 0.026, 0.2963, 0.0312), "スルカード確認"),
+            El("text", (0.3352, 0.1167, 0.2593, 0.0312), "好調4ターン"),
+            El("text", (0.3889, 0.1469, 0.1315, 0.0292), "集中+5"),
+            El("text", (0.2685, 0.1781, 0.2278, 0.025), "レッスン中1回"),
+            El("tile", (0.05, 0.0854, 0.2, 0.1125), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+            *[e for e in selected_w16c.elements if e.kind == "tile" or e.text == "移動"],
+        ],
+        3010.0,
+        size=(540, 960),
+    )
+
+    assert battle_targets.is_battle_pile_picker(selected_w16c) is True
+    info = produce.inspect_produce_screen(selected_w16c)
+    assert info.kind == "lesson_or_exam"
+    assert info.cues == ("pile_picker",)
+    assert produce._parse_battle_mode(selected_w16c, produce.ProduceState("test"))[0] is True
+
+    # End-to-end `produce_play` pre-check on `selected_w16c`: must pass the live lesson HUD
+    # gate and proceed to checkpoint validation (`expected the latest stopped lesson...`).
+    r_ok = FakeProduceRun(
+        [selected_w16c],
+        args={
+            "dry_run": "1",
+            "idol": "葛城リーリヤ【Agitato】",
+            "resume_lesson": "20261227-205945-初-legend-葛城リーリヤ_Agitato_",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out_ok = asyncio.run(produce.produce_play(r_ok))
+    assert out_ok == "stopped safely: expected the latest stopped lesson for this idol and plan"
+
+    # Negative fail-closed cases: non-lesson screens must still be rejected by the pre-check.
+    home_view = View([
+        El("button", (0.70, 0.78, 0.26, 0.08), "プロデュース", state="primary"),
+        El("text", (0.05, 0.90, 0.15, 0.04), "ホーム"),
+        El("text", (0.22, 0.90, 0.15, 0.04), "お仕事"),
+        El("text", (0.40, 0.90, 0.15, 0.04), "コンテスト"),
+        El("text", (0.60, 0.90, 0.15, 0.04), "ショップ"),
+        El("text", (0.80, 0.10, 0.15, 0.04), "ミッション"),
+    ], 3020.0, size=(540, 960))
+    weekly_map_view = View([
+        El("text", (0.05, 0.03, 0.25, 0.04), "16週目"),
+        El("button", (0.10, 0.45, 0.35, 0.10), "ビジュアルレッスン", state="primary"),
+        El("button", (0.55, 0.45, 0.35, 0.10), "相談", state="secondary"),
+        El("button", (0.10, 0.60, 0.35, 0.10), "活動支給", state="secondary"),
+        El("button", (0.55, 0.60, 0.35, 0.10), "おでかけ", state="secondary"),
+    ], 3021.0, size=(540, 960))
+    event_choice_view = View([
+        El("text", (0.15, 0.10, 0.70, 0.04), "選択肢"),
+        El("button", (0.10, 0.48, 0.80, 0.09), "集中+5", state="secondary"),
+        El("button", (0.10, 0.60, 0.80, 0.09), "好調4ターン", state="secondary"),
+    ], 3022.0, size=(540, 960))
+    exam_view = View([
+        El("text", (0.05, 0.02, 0.30, 0.04), "最終試験"),
+        El("text", (0.05, 0.07, 0.25, 0.04), "残りターン 12"),
+        El("text", (0.60, 0.07, 0.30, 0.04), "1位まで 45000"),
+        El("button", (0.84, 0.58, 0.12, 0.06), "SKIP", state="secondary"),
+    ], 3023.0, size=(540, 960))
+
+    for label, neg_view in [
+        ("home", home_view),
+        ("weekly_map", weekly_map_view),
+        ("event_choice", event_choice_view),
+        ("exam", exam_view),
+    ]:
+        assert battle_targets.is_battle_pile_picker(neg_view) is False, label
+        r_neg = FakeProduceRun(
+            [neg_view],
+            args={
+                "dry_run": "1",
+                "idol": "葛城リーリヤ【Agitato】",
+                "resume_lesson": "20261227-205945-初-legend-葛城リーリヤ_Agitato_",
+                "max_steps": "1",
+            },
+            data_dir=tmp_path,
+        )
+        out_neg = asyncio.run(produce.produce_play(r_neg))
+        assert out_neg == "stopped safely: cannot resume a lesson without a live lesson HUD", f"{label}: {out_neg}"

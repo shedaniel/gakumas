@@ -1758,7 +1758,7 @@ def inspect_produce_screen(
                 kind = "unknown"
                 cues = ()
                 summary = "unknown"
-    if not danger.dangerous and kind == "unknown":
+    if not danger.dangerous and kind != "lesson_or_exam":
         from gk.agent import battle_targets
 
         if battle_targets.is_battle_pile_picker(v):
