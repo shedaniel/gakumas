@@ -5676,3 +5676,111 @@ def test_w12_kurozu_pdrink_reveal_run19_step386():
     assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
     assert p._standalone_drink_reveal(v_danger) is None
 
+
+def test_w1_senburi_soda_pdrink_reveal_run20_step44():
+    """Exact Live Run #20 W1 `センブリソーダ` P-drink acquisition reveal (step 44):
+    - Long 4th effect line (`以降の5ターンの間、ターン開始後、スキルカードを引く`, 26 folded chars)
+      wrapped across two OCR lines with 4 katakana-only drops (`ー`, `ー`, `キ`, `ー`):
+      `以降の5タンの間、タン開始後、スルカド` + `を引く`.
+    Must match `supply.effect_matches_katakana_drops`, `supply.drink_effects`,
+    `_standalone_drink_reveal`, classify as `popup_reward` (`drink_popup`), plan an allowed
+    `dismiss_popup` tap on `センブリソーダ`, and fail closed on 5+ drops, non-katakana
+    drops/substitutions, digit/kanji mutations, short lines, picker/overflow prompts,
+    non-popup screens, and danger dialogs.
+    """
+    from gk.agent import supply
+    from gk.agent.produce_guard import ProduceGuard
+
+    expected_line4 = "以降の5ターンの間、ターン開始後、スキルカードを引く"
+    observed_line4 = "以降の5タンの間、タン開始後、スルカドを引く"
+
+    # 1. Unit-level checks on `supply.effect_matches_katakana_drops` vs `supply.effect_matches`.
+    assert supply.effect_matches_katakana_drops(
+        observed_line4, expected_line4, min_expected_len=20, max_drops=4, min_similarity=0.85
+    )
+    assert not supply.effect_matches(observed_line4, expected_line4)
+    for bad in (
+        "以降の5タンの間、タン開始後、スルを引く",           # 5 katakana drops (> max_drops=4)
+        "以降の5タンの間、タン開始後、スアルカドを引く",     # substitution, not pure drop
+        "以降の3タンの間、タン開始後、スルカドを引く",       # wrong digit
+        "以降の5タンの間、タン開始後、スルカドを生成",       # wrong kanji
+        "以降の5タンの間、タン開始後、スルカドに引く",       # wrong hiragana
+        "以降の5タンの間タン開始後、スルカドを引く",         # dropped punctuation
+        "以降の5タンの間、タン開始後、Aスルカドを引く",      # extra uppercase ASCII
+    ):
+        assert not supply.effect_matches_katakana_drops(
+            bad, expected_line4, min_expected_len=20, max_drops=4, min_similarity=0.85
+        )
+    # Short (< 20 folded chars) lines must NOT use the katakana-drop allowance (3 drops > edit distance 2).
+    assert not supply.effect_matches_katakana_drops(
+        "パメータ上昇量増加10%(5タ)", "パラメータ上昇量増加10%（5ターン）",
+        min_expected_len=20, max_drops=4, min_similarity=0.85,
+    )
+
+    def _run20_w1_view(
+        ts: float = 1798410055.7284606,
+        *,
+        line4_a: str = "以降の5タンの間、タン開始後、スルカド",
+        line4_b: str = "を引く",
+    ) -> p.View:
+        return p.View(
+            [
+                _el("button", "中間まで 9 週", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "センブリソーダ", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+                _el("text", "45/45", (0.45, 0.0479, 0.15, 0.0323)),
+                _el("text", "110", (0.5111, 0.0823, 0.1, 0.0302)),
+                _el("text", "パラメータ上昇量増加10％(5ターン)", (0.1852, 0.7135, 0.5815, 0.024)),
+                _el("text", "スキルカードを2枚引く", (0.1148, 0.7385, 0.3648, 0.0292)),
+                _el("text", "固定体力消費2", (0.1852, 0.7698, 0.2278, 0.025)),
+                _el("text", line4_a, (0.1185, 0.7979, 0.7556, 0.024)),
+                _el("text", line4_b, (0.1148, 0.824, 0.113, 0.0302)),
+                _el("badge", "", (0.4852, 0.5448, 0.0185, 0.0083)),
+                _el("badge", "", (0.5074, 0.5667, 0.0519, 0.025)),
+            ],
+            ts=ts,
+        )
+
+    guard = ProduceGuard()
+
+    # 2. Positive: exact Run #20 W1 scene classifies as popup_reward (drink_popup) and plans allowed tap.
+    v = _run20_w1_view()
+    info = p.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "popup_reward"
+    assert "drink_popup" in info.cues
+
+    st = p.ProduceState(
+        run_id="20261227-221550-初-legend-葛城リーリヤ_Agitato_",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=1,
+        stamina=45,
+        max_stamina=45,
+        p_points=110,
+    )
+    rep = p.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"drink": "センブリソーダ"}
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "センブリソーダ"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "センブリソーダ"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert st.drinks == ["センブリソーダ"]
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Fail-closed negatives:
+    # 3a. Mutated digit or 5+ katakana drops on line 4 must block `_standalone_drink_reveal`.
+    assert p._standalone_drink_reveal(_run20_w1_view(line4_a="以降の3タンの間、タン開始後、スルカド")) is None
+    assert p._standalone_drink_reveal(_run20_w1_view(line4_a="以降の5タンの間、タン開始後、スル")) is None
+
+    # 3b. Picker/overflow prompts must block `_standalone_drink_reveal`.
+    for prompt in ("受け取る", "選んでください", "Pドリンク所持上限", "交換"):
+        v_ov = p.View([*v.elements, _el("button", prompt, (0.30, 0.85, 0.40, 0.05), "secondary")], ts=v.ts)
+        assert p._standalone_drink_reveal(v_ov) is None
+
+    # 3c. Danger dialog must classify as danger and never match `_standalone_drink_reveal`.
+    v_danger = p.View([*v.elements, _el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50))], ts=v.ts)
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p._standalone_drink_reveal(v_danger) is None
+

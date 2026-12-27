@@ -926,39 +926,15 @@ def strip_inline_stat_icons(text: str) -> str:
     )
 
 
-_KATAKANA_RE = re.compile(r"[\u30a0-\u30ff]")
-
-
 def _preview_effect_matches(observed: str, expected: str) -> bool:
-    """Match a 特別指導 preview effect line, allowing a 3-char katakana-only OCR omission
+    """Match a 特別指導 preview effect line, allowing up to 3 katakana-only OCR omissions
     on long lines (>= 20 folded chars, >= 0.85 similarity) while preserving exact digits,
     signs, `%`, uppercase ASCII, kanji, hiragana, and punctuation."""
-    from gk.agent.scene import fix_ocr
-    from gk.agent.supply import effect_matches
+    from gk.agent.supply import effect_matches_katakana_drops
 
-    if effect_matches(observed, expected):
-        return True
-    obs = norm(fix_ocr(observed))
-    exp = norm(fix_ocr(expected))
-    if not obs or not exp:
-        return False
-    obs_folded = ocr_norm.fold_jp_ocr(obs)
-    exp_folded = ocr_norm.fold_jp_ocr(exp)
-    if len(exp_folded) < 20 or len(exp_folded) - len(obs_folded) != 3:
-        return False
-    if (
-        re.findall(r"[0-9+\-%]", obs) != re.findall(r"[0-9+\-%]", exp)
-        or re.findall(r"[A-Z]", obs) != re.findall(r"[A-Z]", exp)
-        or _KATAKANA_RE.sub("", obs_folded) != _KATAKANA_RE.sub("", exp_folded)
-    ):
-        return False
-    i = 0
-    for ch in exp_folded:
-        if i < len(obs_folded) and obs_folded[i] == ch:
-            i += 1
-    if i != len(obs_folded):
-        return False
-    return ocr_norm.match_canonical(obs, (exp,), min_similarity=0.85) == exp
+    return effect_matches_katakana_drops(
+        observed, expected, min_expected_len=20, max_drops=3, min_similarity=0.85
+    )
 
 
 def is_preview_text_icon(el: El) -> bool:

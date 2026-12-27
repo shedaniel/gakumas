@@ -120,6 +120,43 @@ def effect_matches(observed, expected):
     )
 
 
+_KATAKANA_RE = re.compile(r"[\u30a0-\u30ff]")
+
+
+def effect_matches_katakana_drops(
+    observed: str,
+    expected: str,
+    *,
+    min_expected_len: int = 20,
+    max_drops: int = 3,
+    min_similarity: float = 0.85,
+) -> bool:
+    """Match an effect line via `effect_matches`, or allow bounded katakana-only OCR omissions
+    on long lines while preserving exact digits, signs, `%`, uppercase ASCII, kanji, hiragana,
+    and punctuation."""
+    if effect_matches(observed, expected):
+        return True
+    obs = _clean(observed)
+    exp = _clean(expected)
+    if not obs or not exp:
+        return False
+    obs_folded = ocr_norm.fold_jp_ocr(obs)
+    exp_folded = ocr_norm.fold_jp_ocr(exp)
+    drops = len(exp_folded) - len(obs_folded)
+    if len(exp_folded) < min_expected_len or drops < 1 or drops > max_drops:
+        return False
+    if (
+        re.findall(r"[0-9+\-%]", obs) != re.findall(r"[0-9+\-%]", exp)
+        or re.findall(r"[A-Z]", obs) != re.findall(r"[A-Z]", exp)
+        or _KATAKANA_RE.sub("", obs_folded) != _KATAKANA_RE.sub("", exp_folded)
+    ):
+        return False
+    it = iter(exp_folded)
+    if not all(ch in it for ch in obs_folded):
+        return False
+    return ocr_norm.match_canonical(obs, (exp,), min_similarity=min_similarity) == exp
+
+
 def drink_effects(elements, title, lines):
     raw_below = sorted(
         (e for e in elements if e.centre[1] > title.centre[1]),
@@ -154,9 +191,13 @@ def drink_effects(elements, title, lines):
     for (ay, ah, atext), (by, bh, btext) in zip(row_items, row_items[1:]):
         if abs(by - ay) < 2 * max(ah, bh):
             readings.append(atext + btext)
+
+    def _matches(text: str, line: str) -> bool:
+        return effect_matches_katakana_drops(text, line, min_expected_len=20, max_drops=4, min_similarity=0.85)
+
     return bool(lines) and (
-        all(any(effect_matches(text, line) for text in readings) for line in lines)
-        or (len(lines) > 1 and any(effect_matches(text, "".join(lines)) for text in readings))
+        all(any(_matches(text, line) for text in readings) for line in lines)
+        or (len(lines) > 1 and any(_matches(text, "".join(lines)) for text in readings))
     )
 
 
