@@ -19,6 +19,7 @@ import os
 import queue
 import random
 import re
+import shlex
 import socket
 import struct
 import subprocess
@@ -68,10 +69,13 @@ PACKET_PTS_MASK = (1 << 61) - 1
 
 # scrcpy v5.0.1 ControlMessage.java types
 SC_CONTROL_MSG_TYPE_INJECT_KEYCODE = 0
+SC_CONTROL_MSG_TYPE_INJECT_TEXT = 1
 SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT = 2
 SC_CONTROL_MSG_TYPE_BACK_OR_SCREEN_ON = 4
 SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER = 10
 SC_CONTROL_MSG_TYPE_RESET_VIDEO = 17
+
+MAX_TEXT_LEN = 64
 
 # Android MotionEvent / KeyEvent actions
 ACTION_DOWN = 0
@@ -84,6 +88,7 @@ POINTER_ID_GENERIC_FINGER = -2
 # Control message wire structs (big-endian, matching ControlMessageReader.java)
 _TOUCH_STRUCT = struct.Struct(">BBqiiHHHii")
 _KEYCODE_STRUCT = struct.Struct(">BBiii")
+_TEXT_HDR_STRUCT = struct.Struct(">BI")
 
 # Local Unix frame IPC structs (little-endian)
 FRAME_REQ_STRUCT = struct.Struct("<4i")
@@ -367,6 +372,19 @@ def encode_keycode_event(action: int, keycode: int, repeat: int = 0, meta_state:
         int(repeat),
         int(meta_state),
     )
+
+
+def encode_text_event(text: str) -> bytes:
+    """Encode a scrcpy v5.0.1 TYPE_INJECT_TEXT control message (`>BI` + UTF-8 bytes)."""
+    raw = text.encode("utf-8")
+    return _TEXT_HDR_STRUCT.pack(SC_CONTROL_MSG_TYPE_INJECT_TEXT, len(raw)) + raw
+
+
+def _escape_adb_input_text(text: str) -> str:
+    """Safely format printable ASCII text for `adb shell input text`."""
+    if re.fullmatch(r"[A-Za-z0-9._-]+", text):
+        return text
+    return shlex.quote(text.replace(" ", "%s"))
 
 
 def encode_reset_video() -> bytes:
@@ -1881,5 +1899,17 @@ class AdbInjector:
                 self._send_ctrl(encode_keycode_event(ACTION_UP, code))
             else:
                 self._adb_shell("input", "keyevent", str(code))
+        elif kind == "text":
+            raw_text = ev.get("text")
+            if (
+                not isinstance(raw_text, str)
+                or not raw_text
+                or len(raw_text) > MAX_TEXT_LEN
+                or any(not (0x20 <= ord(ch) <= 0x7E) for ch in raw_text)
+            ):
+                log.warning("invalid adb text input payload %r", raw_text)
+                return
+            if not self._send_ctrl(encode_text_event(raw_text)):
+                self._adb_shell("input", "text", _escape_adb_input_text(raw_text))
         else:
             log.warning("unknown adb input kind %r", kind)

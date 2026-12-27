@@ -68,7 +68,8 @@ export type HostStatus = {
 export type InputEvent =
   | { kind: "down" | "move" | "up" | "tap"; x: number; y: number }
   | { kind: "wheel"; dy: number }
-  | { kind: "key"; key: string };
+  | { kind: "key"; key: string }
+  | { kind: "text"; text: string };
 
 export type ControlAction =
   | { action: "start"; update?: boolean }
@@ -104,6 +105,7 @@ export type BusInput = (
   | { kind: "tap"; x: number; y: number; hold?: number }
   | { kind: "wheel"; dy: number; x?: number; y?: number }
   | { kind: "key"; key: string }
+  | { kind: "text"; text: string }
 ) & { source?: "human" | "action" };
 
 /** Messages the gateway sends on /ws/rpc. */
@@ -132,6 +134,7 @@ const busInput = z
     point.extend({ kind: z.literal("tap"), hold: num.optional() }),
     z.object({ kind: z.literal("wheel"), dy: num, x: num.optional(), y: num.optional() }),
     z.object({ kind: z.literal("key"), key: z.string() }),
+    z.object({ kind: z.literal("text"), text: z.string() }),
   ])
   .and(z.object({ source: z.enum(["human", "action"]).optional() }));
 

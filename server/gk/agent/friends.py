@@ -1,0 +1,509 @@
+"""Guarded automated friend following by 8-character Producer ID (`follow-friends`).
+
+Every tap target is derived strictly from detected OCR/icon elements on the live scene
+(zero hardcoded coordinates), every screen passes `produce_guard.classify_danger(v)`,
+and any missing/ambiguous anchor, OCR mismatch, or unexpected screen fails closed.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import unicodedata
+from typing import TYPE_CHECKING, Callable
+
+from gk.agent import produce_guard
+from gk.agent.scene import El, View, norm
+
+if TYPE_CHECKING:
+    from gk.agent.actions import Run
+
+log = logging.getLogger("gk.friends")
+
+_ID_RE = re.compile(r"^[A-Z0-9]{8}$")
+_ALNUM_STRIP_RE = re.compile(r"[^A-Z0-9]")
+_CONFIRM_PREFIXES = "→>＞✓✔○●・▶▷» "
+
+_PLACEHOLDER_CUES = ("IDを入力", "プロデューサーID", "8桁", "半角英数")
+_OWN_ID_CUES = ("あなたのID", "自分のID", "マイID", "コピー")
+_NOT_FOUND_CUES = ("見つかりません", "該当する", "該当なし")
+_LIMIT_ERROR_CUES = ("フォロー上限", "上限に達し", "これ以上フォロー")
+_FORBIDDEN_MODAL_CUES = ("フォロー解除", "解除", "ブロック", "削除")
+
+_FOLLOW_BUTTON_LABELS = frozenset({"フォロー", "フォローする"})
+_ALREADY_FOLLOWED_LABELS = frozenset({"フォロー中", "相互フォロー"})
+_CONFIRM_BUTTON_LABELS = frozenset({"フォローする", "フォロー", "OK", "はい"})
+_CANCEL_BUTTON_LABELS = frozenset({"キャンセル", "いいえ", "閉じる"})
+
+_CLEAR_BACKSPACES = 10
+_OCR_VERIFY_TIMEOUT = 5.0
+_RESULT_TIMEOUT = 10.0
+
+
+def _failed(msg: str) -> Exception:
+    from gk.agent.actions import Failed
+    return Failed(msg)
+
+
+def parse_friend_ids(raw: str) -> list[str]:
+    """Parse and strictly validate comma/whitespace-separated 8-char alphanumeric Producer IDs."""
+    text = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    if not text:
+        raise _failed("ids is empty; provide one or more 8-character alphanumeric Producer IDs")
+    tokens = [tok.upper() for tok in re.split(r"[\s,、]+", text) if tok]
+    if not tokens:
+        raise _failed("ids is empty; provide one or more 8-character alphanumeric Producer IDs")
+    bad = [tok for tok in tokens if not _ID_RE.fullmatch(tok)]
+    if bad:
+        raise _failed(f"invalid Producer ID(s): {', '.join(bad)} (expected 8-char [A-Z0-9])")
+    seen: set[str] = set()
+    unique: list[str] = []
+    for tok in tokens:
+        if tok not in seen:
+            seen.add(tok)
+            unique.append(tok)
+    return unique
+
+
+def _scene_diag(v: View) -> str:
+    parts = [
+        f"{e.kind}({e.state or '-'}):{e.text!r}@{e.box[0]:.2f},{e.box[1]:.2f}"
+        for e in v.elements[:20]
+    ]
+    suffix = f" (+{len(v.elements) - 20} more)" if len(v.elements) > 20 else ""
+    return f"screen={v.name} elements=[{', '.join(parts)}]{suffix}"
+
+
+def _guard_scene(v: View) -> None:
+    """Fail closed immediately on any danger/billing/jewel/delete/gacha screen."""
+    report = produce_guard.classify_danger(v)
+    if report.dangerous:
+        cats = ",".join(report.categories) or "danger"
+        raise _failed(
+            f"safety guard aborted follow-friends [{cats}]: {report.screen_summary}"
+        )
+
+
+async def _guarded_scene(
+    r: Run,
+    want: Callable[[View], bool],
+    what: str,
+    timeout: float = 12.0,
+) -> View:
+    """Wait for `want(v)` while waking immediately to abort if a dangerous screen appears."""
+    v = await r.scene(
+        lambda s: produce_guard.classify_danger(s).dangerous or want(s),
+        what,
+        timeout=timeout,
+    )
+    _guard_scene(v)
+    return v
+
+
+def _find_menu_icon(v: View) -> El | None:
+    return v.find("menu", ("icon",))
+
+
+def _find_friend_menu_item(v: View) -> El | None:
+    cands = [
+        e for e in v.elements
+        if e.kind in ("button", "icon", "text")
+        and e.state != "dim"
+        and e.box[1] >= 0.07
+        and norm(e.text) == "フレンド"
+    ]
+    if len(cands) == 1:
+        return cands[0]
+    btns = [e for e in cands if e.kind in ("button", "icon")]
+    return btns[0] if len(btns) == 1 else None
+
+
+def _find_id_search_tab(v: View) -> El | None:
+    cands = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and e.state != "dim"
+        and norm(e.text).upper() == "ID検索"
+    ]
+    if len(cands) == 1:
+        return cands[0]
+    btns = [e for e in cands if e.kind == "button"]
+    return btns[0] if len(btns) == 1 else None
+
+
+def _find_search_button(v: View, *, allow_dim: bool = False) -> El | None:
+    cands = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and norm(e.text) == "検索"
+        and (allow_dim or e.state != "dim")
+    ]
+    btns = [e for e in cands if e.kind == "button"]
+    pool = btns or cands
+    if len(pool) == 1:
+        return pool[0]
+    primaries = [e for e in pool if e.state == "primary"]
+    return primaries[0] if len(primaries) == 1 else None
+
+
+def _find_clear_button(v: View, input_el: El) -> El | None:
+    named = [
+        e for e in v.elements
+        if e.kind in ("button", "icon", "text")
+        and e.state != "dim"
+        and norm(e.text) == "クリア"
+    ]
+    if len(named) == 1:
+        return named[0]
+    if len(named) > 1:
+        return None
+    row_x = [
+        e for e in v.elements
+        if e.kind in ("button", "icon")
+        and e.state != "dim"
+        and norm(e.text) in ("×", "✕", "X", "x")
+        and abs(e.cy - input_el.cy) <= max(0.04, input_el.h * 1.2)
+        and e.cx >= input_el.x0
+    ]
+    return row_x[0] if len(row_x) == 1 else None
+
+
+def _is_own_id_element(v: View, el: El) -> bool:
+    t = norm(el.text)
+    if any(cue in t for cue in _OWN_ID_CUES):
+        return True
+    for other in v.elements:
+        if other is el:
+            continue
+        ot = norm(other.text)
+        if any(cue in ot for cue in _OWN_ID_CUES) and el.near(other, 0.14):
+            return True
+    return False
+
+
+def _find_id_input_target(v: View) -> tuple[El | None, bool]:
+    """Locate the ID input field dynamically from OCR elements.
+
+    Returns `(element, has_existing_text)` or `(None, False)` when missing or ambiguous.
+    """
+    placeholders = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and any(cue in norm(e.text) for cue in _PLACEHOLDER_CUES)
+        and not any(bad in norm(e.text) for bad in (*_OWN_ID_CUES, "検索", *_NOT_FOUND_CUES))
+    ]
+    if len(placeholders) == 1:
+        return placeholders[0], False
+    if len(placeholders) > 1:
+        return None, False
+
+    search_btn = _find_search_button(v, allow_dim=True)
+    existing_ids = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and _ID_RE.fullmatch(norm(e.text).upper())
+        and not _is_own_id_element(v, e)
+        and (search_btn is None or e.cy <= search_btn.y1 + 0.08)
+    ]
+    if len(existing_ids) == 1:
+        return existing_ids[0], True
+    if len(existing_ids) > 1:
+        return None, False
+
+    if search_btn is not None:
+        id_hdr = _find_id_search_tab(v)
+        clear_cands = [
+            e for e in v.elements
+            if e.kind in ("button", "text") and norm(e.text) == "クリア"
+        ]
+        clear_btn = clear_cands[0] if len(clear_cands) == 1 else None
+        action_words = {"検索", "クリア", "閉じる", "キャンセル", "ID検索", "フレンド"}
+        anchored = [
+            e for e in v.elements
+            if e.kind == "button"
+            and e is not search_btn
+            and e is not clear_btn
+            and e is not id_hdr
+            and norm(e.text) not in action_words
+            and not _is_own_id_element(v, e)
+            and (
+                (id_hdr is not None and id_hdr.y1 <= e.cy <= search_btn.y0 + 0.02)
+                or (
+                    clear_btn is not None
+                    and abs(e.cy - clear_btn.cy) <= max(0.05, clear_btn.h * 1.5)
+                    and e.x1 <= max(clear_btn.x0, search_btn.x0) + 0.02
+                )
+            )
+        ]
+        if len(anchored) == 1:
+            has_text = bool(_ALNUM_STRIP_RE.sub("", norm(anchored[0].text).upper()))
+            return anchored[0], has_text
+
+    return None, False
+
+
+def _on_id_search_screen(v: View) -> bool:
+    if v.dialog is not None:
+        return False
+    if _find_search_button(v, allow_dim=True) is None:
+        return False
+    inp, _ = _find_id_input_target(v)
+    return inp is not None
+
+
+def _ocr_has_friend_id(v: View, friend_id: str) -> bool:
+    target = friend_id.upper()
+    for e in v.elements:
+        if e.kind not in ("text", "button"):
+            continue
+        if _is_own_id_element(v, e):
+            continue
+        cleaned = _ALNUM_STRIP_RE.sub("", norm(e.text).upper())
+        if cleaned == target:
+            return True
+    return False
+
+
+def _in_search_header(e: El, id_tab: El | None, search_btn: El | None) -> bool:
+    if id_tab is not None and abs(e.cy - id_tab.cy) <= max(0.04, id_tab.h * 1.2):
+        return True
+    if search_btn is not None and e.cy <= search_btn.y1:
+        return True
+    return False
+
+
+def _classify_search_result(v: View) -> tuple[str, El | None]:
+    joined = " ".join(norm(e.text) for e in v.elements if e.text)
+    if any(cue in joined for cue in _LIMIT_ERROR_CUES):
+        return "limit_error", None
+    if any(cue in joined for cue in _NOT_FOUND_CUES):
+        return "not_found", None
+
+    id_tab = _find_id_search_tab(v)
+    search_btn = _find_search_button(v, allow_dim=True)
+
+    already = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and norm(e.text) in _ALREADY_FOLLOWED_LABELS
+        and not _in_search_header(e, id_tab, search_btn)
+    ]
+    if already:
+        return "already_followed", already[0]
+
+    follow_cands = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and e.state != "dim"
+        and norm(e.text) in _FOLLOW_BUTTON_LABELS
+        and not _in_search_header(e, id_tab, search_btn)
+    ]
+    follow_btns = [e for e in follow_cands if e.kind == "button"]
+    pool = follow_btns or follow_cands
+    if len(pool) == 1:
+        return "followable", pool[0]
+    if len(pool) > 1:
+        return "ambiguous", None
+
+    return "pending", None
+
+
+def _is_follow_confirm_modal(v: View) -> bool:
+    joined = " ".join(norm(e.text) for e in v.elements if e.text)
+    if any(bad in joined for bad in _FORBIDDEN_MODAL_CUES):
+        return False
+    if v.dialog is not None:
+        title = norm(v.dialog.text)
+        return "フォロー" in title and "確認" in title
+    has_header = any(
+        e.kind in ("text", "button") and "フォロー確認" in norm(e.text)
+        for e in v.elements
+    )
+    return has_header and _find_follow_confirm_button(v) is not None
+
+
+def _find_follow_confirm_button(v: View) -> El | None:
+    buttons = v.dialog_buttons() if v.dialog is not None else v.all("button")
+    cands: list[El] = []
+    for b in buttons:
+        if b.state == "dim":
+            continue
+        lbl = norm(b.text).lstrip(_CONFIRM_PREFIXES)
+        if any(bad in lbl for bad in (*_CANCEL_BUTTON_LABELS, *_FORBIDDEN_MODAL_CUES)):
+            continue
+        if lbl in _CONFIRM_BUTTON_LABELS or lbl.upper() == "OK":
+            cands.append(b)
+    if len(cands) == 1:
+        return cands[0]
+    primaries = [b for b in cands if b.state == "primary"]
+    return primaries[0] if len(primaries) == 1 else None
+
+
+def _is_follow_done(v: View) -> bool:
+    for e in v.elements:
+        t = norm(e.text)
+        if t in _ALREADY_FOLLOWED_LABELS or "フォロー完了" in t or "フォローしました" in t:
+            return True
+    return False
+
+
+async def _close_safe_dialog(r: Run, v: View, why: str) -> bool:
+    _guard_scene(v)
+    buttons = v.dialog_buttons() if v.dialog is not None else v.all("button")
+    active = [b for b in buttons if b.state != "dim"]
+    close_btns = [b for b in active if norm(b.text).lstrip(_CONFIRM_PREFIXES + "×✕Xx") == "閉じる"]
+    if len(close_btns) == 1:
+        await r.tap(close_btns[0], why)
+        return True
+    has_cancel = any(norm(b.text) in ("キャンセル", "いいえ") for b in active)
+    if not has_cancel:
+        ok_btns = [b for b in active if norm(b.text).lstrip(_CONFIRM_PREFIXES).upper() == "OK"]
+        if len(ok_btns) == 1:
+            await r.tap(ok_btns[0], why)
+            return True
+    if v.dialog is not None:
+        raise _failed(f"cannot safely close dialog ({why}); {_scene_diag(v)}")
+    return False
+
+
+async def follow_friends(r: Run) -> str:
+    """Guarded procedure to follow one or more friends by 8-char Producer ID."""
+    ids = parse_friend_ids(r.args.get("ids", ""))
+
+    v = await r.home()
+    _guard_scene(v)
+    menu_el = _find_menu_icon(v)
+    if menu_el is None:
+        raise _failed(f"menu icon not found on home; {_scene_diag(v)}")
+    await r.tap(menu_el, "open menu")
+
+    v = await _guarded_scene(
+        r,
+        lambda s: _find_friend_menu_item(s) is not None,
+        "メニューの「フレンド」",
+    )
+    friend_el = _find_friend_menu_item(v)
+    if friend_el is None:
+        raise _failed(f"フレンド menu item missing or ambiguous; {_scene_diag(v)}")
+    await r.tap(friend_el, "open フレンド")
+
+    v = await _guarded_scene(
+        r,
+        lambda s: _on_id_search_screen(s) or _find_id_search_tab(s) is not None,
+        "フレンド画面",
+    )
+    if not _on_id_search_screen(v):
+        tab_el = _find_id_search_tab(v)
+        if tab_el is None:
+            raise _failed(f"ID検索 tab missing or ambiguous on フレンド screen; {_scene_diag(v)}")
+        await r.tap(tab_el, "open ID検索")
+        v = await _guarded_scene(r, _on_id_search_screen, "ID検索画面")
+
+    followed: list[str] = []
+    already_followed: list[str] = []
+    not_found: list[str] = []
+
+    for idx, friend_id in enumerate(ids):
+        if idx > 0:
+            v = await _guarded_scene(r, _on_id_search_screen, f"ID検索画面 (next: {friend_id})")
+
+        input_el, has_existing = _find_id_input_target(v)
+        if input_el is None:
+            raise _failed(f"ID input field missing or ambiguous for {friend_id}; {_scene_diag(v)}")
+
+        clear_btn = _find_clear_button(v, input_el) if has_existing else None
+        if clear_btn is not None:
+            await r.tap(clear_btn, f"clear previous ID before {friend_id}")
+            v = await _guarded_scene(r, _on_id_search_screen, f"cleared ID input for {friend_id}")
+            input_el, has_existing = _find_id_input_target(v)
+            if input_el is None:
+                raise _failed(f"ID input field missing after clear for {friend_id}; {_scene_diag(v)}")
+
+        await r.tap(input_el, f"focus ID input for {friend_id}")
+        if has_existing:
+            for _ in range(_CLEAR_BACKSPACES):
+                await r.key("BackSpace", f"clear previous ID before {friend_id}")
+
+        await r.type_text(friend_id, f"enter friend ID {friend_id}")
+
+        v = await _guarded_scene(
+            r,
+            lambda s, fid=friend_id: _ocr_has_friend_id(s, fid),
+            f"OCR corroboration of {friend_id}",
+            timeout=_OCR_VERIFY_TIMEOUT,
+        )
+        if not _ocr_has_friend_id(v, friend_id):
+            raise _failed(f"entered ID {friend_id} not corroborated by OCR; {_scene_diag(v)}")
+
+        search_btn = _find_search_button(v, allow_dim=False)
+        if search_btn is None:
+            raise _failed(f"non-dim 検索 button missing or ambiguous for {friend_id}; {_scene_diag(v)}")
+        await r.tap(search_btn, f"search friend ID {friend_id}")
+
+        v = await _guarded_scene(
+            r,
+            lambda s: _classify_search_result(s)[0] != "pending",
+            f"search result for {friend_id}",
+            timeout=_RESULT_TIMEOUT,
+        )
+        outcome, target = _classify_search_result(v)
+        if outcome == "already_followed":
+            already_followed.append(friend_id)
+            await r.step(f"{friend_id}: already followed")
+            if v.dialog is not None:
+                await _close_safe_dialog(r, v, f"close result dialog for {friend_id}")
+            continue
+        if outcome == "not_found":
+            await _close_safe_dialog(r, v, f"close not-found dialog for {friend_id}")
+            not_found.append(friend_id)
+            await r.step(f"{friend_id}: not found")
+            continue
+        if outcome == "followable" and target is not None:
+            await r.tap(target, f"follow {friend_id}")
+            v = await _guarded_scene(
+                r,
+                lambda s: (
+                    _is_follow_confirm_modal(s)
+                    or _is_follow_done(s)
+                    or _classify_search_result(s)[0] == "limit_error"
+                ),
+                f"follow confirmation or completion for {friend_id}",
+                timeout=_RESULT_TIMEOUT,
+            )
+            if _classify_search_result(v)[0] == "limit_error":
+                raise _failed(f"friend follow limit reached for {friend_id}; {_scene_diag(v)}")
+            if _is_follow_confirm_modal(v):
+                confirm_btn = _find_follow_confirm_button(v)
+                if confirm_btn is None:
+                    raise _failed(f"confirm button missing on フォロー確認 for {friend_id}; {_scene_diag(v)}")
+                await r.tap(confirm_btn, f"confirm follow {friend_id}")
+                v = await _guarded_scene(
+                    r,
+                    lambda s: _is_follow_done(s) or _classify_search_result(s)[0] == "limit_error",
+                    f"follow completion for {friend_id}",
+                    timeout=_RESULT_TIMEOUT,
+                )
+                if _classify_search_result(v)[0] == "limit_error":
+                    raise _failed(f"friend follow limit reached for {friend_id}; {_scene_diag(v)}")
+            if not _is_follow_done(v):
+                raise _failed(f"follow completion not confirmed for {friend_id}; {_scene_diag(v)}")
+            if v.dialog is not None or any("フォロー完了" in norm(e.text) for e in v.elements):
+                await _close_safe_dialog(r, v, f"close follow-complete dialog for {friend_id}")
+            followed.append(friend_id)
+            await r.step(f"{friend_id}: followed")
+            continue
+
+        raise _failed(f"unexpected search result ({outcome}) for {friend_id}; {_scene_diag(v)}")
+
+    await r.home()
+    return f"followed={followed}, already={already_followed}, not_found={not_found}"
+
+
+def procedures(Procedure, Param) -> list:
+    return [
+        Procedure(
+            "follow-friends",
+            "Follow friends by ID",
+            follow_friends,
+            (Param("ids", "Producer IDs (8-char, comma/space separated)", ""),),
+        ),
+    ]

@@ -397,6 +397,10 @@ def test_encode_touch_and_keycode_wire_format():
     assert len(kpkt) == 14
     assert struct.unpack(">BBiii", kpkt) == (0, 0, 4, 0, 0)
 
+    tpkt = adb.encode_text_event("ABCD1234")
+    assert struct.unpack(">BI", tpkt[:5]) == (adb.SC_CONTROL_MSG_TYPE_INJECT_TEXT, 8)
+    assert tpkt[5:] == b"ABCD1234"
+
 
 def test_wheel_drag_strokes_direction_clamping_and_splitting():
     # Positive dy scrolls content up -> finger drags UP (y decreases)
@@ -468,14 +472,39 @@ def test_adb_injector_control_socket_wheel_and_fallback(tmp_path: Path, monkeypa
     assert struct.unpack(">BBiii", kraw[:14]) == (0, adb.ACTION_DOWN, 4, 0, 0)
     assert struct.unpack(">BBiii", kraw[14:]) == (0, adb.ACTION_UP, 4, 0, 0)
 
-    # 4. Control socket disconnected -> falls back to `adb shell input tap`
+    # 3b. Text -> TYPE_INJECT_TEXT (1) + length + UTF-8 bytes
+    inj.handle(reg, {"kind": "text", "text": "AB12CD34"})
+    traw = s_server.recv(13)
+    assert struct.unpack(">BI", traw[:5]) == (1, 8)
+    assert traw[5:] == b"AB12CD34"
+
+    # Invalid / non-ASCII text is ignored without writing to socket
+    inj.handle(reg, {"kind": "text", "text": "日本語"})
+    inj.handle(reg, {"kind": "text", "text": ""})
+    inj.handle(reg, {"kind": "text", "text": "A" * 65})
+
+    # 4. Control socket disconnected -> falls back to `adb shell input tap` & `adb shell input text`
     cap._control_sock = None
     s_client.close()
     s_server.close()
     adb_calls: list[tuple[str | None, tuple[str, ...]]] = []
     monkeypatch.setattr(adb, "_run_adb_sync", lambda ser, *a, **_kw: (adb_calls.append((ser, a)) or (0, b"", b"")))
     inj.handle(reg, {"kind": "tap", "x": 0.5, "y": 0.5})
-    assert adb_calls == [("TEST123", ("shell", "input", "tap", "270", "480"))]
+    inj.handle(reg, {"kind": "text", "text": "AB12CD34"})
+    inj.handle(reg, {"kind": "text", "text": "hi;rm"})
+    inj.handle(reg, {"kind": "text", "text": "hello world"})
+    inj.handle(reg, {"kind": "text", "text": "a'b"})
+    inj.handle(reg, {"kind": "text", "text": "$(id)"})
+    inj.handle(reg, {"kind": "text", "text": "`id`"})
+    assert adb_calls == [
+        ("TEST123", ("shell", "input", "tap", "270", "480")),
+        ("TEST123", ("shell", "input", "text", "AB12CD34")),
+        ("TEST123", ("shell", "input", "text", "'hi;rm'")),
+        ("TEST123", ("shell", "input", "text", "hello%sworld")),
+        ("TEST123", ("shell", "input", "text", "'a'\"'\"'b'")),
+        ("TEST123", ("shell", "input", "text", "'$(id)'")),
+        ("TEST123", ("shell", "input", "text", "'`id`'")),
+    ]
 
 
 def test_adb_injector_horizontal_swipe_under_wm_size_override(tmp_path: Path):

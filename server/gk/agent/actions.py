@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import contest, day_reset, inventory, memories, produce, produce_guard, road, zukan
+from gk.agent import contest, day_reset, friends, inventory, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.produce_evidence import Recorder, mode as evidence_mode
 from gk.agent.reader import Reader
@@ -687,6 +687,22 @@ class Run:
         delivered = await self.service.send(envelope("input", ev))
         self._sent("tap", delivered, el)
 
+    async def key(self, key: str, why: str) -> None:
+        await self.step(f"key 「{key}」 · {why}", "tap")
+        pre = await self._try_local_frame()
+        self._pre_tap_thumb = _frame_thumb(pre) if pre is not None else None
+        self.tapped_at = time.time()
+        delivered = await self.service.send(envelope("input", {"kind": "key", "key": str(key), "source": "action"}))
+        self._sent("key", delivered)
+
+    async def type_text(self, text: str, why: str) -> None:
+        await self.step(f"type 「{text}」 · {why}", "tap")
+        pre = await self._try_local_frame()
+        self._pre_tap_thumb = _frame_thumb(pre) if pre is not None else None
+        self.tapped_at = time.time()
+        delivered = await self.service.send(envelope("input", {"kind": "text", "text": str(text), "source": "action"}))
+        self._sent("text", delivered)
+
     def _sent(self, kind, delivered, el=None):
         if recorder := getattr(self, "produce_evidence", None):
             if delivered is True:
@@ -1288,6 +1304,7 @@ PROCEDURES = [
     *memories.procedures(Procedure, Param),
     *produce.procedures(Procedure, Param),
     *inventory.procedures(Procedure, Param),
+    *friends.procedures(Procedure, Param),
 ]
 
 

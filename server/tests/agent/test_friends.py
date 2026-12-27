@@ -1,0 +1,391 @@
+"""Unit tests for guarded `follow-friends` procedure and `Run.key` / `Run.type_text`."""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from gk.agent import actions as act
+from gk.agent import friends
+from gk.agent.scene import El, View
+from gk.config import Config
+
+
+def _view(*els: El, ts: float = 100.0) -> View:
+    return View(list(els), ts=ts)
+
+
+def _home_view() -> View:
+    return _view(
+        El("button", (0.70, 0.80, 0.25, 0.08), "プロデュース", "primary"),
+        El("button", (0.05, 0.30, 0.15, 0.05), "ミッション", "secondary"),
+        El("button", (0.05, 0.38, 0.15, 0.05), "プレゼント", "secondary"),
+        El("icon", (0.90, 0.03, 0.07, 0.04), "menu"),
+    )
+
+
+def _menu_view() -> View:
+    return _view(
+        El("text", (0.40, 0.04, 0.20, 0.03), "メニュー"),
+        El("button", (0.10, 0.25, 0.35, 0.06), "フレンド", "secondary"),
+        El("button", (0.55, 0.25, 0.35, 0.06), "プロフィール", "secondary"),
+    )
+
+
+def _friend_list_view() -> View:
+    return _view(
+        El("text", (0.05, 0.02, 0.25, 0.04), "フレンド"),
+        El("button", (0.10, 0.12, 0.22, 0.05), "フォロー", "secondary"),
+        El("button", (0.62, 0.12, 0.28, 0.05), "ID検索", "secondary"),
+    )
+
+
+def _id_search_view(placeholder: str = "プロデューサーIDを入力", *, existing_id: str | None = None,
+                    has_clear: bool = False, search_state: str = "primary") -> View:
+    els = [
+        El("text", (0.05, 0.02, 0.25, 0.04), "フレンド"),
+        El("button", (0.62, 0.12, 0.28, 0.05), "ID検索", "primary"),
+        El("button", (0.10, 0.25, 0.55, 0.06), existing_id or placeholder, "secondary"),
+        El("button", (0.70, 0.25, 0.20, 0.06), "検索", search_state),
+    ]
+    if has_clear:
+        els.append(El("button", (0.56, 0.25, 0.10, 0.06), "クリア", "secondary"))
+    return _view(*els)
+
+
+class ScriptedRun:
+    """Minimal deterministic Run double that replays queued scenes and records inputs."""
+
+    def __init__(self, args: dict[str, str], scenes: list[View], *, home_view: View | None = None) -> None:
+        self.args = args
+        self._scenes = list(scenes)
+        self._home_view = home_view if home_view is not None else _home_view()
+        self.home_calls = 0
+        self.events: list[tuple[str, str]] = []
+        self.steps: list[str] = []
+
+    async def home(self) -> View:
+        self.home_calls += 1
+        return self._home_view
+
+    async def scene(self, want=lambda v: True, what: str = "screen", timeout: float = 12.0) -> View:
+        del timeout
+        while self._scenes:
+            v = self._scenes.pop(0)
+            if want(v):
+                return v
+        raise act.Failed(f"scripted scenes exhausted waiting for {what}")
+
+    async def tap(self, el: El, why: str, point=None, *, hold=None) -> None:
+        del point, hold
+        self.events.append(("tap", el.text))
+        self.steps.append(f"tap:{el.text}:{why}")
+
+    async def key(self, key: str, why: str) -> None:
+        self.events.append(("key", key))
+        self.steps.append(f"key:{key}:{why}")
+
+    async def type_text(self, text: str, why: str) -> None:
+        self.events.append(("text", text))
+        self.steps.append(f"text:{text}:{why}")
+
+    async def step(self, text: str, kind: str = "info") -> None:
+        del kind
+        self.steps.append(text)
+
+
+# ---------------------------------------------------------------------------
+# Input validation & Run.key / Run.type_text / registration
+# ---------------------------------------------------------------------------
+
+def test_parse_friend_ids_valid_and_dedup():
+    assert friends.parse_friend_ids("ab12cd34") == ["AB12CD34"]
+    assert friends.parse_friend_ids("ab12cd34, ZX98YQ76  ab12cd34\n0000AAAA") == [
+        "AB12CD34",
+        "ZX98YQ76",
+        "0000AAAA",
+    ]
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "SHORT12", "TOOLONG12", "ABCD123!", "あいうえおかきく", "AB12CD34, BAD!"])
+def test_parse_friend_ids_rejects_malformed(raw: str):
+    with pytest.raises(act.Failed):
+        friends.parse_friend_ids(raw)
+
+
+def test_malformed_ids_reject_before_any_tap():
+    run = ScriptedRun({"ids": "NOTVALID!"}, [])
+    with pytest.raises(act.Failed, match="invalid Producer ID"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.home_calls == 0
+    assert run.events == []
+
+
+def test_follow_friends_registered_in_procedures():
+    proc = next((p for p in act.PROCEDURES if p.id == "follow-friends"), None)
+    assert proc is not None
+    assert [p.name for p in proc.params] == ["ids"]
+
+
+def test_run_key_and_type_text_send_envelopes(tmp_path: Path):
+    class DummyWS:
+        def __init__(self) -> None:
+            self.sent: list[dict] = []
+
+        async def send(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+    async def _go():
+        cfg = Config(root=tmp_path, data=tmp_path / "data")
+        svc = act.Actions(cfg)
+        ws = DummyWS()
+        svc.ws = ws  # type: ignore[assignment]
+        svc.game = {"state": "running", "pid": 1}
+        proc = next(p for p in act.PROCEDURES if p.id == "follow-friends")
+        r = act.Run(svc, proc, {"ids": "AB12CD34"})
+
+        t0 = r.tapped_at
+        await r.key("BackSpace", "clear")
+        t1 = r.tapped_at
+        await r.type_text("AB12CD34", "enter ID")
+        t2 = r.tapped_at
+
+        assert t1 >= t0 and t2 >= t1
+        inputs_sent = [m["payload"] for m in ws.sent if m.get("topic") == "input"]
+        assert inputs_sent == [
+            {"kind": "key", "key": "BackSpace", "source": "action"},
+            {"kind": "text", "text": "AB12CD34", "source": "action"},
+        ]
+
+    asyncio.run(_go())
+
+
+# ---------------------------------------------------------------------------
+# End-to-end scripted flows
+# ---------------------------------------------------------------------------
+
+def test_follow_friends_direct_follow_without_confirm_modal():
+    fid = "AB12CD34"
+    scenes = [
+        _menu_view(),
+        _friend_list_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=fid),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー", "primary"),
+        ),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim"),
+        ),
+    ]
+    run = ScriptedRun({"ids": fid.lower()}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{fid}'], already=[], not_found=[]"
+    assert run.home_calls == 2
+    assert run.events == [
+        ("tap", "menu"),
+        ("tap", "フレンド"),
+        ("tap", "ID検索"),
+        ("tap", "プロデューサーIDを入力"),
+        ("text", fid),
+        ("tap", "検索"),
+        ("tap", "フォロー"),
+    ]
+
+
+def test_follow_friends_with_confirm_modal_and_complete_dialog():
+    fid = "ZX98YQ76"
+    scenes = [
+        _menu_view(),
+        _id_search_view(),  # already on ID検索 tab
+        _id_search_view(existing_id=fid),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "プロデューサーA"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォローする", "primary"),
+        ),
+        _view(
+            El("dialog", (0.08, 0.30, 0.84, 0.35), "フォロー確認"),
+            El("button", (0.15, 0.56, 0.30, 0.06), "キャンセル", "secondary"),
+            El("button", (0.55, 0.56, 0.30, 0.06), "フォローする", "primary"),
+        ),
+        _view(
+            El("dialog", (0.08, 0.32, 0.84, 0.28), "フォロー完了"),
+            El("button", (0.35, 0.52, 0.30, 0.06), "閉じる", "primary"),
+        ),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{fid}'], already=[], not_found=[]"
+    assert ("tap", "フォローする") in run.events
+    assert ("tap", "閉じる") in run.events
+
+
+def test_follow_friends_already_followed_and_not_found_with_clear():
+    id1, id2 = "1111AAAA", "2222BBBB"
+    scenes = [
+        _menu_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=id1),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "既フレンドP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "相互フォロー", "secondary"),
+        ),
+        # Next ID: previous ID still in box with クリア button
+        _id_search_view(existing_id=id1, has_clear=True),
+        _id_search_view(has_clear=True),
+        _id_search_view(existing_id=id2, has_clear=True),
+        _view(
+            El("dialog", (0.08, 0.32, 0.84, 0.28), "エラー"),
+            El("text", (0.15, 0.42, 0.70, 0.04), "該当するプロデューサーが見つかりません"),
+            El("button", (0.35, 0.52, 0.30, 0.06), "閉じる", "primary"),
+        ),
+    ]
+    run = ScriptedRun({"ids": f"{id1}, {id2}"}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=[], already=['{id1}'], not_found=['{id2}']"
+    assert ("tap", "クリア") in run.events
+    assert ("tap", "閉じる") in run.events
+    assert ("tap", "フォロー") not in run.events
+
+
+def test_follow_friends_backspace_clear_when_no_clear_button():
+    id1, id2 = "AAAA1111", "BBBB2222"
+    scenes = [
+        _menu_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=id1),
+        _view(El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim")),
+        # Second ID: previous ID present without クリア button -> BackSpace x 10
+        _id_search_view(existing_id=id1, has_clear=False),
+        _id_search_view(existing_id=id2, has_clear=False),
+        _view(El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim")),
+    ]
+    run = ScriptedRun({"ids": f"{id1} {id2}"}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=[], already=['{id1}', '{id2}'], not_found=[]"
+    assert run.events.count(("key", "BackSpace")) == 10
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed safety & diagnostic checks
+# ---------------------------------------------------------------------------
+
+def test_ocr_mismatch_fails_closed_before_search():
+    fid = "AB12CD34"
+    scenes = [
+        _menu_view(),
+        _id_search_view(),
+        _id_search_view(existing_id="AB12CD35"),  # wrong digit
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    with pytest.raises(act.Failed, match="OCR corroboration"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert ("tap", "検索") not in run.events
+
+
+def test_missing_menu_icon_fails_closed():
+    home_no_menu = _view(
+        El("button", (0.70, 0.80, 0.25, 0.08), "プロデュース", "primary"),
+        El("button", (0.05, 0.30, 0.15, 0.05), "ミッション", "secondary"),
+    )
+    run = ScriptedRun({"ids": "AB12CD34"}, [], home_view=home_no_menu)
+    with pytest.raises(act.Failed, match="menu icon not found"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == []
+
+
+def test_dim_search_button_fails_closed():
+    fid = "AB12CD34"
+    scenes = [
+        _menu_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=fid, search_state="dim"),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    with pytest.raises(act.Failed, match="non-dim 検索"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert ("tap", "検索") not in run.events
+
+
+def test_danger_screen_aborts_immediately():
+    danger_scene = _view(
+        El("dialog", (0.08, 0.30, 0.84, 0.35), "ジュエル購入確認"),
+        El("text", (0.15, 0.42, 0.70, 0.04), "ジュエルを1000消費して購入しますか？"),
+        El("button", (0.55, 0.56, 0.30, 0.06), "購入", "primary"),
+    )
+    run = ScriptedRun({"ids": "AB12CD34"}, [danger_scene])
+    with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu")]
+
+
+def test_missing_id_input_anchor_fails_closed():
+    no_input_view = _view(
+        El("text", (0.05, 0.02, 0.25, 0.04), "フレンド"),
+        El("button", (0.62, 0.12, 0.28, 0.05), "ID検索", "primary"),
+        El("button", (0.70, 0.25, 0.20, 0.06), "検索", "primary"),
+    )
+    assert friends._find_id_input_target(no_input_view) == (None, False)
+    assert not friends._on_id_search_screen(no_input_view)
+
+    run = ScriptedRun({"ids": "AB12CD34"}, [_menu_view(), _friend_list_view(), no_input_view])
+    with pytest.raises(act.Failed):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert ("tap", "検索") not in run.events
+
+
+def test_unfollow_modal_never_confirmed():
+    unfollow_modal = _view(
+        El("dialog", (0.08, 0.30, 0.84, 0.35), "フォロー解除確認"),
+        El("button", (0.15, 0.56, 0.30, 0.06), "キャンセル", "secondary"),
+        El("button", (0.55, 0.56, 0.30, 0.06), "OK", "primary"),
+    )
+    assert not friends._is_follow_confirm_modal(unfollow_modal)
+
+
+def test_follow_limit_error_fails_closed():
+    fid = "AB12CD34"
+    scenes = [
+        _menu_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=fid),
+        _view(
+            El("dialog", (0.08, 0.32, 0.84, 0.28), "エラー"),
+            El("text", (0.15, 0.42, 0.70, 0.04), "フォロー上限に達しています"),
+            El("button", (0.35, 0.52, 0.30, 0.06), "閉じる", "primary"),
+        ),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    with pytest.raises(act.Failed, match="limit_error"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+
+def test_classify_search_result_ignores_top_follow_tab():
+    follow_tab = El("button", (0.10, 0.12, 0.22, 0.05), "フォロー", "secondary")
+    base = _id_search_view(existing_id="AB12CD34")
+
+    # While loading: visible top "フォロー" tab must stay pending, never followable.
+    loading_view = _view(*base.elements, follow_tab)
+    assert friends._classify_search_result(loading_view) == ("pending", None)
+
+    # With a real result card: top tab must not cause "ambiguous"; result button is chosen.
+    result_btn = El("button", (0.65, 0.45, 0.25, 0.06), "フォロー", "primary")
+    result_view = _view(
+        *base.elements,
+        follow_tab,
+        El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+        result_btn,
+    )
+    assert friends._classify_search_result(result_view) == ("followable", result_btn)
+
+    # Even if a tab-row element says "フォロー中", it must not trigger already_followed.
+    already_tab = El("button", (0.10, 0.12, 0.22, 0.05), "フォロー中", "secondary")
+    assert friends._classify_search_result(_view(*base.elements, already_tab)) == ("pending", None)

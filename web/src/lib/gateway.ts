@@ -52,7 +52,7 @@ function wsUrl(path: string) {
 const MAX_LOG = 200;
 /** Action input further apart than this starts a new Audit log row. */
 const ACTION_ROW_GAP = 5;
-const ACTION_KINDS = ["tap", "down", "up", "wheel", "key"] as const;
+const ACTION_KINDS = ["tap", "down", "up", "wheel", "key", "text"] as const;
 
 /** One Audit log row standing for a run of consecutive action input. */
 type ActionRow = { id: number; at: number; counts: Partial<Record<BusInput["kind"], number>>; last: string };
@@ -104,6 +104,7 @@ export function useGateway(): Gateway {
     a.at = ts;
     a.counts[p.kind] = (a.counts[p.kind] ?? 0) + 1;
     if (p.kind === "key") a.last = p.key;
+    else if (p.kind === "text") a.last = p.text;
     else if (p.x !== undefined && p.y !== undefined) a.last = `${p.x.toFixed(3)}, ${p.y.toFixed(3)}`;
     const row = { id: a.id, ts, topic: "input", detail: actionDetail(a), source: "action" };
     setLog((prev) => [row, ...prev.filter((r) => r.id !== row.id)].slice(0, MAX_LOG));
@@ -188,7 +189,13 @@ export function useGateway(): Gateway {
             actionRow.current = null;
             if (p.kind === "move") break;
             const where =
-              p.kind === "key" ? p.key : p.kind === "wheel" ? String(p.dy) : `${p.x.toFixed(3)}, ${p.y.toFixed(3)}`;
+              p.kind === "key"
+                ? p.key
+                : p.kind === "text"
+                  ? p.text
+                  : p.kind === "wheel"
+                    ? String(p.dy)
+                    : `${p.x.toFixed(3)}, ${p.y.toFixed(3)}`;
             addLog("input", `${p.kind} ${where}`, p.source ?? "", env.ts);
             break;
           }

@@ -132,7 +132,8 @@ Input payloads use coordinates normalised to the captured game region (0..1):
 
 - `{"kind": "tap"|"down"|"move"|"up", "x", "y"}`
 - `{"kind": "wheel", "dy"}`
-- `{"kind": "key", "key": "Escape"}` (X keysym names)
+- `{"kind": "key", "key": "Escape"}` (X keysym names; X11 injector holds `KEY_HOLD = 25 ms` before release so Unity/DW-Proton reliably registers keystrokes)
+- `{"kind": "text", "text": "AB12CD34"}` (printable ASCII `0x20..0x7E`, `<= 64` chars; X11 injector wraps shifted chars in `Shift_L` with 25 ms hold / 30 ms inter-key pacing; ADB injector sends scrcpy `TYPE_INJECT_TEXT = 1` with `adb shell input text` fallback)
 
 Control actions are:
 
@@ -230,6 +231,7 @@ There is no autonomous agent yet. `gk-actions` runs named procedures when the co
 | `produce-abandon` | opt-in guarded procedure to abandon an active produce campaign (from Home `プロデュース中`, resume modal, or in-produce `menu` → `あきらめる`), verify Home shows plain `プロデュース`, and abort on any non-abandon danger (`produce_guard.classify_danger`) or spend/currency terms. Parameters: `confirm` (`0` default = refuse without tapping; `1` = execute guarded abandon) |
 | `produce-memory` | guarded end-of-produce memory photo selection, `再生成` reroll, candidate comparison capture, and completion to Home (`gk/agent/memory_finish.py`). Derives photo thumbnail points from detected `自動撮影` badge anchors (zero fixed pixel coordinates), recovers via `home()` + `プロデュース中` on `日付変更` resets, captures Memory A (`/tmp/memory_a.{jpg,json}` plus scrolled abilities and `ステージ` tab), inspects the `再生成` confirmation modal before confirming (allowing only `無料` / `マニー` / `コイン` / `チケット` / standard in-game material and hard-cancelling on any `ジュエル` / real-money / AP / `メモリー変換` / `削除` / `破棄`), pauses at Memory B (`/tmp/memory_b.{jpg,json}`) on `獲得するメモリーを選択してください` / `再生成N回目` (detecting active carousel dot via HSV orange relative to `再生成N回目` anchor) or post-reroll detail, and finishes to Home verifying plain `プロデュース`. Parameters: `mode` (`reroll` default, `choose`, `auto`, or `finish`), `pick` (`current` default, `auto`, `before`, or `after`), `photo_index` (1-based sorted `自動撮影` cell, default `6`), `plan` (optional `センス`/`ロジック`/`アノマリー` for EV scoring), `idol` (optional idol name for EV scoring) |
 | `inventory-supports`, `inventory-memories`, `inventory` | read-only scrape of every owned support card / memory (or both) into `$GK_DATA/inventory/supports.json` / `memories.json` (see Inventory scrape below). Parameters: `limit` (0 = all; a limited run writes `*.partial.json`), `start` (memories: resume at this list position, keeping the earlier entries of `memories.json`) |
+| `follow-friends` | guarded friend follow by 8-char alphanumeric Producer ID (`gk/agent/friends.py`). Validates all IDs before any tap, gates every scene through `produce_guard.classify_danger`, derives every tap target strictly from OCR/icon anchors (zero hardcoded coordinates), verifies typed IDs via OCR before tapping `検索`, handles already-followed / not-found / `フォロー確認` modals, and fails closed with scene diagnostics on any missing/ambiguous anchor or limit error. Parameters: `ids` (comma/whitespace-separated 8-char `[A-Z0-9]` Producer IDs) |
 
 A procedure acts only on recognised elements. After each tap it asks perception for a read and waits for a scene taken at least 0.6 s after the tap. A step that does not see what it expects within 12 s fails the run with what it saw.
 
