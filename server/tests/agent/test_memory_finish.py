@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1763,5 +1764,179 @@ def test_continuous_post_confirm_flow_dismisses_event_pt_and_reward_dialogs(monk
         assert "finished produce-memory" in res
         assert "Home verified" in res
         assert run.taps == ["生成する", "次へ", "閉じる"], f"mode={mode} taps={run.taps}"
+
+
+def _run18_scenario_event_pt_jewel_scene(ts: float = 1798364632.6, *, extra: list[El] | None = None) -> View:
+    """Exact replay of Run #18 `/tmp/run18_hakusen_w18_scene.json` Scenario Event Pt summary
+    after closing the `受取完了` (500 Jewels) reward modal, with the `115,000` `ジュエル` milestone row visible."""
+    payload = {
+        "elements": [
+            {"kind": "dialog", "box": [0.0, 0.3448, 0.963, 0.175], "text": "シナリオイベントコミュ", "score": 1.0},
+            {"kind": "icon", "box": [0.3963, 0.0729, 0.2111, 0.1052], "text": "イベントPt", "score": 1.0},
+            {"kind": "button", "box": [0.0741, 0.2781, 0.3185, 0.0292], "text": "累計イベントPt", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.037, 0.3448, 0.9259, 0.0333], "text": "シナリオイベントコミュ", "score": 1.0, "state": "primary"},
+            {"kind": "button", "box": [0.7907, 0.3917, 0.1111, 0.0573], "text": "CLEAR", "score": 0.99, "state": "secondary"},
+            {"kind": "button", "box": [0.6111, 0.449, 0.1481, 0.0292], "text": "解放数", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.037, 0.5167, 0.7444, 0.0375], "text": "イベント報酬進歩", "score": 0.934, "state": "primary"},
+            {"kind": "button", "box": [0.2556, 0.5542, 0.7074, 0.0688], "text": "ベテランノート 100", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.6271, 0.7037, 0.0958], "text": "レッスンノート 400", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.0444, 0.7583, 0.2074, 0.0375], "text": "115,000", "score": 0.996, "state": "primary"},
+            {"kind": "button", "box": [0.2593, 0.7312, 0.7037, 0.0917], "text": "ジュエル", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.3259, 0.8562, 0.35, 0.0583], "text": "次へ", "score": 0.994, "state": "primary"},
+            {"kind": "text", "box": [0.0741, 0.199, 0.2074, 0.0208], "text": "獲得イベントPt", "score": 0.985},
+            {"kind": "text", "box": [0.6981, 0.1938, 0.2204, 0.0323], "text": "15,539Pt", "score": 0.937},
+            {"kind": "text", "box": [0.0778, 0.2354, 0.2574, 0.0208], "text": "イベントPtボーナス", "score": 0.976},
+            {"kind": "text", "box": [0.8519, 0.2344, 0.0667, 0.0229], "text": "0%", "score": 0.991},
+            {"kind": "text", "box": [0.5722, 0.2667, 0.3556, 0.0521], "text": "118.271p", "score": 0.957},
+            {"kind": "text", "box": [0.0741, 0.5646, 0.1463, 0.024], "text": "125,000", "score": 0.975},
+            {"kind": "text", "box": [0.0778, 0.6667, 0.1407, 0.0208], "text": "120,000", "score": 0.987},
+            {"kind": "text", "box": [0.0778, 0.8667, 0.1389, 0.0177], "text": "110.000", "score": 0.996},
+        ],
+        "ts": ts,
+    }
+    v = View.parse(payload)
+    if extra:
+        v = View([*v.elements, *extra], ts=ts)
+    return v
+
+
+def test_home_dismisses_run18_event_pt_summary_with_jewel_milestone_after_reward_modal(monkeypatch):
+    """Run #18 W18 regression: `Run.home()` taps `次へ` on `シナリオイベントコミュ`, closes the
+    `受取完了` (500 Jewels) reward modal via `閉じる`, then taps `次へ` again on the returning
+    `シナリオイベントコミュ` summary even though the checked-off `115,000` `ジュエル` reward row
+    is visible below `イベント報酬進歩`."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    run18_post_reward = _run18_scenario_event_pt_jewel_scene()
+    assert actions._is_scenario_event_pt_summary(run18_post_reward) is True
+    next_btn = actions._scenario_event_pt_next_button(run18_post_reward)
+    assert next_btn is not None and next_btn.text == "次へ"
+
+    # Also verify against the live saved scene JSON when present on disk (read-only).
+    saved_scene = Path("/tmp/run18_hakusen_w18_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text(encoding="utf-8"))
+        saved_view = View.parse(raw["payload"])
+        assert actions._is_scenario_event_pt_summary(saved_view) is True
+        saved_btn = actions._scenario_event_pt_next_button(saved_view)
+        assert saved_btn is not None and saved_btn.text == "次へ"
+
+    # `受取完了` modal awarding plain `ジュエル ×500` is also recognized as safe to close.
+    jewel_reward_popup = View(
+        [
+            _el("dialog", "受取完了", 0.05, 0.30, 0.90, 0.62),
+            _el("text", "イベント報酬を獲得しました", 0.15, 0.42, 0.70, 0.04),
+            _el("text", "ジュエル ×500", 0.25, 0.50, 0.50, 0.04),
+            _el("button", "閉じる", 0.32, 0.86, 0.36, 0.06, state="secondary"),
+        ],
+        ts=1798364631.0,
+    )
+    close_btn = actions._reward_received_close_button(jewel_reward_popup)
+    assert close_btn is not None and close_btn.text == "閉じる"
+
+    # Full Run #18 home sequence: event Pt summary -> `受取完了` -> event Pt summary (with ジュエル row) -> Home.
+    pre_reward = _run14_scenario_event_pt_scene(
+        ts=1798364630.0,
+        extra=[_el("button", "次へ", 0.3259, 0.8562, 0.35, 0.0583, state="primary")],
+    )
+
+    class _Run18Home(actions.Run):
+        def __init__(self, views: list[View]):
+            self._views = list(views)
+            self.taps: list[tuple[str, str]] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append((el.text, why))
+
+        async def frame(self, *_a, **_kw):
+            return None
+
+        async def round_close(self) -> bool:
+            return False
+
+    home_run = _Run18Home([pre_reward, jewel_reward_popup, run18_post_reward, _plain_home_view(ts=1798364635.0)])
+    got = asyncio.run(home_run.home())
+    assert got.is_home
+    assert [lbl for lbl, _ in home_run.taps] == ["次へ", "閉じる", "次へ"]
+
+
+def test_event_pt_jewel_milestone_guards_and_retry_cap_fail_closed(monkeypatch):
+    """Milestone-reward `ジュエル` allowance must remain strictly fail-closed on non-reward jewel
+    locations, primary jewel buttons, spend cues, weak headers, and stuck dialogs."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    # 1. Bare `ジュエル` ABOVE `イベント報酬進歩` header (e.g. HUD/banner/modal) is rejected.
+    above_header = _run18_scenario_event_pt_jewel_scene(
+        extra=[_el("text", "ジュエル", 0.70, 0.05, 0.18, 0.03)]
+    )
+    assert actions._is_scenario_event_pt_summary(above_header) is False
+    assert actions._scenario_event_pt_next_button(above_header) is None
+
+    # 2. Primary button labeled `ジュエル` below `イベント報酬進歩` is rejected.
+    primary_jewel = _run18_scenario_event_pt_jewel_scene(
+        extra=[_el("button", "ジュエル", 0.30, 0.78, 0.40, 0.06, state="primary")]
+    )
+    assert actions._is_scenario_event_pt_summary(primary_jewel) is False
+
+    # 3. Spend / paid / purchase / insufficient jewel text even below `イベント報酬進歩` is rejected.
+    for bad in ("ジュエル消費", "有償ジュエル", "ジュエル購入", "ジュエル不足", "ジュエルで回復"):
+        bad_v = _run18_scenario_event_pt_jewel_scene(
+            extra=[_el("text", bad, 0.25, 0.78, 0.50, 0.04)]
+        )
+        assert actions._is_scenario_event_pt_summary(bad_v) is False, f"expected reject for {bad!r}"
+
+    # 4. Without corroborated `イベントPt` + detail header, `イベント報酬進歩` + `ジュエル` is rejected.
+    weak_header = View(
+        [
+            _el("button", "イベント報酬進歩", 0.037, 0.5167, 0.7444, 0.0375, state="primary"),
+            _el("button", "ジュエル", 0.2593, 0.7312, 0.7037, 0.0917, state="secondary"),
+            _el("button", "次へ", 0.3259, 0.8562, 0.35, 0.0583, state="primary"),
+        ],
+        ts=100.0,
+    )
+    assert actions._is_scenario_event_pt_summary(weak_header) is False
+
+    # 5. Bounded retry cap: a stuck `シナリオイベントコミュ` screen fails closed after MAX_TAPS.
+    stuck_scene = _run18_scenario_event_pt_jewel_scene()
+
+    class _StuckRun(actions.Run):
+        def __init__(self, view: View):
+            self._view = view
+            self.taps: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._view
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append(el.text)
+
+        async def frame(self, *_a, **_kw):
+            return None
+
+        async def round_close(self) -> bool:
+            return False
+
+    stuck_run = _StuckRun(stuck_scene)
+    with pytest.raises(actions.Failed, match="did not dismiss"):
+        asyncio.run(stuck_run.home())
+    assert len(stuck_run.taps) == actions._EVENT_PT_SUMMARY_MAX_TAPS
+
+    # 6. Bounded wait cap: a stuck `シナリオイベントコミュ` screen without `次へ` fails closed.
+    no_next_scene = _run14_scenario_event_pt_scene()
+    no_next_run = _StuckRun(no_next_scene)
+    with pytest.raises(actions.Failed, match="has no 次へ button"):
+        asyncio.run(no_next_run.home())
+    assert no_next_run.taps == []
 
 

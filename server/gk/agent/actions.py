@@ -356,6 +356,8 @@ _EVENT_PT_PRICE_RE = re.compile(
     r"(?:[¥￥$]\s*[1-9]\d{0,5}|[1-9]\d{0,5}\s*円|\b(?:JPY|USD)\s*[1-9]\d*)",
     re.IGNORECASE,
 )
+_EVENT_PT_REWARD_JEWEL_RE = re.compile(r"^ジュエル(?:[×xX]?\d+)?$")
+_EVENT_PT_SUMMARY_MAX_TAPS = 4
 _REWARD_RECEIVED_CUES: tuple[str, ...] = (
     "受取完了",
     "受け取り完了",
@@ -364,20 +366,66 @@ _REWARD_RECEIVED_CUES: tuple[str, ...] = (
 )
 
 
+def _event_pt_reward_header(v: View) -> El | None:
+    """Return the unique `イベント報酬進捗` (OCR: `イベント報酬進*`) header on a Scenario Event Pt summary."""
+    headers = [
+        e
+        for e in v.elements
+        if e.kind in ("button", "text")
+        and e.text
+        and "イベント報酬進" in norm(e.text)
+    ]
+    return headers[0] if len(headers) == 1 else None
+
+
+def _is_reward_jewel_item(e: El) -> bool:
+    """True only for a non-primary `button`/`text` element whose sole text is a plain `ジュエル` reward label."""
+    return (
+        e.kind in ("button", "text")
+        and e.state != "primary"
+        and bool(_EVENT_PT_REWARD_JEWEL_RE.fullmatch(norm(e.text)))
+    )
+
+
+def _is_event_pt_reward_jewel_el(e: El, reward_header: El | None) -> bool:
+    """True only for a milestone-reward `ジュエル` label strictly below `イベント報酬進捗`."""
+    return (
+        reward_header is not None
+        and e.centre[1] > reward_header.centre[1]
+        and _is_reward_jewel_item(e)
+    )
+
+
+def _safe_ignoring_reward_jewels(v: View, reward_jewel_els: list[El]) -> tuple[bool, str]:
+    """Return `(safe, filtered_comp_up)` allowing ONLY bare `jewel_spend`/`ジュエル` danger caused by
+    the verified `reward_jewel_els`; every other danger match or cue fails closed."""
+    if not reward_jewel_els:
+        if produce_guard.classify_danger(v).dangerous:
+            return False, ""
+        return True, "".join(norm(e.text) for e in v.elements if e.text).upper()
+    excluded_ids = {id(e) for e in reward_jewel_els}
+    non_reward_els = [e for e in v.elements if id(e) not in excluded_ids]
+    report = produce_guard.classify_danger(v)
+    if report.dangerous:
+        if not (
+            report.matches
+            and all(m.category == "jewel_spend" and m.pattern == "ジュエル" for m in report.matches)
+            and not produce_guard.classify_danger(View(non_reward_els, ts=v.ts)).dangerous
+        ):
+            return False, ""
+    return True, "".join(norm(e.text) for e in non_reward_els if e.text).upper()
+
+
 def _is_scenario_event_pt_summary(v: View) -> bool:
     """True on a non-dangerous post-produce Scenario Event Pt / reward progress summary screen.
 
-    Strictly fail-closed: rejects any danger report, spend/jewel/purchase/gacha/retire/confirm cue,
-    real-currency price, cancel/close/confirm modal button, or unrelated `v.dialog` title.
-    Never matches specific event names.
+    Strictly fail-closed: rejects any danger report (except a strictly-verified milestone-reward
+    `ジュエル` row below `イベント報酬進捗` when event-Pt headers are corroborated and no other
+    danger/spend/confirm cue exists), real-currency price, cancel/close/confirm modal button, or
+    unrelated `v.dialog` title. Never matches specific event names.
     """
-    if produce_guard.classify_danger(v).dangerous:
-        return False
     raw_joined = " ".join(e.text for e in v.elements if e.text)
     if _EVENT_PT_PRICE_RE.search(raw_joined):
-        return False
-    comp_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
-    if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
         return False
     if v.dialog is not None:
         dlg_up = norm(v.dialog.text).upper()
@@ -387,10 +435,11 @@ def _is_scenario_event_pt_summary(v: View) -> bool:
         bt = norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ")
         if bt in _EVENT_PT_SUMMARY_BLOCKED_BUTTONS:
             return False
-    has_reward_progress = "イベント報酬進" in comp_up
-    has_event_pt = "イベントPT" in comp_up or "イベントポイント" in comp_up
+    comp_all_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    has_reward_progress = "イベント報酬進" in comp_all_up
+    has_event_pt = "イベントPT" in comp_all_up or "イベントポイント" in comp_all_up
     has_pt_detail = any(
-        tok in comp_up
+        tok in comp_all_up
         for tok in (
             "獲得イベントPT",
             "累計イベントPT",
@@ -401,7 +450,21 @@ def _is_scenario_event_pt_summary(v: View) -> bool:
             "シナリオイベントコミュ",
         )
     )
-    return has_reward_progress or (has_event_pt and has_pt_detail)
+    if not (has_reward_progress or (has_event_pt and has_pt_detail)):
+        return False
+
+    reward_header = (
+        _event_pt_reward_header(v)
+        if (has_reward_progress and has_event_pt and has_pt_detail)
+        else None
+    )
+    reward_jewel_els = [e for e in v.elements if _is_event_pt_reward_jewel_el(e, reward_header)]
+    safe, comp_up = _safe_ignoring_reward_jewels(v, reward_jewel_els)
+    if not safe:
+        return False
+    if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
+        return False
+    return True
 
 
 def _scenario_event_pt_next_candidates(v: View) -> list[El]:
@@ -451,20 +514,22 @@ async def _scenario_event_pt_target(run: Run, v: View) -> El | None:
 
 def _reward_received_close_button(v: View) -> El | None:
     """Return the unique non-dim `閉じる` (or non-cancel `OK`) button on a safe `受取完了` reward popup."""
-    if produce_guard.classify_danger(v).dangerous:
-        return None
     raw_joined = " ".join(e.text for e in v.elements if e.text)
     if _EVENT_PT_PRICE_RE.search(raw_joined):
         return None
-    comp_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
-    if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
-        return None
-    if not any(tok in comp_up for tok in _REWARD_RECEIVED_CUES):
+    comp_all_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if not any(tok in comp_all_up for tok in _REWARD_RECEIVED_CUES):
         return None
     if v.dialog is not None:
         dlg_up = norm(v.dialog.text).upper()
         if not any(tok in dlg_up for tok in _REWARD_RECEIVED_CUES):
             return None
+    reward_jewel_els = [e for e in v.elements if _is_reward_jewel_item(e)]
+    safe, comp_up = _safe_ignoring_reward_jewels(v, reward_jewel_els)
+    if not safe:
+        return None
+    if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
+        return None
     buttons = [b for b in v.all("button") if b.state != "dim"]
     if any(like(b.text, "キャンセル") or like(b.text, "いいえ") for b in buttons):
         return None
@@ -994,6 +1059,8 @@ class Run:
         bare = 0
         dialog_waits = 0
         transient_waits = 0
+        event_pt_taps = 0
+        event_pt_waits = 0
         last_name = "?"
         while steps < 24 and waits < 90:  # a fresh launch: title, download check, login bonus, news can take 15+
             v = await self.scene()
@@ -1050,10 +1117,21 @@ class Run:
             if _is_scenario_event_pt_summary(v):
                 target = await _scenario_event_pt_target(self, v)
                 if target:
+                    if event_pt_taps >= _EVENT_PT_SUMMARY_MAX_TAPS:
+                        raise Failed(
+                            f"scenario event Pt summary did not dismiss after {event_pt_taps} taps on {v.name}"
+                        )
                     transient_waits = 0
+                    event_pt_waits = 0
+                    event_pt_taps += 1
                     steps += 1
                     await self.tap(target, f"dismiss scenario event Pt summary on {v.name}")
                 else:
+                    event_pt_waits += 1
+                    if event_pt_waits > _EVENT_PT_SUMMARY_MAX_TAPS:
+                        raise Failed(
+                            f"scenario event Pt summary has no 次へ button after {event_pt_waits} reads on {v.name}"
+                        )
                     waits += 1
                     self.tapped_at = v.ts
                 continue
