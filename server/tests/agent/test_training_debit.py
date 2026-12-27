@@ -3581,3 +3581,159 @@ def test_stacked_modal_and_collect_accept_in_tile_stamina_cost_badge_and_fail_cl
     )
     assert rep_bad["planned_tap"] is None
     assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+
+
+def test_run18_w9_merged_top_left_p_button_allows_and_fails_closed(monkeypatch):
+    """Wave 58Q: On `カスタマイズ実行確認` for `ファンシーチャーム+` ([1,0,0] -> [1,0,1], `好印象+`,
+    40P, 290 -> 250), a single blurred top-left merged secondary button (`特別指導` + `-40` + `P`)
+    whose OCR dropped `-40` leaving only `"P"` misaligned with the top-center HUD balance is
+    dropped by `receipt_lines()` so `ProduceGuard.check_training()` allows `実行する`, while
+    right-side, duplicate, primary, text-kind, detached, non-overlapping, wrong-debit, and
+    modal-mismatch variants all fail closed."""
+    import copy
+    from gk.agent import produce_guard
+
+    prior_variant = {
+        "effects": [{"kind": "add", "to": "レッスン開始時手札に入る", "after": None}],
+        "source": "master",
+        "picks": ["開始時手札に入る"],
+        "pick_counts": [1, 0, 0],
+    }
+    st = p.ProduceState(
+        "run18-w9b-guard-test",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    st.campaign_origin = "run18-w9b-guard-test"
+    st.week = 9
+    st.midterm_week = 10
+    st.total_weeks = 18
+    st.p_points = 290
+    st.deck = ["ファンシーチャーム+", "アピールの基本"]
+    st.custom_cards = {"ファンシーチャーム+": copy.deepcopy(prior_variant)}
+    st.custom_card_slots = {"ファンシーチャーム+": [6, 7]}
+    st.custom_receipts = {
+        "ファンシーチャーム+": {
+            "variant": copy.deepcopy(prior_variant),
+            "slot": [6, 7],
+            "copies": 1,
+        },
+    }
+    st.tokubetsu_customize_count = 1
+    st.tokubetsu_target_card = "ファンシーチャーム+"
+    st.tokubetsu_selected_slot = [6, 7]
+    step = next(s for s in p._training_steps("ファンシーチャーム+", st) if s["option_label"] == "好印象+")
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_pending_cost = step["cost"]
+    st.tokubetsu_pending_variant = copy.deepcopy(step["record"])
+    st.prior_history = [
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+        },
+        {
+            "week": 9,
+            "screen": "consult",
+            "p_points": 290,
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "ack_custom_receipt",
+                    "target": "ファンシーチャーム+",
+                    "cost": 70,
+                    "balance": 290,
+                },
+            },
+            "planned_tap": {"label": "ファンシーチャーム+をカスタマイズしました", "point": [0.5, 0.78]},
+        },
+    ]
+
+    def _w9b_view(top_els: list[p.El], *, include_hud: bool = True, overrides: dict[str, str] | None = None) -> p.View:
+        els = [
+            *top_els,
+            p.El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", "secondary"),
+            p.El("text", (0.4074, 0.3198, 0.0352, 0.0187), "P"),
+            p.El("text", (0.4315, 0.2792, 0.1352, 0.026), "好印象+"),
+            p.El("text", (0.4889, 0.3167, 0.0593, 0.025), "40"),
+            p.El("button", (0.0741, 0.6604, 0.4852, 0.075), "290", "secondary"),
+            p.El("button", (0.5593, 0.6604, 0.3667, 0.075), "250", "secondary"),
+            p.El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            p.El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
+            p.El("text", (0.4556, 0.0531, 0.1389, 0.026), "36/36"),
+            *(
+                [p.El("text", (0.5056, 0.0844, 0.1019, 0.0312), "290")]
+                if include_hud
+                else []
+            ),
+            p.El("text", (0.0852, 0.2188, 0.8222, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"),
+            p.El("text", (0.0741, 0.3573, 0.1222, 0.0302), "実行後"),
+            p.El("text", (0.2926, 0.399, 0.3852, 0.0302), "ファンシーチャーム+"),
+            p.El("text", (0.2963, 0.4281, 0.4056, 0.0271), "レッスン開始時手札に入る", badge=True),
+            p.El("text", (0.363, 0.4531, 0.2204, 0.0312), "好印象+6"),
+            p.El("text", (0.3167, 0.4823, 0.587, 0.0312), "以降、Mメンタルスキルカード使"),
+            p.El("text", (0.2926, 0.5125, 0.0963, 0.0271), "用時、"),
+            p.El("text", (0.45, 0.5115, 0.1648, 0.0292), "好印象+1"),
+            p.El("text", (0.2907, 0.5385, 0.3759, 0.0292), "重複不可レッスン中1回"),
+            p.El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+            p.El("text", (0.187, 0.8083, 0.6278, 0.026), "「メニュ>設定」からいつでも変更できます。"),
+            p.El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            p.El("tile", (0.0778, 0.4031, 0.2, 0.1125), "ファンシーチャーム", tile_class="card", ref={"kind": "card", "id": 172}),
+        ]
+        if overrides:
+            els = [replace(e, text=overrides[e.text]) if e.text in overrides else e for e in els]
+        return p.View(els, 1798352582.4852757)
+
+    monkeypatch.setattr(debit.training, "tile_evidence", lambda *_: (True, False))
+    guard = produce_guard.ProduceGuard()
+    reason = "confirm verified training at 40P ファンシーチャーム+ 好印象+ 1,0,1"
+    merged_p = p.El("button", (0.0556, 0.025, 0.3963, 0.099), "P", "secondary")
+    merged_star = p.El("button", (0.0556, 0.025, 0.3963, 0.099), "*40 P", "secondary")
+
+    # 1. Positive cases: live-blocked `"P"`, saved `"*40 P"`, and `"P"` with dropped HUD balance.
+    for label, view in (
+        ("merged_p_with_hud", _w9b_view([merged_p], include_hud=True)),
+        ("merged_star_40_p", _w9b_view([merged_star], include_hud=True)),
+        ("merged_p_no_hud", _w9b_view([merged_p], include_hud=False)),
+    ):
+        exec_el = debit.verify(view, st, step, object())
+        assert exec_el is not None and exec_el.text == "実行する", label
+        st.training_execution = (view.ts, exec_el.centre, reason)
+        dec = guard.check_training(view, exec_el.text, reason, exec_el.centre, st, CONFIG.data)
+        assert dec["decision"] == "allow", label
+
+    # 2. Fail-closed negatives on above-header `"P"` geometry/state/duplication/wrong-debit.
+    exec_centre = (0.5222 + 0.35 / 2, 0.8771 + 0.0583 / 2)
+    for label, bad_top in (
+        ("duplicate_p", [merged_p, p.El("button", (0.72, 0.05, 0.08, 0.03), "P", "secondary")]),
+        ("right_side_p", [p.El("button", (0.72, 0.05, 0.15, 0.08), "P", "secondary")]),
+        ("primary_p", [p.El("button", (0.0556, 0.025, 0.3963, 0.099), "P", "primary")]),
+        ("text_kind_misaligned_p", [p.El("text", (0.0556, 0.025, 0.3963, 0.099), "P")]),
+        ("detached_far_left_p", [p.El("button", (0.02, 0.025, 0.20, 0.099), "P", "secondary")]),
+        ("non_overlapping_y_p", [p.El("button", (0.0556, 0.01, 0.3963, 0.06), "P", "secondary")]),
+        ("wrong_debit_80p", [p.El("button", (0.0556, 0.025, 0.3963, 0.099), "*80 P", "secondary")]),
+    ):
+        bad_view = _w9b_view(bad_top, include_hud=True)
+        st.training_execution = (bad_view.ts, exec_centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked, match="unverified training payment"), pytest.MonkeyPatch.context():
+            guard.check_training(bad_view, "実行する", reason, exec_centre, st, CONFIG.data)
+
+    # 3. Fail-closed negatives on modal payload (wrong card/option/fee/balance/effect/card-type).
+    for label, overrides in (
+        ("wrong_card", {"ファンシーチャーム+": "存在感+"}),
+        ("wrong_option", {"好印象+": "開始時手札に入る"}),
+        ("wrong_fee", {"40": "70"}),
+        ("wrong_after_balance", {"250": "220"}),
+        ("wrong_effect_digit", {"好印象+6": "好印象+7"}),
+        ("wrong_card_type", {"以降、Mメンタルスキルカード使": "以降、Aアクティブスキルカード使"}),
+    ):
+        bad_view = _w9b_view([merged_p], include_hud=True, overrides=overrides)
+        assert debit.verify(bad_view, st, step, object()) is None, label
+        st.training_execution = (bad_view.ts, exec_centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, "実行する", reason, exec_centre, st, CONFIG.data)

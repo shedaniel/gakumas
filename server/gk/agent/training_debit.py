@@ -369,6 +369,54 @@ def receipt_lines(view):
                 and norm(e.text) and not re.search(r"[0-9A-Za-z\u3040-\u30ff\u4e00-\u9fff]", norm(e.text))
             ):
                 edits[id(e)] = []
+        # Under Unity's modal backdrop blur, the top-left `特別指導` card, `-NN` pill, and
+        # `P` coin can segment into one tall/wide secondary button whose OCR drops the
+        # blurred `-NN` digits and leaves only `"P"`. Because its tall merged box shifts
+        # `cy` above the top-center HUD balance, Rust `guard_check_training`'s `aligned(hud, p)`
+        # rejects it even though `currency == None` is valid. Drop only that sole above-header
+        # merged top-left `"P"` secondary button when no above-header debit projection exists.
+        above_p = [
+            e for e in view.elements
+            if id(e) not in edits
+            and e.box[1] + e.box[3] < hy
+            and norm(e.text) == "P"
+        ]
+        above_proj = [
+            e for e in view.elements
+            if id(e) not in edits
+            and e.box[1] + e.box[3] < hy
+            and (
+                norm(e.text).startswith(("-", "−"))
+                or bool(re.fullmatch(r"\*\d+P?", norm(e.text)))
+            )
+        ]
+        if len(above_p) == 1 and not above_proj:
+            p_el = above_p[0]
+            px, py, pw, ph = p_el.box
+            if p_el.kind == "button" and p_el.state == "secondary":
+                hud_cands = _above_header_balance_cands(view, header_el)
+                if (
+                    len(hud_cands) == 1
+                    and hud_cands[0].kind == "text"
+                    and 0.28 <= hud_cands[0].centre[0] <= 0.72
+                ):
+                    hud_el = hud_cands[0]
+                    if (
+                        px + pw < hud_el.box[0]
+                        and 0.0 <= hud_el.box[0] - (px + pw) <= 0.15
+                        and py <= hud_el.centre[1] <= py + ph
+                        and ph > hud_el.box[3]
+                        and abs(hud_el.centre[1] - p_el.centre[1]) >= hud_el.box[3] / 2
+                    ):
+                        edits[id(p_el)] = []
+                elif (
+                    not hud_cands
+                    and prompt_el is not None
+                    and px + pw < prompt_el.centre[0]
+                    and pw >= 0.10
+                    and ph >= 0.08
+                ):
+                    edits[id(p_el)] = []
     if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
