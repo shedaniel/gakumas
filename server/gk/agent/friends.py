@@ -37,6 +37,7 @@ _CANCEL_BUTTON_LABELS = frozenset({"キャンセル", "いいえ", "閉じる"})
 _CLEAR_BACKSPACES = 10
 _OCR_VERIFY_TIMEOUT = 5.0
 _RESULT_TIMEOUT = 10.0
+_NOTICES_DISMISS_MAX = 2
 
 
 def _failed(msg: str) -> Exception:
@@ -365,22 +366,89 @@ async def _close_safe_dialog(r: Run, v: View, why: str) -> bool:
     return False
 
 
+def _find_notices_close_button(v: View) -> El | None:
+    """Return the unique non-primary `閉じる` button on an `お知らせ` modal, or None."""
+    if v.dialog is None or norm(v.dialog.text) != "お知らせ":
+        return None
+    close_btns = [
+        b for b in v.dialog_buttons()
+        if b.kind == "button"
+        and b.state not in ("primary", "dim")
+        and norm(b.text).lstrip(_CONFIRM_PREFIXES + "×✕Xx") == "閉じる"
+    ]
+    return close_btns[0] if len(close_btns) == 1 else None
+
+
+async def _dismiss_notices_dialog(
+    r: Run,
+    v: View,
+    *,
+    max_attempts: int = _NOTICES_DISMISS_MAX,
+) -> View:
+    """Fail-closed dismissal of the daily `お知らせ` modal via its non-primary `閉じる` button."""
+    for attempt in range(max_attempts):
+        close_btn = _find_notices_close_button(v)
+        if close_btn is None:
+            return v
+        await r.tap(close_btn, f"close お知らせ modal ({attempt + 1}/{max_attempts})")
+        v = await r.scene(lambda _s: True, "screen after closing お知らせ")
+    return v
+
+
+async def _open_friend_menu(r: Run, v: View) -> View:
+    """From Home (possibly overlaid by `お知らせ`), open Menu and return the scene showing `フレンド`."""
+    v = await _dismiss_notices_dialog(r, v)
+    _guard_scene(v)
+
+    for _ in range(_NOTICES_DISMISS_MAX + 1):
+        if _find_friend_menu_item(v) is not None:
+            return v
+
+        menu_el = _find_menu_icon(v)
+        if menu_el is None:
+            raise _failed(f"menu icon not found on home; {_scene_diag(v)}")
+        await r.tap(menu_el, "open menu")
+
+        v = await r.scene(
+            lambda s: (
+                _find_friend_menu_item(s) is not None
+                or _find_notices_close_button(s) is not None
+                or produce_guard.classify_danger(s).dangerous
+            ),
+            "メニューの「フレンド」",
+        )
+        if _find_notices_close_button(v) is not None:
+            v = await _dismiss_notices_dialog(r, v)
+            _guard_scene(v)
+            if _find_friend_menu_item(v) is not None:
+                return v
+            if _find_menu_icon(v) is None:
+                v = await r.scene(
+                    lambda s: (
+                        _find_friend_menu_item(s) is not None
+                        or _find_menu_icon(s) is not None
+                        or _find_notices_close_button(s) is not None
+                        or produce_guard.classify_danger(s).dangerous
+                    ),
+                    "home or menu after closing お知らせ",
+                )
+                v = await _dismiss_notices_dialog(r, v)
+                _guard_scene(v)
+            continue
+
+        _guard_scene(v)
+        return v
+
+    _guard_scene(v)
+    return v
+
+
 async def follow_friends(r: Run) -> str:
     """Guarded procedure to follow one or more friends by 8-char Producer ID."""
     ids = parse_friend_ids(r.args.get("ids", ""))
 
     v = await r.home()
-    _guard_scene(v)
-    menu_el = _find_menu_icon(v)
-    if menu_el is None:
-        raise _failed(f"menu icon not found on home; {_scene_diag(v)}")
-    await r.tap(menu_el, "open menu")
-
-    v = await _guarded_scene(
-        r,
-        lambda s: _find_friend_menu_item(s) is not None,
-        "メニューの「フレンド」",
-    )
+    v = await _open_friend_menu(r, v)
     friend_el = _find_friend_menu_item(v)
     if friend_el is None:
         raise _failed(f"フレンド menu item missing or ambiguous; {_scene_diag(v)}")

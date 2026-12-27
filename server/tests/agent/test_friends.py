@@ -389,3 +389,124 @@ def test_classify_search_result_ignores_top_follow_tab():
     # Even if a tab-row element says "フォロー中", it must not trigger already_followed.
     already_tab = El("button", (0.10, 0.12, 0.22, 0.05), "フォロー中", "secondary")
     assert friends._classify_search_result(_view(*base.elements, already_tab)) == ("pending", None)
+
+
+# ---------------------------------------------------------------------------
+# Notices (`お知らせ`) modal dismissal & fail-closed guards
+# ---------------------------------------------------------------------------
+
+def _notices_gacha_view(*, close_state: str = "secondary", include_close: bool = True) -> View:
+    """Reproduces the live daily `お知らせ` modal carrying `ガシャ` news banners."""
+    els = [
+        El("dialog", (0.037, 0.0563, 0.9259, 0.85), "お知らせ"),
+        El("button", (0.037, 0.0625, 0.7667, 0.049), "お知らせ", "primary"),
+        El("text", (0.113, 0.1729, 0.7463, 0.0292), "【初星フェス】「ガラクタロード」vol.8ことねガ"),
+        El("text", (0.163, 0.1427, 0.0926, 0.0219), "ガシャ"),
+        El("button", (0.0741, 0.4542, 0.2741, 0.025), "ガシャ", "primary"),
+        El("button", (0.0759, 0.3906, 0.85, 0.0552), "2026/12/26 11:00", "secondary"),
+    ]
+    if include_close:
+        els.append(El("button", (0.3222, 0.875, 0.3556, 0.0625), "閉じる", close_state))
+    return _view(*els)
+
+
+def test_notices_modal_with_gacha_banner_dismissed_then_opens_friends():
+    fid = "AB12CD34"
+    scenes = [
+        _notices_gacha_view(),  # pops up after first menu tap
+        _home_view(),           # closing お知らせ returns to Home
+        _menu_view(),           # second menu tap opens Menu
+        _id_search_view(),
+        _id_search_view(existing_id=fid),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー", "primary"),
+        ),
+        _view(
+            El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+            El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim"),
+        ),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{fid}'], already=[], not_found=[]"
+    assert run.events[:4] == [
+        ("tap", "menu"),
+        ("tap", "閉じる"),
+        ("tap", "menu"),
+        ("tap", "フレンド"),
+    ]
+    assert ("tap", "ガシャ") not in run.events
+    assert ("tap", "お知らせ") not in run.events
+
+
+def test_notices_modal_returned_from_home_dismissed_then_opens_friends():
+    fid = "AB12CD34"
+    scenes = [
+        _home_view(),  # after closing お知らせ returned by r.home()
+        _menu_view(),
+        _id_search_view(),
+        _id_search_view(existing_id=fid),
+        _view(El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim")),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes, home_view=_notices_gacha_view())
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=[], already=['{fid}'], not_found=[]"
+    assert run.events[:3] == [
+        ("tap", "閉じる"),
+        ("tap", "menu"),
+        ("tap", "フレンド"),
+    ]
+
+
+@pytest.mark.parametrize("dialog_title", ["ガシャ確認", "お知らせ詳細", "ピックアップガシャ"])
+def test_non_notices_dialog_with_gacha_still_aborts_immediately(dialog_title: str):
+    gacha_dialog = _view(
+        El("dialog", (0.08, 0.25, 0.84, 0.45), dialog_title),
+        El("text", (0.15, 0.40, 0.70, 0.04), "ピックアップガシャを引きますか？"),
+        El("button", (0.15, 0.58, 0.30, 0.06), "閉じる", "secondary"),
+        El("button", (0.55, 0.58, 0.30, 0.06), "ガシャ", "primary"),
+    )
+    assert friends._find_notices_close_button(gacha_dialog) is None
+
+    run = ScriptedRun({"ids": "AB12CD34"}, [gacha_dialog])
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[gacha\]"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu")]
+
+
+@pytest.mark.parametrize("close_state,include_close", [("primary", True), ("dim", True), ("secondary", False)])
+def test_notices_without_non_primary_close_button_aborts_fail_closed(close_state: str, include_close: bool):
+    bad_notices = _notices_gacha_view(close_state=close_state, include_close=include_close)
+    assert friends._find_notices_close_button(bad_notices) is None
+
+    run = ScriptedRun({"ids": "AB12CD34"}, [bad_notices])
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[gacha\]"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu")]
+
+
+def test_notices_dismiss_respects_retry_cap_and_aborts_if_stuck():
+    scenes = [
+        _notices_gacha_view(),
+        _notices_gacha_view(),
+        _notices_gacha_view(),
+    ]
+    run = ScriptedRun({"ids": "AB12CD34"}, scenes)
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[gacha\]"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu"), ("tap", "閉じる"), ("tap", "閉じる")]
+
+
+def test_danger_screen_after_closing_notices_aborts_immediately():
+    danger_after = _view(
+        El("dialog", (0.08, 0.30, 0.84, 0.35), "ジュエル購入確認"),
+        El("text", (0.15, 0.42, 0.70, 0.04), "ジュエルを購入しますか？"),
+        El("button", (0.55, 0.56, 0.30, 0.06), "購入", "primary"),
+    )
+    run = ScriptedRun({"ids": "AB12CD34"}, [_notices_gacha_view(), danger_after])
+    with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu"), ("tap", "閉じる")]
