@@ -847,6 +847,41 @@ def strip_inline_stat_icons(text: str) -> str:
     )
 
 
+_KATAKANA_RE = re.compile(r"[\u30a0-\u30ff]")
+
+
+def _preview_effect_matches(observed: str, expected: str) -> bool:
+    """Match a 特別指導 preview effect line, allowing a 3-char katakana-only OCR omission
+    on long lines (>= 20 folded chars, >= 0.85 similarity) while preserving exact digits,
+    signs, `%`, uppercase ASCII, kanji, hiragana, and punctuation."""
+    from gk.agent.scene import fix_ocr
+    from gk.agent.supply import effect_matches
+
+    if effect_matches(observed, expected):
+        return True
+    obs = norm(fix_ocr(observed))
+    exp = norm(fix_ocr(expected))
+    if not obs or not exp:
+        return False
+    obs_folded = ocr_norm.fold_jp_ocr(obs)
+    exp_folded = ocr_norm.fold_jp_ocr(exp)
+    if len(exp_folded) < 20 or len(exp_folded) - len(obs_folded) != 3:
+        return False
+    if (
+        re.findall(r"[0-9+\-%]", obs) != re.findall(r"[0-9+\-%]", exp)
+        or re.findall(r"[A-Z]", obs) != re.findall(r"[A-Z]", exp)
+        or _KATAKANA_RE.sub("", obs_folded) != _KATAKANA_RE.sub("", exp_folded)
+    ):
+        return False
+    i = 0
+    for ch in exp_folded:
+        if i < len(obs_folded) and obs_folded[i] == ch:
+            i += 1
+    if i != len(obs_folded):
+        return False
+    return ocr_norm.match_canonical(obs, (exp,), min_similarity=0.85) == exp
+
+
 def is_preview_text_icon(el: El) -> bool:
     """True when perception emitted an unstyled `icon` carrying real effect text."""
     return el.kind == "icon" and not el.state and bool(_PREVIEW_TEXT_RE.search(norm(el.text)))
@@ -876,17 +911,16 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
         )
         for row in groups
     ]
-    from gk.agent.supply import effect_matches
 
     def _line_matches_text(line: str, target: str) -> bool:
         cleaned = line.removeprefix("←")
-        if effect_matches(cleaned, target):
+        if _preview_effect_matches(cleaned, target):
             return True
         icon_stripped = ocr_norm.strip_icon_glyphs(cleaned, strip_p=False)
-        if icon_stripped != cleaned and effect_matches(icon_stripped, target):
+        if icon_stripped != cleaned and _preview_effect_matches(icon_stripped, target):
             return True
         stripped = strip_inline_stat_icons(icon_stripped)
-        return stripped != icon_stripped and effect_matches(stripped, target)
+        return stripped != icon_stripped and _preview_effect_matches(stripped, target)
 
     def _line_matches(raw_line: str, clean_line: str, target: str) -> bool:
         if _line_matches_text(raw_line, target):

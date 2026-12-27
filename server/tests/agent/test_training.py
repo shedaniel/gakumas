@@ -3744,7 +3744,8 @@ def test_run15_w17_wakuwaku_second_custom_short_cardtype_icon_prefix_and_resume(
         _run15_w17_second_view(top_third_line="以降、2メンタルスルカド使用"),
         _run15_w17_second_view(top_third_line="以降、Aアクティブスルカド使用"),
         _run15_w17_second_view(top_third_line="以降、非メンタルスルカド使用"),
-        _run15_w17_second_view(top_third_line="以降、Mメンタルスカド使用"),
+        # Wave 58O allows 3-char katakana-only drops on >=20-char lines; 4-char drops still fail closed.
+        _run15_w17_second_view(top_third_line="以降、Mメンタルスド使用"),
         _run15_w17_second_view(top_fourth_right="'やる気+2"),
     ):
         rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
@@ -4586,3 +4587,240 @@ def test_restore_training_menu_rereads_missing_zero_p_points_from_frames_and_fai
             frames=(frame, frame),
             reader=_make_reader(["0", "120"]),
         )
+
+
+def test_run18_w9_fancy_charm_katakana_drop_preview_and_resume(monkeypatch, tmp_path):
+    """Wave 58O: Live Run #18 W9 `ファンシーチャーム+` -> `開始時手札に入る` (-70P, 360P)
+    must verify `_verified_current` when PP-OCR drops 3 katakana chars from `スキルカード`
+    (`以降、メンタルスルド使用` + `時、` + `😊` + `好印象+1`), both live-in-session and
+    post-`campaign_state.restore()`, while keeping all fail-closed invariants intact."""
+    import copy
+    from gk.agent import campaign_state, supply
+
+    # 1. Unit-level checks on `_preview_effect_matches` vs `supply.effect_matches`.
+    target_line = "以降、メンタルスキルカード使用時、好印象+1"
+    assert training._preview_effect_matches("以降、メンタルスルド使用時、好印象+1", target_line)
+    assert training._preview_effect_matches("以降、メンタルスカド使用時、好印象+1", target_line)
+    # `supply.effect_matches` remains strict at edit distance <= 2.
+    assert not supply.effect_matches("以降、メンタルスルド使用時、好印象+1", target_line)
+    for bad_line in (
+        "以降、メンタルスド使用時、好印象+1",       # 4 katakana drops
+        "以降、メンタルスアード使用時、好印象+1",   # substitution, not pure drop
+        "以降、メンタルスルド使用時、好印象+2",     # wrong digit
+        "以降、メンタルスルド使用時、やる気+1",     # wrong stat
+        "以降、アクティブスルド使用時、好印象+1",   # wrong card type
+        "以降、Mメンタルスルド使用時、好印象+1",    # unstripped uppercase ASCII
+        "以降メンタルスルド使用時、好印象+1",       # dropped punctuation
+        "以降、メンタルスルド使用、好印象+1",       # dropped kanji
+    ):
+        assert not training._preview_effect_matches(bad_line, target_line)
+    # Short (< 20 folded chars) lines must NOT use the 3-char katakana-drop allowance.
+    assert not training._preview_effect_matches("パタ+5", "パラメータ+5")
+    assert not training._preview_effect_matches("メンタルスルド+1", "メンタルスキルカード+1")
+
+    def _run18_w9_view(
+        *,
+        top_title: str = "ファンシーチャーム+",
+        top_first_line: str = "好印象+5",
+        top_second_line: str = "以降、メンタルスルド使用",
+        top_third_right: str = "好印象+1",
+        bottom_title: str = "ファンシーチャーム+",
+        fee_text: str = "-70",
+    ) -> View:
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.0852, 0.0333), "P", "dim"),
+            El("button", (0.4741, 0.0729, 0.137, 0.0333), "360", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "コスト値-", "primary"),
+            El("text", (0.7333, 0.6396, 0.137, 0.026), "好印象+"),
+            El("text", (0.7926, 0.6781, 0.0593, 0.024), "40"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと2回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.4111, 0.0385, 0.1889, 0.0292), "36/36"),
+            El("text", (0.2685, 0.1302, 0.3796, 0.0271), top_title),
+            El("text", (0.2944, 0.1719, 0.0426, 0.0208), "↓"),
+            El("text", (0.337, 0.1677, 0.2167, 0.0281), top_first_line),
+            El("text", (0.2889, 0.1948, 0.6185, 0.0302), top_second_line),
+            El("text", (0.2611, 0.224, 0.0667, 0.0281), "時、"),
+            El("text", (0.3407, 0.226, 0.0611, 0.024), "😊"),
+            El("text", (0.3889, 0.226, 0.1611, 0.025), top_third_right),
+            El("text", (0.2667, 0.2562, 0.3667, 0.0208), "重複不可レッスン中1回"),
+            El("text", (0.2685, 0.3615, 0.3815, 0.0271), bottom_title),
+            El("text", (0.2648, 0.401, 0.4056, 0.025), "レッスン開始時手札に入る", badge=True),
+            El("text", (0.3889, 0.4271, 0.1648, 0.0281), "好印象+5"),
+            El("text", (0.2889, 0.4552, 0.15, 0.0271), "以降、"),
+            El("text", (0.4907, 0.4573, 0.413, 0.024), "メンタルスキルカード使用"),
+            El("text", (0.2611, 0.4823, 0.2926, 0.0312), "時、好印象+1"),
+            El("text", (0.2648, 0.5135, 0.3722, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.3519, 0.5938, 0.2944, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.1278, 0.6115, 0.1315, 0.0219), "あと1回"),
+            El("text", (0.437, 0.6125, 0.1315, 0.0208), "あと1回"),
+            El("text", (0.7389, 0.6115, 0.1333, 0.0219), "あと2回"),
+            El("text", (0.0574, 0.6396, 0.2778, 0.0281), "開始時手札に入る"),
+            El("text", (0.113, 0.6823, 0.0241, 0.0156), "P"),
+            El("text", (0.1852, 0.6781, 0.0593, 0.024), "70"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.024), "20"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ファンシーチャーム", tile_class="card"),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ファンシーチャーム", tile_class="card"),
+        ]
+        if fee_text:
+            elements.append(El("text", (0.2593, 0.0719, 0.0926, 0.0323), fee_text))
+        return View(elements, 1798349856.7)
+
+    variant = {
+        "effects": [{"kind": "add", "to": "レッスン開始時手札に入る", "after": None}],
+        "source": "master",
+        "picks": ["開始時手札に入る"],
+        "pick_counts": [1, 0, 0],
+    }
+
+    def _make_state(run_id: str = "run18-w9-fancy", *, with_live_context: bool = True):
+        history = [
+            {
+                "step": 369,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 360,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "tap_customize",
+                        "target": "ファンシーチャーム+",
+                        "slot": [6, 7],
+                        "option": "開始時手札に入る",
+                        "step_label": "開始時手札に入る",
+                        "cost": 70,
+                        "delta_vs_base": 770.06,
+                    },
+                },
+                "planned_tap": {"label": "カスタマイズ", "point": [0.5, 0.85], "reason": "open"},
+            },
+            {
+                "step": 370,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 360,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "reason": "preview ファンシーチャーム+ 開始時手札に入る for 70P",
+                        "target": "ファンシーチャーム+",
+                        "option": "開始時手札に入る",
+                        "step_label": "開始時手札に入る",
+                        "cost": 70,
+                        "variant": copy.deepcopy(variant),
+                        "delta_vs_base": 770.06,
+                    },
+                },
+                "planned_tap": {
+                    "label": "開始時手札に入る",
+                    "point": [0.19635, 0.6531],
+                    "reason": "preview ファンシーチャーム+ 開始時手札に入る for 70P",
+                },
+            },
+        ]
+        return produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=9,
+            midterm_week=10,
+            total_weeks=18,
+            p_points=360,
+            stamina=36,
+            max_stamina=36,
+            stats={"vo": 241, "da": 715, "vi": 869},
+            deck=["ファンシーチャーム+", "アピールの基本", "ポーズの基本"],
+            tokubetsu_target_card="ファンシーチャーム+" if with_live_context else None,
+            tokubetsu_selected_slot=[6, 7] if with_live_context else None,
+            tokubetsu_target_option="開始時手札に入る" if with_live_context else None,
+            tokubetsu_pending_cost=70 if with_live_context else None,
+            tokubetsu_pending_variant=copy.deepcopy(variant) if with_live_context else None,
+            history=history,
+        )
+
+    def fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        scored = []
+        for s in steps:
+            delta = 770.06 if (card_name == "ファンシーチャーム+" and s["option_label"] == "開始時手札に入る") else -83.43
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 14034.63 + delta,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.75,
+                "se": 288.83,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        pos = [(s, d) for s, d in scored if d > 0]
+        return max(pos, key=lambda x: x[1]) if pos else None
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "_picker_option_selected", lambda _v, _f, _el, **_kw: True)
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    v = _run18_w9_view()
+    guard = ProduceGuard()
+
+    # 2. Positive live-in-session replay: plans 実行する and passes ProduceGuard.
+    rep_live = produce.scout_scene(v, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+    best_live = rep_live["recommendation"]["best"]
+    assert best_live["kind"] == "tap_customize_confirm"
+    assert best_live["target"] == "ファンシーチャーム+"
+    assert best_live["option"] == "開始時手札に入る"
+    assert best_live["cost"] == 70
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert rep_live["planned_tap"]["reason"] == "review ファンシーチャーム+ 開始時手札に入る for 70P"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Positive post-restore replay: restore() + plan_menu recovers context and plans 実行する.
+    run_id = "20261227-050632-run18-w9-fancy-resume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_state(run_id, with_live_context=False)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    restored = produce.ProduceState("resumed-run18-w9", scenario="初", difficulty="legend", dry_run=False)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    assert restored.tokubetsu_target_card is None
+    assert restored.tokubetsu_pending_cost is None
+    rep_resumed = produce.scout_scene(v, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_resumed["recommendation"]["best"]["option"] == "開始時手札に入る"
+    assert rep_resumed["recommendation"]["best"]["cost"] == 70
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    assert rep_resumed["planned_tap"]["reason"] == "review ファンシーチャーム+ 開始時手札に入る for 70P"
+    assert guard.check_tap(v, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Fail-closed negative checks: wrong card, wrong level/digits, wrong stat, wrong debit, 4-char drop.
+    for bad_view, expected_reason in (
+        (_run18_w9_view(top_title="ワクワクが止まらない+"), "training picker lacks a matching prior selection"),
+        (_run18_w9_view(top_first_line="好印象+6"), "training original level changed"),
+        (_run18_w9_view(top_second_line="以降、メンタルスド使用"), "training original level changed"),
+        (_run18_w9_view(top_second_line="以降、アクティブスルド使用"), "training original level changed"),
+        (_run18_w9_view(top_third_right="好印象+2"), "training original level changed"),
+        (_run18_w9_view(top_third_right="やる気+1"), "training original level changed"),
+        (_run18_w9_view(bottom_title="ワクワクが止まらない+"), "training preview does not match the requested effect and debit"),
+        (_run18_w9_view(fee_text="-40"), "training preview does not match the requested effect and debit"),
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == expected_reason
