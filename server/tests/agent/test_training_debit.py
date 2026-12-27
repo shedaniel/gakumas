@@ -3868,3 +3868,133 @@ def test_run18_w9_yumemigokochi_zero_cost_debit_and_guard(monkeypatch):
     st.training_execution = (bad_unique_v.ts, exec_el.centre, rep["planned_tap"]["reason"], zero_box)
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(bad_unique_v, "実行する", rep["planned_tap"]["reason"], exec_el.centre, st, CONFIG.data)
+
+
+def test_run18_w9_yumemigokochi_live_modal_layout_and_guard(monkeypatch):
+    """Wave 58S: Exact Run #18 W9 `カスタマイズ実行確認` live layout (`-40` above header,
+    blurred HUD `2S0`/`250` + `P`, header sparkle `+`, merged pill `好印象コスト値- 40`,
+    `250 -> 210`, `×キャンセル`, `実行する`, `ゆめみごこち+` + `0` tile glyph + `重複不可`,
+    `「メ二ュ>設定」`) verifies and passes Rust `guard_check_training`, while rejecting
+    conflicting debits, wrong price/balance/card, missing `0` glyph, and danger cues."""
+    import numpy as np
+    from gk.agent import produce_guard, training
+
+    st = p.ProduceState(
+        run_id="run18-w9d-debit",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=250,
+        deck=["ゆめみごこち+", "オトメゴコロ+"],
+        campaign_origin="origin-run18",
+        history=[
+            {
+                "step": 1,
+                "week": 9,
+                "screen": "week_schedule",
+                "p_points": 250,
+                "dry_run": False,
+                "recommendation": {"kind": "special_guidance"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.5]},
+            },
+        ],
+    )
+    st.tokubetsu_target_card = "ゆめみごこち+"
+    st.tokubetsu_target_option = "好印象コスト値-"
+    st.tokubetsu_selected_slot = [1, 1]
+    st.tokubetsu_pending_cost = 40
+    step = next(s for s in p._training_steps("ゆめみごこち+", st) if s["option_label"] == "好印象コスト値-")
+    st.tokubetsu_pending_variant = step["record"]
+
+    zero_box = (0.2306, 0.4917, 0.0241, 0.0151)
+
+    def _live_modal(
+        ts: float,
+        *,
+        hud_balance: str = "2S0",
+        above_debit: str = "-40",
+        pill_text: str = "好印象コスト値- 40",
+        after_p: str = "210",
+        card_title: str = "ゆめみごこち+",
+        tile_text: str = "ゆめみごこち",
+        include_sparkle: bool = True,
+        extra: list[p.El] | None = None,
+    ) -> p.View:
+        els = [
+            p.El("button", (0.0556, 0.025, 0.3963, 0.099), above_debit, "secondary"),
+            p.El("button", (0.037, 0.1417, 0.7667, 0.049), debit.HEADER, "secondary"),
+            p.El("button", (0.3519, 0.2625, 0.2981, 0.0865), pill_text, "secondary"),
+            p.El("button", (0.0741, 0.6604, 0.4185, 0.075), "250", "secondary"),
+            p.El("button", (0.4926, 0.6604, 0.1389, 0.075), "→", "secondary"),
+            p.El("button", (0.6315, 0.6604, 0.2944, 0.075), after_p, "secondary"),
+            p.El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            p.El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
+            p.El("text", (0.4556, 0.0531, 0.1389, 0.026), "36/36"),
+            p.El("text", (0.4074, 0.0927, 0.0333, 0.0167), "P"),
+            p.El("text", (0.5056, 0.0844, 0.1019, 0.0312), hud_balance),
+            p.El("text", (0.0852, 0.2188, 0.8204, 0.0208), debit.PROMPT),
+            p.El("text", (0.0741, 0.3573, 0.1222, 0.0302), "実行後"),
+            p.El("text", (0.2944, 0.4031, 0.2667, 0.025), card_title),
+            p.El("text", (0.4148, 0.426, 0.1667, 0.0312), "やる気+5"),
+            p.El("text", (0.3648, 0.4573, 0.4796, 0.024), "スキルカード使用数追加+1"),
+            p.El("text", (0.2315, 0.4927, 0.0241, 0.0135), "0"),
+            p.El("text", (0.2926, 0.4875, 0.1389, 0.0219), "重複不可"),
+            p.El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+            p.El("text", (0.1852, 0.8083, 0.6296, 0.026), "「メ二ュ>設定」からいつでも変更できます。"),
+            p.El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            p.El("tile", (0.0778, 0.4031, 0.2, 0.1125), tile_text, tile_class="card", ref={"kind": "card", "id": 178}),
+        ]
+        if include_sparkle:
+            els.append(p.El("text", (0.0333, 0.1594, 0.0259, 0.0146), "+"))
+        if extra:
+            els.extend(extra)
+        return p.View(els, ts)
+
+    v1 = _live_modal(1798359144.41, hud_balance="250", include_sparkle=False)
+    v2 = _live_modal(1798359146.30, hud_balance="2S0", include_sparkle=True)
+    f1 = np.zeros((960, 540, 3), dtype=np.uint8)
+    f2 = np.zeros((960, 540, 3), dtype=np.uint8)
+    f3 = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "zero_cost_glyph", lambda f, _t: zero_box if f is not None and f.shape == (960, 540, 3) else None)
+    monkeypatch.setattr(p, "_rank_training", lambda *_a, **_kw: (step, 880.0))
+
+    exec_el = debit.verify(v2, st, step, f2)
+    assert exec_el is not None and exec_el.text == "実行する"
+    debit.authorize(st, v1, v2, f2, 16, first_frame=f1)
+    assert st.training_authorization == (v2.ts, exec_el.centre, zero_box)
+
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f3))
+    rep = asyncio.run(debit.plan(run, v2, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+    reason = rep["planned_tap"]["reason"]
+    assert reason == "confirm verified training at 40P ゆめみごこち+ 好印象コスト値- 1,0"
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(v2, "実行する", reason, exec_el.centre, st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # Negative fail-closed mutations must all be rejected by both verify() and check_training().
+    for label, bad_view in (
+        ("conflicting_debit", _live_modal(1798359147.0, above_debit="-50")),
+        ("wrong_fee", _live_modal(1798359147.0, pill_text="好印象コスト値- 50")),
+        ("wrong_after_balance", _live_modal(1798359147.0, after_p="220")),
+        ("wrong_card", _live_modal(1798359147.0, card_title="オトメゴコロ+", tile_text="オトメゴコロ")),
+        ("jewel_danger", _live_modal(1798359147.0, extra=[p.El("text", (0.30, 0.72, 0.40, 0.03), "ジュエルを消費")])),
+    ):
+        assert debit.verify(bad_view, st, step, f2) is None, label
+        st.training_execution = (bad_view.ts, exec_el.centre, reason, zero_box)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, "実行する", reason, exec_el.centre, st, CONFIG.data)
+
+    # Missing zero_tile proof in execution token must fail Rust guard_check_training.
+    st.training_execution = (v2.ts, exec_el.centre, reason)
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(v2, "実行する", reason, exec_el.centre, st, CONFIG.data)

@@ -222,9 +222,20 @@ class Recorder:
 
     @_extra
     def _manifest(self):
+        from gk.exam import _rust
+
         root = Path(__file__).resolve().parents[3]
+        loaded_path: Path | None = None
+        try:
+            mod_file = getattr(_rust.load(), "__file__", None)
+            if mod_file:
+                loaded_path = Path(mod_file)
+        except Exception:  # noqa: BLE001
+            loaded_path = None
         paths = {"release": root/"target/release/libgk_py.so", "policy": self.base.parent/"models/q_v2.npz",
                  "master": self.base.parent/"master/produce_hajime_legend.json"}
+        if loaded_path is not None:
+            paths["loaded_gk_py"] = loaded_path
         paths.update({p.name: p for p in (root/"server/gk/exam/rules").glob("*.json")})
         digests = {}
         for key, path in paths.items():
@@ -233,12 +244,20 @@ class Recorder:
                     digests[key] = hashlib.file_digest(stream, "sha256").hexdigest()
             except OSError:
                 digests[key] = None
+        if "loaded_gk_py" not in digests:
+            digests["loaded_gk_py"] = None
         try:
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
                                                stderr=subprocess.DEVNULL, timeout=2, text=True).strip()
         except (OSError, subprocess.SubprocessError):
             revision = None
-        self._emit("manifest", revision=revision, on_disk_sha256=digests)
+        self._emit(
+            "manifest",
+            revision=revision,
+            on_disk_sha256=digests,
+            gk_py_loaded=str(loaded_path) if loaded_path is not None else None,
+            gk_py_profile=os.environ.get("GK_PY_PROFILE", "").strip() or None,
+        )
 
     @_extra
     def settings(self, deals, think, seed, loadout, resume):

@@ -67,7 +67,11 @@ def test_full_transport_preserves_final_and_resume(tmp_path, monkeypatch):
     assert tap["scene_ts"] == decision["scene_ts"]
     assert decision["screen"] == "result"
     assert decision["before_dispatch"]["deck"] == snapshots[0]["snapshot"]["deck"]
-    assert len([r for r in events if r["event"] == "manifest"]) == 1
+    manifests = [r for r in events if r["event"] == "manifest"]
+    assert len(manifests) == 1
+    assert "loaded_gk_py" in manifests[0]["on_disk_sha256"]
+    assert "gk_py_loaded" in manifests[0]
+    assert "gk_py_profile" in manifests[0]
 
 
 def test_repeated_reads_reconstruct_card_drink_and_training_twice(tmp_path):
