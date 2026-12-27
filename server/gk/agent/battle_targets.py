@@ -6,6 +6,7 @@ import re
 import cv2
 import numpy as np
 
+from gk.agent import ocr_norm
 from gk.agent.pile_scan import inventory_button
 from gk.agent.scene import El, View, norm
 
@@ -156,7 +157,16 @@ def choice_button(view: View, index: int, count: int) -> El | None:
 
 _PILE_ZONE_HEADER_RE = re.compile(r"^[+＋]?(?:山札|捨札)(?:\(\d+\))?$")
 _PILE_PICKER_CONFIRM_LABELS = frozenset({"移動", "決定"})
-_PILE_PICKER_TITLE_RE = re.compile(r"^[^\w\u4e00-\u9fff]?(?:手札|保留|山札(?:の上)?)(?:へ|に)移動$")
+_PILE_PICKER_TITLES: tuple[tuple[str, str], ...] = (
+    ("手札へ移動", "hand_pick"),
+    ("手札に移動", "hand_pick"),
+    ("保留へ移動", "hold_pick"),
+    ("保留に移動", "hold_pick"),
+    ("山札の上へ移動", "top_pick"),
+    ("山札の上に移動", "top_pick"),
+    ("山札へ移動", "top_pick"),
+    ("山札に移動", "top_pick"),
+)
 
 
 def _pile_picker_confirm(view: View) -> El | None:
@@ -165,13 +175,22 @@ def _pile_picker_confirm(view: View) -> El | None:
     return buttons[0] if len(buttons) == 1 else None
 
 
+def _pile_picker_title_op(el: El) -> str | None:
+    """Return the pile-picker op if `el` is a top header pill/label, else None."""
+    if el.kind not in ("button", "text") or el.box[1] >= 0.15:
+        return None
+    text = norm(el.text)
+    if not text:
+        return None
+    for title, op in _PILE_PICKER_TITLES:
+        if ocr_norm.strip_picker_icon_prefix(text, title) == title:
+            return op
+    return None
+
+
 def _is_pile_picker_title(el: El) -> bool:
     """True when `el` is a top header pill/label for a battle pile-selection modal."""
-    return (
-        el.kind in ("button", "text")
-        and el.box[1] < 0.15
-        and bool(_PILE_PICKER_TITLE_RE.fullmatch(norm(el.text)))
-    )
+    return _pile_picker_title_op(el) is not None
 
 
 def _is_pile_zone_header(text: str) -> bool:
@@ -204,16 +223,16 @@ def _row_major_tiles(tiles: list[El]) -> list[El]:
 def pile_picker_op(view: View) -> str | None:
     """Infer the battle pile-picker op (`hand_pick`, `hold_pick`, or `top_pick`) from its header pill, if present."""
     for e in view.elements:
-        if not _is_pile_picker_title(e):
-            continue
-        text = norm(e.text)
-        if "手札" in text:
-            return "hand_pick"
-        if "保留" in text:
-            return "hold_pick"
-        if "山札" in text:
-            return "top_pick"
+        if (op := _pile_picker_title_op(e)) is not None:
+            return op
     return None
+
+
+def _is_background_hand_row(row: list[El], ref_row: list[El]) -> bool:
+    """True when `row` consists solely of much larger background hand cards behind the pile grid."""
+    ref_w = sorted(t.w for t in ref_row)[len(ref_row) // 2]
+    ref_h = sorted(t.h for t in ref_row)[len(ref_row) // 2]
+    return bool(row) and all(t.w >= 1.25 * ref_w and t.h >= 1.40 * ref_h for t in row)
 
 
 def pile_picker_modal(view: View) -> tuple[El, list[El]] | None:
@@ -246,8 +265,13 @@ def pile_picker_modal(view: View) -> tuple[El, list[El]] | None:
         and len(rows) >= 2
         and len(rows[0]) == 1
         and rows[1][0].y0 - rows[0][0].y1 > 0.65 * rows[0][0].h
+        and not _is_background_hand_row(rows[1], rows[0])
     ):
         rows = rows[1:]
+    # When the pile grid has fewer than 4 rows, the blurred battle hand cards remain visible
+    # at the bottom behind the modal; exclude trailing rows of much larger background hand tiles.
+    while len(rows) >= 2 and _is_background_hand_row(rows[-1], rows[0]):
+        rows.pop()
     return confirm, [t for row in rows for t in row]
 
 

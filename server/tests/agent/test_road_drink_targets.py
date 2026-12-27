@@ -1272,3 +1272,166 @@ def test_resume_lesson_precheck_selected_pile_picker_and_rejects_non_lesson_scre
         )
         out_neg = asyncio.run(produce.produce_play(r_neg))
         assert out_neg == "stopped safely: cannot resume a lesson without a live lesson HUD", f"{label}: {out_neg}"
+
+
+def test_pile_picker_icon_prefixed_title_and_background_hand_exclusion(tmp_path, monkeypatch):
+    import json
+    from gk.agent import produce
+    from gk.exam import traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    lib = road.load_cards()
+
+    # Exact Run #20 W4 Vi.レッスン T1 layout (`/tmp/run20_agitato_done_scene.json`):
+    # top-left pill OCR'd as `'口 手札へ移動'`, top preview thumbnail `ひと呼吸`,
+    # 10 smaller pile-grid tiles (`w≈0.166, h≈0.093`), and 3 larger background hand cards
+    # (`タイミングの基本`, `ステップの基本`, `エキサイト`, `w≈0.269, h≈0.173`) behind the shorter grid.
+    run20_view = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "口 手札へ移動", state="secondary"),
+        El("button", (0.6648, 0.025, 0.3037, 0.0312), "スルカード確認", state="secondary"),
+        El("icon", (0.2648, 0.0219, 0.1722, 0.0896), "ひと呼吸"),
+        El("button", (0.8778, 0.0833, 0.0741, 0.0385), "7", state="dim"),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+        El("text", (0.3889, 0.1208, 0.2019, 0.025), "好調3ターン"),
+        El("text", (0.3907, 0.149, 0.1278, 0.026), "集中+4"),
+        El("text", (0.2667, 0.176, 0.2296, 0.0271), "レッスン中1回"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+        El("tile", (0.1111, 0.3115, 0.1648, 0.0927), "ステージングの基本", tile_class="card", ref={"kind": "card", "id": 2}),
+        El("tile", (0.3148, 0.3115, 0.1667, 0.0938), "軽い足取り", tile_class="card", ref={"kind": "card", "id": 41}),
+        El("tile", (0.5185, 0.3115, 0.1667, 0.0927), "トークタイム", tile_class="card", ref={"kind": "card", "id": 47}),
+        El("tile", (0.7222, 0.3115, 0.1667, 0.0927), "シュプレヒコール", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("tile", (0.1111, 0.426, 0.1667, 0.0927), "アドリブ", tile_class="card", ref={"kind": "card", "id": 120}),
+        El("tile", (0.3148, 0.426, 0.1667, 0.0938), "視線の基本", tile_class="card", ref={"kind": "card", "id": 21}),
+        El("tile", (0.5185, 0.425, 0.1667, 0.0938), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+        El("tile", (0.7241, 0.426, 0.1648, 0.0938), "スリリング", tile_class="card", ref={"kind": "card", "id": 166}),
+        El("tile", (0.113, 0.5406, 0.1648, 0.0927), "無自覚チャーム", tile_class="card", ref={"kind": "card", "id": 315}),
+        El("tile", (0.3185, 0.5396, 0.163, 0.0938), "眠気", tile_class="card", ref={"kind": "card", "id": 40}),
+        # 3 larger background hand cards visible behind the 10-card grid.
+        El("tile", (0.0648, 0.6896, 0.2685, 0.1771), "タイミングの基本", tile_class="card", ref={"kind": "card", "id": 24}),
+        El("tile", (0.3648, 0.6917, 0.2685, 0.1729), "ステップの基本", tile_class="card", ref={"kind": "card", "id": 3}),
+        El("tile", (0.6667, 0.6906, 0.2685, 0.1729), "エキサイト", tile_class="card", ref={"kind": "card", "id": 50}),
+        El("tile", (0.0389, 0.9115, 0.0907, 0.0531), "センブリソーダ", tile_class="drink", ref={"kind": "drink", "id": 13}),
+    ], 4010.0, size=(540, 960))
+
+    modal = battle_targets.pile_picker_modal(run20_view)
+    assert modal is not None
+    confirm, tiles = modal
+    assert (confirm.text, confirm.state) == ("移動", "primary")
+    assert len(tiles) == 10
+    assert [t.text for t in tiles] == [
+        "ステージングの基本", "軽い足取り", "トークタイム", "シュプレヒコール",
+        "アドリブ", "視線の基本", "ひと呼吸", "スリリング",
+        "無自覚チャーム", "眠気",
+    ]
+    assert battle_targets.pile_picker_op(run20_view) == "hand_pick"
+    assert battle_targets.pile_picker_selection_matches(run20_view, "ひと呼吸") is confirm
+    info = produce.inspect_produce_screen(run20_view)
+    assert info.kind == "lesson_or_exam" and info.cues == ("pile_picker",)
+
+    # 1-card pile grid + 3 larger background hand cards (no preview thumbnail): must keep the sole grid tile.
+    one_tile_view = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "□ 保留へ移動", state="secondary"),
+        El("tile", (0.1111, 0.3115, 0.1667, 0.0938), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+        El("tile", (0.0648, 0.6896, 0.2685, 0.1771), "タイミングの基本", tile_class="card", ref={"kind": "card", "id": 24}),
+        El("tile", (0.3648, 0.6917, 0.2685, 0.1729), "ステップの基本", tile_class="card", ref={"kind": "card", "id": 3}),
+        El("tile", (0.6667, 0.6906, 0.2685, 0.1729), "エキサイト", tile_class="card", ref={"kind": "card", "id": 50}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="dim"),
+    ], 4011.0, size=(540, 960))
+    one_modal = battle_targets.pile_picker_modal(one_tile_view)
+    assert one_modal is not None and [t.text for t in one_modal[1]] == ["ひと呼吸"]
+    assert battle_targets.pile_picker_op(one_tile_view) == "hold_pick"
+
+    # End-to-end `_maybe_recover_open_pile_picker` on Run #20 layout: the 3 background hand cards
+    # live in `s.hand` (not `s.deck`/`s.discard`), so excluding them lets subset verification pass.
+    m = road.Mirror(
+        [
+            "エキサイト", "ステップの基本", "タイミングの基本",
+            "シュプレヒコール+", "アドリブ", "軽い足取り", "トークタイム", "ステージングの基本",
+            "無自覚チャーム+", "スリリング+", "ひと呼吸", "視線の基本", "眠気",
+        ],
+        [1.0] * 8,
+        37,
+        lib,
+        drinks=["センブリソーダ", "初星黒酢"],
+        is_lesson=True,
+        clear_score=90,
+        perfect_score=140,
+    )
+    m.sync_hand(["エキサイト", "ステップの基本", "タイミングの基本"])
+
+    trace_name = "test-run20-produce-lesson-4000.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    trace_path.write_text("")
+    traces.snapshot_path(trace_path).write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage_key": "produce-lesson",
+        "saved": 4001.0,
+        "turns": ["vi"] * 8,
+    }, ensure_ascii=False))
+    traces.state_snapshot_path(trace_path).write_text(json.dumps({
+        "version": 1,
+        "t": 4002.0,
+        "turn": 1,
+        "turns_left": 8,
+        "last_row_t": None,
+        "state": m.s.to_snapshot(),
+    }, ensure_ascii=False))
+    (road_dir / "current.json").write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage": None,
+        "stage_key": "produce-lesson",
+        "trace": trace_name,
+        "t": 4002.0,
+    }, ensure_ascii=False))
+
+    monkeypatch.setattr(
+        road.search,
+        "evaluate_choices",
+        lambda s, a, **kw: [((("ひと呼吸", (0, 0, 0, 0)),), 140.0, 20, 140.0)],
+    )
+    closed_hud = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 4012.0, size=(540, 960))
+    scenes = iter([closed_hud])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=[(4000.0, 4009.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=run20_view),
+        _scene=fake_scene,
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, {"kind": "lesson", "turn_type": "vi", "turns": 8}, lib, budget=0.5)) is True
+    assert taps == ["移動"]
+
+
+@pytest.mark.parametrize("bad_el", [
+    El("text", (0.05, 0.02, 0.85, 0.04), "山札か捨札にあるスキルカードを選択し、手札に移動"),
+    El("button", (0.0, 0.02, 0.39, 0.04), "口口 手札へ移動", state="secondary"),
+    El("button", (0.0, 0.02, 0.39, 0.04), "A手札へ移動", state="secondary"),
+    El("button", (0.0, 0.02, 0.39, 0.04), "再手札へ移動", state="secondary"),
+    El("button", (0.0, 0.02, 0.39, 0.04), "手札へ移動する", state="secondary"),
+    El("button", (0.0, 0.16, 0.39, 0.04), "口 手札へ移動", state="secondary"),
+    El("icon", (0.0, 0.02, 0.39, 0.04), "口 手札へ移動"),
+])
+def test_pile_picker_title_rejects_non_header_or_invalid_prefix(bad_el):
+    assert battle_targets._is_pile_picker_title(bad_el) is False
+    v = View([
+        bad_el,
+        El("tile", (0.1111, 0.3115, 0.1667, 0.0938), "ひと呼吸", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+    ], 4020.0, size=(540, 960))
+    assert battle_targets.pile_picker_op(v) is None
+    assert battle_targets.is_battle_pile_picker(v) is False
