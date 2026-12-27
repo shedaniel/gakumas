@@ -336,6 +336,8 @@ async def verify(r, data_dir, state, guard, source, *, initial: View | None = No
     elif first.dialog or guard.classify(first).dangerous or not p.parse_battle_hud(first).get("is_exam_cue"):
         raise ValueError("not an exam or its inventory")
     r.road_produce, r.road_lesson = True, None
+    if state.deck:
+        r.road_tracked_deck = list(state.deck)
     returned = await r.scene(lambda v: not v.dialog and p.parse_battle_hud(v).get("is_exam_cue")
                   and not guard.classify(v).dangerous, what="returned exam HUD")
     if state.dry_run:

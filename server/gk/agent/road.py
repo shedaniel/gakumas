@@ -863,6 +863,119 @@ def _match_clipped_slot_card(text: str, names: list[str]) -> str | None:
     return best_key
 
 
+def _plus_strictly_higher_score(base: str, plus: str) -> bool:
+    """Return True iff `base` and `plus` are active card variants in `card_db` where `plus`
+    unconditionally yields strictly higher direct score than `base` in any battle state."""
+    from gk.exam import rulelang
+
+    if not base or plus != f"{base}+":
+        return False
+    db = rulelang.card_db()
+    b_info = db.get(base)
+    p_info = db.get(plus)
+    if (not b_info or not p_info
+            or b_info.get("type") != "active" or p_info.get("type") != "active"
+            or b_info.get("upgraded") or not p_info.get("upgraded")):
+        return False
+
+    safe_passive = {
+        "draw", "extra_play", "extra_turn", "heal",
+        "lose_stamina", "next_cost", "delayed", "trigger", "zone",
+    }
+    score_keys = {"do", "value", "times"}
+    score_pct_keys = {"do", "res", "pct", "times"}
+    gain_keys = {"do", "res", "amount", "fixed"}
+
+    def _score_profile(
+        rules: list[dict],
+    ) -> tuple[dict[tuple, float], int, dict[str, float], tuple[str | None, ...]] | None:
+        scores: dict[tuple, float] = {}
+        score_times = 0
+        gains: dict[str, float] = {}
+        stances: list[str | None] = []
+        for rule in rules:
+            if not isinstance(rule, dict):
+                return None
+            action = rule.get("do")
+            if action == "score":
+                if set(rule) - score_keys:
+                    return None
+                val = float(rule.get("value", 0.0))
+                times = int(rule.get("times", 1) or 1)
+                if val <= 0.0 or times < 1:
+                    return None
+                scores[("score",)] = scores.get(("score",), 0.0) + val * times
+                score_times += times
+            elif action == "score_pct":
+                if set(rule) - score_pct_keys:
+                    return None
+                res = str(rule.get("res") or "")
+                pct = float(rule.get("pct", 0.0))
+                times = int(rule.get("times", 1) or 1)
+                if not res or pct <= 0.0 or times < 1:
+                    return None
+                scores[("score_pct", res)] = scores.get(("score_pct", res), 0.0) + pct * times
+            elif action == "gain":
+                if set(rule) - gain_keys:
+                    return None
+                res = str(rule.get("res") or "")
+                gains[res] = gains.get(res, 0.0) + float(rule.get("amount", 0.0))
+            elif action == "stance":
+                stances.append(rule.get("kind"))
+            elif action == "if":
+                for branch in (rule.get("then") or (), rule.get("else") or ()):
+                    if any(
+                        not isinstance(sub, dict) or sub.get("do") not in safe_passive
+                        for sub in branch
+                    ):
+                        return None
+            elif action in safe_passive:
+                continue
+            else:
+                # Fail closed on growth, card_mod, buff, mul_res, set_res, convert,
+                # replay, repeat_next, unknown, or any unrecognized score-modifying action.
+                return None
+        return (scores, score_times, gains, tuple(stances)) if scores else None
+
+    b_prof = _score_profile(b_info.get("rules") or [])
+    p_prof = _score_profile(p_info.get("rules") or [])
+    if not b_prof or not p_prof:
+        return False
+    b_scores, b_times, b_gains, b_stances = b_prof
+    p_scores, p_times, p_gains, p_stances = p_prof
+    if b_stances != p_stances or p_times < b_times:
+        return False
+    if not set(b_scores).issubset(p_scores):
+        return False
+    if any(p_scores[k] < b_scores[k] for k in b_scores):
+        return False
+    if not any(p_scores[k] > b_scores.get(k, 0.0) for k in p_scores):
+        return False
+    for res in ("focus", "good", "enthusiasm"):
+        if p_gains.get(res, 0.0) < b_gains.get(res, 0.0):
+            return False
+    for kind, *rest in p_scores:
+        if kind == "score_pct" and rest and p_gains.get(rest[0], 0.0) < b_gains.get(rest[0], 0.0):
+            return False
+    return True
+
+
+def _single_slot_score(els: list[dict]) -> int | None:
+    """Extract a single positive integer predicted-score badge from a card's top-left score crop."""
+    vals: list[int] = []
+    for e in els:
+        tok = norm(e.get("text") or "")
+        if not tok:
+            continue
+        if not re.fullmatch(r"\d+", tok):
+            return None
+        val = int(tok)
+        if val <= 0:
+            return None
+        vals.append(val)
+    return vals[0] if len(vals) == 1 else None
+
+
 async def _read_hand_slots(
     r: Run,
     frame: np.ndarray,
@@ -892,13 +1005,19 @@ async def _read_hand_slots(
         return [], []
     got = await ocr_regions(r, frame, slot_regs)
     tracked = getattr(r, "road_tracked_deck", None)
-    use_tracked = bool(tracked) and bool(CATALOGUE) and (names is CATALOGUE or len(names) >= len(CATALOGUE))
+    use_tracked = bool(tracked) and (
+        (bool(CATALOGUE) and (names is CATALOGUE or len(names) >= len(CATALOGUE)))
+        or (not CATALOGUE and len(names) > max(len(tracked), 100))
+    )
     narrow = list(tracked) if use_tracked else names
     deck_keys = {resolve.card_key(d) for d in narrow if resolve.card_key(d)} if narrow else set()
-    narrow_is_deck = bool(deck_keys) and bool(CATALOGUE) and narrow is not CATALOGUE and len(narrow) < len(CATALOGUE)
+    narrow_is_deck = bool(deck_keys) and narrow is not CATALOGUE and (
+        len(narrow) < len(CATALOGUE) if CATALOGUE else len(narrow) <= 100
+    )
     cat_bases: list[str] | None = None
     slot_els: list[dict] = []
     slot_labels: list[tuple[str, float]] = []
+    pending_pairs: dict[str, list[int]] = {}
     for i, (x0, x1) in enumerate(slots):
         raw_els = [e for e in got.get(f"slot{i}", ()) if e.get("box") and e.get("text")]
         if any("SELEC" in norm(e["text"]).upper() for e in raw_els):
@@ -911,6 +1030,7 @@ async def _read_hand_slots(
         occluded_right = i + 1 < len(slots) and slots[i + 1][0] - x1 <= max(12, round(0.25 * hh))
         norm_txt = norm(txt)
         exact_canon = resolve.rules_canonical("card", norm_txt.replace("！", "!").replace("＋", "+"))
+        pending_base: str | None = None
         if exact_canon is not None:
             canon = exact_canon
             if (not canon.endswith("+") and deck_keys and "+" not in norm_txt
@@ -920,7 +1040,15 @@ async def _read_hand_slots(
             narrow_hits = _clipped_slot_matches(txt, narrow)
             if narrow_hits:
                 best_s, best_key = narrow_hits[0]
-                canon = None if any(k != best_key and best_s - s < 0.08 for s, k in narrow_hits[1:]) else best_key
+                tied = sorted({k for s, k in narrow_hits if best_s - s < 0.08})
+                if len(tied) == 1:
+                    canon = best_key
+                elif (len(tied) == 2 and narrow_is_deck
+                      and not tied[0].endswith("+") and tied[1] == f"{tied[0]}+"):
+                    canon = None
+                    pending_base = tied[0]
+                else:
+                    canon = None
             else:
                 canon = _canonical_hand_card(txt, candidates=narrow)
                 if canon is None and deck_keys:
@@ -943,7 +1071,7 @@ async def _read_hand_slots(
             elif (canon is not None and not canon.endswith("+") and deck_keys
                   and "+" not in norm_txt and canon not in deck_keys and f"{canon}+" in deck_keys):
                 canon = f"{canon}+"
-        if canon is None:
+        if canon is None and pending_base is None:
             return [], []
         bx0 = min(e["box"][0] for e in els)
         by0 = min(e["box"][1] for e in els)
@@ -955,8 +1083,43 @@ async def _read_hand_slots(
         cx = (x0 + x1) / 2
         if slot_labels and cx - slot_labels[-1][1] <= hh:
             return [], []
-        slot_els.append({"text": canon, "box": (bx0, by0, bx1 - bx0, by1 - by0)})
-        slot_labels.append((canon, cx))
+        if pending_base is not None:
+            pending_pairs.setdefault(pending_base, []).append(i)
+            slot_els.append({"text": "", "box": (bx0, by0, bx1 - bx0, by1 - by0)})
+            slot_labels.append(("", cx))
+        else:
+            slot_els.append({"text": canon, "box": (bx0, by0, bx1 - bx0, by1 - by0)})
+            slot_labels.append((canon, cx))
+    if pending_pairs:
+        if not tracked:
+            return [], []
+        count_source = list(tracked)
+        score_y0 = max(0, hy - round(3.85 * hh))
+        score_h = min(frame.shape[0] - score_y0, round(1.25 * hh))
+        if score_h < 12:
+            return [], []
+        score_regs: dict[str, tuple[int, ...]] = {}
+        for base, idxs in pending_pairs.items():
+            plus = f"{base}+"
+            n_base = sum(1 for d in count_source if resolve.card_key(d) == base)
+            n_plus = sum(1 for d in count_source if resolve.card_key(d) == plus)
+            if (len(idxs) != 2 or n_base != 1 or n_plus != 1
+                    or not _plus_strictly_higher_score(base, plus)):
+                return [], []
+            for idx in idxs:
+                sx0, sx1 = slots[idx]
+                score_regs[f"score{idx}"] = (sx0 + 2, score_y0, (sx1 - sx0) - 4, score_h, 2)
+        score_got = await ocr_regions(r, frame, score_regs)
+        for base, (ia, ib) in pending_pairs.items():
+            sa = _single_slot_score(score_got.get(f"score{ia}", []))
+            sb = _single_slot_score(score_got.get(f"score{ib}", []))
+            if sa is None or sb is None or sa == sb:
+                return [], []
+            hi, lo = (ia, ib) if sa > sb else (ib, ia)
+            slot_els[hi]["text"] = f"{base}+"
+            slot_labels[hi] = (f"{base}+", slot_labels[hi][1])
+            slot_els[lo]["text"] = base
+            slot_labels[lo] = (base, slot_labels[lo][1])
     return slot_els, slot_labels
 
 
@@ -4211,7 +4374,7 @@ def selected_label(frame, view: View, x: float, meant: str) -> tuple[int, int] |
     h, w = frame.shape[:2]
     titles = [e for e in view.elements if _norm_card_key(e.text) == _norm_card_key(meant)
               and left < e.centre[0]*w < left + width and top < e.centre[1]*h < top + .10*width]
-    labels = [e for e in view.elements if norm(e.text) == "SELECT"]
+    labels = [e for e in view.elements if re.fullmatch(r"SELE[A-Z0-9]{1,2}", norm(e.text).upper())]
     if len(titles) != 1 or len(labels) != 1:
         return None
     cx, cy = labels[0].centre
@@ -4444,8 +4607,12 @@ def recovered_lift_x(frame, view, hand, meant, title):
         return x
     left, top, w, _ = panel
     height, width = frame.shape[:2]
-    titles = [e.text for e in view.elements if e.kind in ("text", "button")
-              and left < e.centre[0]*width < left+w and top < e.centre[1]*height < top+.10*w]
+    from gk.agent import trained_hand
+    titles = [
+        e.text for e in view.elements if e.kind in ("text", "button")
+        and left < e.centre[0]*width < left+w and top < e.centre[1]*height < top+.10*w
+        and not trained_hand.is_title_cost_badge(e.text, e.centre[0]*width, left, w)
+    ]
     if len(titles) != 1 or not titles[0].strip():
         return None
     observed = _norm_card_key(titles[0])

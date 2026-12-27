@@ -6337,3 +6337,209 @@ def test_play_battle_lesson_swallowed_skip_recovers_and_bounds_retries(tmp_path,
             hud(3, hp=34),
             hud(3, hp=34),
         ])
+
+
+def test_five_card_exam_hand_slot_ocr_disambiguates_plus_pair_by_score_and_fails_closed(monkeypatch):
+    """Wave 58T regression: 5-card overlapping exam hand containing both `X` and `X+` (Run #18 W18 T12)
+    disambiguates the occluded active `X`/`X+` pair using live on-card predicted scores when the tracked
+    deck has exactly one copy of each, while failing closed on equal/missing/non-digit scores, single-slot
+    ambiguity, multi-copy decks, and non-score-dominant (e.g. mental) pairs."""
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+
+    frame = np.full((960, 540, 3), 210, dtype=np.uint8)
+    hand_box = (0, 818, 540, 42)
+    hx, hy, hw, hh = hand_box
+    edges = [14, 106, 198, 290, 384, 526]
+    body_y0 = max(0, hy - round(2.0 * hh))
+    body_y1 = hy + round(0.9 * hh)
+    for x0, x1 in zip(edges, edges[1:]):
+        frame[body_y0:body_y1, x0 + 2:x1 - 1] = 220
+        frame[body_y0 + 10:body_y0 + 50, x0 + 10:x1 - 10] = 140
+    for edge in edges:
+        frame[body_y0:body_y1, edge - 1:edge + 1] = 30
+
+    deck = [
+        "オトメゴコロ+",
+        "ラブリーウインク",
+        "ラブリーウインク+",
+        "パステル気分+",
+        "幸せのおまじない+",
+        "ゆめみごこち",
+        "ゆめみごこち+",
+    ]
+    full_catalogue = sorted(road.load_cards())
+    slot_texts = ["オトメゴコ", "ラプリーウ", "パステル", "ラブリーウイ", "幸せのおまじない+"]
+    slot_scores: dict[int, list[str]] = {1: ["4509"], 3: ["6039"]}
+
+    async def fake_ocr_regions(_r, _f, regs):
+        out = {}
+        for key, reg in regs.items():
+            sx, sy, sw, sh = reg[:4]
+            if key.startswith("slot"):
+                i = int(key[4:])
+                out[key] = [{"text": slot_texts[i], "box": (float(sx + 2), float(hy + 6), float(sw - 4), 22.0)}]
+            elif key.startswith("score"):
+                i = int(key[5:])
+                out[key] = [{"text": t, "box": (float(sx + 2), float(sy + 4), float(sw - 4), 32.0)}
+                            for t in slot_scores.get(i, ())]
+        return out
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    r = SimpleNamespace(road_produce=True, road_tracked_deck=list(deck))
+
+    # 1. Positive: play_battle path (CATALOGUE populated, deduplicated names + tracked deck).
+    monkeypatch.setattr(road, "CATALOGUE", list(full_catalogue))
+    _, labels = asyncio.run(road._read_hand_slots(r, frame, hand_box, sorted(set(deck) | {"眠気"})))
+    assert [n for n, _ in labels] == [
+        "オトメゴコロ+", "ラブリーウインク", "パステル気分+", "ラブリーウインク+", "幸せのおまじない+",
+    ]
+
+    # 2. Positive: exam_resume.verify path (CATALOGUE empty, full catalogue passed, tracked deck set).
+    monkeypatch.setattr(road, "CATALOGUE", [])
+    _, labels_resume = asyncio.run(road._read_hand_slots(r, frame, hand_box, list(full_catalogue)))
+    assert [n for n, _ in labels_resume] == [
+        "オトメゴコロ+", "ラブリーウインク", "パステル気分+", "ラブリーウインク+", "幸せのおまじない+",
+    ]
+
+    # 3. Positive: reversed score ordering swaps base and plus cleanly.
+    slot_scores[1], slot_scores[3] = ["6039"], ["4509"]
+    _, labels_swapped = asyncio.run(road._read_hand_slots(r, frame, hand_box, sorted(set(deck))))
+    assert [n for n, _ in labels_swapped] == [
+        "オトメゴコロ+", "ラブリーウインク+", "パステル気分+", "ラブリーウインク", "幸せのおまじない+",
+    ]
+
+    # 4. Fail-closed: equal scores (e.g. temporary in-battle upgrade made both copies equal).
+    slot_scores[1], slot_scores[3] = ["6039"], ["6039"]
+    assert asyncio.run(road._read_hand_slots(r, frame, hand_box, sorted(set(deck)))) == ([], [])
+
+    # 5. Fail-closed: missing, multi-number, or non-digit score badge.
+    for bad in ([], ["4509", "12"], ["45a9"]):
+        slot_scores[1], slot_scores[3] = bad, ["6039"]
+        assert asyncio.run(road._read_hand_slots(r, frame, hand_box, sorted(set(deck)))) == ([], [])
+
+    # 6. Fail-closed: only one occluded `{X, X+}` slot in hand (cannot guess base vs plus alone).
+    slot_scores[1], slot_scores[3] = ["4509"], ["6039"]
+    slot_texts[3] = "オトメゴコ"
+    assert asyncio.run(road._read_hand_slots(r, frame, hand_box, sorted(set(deck)))) == ([], [])
+    slot_texts[3] = "ラブリーウイ"
+
+    # 7. Fail-closed: tracked deck has 2 copies of base (2x X + 1x X+), so two slots need not be {X, X+}.
+    r_dup = SimpleNamespace(road_produce=True, road_tracked_deck=list(deck) + ["ラブリーウインク"])
+    assert asyncio.run(road._read_hand_slots(r_dup, frame, hand_box, sorted(set(deck)))) == ([], [])
+
+    # 7b. Fail-closed: road_tracked_deck=None must not fall back to deduplicated `names`.
+    r_untracked = SimpleNamespace(road_produce=True, road_tracked_deck=None)
+    assert asyncio.run(road._read_hand_slots(r_untracked, frame, hand_box, sorted(set(deck)))) == ([], [])
+
+    # 8. Fail-closed: clipped mental `{X, X+}` pair (no higher direct score in card_db).
+    assert not road._plus_strictly_higher_score("ゆめみごこち", "ゆめみごこち+")
+    slot_texts[1], slot_texts[3] = "ゆめみごこ", "ゆめみごこ"
+    assert asyncio.run(road._read_hand_slots(r, frame, hand_box, sorted(set(deck)))) == ([], [])
+
+
+def test_plus_strictly_higher_score_reads_value_times_and_fails_closed(monkeypatch):
+    """Wave 58T Critic regression: `_plus_strictly_higher_score` reads rulelang's `value`/`times`
+    keys for `score` actions and fails closed on score modifiers, `growth`, and unrecognized actions."""
+    from gk.exam import rulelang
+
+    # Real card_db pure `score` pairs (value/times).
+    assert road._plus_strictly_higher_score("お姉ちゃんだもの!", "お姉ちゃんだもの!+")
+    assert road._plus_strictly_higher_score("せーのっ!", "せーのっ!+")
+    assert road._plus_strictly_higher_score("ラブリーウインク", "ラブリーウインク+")
+
+    # Real card_db fail-closed cases: self-growing (`growth`) and unhandled `good_mult`.
+    assert not road._plus_strictly_higher_score("アイドルにしてくれた", "アイドルにしてくれた+")
+    assert not road._plus_strictly_higher_score("いつもあなたの隣で", "いつもあなたの隣で+")
+    assert not road._plus_strictly_higher_score("これまでもこれからも", "これまでもこれからも+")
+
+    def active(upgraded: bool, rules: list[dict]) -> dict:
+        return {"type": "active", "upgraded": upgraded, "rules": rules}
+
+    fake_db = {
+        # Pure `score` using `value` and `times` (strictly higher total score, same or higher hits).
+        "multi": active(False, [{"do": "score", "value": 4, "times": 2}]),
+        "multi+": active(True, [{"do": "score", "value": 4, "times": 3}]),
+        # Fewer hits in `+` can invert under high focus -> fail closed.
+        "fewer_hits": active(False, [{"do": "score", "value": 4, "times": 2}]),
+        "fewer_hits+": active(True, [{"do": "score", "value": 10, "times": 1}]),
+        # Unhandled score modifiers (`per_used`, `focus_mult`, `enth_mult`, `fp_pct`) -> fail closed.
+        "mod_per_used": active(False, [{"do": "score", "value": 5, "per_used": 1}]),
+        "mod_per_used+": active(True, [{"do": "score", "value": 8, "per_used": 1}]),
+        "mod_focus": active(False, [{"do": "score", "value": 5, "focus_mult": 1.5}]),
+        "mod_focus+": active(True, [{"do": "score", "value": 8, "focus_mult": 2.0}]),
+        "mod_enth": active(False, [{"do": "score", "value": 5, "enth_mult": 1.5}]),
+        "mod_enth+": active(True, [{"do": "score", "value": 8, "enth_mult": 1.5}]),
+        "mod_fp": active(False, [{"do": "score", "value": 5, "fp_pct": 50}]),
+        "mod_fp+": active(True, [{"do": "score", "value": 8, "fp_pct": 50}]),
+        # Self-growing card (`growth`) can invert scores in-battle -> fail closed.
+        "grow": active(False, [{"do": "score", "value": 5}, {"do": "growth", "event": {}, "mods": []}]),
+        "grow+": active(True, [{"do": "score", "value": 8}, {"do": "growth", "event": {}, "mods": []}]),
+        # Unrecognized action -> fail closed.
+        "weird": active(False, [{"do": "score", "value": 5}, {"do": "custom_scaling"}]),
+        "weird+": active(True, [{"do": "score", "value": 8}, {"do": "custom_scaling"}]),
+    }
+    monkeypatch.setattr(rulelang, "card_db", lambda: fake_db)
+
+    assert road._plus_strictly_higher_score("multi", "multi+")
+    assert not road._plus_strictly_higher_score("fewer_hits", "fewer_hits+")
+    assert not road._plus_strictly_higher_score("mod_per_used", "mod_per_used+")
+    assert not road._plus_strictly_higher_score("mod_focus", "mod_focus+")
+    assert not road._plus_strictly_higher_score("mod_enth", "mod_enth+")
+    assert not road._plus_strictly_higher_score("mod_fp", "mod_fp+")
+    assert not road._plus_strictly_higher_score("grow", "grow+")
+    assert not road._plus_strictly_higher_score("weird", "weird+")
+
+
+def test_lift_preview_cost_badge_and_selec1_ocr_and_fail_closed(monkeypatch):
+    """Wave 58T regression: `recovered_lift_x` ignores the top-right resource cost badge (`3`) on
+    lifted `++` tooltips and `selected_label` accepts `SELEC1` OCR variants while failing closed on
+    wrong cards, base/+ mismatches, centered stray title text, and non-SELECT labels."""
+    import numpy as np
+    from gk.agent import battle_targets, pile_scan
+    from gk.agent.scene import View
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: (71, 289, 398, 339))
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (84, 728))
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (417, 899, 52, 52))
+
+    def make_view(title_text: str, select_text: str, extra_title: list[dict] | None = None) -> View:
+        els = [
+            {"kind": "button", "box": [0.8704, 0.5813, 0.1037, 0.0583], "text": "SKIP", "state": "secondary"},
+            {"kind": "text", "box": [0.3519, 0.3115, 0.3019, 0.026], "text": title_text, "score": 0.99},
+            {"kind": "text", "box": [0.813, 0.3115, 0.0315, 0.0219], "text": "3", "score": 0.91},
+            {"kind": "text", "box": [0.0519, 0.8406, 0.213, 0.0208], "text": title_text, "score": 0.98},
+            {"kind": "text", "box": [0.0926, 0.8729, 0.1148, 0.0219], "text": select_text, "score": 0.85},
+        ]
+        if extra_title:
+            els.extend(extra_title)
+        return View.parse({"ts": 1.0, "size": [540, 960], "elements": els})
+
+    hand = [("オトメゴコロ+", 60.0), ("ラブリーウインク", 152.0), ("幸せのおまじない+", 455.0)]
+    view_ok = make_view("オトメゴコロ++", "SELEC1")
+
+    # Positive: selected_label accepts SELEC1 and recovered_lift_x ignores top-right cost badge '3'.
+    assert road.selected_label(frame, view_ok, 65.9, "オトメゴコロ+") == (81, 738)
+    monkeypatch.setattr(road, "selected_label", lambda *a, **kw: None)
+    assert road.recovered_lift_x(frame, view_ok, hand, "オトメゴコロ+", None) == 84
+    assert road.recovered_lift_x(frame, view_ok, hand, "オトメゴコロ+", "オトメゴコロ++") == 84
+
+    # Fail-closed: wrong card, base-vs-+ mismatch, and centered stray title text in tooltip band.
+    assert road.recovered_lift_x(frame, make_view("眠気", "SELEC1"), hand, "オトメゴコロ+", None) is None
+    assert road.recovered_lift_x(frame, view_ok, [("オトメゴコロ", 60.0), ("眠気", 152.0)], "オトメゴコロ", None) is None
+    view_stray = make_view(
+        "オトメゴコロ++",
+        "SELEC1",
+        extra_title=[{"kind": "text", "box": [0.22, 0.3115, 0.09, 0.022], "text": "ノイズ", "score": 0.9}],
+    )
+    assert road.recovered_lift_x(frame, view_stray, hand, "オトメゴコロ+", None) is None
+
+    # Fail-closed: non-SELECT label rejected by selected_label.
+    monkeypatch.undo()
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: (71, 289, 398, 339))
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (417, 899, 52, 52))
+    assert road.selected_label(frame, make_view("オトメゴコロ++", "OTHER"), 65.9, "オトメゴコロ+") is None
+    assert road.selected_label(frame, make_view("眠気", "SELEC1"), 65.9, "オトメゴコロ+") is None
+    assert road.selected_label(frame, view_ok, 65.9, "オトメゴコロ") is None
