@@ -510,3 +510,123 @@ def test_danger_screen_after_closing_notices_aborts_immediately():
     with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
         asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
     assert run.events == [("tap", "menu"), ("tap", "閉じる")]
+
+
+# ---------------------------------------------------------------------------
+# Home `≡` menu overlay `[premium_shop]` false-positive guard
+# ---------------------------------------------------------------------------
+
+def _home_menu_with_shop_view(*extra: El) -> View:
+    """Reproduces the live Home `≡` menu overlay with `$0$ サークル` and `ショップ` tiles."""
+    return _view(
+        El("button", (0.7278, 0.25, 0.2296, 0.1292), "$0$ サークル", "secondary"),
+        El("icon", (0.0519, 0.4115, 0.2093, 0.0792), "アチーブメント"),
+        El("icon", (0.7907, 0.4073, 0.1019, 0.0844), "P図鑑"),
+        El("icon", (0.513, 0.5365, 0.2056, 0.0802), "フォトアルバム"),
+        El("icon", (0.1074, 0.6625, 0.0963, 0.0844), "名簿"),
+        El("icon", (0.5593, 0.6667, 0.1093, 0.0802), "ヘルプ"),
+        El("icon", (0.8, 0.6656, 0.0852, 0.0813), "設定"),
+        El("text", (0.0648, 0.3323, 0.187, 0.0312), "プロフィール"),
+        El("text", (0.3204, 0.3333, 0.1315, 0.0302), "フレンド"),
+        El("text", (0.5722, 0.3323, 0.0852, 0.0312), "名刺"),
+        El("text", (0.3333, 0.4615, 0.1056, 0.0302), "持ち物"),
+        El("text", (0.5481, 0.4615, 0.1333, 0.0302), "ショップ"),
+        *extra,
+    )
+
+
+def test_home_menu_overlay_with_shop_tile_allows_friend_tap():
+    fid = "AB12CD34"
+    menu = _home_menu_with_shop_view()
+    assert friends._is_home_menu_overlay(menu) is True
+    friend_el = friends._find_friend_menu_item(menu)
+    assert friend_el is not None
+    assert friend_el.box == (0.3204, 0.3333, 0.1315, 0.0302)
+    friends._guard_scene(menu, allow_home_menu_shop=True)
+
+    # Default strict _guard_scene still blocks outside the Home menu step.
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[premium_shop\]"):
+        friends._guard_scene(menu)
+
+    scenes = [
+        menu,
+        menu,  # transitioning frame right after tapping フレンド
+        _id_search_view(),
+        _id_search_view(existing_id=fid),
+        _view(El("button", (0.65, 0.45, 0.25, 0.06), "フォロー中", "dim")),
+    ]
+    run = ScriptedRun({"ids": fid}, scenes)
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=[], already=['{fid}'], not_found=[]"
+    assert run.events[:2] == [("tap", "menu"), ("tap", "フレンド")]
+    assert ("tap", "ショップ") not in run.events
+    assert ("tap", "$0$ サークル") not in run.events
+
+
+def test_home_menu_overlay_with_dialog_still_aborts():
+    menu_with_dialog = _home_menu_with_shop_view(
+        El("dialog", (0.10, 0.30, 0.80, 0.35), "ショップ確認"),
+    )
+    assert friends._is_home_menu_overlay(menu_with_dialog) is False
+
+    run = ScriptedRun({"ids": "AB12CD34"}, [menu_with_dialog])
+    with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu")]
+
+
+@pytest.mark.parametrize(
+    "danger_el",
+    [
+        El("text", (0.20, 0.80, 0.60, 0.04), "ジュエルを消費しますか？"),
+        El("button", (0.20, 0.80, 0.30, 0.05), "ガシャ", "primary"),
+        El("button", (0.20, 0.80, 0.30, 0.05), "AP回復", "primary"),
+        El("button", (0.20, 0.80, 0.30, 0.05), "購入", "primary"),
+        El("button", (0.20, 0.80, 0.30, 0.05), "キャンセル", "secondary"),
+    ],
+)
+def test_home_menu_overlay_with_extra_danger_or_confirm_cue_aborts(danger_el: El):
+    bad_menu = _home_menu_with_shop_view(danger_el)
+    assert friends._is_home_menu_overlay(bad_menu) is False
+
+    run = ScriptedRun({"ids": "AB12CD34"}, [bad_menu])
+    with pytest.raises(act.Failed, match="safety guard aborted follow-friends"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu")]
+
+
+def test_sparse_menu_with_fewer_than_three_canonical_labels_aborts():
+    sparse = _view(
+        El("text", (0.3204, 0.3333, 0.1315, 0.0302), "フレンド"),
+        El("text", (0.0648, 0.3323, 0.187, 0.0312), "プロフィール"),
+        El("text", (0.8, 0.6656, 0.0852, 0.0813), "設定"),
+        El("text", (0.5481, 0.4615, 0.1333, 0.0302), "ショップ"),
+    )
+    assert friends._is_home_menu_overlay(sparse) is False
+
+    run = ScriptedRun({"ids": "AB12CD34"}, [sparse])
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[premium_shop\]"):
+        asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert run.events == [("tap", "menu")]
+
+
+def test_real_shop_screen_and_post_menu_shop_screen_abort():
+    real_shop = _view(
+        El("text", (0.35, 0.05, 0.30, 0.04), "ショップ"),
+        El("text", (0.10, 0.30, 0.40, 0.04), "マニーショップ"),
+        El("button", (0.60, 0.30, 0.30, 0.06), "交換", "primary"),
+    )
+    assert friends._is_home_menu_overlay(real_shop) is False
+
+    # Even if a shop screen appears right after opening menu -> aborts immediately.
+    run1 = ScriptedRun({"ids": "AB12CD34"}, [real_shop])
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[premium_shop\]"):
+        asyncio.run(friends.follow_friends(run1))  # type: ignore[arg-type]
+    assert run1.events == [("tap", "menu")]
+
+    # And after leaving the Home menu (on ID検索), even a full menu-like shop cue aborts.
+    run2 = ScriptedRun({"ids": "AB12CD34"}, [_menu_view(), _id_search_view(), _home_menu_with_shop_view()])
+    with pytest.raises(act.Failed, match=r"safety guard aborted follow-friends \[premium_shop\]"):
+        asyncio.run(friends.follow_friends(run2))  # type: ignore[arg-type]
+    assert ("tap", "検索") not in run2.events

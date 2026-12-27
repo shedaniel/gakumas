@@ -39,6 +39,29 @@ _OCR_VERIFY_TIMEOUT = 5.0
 _RESULT_TIMEOUT = 10.0
 _NOTICES_DISMISS_MAX = 2
 
+_HOME_MENU_CANONICAL_LABELS = frozenset({
+    "プロフィール",
+    "名刺",
+    "持ち物",
+    "P図鑑",
+    "設定",
+    "ヘルプ",
+    "アチーブメント",
+    "フォトアルバム",
+    "名簿",
+})
+_HOME_MENU_MIN_CANONICAL = 3
+_HOME_MENU_FORBIDDEN_LABELS = frozenset({
+    "購入",
+    "購入する",
+    "キャンセル",
+    "はい",
+    "いいえ",
+    "OK",
+    "決定",
+    "消費",
+})
+
 
 def _failed(msg: str) -> Exception:
     from gk.agent.actions import Failed
@@ -74,10 +97,67 @@ def _scene_diag(v: View) -> str:
     return f"screen={v.name} elements=[{', '.join(parts)}]{suffix}"
 
 
-def _guard_scene(v: View) -> None:
-    """Fail closed immediately on any danger/billing/jewel/delete/gacha screen."""
-    report = produce_guard.classify_danger(v)
+def _is_home_menu_overlay(
+    v: View,
+    *,
+    _report: produce_guard.DangerReport | None = None,
+) -> bool:
+    """Strictly verify `v` is the Home `≡` menu overlay (no dialog, no non-shop danger).
+
+    Fail-closed: requires `v.dialog is None`, a unique non-dim `フレンド` item, at least 3
+    other canonical Home menu labels, no purchase/confirm/cancel labels, and no danger
+    categories other than `premium_shop` (which can fire from the `ショップ` tile or OCR
+    noise like `$0$ サークル`).
+    """
+    if v.dialog is not None:
+        return False
+    if _find_friend_menu_item(v) is None:
+        return False
+
+    canonical_found: set[str] = set()
+    for e in v.elements:
+        if e.kind not in ("button", "icon", "text"):
+            continue
+        lbl = norm(e.text)
+        if not lbl:
+            continue
+        if lbl in _HOME_MENU_FORBIDDEN_LABELS or lbl.upper() == "OK":
+            return False
+        if lbl in _HOME_MENU_CANONICAL_LABELS:
+            canonical_found.add(lbl)
+
+    if len(canonical_found) < _HOME_MENU_MIN_CANONICAL:
+        return False
+
+    report = _report if _report is not None else produce_guard.classify_danger(v)
     if report.dangerous:
+        if not report.matches:
+            return False
+        if not all(m.category == "premium_shop" for m in report.matches):
+            return False
+        if not all(c == "premium_shop" for c in report.categories):
+            return False
+    return True
+
+
+def _unallowed_danger(
+    v: View,
+    *,
+    allow_home_menu_shop: bool = False,
+) -> produce_guard.DangerReport | None:
+    """Return `DangerReport` if `v` must abort, or `None` if safe (or allowed Home menu)."""
+    report = produce_guard.classify_danger(v)
+    if not report.dangerous:
+        return None
+    if allow_home_menu_shop and _is_home_menu_overlay(v, _report=report):
+        return None
+    return report
+
+
+def _guard_scene(v: View, *, allow_home_menu_shop: bool = False) -> None:
+    """Fail closed immediately on any danger/billing/jewel/delete/gacha screen."""
+    report = _unallowed_danger(v, allow_home_menu_shop=allow_home_menu_shop)
+    if report is not None:
         cats = ",".join(report.categories) or "danger"
         raise _failed(
             f"safety guard aborted follow-friends [{cats}]: {report.screen_summary}"
@@ -89,14 +169,19 @@ async def _guarded_scene(
     want: Callable[[View], bool],
     what: str,
     timeout: float = 12.0,
+    *,
+    allow_home_menu_shop: bool = False,
 ) -> View:
     """Wait for `want(v)` while waking immediately to abort if a dangerous screen appears."""
     v = await r.scene(
-        lambda s: produce_guard.classify_danger(s).dangerous or want(s),
+        lambda s: (
+            _unallowed_danger(s, allow_home_menu_shop=allow_home_menu_shop) is not None
+            or want(s)
+        ),
         what,
         timeout=timeout,
     )
-    _guard_scene(v)
+    _guard_scene(v, allow_home_menu_shop=allow_home_menu_shop)
     return v
 
 
@@ -398,7 +483,7 @@ async def _dismiss_notices_dialog(
 async def _open_friend_menu(r: Run, v: View) -> View:
     """From Home (possibly overlaid by `お知らせ`), open Menu and return the scene showing `フレンド`."""
     v = await _dismiss_notices_dialog(r, v)
-    _guard_scene(v)
+    _guard_scene(v, allow_home_menu_shop=True)
 
     for _ in range(_NOTICES_DISMISS_MAX + 1):
         if _find_friend_menu_item(v) is not None:
@@ -419,7 +504,7 @@ async def _open_friend_menu(r: Run, v: View) -> View:
         )
         if _find_notices_close_button(v) is not None:
             v = await _dismiss_notices_dialog(r, v)
-            _guard_scene(v)
+            _guard_scene(v, allow_home_menu_shop=True)
             if _find_friend_menu_item(v) is not None:
                 return v
             if _find_menu_icon(v) is None:
@@ -433,13 +518,13 @@ async def _open_friend_menu(r: Run, v: View) -> View:
                     "home or menu after closing お知らせ",
                 )
                 v = await _dismiss_notices_dialog(r, v)
-                _guard_scene(v)
+                _guard_scene(v, allow_home_menu_shop=True)
             continue
 
-        _guard_scene(v)
+        _guard_scene(v, allow_home_menu_shop=True)
         return v
 
-    _guard_scene(v)
+    _guard_scene(v, allow_home_menu_shop=True)
     return v
 
 
@@ -458,6 +543,7 @@ async def follow_friends(r: Run) -> str:
         r,
         lambda s: _on_id_search_screen(s) or _find_id_search_tab(s) is not None,
         "フレンド画面",
+        allow_home_menu_shop=True,
     )
     if not _on_id_search_screen(v):
         tab_el = _find_id_search_tab(v)
