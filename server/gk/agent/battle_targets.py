@@ -155,12 +155,23 @@ def choice_button(view: View, index: int, count: int) -> El | None:
 
 
 _PILE_ZONE_HEADER_RE = re.compile(r"^[+＋]?(?:山札|捨札)(?:\(\d+\))?$")
+_PILE_PICKER_CONFIRM_LABELS = frozenset({"移動", "決定"})
+_PILE_PICKER_TITLE_RE = re.compile(r"^[^\w\u4e00-\u9fff]?(?:手札|保留|山札(?:の上)?)(?:へ|に)移動$")
 
 
 def _pile_picker_confirm(view: View) -> El | None:
-    """Return the unique `決定` button on a battle pile-picker modal, or None."""
-    buttons = [e for e in view.all("button") if norm(e.text) == "決定"]
+    """Return the unique `移動` or `決定` button on a battle pile-picker modal, or None."""
+    buttons = [e for e in view.all("button") if norm(e.text) in _PILE_PICKER_CONFIRM_LABELS]
     return buttons[0] if len(buttons) == 1 else None
+
+
+def _is_pile_picker_title(el: El) -> bool:
+    """True when `el` is a top header pill/label for a battle pile-selection modal."""
+    return (
+        el.kind in ("button", "text")
+        and el.box[1] < 0.15
+        and bool(_PILE_PICKER_TITLE_RE.fullmatch(norm(el.text)))
+    )
 
 
 def _is_pile_zone_header(text: str) -> bool:
@@ -177,31 +188,79 @@ def _is_card_tile(el: El) -> bool:
     return bool(el.text)
 
 
-def _row_major_tiles(tiles: list[El]) -> list[El]:
+def _tile_rows(tiles: list[El]) -> list[list[El]]:
     rows: list[list[El]] = []
     for t in sorted(tiles, key=lambda e: (e.centre[1], e.centre[0])):
         if not rows or t.centre[1] - rows[-1][0].centre[1] > max(t.box[3] / 2, 1e-4):
             rows.append([])
         rows[-1].append(t)
-    return [t for row in rows for t in sorted(row, key=lambda e: e.centre[0])]
+    return [sorted(row, key=lambda e: e.centre[0]) for row in rows]
+
+
+def _row_major_tiles(tiles: list[El]) -> list[El]:
+    return [t for row in _tile_rows(tiles) for t in row]
+
+
+def pile_picker_op(view: View) -> str | None:
+    """Infer the battle pile-picker op (`hand_pick`, `hold_pick`, or `top_pick`) from its header pill, if present."""
+    for e in view.elements:
+        if not _is_pile_picker_title(e):
+            continue
+        text = norm(e.text)
+        if "手札" in text:
+            return "hand_pick"
+        if "保留" in text:
+            return "hold_pick"
+        if "山札" in text:
+            return "top_pick"
+    return None
 
 
 def pile_picker_modal(view: View) -> tuple[El, list[El]] | None:
-    """Locate the `決定` button and selectable card tiles of a battle pile-selection modal."""
+    """Locate the confirm button (`移動`/`決定`) and selectable card tiles of a battle pile-selection modal."""
     if view.dialog or view.find("SKIP", ("button",)):
         return None
     confirm = _pile_picker_confirm(view)
     if confirm is None:
         return None
+    titles = [e for e in view.elements if e.centre[1] < confirm.box[1] and _is_pile_picker_title(e)]
     zone_headers = [e for e in view.elements if e.centre[1] < confirm.box[1] and _is_pile_zone_header(e.text)]
     prompts = [e for e in view.elements if e.centre[1] < confirm.box[1] and "選択" in norm(e.text)]
-    if not zone_headers and not prompts:
+    if not titles and not zone_headers and not prompts:
         return None
-    top_y = min(h.box[1] for h in zone_headers) if zone_headers else max(p.centre[1] for p in prompts)
+    if zone_headers:
+        top_y = min(h.box[1] for h in zone_headers)
+    elif prompts:
+        top_y = max(p.centre[1] for p in prompts)
+    else:
+        top_y = max(t.y1 for t in titles)
     tiles = [e for e in view.all("tile") if _is_card_tile(e) and top_y < e.centre[1] < confirm.box[1]]
     if not tiles:
         return None
-    return confirm, _row_major_tiles(tiles)
+    rows = _tile_rows(tiles)
+    # After selecting a card in a `手札へ移動` modal, the top white preview sheet renders a
+    # lone preview thumbnail well above the selectable grid. Exclude it from grid tiles so
+    # `pile_picker_selection_matches` still inspects the preview text beside it.
+    if (
+        not zone_headers
+        and len(rows) >= 2
+        and len(rows[0]) == 1
+        and rows[1][0].y0 - rows[0][0].y1 > 0.65 * rows[0][0].h
+    ):
+        rows = rows[1:]
+    return confirm, [t for row in rows for t in row]
+
+
+def is_battle_pile_picker(view: View) -> bool:
+    """True when `view` is unambiguously a battle pile-selection modal (header pill or pile zone header)."""
+    modal = pile_picker_modal(view)
+    if modal is None:
+        return False
+    confirm, _ = modal
+    return any(
+        e.centre[1] < confirm.box[1] and (_is_pile_picker_title(e) or _is_pile_zone_header(e.text))
+        for e in view.elements
+    )
 
 
 def _ref_mods_mismatch(el: El, target_mods: tuple[int, ...]) -> bool:
@@ -300,8 +359,9 @@ def pile_picker_selection_matches(
     *,
     target_mods: tuple[int, ...] = (0, 0, 0, 0),
     label_exact: bool = False,
+    allow_base_match: bool = False,
 ) -> El | None:
-    """Verify the selected card after tapping a pile tile and return the enabled `決定` button."""
+    """Verify the selected card after tapping a pile tile and return the enabled `決定`/`移動` button."""
     from gk.exam import resolve
 
     modal = pile_picker_modal(view)
@@ -313,6 +373,7 @@ def pile_picker_selection_matches(
     target_canon = resolve.card_key(target_name)
     if not target_canon:
         return None
+    target_base = target_canon.removesuffix("+")
     tile_top = min(t.y0 for t in tiles)
     known = _known_card_keys()
     preview_cards: list[str] = []
@@ -321,13 +382,25 @@ def pile_picker_selection_matches(
             continue
         if _ref_mods_mismatch(e, target_mods):
             return None
-        if e.kind != "text" or not e.text or _is_pile_zone_header(e.text) or "選択" in norm(e.text):
+        if (
+            e.kind not in ("text", "button", "icon")
+            or not e.text
+            or _is_pile_picker_title(e)
+            or _is_pile_zone_header(e.text)
+            or "選択" in norm(e.text)
+        ):
             continue
         key = resolve.card_key(e.text)
         if key and key in known:
             preview_cards.append(key)
     if preview_cards:
-        return confirm if set(preview_cards) == {target_canon} else None
+        unique = set(preview_cards)
+        if len(unique) != 1:
+            return None
+        seen = next(iter(unique))
+        if seen == target_canon or (allow_base_match and seen.removesuffix("+") == target_base):
+            return confirm
+        return None
     return confirm if label_exact else None
 
 

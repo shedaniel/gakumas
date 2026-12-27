@@ -1758,6 +1758,13 @@ def inspect_produce_screen(
                 kind = "unknown"
                 cues = ()
                 summary = "unknown"
+    if not danger.dangerous and kind == "unknown":
+        from gk.agent import battle_targets
+
+        if battle_targets.is_battle_pile_picker(v):
+            kind = "lesson_or_exam"
+            cues = ("pile_picker",)
+            summary = "battle pile picker modal"
     return ScreenInfo(
         kind=kind,
         danger=danger,
@@ -12930,8 +12937,11 @@ async def _run_battle_handoff(
     curves, criteria weights, and rival rank targets.
     """
     if view is not None:
-        sync_bottom_bar_drinks(state, view)
-        await _recover_visible_drinks(r, state, view, battle=True)
+        from gk.agent import battle_targets
+
+        if not battle_targets.is_battle_pile_picker(view):
+            sync_bottom_bar_drinks(state, view)
+            await _recover_visible_drinks(r, state, view, battle=True)
     inferred_lesson, parsed_clear, parsed_perfect = _parse_battle_mode(view, state)
     eff_lesson = inferred_lesson if is_lesson is None else bool(is_lesson)
     eff_clear = parsed_clear if clear_score is None else clear_score

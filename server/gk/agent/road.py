@@ -6444,11 +6444,24 @@ def _pile_picker_page_signature(v: View) -> tuple[tuple[str, str], ...]:
     return tuple(entries)
 
 
+def _pile_target_allows_base_match(s: sim.State, target_name: str) -> bool:
+    """True when `s`'s draw+discard pile has only one `+` variant of `target_name` (never both `X` and `X+`)."""
+    target_base = resolve.card_key(target_name).removesuffix("+")
+    if not target_base:
+        return False
+    variants = {
+        resolve.card_key(s.cards[i].name)
+        for i in (*s.deck, *s.discard)
+        if resolve.card_key(s.cards[i].name).removesuffix("+") == target_base
+    }
+    return len(variants) == 1
+
+
 def _describe_modal_elements(v: View) -> list[tuple]:
     return [
         (e.kind, e.text, e.state, e.tile_class, tuple(round(x, 3) for x in e.box))
         for e in v.elements
-        if e.kind in ("text", "button", "tile")
+        if e.kind in ("text", "button", "tile", "icon")
     ]
 
 
@@ -6460,23 +6473,57 @@ async def _pick_pile_drink_card(
     after_ts: float,
     guard: ProduceGuard | None = None,
     max_scrolls: int = 8,
+    initial_modal: View | None = None,
+    allow_base_match: bool = False,
 ) -> None:
     """Locate, verify, select and confirm `pile_target` inside the battle pile-picker modal."""
     from gk.agent.actions import Failed
 
     target_name, target_mods = pile_target
-    try:
-        modal = await r._scene(
-            lambda v: v.ts > after_ts and battle_targets.pile_picker_modal(v) is not None,
-            f"{drink_name} pile picker",
+
+    async def _confirm_selection(selected: View, confirm: El) -> None:
+        if guard is not None:
+            guard.check_tap(selected, confirm.text, f"confirm {target_name} for {drink_name}")
+        await r.tap(confirm, f"{drink_name}: confirm {target_name}")
+        await nap(r, 0.5)
+        post = await r._scene(
+            lambda v: v.ts > selected.ts and battle_targets.pile_picker_modal(v) is None,
+            f"{drink_name} pile picker close",
             15.0,
         )
-    except Failed as exc:
-        log.warning("P-drink %s pile picker modal did not appear: %s", drink_name, exc)
-        raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う ({exc})") from exc
-    if modal.ts <= after_ts or battle_targets.pile_picker_modal(modal) is None:
-        log.warning("P-drink %s unrecognized pile modal: %s", drink_name, _describe_modal_elements(modal))
-        raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う")
+        if (post.ts <= selected.ts or post.dialog or _is_drink_modal_view(post)
+                or battle_targets.pile_picker_modal(post) is not None):
+            log.warning("P-drink %s unresolved post-confirm view: %s", drink_name, _describe_modal_elements(post))
+            raise Failed(f"{drink_name}: pile picker did not close after {confirm.text}")
+
+    if initial_modal is not None:
+        modal = initial_modal
+        if battle_targets.pile_picker_modal(modal) is None:
+            log.warning("P-drink %s unrecognized initial pile modal: %s", drink_name, _describe_modal_elements(modal))
+            raise Failed(f"{drink_name}: unrecognized open pile picker modal")
+        already_confirm = battle_targets.pile_picker_selection_matches(
+            modal,
+            target_name,
+            target_mods=target_mods,
+            label_exact=False,
+            allow_base_match=allow_base_match,
+        )
+        if already_confirm is not None:
+            await _confirm_selection(modal, already_confirm)
+            return
+    else:
+        try:
+            modal = await r._scene(
+                lambda v: v.ts > after_ts and battle_targets.pile_picker_modal(v) is not None,
+                f"{drink_name} pile picker",
+                15.0,
+            )
+        except Failed as exc:
+            log.warning("P-drink %s pile picker modal did not appear: %s", drink_name, exc)
+            raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う ({exc})") from exc
+        if modal.ts <= after_ts or battle_targets.pile_picker_modal(modal) is None:
+            log.warning("P-drink %s unrecognized pile modal: %s", drink_name, _describe_modal_elements(modal))
+            raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う")
 
     for page in range(max_scrolls + 1):
         tried: set[tuple[int, int]] = set()
@@ -6494,22 +6541,14 @@ async def _pick_pile_drink_card(
             if selected.ts <= modal.ts:
                 raise Failed(f"{drink_name}: stale screen after tapping pile card {target_name}")
             confirm = battle_targets.pile_picker_selection_matches(
-                selected, target_name, target_mods=target_mods, label_exact=label_exact,
+                selected,
+                target_name,
+                target_mods=target_mods,
+                label_exact=label_exact,
+                allow_base_match=allow_base_match,
             )
             if confirm is not None:
-                if guard is not None:
-                    guard.check_tap(selected, confirm.text, f"confirm {target_name} for {drink_name}")
-                await r.tap(confirm, f"{drink_name}: confirm {target_name}")
-                await nap(r, 0.5)
-                post = await r._scene(
-                    lambda v: v.ts > selected.ts and battle_targets.pile_picker_modal(v) is None,
-                    f"{drink_name} pile picker close",
-                    15.0,
-                )
-                if (post.ts <= selected.ts or post.dialog or _is_drink_modal_view(post)
-                        or battle_targets.pile_picker_modal(post) is not None):
-                    log.warning("P-drink %s unresolved post-confirm view: %s", drink_name, _describe_modal_elements(post))
-                    raise Failed(f"{drink_name}: pile picker did not close after 決定")
+                await _confirm_selection(selected, confirm)
                 return
             log.info(
                 "P-drink %s candidate tile for %s rejected on selection preview; observed=%s",
@@ -6555,6 +6594,7 @@ async def use_drink(
     guard: ProduceGuard | None = None,
     cur_view: View | None = None,
     pile_target: tuple[str, tuple[int, ...]] | None = None,
+    allow_base_match: bool = False,
 ) -> bool:
     """Confirm a supported drink only. After 使う, uncertainty must stop the run, never retry the spend."""
     from gk.agent.actions import Failed
@@ -6622,7 +6662,14 @@ async def use_drink(
     await r.tap(use_btn, f"use P-drink {drink_name}")
     await nap(r, 0.5)
     if is_pile:
-        await _pick_pile_drink_card(r, drink_name, pile_target, after_ts=confirm_view.ts, guard=guard)
+        await _pick_pile_drink_card(
+            r,
+            drink_name,
+            pile_target,
+            after_ts=confirm_view.ts,
+            guard=guard,
+            allow_base_match=allow_base_match,
+        )
         return True
     post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 15.0)
     if post.ts <= confirm_view.ts or any("選択" in norm(e.text) for e in post.elements):
@@ -6852,6 +6899,7 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
     use_kwargs = {"coord": (x, y), "guard": guard, "cur_view": view}
     if pile_target is not None:
         use_kwargs["pile_target"] = pile_target
+        use_kwargs["allow_base_match"] = _pile_target_allows_base_match(m.s, pile_target[0])
     if not await use_drink(r, screen_slot, name, **use_kwargs):
         return withheld("unverified drink detail or use control")
     r.road_drink_state = "unresolved"
@@ -7075,6 +7123,121 @@ def verified_exam_opening(r: Run, hud: dict, spec: dict) -> tuple[dict | None, l
         return None, None
 
 
+async def _maybe_recover_open_pile_picker(
+    r: Run,
+    battle_spec: dict,
+    lib: dict,
+    *,
+    budget: float,
+    guard: ProduceGuard | None = None,
+) -> bool:
+    """Fail-closed `resume_lesson` recovery when paused inside an already-open battle pile-picker modal."""
+    from gk.agent.actions import Failed
+
+    windows = getattr(r, "lesson_trace_windows", None)
+    if not windows:
+        return False
+    view = getattr(getattr(r, "service", None), "view", None)
+    if (view is None or not battle_targets.is_battle_pile_picker(view)) and hasattr(r, "_scene"):
+        try:
+            view = await r._scene(lambda v: True, "resume lesson entry check", 3.0)
+        except Exception:
+            view = None
+    if view is None or not battle_targets.is_battle_pile_picker(view):
+        return False
+    modal = battle_targets.pile_picker_modal(view)
+    if modal is None:
+        return False
+    _, tiles = modal
+    cur = current_battle(r)
+    trace_file = str(cur.get("trace") or "")
+    if (cur.get("idol") != r.args.get("idol") or cur.get("stage_key") != "produce-lesson"
+            or not trace_file or Path(trace_file).name != trace_file):
+        raise Failed("resume_lesson pile picker: no matching produce-lesson trace in current.json")
+    path = r.service.cfg.data / "road" / "traces" / trace_file
+    snap_path = traces.snapshot_path(path)
+    state_snap_path = traces.state_snapshot_path(path)
+    if not (path.is_file() and snap_path.is_file() and state_snap_path.is_file()):
+        raise Failed("resume_lesson pile picker: missing lesson trace or state snapshot")
+    rows, marks = traces.read_file(path)
+    if traces.final_mark(marks):
+        raise Failed("resume_lesson pile picker: lesson trace already has final mark")
+    cfg = json.loads(snap_path.read_text())
+    expected_turns = [battle_spec["turn_type"]] * int(battle_spec["turns"])
+    if (cfg.get("idol") != cur["idol"] or cfg.get("stage_key") != "produce-lesson"
+            or cfg.get("turns") != expected_turns
+            or not any(a <= cfg["saved"] <= b for a, b in windows)
+            or (rows and not any(a <= rows[-1]["t"] <= b for a, b in windows))):
+        raise Failed("resume_lesson pile picker: lesson trace does not match resumed run window")
+    snap_meta = json.loads(state_snap_path.read_text())
+    expected_row_t = rows[-1].get("t") if rows else None
+    if (not isinstance(snap_meta, dict) or not isinstance(snap_meta.get("state"), dict)
+            or snap_meta.get("last_row_t") != expected_row_t):
+        raise Failed("resume_lesson pile picker: state snapshot out of sync with trace")
+    s = sim.State.from_snapshot(snap_meta["state"], lib=lib)
+    expected_op = battle_targets.pile_picker_op(view)
+    legal = set(sim.legal_actions(s))
+    matching_slots = [
+        slot
+        for slot, d in enumerate(s.drinks)
+        if d is not None
+        and _supported_pile_drink(d)
+        and (expected_op is None or any(isinstance(e, Zone) and e.op == expected_op for e in d.effects))
+        and sim.drink_action(slot) in legal
+        and bool(sim.choice_points(s, sim.drink_action(slot)))
+    ]
+    if len(matching_slots) != 1:
+        raise Failed(f"resume_lesson pile picker: expected 1 matching pile drink, found {matching_slots}")
+    slot = matching_slots[0]
+    drink = s.drinks[slot]
+    a = sim.drink_action(slot)
+    pile_bases = {resolve.card_key(s.cards[i].name).removesuffix("+") for i in (*s.deck, *s.discard)}
+    for t in tiles:
+        tk = resolve.card_key(t.text) if t.text else ""
+        if not tk or tk.removesuffix("+") not in pile_bases:
+            raise Failed(f"resume_lesson pile picker: visible tile {t.text!r} not in snapshot pile")
+    m_snap = Mirror.__new__(Mirror)
+    m_snap.s = s.copy()
+    m_snap.rng = random.Random(0)
+    ranked = search.evaluate_choices(s, a, budget=max(0.5, float(budget)), objective="lesson")
+    candidates: list[tuple] = [row[0] for row in ranked if row and row[0]]
+    if not candidates:
+        cp = sim.choice_points(s, a)
+        if len(cp) == 1 and len(cp[0][1]) == 1:
+            candidates = [(cp[0][1][0],)]
+    chosen_target: tuple[str, tuple[int, ...]] | None = None
+    for forced in candidates:
+        target, refusal = _check_pile_drink_target(m_snap, slot, drink.name, forced)
+        if target is not None and refusal is None:
+            chosen_target = target
+            break
+    if chosen_target is None:
+        raise Failed(f"resume_lesson pile picker: no unambiguous target for {drink.name}")
+    await r.step(f"lesson resume: completing open {drink.name} pile picker -> {chosen_target[0]}")
+    await _pick_pile_drink_card(
+        r,
+        drink.name,
+        chosen_target,
+        after_ts=0.0,
+        guard=guard,
+        initial_modal=view,
+        allow_base_match=_pile_target_allows_base_match(s, chosen_target[0]),
+    )
+    m_snap.play_drink(slot, (chosen_target,))
+    prev_trace = getattr(r, "road_trace", None)
+    r.road_trace = trace_file
+    try:
+        save_battle_state(
+            r,
+            m_snap.s,
+            last_row_t=snap_meta.get("last_row_t"),
+            turns_left=snap_meta.get("turns_left"),
+        )
+    finally:
+        r.road_trace = prev_trace
+    return True
+
+
 async def play_battle(
     r: Run,
     budget: float = 2.0,
@@ -7105,6 +7268,8 @@ async def play_battle(
     zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     resuming_exam = bool(getattr(r, "verified_exam", None))
+    if is_lesson and battle_spec and getattr(r, "lesson_trace_windows", None):
+        await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard)
     hud = await wait_ready(r, catalogue, allow_empty=resuming_exam)
     opening_hud = hud
     if getattr(r, "road_inventory", None) and hud and hud.get("frame") is not None:

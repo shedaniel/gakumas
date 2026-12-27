@@ -762,3 +762,413 @@ def test_pile_drink_detail_matches_own_choice_description_and_stays_fail_closed(
     )
     assert road._drink_modal_matches(with_confirm, drink_name) is False
     assert road._drink_incomplete(with_confirm, drink_name) is False
+
+
+def _live_move_to_hand_view(
+    ts: float,
+    *,
+    confirm_state: str = "dim",
+    preview_card: str | None = None,
+    preview_thumb: bool = False,
+    placeholder: bool = True,
+) -> View:
+    """Real live W16 `初星黒酢` `手札へ移動` 4x4 modal layout (with `移動` confirm)."""
+    els: list[El] = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.6667, 0.026, 0.2944, 0.0312), "スカド認"),
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state=confirm_state),
+    ]
+    if placeholder:
+        els.append(El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"))
+    if preview_thumb and preview_card is not None:
+        els.append(El("tile", (0.055, 0.085, 0.20, 0.11), preview_card.removesuffix("+"), tile_class="card", ref={"kind": "card"}))
+    if preview_card is not None:
+        els.append(El("text", (0.275, 0.095, 0.40, 0.03), preview_card))
+    grid = [
+        ("エキサイト", 0.113, 0.3115), ("パンプアップ", 0.3148, 0.3115),
+        ("飛躍+", 0.5185, 0.3115), ("飛躍+", 0.7222, 0.3115),
+        ("祝福", 0.113, 0.426), ("成就", 0.3148, 0.426),
+        ("覚醒", 0.5204, 0.426), ("最高傑作", 0.7222, 0.425),
+        ("ひと呼吸", 0.113, 0.5396), ("演出計画", 0.3167, 0.5396),
+        ("静かな意志", 0.5185, 0.5406), ("発勝負", 0.7241, 0.5406),
+        ("無自覚チャーム", 0.113, 0.6542), ("国民的アイドル", 0.3167, 0.6552),
+        ("魅惑の視線", 0.5204, 0.6552), ("なりきりデビル", 0.7241, 0.6542),
+    ]
+    for name, x, y in grid:
+        els.append(El("tile", (x, y, 0.165, 0.093), name, tile_class="card", ref={"kind": "card"}))
+    # Dimmed background drink icon below the `移動` button must be ignored.
+    els.append(El("tile", (0.0389, 0.9115, 0.0926, 0.0531), "厳選初星マキアート", tile_class="drink", ref={"kind": "drink", "id": 19}))
+    return View(els, ts, size=(540, 960))
+
+
+def test_live_move_to_hand_pile_picker_modal_and_selection_preview():
+    from gk.agent import produce
+
+    v = _live_move_to_hand_view(10.0)
+    modal = battle_targets.pile_picker_modal(v)
+    assert modal is not None
+    confirm, tiles = modal
+    assert confirm.text == "移動" and confirm.state == "dim"
+    assert len(tiles) == 16
+    assert battle_targets.is_battle_pile_picker(v) is True
+    assert battle_targets.pile_picker_op(v) == "hand_pick"
+
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "lesson_or_exam"
+    assert info.cues == ("pile_picker",)
+
+    assert len(battle_targets.pile_picker_candidates(v, "なりきりデビル+")) == 1
+    assert len(battle_targets.pile_picker_candidates(v, "最高傑作")) == 1
+    assert len(battle_targets.pile_picker_candidates(v, "飛躍+")) == 2
+    assert len(battle_targets.pile_picker_candidates(v, "パンプアップ+")) == 1
+    assert len(battle_targets.pile_picker_candidates(v, "一発勝負")) == 1
+    assert battle_targets.pile_picker_candidates(v, "飛躍") == []
+
+    # Post-tap view: placeholder gone, preview thumbnail + full name in top panel, `移動` enabled.
+    selected = _live_move_to_hand_view(
+        11.0,
+        confirm_state="primary",
+        preview_card="なりきりデビル+",
+        preview_thumb=True,
+        placeholder=False,
+    )
+    sel_modal = battle_targets.pile_picker_modal(selected)
+    assert sel_modal is not None
+    assert sel_modal[0].text == "移動" and sel_modal[0].state == "primary"
+    assert len(sel_modal[1]) == 16
+    assert battle_targets.pile_picker_selection_matches(selected, "なりきりデビル+", label_exact=False) is sel_modal[0]
+    assert battle_targets.pile_picker_selection_matches(selected, "なりきりデビル", label_exact=False) is None
+
+    # Negative guards: SKIP battle screen, dialog overlay, and non-pile modal.
+    with_skip = View(v.elements + [El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 12.0, size=(540, 960))
+    assert battle_targets.pile_picker_modal(with_skip) is None
+    assert battle_targets.is_battle_pile_picker(with_skip) is False
+
+    with_dialog = View(v.elements + [El("dialog", (0.1, 0.2, 0.8, 0.5), "確認")], 12.0, size=(540, 960))
+    assert battle_targets.pile_picker_modal(with_dialog) is None
+    assert battle_targets.is_battle_pile_picker(with_dialog) is False
+
+    non_pile = View([
+        El("text", (0.15, 0.06, 0.70, 0.04), "カードを選択"),
+        El("tile", (0.10, 0.42, 0.22, 0.16), "祝福", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.55, 0.86, 0.35, 0.06), "決定", state="primary"),
+    ], 12.0, size=(540, 960))
+    assert battle_targets.is_battle_pile_picker(non_pile) is False
+
+
+def test_resume_lesson_recovers_open_move_to_hand_pile_picker(tmp_path, monkeypatch):
+    import json
+    from gk.exam import traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    lib = road.load_cards()
+    m = road.Mirror(
+        ["大胆不敵", "祝福", "最高傑作", "なりきりデビル+", "演出計画"],
+        [1.0] * 8,
+        37,
+        lib,
+        drinks=["初星黒酢", "厳選初星マキアート"],
+        is_lesson=True,
+        clear_score=455,
+        perfect_score=800,
+    )
+    m.s.turn = 4
+    m.sync_hand(["大胆不敵"])
+
+    trace_name = "test-idol-produce-lesson-1000.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    row_t = 1005.0
+    trace_path.write_text(
+        json.dumps({
+            "t": row_t,
+            "turn": 4,
+            "turns_left": 5,
+            "hud": {"hp": 37, "genki": 2, "score": 33, "rivals": []},
+            "hand": ["大胆不敵"],
+            "play": "大胆不敵",
+        }) + "\n"
+    )
+    traces.snapshot_path(trace_path).write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage_key": "produce-lesson",
+        "saved": 1001.0,
+        "turns": ["vi"] * 8,
+    }, ensure_ascii=False))
+    state_snap_path = traces.state_snapshot_path(trace_path)
+    state_snap_path.write_text(json.dumps({
+        "version": 1,
+        "t": 1006.0,
+        "turn": 4,
+        "turns_left": 5,
+        "last_row_t": row_t,
+        "state": m.s.to_snapshot(),
+    }, ensure_ascii=False))
+    (road_dir / "current.json").write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage": None,
+        "stage_key": "produce-lesson",
+        "trace": trace_name,
+        "t": 1006.0,
+    }, ensure_ascii=False))
+
+    monkeypatch.setattr(
+        road.search,
+        "evaluate_choices",
+        lambda s, a, **kw: [((("なりきりデビル+", (0, 0, 0, 0)),), 940.0, 20, 4400.0)],
+    )
+
+    open_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.3115, 0.165, 0.093), "祝福", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.315, 0.3115, 0.165, 0.093), "最高傑作", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.519, 0.3115, 0.165, 0.093), "なりきりデビル", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.722, 0.3115, 0.165, 0.093), "演出計画", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="dim"),
+    ], 1010.0, size=(540, 960))
+    selected_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("tile", (0.055, 0.085, 0.20, 0.11), "なりきりデビル", tile_class="card", ref={"kind": "card"}),
+        El("text", (0.275, 0.095, 0.40, 0.03), "なりきりデビル+"),
+        El("tile", (0.113, 0.3115, 0.165, 0.093), "祝福", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.315, 0.3115, 0.165, 0.093), "最高傑作", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.519, 0.3115, 0.165, 0.093), "なりきりデビル", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.722, 0.3115, 0.165, 0.093), "演出計画", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="primary"),
+    ], 1011.0, size=(540, 960))
+    closed_hud = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 1012.0, size=(540, 960))
+    scenes = iter([selected_modal, closed_hud])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=[(1000.0, 1009.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=open_modal),
+        _scene=fake_scene,
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    battle_spec = {"kind": "lesson", "turn_type": "vi", "turns": 8}
+
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5)) is True
+    assert taps == ["なりきりデビル", "移動"]
+    updated = json.loads(state_snap_path.read_text())
+    restored = sim.State.from_snapshot(updated["state"], lib=lib)
+    assert [restored.cards[i].name for i in restored.hand] == ["大胆不敵", "なりきりデビル+"]
+    assert restored.drinks[0] is None and restored.drinks[1].name == "厳選初星マキアート"
+    assert restored.tbuff.get("double_cost") == 1 and restored.next_cost == (0, 2)
+    assert updated["last_row_t"] == row_t
+
+    # Negative fail-closed checks: no lesson_trace_windows, foreign tile, wrong op drink.
+    r_no_win = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=None,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=open_modal),
+        tap=AsyncMock(),
+    )
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r_no_win, battle_spec, lib, budget=0.5)) is False
+    r_no_win.tap.assert_not_awaited()
+
+    # Now snapshot has 初星黒酢 already consumed -> must fail closed without tapping.
+    r_spent = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=[(1000.0, 1009.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=open_modal),
+        tap=AsyncMock(),
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="expected 1 matching pile drink"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_spent, battle_spec, lib, budget=0.5))
+    r_spent.tap.assert_not_awaited()
+
+    # Restore snapshot with 初星黒酢, then test a modal with a tile not in snapshot pile.
+    state_snap_path.write_text(json.dumps({
+        "version": 1, "t": 1006.0, "turn": 4, "turns_left": 5, "last_row_t": row_t,
+        "state": m.s.to_snapshot(),
+    }, ensure_ascii=False))
+    foreign_modal = View(
+        open_modal.elements + [El("tile", (0.113, 0.426, 0.165, 0.093), "飛躍+", tile_class="card", ref={"kind": "card"})],
+        1010.0,
+        size=(540, 960),
+    )
+    r_foreign = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=[(1000.0, 1009.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=foreign_modal),
+        tap=AsyncMock(),
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="not in snapshot pile"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_foreign, battle_spec, lib, budget=0.5))
+    r_foreign.tap.assert_not_awaited()
+
+    # `山札の上へ移動` (`top_pick`) must not match a `hand_pick` drink (`初星黒酢`) as a wildcard.
+    top_pick_modal = View(
+        [
+            El("button", (0.0, 0.0219, 0.3944, 0.0437), "山札の上へ移動", state="secondary"),
+            *open_modal.elements[1:],
+        ],
+        1010.0,
+        size=(540, 960),
+    )
+    assert battle_targets.pile_picker_op(top_pick_modal) == "top_pick"
+    r_top_pick = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=[(1000.0, 1009.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=top_pick_modal),
+        tap=AsyncMock(),
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="expected 1 matching pile drink"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_top_pick, battle_spec, lib, budget=0.5))
+    r_top_pick.tap.assert_not_awaited()
+
+
+def test_pile_picker_icon_preview_base_match_and_already_selected_initial_modal(tmp_path, monkeypatch):
+    import json
+    from gk.exam import traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    lib = road.load_cards()
+
+    # Live selected-preview layout: `kind="icon"` preview title `ひと呼吸+`, preview thumbnail `ひと呼吸`, `移動` primary.
+    selected_icon_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("icon", (0.2648, 0.0229, 0.1981, 0.0875), "ひと呼吸+"),
+        El("button", (0.8778, 0.0833, 0.0741, 0.0385), "7", state="dim"),
+        El("text", (0.6667, 0.026, 0.2944, 0.0312), "スカード確認"),
+        El("text", (0.3352, 0.1167, 0.2593, 0.0323), "好調4ターン"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+        El("tile", (0.113, 0.3115, 0.165, 0.093), "祝福", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.315, 0.3115, 0.165, 0.093), "最高傑作", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.519, 0.3115, 0.165, 0.093), "ひと呼吸", tile_class="card", ref={"kind": "card", "id": 74}),
+        El("tile", (0.722, 0.3115, 0.165, 0.093), "演出計画", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+    ], 2010.0, size=(540, 960))
+
+    sel_modal = battle_targets.pile_picker_modal(selected_icon_modal)
+    assert sel_modal is not None
+    confirm, tiles = sel_modal
+    assert confirm.text == "移動" and confirm.state == "primary" and len(tiles) == 4
+
+    # `kind="icon"` preview matches exact `+`, allows base match only when `allow_base_match=True`,
+    # and rejects wrong cards or conflicting preview titles.
+    assert battle_targets.pile_picker_selection_matches(selected_icon_modal, "ひと呼吸+", allow_base_match=False) is confirm
+    assert battle_targets.pile_picker_selection_matches(selected_icon_modal, "ひと呼吸", allow_base_match=True) is confirm
+    assert battle_targets.pile_picker_selection_matches(selected_icon_modal, "ひと呼吸", allow_base_match=False) is None
+    assert battle_targets.pile_picker_selection_matches(selected_icon_modal, "祝福", allow_base_match=True) is None
+
+    conflicting_preview = View(
+        selected_icon_modal.elements + [El("text", (0.27, 0.06, 0.2, 0.03), "ひと呼吸")],
+        2010.5,
+        size=(540, 960),
+    )
+    assert battle_targets.pile_picker_selection_matches(conflicting_preview, "ひと呼吸", allow_base_match=True) is None
+
+    # `_pile_target_allows_base_match` is True only when the pile has a single `+` variant (never both X and X+).
+    m_single = road.Mirror(
+        ["大胆不敵", "祝福", "最高傑作", "ひと呼吸", "演出計画"],
+        [1.0] * 8,
+        37,
+        lib,
+        drinks=["初星黒酢"],
+        is_lesson=True,
+        clear_score=455,
+        perfect_score=800,
+    )
+    m_single.sync_hand(["大胆不敵"])
+    assert road._pile_target_allows_base_match(m_single.s, "ひと呼吸") is True
+
+    m_both = road.Mirror(
+        ["大胆不敵", "祝福", "ひと呼吸", "ひと呼吸+", "演出計画"],
+        [1.0] * 8,
+        37,
+        lib,
+        drinks=["初星黒酢"],
+        is_lesson=True,
+        clear_score=455,
+        perfect_score=800,
+    )
+    m_both.sync_hand(["大胆不敵"])
+    assert road._pile_target_allows_base_match(m_both.s, "ひと呼吸") is False
+
+    # Already-selected `initial_modal` in `_maybe_recover_open_pile_picker`: taps `移動` directly
+    # without tapping the tile a second time.
+    trace_name = "test-idol-produce-lesson-2000.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    row_t = 2005.0
+    trace_path.write_text(json.dumps({
+        "t": row_t,
+        "turn": 4,
+        "turns_left": 5,
+        "hud": {"hp": 37, "genki": 2, "score": 33, "rivals": []},
+        "hand": ["大胆不敵"],
+        "play": "大胆不敵",
+    }) + "\n")
+    traces.snapshot_path(trace_path).write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage_key": "produce-lesson",
+        "saved": 2001.0,
+        "turns": ["vi"] * 8,
+    }, ensure_ascii=False))
+    traces.state_snapshot_path(trace_path).write_text(json.dumps({
+        "version": 1,
+        "t": 2006.0,
+        "turn": 4,
+        "turns_left": 5,
+        "last_row_t": row_t,
+        "state": m_single.s.to_snapshot(),
+    }, ensure_ascii=False))
+    (road_dir / "current.json").write_text(json.dumps({
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage": None,
+        "stage_key": "produce-lesson",
+        "trace": trace_name,
+        "t": 2006.0,
+    }, ensure_ascii=False))
+
+    monkeypatch.setattr(
+        road.search,
+        "evaluate_choices",
+        lambda s, a, **kw: [((("ひと呼吸", (0, 0, 0, 0)),), 940.0, 20, 4400.0)],
+    )
+
+    closed_hud = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 2012.0, size=(540, 960))
+    scenes = iter([closed_hud])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        args={"idol": "葛城リーリヤ【Agitato】"},
+        lesson_trace_windows=[(2000.0, 2009.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=selected_icon_modal),
+        _scene=fake_scene,
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    battle_spec = {"kind": "lesson", "turn_type": "vi", "turns": 8}
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5)) is True
+    assert taps == ["移動"]
