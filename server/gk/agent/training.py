@@ -659,6 +659,17 @@ def plan_menu(v, cs, st, result, frame, deals):
             and _option_label_matches(cleaned[:-len(cost_str)], step["option_label"], all_labels)
         ]
         if not controls:
+            split_btn = _reconstruct_split_option_button(
+                menu,
+                [e for e in menu if e.kind == "button"],
+                step,
+                all_labels,
+                unaffordable=False,
+                allow_column_siblings=True,
+            )
+            if split_btn is not None:
+                controls = [split_btn]
+        if not controls:
             controls = [
                 e for e in menu
                 if e.kind == "text"
@@ -1026,19 +1037,54 @@ def _preview_matches(v, tile, name, expected, bottom, *, cost_icon=False):
     return _match_wrapped(0, 0)
 
 
+_STANDALONE_ZERO_COST_RE = re.compile(r"^(.+消費)0(ターン)?$")
+_STANDALONE_POS_COST_RE = re.compile(r"^(.+消費)([1-9]\d*)(ターン)?$")
+
+
+def _is_standalone_zero_cost_line(line: str) -> bool:
+    """True when `line` is a standalone resource-cost-zero line (e.g. `好印象消費0`, `好調消費0ターン`)."""
+    return bool(_STANDALONE_ZERO_COST_RE.fullmatch(norm(line)))
+
+
+def _zero_cost_omission_remaining(old_lines: list[str], new_lines: list[str]) -> list[str] | None:
+    """Return the remaining lines when `old_lines -> new_lines` solely reduces one
+    standalone resource cost (`<res>消費N[ターン]` -> `<res>消費0[ターン]`) to zero."""
+    if len(old_lines) != len(new_lines) or len(new_lines) < 2:
+        return None
+    diffs = [i for i, (o, n) in enumerate(zip(old_lines, new_lines)) if o != n]
+    if len(diffs) != 1:
+        return None
+    idx = diffs[0]
+    old_line, new_line = norm(old_lines[idx]), norm(new_lines[idx])
+    m_old = _STANDALONE_POS_COST_RE.fullmatch(old_line)
+    m_new = _STANDALONE_ZERO_COST_RE.fullmatch(new_line)
+    if not m_old or not m_new:
+        return None
+    if m_old.group(1) != m_new.group(1) or (m_old.group(3) or "") != (m_new.group(2) or ""):
+        return None
+    if sum(1 for line in old_lines if norm(line) == old_line) != 1:
+        return None
+    if sum(1 for line in new_lines if norm(line) == new_line) != 1:
+        return None
+    return [line for i, line in enumerate(new_lines) if i != idx]
+
+
 def _changed_preview(v, tile, name, old_lines, new_lines, bottom):
     """The before/after picker may show zero on the tile. Never use this for a debit."""
     if _preview_matches(v, tile, name, new_lines, bottom):
         return True
-    if old_lines.count("好調消費1ターン") != 1 or new_lines.count("好調消費0ターン") != 1:
+    remaining = _zero_cost_omission_remaining(old_lines, new_lines)
+    if remaining is None:
         return False
-    remaining = [line for line in new_lines if line!="好調消費0ターン"]
-    if [line for line in old_lines if line!="好調消費1ターン"] != remaining:
-        return False
-    x,y,w,h = tile.box
-    costs = [norm(e.text) for e in v.all("text") if x+w/2 < e.centre[0] < x+w
-             and y+h/2 < e.centre[1] < y+h and norm(e.text).isdigit()]
-    return costs==["0"] and _preview_matches(v,tile,name,remaining,bottom)
+    x, y, w, h = tile.box
+    costs = [
+        norm(e.text)
+        for e in v.all("text")
+        if x + w / 2 < e.centre[0] < x + w
+        and y + h / 2 < e.centre[1] < y + h
+        and norm(e.text).isdigit()
+    ]
+    return costs == ["0"] and _preview_matches(v, tile, name, remaining, bottom)
 
 
 def _picker_column_selected(
@@ -1068,6 +1114,117 @@ def _picker_column_selected(
     if iw < 8 or ih < 8:
         return False
     return vision.tile_selected(frame, (cx + dx, cy + dy_top, iw, ih), margin=max(1, round(0.09 * iw)))
+
+
+def _boxes_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return min(ax + aw, bx + bw) > max(ax, bx) and min(ay + ah, by + bh) > max(ay, by)
+
+
+def _text_contained_in_button(text_el: El, btn: El) -> bool:
+    """True when `text_el` sits geometrically inside `btn`'s bounding box."""
+    bx, by, bw, bh = btn.box
+    tx, ty, tw, th = text_el.box
+    if bw <= 0 or bh <= 0 or tw <= 0 or th <= 0:
+        return False
+    cx, cy = text_el.centre
+    return (
+        bx <= cx <= bx + bw
+        and by <= cy <= by + bh
+        and tx >= bx - 0.05 * bw
+        and tx + tw <= bx + 1.05 * bw
+        and ty >= by - 0.15 * bh
+        and ty + th <= by + 1.15 * bh
+    )
+
+
+def _reconstruct_split_option_button(
+    column: list[El],
+    all_buttons: list[El],
+    step: dict,
+    all_labels: list[str],
+    *,
+    unaffordable: bool = False,
+    allow_column_siblings: bool = False,
+) -> El | None:
+    """Reconstruct a placeholder/icon-only option button (e.g. OCR `'?'`) strictly from
+    text elements geometrically contained inside that button's box.
+
+    Rejects overlapping buttons, ambiguous multi-button matches, conflicting/mismatched
+    labels or prices, and (within a single column) stray label/price text outside the button.
+    """
+    cost_str = str(step["cost"])
+    candidates = [
+        e for e in column
+        if e.kind == "button"
+        and e.state not in ("dim", "disabled")
+        and not norm(ocr_norm.strip_icon_glyphs(e.text))
+    ]
+    if not candidates:
+        return None
+    matched: list[El] = []
+    for btn in candidates:
+        others = [b for b in all_buttons if b is not btn]
+        if any(_boxes_overlap(btn.box, other.box) for other in others):
+            continue
+        inside = [
+            e for e in column
+            if e.kind == "text"
+            and _text_contained_in_button(e, btn)
+            and not any(
+                ob.box[0] <= e.centre[0] <= ob.box[0] + ob.box[2]
+                and ob.box[1] <= e.centre[1] <= ob.box[1] + ob.box[3]
+                for ob in others
+            )
+        ]
+        if not inside:
+            continue
+        if not allow_column_siblings:
+            inside_ids = {id(e) for e in inside}
+            stray_text = [
+                e for e in column
+                if e.kind == "text"
+                and id(e) not in inside_ids
+                and (
+                    re.fullmatch(r"(?:P(?:ポイント)?)?\d+", norm(e.text))
+                    or bool(norm(ocr_norm.strip_icon_glyphs(e.text)))
+                )
+            ]
+            if stray_text:
+                continue
+        price_els = [
+            m[1]
+            for e in inside
+            if (m := re.fullmatch(r"(?:P(?:ポイント)?)?(\d+)", norm(e.text)))
+        ]
+        label_els = [
+            e for e in inside
+            if not re.fullmatch(r"(?:P(?:ポイント)?)?\d+", norm(e.text))
+            and norm(ocr_norm.strip_icon_glyphs(e.text))
+        ]
+        if not label_els:
+            continue
+        if not price_els and len(label_els) == 1:
+            merged_txt = norm(label_els[0].text)
+            if (
+                re.findall(r"\d+", merged_txt) == [cost_str]
+                and _option_label_matches(
+                    re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(label_els[0].text)),
+                    step["option_label"],
+                    all_labels,
+                )
+            ):
+                matched.append(btn)
+                continue
+        price_ok = price_els == [cost_str] or (unaffordable and not price_els)
+        if not price_ok:
+            continue
+        ordered = _order_option_parts(label_els)
+        joined = "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in ordered)
+        if _option_label_matches(joined, step["option_label"], all_labels):
+            matched.append(btn)
+    return matched[0] if len(matched) == 1 else None
 
 
 def _order_option_parts(parts: list[El]) -> list[El]:
@@ -1295,37 +1452,60 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             if (m := re.fullmatch(r"(?:P(?:ポイント)?)?(\d+)", norm(e.text)))
         ]
         unaffordable = st.p_points is not None and step["cost"] > st.p_points
-        if not options and not values:
-            # OCR can interleave the price with the two fragments of a wrapped label.
-            merged = [
-                e for e in column if e.kind == "button" and e.state == "primary"
-                and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
-                and _option_label_matches(
-                    re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text)),
+        has_placeholder_btn = any(
+            e.kind == "button"
+            and e.state not in ("dim", "disabled")
+            and not norm(ocr_norm.strip_icon_glyphs(e.text))
+            for e in column
+        )
+        split_btn = _reconstruct_split_option_button(
+            column,
+            [e for e in rows if e.kind == "button"],
+            step,
+            all_labels,
+            unaffordable=unaffordable,
+        )
+        if split_btn is not None:
+            options = [split_btn]
+            price_ok = True
+        elif has_placeholder_btn:
+            # A placeholder/icon-only button (e.g. `'?'`) is present in this column but
+            # failed strict geometric containment / overlap / price corroboration; do not
+            # fall back to uncontained bare text elements.
+            options = []
+            price_ok = False
+        else:
+            if not options and (not values or values == [str(step["cost"])]):
+                # OCR can interleave the price with the two fragments of a wrapped label.
+                merged = [
+                    e for e in column if e.kind == "button" and e.state == "primary"
+                    and re.findall(r"\d+", norm(e.text)) == [str(step["cost"])]
+                    and _option_label_matches(
+                        re.sub(r"\d+", "", ocr_norm.strip_icon_glyphs(e.text)),
+                        step["option_label"],
+                        all_labels,
+                    )
+                ]
+                if len(merged) == 1:
+                    options, values = merged, [str(step["cost"])]
+            # Unaffordable options render their price in red and can never be purchased;
+            # 1x OCR occasionally drops the red digits, so allow missing price only when
+            # the label is corroborated and no conflicting price was read.
+            price_ok = values == [str(step["cost"])] or (unaffordable and not values)
+            if not options and price_ok:
+                part_els = [
+                    e for e in column
+                    if e.kind == "text"
+                    and not re.fullmatch(r"(?:P(?:ポイント)?)?\d+", norm(e.text))
+                    and norm(ocr_norm.strip_icon_glyphs(e.text))
+                ]
+                parts = _order_option_parts(part_els)
+                if parts and _option_label_matches(
+                    "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts),
                     step["option_label"],
                     all_labels,
-                )
-            ]
-            if len(merged) == 1:
-                options, values = merged, [str(step["cost"])]
-        # Unaffordable options render their price in red and can never be purchased;
-        # 1x OCR occasionally drops the red digits, so allow missing price only when
-        # the label is corroborated and no conflicting price was read.
-        price_ok = values == [str(step["cost"])] or (unaffordable and not values)
-        if not options and price_ok:
-            part_els = [
-                e for e in column
-                if e.kind == "text"
-                and not re.fullmatch(r"(?:P(?:ポイント)?)?\d+", norm(e.text))
-                and norm(ocr_norm.strip_icon_glyphs(e.text))
-            ]
-            parts = _order_option_parts(part_els)
-            if parts and _option_label_matches(
-                "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in parts),
-                step["option_label"],
-                all_labels,
-            ):
-                options = [parts[0]]
+                ):
+                    options = [parts[0]]
         if len(options) != 1 or not price_ok:
             return wait("training price or label not corroborated")
         hits[step["option_label"]] = options[0]
@@ -1589,11 +1769,15 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
     return result
 
 
-def _verified_current(view,frame,tile,name,expected,bottom):
-    if _preview_matches(view,tile,name,expected,bottom):
+def _verified_current(view, frame, tile, name, expected, bottom):
+    if _preview_matches(view, tile, name, expected, bottom):
         return True
-    return bool(expected[:1]==["好調消費0ターン"] and zero_cost_glyph(frame,tile)
-                and _preview_matches(view,tile,name,expected[1:],bottom,cost_icon=True))
+    return bool(
+        len(expected) >= 2
+        and _is_standalone_zero_cost_line(expected[0])
+        and zero_cost_glyph(frame, tile)
+        and _preview_matches(view, tile, name, expected[1:], bottom, cost_icon=True)
+    )
 
 
 def visit_targets(state) -> set[str]:

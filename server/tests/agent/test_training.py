@@ -5084,3 +5084,255 @@ def test_run18_w9_stacked_preview_in_tile_stamina_cost_badge_and_resume(monkeypa
         assert rep_bad["planned_tap"] is None
         assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
         assert rep_bad["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+
+def test_run18_w9_yumemigokochi_zero_cost_omission_and_split_option_button(monkeypatch, tmp_path):
+    """Wave 58R: Live Run #18 W9 `ゆめみごこち+` (`好印象コスト値-`, `40P`, `P=250`)
+    generalizes zero-cost omission previews (`好印象消費1 -> 好印象消費0` omitted on after-card
+    with `0` glyph on tile) and reconstructs split `'?'` option buttons strictly from contained
+    text elements, while staying fail-closed on wrong cards/effects/prices/overlaps."""
+    from gk.agent import campaign_state
+
+    # 1. Generalized standalone zero-cost omission helper checks.
+    assert training._zero_cost_omission_remaining(
+        ["好印象消費1", "やる気+5", "スキルカード使用数追加+1"],
+        ["好印象消費0", "やる気+5", "スキルカード使用数追加+1"],
+    ) == ["やる気+5", "スキルカード使用数追加+1"]
+    assert training._zero_cost_omission_remaining(
+        ["やる気消費1", "好印象+5"],
+        ["やる気消費0", "好印象+5"],
+    ) == ["好印象+5"]
+    assert training._zero_cost_omission_remaining(
+        ["全力値消費1", "温存に変更"],
+        ["全力値消費0", "温存に変更"],
+    ) == ["温存に変更"]
+    assert training._zero_cost_omission_remaining(
+        ["好調消費1ターン", "集中+5"],
+        ["好調消費0ターン", "集中+5"],
+    ) == ["集中+5"]
+    # Negative cases: conditional line, non-zero target, resource mismatch, remaining-line change, single line.
+    assert training._zero_cost_omission_remaining(
+        ["好調消費1ターン3ターン目以降の場合、使用可", "集中増加量増加+50%（3ターン）"],
+        ["好調消費0ターン3ターン目以降の場合、使用可", "集中増加量増加+50%（3ターン）"],
+    ) is None
+    assert training._zero_cost_omission_remaining(["好印象消費2", "やる気+5"], ["好印象消費1", "やる気+5"]) is None
+    assert training._zero_cost_omission_remaining(["好印象消費0", "やる気+5"], ["好印象消費0", "やる気+5"]) is None
+    assert training._zero_cost_omission_remaining(["好調消費1ターン", "やる気+5"], ["好印象消費0", "やる気+5"]) is None
+    assert training._zero_cost_omission_remaining(["好印象消費1", "やる気+5"], ["好印象消費0", "やる気+6"]) is None
+    assert training._zero_cost_omission_remaining(["好印象消費1"], ["好印象消費0"]) is None
+
+    def _run18_w9c_view(
+        *,
+        after_zero_digit: str | None = "0",
+        after_extra_cost_line: str | None = None,
+        after_yaruki: str = "やる気+5",
+        after_title: str = "ゆめみごこち+",
+        btn0_text: str = "?",
+        btn0_box: tuple[float, float, float, float] = (0.0593, 0.6281, 0.2741, 0.0708),
+        opt0_label: str | None = "好印象コスト値-",
+        opt0_label_box: tuple[float, float, float, float] = (0.0611, 0.6375, 0.2667, 0.0312),
+        opt0_price: str | None = "40",
+        opt0_price_box: tuple[float, float, float, float] = (0.1852, 0.6781, 0.0574, 0.024),
+        fee_text: str = "-40",
+        extra_elements: list[El] | None = None,
+    ) -> View:
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "250", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "元気分パラメー タ 追加 ?", "primary"),
+            El("button", btn0_box, btn0_text, "primary"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.5833, 0.7844, 0.213, 0.0396), "合計あと1回", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0604), "実行する", "primary"),
+            El("text", (0.4111, 0.0396, 0.1889, 0.0292), "36/36"),
+            El("text", (0.263, 0.0729, 0.087, 0.0312), fee_text),
+            El("text", (0.2648, 0.1302, 0.2704, 0.0281), "ゆめみごこち+"),
+            El("text", (0.3278, 0.1698, 0.2019, 0.025), "好印象消費1"),
+            El("text", (0.3889, 0.1969, 0.1648, 0.0281), "やる気+5"),
+            El("text", (0.3389, 0.2271, 0.4778, 0.024), "şスキルカード使用数追加+1"),
+            El("text", (0.2648, 0.2542, 0.1407, 0.025), "重複不可"),
+            El("text", (0.263, 0.3594, 0.2741, 0.0302), after_title),
+            El("text", (0.2926, 0.4031, 0.0426, 0.0219), "↓"),
+            El("text", (0.3352, 0.3979, 0.2204, 0.0312), after_yaruki),
+            El("text", (0.337, 0.4281, 0.4796, 0.0271), "şスキルカード使用数追加+1"),
+            El("text", (0.0704, 0.4604, 0.0148, 0.0083), "1"),
+            El("text", (0.2648, 0.4594, 0.1407, 0.0219), "重複不可"),
+            El("text", (0.3537, 0.5938, 0.2944, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.1278, 0.6115, 0.1333, 0.0219), "あと1回"),
+            El("text", (0.4352, 0.6104, 0.1352, 0.0229), "あと1回"),
+            El("text", (0.4889, 0.6781, 0.0593, 0.025), "70"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "ゆめみごこち", tile_class="card", ref={"kind": "card", "id": 178}),
+            El("tile", (0.05, 0.3667, 0.2037, 0.1146), "ゆめみごこち", tile_class="card", ref={"kind": "card", "id": 178}),
+        ]
+        if after_zero_digit is not None:
+            elements.append(El("text", (0.2074, 0.4573, 0.0222, 0.0146), after_zero_digit))
+        if after_extra_cost_line is not None:
+            elements.append(El("text", (0.3278, 0.375, 0.2019, 0.022), after_extra_cost_line))
+        if opt0_label is not None:
+            elements.append(El("text", opt0_label_box, opt0_label))
+        if opt0_price is not None:
+            elements.append(El("text", opt0_price_box, opt0_price))
+        if extra_elements:
+            elements.extend(extra_elements)
+        return View(elements, 1798354004.67)
+
+    variant = {
+        "effects": [{"kind": "value", "line": "好印象消費1", "to": "好印象消費0"}],
+        "source": "master",
+        "picks": ["好印象コスト値-"],
+        "pick_counts": [1, 0],
+    }
+
+    def _make_state(run_id: str = "run18-w9c-yume", *, with_live_context: bool = True):
+        history = [
+            {
+                "step": 6,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 250,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "tap_customize",
+                        "target": "ゆめみごこち+",
+                        "slot": [0, 0],
+                        "option": "好印象コスト値-",
+                        "step_label": "好印象コスト値-",
+                        "cost": 40,
+                        "delta_vs_base": 880.0,
+                    },
+                },
+                "planned_tap": {"label": "カスタマイズ", "point": [0.5, 0.85], "reason": "open"},
+            },
+            {
+                "step": 7,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 250,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {
+                        "kind": "select_custom_option",
+                        "target": "ゆめみごこち+",
+                        "option": "好印象コスト値-",
+                        "step_label": "好印象コスト値-",
+                        "cost": 40,
+                        "variant": variant,
+                        "delta_vs_base": 880.0,
+                    },
+                },
+                "planned_tap": {"label": "好印象コスト値- 40", "point": [0.19725, 0.6609], "reason": "preview"},
+            },
+        ]
+        st = produce.ProduceState(
+            run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            week=9,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=36,
+            max_stamina=36,
+            p_points=250,
+            stats={"vo": 241, "da": 715, "vi": 869},
+            deck=["ゆめみごこち+", "ファンシーチャーム+"],
+            campaign_origin=run_id,
+            history=history,
+        )
+        if with_live_context:
+            st.tokubetsu_target_card = "ゆめみごこち+"
+            st.tokubetsu_selected_slot = [0, 0]
+            st.tokubetsu_target_option = "好印象コスト値-"
+            st.tokubetsu_pending_cost = 40
+            st.tokubetsu_pending_variant = variant
+        return st
+
+    def fake_rank(_cfg, name, affordable, audit, _deals, **_kw):
+        scored = []
+        for s in affordable:
+            delta = 880.0 if s["option_label"] == "好印象コスト値-" else 56.12
+            audit["ranked"].append({
+                "target": name,
+                "candidate": s["step_label"],
+                "mean_score": 15299.56 if delta > 500 else 12750.38,
+                "delta_vs_base": delta,
+                "win_rate_vs_base": 0.8125,
+                "se": 263.49,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            scored.append((s, delta))
+        return max(scored, key=lambda x: x[1])
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "_picker_option_selected", lambda _v, _f, _el, **_kw: True)
+    monkeypatch.setattr(produce, "_rank_training", fake_rank)
+
+    v = _run18_w9c_view()
+    guard = ProduceGuard()
+
+    # 2. Positive live-in-session replay.
+    rep_live = produce.scout_scene(v, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+    assert rep_live["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_live["recommendation"]["best"]["option"] == "好印象コスト値-"
+    assert rep_live["recommendation"]["best"]["cost"] == 40
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Positive post-restore replay.
+    run_id = "20261227-064514-run18-w9c-yume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_state(run_id, with_live_context=False)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    restored = produce.ProduceState("resumed-run18-w9c", scenario="初", difficulty="legend", dry_run=False)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    rep_resumed = produce.scout_scene(v, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_resumed["planned_tap"]["label"] == "実行する"
+    assert guard.check_tap(v, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Positive: merged button text `"好印象コスト値- 40"` with corroborating `"40"` text.
+    v_merged = _run18_w9c_view(btn0_text="好印象コスト値- 40", opt0_label=None, opt0_price="40")
+    rep_merged = produce.scout_scene(v_merged, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+    assert rep_merged["recommendation"]["best"]["kind"] == "tap_customize_confirm"
+    assert rep_merged["planned_tap"]["label"] == "実行する"
+
+    # 5. Fail-closed negative checks on zero-cost preview omission.
+    for bad_view in (
+        _run18_w9c_view(after_zero_digit=None),
+        _run18_w9c_view(after_zero_digit="1"),
+        _run18_w9c_view(after_extra_cost_line="好印象消費1"),
+        _run18_w9c_view(after_yaruki="やる気+6"),
+        _run18_w9c_view(after_title="存在感+"),
+        _run18_w9c_view(fee_text="-70"),
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == "training preview does not match the requested effect and debit"
+
+    # 6. Fail-closed negative checks on split option button reconstruction.
+    for bad_view in (
+        _run18_w9c_view(opt0_price="70"),
+        _run18_w9c_view(opt0_label="元気+"),
+        _run18_w9c_view(opt0_label_box=(0.0611, 0.72, 0.2667, 0.0312)),  # outside button box
+        _run18_w9c_view(extra_elements=[El("text", (0.28, 0.6781, 0.05, 0.024), "70")]),  # conflicting price inside
+        _run18_w9c_view(extra_elements=[El("button", (0.08, 0.63, 0.25, 0.07), "?", "primary")]),  # overlapping button
+    ):
+        rep_bad = produce.scout_scene(bad_view, _make_state(with_live_context=True), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == "training price or label not corroborated"

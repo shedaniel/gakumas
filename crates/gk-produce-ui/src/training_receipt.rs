@@ -202,6 +202,33 @@ pub fn fold_blurred_hud_digits(s: &str) -> Option<i32> {
     buf.parse::<i32>().ok().filter(|&n| n >= 0)
 }
 
+fn zero_cost_resource(line: &str) -> Option<&'static str> {
+    match line {
+        "好調消費0ターン" => Some("ExamParameterBuff"),
+        "好印象消費0" => Some("ExamReview"),
+        "やる気消費0" => Some("ExamCardPlayAggressive"),
+        "全力値消費0" => Some("ExamFullPowerPoint"),
+        "絶好調消費0" => Some("ExamParameterBuffMultiplePerTurn"),
+        _ => None,
+    }
+}
+
+fn matches_positive_cost_line(before: &str, after_zero: &str) -> bool {
+    let Some((prefix, suffix)) = after_zero.split_once("消費0") else {
+        return false;
+    };
+    let Some(rest) = before
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_prefix("消費"))
+    else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(suffix) else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0')
+}
+
 /// Match every nondecorative element against the quoted transaction. The sole
 /// action is the enabled control next to Cancel, never the price description.
 pub(crate) fn verified(
@@ -224,11 +251,19 @@ pub(crate) fn verified(
     let mut visible = lines;
     if quote.zero_tile.is_some() {
         let before = prior.map_or(entry.lines.as_slice(), |v| v.lines.as_slice());
-        if before.first().map(String::as_str) != Some("好調消費1ターン")
-            || lines.first().map(String::as_str) != Some("好調消費0ターン")
+        let Some(first_after) = lines.first().map(String::as_str) else {
+            return false;
+        };
+        let Some(expected_res) = zero_cost_resource(first_after) else {
+            return false;
+        };
+        let Some(first_before) = before.first().map(String::as_str) else {
+            return false;
+        };
+        if !matches_positive_cost_line(first_before, first_after)
             || before[1..] != lines[1..]
             || lines.len() < 2
-            || !matches!(&variant.cost, Some((res, 0)) if res == "ExamParameterBuff")
+            || !matches!(&variant.cost, Some((res, 0)) if res == expected_res)
             || quote.automatic_preview
         {
             return false;
@@ -1417,14 +1452,18 @@ pub fn is_provable_transition(
     {
         return false;
     }
-    if lines.first().map(String::as_str) == Some("好調消費0ターン")
-        && (!allow_zero_tile
+    if let Some(expected_res) = lines.first().map(String::as_str).and_then(zero_cost_resource) {
+        if !allow_zero_tile
             || lines.len() < 2
-            || prev_lines.first().map(String::as_str) != Some("好調消費1ターン")
+            || !prev_lines
+                .first()
+                .map(String::as_str)
+                .is_some_and(|b| matches_positive_cost_line(b, &lines[0]))
             || lines[1..] != prev_lines[1..]
-            || !matches!(&next_var.cost, Some((res, 0)) if res == "ExamParameterBuff"))
-    {
-        return false;
+            || !matches!(&next_var.cost, Some((res, 0)) if res == expected_res)
+        {
+            return false;
+        }
     }
     !entry.variants.iter().any(|v| {
         v.picks != next_picks
@@ -1855,5 +1894,64 @@ mod parser_tests {
         assert!(!is_provable_transition(&entry, &[0, 0], &[1, 0], false));
         assert!(is_provable_transition(&entry, &[0, 0], &[0, 1], false));
         assert!(!is_provable_transition(&entry, &[0, 0], &[1, 1], true));
+    }
+
+    #[test]
+    fn is_provable_transition_generalizes_standalone_zero_cost_resources() {
+        for (before, after, res, wrong_res) in [
+            ("好印象消費1", "好印象消費0", "ExamReview", "ExamParameterBuff"),
+            (
+                "やる気消費1",
+                "やる気消費0",
+                "ExamCardPlayAggressive",
+                "ExamReview",
+            ),
+            (
+                "全力値消費1",
+                "全力値消費0",
+                "ExamFullPowerPoint",
+                "ExamCardPlayAggressive",
+            ),
+            (
+                "絶好調消費1",
+                "絶好調消費0",
+                "ExamParameterBuffMultiplePerTurn",
+                "ExamParameterBuff",
+            ),
+        ] {
+            let ok_json = format!(
+                r#"{{
+                    "id": "card_zero",
+                    "upgrade": 1,
+                    "max": 1,
+                    "lines": ["{before}", "やる気+5"],
+                    "options": [
+                        {{"id": "o1", "label": "コスト値-", "points": [40], "grow": [[["cost", -1]]]}}
+                    ],
+                    "variants": [
+                        {{"picks": [1], "lines": ["{after}", "やる気+5"], "cost": ["{res}", 0]}}
+                    ]
+                }}"#
+            );
+            let entry: CustomCardEntry = serde_json::from_str(&ok_json).unwrap();
+            assert!(is_provable_transition(&entry, &[0], &[1], true), "{after}");
+            assert!(!is_provable_transition(&entry, &[0], &[1], false), "{after}");
+
+            // Mismatched resource ID fails closed.
+            let bad_res_json = ok_json.replace(res, wrong_res);
+            let bad_res: CustomCardEntry = serde_json::from_str(&bad_res_json).unwrap();
+            assert!(!is_provable_transition(&bad_res, &[0], &[1], true), "{after} bad res");
+
+            // Extra text changed in remaining lines fails closed.
+            let bad_lines_json = ok_json.replace(r#""やる気+5"], "cost""#, r#""やる気+6"], "cost""#);
+            let bad_lines: CustomCardEntry = serde_json::from_str(&bad_lines_json).unwrap();
+            assert!(!is_provable_transition(&bad_lines, &[0], &[1], true), "{after} bad lines");
+        }
+
+        // Conditional zero-cost lines are not standalone omissions and must not match zero_cost_resource.
+        assert_eq!(zero_cost_resource("好調消費0ターン3ターン目以降の場合、使用可"), None);
+        assert_eq!(zero_cost_resource("絶好調消費0好調が8ターン以上の場合、使用可"), None);
+        assert!(!matches_positive_cost_line("好印象消費0", "好印象消費0"));
+        assert!(!matches_positive_cost_line("好調消費1ターン", "好印象消費0"));
     }
 }

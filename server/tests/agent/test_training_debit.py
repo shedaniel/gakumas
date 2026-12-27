@@ -3737,3 +3737,134 @@ def test_run18_w9_merged_top_left_p_button_allows_and_fails_closed(monkeypatch):
         st.training_execution = (bad_view.ts, exec_centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, "実行する", reason, exec_centre, st, CONFIG.data)
+
+
+def test_run18_w9_yumemigokochi_zero_cost_debit_and_guard(monkeypatch):
+    """Wave 58R: Follow-up `カスタマイズ実行確認` modal for `ゆめみごこち+` (`好印象コスト値-`,
+    `40P`, `250 -> 210`, `好印象消費0` omitted with `0` tile glyph) must pass `_measured_cost`,
+    `verify`, `authorize`, `plan`, and Rust `guard_check_training`, while rejecting missing
+    glyph, wrong effect, wrong cost, or missing `重複不可`."""
+    import numpy as np
+    from gk.agent import produce_guard, training
+
+    st = p.ProduceState(
+        run_id="run18-w9c-debit",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        p_points=250,
+        deck=["ゆめみごこち+"],
+        campaign_origin="origin-run18",
+        history=[
+            {
+                "step": 1,
+                "week": 9,
+                "screen": "week_schedule",
+                "p_points": 250,
+                "dry_run": False,
+                "recommendation": {"kind": "special_guidance"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.5]},
+            },
+        ],
+    )
+    st.tokubetsu_target_card = "ゆめみごこち+"
+    st.tokubetsu_target_option = "好印象コスト値-"
+    st.tokubetsu_selected_slot = [0, 0]
+    st.tokubetsu_pending_cost = 40
+    step = next(s for s in p._training_steps("ゆめみごこち+", st) if s["option_label"] == "好印象コスト値-")
+    st.tokubetsu_pending_variant = step["record"]
+
+    tile_box = (0.0722, 0.4406, 0.2037, 0.1146)
+    zero_box = (0.2287, 0.5307, 0.0241, 0.0156)
+
+    def _modal_view(
+        ts: float = 1798354020.0,
+        *,
+        include_unique: bool = True,
+        yaruki: str = "やる気+5",
+        cost: str = "40",
+        after_p: str = "210",
+    ) -> p.View:
+        els = [
+            p.El("button", (0.28, 0.16, 0.44, 0.045), debit.HEADER, "secondary"),
+            p.El("text", (0.10, 0.22, 0.80, 0.03), debit.PROMPT),
+            p.El("button", (0.36, 0.28, 0.28, 0.05), "好印象コスト値-", "primary"),
+            p.El("text", (0.47, 0.34, 0.06, 0.024), cost),
+            p.El("text", (0.44, 0.39, 0.12, 0.025), "実行後"),
+            p.El("tile", tile_box, "ゆめみごこち", tile_class="card", ref={"kind": "card", "id": 178}),
+            p.El("text", (0.2296, 0.5312, 0.0222, 0.0146), "0"),
+            p.El("text", (0.29, 0.445, 0.27, 0.028), "ゆめみごこち+"),
+            p.El("text", (0.35, 0.485, 0.20, 0.028), yaruki),
+            p.El("text", (0.35, 0.515, 0.46, 0.026), "şスキルカード使用数追加+1"),
+            p.El("button", (0.18, 0.66, 0.18, 0.05), "250", "secondary"),
+            p.El("button", (0.45, 0.66, 0.10, 0.05), "→", "secondary"),
+            p.El("button", (0.64, 0.66, 0.18, 0.05), after_p, "secondary"),
+            p.El("button", (0.12, 0.87, 0.35, 0.058), "キャンセル", "secondary"),
+            p.El("button", (0.52, 0.87, 0.35, 0.058), "実行する", "primary"),
+        ]
+        if include_unique:
+            els.append(p.El("text", (0.29, 0.555, 0.14, 0.022), "重複不可"))
+        return p.View(els, ts)
+
+    v1 = _modal_view(1798354020.0)
+    v2 = _modal_view(1798354021.0)
+    f1 = np.zeros((960, 540, 3), dtype=np.uint8)
+    f2 = np.zeros((960, 540, 3), dtype=np.uint8)
+    f3 = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(training, "zero_cost_glyph", lambda f, _t: zero_box if f is not None and f.shape == (960, 540, 3) else None)
+    monkeypatch.setattr(p, "_rank_training", lambda *_a, **_kw: (step, 880.0))
+
+    assert debit.provable_step("ゆめみごこち+", st, step) is True
+    assert debit._measured_cost(v1, st, step, f1) == zero_box
+    exec_el = debit.verify(v1, st, step, f1)
+    assert exec_el is not None and exec_el.text == "実行する"
+
+    debit.authorize(st, v1, v2, f2, 16, first_frame=f1)
+    assert st.training_authorization == (v2.ts, exec_el.centre, zero_box)
+
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f3))
+    rep = asyncio.run(debit.plan(run, v2, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert st.training_execution[3] == zero_box
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(
+        v2,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+        tuple(rep["planned_tap"]["point"]),
+        st,
+        CONFIG.data,
+    )
+    assert dec["decision"] == "allow"
+
+    # Negative: missing zero_cost_glyph (None) is rejected by debit and Rust guard.
+    assert debit._measured_cost(v1, st, step, None) is None
+    assert debit.verify(v1, st, step, None) is None
+    st.training_execution = (v2.ts, exec_el.centre, rep["planned_tap"]["reason"], None)
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(v2, "実行する", rep["planned_tap"]["reason"], exec_el.centre, st, CONFIG.data)
+
+    # Negative: wrong remaining effect or wrong cost fails both debit.verify and Rust guard_check_training.
+    for bad_v in (
+        _modal_view(1798354022.0, yaruki="やる気+6"),
+        _modal_view(1798354022.0, cost="50", after_p="200"),
+    ):
+        assert debit.verify(bad_v, st, step, f1) is None
+        st.training_execution = (bad_v.ts, exec_el.centre, rep["planned_tap"]["reason"], zero_box)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_v, "実行する", rep["planned_tap"]["reason"], exec_el.centre, st, CONFIG.data)
+
+    # Negative: missing 重複不可 fails Rust guard_check_training.
+    bad_unique_v = _modal_view(1798354022.0, include_unique=False)
+    st.training_execution = (bad_unique_v.ts, exec_el.centre, rep["planned_tap"]["reason"], zero_box)
+    with pytest.raises(produce_guard.GuardBlocked):
+        guard.check_training(bad_unique_v, "実行する", rep["planned_tap"]["reason"], exec_el.centre, st, CONFIG.data)

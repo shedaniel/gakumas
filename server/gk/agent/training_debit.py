@@ -139,18 +139,30 @@ def _measured_cost(view, state, step, frame):
     from gk.agent import produce as p
     from gk.exam import customs
 
-    lines=step["variant"]["lines"]
-    if (not getattr(_rust.load(), "TRAINING_ZERO_TILE", False) or lines[:1]!=["好調消費0ターン"]
-            or any(norm(e.text)=="好調消費0ターン" for e in view.elements)):
+    lines = step["variant"]["lines"]
+    if (
+        not getattr(_rust.load(), "TRAINING_ZERO_TILE", False)
+        or len(lines) < 2
+        or not training._is_standalone_zero_cost_line(lines[0])
+        or any(norm(e.text) == norm(lines[0]) for e in view.elements)
+    ):
         return None
-    name=state.tokubetsu_target_card
-    entry=p._custom_entry_for_card(name, customs.master_customs())
-    if not entry or name in state.custom_cards or entry["lines"]!=["好調消費1ターン",*lines[1:]]:
+    name = state.tokubetsu_target_card
+    entry = p._custom_entry_for_card(name, customs.master_customs())
+    if not entry:
         return None
-    tiles=[e for e in view.all("tile") if e.tile_class=="card"]
-    if len(tiles)!=1:
+    if name in state.custom_cards:
+        cur_picks = p._current_custom_pick_counts(entry, state.custom_cards.get(name))
+        prior = next((v for v in entry.get("variants") or () if v.get("picks") == cur_picks), None)
+        before_lines = prior["lines"] if prior else None
+    else:
+        before_lines = entry["lines"]
+    if not before_lines or training._zero_cost_omission_remaining(before_lines, lines) != lines[1:]:
         return None
-    return training.zero_cost_glyph(frame,tiles[0])
+    tiles = [e for e in view.all("tile") if e.tile_class == "card"]
+    if len(tiles) != 1:
+        return None
+    return training.zero_cost_glyph(frame, tiles[0])
 
 
 def _fold_blurred_hud_digits(text: str) -> int | None:
