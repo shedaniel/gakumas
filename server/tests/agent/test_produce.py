@@ -6609,22 +6609,22 @@ def test_lesson_download_waits_then_applies_strict_unknown_limit(tmp_path: Path,
         _view(_el("text", "J一NO"), _el("button", "53.00%"), _el("text", "データダウンロード中")),
         _view(_el("text", "J一NO"), _el("text", "76.50%"), _el("button", "データダウロード中")),
     ]
-    fragments = [_view(_el("text", "-NO")), _view(_el("text", "J-NO"))]
+    unknown_frames = [_view(_el("text", "予期しない画面")), _view(_el("text", "UNKNOWN_UI"))]
     for frame in progress:
         assert produce._is_loading_or_transition_scene(frame)
         for obstacle in (_el("button", "決定"), _el("dialog", "確認"), _el("text", "通信エラー")):
             assert not produce._is_loading_or_transition_scene(_view(*frame.elements, obstacle))
-    for frame in fragments:
+    for frame in unknown_frames:
         assert not produce._is_loading_or_transition_scene(frame)
 
-    # Two ambiguous fragments alone are below the existing four-frame safety limit.
-    run = FakeProduceRun([*progress, *fragments], args={"dry_run": "0", "max_steps": "4"}, data_dir=tmp_path / "ok")
+    # Two unknown frames alone are below the existing four-frame safety limit.
+    run = FakeProduceRun([*progress, *unknown_frames], args={"dry_run": "0", "max_steps": "4"}, data_dir=tmp_path / "ok")
     assert "reached max_steps=4" in asyncio.run(produce.produce_play(run))
     assert not run.taps
     assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 2 + [produce.UNKNOWN_RETRY_SLEEP_S] * 2
 
-    # A stuck fragment still stops at four unknown frames and saves one final event.
-    run = FakeProduceRun([*progress, *fragments], args={"dry_run": "0", "max_steps": "8"}, data_dir=tmp_path / "stuck")
+    # A stuck unknown frame still stops at four unknown frames and saves one final event.
+    run = FakeProduceRun([*progress, *unknown_frames], args={"dry_run": "0", "max_steps": "8"}, data_dir=tmp_path / "stuck")
     assert "unknown screen after 6 step(s)" in asyncio.run(produce.produce_play(run))
     assert not run.taps
     logs = produce.runs_dir(tmp_path / "stuck")
@@ -6633,7 +6633,105 @@ def test_lesson_download_waits_then_applies_strict_unknown_limit(tmp_path: Path,
     assert len(events) == 6
     assert events[-1] == snapshot["history"][-1]
     assert "Unknown screen limit reached (4/4)" in events[-1]["reason"]
-    assert "J-NO" in events[-1]["reason"]
+    assert "UNKNOWN_UI" in events[-1]["reason"]
+
+
+def test_post_midterm_now_loading_fragment_waits_as_loading_transition(tmp_path: Path, monkeypatch):
+    """Regression (Run #20 `20261227-230943` W10 post-midterm steps 276–279):
+    sparse `NOW LOADING` OCR fragments (`-NO`, `—NO`, `-NO.`, `J-NO`, `J一NO`, `NOW`, `LOAD`)
+    with zero buttons, tiles, dialogs, or danger cues must wait as `loading/transition`
+    (bounded by `UNKNOWN_LOADING_MAX_RETRIES`, never tapping), while any screen with
+    buttons, tiles, dialogs, danger cues, system interrupts, `OK`, or extra text stays False.
+    """
+    loading_views = [
+        _view(_el("text", "-NO", 0.42, 0.85, 0.12, 0.03), ts=276.0),
+        _view(_el("text", "—NO", 0.42, 0.85, 0.12, 0.03), ts=277.0),
+        _view(_el("text", "-NO.", 0.42, 0.85, 0.12, 0.03), ts=278.0),
+        _view(_el("text", "J-NO", 0.40, 0.85, 0.16, 0.03), ts=279.0),
+        _view(_el("text", "J一NO", 0.40, 0.85, 0.16, 0.03), ts=280.0),
+        _view(_el("text", "NOW", 0.42, 0.85, 0.12, 0.03), ts=281.0),
+        _view(_el("text", "NOW L", 0.40, 0.85, 0.16, 0.03), ts=282.0),
+        _view(_el("text", "LOAD", 0.42, 0.85, 0.14, 0.03), ts=283.0),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("text", "96%", 0.85, 0.02, 0.08, 0.02),
+            ts=284.0,
+        ),
+    ]
+    for lv in loading_views:
+        assert produce._is_loading_or_transition_scene(lv) is True
+
+    non_loading_views = [
+        _view(_el("button", "-NO", 0.42, 0.85, 0.12, 0.04, state="secondary")),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("button", "決定", 0.35, 0.85, 0.30, 0.05, state="primary"),
+        ),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("tile", "楽観的", 0.20, 0.50, 0.20, 0.12),
+        ),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("dialog", "確認", 0.15, 0.30, 0.70, 0.06),
+        ),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("text", "無償ジュエルを50消費", 0.20, 0.45, 0.60, 0.04),
+        ),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("text", "通信エラー", 0.25, 0.45, 0.50, 0.05),
+        ),
+        _view(
+            _el("text", "-NO", 0.42, 0.85, 0.12, 0.03),
+            _el("text", "予期しない画面", 0.25, 0.45, 0.50, 0.04),
+        ),
+        _view(_el("text", "-OK", 0.45, 0.70, 0.10, 0.04)),
+        _view(_el("text", "OK.", 0.45, 0.70, 0.10, 0.04)),
+        _view(_el("text", "O-K", 0.45, 0.70, 0.10, 0.04)),
+        _view(_el("text", "A-B", 0.45, 0.70, 0.10, 0.04)),
+        _view(_el("text", "N.I.A", 0.45, 0.70, 0.14, 0.04)),
+        _view(_el("text", "YES", 0.45, 0.70, 0.12, 0.04)),
+        _view(_el("text", "ERROR", 0.40, 0.50, 0.20, 0.04)),
+        _view(_el("text", "-10", 0.45, 0.70, 0.10, 0.04)),
+        _view(_el("text", "---", 0.45, 0.70, 0.10, 0.04)),
+    ]
+    for nlv in non_loading_views:
+        assert produce._is_loading_or_transition_scene(nlv) is False
+
+    # Replay Run #20 steps 276–279 (five consecutive `-NO` frames > UNKNOWN_STRICT_MAX_RETRIES=4):
+    # must wait as `loading/transition` with zero taps and continue once the next screen arrives.
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    result_view = _view(
+        _el("text", "プロデュース完了", 0.20, 0.10),
+        _el("text", "最終評価 S", 0.20, 0.30),
+        _el("text", "総合評価 16000", 0.20, 0.40),
+        _el("button", "完了", 0.35, 0.86),
+        ts=290.0,
+    )
+    seq = [
+        _view(_el("text", "-NO", 0.42, 0.85, 0.12, 0.03), ts=276.0),
+        _view(_el("text", "-NO", 0.42, 0.85, 0.12, 0.03), ts=277.0),
+        _view(_el("text", "-NO", 0.42, 0.85, 0.12, 0.03), ts=278.0),
+        _view(_el("text", "-NO", 0.42, 0.85, 0.12, 0.03), ts=279.0),
+        _view(_el("text", "-NO", 0.42, 0.85, 0.12, 0.03), ts=280.0),
+        result_view,
+    ]
+    run = FakeProduceRun(seq, args={"dry_run": "0", "max_steps": "10"}, data_dir=tmp_path / "run20_no_loading")
+    run.tapped_at = 0.0
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank S, score 16,000" in summary
+    assert [t[0] for t in run.taps] == ["完了"]
+    assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 5
+    log_file = next(produce.runs_dir(tmp_path / "run20_no_loading").glob("*.jsonl"))
+    events = [json.loads(line) for line in log_file.read_text().splitlines()]
+    assert [ev.get("wait_kind") for ev in events[:5]] == ["loading/transition"] * 5
 
 
 def test_android_status_bar_pill_and_notebook_transition_do_not_trip_unknown_streak(tmp_path: Path, monkeypatch):

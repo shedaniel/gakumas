@@ -13542,9 +13542,39 @@ def _is_transition_art_element(e: El) -> bool:
     return e.kind == "text" and _is_transition_art_text(e.text)
 
 
+_LOADING_FRAGMENT_PUNCT = " \t\n\r-−―ｰ─—ー一._・…"
+_LOADING_FRAGMENT_INNER_BAR_RE = re.compile(r"[\s\-−―ｰ─—ー一]+")
+_LOADING_ASCII_FRAGMENTS: frozenset[str] = frozenset({
+    "NO",
+    "NOW",
+    "NOWL",
+    "NOWLO",
+    "NOWLOA",
+    "LOAD",
+    "LOADI",
+    "LOADIN",
+    "JNO",
+})
+
+
 def _is_loading_emblem_text(t: str) -> bool:
-    """Return True for a 1–2 char ASCII crest/logo OCR artifact (e.g. `M`, `N`), never `OK` or JP buttons."""
-    return bool(t) and len(t) <= 2 and t.isascii() and t.isalpha() and t.upper() != "OK"
+    """Return True for a 1–2 char ASCII crest/logo OCR artifact (e.g. `M`, `N`, `-NO`)
+    or a truncated `NOW LOADING` ASCII fragment (`-NO`, `J-NO`, `J一NO`, `NOW`, `LOAD`),
+    never `OK`, digits, or Japanese labels."""
+    if not t:
+        return False
+    stripped = t.strip(_LOADING_FRAGMENT_PUNCT)
+    if not stripped:
+        return False
+    if stripped.isascii() and stripped.isalpha():
+        upper = stripped.upper()
+        if upper == "OK":
+            return False
+        if len(upper) <= 2:
+            return True
+        return upper in _LOADING_ASCII_FRAGMENTS
+    compact = _LOADING_FRAGMENT_INNER_BAR_RE.sub("", stripped)
+    return bool(compact) and compact.isascii() and compact.isalpha() and compact.upper() in _LOADING_ASCII_FRAGMENTS
 
 
 def _is_download_progress(v: View) -> bool:
@@ -13554,7 +13584,6 @@ def _is_download_progress(v: View) -> bool:
     labels = [_clean(e.text) for e in v.elements if e.text or e.kind == "button"]
     return any(t in _DOWNLOAD_LABELS for t in labels) and all(
         t in _DOWNLOAD_LABELS
-        or t == "J一NO"
         or bool(_DOWNLOAD_PROGRESS_RE.fullmatch(t))
         or _is_loading_emblem_text(t)
         for t in labels
