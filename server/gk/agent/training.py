@@ -1663,12 +1663,17 @@ def has_customizing_badge(v: View, tile: El) -> bool:
     )
 
 
+_INSUFFICIENT_PP_BADGE_RE = re.compile(
+    r"(?:[Pp]?ホ(?:イ?ン?ト|イ?ント?|イン?ト?)|[Pp]?イント)不足"
+)
+
+
 def has_insufficient_pp_badge(v: View, tile: El) -> bool:
-    """True when a `Pポイント不足` badge overlays `tile`."""
+    """True when a `Pポイント不足` badge overlays `tile` (tolerating minor OCR drops)."""
     x, y, w, h = tile.box
     return any(
         e.kind in ("text", "button")
-        and "Pポイント不足" in norm(e.text)
+        and bool(_INSUFFICIENT_PP_BADGE_RE.search(ocr_norm.fold_jp_ocr(norm(e.text))))
         and x - 0.05 * w <= e.centre[0] <= x + 1.05 * w
         and y - 0.15 * h <= e.centre[1] <= y + h
         for e in v.elements

@@ -4255,3 +4255,171 @@ def test_w17_run16_preview_mid_clause_card_type_badge_and_prior_history_reuse(mo
         assert rep["planned_tap"] is None, f"expected wait for {overrides}"
         assert rep["recommendation"]["best"]["kind"] == "wait_training_grid"
         assert rep["recommendation"]["best"]["reason"] == expected_reason
+
+
+def test_has_insufficient_pp_badge_tolerates_ocr_drops_and_rejects_unrelated():
+    """Wave 58J: `has_insufficient_pp_badge` must recognize minor dropped-char and
+    dakuten OCR variants of `Pポイント不足` on the tile while rejecting unrelated
+    `不足` strings and badges belonging to neighbouring tiles."""
+    tile = El("tile", (0.0667, 0.4958, 0.2, 0.1125), "シュプレヒコール", tile_class="card")
+
+    for text in (
+        "Pポイント不足",
+        "Pポント不足",
+        "Pポイト不足",
+        "Pポイン不足",
+        "Pイント不足",
+        "ポイント不足",
+        "ポント不足",
+        "ポイト不足",
+        "5Pポイント不足",
+        "6Pポント不足",
+        "Pホイント不足",
+        "Pボイント不足",
+    ):
+        v = View([tile, El("text", (0.0741, 0.4969, 0.1796, 0.0208), text, badge=True)], 100.0)
+        assert training.has_insufficient_pp_badge(v, tile), f"should match {text!r}"
+
+    for text in (
+        "不足",
+        "P不足",
+        "ポ不足",
+        "Pポ不足",
+        "体力不足",
+        "スタミナ不足",
+        "元気不足",
+        "コスト不足",
+        "カスタマイズ中",
+        "Pポイント",
+        "P40",
+    ):
+        v = View([tile, El("text", (0.0741, 0.4969, 0.1796, 0.0208), text, badge=True)], 100.0)
+        assert not training.has_insufficient_pp_badge(v, tile), f"must reject {text!r}"
+
+    # Badge positioned on the neighbouring tile must not count for `tile`.
+    v_neighbor = View([tile, El("text", (0.3037, 0.4969, 0.1722, 0.0219), "Pポイント不足", badge=True)], 100.0)
+    assert not training.has_insufficient_pp_badge(v_neighbor, tile)
+
+
+def test_training_grid_zero_budget_ocr_dropped_badges_exits_and_missing_badge_fails_closed(monkeypatch):
+    """Wave 58J (Run #17 W9 step 35): when `p_points=0` and all customizable cards show
+    `Pポイント不足` (including OCR-dropped `Pポント不足` / `Pポイト不足`), `scout_scene`
+    exits cleanly via `×終了` and passes `ProduceGuard`. Removing any tile's badge (or
+    replacing it with an unrelated `不足` string) must still fail closed."""
+    card_tiles = [
+        ("シュプレヒコール", (0.0667, 0.4958, 0.2, 0.1125), (0.0741, 0.4969, 0.1796, 0.0208), "Pポント不足"),
+        ("存在感", (0.2889, 0.4969, 0.2, 0.1125), (0.3037, 0.4969, 0.1722, 0.0219), "Pポイント不足"),
+        ("なりきりデビル", (0.5111, 0.4969, 0.2, 0.1115), (0.5241, 0.4969, 0.1741, 0.0208), "Pポイント不足"),
+        ("スリリング", (0.7333, 0.4969, 0.2, 0.1125), (0.7481, 0.4969, 0.1722, 0.0208), "Pポイト不足"),
+        ("成功への道筋", (0.0667, 0.6219, 0.2019, 0.1125), (0.0815, 0.6219, 0.1685, 0.0208), "Pポイト不足"),
+    ]
+    dim_tiles = [
+        ("無自覚チャーム", (0.2889, 0.6208, 0.2, 0.1125)),
+        ("ステージングの基本", (0.5111, 0.6208, 0.2, 0.1125)),
+        ("ステップの基本", (0.7333, 0.6208, 0.2, 0.1125)),
+    ]
+
+    def _make_view(*, override_badge: dict[str, str | None] | None = None) -> View:
+        overrides = override_badge or {}
+        elements = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.3222, 0.8167, 0.3556, 0.0625), "カスタマイズ", "dim"),
+            El("button", (0.7852, 0.8167, 0.2148, 0.0625), "×終了", "secondary"),
+            El("text", (0.4444, 0.0385, 0.1537, 0.0323), "37/45"),
+            El("text", (0.56, 0.078, 0.04, 0.028), "0"),
+            El("text", (0.1074, 0.2917, 0.787, 0.0208), "カスタマイズするスキルカードを1つ選んでください"),
+            El("text", (0.2444, 0.7833, 0.5148, 0.0208), "カスタマイズ可能スキルカードあと2枚"),
+        ]
+        for name, tbox, bbox, default_badge in card_tiles:
+            elements.append(El("tile", tbox, name, tile_class="card"))
+            badge_text = overrides[name] if name in overrides else default_badge
+            if badge_text is not None:
+                elements.append(El("text", bbox, badge_text, badge=True))
+        for name, tbox in dim_tiles:
+            elements.append(El("tile", tbox, name, tile_class="card"))
+        return View(elements, 100.0)
+
+    def _make_state(*, post_restore: bool) -> produce.ProduceState:
+        prior_event = {
+            "ts": 90.0,
+            "week": 9,
+            "screen": "week_schedule",
+            "p_points": 0,
+            "recommendation": {"best": {"kind": "activity", "target": "特別指導"}},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+        }
+        st = produce.ProduceState(
+            "run17-w9-zero-pp",
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+        )
+        st.week = 9
+        st.total_weeks = 18
+        st.midterm_week = 10
+        st.p_points = 0
+        st.stamina = 37
+        st.max_stamina = 45
+        st.stats = {"vo": 453, "da": 555, "vi": 963}
+        st.deck = [
+            "ステップの基本",
+            "ステージングの基本",
+            "無自覚チャーム+",
+            "シュプレヒコール+",
+            "存在感+",
+            "なりきりデビル+",
+            "スリリング+",
+            "成功への道筋+",
+        ]
+        st.terminal_version = 1
+        if post_restore:
+            st.prior_history = [prior_event]
+            st.history = []
+        else:
+            st.prior_history = []
+            st.history = [prior_event]
+        return st
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    dim_names = {name for name, _ in dim_tiles}
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (tile.text == "無自覚チャーム", True) if tile.text in dim_names else (True, False),
+    )
+
+    guard = ProduceGuard()
+    v = _make_view()
+
+    # Positive: both live-in-session and post-restore exit cleanly via ×終了.
+    for post_restore in (False, True):
+        training.clear_rank_cache()
+        rep = produce.scout_scene(v, _make_state(post_restore=post_restore), deals=16, guard=guard, training_frame=frame)
+        best = rep["recommendation"]["best"]
+        assert best["kind"] == "exit"
+        assert best["reason"] == "all verified training prices exceed balance"
+        assert best["scored"] is False
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "×終了"
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Fail-closed negatives: removing a badge or replacing with unrelated text must wait.
+    for bad_override in (
+        {"シュプレヒコール": None},
+        {"スリリング": None},
+        {"シュプレヒコール": "不足"},
+        {"スリリング": "P不足"},
+        {"成功への道筋": "体力不足"},
+    ):
+        training.clear_rank_cache()
+        bad_v = _make_view(override_badge=bad_override)
+        rep = produce.scout_scene(bad_v, _make_state(post_restore=False), deals=16, guard=guard, training_frame=frame)
+        assert rep["planned_tap"] is None, f"must fail closed for {bad_override}"
+        assert rep["recommendation"]["best"] == {
+            "kind": "wait_training_grid",
+            "reason": "training balance conflicts with affordable cards on grid",
+        }
