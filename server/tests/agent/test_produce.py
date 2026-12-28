@@ -21315,3 +21315,194 @@ def test_wave63g_unreceipted_delete_modal_resume_fail_closed(tmp_path: Path):
     out_sha = asyncio.run(produce.produce_play(r_sha))
     assert out_sha.startswith("stopped safely"), out_sha
     assert r_sha.taps == []
+
+
+def test_wave64d_merged_lesson_schedule_box_fails_closed():
+    """Wave 64D: Run #24 W7 Step 274 merged multi-lesson OCR box must fail closed instead of collapsing to 1 option."""
+    st = produce.ProduceState(
+        run_id="wave64d-step274",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        specialty="ダンス",
+        week=7,
+        stamina=39,
+        max_stamina=45,
+        p_points=290,
+        stats={"vo": 497, "da": 461, "vi": 422},
+        terminal_version=1,
+    )
+    # Exact Step 274 merged 3-lesson OCR box (`w=0.687`, center `[0.5028, 0.8541]` = middle Da tile).
+    merged_3 = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 3週", "secondary"),
+            El("text", (0.4111, 0.0396, 0.1889, 0.0292), "39/45"),
+            El("text", (0.5093, 0.0719, 0.1, 0.0312), "290"),
+            El("text", (0.1593, 0.8281, 0.687, 0.0521), "Vo.レッスンDa.レッス:Vi.レッスン"),
+        ],
+        ts=1798495732.0,
+    )
+    ws = produce.parse_week_status(merged_3, total_weeks=18, midterm_week=10)
+    assert ws.options == []
+    assert ws.has_merged_option is True
+
+    rep = produce.scout_scene(merged_3, st, deals=32, guard=produce.ProduceGuard())
+    assert rep["screen"] == "week_schedule"
+    assert rep["recommendation"]["kind"] == "wait_activity"
+    assert rep["recommendation"]["action"] == "wait_schedule_ocr"
+    assert rep["planned_tap"] is None
+
+    # Partial merge (2 lessons merged + 1 separate) must also fail closed rather than picking Vi as sole_legal_option.
+    merged_2 = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 3週", "secondary"),
+            El("text", (0.4111, 0.0396, 0.1889, 0.0292), "39/45"),
+            El("text", (0.5093, 0.0719, 0.1, 0.0312), "290"),
+            El("text", (0.1593, 0.8281, 0.440, 0.035), "Vo.レッスンDa.レッスン"),
+            El("text", (0.6259, 0.8281, 0.195, 0.030), "Vi.レッスン"),
+        ],
+        ts=1798495733.0,
+    )
+    ws2 = produce.parse_week_status(merged_2, total_weeks=18, midterm_week=10)
+    assert ws2.has_merged_option is True
+    assert [o.stat for o in ws2.options] == ["vi"]
+    rep2 = produce.scout_scene(merged_2, st, deals=32, guard=produce.ProduceGuard())
+    assert rep2["recommendation"]["kind"] == "wait_activity"
+    assert rep2["recommendation"]["action"] == "wait_schedule_ocr"
+    assert rep2["planned_tap"] is None
+
+    # Multi-activity merged box (`おでかけ活動支給`) fails closed; legitimate `追い込みレッスン` is preserved.
+    merged_act = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 6週", "secondary"),
+            El("text", (0.30, 0.82, 0.42, 0.03), "おでかけ活動支給"),
+        ],
+        ts=1798495734.0,
+    )
+    assert produce.parse_week_status(merged_act, total_weeks=18, midterm_week=10).has_merged_option is True
+
+    valid_oikomi = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "明日は最終試験", "secondary"),
+            El("button", (0.20, 0.72, 0.28, 0.08), "Vo.追い込みレッスン", "secondary"),
+        ],
+        ts=1798495735.0,
+    )
+    ws_ok = produce.parse_week_status(valid_oikomi, total_weeks=18, midterm_week=10)
+    assert ws_ok.has_merged_option is False
+    assert len(ws_ok.options) == 1 and ws_ok.options[0].kind == "oikomi"
+
+
+def test_wave64d_wait_activity_recovers_from_missed_confirm_with_select():
+    """Wave 64D: stale `week_confirm_pending` on `week_schedule` with `SELECT` visible recovers cleanly and is bounded."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(
+        run_id="wave64d-step276",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        specialty="ダンス",
+        week=7,
+        stamina=39,
+        max_stamina=45,
+        p_points=290,
+        stats={"vo": 497, "da": 461, "vi": 422},
+        terminal_version=1,
+        week_confirm_pending={"week": 7, "ts": 1798495733.67},
+    )
+
+    def _selected_vo_view(ts: float, *, with_select: bool = True) -> View:
+        els = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 3週", "secondary"),
+            El("text", (0.4111, 0.0396, 0.1889, 0.0292), "39/45"),
+            El("text", (0.5093, 0.0719, 0.1, 0.0312), "290"),
+            El("text", (0.1722, 0.8200, 0.1981, 0.0281), "Vo.レッスン"),
+            El("text", (0.3963, 0.8292, 0.2056, 0.0281), "Da.レッスン"),
+            El("icon", (0.6259, 0.7521, 0.1889, 0.1052), "Viレッスン"),
+        ]
+        if with_select:
+            els.append(El("text", (0.2056, 0.8406, 0.1241, 0.0271), "SELECT"))
+        return View(els, ts=ts)
+
+    # Without SELECT (closing schedule frame), even dt >= 5s stays in wait_activity.
+    closing = produce.scout_scene(_selected_vo_view(1798495740.0, with_select=False), st, deals=32, guard=guard)
+    assert closing["recommendation"]["kind"] == "wait_activity"
+    assert closing["planned_tap"] is None
+    assert st.week_confirm_pending == {"week": 7, "ts": 1798495733.67}
+
+    # Frame 1 with SELECT visible (dt=2.56s): waits 1 frame to avoid racing a fading SELECT.
+    f1 = produce.scout_scene(_selected_vo_view(1798495736.23), st, deals=32, guard=guard)
+    assert f1["recommendation"]["kind"] == "wait_activity"
+    assert f1["planned_tap"] is None
+
+    # Frame 2 with SELECT still visible (dt=5.53s >= 2.0s): clears stale confirm wait and re-confirms Vo.レッスン!
+    f2 = produce.scout_scene(_selected_vo_view(1798495739.20), st, deals=32, guard=guard)
+    assert f2["screen"] == "week_schedule"
+    assert f2["recommendation"]["kind"] == "confirm_selected"
+    assert f2["planned_tap"]["label"] == "Vo.レッスン"
+    assert st.week_confirm_pending is None
+
+    # Bounded recovery: after 2 recoveries on W7, a 3rd stuck confirm stays fail-closed in wait_activity.
+    st.week_confirm_pending = {"week": 7, "ts": 1798495740.0}
+    assert produce.scout_scene(_selected_vo_view(1798495742.5), st, deals=32, guard=guard)["planned_tap"] is None
+    r2 = produce.scout_scene(_selected_vo_view(1798495744.0), st, deals=32, guard=guard)
+    assert r2["recommendation"]["kind"] == "confirm_selected"
+    assert st.week_confirm_pending is None
+
+    st.week_confirm_pending = {"week": 7, "ts": 1798495745.0}
+    for t in (1798495748.0, 1798495750.0, 1798495752.0):
+        bounded = produce.scout_scene(_selected_vo_view(t), st, deals=32, guard=guard)
+        assert bounded["recommendation"]["kind"] == "wait_activity"
+        assert bounded["planned_tap"] is None
+    assert st.week_confirm_pending == {"week": 7, "ts": 1798495745.0}
+
+
+def test_wave64d_resume_run24_paused_w7_week_schedule(monkeypatch):
+    """Wave 64D: Run #24 paused W7 `week_schedule` (occluded SP Vo.レッスン with SELECT) plans clean confirm tap."""
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(
+        run_id="wave64d-run24-resume",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        specialty="ダンス",
+        week=7,
+        stamina=39,
+        max_stamina=45,
+        p_points=290,
+        stats={"vo": 497, "da": 461, "vi": 422},
+        terminal_version=1,
+    )
+    paused_v = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 3週", "secondary"),
+            El("button", (0.6259, 0.0146, 0.3315, 0.0969), "審查基準 300", "dim"),
+            El("button", (0.3222, 0.126, 0.5815, 0.0542), "ビジュアルが少し足りないみたいですね ビジュアルレッスンがおすすめです", "secondary"),
+            El("icon", (0.6481, 0.4469, 0.1296, 0.1156), "122"),
+            El("icon", (0.8222, 0.4844, 0.1296, 0.0896), "P手帳"),
+            El("button", (0.1926, 0.6062, 0.6148, 0.0792), "難易度は高いですが、よりポーカルが上昇します。 クリア後はすべてのパラメータが上昇します。", "secondary"),
+            El("icon", (0.6259, 0.7521, 0.1889, 0.1052), "Viレッスン"),
+            El("text", (0.4111, 0.0396, 0.1889, 0.0292), "39/45"),
+            El("text", (0.5093, 0.0719, 0.1, 0.0312), "290"),
+            El("text", (0.1889, 0.8229, 0.0537, 0.0187), "Vo."),
+            El("text", (0.3963, 0.8292, 0.2056, 0.0281), "Da.レッスン"),
+            El("text", (0.2056, 0.8406, 0.1241, 0.0271), "SELECT"),
+        ],
+        ts=1798495795.545637,
+    )
+    ws = produce.parse_week_status(paused_v, total_weeks=18, midterm_week=10)
+    assert ws.week == 7
+    assert ws.has_merged_option is False
+
+    rep = produce.scout_scene(paused_v, st, deals=32, guard=guard)
+    assert rep["screen"] == "week_schedule"
+    assert rep["recommendation"]["kind"] == "locate_selected"
+
+    class _FakeLiveR:
+        async def frame(self):
+            return object()
+
+    monkeypatch.setattr(produce, "_schedule_tile_centre", lambda frame, badge: [0.2741, 0.7677])
+    live_rep = asyncio.run(produce._scout_live_scene(_FakeLiveR(), paused_v, st, deals=32, guard=guard))
+    assert live_rep["screen"] == "week_schedule"
+    assert live_rep["recommendation"]["kind"] == "confirm_selected"
+    assert live_rep["planned_tap"]["label"] == "SELECT"
+    assert live_rep["planned_tap"]["point"] == [0.2741, 0.7677]
+    assert guard.check_tap(live_rep["planned_tap"]["label"], live_rep["planned_tap"]["point"], paused_v)["decision"] == "allow"

@@ -2626,6 +2626,7 @@ class WeekStatus:
     options: list[WeekOption] = field(default_factory=list)
     next_is_oikomi: bool = False
     next_is_exam: bool = False
+    has_merged_option: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -2926,6 +2927,48 @@ def _validate_hud_stat_columns(v: View, stats: dict[str, int | None]) -> dict[st
     return out
 
 
+_MERGED_SCHEDULE_STAT_PATTERNS = (
+    re.compile(r"(?<![a-z])vo(?![a-z])|ボーカル|ポーカル", re.I),
+    re.compile(r"(?<![a-z])da(?![a-z])|ダンス", re.I),
+    re.compile(r"(?<![a-z])vi(?![a-z])|ビジュアル", re.I),
+)
+_MERGED_SCHEDULE_ACTIVITY_PATTERNS = (
+    re.compile(r"レッス|追い込み|おいこみ"),
+    re.compile(r"相談"),
+    re.compile(r"特別指導"),
+    re.compile(r"おでかけ|お出かけ"),
+    re.compile(r"授業"),
+    re.compile(r"活動支給"),
+    re.compile(r"休む"),
+    re.compile(r"中間試験|最終試験"),
+)
+_MAX_SINGLE_SCHEDULE_OPTION_WIDTH = 0.36
+_WEEK_CONFIRM_SELECT_RECOVERY_S = 2.0
+_WEEK_CONFIRM_SELECT_MIN_FRAMES = 2
+_WEEK_CONFIRM_MAX_RECOVERIES = 2
+
+
+def _is_merged_schedule_text(text: str) -> bool:
+    """True when one OCR box merges >= 2 schedule tile labels (e.g. `Vo.レッスンDa.レッス:Vi.レッスン`)."""
+    ct = _clean(unicodedata.normalize("NFKC", text or ""))
+    if not ct or any(tok in ct for tok in ("。", "、", "ます", "行動を選択", "おすすめ")):
+        return False
+    if len(re.findall(r"レッス", ct)) >= 2 or len(re.findall(r"追い込み|おいこみ", ct)) >= 2:
+        return True
+    if _MERGED_SCHEDULE_ACTIVITY_PATTERNS[0].search(ct) and sum(
+        1 for pat in _MERGED_SCHEDULE_STAT_PATTERNS if pat.search(ct)
+    ) >= 2:
+        return True
+    return sum(1 for pat in _MERGED_SCHEDULE_ACTIVITY_PATTERNS if pat.search(ct)) >= 2
+
+
+def _is_merged_schedule_option(el: El, kind: str) -> bool:
+    """True when a parsed schedule option box spans or merges multiple tiles."""
+    if _is_merged_schedule_text(el.text):
+        return True
+    return kind != "exam" and el.box[2] > _MAX_SINGLE_SCHEDULE_OPTION_WIDTH
+
+
 def parse_week_status(
     scene: Any,
     *,
@@ -2945,6 +2988,23 @@ def parse_week_status(
             "vi": int(raw_stats["vi"]) if raw_stats.get("vi") is not None else None,
         },
     )
+    options: list[WeekOption] = []
+    has_merged_option = False
+    for opt in raw.get("options") or ():
+        wo = _week_option_from_rust(v, opt)
+        if wo is None:
+            continue
+        if _is_merged_schedule_option(wo.el, wo.kind):
+            has_merged_option = True
+            continue
+        options.append(wo)
+    if not has_merged_option:
+        has_merged_option = any(
+            e.kind in ("button", "text", "icon")
+            and e.centre[1] >= 0.55
+            and _is_merged_schedule_text(e.text)
+            for e in v.elements
+        )
     return WeekStatus(
         week=int(raw["week"]) if raw.get("week") is not None else None,
         total_weeks=int(raw.get("total_weeks", total_weeks)),
@@ -2956,9 +3016,10 @@ def parse_week_status(
         max_stamina=int(raw["max_stamina"]) if raw.get("max_stamina") is not None else None,
         p_points=int(raw["p_points"]) if raw.get("p_points") is not None else None,
         stats=parsed_stats,
-        options=[o for opt in raw.get("options") or () if (o := _week_option_from_rust(v, opt))],
+        options=options,
         next_is_oikomi=bool(raw.get("next_is_oikomi", False)),
         next_is_exam=bool(raw.get("next_is_exam", False)),
+        has_merged_option=has_merged_option,
     )
 
 
@@ -4124,6 +4185,10 @@ class ProduceState:
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
     week_confirm_pending: dict[str, Any] | None = None
+    _week_confirm_select_frames: int = field(default=0, init=False, repr=False, compare=False)
+    _week_confirm_recoveries: tuple[int | None, int] = field(
+        default=(None, 0), init=False, repr=False, compare=False
+    )
     activity_selection: dict[str, Any] | None = None
     final_visit_pick: str | None = None
     final_visit_confirmed: bool = False
@@ -4268,6 +4333,12 @@ class ProduceState:
                 self.add_item(info.signature_item_name)
             self._applied_sig_item = info.signature_item_name
         return True
+
+    def clear_week_confirm_pending(self, *, reset_recoveries: bool = True) -> None:
+        self.week_confirm_pending = None
+        self._week_confirm_select_frames = 0
+        if reset_recoveries:
+            self._week_confirm_recoveries = (None, 0)
 
     def clear_consult_visit(self) -> None:
         self.consult_bought_slots.clear()
@@ -9770,7 +9841,7 @@ def scout_scene(
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
     if info.kind not in ("week_schedule", "unknown"):
-        st.week_confirm_pending = None
+        st.clear_week_confirm_pending()
     if info.kind not in ("consult", "drink_pick"):
         st.pending_drink_replace = None
     if info.kind != "setup_wizard":
@@ -9909,6 +9980,15 @@ def scout_scene(
     if info.kind == "week_schedule":
         prev_week = st.week
         ws = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
+        if ws.has_merged_option:
+            st.update_from_week(ws)
+            result["parsed"] = ws.to_dict()
+            result["recommendation"] = {
+                "kind": "wait_activity",
+                "action": "wait_schedule_ocr",
+                "reason": "merged schedule OCR box; reread",
+            }
+            return result
         activity = activity_schedule.recognize(st, ws)
         if st.activity_selection and not activity:
             st.activity_selection = None
@@ -9945,13 +10025,40 @@ def scout_scene(
         if st.week_confirm_pending is not None:
             pending_week = st.week_confirm_pending.get("week")
             if ws.week is not None and pending_week is not None and ws.week != pending_week:
-                st.week_confirm_pending = None
+                st.clear_week_confirm_pending()
             else:
-                result["recommendation"] = {
-                    "kind": "wait_activity",
-                    "reason": "waiting for confirmed schedule action to open",
-                }
-                return result
+                has_select = _schedule_badge(v) is not None or any(
+                    o.kind != "exam" and o.el.state == "selected" for o in ws.options
+                )
+                pending_ts = st.week_confirm_pending.get("ts")
+                elapsed = (
+                    float(v.ts) - float(pending_ts)
+                    if isinstance(pending_ts, (int, float)) and float(pending_ts) > 0 and float(v.ts) > 0
+                    else None
+                )
+                rec_week, rec_count = st._week_confirm_recoveries
+                week_key = ws.week if ws.week is not None else pending_week
+                if rec_week != week_key:
+                    rec_count = 0
+                if has_select:
+                    st._week_confirm_select_frames += 1
+                else:
+                    st._week_confirm_select_frames = 0
+                if (
+                    has_select
+                    and elapsed is not None
+                    and elapsed >= _WEEK_CONFIRM_SELECT_RECOVERY_S
+                    and st._week_confirm_select_frames >= _WEEK_CONFIRM_SELECT_MIN_FRAMES
+                    and rec_count < _WEEK_CONFIRM_MAX_RECOVERIES
+                ):
+                    st.clear_week_confirm_pending(reset_recoveries=False)
+                    st._week_confirm_recoveries = (week_key, rec_count + 1)
+                else:
+                    result["recommendation"] = {
+                        "kind": "wait_activity",
+                        "reason": "waiting for confirmed schedule action to open",
+                    }
+                    return result
         exam_opt = ws.exam_option()
         if exam_opt is not None:
             st.last_week_pick = None
@@ -17945,7 +18052,7 @@ async def produce_play(r: Run) -> str:
                 report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
             if screen not in ("week_schedule", "unknown"):
-                state.week_confirm_pending = None
+                state.clear_week_confirm_pending()
             if screen not in ("setup_wizard", "unknown"):
                 state.setup_next_pending = None
             if screen == "exam_ranking" and not dry_run:
@@ -18133,7 +18240,7 @@ async def produce_play(r: Run) -> str:
                         state.tokubetsu_pending_cost = None
                         state.consult_pending_confirm = None
                         state.consult_selected_target = None
-                        state.week_confirm_pending = None
+                        state.clear_week_confirm_pending()
                         state.pending_drink_replace = None
                         state.pending_reroll = None
                         if state.campaign_origin or state.campaign_parent or state.week >= 1:
@@ -18926,6 +19033,7 @@ async def produce_play(r: Run) -> str:
                         activity_schedule.sent(state, rec, action_ts)
                     if screen == "week_schedule" and rec.get("kind") in ("confirm_selected", "exam"):
                         state.week_confirm_pending = {"week": state.week, "ts": action_ts}
+                        state._week_confirm_select_frames = 0
                     if (screen == "setup_wizard" and rec.get("action") == "start_produce"
                             and exact_idol(state.idol) and not state.campaign_origin):
                         state.campaign_origin = state.run_id
