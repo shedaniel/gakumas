@@ -858,6 +858,7 @@ def _find_rental_plan_filter_el(v: View) -> El | None:
 
 
 RENTAL_PICKER_MAX_SCROLLS = 10
+RENTAL_PICKER_MAX_REFRESHES = 2
 _RENTAL_LV_RE = re.compile(r"(?:^|\b)LV\.?\s*(\d{1,3})\b", re.IGNORECASE)
 _RENTAL_LV_LB_RE = re.compile(r"\b(\d{2})[.\s]*([xX×★☆◆◇凸]{1,4})\b")
 _RENTAL_LB_RE = re.compile(r"(?:LB|凸)\s*([0-4])", re.IGNORECASE)
@@ -879,6 +880,88 @@ class _RentalRow:
     reward_tiles: tuple[str, ...]
     level: int = 0
     limit_break: int = 0
+    has_plv: bool = False
+
+
+def _normalize_plv_token(text: str) -> str:
+    """Canonicalize `PLv 66` / `PLV66` -> `plv66` so OCR case/spacing jitter never perturbs row IDs."""
+    m = _RENTAL_PLV_RE.search(_clean(text))
+    if not m:
+        return ""
+    digits = re.sub(r"\D+", "", m.group(0))
+    return f"plv{digits}" if digits else ""
+
+
+def _rental_footer_top(v: View) -> float | None:
+    """Return the top y-coordinate of the bottom `キャンセル`/`決定` bar on `rental_picker`, or None."""
+    scene = _view_to_scene(v)
+    cancel_btn, confirm_btn = slot20.picker_footer_buttons(scene)
+    tops = [btn.y0 for btn in (cancel_btn, confirm_btn) if btn is not None]
+    if not tops:
+        tops = [
+            e.box[1]
+            for e in v.elements
+            if e.kind in ("button", "text")
+            and e.centre[1] >= 0.78
+            and any(tok in _clean(e.text) for tok in ("決定", "キャンセル"))
+        ]
+    return min(tops) if tops else None
+
+
+def _rental_refresh_point(v: View) -> tuple[float, float] | None:
+    """Derive the tap point for the circular-arrows list-refresh button on `rental_picker`.
+
+    Strictly anchored from the detected `Lv` sort/filter button on the toolbar row
+    (zero blind hardcoded coordinates; fails closed to `None` when `v.dialog` is open
+    or the `Lv` toolbar anchor is absent/ambiguous).
+    """
+    if v.dialog:
+        return None
+    footer_top = _rental_footer_top(v)
+    lv_min_y = (footer_top - 0.12) if footer_top is not None else 0.75
+    lv_max_y = footer_top if footer_top is not None else 0.87
+    lv_btns = [
+        e for e in v.elements
+        if e.kind in ("button", "text")
+        and e.box[0] >= 0.50
+        and e.box[2] >= 0.08
+        and lv_min_y <= e.centre[1] <= lv_max_y
+        and re.fullmatch(r"lv", _clean(e.text), re.IGNORECASE)
+    ]
+    if len(lv_btns) != 1:
+        return None
+    lv = lv_btns[0]
+    detail_btn = next(
+        (
+            e for e in v.elements
+            if e.kind in ("button", "text")
+            and abs(e.centre[1] - lv.centre[1]) <= max(0.03, lv.box[3] * 1.5)
+            and "編成詳細" in _clean(e.text)
+        ),
+        None,
+    )
+    min_x = (detail_btn.box[0] + detail_btn.box[2] + 0.05) if detail_btn is not None else 0.35
+
+    # Prefer an explicit detected toolbar pill immediately to the left of `Lv` when present.
+    left_pills = [
+        e for e in v.elements
+        if e is not lv
+        and e.kind == "button"
+        and abs(e.centre[1] - lv.centre[1]) <= max(0.025, lv.box[3])
+        and min_x <= e.box[0]
+        and (e.box[0] + e.box[2]) <= lv.box[0] + 0.01
+        and (0.35 * lv.box[2]) <= e.box[2] <= (0.80 * lv.box[2])
+        and not is_forbidden_tap_label(e.text)
+    ]
+    if len(left_pills) == 1:
+        return (round(left_pills[0].centre[0], 4), round(left_pills[0].centre[1], 4))
+
+    # Derive from `Lv`'s detected toolbar box (refresh pill center sits 0.423 * lv.w left of lv.x0).
+    tap_x = lv.box[0] - 0.423 * lv.box[2]
+    tap_y = lv.centre[1]
+    if not (min_x <= tap_x < lv.box[0] - 0.02):
+        return None
+    return (round(tap_x, 4), round(tap_y, 4))
 
 
 def _fold_support_name(text: str | None) -> str:
@@ -1132,6 +1215,9 @@ def _extract_rental_rows(
     """Group eligible `rental_picker` elements into distinct friend rows with reward tiles & levels."""
     if not card_candidates:
         return []
+    footer_top = _rental_footer_top(v)
+    tile_y_max = (footer_top - 0.02) if footer_top is not None else 0.84
+
     if has_friend_list_layout and follow_ys:
         def _row_idx(y: float) -> int:
             return sum(1 for fy in follow_ys if fy <= y + 0.01)
@@ -1139,7 +1225,8 @@ def _extract_rental_rows(
         grouped: dict[int, list[El]] = {}
         for e in card_candidates:
             grouped.setdefault(_row_idx(e.centre[1]), []).append(e)
-        rows: list[_RentalRow] = []
+
+        prelim: list[tuple[El, El | None, list[El], tuple[str, ...], str, int, int]] = []
         for idx in sorted(grouped):
             cands = sorted(grouped[idx], key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)))
             left_cands = [e for e in cands if e.box[0] < 0.15]
@@ -1147,20 +1234,64 @@ def _extract_rental_rows(
             tap_el = left_cands[0] if left_cands else (plv_cands[0] if plv_cands else cands[0])
             row_els = [
                 e for e in v.elements
-                if y_min <= e.centre[1] <= 0.79 and _row_idx(e.centre[1]) == idx
+                if e.kind in ("button", "text")
+                and y_min <= e.centre[1] <= 0.79
+                and _row_idx(e.centre[1]) == idx
             ]
-            texts = tuple(e.text for e in row_els if e.kind in ("button", "text") and _clean(e.text))
-            reward_tiles = tuple(
-                fix_ocr(e.text).strip()
-                for e in row_els
-                if e.kind == "tile"
-                and e.tile_class in ("item", "card")
-                and e.box[2] >= 0.08
-                and _clean(e.text)
+            plv_el = next(
+                (
+                    e for e in v.elements
+                    if e.kind == "text"
+                    and (y_min - 0.02) <= e.centre[1] <= tile_y_max
+                    and _row_idx(e.centre[1]) == idx
+                    and _RENTAL_PLV_RE.search(_clean(e.text))
+                ),
+                None,
             )
-            plv_tok = next((_clean(t) for t in texts if _RENTAL_PLV_RE.search(_clean(t))), "")
-            row_id = f"{_clean(tap_el.text)}|{plv_tok}" if plv_tok else _clean(tap_el.text)
+            texts = tuple(e.text for e in row_els if _clean(e.text))
+            plv_norm = (
+                _normalize_plv_token(plv_el.text)
+                if plv_el is not None
+                else next((tok for t in texts if (tok := _normalize_plv_token(t))), "")
+            )
             level, lb = _parse_rental_level_lb(texts)
+            prelim.append((tap_el, plv_el, row_els, texts, plv_norm, level, lb))
+
+        # Associate reward tiles (including 3rd-row tiles near y≈0.805 above the bottom bar)
+        # with rows cleanly by vertical proximity to each row's `PLv`/name anchor.
+        row_tiles: list[list[str]] = [[] for _ in prelim]
+        candidate_tiles = [
+            e for e in v.elements
+            if e.kind == "tile"
+            and e.tile_class in ("item", "card")
+            and (y_min - 0.04) <= e.centre[1] <= tile_y_max
+            and 0.08 <= e.box[2] <= 0.22
+            and _clean(e.text)
+        ]
+
+        def _tile_row_dist(tile_cy: float, plv_el: El | None, tap_el: El) -> float:
+            if plv_el is not None:
+                return abs(tile_cy - (plv_el.centre[1] + 0.045))
+            d_below = abs(tile_cy - (tap_el.centre[1] + 0.055))
+            if tap_el.centre[1] < 0.48:
+                return min(d_below, abs(tile_cy - tap_el.centre[1]))
+            return d_below
+
+        for tile in candidate_tiles:
+            best_i = -1
+            best_d = 0.065
+            t_cy = tile.centre[1]
+            for i, (tap_el, plv_el, _row_els, _texts, _plv_norm, _lv, _lb) in enumerate(prelim):
+                d = _tile_row_dist(t_cy, plv_el, tap_el)
+                if d <= best_d:
+                    best_d = d
+                    best_i = i
+            if best_i >= 0:
+                row_tiles[best_i].append(fix_ocr(tile.text).strip())
+
+        rows: list[_RentalRow] = []
+        for i, (tap_el, _plv_el, row_els, texts, plv_norm, level, lb) in enumerate(prelim):
+            row_id = f"{_clean(tap_el.text)}|{plv_norm}" if plv_norm else _clean(tap_el.text)
             rows.append(
                 _RentalRow(
                     row_id=row_id,
@@ -1168,9 +1299,10 @@ def _extract_rental_rows(
                     y_min=min(e.box[1] for e in row_els) if row_els else tap_el.box[1],
                     y_max=max(e.box[1] + e.box[3] for e in row_els) if row_els else tap_el.box[1] + tap_el.box[3],
                     texts=texts,
-                    reward_tiles=reward_tiles,
+                    reward_tiles=tuple(row_tiles[i]),
                     level=level,
                     limit_break=lb,
+                    has_plv=bool(plv_norm),
                 )
             )
         return rows
@@ -1182,14 +1314,16 @@ def _extract_rental_rows(
             for t in v.elements
             if t.kind == "tile"
             and t.tile_class in ("item", "card")
-            and abs(t.centre[1] - e.centre[1]) <= 0.06
-            and t.box[2] >= 0.08
+            and (y_min - 0.04) <= t.centre[1] <= tile_y_max
+            and abs(t.centre[1] - e.centre[1]) <= 0.08
+            and 0.08 <= t.box[2] <= 0.22
             and _clean(t.text)
         )
+        plv_norm = _normalize_plv_token(e.text)
         level, lb = _parse_rental_level_lb((e.text,))
         rows.append(
             _RentalRow(
-                row_id=_clean(e.text),
+                row_id=plv_norm or _clean(e.text),
                 tap_el=e,
                 y_min=e.box[1],
                 y_max=e.box[1] + e.box[3],
@@ -1197,6 +1331,7 @@ def _extract_rental_rows(
                 reward_tiles=adj_tiles,
                 level=level,
                 limit_break=lb,
+                has_plv=bool(plv_norm),
             )
         )
     return rows
@@ -1207,6 +1342,7 @@ def _reset_rental_search_state(st: ProduceState) -> None:
     st.setup_rental_picked = False
     st.setup_rental_filter_toggled = False
     st.setup_rental_scrolls = 0
+    st.setup_rental_refreshes = 0
     st.setup_rental_inspected_rows.clear()
     st.setup_rental_last_viewport = ()
     st.setup_rental_exhausted = False
@@ -1468,16 +1604,17 @@ def _plan_rental_picker(
             }
         return result
 
-    # 3-5. Target search: direct match (Lv/LB tiebreak), inspect uncontradicted row, or bounded scroll.
+    # 3-5. Target search: direct match (Lv/LB tiebreak), inspect uncontradicted row,
+    #      bounded scroll, and bounded friend-list refresh (`リスト更新`) on pass exhaustion.
     if target_spec is not None:
-        viewport_sig = tuple(r.row_id for r in rental_rows)
-        if (
+        stable_rows = [r for r in rental_rows if r.has_plv or r.y_min >= 0.45]
+        viewport_sig = tuple(r.row_id for r in (stable_rows or rental_rows))
+        pass_exhausted = bool(
             not st.setup_rental_exhausted
             and st.setup_rental_scrolls > 0
             and st.setup_rental_last_viewport
             and viewport_sig == st.setup_rental_last_viewport
-        ):
-            st.setup_rental_exhausted = True
+        )
 
         def _row_matches_target(row: _RentalRow) -> bool:
             if target_reward_folded and any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles):
@@ -1497,7 +1634,7 @@ def _plan_rental_picker(
                 return False
             return not any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles)
 
-        if not st.setup_rental_exhausted:
+        if not st.setup_rental_exhausted and not pass_exhausted:
             matching_rows = [
                 r for r in rental_rows
                 if _row_matches_target(r) and r.row_id not in st.setup_rental_inspected_rows
@@ -1523,7 +1660,9 @@ def _plan_rental_picker(
 
             uninspected = [
                 r for r in rental_rows
-                if r.row_id not in st.setup_rental_inspected_rows and not _row_contradicts_target(r)
+                if r.row_id not in st.setup_rental_inspected_rows
+                and not _row_contradicts_target(r)
+                and not (has_friend_list_layout and not r.has_plv and r.y_min < 0.45)
             ]
             if uninspected:
                 probe = uninspected[0]
@@ -1551,6 +1690,7 @@ def _plan_rental_picker(
                     "action": "scroll_rental_picker",
                     "step": step_tag,
                     "scroll": st.setup_rental_scrolls,
+                    "refresh": st.setup_rental_refreshes,
                     "target_rental_id": target_id or None,
                 }
                 result["planned_tap"] = {
@@ -1561,6 +1701,36 @@ def _plan_rental_picker(
                 }
                 return result
 
+            pass_exhausted = True
+
+        if pass_exhausted and not st.setup_rental_exhausted:
+            refresh_pt = (
+                _rental_refresh_point(v)
+                if st.setup_rental_refreshes < RENTAL_PICKER_MAX_REFRESHES
+                else None
+            )
+            if refresh_pt is not None:
+                st.setup_rental_refreshes += 1
+                st.setup_rental_scrolls = 0
+                st.setup_rental_inspected_rows.clear()
+                st.setup_rental_last_viewport = ()
+                st.setup_rental_exhausted = False
+                result["recommendation"] = {
+                    "action": "refresh_rental_picker",
+                    "step": step_tag,
+                    "refresh": st.setup_rental_refreshes,
+                    "target_rental_id": target_id or None,
+                }
+                result["planned_tap"] = {
+                    "label": "リスト更新",
+                    "point": list(refresh_pt),
+                    "reason": (
+                        f"refresh rental_picker friend list "
+                        f"({st.setup_rental_refreshes}/{RENTAL_PICKER_MAX_REFRESHES}) "
+                        f"for {target_name or target_id}"
+                    ),
+                }
+                return result
             st.setup_rental_exhausted = True
 
         # 6a. Exhausted friend list without finding target: confirm picked fallback and sync `terminal_setup`.
@@ -1579,10 +1749,15 @@ def _plan_rental_picker(
             )
 
     # 6b. Select best eligible row (fallback after target exhaustion, or default when no target is configured).
+    fallback_pool = (
+        [r for r in rental_rows if r.has_plv or r.y_min >= 0.45]
+        if has_friend_list_layout
+        else rental_rows
+    ) or rental_rows
     best_row = (
-        sorted(rental_rows, key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))[0]
+        sorted(fallback_pool, key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))[0]
         if target_spec is not None
-        else rental_rows[0]
+        else fallback_pool[0]
     )
     st.setup_rental_picked = True
     rec_pick: dict[str, Any] = {
@@ -4145,6 +4320,7 @@ class ProduceState:
     setup_rental_actual: dict[str, Any] | None = None
     setup_rental_verified: bool = False
     setup_rental_scrolls: int = 0
+    setup_rental_refreshes: int = 0
     setup_rental_inspected_rows: list[str] = field(default_factory=list, repr=False)
     setup_rental_last_viewport: tuple[str, ...] = field(default=(), repr=False)
     setup_rental_exhausted: bool = False
@@ -9517,6 +9693,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 if swipe is not None:
                     tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
                     return report
+            if action == "refresh_rental_picker":
+                pt = _rental_refresh_point(v)
+                if pt is not None:
+                    tap["point"] = list(pt)
+                    return report
             if action in ("next_idol", "prev_idol"):
                 pt = _step1_idol_carousel_point(v, prev=action == "prev_idol")
                 if pt is not None:
@@ -14586,6 +14767,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "filter_rental_plan",
     "select_rental_card",
     "scroll_rental_picker",
+    "refresh_rental_picker",
     "confirm_rental",
     "next_setup_preset",
     "prev_setup_preset",
@@ -18967,8 +19149,15 @@ async def produce_play(r: Run) -> str:
                         coarse_label = f"{label_clean}@{idol_tag}"
                     elif screen == "setup_wizard" and rec_action in ("scroll_support_picker", "scroll_memory_picker", "scroll_rental_picker"):
                         scroll_tag = str(rec.get("scroll") or "")
+                        refresh_num = int(rec.get("refresh") or 0)
+                        if refresh_num > 0:
+                            scroll_tag = f"r{refresh_num}-{scroll_tag}"
                         cues = (*cues, f"scroll:{scroll_tag}")
                         coarse_label = f"{label_clean}@{scroll_tag}"
+                    elif screen == "setup_wizard" and rec_action == "refresh_rental_picker":
+                        refresh_tag = str(rec.get("refresh") or "")
+                        cues = (*cues, f"refresh:{refresh_tag}")
+                        coarse_label = f"{label_clean}@{refresh_tag}"
                     elif is_supply_gift:
                         supply_tag = _supply_gift_progress_tag(v)
                         cues = (*cues, f"supply:{supply_tag}")

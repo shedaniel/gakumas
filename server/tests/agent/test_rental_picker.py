@@ -663,3 +663,301 @@ def test_rental_picker_never_taps_forbidden_bio_and_prefers_plv_when_name_missin
     assert rep["planned_tap"]["label"] == "PLv 70"
     assert "ガチャ" not in rep["planned_tap"]["label"]
     assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def _add_lv_toolbar(v: View) -> View:
+    """Return a copy of `v` with the live `Lv` toolbar sort/filter button present."""
+    return View(
+        [*v.elements, _el("button", "Lv", 0.6333, 0.8229, 0.1926, 0.0292, state="dim")],
+        v.ts,
+    )
+
+
+def test_rental_picker_3rd_row_reward_tile_at_y0805_contradicts_and_matches(tmp_path: Path):
+    """Wave 65A Bug 1: 3rd-row reward tiles at y≈0.805 (above the bottom bar at y≈0.875)
+    must not be clipped at y<=0.79 — contradicting tiles skip wasted inspect taps and matching
+    tiles select the 3rd row directly; tiles below the bottom bar (y≈0.98) stay excluded."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+
+    def _three_row_live_pitch_view(third_tile: str, *, ts: float = 1.0) -> View:
+        els = [
+            _el("text", "ボーカル", 0.1963, 0.0198, 0.1315, 0.0271),
+            _el("text", "ダンス", 0.4056, 0.0208, 0.0981, 0.025),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+            _el("text", "もうすぐ本番ですね", 0.0315, 0.1219, 0.3111, 0.026),
+            _el("text", "獲得", 0.0389, 0.1562, 0.0815, 0.0271),
+            _el("tile", "素敵なお仕事", 0.1259, 0.1646, 0.1778, 0.1, tile_class="item"),
+            _el("button", "素敵なお仕事", 0.0241, 0.2646, 0.3815, 0.0448, state="secondary"),
+            _el("button", "スキルカードサポート：ビジュアルレッスン/確率大", 0.0204, 0.3198, 0.9593, 0.0458, state="secondary"),
+            _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0302),
+            # Row 0
+            _el("text", "PLV 62", 0.5074, 0.4385, 0.113, 0.0219),
+            _el("tile", "みずたまりスキップ", 0.363, 0.4646, 0.1185, 0.0667, tile_class="card"),
+            # Row 1
+            _el("text", "プロデューサー", 0.0556, 0.5594, 0.2648, 0.0302),
+            _el("text", "PLV 76", 0.5093, 0.5906, 0.1093, 0.0219),
+            _el("tile", "星のリトルプリンス", 0.3648, 0.6177, 0.1167, 0.0656, tile_class="item"),
+            # Row 2 (3rd visible row — reward tile center at y = 0.7708 + 0.0667/2 = 0.80415)
+            _el("text", "ゆずれもん", 0.0537, 0.7146, 0.2056, 0.0281),
+            _el("text", "PLV78", 0.5074, 0.7438, 0.1148, 0.025),
+            _el("tile", third_tile, 0.363, 0.7708, 0.1167, 0.0667, tile_class="item"),
+            # Partially occluded 4th-row tile below the bottom bar (cy = 0.984) must be ignored.
+            _el("tile", "夢を叶えるために", 0.3667, 0.9677, 0.1167, 0.0323, tile_class="item"),
+            # Toolbar & bottom bar
+            _el("text", "√プラン適正", 0.7389, 0.7771, 0.213, 0.0312),
+            _el("button", "国 編成詳細", 0.0389, 0.8063, 0.2574, 0.0469, state="secondary"),
+            _el("button", "Lv", 0.6333, 0.8229, 0.1926, 0.0292, state="dim"),
+            _el("button", "キャンセル", 0.1259, 0.876, 0.3519, 0.0615, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ]
+        return View(els, ts)
+
+    # 1. Contradicting 3rd-row tile (`素敵なお仕事`) at y≈0.804 -> skips inspect tap, scrolls directly!
+    #    Also verifies the below-footer tile (`夢を叶えるために` at y=0.984) does NOT attach to Row 2.
+    st_miss = _make_state(tmp_path)
+    v_miss = _three_row_live_pitch_view("素敵なお仕事", ts=1.0)
+    rep_miss = produce.scout_scene(v_miss, state=st_miss, guard=guard)
+    assert rep_miss["recommendation"]["action"] == "scroll_rental_picker"
+    assert rep_miss["planned_tap"]["label"] == "フレンドリスト"
+
+    # 2. Matching 3rd-row tile (`夢を叶えるために`) at y≈0.804 -> selects `ゆずれもん` directly!
+    st_hit = _make_state(tmp_path)
+    v_hit = _three_row_live_pitch_view("夢を叶えるために", ts=2.0)
+    rep_hit = produce.scout_scene(v_hit, state=st_hit, guard=guard)
+    assert rep_hit["recommendation"]["action"] == "select_rental_card"
+    assert rep_hit["recommendation"]["target_match"] is True
+    assert rep_hit["planned_tap"]["label"] == "ゆずれもん"
+    assert guard.check_tap(v_hit, rep_hit["planned_tap"]["label"], rep_hit["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_rental_picker_viewport_sig_ignores_plv_case_jitter_and_clipped_top_edge(tmp_path: Path):
+    """Wave 65A Bug 2: OCR jitter on a clipped top-edge fragment (`45x螺00` -> `45x螺20`, no PLv)
+    and `PLv66`/`PLV66` case changes must not defeat bottom-of-list exhaustion detection."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+    st = _make_state(tmp_path)
+
+    def _bottom_view(clipped_text: str, plv1: str, *, ts: float) -> View:
+        els = [
+            _el("text", "ボーカル", 0.1963, 0.0198, 0.1315, 0.0271),
+            _el("text", "ダンス", 0.4056, 0.0208, 0.0981, 0.025),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+            _el("text", "もうすぐ本番ですね", 0.0315, 0.1219, 0.3111, 0.026),
+            _el("text", "獲得", 0.0389, 0.1562, 0.0815, 0.0271),
+            _el("tile", "素敵なお仕事", 0.1259, 0.1646, 0.1778, 0.1, tile_class="item"),
+            _el("button", "素敵なお仕事", 0.0241, 0.2646, 0.3815, 0.0448, state="secondary"),
+            _el("button", "スキルカードサポート：ビジュアルレッスン/確率大", 0.0204, 0.3198, 0.9593, 0.0458, state="secondary"),
+            _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0302),
+            # Clipped top-edge fragment (y=0.4427 < 0.45, no PLv) that jitters every frame
+            _el("text", clipped_text, 0.0593, 0.4427, 0.2944, 0.0281),
+            _el("tile", "深呼吸", 0.363, 0.4167, 0.1185, 0.0604, tile_class="card"),
+            # Row 1: `PLv66` <-> `PLV66` jitter
+            _el("text", "もりぞう", 0.0556, 0.5062, 0.1611, 0.0292),
+            _el("text", plv1, 0.5056, 0.5344, 0.1167, 0.025),
+            _el("tile", "信頼の証", 0.363, 0.5635, 0.1185, 0.0667, tile_class="item"),
+            # Row 2
+            _el("text", "よッたんP", 0.0556, 0.6604, 0.1926, 0.0281),
+            _el("text", "PLV62", 0.5093, 0.6885, 0.1148, 0.025),
+            _el("tile", "夏夜に咲く思い出", 0.363, 0.7167, 0.1167, 0.0667, tile_class="card"),
+            # Footer (no `Lv` button -> tests immediate fallback without refresh)
+            _el("text", "√プラン適正", 0.7389, 0.7771, 0.213, 0.0312),
+            _el("button", "国 編成詳細", 0.0407, 0.8094, 0.2537, 0.0437, state="secondary"),
+            _el("text", "×キャンセル", 0.15, 0.8885, 0.2907, 0.0333),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ]
+        return View(els, ts)
+
+    v1 = _bottom_view("45x螺00", "PLv66", ts=1.0)
+    rep1 = produce.scout_scene(v1, state=st, guard=guard)
+    assert rep1["recommendation"]["action"] == "scroll_rental_picker"
+    assert rep1["recommendation"]["scroll"] == 1
+    assert st.setup_rental_last_viewport == ("もりぞう|plv66", "よッたんP|plv62")
+
+    # Next frame: clipped fragment jittered (`45x螺20`) and `PLv66` -> `PLV66`.
+    # Must detect bottom exhaustion immediately (1 no-op scroll, not 5!) and select `もりぞう` (not `45x螺20`).
+    v2 = _bottom_view("45x螺20", "PLV66", ts=2.0)
+    rep2 = produce.scout_scene(v2, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "select_rental_card"
+    assert rep2["recommendation"]["fallback"] is True
+    assert rep2["planned_tap"]["label"] == "もりぞう"
+    assert st.setup_rental_exhausted is True
+
+
+def test_rental_picker_bounded_refresh_finds_target_and_caps_at_two_refreshes(tmp_path: Path, caplog):
+    """Wave 65A Bug 3: Exhausting a pass triggers bounded `リスト更新` (anchored from `Lv`,
+    up to 2x), resets scroll/inspect state, finds target on refreshed pass, and falls back
+    cleanly after 2 refreshes if still absent."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+
+    # --- Case A: Target found after 1st refresh ---
+    st_find = _make_state(tmp_path)
+    v_miss = _add_lv_toolbar(
+        _rental_view(
+            header_name="もうすぐ本番ですね",
+            header_reward="素敵なお仕事",
+            rows=[
+                ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+                ("りう", "PLV 84", "60.XxXX", "素敵なお仕事"),
+            ],
+            ts=1.0,
+        )
+    )
+    # Pass 0: scroll 1 -> unchanged viewport -> triggers refresh 1.
+    assert produce.scout_scene(v_miss, state=st_find, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    rep_ref = produce.scout_scene(v_miss, state=st_find, guard=guard)
+    assert rep_ref["recommendation"]["action"] == "refresh_rental_picker"
+    assert rep_ref["recommendation"]["refresh"] == 1
+    assert rep_ref["planned_tap"]["label"] == "リスト更新"
+    # Anchored strictly from `Lv` (box=[0.6333, 0.8229, 0.1926, 0.0292]) -> x≈0.5518, y≈0.8375.
+    rx, ry = rep_ref["planned_tap"]["point"]
+    assert 0.50 < rx < 0.61
+    assert abs(ry - (0.8229 + 0.0292 / 2.0)) < 0.002
+    assert guard.check_tap(v_miss, rep_ref["planned_tap"]["label"], rep_ref["planned_tap"]["reason"])["decision"] == "allow"
+    assert st_find.setup_rental_refreshes == 1
+    assert st_find.setup_rental_scrolls == 0
+    assert st_find.setup_rental_inspected_rows == []
+    assert st_find.setup_rental_last_viewport == ()
+    assert st_find.setup_rental_exhausted is False
+
+    # Verify `_scout_live_scene` also accepts and re-derives `refresh_rental_picker`.
+    class _FakeRun:
+        service = None
+
+    st_live = _make_state(tmp_path)
+    st_live.setup_rental_scrolls = 1
+    st_live.setup_rental_last_viewport = ("ひびの|plv90", "りう|plv84")
+    rep_live = asyncio.run(produce._scout_live_scene(_FakeRun(), v_miss, st_live, 0, guard))
+    assert rep_live["recommendation"]["action"] == "refresh_rental_picker"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "リスト更新"
+
+    # Pass 1 (refreshed list): target appears -> selects and confirms, resetting refresh counter.
+    v_found = _add_lv_toolbar(
+        _rental_view(
+            header_name="もうすぐ本番ですね",
+            header_reward="素敵なお仕事",
+            rows=[
+                ("かなで", "PLV 88", "60.XxXX", "夢を叶えるために"),
+                ("りう", "PLV 84", "60.XxXX", "素敵なお仕事"),
+            ],
+            ts=3.0,
+        )
+    )
+    rep_pick = produce.scout_scene(v_found, state=st_find, guard=guard)
+    assert rep_pick["recommendation"]["action"] == "select_rental_card"
+    assert rep_pick["recommendation"]["target_match"] is True
+    assert rep_pick["planned_tap"]["label"] == "かなで"
+
+    v_confirm = _add_lv_toolbar(
+        _rental_view(
+            header_name="長旅おつかれさま！",
+            header_reward="夢を叶えるために",
+            rows=[
+                ("かなで", "PLV 88", "60.XxXX", "夢を叶えるために"),
+                ("りう", "PLV 84", "60.XxXX", "素敵なお仕事"),
+            ],
+            ts=4.0,
+        )
+    )
+    rep_confirm = produce.scout_scene(v_confirm, state=st_find, guard=guard)
+    assert rep_confirm["recommendation"]["action"] == "confirm_rental"
+    assert rep_confirm["recommendation"]["rental_id"] == "s_card-3-0093"
+    assert st_find.setup_rental_refreshes == 0
+
+    # --- Case B: Target absent across initial + 2 refreshes -> falls back cleanly ---
+    st_cap = _make_state(tmp_path)
+    # Pass 0 -> scroll -> refresh 1
+    assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    r1 = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+    assert r1["recommendation"]["action"] == "refresh_rental_picker"
+    assert r1["recommendation"]["refresh"] == 1
+    # Pass 1 -> scroll -> refresh 2
+    assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    r2 = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+    assert r2["recommendation"]["action"] == "refresh_rental_picker"
+    assert r2["recommendation"]["refresh"] == 2
+    # Pass 2 -> scroll -> exhausted (no 3rd refresh!) -> fallback select -> confirm
+    assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    fb_pick = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+    assert fb_pick["recommendation"]["action"] == "select_rental_card"
+    assert fb_pick["recommendation"]["fallback"] is True
+    assert fb_pick["planned_tap"]["label"] == "ひびの"
+    assert st_cap.setup_rental_refreshes == 2
+    assert st_cap.setup_rental_exhausted is True
+
+    with caplog.at_level(logging.WARNING, logger="gk.agent.produce"):
+        fb_confirm = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+    assert fb_confirm["recommendation"]["action"] == "confirm_rental"
+    assert fb_confirm["recommendation"]["fallback"] is True
+    assert st_cap.terminal_setup["rental_support"]["id"] == "s_card-3-0099"
+    assert st_cap.setup_rental_refreshes == 0
+
+    # --- Case C: Fail closed when dialog is open or `Lv` anchor is absent ---
+    v_dialog = View([*v_miss.elements, _el("dialog", "確認", 0.1, 0.3, 0.8, 0.4)], v_miss.ts)
+    assert v_dialog.dialog is not None
+    assert produce._rental_refresh_point(v_dialog) is None
+    v_no_lv = _rental_view(
+        header_name="もうすぐ本番ですね",
+        header_reward="素敵なお仕事",
+        rows=[("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事")],
+    )
+    assert produce._rental_refresh_point(v_no_lv) is None
+
+
+def test_run24_saved_rental_picker_scenes_zero_guard_violations(tmp_path: Path):
+    """Wave 65A: Replay Run #24's saved `rental_picker` scenes (`scene-000.jpg`, `scene-009.jpg`)
+    and verify zero `ProduceGuard` violations on both scroll and refresh actions."""
+    evidence_path = Path(
+        "/media/gakumas/data/produce/evidence/20261228-215021-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    )
+    if not evidence_path.is_file():
+        pytest.skip("Run #24 evidence trace not present on this host")
+
+    scenes_by_file: dict[str, View] = {}
+    with evidence_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            ev = json.loads(line)
+            if ev.get("event") == "scene":
+                fname = (ev.get("image") or {}).get("file")
+                if fname in ("scene-000.jpg", "scene-009.jpg", "scene-010.jpg"):
+                    scenes_by_file[fname] = View.parse(ev["scene"])
+            if len(scenes_by_file) == 3:
+                break
+
+    assert "scene-000.jpg" in scenes_by_file
+    assert "scene-009.jpg" in scenes_by_file
+    assert "scene-010.jpg" in scenes_by_file
+
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-run24-rental",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    st.setup_rental_target = _target_rental()
+
+    # scene-000.jpg: top of friend list (with bio `ガチャ禁ができそうでできない`) -> clean scroll, zero guard violations.
+    v0 = scenes_by_file["scene-000.jpg"]
+    assert guard.classify(v0).dangerous is False
+    rep0 = produce.scout_scene(v0, state=st, guard=guard)
+    assert rep0["recommendation"]["action"] == "scroll_rental_picker"
+    assert guard.check_tap(v0, rep0["planned_tap"]["label"], rep0["planned_tap"]["reason"])["decision"] == "allow"
+
+    # scene-009.jpg -> scene-010.jpg: bottom of friend list with OCR jitter -> 1 scroll then refresh, zero guard violations.
+    v9 = scenes_by_file["scene-009.jpg"]
+    v10 = scenes_by_file["scene-010.jpg"]
+    assert guard.classify(v9).dangerous is False
+    rep9 = produce.scout_scene(v9, state=st, guard=guard)
+    assert rep9["recommendation"]["action"] == "scroll_rental_picker"
+    assert guard.check_tap(v9, rep9["planned_tap"]["label"], rep9["planned_tap"]["reason"])["decision"] == "allow"
+
+    rep10 = produce.scout_scene(v10, state=st, guard=guard)
+    assert rep10["recommendation"]["action"] == "refresh_rental_picker"
+    assert rep10["planned_tap"]["label"] == "リスト更新"
+    assert guard.check_tap(v10, rep10["planned_tap"]["label"], rep10["planned_tap"]["reason"])["decision"] == "allow"
+    assert all(entry["decision"] == "allow" for entry in guard.audit_log)
