@@ -44,6 +44,8 @@ RESTLESS = 3.0  # seconds a screen may stay unreadable before it is read anyway:
 FORCE_RESTLESS = 1.5  # shorter restless cap when an action explicitly requested `perceive`
 CHANGED = 2.5  # change from the last read frame that makes it worth reading again
 REREAD_AFTER = 15.0  # seconds; timers and badges change without the picture moving much
+ACTIVE_PASSIVE_GRACE = 10.0  # seconds after an active `perceive` to suppress passive background reads
+PASSIVE_THROTTLE_POLL = 0.5  # max wait slice while passive reads are throttled
 BUS_PING_INTERVAL = 30.0  # seconds between client keepalive pings on loopback /ws/bus
 BUS_PING_TIMEOUT = 60.0  # tolerate local OCR bursts without spurious 1011 disconnects
 
@@ -76,6 +78,8 @@ class Perception:
         self.ws: websockets.ClientConnection | None = None
         self.evidence_request = None
         self.force = False  # read the next settled frame even if it looks unchanged
+        self.settled_locally = False  # caller already settled locally: read first non-blank grab
+        self._last_perceive_at = 0.0  # timestamp of last `perceive` request for passive-read throttling
         self._wake = asyncio.Event()
         self._last_frame_cache: tuple[
             tuple[tuple[int, ...], str, bytes],
@@ -131,8 +135,14 @@ class Perception:
         topic = env.get("topic")
         if topic == "perceive":
             self.force = True
+            self._last_perceive_at = time.time()
             payload = env.get("payload")
-            self.evidence_request = payload.get("produce_evidence") if isinstance(payload, dict) else None
+            if isinstance(payload, dict):
+                self.evidence_request = payload.get("produce_evidence")
+                self.settled_locally = bool(payload.get("settled_locally"))
+            else:
+                self.evidence_request = None
+                self.settled_locally = False
             self._wake_event().set()
         elif topic == "status":
             self.grabber.apply_status(env.get("payload"))
@@ -143,12 +153,22 @@ class Perception:
         read_at = calm_since = 0.0
         moving_since: float | None = None
         while True:
+            last_perceive = getattr(self, "_last_perceive_at", 0.0)
+            wait_s = GRAB_EVERY
+            if not self.force and last_perceive > 0.0:
+                rem = ACTIVE_PASSIVE_GRACE - (time.time() - last_perceive)
+                if rem > 0.0:
+                    wait_s = min(rem, PASSIVE_THROTTLE_POLL)
             try:
-                await asyncio.wait_for(wake.wait(), timeout=GRAB_EVERY)
+                await asyncio.wait_for(wake.wait(), timeout=wait_s)
             except TimeoutError:
                 pass
             wake.clear()
             now = time.time()
+            if not self.force:
+                last_perceive = getattr(self, "_last_perceive_at", 0.0)
+                if last_perceive > 0.0 and now - last_perceive < ACTIVE_PASSIVE_GRACE:
+                    continue
             try:
                 frame = await asyncio.to_thread(self.grabber.grab)
             except Exception as e:  # the game or the gateway may be restarting
@@ -158,23 +178,30 @@ class Perception:
             if frame is None:
                 continue
             t = thumb(frame)
-            change = diff(prev, t)
-            if change >= CALM:
-                calm_since = now
-            calm_for = FORCE_CALM_FOR if self.force else CALM_FOR
-            restless = FORCE_RESTLESS if self.force else RESTLESS
-            settled = change < SETTLED or now - calm_since >= calm_for
-            if settled:
+            settled_locally = bool(self.force and getattr(self, "settled_locally", False))
+            blank = is_blank_frame(frame)
+            if settled_locally and not blank:
+                settled = True
                 moving_since = None
+                calm_since = now
             else:
-                moving_since = moving_since or now
-                if now - moving_since >= restless and (self.force or diff(read, t) >= CHANGED):
-                    settled, moving_since = True, None
+                change = diff(prev, t)
+                if change >= CALM or (settled_locally and blank):
+                    calm_since = now
+                calm_for = FORCE_CALM_FOR if self.force else CALM_FOR
+                restless = FORCE_RESTLESS if self.force else RESTLESS
+                settled = (not (settled_locally and blank)) and (change < SETTLED or now - calm_since >= calm_for)
+                if settled:
+                    moving_since = None
+                else:
+                    moving_since = moving_since or now
+                    if now - moving_since >= restless and (self.force or diff(read, t) >= CHANGED):
+                        settled, moving_since = True, None
             prev = t
             if not settled or (not self.force and diff(read, t) < CHANGED and now - read_at < REREAD_AFTER):
                 continue
             forced = self.force
-            read, read_at, self.force = t, now, False
+            read, read_at, self.force, self.settled_locally = t, now, False, False
             request, self.evidence_request = self.evidence_request, None
             digest = frame_digest(frame)
             cat_stamp = self._catalogue_stamp()
@@ -186,7 +213,7 @@ class Perception:
             else:
                 # The read is usually remote, so detect icons here meanwhile.
                 try:
-                    if is_blank_frame(frame):
+                    if blank:
                         scene = await asyncio.to_thread(self.reader, frame)
                         found = []
                     else:
@@ -198,7 +225,7 @@ class Perception:
                     continue
                 named_ok = True
                 try:
-                    if not is_blank_frame(frame):
+                    if not blank:
                         await asyncio.to_thread(self.recover_dropped_buttons, frame, scene)
                     await asyncio.to_thread(self.name_tiles, frame, scene, found)
                 except Exception:  # naming is extra: a bug in it must not stop the reads

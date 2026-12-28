@@ -449,3 +449,247 @@ def test_recover_dropped_buttons_recovers_dialog_white_secondary_pill_on_remote_
     # Second pass when button is present makes ZERO extra OCR calls.
     watcher.recover_dropped_buttons(frame, remote_scene)
     assert ocr_only_calls == [(192, 58)]
+
+
+def _install_fake_openvino(monkeypatch, *, available_devices, fail_compile_devices=(), fail_infer_devices=()):
+    """Install a lightweight fake `openvino` module for offline Detector unit tests."""
+    import sys
+    from types import ModuleType
+
+    compiled_calls: list[tuple[object, str]] = []
+    properties_set: list[dict] = []
+
+    class _FakeModel:
+        def __init__(self, dev: str):
+            self.dev = dev
+            self.inputs = [SimpleNamespace(shape=[1, 3, 768, 448])]
+            self.outputs = ["out0"]
+
+        def __call__(self, x):
+            if self.dev in fail_infer_devices:
+                raise RuntimeError(f"fake {self.dev} inference error")
+            # (1, 4 + 3, 1) -> single high-conf card box at center
+            out = np.zeros((1, 7, 1), dtype=np.float32)
+            out[0, 0, 0] = 224.0
+            out[0, 1, 0] = 384.0
+            out[0, 2, 0] = 100.0
+            out[0, 3, 0] = 100.0
+            out[0, 4, 0] = 0.95
+            return {"out0": out}
+
+    class _FakeCore:
+        def __init__(self):
+            self.available_devices = list(available_devices)
+
+        def set_property(self, props):
+            properties_set.append(dict(props))
+
+        def compile_model(self, model_path, device):
+            compiled_calls.append((model_path, device))
+            if device in fail_compile_devices:
+                raise RuntimeError(f"fake {device} compile error")
+            return _FakeModel(device)
+
+    fake_ov = ModuleType("openvino")
+    fake_ov.Core = _FakeCore
+    monkeypatch.setitem(sys.modules, "openvino", fake_ov)
+    return compiled_calls, properties_set
+
+
+def test_detector_device_selection_cache_dir_and_cpu_fallback(tmp_path, monkeypatch):
+    """Detector selects GPU by default when available, configures CACHE_DIR, honors GK_DETECTOR_DEVICE, and falls back to CPU."""
+    from gk.agent import detector as det_mod
+
+    model_path = tmp_path / "model.xml"
+    model_path.write_text("<net/>")
+    cache_dir = tmp_path / "cache" / "openvino"
+    monkeypatch.delenv("GK_DETECTOR_DEVICE", raising=False)
+
+    # 1. Default auto-selects GPU when GPU is available and creates CACHE_DIR.
+    compiled, props = _install_fake_openvino(monkeypatch, available_devices=["CPU", "GPU"])
+    det = det_mod.Detector(model_path, cache_dir=cache_dir)
+    assert bool(det) is True
+    assert det.device == "GPU"
+    assert det.cache_dir == cache_dir
+    assert cache_dir.is_dir()
+    assert props == [{"CACHE_DIR": str(cache_dir)}]
+    assert compiled == [(model_path, "GPU")]
+
+    # 2. Explicit GK_DETECTOR_DEVICE=CPU overrides GPU default.
+    monkeypatch.setenv("GK_DETECTOR_DEVICE", "cpu")
+    compiled, _ = _install_fake_openvino(monkeypatch, available_devices=["CPU", "GPU"])
+    det_cpu = det_mod.Detector(model_path, cache_dir=cache_dir)
+    assert det_cpu.device == "CPU"
+    assert compiled == [(model_path, "CPU")]
+
+    # 3. No GPU available -> defaults to CPU.
+    monkeypatch.delenv("GK_DETECTOR_DEVICE", raising=False)
+    compiled, _ = _install_fake_openvino(monkeypatch, available_devices=["CPU"])
+    det_nogpu = det_mod.Detector(model_path, cache_dir=cache_dir)
+    assert det_nogpu.device == "CPU"
+    assert compiled == [(model_path, "CPU")]
+
+    # 4. GPU compile failure automatically falls back to CPU.
+    compiled, _ = _install_fake_openvino(
+        monkeypatch, available_devices=["CPU", "GPU"], fail_compile_devices=("GPU",)
+    )
+    det_fb = det_mod.Detector(model_path, cache_dir=cache_dir)
+    assert bool(det_fb) is True
+    assert det_fb.device == "CPU"
+    assert compiled == [(model_path, "GPU"), (model_path, "CPU")]
+
+    # 5. GPU runtime inference failure automatically recompiles on CPU and succeeds.
+    compiled, _ = _install_fake_openvino(
+        monkeypatch, available_devices=["CPU", "GPU"], fail_infer_devices=("GPU",)
+    )
+    det_rt = det_mod.Detector(model_path, cache_dir=cache_dir)
+    assert det_rt.device == "GPU"
+    found = det_rt(np.full((960, 540, 3), 120, dtype=np.uint8))
+    assert det_rt.device == "CPU"
+    assert len(found) == 1
+    assert found[0][0] == "card"
+    assert compiled == [(model_path, "GPU"), (model_path, "CPU")]
+
+
+def test_settled_locally_skips_stale_prev_settle_stall_and_waits_out_blank_frames(tmp_path, monkeypatch):
+    """`perceive` with `settled_locally=True` reads the first non-blank grab immediately, while still waiting out blank transition frames."""
+    monkeypatch.setattr(perception, "GRAB_EVERY", 0.005)
+    monkeypatch.setattr(perception, "FORCE_CALM_FOR", 5.0)
+    monkeypatch.setattr(perception, "FORCE_RESTLESS", 10.0)
+
+    stale_pre_tap = np.full((60, 45, 3), 50, np.uint8)
+    post_tap_a = np.full((60, 45, 3), 180, np.uint8)
+    post_tap_b = np.full((60, 45, 3), 210, np.uint8)
+    blank = np.full((60, 45, 3), 3, np.uint8)
+
+    async def exercise():
+        grabs = 0
+        seq = [stale_pre_tap, post_tap_a, post_tap_b]
+        published: list[dict] = []
+        got = asyncio.Event()
+        read_frames: list[int] = []
+
+        def grab():
+            nonlocal grabs
+            f = seq[min(grabs, len(seq) - 1)]
+            grabs += 1
+            return f
+
+        def reader(f):
+            read_frames.append(int(f.mean()))
+            return {"size": [45, 60], "ms": 2, "by": "remote", "elements": []}
+
+        watcher = _make_watcher(tmp_path, grab_fn=grab, reader_fn=reader)
+
+        async def send(raw):
+            published.append(json.loads(raw)["payload"])
+            got.set()
+
+        watcher.ws = SimpleNamespace(send=send)
+        task = asyncio.create_task(watcher._watch())
+        try:
+            # First grab seeds stale `prev` (brightness 50) without settling yet, then `perceive(settled_locally=True)` arrives.
+            await asyncio.sleep(0.015)
+            # Replace remaining sequence with post_tap_a (huge diff=130 vs stale prev=50!).
+            grabs_before = grabs
+            seq[:] = [post_tap_a]
+            grabs = 0
+            got.clear()
+            watcher._on({"topic": "perceive", "payload": {"settled_locally": True}})
+            await asyncio.wait_for(got.wait(), timeout=1.0)
+            # Read immediately on the very first grab (no GRAB_EVERY/FORCE_CALM_FOR stall)!
+            assert grabs == 1
+            assert read_frames[-1] == 180
+
+            # Now test fail-closed blank frame guard: 2 blank frames followed by post_tap_b.
+            seq[:] = [blank, blank, post_tap_b]
+            grabs = 0
+            got.clear()
+            watcher._on({"topic": "perceive", "payload": {"settled_locally": True}})
+            await asyncio.wait_for(got.wait(), timeout=1.0)
+            # Must skip the 2 blank transition frames and read post_tap_b on grab 3!
+            assert grabs == 3
+            assert read_frames[-1] == 210
+            assert grabs_before >= 1
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+
+
+def test_passive_background_reads_throttled_while_active_and_resume_when_idle(tmp_path, monkeypatch):
+    """Passive background reads are suppressed during ACTIVE_PASSIVE_GRACE after `perceive`, then resume automatically."""
+    monkeypatch.setattr(perception, "GRAB_EVERY", 0.005)
+    monkeypatch.setattr(perception, "ACTIVE_PASSIVE_GRACE", 0.08)
+    monkeypatch.setattr(perception, "PASSIVE_THROTTLE_POLL", 0.01)
+
+    frame_a = np.full((60, 45, 3), 80, np.uint8)
+    frame_b = np.full((60, 45, 3), 170, np.uint8)
+    current = [frame_a]
+    reader_calls = 0
+    published: list[dict] = []
+    got = asyncio.Event()
+
+    def reader(f):
+        nonlocal reader_calls
+        reader_calls += 1
+        return {"size": [45, 60], "ms": 2, "by": "remote", "elements": []}
+
+    async def exercise():
+        watcher = _make_watcher(tmp_path, grab_fn=lambda: current[0], reader_fn=reader)
+
+        async def send(raw):
+            published.append(json.loads(raw)["payload"])
+            got.set()
+
+        watcher.ws = SimpleNamespace(send=send)
+        task = asyncio.create_task(watcher._watch())
+        try:
+            # 1. Active `perceive` reads frame_a immediately.
+            got.clear()
+            watcher._on({"topic": "perceive", "payload": {"settled_locally": True}})
+            await asyncio.wait_for(got.wait(), timeout=1.0)
+            assert reader_calls == 1
+
+            # 2. Screen changes to frame_b while within ACTIVE_PASSIVE_GRACE -> NO passive read!
+            current[0] = frame_b
+            await asyncio.sleep(0.035)
+            assert reader_calls == 1
+
+            # 3. Once ACTIVE_PASSIVE_GRACE elapses with no `perceive`, passive background read resumes for Web Console!
+            got.clear()
+            await asyncio.wait_for(got.wait(), timeout=1.0)
+            assert reader_calls == 2
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+
+
+def test_actions_request_read_sends_settled_locally_flag():
+    """Actions.request_read(settled_locally=True) includes `settled_locally: True` in the `perceive` envelope."""
+    from gk.agent import actions
+    from gk.config import Config
+
+    svc = actions.Actions(Config())
+    sent: list[dict] = []
+
+    async def fake_send(raw: str) -> bool:
+        sent.append(json.loads(raw))
+        return True
+
+    svc.send = fake_send  # type: ignore[method-assign]
+
+    async def exercise():
+        assert await svc.request_read() is True
+        assert await svc.request_read(settled_locally=True) is True
+
+    asyncio.run(exercise())
+    assert sent[0]["topic"] == "perceive"
+    assert sent[0]["payload"] == {}
+    assert sent[1]["topic"] == "perceive"
+    assert sent[1]["payload"] == {"settled_locally": True}

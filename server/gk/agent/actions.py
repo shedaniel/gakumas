@@ -589,6 +589,15 @@ async def _completion_target(run: Run, v: View) -> El | None:
     return None
 
 
+async def _call_request_read(service, *, settled_locally: bool = False) -> bool | None:
+    if settled_locally:
+        try:
+            return await service.request_read(settled_locally=True)
+        except TypeError:
+            pass
+    return await service.request_read()
+
+
 class Run:
     """One running procedure: waits for scenes, taps elements, and reports each step."""
 
@@ -700,7 +709,7 @@ class Run:
             return blank
         last_req_thumb = _frame_thumb(local_f) if local_f is not None else None
         self.service.scene_event.clear()
-        await self.service.request_read()
+        await _call_request_read(self.service, settled_locally=local_f is not None)
         while True:
             v = self.service.view
             if v and v.ts >= ready_at and want(v):
@@ -725,7 +734,7 @@ class Run:
                     return blank
                 last_req_thumb = _frame_thumb(local_f) if local_f is not None else None
                 self.service.scene_event.clear()
-                await self.service.request_read()
+                await _call_request_read(self.service, settled_locally=local_f is not None)
                 continue
             nv = self.service.view
             if nv is v or (nv and nv.ts >= ready_at and want(nv)):
@@ -760,7 +769,7 @@ class Run:
                     return blank
                 last_req_thumb = _frame_thumb(local_f) if local_f is not None else None
                 self.service.scene_event.clear()
-                await self.service.request_read()
+                await _call_request_read(self.service, settled_locally=local_f is not None)
 
     async def tap(
         self,
@@ -1466,10 +1475,15 @@ class Actions:
                 self.ws = None
             return False
 
-    async def request_read(self) -> bool:
+    async def request_read(self, *, settled_locally: bool = False) -> bool:
         recorder = getattr(self.current, "produce_evidence", None)
         request = recorder.request() if recorder else None
-        sent = await self.send(envelope("perceive", {"produce_evidence": request} if request else {}))
+        payload: dict[str, object] = {}
+        if request:
+            payload["produce_evidence"] = request
+        if settled_locally:
+            payload["settled_locally"] = True
+        sent = await self.send(envelope("perceive", payload))
         self._read_pending = not sent
         return sent
 
