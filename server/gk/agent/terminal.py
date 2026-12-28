@@ -33,6 +33,10 @@ _ADAPTIVE_Z = 1.28
 _ADAPTIVE_EVPI_EVAL = 50.0
 _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 48
 _WEEK_SCHEDULE_ADAPTIVE_Z = _ADAPTIVE_Z
+_EARLY_CAMPAIGN_MAX_WEEK = 6
+_EARLY_CAMPAIGN_ADAPTIVE_MAX_DEALS = 16
+_EARLY_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 24
+_EARLY_CAMPAIGN_ADAPTIVE_EVPI_EVAL = 150.0
 _MID_CAMPAIGN_MAX_WEEK = 12
 _MID_CAMPAIGN_ADAPTIVE_MAX_DEALS = 24
 _MID_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 32
@@ -45,27 +49,38 @@ def _is_final_visit_week(state) -> bool:
     return week is not None and total_weeks is not None and int(week) + 1 == int(total_weeks)
 
 
+def _is_early_campaign_week(state) -> bool:
+    week = getattr(state, "week", None)
+    return week is not None and int(week) <= _EARLY_CAMPAIGN_MAX_WEEK
+
+
 def _is_mid_campaign_week(state) -> bool:
     week = getattr(state, "week", None)
     return week is not None and int(week) <= _MID_CAMPAIGN_MAX_WEEK
 
 
 def _adaptive_budget(state, *, schedule: bool = False) -> tuple[int, float]:
-    """Return `(max_deals, evpi_eval)` scoped by campaign week (W1–W12 vs W13–W17)."""
-    # POLICY[TERM-02] Mid-campaign (W1–W12) uses tighter adaptive caps and wider EVPI indifference.
-    if _is_mid_campaign_week(state) and _effort_floor.get() is None:
-        return (
-            _MID_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS if schedule else _MID_CAMPAIGN_ADAPTIVE_MAX_DEALS,
-            _MID_CAMPAIGN_ADAPTIVE_EVPI_EVAL,
-        )
+    """Return `(max_deals, evpi_eval)` scoped by campaign week (W1–W6, W7–W12, W13–W17)."""
+    # POLICY[TERM-02] Early (W1–W6) and mid-campaign (W7–W12) use tighter adaptive caps and wider EVPI indifference.
+    if _effort_floor.get() is None:
+        if _is_early_campaign_week(state):
+            return (
+                _EARLY_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS if schedule else _EARLY_CAMPAIGN_ADAPTIVE_MAX_DEALS,
+                _EARLY_CAMPAIGN_ADAPTIVE_EVPI_EVAL,
+            )
+        if _is_mid_campaign_week(state):
+            return (
+                _MID_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS if schedule else _MID_CAMPAIGN_ADAPTIVE_MAX_DEALS,
+                _MID_CAMPAIGN_ADAPTIVE_EVPI_EVAL,
+            )
     return (
         _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS if schedule else _ADAPTIVE_MAX_DEALS,
         _ADAPTIVE_EVPI_EVAL,
     )
 
 
-def terminal_effort() -> str:
-    """Return the configured terminal effort tier (`GK_TERMINAL_EFFORT`, default `lossless`)."""
+def terminal_effort(state=None) -> str:
+    """Return the effective terminal effort tier (`GK_TERMINAL_EFFORT`, default `lossless`)."""
     raw = (os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
     if not raw:
         base = "lossless"
@@ -76,8 +91,11 @@ def terminal_effort() -> str:
     else:
         base = raw
     floor = _effort_floor.get()
-    if floor is not None and _EFFORT_RANK[floor] > _EFFORT_RANK[base]:
-        return floor
+    if floor is not None:
+        return floor if _EFFORT_RANK[floor] > _EFFORT_RANK[base] else base
+    # POLICY[TERM-01] Early campaign (W1–W6) steps `semifast` down to `fast` when no effort floor is active.
+    if base == "semifast" and state is not None and _is_early_campaign_week(state):
+        return "fast"
     return base
 
 
@@ -234,7 +252,7 @@ def comparison_inputs(
     if state.midterm_result:
         for key in ("midterm_rank", "midterm_score"):
             request[key] = state.midterm_result[key]
-    effort = terminal_effort()
+    effort = terminal_effort(state)
     if effort != "lossless":
         request["effort"] = effort
     if adaptive_max_seeds is None:
@@ -456,7 +474,7 @@ def _shop_visit_key(state, cs, cards, drinks, deals: int) -> str:
         week=getattr(state, "week", None),
         total_weeks=getattr(state, "total_weeks", None),
         deals=deals,
-        effort=terminal_effort(),
+        effort=terminal_effort(state),
         stats=[state.stats.get(k) for k in produce_pick.TYPES] if getattr(state, "stats", None) else None,
         stamina=getattr(state, "stamina", None),
         max_stamina=getattr(state, "max_stamina", None),

@@ -2898,6 +2898,56 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
         assert seen_reqs[-1]["effort"] == "semifast"
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
+        # 5. Early-campaign W1-W6 steps semifast down to fast + tightens adaptive caps (16/24, evpi=150.0).
+        st_w4 = ProduceState(
+            "w4-early",
+            idol="葛城リーリヤ【Agitato】",
+            week=4,
+            stamina=40,
+            max_stamina=45,
+            p_points=250,
+            deck=["眠気"],
+            terminal_version=1,
+        )
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+        assert terminal.terminal_effort(st_w4) == "fast"
+        assert terminal.terminal_effort(st) == "semifast"
+        terminal.rewards(st_w4, ["存在感", "ハイタッチ"], 16, "card", True)
+        assert seen_reqs[-1]["effort"] == "fast"
+        assert "adaptive_max_seeds" not in seen_reqs[-1]  # deals == 16 == early cap
+        terminal.rewards(st_w4, ["存在感", "ハイタッチ"], 12, "drink", True)
+        assert seen_reqs[-1]["effort"] == "fast"
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 16
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 150.0
+        terminal.activity(
+            st_w4,
+            [
+                {"kind": "lesson", "stat": "da", "sp": False, "label": "Da.レッスン", "point": [0.4, 0.8]},
+                {"kind": "lesson", "stat": "vi", "sp": True, "label": "Vi.レッスン", "point": [0.6, 0.8]},
+            ],
+            16,
+        )
+        assert seen_reqs[-1]["effort"] == "fast"
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 24
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 150.0
+
+        # Effort floor overrides early-week fast downgrade and restores 32/48 & 50.0 EVPI.
+        with terminal.effort_floor("balanced"):
+            assert terminal.terminal_effort(st_w4) == "balanced"
+            terminal.rewards(st_w4, ["存在感", "ハイタッチ"], 16, "card", True)
+            assert seen_reqs[-1]["effort"] == "balanced"
+            assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+            assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert terminal._effort_floor.get() is None
+
+        # Higher configured tiers (balanced / high / lossless) are NOT downgraded on W1-W6.
+        for tier in ("balanced", "high"):
+            monkeypatch.setenv("GK_TERMINAL_EFFORT", tier)
+            assert terminal.terminal_effort(st_w4) == tier
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "lossless")
+        assert terminal.terminal_effort(st_w4) == "lossless"
+        monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+
     # Reset both ContextVars in finally even when produce_terminal raises.
     def failing_terminal(*args):
         raise RuntimeError("boom")

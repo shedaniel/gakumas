@@ -78,7 +78,7 @@ def _training_eval_key(st, name: str, affordable: list[dict], deals: int) -> tup
     effort = ""
     if term_ver > 0:
         from gk.agent import terminal
-        effort = terminal.terminal_effort()
+        effort = terminal.terminal_effort(st)
     cancel_count = sum(
         1
         for ev in (*getattr(st, "prior_history", ()), *getattr(st, "history", ()))
