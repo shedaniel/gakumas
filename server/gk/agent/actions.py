@@ -14,7 +14,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -356,6 +356,13 @@ _EVENT_PT_PRICE_RE = re.compile(
     re.IGNORECASE,
 )
 _EVENT_PT_REWARD_JEWEL_RE = re.compile(r"^ジュエル(?:[×xX]?\d+)?$")
+_EVENT_PT_REWARD_TICKET_RE = re.compile(r"^.+チケット(?:[×xX]?\d+)?$")
+_EVENT_PT_REWARD_TICKET_FORBIDDEN_CUES: tuple[str, ...] = (
+    *(c for c in _EVENT_PT_SUMMARY_FORBIDDEN_CUES if c != "チケット"),
+    "使用",
+    "使う",
+    "枚",
+)
 _EVENT_PT_SUMMARY_MAX_TAPS = 4
 _REWARD_RECEIVED_CUES: tuple[str, ...] = (
     "受取完了",
@@ -377,6 +384,11 @@ def _event_pt_reward_header(v: View) -> El | None:
     return headers[0] if len(headers) == 1 else None
 
 
+def _is_below_reward_header(e: El, reward_header: El | None) -> bool:
+    """True only when `e` sits strictly below the corroborated `イベント報酬進捗` header."""
+    return reward_header is not None and e.centre[1] > reward_header.centre[1]
+
+
 def _is_reward_jewel_item(e: El) -> bool:
     """True only for a non-primary `button`/`text` element whose sole text is a plain `ジュエル` reward label."""
     return (
@@ -386,33 +398,51 @@ def _is_reward_jewel_item(e: El) -> bool:
     )
 
 
+def _is_reward_ticket_item(e: El) -> bool:
+    """True only for a non-primary `button`/`text` passive reward label ending in `チケット[×N]`
+    with zero spend/confirm/gacha/other forbidden cues (e.g. `再生成 メモリー再生成チケット 5`)."""
+    if e.kind not in ("button", "text") or e.state == "primary":
+        return False
+    t = norm(e.text)
+    if not _EVENT_PT_REWARD_TICKET_RE.fullmatch(t):
+        return False
+    t_up = t.upper()
+    return not any(cue.upper() in t_up for cue in _EVENT_PT_REWARD_TICKET_FORBIDDEN_CUES)
+
+
 def _is_event_pt_reward_jewel_el(e: El, reward_header: El | None) -> bool:
     """True only for a milestone-reward `ジュエル` label strictly below `イベント報酬進捗`."""
-    return (
-        reward_header is not None
-        and e.centre[1] > reward_header.centre[1]
-        and _is_reward_jewel_item(e)
-    )
+    return _is_below_reward_header(e, reward_header) and _is_reward_jewel_item(e)
 
 
-def _safe_ignoring_reward_jewels(v: View, reward_jewel_els: list[El]) -> tuple[bool, str]:
-    """Return `(safe, filtered_comp_up)` allowing ONLY bare `jewel_spend`/`ジュエル` danger caused by
-    the verified `reward_jewel_els`; every other danger match or cue fails closed."""
-    if not reward_jewel_els:
-        if produce_guard.classify_danger(v).dangerous:
-            return False, ""
-        return True, "".join(norm(e.text) for e in v.elements if e.text).upper()
-    excluded_ids = {id(e) for e in reward_jewel_els}
-    non_reward_els = [e for e in v.elements if id(e) not in excluded_ids]
+def _is_event_pt_reward_ticket_el(e: El, reward_header: El | None) -> bool:
+    """True only for a milestone-reward `...チケット[×N]` label strictly below `イベント報酬進捗`."""
+    return _is_below_reward_header(e, reward_header) and _is_reward_ticket_item(e)
+
+
+def _safe_ignoring_reward_items(
+    v: View,
+    reward_jewel_els: Sequence[El],
+    reward_ticket_els: Sequence[El] = (),
+) -> tuple[bool, str]:
+    """Return `(safe, filtered_comp_up)` allowing ONLY:
+    - bare `jewel_spend`/`ジュエル` danger caused by verified `reward_jewel_els`, and
+    - passive `チケット` reward text from verified `reward_ticket_els` (which are still checked by
+      `produce_guard.classify_danger` and pre-verified to contain no other forbidden cues).
+    Every other danger match or cue fails closed."""
+    jewel_ids = {id(e) for e in reward_jewel_els}
+    non_jewel_els = [e for e in v.elements if id(e) not in jewel_ids]
     report = produce_guard.classify_danger(v)
     if report.dangerous:
         if not (
-            report.matches
+            reward_jewel_els
+            and report.matches
             and all(m.category == "jewel_spend" and m.pattern == "ジュエル" for m in report.matches)
-            and not produce_guard.classify_danger(View(non_reward_els, ts=v.ts)).dangerous
+            and not produce_guard.classify_danger(View(non_jewel_els, ts=v.ts)).dangerous
         ):
             return False, ""
-    return True, "".join(norm(e.text) for e in non_reward_els if e.text).upper()
+    excluded_ids = jewel_ids | {id(e) for e in reward_ticket_els}
+    return True, "".join(norm(e.text) for e in v.elements if e.text and id(e) not in excluded_ids).upper()
 
 
 def _is_scenario_event_pt_summary(v: View) -> bool:
@@ -420,8 +450,10 @@ def _is_scenario_event_pt_summary(v: View) -> bool:
 
     Strictly fail-closed: rejects any danger report (except a strictly-verified milestone-reward
     `ジュエル` row below `イベント報酬進捗` when event-Pt headers are corroborated and no other
-    danger/spend/confirm cue exists), real-currency price, cancel/close/confirm modal button, or
-    unrelated `v.dialog` title. Never matches specific event names.
+    danger/spend/confirm cue exists), passive milestone-reward `...チケット` rows below
+    `イベント報酬進捗` are permitted only when non-primary and free of spend/confirm/other
+    forbidden cues, real-currency price, cancel/close/confirm modal button, or unrelated
+    `v.dialog` title. Never matches specific event names.
     """
     raw_joined = " ".join(e.text for e in v.elements if e.text)
     if _EVENT_PT_PRICE_RE.search(raw_joined):
@@ -458,7 +490,8 @@ def _is_scenario_event_pt_summary(v: View) -> bool:
         else None
     )
     reward_jewel_els = [e for e in v.elements if _is_event_pt_reward_jewel_el(e, reward_header)]
-    safe, comp_up = _safe_ignoring_reward_jewels(v, reward_jewel_els)
+    reward_ticket_els = [e for e in v.elements if _is_event_pt_reward_ticket_el(e, reward_header)]
+    safe, comp_up = _safe_ignoring_reward_items(v, reward_jewel_els, reward_ticket_els)
     if not safe:
         return False
     if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):
@@ -524,7 +557,8 @@ def _reward_received_close_button(v: View) -> El | None:
         if not any(tok in dlg_up for tok in _REWARD_RECEIVED_CUES):
             return None
     reward_jewel_els = [e for e in v.elements if _is_reward_jewel_item(e)]
-    safe, comp_up = _safe_ignoring_reward_jewels(v, reward_jewel_els)
+    reward_ticket_els = [e for e in v.elements if _is_reward_ticket_item(e)]
+    safe, comp_up = _safe_ignoring_reward_items(v, reward_jewel_els, reward_ticket_els)
     if not safe:
         return None
     if any(cue.upper() in comp_up for cue in _EVENT_PT_SUMMARY_FORBIDDEN_CUES):

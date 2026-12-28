@@ -1940,3 +1940,187 @@ def test_event_pt_jewel_milestone_guards_and_retry_cap_fail_closed(monkeypatch):
     assert no_next_run.taps == []
 
 
+def _run22_scenario_event_pt_ticket_scene(
+    ts: float = 1798481296.7342196, *, extra: list[El] | None = None
+) -> View:
+    """Exact inlined replay of Live Run #22 `/tmp/run22_agitato_complete_scene.json` Scenario Event Pt
+    summary with the `225,000` `再生成 メモリー再生成チケット 5` milestone row below `イベント報酬進埗`."""
+    payload = {
+        "elements": [
+            {"kind": "dialog", "box": [0.0, 0.3448, 0.963, 0.174], "text": "シナリオイベントコミュ", "score": 1.0},
+            {"kind": "button", "box": [0.0741, 0.2781, 0.3185, 0.0292], "text": "累計イベントPt", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.037, 0.3448, 0.9259, 0.0333], "text": "シナリオイベントコミュ", "score": 0.994, "state": "primary"},
+            {"kind": "button", "box": [0.7907, 0.3917, 0.1111, 0.0573], "text": "CLEAR", "score": 0.991, "state": "secondary"},
+            {"kind": "button", "box": [0.6111, 0.449, 0.1481, 0.0292], "text": "解放数", "score": 0.999, "state": "primary"},
+            {"kind": "button", "box": [0.037, 0.5167, 0.7444, 0.0375], "text": "イベント報酬進埗", "score": 0.913, "state": "primary"},
+            {"kind": "button", "box": [0.2556, 0.5542, 0.7074, 0.0688], "text": "年末の初星学園事件簿", "score": 0.989, "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.6271, 0.7037, 0.0958], "text": "再生成 メモリー再生成チケット 5", "score": 0.996, "state": "secondary"},
+            {"kind": "button", "box": [0.0444, 0.7583, 0.2074, 0.0375], "text": "220,000", "score": 0.987, "state": "primary"},
+            {"kind": "button", "box": [0.2593, 0.7312, 0.7019, 0.0917], "text": "サポート強化Pt", "score": 0.971, "state": "secondary"},
+            {"kind": "button", "box": [0.3259, 0.8562, 0.35, 0.0583], "text": "次へ", "score": 0.994, "state": "primary"},
+            {"kind": "text", "box": [0.4, 0.151, 0.2056, 0.025], "text": "イベントPt", "score": 0.999},
+            {"kind": "text", "box": [0.0759, 0.199, 0.2074, 0.0208], "text": "獲得イベントPt", "score": 0.994},
+            {"kind": "text", "box": [0.6944, 0.1917, 0.2259, 0.0344], "text": "23,070Pt", "score": 0.945},
+            {"kind": "text", "box": [0.0778, 0.2354, 0.2574, 0.0208], "text": "イベントPtボーナス", "score": 0.976},
+            {"kind": "text", "box": [0.8519, 0.2344, 0.0667, 0.0229], "text": "0%", "score": 0.991},
+            {"kind": "text", "box": [0.5667, 0.2667, 0.363, 0.0531], "text": "223.038pt", "score": 0.954},
+            {"kind": "text", "box": [0.0741, 0.5646, 0.1463, 0.024], "text": "230,000", "score": 0.959},
+            {"kind": "text", "box": [0.0741, 0.6646, 0.1444, 0.024], "text": "225,000", "score": 0.981},
+            {"kind": "text", "box": [0.0778, 0.8667, 0.1407, 0.0177], "text": "215.000", "score": 0.997},
+        ],
+        "ts": ts,
+    }
+    v = View.parse(payload)
+    if extra:
+        v = View([*v.elements, *extra], ts=ts)
+    return v
+
+
+def test_home_dismisses_run22_event_pt_summary_with_ticket_milestone(monkeypatch):
+    """Wave 62D / Run #22 regression: `Run.home()` and `produce_memory` advance the Scenario Event Pt
+    summary via `次へ` even when a passive `再生成 メモリー再生成チケット 5` milestone reward row sits
+    below `イベント報酬進埗`, and also close a `受取完了` popup awarding `メモリー再生成チケット ×5`."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+
+    run22_scene = _run22_scenario_event_pt_ticket_scene()
+    assert actions._is_scenario_event_pt_summary(run22_scene) is True
+    assert memory_finish.is_post_memory_completion(run22_scene) is True
+    next_btn = actions._scenario_event_pt_next_button(run22_scene)
+    assert next_btn is not None and next_btn.text == "次へ"
+
+    # Verify against the live saved scene JSON when present on disk (read-only).
+    saved_scene = Path("/tmp/run22_agitato_complete_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text(encoding="utf-8"))
+        saved_view = View.parse(raw["payload"])
+        assert actions._is_scenario_event_pt_summary(saved_view) is True
+        saved_btn = actions._scenario_event_pt_next_button(saved_view)
+        assert saved_btn is not None and saved_btn.text == "次へ"
+
+    # Follow-up `受取完了` popup awarding `メモリー再生成チケット ×5` is also safe to close.
+    ticket_reward_popup = View(
+        [
+            _el("dialog", "受取完了", 0.05, 0.30, 0.90, 0.62),
+            _el("text", "イベント報酬を獲得しました", 0.15, 0.42, 0.70, 0.04),
+            _el("text", "メモリー再生成チケット ×5", 0.20, 0.50, 0.60, 0.04),
+            _el("button", "閉じる", 0.32, 0.86, 0.36, 0.06, state="secondary"),
+        ],
+        ts=1798481299.0,
+    )
+    close_btn = actions._reward_received_close_button(ticket_reward_popup)
+    assert close_btn is not None and close_btn.text == "閉じる"
+
+    class _Run22Home(actions.Run):
+        def __init__(self, views: list[View]):
+            self._views = list(views)
+            self.args = {"mode": "auto", "pick": "current"}
+            self.taps: list[tuple[str, str]] = []
+            self.steps_log: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append((el.text, why))
+
+        async def step(self, text: str, kind: str = "info") -> None:
+            self.steps_log.append(text)
+
+        async def frame(self, *_a, **_kw):
+            return None
+
+        async def round_close(self) -> bool:
+            return False
+
+    home_run = _Run22Home([run22_scene, _plain_home_view(ts=1798481302.0)])
+    got = asyncio.run(home_run.home())
+    assert got.is_home
+    assert [lbl for lbl, _ in home_run.taps] == ["次へ"]
+
+    auto_run = _Run22Home([run22_scene, ticket_reward_popup, _plain_home_view(ts=1798481304.0)])
+    res = asyncio.run(memory_finish.produce_memory(auto_run))
+    assert "finished produce-memory" in res
+    assert "Home verified" in res
+    assert [lbl for lbl, _ in auto_run.taps] == ["次へ", "閉じる"]
+
+
+def test_event_pt_ticket_milestone_guards_fail_closed(monkeypatch):
+    """Passive milestone-reward `...チケット` allowance must fail closed on non-reward locations,
+    primary ticket buttons, spend/gacha/confirm/usage cues, weak headers, and real confirmation dialogs."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    # 1. Ticket label ABOVE `イベント報酬進埗` header is rejected.
+    above_header = _run22_scenario_event_pt_ticket_scene(
+        extra=[_el("text", "メモリー再生成チケット 5", 0.20, 0.08, 0.50, 0.03)]
+    )
+    assert actions._is_scenario_event_pt_summary(above_header) is False
+    assert actions._scenario_event_pt_next_button(above_header) is None
+
+    # 2. Primary button labeled with `チケット` below `イベント報酬進埗` is rejected.
+    primary_ticket = _run22_scenario_event_pt_ticket_scene(
+        extra=[_el("button", "メモリー再生成チケット 5", 0.25, 0.78, 0.50, 0.06, state="primary")]
+    )
+    assert actions._is_scenario_event_pt_summary(primary_ticket) is False
+
+    # 3. Spend / purchase / shortage / usage / gacha / confirm ticket cues below header are rejected.
+    for bad in (
+        "チケット消費",
+        "チケット購入",
+        "チケット不足",
+        "メモリー再生成チケットを使用しますか",
+        "チケットを1枚使用",
+        "プラチナガシャチケット 1",
+        "交換チケット 1",
+        "有償チケット 1",
+    ):
+        bad_v = _run22_scenario_event_pt_ticket_scene(
+            extra=[_el("text", bad, 0.20, 0.78, 0.60, 0.04)]
+        )
+        assert actions._is_scenario_event_pt_summary(bad_v) is False, f"expected reject for {bad!r}"
+
+    # 4. Real confirmation dialog with `キャンセル`/`購入` or without event-Pt cues raises Failed in `Run.home()`.
+    confirm_ticket_modal = View(
+        [
+            _el("dialog", "メモリー再生成確認", 0.05, 0.30, 0.90, 0.55),
+            _el("text", "メモリー再生成チケット 1", 0.20, 0.50, 0.60, 0.04),
+            _el("button", "次へ", 0.3259, 0.8562, 0.35, 0.0583, state="primary"),
+        ],
+        ts=100.0,
+    )
+    assert actions._is_scenario_event_pt_summary(confirm_ticket_modal) is False
+
+    purchase_on_event = _run22_scenario_event_pt_ticket_scene(
+        extra=[_el("button", "購入", 0.12, 0.8562, 0.20, 0.0583, state="secondary")]
+    )
+    assert actions._is_scenario_event_pt_summary(purchase_on_event) is False
+
+    class _FailRun(actions.Run):
+        def __init__(self, view: View):
+            self._view = view
+            self.taps: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._view
+
+        async def tap(self, el: El, why: str = "", **_kw):
+            self.taps.append(el.text)
+
+        async def round_close(self) -> bool:
+            return False
+
+    for bad_modal in (confirm_ticket_modal, purchase_on_event):
+        fail_run = _FailRun(bad_modal)
+        with pytest.raises(actions.Failed, match="has no 閉じる"):
+            asyncio.run(fail_run.home())
+        assert fail_run.taps == []
+
+
