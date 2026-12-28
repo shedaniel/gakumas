@@ -375,3 +375,193 @@ def test_produce_time_clocks_produce_tail_and_excludes_gaps_from_after_last_batt
     rep_close = produce_time.analyse(runs_close, lines_close)
     assert rep_close["exclusive"]["between"]["total"] == pytest.approx(54.5, abs=0.05)
     assert rep_close["unclocked"] == pytest.approx(0.10, abs=0.05)
+
+
+def test_frame_gate_skips_redundant_scene_while_unchanged_or_dark_then_exits_on_change(monkeypatch):
+    """`_wait_frame_change_or_settle` polls locally while unchanged/dark, settles `MIN_SETTLE_AFTER_TAP` on change, and no-ops without `frame()`."""
+    import numpy as np
+    from gk.agent import actions, produce
+
+    naps: list[float] = []
+
+    async def fake_nap(_r, sec: float) -> None:
+        naps.append(sec)
+
+    monkeypatch.setattr(produce, "nap", fake_nap)
+
+    # 1. Frame-less mock runner: graceful no-op (returns None, 0 naps).
+    r_no_frame = SimpleNamespace()
+    assert asyncio.run(produce._wait_frame_change_or_settle(r_no_frame)) is None
+    assert naps == []
+
+    # 2. Static loading frame unchanged for 2 polls, then changes on poll 3 -> exits immediately + 0.12s settle.
+    frame_a = np.full((64, 64, 3), 90, dtype=np.uint8)
+    frame_b = np.full((64, 64, 3), 140, dtype=np.uint8)
+    seq = iter([frame_a, frame_a, frame_a, frame_b])
+    frame_calls = 0
+
+    async def _frame_change():
+        nonlocal frame_calls
+        frame_calls += 1
+        return next(seq)
+
+    r_change = SimpleNamespace(frame=_frame_change)
+    res = asyncio.run(
+        produce._wait_frame_change_or_settle(
+            r_change,
+            max_wait_s=1.80,
+            poll_s=0.15,
+        )
+    )
+    assert res == "changed"
+    assert frame_calls == 4  # ref + 2 unchanged polls + 1 changed poll
+    assert naps == pytest.approx([0.15, 0.15, 0.15, actions.MIN_SETTLE_AFTER_TAP])
+
+    # 3. Dark/blank transition frame stays dark for 2 polls then reveals UI -> exits + 0.12s settle.
+    naps.clear()
+    black = np.zeros((64, 64, 3), dtype=np.uint8)
+    ui = np.full((64, 64, 3), 120, dtype=np.uint8)
+    seq_dark = iter([black, black, black, ui])
+
+    async def _frame_dark():
+        return next(seq_dark)
+
+    r_dark = SimpleNamespace(frame=_frame_dark)
+    res_dark = asyncio.run(
+        produce._wait_frame_change_or_settle(
+            r_dark,
+            max_wait_s=1.80,
+            poll_s=0.15,
+        )
+    )
+    assert res_dark == "changed"
+    assert naps == pytest.approx([0.15, 0.15, 0.15, actions.MIN_SETTLE_AFTER_TAP])
+
+    # 4. Bounded wait cap: never-changing frame hits max_wait_s and returns "timeout" so r.scene() still runs.
+    naps.clear()
+
+    async def _frame_stuck():
+        return frame_a
+
+    r_stuck = SimpleNamespace(frame=_frame_stuck)
+    res_stuck = asyncio.run(
+        produce._wait_frame_change_or_settle(
+            r_stuck,
+            max_wait_s=0.45,
+            poll_s=0.15,
+        )
+    )
+    assert res_stuck == "timeout"
+    assert naps == pytest.approx([0.15, 0.15, 0.15])
+
+
+def test_produce_play_frame_gate_loading_cap_and_post_tap_settle(tmp_path, monkeypatch):
+    """End-to-end `produce_play`: loading frame-gate preserves fail-closed limits, and post-tap gate requires fresh `r.scene()` + `MIN_SETTLE_AFTER_TAP`."""
+    import numpy as np
+    from gk.agent import actions, produce
+    from gk.agent.scene import El, View
+
+    naps: list[float] = []
+
+    async def fake_nap(_r, sec: float) -> None:
+        naps.append(sec)
+
+    monkeypatch.setattr(produce, "nap", fake_nap)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_MAX_RETRIES", 2)
+    monkeypatch.setattr(produce, "FRAME_GATE_TRANSITION_MAX_S", 0.30)
+    monkeypatch.setattr(produce, "FRAME_GATE_POST_TAP_MAX_S", 0.45)
+
+    # 1. Stuck loading screen: bounded frame-gate still fires r.scene() and hits UNKNOWN_LOADING_MAX_RETRIES fail-closed!
+    loading_view = View([El("text", (0.3, 0.5, 0.4, 0.05), "NOW LOADING")], ts=100.0)
+    static_frame = np.full((64, 64, 3), 60, dtype=np.uint8)
+    scene_calls = 0
+
+    async def _stuck_scene(*_a, **_kw):
+        nonlocal scene_calls
+        scene_calls += 1
+        return View(list(loading_view.elements), ts=100.0 + scene_calls)
+
+    async def _stuck_frame():
+        return static_frame
+
+    async def _step(_msg, _kind="info"):
+        return None
+
+    r_stuck = SimpleNamespace(
+        args={"dry_run": "0", "max_steps": "5"},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "stuck")),
+        tapped_at=0.0,
+        scene=_stuck_scene,
+        frame=_stuck_frame,
+        step=_step,
+    )
+    out = asyncio.run(produce.produce_play(r_stuck))
+    assert out == "stopped safely on unknown screen after 2 step(s)"
+    assert scene_calls == 2
+    # Step 1 polled locally up to 0.30s (2 * 0.15s) before calling r.scene() for step 2; step 2 hit limit and stopped.
+    assert naps == pytest.approx([0.15, 0.15])
+
+    # 2. Loading -> event_choice transition + post-tap frame-gate: waits >= MIN_SETTLE_AFTER_TAP for frame change,
+    #    then calls fresh r.scene() before every tap.
+    naps.clear()
+    ev_v1 = View(
+        [
+            El("text", (0.12, 0.72, 0.30, 0.04), "ストーリー会話"),
+            El("button", (0.20, 0.90, 0.14, 0.04), "SKIP", "secondary"),
+            El("text", (0.64, 0.90, 0.12, 0.04), "AUTO"),
+        ],
+        ts=200.0,
+    )
+    ev_v2 = View(
+        [
+            El("text", (0.12, 0.72, 0.30, 0.04), "次の会話"),
+            El("button", (0.20, 0.90, 0.14, 0.04), "SKIP", "secondary"),
+            El("text", (0.64, 0.90, 0.12, 0.04), "AUTO"),
+        ],
+        ts=201.0,
+    )
+    frame_load = np.full((64, 64, 3), 40, dtype=np.uint8)
+    frame_before = np.full((64, 64, 3), 70, dtype=np.uint8)
+    frame_after = np.full((64, 64, 3), 180, dtype=np.uint8)
+    # Grab sequence per step:
+    # Step 1 (loading_view): ref -> frame_load; poll 1 -> frame_before (changed -> settle 0.12s).
+    # Step 2 (ev_v1): pre_tap_thumb -> frame_before; after MIN_SETTLE_AFTER_TAP -> frame_before (unchanged); poll 1 -> frame_after (changed -> settle 0.12s).
+    # Step 3 (ev_v2): pre_tap_thumb -> frame_after; after MIN_SETTLE_AFTER_TAP -> frame_before (changed immediately -> settle 0.12s).
+    frame_seq = iter([frame_load, frame_before, frame_before, frame_before, frame_after, frame_after, frame_before])
+    views = iter([View(list(loading_view.elements), ts=199.0), ev_v1, ev_v2])
+    events_log: list[str] = []
+
+    async def _ev_scene(*_a, **_kw):
+        events_log.append("scene")
+        return next(views)
+
+    async def _ev_frame():
+        return next(frame_seq)
+
+    async def _ev_tap(el, why, point=None, **_kw):
+        events_log.append(f"tap:{el.text}")
+        r_ev.tapped_at = 200.5
+
+    r_ev = SimpleNamespace(
+        args={"dry_run": "0", "max_steps": "3", "loadout": "none"},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "ev")),
+        tapped_at=0.0,
+        scene=_ev_scene,
+        frame=_ev_frame,
+        tap=_ev_tap,
+        step=_step,
+    )
+    out_ev = asyncio.run(produce.produce_play(r_ev))
+    assert out_ev.startswith("reached max_steps=3")
+    # Every tap is strictly preceded by its own fresh r.scene() View!
+    assert events_log == ["scene", "scene", "tap:SKIP", "scene", "tap:SKIP"]
+    # Step 1: 0.15s poll + 0.12s settle; Step 2: 0.12s + 0.15s + 0.12s; Step 3: 0.12s + 0.12s.
+    assert naps == pytest.approx([
+        0.15,
+        actions.MIN_SETTLE_AFTER_TAP,
+        actions.MIN_SETTLE_AFTER_TAP,
+        0.15,
+        actions.MIN_SETTLE_AFTER_TAP,
+        actions.MIN_SETTLE_AFTER_TAP,
+        actions.MIN_SETTLE_AFTER_TAP,
+    ])

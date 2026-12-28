@@ -13525,6 +13525,18 @@ SETTLE_SETUP_TRANSITION_S = 0.85
 SETUP_NEXT_TRANSITION_WAIT_S = 4.5
 STEP4_CHALLENGE_PANEL_MAX_WAITS = 4
 WAIT_PRODUCE_SCREEN_TIMEOUT_S = 25.0  # normal commus, 3-stat rank-ups & concerts take 13–22s
+FRAME_GATE_POLL_S: float = 0.15
+FRAME_GATE_TRANSITION_MAX_S: float = 1.80
+FRAME_GATE_POST_TAP_MAX_S: float = 0.80
+FRAME_GATE_DIFF_THRESHOLD: float = 0.5
+_FRAME_GATED_UNKNOWN_WAIT_KINDS: frozenset[str] = frozenset({
+    "loading/transition",
+    "post-produce reveal/transition",
+    "in-produce transition",
+    "post-loading transition",
+    "post-skip transition",
+    "post-action transition",
+})
 _SETUP_WIZARD_ADVANCE_STEPS: tuple[str, ...] = ("step1_idol", "step2_support", "step3_memory")
 
 
@@ -14090,6 +14102,122 @@ def _align_poll_ts(r: Run, v: View) -> None:
         from gk.agent import actions as _actions
         min_tapped = float(getattr(v, "ts", 0.0)) - float(_actions.SETTLE_AFTER_TAP) + 0.05
         r.tapped_at = max(float(getattr(r, "tapped_at", 0.0)), min_tapped)
+
+
+async def _try_grab_frame(r: Any) -> Any | None:
+    """Grab a local BGR frame if `r` supports `frame()`, returning None for frame-less mocks."""
+    fn = getattr(r, "frame", None)
+    if not callable(fn):
+        return None
+    try_local = getattr(r, "_try_local_frame", None)
+    if callable(try_local):
+        return await try_local()
+    from gk.agent import actions as _actions
+    import numpy as np
+
+    try:
+        frame = await fn()
+    except (_actions.Failed, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+    if isinstance(frame, np.ndarray) and frame.ndim == 3 and frame.size > 0:
+        return frame
+    return None
+
+
+async def _grab_frame_thumb(r: Any) -> Any | None:
+    """Grab a downsampled frame thumbnail via `actions._frame_thumb`, or None if unavailable."""
+    frame = await _try_grab_frame(r)
+    if frame is None:
+        return None
+    from gk.agent import actions as _actions
+    return _actions._frame_thumb(frame)
+
+
+async def _wait_frame_change_or_settle(
+    r: Any,
+    *,
+    ref_thumb: Any | None = None,
+    max_wait_s: float | None = None,
+    poll_s: float | None = None,
+    settle_s: float | None = None,
+    diff_threshold: float | None = None,
+    min_initial_wait_s: float | None = None,
+    post_tap: bool = False,
+) -> str | None:
+    """Gate expensive `/api/scene` OCR calls behind cheap local `r.frame()` pixel diffs.
+
+    Polls `r.frame()` every `poll_s` (bounded by `max_wait_s`) while the frame is unchanged
+    (`diff < diff_threshold`) or blank/dark (`actions.is_blank_transition_frame`), exiting as soon
+    as a non-blank pixel change occurs and settles for `settle_s` (default `MIN_SETTLE_AFTER_TAP`).
+    Returns `"changed"`, `"timeout"`, `"unavailable"`, or `None` when `r` has no `frame()`.
+    """
+    if not callable(getattr(r, "frame", None)):
+        return None
+    from gk.agent import actions as _actions
+
+    ref_blank = False
+    if ref_thumb is None:
+        ref_frame = await _try_grab_frame(r)
+        if ref_frame is None:
+            return None
+        if _actions.is_blank_transition_frame(ref_frame):
+            ref_blank = True
+        else:
+            ref_thumb = _actions._frame_thumb(ref_frame)
+
+    effective_settle_s = (
+        float(_actions.MIN_SETTLE_AFTER_TAP)
+        if settle_s is None
+        else max(0.0, float(settle_s))
+    )
+    poll_interval = max(0.01, float(FRAME_GATE_POLL_S if poll_s is None else poll_s))
+    budget_s = max(0.0, float(FRAME_GATE_TRANSITION_MAX_S if max_wait_s is None else max_wait_s))
+    threshold = float(FRAME_GATE_DIFF_THRESHOLD if diff_threshold is None else diff_threshold)
+    if min_initial_wait_s is None:
+        initial_s = min(float(_actions.MIN_SETTLE_AFTER_TAP), budget_s) if post_tap else 0.0
+    else:
+        initial_s = min(max(0.0, float(min_initial_wait_s)), budget_s)
+
+    clock_fn = getattr(time, "monotonic", time.time)
+    started = float(clock_fn())
+    waited_s = 0.0
+    saw_blank = ref_blank
+
+    if initial_s > 0.0:
+        await nap(r, initial_s)
+        waited_s += initial_s
+        cur = await _try_grab_frame(r)
+        if cur is None:
+            return "unavailable"
+        if _actions.is_blank_transition_frame(cur):
+            saw_blank = True
+        elif ref_thumb is None or _actions._thumb_diff(_actions._frame_thumb(cur), ref_thumb) >= threshold:
+            if effective_settle_s > 0.0:
+                await nap(r, effective_settle_s)
+            return "changed"
+
+    while True:
+        elapsed = max(waited_s, float(clock_fn()) - started)
+        remaining = budget_s - elapsed
+        if remaining <= 1e-6:
+            return "timeout"
+        step_s = min(poll_interval, remaining)
+        await nap(r, step_s)
+        waited_s += step_s
+        cur = await _try_grab_frame(r)
+        if cur is None:
+            return "unavailable"
+        if _actions.is_blank_transition_frame(cur):
+            saw_blank = True
+            continue
+        if saw_blank or ref_thumb is None:
+            if effective_settle_s > 0.0:
+                await nap(r, effective_settle_s)
+            return "changed"
+        if _actions._thumb_diff(_actions._frame_thumb(cur), ref_thumb) >= threshold:
+            if effective_settle_s > 0.0:
+                await nap(r, effective_settle_s)
+            return "changed"
 
 
 def _scene_signature(v: View) -> tuple[float, tuple[tuple[str, str], ...]]:
@@ -17222,7 +17350,11 @@ async def produce_play(r: Run) -> str:
                 if not dry_run:
                     if not did_skip_tap:
                         _align_poll_ts(r, v)
-                    await nap(r, sleep_s)
+                    if not did_skip_tap and wait_kind in _FRAME_GATED_UNKNOWN_WAIT_KINDS:
+                        if await _wait_frame_change_or_settle(r) is None:
+                            await nap(r, sleep_s)
+                    else:
+                        await nap(r, sleep_s)
                 continue
 
             unknown_streak = 0
@@ -17455,7 +17587,8 @@ async def produce_play(r: Run) -> str:
                             save_run(data_dir, state)
                             return f"stopped safely on unknown screen after {steps_taken} step(s)"
                         _align_poll_ts(r, v)
-                        await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
+                        if await _wait_frame_change_or_settle(r) is None:
+                            await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
                     else:
                         await r.step(f"[dry_run] step {step_idx}: waiting for post-produce result transition")
                     continue
@@ -17708,6 +17841,21 @@ async def produce_play(r: Run) -> str:
                 el = _el_for_planned_tap(v, planned)
                 drag_to_raw = planned.get("drag_to")
                 drag_to = (float(drag_to_raw[0]), float(drag_to_raw[1])) if drag_to_raw else None
+                rec_for_gate = report.get("recommendation") or {}
+                rec_action_for_gate = str(rec_for_gate.get("action") or "")
+                wants_post_tap_frame_gate = (
+                    not dry_run
+                    and drag_to is None
+                    and (
+                        screen == "event_choice"
+                        or (screen == "popup_reward" and rec_action_for_gate == "dismiss_popup")
+                    )
+                )
+                pre_tap_thumb = (
+                    await _grab_frame_thumb(r)
+                    if wants_post_tap_frame_gate and not hasattr(r, "_pre_tap_thumb")
+                    else None
+                )
                 await guarded_tap(
                     r,
                     guard,
@@ -17732,6 +17880,18 @@ async def produce_play(r: Run) -> str:
                     if benign_settle_grace:
                         settle_s = max(settle_s, BENIGN_REPEAT_SETTLE_S)
                     _apply_post_tap_settle(r, settle_s)
+                    if wants_post_tap_frame_gate:
+                        ref_thumb = getattr(r, "_pre_tap_thumb", None)
+                        if ref_thumb is None:
+                            ref_thumb = pre_tap_thumb
+                        gate_res = await _wait_frame_change_or_settle(
+                            r,
+                            ref_thumb=ref_thumb,
+                            max_wait_s=FRAME_GATE_POST_TAP_MAX_S,
+                            post_tap=True,
+                        )
+                        if gate_res is not None and hasattr(r, "_pre_tap_thumb"):
+                            r._pre_tap_thumb = None
                     rec = report["recommendation"] or {}
                     rec_best = rec.get("best") if isinstance(rec.get("best"), dict) else {}
                     if screen == "event_choice" and (
@@ -18054,7 +18214,8 @@ async def produce_play(r: Run) -> str:
                         planned_tap=report["planned_tap"],
                     )
                     _align_poll_ts(r, v)
-                    await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
+                    if await _wait_frame_change_or_settle(r) is None:
+                        await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
                     continue
                 loading_streak = 0
                 rec = report["recommendation"] or {}
@@ -18161,12 +18322,16 @@ async def produce_play(r: Run) -> str:
                         )
                 if not dry_run:
                     _align_poll_ts(r, v)
-                    await nap(
-                        r,
-                        SETTLE_MODERATE_S
-                        if rec_action in ("wait_setup_transition", "wait_step4_challenge_panel")
-                        else SETTLE_FAST_S,
-                    )
+                    if rec_action == "wait_reward_transition":
+                        if await _wait_frame_change_or_settle(r) is None:
+                            await nap(r, SETTLE_FAST_S)
+                    else:
+                        await nap(
+                            r,
+                            SETTLE_MODERATE_S
+                            if rec_action in ("wait_setup_transition", "wait_step4_challenge_panel")
+                            else SETTLE_FAST_S,
+                        )
 
             state.history.append(event)
             state.guard_audit = list(guard.audit_log)
