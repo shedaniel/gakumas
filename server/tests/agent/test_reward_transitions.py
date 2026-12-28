@@ -5924,3 +5924,204 @@ def test_run21_w6_class_card_receipt_with_icon_prefix_and_pitem_banner():
     assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
     assert p.scout_scene(v_danger, st, guard=guard)["planned_tap"] is None
 
+
+def test_w7_card_pick_drink_reveal_support_toast_icon_run21_smoothie(tmp_path):
+    """Exact Run #21 W7 (`20261228-114021-初-legend-葛城リーリヤ_Agitato_`, seq=27488, step 68):
+    P-drink acquisition reveal (`ミックススムージー`, OCR `ミックススムージ` + `手札をすべて入れ替える 体力回復2`)
+    overlaid on a dimmed `card_pick` background (`受け取る` dim, `カード除去` dim, `再抽選` secondary),
+    where the left-margin icon of a dimmed support-card trigger toast above the reveal banner is emitted
+    as a tiny unnamed `tile` (`class="card"`, `box=(0.0593, 0.3646, 0.0889, 0.05)`).
+
+    Must resolve as `popup_reward` (`dismiss_popup`), allow via `ProduceGuard`, and resume cleanly via
+    `produce_play(resume_campaign=...)`, while remaining fail-closed against real `card_pick` card tiles,
+    named/ref/card-sized tiles, missing effect text, dialogs, and danger cues.
+    """
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _run21_w7_view(
+        ts: float = 1798458640.662588,
+        *,
+        include_effect: bool = True,
+        extra: tuple[p.El, ...] = (),
+    ) -> p.View:
+        els: list[p.El] = [
+            _el("button", "Vo.レッスン 日 SP 心", (0.0444, 0.0187, 0.2241, 0.0927), "secondary"),
+            _el("button", "審查基准 300", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            p.El("icon", (0.4463, 0.5135, 0.1, 0.0688), "smoothie", "", True),
+            _el("button", "ミックススムージ", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+            _el("button", "あと1回", (0.1093, 0.8146, 0.1389, 0.025), "dim"),
+            _el("button", "あと4回", (0.7796, 0.8146, 0.137, 0.025), "dim"),
+            _el("button", "カード除去", (0.0759, 0.8365, 0.2074, 0.0385), "dim"),
+            _el("button", "受け取る", (0.3222, 0.825, 0.3556, 0.0615), "dim"),
+            _el("button", "再抽選", (0.7704, 0.8385, 0.1556, 0.0375), "secondary"),
+            _el("button", "国", (0.5852, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("button", "三", (0.8519, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("text", "22/45", (0.4556, 0.0396, 0.1481, 0.0292)),
+            _el("text", "370", (0.5056, 0.0729, 0.1056, 0.0312)),
+            _el("text", "得時、", (0.1722, 0.3917, 0.0815, 0.0229)),
+            p.El("badge", (0.4926, 0.5437, 0.0407, 0.0219), "", ""),
+            p.El(
+                "tile",
+                (0.0481, 0.9281, 0.0833, 0.0448),
+                "フレッシュビネガー",
+                "",
+                False,
+                "drink",
+                0.771,
+                {"kind": "drink", "id": 10},
+            ),
+            p.El("tile", (0.0593, 0.3646, 0.0889, 0.05), "", "", False, "card"),
+        ]
+        if include_effect:
+            els.append(_el("button", "手札をすべて入れ替える 体力回復2", (0.1, 0.7042, 0.8, 0.074), "secondary"))
+        els.extend(extra)
+        return p.View(els, ts=ts)
+
+    guard = ProduceGuard()
+    v = _run21_w7_view()
+
+    # 1. Exact Run #21 W7 replay: scout_scene + ProduceGuard allow.
+    st = p.ProduceState(
+        "run21-w7-smoothie",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=7,
+        stamina=16,
+        max_stamina=45,
+        p_points=290,
+        drinks=["アイスコーヒ一", "フレッシュビネガー"],
+    )
+    rep = p.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"drink": "ミックススムージー"}
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "ミックススムージー"}
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "ミックススムージ"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert "ミックススムージー" in st.drinks
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 1b. Two stacked tiny unnamed left-margin support-toast icons above the reveal banner also resolve.
+    v_two_toasts = _run21_w7_view(
+        extra=(p.El("tile", (0.0593, 0.4646, 0.0889, 0.05), "", "", False, "card"),)
+    )
+    assert p._card_pick_drink_overlay(v_two_toasts, p.parse_card_offers(v_two_toasts)) is not None
+
+    # 2. Self-contained `resume_campaign` replay via `produce_play` (dry_run + live 1-step tap).
+    syn_root = tmp_path / "run21_w7_smoothie_resume"
+    syn_id = "20261228-114021-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=7,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=16,
+        max_stamina=45,
+        p_points=290,
+        stats={"vo": 463, "da": 562, "vi": 705},
+        drinks=["アイスコーヒ一", "フレッシュビネガー"],
+        campaign_origin=syn_id,
+        terminal_version=1,
+        started_at=1798458021.0,
+        updated_at=1798458399.7,
+        history=[
+            {
+                "ts": 1798458388.7,
+                "step": 59,
+                "week": 7,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"pick": "祝福+", "action": "confirm_card"},
+                "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+            },
+            {
+                "ts": 1798458391.3,
+                "step": 61,
+                "week": 7,
+                "screen": "popup_reward",
+                "dry_run": False,
+                "recommendation": {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "祝福+"},
+                "planned_tap": {"label": "祝福+", "point": [0.5, 0.62085]},
+            },
+            {
+                "ts": 1798458399.7,
+                "step": 68,
+                "week": 7,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"pick": None, "action": "wait_reward_tiles", "reason": "no verified skill card tile"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    p.save_run(syn_root, saved)
+    r_dry = FakeProduceRun(
+        [v],
+        args={"dry_run": "1", "idol": saved.idol, "resume_campaign": syn_id, "max_steps": "1"},
+        data_dir=syn_root,
+    )
+    assert asyncio.run(p.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+    assert r_dry.taps == []
+
+    r_live = FakeProduceRun(
+        [v],
+        args={"dry_run": "0", "idol": saved.idol, "resume_campaign": syn_id, "max_steps": "1"},
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r_live))
+    assert not out.startswith("stopped safely"), out
+    assert len(r_live.taps) == 1
+    assert r_live.taps[0][0] == "ミックススムージ"
+    assert r_live.taps[0][2] == pytest.approx((0.50005, 0.6818), abs=1e-4)
+
+    # 3. Fail-closed negative tests:
+    #    a) Real `card_pick` with skill card tiles must stay `card_pick` (never `popup_reward`).
+    v_real_card_pick = p.View(
+        [
+            _el("button", "Vo.レッスン 日 SP 心", (0.0444, 0.0187, 0.2241, 0.0927), "secondary"),
+            _el("text", "獲得するスキルカードを選んでください", (0.15, 0.14, 0.70, 0.03)),
+            p.El("tile", (0.07, 0.56, 0.24, 0.19), "エキサイト", "", False, "card"),
+            p.El("tile", (0.38, 0.56, 0.24, 0.19), "スポットライト", "", False, "card"),
+            p.El("tile", (0.69, 0.56, 0.24, 0.19), "演出計画", "", False, "card"),
+            _el("button", "受け取る", (0.3222, 0.825, 0.3556, 0.0615), "dim"),
+            _el("button", "再抽選", (0.7704, 0.8385, 0.1556, 0.0375), "secondary"),
+        ],
+        ts=v.ts,
+    )
+    assert p.inspect_produce_screen(v_real_card_pick, guard=guard).kind == "card_pick"
+    assert p._card_pick_drink_overlay(v_real_card_pick, p.parse_card_offers(v_real_card_pick)) is None
+
+    #    b) Named, ref-bearing, or card-sized off-center tiles must reject.
+    base_no_toast_tile = [e for e in v.elements if e.box != (0.0593, 0.3646, 0.0889, 0.05)]
+    for bad_tile in (
+        p.El("tile", (0.0593, 0.3646, 0.0889, 0.05), "エキサイト", "", False, "card"),
+        p.El("tile", (0.0593, 0.3646, 0.0889, 0.05), "", "", False, "card", None, {"kind": "card", "id": 1}),
+        p.El("tile", (0.10, 0.48, 0.14, 0.12), "", "", False, "card"),
+    ):
+        v_bad = p.View([*base_no_toast_tile, bad_tile], ts=v.ts)
+        assert p._card_pick_drink_overlay(v_bad, p.parse_card_offers(v_bad)) is None
+
+    #    c) Missing effect text must reject OCR-drifted drink title (`ミックススムージ`).
+    v_no_effect = _run21_w7_view(include_effect=False)
+    assert p._card_pick_drink_overlay(v_no_effect, p.parse_card_offers(v_no_effect)) is None
+    st_neg = p.ProduceState("run21-w7-neg", idol=saved.idol, plan="センス", week=7)
+    assert p.scout_scene(v_no_effect, st_neg, guard=guard)["planned_tap"] is None
+
+    #    d) Dialog present must reject.
+    v_dialog = _run21_w7_view(extra=(_el("dialog", "確認", (0.10, 0.30, 0.80, 0.40)),))
+    assert p._card_pick_drink_overlay(v_dialog, p.parse_card_offers(v_dialog)) is None
+
+    #    e) Danger cues must classify as danger and never tap.
+    v_danger = _run21_w7_view(extra=(_el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),))
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p.scout_scene(v_danger, st_neg, guard=guard)["planned_tap"] is None
+

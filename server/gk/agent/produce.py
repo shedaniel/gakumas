@@ -7670,10 +7670,6 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
         )
     ):
         return None
-    card_tiles = [e for e in v.all("tile") if e.tile_class == "card"]
-    body_tiles = [e for e in v.all("tile") if e.centre[1] < cp.confirm_el.box[1]]
-    if len(card_tiles) > 1 or len(body_tiles) > 1:
-        return None
     from gk.agent import supply
 
     titles = [
@@ -7686,6 +7682,25 @@ def _card_pick_drink_overlay(v: View, cp: CardPickScreen) -> tuple[El, str] | No
     if len(titles) != 1:
         return None
     title, name = titles[0]
+
+    def _is_support_toast_icon_tile(tile: El) -> bool:
+        """Tiny unnamed left-margin icon on a dimmed support-card trigger toast above the drink banner."""
+        return (
+            not _clean(tile.text)
+            and tile.ref is None
+            and tile.box[0] <= 0.12
+            and tile.box[2] <= 0.11
+            and tile.box[3] <= 0.08
+            and tile.box[1] + tile.box[3] <= title.box[1] + 0.02
+        )
+
+    card_tiles = [e for e in v.all("tile") if e.tile_class == "card" and not _is_support_toast_icon_tile(e)]
+    body_tiles = [
+        e for e in v.all("tile")
+        if e.centre[1] < cp.confirm_el.box[1] and not _is_support_toast_icon_tile(e)
+    ]
+    if len(card_tiles) > 1 or len(body_tiles) > 1:
+        return None
     # The centered P-drink bottle artwork directly above the reveal banner is occasionally
     # emitted by the tile detector as a single unnamed `tile` (`class="card"` or `"drink"`).
     # Allow at most one such unnamed tile strictly above and aligned with the drink banner and
