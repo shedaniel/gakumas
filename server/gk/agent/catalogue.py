@@ -11,6 +11,9 @@ which settles the pair either way.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+from collections.abc import Sequence
+import hashlib
 import json
 import logging
 import threading
@@ -99,6 +102,8 @@ def plus_badge(img: np.ndarray) -> float:
 class Catalogue:
     """The published catalogue, reloaded when zukan.json changes. `match(tile)` names a tile crop."""
 
+    CACHE_SIZE = 2048
+
     def __init__(self, root: Path = ROOT):
         self.root = root
         self.mtime = 0.0
@@ -107,6 +112,16 @@ class Catalogue:
         self.coarse = self.coarse_ring = np.zeros((0, 1), np.float32)
         self.fine: list[np.ndarray] = []
         self.lock = threading.Lock()
+        self._cache: OrderedDict[tuple[bytes, float, float], tuple[dict, float] | None] = OrderedDict()
+        self._cache_lock = threading.Lock()
+        self.last_misses = 0
+
+    @staticmethod
+    def _crop_key(tile: np.ndarray) -> bytes:
+        h = hashlib.blake2b(digest_size=16)
+        h.update(f"{tile.shape}:{tile.dtype.str}:".encode())
+        h.update(memoryview(np.ascontiguousarray(tile)))
+        return h.digest()
 
     def refresh(self) -> None:
         path = self.root / "zukan.json"
@@ -131,23 +146,18 @@ class Catalogue:
             self.coarse = _unit(self.small.reshape(len(entries), -1, 3))
             self.coarse_ring = _unit(self.small[:, COARSE_RING])
             self.mtime = mtime
+            with self._cache_lock:
+                self._cache.clear()
             log.info("catalogue: %d icons", len(entries))
 
-    def match(self, tile: np.ndarray, visible: float = 1.0, least: float = MATCH) -> tuple[dict, float] | None:
-        """The entry a square tile crop shows and the fine score, or None below MATCH. With `visible` < 1
-        only the top part of the crop is the icon (something covers its foot); the rest is ignored. `least`:
-        the lowest score to name, lower when a detector has already said this is an icon."""
-        if not self.entries or min(tile.shape[:2]) < 24:
-            return None
-        ring = tile_dimmed(tile[:max(24, int(visible * tile.shape[0]))])  # a covered middle: use the art around it
-        cells, mask = masks(ring, visible)
-        if cells.all():
-            refs = self.coarse
-        elif ring and visible >= 1:
-            refs = self.coarse_ring
-        else:
-            refs = _unit(self.small[:, cells])
-        sims = refs @ _unit(small(tile)[cells])
+    def _finish_match(
+        self,
+        tile: np.ndarray,
+        visible: float,
+        least: float,
+        sims: np.ndarray,
+        mask: np.ndarray | None,
+    ) -> tuple[dict, float] | None:
         shortlist = np.argsort(-sims)[:SHORTLIST]
         q = fine(tile)
         scored = sorted(((fine_score(q, self.fine[i], mask), int(i)) for i in shortlist), reverse=True)
@@ -161,3 +171,84 @@ class Catalogue:
             if twin is not None and visible >= 0.3 and (plus_badge(tile) > 0.04) != e["upgraded"]:
                 e = self.entries[twin]
         return e, score
+
+    def match_many(
+        self,
+        items: Sequence[tuple[np.ndarray, float, float]],
+    ) -> list[tuple[dict, float] | None]:
+        """Match a batch of `(tile, visible, least)` crops with an LRU crop cache and batched coarse matmul."""
+        if not items or not self.entries:
+            self.last_misses = 0
+            return [None] * len(items)
+
+        results: list[tuple[dict, float] | None] = [None] * len(items)
+        resolved: dict[tuple[bytes, float, float], tuple[dict, float] | None] = {}
+        item_keys: list[tuple[bytes, float, float] | None] = [None] * len(items)
+        miss_order: list[tuple[tuple[bytes, float, float], np.ndarray, float, float]] = []
+        seen_misses: set[tuple[bytes, float, float]] = set()
+
+        with self._cache_lock:
+            for idx, (tile, visible, least) in enumerate(items):
+                if min(tile.shape[:2]) < 24:
+                    continue
+                key = (self._crop_key(tile), float(visible), float(least))
+                item_keys[idx] = key
+                if key in self._cache:
+                    self._cache.move_to_end(key)
+                    resolved[key] = self._cache[key]
+                elif key not in seen_misses:
+                    seen_misses.add(key)
+                    miss_order.append((key, tile, float(visible), float(least)))
+
+        self.last_misses = len(miss_order)
+        if miss_order:
+            groups: dict[
+                str | bytes,
+                tuple[np.ndarray, list[tuple[tuple[bytes, float, float], np.ndarray, float, float, np.ndarray, np.ndarray | None]]],
+            ] = {}
+            for key, tile, visible, least in miss_order:
+                ring = tile_dimmed(tile[:max(24, int(visible * tile.shape[0]))])
+                cells, mask = masks(ring, visible)
+                if cells.all():
+                    gkey: str | bytes = "full"
+                    refs = self.coarse
+                elif ring and visible >= 1:
+                    gkey = "ring"
+                    refs = self.coarse_ring
+                else:
+                    gkey = cells.tobytes()
+                    refs = groups[gkey][0] if gkey in groups else _unit(self.small[:, cells])
+                q_vec = _unit(small(tile)[cells])
+                if gkey not in groups:
+                    groups[gkey] = (refs, [])
+                groups[gkey][1].append((key, tile, visible, least, q_vec, mask))
+
+            new_entries: list[tuple[tuple[bytes, float, float], tuple[dict, float] | None]] = []
+            for refs, members in groups.values():
+                if len(members) == 1:
+                    sims_list = [refs @ members[0][4]]
+                else:
+                    queries = np.stack([m[4] for m in members], axis=0)
+                    sims_list = queries @ refs.T
+                for (key, tile, visible, least, _, mask), sims in zip(members, sims_list):
+                    val = self._finish_match(tile, visible, least, sims, mask)
+                    resolved[key] = val
+                    new_entries.append((key, val))
+
+            with self._cache_lock:
+                for key, val in new_entries:
+                    self._cache[key] = val
+                    self._cache.move_to_end(key)
+                while len(self._cache) > self.CACHE_SIZE:
+                    self._cache.popitem(last=False)
+
+        for idx, key in enumerate(item_keys):
+            if key is not None:
+                results[idx] = resolved[key]
+        return results
+
+    def match(self, tile: np.ndarray, visible: float = 1.0, least: float = MATCH) -> tuple[dict, float] | None:
+        """The entry a square tile crop shows and the fine score, or None below MATCH. With `visible` < 1
+        only the top part of the crop is the icon (something covers its foot); the rest is ignored. `least`:
+        the lowest score to name, lower when a detector has already said this is an icon."""
+        return self.match_many([(tile, visible, least)])[0]

@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent.catalogue import Catalogue
+from gk.agent.catalogue import Catalogue, MATCH
 from gk.agent.detector import Detector
 from gk.agent.frames import Grabber
 from gk.agent.reader import Reader
@@ -293,6 +293,14 @@ class Perception:
                 text, score = parsed
                 elements.append(Element("button", box, text, score, fill_rgb, state).as_dict((fw, fh)))
 
+    @staticmethod
+    def _tile_crop(frame: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
+        x, y, w, h = box
+        crop = frame[max(0, y):y + h, max(0, x):x + w]
+        if crop.shape[0] < h:  # runs off the frame
+            crop = cv2.copyMakeBorder(crop, 0, h - crop.shape[0], 0, 0, cv2.BORDER_REPLICATE)
+        return crop
+
     def name_tiles(self, frame: np.ndarray, scene: dict, found: list) -> None:
         """Name every tile from the P図鑑 catalogue (`text` the name, `ref` {kind, id}, `score` the match), and
         add the icons the detector finds that the grid finder did not (`detected`: its confidence)."""
@@ -300,11 +308,12 @@ class Perception:
         fh, fw = frame.shape[:2]
         tiles = [e for e in scene.get("elements", []) if e["kind"] == "tile"]
         boxes = []
+        pending: list[tuple[dict, np.ndarray, float, float]] = []
         for e in tiles:
             x, y, w, h = e["box"]
             box = (round(x * fw), round(y * fh), round(w * fw), round(h * fh))
             boxes.append(box)
-            self.name(frame, e, box, 1.0)
+            pending.append((e, self._tile_crop(frame, box), 1.0, MATCH))
         for kind, box, conf in found:
             if any(_iou(box, b) > 0.3 for b in boxes):
                 continue
@@ -314,15 +323,20 @@ class Perception:
             # A box shorter than it is wide is an icon with its foot covered: compare the part in view.
             # Memory-card icons are drawn without their frame and score 0.45-0.6 when right; small
             # non-catalogue icons (memory abilities) pass for items, so those need more.
-            self.name(frame, e, (x, y, w, w), min(1.0, h / max(1, w)), least=0.45 if kind == "card" else 0.55)
+            pending.append((e, self._tile_crop(frame, (x, y, w, w)), min(1.0, h / max(1, w)),
+                            0.45 if kind == "card" else 0.55))
             scene["elements"].append(e)
+        if not pending:
+            return
+        matches = self.catalogue.match_many([(crop, visible, least) for _, crop, visible, least in pending])
+        for (e, _, _, _), m in zip(pending, matches):
+            if m:
+                entry, score = m
+                e.update(text=entry["name"], ref={"kind": entry["kind"], "id": entry["id"]}, score=round(score, 3))
 
     def name(self, frame: np.ndarray, e: dict, box: tuple[int, int, int, int], visible: float,
              least: float | None = None) -> None:
-        x, y, w, h = box
-        crop = frame[max(0, y):y + h, max(0, x):x + w]
-        if crop.shape[0] < h:  # runs off the frame
-            crop = cv2.copyMakeBorder(crop, 0, h - crop.shape[0], 0, 0, cv2.BORDER_REPLICATE)
+        crop = self._tile_crop(frame, box)
         m = self.catalogue.match(crop, visible, **({"least": least} if least else {}))
         if m:
             entry, score = m
@@ -330,6 +344,7 @@ class Perception:
 
 
 def main() -> None:
+    cv2.setNumThreads(2)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     log.info("Produce evidence mode=%s schema=1", evidence_mode())
     asyncio.run(Perception(Config()).run())

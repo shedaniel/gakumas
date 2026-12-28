@@ -72,6 +72,7 @@ async def lifespan(_app):
 
 
 def main() -> None:
+    cv2.setNumThreads(2)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     app = Starlette(routes=[Route("/recognise", recognise, methods=["POST"]), Route("/health", health)],
                     lifespan=lifespan)
