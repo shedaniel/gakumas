@@ -49,7 +49,7 @@ from gk.agent.stat_filter import StatFilter
 from gk.agent.timing import clock, nap
 from gk.agent import final_visit, legend_reward, training
 from gk.config import PLANS, runs_dir as _runs_dir
-from gk.exam import _rust, customs, produce_master, produce_pick, resolve, rulelang
+from gk.exam import _rust, customs, master, produce_master, produce_pick, resolve, rulelang
 from gk.proto import envelope
 
 if TYPE_CHECKING:
@@ -854,6 +854,389 @@ def _find_rental_plan_filter_el(v: View) -> El | None:
         if cleaned.endswith("適正") and len(cleaned) <= 8:
             return e
     return None
+
+
+RENTAL_PICKER_MAX_SCROLLS = 10
+_RENTAL_LV_RE = re.compile(r"(?:^|\b)LV\.?\s*(\d{1,3})\b", re.IGNORECASE)
+_RENTAL_LV_LB_RE = re.compile(r"\b(\d{2})[.\s]*([xX×★☆◆◇凸]{1,4})\b")
+_RENTAL_LB_RE = re.compile(r"(?:LB|凸)\s*([0-4])", re.IGNORECASE)
+_SUPPORT_MASTER_CACHE: tuple[
+    tuple[str, float | None],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+] | None = None
+
+
+@dataclass(frozen=True)
+class _RentalRow:
+    row_id: str
+    tap_el: El
+    y_min: float
+    y_max: float
+    texts: tuple[str, ...]
+    reward_tiles: tuple[str, ...]
+    level: int = 0
+    limit_break: int = 0
+
+
+def _fold_support_name(text: str | None) -> str:
+    """Canonical folded spelling for support card / reward name comparisons."""
+    if not text:
+        return ""
+    folded = unicodedata.normalize("NFKC", fix_ocr(str(text)))
+    return re.sub(r"[\s\u3000・･\-ー―~!！?？♪♡♥「」『』【】()（）\[\].。、,]+", "", folded).lower()
+
+
+def _support_master_tables(
+    data_dir: Path | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Cached `(by_id, by_folded_name, by_folded_reward)` tables from `master/supports.json`."""
+    global _SUPPORT_MASTER_CACHE
+    path: Path | None = None
+    if data_dir is not None:
+        cand = Path(data_dir) / "master" / "supports.json"
+        if cand.is_file():
+            path = cand
+    if path is None:
+        cand = master.master_dir() / "supports.json"
+        if cand.is_file():
+            path = cand
+    mtime = path.stat().st_mtime if path is not None else None
+    key = (str(path) if path is not None else "", mtime)
+    if _SUPPORT_MASTER_CACHE is not None and _SUPPORT_MASTER_CACHE[0] == key:
+        return _SUPPORT_MASTER_CACHE[1], _SUPPORT_MASTER_CACHE[2], _SUPPORT_MASTER_CACHE[3]
+    by_id: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
+    by_reward: dict[str, list[dict[str, Any]]] = {}
+    if path is not None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            rows = raw.get("supports", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            for item in rows:
+                if not isinstance(item, Mapping) or not item.get("id") or not item.get("name"):
+                    continue
+                rewards: set[str] = set()
+                for ev in item.get("events") or ():
+                    if not isinstance(ev, Mapping):
+                        continue
+                    for ef in ev.get("effects") or ():
+                        if not isinstance(ef, Mapping):
+                            continue
+                        for rw in ef.get("rewards") or ():
+                            if isinstance(rw, Mapping) and rw.get("name"):
+                                rewards.add(str(rw["name"]))
+                rec = {
+                    "id": str(item["id"]),
+                    "name": str(item["name"]),
+                    "rarity": str(item.get("rarity") or "SSR"),
+                    "type": str(item.get("type") or ""),
+                    "plan": str(item.get("plan") or ""),
+                    "max_level": int(item.get("max_level") or 60),
+                    "level_caps": [int(c) for c in (item.get("level_caps") or ())],
+                    "reward_names": frozenset(rewards),
+                }
+                by_id[rec["id"]] = rec
+                fname = _fold_support_name(rec["name"])
+                if fname:
+                    by_name[fname] = rec
+                for rname in rewards:
+                    fr = _fold_support_name(rname)
+                    if fr:
+                        by_reward.setdefault(fr, []).append(rec)
+        except (OSError, ValueError, TypeError):
+            pass
+    _SUPPORT_MASTER_CACHE = (key, by_id, by_name, by_reward)
+    return by_id, by_name, by_reward
+
+
+def _resolve_support_record(
+    name_or_id: str | None,
+    *,
+    reward_name: str | None = None,
+    data_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a support card ID or OCR'd name/reward to its canonical masterdata record."""
+    by_id, by_name, by_reward = _support_master_tables(data_dir)
+    has_local_master = data_dir is not None and (Path(data_dir) / "master" / "supports.json").is_file()
+    q = str(name_or_id or "").strip()
+    if q:
+        if q in by_id:
+            return by_id[q]
+        fq = _fold_support_name(q)
+        if fq and fq in by_name:
+            return by_name[fq]
+        res = resolve.resolve("support", q)
+        if isinstance(res, Mapping) and res.get("id") and not res.get("low_confidence"):
+            rid = str(res["id"])
+            if rid in by_id:
+                return by_id[rid]
+            if not has_local_master:
+                return {
+                    "id": rid,
+                    "name": str(res.get("name") or q),
+                    "rarity": str(res.get("rarity") or "SSR"),
+                    "type": str(res.get("type") or ""),
+                    "plan": str(res.get("plan") or ""),
+                    "max_level": int(res.get("max_level") or 60),
+                    "level_caps": [int(c) for c in (res.get("level_caps") or ())],
+                    "reward_names": frozenset(),
+                }
+    if reward_name:
+        fr = _fold_support_name(reward_name)
+        matches = by_reward.get(fr) or []
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _build_rental_setup_entry(
+    record: Mapping[str, Any],
+    *,
+    level: int = 0,
+    limit_break: int = 0,
+    fallback_spec: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a Rust-compatible `InvSupport` dict for `terminal_setup['rental_support']`."""
+    max_lv = int(record.get("max_level") or 60)
+    caps = [int(c) for c in (record.get("level_caps") or ())]
+    same_as_spec = bool(fallback_spec and str(fallback_spec.get("id") or "") == str(record.get("id") or ""))
+    if level > 0:
+        lv = min(level, max_lv)
+    elif same_as_spec and fallback_spec and fallback_spec.get("level"):
+        lv = int(fallback_spec["level"])
+    else:
+        lv = max_lv
+    max_lb = max(0, len(caps) - 1) if caps else 4
+    if limit_break > 0:
+        lb = min(limit_break, max_lb)
+    elif same_as_spec and fallback_spec and fallback_spec.get("limit_break") is not None:
+        lb = int(fallback_spec["limit_break"])
+    elif caps:
+        lb = next((i for i, cap in enumerate(caps) if lv <= cap), max_lb)
+    else:
+        lb = max_lb
+    return {
+        "id": str(record["id"]),
+        "name": str(record["name"]),
+        "rarity": str(record.get("rarity") or "SSR"),
+        "type": str(record.get("type") or ""),
+        "plan": str(record.get("plan") or ""),
+        "level": lv,
+        "limit_break": lb,
+    }
+
+
+def _rental_header_info(v: View) -> tuple[str | None, str | None]:
+    """Read `(selected_support_name, selected_reward_name)` from the `rental_picker` header."""
+    scene = _view_to_scene(v)
+    header_name = slot20.support_header_name(scene)
+    reward_name: str | None = None
+    reward_tiles = [
+        e for e in v.elements
+        if e.kind == "tile"
+        and e.tile_class in ("item", "card")
+        and e.centre[1] < 0.35
+        and e.centre[0] < 0.42
+        and _clean(e.text)
+    ]
+    if reward_tiles:
+        reward_name = fix_ocr(reward_tiles[0].text).strip()
+    else:
+        reward_btns = [
+            e for e in v.elements
+            if e.kind in ("button", "text")
+            and 0.23 <= e.centre[1] <= 0.32
+            and e.centre[0] < 0.42
+            and _clean(e.text)
+            and _clean(e.text) != "獲得"
+        ]
+        if reward_btns:
+            reward_name = fix_ocr(reward_btns[0].text).strip()
+    return header_name, reward_name
+
+
+def _rental_list_swipe(v: View) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Derive a downward-scrolling drag inside the `rental_picker` friend list from detected anchors."""
+    scene = _view_to_scene(v)
+    band = slot20.list_band(scene)
+    if band is None:
+        pi = slot20.page_indicator(scene)
+        row_tops = [
+            e.box[1] for e in v.elements
+            if e.kind in ("button", "text") and 0.20 <= e.centre[1] <= 0.77 and e.state != "dim"
+        ]
+        band_top = pi.y1 if pi is not None else (min(row_tops) if row_tops else None)
+        footer_tops = [
+            e.box[1] for e in v.elements
+            if e.kind in ("button", "text")
+            and e.centre[1] >= 0.75
+            and any(tok in _clean(e.text) for tok in ("決定", "キャンセル", "編成詳細", "適正"))
+        ]
+        band_bottom = min(footer_tops) if footer_tops else None
+        if band_top is None or band_bottom is None:
+            return None
+        band = (band_top, band_bottom)
+    band_top, band_bottom = band
+    band_h = band_bottom - band_top
+    if band_h < 0.12:
+        return None
+    cancel_btn, confirm_btn = slot20.picker_footer_buttons(scene)
+    if cancel_btn is not None and confirm_btn is not None:
+        drag_x = (cancel_btn.cx + confirm_btn.cx) / 2.0
+    else:
+        in_band = [
+            e for e in v.elements
+            if e.kind in ("button", "text")
+            and band_top <= e.centre[1] <= band_bottom
+            and e.centre[0] < 0.74
+        ]
+        if not in_band:
+            return None
+        drag_x = (min(e.box[0] for e in in_band) + max(e.box[0] + e.box[2] for e in in_band)) / 2.0
+    start_y = band_top + 0.78 * band_h
+    end_y = band_top + 0.22 * band_h
+    return (
+        (round(drag_x, 4), round(start_y, 4)),
+        (round(drag_x, 4), round(end_y, 4)),
+    )
+
+
+def _parse_rental_level_lb(texts: Sequence[str]) -> tuple[int, int]:
+    """Extract `(level, limit_break)` from a rental row's OCR strings (0 when absent)."""
+    level = 0
+    lb = 0
+    for raw in texts:
+        t = unicodedata.normalize("NFKC", str(raw or ""))
+        m_lv_lb = _RENTAL_LV_LB_RE.search(t)
+        if m_lv_lb:
+            level = max(level, int(m_lv_lb.group(1)))
+            lb = max(lb, len(m_lv_lb.group(2)))
+        m_lv = _RENTAL_LV_RE.search(t)
+        if m_lv:
+            level = max(level, int(m_lv.group(1)))
+        m_lb = _RENTAL_LB_RE.search(t)
+        if m_lb:
+            lb = max(lb, int(m_lb.group(1)))
+    return level, lb
+
+
+def _extract_rental_rows(
+    v: View,
+    card_candidates: Sequence[El],
+    follow_ys: Sequence[float],
+    has_friend_list_layout: bool,
+    y_min: float,
+) -> list[_RentalRow]:
+    """Group eligible `rental_picker` elements into distinct friend rows with reward tiles & levels."""
+    if not card_candidates:
+        return []
+    if has_friend_list_layout and follow_ys:
+        def _row_idx(y: float) -> int:
+            return sum(1 for fy in follow_ys if fy <= y + 0.01)
+
+        grouped: dict[int, list[El]] = {}
+        for e in card_candidates:
+            grouped.setdefault(_row_idx(e.centre[1]), []).append(e)
+        rows: list[_RentalRow] = []
+        for idx in sorted(grouped):
+            cands = sorted(grouped[idx], key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)))
+            left_cands = [e for e in cands if e.box[0] < 0.15]
+            tap_el = left_cands[0] if left_cands else cands[0]
+            row_els = [
+                e for e in v.elements
+                if y_min <= e.centre[1] <= 0.79 and _row_idx(e.centre[1]) == idx
+            ]
+            texts = tuple(e.text for e in row_els if e.kind in ("button", "text") and _clean(e.text))
+            reward_tiles = tuple(
+                fix_ocr(e.text).strip()
+                for e in row_els
+                if e.kind == "tile"
+                and e.tile_class in ("item", "card")
+                and e.box[2] >= 0.08
+                and _clean(e.text)
+            )
+            plv_tok = next((_clean(t) for t in texts if _RENTAL_PLV_RE.search(_clean(t))), "")
+            row_id = f"{_clean(tap_el.text)}|{plv_tok}" if plv_tok else _clean(tap_el.text)
+            level, lb = _parse_rental_level_lb(texts)
+            rows.append(
+                _RentalRow(
+                    row_id=row_id,
+                    tap_el=tap_el,
+                    y_min=min(e.box[1] for e in row_els) if row_els else tap_el.box[1],
+                    y_max=max(e.box[1] + e.box[3] for e in row_els) if row_els else tap_el.box[1] + tap_el.box[3],
+                    texts=texts,
+                    reward_tiles=reward_tiles,
+                    level=level,
+                    limit_break=lb,
+                )
+            )
+        return rows
+
+    rows = []
+    for e in card_candidates:
+        adj_tiles = tuple(
+            fix_ocr(t.text).strip()
+            for t in v.elements
+            if t.kind == "tile"
+            and t.tile_class in ("item", "card")
+            and abs(t.centre[1] - e.centre[1]) <= 0.06
+            and t.box[2] >= 0.08
+            and _clean(t.text)
+        )
+        level, lb = _parse_rental_level_lb((e.text,))
+        rows.append(
+            _RentalRow(
+                row_id=_clean(e.text),
+                tap_el=e,
+                y_min=e.box[1],
+                y_max=e.box[1] + e.box[3],
+                texts=(e.text,),
+                reward_tiles=adj_tiles,
+                level=level,
+                limit_break=lb,
+            )
+        )
+    return rows
+
+
+def _reset_rental_search_state(st: ProduceState) -> None:
+    """Clear per-visit `rental_picker` search progress (preserving verified actual/target rental)."""
+    st.setup_rental_picked = False
+    st.setup_rental_filter_toggled = False
+    st.setup_rental_scrolls = 0
+    st.setup_rental_inspected_rows.clear()
+    st.setup_rental_last_viewport = ()
+    st.setup_rental_exhausted = False
+
+
+def _sync_rental_to_terminal_setup(
+    st: ProduceState,
+    actual_rental: Mapping[str, Any] | None,
+    *,
+    target_rental: Mapping[str, Any] | None = None,
+    fallback: bool = False,
+) -> None:
+    """Record the verified rented support card on `st` and sync `st.terminal_setup`."""
+    st.setup_rental_actual = dict(actual_rental) if isinstance(actual_rental, Mapping) else None
+    st.setup_rental_verified = True
+    if fallback:
+        exp_id = str((target_rental or {}).get("id") or "?")
+        exp_name = str((target_rental or {}).get("name") or "?")
+        act_id = str((actual_rental or {}).get("id") or "unresolved")
+        act_name = str((actual_rental or {}).get("name") or "unresolved")
+        log.warning(
+            "rental_picker: target rental_support %s (%s) not found in friend list; "
+            "fell back to %s (%s) and synced terminal_setup",
+            exp_id,
+            exp_name,
+            act_id,
+            act_name,
+        )
+    if isinstance(st.terminal_setup, dict):
+        st.terminal_setup["rental_support"] = (
+            dict(actual_rental) if isinstance(actual_rental, Mapping) else None
+        )
 
 
 def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | None:
@@ -3276,6 +3659,13 @@ class ProduceState:
     slot20_done: dict[str, bool] = field(default_factory=dict)
     setup_rental_picked: bool = False
     setup_rental_filter_toggled: bool = False
+    setup_rental_target: dict[str, Any] | None = None
+    setup_rental_actual: dict[str, Any] | None = None
+    setup_rental_verified: bool = False
+    setup_rental_scrolls: int = 0
+    setup_rental_inspected_rows: list[str] = field(default_factory=list, repr=False)
+    setup_rental_last_viewport: tuple[str, ...] = field(default=(), repr=False)
+    setup_rental_exhausted: bool = False
     setup_challenge_items_done: bool = False
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
@@ -3834,6 +4224,9 @@ class ProduceState:
             "slot20_done": dict(self.slot20_done),
             "setup_rental_picked": self.setup_rental_picked,
             "setup_rental_filter_toggled": self.setup_rental_filter_toggled,
+            "setup_rental_target": dict(self.setup_rental_target) if isinstance(self.setup_rental_target, Mapping) else None,
+            "setup_rental_actual": dict(self.setup_rental_actual) if isinstance(self.setup_rental_actual, Mapping) else None,
+            "setup_rental_verified": self.setup_rental_verified,
             "setup_challenge_items_done": self.setup_challenge_items_done,
             "midterm_result": self.midterm_result,
             "final_retries_used": self.final_retries_used,
@@ -3932,6 +4325,17 @@ class ProduceState:
             slot20_done=dict(raw.get("slot20_done") or {}),
             setup_rental_picked=bool(raw.get("setup_rental_picked")),
             setup_rental_filter_toggled=bool(raw.get("setup_rental_filter_toggled")),
+            setup_rental_target=(
+                dict(raw["setup_rental_target"])
+                if isinstance(raw.get("setup_rental_target"), Mapping)
+                else None
+            ),
+            setup_rental_actual=(
+                dict(raw["setup_rental_actual"])
+                if isinstance(raw.get("setup_rental_actual"), Mapping)
+                else None
+            ),
+            setup_rental_verified=bool(raw.get("setup_rental_verified")),
             setup_challenge_items_done=bool(raw.get("setup_challenge_items_done")),
             last_battle_spec=(
                 dict(raw["last_battle_spec"])
@@ -8516,6 +8920,11 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 if swipe is not None:
                     tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
                     return report
+            if action == "scroll_rental_picker":
+                swipe = _rental_list_swipe(v)
+                if swipe is not None:
+                    tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
+                    return report
             if action in ("next_idol", "prev_idol"):
                 pt = _step1_idol_carousel_point(v, prev=action == "prev_idol")
                 if pt is not None:
@@ -11411,7 +11820,7 @@ def scout_scene(
             st.growth_reading = None  # revisiting support or memory setup invalidates prior totals
             st._step4_challenge_panel_waits = 0
         if step_tag != "rental_picker":
-            st.setup_rental_filter_toggled = False
+            _reset_rental_search_state(st)
         joined_wizard = " ".join(_all_texts(v))
         result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
         if st.setup_next_pending is not None:
@@ -11540,8 +11949,9 @@ def scout_scene(
             return result
 
         if step_tag == "rental_picker":
-            # POLICY[DESKTOP-08] First eligible visible rental wins.
-            # Friend rental support / memory picker: select the top eligible rental card,
+            # POLICY[DESKTOP-08] Target configured `rental_support` first (with bounded scroll);
+            # fall back to best available rental and sync `terminal_setup` when absent.
+            # Friend rental support / memory picker: select the target (or top eligible) rental card,
             # then confirm `決定` once active/selected (never tap `リセット`, `おまかせ`,
             # `フォロー`, `編成詳細`, or skill-card / P-item detail preview icons).
             confirm_btn = next(
@@ -11621,36 +12031,132 @@ def scout_scene(
                 (e for e in v.elements if _is_eligible_rental_el(e) and not _row_mismatched(e)),
                 key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
             )
-            confirm_ready = (
+            rental_rows = _extract_rental_rows(v, card_candidates, follow_ys, has_friend_list_layout, y_min)
+            target_spec = (
+                st.setup_rental_target
+                if isinstance(st.setup_rental_target, Mapping)
+                else (
+                    st.terminal_setup.get("rental_support")
+                    if isinstance(st.terminal_setup, Mapping)
+                    and isinstance(st.terminal_setup.get("rental_support"), Mapping)
+                    else None
+                )
+            )
+            result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
+
+            if target_spec is None:
+                confirm_ready = (
+                    confirm_btn is not None
+                    and confirm_btn.state != "dim"
+                    and st.setup_rental_picked
+                )
+                result["parsed"]["confirm_ready"] = confirm_ready
+                if confirm_ready and confirm_btn is not None:
+                    _reset_rental_search_state(st)
+                    result["recommendation"] = {"action": "confirm_rental", "step": step_tag}
+                    result["planned_tap"] = {
+                        "label": confirm_btn.text,
+                        "point": list(confirm_btn.centre),
+                        "reason": "confirm selected friend rental card (決定)",
+                    }
+                elif card_candidates:
+                    pick = card_candidates[0]
+                    st.setup_rental_picked = True
+                    result["recommendation"] = {
+                        "action": "select_rental_card",
+                        "step": step_tag,
+                        "pick": pick.text,
+                    }
+                    result["planned_tap"] = {
+                        "label": pick.text,
+                        "point": list(pick.centre),
+                        "reason": f"select top friend rental card ({pick.text})",
+                    }
+                else:
+                    plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
+                    if plan_filter_el is not None:
+                        st.setup_rental_filter_toggled = True
+                        result["recommendation"] = {
+                            "action": "filter_rental_plan",
+                            "step": step_tag,
+                            "label": plan_filter_el.text,
+                        }
+                        result["planned_tap"] = {
+                            "label": plan_filter_el.text,
+                            "point": list(plan_filter_el.centre),
+                            "reason": "toggle プラン適正 filter on rental_picker",
+                        }
+                    else:
+                        result["recommendation"] = {
+                            "action": "stop_no_rental_card",
+                            "step": step_tag,
+                            "reason": "no friend card of the idol's plan found on screen",
+                        }
+                return result
+
+            # Target `rental_support` configured in loadout: resolve via masterdata (zero hardcoded names).
+            target_rec = (
+                _resolve_support_record(str(target_spec.get("id") or ""), data_dir=st.run_data_dir)
+                or _resolve_support_record(str(target_spec.get("name") or ""), data_dir=st.run_data_dir)
+            )
+            target_id = str((target_rec or target_spec).get("id") or "")
+            target_name = str((target_rec or target_spec).get("name") or "")
+            target_folded_name = _fold_support_name(target_name)
+            target_reward_folded = frozenset(
+                _fold_support_name(r) for r in ((target_rec or {}).get("reward_names") or ()) if _fold_support_name(r)
+            )
+            header_name, header_reward = _rental_header_info(v)
+            header_rec = _resolve_support_record(
+                header_name, reward_name=header_reward, data_dir=st.run_data_dir
+            )
+            header_matches_target = bool(
+                (target_id and header_rec is not None and str(header_rec.get("id") or "") == target_id)
+                or (target_folded_name and header_name and _fold_support_name(header_name) == target_folded_name)
+                or (
+                    target_reward_folded
+                    and header_reward
+                    and _fold_support_name(header_reward) in target_reward_folded
+                    and (header_rec is None or not target_id or str(header_rec.get("id") or "") == target_id)
+                )
+            )
+            result["parsed"]["target_rental_id"] = target_id or None
+            result["parsed"]["target_rental_name"] = target_name or None
+            result["parsed"]["header_rental_name"] = header_name
+            result["parsed"]["header_matches_target"] = header_matches_target
+            result["parsed"]["confirm_ready"] = bool(
                 confirm_btn is not None
                 and confirm_btn.state != "dim"
-                and st.setup_rental_picked
+                and (header_matches_target or (st.setup_rental_exhausted and st.setup_rental_picked))
             )
-            result["parsed"]["confirm_ready"] = confirm_ready
-            result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
-            if confirm_ready and confirm_btn is not None:
-                st.setup_rental_picked = False
-                st.setup_rental_filter_toggled = False
-                result["recommendation"] = {"action": "confirm_rental", "step": step_tag}
+
+            # 1. Currently selected header matches target rental -> confirm and sync `terminal_setup`.
+            if header_matches_target and confirm_btn is not None and confirm_btn.state != "dim":
+                actual_entry = (
+                    _build_rental_setup_entry(header_rec, fallback_spec=target_spec)
+                    if header_rec is not None
+                    else (
+                        _build_rental_setup_entry(target_rec, fallback_spec=target_spec)
+                        if target_rec is not None
+                        else dict(target_spec)
+                    )
+                )
+                _sync_rental_to_terminal_setup(st, actual_entry, target_rental=target_spec, fallback=False)
+                _reset_rental_search_state(st)
+                result["recommendation"] = {
+                    "action": "confirm_rental",
+                    "step": step_tag,
+                    "rental_id": actual_entry.get("id"),
+                    "rental_name": actual_entry.get("name"),
+                }
                 result["planned_tap"] = {
                     "label": confirm_btn.text,
                     "point": list(confirm_btn.centre),
-                    "reason": "confirm selected friend rental card (決定)",
+                    "reason": f"confirm target friend rental card ({actual_entry.get('name') or target_name})",
                 }
-            elif card_candidates:
-                pick = card_candidates[0]
-                st.setup_rental_picked = True
-                result["recommendation"] = {
-                    "action": "select_rental_card",
-                    "step": step_tag,
-                    "pick": pick.text,
-                }
-                result["planned_tap"] = {
-                    "label": pick.text,
-                    "point": list(pick.centre),
-                    "reason": f"select top friend rental card ({pick.text})",
-                }
-            else:
+                return result
+
+            # 2. No eligible rows visible -> toggle プラン適正 once, else fail closed.
+            if not rental_rows:
                 plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
                 if plan_filter_el is not None:
                     st.setup_rental_filter_toggled = True
@@ -11670,6 +12176,142 @@ def scout_scene(
                         "step": step_tag,
                         "reason": "no friend card of the idol's plan found on screen",
                     }
+                return result
+
+            viewport_sig = tuple(r.row_id for r in rental_rows)
+            if (
+                not st.setup_rental_exhausted
+                and st.setup_rental_scrolls > 0
+                and st.setup_rental_last_viewport
+                and viewport_sig == st.setup_rental_last_viewport
+            ):
+                st.setup_rental_exhausted = True
+
+            def _row_matches_target(row: _RentalRow) -> bool:
+                if target_reward_folded and any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles):
+                    return True
+                for txt in row.texts:
+                    ft = _fold_support_name(txt)
+                    if target_folded_name and ft and (ft == target_folded_name or target_folded_name in ft):
+                        return True
+                    if target_id:
+                        rec = _resolve_support_record(txt, data_dir=st.run_data_dir)
+                        if rec is not None and str(rec.get("id") or "") == target_id:
+                            return True
+                return False
+
+            def _row_contradicts_target(row: _RentalRow) -> bool:
+                if not target_reward_folded or not row.reward_tiles:
+                    return False
+                return not any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles)
+
+            # 3. Direct match on current viewport (prefer highest Lv / LB among matching friends).
+            if not st.setup_rental_exhausted:
+                matching_rows = [
+                    r for r in rental_rows
+                    if _row_matches_target(r) and r.row_id not in st.setup_rental_inspected_rows
+                ]
+                if matching_rows:
+                    matching_rows.sort(key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))
+                    best = matching_rows[0]
+                    st.setup_rental_picked = True
+                    st.setup_rental_inspected_rows.append(best.row_id)
+                    result["recommendation"] = {
+                        "action": "select_rental_card",
+                        "step": step_tag,
+                        "pick": best.tap_el.text,
+                        "target_match": True,
+                        "target_rental_id": target_id or None,
+                    }
+                    result["planned_tap"] = {
+                        "label": best.tap_el.text,
+                        "point": list(best.tap_el.centre),
+                        "reason": f"select matching target friend rental ({target_name or target_id} via {best.tap_el.text})",
+                    }
+                    return result
+
+                # 4. Inspect any uninspected row whose reward tile does not contradict target.
+                uninspected = [
+                    r for r in rental_rows
+                    if r.row_id not in st.setup_rental_inspected_rows and not _row_contradicts_target(r)
+                ]
+                if uninspected:
+                    probe = uninspected[0]
+                    st.setup_rental_picked = True
+                    st.setup_rental_inspected_rows.append(probe.row_id)
+                    result["recommendation"] = {
+                        "action": "select_rental_card",
+                        "step": step_tag,
+                        "pick": probe.tap_el.text,
+                        "inspecting": True,
+                        "target_rental_id": target_id or None,
+                    }
+                    result["planned_tap"] = {
+                        "label": probe.tap_el.text,
+                        "point": list(probe.tap_el.centre),
+                        "reason": f"inspect friend rental card ({probe.tap_el.text}) for target {target_name or target_id}",
+                    }
+                    return result
+
+                # 5. Scroll down (anchor-derived geometry, bounded steps) to search below the fold.
+                swipe = _rental_list_swipe(v)
+                if swipe is not None and st.setup_rental_scrolls < RENTAL_PICKER_MAX_SCROLLS:
+                    st.setup_rental_scrolls += 1
+                    st.setup_rental_last_viewport = viewport_sig
+                    result["recommendation"] = {
+                        "action": "scroll_rental_picker",
+                        "step": step_tag,
+                        "scroll": st.setup_rental_scrolls,
+                        "target_rental_id": target_id or None,
+                    }
+                    result["planned_tap"] = {
+                        "label": "フレンドリスト",
+                        "point": list(swipe[0]),
+                        "drag_to": list(swipe[1]),
+                        "reason": f"scroll rental_picker down ({st.setup_rental_scrolls}/{RENTAL_PICKER_MAX_SCROLLS}) for {target_name or target_id}",
+                    }
+                    return result
+
+                st.setup_rental_exhausted = True
+
+            # 6. Exhausted friend list without finding target: fall back cleanly and sync `terminal_setup`.
+            if confirm_btn is not None and confirm_btn.state != "dim" and st.setup_rental_picked:
+                actual_entry = (
+                    _build_rental_setup_entry(header_rec)
+                    if header_rec is not None
+                    else None
+                )
+                _sync_rental_to_terminal_setup(st, actual_entry, target_rental=target_spec, fallback=True)
+                _reset_rental_search_state(st)
+                result["recommendation"] = {
+                    "action": "confirm_rental",
+                    "step": step_tag,
+                    "fallback": True,
+                    "expected_rental_id": target_id or None,
+                    "rental_id": actual_entry.get("id") if actual_entry else None,
+                    "rental_name": actual_entry.get("name") if actual_entry else header_name,
+                }
+                result["planned_tap"] = {
+                    "label": confirm_btn.text,
+                    "point": list(confirm_btn.centre),
+                    "reason": f"confirm fallback friend rental card ({(actual_entry or {}).get('name') or header_name or 'selected'})",
+                }
+                return result
+
+            best_fallback = sorted(rental_rows, key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))[0]
+            st.setup_rental_picked = True
+            result["recommendation"] = {
+                "action": "select_rental_card",
+                "step": step_tag,
+                "pick": best_fallback.tap_el.text,
+                "fallback": True,
+                "expected_rental_id": target_id or None,
+            }
+            result["planned_tap"] = {
+                "label": best_fallback.tap_el.text,
+                "point": list(best_fallback.tap_el.centre),
+                "reason": f"select fallback friend rental card ({best_fallback.tap_el.text})",
+            }
             return result
 
         # Steps 1-3: on step2/step3, NEVER tap `おまかせ` or `リセット` (guardrail forbids overwriting
@@ -13605,6 +14247,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "open_rental_picker",
     "filter_rental_plan",
     "select_rental_card",
+    "scroll_rental_picker",
     "confirm_rental",
     "next_setup_preset",
     "prev_setup_preset",
@@ -14505,6 +15148,10 @@ def _hydrate_state_from_loadout(state: ProduceState, loadout_arg: str, data_dir:
         changed = True
     elif exact_idol(state.idol) != info:
         return False
+    rental_spec = raw.get("rental_support")
+    if isinstance(rental_spec, Mapping) and state.setup_rental_target is None:
+        state.setup_rental_target = dict(rental_spec)
+        changed = True
     if not state.terminal_version and not state.campaign_origin and state.campaign_sources:
         origin_id = state.campaign_sources[0]
         origin_path = runs_dir(data_dir) / f"{origin_id}.json"
@@ -17778,7 +18425,7 @@ async def produce_play(r: Run) -> str:
                     elif screen == "setup_wizard" and rec_action in ("next_idol", "prev_idol") and idol_tag:
                         cues = (*cues, f"idol:{idol_tag}")
                         coarse_label = f"{label_clean}@{idol_tag}"
-                    elif screen == "setup_wizard" and rec_action in ("scroll_support_picker", "scroll_memory_picker"):
+                    elif screen == "setup_wizard" and rec_action in ("scroll_support_picker", "scroll_memory_picker", "scroll_rental_picker"):
                         scroll_tag = str(rec.get("scroll") or "")
                         cues = (*cues, f"scroll:{scroll_tag}")
                         coarse_label = f"{label_clean}@{scroll_tag}"
@@ -17928,7 +18575,14 @@ async def produce_play(r: Run) -> str:
                         setup_file = _loadout_path(loadout_arg, data_dir, idol=state.idol)
                         if setup_file:
                             try:
-                                state.terminal_setup = json.loads(setup_file.read_text())
+                                loaded_setup = json.loads(setup_file.read_text())
+                                if isinstance(loaded_setup, dict) and state.setup_rental_verified:
+                                    loaded_setup["rental_support"] = (
+                                        dict(state.setup_rental_actual)
+                                        if isinstance(state.setup_rental_actual, Mapping)
+                                        else None
+                                    )
+                                state.terminal_setup = loaded_setup
                             except (OSError, ValueError):
                                 state.terminal_setup = None
                     if screen == "setup_modal" and rec.get("modal") == "休み確認" and _clean(el.text) == "休む":
