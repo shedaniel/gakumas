@@ -5784,3 +5784,143 @@ def test_w1_senburi_soda_pdrink_reveal_run20_step44():
     assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
     assert p._standalone_drink_reveal(v_danger) is None
 
+
+def test_run21_w6_class_card_receipt_with_icon_prefix_and_pitem_banner():
+    """Run #21 W6 step 340: confirmed `エキサイト+` card reveal under a fading `【高難易度】` / `授業終了時、` P-item banner."""
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _run21_w6_view(
+        *,
+        tile_text: str = "エキサイト",
+        upper_text: str = "エキサイト+",
+        lower_text: str = "田エキサイト+",
+        extra: tuple = (),
+        ts: float = 1798457405.8387744,
+    ):
+        return p.View(
+            [
+                _el("button", "授業", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基準 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", upper_text, (0.363, 0.6073, 0.2759, 0.0312), "secondary"),
+                _el("text", "レッスン中1回", (0.1148, 0.7667, 0.237, 0.0302)),
+                _el("text", "絶好調4ターン", (0.187, 0.7385, 0.2926, 0.0312)),
+                _el("text", lower_text, (0.3778, 0.6635, 0.2537, 0.0333)),
+                _el("text", "32/45", (0.4463, 0.05, 0.1537, 0.0292)),
+                _el("text", "290", (0.5093, 0.0823, 0.1056, 0.0312)),
+                _el("text", "【高難易度】", (0.237, 0.3396, 0.1241, 0.0208)),
+                _el("text", "授業終了時、", (0.2241, 0.3573, 0.1296, 0.0208)),
+                _el("text", "パラメータ+10", (0.1407, 0.7115, 0.2852, 0.0281)),
+                _el("text", "↓", (0.1463, 0.7448, 0.0333, 0.0177)),
+                _el("tile", tile_text, (0.3593, 0.4313, 0.2833, 0.1792), tile_class="card"),
+                _el("tile", "ミックススムージー", (0.1759, 0.9156, 0.0722, 0.0448), tile_class="drink"),
+                *extra,
+            ],
+            ts=ts,
+        )
+
+    prior_history = [
+        {
+            "week": 6,
+            "ts": 1798457159.445298,
+            "screen": "card_pick",
+            "offer_deck": ["ステップの基本+", "鳴り止まない拍手"],
+            "recommendation": {"action": "confirm_card", "pick": "エキサイト+"},
+            "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+        },
+        {
+            "week": 6,
+            "ts": 1798457161.2657652,
+            "screen": "popup_reward",
+            "recommendation": {
+                "action": "wait_reward_transition",
+                "cues": ["pitem_popup"],
+                "reason": "passive P-item trigger toast",
+            },
+            "planned_tap": None,
+        },
+    ]
+
+    guard = ProduceGuard()
+    v = _run21_w6_view()
+    info = p.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "popup_reward"
+    assert "class_card_receipt" in info.cues
+
+    st = p.ProduceState(
+        "run21-w6-class-card-receipt",
+        week=6,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        deck=["ステップの基本+", "鳴り止まない拍手", "エキサイト+"],
+        prior_history=list(prior_history),
+    )
+    rep = p.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "エキサイト+",
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "田エキサイト+"
+    assert rep["planned_tap"]["point"] == pytest.approx([0.50465, 0.68015], abs=1e-4)
+    assert st.deck.count("エキサイト+") == 1
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Fail-closed negatives:
+    # 1. No prior confirm_card history must never tap.
+    no_hist = p.ProduceState(
+        "run21-w6-no-hist",
+        week=6,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        deck=["ステップの基本+", "鳴り止まない拍手", "エキサイト+"],
+    )
+    assert p.scout_scene(v, no_hist, guard=guard)["planned_tap"] is None
+
+    # 2. Wrong deck count (card not yet added to deck) must never tap.
+    wrong_cnt = p.ProduceState(
+        "run21-w6-wrong-cnt",
+        week=6,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        deck=["ステップの基本+", "鳴り止まない拍手"],
+        prior_history=list(prior_history),
+    )
+    assert p.scout_scene(v, wrong_cnt, guard=guard)["planned_tap"] is None
+
+    # 3. Mismatched prior pick must never tap.
+    wrong_pick_hist = [
+        {**prior_history[0], "recommendation": {"action": "confirm_card", "pick": "深呼吸"}},
+    ]
+    wrong_pick = p.ProduceState(
+        "run21-w6-wrong-pick",
+        week=6,
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        deck=["ステップの基本+", "鳴り止まない拍手", "エキサイト+"],
+        prior_history=wrong_pick_hist,
+    )
+    assert p.scout_scene(v, wrong_pick, guard=guard)["planned_tap"] is None
+
+    # 4. Upgrade `+` mismatch on lower banner (`田エキサイト` vs `エキサイト+`) must never tap.
+    v_plus_mismatch = _run21_w6_view(lower_text="田エキサイト")
+    assert p.scout_scene(v_plus_mismatch, st, guard=guard)["planned_tap"] is None
+
+    # 5. Tile/title mismatch must never tap.
+    v_tile_mismatch = _run21_w6_view(tile_text="深呼吸")
+    assert p.scout_scene(v_tile_mismatch, st, guard=guard)["planned_tap"] is None
+
+    # 6. Action/picker button (`受け取る`) must not be treated as a `popup_reward` receipt;
+    #    blocked reward text (`確認`) on `class_card_receipt` must stay fail-closed with no tap.
+    v_picker = _run21_w6_view(extra=(_el("button", "受け取る", (0.30, 0.84, 0.40, 0.05), "secondary"),))
+    assert p.inspect_produce_screen(v_picker, guard=guard).kind != "popup_reward"
+    v_blocked = _run21_w6_view(extra=(_el("text", "確認", (0.30, 0.84, 0.40, 0.05)),))
+    assert p.inspect_produce_screen(v_blocked, guard=guard).kind == "popup_reward"
+    assert p.scout_scene(v_blocked, st, guard=guard)["planned_tap"] is None
+
+    # 7. Danger dialog must classify as danger and never tap.
+    v_danger = _run21_w6_view(extra=(_el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),))
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p.scout_scene(v_danger, st, guard=guard)["planned_tap"] is None
+

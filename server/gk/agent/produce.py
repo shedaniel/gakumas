@@ -10300,12 +10300,47 @@ def scout_scene(
             return result
         cue = info.cues[0] if info.cues else "popup"
         is_supply_gift = cue in _SUPPLY_GIFT_CUES
+        def _centered_class_card_pair(tile: El, *, require_tile_text: bool) -> tuple[str, El] | None:
+            tile_base = _clean(tile.text).removesuffix("+")
+            if require_tile_text and not tile_base:
+                return None
+            below = sorted(
+                (
+                    e for e in v.elements
+                    if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
+                    and e.centre[1] > tile.centre[1]
+                    and abs(e.centre[0] - tile.centre[0]) <= tile.box[2] / 2
+                ),
+                key=lambda e: e.centre[1],
+            )
+            matches: list[tuple[str, El]] = []
+            for i, upper in enumerate(below):
+                cand = resolve.rules_canonical("card", upper.text)
+                if cand is None or (tile_base and cand.removesuffix("+") != tile_base):
+                    continue
+                lowers = [
+                    lower for lower in below[i + 1:]
+                    if lower.centre[1] > upper.centre[1]
+                    and (
+                        resolve.rules_canonical("card", lower.text) == cand
+                        or _matches_banner_title(lower.text, cand)
+                    )
+                ]
+                if len(lowers) == 1:
+                    matches.append((cand, lowers[0]))
+            if len(matches) == 1:
+                return matches[0]
+            return None
+
         def _class_card_receipt_match() -> tuple[str | None, list[El], bool] | None:
             if _has_card_action_announcement(v):
                 return None
             if "class_card_receipt" in info.cues:
                 name = info.acquired_card
                 tiles = [e for e in v.all("tile") if e.tile_class == "card"]
+                if name is None and len(tiles) == 1 and not v.dialog and not _is_blocked_reward_view(v):
+                    if (pair := _centered_class_card_pair(tiles[0], require_tile_text=False)) is not None:
+                        return (pair[0], [pair[1]], True)
                 titles = [
                     e for e in v.elements
                     if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
@@ -10350,26 +10385,10 @@ def scout_scene(
                 )
             ):
                 tiles = [e for e in v.all("tile") if e.tile_class == "card"]
-                if len(tiles) != 1 or not tiles[0].text:
+                if len(tiles) != 1:
                     return None
-                tile = tiles[0]
-                tile_base = _clean(tile.text).removesuffix("+")
-                centered = sorted(
-                    (
-                        e for e in v.elements
-                        if (e.kind == "text" or (e.kind == "button" and e.state == "secondary"))
-                        and e.centre[1] > tile.centre[1]
-                        and abs(e.centre[0] - tile.centre[0]) <= tile.box[2] / 2
-                        and (cand := resolve.rules_canonical("card", e.text)) is not None
-                        and cand.removesuffix("+") == tile_base
-                    ),
-                    key=lambda e: e.centre[1],
-                )
-                if len(centered) == 2 and centered[0].centre[1] < centered[1].centre[1]:
-                    upper_name = resolve.rules_canonical("card", centered[0].text)
-                    lower_name = resolve.rules_canonical("card", centered[1].text)
-                    if upper_name and upper_name == lower_name:
-                        return (lower_name, [centered[1]], False)
+                if (pair := _centered_class_card_pair(tiles[0], require_tile_text=True)) is not None:
+                    return (pair[0], [pair[1]], False)
             return None
 
         if (class_match := _class_card_receipt_match()) is not None:
