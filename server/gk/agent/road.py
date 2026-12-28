@@ -3012,6 +3012,16 @@ def _find_popup_tab(v: View, label: str):
                key=lambda e: e.centre[1], default=None)
 
 
+def _item_tab_count(v: View) -> int | None:
+    """Extract N from an on-screen `Pアイテム(N)` tab badge when present and unambiguous."""
+    values = set()
+    for e in v.elements:
+        m = re.fullmatch(r"Pアイテム\((\d+)\)", norm(e.text))
+        if m:
+            values.add(int(m[1]))
+    return values.pop() if len(values) == 1 else None
+
+
 def _in_piles_grid_mode(v: View) -> bool:
     if icon := pile_scan.view_icon(v):
         return icon.text == "view-grid"
@@ -3139,7 +3149,9 @@ def _exact_zone_pile_read(report: dict) -> bool:
 
 
 async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None,
-                     lesson_resume=None, expected_deck: list[str] | None = None) -> dict:
+                     lesson_resume=None, expected_deck: list[str] | None = None,
+                     skip_items: bool = False,
+                     expected_item_count: int | None = None) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs.
 
     The P items are snapped to masterdata (gk.exam.resolve.snap_items): canonical names carrying the master
@@ -3217,7 +3229,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     # than 1 scroll per card at 6–8 notches. Give generous headroom so `to_end=True` reaches
     # the repeated footer (`stop="repeat"`, `complete=True`) instead of hitting `stop="limit"`.
     limit = min(72, max(12, int((tab_count or 24) * 1.5) + len(pile_scan.ZONES) + 4))
-    first_notches = 6 if is_adb else 8
+    first_notches = 6 if is_adb else 12
     pages: list[list[dict]] = []
     attempts = []
     for retry in (False, True):
@@ -3228,7 +3240,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
             for _ in range((down_notches + 59) // 60):
                 await _scroll_piles_top(r, at)
         pages = await read_popup_texts(
-            r, limit, at, notches=6 if is_adb or retry else 8, to_end=True,
+            r, limit, at, notches=6 if is_adb or retry else 12, to_end=True,
             scroll_wait=(0.85 if is_adb else 0.45) if retry else None,
         )
         piles = parse_piles(pages, names)
@@ -3247,34 +3259,50 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     piles, best = max(attempts, key=lambda pair: pile_scan.quality(pair[1]))
     piles["deck_read"] = dict(best, passes=[entry for _, entry in attempts],
                               zones={z: list(piles[z]) for z in pile_scan.ZONES})
-    v = await r.scene(timeout=10)
-    if tab := _find_popup_tab(v, "Pアイテム"):
-        at = pile_scan.scroll_anchor(v, (W, H))
-        await r.tap(tab, "the Pアイテム tab")
-        await nap(r, 0.65 if is_adb else 0.45)
-        raw_items = parse_items(
-            await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names)
-        snapped = resolve.snap_items(raw_items, plan=plan)
-        if snapped.low:
+    can_skip_items = False
+    if skip_items:
+        item_tab_n = _item_tab_count(v)
+        if item_tab_n is not None and (expected_item_count is None or item_tab_n != expected_item_count):
             if hasattr(r, "step"):
-                await r.step(f"read_piles: P items read with low confidence ({', '.join(snapped.low)}); "
-                             "reading the tab again", "warn")
-            await _scroll_piles_top(r, at)
-            again = resolve.snap_items(parse_items(
-                await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names),
-                plan=plan)
-            if len(again.low) < len(snapped.low) or (
-                    len(again.low) == len(snapped.low) and len(again.items) > len(snapped.items)):
-                snapped = again
-            if snapped.low and hasattr(r, "step"):
-                await r.step("read_piles: P items still low confidence, snapped anyway: " + "; ".join(snapped.low), "warn")
-        for note in snapped.notes:
-            log.info("P item read: %s", note)
-        piles["items"] = snapped.items
-        piles["item_ids"] = {k: v.get("id") for k, v in snapped.resolutions.items()}
-        piles["item_notes"] = list(snapped.notes)
-    else:
+                await r.step(
+                    f"read_piles: Pアイテム({item_tab_n}) badge != expected {expected_item_count}; "
+                    "scanning Pアイテム tab",
+                    "warn",
+                )
+        else:
+            can_skip_items = True
+    if can_skip_items:
         piles["items"] = {}
+        piles["items_skipped"] = True
+    else:
+        v = await r.scene(timeout=10)
+        if tab := _find_popup_tab(v, "Pアイテム"):
+            at = pile_scan.scroll_anchor(v, (W, H))
+            await r.tap(tab, "the Pアイテム tab")
+            await nap(r, 0.65 if is_adb else 0.45)
+            raw_items = parse_items(
+                await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names)
+            snapped = resolve.snap_items(raw_items, plan=plan)
+            if snapped.low:
+                if hasattr(r, "step"):
+                    await r.step(f"read_piles: P items read with low confidence ({', '.join(snapped.low)}); "
+                                 "reading the tab again", "warn")
+                await _scroll_piles_top(r, at)
+                again = resolve.snap_items(parse_items(
+                    await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names),
+                    plan=plan)
+                if len(again.low) < len(snapped.low) or (
+                        len(again.low) == len(snapped.low) and len(again.items) > len(snapped.items)):
+                    snapped = again
+                if snapped.low and hasattr(r, "step"):
+                    await r.step("read_piles: P items still low confidence, snapped anyway: " + "; ".join(snapped.low), "warn")
+            for note in snapped.notes:
+                log.info("P item read: %s", note)
+            piles["items"] = snapped.items
+            piles["item_ids"] = {k: v.get("id") for k, v in snapped.resolutions.items()}
+            piles["item_notes"] = list(snapped.notes)
+        else:
+            piles["items"] = {}
     for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went
         v = await r.scene(timeout=10)
         if not (b := v.find("閉じる", ("button",))):
@@ -4417,6 +4445,64 @@ SKIP_BACK = 2.0  # wait_ready: how long SKIP may take to come back after a norma
 SKIP_BACK_CHOICE = 0.8  # faster fallback when a choice-point card, pile drink, SKIP modal, or popup tap may open a modal
 SKIP_ANIMATION = 2.0  # the same after a full read that found nothing to answer
 HUD_PIXEL_STABLE_THRESHOLD = 1.5  # mean abs diff/255 matching _wait_hand_still's proven stillness threshold
+RESULT_FRAME_STABLE_THRESHOLD = 0.4  # mean abs diff/255 for post-battle result frame-gate stability
+
+
+def _frame_roi_diff(
+    prev: np.ndarray,
+    cur: np.ndarray,
+    roi: tuple[int, int, int, int] | None = None,
+) -> float | None:
+    """Mean absolute pixel diff between `prev` and `cur` (optionally cropped to `(x, y, w, h)`)."""
+    if not (isinstance(prev, np.ndarray) and isinstance(cur, np.ndarray)
+            and prev.ndim == 3 and prev.shape == cur.shape):
+        return None
+    if roi is not None:
+        x, y, w, h = roi
+        h_img, w_img = prev.shape[:2]
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > w_img or y + h > h_img:
+            return None
+        prev = prev[y:y + h, x:x + w]
+        cur = cur[y:y + h, x:x + w]
+    if prev.size == 0:
+        return None
+    return float(np.abs(prev.astype(np.int16) - cur.astype(np.int16)).mean())
+
+
+async def _wait_frame_stable(
+    r: Run,
+    *,
+    limit: float = 4.0,
+    poll: float = 0.2,
+    threshold: float = RESULT_FRAME_STABLE_THRESHOLD,
+    consecutive: int = 2,
+) -> bool:
+    """Poll cheap `r.frame()` until `consecutive` frame pairs have mean diff < `threshold`.
+
+    Falls through immediately (returns False) if `r.frame` is unavailable or returns non-ndarray frames.
+    """
+    if not hasattr(r, "frame") or limit <= 0:
+        return False
+    end = time.monotonic() + limit
+    prev = await r.frame()
+    if not (isinstance(prev, np.ndarray) and prev.ndim == 3):
+        return False
+    calm = 0
+    while time.monotonic() < end:
+        rem = end - time.monotonic()
+        await nap(r, min(poll, rem))
+        cur = await r.frame()
+        diff = _frame_roi_diff(prev, cur)
+        if diff is None:
+            return False
+        if diff < threshold:
+            calm += 1
+            if calm >= consecutive:
+                return True
+        else:
+            calm = 0
+        prev = cur
+    return False
 
 
 def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
@@ -5201,24 +5287,27 @@ async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
         await nap(r, min(0.08, rem))
 
 
-async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.35, poll: float = 0.06,
+async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.75, poll: float = 0.06,
                            *, initial: np.ndarray | None = None) -> None:
     """Wait briefly until the hand label strip stops sliding before paying for `read_hud` OCR."""
     end = time.monotonic() + limit
     first = initial if initial is not None else await r.frame()
+    if not (isinstance(first, np.ndarray) and first.ndim == 3):
+        return
     region = battle_targets.hand_and_skip(first).get("hand")
     if not region:
         return
     x, y, w, h = region
-    prev = first[y:y+h, x:x+w].astype(np.int16)
+    prev = first[y:y+h, x:x+w]
     still_since = time.monotonic()
     while time.monotonic() < end:
         rem = end - time.monotonic()
         await nap(r, min(poll, rem))
-        cur = (await _frame_part(r, region)).astype(np.int16)
-        if cur.shape != prev.shape:
+        cur = await _frame_part(r, region)
+        diff = _frame_roi_diff(prev, cur)
+        if diff is None:
             return
-        if float(np.abs(cur - prev).mean()) > HUD_PIXEL_STABLE_THRESHOLD:
+        if diff > HUD_PIXEL_STABLE_THRESHOLD:
             still_since = time.monotonic()
         elif time.monotonic() - still_since >= hold:
             return
@@ -5692,18 +5781,18 @@ def _hud_pixels_stable(r, hud: dict, next_frame: np.ndarray,
     req = ("hand", "skip", "turn", "hp", "meter" if hud.get("lesson_dial") else "score")
     if not all(k in rois for k in req):
         return False
-    h_img, w_img = prev_frame.shape[:2]
-    for x, y, w, h in rois.values():
-        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > w_img or y + h > h_img:
+    for roi in rois.values():
+        full_diff = _frame_roi_diff(prev_frame, next_frame, roi)
+        if full_diff is None:
             return False
-        prev_roi = prev_frame[y:y + h, x:x + w]
-        next_roi = next_frame[y:y + h, x:x + w]
-        abs_diff = np.abs(prev_roi.astype(np.int16) - next_roi.astype(np.int16))
-        full_diff = float(abs_diff.mean())
         if full_diff < threshold:
             continue
         if full_diff >= threshold * 4.0:
             return False
+        x, y, w, h = roi
+        prev_roi = prev_frame[y:y + h, x:x + w]
+        next_roi = next_frame[y:y + h, x:x + w]
+        abs_diff = np.abs(prev_roi.astype(np.int16) - next_roi.astype(np.int16))
         bright = (prev_roi.max(axis=2) >= 200) | (next_roi.max(axis=2) >= 200)
         if float(bright.mean()) < 0.05 or float(abs_diff[bright].mean()) >= threshold:
             return False
@@ -5762,14 +5851,17 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     skip_checked = False
     if prior is None and hasattr(r, "frame") and time.time() < end:
         f0 = await r.frame()
-        if isinstance(f0, np.ndarray) and f0.ndim == 3 and getattr(r, "_skip_local_trusted", None) is not False:
-            if not _skip_visible(r, f0):
-                if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
-                    await _wait_hand_still(r)
-                elif getattr(r, "_skip_local_trusted", None) is True:
-                    skip_missing = True
+        if isinstance(f0, np.ndarray) and f0.ndim == 3:
+            if getattr(r, "_skip_local_trusted", None) is not False:
+                if not _skip_visible(r, f0):
+                    if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
+                        await _wait_hand_still(r)
+                    elif getattr(r, "_skip_local_trusted", None) is True:
+                        skip_missing = True
+                    else:
+                        skip_checked = True
                 else:
-                    skip_checked = True
+                    await _wait_hand_still(r, initial=f0)
             else:
                 await _wait_hand_still(r, initial=f0)
     while time.time() < end:
@@ -5883,7 +5975,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                     loose = []
                 last, previous = sig, hud
                 ocr_elapsed = (hud.get("roi_ms", 0) + hud.get("scene_ms", 0)) / 1000.0
-                await nap(r, max(0.05, 0.18 - ocr_elapsed))
+                await nap(r, max(0.05, 0.15 - ocr_elapsed))
                 if (not prior_rejected and preview is None and hasattr(r, "frame")
                         and _hud_complete_for_pixel_confirm(r, hud)):
                     next_frame = await r.frame()
@@ -5928,7 +6020,15 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
         back = SKIP_BACK_CHOICE if tapped else SKIP_ANIMATION
         if tapped:
             await nap(r, 0.45)
+            if hasattr(r, "frame") and time.time() < end:
+                if getattr(r, "_skip_local_trusted", None) is not False:
+                    if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
+                        await _wait_hand_still(r)
+                else:
+                    await _wait_hand_still(r)
         elif battle_skip_button(v):
+            if hasattr(r, "frame") and time.time() < end:
+                await _wait_hand_still(r)
             continue  # SKIP is already on screen (or local detector missed it): read HUD now
         elif hasattr(r, "frame") and getattr(r, "_skip_local_trusted", None) is not False and time.time() < end:
             if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
@@ -6089,6 +6189,120 @@ def spec_gimmicks_map(battle_spec: dict | None) -> dict[int, str]:
                 picked[t] = (prio, txt)
         return {t: txt for t, (_, txt) in sorted(picked.items())}
     return {}
+
+
+def _is_fresh_turn1_hud(hud: dict | None, battle_spec: dict | None, *, is_resumed: bool) -> bool:
+    """True only when `hud` unambiguously confirms Turn 1 of `battle_spec` with zero score and no resume."""
+    if is_resumed or not isinstance(hud, dict) or not isinstance(battle_spec, dict):
+        return False
+    turns = battle_spec.get("turns")
+    if not isinstance(turns, int) or turns <= 0:
+        return False
+    if hud.get("turns_left") != turns:
+        return False
+    if hud.get("score") != 0:
+        return False
+    return True
+
+
+def _spec_verified_items(
+    battle_spec: dict | None,
+    *,
+    passed_items: list | dict | None = None,
+    data_dir: Path | None = None,
+    zukan_items: list[dict] | None = None,
+) -> dict[str, str] | None:
+    """Resolve complete P-items from `battle_spec` only when explicitly opted in (`items_verified is True`)
+    and every entry has verifiable text, else None."""
+    if not isinstance(battle_spec, dict) or battle_spec.get("items_verified") is not True:
+        return None
+    raw_items = battle_spec.get("items")
+    if not raw_items:
+        return None
+    candidates = list(_collect_item_candidates(raw_items))
+    if not candidates:
+        return None
+    for name, txt in _collect_item_candidates(passed_items):
+        if all(name_key(name) != name_key(existing) for existing, _ in candidates):
+            candidates.append((name, txt))
+    master_items = (data_dir / "master" / "items.json") if data_dir is not None else None
+    resolved: dict[str, str] = {}
+    for name, txt in candidates:
+        k = name_key(name)
+        if not k:
+            return None
+        full_text = txt or _lookup_item_text(name, master_items, zukan_items)
+        if not full_text:
+            return None
+        resolved[name] = full_text
+    return resolved or None
+
+
+def _fast_schedule_from_spec(
+    battle_spec: dict | None,
+    hud: dict | None,
+    *,
+    is_resumed: bool,
+) -> dict | None:
+    """Build a Turn-1 exam schedule from verified `battle_spec` when Turn-1 HUD agrees, else None.
+
+    Strictly fail-closed: requires fresh Turn-1 HUD (`turns_left == turns`, `score == 0`, not resumed),
+    explicit per-turn `turn_types` of length `turns`, all 3 sane `mults`, explicit `gimmicks`, unambiguous
+    exam kind (no `alternate_exam` with the same turn count), and exact Turn-1 `type` + `mult` agreement.
+    """
+    if not _is_fresh_turn1_hud(hud, battle_spec, is_resumed=is_resumed):
+        return None
+    assert isinstance(battle_spec, dict) and isinstance(hud, dict)
+    turns = int(battle_spec["turns"])
+    alternate = battle_spec.get("alternate_exam")
+    if isinstance(alternate, dict) and alternate.get("turns") == turns:
+        return None
+    raw_types = battle_spec.get("turn_types") or battle_spec.get("schedule_turns")
+    if not isinstance(raw_types, (list, tuple)) or len(raw_types) != turns:
+        return None
+    turn_types = [str(t).strip().lower() for t in raw_types]
+    if any(t not in ("vo", "da", "vi") for t in turn_types):
+        return None
+    spec_mults = battle_spec.get("mults")
+    if not isinstance(spec_mults, dict) or not all(k in spec_mults for k in ("vo", "da", "vi")):
+        return None
+    pct: dict[str, int] = {}
+    for k in ("vo", "da", "vi"):
+        try:
+            mv = float(spec_mults[k])
+        except (TypeError, ValueError):
+            return None
+        if not _sane_mult(mv):
+            return None
+        pct[k] = round(mv * 100)
+    if "gimmicks" not in battle_spec or not isinstance(battle_spec["gimmicks"], (dict, list, tuple)):
+        return None
+    hud_type = hud.get("type")
+    hud_mult = hud.get("mult")
+    if hud_type not in ("vo", "da", "vi") or hud_type != turn_types[0]:
+        return None
+    if not isinstance(hud_mult, int) or hud_mult <= 0:
+        return None
+    expected_pct = pct[hud_type]
+    if abs(hud_mult - expected_pct) > 2:
+        return None
+    for other in ("vo", "da", "vi"):
+        if other != hud_type and abs(hud_mult - pct[other]) < abs(hud_mult - expected_pct):
+            return None
+    pct[hud_type] = hud_mult
+    gimmicks = spec_gimmicks_map(battle_spec)
+    events = {t - 1: txt for t, txt in gimmicks.items() if 1 <= t <= turns}
+    later = {k: turn_types[k] for k in range(1, turns)}
+    pass_rank = int(battle_spec["rank_threshold"]) if battle_spec.get("rank_threshold") else None
+    return {
+        "current": 1,
+        "pct": pct,
+        "later": later,
+        "events": events,
+        "pass_rank": pass_rank,
+        "heading": "",
+        "source": "battle_spec",
+    }
 
 
 def confirm_exam_spec(spec: dict, idol: str, schedule: dict, remaining: int | None) -> bool:
@@ -7517,6 +7731,21 @@ async def play_battle(
     if (not is_lesson and battle_spec and getattr(r, "verified_exam", None)
             and getattr(r, "exam_resume_scope", None) and drinks is not None):
         cached, verified_drinks = verified_exam_opening(r, hud, battle_spec)
+    fresh_turn1_opening = _is_fresh_turn1_hud(
+        opening_hud,
+        battle_spec,
+        is_resumed=bool(getattr(r, "road_resumed", False) or resuming_exam or cached),
+    )
+    verified_spec_items = (
+        _spec_verified_items(
+            battle_spec,
+            passed_items=passed_items,
+            data_dir=r.service.cfg.data,
+            zukan_items=zukan.get("kinds", {}).get("item"),
+        )
+        if fresh_turn1_opening
+        else None
+    )
     if cached:
         opening = cached["deck_read"]
         piles = {**opening["zones"], "counts": opening["counts"], "deck_read": dict(opening)}
@@ -7528,6 +7757,15 @@ async def play_battle(
         options = {"plan": plan} if plan else {}
         if is_lesson and battle_spec and getattr(r,"lesson_trace_windows",None):
             options["lesson_resume"] = (hud, battle_spec)
+        if verified_spec_items is not None:
+            import inspect
+
+            sig = inspect.signature(read_piles)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if "skip_items" in sig.parameters or has_varkw:
+                options["skip_items"] = True
+            if "expected_item_count" in sig.parameters or has_varkw:
+                options["expected_item_count"] = len(verified_spec_items)
         piles = await read_piles(r, catalogue, item_names, **options)
         if cached := piles.pop("verified_lesson", None):
             await r.step("lesson resume: verified opening, strict draw replay and current grid agree")
@@ -7588,7 +7826,11 @@ async def play_battle(
                 copy_cfg.setdefault("custom_unresolved", []).append(n)
     for note in record_customs(r, custom_lines, deck):
         await r.step(f"memory catalogue: {note}")
-    items = piles.get("items", {})
+    if piles.get("items_skipped") and verified_spec_items:
+        items = dict(verified_spec_items)
+        await r.step(f"P items: skipped Pアイテム tab using {len(items)} verified battle_spec items")
+    else:
+        items = piles.get("items", {})
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
     for name, note in merge_spec_items(
@@ -7675,7 +7917,20 @@ async def play_battle(
             if not battle_spec or kind != battle_spec["kind"] or left != hud.get("turns_left"):
                 raise Failed("exam identity changed while reading inventory")
         else:
-            sched = await read_schedule(r, hud["turns_left"] or 18)
+            fast_sched = _fast_schedule_from_spec(
+                battle_spec,
+                hud,
+                is_resumed=bool(getattr(r, "road_resumed", False) or resuming_exam or cached),
+            )
+            if fast_sched is not None:
+                sched = fast_sched
+                battle_spec.pop("alternate_exam", None)
+                await r.step(
+                    f"schedule: skipped ターンスケジュール popup using verified Turn-1 battle_spec "
+                    f"({battle_spec.get('kind')}, {hud.get('type')} {hud.get('mult')}%, {hud.get('turns_left')}T)"
+                )
+            else:
+                sched = await read_schedule(r, hud["turns_left"] or 18)
         if battle_spec and confirm_exam_spec(battle_spec, r.args.get("idol") or "", sched, hud["turns_left"]):
             await r.step(f"schedule corrected exam to {battle_spec['kind']} before applying master events")
     now = sched["current"] or 1
@@ -8833,8 +9088,16 @@ async def settled_lesson_result(r: Run, timeout: float = 15.0) -> View:
     from gk.agent.actions import Failed
 
     if hasattr(r, "scene"):
+        end = time.monotonic() + timeout
+        await _wait_frame_stable(
+            r,
+            limit=min(4.0, max(0.0, timeout * 0.4)),
+            poll=0.2,
+            threshold=RESULT_FRAME_STABLE_THRESHOLD,
+            consecutive=2,
+        )
         try:
-            return await r.scene(lesson_over, "lesson result", timeout)
+            return await r.scene(lesson_over, "lesson result", max(1.0, end - time.monotonic()))
         except Failed:
             try:
                 return await r.scene(timeout=10)
@@ -8860,6 +9123,13 @@ async def settled_result(r: Run, timeout: float = 30.0) -> View:
     from gk.agent.actions import Failed
 
     end, last = time.time() + timeout, None
+    await _wait_frame_stable(
+        r,
+        limit=min(6.0, max(0.0, timeout * 0.3)),
+        poll=0.2,
+        threshold=RESULT_FRAME_STABLE_THRESHOLD,
+        consecutive=2,
+    )
     while (left := end - time.time()) > 0:
         try:
             v = await r.scene(lambda v: results_ranking(v) and (last is None or v.ts > last.ts),
@@ -8868,6 +9138,14 @@ async def settled_result(r: Run, timeout: float = 30.0) -> View:
             break
         if last is not None and pt_rows(v) == pt_rows(last):
             return v
+        if last is not None and pt_rows(v) != pt_rows(last):
+            await _wait_frame_stable(
+                r,
+                limit=min(2.0, max(0.0, end - time.time())),
+                poll=0.2,
+                threshold=RESULT_FRAME_STABLE_THRESHOLD,
+                consecutive=2,
+            )
         last = v
     if last is not None:
         await r.step("result ranking never read the same twice: taking the last read", "warn")
