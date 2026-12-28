@@ -17878,7 +17878,7 @@ async def produce_play(r: Run) -> str:
                     elif screen == "change_pick":
                         record_picker_tap(state, screen, rec, planned)
                         from gk.agent import card_change
-                        card_change.remember(state, v, rec)
+                        card_change.remember(state, v, rec, ts=action_ts)
             else:
                 if (
                     not dry_run

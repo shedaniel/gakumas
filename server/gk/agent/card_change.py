@@ -107,7 +107,7 @@ def _preview_matches_old(state, old: str, candidate: str) -> bool:
     )
 
 
-def remember(state, view, rec):
+def remember(state, view, rec, *, ts: float | None = None):
     """Only called after a guarded input. Never persist authority to submit a replacement."""
     name = rec.get("change")
     state.pending_change = None
@@ -116,7 +116,8 @@ def remember(state, view, rec):
         if state._deck_index(key) is None and key.endswith("+") and state._deck_index(key[:-1]) is not None:
             key = key[:-1]
         phase = "receipt" if rec.get("action") == "confirm_change" else "preview"
-        state.pending_change = (key, phase, view.ts, tuple(state.deck))
+        anchor_ts = float(view.ts) if ts is None else float(ts)
+        state.pending_change = (key, phase, anchor_ts, tuple(state.deck))
 
 
 def _source(state, view, phase):

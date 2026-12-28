@@ -734,3 +734,81 @@ def test_custom_change_fail_closed_for_multi_copy_and_upgrade_mismatch(monkeypat
     assert not card_change.confirmation(st_mismatch, v, confirm_rep)
     st_mismatch.pending_change = None
     assert card_change.reselect_for_resume(st_mismatch, v, confirm_rep) is None
+
+
+def test_w15_run21_long_simulation_anchors_pending_change_to_action_ts(monkeypatch):
+    """Run #21 W15 regression (`20261228-125118`, steps 1–5): Step 1 captures `v1` at `t0`,
+    runs a 62s `terminal.deck_actions` campaign simulation, then taps `演出計画` at `t0 + 62s`.
+    Anchoring `card_change.remember(..., ts=action_ts)` to `_post_tap_ts(v1.ts, tap_ts)` keeps
+    Step 2 (`t0 + 64.5s`) within the 60s preview window so Step 2 confirms `チェンジ`, while
+    stale pre-tap frames (`v2.ts <= action_ts`) and genuinely expired frames (`> 60s` after tap)
+    remain strictly fail-closed."""
+    custom_plan = {
+        "effects": [
+            {"kind": "value", "line": "絶好調4ターン", "to": "絶好調5ターン"},
+            {"kind": "add", "to": "元気+9", "after": "以降、アクティブスキルカード使用時、固定元気+2"},
+        ],
+        "source": "master",
+        "picks": ["絶好調+ Lv1 + 元気追加"],
+        "pick_counts": [0, 1, 1],
+    }
+    st = produce.ProduceState(
+        run_id="run21-w15-wave61i",
+        week=15,
+        plan="センス",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        campaign_origin="origin-run21",
+        deck=["演出計画+", "エキサイト+", "存在感+", "ステップの基本"],
+        custom_cards={"演出計画+": custom_plan},
+        custom_card_slots={"演出計画+": [6, 6]},
+        custom_receipts={"演出計画+": {"variant": custom_plan, "slot": [6, 6], "copies": 1}},
+    )
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("演出計画+", 17603.19, 966.12, 0.625, 636.73),
+            produce.produce_pick.PickEval("エキサイト+", 17217.56, 580.5, 0.5938, 527.7),
+        ],
+    )
+    guard = produce.ProduceGuard()
+
+    t0 = 1798462284.4
+    tap_ts = t0 + 61.74  # 62s campaign simulation before tap executes
+    v1 = _w15_run21_change_scene(ts=t0)
+    r1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v1, st, 1, guard))
+    assert r1["screen"] == "change_pick"
+    assert r1["recommendation"] == {"action": "select_change", "change": "演出計画+"}
+    assert r1["planned_tap"]["label"] == "演出計画"
+
+    action_ts = produce._post_tap_ts(v1.ts, tap_ts)
+    assert action_ts == tap_ts
+    produce.record_picker_tap(st, "change_pick", r1["recommendation"], r1["planned_tap"])
+    card_change.remember(st, v1, r1["recommendation"], ts=action_ts)
+    assert st.pending_change is not None
+    assert st.pending_change[2] == action_ts
+
+    # Negative fail-closed: pre-tap / same-ts frame (`v.ts <= action_ts`) is rejected.
+    v_stale = _w15_run21_change_scene(ts=action_ts)
+    rep_confirm = dict(
+        screen="change_pick",
+        recommendation=dict(action="confirm_change", change="演出計画+"),
+        planned_tap=dict(label="チェンジ", point=[0.50185, 0.90625]),
+        parsed=dict(selected_name="演出計画+"),
+    )
+    assert not card_change.confirmation(st, v_stale, rep_confirm)
+
+    # Negative fail-closed: genuinely expired frame (`> 60s` after tap) is rejected.
+    v_expired = _w15_run21_change_scene(ts=action_ts + 61.0)
+    assert not card_change.confirmation(st, v_expired, rep_confirm)
+
+    # Positive: Step 2 frame captured 2.5s after tap confirms orange `チェンジ`.
+    v2 = _w15_run21_change_scene(ts=action_ts + 2.52)
+    r2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v2, st, 2, guard))
+    assert r2["screen"] == "change_pick"
+    assert r2["recommendation"] == {"action": "confirm_change", "change": "演出計画+"}
+    assert r2["planned_tap"]["label"] == "チェンジ"
+    dec2 = guard.check_tap(v2, r2["planned_tap"]["label"], r2["planned_tap"]["reason"])
+    assert dec2["decision"] == "allow"
+    assert dec2["in_consult_shop"] is False
