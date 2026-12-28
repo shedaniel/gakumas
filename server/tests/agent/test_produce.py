@@ -21506,3 +21506,126 @@ def test_wave64d_resume_run24_paused_w7_week_schedule(monkeypatch):
     assert live_rep["planned_tap"]["label"] == "SELECT"
     assert live_rep["planned_tap"]["point"] == [0.2741, 0.7677]
     assert guard.check_tap(live_rep["planned_tap"]["label"], live_rep["planned_tap"]["point"], paused_v)["decision"] == "allow"
+
+
+def test_wave65b_overflow_toggle_settle_and_frame_gate(monkeypatch):
+    """Wave 65B: non-idempotent `select_overflow_drink` checkbox toggles use moderate settle + post-tap frame gate."""
+    assert (
+        produce._post_tap_settle_s(
+            "drink_pick",
+            {"action": "select_overflow_drink", "pick": "初星スペシャル青汁", "deselect": True},
+            {"label": "初星スペシャル青汁", "overflow_row": 1},
+        )
+        == produce.SETTLE_MODERATE_S
+    )
+    assert (
+        produce._post_tap_settle_s(
+            "drink_pick",
+            {"action": "select_drink_slot"},
+            {"label": "ドリンク1"},
+        )
+        == produce.SETTLE_FAST_S
+    )
+
+    assert produce._wants_post_tap_frame_gate("drink_pick", {"action": "select_overflow_drink"}) is True
+    assert produce._wants_post_tap_frame_gate("drink_pick", {"action": "select_overflow_drink"}, dry_run=True) is False
+    assert produce._wants_post_tap_frame_gate("drink_pick", {"action": "select_overflow_drink"}, drag_to=(0.5, 0.4)) is False
+    assert produce._wants_post_tap_frame_gate("drink_pick", {"action": "select_drink_slot"}) is False
+    assert produce._wants_post_tap_frame_gate("drink_pick", {"action": "confirm_overflow"}) is False
+    assert produce._wants_post_tap_frame_gate("event_choice", {"action": "advance"}) is True
+    assert produce._wants_post_tap_frame_gate("popup_reward", {"action": "dismiss_popup"}) is True
+    assert produce._wants_post_tap_frame_gate("popup_reward", {"action": "wait_reward_transition"}) is False
+
+    # Post-tap frame gate must not exit on a tiny tap-sparkle diff (< 0.5), and must exit once the row toggles (>= 0.5).
+    import numpy as np
+
+    base = np.full((960, 540, 3), 240, dtype=np.uint8)
+    sparkle = base.copy()
+    sparkle[545:565, 465:485] = 255  # tiny sparkle over checkbox: thumb diff << 0.5
+    toggled = base.copy()
+    toggled[515:600, 40:500] = 210  # row background + checkbox color change: thumb diff >= 0.5
+    assert actions._thumb_diff(actions._frame_thumb(base), actions._frame_thumb(sparkle)) < produce.FRAME_GATE_DIFF_THRESHOLD
+    assert actions._thumb_diff(actions._frame_thumb(base), actions._frame_thumb(toggled)) >= produce.FRAME_GATE_DIFF_THRESHOLD
+
+    polls = {"n": 0}
+    seq = [sparkle, sparkle, toggled]
+
+    class _FakeGateRun:
+        async def frame(self):
+            idx = min(polls["n"], len(seq) - 1)
+            polls["n"] += 1
+            return seq[idx]
+
+    async def _fast_nap(_r, _s):
+        return None
+
+    monkeypatch.setattr(produce, "nap", _fast_nap)
+    res = asyncio.run(
+        produce._wait_frame_change_or_settle(
+            _FakeGateRun(),
+            ref_thumb=actions._frame_thumb(base),
+            max_wait_s=produce.FRAME_GATE_POST_TAP_MAX_S,
+            post_tap=True,
+        )
+    )
+    assert res == "changed"
+    assert polls["n"] == 3
+
+
+def test_wave65b_overflow_remaining_select_fail_closed_and_resume_select():
+    """Wave 65B: fail closed when `remaining_select` disagrees with frame checkboxes; select new drink once fresh."""
+    # Synthesize a 960x540 frame with rows 2 & 3 checked (orange checkbox) and rows 0 & 1 unchecked (grey).
+    import numpy as np
+
+    frame = np.full((960, 540, 3), 245, dtype=np.uint8)
+    cx = int(round(0.8749 * 540))
+    for y_norm, is_orange in ((0.40625, False), (0.5797, False), (0.68125, True), (0.78435, True)):
+        cy = int(round(y_norm * 960))
+        color = (20, 120, 250) if is_orange else (180, 180, 180)  # BGR
+        frame[cy - 12 : cy + 12, cx - 12 : cx + 12] = color
+
+    def _overflow_view(remaining_text: str, confirm_state: str) -> View:
+        return _view(
+            _el("button", "Pドリンク所持上限", 0.037, 0.1344, 0.7667, 0.049, state="dim"),
+            _el("text", "Pドリンク所持数が上限に達しています。", 0.0685, 0.2104, 0.6056, 0.0229),
+            _el("text", "受け取ったドリンク", 0.0796, 0.3052, 0.3926, 0.0281),
+            _el("text", "山札か捨札にあるアイドル固有スキルカード1枚を手札に移動 消費体力減少3ターン", 0.2241, 0.3656, 0.5741, 0.08),
+            _el("text", "手持ちのドリンク", 0.0815, 0.4833, 0.3481, 0.0281),
+            _el("button", "ランダムな強化済みスキルカード （SSR）を、手札に生成", 0.0741, 0.5375, 0.8519, 0.0833, state="dim"),
+            _el("button", "好調3ターン", 0.0741, 0.6396, 0.8519, 0.0833, state="dim"),
+            _el("button", "手札をすべてレッスン中強化 体力回復3", 0.0741, 0.7417, 0.8519, 0.0833, state="dim"),
+            _el("button", "残す", 0.3259, 0.8771, 0.35, 0.0583, state=confirm_state),
+            _el("text", remaining_text, 0.4074, 0.9323, 0.1944, 0.025),
+            El("tile", (0.0833, 0.3729, 0.1185, 0.0667), "パワフル漢方ドリンク", tile_class="drink", ref={"kind": "drink", "id": 12}),
+            El("tile", (0.0833, 0.5469, 0.1185, 0.0656), "初星スペシャル青汁", tile_class="drink", ref={"kind": "drink", "id": 18}),
+            El("tile", (0.0852, 0.6479, 0.1185, 0.0667), "ビタミンドリンク", tile_class="drink", ref={"kind": "drink", "id": 2}),
+            El("tile", (0.0833, 0.751, 0.1185, 0.0667), "フレッシュビネガー", tile_class="drink", ref={"kind": "drink", "id": 10}),
+        )
+
+    # 1. Fail-closed: stale `あと0個選択` disagrees with 2 checked boxes on the frame, so frame does not overwrite.
+    v_stale = _overflow_view("あと0個選択", "primary")
+    dp_stale = produce.parse_drink_offers(v_stale)
+    produce._bind_overflow_rows(v_stale, dp_stale, frame=frame)
+    assert [r.selected for r in dp_stale.overflow_rows] == [False, True, True, True]
+
+    # 2. Fresh `あと1個選択` + dim `残す` agrees with 2 checked boxes -> selects `パワフル漢方ドリンク` (row 0).
+    v_fresh = _overflow_view("あと1個選択", "dim")
+    st = produce.ProduceState(
+        run_id="wave65b-overflow-fresh",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=12,
+        drinks=["初星スペシャル青汁", "ビタミンドリンク", "フレッシュビネガー"],
+        pending_drink_replace={
+            "pick": "パワフル漢方ドリンク",
+            "replaced": "初星スペシャル青汁",
+            "resulting_drinks": ["パワフル漢方ドリンク", "ビタミンドリンク", "フレッシュビネガー"],
+        },
+    )
+    rep = produce.scout_scene(v_fresh, st, deals=8, guard=produce.ProduceGuard(), training_frame=frame)
+    assert rep["screen"] == "drink_pick"
+    assert rep["recommendation"]["action"] == "select_overflow_drink"
+    assert rep["recommendation"]["pick"] == "パワフル漢方ドリンク"
+    assert rep["recommendation"]["deselect"] is False
+    assert rep["recommendation"]["remaining_select"] == 1
+    assert rep["planned_tap"]["overflow_row"] == 0

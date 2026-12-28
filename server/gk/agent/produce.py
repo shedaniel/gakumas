@@ -14775,6 +14775,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "confirm_card",
     "confirm_drink",
     "confirm_pitem",
+    "select_overflow_drink",
     "confirm_overflow",
     "confirm_skip_drink",
     "confirm_upgrade",
@@ -15244,6 +15245,24 @@ def _post_tap_settle_s(
     if any(tok in label for tok in _MODERATE_SETTLE_LABELS):
         return SETTLE_MODERATE_S
     return SETTLE_FAST_S
+
+
+def _wants_post_tap_frame_gate(
+    screen: str,
+    rec: Mapping[str, Any] | None = None,
+    *,
+    dry_run: bool = False,
+    drag_to: Any = None,
+) -> bool:
+    """Return True when a post-tap local frame-change gate should guard OCR re-reads."""
+    if dry_run or drag_to is not None:
+        return False
+    rec_action = str((rec if isinstance(rec, Mapping) else {}).get("action") or "")
+    return (
+        screen == "event_choice"
+        or (screen == "popup_reward" and rec_action == "dismiss_popup")
+        or (screen == "drink_pick" and rec_action == "select_overflow_drink")
+    )
 
 
 def _apply_post_tap_settle(r: Run, settle_s: float) -> None:
@@ -19217,15 +19236,11 @@ async def produce_play(r: Run) -> str:
                 el = _el_for_planned_tap(v, planned)
                 drag_to_raw = planned.get("drag_to")
                 drag_to = (float(drag_to_raw[0]), float(drag_to_raw[1])) if drag_to_raw else None
-                rec_for_gate = report.get("recommendation") or {}
-                rec_action_for_gate = str(rec_for_gate.get("action") or "")
-                wants_post_tap_frame_gate = (
-                    not dry_run
-                    and drag_to is None
-                    and (
-                        screen == "event_choice"
-                        or (screen == "popup_reward" and rec_action_for_gate == "dismiss_popup")
-                    )
+                wants_post_tap_frame_gate = _wants_post_tap_frame_gate(
+                    screen,
+                    report.get("recommendation"),
+                    dry_run=dry_run,
+                    drag_to=drag_to,
                 )
                 pre_tap_thumb = (
                     await _grab_frame_thumb(r)
