@@ -6125,3 +6125,263 @@ def test_w7_card_pick_drink_reveal_support_toast_icon_run21_smoothie(tmp_path):
     assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
     assert p.scout_scene(v_danger, st_neg, guard=guard)["planned_tap"] is None
 
+
+def test_run21_w17_consult_card_receipt_misclassified_as_event_choice(tmp_path):
+    """Wave 61K: W17 `相談` card acquisition receipt (`軌道修正+`, `button "} 軌道修正+"` +
+    effect text matching event delta regex) must promote from `event_choice` to `consult`
+    and acknowledge cleanly on both live and `resume_campaign` paths while failing closed
+    on real `event_choice` screens."""
+    guard = p.ProduceGuard()
+
+    def _run21_w17_receipt_view(
+        *,
+        ts: float = 1798464782.0656116,
+        include_consult_header: bool = True,
+        include_effects: bool = True,
+        extra: tuple[p.El, ...] = (),
+    ) -> p.View:
+        els: list[p.El] = []
+        if include_consult_header:
+            els.append(_el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"))
+        els.extend([
+            _el("button", "審查基準 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("icon", "110", (0.0852, 0.4198, 0.1, 0.0823)),
+            _el("button", "青汁", (0.7852, 0.5385, 0.0759, 0.0698), "dim"),
+            _el("button", "0", (0.0833, 0.6271, 0.1907, 0.026), "dim"),
+            _el("button", "} 軌道修正+", (0.1056, 0.6594, 0.7889, 0.0448), "secondary"),
+            _el("button", "終了", (0.7907, 0.8167, 0.2093, 0.0625), "secondary"),
+            _el("button", "国", (0.5852, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("button", "+", (0.7185, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("text", "45/45", (0.4556, 0.0417, 0.1407, 0.026)),
+            _el("text", "73", (0.5389, 0.0729, 0.0685, 0.0292)),
+            _el("text", "軌道修正+", (0.2833, 0.1375, 0.1907, 0.025)),
+            _el("text", "パラメータ+6", (0.3111, 0.1719, 0.2611, 0.0271)),
+            _el("text", "集中+3", (0.4093, 0.2021, 0.1296, 0.026)),
+            _el("text", "除外以外にあるトラブルカード", (0.313, 0.2292, 0.5778, 0.0271)),
+            _el("text", "カスタマイズ確認", (0.0759, 0.2667, 0.1944, 0.024)),
+            _el("text", "が2枚以上の場合、パラメータ+3", (0.2833, 0.2594, 0.5056, 0.024)),
+            _el("text", "レッスン中1回", (0.287, 0.2875, 0.2259, 0.024)),
+            _el("text", "SALE", (0.137, 0.4677, 0.0778, 0.0187)),
+            _el("text", "P", (0.0944, 0.4865, 0.0259, 0.0156)),
+            _el("text", "110", (0.8074, 0.4844, 0.063, 0.0198)),
+            _el("text", "SALE", (0.137, 0.6135, 0.0778, 0.0187)),
+            _el("text", "軌道修正+", (0.4204, 0.6177, 0.1611, 0.025)),
+            _el("text", "100", (0.1222, 0.6302, 0.0667, 0.0187)),
+            _el("text", "100", (0.7981, 0.6281, 0.0741, 0.0229)),
+            p.El("tile", (0.0667, 0.1385, 0.2037, 0.1146), "軌道修正", "", False, "card", None, {"kind": "card", "id": 48}),
+            p.El("tile", (0.7333, 0.5208, 0.1778, 0.099), "初星スペシャル青汁", "", False, "drink", None, {"kind": "drink", "id": 18}),
+            p.El("tile", (0.3481, 0.4229, 0.3056, 0.1927), "軌道修正", "", False, "card", None, {"kind": "card", "id": 48}),
+            p.El("tile", (0.0907, 0.5219, 0.1741, 0.0979), "初星黒酢", "", False, "drink", None, {"kind": "drink", "id": 21}),
+            p.El("tile", (0.7315, 0.376, 0.1815, 0.1), "ねぎらいコーヒー", "", False, "card", None, {"kind": "item", "id": 112}),
+            p.El("tile", (0.087, 0.376, 0.1815, 0.1), "輝くキ三へ", "", False, "card", None, {"kind": "card", "id": 238}),
+        ])
+        if include_effects:
+            els.extend([
+                _el("text", "パラメータ+6", (0.1444, 0.7135, 0.2574, 0.025)),
+                _el("text", "集中+3", (0.2426, 0.7396, 0.1315, 0.0292)),
+                _el("text", "除外以外にあるトラブルカードが", (0.1426, 0.7688, 0.6167, 0.0271)),
+                _el("text", "2枚以上の場合、パラメータ+3", (0.1148, 0.7969, 0.4778, 0.0271)),
+                _el("text", "レッスン中1回", (0.1148, 0.826, 0.2333, 0.0271)),
+            ])
+        els.extend(extra)
+        return p.View(els, ts=ts)
+
+    v1 = _run21_w17_receipt_view()
+    v2 = _run21_w17_receipt_view(ts=v1.ts + 1.0)
+    info = p.inspect_produce_screen(v1, guard=guard)
+    assert info.kind == "consult"
+    assert info.cues == ("相談", "card_receipt")
+    assert info.danger.in_consult_shop
+
+    confirm_ev = {
+        "ts": 1798464605.3972912,
+        "step": 115,
+        "screen": "consult",
+        "week": 17,
+        "stamina": 45,
+        "max_stamina": 45,
+        "p_points": 173,
+        "dry_run": False,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_card",
+                "target": "軌道修正+",
+                "slot": [4, 4],
+                "price": 100,
+            },
+            "options": [],
+        },
+        "planned_tap": {
+            "label": "交换",
+            "point": [0.69815, 0.90625],
+            "reason": "confirm 相談 P-point exchange (軌道修正+)",
+        },
+    }
+
+    # 1a. Live step-116 replay (post-confirm_exchange): acknowledges cleanly and guard allows.
+    st_live = p.ProduceState(
+        run_id="run21-w17-live",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=73,
+        deck=["ステップの基本+", "願いの力+", "軌道修正+"],
+        history=[deepcopy(confirm_ev)],
+    )
+    rep_live = p.scout_scene(v1, st_live, guard=guard)
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "軌道修正+",
+    }
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "} 軌道修正+"
+    assert rep_live["planned_tap"]["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert guard.check_tap(v1, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 1b. Live step-116 with active consult_pending_confirm (p_points already dropped 173 -> 73).
+    st_pending = deepcopy(st_live)
+    st_pending.p_points = 173
+    st_pending.consult_pending_confirm = {
+        "kind": "buy_card",
+        "item_kind": "buy_card",
+        "target": "軌道修正+",
+        "slot": [4, 4],
+        "price": 100,
+        "ts": v1.ts - 2.0,
+    }
+    rep_pending = p.scout_scene(v1, st_pending, guard=guard)
+    assert rep_pending["screen"] == "popup_reward"
+    assert rep_pending["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "軌道修正+",
+    }
+    assert rep_pending["planned_tap"]["label"] == "} 軌道修正+"
+
+    # 2. Self-contained `resume_campaign` replay (`dry_run="1"` and `dry_run="0"`).
+    syn_root = tmp_path / "run21_w17_consult_card_receipt"
+    syn_id = "20261228-132029-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=73,
+        stats={"vo": 1237, "da": 1476, "vi": 1892},
+        deck=["ステップの基本+", "願いの力+", "軌道修正+"],
+        drinks=["初星黒酢", "アイスコーヒ一", "ブーストエキス"],
+        items=["夢にあふれた大荷物"],
+        history=[
+            deepcopy(confirm_ev),
+            {
+                "ts": 1798464616.7386658,
+                "step": 119,
+                "screen": "event_choice",
+                "week": 17,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 73,
+                "dry_run": False,
+                "recommendation": {"action": "wait_event_effects", "reason": "Unverified event layout or scenario"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    p.save_run(syn_root, saved)
+
+    r_dry = FakeProduceRun(
+        [v1, v2],
+        args={"dry_run": "1", "scenario": "初", "difficulty": "legend", "resume_campaign": syn_id, "max_steps": "1"},
+        data_dir=syn_root,
+    )
+    assert asyncio.run(p.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+    assert r_dry.taps == []
+
+    r_live = FakeProduceRun(
+        [v1, v2],
+        args={"dry_run": "0", "scenario": "初", "difficulty": "legend", "resume_campaign": syn_id, "max_steps": "1"},
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r_live))
+    assert not out.startswith("stopped safely"), out
+    assert len(r_live.taps) == 1
+    assert r_live.taps[0][0] == "} 軌道修正+"
+    assert r_live.taps[0][2] == pytest.approx((0.50005, 0.6818), abs=1e-4)
+
+    # 3. Fail-closed negative tests:
+    #    a) Real `event_choice` screen must remain `event_choice` and never match `_consult_card_receipt_layout`.
+    v_real_event = p.View(
+        [
+            _el("button", "スキップ", (0.82, 0.03, 0.14, 0.04), "secondary"),
+            _el("button", "ボーカル+15", (0.10, 0.56, 0.80, 0.07), "secondary"),
+            _el("button", "ダンス+15", (0.10, 0.66, 0.80, 0.07), "secondary"),
+        ],
+        ts=v1.ts,
+    )
+    assert p.inspect_produce_screen(v_real_event, guard=guard).kind == "event_choice"
+    assert p._consult_card_receipt_layout(v_real_event) is None
+
+    #    b) Extra event choice button or event control on a `相談` screen must NOT promote to `consult`.
+    v_two_choices = _run21_w17_receipt_view(
+        extra=(_el("button", "体力回復+10", (0.1056, 0.54, 0.7889, 0.0448), "secondary"),)
+    )
+    assert p._consult_card_receipt_layout(v_two_choices) is None
+    assert p.inspect_produce_screen(v_two_choices, guard=guard).kind == "event_choice"
+
+    v_with_skip = _run21_w17_receipt_view(
+        extra=(_el("button", "早送り", (0.80, 0.03, 0.16, 0.04), "secondary"),)
+    )
+    assert p._consult_card_receipt_layout(v_with_skip) is None
+    assert p.inspect_produce_screen(v_with_skip, guard=guard).kind == "event_choice"
+
+    #    c) Missing `相談` header or missing card effect lines must fail closed.
+    v_no_header = _run21_w17_receipt_view(include_consult_header=False)
+    assert p._consult_card_receipt_layout(v_no_header) is None
+    assert p.inspect_produce_screen(v_no_header, guard=guard).kind == "event_choice"
+
+    v_no_effects = _run21_w17_receipt_view(include_effects=False)
+    assert p._consult_card_receipt_layout(v_no_effects) is None
+    assert p.inspect_produce_screen(v_no_effects, guard=guard).kind == "event_choice"
+
+    #    d) Active `交換する` button (non-dim) or dialog/danger must fail closed.
+    v_active_exchange = _run21_w17_receipt_view(
+        extra=(_el("button", "交換する", (0.32, 0.82, 0.36, 0.06), "primary"),)
+    )
+    assert p._consult_card_receipt_layout(v_active_exchange) is None
+
+    v_danger = _run21_w17_receipt_view(
+        extra=(_el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),)
+    )
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+    assert p._consult_card_receipt_layout(v_danger) is None
+
+    #    e) Without matching `confirm_exchange` history, `scout_scene` must NOT tap.
+    st_no_hist = p.ProduceState(
+        run_id="run21-w17-no-hist",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=17,
+        stamina=45,
+        max_stamina=45,
+        p_points=73,
+        deck=["ステップの基本+", "願いの力+", "軌道修正+"],
+    )
+    assert p._consult_purchase_receipt(v1, st_no_hist) is None
+    assert p.scout_scene(v1, st_no_hist, guard=guard)["planned_tap"] is None
+

@@ -1758,6 +1758,16 @@ def inspect_produce_screen(
                 kind = "unknown"
                 cues = ()
                 summary = "unknown"
+    if (
+        not danger.dangerous
+        and kind == "event_choice"
+        and v.dialog is None
+        and danger.in_consult_shop
+        and _consult_card_receipt_layout(v) is not None
+    ):
+        kind = "consult"
+        cues = ("相談", "card_receipt")
+        summary = "相談 (card receipt overlay)"
     if not danger.dangerous and kind != "lesson_or_exam":
         from gk.agent import battle_targets
 
@@ -7382,13 +7392,152 @@ def _consult_exit_button(v: View) -> El | None:
     )
 
 
+_CONSULT_RECEIPT_FORBIDDEN_WORDS = ("交換しますか", "決定", "キャンセル", "受け取", "捨てる")
+
+
+def _consult_card_receipt_layout(
+    v: View,
+    *,
+    cs: Any | None = None,
+    expected_name: str | None = None,
+) -> tuple[El, str] | None:
+    """Match a centered `相談` skill-card acquisition receipt overlay (fail-closed)."""
+    if v.dialog:
+        return None
+    if cs is None:
+        cs = parse_consult_screen(v)
+    if (
+        cs.is_tokubetsu_shido
+        or cs.is_exchange_confirm
+        or cs.is_exit_confirm
+        or cs.is_custom_picker
+        or cs.is_customize_confirm
+        or any(e is not None and e.state != "dim" for e in (cs.upgrade_el, cs.delete_el, cs.confirm_el))
+        or any(
+            any(word in _clean(e.text) for word in _CONSULT_RECEIPT_FORBIDDEN_WORDS)
+            for e in v.elements
+        )
+    ):
+        return None
+    if expected_name is None and not any(
+        e.kind in ("button", "text")
+        and e.box[0] <= 0.30
+        and e.box[1] <= 0.15
+        and "相談" in _clean(e.text)
+        for e in v.elements
+    ):
+        return None
+    card_db = rulelang.card_db()
+    if expected_name is not None:
+        if expected_name not in card_db:
+            return None
+        base_name = expected_name.removesuffix("+")
+        match_targets: tuple[str, ...] = (expected_name, base_name)
+    else:
+        match_targets = ()
+
+    def _matches_targets(text: str, targets: tuple[str, ...]) -> bool:
+        return (
+            resolve.rules_canonical("card", text) in targets
+            or any(_matches_banner_title(text, target) for target in targets)
+        )
+
+    reveal_tiles = [
+        t for t in v.all("tile")
+        if t.tile_class == "card"
+        and 0.30 <= t.centre[0] <= 0.70
+        and 0.35 <= t.centre[1] <= 0.65
+        and t.box[2] >= 0.22
+        and (
+            expected_name is None
+            or not _clean(t.text)
+            or _matches_targets(t.text, match_targets)
+        )
+    ]
+    if len(reveal_tiles) != 1:
+        return None
+    reveal_tile = reveal_tiles[0]
+
+    if expected_name is None:
+        tile_card = resolve.rules_canonical("card", _clean(reveal_tile.text))
+        if not tile_card:
+            return None
+        base_name = tile_card.removesuffix("+")
+        plus_name = f"{base_name}+"
+        match_targets = tuple(n for n in (plus_name, base_name) if n in card_db)
+        if not match_targets:
+            return None
+
+    banners = [
+        e for e in v.all("button")
+        if e.box[2] >= 0.45
+        and 0.55 <= e.centre[1] <= 0.75
+        and _matches_targets(e.text, match_targets)
+    ]
+    if not banners:
+        tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
+        banners = [
+            e for e in v.all("text")
+            if e.box[1] > tile_bottom + 0.015
+            and 0.62 <= e.centre[1] <= 0.75
+            and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
+            and _matches_targets(e.text, match_targets)
+        ]
+    if (
+        len(banners) != 1
+        or any(e != banners[0] and e.state == "primary" for e in v.all("button"))
+    ):
+        return None
+    banner = banners[0]
+
+    if expected_name is not None:
+        canonical_name = expected_name
+    else:
+        ev = parse_event_screen(v)
+        if (
+            ev.skip_el is not None
+            or ev.fast_forward_el is not None
+            or ev.advance_el is not None
+            or any(c != banner for c in ev.choices)
+        ):
+            return None
+        banner_clean = _clean(banner.text)
+        if plus_name in card_db and ("+" in banner_clean or "＋" in banner_clean):
+            canonical_name = plus_name
+        elif base_name in card_db:
+            canonical_name = base_name
+        else:
+            canonical_name = match_targets[0]
+
+    from gk.agent import supply
+
+    effect = card_db[canonical_name].get("source_text", [])
+    below = sorted(
+        (
+            e for e in v.elements
+            if e.kind in ("text", "button") and e is not banner
+            and (e.kind == "text" or e.state not in ("primary", "dim"))
+            and banner.box[1] + banner.box[3] <= e.centre[1] <= 0.90
+        ),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    readings = _effect_readings(below)
+    if (
+        effect
+        and sum(1 for line in effect if any(supply.effect_matches(text, line) for text in readings)) < min(len(effect), 2)
+        and not _card_reveal_effects_match(v, banner, canonical_name, require_below_banner=True)
+    ):
+        return None
+    return banner, canonical_name
+
+
 def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str, str] | None:
     """Acknowledge a confirmed 相談 drink or card reveal overlay over the shop."""
     if cs is None:
         cs = parse_consult_screen(v)
     exit_btn = _consult_exit_button(v)
     if (v.dialog or cs.is_exchange_confirm or cs.is_exit_confirm or cs.is_custom_picker or cs.is_customize_confirm
-            or any(any(word in _clean(e.text) for word in ("交換しますか", "決定", "キャンセル", "受け取", "捨てる"))
+            or any(any(word in _clean(e.text) for word in _CONSULT_RECEIPT_FORBIDDEN_WORDS)
                    for e in v.elements)):
         return None
     last = next((e for e in reversed([*state.prior_history, *state.history]) if e.get("planned_tap")), None)
@@ -7424,61 +7573,14 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
             return None
         return title, name, "buy_drink"
 
-    if any(e is not None and e.state != "dim" for e in (cs.upgrade_el, cs.delete_el, cs.confirm_el)):
-        return None
     name = resolve.rules_canonical("card", str(best.get("target") or ""))
     if not name or name not in state.deck:
         return None
-    base_name = name.removesuffix("+")
-    def _matches_card_name(text: str) -> bool:
-        return (
-            resolve.rules_canonical("card", text) in (name, base_name)
-            or _matches_banner_title(text, name)
-            or _matches_banner_title(text, base_name)
-        )
-    reveal_tiles = [
-        t for t in v.all("tile")
-        if t.tile_class == "card" and 0.30 <= t.centre[0] <= 0.70 and 0.35 <= t.centre[1] <= 0.65
-        and t.box[2] >= 0.22 and (not _clean(t.text) or _matches_card_name(t.text))
-    ]
-    if len(reveal_tiles) != 1:
+    matched = _consult_card_receipt_layout(v, cs=cs, expected_name=name)
+    if matched is None:
         return None
-    reveal_tile = reveal_tiles[0]
-    banners = [
-        e for e in v.all("button")
-        if e.box[2] >= 0.45 and 0.55 <= e.centre[1] <= 0.75
-        and _matches_card_name(e.text)
-    ]
-    if not banners:
-        tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
-        banners = [
-            e for e in v.all("text")
-            if e.box[1] > tile_bottom + 0.015 and 0.62 <= e.centre[1] <= 0.75
-            and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
-            and _matches_card_name(e.text)
-        ]
-    if (len(banners) != 1
-            or any(e != banners[0] and e.state == "primary" for e in v.all("button"))):
-        return None
-    banner = banners[0]
-    effect = rulelang.card_db()[name].get("source_text", [])
-    below = sorted(
-        (
-            e for e in v.elements
-            if e.kind in ("text", "button") and e is not banner
-            and (e.kind == "text" or e.state not in ("primary", "dim"))
-            and banner.box[1] + banner.box[3] <= e.centre[1] <= 0.90
-        ),
-        key=lambda e: (e.centre[1], e.centre[0]),
-    )
-    readings = _effect_readings(below)
-    if (
-        effect
-        and sum(1 for line in effect if any(supply.effect_matches(text, line) for text in readings)) < min(len(effect), 2)
-        and not _card_reveal_effects_match(v, banner, name, require_below_banner=True)
-    ):
-        return None
-    return banner, name, "buy_card"
+    banner, canonical_name = matched
+    return banner, canonical_name, "buy_card"
 
 
 def _consult_purchase_receipt_result(
@@ -9716,6 +9818,12 @@ def scout_scene(
 
         if (consult_res := _consult_purchase_receipt_result(v, st, result, cs)) is not None:
             return consult_res
+        if "card_receipt" in info.cues:
+            result["recommendation"] = {
+                "action": "wait_shop",
+                "reason": "unverified 相談 card receipt overlay",
+            }
+            return result
         last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), None)
         last_rec = (last.get("recommendation") or {}) if last is not None else {}
         last_best = (last_rec.get("best") or {}) if last is not None else {}
