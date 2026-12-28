@@ -19,24 +19,50 @@ LABELS = {"相談": "consult", "特別指導": "special_guidance", "休む": "re
 _W17_BASE_DEALS = 64
 _W17_ADAPTIVE_MAX_DEALS = 128
 _W17_ADAPTIVE_Z = 1.28
-_DEFAULT_PRE_EXAM_RECOVERY_PERMIL = 700
+_W17_ADAPTIVE_EVPI_EVAL = 20.0
 
 
-def _pre_exam_recovery_permil() -> int:
-    try:
-        settings = produce_master.load_hajime_legend()["scenario"]["settings"]
-        val = int(settings.get("before_audition_refresh_stamina_recovery_permil") or 0)
-        if val > 0:
-            return val
-    except Exception:
-        pass
-    return _DEFAULT_PRE_EXAM_RECOVERY_PERMIL
+def _active_supports_for_state(st: ProduceState) -> list[Any]:
+    setup = getattr(st, "terminal_setup", None)
+    if not isinstance(setup, dict) and getattr(st, "campaign_origin", None):
+        try:
+            from gk.agent import terminal
+
+            setup = terminal.setup_for(st)
+        except Exception:
+            setup = None
+    if not isinstance(setup, dict):
+        return []
+    supports = [s for s in (setup.get("supports") or ()) if s is not None]
+    rental = setup.get("rental_support")
+    if rental is not None:
+        supports.append(rental)
+    return supports
 
 
-def _is_noop_final_rest(stamina: int | None, max_stamina: int | None) -> bool:
-    if stamina is None or max_stamina is None or max_stamina <= 0:
+def is_noop_pre_exam_rest(
+    st: ProduceState,
+    *,
+    week: int | None = None,
+    stamina: int | None = None,
+    max_stamina: int | None = None,
+) -> bool:
+    """Schedule-driven check for whether resting is a no-op before the next exam."""
+    eff_week = st.week if week is None else week
+    eff_stamina = st.stamina if stamina is None else stamina
+    eff_max_stamina = st.max_stamina if max_stamina is None else max_stamina
+    if eff_week is None or eff_stamina is None or eff_max_stamina is None or eff_max_stamina <= 0:
         return False
-    return stamina + (max_stamina * _pre_exam_recovery_permil() // 1000) >= max_stamina
+    has_trigger = produce_master.has_rest_trigger(
+        supports=_active_supports_for_state(st),
+        items=getattr(st, "items", ()) or (),
+    )
+    return produce_master.is_noop_pre_exam_rest(
+        eff_week,
+        eff_stamina,
+        eff_max_stamina,
+        has_rest_trigger=has_trigger,
+    )
 
 
 def indexed_forecast(st, rest_available, deals):
@@ -48,7 +74,7 @@ def indexed_forecast(st, rest_available, deals):
     kinds = ["save", "consult", "special_guidance"]
     choices = [{"kind": "save"}, {"kind": "activity", "name": "consult"},
                {"kind": "activity", "name": "training"}]
-    if rest_available and not _is_noop_final_rest(st.stamina, st.max_stamina):
+    if rest_available and not is_noop_pre_exam_rest(st):
         recovery = produce_master.load_hajime_legend()["scenario"]["settings"]["refresh_stamina_recovery_permil"]
         if recovery <= 0:
             raise ValueError("unknown rest recovery")
@@ -60,6 +86,7 @@ def indexed_forecast(st, rest_available, deals):
         count,
         max_deals=_W17_ADAPTIVE_MAX_DEALS,
         z=_W17_ADAPTIVE_Z,
+        evpi_eval=_W17_ADAPTIVE_EVPI_EVAL,
     ):
         report = terminal.evaluate(st, choices, count)
     rows = report["ranked"]
@@ -177,7 +204,12 @@ def plan(v: View, st: ProduceState, ws: WeekStatus, report: dict[str, Any], deal
     active = {k: o for k, o in tiles.items() if o.el.state != "dim"}
     if not st.rests_left() or (ws.stamina is not None and ws.stamina == ws.max_stamina):
         active.pop("rest", None)
-    elif (VENUES & active.keys()) and _is_noop_final_rest(ws.stamina, ws.max_stamina):
+    elif (VENUES & active.keys()) and is_noop_pre_exam_rest(
+        st,
+        week=ws.week,
+        stamina=ws.stamina,
+        max_stamina=ws.max_stamina,
+    ):
         active.pop("rest", None)
     badges = []
     for e in v.elements:

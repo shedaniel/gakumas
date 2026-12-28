@@ -350,6 +350,23 @@ impl PyProduceMaster {
         Ok(Some(d.unbind()))
     }
 
+    #[pyo3(signature = (week, stamina, max_stamina, has_rest_trigger=false))]
+    fn is_noop_pre_exam_rest(
+        &self,
+        week: u32,
+        stamina: i32,
+        max_stamina: i32,
+        has_rest_trigger: bool,
+    ) -> bool {
+        gk_produce::sim::activity::is_noop_pre_exam_rest(
+            week,
+            stamina,
+            max_stamina,
+            &self.inner,
+            has_rest_trigger,
+        )
+    }
+
     #[pyo3(signature = (week=None, sp=false, family=None, tier=None))]
     fn lesson_spec<'py>(
         &self,

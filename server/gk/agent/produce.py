@@ -10194,6 +10194,17 @@ def scout_scene(
                 from gk.agent import terminal
                 options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
                            and (o.kind != "rest" or st.rests_left() > 0)]
+                if (
+                    any(o["kind"] == "rest" for o in options)
+                    and any(o["kind"] in ("consult", "special_guidance") for o in options)
+                    and final_visit.is_noop_pre_exam_rest(
+                        st,
+                        week=ws.week if ws.week is not None else st.week,
+                        stamina=ws.stamina if ws.stamina is not None else st.stamina,
+                        max_stamina=ws.max_stamina if ws.max_stamina is not None else st.max_stamina,
+                    )
+                ):
+                    options = [o for o in options if o["kind"] != "rest"]
                 try:
                     if len(options) == 1:
                         sole = options[0]

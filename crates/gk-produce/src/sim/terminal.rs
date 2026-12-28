@@ -13,6 +13,8 @@ const RACE_Z: f64 = 2.58;
 const RACE_POS_DELTA_PROTECT_SEEDS: usize = 24;
 const ADAPTIVE_DEFAULT_Z: f64 = 1.28;
 const ADAPTIVE_DEFAULT_EVPI_EVAL: f64 = 50.0;
+const W17_TRAINING_SOLVE_MIN_DEALS: usize = 24;
+const W17_TRAINING_SOLVE_SEED_DOMAIN: u64 = 0x5731_3754;
 
 fn is_zero(v: &usize) -> bool {
     *v == 0
@@ -476,6 +478,8 @@ impl Choice {
                         }
                         _ => return Err(invalid("unavailable lesson venue")),
                     }
+                } else if name == "rest" && s.stamina < s.max_stamina && s.rests_left() > 0 {
+                    s.execute_activity(week, activity::Venue::Rest, None)?;
                 } else {
                     let venue = activity::menu(s, steps, false)?
                         .into_iter()
@@ -1213,6 +1217,75 @@ fn cheap_control_value(
     value_model.predict_state(&s)
 }
 
+#[derive(Clone)]
+struct PreSolvedW17Training {
+    p_points: i32,
+    trained: BTreeMap<usize, (Vec<usize>, CardRule)>,
+    custom_count: usize,
+}
+
+impl PreSolvedW17Training {
+    fn apply(&self, s: &mut SimState<'_>) {
+        s.p_points = self.p_points;
+        s.trained = self.trained.clone();
+        s.custom_count = self.custom_count;
+    }
+}
+
+/// Pre-solve W17 `特別指導` (`Choice::Activity { name: "training" }`) ONCE before the outer
+/// seed loop whenever the training visit is fully deterministic (no active `CustomizeStart`
+/// or `Customize` map triggers), using a fixed seed and higher precision (`deals >= 24`).
+/// Reusing the resulting post-training state across all outer exam seeds eliminates 63×
+/// redundant inner solves and removes cross-seed customization policy noise.
+fn pre_solve_w17_training(
+    env: &ProduceSimEnv,
+    r: &Request,
+    base_obs: &SimState<'_>,
+    active_reps: &[usize],
+    shared: &Arc<memo::SharedCaches>,
+) -> Option<PreSolvedW17Training> {
+    if r.week + 1 != env.master.final_week()
+        || base_obs.legacy_mechanics
+        || base_obs.has_active_trigger(MapEvent::CustomizeStart)
+        || base_obs.has_active_trigger(MapEvent::Customize)
+    {
+        return None;
+    }
+    let has_guidance = env
+        .master
+        .week_schedule(r.week)
+        .is_some_and(|sc| sc.steps.iter().any(|x| x == "special_guidance"));
+    let final_exam_next = env
+        .master
+        .week_schedule(r.week + 1)
+        .is_some_and(|sc| sc.steps.iter().any(|x| x == "final_exam"));
+    let has_training_choice = active_reps
+        .iter()
+        .any(|&idx| matches!(&r.choices[idx], Choice::Activity { name } if name == "training"));
+    if !has_guidance || !final_exam_next || !has_training_choice {
+        return None;
+    }
+    let mut probe = base_obs.clone();
+    probe.seed = mix_seed(W17_TRAINING_SOLVE_SEED_DOMAIN, r.week as u64, 1);
+    probe.event_weeks.clear();
+    probe.begin_week(r.week);
+    probe.deals = probe.deals.max(W17_TRAINING_SOLVE_MIN_DEALS);
+    probe.inner_policy = InnerPolicy::Full;
+    probe.inner_workers = r
+        .workers
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+        .max(1);
+    let cache = Arc::new(memo::Memo::with_shared(shared.clone()));
+    memo::enter(cache, || {
+        probe.finish_training(r.week, HashSet::new());
+    });
+    Some(PreSolvedW17Training {
+        p_points: probe.p_points,
+        trained: probe.trained,
+        custom_count: probe.custom_count,
+    })
+}
+
 fn run_batch<'a>(
     r: &Request,
     worlds: &[(SimState<'a>, Option<&'a str>)],
@@ -1220,6 +1293,7 @@ fn run_batch<'a>(
     active_reps: &[usize],
     workers_limit: Option<usize>,
     shared: &Arc<memo::SharedCaches>,
+    pre_solved_training: Option<&PreSolvedW17Training>,
 ) -> Result<Vec<Vec<(i32, bool)>>, ProduceError> {
     use std::sync::{
         Mutex, OnceLock,
@@ -1260,7 +1334,17 @@ fn run_batch<'a>(
         };
         memo::enter(cache.clone(), || {
             let mut branch = s.clone();
-            r.apply_root(choice_idx, &mut branch)?;
+            if let (Some(pre), Choice::Activity { name }) =
+                (pre_solved_training, &r.choices[choice_idx])
+            {
+                if name == "training" {
+                    pre.apply(&mut branch);
+                } else {
+                    r.apply_root(choice_idx, &mut branch)?;
+                }
+            } else {
+                r.apply_root(choice_idx, &mut branch)?;
+            }
             let slot = cache.roots.slot(continuation_key(&branch));
             slot.get_or_init(|| finish_outcome(branch, r.config.effective_base_sp_rate(), *reward))
                 .clone()
@@ -1993,8 +2077,15 @@ fn evaluate_inner(
             let survivors = if let Some(coarse) = use_coarse {
                 // S1a (coarse): evaluate all unique choices on seeds 0..s1a_seeds.
                 let s1a_seeds = coarse.max_seeds;
-                let s1a_out =
-                    run_batch(&r, &s1_worlds, 0..s1a_seeds, &unique_reps, r.workers, &shared)?;
+                let s1a_out = run_batch(
+                    &r,
+                    &s1_worlds,
+                    0..s1a_seeds,
+                    &unique_reps,
+                    r.workers,
+                    &shared,
+                    None,
+                )?;
                 for (pos, &rep) in unique_reps.iter().enumerate() {
                     let mut grades = Vec::with_capacity(s1_seeds);
                     let mut passes = 0usize;
@@ -2022,6 +2113,7 @@ fn evaluate_inner(
                     &s1a_survivors,
                     r.workers,
                     &shared,
+                    None,
                 )?;
                 for (pos, &rep) in s1a_survivors.iter().enumerate() {
                     for &(grade, passed) in &s1b_out[pos] {
@@ -2031,8 +2123,15 @@ fn evaluate_inner(
                 }
                 select_stage1_survivors(&s1a_survivors, base_rep, &s1_grades, s1)
             } else {
-                let s1_out =
-                    run_batch(&r, &s1_worlds, 0..s1_seeds, &unique_reps, r.workers, &shared)?;
+                let s1_out = run_batch(
+                    &r,
+                    &s1_worlds,
+                    0..s1_seeds,
+                    &unique_reps,
+                    r.workers,
+                    &shared,
+                    None,
+                )?;
                 for (pos, &rep) in unique_reps.iter().enumerate() {
                     let mut grades = Vec::with_capacity(s1_seeds);
                     let mut passes = 0usize;
@@ -2076,6 +2175,7 @@ fn evaluate_inner(
             .max(1)
     });
     let worlds = build_worlds(env, &r, &s2_obs, total_seeds)?;
+    let pre_solved_training = pre_solve_w17_training(env, &r, &s2_obs, &stage2_reps, &shared);
 
     for &rep in &stage2_reps {
         rep_stage2[rep] = true;
@@ -2087,7 +2187,15 @@ fn evaluate_inner(
         r.effort == Effort::Lossless || stage2_reps.len() > SMALL_CHOICE_NO_ELIM_MAX;
     match plan.race {
         None => {
-            let batch_out = run_batch(&r, &worlds, 0..total_seeds, &stage2_reps, r.workers, &shared)?;
+            let batch_out = run_batch(
+                &r,
+                &worlds,
+                0..total_seeds,
+                &stage2_reps,
+                r.workers,
+                &shared,
+                pre_solved_training.as_ref(),
+            )?;
             for (pos, &rep) in stage2_reps.iter().enumerate() {
                 let mut grades = Vec::with_capacity(total_seeds);
                 let mut passes = 0usize;
@@ -2116,8 +2224,15 @@ fn evaluate_inner(
                 } else {
                     (batch_start + race.batch).min(total_seeds)
                 };
-                let batch_out =
-                    run_batch(&r, &worlds, batch_start..batch_end, &active, r.workers, &shared)?;
+                let batch_out = run_batch(
+                    &r,
+                    &worlds,
+                    batch_start..batch_end,
+                    &active,
+                    r.workers,
+                    &shared,
+                    pre_solved_training.as_ref(),
+                )?;
                 for (pos, &rep) in active.iter().enumerate() {
                     for &(grade, passed) in &batch_out[pos] {
                         rep_grades[rep].push(grade);
@@ -2190,8 +2305,15 @@ fn evaluate_inner(
                     .map(|k| seed_start.wrapping_add(k as u64))
                     .collect();
                 let extra_worlds = build_worlds_for_seeds(env, &r, &s2_obs, &new_seeds)?;
-                let extra_out =
-                    run_batch(&r, &extra_worlds, 0..add_count, &close, r.workers, &shared)?;
+                let extra_out = run_batch(
+                    &r,
+                    &extra_worlds,
+                    0..add_count,
+                    &close,
+                    r.workers,
+                    &shared,
+                    pre_solved_training.as_ref(),
+                )?;
                 for (pos, &rep) in close.iter().enumerate() {
                     for &(grade, passed) in &extra_out[pos] {
                         rep_grades[rep].push(grade);
@@ -3505,6 +3627,94 @@ mod tests {
                 assert_eq!(a.mean_grade.to_bits(), b.mean_grade.to_bits(), "{label}: mean_grade mismatch");
                 assert_eq!(a.delta_vs_base.to_bits(), b.delta_vs_base.to_bits(), "{label}: delta mismatch");
             }
+        }
+    }
+
+    #[test]
+    fn w17_deterministic_training_single_solve_matches_direct_and_respects_triggers() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let req: Request = serde_json::from_value(json!({
+            "config": {"exam_rollouts": 8, "lesson_rollouts": 4, "deals": 4},
+            "week": 17,
+            "stats": [1450, 920, 1520],
+            "stamina": 32,
+            "max_stamina": 38,
+            "p_points": 260,
+            "deck": [
+                "ステップの基本", "思考の基本", "視線の基本",
+                "エキサイト+", "エキサイト+", "無自覚チャーム+",
+                "情熱ターン+", "ハイタッチ+", "眠気"
+            ],
+            "drinks": ["初星水", "初星水"],
+            "items": [],
+            "custom_slots": {"3": [1, 0, 1]},
+            "midterm_score": 45000,
+            "midterm_rank": 1,
+            "seeds": [51, 52, 53, 54],
+            "workers": 2,
+            "effort": "balanced",
+            "choices": [
+                {"kind": "save"},
+                {"kind": "activity", "name": "training"},
+                {"kind": "activity", "name": "consult"}
+            ]
+        }))
+        .unwrap();
+
+        let obs = req.observed(&env, None).unwrap();
+        let shared = Arc::new(SharedCaches::default());
+        let pre1 = pre_solve_w17_training(&env, &req, &obs, &[0, 1, 2], &shared)
+            .expect("trigger-free W17 training should pre-solve once");
+        let pre2 = pre_solve_w17_training(&env, &req, &obs, &[0, 1, 2], &shared)
+            .expect("second pre-solve should also succeed");
+        assert_eq!(pre1.p_points, pre2.p_points);
+        assert_eq!(pre1.custom_count, pre2.custom_count);
+        assert_eq!(pre1.trained.len(), pre2.trained.len());
+        for (idx, (picks1, _)) in &pre1.trained {
+            assert_eq!(picks1, &pre2.trained[idx].0, "deterministic trained picks");
+        }
+
+        // Active CustomizeStart trigger disables single-solve shortcut (fail-closed).
+        let mut obs_trig = obs.clone();
+        obs_trig.item_triggers.push(
+            parse_map_item_text("test_cust_start", "特別指導開始時、ダンス上昇+10").unwrap(),
+        );
+        obs_trig.item_counts.push(0);
+        assert!(pre_solve_w17_training(&env, &req, &obs_trig, &[0, 1, 2], &shared).is_none());
+
+        // End-to-end evaluation with single-solve W17 training is deterministic across runs.
+        let r1 = evaluate(&env, serde_json::from_value(json!({
+            "config": {"exam_rollouts": 8, "lesson_rollouts": 4, "deals": 4},
+            "week": 17,
+            "stats": [1450, 920, 1520],
+            "stamina": 32,
+            "max_stamina": 38,
+            "p_points": 260,
+            "deck": [
+                "ステップの基本", "思考の基本", "視線の基本",
+                "エキサイト+", "エキサイト+", "無自覚チャーム+",
+                "情熱ターン+", "ハイタッチ+", "眠気"
+            ],
+            "drinks": ["初星水", "初星水"],
+            "items": [],
+            "custom_slots": {"3": [1, 0, 1]},
+            "midterm_score": 45000,
+            "midterm_rank": 1,
+            "seeds": [51, 52, 53, 54],
+            "workers": 2,
+            "effort": "balanced",
+            "choices": [
+                {"kind": "save"},
+                {"kind": "activity", "name": "training"},
+                {"kind": "activity", "name": "consult"}
+            ]
+        })).unwrap()).unwrap();
+        let r2 = evaluate(&env, req).unwrap();
+        assert_eq!(r1.best_index, r2.best_index);
+        for (a, b) in r1.ranked.iter().zip(&r2.ranked) {
+            assert_eq!(a.grades, b.grades);
         }
     }
 }

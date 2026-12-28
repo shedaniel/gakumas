@@ -176,6 +176,114 @@ def week_schedule(week: int, *, data: dict[str, Any] | None = None) -> dict[str,
     return rm.week_schedule(int(week))
 
 
+@lru_cache(maxsize=4)
+def _rest_trigger_support_keys(path: str, mtime: float) -> frozenset[str]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    rows = raw.get("supports", raw) if isinstance(raw, dict) else raw
+    if isinstance(rows, dict):
+        rows = rows.values()
+    keys: set[str] = set()
+    for sc in rows or ():
+        if not isinstance(sc, dict):
+            continue
+        has_rest = False
+        for sk in sc.get("skills") or ():
+            if not isinstance(sk, dict):
+                continue
+            trig = str(sk.get("trigger") or "")
+            if trig in ("start_refresh", "p_trigger-start_refresh") or any(
+                "休む選択" in str(lv.get("text") or "") for lv in (sk.get("levels") or ()) if isinstance(lv, dict)
+            ):
+                has_rest = True
+                break
+        if has_rest:
+            for field in ("id", "name"):
+                val = str(sc.get(field) or "").strip()
+                if val:
+                    keys.add(val)
+    return frozenset(keys)
+
+
+@lru_cache(maxsize=4)
+def _rest_trigger_item_keys(path: str, mtime: float) -> frozenset[str]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    keys: set[str] = set()
+    if isinstance(raw, dict):
+        for name, item in raw.items():
+            if not isinstance(item, dict):
+                continue
+            txt = "".join(str(x) for x in (item.get("source_text") or ()))
+            if "休む選択" in txt:
+                keys.add(str(name).strip())
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            txt = json.dumps(item, ensure_ascii=False)
+            if "休む選択" in txt or "start_refresh" in txt:
+                for field in ("id", "name"):
+                    val = str(item.get(field) or "").strip()
+                    if val:
+                        keys.add(val)
+    return frozenset(keys)
+
+
+def has_rest_trigger(
+    *,
+    supports: Any = (),
+    items: Any = (),
+    master_dir_path: str | Path | None = None,
+) -> bool:
+    """Return True if any equipped support card or held item has a `MapEvent::Rest` (`休む選択`) trigger."""
+    mdir = Path(master_dir_path) if master_dir_path is not None else master.master_dir()
+    if supports:
+        sup_path = mdir / "supports.json"
+        if sup_path.is_file():
+            sup_keys = _rest_trigger_support_keys(str(sup_path), sup_path.stat().st_mtime)
+            for entry in supports:
+                if entry is None:
+                    continue
+                if isinstance(entry, dict):
+                    candidates = (entry.get("id"), entry.get("name"))
+                else:
+                    candidates = (entry,)
+                if any(str(c).strip() in sup_keys for c in candidates if c):
+                    return True
+    if items:
+        from . import rulelang
+
+        for item_path in (rulelang.rules_dir() / "items.json", mdir / "items.json"):
+            if item_path.is_file():
+                item_keys = _rest_trigger_item_keys(str(item_path), item_path.stat().st_mtime)
+                if any(str(name).strip() in item_keys for name in items if name):
+                    return True
+    return False
+
+
+def is_noop_pre_exam_rest(
+    week: int,
+    stamina: int | None,
+    max_stamina: int | None,
+    *,
+    has_rest_trigger: bool = False,
+    data: dict[str, Any] | None = None,
+) -> bool:
+    """Schedule-driven check (single source of truth in Rust `gk-produce`) for no-op pre-exam rest."""
+    if stamina is None or max_stamina is None or int(max_stamina) <= 0 or int(week) < 0:
+        return False
+    rm = _rust_master(data)
+    if rm is None:
+        return False
+    return bool(
+        rm.is_noop_pre_exam_rest(
+            int(week),
+            int(stamina),
+            int(max_stamina),
+            bool(has_rest_trigger),
+        )
+    )
+
+
 def lesson_spec(
     week: int | None = None,
     *,

@@ -1485,19 +1485,7 @@ impl WeekKey {
 }
 
 pub(super) fn pre_exam_stamina(s: &SimState<'_>) -> i32 {
-    let pre_rec_permil = s
-        .env
-        .master
-        .scenario
-        .settings
-        .before_audition_refresh_stamina_recovery_permil;
-    let rec_ratio = if pre_rec_permil > 0 {
-        pre_rec_permil as f64 / 1000.0
-    } else {
-        0.70
-    };
-    let amt = ((s.max_stamina as f64) * rec_ratio).floor() as i32;
-    (s.stamina + amt).clamp(0, s.max_stamina)
+    activity::pre_exam_stamina_after(s.stamina, s.max_stamina, &s.env.master)
 }
 
 impl PartialEq for WeekKey {

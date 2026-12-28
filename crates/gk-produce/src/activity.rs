@@ -26,6 +26,70 @@ fn invalid(reason: &str) -> ProduceError {
     ProduceError::InvalidConfig(format!("activity menu: {reason}"))
 }
 
+/// Stamina after the automatic pre-exam recovery (`before_audition_refresh_stamina_recovery_permil`).
+pub fn pre_exam_stamina_after(stamina: i32, max_stamina: i32, master: &ProduceMaster) -> i32 {
+    if max_stamina <= 0 {
+        return 0;
+    }
+    let pre_rec_permil = master
+        .scenario
+        .settings
+        .before_audition_refresh_stamina_recovery_permil;
+    let permil = if pre_rec_permil > 0 {
+        pre_rec_permil
+    } else {
+        700
+    };
+    let amt = ((i64::from(max_stamina) * i64::from(permil)) / 1000) as i32;
+    stamina.saturating_add(amt).clamp(0, max_stamina)
+}
+
+/// Schedule-driven check for whether resting at `week` is a mathematical no-op before the next exam:
+/// 1. Walk `w = week + 1 ..= total_weeks` using `master.week_schedule(w)`:
+///    - Stop at the first exam week (`midterm_exam` or `final_exam`).
+///    - Return `false` if no exam week is found, or if any intervening week before that exam
+///      contains a stamina-costing step (anything other than `special_guidance`, `consult`, `allowance`).
+/// 2. Return `true` iff `!has_rest_trigger` AND
+///    `stamina + floor(max_stamina * before_audition_refresh_stamina_recovery_permil / 1000) >= max_stamina`.
+pub fn is_noop_pre_exam_rest(
+    week: u32,
+    stamina: i32,
+    max_stamina: i32,
+    master: &ProduceMaster,
+    has_rest_trigger: bool,
+) -> bool {
+    if has_rest_trigger || max_stamina <= 0 {
+        return false;
+    }
+    let total_weeks = master.total_weeks();
+    let mut found_exam = false;
+    for w in (week + 1)..=total_weeks {
+        let Some(entry) = master.week_schedule(w) else {
+            return false;
+        };
+        if entry
+            .steps
+            .iter()
+            .any(|s| s == "midterm_exam" || s == "final_exam")
+        {
+            found_exam = true;
+            break;
+        }
+        if entry.steps.is_empty()
+            || !entry
+                .steps
+                .iter()
+                .all(|s| matches!(s.as_str(), "special_guidance" | "consult" | "allowance"))
+        {
+            return false;
+        }
+    }
+    if !found_exam {
+        return false;
+    }
+    pre_exam_stamina_after(stamina, max_stamina, master) >= max_stamina
+}
+
 /// Only ordinary activity weeks enter here. A class, exam, lesson or special
 /// guidance week has a different dispatcher and cannot inherit these actions.
 pub(super) fn menu(
@@ -51,8 +115,22 @@ pub(super) fn menu(
     }
     // POLICY[WEEK-10] Older simulations forced 相談 on consult-only weeks.
     // The W8 receipt includes 休む. Retain the same HP and remaining-use
-    // eligibility checks as on ordinary multi-venue weeks.
-    if !(legacy && venues == [Venue::Consult]) && s.stamina < s.max_stamina && s.rests_left() > 0 {
+    // eligibility checks as on ordinary multi-venue weeks, but prune rest when
+    // pre-exam recovery already fills stamina and no Rest trigger can fire.
+    let noop_pre_exam_rest = !legacy
+        && venues.iter().any(|v| matches!(v, Venue::Consult))
+        && is_noop_pre_exam_rest(
+            s.week,
+            s.stamina,
+            s.max_stamina,
+            &s.env.master,
+            s.has_active_trigger(MapEvent::Rest),
+        );
+    if !(legacy && venues == [Venue::Consult])
+        && !noop_pre_exam_rest
+        && s.stamina < s.max_stamina
+        && s.rests_left() > 0
+    {
         venues.push(Venue::Rest);
     }
     Ok(venues)
@@ -435,7 +513,9 @@ mod tests {
             return;
         };
         let mut s = initial_state(&env, &ProduceSimConfig::default(), None, 11).unwrap();
-        s.stamina = s.max_stamina - 1;
+        // Low stamina: W8 rest is NOT a no-op before W10 midterm.
+        s.stamina = 3;
+        s.max_stamina = 45;
         for (week, expected) in [
             (3, vec![Outing, Allowance, Rest]),
             (5, vec![Outing, Consult, Allowance, Rest]),
@@ -450,6 +530,14 @@ mod tests {
             assert!(!menu(&s, steps, false).unwrap().contains(&Rest));
             s.rests_used = 0;
         }
+        // High stamina at W8 (14/45 -> 14 + 31 == 45): pre-exam recovery fills HP, so no-op Rest is pruned.
+        s.week = 8;
+        s.stamina = 14;
+        let w8_steps = &env.master.week_schedule(8).unwrap().steps;
+        assert_eq!(menu(&s, w8_steps, false).unwrap(), vec![Consult]);
+        // At W8 with 13/45 (13 + 31 == 44 < 45): Rest remains available.
+        s.stamina = 13;
+        assert_eq!(menu(&s, w8_steps, false).unwrap(), vec![Consult, Rest]);
         s.stamina = s.max_stamina;
         assert_eq!(menu(&s, &["consult".into()], false).unwrap(), [Consult]);
         for week in [1, 2, 4, 6, 9, 10, 15, 17, 18] {
@@ -461,6 +549,45 @@ mod tests {
         let stale = &env.master.week_schedule(5).unwrap().steps;
         assert!(s.execute_choice_week(8, stale, None).is_err());
         assert!(s.execute_choice_week(5, stale, None).is_err());
+    }
+
+    #[test]
+    fn noop_pre_exam_rest_schedule_and_triggers() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let m = &env.master;
+        // W08 (before W09 special_guidance -> W10 midterm_exam): 14/45 fills (14+31=45), 13/45 does not.
+        assert!(is_noop_pre_exam_rest(8, 14, 45, m, false));
+        assert!(is_noop_pre_exam_rest(8, 37, 45, m, false));
+        assert!(!is_noop_pre_exam_rest(8, 13, 45, m, false));
+        // Active MapEvent::Rest trigger must NEVER be pruned.
+        assert!(!is_noop_pre_exam_rest(8, 37, 45, m, true));
+        // W17 (before W18 final_exam): exact parity with W08.
+        assert!(is_noop_pre_exam_rest(17, 14, 45, m, false));
+        assert!(!is_noop_pre_exam_rest(17, 13, 45, m, false));
+        assert!(!is_noop_pre_exam_rest(17, 37, 45, m, true));
+        // Intervening stamina-costing weeks (W05 has W06 school + W07 lesson; W13 has W14/W16 lessons + W15 school) -> false.
+        assert!(!is_noop_pre_exam_rest(5, 44, 45, m, false));
+        assert!(!is_noop_pre_exam_rest(11, 44, 45, m, false));
+        assert!(!is_noop_pre_exam_rest(13, 44, 45, m, false));
+        // Final week itself (no subsequent exam) and invalid max_stamina -> false.
+        assert!(!is_noop_pre_exam_rest(18, 44, 45, m, false));
+        assert!(!is_noop_pre_exam_rest(8, 14, 0, m, false));
+
+        // Verify activity::menu keeps Rest at W8 when a Rest trigger is active.
+        let mut s = initial_state(&env, &ProduceSimConfig::default(), None, 11).unwrap();
+        s.week = 8;
+        s.stamina = 37;
+        s.max_stamina = 45;
+        let w8_steps = &m.week_schedule(8).unwrap().steps;
+        assert_eq!(menu(&s, w8_steps, false).unwrap(), vec![Consult]);
+        s.item_triggers.push(
+            parse_map_item_text("test_rest", "休む選択時、ボーカル上昇+10").unwrap(),
+        );
+        s.item_counts.push(0);
+        assert!(s.has_active_trigger(MapEvent::Rest));
+        assert_eq!(menu(&s, w8_steps, false).unwrap(), vec![Consult, Rest]);
     }
 
     #[test]

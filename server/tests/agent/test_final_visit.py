@@ -138,7 +138,7 @@ def test_terminal_visit_compares_each_venue_with_exit_and_full_rest(monkeypatch)
     monkeypatch.setattr(terminal, "evaluate", compare)
     assert final_visit.forecast(st, True, 32)["winner"] == "special_guidance"
     assert seen_counts[-1] == 64
-    assert seen_adaptive[-1] == (128, 1.28, 50.0)
+    assert seen_adaptive[-1] == (128, 1.28, 20.0)
     assert seen_efforts[-1] == "balanced"
     assert terminal._adaptive_spec.get() is None
     assert terminal._effort_floor.get() is None
@@ -216,6 +216,65 @@ def test_final_visit_omits_noop_rest_when_pre_exam_recovery_fills_stamina(monkey
     report_sole = produce.scout_scene(schedule(dim_shop, TRAIN, REST, hp="37/45"), st_sole)
     assert report_sole["planned_tap"]["label"] == TRAIN.text
     assert report_sole["recommendation"]["kind"] == "special_guidance"
+
+
+def test_w08_noop_rest_hits_sole_legal_option_and_respects_rest_triggers(monkeypatch):
+    import json
+    from gk.agent import terminal
+    from gk.exam import master as gk_master
+
+    # W08 (中間まで 2週): consult + rest at 14/45 HP -> rest is a no-op -> sole_legal_option (consult).
+    monkeypatch.setattr(terminal, "activity", lambda *_: pytest.fail("W08 no-op rest should not run MC"))
+    st_w8 = state()
+    st_w8.terminal_version = 1
+    st_w8.week = 8
+    w8_frame = schedule(SHOP, REST, week="中間まで 2週", hp="14/45")
+    rep = produce.scout_scene(w8_frame, st_w8)
+    assert rep["recommendation"]["kind"] == "consult"
+    assert rep["parsed"]["terminal"]["skipped"] is True
+    assert rep["parsed"]["terminal"]["reason"] == "sole_legal_option"
+
+    # W08 at 13/45 HP (13 + 31 == 44 < 45): rest is NOT a no-op -> both options reach terminal.activity.
+    seen_opts = []
+
+    def fake_activity(st_arg, opts, deals):
+        seen_opts.append([o["kind"] for o in opts])
+        from gk.exam import produce_pick
+        sole = opts[0]
+        sc = produce_pick.WeekActionScore(sole, sole["kind"], None, False, 1.0, "mc")
+        return produce_pick.WeekRecommendation(sole, sole["kind"], None, 1.0, "mc", (sc,)), {"best_index": 0}
+
+    monkeypatch.setattr(terminal, "activity", fake_activity)
+    st_low = state()
+    st_low.terminal_version = 1
+    st_low.week = 8
+    produce.scout_scene(schedule(SHOP, REST, week="中間まで 2週", hp="13/45"), st_low)
+    assert seen_opts[-1] == ["consult", "rest"]
+
+    # Active start_refresh support trigger prevents pruning at W08 even at 37/45 HP.
+    sup_path = gk_master.master_dir() / "supports.json"
+    if sup_path.is_file():
+        raw = json.loads(sup_path.read_text(encoding="utf-8"))
+        rows = raw.get("supports", raw) if isinstance(raw, dict) else raw
+        rest_sup = next(
+            (
+                sc for sc in rows
+                if isinstance(sc, dict)
+                and any(
+                    str(sk.get("trigger") or "") in ("start_refresh", "p_trigger-start_refresh")
+                    for sk in (sc.get("skills") or ())
+                    if isinstance(sk, dict)
+                )
+            ),
+            None,
+        )
+        if rest_sup is not None:
+            st_trig = state()
+            st_trig.terminal_version = 1
+            st_trig.week = 8
+            st_trig.terminal_setup = {"supports": [{"id": rest_sup["id"], "name": rest_sup["name"]}]}
+            produce.scout_scene(schedule(SHOP, REST, week="中間まで 2週", hp="37/45"), st_trig)
+            assert seen_opts[-1] == ["consult", "rest"]
 
 
 def test_w17_dance_confirmation_needs_the_actual_number():
