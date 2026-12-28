@@ -2732,7 +2732,7 @@ def test_in_produce_heal_transition_waits_while_non_hud_unknown_stops(tmp_path: 
     sleeps.clear()
     r_stuck_hud = FakeProduceRun(
         [heal_frames[0]],
-        args={"dry_run": "0", "max_steps": "30"},
+        args={"dry_run": "0", "max_steps": str(produce.IN_PRODUCE_TRANSITION_MAX_RETRIES + 6)},
         data_dir=tmp_path / "stuck_hud",
     )
     summary_stuck_hud = asyncio.run(produce.produce_play(r_stuck_hud))
@@ -2964,7 +2964,7 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     assert produce._is_produce_hud_transition(static_with_dialog) is True
     r_dlg = FakeProduceRun(
         [static_with_dialog],
-        args={"dry_run": "0", "max_steps": "30"},
+        args={"dry_run": "0", "max_steps": str(produce.IN_PRODUCE_TRANSITION_MAX_RETRIES + 6)},
         data_dir=tmp_path / "static_hud_dialog",
     )
     summary_dlg = asyncio.run(produce.produce_play(r_dlg))
@@ -2975,7 +2975,7 @@ def test_static_in_produce_hud_tap_to_advance_and_loop_breaker(tmp_path: Path, m
     sleeps.clear()
     r_stuck = FakeProduceRun(
         [static_banner],
-        args={"dry_run": "0", "max_steps": "30"},
+        args={"dry_run": "0", "max_steps": str(produce.IN_PRODUCE_TRANSITION_MAX_RETRIES + 6)},
         data_dir=tmp_path / "static_hud_stuck",
     )
     summary_stuck = asyncio.run(produce.produce_play(r_stuck))
@@ -6442,7 +6442,11 @@ def test_animation_skip_tap_policy_guard_and_blocked_frames(tmp_path: Path, monk
     control = _el("button", "演出スキップ", .21, .34, .23, .09, state="secondary")
     visible = _view(*safe_hud.elements, control)
     assert produce._animation_control(visible, danger=guard.classify(visible), post_produce=False) is control
-    r_cap = FakeProduceRun([safe_hud], args={"dry_run": "0", "max_steps": "30"}, data_dir=tmp_path / "cap")
+    r_cap = FakeProduceRun(
+        [safe_hud],
+        args={"dry_run": "0", "max_steps": str(produce.IN_PRODUCE_TRANSITION_MAX_RETRIES + 6)},
+        data_dir=tmp_path / "cap",
+    )
     summary = asyncio.run(produce.produce_play(r_cap))
     assert summary == f"stopped safely on unknown screen after {produce.IN_PRODUCE_TRANSITION_MAX_RETRIES} step(s)"
     assert not r_cap.taps
@@ -6458,8 +6462,12 @@ def test_action_aware_settle_durations_and_loading_budgets():
     assert produce._post_tap_settle_s("event_choice", {"action": "skip"}, {"label": "スキップ"}) == produce.SETTLE_DIALOGUE_S
     assert produce._post_tap_settle_s("event_choice", {"action": "fast_forward"}, {"label": "早送り"}) == produce.SETTLE_DIALOGUE_S
 
-    # Fast lightweight taps (dismiss_popup, advance_result, 1st-tap previews, setup_step)
+    # Fast lightweight taps (dismiss_popup including 獲得Pポイント / card-change receipts, advance_result, 1st-tap previews, setup_step)
     assert produce._post_tap_settle_s("popup_reward", {"action": "dismiss_popup"}, {"label": "次へ"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("popup_reward", {"action": "dismiss_popup", "cues": ["獲得Pポイント"]}, {"label": "獲得Pポイント"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("popup_reward", {"action": "dismiss_popup", "cues": ["にチェンジ"]}, {"label": "チェンジ完了"}) == produce.SETTLE_FAST_S
+    assert produce._post_tap_settle_s("popup_reward", {"action": "dismiss_popup", "cues": ["活動支給"]}, {"label": "支給ボックス"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("popup_reward", {"action": "dismiss_popup", "cues": ["差し入れ"]}, {"label": "差し入れ"}) == produce.SETTLE_MODERATE_S
     assert produce._post_tap_settle_s("result", {"action": "advance_result"}, {"label": "TAPで次へ"}) == produce.SETTLE_FAST_S
     assert produce._post_tap_settle_s("event_choice", {"action": "choose"}, {"label": "休む", "reason": "preview event choice (1st tap)"}) == produce.SETTLE_FAST_S
     assert produce._post_tap_settle_s("week_schedule", {"kind": "lesson"}, {"label": "Vo.レッスン", "reason": "best lesson"}) == produce.SETTLE_FAST_S
@@ -6485,10 +6493,20 @@ def test_action_aware_settle_durations_and_loading_budgets():
     produce._apply_post_tap_settle(fake_run_mod, produce.SETTLE_MODERATE_S)
     assert fake_run_mod.tapped_at + actions.SETTLE_AFTER_TAP == pytest.approx(100.0 + produce.SETTLE_MODERATE_S)
 
-    # Loading & post-produce ending-MV wall-clock budgets preserved (never shorter than 45s / 130s).
-    assert 0.45 <= produce.UNKNOWN_LOADING_RETRY_SLEEP_S <= 0.65
+    # Settle floors must never drop below `actions.MIN_SETTLE_AFTER_TAP`.
+    assert produce.SETTLE_DIALOGUE_S >= actions.MIN_SETTLE_AFTER_TAP
+    assert produce.SETTLE_FAST_S >= actions.MIN_SETTLE_AFTER_TAP
+
+    # Loading, transition, setup-wait & post-produce ending-MV wall-clock budgets preserved.
+    assert 0.20 <= produce.UNKNOWN_LOADING_RETRY_SLEEP_S <= 0.35
     assert produce.UNKNOWN_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 45.0
     assert produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES * produce.UNKNOWN_LOADING_RETRY_SLEEP_S >= 130.0
+    assert produce.IN_PRODUCE_TRANSITION_MAX_RETRIES * produce.UNKNOWN_RETRY_SLEEP_S >= 10.8
+    assert produce.UNKNOWN_STRICT_MAX_RETRIES == 4
+    assert produce.UNKNOWN_POST_LOADING_MIN_ELAPSED_S >= 8.0
+    assert produce.UNKNOWN_POST_LOADING_MAX_RETRIES * produce.UNKNOWN_RETRY_SLEEP_S >= 5.4
+    assert produce.UNKNOWN_HUD_MAX_RETRIES * produce.SETTLE_MODERATE_S >= produce.SETUP_NEXT_TRANSITION_WAIT_S
+    assert produce.STEP4_CHALLENGE_PANEL_MAX_WAITS * produce.SETTLE_MODERATE_S >= 1.8
 
 
 def test_actions_close_dialog_handles_data_update_to_title(monkeypatch):
@@ -14584,7 +14602,7 @@ def test_in_produce_transition_multi_stat_rankup_animation_and_cap(tmp_path: Pat
     # 2. Exceeding IN_PRODUCE_TRANSITION_MAX_RETRIES still stops safely.
     r_cap = FakeProduceRun(
         [_stat_tick_frame(8000.0, 510)],
-        args={"dry_run": "0", "max_steps": "40"},
+        args={"dry_run": "0", "max_steps": str(produce.IN_PRODUCE_TRANSITION_MAX_RETRIES + 10)},
         data_dir=tmp_path / "rankup_cap",
     )
     summary_cap = asyncio.run(produce.produce_play(r_cap))
@@ -16105,10 +16123,10 @@ def test_post_loading_unknown_fade_in_waits_for_min_elapsed_before_stopping(tmp_
     assert summary_prolonged == "stopped safely on unknown screen after 6 step(s)"
     assert r_prolonged.taps == []
 
-    # 3. Rapidly advancing post-loading unknown frames (< 8s total) still hit the 12-frame ceiling.
+    # 3. Rapidly advancing post-loading unknown frames (< 8s total) still hit the post-loading ceiling.
     r_ceiling = FakeProduceRun(
-        [_loading(299.0), *(_classroom_fade(300.0 + i * 0.25) for i in range(15))],
-        args={"dry_run": "0", "max_steps": "20"},
+        [_loading(299.0), *(_classroom_fade(300.0 + i * 0.25) for i in range(produce.UNKNOWN_POST_LOADING_MAX_RETRIES + 3))],
+        args={"dry_run": "0", "max_steps": str(produce.UNKNOWN_POST_LOADING_MAX_RETRIES + 8)},
         data_dir=tmp_path / "post_loading_ceiling",
     )
     r_ceiling.tapped_at = 0.0
@@ -16241,10 +16259,10 @@ def test_post_skip_support_commu_splash_waits_within_grace_and_keeps_guards(tmp_
     assert summary_prolonged == "stopped safely on unknown screen after 6 step(s)"
     assert [lbl for lbl, _, _ in r_prolonged.taps] == ["SKIP"]
 
-    # 4. Rapidly advancing post-SKIP unknown frames (< 8.0s total) still hit the 12-frame ceiling.
+    # 4. Rapidly advancing post-SKIP unknown frames (< 8.0s total) still hit the post-loading ceiling.
     r_ceiling = FakeProduceRun(
-        [_commu_skip(299.0), *(_splash(300.0 + i * 0.25) for i in range(15))],
-        args={"dry_run": "0", "max_steps": "20"},
+        [_commu_skip(299.0), *(_splash(300.0 + i * 0.25) for i in range(produce.UNKNOWN_POST_LOADING_MAX_RETRIES + 3))],
+        args={"dry_run": "0", "max_steps": str(produce.UNKNOWN_POST_LOADING_MAX_RETRIES + 8)},
         data_dir=tmp_path / "post_skip_ceiling",
     )
     r_ceiling.tapped_at = 0.0
@@ -16452,10 +16470,10 @@ def test_post_reward_classroom_transition_waits_within_grace_and_keeps_guards(tm
     assert summary_prolonged == "stopped safely on unknown screen after 6 step(s)"
     assert len(r_prolonged.taps) == 1
 
-    # 5. Rapidly advancing buttonless frames (< 8.0s) still hit the 12-frame ceiling.
+    # 5. Rapidly advancing buttonless frames (< 8.0s) still hit the post-loading ceiling.
     r_ceiling = FakeProduceRun(
-        [_card_popup(299.0), *(_classroom_fade(300.0 + i * 0.25) for i in range(15))],
-        args={"dry_run": "0", "max_steps": "20"},
+        [_card_popup(299.0), *(_classroom_fade(300.0 + i * 0.25) for i in range(produce.UNKNOWN_POST_LOADING_MAX_RETRIES + 3))],
+        args={"dry_run": "0", "max_steps": str(produce.UNKNOWN_POST_LOADING_MAX_RETRIES + 8)},
         data_dir=tmp_path / "post_reward_ceiling",
     )
     r_ceiling.tapped_at = 0.0

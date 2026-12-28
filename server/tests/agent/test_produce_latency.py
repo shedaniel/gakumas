@@ -110,8 +110,8 @@ def test_between_step_latency_defaults_and_compact_save(tmp_path, monkeypatch):
     monkeypatch.setenv("GK_TAP_RING_DELAY", "not-a-number")
     assert actions.tap_ring_delay_s() == pytest.approx(0.05)
 
-    assert produce.SETTLE_DIALOGUE_S == pytest.approx(0.15)
-    assert produce.SETTLE_FAST_S == pytest.approx(0.18)
+    assert produce.SETTLE_DIALOGUE_S == pytest.approx(0.12)
+    assert produce.SETTLE_FAST_S == pytest.approx(0.12)
     assert produce.SETTLE_MODERATE_S == pytest.approx(0.45)
 
     st = produce.ProduceState("compact-save", idol="葛城リーリヤ【Agitato】", plan="センス", p_points=120)
@@ -132,8 +132,8 @@ def test_between_step_latency_defaults_and_compact_save(tmp_path, monkeypatch):
     rep_term = {"parsed": {}}
     produce._plan_tokubetsu_shido(SimpleNamespace(elements=[]), cs, st_term, rep_term, deals=16, frame=None, pending=None)
     assert rep_term["parsed"]["training"]["deals"] == 16
-    assert produce.UNKNOWN_RETRY_SLEEP_S == pytest.approx(0.45)
-    assert produce.UNKNOWN_LOADING_RETRY_SLEEP_S == pytest.approx(0.55)
+    assert produce.UNKNOWN_RETRY_SLEEP_S == pytest.approx(0.20)
+    assert produce.UNKNOWN_LOADING_RETRY_SLEEP_S == pytest.approx(0.25)
     assert actions.SCENE_PREDICATE_RETRY_S == pytest.approx(0.15)
 
 

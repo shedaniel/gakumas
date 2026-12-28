@@ -13345,20 +13345,20 @@ def _battle_utility_for(state: ProduceState, battle_spec: Mapping[str, Any], is_
         return None
 
 
-UNKNOWN_LOADING_RETRY_SLEEP_S = 0.55
-UNKNOWN_LOADING_MAX_RETRIES = 85  # ~46.75s >= 45s loading budget
-UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 240  # ~132s >= 130s ending concert MV budget
+UNKNOWN_LOADING_RETRY_SLEEP_S = 0.25
+UNKNOWN_LOADING_MAX_RETRIES = 188  # 47.0s sleep-only (>= 45s loading budget)
+UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 528  # 132.0s sleep-only (>= 130s ending concert MV budget)
 UNKNOWN_HUD_MAX_RETRIES = 10
-IN_PRODUCE_TRANSITION_MAX_RETRIES = 24  # ~20s budget at ~0.8s/poll for multi-stat + rank-up animations
+IN_PRODUCE_TRANSITION_MAX_RETRIES = 54  # 10.8s sleep-only (~30s wall-clock budget for multi-stat + rank-up animations)
 ANIMATION_SKIP_MAX_STREAK = 6
-ANIMATION_SKIP_SLEEP_S = 0.40
+ANIMATION_SKIP_SLEEP_S = 0.25
 UNKNOWN_STRICT_MAX_RETRIES = 4
 UNKNOWN_POST_LOADING_MIN_ELAPSED_S = 8.0
-UNKNOWN_POST_LOADING_MAX_RETRIES = 12
-UNKNOWN_RETRY_SLEEP_S = 0.45
+UNKNOWN_POST_LOADING_MAX_RETRIES = 27  # 5.40s sleep-only parity with prior 12 * 0.45s
+UNKNOWN_RETRY_SLEEP_S = 0.20
 NO_PLANNED_TAP_MAX_STREAK = 4
-SETTLE_DIALOGUE_S = 0.15
-SETTLE_FAST_S = 0.18
+SETTLE_DIALOGUE_S = 0.12
+SETTLE_FAST_S = 0.12
 SETTLE_MODERATE_S = 0.45
 SETTLE_SETUP_TRANSITION_S = 0.85
 SETUP_NEXT_TRANSITION_WAIT_S = 4.5
@@ -13872,7 +13872,7 @@ def _post_tap_settle_s(
     *,
     post_produce: bool = False,
 ) -> float:
-    """Return action-aware post-tap settle duration (dialogue 0.35s, fast 0.38s, moderate 0.80s, setup transition 1.05s)."""
+    """Return action-aware post-tap settle duration (dialogue 0.12s, fast 0.12s, moderate 0.45s, setup transition 0.85s)."""
     rec_d = rec if isinstance(rec, Mapping) else {}
     plan_d = planned if isinstance(planned, Mapping) else {}
     action = str(rec_d.get("action") or "")
@@ -13881,11 +13881,14 @@ def _post_tap_settle_s(
 
     if screen == "event_choice" and action in ("advance", "skip", "fast_forward"):
         return SETTLE_DIALOGUE_S
-    if screen == "popup_reward" and (
-        any(str(c) in _SUPPLY_GIFT_CUES for c in (rec_d.get("cues") or ()))
-        or any(c in label for c in _SUPPLY_GIFT_CUES)
-    ):
-        return SETTLE_MODERATE_S
+    if screen == "popup_reward":
+        if (
+            any(str(c) in _SUPPLY_GIFT_CUES for c in (rec_d.get("cues") or ()))
+            or any(c in label for c in _SUPPLY_GIFT_CUES)
+        ):
+            return SETTLE_MODERATE_S
+        if action == "dismiss_popup":
+            return SETTLE_FAST_S
     if not post_produce and action in ("setup_next", "dismiss_setup_modal"):
         return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
     if action in _MODERATE_SETTLE_ACTIONS:
@@ -17989,7 +17992,7 @@ async def produce_play(r: Run) -> str:
                     _align_poll_ts(r, v)
                     await nap(
                         r,
-                        UNKNOWN_RETRY_SLEEP_S
+                        SETTLE_MODERATE_S
                         if rec_action in ("wait_setup_transition", "wait_step4_challenge_panel")
                         else SETTLE_FAST_S,
                     )
