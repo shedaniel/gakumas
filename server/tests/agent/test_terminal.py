@@ -3121,3 +3121,108 @@ def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallb
     assert real_rep["policy"] == "heuristic"
     assert "ranked" in real_rep and len(real_rep["ranked"]) == 1
 
+
+def test_event_choices_and_change_pick_adaptive_evpi_refinement():
+    st = ProduceState(
+        "w13-event-change-adapt",
+        idol="葛城リーリヤ【Agitato】",
+        week=13,
+        stamina=35,
+        max_stamina=45,
+        p_points=200,
+        deck=["シュプレヒコール+", "視線の基本", "眠気"],
+        terminal_version=1,
+    )
+    seen_reqs = []
+
+    def fake_terminal(master_dir, rules_dir, request_json, setup_json, model):
+        req = json.loads(request_json)
+        seen_reqs.append(req)
+        n = len(req["choices"])
+        return {
+            "best_index": 0,
+            "ranked": [
+                {
+                    "index": i,
+                    "mean_grade": 18000.0 - i * 100.0,
+                    "delta_vs_base": -float(i * 100.0),
+                    "win_rate_vs_base": 0.5,
+                    "paired_se_vs_base": 150.0,
+                    "seeds_evaluated": len(req["seeds"]),
+                }
+                for i in range(n)
+            ],
+        }
+
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        # 1. event_choices with trouble/card-change difference enables adaptive EVPI refinement (max=32, z=1.28, evpi=50.0).
+        els_trouble = [
+            NS(text="Pポイント消費80"),
+            NS(text="トラブルカード「眠気」を追加 スキルカードをチェンジ"),
+        ]
+        rows_trouble = [
+            {"choice_index": 0, "available": True, "target": els_trouble[0].text},
+            {"choice_index": 1, "available": True, "target": els_trouble[1].text, "trouble_penalty": True},
+        ]
+        res = terminal.event_choices(st, els_trouble, rows_trouble, [None, None], 16)
+        assert res is not None
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert terminal._adaptive_spec.get() is None
+
+        # 2. event_choices with pure stat-only choices (no card/trouble difference) does NOT enable adaptive refinement.
+        els_stats = [
+            NS(text="ボーカル+150 体力消費6"),
+            NS(text="ダンス+150 体力消費6"),
+        ]
+        rows_stats = [
+            {"choice_index": 0, "available": True, "target": els_stats[0].text},
+            {"choice_index": 1, "available": True, "target": els_stats[1].text},
+        ]
+        res_stats = terminal.event_choices(st, els_stats, rows_stats, [None, None], 16)
+        assert res_stats is not None
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+        assert terminal._adaptive_spec.get() is None
+
+        # 3. deck_actions with kind="change" (change_pick) enables adaptive EVPI refinement at deals=16.
+        terminal.deck_actions(
+            st,
+            [("シュプレヒコール+", "シュプレヒコール+", {"kind": "change"}), ("視線の基本", "視線の基本", {"kind": "change"})],
+            16,
+            False,
+        )
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert terminal._adaptive_spec.get() is None
+
+        # Single-option change_pick or deals >= 32 does NOT enable adaptive refinement.
+        terminal.deck_actions(
+            st,
+            [("シュプレヒコール+", "シュプレヒコール+", {"kind": "change"})],
+            16,
+            False,
+        )
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+        terminal.deck_actions(
+            st,
+            [("シュプレヒコール+", "シュプレヒコール+", {"kind": "change"}), ("視線の基本", "視線の基本", {"kind": "change"})],
+            32,
+            False,
+        )
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+        # Non-change deck_actions (e.g. delete) does NOT request adaptive refinement.
+        terminal.deck_actions(
+            st,
+            [("シュプレヒコール+", "シュプレヒコール+", {"kind": "delete"}), ("視線の基本", "視線の基本", {"kind": "delete"})],
+            16,
+            True,
+        )
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+

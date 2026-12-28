@@ -740,7 +740,11 @@ def deck_actions(state, actions, deals, skip):
             raise ValueError(f"missing deck copy for {name}")
         labels.append(label)
         choices.append(dict(action, index=state.deck.index(name)))
-    report = evaluate(state, choices, deals)
+    if any(c.get("kind") == "change" for c in choices):
+        with _adaptive_refinement(choices, deals):
+            report = evaluate(state, choices, deals)
+    else:
+        report = evaluate(state, choices, deals)
     return [produce_pick.PickEval(labels[r["index"]], r["mean_grade"], r["delta_vs_base"],
             r["win_rate_vs_base"], r["paired_se_vs_base"]) for r in report["ranked"]], report
 
@@ -1171,6 +1175,21 @@ def parse_event_choice_spec(
     return spec
 
 
+def _event_choices_vary_cards(specs: list[dict]) -> bool:
+    """True when event choices differ in card/trouble-card effects (e.g. `眠気`, `card_change`, `add_random_card`)."""
+    sigs = {
+        (
+            s.get("add_trouble"),
+            bool(s.get("add_random_card")),
+            s.get("card_family"),
+            bool(s.get("card_change")),
+            s.get("card_change_family"),
+        )
+        for s in specs
+    }
+    return len(sigs) >= 2
+
+
 def event_choices(state, choices_els, ranked_rows, previews, deals, *, event_kind=None, master_data=None):
     """Evaluate all enabled event choices through `produce_terminal` (`E[Eval]`).
 
@@ -1200,7 +1219,11 @@ def event_choices(state, choices_els, ranked_rows, previews, deals, *, event_kin
             return None
         choice_indices.append(idx)
         specs.append(spec)
-    report = evaluate(state, specs, deals)
+    if _event_choices_vary_cards(specs):
+        with _adaptive_refinement(specs, deals):
+            report = evaluate(state, specs, deals)
+    else:
+        report = evaluate(state, specs, deals)
     eval_by_choice: dict[int, dict] = {}
     ordered_indices: list[int] = []
     for est in report["ranked"]:

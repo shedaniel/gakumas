@@ -7,6 +7,9 @@ use std::hash::{Hash, Hasher};
 const RACE_BATCH: usize = 4;
 const RACE_MIN_SEEDS: usize = 8;
 const RACE_Z: f64 = 2.58;
+/// Minimum evaluated paired seeds before early racing may eliminate a candidate
+/// with strictly positive `delta_vs_base` (`cand_mean > base_mean`).
+const RACE_POS_DELTA_PROTECT_SEEDS: usize = 24;
 const ADAPTIVE_DEFAULT_Z: f64 = 1.28;
 const ADAPTIVE_DEFAULT_EVPI_EVAL: f64 = 50.0;
 
@@ -1428,9 +1431,9 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
                     inner_deals: base_deals.min(if mid_campaign { 1 } else { 2 }),
                     inner_policy: InnerPolicy::Screen,
                     disable_future_rerolls: mid_campaign,
-                    keep_top: 5,
+                    keep_top: if mid_campaign { 5 } else { 8 },
                     se_margin: 1.5,
-                    max_survivors: 7,
+                    max_survivors: if mid_campaign { 7 } else { 12 },
                     coarse: Some(Stage1CoarseSpec {
                         min_unique_choices: 14,
                         max_seeds: if mid_campaign { 4 } else { 6 },
@@ -1473,9 +1476,9 @@ fn tier_plan(r: &Request, final_week: u32) -> TierPlan {
                     inner_deals: base_deals.min(if mid_campaign { 1 } else { 2 }),
                     inner_policy: InnerPolicy::Screen,
                     disable_future_rerolls: mid_campaign,
-                    keep_top: 4,
+                    keep_top: if mid_campaign { 4 } else { 6 },
                     se_margin: 1.0,
-                    max_survivors: 6,
+                    max_survivors: if mid_campaign { 6 } else { 10 },
                     coarse: Some(Stage1CoarseSpec {
                         min_unique_choices: 14,
                         max_seeds: if mid_campaign { 4 } else { 5 },
@@ -1659,6 +1662,9 @@ fn select_stage1_survivors(
 
 /// Pure racing elimination helper (also directly unit-testable).
 /// Returns indices in `active_reps` that should be eliminated after `evaluated` paired seeds.
+/// During early racing rounds (`evaluated < RACE_POS_DELTA_PROTECT_SEEDS`), candidates with
+/// strictly positive `delta_vs_base` (`cand_mean > base_mean`) are protected from premature
+/// elimination by a noisy temporary leader.
 fn racing_eliminations_with(
     active_reps: &[usize],
     rep_grades: &[Vec<i32>],
@@ -1669,23 +1675,27 @@ fn racing_eliminations_with(
     if evaluated < min_seeds || active_reps.len() <= 2 {
         return Vec::new();
     }
+    let mean_of = |g: &[i32]| g.iter().map(|&v| f64::from(v)).sum::<f64>() / g.len().max(1) as f64;
     let mut ranked_active: Vec<(usize, f64)> = active_reps
         .iter()
-        .map(|&rep| {
-            let g = &rep_grades[rep];
-            let mean = g.iter().map(|&v| f64::from(v)).sum::<f64>() / g.len().max(1) as f64;
-            (rep, mean)
-        })
+        .map(|&rep| (rep, mean_of(&rep_grades[rep])))
         .collect();
     ranked_active.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let leader = ranked_active[0].0;
     let runner_up = ranked_active[1].0;
     let leader_scores: Vec<f64> = rep_grades[leader].iter().map(|&v| f64::from(v)).collect();
+    let base_mean = (!rep_grades[0].is_empty() && rep_grades[0].len() == rep_grades[leader].len())
+        .then(|| mean_of(&rep_grades[0]));
 
     let mut eliminated = Vec::new();
-    for &(rep, _) in &ranked_active[2..] {
+    for &(rep, cand_mean) in &ranked_active[2..] {
         if rep == 0 || rep == leader || rep == runner_up {
+            continue;
+        }
+        if evaluated < RACE_POS_DELTA_PROTECT_SEEDS
+            && base_mean.is_some_and(|bm| cand_mean > bm)
+        {
             continue;
         }
         let cand_scores: Vec<f64> = rep_grades[rep].iter().map(|&v| f64::from(v)).collect();
@@ -2484,25 +2494,55 @@ mod tests {
     }
 
     #[test]
-    fn racing_eliminates_dominated_choices_and_protects_baseline_and_top_two() {
-        // 5 unique choices, 8 seeds evaluated so far:
-        // choice 0 (baseline): ~18000 (clearly worse than leader, MUST stay protected!)
-        // choice 1 (leader):   ~21000
-        // choice 2 (runner_up):~20400 (worse than leader, MUST stay protected as top 2!)
-        // choice 3 (dominated):~19000 (100% dominated by leader -> MUST be eliminated!)
-        // choice 4 (close):    ~20200 with high noise (not significantly worse -> MUST survive!)
-        let active = vec![0, 1, 2, 3, 4];
+    fn racing_eliminates_dominated_choices_and_protects_baseline_top_two_and_early_positive_delta() {
+        // 6 unique choices, 8 seeds evaluated so far (< RACE_POS_DELTA_PROTECT_SEEDS = 24):
+        // choice 0 (baseline):          ~18000 (clearly worse than leader, MUST stay protected!)
+        // choice 1 (leader):            ~21000
+        // choice 2 (runner_up):         ~20400 (worse than leader, MUST stay protected as top 2!)
+        // choice 3 (neg-delta dom):     ~17000 (below baseline & dominated -> MUST be eliminated!)
+        // choice 4 (close noisy):       ~20200 with high noise (not significantly worse -> MUST survive!)
+        // choice 5 (early pos-delta):   ~19000 (above baseline at n=8 < 24 -> MUST be protected!)
+        let active = vec![0, 1, 2, 3, 4, 5];
         let rep_grades = vec![
             vec![18000, 18100, 17900, 18050, 17950, 18020, 17980, 18000],
             vec![21000, 21100, 20900, 21050, 20950, 21020, 20980, 21000],
             vec![20400, 20500, 20300, 20450, 20350, 20420, 20380, 20400],
-            vec![19000, 19090, 18910, 19040, 18960, 19010, 18990, 19000],
+            vec![17000, 17090, 16910, 17040, 16960, 17010, 16990, 17000],
             vec![21500, 19500, 21200, 19400, 21400, 19300, 21100, 19200],
+            vec![19000, 19090, 18910, 19040, 18960, 19010, 18990, 19000],
         ];
         // Before min_seeds (8), nothing eliminated.
         assert!(racing_eliminations(&active, &rep_grades, 4).is_empty());
-        let elim = racing_eliminations(&active, &rep_grades, 8);
-        assert_eq!(elim, vec![3], "only clearly dominated choice 3 eliminated");
+        // At n=8 (< 24), negative-delta choice 3 is eliminated while positive-delta choice 5 is protected.
+        let elim_early = racing_eliminations(&active, &rep_grades, 8);
+        assert_eq!(
+            elim_early,
+            vec![3],
+            "only negative-delta dominated choice 3 eliminated before n=24"
+        );
+        // Once evaluated >= 24, clearly dominated positive-delta choice 5 may also be eliminated.
+        let rep_grades_24: Vec<Vec<i32>> = rep_grades
+            .iter()
+            .map(|g| g.iter().copied().cycle().take(24).collect())
+            .collect();
+        let elim_late = racing_eliminations(&active, &rep_grades_24, 24);
+        assert!(
+            elim_late.contains(&5) && elim_late.contains(&3),
+            "at n=24 clearly dominated positive-delta choice 5 and negative-delta choice 3 are eliminated: {elim_late:?}"
+        );
+        assert!(
+            !elim_late.contains(&0) && !elim_late.contains(&1) && !elim_late.contains(&2),
+            "baseline 0 and top-2 (1, 2) must remain protected at n=24: {elim_late:?}"
+        );
+        // Negative test: equal-to-baseline (delta_vs_base == 0.0) dominated choice IS eliminated early.
+        let mut rep_zero_delta = rep_grades.clone();
+        rep_zero_delta[5] = rep_grades[0].clone();
+        let elim_zero = racing_eliminations(&active, &rep_zero_delta, 8);
+        assert_eq!(
+            elim_zero,
+            vec![5, 3],
+            "zero-delta (not strictly positive) dominated choice 5 is not protected"
+        );
     }
 
     #[test]
