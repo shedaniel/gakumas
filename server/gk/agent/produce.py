@@ -9857,6 +9857,13 @@ def scout_scene(
             )
         )
         is_recent_paid_debit = is_paid_exchange or is_paid_card_action
+        is_recent_consult_receipt_dismiss = bool(
+            last is not None
+            and last.get("week") == st.week
+            and last.get("ts")
+            and 0.0 <= float(v.ts) - float(last["ts"]) <= 8.0
+            and _is_consult_receipt_dismiss_tap(last)
+        )
         if (is_recent_paid_debit
                 and cs.p_points is not None and prior_p_points is not None and cs.p_points > prior_p_points):
             st.p_points = prior_p_points
@@ -9908,6 +9915,12 @@ def scout_scene(
                 result["recommendation"] = {
                     "action": "wait_shop_transition",
                     "reason": "awaiting 相談 post-payment overlay",
+                }
+                return result
+            if is_recent_consult_receipt_dismiss:
+                result["recommendation"] = {
+                    "action": "wait_shop_transition",
+                    "reason": "awaiting 相談 post-receipt transition",
                 }
                 return result
             result["recommendation"] = {"action": "wait_shop", "reason": "awaiting 相談 overlay or transition"}
@@ -15455,34 +15468,44 @@ def _replay_consult_bookkeeping(state: ProduceState) -> None:
                 state.consult_skip_actions.add(kind)
 
 
-def _is_settled_consult_tap(ev: Mapping[str, Any]) -> bool:
-    """True when `ev` is a verified same-week `相談` tap that settles cleanly on the idle shop hub."""
-    screen = ev.get("screen")
+def _is_consult_receipt_dismiss_tap(ev: Mapping[str, Any]) -> bool:
+    """True when `ev` is a verified `相談` receipt dismissal (`popup_reward` / `dismiss_popup`)."""
+    if ev.get("screen") != "popup_reward":
+        return False
     rec = ev.get("recommendation") or {}
-    best = rec.get("best") or {}
+    if rec.get("action") != "dismiss_popup":
+        return False
     planned = ev.get("planned_tap") or {}
-    action = rec.get("action")
-    bkind = best.get("kind")
     cues = rec.get("cues") or ()
     label = str(planned.get("label") or "")
     reason = str(planned.get("reason") or "")
-    if screen == "popup_reward" and action == "dismiss_popup":
-        return bool(
-            (
-                rec.get("receipt_only")
-                and (
-                    rec.get("acquired_card")
-                    or rec.get("acquired_drink")
-                    or rec.get("drink")
-                    or "相談" in reason
-                )
+    return bool(
+        (
+            rec.get("receipt_only")
+            and (
+                rec.get("acquired_card")
+                or rec.get("acquired_drink")
+                or rec.get("drink")
+                or "相談" in reason
             )
-            or any(c in ("を削除しました", "を強化しました") for c in cues)
-            or "を削除しました" in label
-            or "を強化しました" in label
-            or "acknowledge confirmed 相談" in reason
-            or (bool(rec.get("drink")) and "相談" in reason)
         )
+        or any(c in ("を削除しました", "を強化しました") for c in cues)
+        or "を削除しました" in label
+        or "を強化しました" in label
+        or "acknowledge confirmed 相談" in reason
+        or (bool(rec.get("drink")) and "相談" in reason)
+    )
+
+
+def _is_settled_consult_tap(ev: Mapping[str, Any]) -> bool:
+    """True when `ev` is a verified same-week `相談` tap that settles cleanly on the idle shop hub."""
+    if _is_consult_receipt_dismiss_tap(ev):
+        return True
+    screen = ev.get("screen")
+    rec = ev.get("recommendation") or {}
+    best = rec.get("best") or {}
+    action = rec.get("action")
+    bkind = best.get("kind")
     if screen == "upgrade_pick" and action in ("cancel_upgrade", "confirm_upgrade"):
         return True
     if screen == "delete_pick" and action == "cancel_delete":

@@ -505,3 +505,194 @@ def test_newly_verified_preview_can_change_shop_action(monkeypatch, winner):
     result = read(frames[1])
     assert result["recommendation"]["best"]["kind"] == winner
     assert result["planned_tap"]["label"] != "交換する"
+
+
+def test_consult_post_receipt_transition_waits_and_fails_closed():
+    """Post-receipt dimmed/missing 相談 exit button uses wait_shop_transition within 8s and fails closed otherwise."""
+    base_view = _shop(W5, budget=73)
+    base_view.ts = 1000.0
+
+    def _dim_exit(view, *, drop=False):
+        cloned = deepcopy(view)
+        exit_el = p._consult_exit_button(cloned)
+        assert exit_el is not None
+        if drop:
+            cloned.elements = [e for e in cloned.elements if e is not exit_el]
+        else:
+            exit_el.state = "dim"
+        return cloned
+
+    def _state_with_last(ev):
+        st = p.ProduceState(
+            "run21-w17",
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            week=17,
+            p_points=73,
+            stamina=45,
+            max_stamina=45,
+            deck=["軌道修正+"],
+            campaign_origin="20261228-110403-初-legend-葛城リーリヤ_Agitato_",
+            campaign_parent="20261228-132029-初-legend-葛城リーリヤ_Agitato_",
+        )
+        if ev is not None:
+            st.history.append(ev)
+        return st
+
+    card_receipt_ev = {
+        "ts": 1000.0,
+        "step": 1,
+        "screen": "popup_reward",
+        "week": 17,
+        "recommendation": {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "軌道修正+",
+        },
+        "planned_tap": {
+            "label": "} 軌道修正+",
+            "point": [0.5, 0.68],
+            "reason": "acknowledge confirmed 相談 card 軌道修正+",
+        },
+    }
+    delete_receipt_ev = {
+        "ts": 1000.0,
+        "step": 1,
+        "screen": "popup_reward",
+        "week": 17,
+        "recommendation": {
+            "action": "dismiss_popup",
+            "cues": ["を削除しました"],
+        },
+        "planned_tap": {
+            "label": "ファンサを削除しました",
+            "point": [0.5, 0.77],
+            "reason": "dismiss reward popup (を削除しました)",
+        },
+    }
+
+    # Positive: within 8.0s of dismissing a confirmed 相談 card/delete receipt, dim or missing 終了 -> wait_shop_transition.
+    for ev in (card_receipt_ev, delete_receipt_ev):
+        for drop in (False, True):
+            for dt in (2.34, 5.60, 8.0):
+                v = _dim_exit(base_view, drop=drop)
+                v.ts = 1000.0 + dt
+                res = p.scout_scene(v, _state_with_last(ev))
+                assert res["screen"] == "consult"
+                assert res["planned_tap"] is None
+                assert res["recommendation"] == {
+                    "action": "wait_shop_transition",
+                    "reason": "awaiting 相談 post-receipt transition",
+                }
+
+    # Fail-closed negatives: stale (>8s), clock skew (<0), wrong week, unrelated popup, or no prior tap -> wait_shop.
+    negatives = [
+        (card_receipt_ev, 1008.1),
+        (card_receipt_ev, 999.9),
+        ({**card_receipt_ev, "week": 16}, 1002.0),
+        (
+            {
+                "ts": 1000.0,
+                "step": 1,
+                "screen": "popup_reward",
+                "week": 17,
+                "recommendation": {"action": "dismiss_popup"},
+                "planned_tap": {"label": "OK", "point": [0.5, 0.7], "reason": "dismiss generic popup"},
+            },
+            1002.0,
+        ),
+        (None, 1002.0),
+    ]
+    for ev, ts in negatives:
+        v = _dim_exit(base_view, drop=False)
+        v.ts = ts
+        res = p.scout_scene(v, _state_with_last(ev))
+        assert res["screen"] == "consult"
+        assert res["planned_tap"] is None
+        assert res["recommendation"] == {
+            "action": "wait_shop",
+            "reason": "awaiting 相談 overlay or transition",
+        }
+
+
+def test_run21_w17_consult_post_receipt_survives_five_settling_frames_and_resumes(tmp_path):
+    """Run #21 W17 post-receipt settling survives >4 dimmed frames and resumes cleanly via resume_campaign."""
+    import shutil
+    import time
+
+    from gk.agent import campaign_state
+    from gk.config import CONFIG
+
+    scene_path = Path("/tmp/run21_agitato_w18b_scene.json")
+    run_id = "20261228-135507-初-legend-葛城リーリヤ_Agitato_"
+    src_runs = CONFIG.data / "produce/runs"
+    if not (scene_path.is_file() and (src_runs / f"{run_id}.json").is_file()):
+        pytest.skip("Run #21 W17 saved scene or checkpoint absent")
+
+    # Build an isolated copy of ONLY the Run #21 lineage up to and including run_id
+    # (never newer segments), so restore and resume_campaign never depend on live CONFIG.data.
+    isolated = tmp_path / "data"
+    dst_runs = isolated / "produce/runs"
+    dst_runs.mkdir(parents=True)
+    cur_id, seen = run_id, set()
+    while cur_id and cur_id not in seen:
+        seen.add(cur_id)
+        seg_json = src_runs / f"{cur_id}.json"
+        if not seg_json.is_file():
+            pytest.skip(f"Run #21 lineage segment absent: {cur_id}")
+        shutil.copy2(seg_json, dst_runs / seg_json.name)
+        seg_jsonl = src_runs / f"{cur_id}.jsonl"
+        if seg_jsonl.is_file():
+            shutil.copy2(seg_jsonl, dst_runs / seg_jsonl.name)
+        cur_id = json.loads(seg_json.read_text()).get("campaign_parent")
+
+    # 1. Verify direct scout_scene replay on the settled W17 consult scene allows tapping 終了.
+    settled = p._as_view(json.loads(scene_path.read_text())["payload"])
+    st = p.ProduceState("replay")
+    campaign_state.restore(isolated, st, expected_id=run_id)
+    res = p.scout_scene(settled, st)
+    assert res["screen"] == "consult"
+    assert res["planned_tap"] is not None
+    assert res["planned_tap"]["label"] == "終了"
+    guard = p.ProduceGuard()
+    assert guard.check_tap(settled, res["planned_tap"]["label"], res["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Verify 5 consecutive dimmed post-receipt frames (steps 2-6, > NO_PLANNED_TAP_MAX_STREAK=4)
+    #    return wait_shop_transition without tripping the 4-frame stall stop, then settled frame taps 終了.
+    receipt_ts = next(ev["ts"] for ev in reversed(st.prior_history) if ev.get("planned_tap"))
+    for dt in (2.34, 3.37, 4.32, 5.60, 6.80):
+        dimmed = deepcopy(settled)
+        p._consult_exit_button(dimmed).state = "dim"
+        dimmed.ts = receipt_ts + dt
+        step_res = p.scout_scene(dimmed, st)
+        assert step_res["planned_tap"] is None
+        assert step_res["recommendation"] == {
+            "action": "wait_shop_transition",
+            "reason": "awaiting 相談 post-receipt transition",
+        }
+
+    # 3. Verify resume_campaign on the isolated lineage copy (never mutating live data/produce/runs/).
+    class _Fresh(FakeProduceRun):
+        async def scene(self, *args, **kwargs):
+            view = deepcopy(await super().scene(*args, **kwargs))
+            view.ts = time.time()
+            return view
+
+    dry_run = _Fresh(
+        [deepcopy(settled) for _ in range(3)],
+        args={"resume_campaign": run_id, "dry_run": "1", "max_steps": "1"},
+        data_dir=isolated,
+    )
+    assert asyncio.run(p.produce_play(dry_run)) == "dry_run: matching campaign checkpoint"
+
+    live_sim = _Fresh(
+        [deepcopy(settled) for _ in range(6)],
+        args={"resume_campaign": run_id, "dry_run": "0", "max_steps": "1"},
+        data_dir=isolated,
+    )
+    summary = asyncio.run(p.produce_play(live_sim))
+    assert "reached max_steps=1" in summary
+    assert len(live_sim.taps) == 1
+    assert live_sim.taps[0][0] == "終了"
