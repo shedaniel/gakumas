@@ -13540,6 +13540,31 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
                 and first["label"] == original["planned_tap"].get("label") == repeat["planned_tap"].get("label")
                 and original.get("ts", 0) > 0 and original["ts"] < confirm.get("ts", 0) < repeat.get("ts", 0)):
             end -= 1
+    if end == 1:
+        confirm = history[0]
+        rec = confirm.get("recommendation") or {}
+        ptap = confirm.get("planned_tap")
+        if (confirm.get("screen") == "week_schedule"
+                and isinstance(ptap, Mapping)
+                and rec.get("kind") == "confirm_selected"):
+            action = rec.get("action")
+            if isinstance(action, Mapping) and action.get("kind") == "lesson":
+                return 0, action
+            label = _clean(unicodedata.normalize("NFKC", str(ptap.get("label") or "")))
+            if (not _is_merged_schedule_text(label)
+                    and "レッスン" in label
+                    and "追い込み" not in label
+                    and "おいこみ" not in label):
+                m = re.search(r"(Vo|Da|Vi)\.?", label, re.IGNORECASE)
+                if m:
+                    spec = state.last_battle_spec or {}
+                    return 0, {
+                        "kind": "lesson",
+                        "stat": m.group(1).lower(),
+                        "sp": bool(spec.get("sp") or "SP" in label.upper()),
+                        "label": str(ptap.get("label") or ""),
+                    }
+        return None
     if end < 2:
         return None
     confirm_idx = end - 1
@@ -17371,6 +17396,8 @@ async def produce_play(r: Run) -> str:
         except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
             return f"stopped safely: shop verification failed ({exc})"
     elif lesson_id:
+        from gk.agent import exam_resume
+
         first_view = await r.scene(what="verify interrupted lesson", timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
         if _interrupted_inventory_close(first_view):
             if not _resume_stopped_lesson(data_dir, state, lesson_id) or not state.campaign_origin:
@@ -17386,6 +17413,45 @@ async def produce_play(r: Run) -> str:
             first_view = await r.scene(lambda v: inspect_produce_screen(v, guard=guard).kind == "lesson_or_exam",
                                        what="underlying lesson after inventory",
                                        timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S)
+        elif exam_resume.is_open_drink_modal(first_view):
+            if not _resume_stopped_lesson(data_dir, state, lesson_id) or not state.campaign_origin:
+                return "stopped safely: no matching interrupted campaign for the P-drink modal"
+            saved_lesson = json.loads((runs_dir(data_dir) / (lesson_id + ".json")).read_text())
+            try:
+                dry_target = await exam_resume.cancel_interrupted_drink(
+                    r,
+                    data_dir,
+                    state,
+                    guard,
+                    lesson_id,
+                    saved_lesson,
+                    first_view,
+                    hud_ready=lambda v: (
+                        inspect_produce_screen(v, guard=guard).kind == "lesson_or_exam"
+                        and bool(_parse_battle_mode(v, state)[0])
+                    ),
+                    require_evidence=False,
+                )
+            except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                return f"stopped safely: interrupted lesson P-drink verification failed ({exc})"
+            if dry_target is not None:
+                verified_view, close_btn = dry_target
+                await guarded_tap(
+                    r, guard, verified_view, close_btn,
+                    "cancel interrupted lesson P-drink modal",
+                    dry_run=True, state=state, data_dir=data_dir, allow_cancel=True,
+                )
+                return "dry_run: verified open lesson P-drink modal"
+            first_view = await r.scene(
+                lambda v: (
+                    v.ts > first_view.ts
+                    and not exam_resume.is_open_drink_modal(v)
+                    and inspect_produce_screen(v, guard=guard).kind == "lesson_or_exam"
+                    and bool(_parse_battle_mode(v, state)[0])
+                ),
+                what="underlying lesson after P-drink cancel",
+                timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S,
+            )
         first_info = inspect_produce_screen(first_view, guard=guard)
         reward = first_view if first_info.kind == "popup_reward" and "stat_gain" in first_info.cues else None
         if reward is None and (first_info.kind != "lesson_or_exam" or not _parse_battle_mode(first_view, state)[0]):

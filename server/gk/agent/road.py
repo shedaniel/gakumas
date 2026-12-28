@@ -7098,6 +7098,24 @@ async def use_drink(
     post = await r._scene(lambda v: v.ts > confirm_view.ts, "P-drink post", 15.0)
     if post.ts <= confirm_view.ts or any("選択" in norm(e.text) for e in post.elements):
         raise Failed(f"{drink_name}: stale screen or unexpected card choice after 使う")
+    if (
+        not post.dialog
+        and not any(norm(e.text) == "決定" for e in post.elements)
+        and (retry_use := _drink_button(post, "使う")) is not None
+        and _drink_modal_matches(post, drink_name)
+    ):
+        # The bottom sheet can still be sliding up when the first 使う tap lands,
+        # leaving the exact same verified Pドリンク詳細 modal open with active 使う.
+        # Allow one bounded re-tap on the settled button, then re-verify fail-closed.
+        log.info("P-drink %s detail still open after first 使う; retrying once on settled button", drink_name)
+        if guard is not None:
+            guard.check_tap(post, retry_use.text, f"confirm P-drink retry ({drink_name})")
+        await r.tap(retry_use, f"use P-drink {drink_name} (retry)")
+        await nap(r, 0.5)
+        retry_ts = post.ts
+        post = await r._scene(lambda v: v.ts > retry_ts, "P-drink post retry", 15.0)
+        if post.ts <= retry_ts or any("選択" in norm(e.text) for e in post.elements):
+            raise Failed(f"{drink_name}: stale screen or unexpected card choice after 使う")
     if any(norm(e.text) == "決定" for e in post.elements):
         ok = _drink_button(post, "決定")
         if not ok or not _drink_modal_matches(post, drink_name):

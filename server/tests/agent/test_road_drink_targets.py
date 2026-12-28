@@ -2633,3 +2633,272 @@ def test_resume_lesson_w12_after_last_drink_consumed_isolated_replay(tmp_path):
         "ステップの基本",
     ]
     assert m.remaining_drinks() == []
+
+
+def test_use_drink_retries_once_when_same_verified_modal_stays_open_and_fails_closed(monkeypatch):
+    """Wave 64E: `use_drink()` retries `使う` once when the exact same verified `Pドリンク詳細`
+    remains open (e.g. first tap missed while bottom sheet was sliding up), and fails closed if
+    it stays open after retry or if the drink mismatches."""
+    monkeypatch.setattr(road, "nap", AsyncMock())
+
+    def modal_view(ts: float, drink_name: str, *, y_shift: float = 0.0) -> View:
+        return View(
+            [
+                El("button", (0.037, 0.649 + y_shift, 0.878, 0.054), "Pドリンク詳細", state="dim"),
+                El("button", (0.759, 0.716 + y_shift, 0.167, 0.033), "捨てる", state="dim"),
+                El("button", (0.126, 0.875 + y_shift, 0.356, 0.062), "× キャンセル", state="secondary"),
+                El("button", (0.522, 0.877 + y_shift, 0.352, 0.058), "使う", state="primary"),
+                El("text", (0.261, 0.723 + y_shift, 0.411, 0.028), drink_name),
+                El("text", (0.274, 0.764 + y_shift, 0.472, 0.027), "スキルカード使用数追加+1"),
+            ],
+            ts=ts,
+        )
+
+    hud_view = View(
+        [
+            El("button", (0.85, 0.56, 0.11, 0.08), "SKIP", state="secondary"),
+            El("text", (0.42, 0.08, 0.15, 0.02), "CLEARまで"),
+            El("text", (0.40, 0.11, 0.20, 0.06), "114"),
+        ],
+        ts=30.0,
+    )
+
+    # 1) Sliding-up sheet (y_shift=+0.064) -> settled sheet -> closed HUD: retries once and succeeds.
+    r_ok = SimpleNamespace(
+        _scene=AsyncMock(
+            side_effect=[
+                modal_view(10.0, "初星ホエイプロテイン", y_shift=0.064),
+                modal_view(20.0, "初星ホエイプロテイン", y_shift=0.0),
+                hud_view,
+            ]
+        ),
+        poke=AsyncMock(),
+        tap=AsyncMock(),
+    )
+    assert asyncio.run(
+        road.use_drink(r_ok, 0, "初星ホエイプロテイン", coord=(50, 890), cur_view=View([], 5.0))
+    ) is True
+    assert [c.args[0].text for c in r_ok.tap.await_args_list] == ["使う", "使う"]
+    assert r_ok.tap.await_args_list[0].args[0].box[1] == pytest.approx(0.941)
+    assert r_ok.tap.await_args_list[1].args[0].box[1] == pytest.approx(0.877)
+
+    # 2) Still open after bounded 1 retry: fails closed without looping.
+    r_stuck = SimpleNamespace(
+        _scene=AsyncMock(
+            side_effect=[
+                modal_view(10.0, "初星ホエイプロテイン", y_shift=0.064),
+                modal_view(20.0, "初星ホエイプロテイン", y_shift=0.0),
+                modal_view(30.0, "初星ホエイプロテイン", y_shift=0.0),
+            ]
+        ),
+        poke=AsyncMock(),
+        tap=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="P-drink detail still open after 使う"):
+        asyncio.run(
+            road.use_drink(r_stuck, 0, "初星ホエイプロテイン", coord=(50, 890), cur_view=View([], 5.0))
+        )
+    assert [c.args[0].text for c in r_stuck.tap.await_args_list] == ["使う", "使う"]
+
+    # 3) Mismatched drink on post view: fails closed immediately with zero retry taps.
+    r_mismatch = SimpleNamespace(
+        _scene=AsyncMock(
+            side_effect=[
+                modal_view(10.0, "初星ホエイプロテイン", y_shift=0.064),
+                modal_view(20.0, "初星水", y_shift=0.0),
+            ]
+        ),
+        poke=AsyncMock(),
+        tap=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="P-drink detail still open after 使う"):
+        asyncio.run(
+            road.use_drink(r_mismatch, 0, "初星ホエイプロテイン", coord=(50, 890), cur_view=View([], 5.0))
+        )
+    assert [c.args[0].text for c in r_mismatch.tap.await_args_list] == ["使う"]
+
+
+def test_resume_lesson_dismisses_open_pdrink_detail_via_cancel(tmp_path, monkeypatch):
+    """Wave 64E: `resume_lesson` with an open `Pドリンク詳細` modal (Run #24 W7 Vo Lesson T3
+    layout) dismisses via `× キャンセル` (never `使う`) and waits for the lesson HUD before handoff."""
+    import json
+    from gk.agent import produce
+
+    idol = "葛城リーリヤ【Agitato】"
+    origin_id = "20261228-215021-初-legend-葛城リーリヤ_Agitato_"
+    run_id = "20261228-222347-初-legend-葛城リーリヤ_Agitato_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+
+    saved_run = {
+        "run_id": run_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": idol,
+        "plan": "センス",
+        "known_plan": "センス",
+        "dry_run": False,
+        "status": "failed",
+        "started_at": 1798496627.35,
+        "updated_at": 1798496703.20,
+        "week": 7,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "weeks_remaining": 11,
+        "weeks_to_exam": 3,
+        "stamina": 39,
+        "max_stamina": 45,
+        "p_points": 290,
+        "stats": {"vo": 497, "da": 461, "vi": 122},
+        "deck": ["ステップの基本", "大胆不敵+", "スリリング"],
+        "items": ["天性の才能"],
+        "drinks": ["初星ホエイプロテイン", "初星ブーストエナジー", "アイスコーヒー"],
+        "campaign_origin": origin_id,
+        "campaign_parent": origin_id,
+        "campaign_sources": [origin_id],
+        "last_battle_spec": {
+            "kind": "lesson",
+            "week": 7,
+            "tier": 2,
+            "sp": True,
+            "turns": 8,
+            "turn_type": "vo",
+            "clear_score": 120,
+            "perfect_score": 300,
+            "lesson_limit_up": 90,
+        },
+        "history": [
+            {
+                "ts": 1798496632.93,
+                "step": 1,
+                "screen": "week_schedule",
+                "week": 7,
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "Vo.レッスン", "point": [0.27, 0.83]},
+            },
+            {
+                "ts": 1798496653.25,
+                "step": 17,
+                "screen": "lesson_or_exam",
+                "week": 7,
+                "recommendation": {"action": "handoff_battle"},
+                "planned_tap": None,
+            },
+        ],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved_run, ensure_ascii=False))
+
+    def paused_drink_view(ts: float, drink_name: str = "初星ホエイプロテイン") -> View:
+        return View(
+            [
+                El("button", (0.7093, 0.0375, 0.25, 0.05), "503", state="primary"),
+                El("button", (0.3981, 0.0552, 0.2056, 0.1146), "CLEARIT 114", state="secondary"),
+                El("button", (0.037, 0.649, 0.8778, 0.0542), "Pドリンク詳細", state="dim"),
+                El("button", (0.7593, 0.7156, 0.1667, 0.0333), "捨てる", state="dim"),
+                El("button", (0.1259, 0.875, 0.3556, 0.0625), "× キャンセル", state="secondary"),
+                El("button", (0.5222, 0.8771, 0.3519, 0.0583), "使う", state="primary"),
+                El("text", (0.2611, 0.7229, 0.4111, 0.0281), drink_name),
+                El("text", (0.2741, 0.7635, 0.4722, 0.0271), "スキルカード使用数追加+1"),
+                El("tile", (0.0704, 0.7198, 0.1778, 0.1), drink_name, tile_class="drink"),
+            ],
+            ts=ts,
+        )
+
+    lesson_hud = View(
+        [
+            El("text", (0.08, 0.04, 0.15, 0.04), "残りターン数"),
+            El("text", (0.12, 0.08, 0.06, 0.04), "6"),
+            El("text", (0.42, 0.08, 0.15, 0.02), "CLEARまで"),
+            El("text", (0.40, 0.11, 0.20, 0.06), "114"),
+            El("button", (0.85, 0.56, 0.11, 0.08), "SKIP", state="secondary"),
+        ],
+        ts=1798496800.0,
+    )
+
+    def make_run(scenes: list[View], *, dry_run: bool):
+        it = iter(scenes)
+        steps: list[str] = []
+        taps: list[tuple[str, str]] = []
+
+        async def scene(pred=None, what="", timeout=30.0):
+            for v in it:
+                if pred is None or pred(v):
+                    return v
+            raise AssertionError(f"exhausted scenes waiting for {what}")
+
+        async def step(msg: str, level: str = "info"):
+            steps.append(msg)
+
+        async def tap(el, reason="", **kwargs):
+            taps.append((el.text, reason))
+
+        r = SimpleNamespace(
+            args={
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": idol,
+                "plan": "センス",
+                "resume_lesson": run_id,
+                "dry_run": "1" if dry_run else "0",
+                "max_steps": 1,
+                "think": 0.5,
+            },
+            service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+            scene=scene,
+            step=step,
+            tap=tap,
+        )
+        return r, steps, taps
+
+    # Stub campaign_state.restore + campaign_state.segments so tmp_path needs only the lesson JSON,
+    # and exercise the real `_confirmed_lesson` 1-step `confirm_selected` path.
+    from gk.agent import supervised
+
+    monkeypatch.setattr(supervised, "enabled", lambda: False)
+    monkeypatch.setattr(produce.campaign_state, "segments", lambda _d, _s: [saved_run])
+
+    def fake_restore(_d, st, *, expected_id=None, interrupted_battle=False):
+        st.campaign_origin = origin_id
+        st.campaign_parent = run_id
+        st.week = 7
+        st.drinks = list(saved_run["drinks"])
+        st.deck = list(saved_run["deck"])
+        return run_id
+
+    monkeypatch.setattr(produce.campaign_state, "restore", fake_restore)
+
+    # 1) dry_run: detects open Pドリンク詳細, plans tapping `× キャンセル` (never `使う`), zero actual taps.
+    r_dry, dry_steps, dry_taps = make_run(
+        [paused_drink_view(1798496782.0), paused_drink_view(1798496783.0)],
+        dry_run=True,
+    )
+    res_dry = asyncio.run(produce.produce_play(r_dry))
+    assert res_dry == "dry_run: verified open lesson P-drink modal"
+    assert dry_taps == []
+    assert any("would tap 「× キャンセル」" in s for s in dry_steps)
+    assert not any("使う" in s for s in dry_steps)
+
+    # 2) live mode: taps `× キャンセル` (never `使う`), waits for lesson HUD, hands off to battle.
+    handoff_views: list[View] = []
+
+    async def fake_handoff(r, state, **kwargs):
+        handoff_views.append(kwargs.get("view"))
+        return "lesson_cleared"
+
+    monkeypatch.setattr(produce, "_run_battle_handoff", fake_handoff)
+    r_live, _, live_taps = make_run(
+        [paused_drink_view(1798496782.0), paused_drink_view(1798496783.0), lesson_hud],
+        dry_run=False,
+    )
+    asyncio.run(produce.produce_play(r_live))
+    assert live_taps == [("× キャンセル", "cancel interrupted P-drink review")]
+    assert len(handoff_views) == 1 and handoff_views[0] is lesson_hud
+
+    # 3) Mismatched drink not in saved inventory: fails closed with zero taps.
+    r_bad, _, bad_taps = make_run(
+        [paused_drink_view(1798496782.0, "初星水"), paused_drink_view(1798496783.0, "初星水")],
+        dry_run=False,
+    )
+    res_bad = asyncio.run(produce.produce_play(r_bad))
+    assert "stopped safely: interrupted lesson P-drink verification failed" in res_bad
+    assert bad_taps == []

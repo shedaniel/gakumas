@@ -8,7 +8,7 @@ import asyncio
 from pathlib import Path
 
 from gk.agent import battle_targets, ocr_norm, pile_scan, road
-from gk.agent.scene import View, norm
+from gk.agent.scene import El, View, norm
 from gk.config import runs_dir
 from gk.exam import produce_master, resolve
 
@@ -256,6 +256,76 @@ def interrupted_drink(data, source, saved):
     return matches[0]
 
 
+def is_open_drink_modal(view: View) -> bool:
+    """True when `view` displays an open `Pドリンク使用確認` or `Pドリンク詳細` modal."""
+    return (
+        any(road._is_drink_header(e.text, "Pドリンク使用確認") for e in view.elements)
+        or road._drink_button(view, "使う") is not None
+    )
+
+
+def _resolve_interrupted_drink(
+    data_dir: Path,
+    source: str,
+    saved: dict,
+    view: View,
+    *,
+    require_evidence: bool,
+) -> str:
+    """Identify the single interrupted P-drink whose modal is open, fail-closed."""
+    evidence_path = data_dir / "produce/evidence" / source / "events.jsonl"
+    if require_evidence or evidence_path.is_file():
+        return interrupted_drink(data_dir, source, saved)
+    matches = [name for name in set(saved.get("drinks") or ()) if drink_cancel(view, name)]
+    if len(matches) != 1:
+        raise ValueError("ambiguous interrupted drink")
+    return matches[0]
+
+
+async def cancel_interrupted_drink(
+    r,
+    data_dir: Path,
+    state,
+    guard,
+    source: str,
+    saved: dict,
+    first: View,
+    *,
+    hud_ready,
+    require_evidence: bool = True,
+) -> tuple[View, El] | None:
+    """Verify and dismiss an open `Pドリンク詳細` / `Pドリンク使用確認` modal on battle resume.
+
+    Never taps `使う` or `決定`. In `dry_run` mode, returns `(verified_view, cancel_btn)`
+    without tapping; in live mode, taps `キャンセル` and returns `None`.
+    """
+    from gk.agent import produce as p
+
+    name = _resolve_interrupted_drink(data_dir, source, saved, first, require_evidence=require_evidence)
+    for _ in range(2):
+        second = await r.scene(lambda v: v.ts > first.ts, what="verify interrupted drink")
+        close = drink_cancel(second, name)
+        if (not close or not drink_cancel(first, name) or guard.classify(second).dangerous
+                or bool(road._drink_button(first, "決定")) != bool(road._drink_button(second, "決定"))):
+            raise ValueError("unverified drink review")
+        if state.dry_run:
+            return second, close
+        await p.guarded_tap(
+            r, guard, second, close, "cancel interrupted P-drink review",
+            state=state, data_dir=data_dir, allow_cancel=True,
+        )
+        if not road._drink_button(second, "決定"):
+            break
+        first = await r.scene(
+            lambda v: v.ts > second.ts and not road._drink_button(v, "決定")
+            and (drink_cancel(v, name) or hud_ready(v)),
+            what="drink detail or battle HUD",
+        )
+        if not drink_cancel(first, name):
+            break
+    return None
+
+
 def same_exam_inventory(data, saved, count):
     """Permit closure only, never restore cards from a count or trust a cached deck."""
     import hashlib
@@ -317,25 +387,13 @@ async def verify(r, data_dir, state, guard, source, *, initial: View | None = No
         lambda v: v.ts >= state.started_at, what="verify interrupted exam",
     )
     close = p._interrupted_inventory_close(first)
-    if any(road._is_drink_header(e.text, "Pドリンク使用確認") for e in first.elements) or road._drink_button(first, "使う"):
-        name = interrupted_drink(data_dir, source, saved)
-        for _ in range(2):
-            second = await r.scene(lambda v: v.ts > first.ts, what="verify interrupted drink")
-            close = drink_cancel(second, name)
-            if (not close or not drink_cancel(first, name) or guard.classify(second).dangerous
-                    or bool(road._drink_button(first, "決定")) != bool(road._drink_button(second, "決定"))):
-                raise ValueError("unverified drink review")
-            if state.dry_run:
-                return None
-            await p.guarded_tap(r, guard, second, close, "cancel interrupted P-drink review",
-                                state=state, data_dir=data_dir, allow_cancel=True)
-            if not road._drink_button(second, "決定"):
-                break
-            first = await r.scene(lambda v: v.ts > second.ts and not road._drink_button(v, "決定")
-                                  and (drink_cancel(v, name) or p.parse_battle_hud(v).get("is_exam_cue")),
-                                  what="drink detail or exam HUD")
-            if not drink_cancel(first, name):
-                break
+    if is_open_drink_modal(first):
+        if await cancel_interrupted_drink(
+            r, data_dir, state, guard, source, saved, first,
+            hud_ready=lambda v: bool(p.parse_battle_hud(v).get("is_exam_cue")),
+            require_evidence=True,
+        ) is not None:
+            return None
     elif close:
         second = await r.scene(lambda v: v.ts > first.ts, what="verify exam inventory")
         close = p._interrupted_inventory_close(second)
