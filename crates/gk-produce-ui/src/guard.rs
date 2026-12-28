@@ -1678,8 +1678,20 @@ fn is_exempt_resume_suspend_data_notice(it: &NormItem<'_>, produce_resume_modal:
             .any(|v| nt.contains(v))
 }
 
+const GENERATED_MEMORY_DETAIL_DISQUALIFIERS: &[&str] = &[
+    "変換しますか",
+    "変換確認",
+    "メモリー変換確認",
+    "確認",
+    "削除",
+    "売却",
+    "破棄",
+    "一括変換",
+    "一括削除",
+];
+
 fn is_bottom_next_button(it: &NormItem<'_>) -> bool {
-    if it.kind != "button" || it.norm_text != "次へ" {
+    if !matches!(it.kind, "button" | "text") || it.norm_text != "次へ" {
         return false;
     }
     let Some([x, y, w, h]) = it.box_xywh else {
@@ -1710,6 +1722,12 @@ fn is_generated_memory_detail_screen(
     if has_cancel && has_confirm {
         return false;
     }
+    if GENERATED_MEMORY_DETAIL_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+    {
+        return false;
+    }
     if !items.iter().any(is_bottom_next_button) {
         return false;
     }
@@ -1731,6 +1749,7 @@ fn is_passive_generated_memory_convert(
 ) -> bool {
     generated_memory_detail
         && it.norm_text == "メモリー変換"
+        && it.state != "primary"
         && !is_top_left_title_box(it.box_xywh)
 }
 

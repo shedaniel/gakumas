@@ -1361,3 +1361,42 @@ def test_w17_consult_pdrink_reveal_overlay_allows_and_real_modals_block():
     assert exc_no_tile.value.category == "blind_confirm"
 
 
+def test_run21_generated_memory_result_with_text_next_safe_but_convert_blocked():
+    """Live Run #21 (`seq=32323`): bottom `次へ` emitted as `kind='text'` on Memory result screen."""
+    elements = [
+        El(kind="button", box=(0.0, 0.3031, 1.0, 0.0708), text="メモリー変換", state="secondary"),
+        El(kind="button", box=(0.1315, 0.4667, 0.3667, 0.0396), text="プロデュース", state="secondary"),
+        El(kind="button", box=(0.5037, 0.4667, 0.3667, 0.0396), text="ステージ", state="secondary"),
+        El(kind="button", box=(0.4204, 0.526, 0.5167, 0.025), text="中間試験/1次オーディション後に獲得", state="primary"),
+        El(kind="button", box=(0.3278, 0.5969, 0.2315, 0.026), text="センスのみ", state="secondary"),
+        El(
+            kind="button",
+            box=(0.0963, 0.7688, 0.8185, 0.0677),
+            text="【センス専用】ビジュアルレッスン開始 時、70％の確率で 好調1ターン",
+            state="secondary",
+        ),
+        El(kind="text", box=(0.4519, 0.8906, 0.0926, 0.0302), text="次へ"),
+        El(kind="text", box=(0.7204, 0.3885, 0.237, 0.026), text="プロデュース履歴"),
+        El(kind="text", box=(0.0611, 0.524, 0.3352, 0.0208), text="獲得可能スキルカード"),
+        El(kind="text", box=(0.2722, 0.5552, 0.1926, 0.0281), text="天真爛漫+"),
+        El(kind="text", box=(0.0574, 0.7365, 0.1722, 0.0271), text="アビリティ"),
+        El(kind="text", box=(0.0296, 0.8604, 0.1741, 0.0219), text="あと2回可能"),
+        El(kind="text", box=(0.1241, 0.8927, 0.113, 0.026), text="再生成"),
+        El(kind="text", box=(0.7296, 0.8948, 0.1796, 0.024), text="メモリーー覧"),
+    ]
+    view = View(elements, ts=6300.0)
+    rep = classify_danger(view)
+    assert rep.dangerous is False
+    assert check_tap(view, "次へ", "advance memory result")["decision"] == "allow"
+
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(view, "メモリー変換", "must never tap memory convert")
+    assert exc.value.category == "destructive_action"
+
+    # Confirmation cue without `dialog` still hard-blocks as `destructive_action`.
+    confirm_view = View([*elements, El(kind="text", box=(0.1, 0.5, 0.8, 0.04), text="変換しますか？")], ts=6301.0)
+    confirm_rep = classify_danger(confirm_view)
+    assert confirm_rep.dangerous is True
+    assert "destructive_action" in confirm_rep.categories
+
+

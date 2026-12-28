@@ -4101,3 +4101,97 @@ fn consult_reward_overlay_with_background_customize_preview_allows_reveal_and_bl
     ));
     assert!(!check_tap(&with_unknown_dialog, "決定", "must block unknown dialog", GuardPolicy::strict()).allowed);
 }
+
+#[test]
+fn run21_generated_memory_detail_with_text_next_is_safe_while_convert_tap_and_dialogs_block() {
+    // Exact inlined fixture from Live Run #21 (`/tmp/run21_agitato_final_complete_scene.json`, seq=32323)
+    // where bottom `次へ` was emitted as `kind="text"` (`y=0.8906`) instead of `kind="button"`.
+    let run21_memory = vec![
+        SceneItem::with_box("button", "メモリー変換", [0.0, 0.3031, 1.0, 0.0708])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "プロデュース", [0.1315, 0.4667, 0.3667, 0.0396])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "ステージ", [0.5037, 0.4667, 0.3667, 0.0396])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "中間試験/1次オーディション後に獲得",
+            [0.4204, 0.526, 0.5167, 0.025],
+        )
+        .with_state("primary"),
+        SceneItem::with_box("button", "センスのみ", [0.3278, 0.5969, 0.2315, 0.026])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "【センス専用】ビジュアルレッスン開始 時、70％の確率で 好調1ターン",
+            [0.0963, 0.7688, 0.8185, 0.0677],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("text", "ビジュアルD", [0.2241, 0.9229, 0.2, 0.0281]),
+        SceneItem::with_box("text", "次へ", [0.4519, 0.8906, 0.0926, 0.0302]),
+        SceneItem::with_box("text", "Agitato", [0.1611, 0.3792, 0.1352, 0.0281]),
+        SceneItem::with_box("text", "プロデュース履歴", [0.7204, 0.3885, 0.237, 0.026]),
+        SceneItem::with_box("text", "葛城リーリヤ", [0.163, 0.4031, 0.287, 0.0312]),
+        SceneItem::with_box("text", "獲得可能スキルカード", [0.0611, 0.524, 0.3352, 0.0208]),
+        SceneItem::with_box("text", "天真爛漫+", [0.2722, 0.5552, 0.1926, 0.0281]),
+        SceneItem::with_box("text", "アビリティ", [0.0574, 0.7365, 0.1722, 0.0271]),
+        SceneItem::with_box("text", "あと2回可能", [0.0296, 0.8604, 0.1741, 0.0219]),
+        SceneItem::with_box("text", "再生成", [0.1241, 0.8927, 0.113, 0.026]),
+        SceneItem::with_box("text", "メモリーー覧", [0.7296, 0.8948, 0.1796, 0.024]),
+    ];
+
+    // Positive: non-dialog generated Memory result screen classifies as safe and allows `次へ` / `ステージ`.
+    let rep = classify_danger(&run21_memory);
+    assert!(!rep.dangerous, "expected safe on Run #21 Memory result, got {:?}", rep.matches);
+    assert!(check_tap(&run21_memory, "次へ", "advance memory result", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&run21_memory, "ステージ", "inspect stage tab", GuardPolicy::strict()).allowed);
+
+    // Strictly blocked: tapping `メモリー変換` (or any destructive verb) STILL returns Block (`destructive_action`).
+    for bad_label in ["メモリー変換", "変換", "変換する", "削除", "売却", "再生成"] {
+        let dec = check_tap(
+            &run21_memory,
+            bad_label,
+            "must never tap destructive control",
+            GuardPolicy::strict(),
+        );
+        assert!(!dec.allowed, "expected block for {bad_label}");
+        assert_eq!(dec.decision, "block");
+        assert_eq!(dec.category.as_deref(), Some("destructive_action"));
+    }
+
+    // Negative: `メモリー変換` confirmation dialog (`dialog=True`) STILL classifies as dangerous (`destructive_action`).
+    let mut with_dialog = run21_memory.clone();
+    with_dialog.push(SceneItem::with_box("dialog", "メモリー変換確認", [0.04, 0.45, 0.92, 0.45]));
+    let dlg_rep = classify_danger(&with_dialog);
+    assert!(dlg_rep.dangerous);
+    assert!(dlg_rep.categories.iter().any(|c| c == "destructive_action"));
+
+    // Negative: confirmation/deletion cue text (`確認` / `変換しますか` / `削除` / `売却`) without `kind="dialog"`
+    // STILL classifies as dangerous (`destructive_action`).
+    for cue in ["確認", "メモリーを変換しますか？", "削除しますか？", "売却"] {
+        let mut with_cue = run21_memory.clone();
+        with_cue.push(SceneItem::with_box("text", cue, [0.10, 0.50, 0.80, 0.04]));
+        let cue_rep = classify_danger(&with_cue);
+        assert!(cue_rep.dangerous, "expected dangerous for cue {cue}");
+        assert!(
+            cue_rep.categories.iter().any(|c| c == "destructive_action"),
+            "expected destructive_action for cue {cue}, got {:?}",
+            cue_rep.categories
+        );
+    }
+
+    // Negative: primary-state `メモリー変換` button MUST NOT be exempted.
+    let primary_convert: Vec<SceneItem> = run21_memory
+        .iter()
+        .cloned()
+        .map(|mut it| {
+            if it.text == "メモリー変換" {
+                it.state = "primary".to_string();
+            }
+            it
+        })
+        .collect();
+    let pri_rep = classify_danger(&primary_convert);
+    assert!(pri_rep.dangerous);
+    assert!(pri_rep.categories.iter().any(|c| c == "destructive_action"));
+}

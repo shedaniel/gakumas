@@ -767,3 +767,70 @@ def free_modal_safe() -> View:
         _el("button", "再生成する", 0.52, 0.88, 0.35, 0.06, state="primary"),
         ts=101.0,
     )
+
+
+def test_produce_memory_handles_run21_memory_result_with_text_next(monkeypatch):
+    """Run #21 (`seq=32323`): `produce-memory` cleanly handles Memory result when `次へ` is `kind='text'`."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    run21_detail = _view(
+        _el("button", "メモリー変換", 0.0, 0.3031, 1.0, 0.0708, state="secondary"),
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "中間試験/1次オーディション後に獲得", 0.4204, 0.526, 0.5167, 0.025, state="primary"),
+        _el("button", "センスのみ", 0.3278, 0.5969, 0.2315, 0.026, state="secondary"),
+        _el("button", "【センス専用】ビジュアルレッスン開始 時、70％の確率で 好調1ターン", 0.0963, 0.7688, 0.8185, 0.0677, state="secondary"),
+        _el("text", "次へ", 0.4519, 0.8906, 0.0926, 0.0302),
+        _el("text", "プロデュース履歴", 0.7204, 0.3885, 0.237, 0.026),
+        _el("text", "獲得可能スキルカード", 0.0611, 0.524, 0.3352, 0.0208),
+        _el("text", "天真爛漫+", 0.2722, 0.5552, 0.1926, 0.0281),
+        _el("text", "アビリティ", 0.0574, 0.7365, 0.1722, 0.0271),
+        _el("text", "あと2回可能", 0.0296, 0.8604, 0.1741, 0.0219),
+        _el("text", "再生成", 0.1241, 0.8927, 0.113, 0.026),
+        _el("text", "メモリーー覧", 0.7296, 0.8948, 0.1796, 0.024),
+        ts=100.0,
+    )
+    done = _view(
+        _el("text", "プロデュース完了", 0.30, 0.20, 0.40, 0.05),
+        _el("button", "完了", 0.34, 0.88, 0.33, 0.06, state="primary"),
+        ts=101.0,
+    )
+    home = _view(
+        _el("button", "プレゼント", 0.80, 0.18, 0.15, 0.05),
+        _el("button", "ミッション", 0.80, 0.26, 0.15, 0.05),
+        _el("button", "活動費", 0.05, 0.72, 0.15, 0.05),
+        _el("button", "コミュ", 0.05, 0.90, 0.15, 0.06),
+        _el("button", "アイドル", 0.24, 0.90, 0.15, 0.06),
+        _el("button", "ホーム", 0.43, 0.90, 0.15, 0.06),
+        _el("button", "コンテスト", 0.62, 0.90, 0.16, 0.06),
+        _el("button", "ガシャ", 0.82, 0.90, 0.14, 0.06),
+        _el("button", "プロデュース", 0.35, 0.76, 0.30, 0.08, state="primary"),
+        ts=102.0,
+    )
+
+    # 1. mode=finish inspects Memory A (ステージ/プロデュース) + taps `次へ` + `完了` -> Home cleanly.
+    run_finish = FakeMemoryRun([run21_detail, run21_detail, run21_detail, done, home], args={"mode": "finish"})
+    summary = asyncio.run(memory_finish.produce_memory(run_finish))
+    assert "Home verified" in summary
+    assert [lbl for lbl, _, _ in run_finish.taps] == ["ステージ", "プロデュース", "次へ", "完了"]
+
+    # 2. mode=reroll inspects Memory A + opens `再生成` without false-positive GuardBlocked on `メモリー変換`.
+    comp = _view(
+        _el("button", "再生成前", 0.12, 0.46, 0.36, 0.04, state="secondary"),
+        _el("button", "再生成後", 0.52, 0.46, 0.36, 0.04, state="selected"),
+        _el("text", "獲得可能スキルカード", 0.06, 0.52, 0.33, 0.02),
+        _el("text", "アビリティ", 0.06, 0.71, 0.17, 0.03),
+        _el("button", "決定", 0.34, 0.88, 0.33, 0.06, state="primary"),
+        ts=102.0,
+    )
+    run_reroll = FakeMemoryRun(
+        [run21_detail, run21_detail, run21_detail, free_modal_safe(), comp],
+        args={"mode": "reroll"},
+    )
+    res_reroll = asyncio.run(memory_finish.produce_memory(run_reroll))
+    assert "paused on 再生成前/再生成後 choice screen" in res_reroll
+    assert [lbl for lbl, _, _ in run_reroll.taps] == ["ステージ", "プロデュース", "再生成", "再生成する"]
