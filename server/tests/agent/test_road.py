@@ -326,7 +326,11 @@ def test_status_check_due():
     hud = {"hp": 30, "genki": 5, "score": 1010}
     assert status_check_due(s, hud, 6, set(), 4, None) == ""
     assert status_check_due(s, hud, 6, {6}, 4, None) == "stage event"
-    assert status_check_due(s, hud, 7, {6}, 4, None) == "stage event"
+    # Modeled gimmick (not partial) with verified matching scalars skips redundant T+1 status read.
+    assert status_check_due(s, hud, 7, {6}, 4, None) == ""
+    assert status_check_due(s, hud, 7, {6}, 4, None, partial=True) == "stage event"
+    assert status_check_due(s, {**hud, "score": None}, 7, {6}, 4, None) == "stage event"
+    assert status_check_due(s, {**hud, "hp": 28}, 7, {6}, 4, None).startswith("体力")
     assert status_check_due(s, hud, 8, set(), 4, None) == ""
     assert status_check_due(s, hud, 9, set(), 4, None) == ""
     assert status_check_due(s, hud, 10, set(), 4, None) == "periodic check"

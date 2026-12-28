@@ -188,3 +188,223 @@ def test_settle_task_swallows_the_side_task_error():
         await road.settle_task(t2)
         return t2.cancelled()
     assert asyncio.run(main())
+
+
+def test_hud_pixels_stable_accepts_jpeg_and_bg_motion_rejects_ui_changes(monkeypatch):
+    """Wave 61E: `_hud_pixels_stable` tolerates JPEG noise (< 1.5) and dark 3D stage background
+    motion behind stable bright UI foreground, while strictly failing closed on digit/card/overlay changes."""
+    rois = {
+        "hand": (0, 818, 540, 42),
+        "skip": (468, 584, 64, 50),
+        "turn": (18, 42, 46, 49),
+        "hp": (431, 156, 35, 27),
+        "score": (443, 96, 88, 30),
+    }
+    base = np.full((960, 540, 3), 70, np.uint8)
+    # Paint bright white UI foreground inside every ROI (~25% coverage).
+    for x, y, w, h in rois.values():
+        base[y + 4:y + h - 4, x + 4:x + max(6, w // 3)] = 245
+
+    hud = {"skip": True, "hand": [("A", 100.0)], "lesson_dial": False, "frame": base}
+    r = SimpleNamespace(_hud_rois=(id(base), rois))
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, _f: True)
+    monkeypatch.setattr(road, "_has_lifted_ui", lambda _f: False)
+
+    # 1. JPEG-like noise (diff ~1.0 < 1.5) across all ROIs -> stable.
+    jpeg_noisy = np.clip(base.astype(np.int16) + 1, 0, 255).astype(np.uint8)
+    assert road._hud_pixels_stable(r, hud, jpeg_noisy) is True
+
+    # 2. Dark 3D idol stage background shifts (70 -> 74, full_diff ~3.0 < 6.0) while bright UI stays calm -> stable.
+    bg_moved = base.copy()
+    for x, y, w, h in rois.values():
+        patch = bg_moved[y:y + h, x:x + w]
+        patch[patch < 200] = 74
+    assert road._hud_pixels_stable(r, hud, bg_moved) is True
+
+    # 3. Fail-closed: HP digit shifts (bright pixels change) -> MUST reject!
+    hp_changed = base.copy()
+    x, y, w, h = rois["hp"]
+    hp_changed[y + 4:y + h - 4, x + 4:x + 10] = 70
+    hp_changed[y + 4:y + h - 4, x + 12:x + 18] = 245
+    assert road._hud_pixels_stable(r, hud, hp_changed) is False
+
+    # 4. Fail-closed: Large background transition (full_diff >= 6.0) -> MUST reject!
+    big_shift = base.copy()
+    x, y, w, h = rois["hand"]
+    patch = big_shift[y:y + h, x:x + w]
+    patch[patch < 200] = 95
+    assert road._hud_pixels_stable(r, hud, big_shift) is False
+
+    # 5. Fail-closed: Mostly-dark ROI without bright UI foreground (< 5% bright) and diff >= 1.5 -> MUST reject!
+    dark = np.full((960, 540, 3), 70, np.uint8)
+    dark_shifted = np.full((960, 540, 3), 73, np.uint8)
+    r_dark = SimpleNamespace(_hud_rois=(id(dark), rois))
+    assert road._hud_pixels_stable(r_dark, {**hud, "frame": dark}, dark_shifted) is False
+
+    # 6. Fail-closed: Lifted UI or hidden SKIP -> MUST reject!
+    monkeypatch.setattr(road, "_has_lifted_ui", lambda f: f is jpeg_noisy)
+    assert road._hud_pixels_stable(r, hud, jpeg_noisy) is False
+    monkeypatch.setattr(road, "_has_lifted_ui", lambda _f: False)
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, _f: False)
+    assert road._hud_pixels_stable(r, hud, jpeg_noisy) is False
+
+
+def test_wait_ready_uses_longer_skip_back_for_normal_plays_and_fast_for_choice_popups(monkeypatch):
+    """Wave 61E: `_wait_ready` uses `SKIP_BACK` (2.0s) for normal plays to avoid mid-animation `r.scene()`
+    churn, while keeping fast `SKIP_BACK_CHOICE` (0.8s) when a choice-point card/pile drink/SKIP modal is expected."""
+    from collections import Counter
+    from gk.agent.scene import View
+
+    assert road.SKIP_BACK >= 2.0 and road.SKIP_BACK_CHOICE == 0.8
+    f_anim = np.zeros((960, 540, 3), np.uint8)
+    f_ready = np.full((960, 540, 3), 240, np.uint8)
+    hud_ready = {
+        "turns_left": 5, "type": "vo", "mult": 1500, "hp": 25, "genki": 10, "score": 5000,
+        "skip": True, "hand": [("国民的アイドル+", 200.0)], "exact_slots": True,
+        "slot_source": "labels", "select": False, "rivals": [4000], "frame": f_ready,
+        "roi_ms": 0, "scene_ms": 0,
+    }
+
+    def run_case(*, expect_attr=False, road_choices=None):
+        waits = []
+        reads = iter([hud_ready, hud_ready])
+
+        async def fake_skip_changes(_r, limit, shown):
+            waits.append(limit)
+            return True
+
+        async def fake_read_hud(_r, _names):
+            return next(reads)
+
+        monkeypatch.setattr(road, "_skip_visible", lambda _r, f: f is f_ready)
+        monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+        monkeypatch.setattr(road, "_wait_hand_still", lambda *a, **kw: asyncio.sleep(0))
+        monkeypatch.setattr(road, "_hud_pixels_stable", lambda *a, **kw: False)
+        monkeypatch.setattr(road, "read_hud", fake_read_hud)
+        monkeypatch.setattr(road, "nap", lambda *a: asyncio.sleep(0))
+        monkeypatch.setattr(road, "battle_over", lambda _v: False)
+        monkeypatch.setattr(road, "status_overlay_close", lambda _v, _f: None)
+
+        r = SimpleNamespace(
+            road_produce=True,
+            frame=lambda: asyncio.sleep(0, result=f_anim),
+            scene=lambda timeout=10: asyncio.sleep(0, result=View([], 1.0)),
+            _wait_expect_popup=expect_attr,
+            road_choices=road_choices or [],
+        )
+        got = asyncio.run(road._wait_ready(r, [], checks=Counter()))
+        assert got is not None and got["score"] == 5000
+        return waits, r._wait_expect_popup
+
+    # Normal play: uses longer SKIP_BACK (2.0s).
+    waits_normal, cleared = run_case(expect_attr=False)
+    assert waits_normal == [road.SKIP_BACK] and cleared is False
+
+    # Choice-point card / pile drink / SKIP play: uses fast SKIP_BACK_CHOICE (0.8s) and clears flag.
+    waits_choice, cleared_choice = run_case(expect_attr=True)
+    assert waits_choice == [road.SKIP_BACK_CHOICE] and cleared_choice is False
+
+    # Active road_choices also triggers fast SKIP_BACK_CHOICE (0.8s).
+    waits_road_choices, _ = run_case(expect_attr=False, road_choices=[("copy_hand_bottom", (), ("A", ()))])
+    assert waits_road_choices == [road.SKIP_BACK_CHOICE]
+
+
+def test_read_piles_accepts_exact_all_zone_limit_pass_and_retries_on_any_mismatch(monkeypatch):
+    """Wave 61E: Pass 1 with `stop=='limit'` but `observed_count == tab_count` and 100% per-zone parity
+    across all 4 zones marks `complete=True` and skips the redundant retry pass; any missing zone header
+    or count mismatch remains strictly fail-closed and triggers Pass 2."""
+    from gk.agent import pile_scan
+    from gk.agent.scene import El, View
+
+    names = ["表情の基本", "目線の基本", "表現の基本", "アピールの基本"]
+
+    def line(text, y):
+        return {"text": text, "box": (135, round(y * 960), 162, 29)}
+
+    exact_all_zones_pages = [
+        [line("手札(1)", .2), line(names[0], .35), line("山札(2)", .5), line(names[1], .65)],
+        [line(names[2], .2), line("捨札(0)", .35), line("除外(1)", .5), line(names[3], .65)],
+    ]
+    missing_zone_header_pages = [
+        [line("手札(2)", .2), line(names[0], .35), line(names[1], .5)],
+        [line("山札(2)", .2), line(names[2], .35), line(names[3], .5)],
+    ]
+    zone_mismatch_pages = [
+        [line("手札(2)", .2), line(names[0], .35), line("山札(1)", .5), line(names[1], .65)],
+        [line(names[2], .2), line("捨札(0)", .35), line("除外(1)", .5), line(names[3], .65)],
+    ]
+
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda f: (110, 800))
+    monkeypatch.setattr(road, "nap", lambda *args: asyncio.sleep(0))
+
+    def run_scan(pages, tab_label="スキルカード(4)"):
+        panel = View([El("text", (.1, .02, .45, .06), "所持スキルカード"),
+                      El("button", (.08, .8, .4, .06), tab_label)], 0)
+        calls = []
+
+        async def fake_popups(r, scrolls, at, **kw):
+            calls.append(scrolls)
+            return list(pages)
+
+        monkeypatch.setattr(road, "read_popup_texts", fake_popups)
+        r = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=np.zeros((960, 540, 3), np.uint8)),
+            scene=lambda *args, **kw: asyncio.sleep(0, result=panel),
+            tap=lambda *args: asyncio.sleep(0), poke=lambda *args: asyncio.sleep(0),
+            wheel=lambda *args: asyncio.sleep(0),
+        )
+        piles = asyncio.run(road.read_piles(r, names, []))
+        return piles, len(calls)
+
+    # 1. Exact 4/4 across all 4 zones even with stop == "limit" -> complete=True, 1 pass only!
+    piles_ok, n_ok = run_scan(exact_all_zones_pages)
+    assert n_ok == 1 and len(piles_ok["deck_read"]["passes"]) == 1
+    assert piles_ok["deck_read"]["stop"] == "limit" and piles_ok["deck_read"]["complete"] is True
+
+    # 2. Fail-closed: missing 捨札/除外 zone headers -> retries (2 passes), complete=False.
+    piles_missing_z, n_missing_z = run_scan(missing_zone_header_pages)
+    assert n_missing_z == 2 and piles_missing_z["deck_read"]["complete"] is False
+
+    # 3. Fail-closed: total 4 == tab_count 4, but 手札(2) observed 1 / 山札(1) observed 2 -> retries (2 passes)!
+    piles_mismatch, n_mismatch = run_scan(zone_mismatch_pages)
+    assert n_mismatch == 2 and piles_mismatch["deck_read"]["complete"] is False
+
+    # 4. Fail-closed: tab_count mismatch (5 vs observed 4) -> retries (2 passes)!
+    piles_short, n_short = run_scan(exact_all_zones_pages, tab_label="スキルカード(5)")
+    assert n_short == 2 and piles_short["deck_read"]["complete"] is False
+
+
+def test_status_check_due_deduplicates_turn_after_stage_event():
+    """Wave 61E: `status_check_due` always reads on `turn in ev_turns`, skips redundant `turn - 1 in ev_turns`
+    when `not partial` and all scalars match, and stays fail-closed on `partial`, scalar mismatch, or missing scalar."""
+    from gk.exam import sim
+
+    s = sim.State.__new__(sim.State)
+    s.stamina, s.genki, s.score = 30, 12, 10000
+    hud = {"hp": 30, "genki": 12, "score": 10050}
+    ev_turns = {3, 5, 7, 9}
+
+    # Event turns ALWAYS read.
+    for t in (3, 5, 7, 9):
+        assert road.status_check_due(s, hud, t, ev_turns, t - 1, None) == "stage event"
+
+    # Turn after event (T4, T6, T8, T10): skipped when modeled (`not partial`) and scalars match.
+    for t in (4, 6, 8, 10):
+        assert road.status_check_due(s, hud, t, ev_turns, t - 1, None) == ""
+
+    # Fail-closed: unmodeled gimmick (`partial=True`) still reads on `turn - 1 in ev_turns`.
+    assert road.status_check_due(s, hud, 4, ev_turns, 3, None, partial=True) == "stage event"
+
+    # Fail-closed: scalar mismatch on `turn - 1 in ev_turns` still reads.
+    assert road.status_check_due(s, {**hud, "hp": 25}, 4, ev_turns, 3, None).startswith("体力")
+    assert road.status_check_due(s, {**hud, "genki": 20}, 4, ev_turns, 3, None).startswith("元気")
+    assert road.status_check_due(s, {**hud, "score": 12000}, 4, ev_turns, 3, None).startswith("score")
+
+    # Fail-closed: unreadable scalar on `turn - 1 in ev_turns` still reads.
+    assert road.status_check_due(s, {**hud, "hp": None}, 4, ev_turns, 3, None) == "stage event"
+    assert road.status_check_due(s, {**hud, "genki": None}, 4, ev_turns, 3, None) == "stage event"
+    assert road.status_check_due(s, {**hud, "score": None}, 4, ev_turns, 3, None) == "stage event"
+
+    # Misplay and periodic checks remain untouched.
+    assert road.status_check_due(s, hud, 4, ev_turns, 3, {"meant": "a"}) == "misplay"
+    assert road.status_check_due(s, hud, 10, set(), 4, None) == "periodic check"

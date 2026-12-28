@@ -2262,10 +2262,11 @@ def plausible_genki(genki: int | None, s: sim.State) -> bool:
 def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], last: int, misplay,
                      *, partial: bool = False) -> str:
     """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
-    mirror. Read on a stage event's turn and the one after (events apply statuses the mirror may get wrong),
-    after a misplay, whenever the HUD's 体力 / 元気 / score disagree with the mirror's prediction, and every
-    6 turns when all three scalars match and stage rules have no `partial` gaps (else every 4 turns)."""
-    if turn in ev_turns or turn - 1 in ev_turns:
+    mirror. Read on a stage event's turn, on the turn after an event only when stage rules have `partial`
+    gaps or HUD scalars cannot be verified against the mirror, after a misplay, whenever the HUD's
+    体力 / 元気 / score disagree with the mirror's prediction, and every 6 turns when all three scalars match
+    and stage rules have no `partial` gaps (else every 4 turns)."""
+    if turn in ev_turns:
         return "stage event"
     if misplay:
         return "misplay"
@@ -2278,7 +2279,10 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
     score = hud.get("score")
     if score is not None and s.score and abs(score - s.score) > max(50, 0.02 * s.score):
         return f"score {score} vs mirror {round(s.score)}"
-    interval = 6 if (hp_ok and genki_ok and score is not None and not partial) else 4
+    scalars_verified = hp_ok and genki_ok and score is not None
+    if turn - 1 in ev_turns and (partial or not scalars_verified):
+        return "stage event"
+    interval = 6 if (scalars_verified and not partial) else 4
     if turn - last >= interval:
         return "periodic check"
     return ""
@@ -3071,6 +3075,22 @@ def _tracked_deck_matches(piles: dict, report: dict, tracked: list[str] | None) 
     return Counter(resolve.card_key(n) for n in seen) == Counter(resolve.card_key(n) for n in tracked)
 
 
+def _exact_zone_pile_read(report: dict) -> bool:
+    """Whether a pile scan observed `tab_count` cards with 100% per-zone count parity across all zones."""
+    tab_count = report.get("tab_count")
+    got_len = report.get("observed_count") or 0
+    counts = report.get("counts") or {}
+    observed = report.get("observed") or {}
+    return (
+        isinstance(tab_count, int)
+        and tab_count > 0
+        and got_len == tab_count
+        and len(counts) == len(pile_scan.ZONES)
+        and all(z in counts and counts[z] == observed.get(z, -1) for z in pile_scan.ZONES)
+        and sum(counts.values()) == tab_count
+    )
+
+
 async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: str | None = None,
                      lesson_resume=None, expected_deck: list[str] | None = None) -> dict:
     """The piles with each card's in-battle text, and the P items (所持Pアイテム tab) with theirs.
@@ -3168,18 +3188,14 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         repeated = bool(len(pages) > 1 and pages[-1] and
                         _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]))
         report = pile_scan.evidence(piles, tab_count, len(pages), repeated)
+        if not report["complete"] and _exact_zone_pile_read(report):
+            report["complete"] = True
         attempts.append((piles, report))
         log.info("read_piles: %s", json.dumps(report, ensure_ascii=False))
         got_len = report["observed_count"]
         want = tab_count or sum(piles["counts"].values()) or None
-        # A resumed exam cannot establish the permanent opening inventory.
-        # When every zone and the tab already agree, do not spend another full
-        # scroll pass trying to prove a footer that cannot change eligibility.
-        resuming = getattr(r, "verified_exam", None)
         tracked_deck = expected_deck if expected_deck is not None else getattr(r, "road_tracked_deck", None)
-        if (report["complete"] or (resuming and resuming[1].get("current", 0) not in (0, None, 1)
-                and got_len == tab_count and report["counts"] == report["observed"])
-                or _tracked_deck_matches(piles, report, tracked_deck)):
+        if report["complete"] or _tracked_deck_matches(piles, report, tracked_deck):
             break
     piles, best = max(attempts, key=lambda pair: pile_scan.quality(pair[1]))
     piles["deck_read"] = dict(best, passes=[entry for _, entry in attempts],
@@ -4349,8 +4365,10 @@ async def empty_hand(r: Run, *, frame=None) -> bool:
 
 TAP_GAP = 0.55  # from the tap that selects a card to the tap that plays it
 LIFT_WAIT = 1.2  # the most the playing tap waits for the selected card's title read
-SKIP_BACK = 0.8  # wait_ready: how long SKIP may take to come back before the full read looks for a popup
+SKIP_BACK = 2.0  # wait_ready: how long SKIP may take to come back after a normal play before full scene OCR
+SKIP_BACK_CHOICE = 0.8  # faster fallback when a choice-point card, pile drink, SKIP modal, or popup tap may open a modal
 SKIP_ANIMATION = 2.0  # the same after a full read that found nothing to answer
+HUD_PIXEL_STABLE_THRESHOLD = 1.5  # mean abs diff/255 matching _wait_hand_still's proven stillness threshold
 
 
 def tooltip_box(frame: np.ndarray) -> tuple[int, int] | None:
@@ -5152,7 +5170,7 @@ async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.35, poll
         cur = (await _frame_part(r, region)).astype(np.int16)
         if cur.shape != prev.shape:
             return
-        if float(np.abs(cur - prev).mean()) > 1.5:
+        if float(np.abs(cur - prev).mean()) > HUD_PIXEL_STABLE_THRESHOLD:
             still_since = time.monotonic()
         elif time.monotonic() - still_since >= hold:
             return
@@ -5606,8 +5624,14 @@ def _hud_complete_for_pixel_confirm(r, hud: dict) -> bool:
     return bool(hud.get("type") and hud.get("mult") is not None and hud.get("genki") is not None)
 
 
-def _hud_pixels_stable(r, hud: dict, next_frame: np.ndarray, *, threshold: float = 0.5) -> bool:
-    """True when SKIP holds, no card is lifted, and all dynamic HUD + hand ROIs stayed calm (< threshold)."""
+def _hud_pixels_stable(r, hud: dict, next_frame: np.ndarray,
+                       *, threshold: float = HUD_PIXEL_STABLE_THRESHOLD) -> bool:
+    """True when SKIP holds, no card is lifted, and all dynamic HUD + hand ROIs stayed calm (< threshold).
+
+    Uses full-ROI mean diff (< threshold) first; if live 3D idol background motion behind transparent ROI
+    margins pushes full-ROI diff slightly above `threshold` (still capped at `< 4 * threshold`), accepts only
+    when bright UI foreground pixels (`max(B,G,R) >= 200` in either frame, >= 5% of ROI) stayed `< threshold`.
+    """
     prev_frame = hud.get("frame")
     if not (isinstance(prev_frame, np.ndarray) and isinstance(next_frame, np.ndarray)
             and prev_frame.ndim == 3 and prev_frame.shape == next_frame.shape):
@@ -5624,10 +5648,16 @@ def _hud_pixels_stable(r, hud: dict, next_frame: np.ndarray, *, threshold: float
     for x, y, w, h in rois.values():
         if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > w_img or y + h > h_img:
             return False
-        diff = float(np.abs(
-            prev_frame[y:y + h, x:x + w].astype(np.int16) - next_frame[y:y + h, x:x + w].astype(np.int16)
-        ).mean())
-        if diff >= threshold:
+        prev_roi = prev_frame[y:y + h, x:x + w]
+        next_roi = next_frame[y:y + h, x:x + w]
+        abs_diff = np.abs(prev_roi.astype(np.int16) - next_roi.astype(np.int16))
+        full_diff = float(abs_diff.mean())
+        if full_diff < threshold:
+            continue
+        if full_diff >= threshold * 4.0:
+            return False
+        bright = (prev_roi.max(axis=2) >= 200) | (next_roi.max(axis=2) >= 200)
+        if float(bright.mean()) < 0.05 or float(abs_diff[bright].mean()) >= threshold:
             return False
     return True
 
@@ -5645,26 +5675,35 @@ async def _post_status_hud(r, names, first, raw_left, *, observed_status, uncert
 
 
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
-                     *, prior: dict | None = None) -> dict | None:
+                     *, prior: dict | None = None, expect_popup: bool | None = None) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
     HUD carries `hand_count` and `hand_partial` (counted)."""
     with clock(r).phase("settle"):
         checks = Counter()
         try:
-            return await _wait_ready(r, names, timeout, allow_empty, prior=prior, checks=checks)
+            return await _wait_ready(r, names, timeout, allow_empty, prior=prior, checks=checks,
+                                     expect_popup=expect_popup)
         finally:
             if getattr(r, "road_produce", False) and not getattr(r, "road_lesson", None):
                 log.info("exam settle: %s", dict(checks))
 
 
 async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
-                      *, prior: dict | None = None, checks: Counter | None = None) -> dict | None:
+                      *, prior: dict | None = None, checks: Counter | None = None,
+                      expect_popup: bool | None = None) -> dict | None:
     end = time.time() + timeout
     last, hud = None, None
     previous = None
     loose: list[dict] = []  # reads that agree with the previous one on every card both saw
     quick = 0  # reads in a row taken as soon as SKIP's pixels came back, without the full read between
-    back = SKIP_BACK  # longer once a full read found no popup to answer: an animation is playing
+    fast_popup = (
+        expect_popup
+        if expect_popup is not None
+        else bool(getattr(r, "_wait_expect_popup", False) or getattr(r, "road_choices", None))
+    )
+    if hasattr(r, "_wait_expect_popup"):
+        r._wait_expect_popup = False
+    back = SKIP_BACK_CHOICE if fast_popup else SKIP_BACK  # longer after normal plays; fast when a popup is expected
     preview = None
     preview_score = None
     status_recovered = False
@@ -5838,7 +5877,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             await r.poke(*hud["deselect"])
         else:
             tapped = False
-        back = SKIP_BACK if tapped else SKIP_ANIMATION
+        back = SKIP_BACK_CHOICE if tapped else SKIP_ANIMATION
         if tapped:
             await nap(r, 0.45)
         elif battle_skip_button(v):
@@ -8298,6 +8337,7 @@ async def play_battle(
             misses = stale_reads = 0
             wrong_lifts = 0
             verified_slots.clear()
+            r._wait_expect_popup = bool(sim.choice_points(pre_state, a)) or bool(m.s.chosen)
             continue
         sig = ([n for n, _ in hand], hud["turns_left"])
         choice = start_choice(m, a, budget, goal, objective, max_rollouts=search_max_rollouts)  # raced while the taps land (decide_choice)
@@ -8537,6 +8577,7 @@ async def play_battle(
         r.road_choices = list(m.s.chosen)
         r.road_taken = tuple(m.s.chosen)
         r.road_tapped = []
+        r._wait_expect_popup = (a == sim.REST) or bool(sim.choice_points(check[0], a)) or bool(m.s.chosen)
         if a != sim.REST and budget <= AHEAD_AFTER_PLAY and not script_turn(script, m.s.turn):
             if ocr_remote(r):
                 ahead.start(after_play_guess(check[0], m.s, total, turn_seen, m.known), params)
