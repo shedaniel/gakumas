@@ -6845,9 +6845,24 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
     return False
 
 
+def _normalize_banner_text(observed: str) -> str:
+    return re.sub(r"(?<=[\u3040-\u30ff])[\-−]", "ー", _clean(observed))
+
+
+def _resolve_card_from_banner_text(text: str) -> str | None:
+    """Resolve a canonical card name from a receipt title, tolerating a 1-2 char leading icon prefix."""
+    obs = _normalize_banner_text(text)
+    if not obs:
+        return None
+    for candidate in (obs, obs[1:], obs[2:]):
+        if len(candidate) >= 2 and (card := resolve.rules_canonical("card", candidate)):
+            return card
+    return None
+
+
 def _matches_banner_title(observed: str, canonical: str) -> bool:
     """Match a reward banner title allowing a 1-2 char icon prefix or bounded OCR similarity."""
-    obs = re.sub(r"(?<=[\u3040-\u30ff])[\-−]", "ー", _clean(observed))
+    obs = _normalize_banner_text(observed)
     exp = _clean(canonical)
     if not obs or not exp:
         return False
@@ -8320,7 +8335,31 @@ def _consult_card_receipt_layout(
     reveal_tile = reveal_tiles[0]
 
     if expected_name is None:
-        tile_card = resolve.rules_canonical("card", _clean(reveal_tile.text))
+        tile_clean = _clean(reveal_tile.text)
+        if tile_clean:
+            tile_card = resolve.rules_canonical("card", tile_clean)
+        else:
+            tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
+            nameplate_cards = {
+                card.removesuffix("+")
+                for e in v.all("text")
+                if tile_bottom - 0.04 <= e.centre[1] <= tile_bottom + 0.05
+                and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
+                and (card := resolve.rules_canonical("card", _clean(e.text)))
+            }
+            if len(nameplate_cards) == 1:
+                tile_card = next(iter(nameplate_cards))
+            elif not nameplate_cards:
+                banner_cards = {
+                    card.removesuffix("+")
+                    for e in v.all("button")
+                    if e.box[2] >= 0.45
+                    and 0.55 <= e.centre[1] <= 0.75
+                    and (card := _resolve_card_from_banner_text(e.text))
+                }
+                tile_card = next(iter(banner_cards)) if len(banner_cards) == 1 else None
+            else:
+                tile_card = None
         if not tile_card:
             return None
         base_name = tile_card.removesuffix("+")

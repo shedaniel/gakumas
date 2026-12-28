@@ -6385,3 +6385,228 @@ def test_run21_w17_consult_card_receipt_misclassified_as_event_choice(tmp_path):
     assert p._consult_purchase_receipt(v1, st_no_hist) is None
     assert p.scout_scene(v1, st_no_hist, guard=guard)["planned_tap"] is None
 
+
+def test_run23_w13_consult_card_receipt_unlabeled_tile_plus_banner(tmp_path):
+    """Wave 63D: W13 `相談` card acquisition receipt (`+ スタンドプレー+`) where the glowing
+    reveal animation leaves the centered card tile unlabeled (`text=""`) must still promote
+    from `event_choice` to `consult` (`card_receipt`), acknowledge cleanly on live and
+    `resume_campaign` paths, and remain strictly fail-closed on real `event_choice` screens
+    and live interactive `相談` shop grids."""
+    guard = p.ProduceGuard()
+
+    def _run23_w13_receipt_view(
+        *,
+        ts: float = 1798487964.995081,
+        reveal_tile_text: str = "",
+        include_nameplate: bool = True,
+        nameplate_text: str = "スタンドプレー+",
+        banner_text: str = "+ スタンドプレー+",
+        include_consult_header: bool = True,
+        include_effects: bool = True,
+        extra: tuple[p.El, ...] = (),
+    ) -> p.View:
+        els: list[p.El] = []
+        if include_consult_header:
+            els.append(_el("button", "相談", (0.0444, 0.0187, 0.2222, 0.0917), "secondary"))
+        els.extend([
+            _el("button", "審查基準 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", banner_text, (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+            _el("button", "終了", (0.7907, 0.8167, 0.2093, 0.0625), "secondary"),
+            _el("button", "+", (0.7185, 0.9167, 0.1111, 0.0625), "dim"),
+            _el("text", "45/45", (0.4537, 0.0417, 0.1426, 0.026)),
+            _el("text", "75", (0.537, 0.0729, 0.0704, 0.0292)),
+            _el("text", "スタンドプレー+", (0.2852, 0.1354, 0.3056, 0.0302)),
+            _el("text", "パラメータ+12", (0.313, 0.174, 0.2778, 0.025)),
+            _el("text", "元気+7", (0.4093, 0.2021, 0.1278, 0.026)),
+            _el("text", "集中+7", (0.4148, 0.2302, 0.1222, 0.026)),
+            _el("text", "カスタマイズ確認", (0.0759, 0.2667, 0.1926, 0.024)),
+            _el("text", "消費体力増加2ターン", (0.4148, 0.2583, 0.3296, 0.0271)),
+            _el("text", "重複不可", (0.2852, 0.2896, 0.1389, 0.0219)),
+            _el("text", "SALE", (0.1389, 0.4688, 0.0741, 0.0177)),
+            _el("text", "P", (0.0981, 0.4865, 0.0222, 0.0146)),
+            _el("text", "110", (0.1259, 0.4865, 0.0574, 0.0156)),
+            _el("text", "150", (0.8074, 0.4844, 0.063, 0.0198)),
+            _el("text", "SALE", (0.1333, 0.6125, 0.0833, 0.0219)),
+            _el("text", "100", (0.1222, 0.6302, 0.0667, 0.0187)),
+            _el("text", "100", (0.8, 0.6292, 0.0704, 0.0198)),
+            p.El("tile", (0.0667, 0.1385, 0.2037, 0.1146), "スタンドプレー+", "", False, "card", None, {"kind": "card", "id": 588}),
+            p.El("tile", (0.3648, 0.4365, 0.2722, 0.1708), reveal_tile_text, "", False, "card", None, None),
+            p.El("tile", (0.7333, 0.376, 0.1778, 0.1), "鳴り止まない拍手", "", False, "card", None, {"kind": "card", "id": 257}),
+            p.El("tile", (0.0907, 0.376, 0.1778, 0.0979), "成功への道筋", "", False, "card", None, {"kind": "card", "id": 163}),
+            p.El("tile", (0.0907, 0.5229, 0.1611, 0.0958), "初星ブーストエナジー", "", False, "drink", None, {"kind": "drink", "id": 20}),
+        ])
+        if include_nameplate:
+            els.append(_el("text", nameplate_text, (0.3796, 0.6042, 0.2407, 0.0302)))
+        if include_effects:
+            els.extend([
+                _el("text", "パラメータ+12", (0.1444, 0.7135, 0.2778, 0.024)),
+                _el("text", "元気+7", (0.2426, 0.7417, 0.1278, 0.026)),
+                _el("text", "集中+7", (0.2463, 0.7688, 0.1241, 0.026)),
+                _el("text", "消費体力増加2ターン", (0.2444, 0.7979, 0.3333, 0.0271)),
+                _el("text", "重複不可", (0.1167, 0.8271, 0.1426, 0.025)),
+            ])
+        els.extend(extra)
+        return p.View(els, ts=ts)
+
+    # 1. Unlabeled centered tile (Run #23 Steps 21-24), unlabeled tile without nameplate, and labeled tile (`/tmp/run23_agitato_done_scene.json`).
+    v_unlabeled = _run23_w13_receipt_view(reveal_tile_text="")
+    v_banner_only = _run23_w13_receipt_view(reveal_tile_text="", include_nameplate=False)
+    v_labeled = _run23_w13_receipt_view(reveal_tile_text="スタンドプレ一", ts=1798488035.2291343)
+    for vw in (v_unlabeled, v_banner_only, v_labeled):
+        info = p.inspect_produce_screen(vw, guard=guard)
+        assert info.kind == "consult"
+        assert info.cues == ("相談", "card_receipt")
+        assert info.danger.in_consult_shop
+
+    confirm_ev = {
+        "ts": 1798487957.5018206,
+        "step": 20,
+        "screen": "consult",
+        "week": 13,
+        "stamina": 45,
+        "max_stamina": 45,
+        "p_points": 185,
+        "dry_run": False,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_card",
+                "target": "スタンドプレー+",
+                "slot": [4, 4],
+                "price": 110,
+            },
+            "options": [],
+        },
+        "planned_tap": {
+            "label": "交換",
+            "point": [0.69815, 0.90625],
+            "reason": "confirm 相談 P-point exchange (スタンドプレー+)",
+        },
+    }
+
+    # 2. Live `scout_scene` acknowledges cleanly and `ProduceGuard` allows.
+    st_live = p.ProduceState(
+        run_id="run23-w13-live",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=13,
+        stamina=45,
+        max_stamina=45,
+        p_points=75,
+        deck=["ステップの基本+", "スタンドプレー+"],
+        history=[deepcopy(confirm_ev)],
+    )
+    for vw in (v_unlabeled, v_banner_only, v_labeled):
+        rep = p.scout_scene(vw, st_live, guard=guard)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "スタンドプレー+",
+        }
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "+ スタンドプレー+"
+        assert guard.check_tap(vw, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Isolated `resume_campaign` replay (`dry_run="1"` and `dry_run="0"`, no `resume_shop`).
+    syn_root = tmp_path / "run23_w13_consult_card_receipt"
+    syn_id = "20261228-195653-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=13,
+        stamina=45,
+        max_stamina=45,
+        p_points=75,
+        stats={"vo": 645, "da": 600, "vi": 1364},
+        deck=["ステップの基本+", "スタンドプレー+"],
+        drinks=["スタミナ爆発ドリンク", "ブーストエキス", "厳選初星マキアート"],
+        items=["天性の才能"],
+        history=[
+            deepcopy(confirm_ev),
+            {
+                "ts": 1798487966.3516374,
+                "step": 24,
+                "screen": "event_choice",
+                "week": 13,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 75,
+                "dry_run": False,
+                "recommendation": {"action": "wait_event_effects", "reason": "Unverified event layout or scenario"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    p.save_run(syn_root, saved)
+
+    v_unlabeled_2 = _run23_w13_receipt_view(reveal_tile_text="", ts=v_unlabeled.ts + 1.0)
+    r_dry = FakeProduceRun(
+        [v_unlabeled, v_unlabeled_2],
+        args={"dry_run": "1", "scenario": "初", "difficulty": "legend", "resume_campaign": syn_id, "max_steps": "1"},
+        data_dir=syn_root,
+    )
+    assert asyncio.run(p.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+    assert r_dry.taps == []
+
+    r_live = FakeProduceRun(
+        [v_unlabeled, v_unlabeled_2],
+        args={"dry_run": "0", "scenario": "初", "difficulty": "legend", "resume_campaign": syn_id, "max_steps": "1"},
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r_live))
+    assert not out.startswith("stopped safely"), out
+    assert len(r_live.taps) == 1
+    assert r_live.taps[0][0] == "+ スタンドプレー+"
+
+    # 4. Fail-closed negative tests:
+    #    a) Genuine `event_choice` screen (even with an unlabeled card tile) must stay `event_choice`.
+    v_event = p.View(
+        [
+            _el("button", "スキップ", (0.82, 0.03, 0.14, 0.04), "secondary"),
+            _el("button", "ボーカル+15", (0.10, 0.56, 0.80, 0.07), "secondary"),
+            _el("button", "ダンス+15", (0.10, 0.66, 0.80, 0.07), "secondary"),
+            p.El("tile", (0.3648, 0.4365, 0.2722, 0.1708), "", "", False, "card", None, None),
+        ],
+        ts=v_unlabeled.ts,
+    )
+    assert p._consult_card_receipt_layout(v_event) is None
+    assert p.inspect_produce_screen(v_event, guard=guard).kind == "event_choice"
+
+    #    b) Missing `相談` header or conflicting nameplate vs banner must fail closed.
+    assert p._consult_card_receipt_layout(_run23_w13_receipt_view(include_consult_header=False)) is None
+    assert p._consult_card_receipt_layout(_run23_w13_receipt_view(nameplate_text="軌道修正+")) is None
+
+    #    c) Non-empty unrecognized tile text must NOT fall back to nameplate/banner.
+    assert p._consult_card_receipt_layout(_run23_w13_receipt_view(reveal_tile_text="未知のカード")) is None
+
+    #    d) Live interactive `相談` shop (active `交換する` / `強化`) must fail closed.
+    v_interactive = _run23_w13_receipt_view(
+        extra=(_el("button", "交換する", (0.32, 0.82, 0.36, 0.06), "primary"),)
+    )
+    assert p._consult_card_receipt_layout(v_interactive) is None
+
+    #    e) Without matching `confirm_exchange` history, `scout_scene` must NOT tap.
+    st_no_hist = p.ProduceState(
+        run_id="run23-w13-no-hist",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=13,
+        stamina=45,
+        max_stamina=45,
+        p_points=75,
+        deck=["ステップの基本+", "スタンドプレー+"],
+    )
+    assert p._consult_purchase_receipt(v_unlabeled, st_no_hist) is None
+    assert p.scout_scene(v_unlabeled, st_no_hist, guard=guard)["planned_tap"] is None
+
