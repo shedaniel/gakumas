@@ -203,48 +203,8 @@ def plan(view, state, picker, result):
         if not prompts and not view.dialog and picker and picker.confirm_el:
             cancel()
         return
-    prices = _preview_prices(view, picker.confirm_el if picker else None) if not prompts else []
-    if not prompts and prices != [req["price"]]:
-        if prices:
-            cancel()
-            return
-        # On a single frame where OCR drops or garbles the preview price pill (`☃`), do not
-        # immediately abort a verified preview; wait 1 frame or proceed to open the strictly
-        # verified `prompts` payment confirmation modal.
-        verified_preview = bool(
-            phase == "preview"
-            and picker
-            and picker.confirm_enabled
-            and picker.confirm_el
-            and norm(picker.confirm_el.text) == "強化"
-            and resolve.rules_canonical("card", picker.selected_name or "") == target
-            and any(resolve.rules_canonical("card", e.text) == target for e in view.all("text"))
-            and req["price"] == produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
-        )
-        if verified_preview:
-            waits = int(req.get("price_waits") or 0)
-            if waits < 1:
-                req["price_waits"] = waits + 1
-                result["recommendation"] = {
-                    "action": "wait_upgrade",
-                    "target": target,
-                    "reason": "preview price pill dropped, waiting 1 frame",
-                }
-                return
-        else:
-            waits = int(req.get("price_waits") or 0)
-            if phase == "tile" and waits < 1 and picker and not picker.confirm_enabled:
-                req["price_waits"] = waits + 1
-                result["recommendation"] = {
-                    "action": "wait_upgrade",
-                    "target": target,
-                    "reason": "tile price pill dropped, waiting 1 frame",
-                }
-                return
-            cancel()
-            return
-    if prompts:
-        if len(prompts) != 1 or phase != "payment":
+    if phase == "payment":
+        if len(prompts) != 1:
             return
         status, button = verified_payment_button(view, state, target, req["price"])
         if status == "wait":
@@ -253,48 +213,89 @@ def plan(view, state, picker, result):
             cancel()
             return
         action = "pay_upgrade"
-    elif view.dialog or picker.is_confirm_modal or phase == "payment":
-        return
-    elif phase == "tile":
-        if picker.confirm_enabled:
-            cancel()
-            return
-        tiles = []
-        for c in picker.candidates:
-            e = c.el
-            if (e.kind != "tile" or e.state in ("dim", "disabled")
-                    or resolve.rules_canonical("card", e.text) != target):
-                continue
-            x, y, w, h = e.box
-            if not any(x <= b.centre[0] <= x+w and y <= b.centre[1] <= y+h for b in view.all("badge")):
-                tiles.append(e)
-        if not tiles:
-            missing_waits = int(req.get("missing_waits") or 0)
-            if missing_waits < 1:
-                req["missing_waits"] = missing_waits + 1
-                result["recommendation"] = {
-                    "action": "wait_upgrade",
-                    "target": target,
-                    "reason": "ranked upgrade target missing in picker, waiting 1 frame",
-                }
-                return
-            cancel(missing_target=True)
-            return
-        if len(tiles) != 1:
-            cancel()
-            return
-        req["missing_waits"] = 0
-        button, action = tiles[0], "select_upgrade"
     else:
-        if not picker.confirm_enabled:
+        prices = _preview_prices(view, picker.confirm_el if picker else None) if not prompts else []
+        if not prompts and prices != [req["price"]]:
+            if prices:
+                cancel()
+                return
+            # On a single frame where OCR drops or garbles the preview price pill (`☃`), do not
+            # immediately abort a verified preview; wait 1 frame or proceed to open the strictly
+            # verified `prompts` payment confirmation modal.
+            verified_preview = bool(
+                phase == "preview"
+                and picker
+                and picker.confirm_enabled
+                and picker.confirm_el
+                and norm(picker.confirm_el.text) == "強化"
+                and resolve.rules_canonical("card", picker.selected_name or "") == target
+                and any(resolve.rules_canonical("card", e.text) == target for e in view.all("text"))
+                and req["price"] == produce_master.consult_cost("upgrade", count=state.consult_upgrade_count)
+            )
+            if verified_preview:
+                waits = int(req.get("price_waits") or 0)
+                if waits < 1:
+                    req["price_waits"] = waits + 1
+                    result["recommendation"] = {
+                        "action": "wait_upgrade",
+                        "target": target,
+                        "reason": "preview price pill dropped, waiting 1 frame",
+                    }
+                    return
+            else:
+                waits = int(req.get("price_waits") or 0)
+                if phase == "tile" and waits < 1 and picker and not picker.confirm_enabled:
+                    req["price_waits"] = waits + 1
+                    result["recommendation"] = {
+                        "action": "wait_upgrade",
+                        "target": target,
+                        "reason": "tile price pill dropped, waiting 1 frame",
+                    }
+                    return
+                cancel()
+                return
+        if prompts or view.dialog or picker is None or picker.is_confirm_modal:
             return
-        if (not picker.confirm_el or norm(picker.confirm_el.text) != "強化"
-                or resolve.rules_canonical("card", picker.selected_name or "") != target
-                or not any(resolve.rules_canonical("card", e.text) == target for e in view.all("text"))):
-            cancel()
-            return
-        req["price_waits"] = 0
-        button, action = picker.confirm_el, "preview_upgrade"
+        if phase == "tile":
+            if picker.confirm_enabled:
+                cancel()
+                return
+            tiles = []
+            for c in picker.candidates:
+                e = c.el
+                if (e.kind != "tile" or e.state in ("dim", "disabled")
+                        or resolve.rules_canonical("card", e.text) != target):
+                    continue
+                x, y, w, h = e.box
+                if not any(x <= b.centre[0] <= x+w and y <= b.centre[1] <= y+h for b in view.all("badge")):
+                    tiles.append(e)
+            if not tiles:
+                missing_waits = int(req.get("missing_waits") or 0)
+                if missing_waits < 1:
+                    req["missing_waits"] = missing_waits + 1
+                    result["recommendation"] = {
+                        "action": "wait_upgrade",
+                        "target": target,
+                        "reason": "ranked upgrade target missing in picker, waiting 1 frame",
+                    }
+                    return
+                cancel(missing_target=True)
+                return
+            if len(tiles) != 1:
+                cancel()
+                return
+            req["missing_waits"] = 0
+            button, action = tiles[0], "select_upgrade"
+        else:
+            if not picker.confirm_enabled:
+                return
+            if (not picker.confirm_el or norm(picker.confirm_el.text) != "強化"
+                    or resolve.rules_canonical("card", picker.selected_name or "") != target
+                    or not any(resolve.rules_canonical("card", e.text) == target for e in view.all("text"))):
+                cancel()
+                return
+            req["price_waits"] = 0
+            button, action = picker.confirm_el, "preview_upgrade"
     result["recommendation"] = {"upgrade": target, "action": action, "price": req["price"]}
     result["planned_tap"] = {"label": button.text, "point": list(button.centre),
                              "reason": f"{action} {target} ({req['price']} P)"}

@@ -11139,7 +11139,19 @@ def scout_scene(
         up = parse_upgrade_pick(v)
         result["parsed"] = up.to_dict()
         if "upgrade" in st.consult_skip_actions:
-            result["recommendation"] = {"action": "wait_upgrade"}
+            from gk.agent import shop_cancel
+            cancel_el = None if v.dialog else shop_cancel.cancel_button(v)
+            if cancel_el is not None:
+                _clear_picker_visit_state(st, keep_kind=None)
+                result["recommendation"] = {"action": "cancel_upgrade", "upgrade": None}
+                result["planned_tap"] = {
+                    "label": cancel_el.text,
+                    "point": list(cancel_el.centre),
+                    "reason": "cancel skipped upgrade picker",
+                    "missing_upgrade_target": True,
+                }
+            else:
+                result["recommendation"] = {"action": "wait_upgrade"}
             return result
         if st.consult_upgrade_request:
             from gk.agent import upgrade_receipt
@@ -16639,39 +16651,47 @@ async def _recover_paid_upgrade_pick(
             return None
         return dict(best), target, price
 
+    def _is_upgrade_step(ev: Mapping[str, Any], action: str, c_target: str, c_price: int) -> bool:
+        return (
+            ev.get("screen") == "upgrade_pick"
+            and ev.get("p_points") == state.p_points
+            and ev.get("recommendation") == {
+                "action": action,
+                "upgrade": c_target,
+                "price": c_price,
+            }
+        )
+
     phase: str | None = None
     consult_best: dict[str, Any] | None = None
     target = ""
     price = 0
+    spurious_payment_cancel = False
     if upgrade_receipt.debit_prompt(first_view):
         if len(week_taps) >= 3 and (parsed_consult := _valid_consult_event(week_taps[-3])) is not None:
             c_best, c_target, c_price = parsed_consult
-            if (week_taps[-2].get("screen") == "upgrade_pick"
-                    and week_taps[-2].get("p_points") == state.p_points
-                    and week_taps[-2].get("recommendation") == {
-                        "action": "select_upgrade",
-                        "upgrade": c_target,
-                        "price": c_price,
-                    }
-                    and week_taps[-1].get("screen") == "upgrade_pick"
-                    and week_taps[-1].get("p_points") == state.p_points
-                    and week_taps[-1].get("recommendation") == {
-                        "action": "preview_upgrade",
-                        "upgrade": c_target,
-                        "price": c_price,
-                    }):
+            if (_is_upgrade_step(week_taps[-2], "select_upgrade", c_target, c_price)
+                    and _is_upgrade_step(week_taps[-1], "preview_upgrade", c_target, c_price)):
                 phase, consult_best, target, price = "payment", c_best, c_target, c_price
         if phase != "payment":
             raise ValueError("interrupted payment prompt")
+    if (phase is None and not upgrade_receipt.debit_prompt(first_view)
+            and len(week_taps) >= 4 and (parsed_consult := _valid_consult_event(week_taps[-4])) is not None):
+        c_best, c_target, c_price = parsed_consult
+        last_cancel_rec = week_taps[-1].get("recommendation") or {}
+        if (_is_upgrade_step(week_taps[-3], "select_upgrade", c_target, c_price)
+                and _is_upgrade_step(week_taps[-2], "preview_upgrade", c_target, c_price)
+                and week_taps[-1].get("screen") == "upgrade_pick"
+                and week_taps[-1].get("p_points") == state.p_points
+                and last_cancel_rec.get("action") == "cancel_upgrade"
+                and last_cancel_rec.get("target") == c_target
+                and last_cancel_rec.get("payment_layer") is False
+                and not last_cancel_rec.get("missing_target")):
+            phase, consult_best, target, price = "preview", c_best, c_target, c_price
+            spurious_payment_cancel = True
     if phase is None and len(week_taps) >= 2 and (parsed_consult := _valid_consult_event(week_taps[-2])) is not None:
         c_best, c_target, c_price = parsed_consult
-        if (week_taps[-1].get("screen") == "upgrade_pick"
-                and week_taps[-1].get("p_points") == state.p_points
-                and week_taps[-1].get("recommendation") == {
-                    "action": "select_upgrade",
-                    "upgrade": c_target,
-                    "price": c_price,
-                }):
+        if _is_upgrade_step(week_taps[-1], "select_upgrade", c_target, c_price):
             phase, consult_best, target, price = "preview", c_best, c_target, c_price
     if phase is None and len(week_taps) >= 1 and (parsed_consult := _valid_consult_event(week_taps[-1])) is not None:
         c_best, c_target, c_price = parsed_consult
@@ -16712,6 +16732,8 @@ async def _recover_paid_upgrade_pick(
             raise ValueError("unexpected selection on tile-phase paid upgrade_pick")
 
     _replay_consult_bookkeeping(state)
+    if spurious_payment_cancel:
+        state.consult_skip_actions.discard("upgrade")
     state.consult_upgrade_request = dict(
         consult_best,
         ts=first_view.ts,

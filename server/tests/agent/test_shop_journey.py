@@ -696,3 +696,273 @@ def test_run21_w17_consult_post_receipt_survives_five_settling_frames_and_resume
     assert "reached max_steps=1" in summary
     assert len(live_sim.taps) == 1
     assert live_sim.taps[0][0] == "終了"
+
+
+def _run23_upgrade_confirm_view(
+    *,
+    ts: float = 1798486886.0,
+    card: str = "ステップの基本",
+    price: str | None = "100",
+    include_dialog: bool = False,
+) -> p.View:
+    """Inlined Run #23 W13 `相談` `upgrade_pick` (`強化確認`) fixture from `/tmp/run23_agitato_final_scene.json`."""
+    elements = [
+        _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+        _el("button", "3", 0.8778, 0.0833, 0.0741, 0.0385, state="dim"),
+        _el("button", "強化確認", 0.0481, 0.2073, 0.2074, 0.0385, state="secondary"),
+        _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "☃", 0.5222, 0.8771, 0.1185, 0.0583, state="primary"),
+        _el("button", "強化", 0.6407, 0.8771, 0.2333, 0.0583, state="primary"),
+        _el("button", "P", 0.6, 0.925, 0.1926, 0.025, state="dim"),
+        _el("text", card, 0.263, 0.0781, 0.2981, 0.0344),
+        _el("text", "パラメータ+6", 0.2889, 0.1177, 0.2648, 0.0302),
+        _el("text", "好調2ターン", 0.287, 0.1458, 0.3074, 0.0312),
+        _el("text", "レッスン中1回", 0.2667, 0.176, 0.2315, 0.0281),
+        _el("text", f"{card}+", 0.2648, 0.3135, 0.3222, 0.0312),
+        _el("text", "パラメータ+8", 0.2926, 0.3542, 0.2593, 0.025),
+        _el("text", "好調3ターン", 0.287, 0.3792, 0.3074, 0.0312),
+        _el("text", "レッスン中1回", 0.2667, 0.4094, 0.2315, 0.0281),
+        _el("badge", "", 0.2093, 0.3646, 0.0204, 0.0115),
+        p.El("tile", (0.05, 0.0854, 0.2, 0.1125), card, "", False, "card"),
+        p.El("tile", (0.05, 0.3187, 0.2, 0.1125), card, "", False, "card"),
+        p.El("tile", (0.1093, 0.5437, 0.1685, 0.0938), "ステップの基本", "", False, "card"),
+        p.El("tile", (0.3111, 0.5448, 0.1704, 0.0938), "エキサイト", "", False, "card"),
+        p.El("tile", (0.113, 0.6594, 0.1648, 0.0927), "視線の基本", "", False, "card"),
+        p.El("tile", (0.5185, 0.6594, 0.1667, 0.0927), "深呼吸", "", False, "card"),
+    ]
+    if price is not None:
+        elements.append(_el("text", price, 0.6352, 0.9229, 0.1259, 0.0292))
+    if include_dialog:
+        elements.append(_el("dialog", "確認", 0.08, 0.25, 0.84, 0.50))
+    return _view(*elements, ts=ts)
+
+
+def _run23_upgrade_payment_modal(
+    *,
+    ts: float = 1798486889.0,
+    before_card: str = "ステップの基本",
+    after_card: str = "ステップの基本+",
+    p_before: str = "460",
+    p_after: str = "360",
+) -> p.View:
+    """Paid upgrade confirmation modal (`Pポイントを使用してスキルカードを強化しますか?`) for Run #23 W13."""
+    return _view(
+        _el("text", "スキルカード強化", 0.32, 0.20, 0.36, 0.03),
+        _el("text", "Pポイントを使用してスキルカードを強化しますか?", 0.12, 0.25, 0.76, 0.03),
+        _el("text", before_card, 0.28, 0.34, 0.30, 0.03),
+        _el("text", after_card, 0.28, 0.48, 0.32, 0.03),
+        _el("text", p_before, 0.36, 0.61, 0.08, 0.03),
+        _el("text", "→", 0.48, 0.61, 0.04, 0.03),
+        _el("text", p_after, 0.56, 0.61, 0.08, 0.03),
+        _el("button", "キャンセル", 0.12, 0.70, 0.34, 0.06, state="secondary"),
+        _el("button", "強化", 0.54, 0.70, 0.34, 0.06, state="primary"),
+        ts=ts,
+    )
+
+
+def test_wave63c_upgrade_payment_phase_waits_for_prompt_and_fails_closed_on_mismatches():
+    """Wave 63C: `phase=='payment'` must wait when `debit_prompt` has not appeared yet (even if
+    the preview price pill is occluded/dropped), then strictly verify target & debit once open."""
+    from gk.agent import upgrade_receipt
+
+    st = p.ProduceState(
+        "wave63c-pay",
+        week=13,
+        p_points=460,
+        deck=["深呼吸", "ステップの基本", "視線の基本", "エキサイト"],
+        consult_upgrade_count=0,
+    )
+    v_preview = _run23_upgrade_confirm_view(ts=1000.0)
+    st.consult_upgrade_request = {"target": "ステップの基本", "price": 100, "ts": 999.0, "phase": "preview"}
+
+    # 1. Preview phase confirms 強化 (`preview_upgrade`) and passes ProduceGuard.
+    r_prev = p.scout_scene(v_preview, st)
+    assert r_prev["screen"] == "upgrade_pick"
+    assert r_prev["recommendation"] == {"upgrade": "ステップの基本", "action": "preview_upgrade", "price": 100}
+    assert r_prev["planned_tap"] is not None and r_prev["planned_tap"]["label"] == "強化"
+    assert p.ProduceGuard().check_tap(v_preview, "強化", r_prev["planned_tap"]["reason"])["decision"] == "allow"
+    upgrade_receipt.record(st, r_prev["recommendation"], v_preview.ts)
+    assert st.consult_upgrade_request["phase"] == "payment"
+
+    # 2. Transition frame in `phase=='payment'` where `debit_prompt` is absent AND price pill is dropped:
+    #    must wait cleanly (`wait_upgrade`), never cancel as unverified upgrade.
+    v_transition = _run23_upgrade_confirm_view(ts=1001.1, price=None)
+    r_wait = p.scout_scene(v_transition, st)
+    assert r_wait["recommendation"] == {"action": "wait_upgrade", "target": "ステップの基本"}
+    assert r_wait["planned_tap"] is None
+    assert "upgrade" not in st.consult_skip_actions
+
+    # 3. Payment modal appears with exact target + balance (460 -> 360): confirms `pay_upgrade`.
+    v_pay = _run23_upgrade_payment_modal(ts=1002.2)
+    r_pay = p.scout_scene(v_pay, st)
+    assert r_pay["recommendation"] == {"upgrade": "ステップの基本", "action": "pay_upgrade", "price": 100}
+    assert r_pay["planned_tap"] is not None and r_pay["planned_tap"]["label"] == "強化"
+    upgrade_receipt.record(st, r_pay["recommendation"], v_pay.ts)
+    assert st.p_points == 360
+    assert st.consult_upgrade_count == 1
+    assert "ステップの基本+" in st.deck and "ステップの基本" not in st.deck
+
+    # 4. Negative fail-closed checks: wrong card or wrong price in preview OR payment modal still cancels.
+    for label, view_bad, phase, expect_payment_layer in (
+        ("preview_wrong_card", _run23_upgrade_confirm_view(ts=1000.0, card="視線の基本"), "preview", False),
+        ("preview_wrong_price", _run23_upgrade_confirm_view(ts=1000.0, price="150"), "preview", False),
+        ("payment_wrong_card", _run23_upgrade_payment_modal(ts=1002.2, before_card="視線の基本", after_card="視線の基本+"), "payment", True),
+        ("payment_wrong_price", _run23_upgrade_payment_modal(ts=1002.2, p_after="310"), "payment", True),
+    ):
+        st_bad = p.ProduceState(
+            f"wave63c-{label}",
+            week=13,
+            p_points=460,
+            deck=["深呼吸", "ステップの基本", "視線の基本", "エキサイト"],
+            consult_upgrade_count=0,
+        )
+        st_bad.consult_upgrade_request = {"target": "ステップの基本", "price": 100, "ts": view_bad.ts - 1.0, "phase": phase}
+        r_bad = p.scout_scene(view_bad, st_bad)
+        assert r_bad["recommendation"]["action"] == "cancel_upgrade", (label, r_bad)
+        assert r_bad["recommendation"]["payment_layer"] is expect_payment_layer, (label, r_bad)
+        assert r_bad["planned_tap"] is not None and r_bad["planned_tap"]["label"] == "キャンセル", (label, r_bad)
+
+
+def test_wave63c_skipped_upgrade_pick_backs_out_instead_of_stalling():
+    """Wave 63C: when `'upgrade' in st.consult_skip_actions` on `upgrade_pick`, tap `キャンセル`
+    to exit cleanly instead of stalling with `planned_tap=None`; fail closed if a dialog is open."""
+    st = p.ProduceState(
+        "wave63c-skip-backout",
+        week=13,
+        p_points=460,
+        deck=["深呼吸", "ステップの基本", "視線の基本"],
+    )
+    st.consult_skip_actions.add("upgrade")
+
+    v = _run23_upgrade_confirm_view(ts=1000.0)
+    res = p.scout_scene(v, st)
+    assert res["screen"] == "upgrade_pick"
+    assert res["recommendation"] == {"action": "cancel_upgrade", "upgrade": None}
+    assert res["planned_tap"] is not None
+    assert res["planned_tap"]["label"] == "キャンセル"
+    assert res["planned_tap"]["missing_upgrade_target"] is True
+    assert p.ProduceGuard().check_tap(v, "キャンセル", res["planned_tap"]["reason"], allow_cancel=True)["decision"] == "allow"
+
+    # With an open dialog, fail closed (`wait_upgrade`, no tap).
+    v_dlg = _run23_upgrade_confirm_view(ts=1001.0, include_dialog=True)
+    res_dlg = p.scout_scene(v_dlg, st)
+    assert res_dlg["planned_tap"] is None
+
+
+def test_wave63c_resume_campaign_recovers_spurious_payment_cancel_and_rejects_mismatches(tmp_path):
+    """Wave 63C: `resume_campaign` from Run #23's exact `consult -> select_upgrade -> preview_upgrade
+    -> cancel_upgrade(payment_layer=False)` sequence recovers `phase='preview'`, confirms `強化`,
+    and strictly rejects wrong card or wrong price."""
+    runs_dir = p.runs_dir(tmp_path)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    run_id = "20261228-193304-初-legend-auto"
+    history = [
+        {
+            "ts": 100.0,
+            "step": 53,
+            "screen": "consult",
+            "week": 13,
+            "p_points": 460,
+            "recommendation": {
+                "best": {
+                    "kind": "upgrade",
+                    "target": "ステップの基本",
+                    "price": 100,
+                    "label": "☃ 強化 100",
+                    "point": [0.28, 0.76],
+                    "delta_vs_base": 1490.75,
+                    "terminal": True,
+                }
+            },
+            "planned_tap": {"label": "☃ 強化 100", "point": [0.28, 0.76], "reason": "相談 upgrade ステップの基本"},
+        },
+        {
+            "ts": 102.0,
+            "step": 55,
+            "screen": "upgrade_pick",
+            "week": 13,
+            "p_points": 460,
+            "recommendation": {"action": "select_upgrade", "upgrade": "ステップの基本", "price": 100},
+            "planned_tap": {"label": "ステップの基本", "point": [0.19, 0.59], "reason": "select_upgrade ステップの基本 (100 P)"},
+        },
+        {
+            "ts": 103.0,
+            "step": 56,
+            "screen": "upgrade_pick",
+            "week": 13,
+            "p_points": 460,
+            "recommendation": {"action": "preview_upgrade", "upgrade": "ステップの基本", "price": 100},
+            "planned_tap": {"label": "強化", "point": [0.76, 0.91], "reason": "preview_upgrade ステップの基本 (100 P)"},
+        },
+        {
+            "ts": 104.0,
+            "step": 57,
+            "screen": "upgrade_pick",
+            "week": 13,
+            "p_points": 460,
+            "recommendation": {"action": "cancel_upgrade", "target": "ステップの基本", "payment_layer": False},
+            "planned_tap": {"label": "キャンセル", "point": [0.30, 0.91], "reason": "cancel unverified upgrade", "missing_upgrade_target": True},
+        },
+    ]
+    (runs_dir / f"{run_id}.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "idol": "",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "センス",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 13,
+                "total_weeks": 18,
+                "stamina": 45,
+                "max_stamina": 45,
+                "p_points": 460,
+                "stats": {"vo": 645, "da": 600, "vi": 1364},
+                "deck": ["深呼吸", "ステップの基本", "視線の基本", "エキサイト"],
+                "items": ["天性の才能"],
+                "drinks": ["スタミナ爆発ドリンク"],
+                "consult_upgrade_count": 0,
+                "consult_delete_count": 1,
+                "campaign_origin": run_id,
+                "started_at": 90.0,
+                "updated_at": 105.0,
+                "history": history,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    v1 = _run23_upgrade_confirm_view(ts=200.0)
+    v2 = _run23_upgrade_confirm_view(ts=201.0)
+    base_args = {
+        "scenario": "初",
+        "difficulty": "legend",
+        "plan": "センス",
+        "resume_campaign": run_id,
+        "max_steps": "1",
+    }
+
+    r_dry = FakeProduceRun([deepcopy(v1), deepcopy(v2)], args={**base_args, "dry_run": "1"}, data_dir=tmp_path)
+    assert asyncio.run(p.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+    assert r_dry.taps == []
+
+    # Negative fail-closed: wrong card selected or wrong price must refuse recovery with zero taps.
+    for label, kwargs in (
+        ("wrong_card", {"card": "視線の基本"}),
+        ("wrong_price", {"price": "150"}),
+    ):
+        vb1 = _run23_upgrade_confirm_view(ts=200.0, **kwargs)
+        vb2 = _run23_upgrade_confirm_view(ts=201.0, **kwargs)
+        r_bad = FakeProduceRun([vb1, vb2], args={**base_args, "dry_run": "0"}, data_dir=tmp_path)
+        bad_summary = asyncio.run(p.produce_play(r_bad))
+        assert "stopped safely: unverified paid upgrade_pick" in bad_summary, (label, bad_summary)
+        assert r_bad.taps == [], (label, r_bad.taps)
+
+    r_live = FakeProduceRun([deepcopy(v1), deepcopy(v2)], args={**base_args, "dry_run": "0"}, data_dir=tmp_path)
+    summary = asyncio.run(p.produce_play(r_live))
+    assert "reached max_steps=1" in summary
+    assert len(r_live.taps) == 1
+    assert r_live.taps[0][0] == "強化"
