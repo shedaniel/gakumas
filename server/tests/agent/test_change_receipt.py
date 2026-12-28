@@ -812,3 +812,151 @@ def test_w15_run21_long_simulation_anchors_pending_change_to_action_ts(monkeypat
     dec2 = guard.check_tap(v2, r2["planned_tap"]["label"], r2["planned_tap"]["reason"])
     assert dec2["decision"] == "allow"
     assert dec2["in_consult_shop"] is False
+
+
+def _w15_run21_wrapped_receipt_scene(
+    *,
+    suffix_el: El | None = ...,
+    ts: float = 1798463390.83,
+) -> View:
+    """Exact OCR boxes from Run #21 W15 wrapped change receipt (`/tmp/run21_agitato_done_scene.json`, seq 28414)."""
+    els: list[El] = [
+        El("button", (0.0444, 0.0292, 0.2222, 0.0917), "授業", "secondary"),
+        El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基准 950", "secondary"),
+        El("button", (0.0556, 0.7073, 0.3926, 0.0344), "ーリヤ", "dim"),
+        El("text", (0.4537, 0.0479, 0.1463, 0.0312), "45/45"),
+        El("text", (0.5111, 0.0823, 0.1, 0.0312), "480"),
+        El("text", (0.4167, 0.6208, 0.1667, 0.0292), "大胆不敵+"),
+        El("text", (0.1593, 0.7573, 0.6519, 0.0292), "演出計画+を大胆不敵+にチェンジしま"),
+        El("tile", (0.3407, 0.4177, 0.3204, 0.2021), "大胆不敵", tile_class="card"),
+        El("tile", (0.3833, 0.924, 0.0296, 0.0229), "", tile_class="item"),
+    ]
+    if suffix_el is ...:
+        els.insert(3, El("icon", (0.1574, 0.7146, 0.1204, 0.1052), "した"))
+    elif suffix_el is not None:
+        els.insert(3, suffix_el)
+    return View(els, ts=ts)
+
+
+def _w15_run21_custom_state(*, extra_deck: tuple[str, ...] = (), custom_key: str = "演出計画+") -> produce.ProduceState:
+    custom_plan = {
+        "effects": [
+            {"kind": "value", "line": "絶好調4ターン", "to": "絶好調5ターン"},
+            {"kind": "add", "to": "元気+9", "after": "以降、アクティブスキルカード使用時、固定元気+2"},
+        ],
+        "source": "master",
+        "picks": ["絶好調+ Lv1 + 元気追加"],
+        "pick_counts": [0, 1, 1],
+    }
+    custom_presence = {
+        "effects": [{"kind": "value", "line": "好調消費1ターン", "to": "好調消費0ターン"}],
+        "source": "master",
+        "picks": ["好調コスト値-"],
+        "pick_counts": [1, 0],
+    }
+    return produce.ProduceState(
+        run_id="run21-w15-wrapped-receipt",
+        week=15,
+        plan="センス",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        campaign_origin="origin-run21",
+        deck=["演出計画+", "エキサイト+", "存在感+", "ステップの基本", *extra_deck],
+        custom_cards={custom_key: custom_plan, "存在感+": custom_presence},
+        custom_card_slots={custom_key: [6, 6], "存在感+": [4, 7]},
+        custom_receipts={
+            custom_key: {"variant": custom_plan, "slot": [6, 6], "copies": 1},
+            "存在感+": {"variant": custom_presence, "slot": [4, 7], "copies": 1},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix_el",
+    [
+        El("icon", (0.1574, 0.7146, 0.1204, 0.1052), "した"),
+        El("text", (0.1593, 0.7900, 0.0800, 0.0292), "した"),
+    ],
+)
+def test_w15_run21_wrapped_change_receipt_and_passive_receipt_retire_custom_card(suffix_el):
+    """Run #21 W15 regression (`/tmp/run21_agitato_done_scene.json`, seq 28414):
+    wrapped `演出計画+を大胆不敵+にチェンジしま` + `icon("した")` / `text("した")`
+    resolves cleanly in both `receipt()` (active `pending_change`) and `passive_receipt()` /
+    `scout_scene()` (resumed >60s later), retiring single-copy `演出計画+` custom metadata."""
+    guard = produce.ProduceGuard()
+    v = _w15_run21_wrapped_receipt_scene(suffix_el=suffix_el)
+
+    # 1. Active `receipt()` with `pending_change`
+    st_live = _w15_run21_custom_state()
+    card_change.remember(st_live, View([], ts=v.ts - 5.0), {"action": "confirm_change", "change": "演出計画+"})
+    got_live = card_change.receipt(st_live, v)
+    assert got_live is not None
+    el_live, rec_live = got_live
+    assert el_live.kind == "text"
+    assert rec_live["action"] == "dismiss_popup"
+    assert rec_live["outgoing"] == "演出計画+"
+    assert rec_live["replacement"] == "大胆不敵+"
+    assert "演出計画+" not in st_live.deck and "大胆不敵+" in st_live.deck
+    assert "演出計画+" not in st_live.custom_cards and "存在感+" in st_live.custom_cards
+    assert "演出計画+" not in st_live.custom_card_slots and "存在感+" in st_live.custom_card_slots
+    assert "演出計画+" not in st_live.custom_receipts and "存在感+" in st_live.custom_receipts
+    assert guard.check_tap(v, el_live.text, "advance verified card replacement")["decision"] == "allow"
+
+    # 2. Passive `passive_receipt()` + `scout_scene()` (pending_change=None, resumed >60s later)
+    st_passive = _w15_run21_custom_state()
+    rep = produce.scout_scene(v, st_passive, deals=1, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["outgoing"] == "演出計画+"
+    assert rep["recommendation"]["replacement"] == "大胆不敵+"
+    assert rep["planned_tap"] is not None
+    assert produce._anchored_tap(v, rep["planned_tap"])
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+    assert "演出計画+" not in st_passive.deck and "大胆不敵+" in st_passive.deck
+    assert "演出計画+" not in st_passive.custom_cards and "存在感+" in st_passive.custom_cards
+    assert "演出計画+" not in st_passive.custom_card_slots and "存在感+" in st_passive.custom_card_slots
+    assert "演出計画+" not in st_passive.custom_receipts and "存在感+" in st_passive.custom_receipts
+
+
+@pytest.mark.parametrize(
+    "bad_suffix",
+    [
+        None,  # truncated `...にチェンジしま` without `した`
+        El("icon", (0.5000, 0.7146, 0.1204, 0.1052), "した"),  # horizontally misaligned
+        El("icon", (0.1574, 0.7100, 0.1204, 0.0300), "した"),  # strictly above line (bottom <= a_bottom)
+        El("icon", (0.1574, 0.8500, 0.1204, 0.0300), "した"),  # too far below
+        El("icon", (0.1574, 0.7146, 0.1204, 0.1052), "ますか"),  # question / blocked cue
+    ],
+)
+def test_wrapped_change_receipt_fail_closed_on_missing_or_misaligned_suffix(bad_suffix):
+    v = _w15_run21_wrapped_receipt_scene(suffix_el=bad_suffix)
+
+    st_live = _w15_run21_custom_state()
+    before = list(st_live.deck)
+    card_change.remember(st_live, View([], ts=v.ts - 5.0), {"action": "confirm_change", "change": "演出計画+"})
+    assert card_change.receipt(st_live, v) is None
+    assert st_live.deck == before
+    assert "演出計画+" in st_live.custom_cards
+
+    st_passive = _w15_run21_custom_state()
+    assert card_change.passive_receipt(st_passive, v) is None
+    assert st_passive.deck == before
+    assert "演出計画+" in st_passive.custom_cards
+
+
+def test_passive_receipt_fail_closed_for_multi_copy_and_mismatch_custom_cards():
+    v = _w15_run21_wrapped_receipt_scene()
+
+    # Multi-copy customized card in deck -> strictly blocked
+    st_dup = _w15_run21_custom_state(extra_deck=("演出計画+",))
+    before_dup = list(st_dup.deck)
+    assert card_change.passive_receipt(st_dup, v) is None
+    assert st_dup.deck == before_dup
+    assert "演出計画+" in st_dup.custom_cards
+
+    # Base/+ mismatch in custom_cards -> strictly blocked
+    st_mismatch = _w15_run21_custom_state(custom_key="演出計画")
+    before_mis = list(st_mismatch.deck)
+    assert card_change.passive_receipt(st_mismatch, v) is None
+    assert st_mismatch.deck == before_mis
+    assert "演出計画" in st_mismatch.custom_cards

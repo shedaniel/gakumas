@@ -61,7 +61,7 @@ def test_passive_card_change_receipt_is_anchor_derived_and_updates_deck():
     assert rec["replacement"] == "静かな意志"
     assert st.deck[0] == "静かな意志"
 
-    # Rejects when card label is above the tile (broken layout) or outgoing card is customized.
+    # Rejects when card label is above the tile (broken layout) or outgoing customized card has multiple copies.
     bad_layout = View(
         [
             _el("text", "静かな意志", (0.38, 0.18, 0.24, 0.04)),
@@ -74,7 +74,14 @@ def test_passive_card_change_receipt_is_anchor_derived_and_updates_deck():
     assert card_change.passive_receipt(st, bad_layout) is None
 
     st.custom_cards["アピールの基本"] = {"pick_counts": [1, 0, 0]}
+    st.deck.append("アピールの基本")
     assert card_change.passive_receipt(st, view) is None
+
+    # Single-copy exact-match customized card replaces cleanly and retires its custom metadata.
+    st.deck.pop()
+    got_custom = card_change.passive_receipt(st, view)
+    assert got_custom is not None
+    assert "アピールの基本" not in st.custom_cards
 
 
 def test_produce_evidence_has_sensitive_exempts_anchored_exam_scoreboard_only():

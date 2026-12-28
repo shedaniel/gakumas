@@ -12,7 +12,49 @@ _PASSIVE_SELECT_DESC_RE = re.compile(
     r"(?:[0-9０-９一二三四五]?枚|まで)?選択(?:時|して(?!くだ)|て獲得|し(?!てくだ)|肢を追加)"
 )
 _CHANGE_BLOCKED_WORDS = ("選択", "決定", "キャンセル", "受け取", "交換", "購入", "捨てる", "ますか")
+_WRAPPED_CHANGE_SUFFIX_RE = re.compile(r"(?:し?ました|した)[!。]?")
 _FOLDED_CARD_CACHE: tuple[int, dict[str, set[str]]] | None = None
+
+
+def _receipt_candidates(view, *, min_y: float | None = None) -> list[tuple[str, object]]:
+    """Build single-line and vertically wrapped dialogue candidates for change-receipt matching.
+
+    Supports both two-line `text`/`button` wraps and wrapped verb-tail continuations
+    (e.g. `...にチェンジしま` + `icon("した")` or `text("した")` extending strictly below it).
+    """
+    dialogue = sorted(
+        (
+            e for e in view.elements
+            if e.kind in ("text", "button")
+            and (min_y is None or e.centre[1] > min_y)
+            and norm(e.text)
+        ),
+        key=lambda e: (e.centre[1], e.centre[0]),
+    )
+    candidates: list[tuple[str, object]] = [(norm(e.text), e) for e in dialogue]
+    for a, b in zip(dialogue, dialogue[1:]):
+        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
+            candidates.append((norm(a.text) + norm(b.text), b))
+    suffix_els = [
+        e for e in view.elements
+        if e.kind in ("text", "button", "icon")
+        and (min_y is None or e.centre[1] > min_y)
+        and _WRAPPED_CHANGE_SUFFIX_RE.fullmatch(norm(e.text))
+    ]
+    for a in dialogue:
+        a_bottom = a.box[1] + a.box[3]
+        a_text = norm(a.text)
+        for b in suffix_els:
+            if b is a:
+                continue
+            b_bottom = b.box[1] + b.box[3]
+            if (
+                0 < b_bottom - a_bottom <= 0.06
+                and abs(b.centre[1] - a.centre[1]) <= 0.06
+                and abs(b.box[0] - a.box[0]) <= 0.12
+            ):
+                candidates.append((a_text + norm(b.text), a))
+    return candidates
 
 
 def _folded_card_index() -> dict[str, set[str]]:
@@ -230,14 +272,7 @@ def receipt(state, view):
         return None
     replacement = set()
     lines = []
-    dialogue = sorted(
-        (e for e in view.elements if e.kind in ("text", "button") and norm(e.text)),
-        key=lambda e: (e.centre[1], e.centre[0]),
-    )
-    candidates: list[tuple[str, object]] = [(norm(e.text), e) for e in dialogue]
-    for a, b in zip(dialogue, dialogue[1:]):
-        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
-            candidates.append((norm(a.text) + norm(b.text), b))
+    candidates = _receipt_candidates(view)
     old_variants = (
         (old, f"{old}+")
         if not old.endswith("+") and state._deck_index(f"{old}+") is None and not _matching_custom_keys(state, old)
@@ -331,20 +366,9 @@ def passive_receipt(state, view):
     tile = tiles[0]
     tile_bottom = tile.box[1] + tile.box[3]
 
-    dialogue = sorted(
-        (
-            e for e in view.elements
-            if e.kind in ("text", "button") and e.centre[1] > tile_bottom and norm(e.text)
-        ),
-        key=lambda e: (e.centre[1], e.centre[0]),
-    )
-    if not dialogue:
+    candidates = _receipt_candidates(view, min_y=tile_bottom)
+    if not candidates:
         return None
-
-    candidates: list[tuple[str, object]] = [(norm(e.text), e) for e in dialogue]
-    for a, b in zip(dialogue, dialogue[1:]):
-        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
-            candidates.append((norm(a.text) + norm(b.text), b))
 
     matched = None
     for text, tap_el in candidates:
@@ -368,7 +392,7 @@ def passive_receipt(state, view):
     old, new, tap_el = matched
     db = rulelang.card_db()
     if (old == new or new not in db or not slot20.plan_allows(state.plan, db[new].get("plan"))
-            or any(resolve.card_key(k).removesuffix("+") == old.removesuffix("+") for k in state.custom_cards)):
+            or custom_change_blocked(state, old)):
         return None
 
     has_card_label = any(
@@ -416,6 +440,7 @@ def passive_receipt(state, view):
     if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
         return None
     state.deck[idx] = new
+    _clear_replaced_custom_card(state, old)
     state._last_passive_change = (state.week, old_key, new_key, float(view.ts))
     return tap_el, {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}
